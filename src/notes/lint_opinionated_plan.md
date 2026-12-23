@@ -952,8 +952,7 @@ assets/assets.zon (`asset_pipeline_plan.md`, D10), and a path goes around the ta
 inside the program's own folder, so a file two programs want was copied into both - 11 sets of copies, 7.7 MB, on
 Dec 21. The rule judges the name and never asks the disk (S6-d there says why): a folder in it or an extension makes a
 path; a name the build gives has neither; `.zig`, `.wgsl` and `.html` are source text. It is enforced from its first
-day: the fixtures whose rows are still to come are named in the rule (`fixtures_awaiting_rows`), so that their owners'
-builds stay green, and goban's generated index opts out whole, saying why.
+day, and goban's generated index, the one exception, opts out whole, saying why.
 
 Every rule is on: zimr's own list holds all 64, and the starter's (template/build.zig), which had missed
 `file-as-struct`, `as-cast` and `renamed-zm` as they came, holds all 64 again.

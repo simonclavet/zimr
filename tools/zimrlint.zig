@@ -4428,22 +4428,12 @@ fn checkProcessExit(
     );
 }
 
-/// The folders of fixtures still embedded by their path, until their tests read rows of the asset table
-/// (src/notes/asset_pipeline_plan.md, S6): nothing in them is reported. A folder leaves this list in the commit that
-/// gives its files rows.
-const fixtures_awaiting_rows = [_][]const u8{ "fixtures/robot/", "fixtures/motion_matching/" };
-
 /// Whether `name`, a string in an `@embedFile`, names a data file by its path: a folder in it, or an extension. A name
 /// the build gives has neither (`cube_fs_wgsl`), and source text is the program, not something it reads.
 fn namesDataFile(name: []const u8) bool {
     const source_extensions = [_][]const u8{ ".zig", ".wgsl", ".html" };
     for (source_extensions) |extension| {
         if (endsWith(u8, name, extension)) {
-            return false;
-        }
-    }
-    for (fixtures_awaiting_rows) |folder| {
-        if (indexOf(u8, name, folder) != null) {
             return false;
         }
     }
@@ -12306,12 +12296,10 @@ test "embed-by-path: a name the build gives, source text, and a call only writte
     );
 }
 
-test "embed-by-path: an explained exception, for a line or for a file, and the fixtures awaiting rows do not fire" {
+test "embed-by-path: an explained exception, for a line or for a file, does not fire" {
     const embed: []const u8 = "const walk = @embedFile(\"clips/walk.bin\");\n";
     try expectClean("// lint:off embed-by-path: this program's own file\n" ++ embed, "embed-by-path");
     try expectClean("//! lint:off embed-by-path: a generated list of files\n" ++ embed, "embed-by-path");
-    try expectClean("const go1 = @embedFile(\"tests/fixtures/robot/go1/go1.xml\");\n", "embed-by-path");
-    try expectClean("const walk = @embedFile(\"tests/fixtures/motion_matching/walk.bvh\");\n", "embed-by-path");
 }
 
 test "embed-by-path reports a call once, at the string that names the file" {

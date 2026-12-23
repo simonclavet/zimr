@@ -4,8 +4,8 @@ STATUS (Dec 20, v1.1 FINAL, BEING IMPLEMENTED): every v1 decision agreed ("Agree
 v1.1's - the reference compared again (section 3), what is left reordered by the phone's numbers (section 6), D8 and
 what it brought (section 7) - listed back and agreed on Dec 20 ("Start", to "Do you agree with all nine, making v1.1
 final, and may I start S3b?"). S0 to S3b done but R3 (the cloud sandbox's check); S5, the helmet's maps, done
-(helmet_maps_plan.md) but the phone's last reading; S6 all but done (Dec 22: its step 3 lists what is
-left); S4 once Geno's pages are felt; the journal (section 10) says where.
+(helmet_maps_plan.md) but the phone's last reading; S6 DONE (Dec 23): every file is read through the table, and the
+linter holds it; S4 once Geno's pages are felt; the journal (section 10) says where.
   * D1 DECIDED (section 7): measure first, then the mechanism and mocap - version 1 is S0 to S4. PBR models and
     textures are version 2.
   * D2 DECIDED: split by baker - the codec bakers' files in the cache, the clips checked in, one corpus over both.
@@ -581,7 +581,7 @@ maps come next, Geno's character once his pages feel slow.
 * **S4 CHARACTERS, once the start of the pages that load Geno is felt** (his FBX: 59 ms on the phone, three pages):
   `bake_character`, ZCHAR001, `SkinnedModel.fromBaked`. EXIT: the skinned mesh's vertices, weights and bind pose equal
   to the FBX path's; geno_dance on the phone, side by side with the build before.
-* **S6 THE REST OF THE SOURCES - UNDER WAY (Dec 21, Simon: "Yes continue").** Models, textures, fonts and sounds move
+* **S6 THE REST OF THE SOURCES - DONE (Dec 21 to 23; Simon: "Yes continue").** Models, textures, fonts and sounds move
   under `assets/` (`models/`, `textures/`, `fonts/`, `audio/`) and are read through the table; the completeness notes
   become failures; `build.zig.zon`'s `paths` and the readme follow. Measured Dec 21: 188 tracked data files, 11 sets
   of copies holding 7.7 MB (bunny.obj three times, 2.4 MB each; sample.ogg and test_sine.wav twice, one copy in
@@ -596,15 +596,20 @@ maps come next, Geno's character once his pages feel slow.
      assets/mocap/flow/ DONE Dec 22. That day every `@embedFile` of every tracked Zig file was resolved: Dec 21's
      inventory, made by searches, had missed four sets. The two sounds, in the tests of codecs, sound and the features
      (the files now in assets/audio/), tools/vorbis_reference's nine streams and the four compiled shaders of
-     src/spv2wgsl.zig's tests are read through rows, DONE Dec 22. Left: motion matching's four test fixtures (Bob's
-     file), and the robot family's 73 `@embedFile`s of 16 fixtures (D10: the leader's files, at its time). goban's
-     1,817 problems, embedded 3,761 times in the index their converter generates, stay as they are for now (S6-c).
+     src/spv2wgsl.zig's tests are read through rows, DONE Dec 22. The robot family's 73 `@embedFile`s of 16 fixtures
+     (D10) and motion matching's four, DONE Dec 23 with the leader's agreement and Bob's: 12 new rows, each file
+     where its tests hold it (D9). Four of the robot files are the engine's own constants as well
+     (`zimr.robot_geno_model`, `robot_humanoid_model`, `robot_go1_model`, `robot_geno.bind_bvh`): it embeds them by
+     their rows' names, as the pages do the fonts (S6-a, `shared_file_rows`). goban's 1,817 problems, embedded
+     3,761 times in the index their converter generates, stay as they are for now (S6-c).
   4. The two fonts and the two sounds every page can embed, through modules of their rows (S6-a). DONE Dec 21.
   5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme. DONE Dec 21.
   EXIT: no asset twice in the tree, none read around the table; every page builds. The second is held by a check, not
   by a search (S6-d): the lint rule `embed-by-path`, in tools/zimrlint.zig, fails an `@embedFile` of a data file's path,
-  but for exceptions named where they are. The two families of fixtures left to step 3 are named in the rule itself,
-  `fixtures_awaiting_rows`: a folder leaves that list in the commit that gives its files rows.
+  but for exceptions named where they are: there is one, goban's index (S6-c). MET Dec 23. The rule does not see a
+  file opened by its path when a program runs; searched for by hand that day, two are left on purpose: the
+  raytracer's dragon (6 MB, fetched or read only when it is asked for: D6's later), and one module of Tint's corpus
+  in a test of src/spv2wgsl.zig, whose name has capitals, which the table refuses (3.3).
 * **S7 LATER**, each only on a measured need: the UI font's atlas (19 ms, on nearly every page), a run-time folder for
   the served launcher (J), Geno's model fixture as a kind (robot_geno holds it byte-equal like the clips), the motion
   matching plan's starter set (its D3) as ordinary `take` rows.
@@ -701,11 +706,11 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
 * **S6-d (Dec 22): the linter holds S6's exit** - "Yes do it", to a lint rule that fails a build when a data file is
   embedded by its path. `embed-by-path` judges the NAME: a folder in it, or an extension, makes it a path; what the
   build gives a module has neither (`cube_fs_wgsl`, `roboto_mono_ttf`); source text (`.zig`, `.wgsl`, `.html`) is the
-  program, not something it reads. Exceptions: goban's generated index, by a directive that its converter writes in it
-  (S6-c), and the fixtures of the robot family and of motion matching until step 3 reaches them. Rejected: asking the
-  disk whether the name is a file beside the source. It gives the same answer on today's tree, but a source linted
-  before its data file came would keep its stamp of "clean", and a data file that build.zig hands over under its own
-  name (`addAnonymousImport("scene.glb", ...)`) would pass, around the table all the same.
+  program, not something it reads. One exception: goban's generated index, by a directive that its converter writes in
+  it (S6-c); the robot family's fixtures and motion matching's were named in the rule until their rows came, on Dec 23.
+  Rejected: asking the disk whether the name is a file beside the source. It gives the same answer on today's tree, but
+  a source linted before its data file came would keep its stamp of "clean", and a data file that build.zig hands over
+  under its own name (`addAnonymousImport("scene.glb", ...)`) would pass, around the table all the same.
 
 ## 8. Risks
 
@@ -1182,3 +1187,25 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   seen headless, validation on, 0 errors; the page's script run on a copy of three rollouts, the sample restored after.
   Left of S6: the robot family's 72 embeds of 16 fixtures, at the leader's time; motion matching's four, Bob's; and the
   check its EXIT proposes, for Simon.
+* Dec 23 (08:13) - S6 DONE. Simon, "Yes proceed", to giving the robot tests' files rows, and "We need to finish the
+  asset work". The rule of S6-d, `embed-by-path`, was written on Dec 22 on his "Yes do it", and waited for the night: on
+  the whole tree with nothing held back it found 3,838 embeds by path, goban's 3,761 and the 77 of this step. Those are
+  rows now, 12 of them new: the robot family's 73, of 16 files, agreed with the leader, and motion matching's four, with
+  Bob. The rule's list of folders let through is gone.
+  WHAT THE ROBOT'S FILES TAUGHT. Four of them are constants that programs embed (`zimr.robot_geno_model`,
+  `robot_geno.bind_bvh`), and the engine is one module for every page: it cannot list rows as a page does, so build.zig
+  gives it those four by their names, with the fonts. And a slow test's body is not compiled by a quick build: its gate
+  is known at compile time, and Zig stops reading there. 21 of the changed places sit behind such a gate, so the family
+  was compiled once more with `-Dslow-tests` (its run filtered to nothing).
+  OPENED BY A PATH WHEN A PROGRAM RUNS, which the rule cannot see: searched for by hand, two left (S6's EXIT). The table
+  refused a row for the second, one module of Tint's corpus: its name has capitals. The test that opens it returns
+  without a word when the file is not there, a passing test that has checked nothing: to be fixed on its own.
+  Seen: each of the 20 files equal to itself on the disk, byte for byte, embedded in a program, read by a test, and the
+  engine's four by their names.
+  Checks: lint with its own tests (143) and its coverage, asset-corpus (25 held, 0 notes); the robot family (831 of
+  976, the rest skipped by their own gates), the lab's, DynaFlow's, the stream's and the course's roots (530 of 537),
+  codecs, mjcf, urdf, robotgpu and robot_physics (446 of 456); motion matching with its reports (153 of 156, as
+  before) and its job (16); goban (101 of 110); the trainer's check; template-check, external-check, check (1,408
+  steps), tripwires (705); st_bench; asset_costs and geno_dance for the web, geno_mirror for the web and Windows,
+  the engine's files whole in them. robot_bench compiled for Linux alone: it reads Linux's clock, and has never
+  compiled on Windows. doc-sync is clean but for cubyz's page, red on main that morning, its owner on it.
