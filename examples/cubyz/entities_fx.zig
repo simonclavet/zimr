@@ -434,6 +434,18 @@ pub const YawTrigBasis = struct {
         };
     }
 
+    /// Compose `q_yaw * q_lean`: the part leans by `lean_rad` about its local Y first, its top towards +X, then turns.
+    pub fn quatWithLean(self: YawTrigBasis, lean_rad: f32) [4]f32 {
+        const cos_half_lean: f32 = cosRad(lean_rad * 0.5);
+        const sin_half_lean: f32 = sinRad(lean_rad * 0.5);
+        return .{
+            -self.half_sin_yaw * sin_half_lean,
+            self.half_cos_yaw * sin_half_lean,
+            self.half_sin_yaw * cos_half_lean,
+            self.half_cos_yaw * cos_half_lean,
+        };
+    }
+
     /// Compose `q_yaw * q_pitch` using the cached half-yaw sine and cosine.
     fn quatWithPitch(self: YawTrigBasis, pitch_rad: f32) [4]f32 {
         const half_pitch: f32 = pitch_rad * 0.5;

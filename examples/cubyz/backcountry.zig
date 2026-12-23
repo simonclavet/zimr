@@ -3115,25 +3115,22 @@ pub const BackcountryState = struct {
             const basis: entities_fx.YawTrigBasis = .fromPlayerYaw(trap.facing_yaw);
 
             if (trap.kind == .rabbit_snare) {
-                // Anchor hazel stake + spring sapling (bent low when set, sprung upright when caught/tripped!).
+                // Anchor hazel stake + spring sapling. Both lean in the plane of the snare, about its y axis: set, the
+                // sapling is bent down to the noose; sprung, it has snapped up and pulled the noose into a cord.
                 const sprung: bool = trap.state != .set;
-                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
                     basis.place(block_bottom, .{ -0.24, 0.0, 0.28 }),
                     .{ 0.028, 0.028, 0.28 },
-                    basis.yaw_rad,
-                    if (sprung) 0.06 else 0.34,
+                    basis.quatWithLean(if (sprung) 0.06 else 0.34),
                     .{ 0.58, 0.42, 0.24 },
                     bark_layer,
                 );
                 io_count.* += 1;
 
-                const arch_pitch: f32 = if (sprung) -0.25 else 0.72;
-                const arch_z: f32 = if (sprung) 0.72 else 0.44;
-                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                    basis.place(block_bottom, .{ -0.02, 0.0, arch_z }),
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(block_bottom, .{ -0.02, 0.0, if (sprung) 0.61 else 0.44 }),
                     .{ 0.24, 0.022, 0.022 },
-                    basis.yaw_rad,
-                    arch_pitch,
+                    basis.quatWithLean(if (sprung) -0.25 else 0.72),
                     .{ 0.64, 0.48, 0.28 },
                     bark_layer,
                 );
@@ -3142,7 +3139,7 @@ pub const BackcountryState = struct {
                 // Hemp snare cord / noose loop.
                 out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
                     basis.place(block_bottom, .{ 0.14, 0.0, if (sprung) 0.48 else 0.20 }),
-                    .{ 0.014, 0.095, 0.095 },
+                    if (sprung) .{ 0.014, 0.014, 0.155 } else .{ 0.014, 0.095, 0.095 },
                     basis.yaw_rad,
                     0.0,
                     .{ 0.86, 0.78, 0.56 },
@@ -4761,5 +4758,54 @@ test "a co-op hiker is drawn facing the way their own player walks" {
         // The boxes themselves turn too: the torso's own +Y points ahead.
         const torso_ahead: Vec = seenByPlayer(&player, rotate(boxes[0].quat, vec(0.0, 1.0, 0.0)));
         try expectVecApproxEqAbs(vec(0.0, 1.0, 0.0), torso_ahead, 1.0e-4);
+    }
+}
+
+/// The middle of the face of `box` that its local axis `axis` (0 x, 1 y, 2 z) leaves through, on the side of `sign`.
+/// For the test.
+fn boxFaceMiddle(box: entities_fx.OrientedBoxInstance, axis: usize, sign: f32) Vec {
+    var to_face: [4]f32 = @splat(0.0);
+    to_face[axis] = sign * box.half_pad[axis];
+    return @as(Vec, box.center_pad) + rotate(box.quat, to_face);
+}
+
+test "a snare holds together, set and sprung: its sapling meets its stake and its noose" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+    var player: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, .{ 4.0, 4.0, 13.0 });
+    defer player.deinit();
+
+    for ([_]TrapState{ .set, .sprung_empty }) |state| {
+        var bc: BackcountryState = .init(testing_allocator, 4242);
+        defer bc.deinit();
+        try bc.traps.append(testing_allocator, .{
+            .id = 1,
+            .kind = .rabbit_snare,
+            .world_pos = .{ 6, 6, 11 },
+            .facing_yaw = 0.7,
+            .state = state,
+        });
+        var boxes: [max_trap_boxes]entities_fx.OrientedBoxInstance = undefined;
+        var box_count: usize = 0;
+        bc.emitTier1Boxes(&player, &boxes, &box_count);
+        try expectEqual(@as(usize, 3), box_count);
+
+        const stake_top: Vec = boxFaceMiddle(boxes[0], 2, 1.0);
+        const noose_top: Vec = boxFaceMiddle(boxes[2], 2, 1.0);
+        const sapling_start: Vec = boxFaceMiddle(boxes[1], 0, -1.0);
+        const sapling_end: Vec = boxFaceMiddle(boxes[1], 0, 1.0);
+        const sapling_half_thickness: f32 = boxes[1].half_pad[2];
+        for ([_]Vec{ stake_top, noose_top }) |joint| {
+            // The joint lies inside the sapling.
+            const nearest: Vec = closestPointOnSegment(sapling_start, sapling_end, joint);
+            try expect(length3(joint - nearest) < sapling_half_thickness);
+        }
     }
 }
