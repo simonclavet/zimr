@@ -53,6 +53,8 @@ const length3 = zm.length3;
 const lerp = zm.lerp;
 const atan2Rad = zm.atan2Rad;
 const wrapAngleRad = zm.wrapAngleRad;
+const radFromDeg = zm.radFromDeg;
+const rotateAboutYUp = zm.rotateAboutYUp;
 const pi = zm.pi;
 const assertUnreachable = zm.assertUnreachable;
 const _f32 = zm._f32;
@@ -126,6 +128,12 @@ pub const Stick = enum {
     /// Twenty seconds of standing, once the stick is let go of: after two seconds of walking, or, every other
     /// character, never touched. What the lab asks before anything else, and longer than any other stick does.
     standing,
+    /// A run turned about every three seconds: at 2 m/s or at 3, straight back or up to 40 degrees short of it, by the
+    /// character. What a player's keys ask all day, and where he fell the most (robotgpu_plan.md, 4.20).
+    turning,
+    /// Down on his back, his front or his side, by the character, for nine seconds; then up, and six seconds later off
+    /// at a walk. No other stick lets him lie so long: in the lab he then stayed there (robotgpu_plan.md, 4.18).
+    lying,
 
     /// How long it asks, in seconds.
     pub fn seconds(stick: Stick) f32 {
@@ -134,6 +142,8 @@ pub const Stick = enum {
             .running => 12,
             .dancing => 21,
             .standing => let_go_at + 20,
+            .turning => 1 + 8 * leg_seconds,
+            .lying => off_at + 4,
         };
     }
 
@@ -145,6 +155,8 @@ pub const Stick = enum {
             .running => "a straight run",
             .dancing => "a dance",
             .standing => "a long stand",
+            .turning => "turns about",
+            .lying => "a long lie",
         };
     }
 
@@ -152,6 +164,11 @@ pub const Stick = enum {
     const walking_speed: f32 = 1.4;
     /// When whoever walks before he stands is asked to stop, in seconds.
     const let_go_at: f32 = 3;
+    /// How long whoever turns about runs one way.
+    const leg_seconds: f32 = 3;
+    /// When whoever lies is asked up, and when off, in seconds.
+    const up_at: f32 = 10;
+    const off_at: f32 = 16;
 
     /// WHAT `character`'s PLAYER ASKS, an input a frame of a slot (`robot_stream.SlotShape`: frame 1 is the present),
     /// into `out`. He changes his mind only where a chunk of the policy's begins, every `chunk_frames`, as the players
@@ -181,8 +198,29 @@ pub const Stick = enum {
                 .running => .{ .velocity = if (stands_first) splat(0) else vec(0, 0, running_speed) },
                 .dancing => .{ .action = if (stands_first) .move else .dance },
                 .standing => .{ .velocity = if (walks_now) vec(0, 0, walking_speed) else splat(0) },
+                .turning => .{ .velocity = if (stands_first) splat(0) else turningVelocity(character, now - 1) },
+                .lying => lyingInput(character, now),
             };
         }
+    }
+
+    /// Out along z and back, a leg of each, `running_for` seconds into it.
+    fn turningVelocity(character: u32, running_for: f32) Vec {
+        const speed: f32 = if (character % 2 == 0) 2 else running_speed;
+        const leg: u32 = @trunc(running_for / leg_seconds);
+        const comes_back: bool = leg % 2 == 1;
+        const short_of_back_deg: f32 = _f32(20 * ((character / 2) % 3));
+        const heading_rad: f32 = if (comes_back) pi - radFromDeg(short_of_back_deg) else 0;
+        return vec(@sin(heading_rad), 0, @cos(heading_rad)) * splat(speed);
+    }
+
+    fn lyingInput(character: u32, now: f32) CharacterInput {
+        const sides = [_]CharacterInput.Action{ .lie_on_back, .lie_on_front, .lie_on_side };
+        const lies: bool = now >= 1 and now < up_at;
+        return .{
+            .action = if (lies) sides[character % sides.len] else .move,
+            .velocity = if (now >= off_at) vec(0, 0, walking_speed) else splat(0),
+        };
     }
 };
 
@@ -1190,6 +1228,31 @@ test "robot_course: a stick changes its mind only where a chunk begins, and asks
             const walks_now: bool = walks_first and frame >= 60 and frame < 3 * 60;
             try expectEqual(CharacterInput.Action.move, input.action);
             try expectApproxEqAbs(@as(f32, if (walks_now) 1.4 else 0), length3(input.velocity), 1.0e-6);
+        }
+    }
+    // Turned about every three seconds: character 0 at 2 m/s and straight back, character 5 at 3 and 40 degrees short.
+    const turn_frames: []CharacterInput = asked[0 .. SlotShape.present + 1 + 25 * 60];
+    try expectEqual(@as(f32, 25), Stick.turning.seconds());
+    for ([_]u32{ 0, 5 }, [_]f32{ 2, 3 }, [_]f32{ 180, 140 }) |character, speed, back_deg| {
+        Stick.turning.askInto(character, chunk_frames, turn_frames);
+        const ways = [_]Vec{ vec(0, 0, speed), rotateAboutYUp(vec(0, 0, speed), radFromDeg(back_deg)) };
+        for (turn_frames[SlotShape.present + 1 ..], 0..) |input, frame| {
+            const stands: bool = frame < 60;
+            const expected: Vec = if (stands) splat(0) else ways[((frame - 60) / 180) % 2];
+            try expect(length3(input.velocity - expected) < 1.0e-5 and input.action == .move);
+        }
+    }
+    // Down for nine seconds, each on his own side, up at ten and off at sixteen.
+    const lie_frames: []CharacterInput = asked[0 .. SlotShape.present + 1 + 20 * 60];
+    try expectEqual(@as(f32, 20), Stick.lying.seconds());
+    const sides = [_]CharacterInput.Action{ .lie_on_back, .lie_on_front, .lie_on_side, .lie_on_back };
+    for (sides, 0..) |side, character| {
+        Stick.lying.askInto(@intCast(character), chunk_frames, lie_frames);
+        for (lie_frames[SlotShape.present + 1 ..], 0..) |input, frame| {
+            const lies: bool = frame >= 60 and frame < 600;
+            const goes: bool = frame >= 960;
+            try expectEqual(if (lies) side else CharacterInput.Action.move, input.action);
+            try expectApproxEqAbs(@as(f32, if (goes) 1.4 else 0), length3(input.velocity), 1.0e-6);
         }
     }
     // The course as it is written, ten seconds in: a rounding of the time apart.

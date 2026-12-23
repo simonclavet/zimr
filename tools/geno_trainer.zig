@@ -3099,6 +3099,10 @@ const RunCourse = struct {
         .{ .stick = .dancing, .way = .alone },
         .{ .stick = .standing, .way = .from_noise },
         .{ .stick = .standing, .way = .alone },
+        .{ .stick = .turning, .way = .from_noise },
+        .{ .stick = .turning, .way = .alone },
+        .{ .stick = .lying, .way = .from_noise },
+        .{ .stick = .lying, .way = .alone },
     };
 
     /// `characters` of each player, on `thread_count` of `io`'s threads.
