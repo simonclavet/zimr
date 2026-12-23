@@ -4,17 +4,15 @@
 //!   - 28-layer 16x16 procedural block `Sampler2DArray` with biome tinting,
 //!   - Texel-snapped 1024x1024 directional sun/moon shadow map (4-tap top-level uniform PCF),
 //!   - 8-light clustered flickering campfire/match dynamic lighting with grazing bark wrap,
-//!   - 64x64x32 local voxel occupancy atlas (`512x256 r8_unorm`) with 6 unrolled top-level uniform
-//!     shadow taps so pine trunks, boulders, and cliffs cast real dancing fire shadows,
+//!   - the shadows of the nearest fire, walked block by block through a picture of the blocks around it, so that
+//!     trunks, boulders and cliffs cast shadows that dance with the flame (`fire_shadow.zig`),
 //!   - 4-corner smooth voxel AO, sky/torch RGB light, and distance fog, complete where the view ends.
 
 const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
-const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
-const floor = zm.floor;
 const lerp = zm.lerp;
 const mulMatPoint = zm.mulMatPoint;
 const sqrt = zm.sqrt;
@@ -23,35 +21,12 @@ const vec3 = zm.vec3;
 const vec4 = zm.vec4;
 const crisp_texels = @import("crisp_texels.zig");
 const distance_fog = @import("distance_fog.zig");
+const fire_shadow = @import("fire_shadow.zig");
 const shader_io = @import("chunk_opaque_fs_io.zig");
 const shader_externs = @import("chunk_opaque_fs_externs");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
-
-/// Pure branchless coordinate mapping from a 64x64x32 occupancy-box offset into the `512x256`
-/// (`8x4` Z-slice grid) `r8_unorm` occupancy atlas UV. Zero texture calls inside helpers.
-fn occAtlasUv(rel: Vec3) Vec2 {
-    const cx: f32 = clamp(floor(rel[0]), 0.0, 63.0);
-    const cy: f32 = clamp(floor(rel[1]), 0.0, 63.0);
-    const cz: f32 = clamp(floor(rel[2]), 0.0, 31.0);
-    const tile_y: f32 = floor(cz * 0.125);
-    const tile_x: f32 = cz - tile_y * 8.0;
-    const u: f32 = (tile_x * 64.0 + cx + 0.5) / 512.0;
-    const v: f32 = (tile_y * 64.0 + cy + 0.5) / 256.0;
-    return vec2(u, v);
-}
-
-/// Returns `1.0` when `rel` lies strictly inside the `64x64x32` occupancy volume, else `0.0`.
-fn occInBounds(rel: Vec3) f32 {
-    if (rel[0] < 0.0 or rel[0] >= 64.0 or
-        rel[1] < 0.0 or rel[1] >= 64.0 or
-        rel[2] < 0.0 or rel[2] >= 32.0)
-    {
-        return 0.0;
-    }
-    return 1.0;
-}
 
 pub fn shaderMain(io_in: Io) Out {
     var out: Out = undefined;
@@ -65,8 +40,8 @@ pub fn shaderMain(io_in: Io) Out {
     const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
 
     // ------------------------------------------------------------------------
-    // ALL texture samples taken unconditionally at top-level uniform control flow
-    // (1 block atlas + 4 sun/moon PCF shadow taps + 6 fire occupancy shadow taps).
+    // The samples that choose their level by themselves, taken unconditionally at top-level uniform
+    // control flow (1 block atlas + 4 sun/moon PCF shadow taps).
     // ------------------------------------------------------------------------
     // From the eye to this point, in metres.
     const eye_ray: Vec3 = vec3(
@@ -95,56 +70,6 @@ pub fn shaderMain(io_in: Io) Out {
     const sd10: f32 = io_in.sun_shadow(vec2(clamp01(su + half_t), clamp01(sv - half_t)))[0];
     const sd01: f32 = io_in.sun_shadow(vec2(clamp01(su - half_t), clamp01(sv + half_t)))[0];
     const sd11: f32 = io_in.sun_shadow(vec2(clamp01(su + half_t), clamp01(sv + half_t)))[0];
-
-    // 6-tap unrolled raymarch through the 64x64x32 occupancy atlas toward primary fire light #0.
-    const occ_origin: Vec3 = vec3(io_in.u.shadow_meta[0], io_in.u.shadow_meta[1], io_in.u.shadow_meta[2]);
-    const fire0_pos: Vec3 = vec3(io_in.u.fire_pos_rad[0][0], io_in.u.fire_pos_rad[0][1], io_in.u.fire_pos_rad[0][2]);
-    const p_start: Vec3 = vec3(
-        world_pos[0] + normal[0] * 0.14,
-        world_pos[1] + normal[1] * 0.14,
-        world_pos[2] + normal[2] * 0.14,
-    );
-    const ray_x: f32 = fire0_pos[0] - p_start[0];
-    const ray_y: f32 = fire0_pos[1] - p_start[1];
-    const ray_z: f32 = fire0_pos[2] - p_start[2];
-
-    const r0: Vec3 = vec3(
-        p_start[0] + ray_x * 0.16 - occ_origin[0],
-        p_start[1] + ray_y * 0.16 - occ_origin[1],
-        p_start[2] + ray_z * 0.16 - occ_origin[2],
-    );
-    const r1: Vec3 = vec3(
-        p_start[0] + ray_x * 0.32 - occ_origin[0],
-        p_start[1] + ray_y * 0.32 - occ_origin[1],
-        p_start[2] + ray_z * 0.32 - occ_origin[2],
-    );
-    const r2: Vec3 = vec3(
-        p_start[0] + ray_x * 0.48 - occ_origin[0],
-        p_start[1] + ray_y * 0.48 - occ_origin[1],
-        p_start[2] + ray_z * 0.48 - occ_origin[2],
-    );
-    const r3: Vec3 = vec3(
-        p_start[0] + ray_x * 0.64 - occ_origin[0],
-        p_start[1] + ray_y * 0.64 - occ_origin[1],
-        p_start[2] + ray_z * 0.64 - occ_origin[2],
-    );
-    const r4: Vec3 = vec3(
-        p_start[0] + ray_x * 0.80 - occ_origin[0],
-        p_start[1] + ray_y * 0.80 - occ_origin[1],
-        p_start[2] + ray_z * 0.80 - occ_origin[2],
-    );
-    const r5: Vec3 = vec3(
-        p_start[0] + ray_x * 0.92 - occ_origin[0],
-        p_start[1] + ray_y * 0.92 - occ_origin[1],
-        p_start[2] + ray_z * 0.92 - occ_origin[2],
-    );
-
-    const o0: f32 = io_in.fire_occ(occAtlasUv(r0))[0] * occInBounds(r0);
-    const o1: f32 = io_in.fire_occ(occAtlasUv(r1))[0] * occInBounds(r1);
-    const o2: f32 = io_in.fire_occ(occAtlasUv(r2))[0] * occInBounds(r2);
-    const o3: f32 = io_in.fire_occ(occAtlasUv(r3))[0] * occInBounds(r3);
-    const o4: f32 = io_in.fire_occ(occAtlasUv(r4))[0] * occInBounds(r4);
-    const o5: f32 = io_in.fire_occ(occAtlasUv(r5))[0] * occInBounds(r5);
 
     // ------------------------------------------------------------------------
     // Albedo & biome tinting
@@ -233,16 +158,33 @@ pub fn shaderMain(io_in: Io) Out {
     lit_b = @max(lit_b, bl_b) * ao;
 
     // ------------------------------------------------------------------------
-    // 8-Light Dynamic Flickering Campfire Lighting + Dancing Voxel Shadows!
+    // Campfires, a match, a torch in the hand: up to 8 flickering lights, and the shadows of the first.
     // ------------------------------------------------------------------------
-    const ray_dist: f32 = sqrt(ray_x * ray_x + ray_y * ray_y + ray_z * ray_z);
-    const max_occ_01: f32 = @max(o0, o1);
-    const max_occ_23: f32 = @max(o2, o3);
-    const max_occ_45: f32 = @max(o4, o5);
-    const max_occ_03: f32 = @max(max_occ_01, max_occ_23);
-    const max_occ: f32 = @max(max_occ_03, max_occ_45);
-    const occ_active: f32 = if (io_in.u.shadow_meta[3] > 0.5 and ray_dist > 0.42) 1.0 else 0.0;
-    const fire0_shadow: f32 = clamp01(1.0 - max_occ * 0.88 * occ_active);
+    // Nothing is read while no fire burns or beyond its reach. The reads give their level, so they may stand in a loop.
+    const box_corner: Vec = io_in.u.shadow_meta;
+    const fire0: Vec = io_in.u.fire_pos_rad[0];
+    const to_fire0: Vec3 = vec3(fire0[0] - world_pos[0], fire0[1] - world_pos[1], fire0[2] - world_pos[2]);
+    const fire0_m: f32 = sqrt(to_fire0[0] * to_fire0[0] + to_fire0[1] * to_fire0[1] + to_fire0[2] * to_fire0[2]);
+    var fire0_shadow: f32 = 1.0;
+    if (box_corner[3] > 0.5 and fire0_m < fire0[3]) {
+        // The way begins just before the face, in the open.
+        var walk: fire_shadow.Walk = fire_shadow.begin(
+            vec3(
+                world_pos[0] + normal[0] * 0.02 - box_corner[0],
+                world_pos[1] + normal[1] * 0.02 - box_corner[1],
+                world_pos[2] + normal[2] * 0.02 - box_corner[2],
+            ),
+            vec3(fire0[0] - box_corner[0], fire0[1] - box_corner[1], fire0[2] - box_corner[2]),
+        );
+        var solid_m: f32 = 0.0;
+        var walked: u32 = 0;
+        while (walked < fire_shadow.most_blocks and walk.goes_out_at < 1.0 and solid_m < 0.75) : (walked += 1) {
+            walk = fire_shadow.next(walk);
+            const taken: f32 = io_in.fire_occLevel(fire_shadow.pictureUv(walk.block), 0.0)[0];
+            solid_m += taken * fire_shadow.partInside(walk) * fire0_m;
+        }
+        fire0_shadow = fire_shadow.lightLeft(solid_m);
+    }
 
     var fire_r: f32 = 0.0;
     var fire_g: f32 = 0.0;

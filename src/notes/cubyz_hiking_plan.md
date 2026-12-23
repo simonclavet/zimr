@@ -399,6 +399,9 @@ sun_light_vp: Mat,     // Light-space orthographic view-projection matrix (64 B)
   - In `chunk_opaque_fs.zig` / `entity_box_fs.zig`: smooth inverse-square attenuation with windowed cutoff `w = clamp01(1 - (d/r)^2)^2`, dot-normal Lambert term (`0.22 + 0.78 * max(0, dot(N, L))` so grazing tree bark wraps softly with warm orange rim!), and on `chunk_transparent_dual_fs.zig`: warm orange specular glint across creek ripples!
 
 #### B. `64x64x32` Local Voxel Occupancy Atlas — Real Dancing Fire Shadows
+
+*(As designed for B3, and replaced on Dec 23 by B6.14: the shader walks to the fire from block to block, `shaders/fire_shadow.zig`, through a box of 32 blocks a side that `fire_occupancy.zig` paints.)*
+
 - **GPU Resource:** `512 × 256` `r8_unorm` 2D texture (`128 KiB`, NEAREST filter, `.clamp_to_edge`), packing `32` Z-slices (`64×64` each) in an `8 × 4` grid:
   `u = ((z_idx & 7) * 64 + x + 0.5) / 512.0`, `v = ((z_idx >> 3) * 64 + y + 0.5) / 256.0`.
 - **Update Trigger (Zero Wasted Work):** Snapped to integer world voxel coordinates around `fire_pos_rad[0]` (`origin = floor(fire0) - (32, 32, 10)`). Rebuilt ONLY when `origin` changes by `>= 2` blocks, when a block edits inside that `64×64×32` box, or on floating-origin rebase. Building `64×64×32 = 131,072` bytes from `ServerWorld.loaded_chunks` takes `< 0.15 ms`!
@@ -661,6 +664,22 @@ Everything known to be wrong or wanted, gathered from the Dec 23 headless audit 
   - *Approach:* every face of the ground reaches 1/64 of a pixel beyond its edges (`shaders/closed_seams.zig`), but a side not beyond its upper edge: there the dark bank of a pond stood out of the water. The skirts are drawn 32 depth steps deeper.
   - *Check:* pixels that stand alone, a frame: 9.9 → 2.1 from 55 m up and 5.2 → 2.1 in the meadow, over 12 frames each; those left on land are the tips of real things. One test through the camera's projection.
   - *Open:* between two faces of water the same holes are left, one or two a frame beside a pond. An overlap would blend the water twice there. A way: let them overlap too, and let the shader keep a pixel only for the face whose blocks contain it, worked out from the pixel and the water's plane alone, so that every pixel has one owner.
+- **B6.12 Speckled blocks on some GPUs, web only — DONE.**
+  - *Problem:* in Simon's Chrome on Windows every face was speckled with a second picture: dirt in the grass, pebbles in the bushes, water on the bark, wood rings for leaves.
+  - *Evidence:* always the picture whose number is one lower. The number reaches a pixel as a float worked out from the three corners, and some GPUs come to 6.9999995 for 7. Vulkan takes the nearest picture; `src/spv2wgsl.zig` wrote `i32(layer)` for the web, which cuts off. The Radeon used for the checks comes to exactly 7, so nobody here had seen it.
+  - *Approach:* the translator writes `i32(round(layer))`, Vulkan's rule.
+  - *Check:* the published page and the repaired one with the last digit of the number spoiled by hand for half of the pixels: the first shows Simon's picture, the second is clean. Then on Simon's RTX itself: the desktop game with the number cut off by hand is speckled there and clean on the Radeon, with the nearest picture it is clean on both. The translator's own test failed before. Of the 82 shaders of the other examples none changed.
+- **B6.13 Dark ground on the borders between chunks — DONE.**
+  - *Problem:* black fields in the snow, up to 32 blocks wide; wrong light on cliffs and undersides along the chunks' borders. Found by Bob3 with a reference solver.
+  - *Evidence:* a face on a chunk's wall took its light from the open blocks beside it in its own chunk. On flat ground there are none, and the face went black as soon as the chunk above it was loaded. And in a neighbour the sun began at that neighbour's own top, whatever stood above it.
+  - *Approach:* the mesher first works out the light just beyond the six walls (`ChunkLightGrid.beyond_walls`), from the neighbours, the four chunks above them, and where none is loaded from the terrain's own height. That light then spreads into the chunk.
+  - *Check:* faces off by 4 or more of 15 steps against a solver without borders, in the order in which the game loads: 2,976 of 132,843 → 65 at the start, 860 of 115,671 → 10 on the snow field. One solve takes 0.16 ms (0.30 before). Three tests, eight faults put in by hand, all caught.
+- **B6.14 The campfire: shadows that find the trunks, and no stop at the first fire — DONE.**
+  - *Problem:* no tree and no rock cast the fire's shadow. And the desktop game stopped at the first fire anyone lit west of x = 31, which is where everyone starts; the web build does not check for overflow and went on.
+  - *Evidence:* the box of blocks around the fire stayed empty: it asked for the chunks by their number, and the world knows them by the place of their first block. Filled, six samples up to two metres apart would still have stepped over trunks. The stop: the box's corner began as a sentinel, the largest whole number, from which the first fire's place was subtracted.
+  - *Approach:* a pixel walks to the fire from block to block (`shaders/fire_shadow.zig`) and adds up the metres of solid block, leaves counting three eighths. The box is 32 blocks a side around the fire, painted by `fire_occupancy.zig` in 0.07 ms when the fire or the ground changes. Without a fire, and beyond its reach, nothing is read.
+  - *Check:* five tests, one of them the walk against 8,000 small steps on 600 ways; a fire by night at the start and in the woods, headless and in the browser, 0 validation errors. Frame time by the fire on the Radeon: no difference found (3.7 ms before, 3.6 after, runs 0.5 apart).
+  - *Open:* the water, the animals and the things in the hand take the fire's light without its shadows, and only the nearest fire casts any.
 
 ### Milestone B7 — Smoothness (P1)
 
@@ -674,6 +693,7 @@ Everything known to be wrong or wanted, gathered from the Dec 23 headless audit 
   - *Problem:* hitches when chunks land.
   - *Evidence:* each landing chunk remeshes up to 6 neighbours synchronously with no time budget (`cubyz.zig:1795-1807`).
   - *Approach:* a deduplicating queue — player edits first, then nearest to the eye — drained under a ~2 ms/frame budget; workers later where the platform has threads.
+  - *With it:* a block dug or placed remeshes a neighbour only within 4 blocks of its wall, so a shaft dug into a cave, or a new roof, leaves the chunk below with its old light. The queue can afford to ask for every chunk the light reaches.
   - *Check:* unit tests of ordering and dedup; frame-time p99 over the `fly` script drops.
   - *Source:* audit #6; CrossCraft.
 - **B7.3 Per-direction face ranges.** Faces are already emitted direction-major (`meshing.zig:1509`); store 6 `(offset, count)` per chunk and let the indirect builder skip directions facing away from the eye. *Check:* `drawn_faces` drops by roughly a third in headless, frames pixel-identical. *Source:* CrossCraft.
@@ -736,6 +756,7 @@ Everything known to be wrong or wanted, gathered from the Dec 23 headless audit 
 
 - **Dec 23** — **B6.9, B6.10 and B8.6: the phone** (Charlie3). Simon: "Do we have phone controls?" cubyz had none; it has them now. His phone then lost the GPU two seconds into the world, at first with nothing to show which part did it, so a page was made that adds the parts one by one and prints a table: the draw list made by the GPU, alone. *Thumbs, what trying them out changed:* a branch is two degrees thick at three metres and a thumb turns the view by a third of a degree a pixel, so TAKE also takes what fits in a hand and lies within 10 cm of the line of sight (`pickForThumb`), never from behind a wall, and a blow still needs the crosshair; upright, the view opens to both sides (`verticalFov`), since 75 degrees up would be 39 across. *In the engine, with the leader's OK:* a finger that lands and lifts between two frames is seen by one frame (`src/runtime.zig`), and the browser's text field covers the first row of a window without a title bar (`src/ui.zig`). *Checked:* 18 tests more in `test-cubyz`; in the browser with simulated fingers at 411x798 and 844x390; headless with one finger, 0 validation errors; with the adapter's name changed to Qualcomm's, no indirect draw in 25,000 draws and the same picture.
 - **Dec 23** — **B6.4 and B6.11: the distance is calm** (Charlie3). Simon's word: "Continue". *How it was judged:* two frames of a walk differ anyway, so the difference between them says nothing; the same frames drawn at 5120x2880 and averaged do, being what the picture should have been. A build with one flat colour a block then showed how much of the rest comes from the edges of the blocks: about half, and only smoothing the edges themselves would take that away (not planned; 4 samples a pixel cost a phone much). *Tried:* 1, 4 and 8 samples along the slant: with 1 the grass ten metres ahead kept half of its detail, with 4 four fifths, and 8 looked like 4. *Found on the way:* the dots and the boiling seams, hidden until then in the sparkle.
+- **Dec 23** — **B6.12, B6.13 and B6.14: every GPU gets the right picture, and light goes where it should** (Charlie3). The site went out at 15:00 with cubyz in it, and half an hour later Simon's photo showed speckles that no check here could have found: they all ran on one GPU, which happens to round the way the translator had assumed. *Learned:* what a GPU only promises to a few digits must be spoiled by hand in a check, not trusted to the GPU at hand. Bob3 had handed over two faults of the light with its own solver to measure them by; repairing the second one led to the stop at the first fire, for no check had ever lit one.
 
 ---
 

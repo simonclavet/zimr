@@ -41,6 +41,7 @@ pub const chat_log = @import("chat_log.zig");
 pub const touch_controls = @import("touch_controls.zig");
 pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
+pub const fire_occupancy = @import("fire_occupancy.zig");
 pub const texture_levels = @import("texture_levels.zig");
 const closed_seams = @import("shaders/closed_seams.zig");
 const crisp_texels = @import("shaders/crisp_texels.zig");
@@ -4922,6 +4923,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(touch_controls);
     refAllDecls(chat_log);
     refAllDecls(texture_levels);
+    refAllDecls(fire_occupancy);
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
 }
