@@ -564,6 +564,20 @@ THE WHOLE
   on, 720 rounds, this alone changed. THE BAR, set before it: alone he takes up 0.55 of the speed asked or more, and
   walks at 0.4 m/s or less where a stand is asked, and falls no more often than one judgement scatters. Then the
   night's second run takes it; its first, where whoever strays half a metre is put back, stays as it was measured.
+  THE RESULT (21:44): UNDER THE BAR, not taken. After 720 rounds, a fall every so many seconds, his place weighing once
+  and four times as much:
+
+                        alone                       from noise             following
+                        gentle   course   running   gentle  wild  course   gentle  wild  course
+    once (n26)          620      128      374       353     24    41       19      11    23
+    four times (n28)    72       43       57        62      12    24       16      7     19
+
+  Behind motion matching he is nearer his place (45 to 65 cm where he was 68 to 124), a little farther off its poses,
+  and he falls more, in all nine; how he stands was not read. The term is a distance squared: a metre off weighs a
+  hundred times what 10 cm does, so four times as much is mostly four times as much for whoever is far, and he runs
+  after his place at the cost of his feet. And a window is 0.2 s: what his place costs him there answers for a change
+  of speed at a tenth of a second times twice the distance, 0.06 a m/s at 30 cm; his hips' speed, off by 0.5 m/s and
+  squared, would answer at 1. That term is tomorrow's to write, not a heavier place.
 
 4.14 THE NIGHT'S FIRST RUN, AS IT WILL RUN (Dec 22, 21:45 to 22:13; `n27_from_nothing`). Its trainer has changed since
   17:55, where that run was measured: the repair of 4.12, and what 4.11 left switched off. From nothing again, the
@@ -660,9 +674,10 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
     20:25   the repair of 4.12, from the same policy: it passes, at 20:57
     20:58   the gates, then THE SITE BUILT AND PUBLISHED (Simon, 17:47: "Take the time to merge and push and publish
             when stabilised")
-    21:20   4.13's trial, his place weighing four times as much, to its round 720
-    21:45   the night's first run with the repaired trainer, from nothing, to its first judgement (round 720)
-    22:10   the night's folder, and the evening as above
+    21:11   4.13's trial, his place weighing four times as much, to its round 720: under its bar, at 21:44
+    21:32   long stands (4.15) written, tested, built; 21:44: their trial, to its round 720 at about 22:12
+    22:16   the night's first run with that trainer, from nothing (4.14)
+    22:35   what is measured by then goes in; the night's folder, the dry run, the report
 
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in
