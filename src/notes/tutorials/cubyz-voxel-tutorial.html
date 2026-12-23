@@ -87,7 +87,7 @@
   <ol>
   <li><a href="#outfirst-horizons">5-LOD Natural Horizons &amp; Greedy 8-Byte Meshing</a></li>
   <li><a href="#outfirst-campfire">Physics-First Freeform Campfires, 20-Minute Clock &amp; Zero-Bar Vitals</a></li>
-  <li><a href="#outfirst-lighting">8-Light GPU Firelight, 64&times;64&times;32 Fire Shadows &amp; Sun/Moon Shadow Map</a></li>
+  <li><a href="#outfirst-lighting">8-Light GPU Firelight, the Campfire's Shadows &amp; Sun/Moon Shadow Map</a></li>
   <li><a href="#outfirst-trapping-audio">Passive Trapping, Ecological Depletion &amp; Procedural Wilderness Soundscape</a></li>
   <li><a href="#outfirst-p2p">16-Player</a></li>
   </ol></li>
@@ -5953,8 +5953,8 @@ pub const GpuFaceArena = struct {
     const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
 
     // ------------------------------------------------------------------------
-    // ALL texture samples taken unconditionally at top-level uniform control flow
-    // (1 block atlas + 4 sun/moon PCF shadow taps + 6 fire occupancy shadow taps).
+    // The samples that choose their level by themselves, taken unconditionally at top-level uniform
+    // control flow (1 block atlas + 4 sun/moon PCF shadow taps).
     // ------------------------------------------------------------------------
     // From the eye to this point, in metres.
     const eye_ray: Vec3 = vec3(
@@ -5983,56 +5983,6 @@ pub const GpuFaceArena = struct {
     const sd10: f32 = io_in.sun_shadow(vec2(clamp01(su + half_t), clamp01(sv - half_t)))[0];
     const sd01: f32 = io_in.sun_shadow(vec2(clamp01(su - half_t), clamp01(sv + half_t)))[0];
     const sd11: f32 = io_in.sun_shadow(vec2(clamp01(su + half_t), clamp01(sv + half_t)))[0];
-
-    // 6-tap unrolled raymarch through the 64x64x32 occupancy atlas toward primary fire light #0.
-    const occ_origin: Vec3 = vec3(io_in.u.shadow_meta[0], io_in.u.shadow_meta[1], io_in.u.shadow_meta[2]);
-    const fire0_pos: Vec3 = vec3(io_in.u.fire_pos_rad[0][0], io_in.u.fire_pos_rad[0][1], io_in.u.fire_pos_rad[0][2]);
-    const p_start: Vec3 = vec3(
-        world_pos[0] + normal[0] * 0.14,
-        world_pos[1] + normal[1] * 0.14,
-        world_pos[2] + normal[2] * 0.14,
-    );
-    const ray_x: f32 = fire0_pos[0] - p_start[0];
-    const ray_y: f32 = fire0_pos[1] - p_start[1];
-    const ray_z: f32 = fire0_pos[2] - p_start[2];
-
-    const r0: Vec3 = vec3(
-        p_start[0] + ray_x * 0.16 - occ_origin[0],
-        p_start[1] + ray_y * 0.16 - occ_origin[1],
-        p_start[2] + ray_z * 0.16 - occ_origin[2],
-    );
-    const r1: Vec3 = vec3(
-        p_start[0] + ray_x * 0.32 - occ_origin[0],
-        p_start[1] + ray_y * 0.32 - occ_origin[1],
-        p_start[2] + ray_z * 0.32 - occ_origin[2],
-    );
-    const r2: Vec3 = vec3(
-        p_start[0] + ray_x * 0.48 - occ_origin[0],
-        p_start[1] + ray_y * 0.48 - occ_origin[1],
-        p_start[2] + ray_z * 0.48 - occ_origin[2],
-    );
-    const r3: Vec3 = vec3(
-        p_start[0] + ray_x * 0.64 - occ_origin[0],
-        p_start[1] + ray_y * 0.64 - occ_origin[1],
-        p_start[2] + ray_z * 0.64 - occ_origin[2],
-    );
-    const r4: Vec3 = vec3(
-        p_start[0] + ray_x * 0.80 - occ_origin[0],
-        p_start[1] + ray_y * 0.80 - occ_origin[1],
-        p_start[2] + ray_z * 0.80 - occ_origin[2],
-    );
-    const r5: Vec3 = vec3(
-        p_start[0] + ray_x * 0.92 - occ_origin[0],
-        p_start[1] + ray_y * 0.92 - occ_origin[1],
-        p_start[2] + ray_z * 0.92 - occ_origin[2],
-    );
-
-    const o0: f32 = io_in.fire_occ(occAtlasUv(r0))[0] * occInBounds(r0);
-    const o1: f32 = io_in.fire_occ(occAtlasUv(r1))[0] * occInBounds(r1);
-    const o2: f32 = io_in.fire_occ(occAtlasUv(r2))[0] * occInBounds(r2);
-    const o3: f32 = io_in.fire_occ(occAtlasUv(r3))[0] * occInBounds(r3);
-    const o4: f32 = io_in.fire_occ(occAtlasUv(r4))[0] * occInBounds(r4);
-    const o5: f32 = io_in.fire_occ(occAtlasUv(r5))[0] * occInBounds(r5);
 
     // ------------------------------------------------------------------------
     // Albedo &amp; biome tinting
@@ -6121,16 +6071,33 @@ pub const GpuFaceArena = struct {
     lit_b = @max(lit_b, bl_b) * ao;
 
     // ------------------------------------------------------------------------
-    // 8-Light Dynamic Flickering Campfire Lighting + Dancing Voxel Shadows!
+    // Campfires, a match, a torch in the hand: up to 8 flickering lights, and the shadows of the first.
     // ------------------------------------------------------------------------
-    const ray_dist: f32 = sqrt(ray_x * ray_x + ray_y * ray_y + ray_z * ray_z);
-    const max_occ_01: f32 = @max(o0, o1);
-    const max_occ_23: f32 = @max(o2, o3);
-    const max_occ_45: f32 = @max(o4, o5);
-    const max_occ_03: f32 = @max(max_occ_01, max_occ_23);
-    const max_occ: f32 = @max(max_occ_03, max_occ_45);
-    const occ_active: f32 = if (io_in.u.shadow_meta[3] &gt; 0.5 and ray_dist &gt; 0.42) 1.0 else 0.0;
-    const fire0_shadow: f32 = clamp01(1.0 - max_occ * 0.88 * occ_active);
+    // Nothing is read while no fire burns or beyond its reach. The reads give their level, so they may stand in a loop.
+    const box_corner: Vec = io_in.u.shadow_meta;
+    const fire0: Vec = io_in.u.fire_pos_rad[0];
+    const to_fire0: Vec3 = vec3(fire0[0] - world_pos[0], fire0[1] - world_pos[1], fire0[2] - world_pos[2]);
+    const fire0_m: f32 = sqrt(to_fire0[0] * to_fire0[0] + to_fire0[1] * to_fire0[1] + to_fire0[2] * to_fire0[2]);
+    var fire0_shadow: f32 = 1.0;
+    if (box_corner[3] &gt; 0.5 and fire0_m &lt; fire0[3]) {
+        // The way begins just before the face, in the open.
+        var walk: fire_shadow.Walk = fire_shadow.begin(
+            vec3(
+                world_pos[0] + normal[0] * 0.02 - box_corner[0],
+                world_pos[1] + normal[1] * 0.02 - box_corner[1],
+                world_pos[2] + normal[2] * 0.02 - box_corner[2],
+            ),
+            vec3(fire0[0] - box_corner[0], fire0[1] - box_corner[1], fire0[2] - box_corner[2]),
+        );
+        var solid_m: f32 = 0.0;
+        var walked: u32 = 0;
+        while (walked &lt; fire_shadow.most_blocks and walk.goes_out_at &lt; 1.0 and solid_m &lt; 0.75) : (walked += 1) {
+            walk = fire_shadow.next(walk);
+            const taken: f32 = io_in.fire_occLevel(fire_shadow.pictureUv(walk.block), 0.0)[0];
+            solid_m += taken * fire_shadow.partInside(walk) * fire0_m;
+        }
+        fire0_shadow = fire_shadow.lightLeft(solid_m);
+    }
 
     var fire_r: f32 = 0.0;
     var fire_g: f32 = 0.0;
@@ -10064,7 +10031,7 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
   <rect x="448" y="18" width="184" height="86" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.8"/>
   <text x="540" y="40" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">Fire &amp; Sun Shadows</text>
   <text x="540" y="58" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">8-light fire UBO</text>
-  <text x="540" y="74" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">64&times;64&times;32 voxel atlas</text>
+  <text x="540" y="74" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">A walk to the fire, block by block</text>
   <text x="540" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">1024&sup2; texel-snapped PCF</text>
 
   <line x1="632" y1="61" x2="658" y2="61" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#ot-arr)"/>
@@ -10251,55 +10218,37 @@ pub const PlayerVitals = struct {
 };</code></pre>
 </details>
 
-<h3 id="outfirst-lighting">9.3 8-Light GPU Firelight, 64&times;64&times;32 Fire Shadows &amp; Sun/Moon Shadow Map</h3>
+<h3 id="outfirst-lighting">9.3 8-Light GPU Firelight, the Campfire's Shadows &amp; Sun/Moon Shadow Map</h3>
 
-<p>A real wilderness campfire has to own the night. Each frame, <code>clusterFireLights</code> groups nearby active <code>FireElement</code>s into up to 8 warm, organically flickering point lights uploaded into a shared firelight uniform buffer bound across every terrain, water, and 3D entity fragment shader. To make tree trunks, boulders, and shelters cast dancing fire shadows without blowing up WebGPU texture budgets, <code>FireOccupancyAtlas</code> packs a <code>64 &times; 64 &times; 32</code> local voxel occupancy volume around the player into a single <code>512 &times; 256 r8_unorm</code> 2D atlas sampled by an unrolled 6-tap shadow march per firelight. Overhead, a <code>1024 &times; 1024 rgba16_float</code> orthographic shadow map &mdash; texel-snapped in light space to eliminate shimmer &mdash; adds 4-tap PCF sun and moonlight shadows beneath a starry Milky Way sky dome. The map reaches 48 m to each side of the eye. Its shadows fade out over the last 15 % of that in a rounded shape, so the map's square never shows on the ground.</p>
+<p>A real wilderness campfire has to own the night. Each frame, <code>clusterFireLights</code> groups nearby active <code>FireElement</code>s into up to 8 warm, organically flickering point lights uploaded into a shared firelight uniform buffer bound across every terrain, water, and 3D entity fragment shader. Tree trunks, boulders and walls cast the shadows of the nearest fire. <code>fire_occupancy.paint</code> keeps a picture of the <code>32 &times; 32 &times; 32</code> blocks around it, one texel a block, the layers side by side in a <code>256 &times; 128 r8_unorm</code> texture: how much of the light a metre of that block takes. A fragment within the fire's reach walks from its own place to the fire, from block to block (<code>shaders/fire_shadow.zig</code>), and adds up what lies on the way. It leaves no block out, so no light leaks through a wall; leaves let a little of it through; and where the way only cuts a corner, the edge of the shadow is soft. By day, and beyond the fire's reach, nothing is read. Overhead, a <code>1024 &times; 1024 rgba16_float</code> orthographic shadow map &mdash; texel-snapped in light space to eliminate shimmer &mdash; adds 4-tap PCF sun and moonlight shadows beneath a starry Milky Way sky dome. The map reaches 48 m to each side of the eye. Its shadows fade out over the last 15 % of that in a rounded shape, so the map's square never shows on the ground.</p>
 
 <details class="src-fold" data-src="examples/cubyz/renderer.zig" data-decl="pub const FireOccupancyAtlas =">
-  <summary><code>FireOccupancyAtlas</code> &mdash; 64&times;64&times;32 local voxel occupancy grid packed into a 512&times;256 r8_unorm atlas for dancing fire shadows</summary>
-  <pre><code class="zig">/// `512x256 .r8_unorm` 2D texture packing a `64x64x32` integer voxel occupancy volume (`8x4` Z-slices
-/// of `64x64` texels) around the primary campfire so tree trunks, boulders, and cliffs cast real
-/// flickering shadows without light leaking through hillsides.
+  <summary><code>FireOccupancyAtlas</code> &mdash; the blocks around the nearest fire as a 256&times;128 picture, painted again when the fire or the ground changes</summary>
+  <pre><code class="zig">/// The picture of the blocks around the nearest fire (`fire_occupancy.zig`), on the GPU: `chunk_opaque_fs` reads the
+/// fire's shadows from it.
 pub const FireOccupancyAtlas = struct {
-    pub const grid_xy: i32 = 64;
-    pub const grid_z: i32 = 32;
-    pub const tex_width: u32 = 512;
-    pub const tex_height: u32 = 256;
-    pub const byte_count: usize = @as(usize, tex_width) * @as(usize, tex_height);
-
     allocator: Allocator,
     wgpu_tex: z.WgpuTexture,
-    staging: []u8,
-    /// The box's lowest corner. It means nothing until `has_data`.
+    staging: *fire_occupancy.Picture,
+    /// The lowest corner of the box the picture shows. It means nothing until `has_data`.
     world_origin: [3]i32 = .{ 0, 0, 0 },
     last_mesh_revision: u64 = 0,
     has_data: bool = false,
 
-    /// Map integer `(x, y, z)` in `[0..64) x [0..64) x [0..32)` to flat byte offset in `staging`.
-    /// Matches `chunk_opaque_fs.occAtlasUv` identically (`8x4` tile grid).
-    pub fn pixelIndex(x: usize, y: usize, z_idx: usize) usize {
-        const tile_x: usize = z_idx &amp; 7;
-        const tile_y: usize = z_idx &gt;&gt; 3;
-        const px: usize = tile_x * 64 + x;
-        const py: usize = tile_y * 64 + y;
-        return py * @as(usize, tex_width) + px;
-    }
-
-    /// Allocate the `.r8_unorm` texture, NEAREST clamp sampler, and zero-primed 128 KiB buffer.
-    /// Priming all zeroes during `init` ensures Vulkan validation sees a defined texture layout
-    /// even on frames with zero active campfires.
+    /// Makes the texture, one byte a texel, read without any smoothing. It is cleared at once, so that the validation
+    /// layer sees a defined texture while no fire burns.
     pub fn init(
         allocator: Allocator,
         device: z.wgpu.DeviceHandle,
         queue: z.wgpu.QueueHandle,
     ) Allocator.Error!FireOccupancyAtlas {
-        const staging: []u8 = try allocator.alloc(u8, byte_count);
-        errdefer allocator.free(staging);
+        const staging: *fire_occupancy.Picture = try allocator.create(fire_occupancy.Picture);
+        errdefer allocator.destroy(staging);
         @memset(staging, 0);
 
         const tex: z.wgpu.TextureHandle = z.wgpu.createTexture(device, .{
-            .width = tex_width,
-            .height = tex_height,
+            .width = fire_occupancy.picture_width,
+            .height = fire_occupancy.picture_height,
             .format = .r8_unorm,
             .usage = .{ .texture_binding = true, .copy_dst = true },
             .label = "cubyz_fire_occ_atlas",
@@ -10311,19 +10260,19 @@ pub const FireOccupancyAtlas = struct {
             .address_mode = .clamp_to_edge,
             .mipmap_filter_linear = false,
         });
-        z.wgpu.queueWriteTexture(queue, tex, tex_width, tex_height, tex_width, staging);
-
-        return .{
+        const result: FireOccupancyAtlas = .{
             .allocator = allocator,
             .wgpu_tex = .{
                 .handle = tex,
                 .view = view,
                 .sampler = sampler,
-                .width = tex_width,
-                .height = tex_height,
+                .width = fire_occupancy.picture_width,
+                .height = fire_occupancy.picture_height,
             },
             .staging = staging,
         };
+        result.upload(queue);
+        return result;
     }
 
     pub fn deinit(self: *FireOccupancyAtlas) void {
@@ -10339,103 +10288,40 @@ pub const FireOccupancyAtlas = struct {
             z.wgpu.destroyTexture(self.wgpu_tex.handle);
             self.wgpu_tex.handle = .invalid;
         }
-        self.allocator.free(self.staging);
+        self.allocator.destroy(self.staging);
     }
 
-    /// Rebuild and upload the 128 KiB occupancy atlas ONLY when the primary campfire anchor shifts
-    /// by `&gt;= 2` blocks or a terrain edit bumped `mesh_revision`. Reads loaded LOD-0 chunks directly
-    /// (at most 18 hash lookups total, `&lt; 0.08 ms`).
+    fn upload(self: *const FireOccupancyAtlas, queue: z.wgpu.QueueHandle) void {
+        z.wgpu.queueWriteTexture(
+            queue,
+            self.wgpu_tex.handle,
+            fire_occupancy.picture_width,
+            fire_occupancy.picture_height,
+            fire_occupancy.picture_width,
+            self.staging,
+        );
+    }
+
+    /// Paints the picture again when the fire in block `fire_block` has moved off the box's middle, or the ground has
+    /// changed since: `mesh_revision` counts the changes.
     pub fn updateIfNeeded(
         self: *FireOccupancyAtlas,
         queue: z.wgpu.QueueHandle,
         world: *const world_sim.ServerWorld,
-        fire_world_pos: [3]i32,
+        fire_block: [3]i32,
         mesh_revision: u64,
     ) void {
-        const desired: [3]i32 = .{
-            fire_world_pos[0] - 32,
-            fire_world_pos[1] - 32,
-            fire_world_pos[2] - 10,
-        };
-        const moved: bool = !self.has_data or
-            @abs(desired[0] - self.world_origin[0]) &gt; 1 or
-            @abs(desired[1] - self.world_origin[1]) &gt; 1 or
-            @abs(desired[2] - self.world_origin[2]) &gt; 1;
-        if (!moved and mesh_revision == self.last_mesh_revision) {
+        const is_current: bool = self.has_data and
+            mesh_revision == self.last_mesh_revision and
+            fire_occupancy.holdsReachOf(self.world_origin, fire_block);
+        if (is_current) {
             return;
         }
-
-        self.world_origin = desired;
+        self.world_origin = fire_occupancy.cornerFor(fire_block);
         self.last_mesh_revision = mesh_revision;
         self.has_data = true;
-        @memset(self.staging, 0);
-
-        const min_x: i32 = desired[0];
-        const min_y: i32 = desired[1];
-        const min_z: i32 = desired[2];
-        const max_x: i32 = min_x + grid_xy - 1;
-        const max_y: i32 = min_y + grid_xy - 1;
-        const max_z: i32 = min_z + grid_z - 1;
-
-        const cx0: i32 = @divFloor(min_x, voxel.chunk_size);
-        const cy0: i32 = @divFloor(min_y, voxel.chunk_size);
-        const cz0: i32 = @divFloor(min_z, voxel.chunk_size);
-        const cx1: i32 = @divFloor(max_x, voxel.chunk_size);
-        const cy1: i32 = @divFloor(max_y, voxel.chunk_size);
-        const cz1: i32 = @divFloor(max_z, voxel.chunk_size);
-
-        var cz: i32 = cz0;
-        while (cz &lt;= cz1) : (cz += 1) {
-            const chunk_base_z: i32 = cz * voxel.chunk_size;
-            const wz_lo: i32 = @max(min_z, chunk_base_z);
-            const wz_hi: i32 = @min(max_z, chunk_base_z + voxel.chunk_size - 1);
-            var cy: i32 = cy0;
-            while (cy &lt;= cy1) : (cy += 1) {
-                const chunk_base_y: i32 = cy * voxel.chunk_size;
-                const wy_lo: i32 = @max(min_y, chunk_base_y);
-                const wy_hi: i32 = @min(max_y, chunk_base_y + voxel.chunk_size - 1);
-                var cx: i32 = cx0;
-                while (cx &lt;= cx1) : (cx += 1) {
-                    const chunk: *const voxel.Chunk = world.loaded_chunks.get(.{
-                        .world_x = cx,
-                        .world_y = cy,
-                        .world_z = cz,
-                        .voxel_size = 1,
-                    }) orelse continue;
-                    const chunk_base_x: i32 = cx * voxel.chunk_size;
-                    const wx_lo: i32 = @max(min_x, chunk_base_x);
-                    const wx_hi: i32 = @min(max_x, chunk_base_x + voxel.chunk_size - 1);
-
-                    var wz: i32 = wz_lo;
-                    while (wz &lt;= wz_hi) : (wz += 1) {
-                        const lz: u5 = @intCast(wz - chunk_base_z);
-                        const gz: usize = @intCast(wz - min_z);
-                        var wy: i32 = wy_lo;
-                        while (wy &lt;= wy_hi) : (wy += 1) {
-                            const ly: u5 = @intCast(wy - chunk_base_y);
-                            const gy: usize = @intCast(wy - min_y);
-                            var wx: i32 = wx_lo;
-                            while (wx &lt;= wx_hi) : (wx += 1) {
-                                const lx: u5 = @intCast(wx - chunk_base_x);
-                                const blk: voxel.Block = chunk.getBlock(lx, ly, lz);
-                                if (blk.typ == 0) {
-                                    continue;
-                                }
-                                const spec: voxel.BlockSpec = world.block_registry.blockSpec(blk.typ);
-                                if (!spec.collides or spec.is_fluid) {
-                                    continue;
-                                }
-                                const occ_val: u8 = if (spec.transparent) 105 else 255;
-                                const gx: usize = @intCast(wx - min_x);
-                                self.staging[pixelIndex(gx, gy, gz)] = occ_val;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        z.wgpu.queueWriteTexture(queue, self.wgpu_tex.handle, tex_width, tex_height, tex_width, self.staging);
+        fire_occupancy.paint(self.staging, world, self.world_origin);
+        self.upload(queue);
     }
 };</code></pre>
 </details>
@@ -10957,7 +10843,7 @@ pub const P2pReassembler = struct {
 <tr><td><code>sun_shadow_extent_m</code></td><td>World span of the texel-snapped orthographic directional shadow frustum (<code>96 m / 1024 = 0.09375 m</code>).</td></tr>
 <tr><td><code>sun_shadow_depth_m</code></td><td>Depth span of the directional shadow frustum along the light ray.</td></tr>
 <tr><td><code>computeTexelSnappedLightVp</code></td><td>Compute a texel-snapped orthographic light-space view-projection matrix centered on <code>eye_pos</code> along unit <code>raw_light_dir</code> (pointing from scene toward sun or moon).</td></tr>
-<tr><td><code>FireOccupancyAtlas</code></td><td><code>512x256 .r8_unorm</code> 2D texture packing a <code>64x64x32</code> integer voxel occupancy volume (<code>8x4</code> Z-slices of <code>64x64</code> texels) around the primary campfire so tree trunks, boulders, and cliffs cast real flickering shadows without light leaking through hillsides.</td></tr>
+<tr><td><code>FireOccupancyAtlas</code></td><td>The picture of the blocks around the nearest fire (<code>fire_occupancy.zig</code>), on the GPU: <code>chunk_opaque_fs</code> reads the fire's shadows from it.</td></tr>
 <tr><td><code>WorldRenderer</code></td><td>Top-level zero-global 3D voxel world renderer owned by <code>ClientApp.AppState</code> (<code>cubyz.zig</code>).</td></tr>
 </table>
 
@@ -11129,6 +11015,7 @@ pub const P2pReassembler = struct {
 <tr><td><code>touch_controls</code></td><td>—</td></tr>
 <tr><td><code>wilderness_audio</code></td><td>—</td></tr>
 <tr><td><code>cubyz_compute</code></td><td>—</td></tr>
+<tr><td><code>fire_occupancy</code></td><td>—</td></tr>
 <tr><td><code>texture_levels</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Launch parameters for a <code>ServerSession</code> (populated either from CLI flags via <code>parseServerArgs</code> or from a world selection card in <code>ClientApp.launchSelectedWorld</code>).</td></tr>
 <tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting recipe registries.</td></tr>

@@ -17,7 +17,8 @@ pub const Outputs = struct {
     out_color: Vec,
 };
 
-/// Group 1: procedural block texture array, directional sun/moon shadow map, and 64x64x32 fire occupancy atlas.
+/// Group 1: procedural block texture array, directional sun/moon shadow map, and the picture of the blocks around the
+/// nearest fire.
 pub const Samplers = struct {
     block_atlas: shader.Sampler2DArray(.albedo, .{}),
     sun_shadow: shader.Sampler2D(.albedo, .{}),
@@ -45,7 +46,7 @@ pub const Ubo = struct {
     fire_pos_rad: [8]Vec,
     /// 8 dynamic campfire/match colors: rgb = warm fire radiance color, w = flickering intensity.
     fire_col_int: [8]Vec,
-    /// xyz = floating-origin-local integer corner of 64x64x32 fire occupancy box, w = enabled (0 or 1).
+    /// xyz = floating-origin-local lowest corner of the box of blocks around fire 0, w = its shadows are on (0 or 1).
     shadow_meta: Vec,
     /// x = sun_shadow_enabled (0/1), y = texel_size (1/1024), z = base_bias, w = moon_active (0/1).
     sun_shadow_params: Vec,
