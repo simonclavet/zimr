@@ -25,7 +25,7 @@
 //! Run folders are files by path, which a page does not have: in a web build the list is left out. What a page shows
 //! instead - and the native lab, while no run is shown (its panel's first button takes the run shown away) - is the
 //! night's DynaFlow+ policy (robotgpu_plan.md 4.9): its player's file in the page's own asset table
-//! (`geno_policy_one`, `robot_dynaflow_trainer.Player`), and Geno DOES AS HE IS TOLD.
+//! (`geno_policy_input`, `robot_dynaflow_trainer.Player`), and Geno DOES AS HE IS TOLD.
 //!
 //! ONE CHARACTER, ONE INPUT, AND WHO MOVES HIM (robotgpu_plan.md v10's 4.9). He is asked one thing whatever moves him
 //! (`CharacterInput`): to go where W A S D, a controller's left stick or a thumb on the glass sends him, and, while
@@ -36,8 +36,8 @@
 //!                                  second, and where it strays or has got up, he begins again from the body
 //!     the policy                   no captures: from noise, told what he is asked and nothing else (`ChunkMode.steer`)
 //!
-//! What he is asked reaches a policy as it is, where it reads the input (v10's 4.5) - every action, and which way to
-//! face; the sixteenth night's reads orders (v9's 4.11), which say where to go, to stand or to dance.
+//! What he is asked reaches a policy as it is, where it reads the input (v10's 4.5), as the page's does - every action,
+//! and which way to face; the sixteenth night's reads orders (v9's 4.11), which say where to go, to stand or to dance.
 //!
 //! In physics he can be pulled, pushed and thrown to the floor, and he gets up and goes on.
 //!
@@ -122,8 +122,10 @@ const log = std.log.scoped(.lab);
 const dance_zclip = @import("assets").geno_dance.bytes();
 /// The night's DynaFlow+ control as a page plays it (robotgpu_plan.md 4.9, the asset table's `geno_policy_control`).
 const geno_policy_control: []const u8 = @import("assets").geno_policy_control.bytes();
-/// The sixteenth night's policy, told what to do, as a page plays it (the asset table's `geno_policy_one`).
-const geno_policy_one: []const u8 = @import("assets").geno_policy_one.bytes();
+/// The policy that is told what he is asked, as a page plays it (the asset table's `geno_policy_input`), and what the
+/// panel calls it: the seventeenth night's, round 12,960.
+const geno_policy_input: []const u8 = @import("assets").geno_policy_input.bytes();
+const input_policy_label: []const u8 = "N17";
 /// WHAT MOTION MATCHING PLAYS (`Matched`): four captures of LAFAN1, baked - a walk, a run, a visit to the floor and ten
 /// seconds of a dance - the first three whole, each number the capture's own.
 const motion_files = [_]matched_character.TakeFile{
@@ -818,7 +820,7 @@ const Thumb = struct {
 };
 
 /// WHICH OF THE NIGHTS' POLICIES PLAYS (robotgpu_plan.md 4.9's P2), the first two from their players' files in the
-/// asset table: the one policy (the sixteenth night's, 4.11), which does as it is told; the fifteenth night's control
+/// asset table: the one policy (`geno_policy_input`), which does as it is asked; the fifteenth night's control
 /// (N15-1), which tracks the dance and plays free, and was never told or shoved in training; or, in the native lab, the
 /// policy of a run of the list (`steerRunPolicy`).
 const PolicyChoice = enum {
@@ -829,7 +831,7 @@ const PolicyChoice = enum {
     /// Its file in the asset table; null for a run's, which a folder holds.
     fn fileBytes(choice: PolicyChoice) ?[]const u8 {
         return switch (choice) {
-            .one => geno_policy_one,
+            .one => geno_policy_input,
             .control => geno_policy_control,
             .run => null,
         };
@@ -1996,7 +1998,7 @@ fn playerOf(s: *const State) *const dynaflow_trainer.Player {
 /// What the panel calls the policy that plays.
 fn policyLabel(s: *const State) []const u8 {
     return switch (s.policy) {
-        .one => "N16",
+        .one => input_policy_label,
         .control => "N15-1",
         .run => basename(s.run_policy_folder.slice()),
     };
@@ -2830,9 +2832,9 @@ fn drawMoreLines(s: *State, u: ui.Ui) void {
     if (u.button("get up", .{})) {
         restartChunkShow(s, .get_up, s.policy, false);
     }
-    // From a run's policy, N16 takes over as he is driven.
+    // From a run's policy, the page's own takes over as he is driven.
     const older_mode: ChunkMode = if (s.chunk_mode.isAsked()) .track else s.chunk_mode;
-    if (u.button("N16", .{})) {
+    if (u.button(input_policy_label, .{})) {
         restartChunkShow(s, if (s.policy == .run) s.chunk_mode else older_mode, .one, false);
     }
     u.sameLine(.{});
