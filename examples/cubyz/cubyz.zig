@@ -4372,8 +4372,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     }
 
     /// Startup hook registered on `app_spec.init` and called once by `zimr` after the GPU device is
-    /// ready. Loads Atkinson Mono with `loadFont` (it is an outline font: `loadFontPixel`, made for
-    /// fonts drawn as pixels, breaks its thin strokes), initializes the UI host and 9-slice stone
+    /// ready. Loads Atkinson Mono with `loadFont`, which draws its outlines afresh at whatever size
+    /// they land at on screen, so its thin strokes stay whole; initializes the UI host and 9-slice stone
     /// atlas, compiles the animated menu background shader, allocates `WorldRenderer` (with GPU
     /// compute frustum culling if supported, falling back cleanly to the CPU twin otherwise),
     /// synthesizes the procedural sound bank, allocates reusable worker and WebSocket buffers, and

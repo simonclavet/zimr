@@ -379,10 +379,10 @@ fn appendBox(
     io_count.* += 1;
 }
 
-/// Precomputed Z-up yaw trig values shared across all 8..12 body and limb boxes of one mob.
+/// Precomputed Z-up yaw trig values shared across all 8..12 body and limb boxes of one mob, or the 3..6 of one trap.
 /// Computing `sin`/`cos` of `yaw` and `yaw/2` once per creature in `appendMobBoxes` avoids calling
 /// trig functions dozens of times per mob every frame.
-const YawTrigBasis = struct {
+pub const YawTrigBasis = struct {
     yaw_rad: f32,
     cos_yaw: f32,
     sin_yaw: f32,
@@ -398,6 +398,18 @@ const YawTrigBasis = struct {
             .half_cos_yaw = cosRad(half_yaw),
             .half_sin_yaw = sinRad(half_yaw),
         };
+    }
+
+    /// The basis of something turned the way a player is. A player's yaw grows to the right (`horizontalForward` in
+    /// `physics.zig` is (sin, cos)), a box's grows to the left, so its sign changes here.
+    pub fn fromPlayerYaw(player_yaw_rad: f32) YawTrigBasis {
+        return YawTrigBasis.init(-player_yaw_rad);
+    }
+
+    /// Where a part lies that is `local_offset` away from `origin` before the whole is turned.
+    pub fn place(self: YawTrigBasis, origin: [3]f32, local_offset: [3]f32) [3]f32 {
+        const turned: [3]f32 = self.rotateHorizontal(local_offset);
+        return .{ origin[0] + turned[0], origin[1] + turned[1], origin[2] + turned[2] };
     }
 
     /// Rotate a local offset by local-X `pitch_rad` first, then by this basis's Z-up yaw.
@@ -419,6 +431,18 @@ const YawTrigBasis = struct {
             local_vec[0] * self.cos_yaw - local_vec[1] * self.sin_yaw,
             local_vec[0] * self.sin_yaw + local_vec[1] * self.cos_yaw,
             local_vec[2],
+        };
+    }
+
+    /// Compose `q_yaw * q_lean`: the part leans by `lean_rad` about its local Y first, its top towards +X, then turns.
+    pub fn quatWithLean(self: YawTrigBasis, lean_rad: f32) [4]f32 {
+        const cos_half_lean: f32 = cosRad(lean_rad * 0.5);
+        const sin_half_lean: f32 = sinRad(lean_rad * 0.5);
+        return .{
+            -self.half_sin_yaw * sin_half_lean,
+            self.half_cos_yaw * sin_half_lean,
+            self.half_sin_yaw * cos_half_lean,
+            self.half_cos_yaw * cos_half_lean,
         };
     }
 
@@ -1119,7 +1143,7 @@ pub const WorldFxState = struct {
                 @floatCast(h.world_pos[1] - _f64(floating_origin[1])),
                 @floatCast(h.world_pos[2] - 0.88 - _f64(floating_origin[2])),
             };
-            const basis: YawTrigBasis = .init(h.yaw_rad);
+            const basis: YawTrigBasis = .fromPlayerYaw(h.yaw_rad);
             const swing_amp: f32 = clamp01(h.speed_mps / 4.5) * 0.55;
             const stride_swing: f32 = sinRad(h.walk_phase) * swing_amp;
 

@@ -10807,6 +10807,7 @@ pub const P2pReassembler = struct {
 <tr><td><code>boxVisualForBlock</code></td><td>Resolve the albedo tint RGB and texture-array layer for drawing <code>block_type</code> as a 3D box.</td></tr>
 <tr><td><code>findGroundSurfaceZ</code></td><td>Find the top solid walkable surface Z near <code>(world_x, world_y, hint_z)</code>, skipping tree leaf canopies so wildlife, dropped items, and spawn props land on actual ground instead of treetops.</td></tr>
 <tr><td><code>findItemIdForBlock</code></td><td>Map a broken world <code>block_type</code> to the collectible item ID it drops (ores yield coal or metal ingots, grass drops dirt, smooth stone drops cobblestone, and everything else matches its placeable item spec).</td></tr>
+<tr><td><code>YawTrigBasis</code></td><td>Precomputed Z-up yaw trig values shared across all 8..12 body and limb boxes of one mob, or the 3..6 of one trap.</td></tr>
 <tr><td><code>max_remote_hikers</code></td><td>Maximum concurrent remote co-op hikers rendered in 16-player star P2P sessions.</td></tr>
 <tr><td><code>RemoteHikerAvatar</code></td><td>Live smoothed state for one remote co-op hiker synced over Channel 0 P2P snapshots.</td></tr>
 <tr><td><code>trailJacketColor</code></td><td>Deterministic 16-color backcountry shell-jacket palette so each co-op hiker is immediately recognizable around a campfire or across an alpine ridge with zero extra UI clutter.</td></tr>
