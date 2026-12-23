@@ -179,6 +179,10 @@ pub const Preparation = struct {
     simulation_rotation_joint: []const u8 = "Hips",
     forward_axis: Vec = vec(0, 0, 1),
     direction_window: u32 = 61,
+    /// How the axis is laid on the floor. The reference flattens it, which says nothing of one who lies on his back
+    /// or his front: his hips face up, or down, and what is left of the axis turns round as he breathes. For a motion
+    /// that lies down, untilt it (`untiltedDirection`).
+    direction_reading: DirectionReading = .flattened,
     /// The smoothing polynomials' order: cubic.
     polynomial_order: u32 = 3,
     /// THE CONTACTS: these two joints are on the floor while their global speed is under `contact_speed` (m/s), the
@@ -186,6 +190,8 @@ pub const Preparation = struct {
     contact_joints: [2][]const u8 = .{ "LeftToeBase", "RightToeBase" },
     contact_speed: f32 = 0.15,
     contact_vote_frames: u32 = 6,
+
+    pub const DirectionReading = enum { flattened, untilted };
 
     /// The fewest frames a take prepared so must hold: each smoothing window's - a second, at the reference's.
     pub fn leastFrames(preparation: Preparation) usize {
@@ -264,6 +270,21 @@ fn rotationBetween(from: Vec, to: Vec) Quat {
     const vector_part: Vec = cross(from, to);
     const unnormalised: Quat = .{ vector_part[0], vector_part[1], vector_part[2], scalar_part };
     return normalizeQuat(unnormalised);
+}
+
+/// THE WAY A TILTED JOINT FACES ALONG THE FLOOR, its tilt undone: stood upright again by the shortest arc from where
+/// its own up points to the world's, then its `forward_axis` read. For one who stands it is the axis itself; for one on
+/// his back, the way from his head to his feet, and for one on his front from his feet to his head - the way he would
+/// face, stood up. With f and u the axis and the joint's up in the world, that arc takes f to
+///
+///     f - f_y / (1 + u_y) (u + up)          level, for f and u are square to each other
+///
+/// - without a value only upside down, where u_y is -1.
+fn untiltedDirection(rotation: Quat, forward_axis: Vec) Vec {
+    const forward: Vec = rotate(rotation, forward_axis);
+    const own_up: Vec = rotate(rotation, vec(0, 1, 0));
+    const share_of_up: f32 = forward[1] / @max(1 + own_up[1], 1.0e-4);
+    return vec(forward[0] - share_of_up * own_up[0], 0, forward[2] - share_of_up * own_up[2]);
 }
 
 /// A rotation REFLECTED across the plane x = 0 - the sagittal plane of a character facing z (the reference's mirror:
@@ -1138,7 +1159,10 @@ pub fn prepareTake(gpa: Allocator, take: Take, preparation: Preparation) !Prepar
     for (directions, 0..) |*direction, frame| {
         const hips_rotation: Quat = global_rotations[frame * joint_count + rotation_joint];
         const forward_in_world: Vec = rotate(hips_rotation, preparation.forward_axis);
-        const on_the_floor: Vec = vec(forward_in_world[0], 0, forward_in_world[2]);
+        const on_the_floor: Vec = switch (preparation.direction_reading) {
+            .flattened => vec(forward_in_world[0], 0, forward_in_world[2]),
+            .untilted => untiltedDirection(hips_rotation, preparation.forward_axis),
+        };
         direction.* = on_the_floor / splat(length3(on_the_floor));
     }
     const direction_filter: SavitzkyGolay = .{

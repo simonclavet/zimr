@@ -46,6 +46,8 @@ pub const stream_measures = @import("stream_measures.zig");
 pub const robot_stream = @import("robot_stream.zig");
 /// The minutes a policy is judged by, followed and alone.
 pub const robot_course = @import("robot_course.zig");
+/// The motion a stick asks for, imagined by a flow over chunks of motion.
+pub const robot_imaginer = @import("robot_imaginer.zig");
 pub const robot_world = @import("robot_world.zig");
 pub const robot_supertrack = @import("robot_supertrack.zig");
 pub const robot_latent = @import("robot_latent.zig");

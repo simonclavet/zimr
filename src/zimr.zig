@@ -535,6 +535,8 @@ pub const matched_character = @import("matched_character.zig");
 pub const robot_stream = @import("robot_stream.zig");
 /// The minutes a policy is judged by: a course of inputs, a gentle stick and a wild one, followed and alone.
 pub const robot_course = @import("robot_course.zig");
+/// The motion a stick asks for, imagined by a flow over chunks of motion (`character_flow_kit.ChunkCodeFlow`).
+pub const robot_imaginer = @import("robot_imaginer.zig");
 /// SuperTrack's loop with the data and both networks resident on the GPU - what the training page runs.
 pub const robot_track_resident = @import("robot_track_resident.zig");
 /// SuperTrack (a supervised world model + a policy through it) and its kit driver.
