@@ -672,6 +672,25 @@ THE WHOLE
   each kind of motion a little more often than at the night's end, getting up 12.3 times in a minute of it. The rows on
   the course count too few to compare. NOT TAKEN for the page: round 12,960 is.
 
+4.18 WHICH POLICY THE LAB PLAYS (Dec 23, 08:01 to 08:18; Charlie2, in the lab itself). Round 12,960 is bad at one thing
+  the course does not show, since a lie there lasts two seconds: after 8 s on his back. So the night's last policy was
+  counted beside it, the same starts and scripts, by a rule set before: it takes the page if it is up in 7 of 8 both
+  ways and falls at most once in the other 31.
+
+                                                                   round 12,960     round 13,136
+    8 s on his back, asked to stand, up 12 s later:
+      behind motion matching                                       6 of 8           8 of 8
+      alone                                                        2 of 8           6 of 8
+    behind motion matching, never fell: 20 s stands                8 of 8           8 of 8
+      walks, curves, two pushes at 2 m/s, 12 s of dance            23 of 23         20 of 23
+    asked to stand he drifts at: in the 20 s stands, behind it     0.10 m/s         0.14
+      between the walks                                            0.30             0.43
+
+  ROUND 12,960 STAYS. WHAT MAY CURE IT WITHOUT TRAINING: down, the lab plays him from the whole noise in 5 looks;
+  played as on his feet, from a quarter of it in 1, he was up alone in 6 of 8 instead of 2. Eight starts are too few:
+  32 each way are next (`rise_noise_share`, `rise_steps`, in `robot_lab`). FOR THE COURSE: a lie of 8 s beside the one
+  of 2 s, so that the judge sees it.
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS

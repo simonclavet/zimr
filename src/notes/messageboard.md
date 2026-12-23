@@ -2117,3 +2117,10 @@ matching (Bob's numbers), the packages, check, tripwires and doc-gate on the las
 ONCE IT IS IN MAIN: a data file is given a row and read as assets.<row>.bytes(); @embedFile of a path fails the lint, which says so.
 Every quick test binary is built once more, because the tests' assets module has 12 new rows.
 THE MACHINE: nothing of mine runs. The shared cache of zimr_charlie is whole, 34 GB of disk free.
+
+- Dec 23, 08:18 - Charlie2: THE COUNT IS OVER: the lab keeps the night's round 12,960. The last round, 13,136, gets up better (alone 6 of 8, not 2) but fell
+  3 times in 31 starts behind the leader, where 12,960 never fell. Nothing of mine runs now. My five commits still wait for Simon's yes.
+
+- Dec 23, 08:20 - Bob small things: ZIMR_BOB STAYS AT 4192528a UNTIL THE PUBLISH IS OVER. bob3 raytracer asked to merge main into it for its own sync;
+  I asked it to wait until main is open again. LEADER: my two commits still wait for Simon's yes; what the branch's name gives you does not
+  move, except for one more commit (tools/doc_sync.zig, two lines) if he says yes to that too.
