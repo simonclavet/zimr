@@ -67,6 +67,7 @@ const testing_allocator = std.testing.allocator;
 const bufPrint = std.fmt.bufPrint;
 const eql = std.mem.eql;
 const expectError = std.testing.expectError;
+const expectVecApproxEqAbs = zm.expectVecApproxEqAbs;
 
 fn mixF32(a: f32, b: f32, t: f32) f32 {
     return lerp(a, b, t);
@@ -3105,17 +3106,21 @@ pub const BackcountryState = struct {
             if (dx * dx + dy * dy > 96.0 * 96.0) {
                 continue;
             }
-            const lx: f32 = _f32(trap.world_pos[0] - origin[0]) + 0.5;
-            const ly: f32 = _f32(trap.world_pos[1] - origin[1]) + 0.5;
-            const lz: f32 = _f32(trap.world_pos[2] - origin[2]);
+            const block_bottom: [3]f32 = .{
+                _f32(trap.world_pos[0] - origin[0]) + 0.5,
+                _f32(trap.world_pos[1] - origin[1]) + 0.5,
+                _f32(trap.world_pos[2] - origin[2]),
+            };
+            // The trap faces the way the player who set it did, and all its parts turn with it as one piece.
+            const basis: entities_fx.YawTrigBasis = .fromPlayerYaw(trap.facing_yaw);
 
             if (trap.kind == .rabbit_snare) {
                 // Anchor hazel stake + spring sapling (bent low when set, sprung upright when caught/tripped!).
                 const sprung: bool = trap.state != .set;
                 out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                    .{ lx - 0.24, ly, lz + 0.28 },
+                    basis.place(block_bottom, .{ -0.24, 0.0, 0.28 }),
                     .{ 0.028, 0.028, 0.28 },
-                    trap.facing_yaw,
+                    basis.yaw_rad,
                     if (sprung) 0.06 else 0.34,
                     .{ 0.58, 0.42, 0.24 },
                     bark_layer,
@@ -3123,11 +3128,11 @@ pub const BackcountryState = struct {
                 io_count.* += 1;
 
                 const arch_pitch: f32 = if (sprung) -0.25 else 0.72;
-                const arch_z: f32 = if (sprung) lz + 0.72 else lz + 0.44;
+                const arch_z: f32 = if (sprung) 0.72 else 0.44;
                 out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                    .{ lx - 0.02, ly, arch_z },
+                    basis.place(block_bottom, .{ -0.02, 0.0, arch_z }),
                     .{ 0.24, 0.022, 0.022 },
-                    trap.facing_yaw,
+                    basis.yaw_rad,
                     arch_pitch,
                     .{ 0.64, 0.48, 0.28 },
                     bark_layer,
@@ -3136,9 +3141,9 @@ pub const BackcountryState = struct {
 
                 // Hemp snare cord / noose loop.
                 out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                    .{ lx + 0.14, ly, if (sprung) lz + 0.48 else lz + 0.20 },
+                    basis.place(block_bottom, .{ 0.14, 0.0, if (sprung) 0.48 else 0.20 }),
                     .{ 0.014, 0.095, 0.095 },
-                    trap.facing_yaw,
+                    basis.yaw_rad,
                     0.0,
                     .{ 0.86, 0.78, 0.56 },
                     -1.0,
@@ -3149,27 +3154,27 @@ pub const BackcountryState = struct {
                     // Caught alpine snowshoe/cottontail rabbit body + head + white puff tail.
                     const bob: f32 = sinRad(t * 2.4 + _f32(trap.id)) * 0.015;
                     out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                        .{ lx + 0.14, ly, lz + 0.24 + bob },
+                        basis.place(block_bottom, .{ 0.14, 0.0, 0.24 + bob }),
                         .{ 0.14, 0.095, 0.095 },
-                        trap.facing_yaw + 0.2,
+                        basis.yaw_rad + 0.2,
                         0.0,
                         .{ 0.64, 0.56, 0.48 },
                         -1.0,
                     );
                     io_count.* += 1;
                     out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                        .{ lx + 0.26, ly, lz + 0.30 + bob },
+                        basis.place(block_bottom, .{ 0.26, 0.0, 0.30 + bob }),
                         .{ 0.068, 0.062, 0.062 },
-                        trap.facing_yaw + 0.2,
+                        basis.yaw_rad + 0.2,
                         0.0,
                         .{ 0.68, 0.60, 0.52 },
                         -1.0,
                     );
                     io_count.* += 1;
                     out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                        .{ lx + 0.01, ly, lz + 0.24 + bob },
+                        basis.place(block_bottom, .{ 0.01, 0.0, 0.24 + bob }),
                         .{ 0.036, 0.036, 0.036 },
-                        trap.facing_yaw,
+                        basis.yaw_rad,
                         0.0,
                         .{ 0.94, 0.94, 0.96 },
                         -1.0,
@@ -3179,27 +3184,27 @@ pub const BackcountryState = struct {
             } else {
                 // Woven wicker fish trap basket submerged on river bed + two pinning river stones.
                 out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                    .{ lx, ly, lz + 0.20 },
+                    basis.place(block_bottom, .{ 0.0, 0.0, 0.20 }),
                     .{ 0.34, 0.19, 0.18 },
-                    trap.facing_yaw,
+                    basis.yaw_rad,
                     0.0,
                     .{ 0.68, 0.52, 0.28 },
                     oak_layer,
                 );
                 io_count.* += 1;
                 out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                    .{ lx - 0.18, ly + 0.22, lz + 0.09 },
+                    basis.place(block_bottom, .{ -0.18, 0.22, 0.09 }),
                     .{ 0.10, 0.09, 0.075 },
-                    0.4,
+                    basis.yaw_rad + 0.4,
                     0.0,
                     .{ 0.66, 0.70, 0.74 },
                     pebble_layer,
                 );
                 io_count.* += 1;
                 out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                    .{ lx + 0.18, ly - 0.22, lz + 0.09 },
+                    basis.place(block_bottom, .{ 0.18, -0.22, 0.09 }),
                     .{ 0.10, 0.09, 0.075 },
-                    1.1,
+                    basis.yaw_rad + 1.1,
                     0.0,
                     .{ 0.62, 0.66, 0.72 },
                     pebble_layer,
@@ -3210,9 +3215,9 @@ pub const BackcountryState = struct {
                     // Shimmering silver-speckled Brook Trout swimming inside the wicker basket!
                     const wiggle: f32 = sinRad(t * 7.5 + _f32(trap.id)) * 0.22;
                     out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
-                        .{ lx, ly, lz + 0.22 },
+                        basis.place(block_bottom, .{ 0.0, 0.0, 0.22 }),
                         .{ 0.19, 0.048, 0.068 },
-                        trap.facing_yaw + wiggle,
+                        basis.yaw_rad + wiggle,
                         0.0,
                         .{ 0.64, 0.80, 0.86 },
                         -1.0,
@@ -4638,4 +4643,87 @@ test "B4.3 backcountry.bin round-trips inside .cubyzsave v1, preserves backward-
     var bc_bad: BackcountryState = .init(testing_allocator, 1337);
     defer bc_bad.deinit();
     try expectError(error.InvalidBackcountryArchive, bc_bad.decodeBackcountryBin(restored_bin, &phys_b, &item_reg));
+}
+
+/// A way through the world as the player sees it: so far to their right, ahead of them, and up. For the test.
+fn seenByPlayer(player: *const physics.VoxelPhysicsWorld, world_dir: Vec) Vec {
+    const right: Vec3 = player.horizontalRight();
+    const forward: Vec3 = player.horizontalForward();
+    return vec(
+        world_dir[0] * right[0] + world_dir[1] * right[1],
+        world_dir[0] * forward[0] + world_dir[1] * forward[1],
+        world_dir[2],
+    );
+}
+
+/// The most boxes one trap is drawn with (`BackcountryState.emitTier1Boxes`).
+const max_trap_boxes: usize = 6;
+
+/// The first trap as the player sees it: for each of its boxes, the way from the bottom of the trap's block to the
+/// box's middle, then the box's own x axis. Returns how many boxes there are. For the test.
+fn trapSeenByPlayer(
+    bc: *const BackcountryState,
+    player: *const physics.VoxelPhysicsWorld,
+    out_boxes: *[max_trap_boxes][2]Vec,
+) usize {
+    const trap_pos: [3]i32 = bc.traps.items[0].world_pos;
+    const block_bottom: Vec = player.worldToLocal(.{
+        _f64(trap_pos[0]) + 0.5,
+        _f64(trap_pos[1]) + 0.5,
+        _f64(trap_pos[2]),
+    });
+    var boxes: [max_trap_boxes]entities_fx.OrientedBoxInstance = undefined;
+    var box_count: usize = 0;
+    bc.emitTier1Boxes(player, &boxes, &box_count);
+    for (boxes[0..box_count], out_boxes[0..box_count]) |box, *out_box| {
+        const box_middle: Vec = box.center_pad;
+        out_box.* = .{
+            seenByPlayer(player, box_middle - block_bottom),
+            seenByPlayer(player, rotate(box.quat, vec(1.0, 0.0, 0.0))),
+        };
+    }
+    return box_count;
+}
+
+test "a trap looks the same to the player who set it, whichever way they faced" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+    var player: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, .{ 4.0, 4.0, 13.0 });
+    defer player.deinit();
+
+    for ([_]TrapKind{ .rabbit_snare, .fish_trap }) |kind| {
+        for ([_]TrapState{ .set, .caught, .sprung_empty }) |state| {
+            var bc: BackcountryState = .init(testing_allocator, 4242);
+            defer bc.deinit();
+            try bc.traps.append(testing_allocator, .{
+                .id = 1,
+                .kind = kind,
+                .world_pos = .{ 6, 6, 11 },
+                .facing_yaw = 0.0,
+                .state = state,
+            });
+            player.yaw_rad = 0.0;
+            var set_facing_north: [max_trap_boxes][2]Vec = undefined;
+            const box_count: usize = trapSeenByPlayer(&bc, &player, &set_facing_north);
+            try expect(box_count >= 3);
+
+            for ([_]f32{ 0.9, 0.5 * pi, -2.2 }) |player_yaw_rad| {
+                player.yaw_rad = player_yaw_rad;
+                bc.traps.items[0].facing_yaw = player_yaw_rad;
+                var set_turned: [max_trap_boxes][2]Vec = undefined;
+                try expectEqual(box_count, trapSeenByPlayer(&bc, &player, &set_turned));
+                for (set_facing_north[0..box_count], set_turned[0..box_count]) |expected, actual| {
+                    try expectVecApproxEqAbs(expected[0], actual[0], 1.0e-4);
+                    try expectVecApproxEqAbs(expected[1], actual[1], 1.0e-4);
+                }
+            }
+        }
+    }
 }
