@@ -4,6 +4,7 @@ const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
+const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const exp = zm.exp;
 const lerp = zm.lerp;
@@ -52,6 +53,37 @@ pub fn shaderMain(io_in: Io) Out {
     const ndoth: f32 = clamp01(@abs(normal[0] * hx_raw + normal[1] * hy_raw + normal[2] * hz_raw) * h_inv);
     const spec: f32 = pow(ndoth, 80.0) * io_in.u.params[2] * 0.85;
 
+    var fire_refl_r: f32 = 0.0;
+    var fire_refl_g: f32 = 0.0;
+    var fire_refl_b: f32 = 0.0;
+    var li: u32 = 0;
+    while (li < 8) : (li += 1) {
+        const pr: Vec = io_in.u.fire_pos_rad[li];
+        const ci: Vec = io_in.u.fire_col_int[li];
+        const rad: f32 = pr[3];
+        if (rad > 0.05 and ci[3] > 0.001) {
+            const lx: f32 = pr[0] - wp_ao[0];
+            const ly: f32 = pr[1] - wp_ao[1];
+            const lz: f32 = pr[2] - wp_ao[2];
+            const d2: f32 = lx * lx + ly * ly + lz * lz;
+            const r2: f32 = rad * rad;
+            if (d2 < r2) {
+                const l_inv: f32 = 1.0 / @max(sqrt(d2), 0.15);
+                const fhx: f32 = lx * l_inv + view_dir[0];
+                const fhy: f32 = ly * l_inv + view_dir[1];
+                const fhz: f32 = lz * l_inv + view_dir[2];
+                const fh_inv: f32 = 1.0 / @max(sqrt(fhx * fhx + fhy * fhy + fhz * fhz), 1.0e-5);
+                const f_ndh: f32 = clamp01(@abs(normal[0] * fhx + normal[1] * fhy + normal[2] * fhz) * fh_inv);
+                const win: f32 = clamp01(1.0 - d2 / r2);
+                const atten: f32 = (win * win) / (1.0 + 0.22 * d2);
+                const c: f32 = ci[3] * atten * (pow(f_ndh, 32.0) * 1.35 + 0.14);
+                fire_refl_r += ci[0] * c;
+                fire_refl_g += ci[1] * c;
+                fire_refl_b += ci[2] * c;
+            }
+        }
+    }
+
     const sky_light: f32 = clamp01(n_sky[3]);
     const day_bright: f32 = io_in.u.params[2];
     const fog_start: f32 = io_in.u.params[0];
@@ -66,15 +98,15 @@ pub fn shaderMain(io_in: Io) Out {
 
     if (is_water) {
         const lit: f32 = (0.35 + 0.65 * sky_light) * day_bright * (0.85 + 0.15 * tex_col[0]);
-        r = lerp(0.10 * lit, io_in.u.fog_color[0], fresnel) + io_in.u.sun_color[0] * spec;
-        g = lerp(0.42 * lit, io_in.u.fog_color[1], fresnel) + io_in.u.sun_color[1] * spec;
-        b = lerp(0.68 * lit, io_in.u.fog_color[2], fresnel) + io_in.u.sun_color[2] * spec;
+        r = lerp(0.10 * lit, io_in.u.fog_color[0], fresnel) + io_in.u.sun_color[0] * spec + fire_refl_r;
+        g = lerp(0.42 * lit, io_in.u.fog_color[1], fresnel) + io_in.u.sun_color[1] * spec + fire_refl_g;
+        b = lerp(0.68 * lit, io_in.u.fog_color[2], fresnel) + io_in.u.sun_color[2] * spec + fire_refl_b;
         alpha = clamp01(0.58 + fresnel * 0.34);
     } else {
         const lit: f32 = (0.45 + 0.55 * sky_light) * day_bright;
-        r = tex_col[0] * lit + io_in.u.sun_color[0] * spec * 0.4;
-        g = tex_col[1] * lit + io_in.u.sun_color[1] * spec * 0.4;
-        b = tex_col[2] * lit + io_in.u.sun_color[2] * spec * 0.4;
+        r = tex_col[0] * lit + io_in.u.sun_color[0] * spec * 0.4 + fire_refl_r * 0.4;
+        g = tex_col[1] * lit + io_in.u.sun_color[1] * spec * 0.4 + fire_refl_g * 0.4;
+        b = tex_col[2] * lit + io_in.u.sun_color[2] * spec * 0.4 + fire_refl_b * 0.4;
         alpha = clamp01(tex_col[3]);
     }
 
@@ -83,7 +115,7 @@ pub fn shaderMain(io_in: Io) Out {
     b = lerp(b, io_in.u.fog_color[2], fog_factor);
     alpha = lerp(alpha, 1.0, fog_factor);
 
-    out.out_color = vec4(clamp01(r), clamp01(g), clamp01(b), clamp01(alpha));
+    out.out_color = vec4(clamp(r, 0.0, 8.0), clamp(g, 0.0, 8.0), clamp(b, 0.0, 8.0), clamp01(alpha));
     return out;
 }
 

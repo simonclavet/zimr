@@ -46,6 +46,7 @@ const sel_fs_io = @import("cubyz_block_selection_fs_io");
 const hdr_bright_fs_io = @import("cubyz_hdr_bloom_bright_fs_io");
 const hdr_blur_fs_io = @import("cubyz_hdr_bloom_blur_fs_io");
 const hdr_comp_fs_io = @import("cubyz_hdr_composite_fs_io");
+const sun_shadow_vs_io = @import("cubyz_sun_shadow_vs_io");
 
 const chunk_vs_wgsl = @embedFile("chunk_opaque_vs.wgsl");
 const chunk_fs_wgsl = @embedFile("chunk_opaque_fs.wgsl");
@@ -61,6 +62,8 @@ const hdr_vs_wgsl = @embedFile("hdr_fullscreen_vs.wgsl");
 const hdr_bright_fs_wgsl = @embedFile("hdr_bloom_bright_fs.wgsl");
 const hdr_blur_fs_wgsl = @embedFile("hdr_bloom_blur_fs.wgsl");
 const hdr_comp_fs_wgsl = @embedFile("hdr_composite_fs.wgsl");
+const sun_shadow_vs_wgsl = @embedFile("sun_shadow_vs.wgsl");
+const sun_shadow_fs_wgsl = @embedFile("sun_shadow_fs.wgsl");
 const cull_wgsl = @embedFile("buildChunkIndirectDraws_wgsl");
 
 const Allocator = std.mem.Allocator;
@@ -75,14 +78,17 @@ const _i32 = zm._i32;
 const clamp01 = zm.clamp01;
 const cosRad = zm.cosRad;
 const cross = zm.cross;
+const dot3 = zm.dot3;
 const length3 = zm.length3;
 const lerp = zm.lerp;
 const lookAtRh = zm.lookAtRh;
 const mulMat = zm.mulMat;
 const normalize3 = zm.normalize3;
+const orthographicRh = zm.orthographicRh;
 const perspectiveFovRh = zm.perspectiveFovRh;
 const pi = zm.pi;
 const sinRad = zm.sinRad;
+const splat = zm.splat;
 const tanRad = zm.tanRad;
 const trunci = zm.trunci;
 const vec = zm.vec;
@@ -1532,9 +1538,11 @@ pub const RenderStats = struct {
     transparent_arena_used_faces: u32 = 0,
     entity_boxes_drawn: u32 = 0,
     held_boxes_drawn: u32 = 0,
+    active_fire_lights: u32 = 0,
     using_gpu_indirect: bool = false,
     using_dual_source: bool = false,
     bloom_active: bool = true,
+    shadows_active: bool = true,
     eye_in_water: bool = false,
 };
 
@@ -1689,10 +1697,225 @@ fn aabbVisibleInFrustum(
     return true;
 }
 
+/// Directional sun/moon shadow-map resolution (`1024x1024 rgba16_float` + `depth24_plus`, NEAREST).
+pub const sun_shadow_resolution: u32 = 1024;
+/// World span of the texel-snapped orthographic directional shadow frustum (`96 m / 1024 = 0.09375 m`).
+pub const sun_shadow_extent_m: f32 = 96.0;
+/// Depth span of the directional shadow frustum along the light ray.
+pub const sun_shadow_depth_m: f32 = 160.0;
+
+/// Compute a texel-snapped orthographic light-space view-projection matrix centered on `eye_pos`
+/// along unit `raw_light_dir` (pointing from scene toward sun or moon). Snapping `eye_pos` in
+/// light-camera XY multiples of `sun_shadow_extent_m / sun_shadow_resolution` eliminates shadow
+/// edge crawling as the hiker walks across terrain.
+pub fn computeTexelSnappedLightVp(eye_pos: Vec, raw_light_dir: Vec) Mat {
+    // Clamp light elevation slightly above horizon so dawn/dusk shadows remain well-conditioned.
+    const clamped_z: f32 = @max(raw_light_dir[2], 0.16);
+    const light_dir: Vec = normalize3(vec(raw_light_dir[0], raw_light_dir[1], clamped_z));
+    const up_ref: Vec = if (@abs(light_dir[2]) > 0.94) vec(0.0, 1.0, 0.0) else vec(0.0, 0.0, 1.0);
+    const light_right: Vec = normalize3(cross(up_ref, light_dir));
+    const light_up: Vec = normalize3(cross(light_dir, light_right));
+
+    const texel_m: f32 = sun_shadow_extent_m / _f32(sun_shadow_resolution);
+    const rx: f32 = @floor(dot3(eye_pos, light_right) / texel_m) * texel_m;
+    const ry: f32 = @floor(dot3(eye_pos, light_up) / texel_m) * texel_m;
+    const rz: f32 = dot3(eye_pos, light_dir);
+
+    const snapped_center: Vec = light_right * splat(rx) + light_up * splat(ry) + light_dir * splat(rz);
+    const light_eye: Vec = snapped_center + light_dir * splat(sun_shadow_depth_m * 0.5);
+    const light_view: Mat = lookAtRh(light_eye, snapped_center, up_ref);
+    const light_proj: Mat = orthographicRh(sun_shadow_extent_m, sun_shadow_extent_m, 1.0, sun_shadow_depth_m);
+    return mulMat(light_proj, light_view);
+}
+
+/// `512x256 .r8_unorm` 2D texture packing a `64x64x32` integer voxel occupancy volume (`8x4` Z-slices
+/// of `64x64` texels) around the primary campfire so tree trunks, boulders, and cliffs cast real
+/// flickering shadows without light leaking through hillsides.
+pub const FireOccupancyAtlas = struct {
+    pub const grid_xy: i32 = 64;
+    pub const grid_z: i32 = 32;
+    pub const tex_width: u32 = 512;
+    pub const tex_height: u32 = 256;
+    pub const byte_count: usize = @as(usize, tex_width) * @as(usize, tex_height);
+
+    allocator: Allocator,
+    wgpu_tex: z.WgpuTexture,
+    staging: []u8,
+    world_origin: [3]i32 = .{ 0x7FFF_FFFF, 0, 0 },
+    last_mesh_revision: u64 = 0xFFFF_FFFF_FFFF_FFFF,
+    has_data: bool = false,
+
+    /// Map integer `(x, y, z)` in `[0..64) x [0..64) x [0..32)` to flat byte offset in `staging`.
+    /// Matches `chunk_opaque_fs.occAtlasUv` identically (`8x4` tile grid).
+    pub fn pixelIndex(x: usize, y: usize, z_idx: usize) usize {
+        const tile_x: usize = z_idx & 7;
+        const tile_y: usize = z_idx >> 3;
+        const px: usize = tile_x * 64 + x;
+        const py: usize = tile_y * 64 + y;
+        return py * @as(usize, tex_width) + px;
+    }
+
+    /// Allocate the `.r8_unorm` texture, NEAREST clamp sampler, and zero-primed 128 KiB buffer.
+    /// Priming all zeroes during `init` ensures Vulkan validation sees a defined texture layout
+    /// even on frames with zero active campfires.
+    pub fn init(
+        allocator: Allocator,
+        device: z.wgpu.DeviceHandle,
+        queue: z.wgpu.QueueHandle,
+    ) Allocator.Error!FireOccupancyAtlas {
+        const staging: []u8 = try allocator.alloc(u8, byte_count);
+        errdefer allocator.free(staging);
+        @memset(staging, 0);
+
+        const tex: z.wgpu.TextureHandle = z.wgpu.createTexture(device, .{
+            .width = tex_width,
+            .height = tex_height,
+            .format = .r8_unorm,
+            .usage = .{ .texture_binding = true, .copy_dst = true },
+            .label = "cubyz_fire_occ_atlas",
+        });
+        const view: z.wgpu.TextureViewHandle = z.wgpu.createTextureView(tex);
+        const sampler: z.wgpu.SamplerHandle = z.wgpu.createSampler(device, .{
+            .mag_filter_linear = false,
+            .min_filter_linear = false,
+            .address_mode = .clamp_to_edge,
+            .mipmap_filter_linear = false,
+        });
+        z.wgpu.queueWriteTexture(queue, tex, tex_width, tex_height, tex_width, staging);
+
+        return .{
+            .allocator = allocator,
+            .wgpu_tex = .{
+                .handle = tex,
+                .view = view,
+                .sampler = sampler,
+                .width = tex_width,
+                .height = tex_height,
+            },
+            .staging = staging,
+        };
+    }
+
+    pub fn deinit(self: *FireOccupancyAtlas) void {
+        if (self.wgpu_tex.sampler != .invalid) {
+            z.wgpu.destroySampler(self.wgpu_tex.sampler);
+            self.wgpu_tex.sampler = .invalid;
+        }
+        if (self.wgpu_tex.view != .invalid) {
+            z.wgpu.destroyTextureView(self.wgpu_tex.view);
+            self.wgpu_tex.view = .invalid;
+        }
+        if (self.wgpu_tex.handle != .invalid) {
+            z.wgpu.destroyTexture(self.wgpu_tex.handle);
+            self.wgpu_tex.handle = .invalid;
+        }
+        self.allocator.free(self.staging);
+    }
+
+    /// Rebuild and upload the 128 KiB occupancy atlas ONLY when the primary campfire anchor shifts
+    /// by `>= 2` blocks or a terrain edit bumped `mesh_revision`. Reads loaded LOD-0 chunks directly
+    /// (at most 18 hash lookups total, `< 0.08 ms`).
+    pub fn updateIfNeeded(
+        self: *FireOccupancyAtlas,
+        queue: z.wgpu.QueueHandle,
+        world: *const world_sim.ServerWorld,
+        fire_world_pos: [3]i32,
+        mesh_revision: u64,
+    ) void {
+        const desired: [3]i32 = .{
+            fire_world_pos[0] - 32,
+            fire_world_pos[1] - 32,
+            fire_world_pos[2] - 10,
+        };
+        const dx: i32 = desired[0] - self.world_origin[0];
+        const dy: i32 = desired[1] - self.world_origin[1];
+        const dz: i32 = desired[2] - self.world_origin[2];
+        const moved: bool = !self.has_data or
+            dx < -1 or dx > 1 or
+            dy < -1 or dy > 1 or
+            dz < -1 or dz > 1;
+        if (!moved and mesh_revision == self.last_mesh_revision) {
+            return;
+        }
+
+        self.world_origin = desired;
+        self.last_mesh_revision = mesh_revision;
+        self.has_data = true;
+        @memset(self.staging, 0);
+
+        const min_x: i32 = desired[0];
+        const min_y: i32 = desired[1];
+        const min_z: i32 = desired[2];
+        const max_x: i32 = min_x + grid_xy - 1;
+        const max_y: i32 = min_y + grid_xy - 1;
+        const max_z: i32 = min_z + grid_z - 1;
+
+        const cx0: i32 = @divFloor(min_x, voxel.chunk_size);
+        const cy0: i32 = @divFloor(min_y, voxel.chunk_size);
+        const cz0: i32 = @divFloor(min_z, voxel.chunk_size);
+        const cx1: i32 = @divFloor(max_x, voxel.chunk_size);
+        const cy1: i32 = @divFloor(max_y, voxel.chunk_size);
+        const cz1: i32 = @divFloor(max_z, voxel.chunk_size);
+
+        var cz: i32 = cz0;
+        while (cz <= cz1) : (cz += 1) {
+            const chunk_base_z: i32 = cz * voxel.chunk_size;
+            const wz_lo: i32 = @max(min_z, chunk_base_z);
+            const wz_hi: i32 = @min(max_z, chunk_base_z + voxel.chunk_size - 1);
+            var cy: i32 = cy0;
+            while (cy <= cy1) : (cy += 1) {
+                const chunk_base_y: i32 = cy * voxel.chunk_size;
+                const wy_lo: i32 = @max(min_y, chunk_base_y);
+                const wy_hi: i32 = @min(max_y, chunk_base_y + voxel.chunk_size - 1);
+                var cx: i32 = cx0;
+                while (cx <= cx1) : (cx += 1) {
+                    const chunk: *const voxel.Chunk = world.loaded_chunks.get(.{
+                        .world_x = cx,
+                        .world_y = cy,
+                        .world_z = cz,
+                        .voxel_size = 1,
+                    }) orelse continue;
+                    const chunk_base_x: i32 = cx * voxel.chunk_size;
+                    const wx_lo: i32 = @max(min_x, chunk_base_x);
+                    const wx_hi: i32 = @min(max_x, chunk_base_x + voxel.chunk_size - 1);
+
+                    var wz: i32 = wz_lo;
+                    while (wz <= wz_hi) : (wz += 1) {
+                        const lz: u5 = @intCast(wz - chunk_base_z);
+                        const gz: usize = @intCast(wz - min_z);
+                        var wy: i32 = wy_lo;
+                        while (wy <= wy_hi) : (wy += 1) {
+                            const ly: u5 = @intCast(wy - chunk_base_y);
+                            const gy: usize = @intCast(wy - min_y);
+                            var wx: i32 = wx_lo;
+                            while (wx <= wx_hi) : (wx += 1) {
+                                const lx: u5 = @intCast(wx - chunk_base_x);
+                                const blk: voxel.Block = chunk.getBlock(lx, ly, lz);
+                                if (blk.typ == 0) {
+                                    continue;
+                                }
+                                const spec: voxel.BlockSpec = world.block_registry.blockSpec(blk.typ);
+                                if (!spec.collides or spec.is_fluid) {
+                                    continue;
+                                }
+                                const occ_val: u8 = if (spec.transparent) 105 else 255;
+                                const gx: usize = @intCast(wx - min_x);
+                                self.staging[pixelIndex(gx, gy, gz)] = occ_val;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        z.wgpu.queueWriteTexture(queue, self.wgpu_tex.handle, tex_width, tex_height, tex_width, self.staging);
+    }
+};
+
 /// Top-level zero-global 3D voxel world renderer owned by `ClientApp.AppState` (`cubyz.zig`).
 /// Holds the opaque and transparent GPU face arenas, block texture array, baked UI icon atlas,
-/// offscreen HDR + bloom render targets, frustum-culling compute pipe, all custom render pipelines,
-/// and reusable host-side staging buffers so steady-state frames allocate zero heap memory.
+/// offscreen HDR + bloom render targets, directional sun/moon shadow map, 64x64x32 fire occupancy
+/// atlas, frustum-culling compute pipe, all custom render pipelines, and reusable staging buffers.
 pub const WorldRenderer = struct {
     allocator: Allocator,
     caps: z.wgpu.DeviceCapabilities,
@@ -1700,6 +1923,9 @@ pub const WorldRenderer = struct {
     transparent_arena: GpuFaceArena,
     block_atlas: BlockTextureArray,
     icon_baker: BlockIconBaker,
+    fire_occ_atlas: FireOccupancyAtlas,
+    sun_shadow_rt: z.RenderTexture,
+    shadow_primed: bool = false,
 
     hdr_scene_rt: z.RenderTexture,
     bloom_a_rt: z.RenderTexture,
@@ -1712,6 +1938,9 @@ pub const WorldRenderer = struct {
     indirect_cmds_buf: z.wgpu.BufferHandle,
     indirect_loan_count: u32 = 0,
     cull_pipe: z.Compute(cubyz_compute),
+
+    sun_shadow_vs_res: z.shader.Resources(sun_shadow_vs_io),
+    sun_shadow_pipeline: CustomPipeline,
 
     chunk_vs_res: z.shader.Resources(chunk_vs_io),
     chunk_fs_res: z.shader.Resources(chunk_fs_io),
@@ -1837,6 +2066,20 @@ pub const WorldRenderer = struct {
         var icon_baker: BlockIconBaker = try .initFromLayers(allocator, frame, &texture_layers);
         errdefer icon_baker.deinit();
 
+        var fire_occ_atlas: FireOccupancyAtlas = try .init(allocator, frame.gpu.device, frame.gpu.queue);
+        errdefer fire_occ_atlas.deinit();
+
+        var sun_shadow_rt: z.RenderTexture = .create(frame.gpu.device, .{
+            .width = sun_shadow_resolution,
+            .height = sun_shadow_resolution,
+            .format = .rgba16_float,
+            .with_depth = true,
+            .depth_format = .depth24_plus,
+            .nearest_filter = true,
+            .label = "cubyz_sun_shadow",
+        });
+        errdefer sun_shadow_rt.deinit();
+
         const hdr_targets: HdrTargetSet = createHdrRenderTextures(frame.gpu.device, hdr_width, hdr_height);
         var hdr_scene_rt: z.RenderTexture = hdr_targets.scene;
         errdefer hdr_scene_rt.deinit();
@@ -1914,6 +2157,29 @@ pub const WorldRenderer = struct {
         );
         errdefer allocator.free(staging_held_boxes);
 
+        var sun_shadow_vs_res: z.shader.Resources(sun_shadow_vs_io) = try .init(allocator, frame.gpu, .{
+            .initial_ubo = null,
+            .faces = .{ .handle = faces_arena.buffer, .offset = 0, .size = faces_arena.byteSize() },
+            .chunks = .{ .handle = chunk_desc_buf, .offset = 0, .size = chunk_desc_bytes },
+        });
+        errdefer sun_shadow_vs_res.deinit();
+
+        var sun_shadow_pipeline: CustomPipeline = try .init(
+            allocator,
+            frame.gpu,
+            sun_shadow_vs_wgsl,
+            sun_shadow_fs_wgsl,
+            .{ sun_shadow_vs_res.bg_layouts[0], .invalid, .invalid, .invalid },
+            1,
+            .none,
+            .less,
+            .none,
+            .rgba16_float,
+            .depth24_plus,
+            "cubyz_sun_shadow",
+        );
+        errdefer sun_shadow_pipeline.deinit();
+
         var chunk_vs_res: z.shader.Resources(chunk_vs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
             .faces = .{ .handle = faces_arena.buffer, .offset = 0, .size = faces_arena.byteSize() },
@@ -1924,6 +2190,8 @@ pub const WorldRenderer = struct {
         var chunk_fs_res: z.shader.Resources(chunk_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
             .block_atlas = block_atlas.wgpu_tex,
+            .sun_shadow = sun_shadow_rt.asTexture(),
+            .fire_occ = fire_occ_atlas.wgpu_tex,
         });
         errdefer chunk_fs_res.deinit();
 
@@ -2115,7 +2383,10 @@ pub const WorldRenderer = struct {
         errdefer bloom_blur_v_fs_res.deinit();
 
         var hdr_comp_fs_res: z.shader.Resources(hdr_comp_fs_io) = try .init(allocator, frame.gpu, .{
-            .initial_ubo = .{ .params = vec4(0.42, 0.0, 0.0, 1.0) },
+            .initial_ubo = .{
+                .params = vec4(0.42, 0.0, 0.0, 1.0),
+                .survival_fx = vec4(0.0, 0.0, 0.0, 0.0),
+            },
             .scene = hdr_scene_rt.asTexture(),
             .bloom = bloom_a_rt.asTexture(),
         });
@@ -2176,6 +2447,9 @@ pub const WorldRenderer = struct {
             .transparent_arena = transparent_arena,
             .block_atlas = block_atlas,
             .icon_baker = icon_baker,
+            .fire_occ_atlas = fire_occ_atlas,
+            .sun_shadow_rt = sun_shadow_rt,
+            .shadow_primed = false,
             .hdr_scene_rt = hdr_scene_rt,
             .bloom_a_rt = bloom_a_rt,
             .bloom_b_rt = bloom_b_rt,
@@ -2186,6 +2460,8 @@ pub const WorldRenderer = struct {
             .indirect_cmds_buf = indirect_cmds_buf,
             .indirect_loan_count = 0,
             .cull_pipe = undefined,
+            .sun_shadow_vs_res = sun_shadow_vs_res,
+            .sun_shadow_pipeline = sun_shadow_pipeline,
             .chunk_vs_res = chunk_vs_res,
             .chunk_fs_res = chunk_fs_res,
             .chunk_pipeline = chunk_pipeline,
@@ -2306,7 +2582,10 @@ pub const WorldRenderer = struct {
             self.allocator,
             frame.gpu,
             .{
-                .initial_ubo = .{ .params = vec4(0.42, 0.0, 0.0, 1.0) },
+                .initial_ubo = .{
+                    .params = vec4(0.42, 0.0, 0.0, 1.0),
+                    .survival_fx = vec4(0.0, 0.0, 0.0, 0.0),
+                },
                 .scene = hdr_targets.scene.asTexture(),
                 .bloom = hdr_targets.bloom_a.asTexture(),
             },
@@ -2405,6 +2684,8 @@ pub const WorldRenderer = struct {
         self.chunk_pipeline.deinit();
         self.chunk_fs_res.deinit();
         self.chunk_vs_res.deinit();
+        self.sun_shadow_pipeline.deinit();
+        self.sun_shadow_vs_res.deinit();
 
         self.pos_to_slot.deinit(self.allocator);
         self.allocator.free(self.staging_held_boxes);
@@ -2432,6 +2713,8 @@ pub const WorldRenderer = struct {
             z.wgpu.destroyBuffer(self.chunk_desc_buf);
             self.chunk_desc_buf = .invalid;
         }
+        self.sun_shadow_rt.deinit();
+        self.fire_occ_atlas.deinit();
         self.bloom_b_rt.deinit();
         self.bloom_a_rt.deinit();
         self.hdr_scene_rt.deinit();
@@ -2452,6 +2735,7 @@ pub const WorldRenderer = struct {
         self.resident_chunk_count = 0;
         self.last_synced_mesh_revision = 0;
         self.last_uploaded_origin = .{ 0x7FFF_FFFF, 0, 0 };
+        self.fire_occ_atlas.has_data = false;
         self.descriptors_dirty = true;
         self.last_stats = .{};
     }
@@ -2755,6 +3039,7 @@ pub const WorldRenderer = struct {
         fov_degrees: f32,
         render_distance_chunks: f32,
         bloom_enabled: bool,
+        shadows_enabled: bool,
     ) void {
         const screen_width: f32 = @max(frame.window.widthf(), 1.0);
         const screen_height: f32 = @max(frame.window.heightf(), 1.0);
@@ -2982,6 +3267,129 @@ pub const WorldRenderer = struct {
             .params = vec4(frame.time.time, atmosphere.day_brightness, atmosphere.sunset_amount, 0.0),
         });
 
+        // 4b. Cluster top 8 dynamic firelights (campfires + active match flare + held torch).
+        var clustered_lights: [backcountry.max_clustered_fire_lights]backcountry.ClusteredFireLight = @splat(.{});
+        var fire_light_count: usize = bc.clusterFireLights(phys_world, eye_pos3, &clustered_lights);
+
+        const holding_torch: bool = switch (held_stack.payload) {
+            .base_item => |id| id == world.item_registry.built_ins.torch,
+            else => false,
+        };
+        if (bc.match_flare_timer > 0.0 and fire_light_count < backcountry.max_clustered_fire_lights) {
+            const flare_t: f32 = clamp01(bc.match_flare_timer / 0.55);
+            const hand_x: f32 = eye_pos3[0] + look_forward3[0] * 0.55;
+            const hand_y: f32 = eye_pos3[1] + look_forward3[1] * 0.55;
+            const hand_z: f32 = eye_pos3[2] + look_forward3[2] * 0.55 - 0.12;
+            clustered_lights[fire_light_count] = .{
+                .local_pos = .{ hand_x, hand_y, hand_z },
+                .radius_m = 4.8,
+                .color_rgb = .{ 1.0, 0.58, 0.20 },
+                .intensity = 1.05 * flare_t,
+            };
+            fire_light_count += 1;
+        } else if (holding_torch and fire_light_count < backcountry.max_clustered_fire_lights) {
+            const flick: f32 = 1.0 + 0.06 * sinRad(frame.time.time * 16.5);
+            const hand_x: f32 = eye_pos3[0] + look_forward3[0] * 0.65;
+            const hand_y: f32 = eye_pos3[1] + look_forward3[1] * 0.65;
+            const hand_z: f32 = eye_pos3[2] + look_forward3[2] * 0.65 - 0.08;
+            clustered_lights[fire_light_count] = .{
+                .local_pos = .{ hand_x, hand_y, hand_z },
+                .radius_m = 10.0,
+                .color_rgb = .{ 1.0, 0.54, 0.18 },
+                .intensity = 1.25 * flick,
+            };
+            fire_light_count += 1;
+        }
+
+        var fire_pos_rad: [8]Vec = @splat(vec4(0.0, 0.0, 0.0, 0.0));
+        var fire_col_int: [8]Vec = @splat(vec4(0.0, 0.0, 0.0, 0.0));
+        var fl_i: usize = 0;
+        while (fl_i < fire_light_count) : (fl_i += 1) {
+            const cl: backcountry.ClusteredFireLight = clustered_lights[fl_i];
+            fire_pos_rad[fl_i] = vec4(cl.local_pos[0], cl.local_pos[1], cl.local_pos[2], cl.radius_m);
+            fire_col_int[fl_i] = vec4(cl.color_rgb[0], cl.color_rgb[1], cl.color_rgb[2], cl.intensity);
+        }
+
+        // Update 64x64x32 local voxel occupancy atlas around primary fire light #0 when moved/edited.
+        var shadow_meta: Vec = vec4(0.0, 0.0, 0.0, 0.0);
+        if (shadows_enabled and fire_light_count > 0) {
+            const f0: backcountry.ClusteredFireLight = clustered_lights[0];
+            const f0_world: [3]i32 = .{
+                floating_origin[0] + trunci(i32, @floor(f0.local_pos[0])),
+                floating_origin[1] + trunci(i32, @floor(f0.local_pos[1])),
+                floating_origin[2] + trunci(i32, @floor(f0.local_pos[2])),
+            };
+            self.fire_occ_atlas.updateIfNeeded(
+                frame.gpu.queue,
+                world,
+                f0_world,
+                self.last_synced_mesh_revision,
+            );
+            shadow_meta = vec4(
+                _f32(self.fire_occ_atlas.world_origin[0] - floating_origin[0]),
+                _f32(self.fire_occ_atlas.world_origin[1] - floating_origin[1]),
+                _f32(self.fire_occ_atlas.world_origin[2] - floating_origin[2]),
+                1.0,
+            );
+        }
+
+        // 4c. Directional sun/moon texel-snapped orthographic shadow map (`1024x1024 rgba16_float`).
+        const moon_active: bool = atmosphere.sun_dir[2] < 0.0;
+        const raw_shadow_dir: Vec = if (moon_active)
+            vec4(-atmosphere.sun_dir[0], -atmosphere.sun_dir[1], -atmosphere.sun_dir[2], 0.0)
+        else
+            atmosphere.sun_dir;
+        const sun_light_vp: Mat = computeTexelSnappedLightVp(eye_pos, raw_shadow_dir);
+        const sun_shadow_active: bool = shadows_enabled and !eye_in_water;
+
+        if (sun_shadow_active and slot_count > 0) {
+            self.sun_shadow_vs_res.writeUbo(.{ .light_vp = sun_light_vp });
+            z.beginTextureModeRaw(frame.gl, self.sun_shadow_rt, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
+            const shadow_pass: *z.PassState = frame.gl.pass;
+            z.WgpuBackend.setPipelineHandle(shadow_pass, self.sun_shadow_pipeline.handle);
+            z.WgpuBackend.invalidateBindGroups(shadow_pass);
+            self.sun_shadow_vs_res.bind(shadow_pass);
+
+            const shadow_radius_sq: f32 = 82.0 * 82.0;
+            var s_idx: u32 = 0;
+            while (s_idx < slot_count) : (s_idx += 1) {
+                const slot: GpuChunkSlot = self.slots[s_idx];
+                if (!slot.active or slot.hidden_by_finer_lod or slot.opaque_face_count == 0) {
+                    continue;
+                }
+                if (slot.pos.voxel_size > 2) {
+                    continue;
+                }
+                const origin_vec: Vec = self.staging_origins[s_idx];
+                const half_span: f32 = _f32(voxel.chunk_size) * origin_vec[3] * 0.5;
+                const cdx: f32 = origin_vec[0] + half_span - eye_pos3[0];
+                const cdy: f32 = origin_vec[1] + half_span - eye_pos3[1];
+                if (cdx * cdx + cdy * cdy > shadow_radius_sq) {
+                    continue;
+                }
+                z.wgpu.render_pass.draw(shadow_pass.pass, .{
+                    .vertex_count = slot.opaque_face_count * 6,
+                    .instance_count = 1,
+                    .first_vertex = slot.opaque_span.offset * 6,
+                    .first_instance = s_idx,
+                });
+            }
+            z.endTextureModeRaw(frame.gl);
+            self.shadow_primed = true;
+        } else if (!self.shadow_primed) {
+            // Prime sun_shadow_rt once on Vulkan so sampling it with shadows off stays validation-clean.
+            z.beginTextureModeRaw(frame.gl, self.sun_shadow_rt, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
+            z.endTextureModeRaw(frame.gl);
+            self.shadow_primed = true;
+        }
+
+        const sun_shadow_params: Vec = vec4(
+            if (sun_shadow_active) 1.0 else 0.0,
+            1.0 / _f32(sun_shadow_resolution),
+            0.0018,
+            if (moon_active) 1.0 else 0.0,
+        );
+
         self.chunk_vs_res.writeUbo(.{
             .view_proj = view_proj,
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
@@ -2993,6 +3401,11 @@ pub const WorldRenderer = struct {
             .fog_color = active_fog_color,
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
             .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
+            .fire_pos_rad = fire_pos_rad,
+            .fire_col_int = fire_col_int,
+            .shadow_meta = shadow_meta,
+            .sun_shadow_params = sun_shadow_params,
+            .sun_light_vp = sun_light_vp,
         });
 
         const use_dual_source: bool = self.caps.flags.dual_source_blend and
@@ -3012,6 +3425,8 @@ pub const WorldRenderer = struct {
                     .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
                     .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
                     .water_state = vec4(water_flag, 0.0, 0.0, 0.0),
+                    .fire_pos_rad = fire_pos_rad,
+                    .fire_col_int = fire_col_int,
                 });
             } else {
                 self.chunk_trans_alpha_fs_res.writeUbo(.{
@@ -3022,6 +3437,8 @@ pub const WorldRenderer = struct {
                     .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
                     .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
                     .water_state = vec4(water_flag, 0.0, 0.0, 0.0),
+                    .fire_pos_rad = fire_pos_rad,
+                    .fire_col_int = fire_col_int,
                 });
             }
         }
@@ -3038,6 +3455,8 @@ pub const WorldRenderer = struct {
                 .fog_color = active_fog_color,
                 .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
                 .params = vec4(fog_start, fog_end, atmosphere.day_brightness, 1.0),
+                .fire_pos_rad = fire_pos_rad,
+                .fire_col_int = fire_col_int,
             });
         }
 
@@ -3046,6 +3465,13 @@ pub const WorldRenderer = struct {
             const held_proj: Mat = perspectiveFovRh(65.0 * (pi / 180.0), aspect, 0.05, 8.0);
             const held_view_proj: Mat = mulMat(held_proj, held_view);
             const held_sun: Vec = normalize3(vec(-0.36, -0.44, 0.82));
+            var held_fire_pos: [8]Vec = @splat(vec4(0.0, 0.0, 0.0, 0.0));
+            var held_fire_col: [8]Vec = @splat(vec4(0.0, 0.0, 0.0, 0.0));
+            const warm_hand: f32 = @max(bc.vitals.fire_warmth * 1.15, clamp01(bc.match_flare_timer / 0.55));
+            if (warm_hand > 0.02) {
+                held_fire_pos[0] = vec4(-0.15, 0.90, -0.10, 4.5);
+                held_fire_col[0] = vec4(1.0, 0.50, 0.16, warm_hand);
+            }
             self.entity_held_vs_res.writeUbo(.{
                 .view_proj = held_view_proj,
                 .camera_pos = vec4(0.0, 0.0, 0.0, 0.0),
@@ -3057,6 +3483,8 @@ pub const WorldRenderer = struct {
                 .fog_color = active_fog_color,
                 .camera_pos = vec4(0.0, 0.0, 0.0, 0.0),
                 .params = vec4(10.0, 20.0, @max(atmosphere.day_brightness, 0.55), 0.0),
+                .fire_pos_rad = held_fire_pos,
+                .fire_col_int = held_fire_col,
             });
         }
 
@@ -3226,7 +3654,11 @@ pub const WorldRenderer = struct {
             self.bloom_primed = true;
         }
 
-        // 7. Composite HDR scene + bloom + underwater caustic shimmer onto the reopened backbuffer pass.
+        // 7. Composite HDR scene + bloom + underwater caustic shimmer + diegetic frost/warmth rim.
+        const frost_rim: f32 = clamp01((bc.vitals.cold - 0.45) / 0.50);
+        const hunger_desat: f32 = clamp01((bc.vitals.hunger - 0.85) / 0.15);
+        const comfort_scale: f32 = if (atmosphere.sun_dir[2] < 0.0) 1.0 else 0.35;
+        const fire_comfort: f32 = clamp01(bc.vitals.fire_warmth * comfort_scale);
         self.hdr_comp_fs_res.writeUbo(.{
             .params = vec4(
                 if (bloom_enabled) 0.42 else 0.0,
@@ -3234,6 +3666,7 @@ pub const WorldRenderer = struct {
                 frame.time.time,
                 1.0,
             ),
+            .survival_fx = vec4(frost_rim, hunger_desat, fire_comfort, 0.0),
         });
         const swapchain_pass: *z.PassState = frame.gl.pass;
         frame.gl.flushBeforeMaterialSwap();
@@ -3256,9 +3689,11 @@ pub const WorldRenderer = struct {
             .transparent_arena_used_faces = self.transparent_arena.used_faces,
             .entity_boxes_drawn = world_box_count,
             .held_boxes_drawn = held_box_count,
+            .active_fire_lights = @intCast(fire_light_count),
             .using_gpu_indirect = use_gpu_indirect,
             .using_dual_source = use_dual_source,
             .bloom_active = bloom_enabled,
+            .shadows_active = shadows_enabled,
             .eye_in_water = eye_in_water,
         };
     }

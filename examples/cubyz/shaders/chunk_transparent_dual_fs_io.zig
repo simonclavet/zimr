@@ -1,8 +1,8 @@
 //! examples/cubyz/shaders/chunk_transparent_dual_fs_io.zig - dual-source transparent voxel FS schema.
 //!
 //! Declares both `out_color` (`@blend_src(0)`) and `blend_src_1` (`@blend_src(1)`), enabling
-//! physically motivated Beer-Lambert multiplicative absorption + Fresnel reflection in a single
-//! pass (`src0 * 1 + dst * src1`) on Vulkan and WebGPU devices supporting `dual-source-blending`.
+//! physically motivated Beer-Lambert multiplicative absorption + Fresnel reflection + dynamic
+//! campfire water reflections in a single pass (`src0 * 1 + dst * src1`).
 
 const zm = @import("zm");
 const Vec = zm.Vec;
@@ -36,4 +36,8 @@ pub const Ubo = struct {
     params: Vec,
     /// x = camera_underwater (0 or 1), y = unused, z = unused, w = unused.
     water_state: Vec,
+    /// 8 dynamic campfire/match point lights: xyz = floating-origin-local pos, w = radius_m (0 = off).
+    fire_pos_rad: [8]Vec,
+    /// 8 dynamic campfire/match colors: rgb = warm fire radiance color, w = flickering intensity.
+    fire_col_int: [8]Vec,
 };

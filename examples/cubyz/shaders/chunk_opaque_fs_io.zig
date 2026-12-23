@@ -1,6 +1,7 @@
 //! examples/cubyz/shaders/chunk_opaque_fs_io.zig - opaque voxel chunk fragment shader schema.
 
 const zm = @import("zm");
+const Mat = zm.Mat;
 const Vec = zm.Vec;
 const shader = @import("shader_interface");
 
@@ -16,12 +17,15 @@ pub const Outputs = struct {
     out_color: Vec,
 };
 
-/// Group 1, bindings 0 (texture_2d_array) and 1 (sampler).
+/// Group 1: procedural block texture array, directional sun/moon shadow map, and 64x64x32 fire occupancy atlas.
 pub const Samplers = struct {
     block_atlas: shader.Sampler2DArray(.albedo, .{}),
+    sun_shadow: shader.Sampler2D(.albedo, .{}),
+    fire_occ: shader.Sampler2D(.albedo, .{}),
 };
 
-/// Group 2, binding 0: lighting, sun direction, and atmospheric distance fog parameters.
+/// Group 2, binding 0: lighting, sun/moon shadows, 8 clustered dynamic firelights, and fog parameters.
+/// Every field is `Vec` (16 B) or `Mat` (64 B) so Vulkan & WebGPU std140 layout matches Zig byte-for-byte.
 pub const Ubo = struct {
     /// xyz = unit vector toward sun, w = unused.
     sun_dir: Vec,
@@ -35,4 +39,14 @@ pub const Ubo = struct {
     camera_pos: Vec,
     /// x = fog_start, y = fog_end, z = day_brightness (0.15..1.0), w = time_sec.
     params: Vec,
+    /// 8 dynamic campfire/match point lights: xyz = floating-origin-local pos, w = radius_m (0 = off).
+    fire_pos_rad: [8]Vec,
+    /// 8 dynamic campfire/match colors: rgb = warm fire radiance color, w = flickering intensity.
+    fire_col_int: [8]Vec,
+    /// xyz = floating-origin-local integer corner of 64x64x32 fire occupancy box, w = enabled (0 or 1).
+    shadow_meta: Vec,
+    /// x = sun_shadow_enabled (0/1), y = texel_size (1/1024), z = base_bias, w = moon_active (0/1).
+    sun_shadow_params: Vec,
+    /// Texel-snapped orthographic light-space view-projection matrix (floating-origin-local -> NDC).
+    sun_light_vp: Mat,
 };
