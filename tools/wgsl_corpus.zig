@@ -1068,7 +1068,7 @@ pub fn main(init: std.process.Init) !u8 {
     const args: CorpusArgs = cli.args(&init, CorpusArgs, corpus_cli);
 
     var stdout_buf: [4096]u8 = undefined;
-    var stdout_writer: File.Writer = File.stdout().writer(io, &stdout_buf);
+    var stdout_writer: File.Writer = File.stdout().writerStreaming(io, &stdout_buf);
     const out: *Writer = &stdout_writer.interface;
     const exit_code: u8 = try runCorpus(arena, io, args, out);
     try out.flush();

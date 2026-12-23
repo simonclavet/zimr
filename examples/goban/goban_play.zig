@@ -296,7 +296,7 @@ fn play(init: std.process.Init, out: *Io.Writer) !void {
 
 pub fn main(init: std.process.Init) !void {
     var out_buffer: [8192]u8 = undefined;
-    var out_writer: File.Writer = File.stdout().writer(init.io, &out_buffer);
+    var out_writer: File.Writer = File.stdout().writerStreaming(init.io, &out_buffer);
     const out: *Io.Writer = &out_writer.interface;
     try play(init, out);
     try out.flush();

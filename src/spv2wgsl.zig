@@ -178,8 +178,6 @@ const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const eql = std.mem.eql;
 
-const Io = std.Io;
-
 const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
 
 const StringHashMap = std.StringHashMap;
@@ -4050,55 +4048,48 @@ pub const block_table = struct {
         try testing.expect(true);
     }
 
-    test "registerBlocks: real Tint fixture (branch_BranchConditional_Empty.spv)" {
-        // Minimal real fixture.  Disasm (with friendly names - actual ids
-        // get renumbered by spirv-as):
+    test "registerBlocks: a real module, Tint's branch_BranchConditional_Empty.spv" {
+        // A whole module as an assembler wrote it, not the function alone as in the tests above: a branch whose two
+        // ways both lead to its merge block. Expected: 2 blocks. One is a selection_header whose merge_id is the
+        // other; the other is plain with no merge.
         //
-        //   OpFunction
-        //   %A = OpLabel
-        //         OpSelectionMerge %B None
-        //         OpBranchConditional %true %B %B
-        //   %B = OpLabel
-        //         OpReturn
-        //         OpFunctionEnd
-        //
-        // Expected: 2 blocks total.  One is a selection_header whose
-        // merge_id is the other; the other is plain with no merge.
-        // We assert structurally - ids are whatever spirv-as numbered them.
+        // These are the file's 65 words (tests/fixtures/external/tint), written here so that the test needs no file.
+        // Until Dec 23 it opened that file by its path, and where there was none it logged a warning and passed.
+        const module = [_]u32{
+            0x07230203, 0x00010300, 0x00070000, 12, 0, // the header: SPIR-V 1.3, ids below 12
+            0x00020011, 1, // OpCapability Shader
+            0x0003000e, 0, 1, // OpMemoryModel Logical GLSL450
+            0x0005000f, 5, 1, 0x6e69616d, 0, // OpEntryPoint GLCompute %1 "main"
+            0x00060010, 1, 17, 1, 1, 1, // OpExecutionMode %1 LocalSize 1 1 1
+            0x00020013, 2, // %2 = OpTypeVoid
+            0x00040015, 3, 32, 1, // %3 = OpTypeInt 32 1
+            0x00020014, 4, // %4 = OpTypeBool
+            0x0004002b, 3, 5, 1, // %5 = OpConstant %3 1
+            0x0004002b, 3, 6, 2, // %6 = OpConstant %3 2
+            0x0004002b, 3, 7, 3, // %7 = OpConstant %3 3
+            0x00030029, 4, 8, // %8 = OpConstantTrue %4
+            0x00030021, 9, 2, // %9 = OpTypeFunction %2
+            0x00050036, 2, 1, 0, 9, // %1 = OpFunction %2 None %9
+            0x000200f8, 10, // %10 = OpLabel
+            0x000300f7, 11, 0, // OpSelectionMerge %11 None
+            0x000400fa, 8, 11, 11, // OpBranchConditional %8 %11 %11
+            0x000200f8, 11, // %11 = OpLabel
+            0x000100fd, // OpReturn
+            0x00010038, // OpFunctionEnd
+        };
         var arena_state: ArenaAllocator = .init(testing.allocator);
         defer arena_state.deinit();
         const arena: Allocator = arena_state.allocator();
-
-        const path: []const u8 = "tests/fixtures/external/tint/branch_BranchConditional_Empty.spv";
-        var threaded: Io.Threaded = .init(testing.allocator, .{});
-        defer threaded.deinit();
-        const io: Io = threaded.io();
-
-        var f: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch |err| switch (err) {
-            error.FileNotFound => {
-                std.log.warn("(fixture {s} not present; skipping)", .{path});
-                return;
-            },
-            else => return err,
-        };
-        defer f.close(io);
-        const st: Io.File.Stat = try f.stat(io);
-        const bytes: []u8 = try arena.alloc(u8, st.size);
-        _ = try f.readPositionalAll(io, bytes, 0);
-
-        // Reinterpret as words.
-        const words_aligned: []align(@alignOf(u32)) u32 = try arena.alignedAlloc(u32, .of(u32), bytes.len / 4);
-        @memcpy(sliceAsBytes(words_aligned), bytes);
 
         // Scan instructions starting at word 5 (after the 5-word module
         // header).  This mirrors pass1Walk in src/spv2wgsl.zig.
         var inst_off: ArrayList(u32) = .empty;
         {
             var i: u32 = 5;
-            while (i < words_aligned.len) {
+            while (i < module.len) {
                 try inst_off.append(arena, i);
                 // High 16 bits of the first word = instruction word count.
-                const wc: u32 = words_aligned[i] >> 16;
+                const wc: u32 = module[i] >> 16;
                 i += wc;
             }
         }
@@ -4107,7 +4098,7 @@ pub const block_table = struct {
         var fn_k: ?usize = null;
         var end_k: ?usize = null;
         for (inst_off.items, 0..) |off, k| {
-            const op: types.Op = @fromBackingInt(@intCast(types.opcodeOf(words_aligned[off])));
+            const op: types.Op = @fromBackingInt(@intCast(types.opcodeOf(module[off])));
             if (op == .Function and fn_k == null) {
                 fn_k = k;
             }
@@ -4119,7 +4110,7 @@ pub const block_table = struct {
         try testing.expect(fn_k != null);
         try testing.expect(end_k != null);
 
-        var table: BlockTable = try registerBlocks(arena, fn_k.?, end_k.?, inst_off.items, words_aligned);
+        var table: BlockTable = try registerBlocks(arena, fn_k.?, end_k.?, inst_off.items, &module);
         defer table.deinit(arena);
 
         // Two blocks expected: header and merge.

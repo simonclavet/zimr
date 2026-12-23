@@ -869,7 +869,7 @@ pub fn main(init: std.process.Init) !void {
     try cwd.writeFile(io, .{ .sub_path = "src/notes/files.md", .data = aw.written() });
 
     var out_buf: [256]u8 = undefined;
-    var ow: Io.File.Writer = Io.File.stdout().writer(io, &out_buf);
+    var ow: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buf);
     try ow.interface.print("wrote src/notes/files.md: {d} zig files, {d} entries, {s} zig lines\n", .{
         total_zig, files.items.len, try commaInt(gpa, total_lines),
     });

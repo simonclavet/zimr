@@ -149,7 +149,7 @@ pub fn main(init: std.process.Init) !u8 {
     const io: Io = init.io;
 
     var stderr_buf: [512]u8 = undefined;
-    var stderr_writer: File.Writer = File.stderr().writer(io, &stderr_buf);
+    var stderr_writer: File.Writer = File.stderr().writerStreaming(io, &stderr_buf);
     const stderr: *Writer = &stderr_writer.interface;
 
     const args: SourceArgs = cli.args(&init, SourceArgs, source_cli);

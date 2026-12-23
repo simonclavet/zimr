@@ -199,7 +199,7 @@ pub fn main(init: std.process.Init) !void {
     sortSlice(RootTimes, roots.items, {}, RootTimes.isLonger);
     sortSlice(TestTime, tests.items, {}, TestTime.isSlower);
     var out_buffer: [4096]u8 = undefined;
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buffer);
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buffer);
     const out: *Io.Writer = &out_writer.interface;
     try writeTable(out, roots.items, tests.items, shape);
     try out.flush();

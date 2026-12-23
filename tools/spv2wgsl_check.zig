@@ -963,7 +963,7 @@ pub fn main(init: std.process.Init) !void {
     const args: CheckArgs = cli.args(&init, CheckArgs, check_cli);
     if (args.targets.len == 0) {
         var stderr_buf: [512]u8 = undefined;
-        var stderr_w: Io.File.Writer = Io.File.stderr().writer(io, &stderr_buf);
+        var stderr_w: Io.File.Writer = Io.File.stderr().writerStreaming(io, &stderr_buf);
         try stderr_w.interface.print(
             "usage: spv2wgsl_check <target>...\n" ++
                 "       target: 'all' | 'our-corpus' | 'tint-corpus' | <path-to-spv> | <directory>\n",
@@ -1003,7 +1003,7 @@ pub fn main(init: std.process.Init) !void {
             // Try as directory.
             var dir: Io.Dir = Io.Dir.cwd().openDir(io, a, .{ .iterate = true }) catch {
                 var stderr_buf: [512]u8 = undefined;
-                var stderr_w: Io.File.Writer = Io.File.stderr().writer(io, &stderr_buf);
+                var stderr_w: Io.File.Writer = Io.File.stderr().writerStreaming(io, &stderr_buf);
                 try stderr_w.interface.print("unknown target: {s}\n", .{a});
                 try stderr_w.interface.flush();
                 std.process.exit(2);
@@ -1025,7 +1025,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Run + print.
     var stdout_buf: [4096]u8 = undefined;
-    var stdout_w: Io.File.Writer = Io.File.stdout().writer(io, &stdout_buf);
+    var stdout_w: Io.File.Writer = Io.File.stdout().writerStreaming(io, &stdout_buf);
 
     try stdout_w.interface.print("\nspv2wgsl_check - {d} shader(s)\n\n", .{targets.items.len});
     try stdout_w.interface.print(

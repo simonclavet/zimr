@@ -913,7 +913,7 @@ fn renderForce(
     const places: Places = .{ .x = fx, .y = fy, .width = bw, .height = bh, .is_connected = conn };
     try writeGraphData(gpa, io, graph, reduced, level, syms, places, .{ canvas_w, conn_bottom + margin });
     var buf: [256]u8 = undefined;
-    var ow: Io.File.Writer = Io.File.stdout().writer(io, &buf);
+    var ow: Io.File.Writer = Io.File.stdout().writerStreaming(io, &buf);
     try ow.interface.print("wrote src/notes/dag_force.png: {d}x{d}, {d} nodes, {d} reduced edges\n", .{
         cw,
         ch,
@@ -1231,7 +1231,7 @@ pub fn main(init: std.process.Init) !void {
     try canvas.savePng(io, out_path);
 
     var buf: [256]u8 = undefined;
-    var ow: Io.File.Writer = Io.File.stdout().writer(io, &buf);
+    var ow: Io.File.Writer = Io.File.stdout().writerStreaming(io, &buf);
     try ow.interface.print("wrote {s}: {d}x{d}, {d} nodes ({d} isolated), {d} edges\n", .{
         out_path, cw, ch, n, isolated.items.len, ig.edgeCount(reduced),
     });

@@ -810,7 +810,7 @@ pub fn main(init: std.process.Init) !void {
     const mode: Mode = if (args.@"--fix") .fix else .check;
 
     var out_buffer: [4096]u8 = undefined;
-    var out_writer: File.Writer = File.stdout().writer(io, &out_buffer);
+    var out_writer: File.Writer = File.stdout().writerStreaming(io, &out_buffer);
     const out: *Io.Writer = &out_writer.interface;
     var failed: bool = false;
     for (args.pages) |page| {

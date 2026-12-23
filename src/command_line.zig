@@ -303,7 +303,7 @@ pub fn args(
                 // which is right on the usage line and wrong in front of a message.
                 const prog: []const u8 = std.fs.path.basename(argv[0]);
                 var out_buf: [512]u8 = undefined;
-                var stderr: Io.File.Writer = Io.File.stderr().writer(init.io, &out_buf);
+                var stderr: Io.File.Writer = Io.File.stderr().writerStreaming(init.io, &out_buf);
                 // lint:off catch-suppression: the explanation is best-effort - the usage below is the answer
                 stderr.interface.print("{s}: {s}\n\n", .{ prog, why }) catch {};
                 stderr.interface.flush() catch {}; // lint:off catch-suppression: as above
