@@ -1832,6 +1832,63 @@ pub const WorldFxState = struct {
                         .{ 0.78, 0.14, 0.24 },
                         -1.0,
                     ));
+                } else if (item_id == bi.rabbit_snare) {
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw - 0.15,
+                        base_pitch + 0.12,
+                        .{ -0.04, 0.0, 0.02 },
+                        .{ 0.018, 0.018, 0.16 },
+                        .{ 0.66, 0.46, 0.28 },
+                        bark_layer,
+                    );
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw,
+                        base_pitch + 0.25,
+                        .{ 0.03, 0.0, 0.05 },
+                        .{ 0.075, 0.014, 0.014 },
+                        .{ 0.86, 0.78, 0.56 },
+                        -1.0,
+                    );
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw,
+                        base_pitch + 0.25,
+                        .{ 0.03, 0.0, -0.02 },
+                        .{ 0.062, 0.012, 0.012 },
+                        .{ 0.86, 0.78, 0.56 },
+                        -1.0,
+                    );
+                } else if (item_id == bi.fish_trap) {
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw - 0.18,
+                        base_pitch + 0.16,
+                        .{ 0.0, 0.0, 0.02 },
+                        .{ 0.115, 0.078, 0.078 },
+                        .{ 0.68, 0.52, 0.28 },
+                        oak_bark_layer,
+                    );
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw - 0.18,
+                        base_pitch + 0.16,
+                        .{ 0.08, 0.0, 0.02 },
+                        .{ 0.028, 0.056, 0.056 },
+                        .{ 0.24, 0.17, 0.10 },
+                        -1.0,
+                    );
                 } else if (item_id == bi.stick) {
                     appendRotatedLocalBox(
                         out_boxes,

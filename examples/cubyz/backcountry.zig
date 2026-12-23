@@ -34,9 +34,13 @@ const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
 const physics = @import("physics.zig");
 const entities_fx = @import("entities_fx.zig");
+const wilderness_audio = @import("wilderness_audio.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const Crc32 = std.hash.Crc32;
+const readInt = std.mem.readInt;
+const writeInt = std.mem.writeInt;
 const Quat = zm.Quat;
 const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
@@ -61,6 +65,8 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 const bufPrint = std.fmt.bufPrint;
+const eql = std.mem.eql;
+const expectError = std.testing.expectError;
 
 fn mixF32(a: f32, b: f32, t: f32) f32 {
     return lerp(a, b, t);
@@ -94,7 +100,12 @@ pub const max_cooking_bodies: usize = 32;
 pub const max_clustered_fire_lights: usize = 8;
 pub const max_trail_flags: usize = 512;
 pub const max_stone_cairns: usize = 256;
+pub const max_traps: usize = 128;
 pub const max_bc_particles: usize = 384;
+
+/// Binary header constants for `backcountry.bin` stored inside `.cubyzsave` v1.
+pub const backcountry_bin_magic: [4]u8 = .{ 'O', 'F', 'T', 'B' };
+pub const backcountry_bin_version: u32 = 1;
 
 /// Distance hysteresis (meters) for moving firewood in and out of `zimrphysics`.
 pub const stasis_dehydrate_radius_m: f64 = 96.0;
@@ -498,12 +509,104 @@ pub const PlayerVitals = struct {
     }
 };
 
-/// Lightweight particle pool for HDR sparks, moisture/cooking steam, towering smoke, and breath.
+/// Passive trapping kinds (zero hunting/fishing - pure backcountry passive trapcraft).
+pub const TrapKind = enum(u8) {
+    rabbit_snare = 0,
+    fish_trap = 1,
+};
+
+pub const TrapState = enum(u8) {
+    set = 0,
+    caught = 1,
+    sprung_empty = 2,
+};
+
+/// Persistent passive trap evaluated lazily from world clock timestamps regardless of chunk residency.
+pub const TrapEntry = struct {
+    id: u32,
+    kind: TrapKind,
+    world_pos: [3]i32,
+    facing_yaw: f32,
+    state: TrapState = .set,
+    habitat_score: f32 = 0.65,
+    placed_time_sec: f64 = 0.0,
+    next_eval_time_sec: f64 = 150.0,
+    owner_peer_id: u32 = 0,
+};
+
+/// `64x64 m` valley wildlife yield state encouraging natural ~2-day nomadic camp migrations.
+pub const EcoCellState = struct {
+    yield_factor: f32 = 1.0,
+    last_update_sec: f64 = 0.0,
+};
+
+/// Four natural alpine backcountry weather regimes cycling smoothly without abrupt cuts.
+pub const WeatherKind = enum(u8) {
+    bluebird = 0,
+    valley_mist = 1,
+    mountain_rain = 2,
+    alpine_snow = 3,
+
+    pub fn label(self: WeatherKind) []const u8 {
+        return switch (self) {
+            .bluebird => "Clear",
+            .valley_mist => "Mist",
+            .mountain_rain => "Rain",
+            .alpine_snow => "Snow",
+        };
+    }
+
+    pub fn precipTarget(self: WeatherKind) f32 {
+        return switch (self) {
+            .bluebird => 0.0,
+            .valley_mist => 0.0,
+            .mountain_rain => 0.82,
+            .alpine_snow => 0.72,
+        };
+    }
+
+    pub fn windTarget(self: WeatherKind) f32 {
+        return switch (self) {
+            .bluebird => 0.30,
+            .valley_mist => 0.22,
+            .mountain_rain => 0.78,
+            .alpine_snow => 0.92,
+        };
+    }
+
+    pub fn mistTarget(self: WeatherKind) f32 {
+        return switch (self) {
+            .bluebird => 0.0,
+            .valley_mist => 0.75,
+            .mountain_rain => 0.45,
+            .alpine_snow => 0.55,
+        };
+    }
+};
+
+pub const WeatherState = struct {
+    kind: WeatherKind = .bluebird,
+    target_kind: WeatherKind = .bluebird,
+    transition_t: f32 = 0.0,
+    next_change_sec: f32 = 260.0,
+    snow_intensity: f32 = 0.0,
+    mist_intensity: f32 = 0.0,
+    wind_angle_rad: f32 = 0.55,
+};
+
+/// Convert world tick count (`20 TPS`, `24000` ticks = 20 real minutes) into world seconds.
+pub fn worldTimeSec(world_time_ticks: u64) f64 {
+    return _f64(world_time_ticks) / 20.0;
+}
+
+/// Lightweight particle pool for HDR sparks, steam, towering smoke, cold breath, rain, and snow.
 pub const BackcountryParticleKind = enum(u8) {
     spark = 0,
     steam = 1,
     smoke = 2,
     breath = 3,
+    rain = 4,
+    snow = 5,
 };
 
 pub const BackcountryParticle = struct {
@@ -531,6 +634,12 @@ pub const InteractOutcome = union(enum) {
         count: u16,
         label: []const u8,
     },
+    collected_trap_catch: struct {
+        kind: TrapKind,
+        item_id: items.ItemId,
+        label: []const u8,
+    },
+    reset_trap: TrapKind,
     too_hot_to_pickup,
     inventory_full,
 };
@@ -624,12 +733,15 @@ pub const BackcountryState = struct {
     cooking_bodies: ArrayList(CookingRecord) = .empty,
     trail_flags: ArrayList(TrailFlag) = .empty,
     stone_cairns: ArrayList(StoneCairn) = .empty,
+    traps: ArrayList(TrapEntry) = .empty,
+    eco_cells: std.hash_map.Auto([2]i32, EcoCellState) = .empty,
     particles: ArrayList(BackcountryParticle) = .empty,
     gathered_scatter: std.hash_map.Auto([2]i32, u64) = .empty,
     populated_scatter_chunks: std.hash_map.Auto([2]i32, void) = .empty,
 
     vitals: PlayerVitals = .{},
     compass: CompassNeedleState = .{},
+    weather: WeatherState = .{},
     active_flag_color: FlagColor = .orange,
     drop_lengthwise: bool = false,
     match_flare_timer: f32 = 0.0,
@@ -638,7 +750,7 @@ pub const BackcountryState = struct {
     held_cook_progress: f32 = 0.0,
     held_cook_item_id: items.ItemId = 0,
 
-    // Environmental hooks (driven by Milestone B4 WeatherSystem; calm defaults in B2/B3).
+    // Environmental state driven continuously by `stepWeather`.
     rain_intensity: f32 = 0.0,
     wind_dir_xy: [2]f32 = .{ 0.85, 0.52 },
     wind_speed: f32 = 0.35,
@@ -647,10 +759,13 @@ pub const BackcountryState = struct {
     next_cook_id: u32 = 1,
     next_flag_id: u32 = 1,
     next_cairn_id: u32 = 1,
+    next_trap_id: u32 = 1,
 
     fire_step_accum: f32 = 0.0,
     stasis_accum: f32 = 0.0,
     smoke_accum: f32 = 0.0,
+    trap_eval_accum: f32 = 0.0,
+    weather_particle_accum: f32 = 0.0,
     sim_time_sec: f32 = 0.0,
     rng_state: u64 = 0x0F7A_1151_2026,
     burnout_events_total: u64 = 0,
@@ -670,6 +785,8 @@ pub const BackcountryState = struct {
         self.cooking_bodies.deinit(self.allocator);
         self.trail_flags.deinit(self.allocator);
         self.stone_cairns.deinit(self.allocator);
+        self.traps.deinit(self.allocator);
+        self.eco_cells.deinit(self.allocator);
         self.particles.deinit(self.allocator);
         self.gathered_scatter.deinit(self.allocator);
         self.populated_scatter_chunks.deinit(self.allocator);
@@ -687,6 +804,8 @@ pub const BackcountryState = struct {
         self.cooking_bodies.clearRetainingCapacity();
         self.trail_flags.clearRetainingCapacity();
         self.stone_cairns.clearRetainingCapacity();
+        self.traps.clearRetainingCapacity();
+        self.eco_cells.clearRetainingCapacity();
         self.particles.clearRetainingCapacity();
         self.gathered_scatter.clearRetainingCapacity();
         self.populated_scatter_chunks.clearRetainingCapacity();
@@ -696,6 +815,10 @@ pub const BackcountryState = struct {
             .has_prev_pos = true,
         };
         self.compass = .{};
+        self.weather = .{};
+        self.rain_intensity = 0.0;
+        self.wind_dir_xy = .{ 0.85, 0.52 };
+        self.wind_speed = 0.35;
         self.active_flag_color = .orange;
         self.drop_lengthwise = false;
         self.match_flare_timer = 0.0;
@@ -707,9 +830,12 @@ pub const BackcountryState = struct {
         self.next_cook_id = 1;
         self.next_flag_id = 1;
         self.next_cairn_id = 1;
+        self.next_trap_id = 1;
         self.fire_step_accum = 0.0;
         self.stasis_accum = 0.0;
         self.smoke_accum = 0.0;
+        self.trap_eval_accum = 0.0;
+        self.weather_particle_accum = 0.0;
         self.sim_time_sec = 0.0;
         self.rng_state = hashU64(world_seed ^ 0x51A7_E993);
         self.burnout_events_total = 0;
@@ -1895,9 +2021,365 @@ pub const BackcountryState = struct {
             p_idx += 1;
         }
 
-        // 7. Invisible survival vitals (Hunger + 2-minute Night Cold).
+        // 7. Alpine weather transitions, wind vector, and sheltered precipitation particles.
+        self.stepWeather(world, player_world_pos, clamped_dt);
+
+        // 8. Lazy passive trap evaluation every 2.0 s (works even 2 km away in unloaded chunks!).
+        self.trap_eval_accum += clamped_dt;
+        if (self.trap_eval_accum >= 2.0) {
+            self.trap_eval_accum = 0.0;
+            self.stepTraps(worldTimeSec(world.world_time_ticks), &.{player_world_pos});
+        }
+
+        // 9. Invisible survival vitals (Hunger + 2-minute Night Cold).
         const clock: BackcountryClock = evaluateBackcountryClock(world.world_time_ticks);
         self.stepVitals(world, phys_world, clock, player_world_pos, phys_world.in_water, creative_mode, clamped_dt);
+    }
+
+    /// Advance alpine weather smoothly across bluebird, valley mist, mountain rain, and high snow,
+    /// updating `rain_intensity`, `wind_speed`, `wind_dir_xy`, and emitting sheltered rain/snow.
+    pub fn stepWeather(
+        self: *BackcountryState,
+        world: *const world_sim.ServerWorld,
+        player_world_pos: [3]f64,
+        dt: f32,
+    ) void {
+        const clamped_dt: f32 = clamp(dt, 0.0, 1.0);
+        self.weather.next_change_sec -= clamped_dt;
+        if (self.weather.next_change_sec <= 0.0) {
+            self.weather.kind = self.weather.target_kind;
+            self.weather.transition_t = 0.0;
+            const roll: f32 = self.nextRand01();
+            self.weather.target_kind = if (roll < 0.52)
+                .bluebird
+            else if (roll < 0.72)
+                .valley_mist
+            else if (roll < 0.90)
+                .mountain_rain
+            else
+                .alpine_snow;
+            self.weather.next_change_sec = 210.0 + self.nextRand01() * 240.0;
+        }
+        if (self.weather.kind != self.weather.target_kind) {
+            self.weather.transition_t = clamp01(self.weather.transition_t + clamped_dt / 32.0);
+            if (self.weather.transition_t >= 1.0) {
+                self.weather.kind = self.weather.target_kind;
+                self.weather.transition_t = 0.0;
+            }
+        }
+
+        const cur_precip: f32 = self.weather.kind.precipTarget();
+        const nxt_precip: f32 = self.weather.target_kind.precipTarget();
+        const precip: f32 = mixF32(cur_precip, nxt_precip, self.weather.transition_t);
+
+        const cur_wind: f32 = self.weather.kind.windTarget();
+        const nxt_wind: f32 = self.weather.target_kind.windTarget();
+        const base_wind: f32 = mixF32(cur_wind, nxt_wind, self.weather.transition_t);
+        const cur_mist: f32 = self.weather.kind.mistTarget();
+        const nxt_mist: f32 = self.weather.target_kind.mistTarget();
+        self.weather.mist_intensity = mixF32(cur_mist, nxt_mist, self.weather.transition_t);
+
+        // High altitude (z > 62 m) or alpine_snow turns precipitation into crisp dry snow instead of rain.
+        const is_high_alpine: bool = player_world_pos[2] > 62.0;
+        const snow_mode: bool = is_high_alpine or
+            self.weather.kind == .alpine_snow or
+            (self.weather.target_kind == .alpine_snow and self.weather.transition_t > 0.5);
+        const target_rain: f32 = if (snow_mode) 0.0 else precip;
+        const target_snow: f32 = if (snow_mode) precip else 0.0;
+        const alpha: f32 = clamp01(clamped_dt * 1.4);
+        self.rain_intensity += (target_rain - self.rain_intensity) * alpha;
+        self.weather.snow_intensity += (target_snow - self.weather.snow_intensity) * alpha;
+
+        // Slowly meandering ridge wind direction.
+        self.weather.wind_angle_rad += sinRad(self.sim_time_sec * 0.07) * 0.05 * clamped_dt;
+        self.wind_dir_xy = .{ cosRad(self.weather.wind_angle_rad), sinRad(self.weather.wind_angle_rad) };
+        const gust: f32 = 0.85 + 0.25 * sinRad(self.sim_time_sec * 0.55);
+        self.wind_speed = clamp(base_wind * gust, 0.12, 1.65);
+
+        // Emit falling rain streaks or drifting snowflakes around the player (respecting overhangs!).
+        const active_precip: f32 = @max(self.rain_intensity, self.weather.snow_intensity);
+        if (active_precip > 0.08) {
+            self.weather_particle_accum += clamped_dt * active_precip * 42.0;
+            while (self.weather_particle_accum >= 1.0) {
+                self.weather_particle_accum -= 1.0;
+                const ox: f64 = _f64((self.nextRand01() - 0.5) * 24.0);
+                const oy: f64 = _f64((self.nextRand01() - 0.5) * 24.0);
+                const oz: f64 = _f64(5.0 + self.nextRand01() * 6.5);
+                const spawn_w: [3]f64 = .{
+                    player_world_pos[0] + ox,
+                    player_world_pos[1] + oy,
+                    player_world_pos[2] + oz,
+                };
+                if (computeOverheadShelter(world, spawn_w) >= 0.45) {
+                    continue;
+                }
+                if (self.weather.snow_intensity >= self.rain_intensity) {
+                    self.emitParticle(.{
+                        .kind = .snow,
+                        .world_pos = spawn_w,
+                        .vel = .{
+                            self.wind_dir_xy[0] * self.wind_speed * 1.6,
+                            self.wind_dir_xy[1] * self.wind_speed * 1.6,
+                            -1.6 - self.nextRand01() * 0.6,
+                        },
+                        .max_age = 3.8,
+                        .size = 0.026 + self.nextRand01() * 0.016,
+                    });
+                } else {
+                    self.emitParticle(.{
+                        .kind = .rain,
+                        .world_pos = spawn_w,
+                        .vel = .{
+                            self.wind_dir_xy[0] * self.wind_speed * 2.2,
+                            self.wind_dir_xy[1] * self.wind_speed * 2.2,
+                            -12.5,
+                        },
+                        .max_age = 0.85,
+                        .size = 0.012,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Evaluate all passive traps using world-clock timestamps regardless of chunk residency!
+    /// Lazily updates `64x64 m` `EcoCellState` depletion and multi-day valley recovery.
+    pub fn stepTraps(
+        self: *BackcountryState,
+        world_time_sec: f64,
+        player_positions: []const [3]f64,
+    ) void {
+        for (self.traps.items) |*trap| {
+            if (trap.state != .set or world_time_sec < trap.next_eval_time_sec) {
+                continue;
+            }
+            const twx: f64 = _f64(trap.world_pos[0]) + 0.5;
+            const twy: f64 = _f64(trap.world_pos[1]) + 0.5;
+            const min_clear_m: f64 = if (trap.kind == .rabbit_snare) 24.0 else 18.0;
+            const min_clear_sq: f64 = min_clear_m * min_clear_m;
+
+            var player_too_close: bool = false;
+            for (player_positions) |pp| {
+                const dx: f64 = pp[0] - twx;
+                const dy: f64 = pp[1] - twy;
+                if (dx * dx + dy * dy < min_clear_sq) {
+                    player_too_close = true;
+                    break;
+                }
+            }
+            if (player_too_close) {
+                trap.next_eval_time_sec = world_time_sec + 45.0;
+                continue;
+            }
+
+            // Lazily recover 64x64 m valley ecology (+0.18 yield per 20-minute day untouched).
+            const cell_key: [2]i32 = .{ @divFloor(trap.world_pos[0], 64), @divFloor(trap.world_pos[1], 64) };
+            var cell: EcoCellState = self.eco_cells.get(cell_key) orelse .{
+                .yield_factor = 1.0,
+                .last_update_sec = world_time_sec,
+            };
+            const elapsed_sec: f64 = @max(0.0, world_time_sec - cell.last_update_sec);
+            const elapsed_days: f32 = @floatCast(elapsed_sec / 1200.0);
+            cell.yield_factor = @min(1.0, cell.yield_factor + 0.18 * elapsed_days);
+            cell.last_update_sec = world_time_sec;
+
+            const time_sec_u64: u64 = @trunc(@max(0.0, world_time_sec));
+            const roll: f32 = hashUnitF32(
+                self.world_seed ^
+                    (@as(u64, trap.id) *% 0x9E37_79B1) ^
+                    time_sec_u64,
+            );
+            const p_catch: f32 = clamp01(trap.habitat_score * cell.yield_factor * 0.44);
+            if (roll < p_catch) {
+                trap.state = .caught;
+                cell.yield_factor = @max(0.15, cell.yield_factor - 0.22);
+            } else if (roll < p_catch + 0.08) {
+                trap.state = .sprung_empty;
+            } else {
+                trap.next_eval_time_sec = world_time_sec + 90.0 + _f64(self.nextRand01() * 60.0);
+            }
+            self.eco_cells.put(self.allocator, cell_key, cell) catch |err| {
+                std.log.warn("cubyz backcountry eco_cells update failed: {s}", .{@errorName(err)});
+            };
+        }
+    }
+
+    /// Place a woodland Rabbit Snare on a solid grass/dirt/snow top face, caching habitat score once.
+    pub fn placeRabbitSnare(
+        self: *BackcountryState,
+        world: *const world_sim.ServerWorld,
+        base_block: [3]i32,
+        normal: [3]i32,
+        facing_yaw: f32,
+        world_time_sec: f64,
+        owner_peer_id: u32,
+    ) bool {
+        if (self.traps.items.len >= max_traps or normal[2] <= 0) {
+            return false;
+        }
+        const bb: voxel.BuiltInBlocks = world.block_registry.built_ins;
+        const ground: voxel.Block = world.getLoadedBlock(base_block[0], base_block[1], base_block[2]) orelse
+            return false;
+        if (ground.typ != bb.grass and ground.typ != bb.dirt and ground.typ != bb.snow) {
+            return false;
+        }
+        const trap_pos: [3]i32 = .{ base_block[0], base_block[1], base_block[2] + 1 };
+        const above: voxel.Block = world.getLoadedBlock(trap_pos[0], trap_pos[1], trap_pos[2]) orelse return false;
+        if (!above.isAir()) {
+            return false;
+        }
+        for (self.traps.items) |existing| {
+            if (existing.world_pos[0] == trap_pos[0] and
+                existing.world_pos[1] == trap_pos[1] and
+                existing.world_pos[2] == trap_pos[2])
+            {
+                return false;
+            }
+        }
+
+        // Compute cached 7x7 woodland habitat score (trees + berry undergrowth = rich rabbit run!).
+        var trees: u32 = 0;
+        var bushes: u32 = 0;
+        var grass_count: u32 = 0;
+        var dy: i32 = -3;
+        while (dy <= 3) : (dy += 1) {
+            var dx: i32 = -3;
+            while (dx <= 3) : (dx += 1) {
+                const g_blk: voxel.Block = world.getLoadedBlock(
+                    trap_pos[0] + dx,
+                    trap_pos[1] + dy,
+                    base_block[2],
+                ) orelse continue;
+                if (g_blk.typ == bb.grass or g_blk.typ == bb.dirt) {
+                    grass_count += 1;
+                }
+                const s_blk: voxel.Block = world.getLoadedBlock(
+                    trap_pos[0] + dx,
+                    trap_pos[1] + dy,
+                    trap_pos[2],
+                ) orelse continue;
+                if (s_blk.typ == bb.spruce_log or s_blk.typ == bb.birch_log or s_blk.typ == bb.oak_log) {
+                    trees += 1;
+                } else if (s_blk.typ == bb.berry_bush) {
+                    bushes += 1;
+                }
+            }
+        }
+        const score: f32 = clamp(
+            0.30 + _f32(@min(trees, 4)) * 0.14 + _f32(@min(bushes, 2)) * 0.14 +
+                _f32(@min(grass_count, 20)) * 0.008,
+            0.18,
+            1.0,
+        );
+
+        const id: u32 = self.next_trap_id;
+        self.next_trap_id += 1;
+        self.traps.append(self.allocator, .{
+            .id = id,
+            .kind = .rabbit_snare,
+            .world_pos = trap_pos,
+            .facing_yaw = facing_yaw,
+            .state = .set,
+            .habitat_score = score,
+            .placed_time_sec = world_time_sec,
+            .next_eval_time_sec = world_time_sec + 120.0 + _f64(self.nextRand01() * 80.0),
+            .owner_peer_id = owner_peer_id,
+        }) catch return false;
+        return true;
+    }
+
+    /// Submerge a Wicker Fish Trap inside shallow stream/lake water resting on a solid riverbed.
+    pub fn placeFishTrap(
+        self: *BackcountryState,
+        world: *const world_sim.ServerWorld,
+        hit_block: [3]i32,
+        place_block: [3]i32,
+        facing_yaw: f32,
+        world_time_sec: f64,
+        owner_peer_id: u32,
+    ) bool {
+        if (self.traps.items.len >= max_traps) {
+            return false;
+        }
+        const bb: voxel.BuiltInBlocks = world.block_registry.built_ins;
+        const hit_blk: voxel.Block = world.getLoadedBlock(hit_block[0], hit_block[1], hit_block[2]) orelse
+            return false;
+        const place_blk: voxel.Block = world.getLoadedBlock(place_block[0], place_block[1], place_block[2]) orelse
+            voxel.Block.air;
+
+        // Accept aiming directly at a submerged riverbed (place_block is water) OR directly at water.
+        const trap_pos: [3]i32 = if (place_blk.typ == bb.water)
+            place_block
+        else if (hit_blk.typ == bb.water)
+            hit_block
+        else
+            return false;
+
+        const bed_blk: voxel.Block = world.getLoadedBlock(trap_pos[0], trap_pos[1], trap_pos[2] - 1) orelse
+            return false;
+        const bed_spec: voxel.BlockSpec = world.block_registry.blockSpec(bed_blk.typ);
+        if (!bed_spec.collides or bed_spec.is_fluid) {
+            return false;
+        }
+        for (self.traps.items) |existing| {
+            if (existing.world_pos[0] == trap_pos[0] and
+                existing.world_pos[1] == trap_pos[1] and
+                existing.world_pos[2] == trap_pos[2])
+            {
+                return false;
+            }
+        }
+
+        const score: f32 = if (bed_blk.typ == bb.river_pebbles)
+            0.92
+        else if (bed_blk.typ == bb.sand or bed_blk.typ == bb.dirt)
+            0.66
+        else
+            0.48;
+
+        const id: u32 = self.next_trap_id;
+        self.next_trap_id += 1;
+        self.traps.append(self.allocator, .{
+            .id = id,
+            .kind = .fish_trap,
+            .world_pos = trap_pos,
+            .facing_yaw = facing_yaw,
+            .state = .set,
+            .habitat_score = score,
+            .placed_time_sec = world_time_sec,
+            .next_eval_time_sec = world_time_sec + 110.0 + _f64(self.nextRand01() * 80.0),
+            .owner_peer_id = owner_peer_id,
+        }) catch return false;
+        return true;
+    }
+
+    /// Find the closest passive trap along the player eye ray within `max_dist` meters.
+    pub fn pickTrapNearRay(
+        self: *const BackcountryState,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        max_dist: f32,
+    ) ?usize {
+        const eye_w: [3]f64 = phys_world.eyePositionWorldF64();
+        const look: Vec3 = phys_world.lookForward();
+        var best_idx: ?usize = null;
+        var best_t: f32 = max_dist;
+        for (self.traps.items, 0..) |trap, idx| {
+            const tx: f32 = @floatCast(_f64(trap.world_pos[0]) + 0.5 - eye_w[0]);
+            const ty: f32 = @floatCast(_f64(trap.world_pos[1]) + 0.5 - eye_w[1]);
+            const tz: f32 = @floatCast(_f64(trap.world_pos[2]) + 0.30 - eye_w[2]);
+            const proj: f32 = tx * look[0] + ty * look[1] + tz * look[2];
+            if (proj <= 0.15 or proj >= best_t) {
+                continue;
+            }
+            const px: f32 = tx - look[0] * proj;
+            const py: f32 = ty - look[1] * proj;
+            const pz: f32 = tz - look[2] * proj;
+            if (px * px + py * py + pz * pz <= 0.45 * 0.45) {
+                best_t = proj;
+                best_idx = idx;
+            }
+        }
+        return best_idx;
     }
 
     /// Tie a fluttering cloth trail flag onto a side face (`+X/-X/+Y/-Y`) of a tree trunk.
@@ -2111,7 +2593,35 @@ pub const BackcountryState = struct {
             }
         }
 
-        // 2. Untie targeted tree trail flag within 3.8 m.
+        // 2. Check / harvest / reset / pick up targeted passive trap within 3.8 m.
+        if (self.pickTrapNearRay(phys_world, 3.8)) |trap_idx| {
+            const trap: *TrapEntry = &self.traps.items[trap_idx];
+            const world_sec: f64 = worldTimeSec(world.world_time_ticks);
+            if (trap.state == .caught) {
+                const food_id: items.ItemId = if (trap.kind == .rabbit_snare) bi.raw_rabbit else bi.raw_trout;
+                const label: []const u8 = if (trap.kind == .rabbit_snare) "Raw Rabbit" else "Raw Brook Trout";
+                if (player_inventory.insertStack(item_registry, .fromBaseItem(food_id, 1)) != 0) {
+                    return .inventory_full;
+                }
+                trap.state = .set;
+                trap.next_eval_time_sec = world_sec + 110.0 + _f64(self.nextRand01() * 80.0);
+                return .{ .collected_trap_catch = .{ .kind = trap.kind, .item_id = food_id, .label = label } };
+            } else if (trap.state == .sprung_empty) {
+                trap.state = .set;
+                trap.next_eval_time_sec = world_sec + 100.0 + _f64(self.nextRand01() * 70.0);
+                return .{ .reset_trap = trap.kind };
+            } else {
+                const trap_item: items.ItemId = if (trap.kind == .rabbit_snare) bi.rabbit_snare else bi.fish_trap;
+                const label: []const u8 = if (trap.kind == .rabbit_snare) "Rabbit Snare" else "Wicker Fish Trap";
+                if (player_inventory.insertStack(item_registry, .fromBaseItem(trap_item, 1)) != 0) {
+                    return .inventory_full;
+                }
+                _ = self.traps.swapRemove(trap_idx);
+                return .{ .picked_up_item = .{ .item_id = trap_item, .count = 1, .label = label } };
+            }
+        }
+
+        // 3. Untie targeted tree trail flag within 3.8 m.
         if (self.pickTrailFlagNearRay(phys_world, 3.8)) |flag_idx| {
             if (player_inventory.insertStack(item_registry, .fromBaseItem(bi.trail_flag, 1)) != 0) {
                 return .inventory_full;
@@ -2120,7 +2630,7 @@ pub const BackcountryState = struct {
             return .{ .picked_up_item = .{ .item_id = bi.trail_flag, .count = 1, .label = "Trail Flag" } };
         }
 
-        // 3. Forage wild berry bush within 3.6 m.
+        // 4. Forage wild berry bush within 3.6 m.
         if (target_block) |tb| {
             if (tb.distance <= 3.6) {
                 const blk: voxel.Block = world.getLoadedBlock(tb.hit_block[0], tb.hit_block[1], tb.hit_block[2]) orelse
@@ -2203,6 +2713,29 @@ pub const BackcountryState = struct {
             }
         }
 
+        if (self.pickTrapNearRay(phys_world, 3.8)) |trap_idx| {
+            const trap: TrapEntry = self.traps.items[trap_idx];
+            if (trap.state == .caught) {
+                return .{
+                    .text = if (trap.kind == .rabbit_snare)
+                        "[E] Collect Wild Rabbit & Reset Snare"
+                    else
+                        "[E] Collect Brook Trout & Reset Fish Trap",
+                    .has_e_action = true,
+                };
+            }
+            if (trap.state == .sprung_empty) {
+                return .{ .text = "[E] Reset Sprung Trap", .has_e_action = true };
+            }
+            return .{
+                .text = if (trap.kind == .rabbit_snare)
+                    "[E] Pick up Rabbit Snare"
+                else
+                    "[E] Pick up Wicker Fish Trap",
+                .has_e_action = true,
+            };
+        }
+
         if (self.pickTrailFlagNearRay(phys_world, 3.8)) |flag_idx| {
             const flag: TrailFlag = self.trail_flags.items[flag_idx];
             return .{
@@ -2230,6 +2763,12 @@ pub const BackcountryState = struct {
                 }
                 if (held_id == bi.river_stone and tb.normal[2] > 0) {
                     return .{ .text = "[RMB] Stack Stone Cairn / Drop Stone", .has_e_action = false };
+                }
+                if (held_id == bi.rabbit_snare and tb.normal[2] > 0) {
+                    return .{ .text = "[RMB] Set Rabbit Snare (Woodland Run)", .has_e_action = false };
+                }
+                if (held_id == bi.fish_trap) {
+                    return .{ .text = "[RMB] Set Wicker Fish Trap in Stream", .has_e_action = false };
                 }
             }
         }
@@ -2553,6 +3092,136 @@ pub const BackcountryState = struct {
                 cur_z += hh * 1.92;
             }
         }
+
+        // 5. Passive Traps within 96 m (woodland Rabbit Snares & submerged Wicker Fish Traps).
+        for (self.traps.items) |trap| {
+            if (io_count.* + 6 > out_boxes.len) {
+                break;
+            }
+            const twx: f64 = _f64(trap.world_pos[0]) + 0.5;
+            const twy: f64 = _f64(trap.world_pos[1]) + 0.5;
+            const dx: f64 = twx - player_w[0];
+            const dy: f64 = twy - player_w[1];
+            if (dx * dx + dy * dy > 96.0 * 96.0) {
+                continue;
+            }
+            const lx: f32 = _f32(trap.world_pos[0] - origin[0]) + 0.5;
+            const ly: f32 = _f32(trap.world_pos[1] - origin[1]) + 0.5;
+            const lz: f32 = _f32(trap.world_pos[2] - origin[2]);
+
+            if (trap.kind == .rabbit_snare) {
+                // Anchor hazel stake + spring sapling (bent low when set, sprung upright when caught/tripped!).
+                const sprung: bool = trap.state != .set;
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                    .{ lx - 0.24, ly, lz + 0.28 },
+                    .{ 0.028, 0.028, 0.28 },
+                    trap.facing_yaw,
+                    if (sprung) 0.06 else 0.34,
+                    .{ 0.58, 0.42, 0.24 },
+                    bark_layer,
+                );
+                io_count.* += 1;
+
+                const arch_pitch: f32 = if (sprung) -0.25 else 0.72;
+                const arch_z: f32 = if (sprung) lz + 0.72 else lz + 0.44;
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                    .{ lx - 0.02, ly, arch_z },
+                    .{ 0.24, 0.022, 0.022 },
+                    trap.facing_yaw,
+                    arch_pitch,
+                    .{ 0.64, 0.48, 0.28 },
+                    bark_layer,
+                );
+                io_count.* += 1;
+
+                // Hemp snare cord / noose loop.
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                    .{ lx + 0.14, ly, if (sprung) lz + 0.48 else lz + 0.20 },
+                    .{ 0.014, 0.095, 0.095 },
+                    trap.facing_yaw,
+                    0.0,
+                    .{ 0.86, 0.78, 0.56 },
+                    -1.0,
+                );
+                io_count.* += 1;
+
+                if (trap.state == .caught) {
+                    // Caught alpine snowshoe/cottontail rabbit body + head + white puff tail.
+                    const bob: f32 = sinRad(t * 2.4 + _f32(trap.id)) * 0.015;
+                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                        .{ lx + 0.14, ly, lz + 0.24 + bob },
+                        .{ 0.14, 0.095, 0.095 },
+                        trap.facing_yaw + 0.2,
+                        0.0,
+                        .{ 0.64, 0.56, 0.48 },
+                        -1.0,
+                    );
+                    io_count.* += 1;
+                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                        .{ lx + 0.26, ly, lz + 0.30 + bob },
+                        .{ 0.068, 0.062, 0.062 },
+                        trap.facing_yaw + 0.2,
+                        0.0,
+                        .{ 0.68, 0.60, 0.52 },
+                        -1.0,
+                    );
+                    io_count.* += 1;
+                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                        .{ lx + 0.01, ly, lz + 0.24 + bob },
+                        .{ 0.036, 0.036, 0.036 },
+                        trap.facing_yaw,
+                        0.0,
+                        .{ 0.94, 0.94, 0.96 },
+                        -1.0,
+                    );
+                    io_count.* += 1;
+                }
+            } else {
+                // Woven wicker fish trap basket submerged on river bed + two pinning river stones.
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                    .{ lx, ly, lz + 0.20 },
+                    .{ 0.34, 0.19, 0.18 },
+                    trap.facing_yaw,
+                    0.0,
+                    .{ 0.68, 0.52, 0.28 },
+                    oak_layer,
+                );
+                io_count.* += 1;
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                    .{ lx - 0.18, ly + 0.22, lz + 0.09 },
+                    .{ 0.10, 0.09, 0.075 },
+                    0.4,
+                    0.0,
+                    .{ 0.66, 0.70, 0.74 },
+                    pebble_layer,
+                );
+                io_count.* += 1;
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                    .{ lx + 0.18, ly - 0.22, lz + 0.09 },
+                    .{ 0.10, 0.09, 0.075 },
+                    1.1,
+                    0.0,
+                    .{ 0.62, 0.66, 0.72 },
+                    pebble_layer,
+                );
+                io_count.* += 1;
+
+                if (trap.state == .caught) {
+                    // Shimmering silver-speckled Brook Trout swimming inside the wicker basket!
+                    const wiggle: f32 = sinRad(t * 7.5 + _f32(trap.id)) * 0.22;
+                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
+                        .{ lx, ly, lz + 0.22 },
+                        .{ 0.19, 0.048, 0.068 },
+                        trap.facing_yaw + wiggle,
+                        0.0,
+                        .{ 0.64, 0.80, 0.86 },
+                        -1.0,
+                        0.28,
+                    );
+                    io_count.* += 1;
+                }
+            }
+        }
     }
 
     /// Tier 2 (High Priority): flickering crossed HDR blooming flame tongues on every `FireElement`.
@@ -2670,8 +3339,623 @@ pub const BackcountryState = struct {
                         -1.0,
                     );
                 },
+                .rain => {
+                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                        .{ lx, ly, lz },
+                        .{ 0.008, 0.008, 0.24 },
+                        0.0,
+                        0.12,
+                        .{ 0.68, 0.78, 0.92 },
+                        -1.0,
+                    );
+                },
+                .snow => {
+                    const s: f32 = p.size;
+                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
+                        .{ lx, ly, lz },
+                        .{ s, s, s * 0.65 },
+                        p.age * 2.2,
+                        p.age * 1.4,
+                        .{ 0.94, 0.96, 1.00 },
+                        -1.0,
+                    );
+                },
             }
             io_count.* += 1;
+        }
+    }
+
+    /// Compute continuous ambient soundscape targets (`fire_crackle`, `mountain_wind`, `brook_stream`,
+    /// `rain_patter`, `day_birds`, `night_crickets`) from live nearby fire, water, elevation, and weather.
+    pub fn computeAmbientMixTargets(
+        self: *const BackcountryState,
+        world: *const world_sim.ServerWorld,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        clock: BackcountryClock,
+    ) wilderness_audio.AmbientMixTargets {
+        const player_w: [3]f64 = phys_world.worldPositionF64();
+        const shelter: f32 = computeOverheadShelter(world, player_w);
+        const open_air: f32 = clamp01(1.0 - shelter * 0.75);
+
+        // 1. Fire crackle intensity from all active FireElements within 18 m.
+        var fire_sum: f32 = 0.0;
+        for (self.fire_elements) |elem| {
+            if (!elem.active or elem.intensity < 0.06) {
+                continue;
+            }
+            const fwp: [3]f64 = self.fireElementWorldPos(phys_world, elem) orelse continue;
+            const dx: f32 = @floatCast(player_w[0] - fwp[0]);
+            const dy: f32 = @floatCast(player_w[1] - fwp[1]);
+            const dz: f32 = @floatCast(player_w[2] - fwp[2]);
+            const dist: f32 = sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist < 18.0) {
+                const lin: f32 = clamp01(1.0 - dist / 18.0);
+                fire_sum += elem.intensity * lin * lin;
+            }
+        }
+        const fire_level: f32 = clamp01(sqrt(fire_sum) * 0.68);
+
+        // 2. Brook proximity sampled on a light 5x5x3 stride around the player (<= 75 lookups).
+        var water_hits: u32 = 0;
+        const px_i: i32 = @floor(player_w[0]);
+        const py_i: i32 = @floor(player_w[1]);
+        const pz_i: i32 = @floor(player_w[2]);
+        const bb: voxel.BuiltInBlocks = world.block_registry.built_ins;
+        var wy_off: i32 = -12;
+        while (wy_off <= 12) : (wy_off += 6) {
+            var wx_off: i32 = -12;
+            while (wx_off <= 12) : (wx_off += 6) {
+                var wz_off: i32 = -2;
+                while (wz_off <= 2) : (wz_off += 2) {
+                    const blk: voxel.Block = world.getLoadedBlock(
+                        px_i + wx_off,
+                        py_i + wy_off,
+                        pz_i + wz_off,
+                    ) orelse continue;
+                    if (blk.typ == bb.water) {
+                        water_hits += 1;
+                    }
+                }
+            }
+        }
+        const brook_level: f32 = clamp01(_f32(water_hits) / 8.0);
+
+        // 3. Ridge wind + alpine rain/snow + calm day birds vs night crickets.
+        const elev_boost: f32 = clamp01((_f32(player_w[2]) - 36.0) / 55.0);
+        const wind_level: f32 = clamp01((0.18 + self.wind_speed * 0.52 + elev_boost * 0.38) * open_air);
+        const rain_level: f32 = clamp01(self.rain_intensity * (0.35 + 0.65 * open_air));
+        const calm: f32 = clamp01(1.0 - self.rain_intensity * 1.2 - self.weather.snow_intensity * 1.1);
+        const birds_level: f32 = if (!clock.is_night) calm * (0.45 + 0.55 * open_air) else 0.0;
+        const crickets_level: f32 = if (clock.is_night) calm * (0.50 + 0.50 * open_air) else 0.0;
+
+        return .{
+            .fire_intensity = fire_level,
+            .wind_level = wind_level,
+            .brook_level = brook_level,
+            .rain_level = rain_level,
+            .birds_level = birds_level,
+            .crickets_level = crickets_level,
+        };
+    }
+
+    fn appendInt(
+        allocator: Allocator,
+        out: *ArrayList(u8),
+        comptime T: type,
+        value: T,
+    ) Allocator.Error!void {
+        var bytes: [@sizeOf(T)]u8 = undefined;
+        writeInt(T, &bytes, value, .little);
+        try out.appendSlice(allocator, &bytes);
+    }
+
+    fn appendF32(
+        allocator: Allocator,
+        out: *ArrayList(u8),
+        value: f32,
+    ) Allocator.Error!void {
+        try appendInt(allocator, out, u32, @bitCast(value));
+    }
+
+    fn appendF64(
+        allocator: Allocator,
+        out: *ArrayList(u8),
+        value: f64,
+    ) Allocator.Error!void {
+        try appendInt(allocator, out, u64, @bitCast(value));
+    }
+
+    fn readNextInt(
+        bytes: []const u8,
+        cursor: *usize,
+        comptime T: type,
+    ) error{InvalidBackcountryArchive}!T {
+        if (cursor.* + @sizeOf(T) > bytes.len) {
+            return error.InvalidBackcountryArchive;
+        }
+        const val: T = readInt(T, bytes[cursor.*..][0..@sizeOf(T)], .little);
+        cursor.* += @sizeOf(T);
+        return val;
+    }
+
+    fn readNextF32(bytes: []const u8, cursor: *usize) error{InvalidBackcountryArchive}!f32 {
+        const bits: u32 = try readNextInt(bytes, cursor, u32);
+        const val: f32 = @bitCast(bits);
+        if (val != val) {
+            return error.InvalidBackcountryArchive;
+        }
+        return val;
+    }
+
+    fn readNextF64(bytes: []const u8, cursor: *usize) error{InvalidBackcountryArchive}!f64 {
+        const bits: u64 = try readNextInt(bytes, cursor, u64);
+        const val: f64 = @bitCast(bits);
+        if (val != val) {
+            return error.InvalidBackcountryArchive;
+        }
+        return val;
+    }
+
+    /// Encode all persistent *Outfirst Trails* state into a self-verifying `OFTB` v1 + CRC32
+    /// byte slice stored inside `.cubyzsave` v1 (`backcountry.bin`).
+    pub fn encodeBackcountryBin(self: *const BackcountryState, allocator: Allocator) Allocator.Error![]u8 {
+        var out: ArrayList(u8) = .empty;
+        errdefer out.deinit(allocator);
+
+        // 12-byte header: magic "OFTB" + version (1) + placeholder CRC32 patched after payload.
+        try out.appendSlice(allocator, &backcountry_bin_magic);
+        try appendInt(allocator, &out, u32, backcountry_bin_version);
+        const crc_offset: usize = out.items.len;
+        try appendInt(allocator, &out, u32, 0);
+
+        // World/weather/vitals header.
+        try appendF32(allocator, &out, self.sim_time_sec);
+        try appendInt(allocator, &out, u8, @backingInt(self.weather.kind));
+        try appendInt(allocator, &out, u8, @backingInt(self.weather.target_kind));
+        try appendF32(allocator, &out, self.weather.transition_t);
+        try appendF32(allocator, &out, self.weather.next_change_sec);
+        try appendF32(allocator, &out, self.rain_intensity);
+        try appendF32(allocator, &out, self.weather.snow_intensity);
+        try appendF32(allocator, &out, self.wind_speed);
+        try appendF32(allocator, &out, self.weather.wind_angle_rad);
+
+        try appendF32(allocator, &out, self.vitals.hunger);
+        try appendF32(allocator, &out, self.vitals.cold);
+        try appendF32(allocator, &out, self.vitals.wetness);
+        try appendInt(allocator, &out, u32, self.vitals.days_survived);
+        try appendF64(allocator, &out, self.vitals.distance_hiked_m);
+        try appendF64(allocator, &out, self.vitals.last_camp_pos[0]);
+        try appendF64(allocator, &out, self.vitals.last_camp_pos[1]);
+        try appendF64(allocator, &out, self.vitals.last_camp_pos[2]);
+
+        // 1. Firewood records (bounded by max_dormant_firewood).
+        const wood_count: usize = @min(self.firewoods.items.len, max_dormant_firewood);
+        try appendInt(allocator, &out, u32, @intCast(wood_count));
+        for (self.firewoods.items[0..wood_count]) |w| {
+            try appendInt(allocator, &out, u32, w.wood_id);
+            try appendInt(allocator, &out, u8, @backingInt(w.size));
+            try appendF64(allocator, &out, w.world_pos[0]);
+            try appendF64(allocator, &out, w.world_pos[1]);
+            try appendF64(allocator, &out, w.world_pos[2]);
+            try appendF32(allocator, &out, w.rot[0]);
+            try appendF32(allocator, &out, w.rot[1]);
+            try appendF32(allocator, &out, w.rot[2]);
+            try appendF32(allocator, &out, w.rot[3]);
+            try appendF32(allocator, &out, w.fuel_sec);
+            try appendF32(allocator, &out, w.max_fuel_sec);
+            try appendF32(allocator, &out, w.moisture);
+            try appendF32(allocator, &out, w.surface_heat);
+            try appendF32(allocator, &out, w.char_ratio);
+            try appendInt(allocator, &out, i32, w.scatter_chunk[0]);
+            try appendInt(allocator, &out, i32, w.scatter_chunk[1]);
+            try appendInt(allocator, &out, u8, w.scatter_bit);
+        }
+
+        // 2. Active cellular FireElements.
+        var active_fire_count: u32 = 0;
+        for (self.fire_elements) |elem| {
+            if (elem.active) {
+                active_fire_count += 1;
+            }
+        }
+        try appendInt(allocator, &out, u32, active_fire_count);
+        for (self.fire_elements) |elem| {
+            if (!elem.active) {
+                continue;
+            }
+            try appendInt(allocator, &out, u32, elem.wood_id);
+            try appendF32(allocator, &out, elem.local_pos[0]);
+            try appendF32(allocator, &out, elem.local_pos[1]);
+            try appendF32(allocator, &out, elem.local_pos[2]);
+            try appendF32(allocator, &out, elem.intensity);
+            try appendF32(allocator, &out, elem.age_sec);
+            try appendF32(allocator, &out, elem.phase);
+        }
+
+        // 3. Cooking records.
+        const cook_count: usize = @min(self.cooking_bodies.items.len, max_cooking_bodies);
+        try appendInt(allocator, &out, u32, @intCast(cook_count));
+        for (self.cooking_bodies.items[0..cook_count]) |rec| {
+            try appendInt(allocator, &out, u8, @backingInt(rec.kind));
+            try appendF64(allocator, &out, rec.world_pos[0]);
+            try appendF64(allocator, &out, rec.world_pos[1]);
+            try appendF64(allocator, &out, rec.world_pos[2]);
+            try appendF32(allocator, &out, rec.rot[0]);
+            try appendF32(allocator, &out, rec.rot[1]);
+            try appendF32(allocator, &out, rec.rot[2]);
+            try appendF32(allocator, &out, rec.rot[3]);
+            try appendF32(allocator, &out, rec.cook_progress);
+        }
+
+        // 4. Tree trail flags.
+        const flag_count: usize = @min(self.trail_flags.items.len, max_trail_flags);
+        try appendInt(allocator, &out, u32, @intCast(flag_count));
+        for (self.trail_flags.items[0..flag_count]) |flag| {
+            try appendInt(allocator, &out, u32, flag.id);
+            try appendInt(allocator, &out, i32, flag.trunk_block[0]);
+            try appendInt(allocator, &out, i32, flag.trunk_block[1]);
+            try appendInt(allocator, &out, i32, flag.trunk_block[2]);
+            try appendInt(allocator, &out, u8, @backingInt(flag.face));
+            try appendInt(allocator, &out, u8, @backingInt(flag.color));
+            try appendInt(allocator, &out, u16, flag.placed_day);
+            try appendInt(allocator, &out, u32, flag.owner_peer_id);
+        }
+
+        // 5. Stacked stone cairns.
+        const cairn_count: usize = @min(self.stone_cairns.items.len, max_stone_cairns);
+        try appendInt(allocator, &out, u32, @intCast(cairn_count));
+        for (self.stone_cairns.items[0..cairn_count]) |cairn| {
+            try appendInt(allocator, &out, u32, cairn.id);
+            try appendInt(allocator, &out, i32, cairn.base_block[0]);
+            try appendInt(allocator, &out, i32, cairn.base_block[1]);
+            try appendInt(allocator, &out, i32, cairn.base_block[2]);
+            try appendInt(allocator, &out, u8, cairn.stone_count);
+            try appendInt(allocator, &out, u32, cairn.owner_peer_id);
+        }
+
+        // 6. Passive traps (rabbit snares & wicker fish traps).
+        const trap_count: usize = @min(self.traps.items.len, max_traps);
+        try appendInt(allocator, &out, u32, @intCast(trap_count));
+        for (self.traps.items[0..trap_count]) |trap| {
+            try appendInt(allocator, &out, u32, trap.id);
+            try appendInt(allocator, &out, u8, @backingInt(trap.kind));
+            try appendInt(allocator, &out, i32, trap.world_pos[0]);
+            try appendInt(allocator, &out, i32, trap.world_pos[1]);
+            try appendInt(allocator, &out, i32, trap.world_pos[2]);
+            try appendF32(allocator, &out, trap.facing_yaw);
+            try appendInt(allocator, &out, u8, @backingInt(trap.state));
+            try appendF32(allocator, &out, trap.habitat_score);
+            try appendF64(allocator, &out, trap.placed_time_sec);
+            try appendF64(allocator, &out, trap.next_eval_time_sec);
+            try appendInt(allocator, &out, u32, trap.owner_peer_id);
+        }
+
+        // 7. 64x64 m Ecological depletion map.
+        const eco_count: usize = @min(self.eco_cells.count(), 4096);
+        try appendInt(allocator, &out, u32, @intCast(eco_count));
+        var eco_it: std.hash_map.Auto([2]i32, EcoCellState).Iterator = self.eco_cells.iterator();
+        var eco_written: usize = 0;
+        while (eco_it.next()) |entry| {
+            if (eco_written >= eco_count) {
+                break;
+            }
+            try appendInt(allocator, &out, i32, entry.key_ptr.*[0]);
+            try appendInt(allocator, &out, i32, entry.key_ptr.*[1]);
+            try appendF32(allocator, &out, entry.value_ptr.*.yield_factor);
+            try appendF64(allocator, &out, entry.value_ptr.*.last_update_sec);
+            eco_written += 1;
+        }
+
+        // 8. Gathered scatter depletion bitmasks.
+        const scatter_count: usize = @min(self.gathered_scatter.count(), 4096);
+        try appendInt(allocator, &out, u32, @intCast(scatter_count));
+        var sc_it: std.hash_map.Auto([2]i32, u64).Iterator = self.gathered_scatter.iterator();
+        var sc_written: usize = 0;
+        while (sc_it.next()) |entry| {
+            if (sc_written >= scatter_count) {
+                break;
+            }
+            try appendInt(allocator, &out, i32, entry.key_ptr.*[0]);
+            try appendInt(allocator, &out, i32, entry.key_ptr.*[1]);
+            try appendInt(allocator, &out, u64, entry.value_ptr.*);
+            sc_written += 1;
+        }
+
+        const payload_crc: u32 = Crc32.hash(out.items[12..]);
+        writeInt(u32, out.items[crc_offset..][0..4], payload_crc, .little);
+        return out.toOwnedSlice(allocator);
+    }
+
+    /// Verify magic/version/CRC32 and restore persisted *Outfirst Trails* state, rehydrating
+    /// nearby firewood and cooking rigid bodies into `phys_world`. Rejects corrupted archives
+    /// cleanly with `error.InvalidBackcountryArchive` without mutating existing state.
+    pub fn decodeBackcountryBin(
+        self: *BackcountryState,
+        bytes: []const u8,
+        phys_world: *physics.VoxelPhysicsWorld,
+        item_registry: *const items.ItemRegistry,
+    ) !void {
+        if (bytes.len < 12) {
+            return error.InvalidBackcountryArchive;
+        }
+        if (!eql(u8, bytes[0..4], &backcountry_bin_magic)) {
+            return error.InvalidBackcountryArchive;
+        }
+        var cursor: usize = 4;
+        const version: u32 = try readNextInt(bytes, &cursor, u32);
+        if (version != backcountry_bin_version) {
+            return error.InvalidBackcountryArchive;
+        }
+        const expected_crc: u32 = try readNextInt(bytes, &cursor, u32);
+        if (Crc32.hash(bytes[12..]) != expected_crc) {
+            return error.InvalidBackcountryArchive;
+        }
+
+        // Parse into temporary stage first so any truncated/invalid entry leaves `self` untouched.
+        var staged: BackcountryState = .init(self.allocator, self.world_seed);
+        errdefer staged.deinit();
+
+        staged.sim_time_sec = try readNextF32(bytes, &cursor);
+        const wk_u8: u8 = try readNextInt(bytes, &cursor, u8);
+        const wtk_u8: u8 = try readNextInt(bytes, &cursor, u8);
+        staged.weather.kind = std.enums.fromInt(WeatherKind, wk_u8) orelse return error.InvalidBackcountryArchive;
+        staged.weather.target_kind = std.enums.fromInt(WeatherKind, wtk_u8) orelse
+            return error.InvalidBackcountryArchive;
+        staged.weather.transition_t = clamp01(try readNextF32(bytes, &cursor));
+        staged.weather.next_change_sec = @max(1.0, try readNextF32(bytes, &cursor));
+        staged.rain_intensity = clamp01(try readNextF32(bytes, &cursor));
+        staged.weather.snow_intensity = clamp01(try readNextF32(bytes, &cursor));
+        staged.wind_speed = clamp(try readNextF32(bytes, &cursor), 0.0, 2.0);
+        staged.weather.wind_angle_rad = try readNextF32(bytes, &cursor);
+        staged.wind_dir_xy = .{ cosRad(staged.weather.wind_angle_rad), sinRad(staged.weather.wind_angle_rad) };
+
+        staged.vitals.hunger = clamp01(try readNextF32(bytes, &cursor));
+        staged.vitals.cold = clamp01(try readNextF32(bytes, &cursor));
+        staged.vitals.wetness = clamp01(try readNextF32(bytes, &cursor));
+        staged.vitals.days_survived = try readNextInt(bytes, &cursor, u32);
+        staged.vitals.distance_hiked_m = @max(0.0, try readNextF64(bytes, &cursor));
+        staged.vitals.last_camp_pos = .{
+            try readNextF64(bytes, &cursor),
+            try readNextF64(bytes, &cursor),
+            try readNextF64(bytes, &cursor),
+        };
+
+        const wood_count: u32 = try readNextInt(bytes, &cursor, u32);
+        if (wood_count > max_dormant_firewood) {
+            return error.InvalidBackcountryArchive;
+        }
+        var wi: u32 = 0;
+        while (wi < wood_count) : (wi += 1) {
+            const wid: u32 = try readNextInt(bytes, &cursor, u32);
+            const sz_u8: u8 = try readNextInt(bytes, &cursor, u8);
+            const size: FirewoodSize = std.enums.fromInt(FirewoodSize, sz_u8) orelse
+                return error.InvalidBackcountryArchive;
+            const wp: [3]f64 = .{
+                try readNextF64(bytes, &cursor),
+                try readNextF64(bytes, &cursor),
+                try readNextF64(bytes, &cursor),
+            };
+            const rot: Quat = .{
+                try readNextF32(bytes, &cursor),
+                try readNextF32(bytes, &cursor),
+                try readNextF32(bytes, &cursor),
+                try readNextF32(bytes, &cursor),
+            };
+            const fuel_sec: f32 = @max(0.0, try readNextF32(bytes, &cursor));
+            const max_fuel: f32 = @max(1.0, try readNextF32(bytes, &cursor));
+            const moisture: f32 = clamp01(try readNextF32(bytes, &cursor));
+            const surf_heat: f32 = clamp(try readNextF32(bytes, &cursor), 0.0, 3.0);
+            const char_ratio: f32 = clamp01(try readNextF32(bytes, &cursor));
+            const sc_x: i32 = try readNextInt(bytes, &cursor, i32);
+            const sc_y: i32 = try readNextInt(bytes, &cursor, i32);
+            const sc_bit: u8 = try readNextInt(bytes, &cursor, u8);
+            try staged.firewoods.append(staged.allocator, .{
+                .wood_id = wid,
+                .phys_entity_id = 0,
+                .size = size,
+                .world_pos = wp,
+                .rot = rot,
+                .fuel_sec = fuel_sec,
+                .max_fuel_sec = max_fuel,
+                .moisture = moisture,
+                .surface_heat = surf_heat,
+                .char_ratio = char_ratio,
+                .dormant = true,
+                .scatter_chunk = .{ sc_x, sc_y },
+                .scatter_bit = sc_bit,
+            });
+            staged.next_wood_id = @max(staged.next_wood_id, wid + 1);
+        }
+
+        const fire_count: u32 = try readNextInt(bytes, &cursor, u32);
+        if (fire_count > max_fire_elements) {
+            return error.InvalidBackcountryArchive;
+        }
+        var fi: u32 = 0;
+        while (fi < fire_count) : (fi += 1) {
+            const fwid: u32 = try readNextInt(bytes, &cursor, u32);
+            const lpos: [3]f32 = .{
+                try readNextF32(bytes, &cursor),
+                try readNextF32(bytes, &cursor),
+                try readNextF32(bytes, &cursor),
+            };
+            const intensity: f32 = clamp01(try readNextF32(bytes, &cursor));
+            const age: f32 = @max(0.0, try readNextF32(bytes, &cursor));
+            const phase: f32 = try readNextF32(bytes, &cursor);
+            staged.fire_elements[fi] = .{
+                .active = true,
+                .wood_id = fwid,
+                .local_pos = lpos,
+                .intensity = intensity,
+                .age_sec = age,
+                .phase = phase,
+                .spread_timer = 2.0,
+            };
+        }
+
+        const cook_count: u32 = try readNextInt(bytes, &cursor, u32);
+        if (cook_count > max_cooking_bodies) {
+            return error.InvalidBackcountryArchive;
+        }
+        var ci: u32 = 0;
+        while (ci < cook_count) : (ci += 1) {
+            const ck_u8: u8 = try readNextInt(bytes, &cursor, u8);
+            const ckind: CookingFoodKind = std.enums.fromInt(CookingFoodKind, ck_u8) orelse
+                return error.InvalidBackcountryArchive;
+            const cwp: [3]f64 = .{
+                try readNextF64(bytes, &cursor),
+                try readNextF64(bytes, &cursor),
+                try readNextF64(bytes, &cursor),
+            };
+            const crot: Quat = .{
+                try readNextF32(bytes, &cursor),
+                try readNextF32(bytes, &cursor),
+                try readNextF32(bytes, &cursor),
+                try readNextF32(bytes, &cursor),
+            };
+            const prog: f32 = clamp(try readNextF32(bytes, &cursor), 0.0, 2.0);
+            try staged.cooking_bodies.append(staged.allocator, .{
+                .cook_id = staged.next_cook_id,
+                .phys_entity_id = 0,
+                .kind = ckind,
+                .world_pos = cwp,
+                .rot = crot,
+                .cook_progress = prog,
+            });
+            staged.next_cook_id += 1;
+        }
+
+        const flag_count: u32 = try readNextInt(bytes, &cursor, u32);
+        if (flag_count > max_trail_flags) {
+            return error.InvalidBackcountryArchive;
+        }
+        var fli: u32 = 0;
+        while (fli < flag_count) : (fli += 1) {
+            const id: u32 = try readNextInt(bytes, &cursor, u32);
+            const tb: [3]i32 = .{
+                try readNextInt(bytes, &cursor, i32),
+                try readNextInt(bytes, &cursor, i32),
+                try readNextInt(bytes, &cursor, i32),
+            };
+            const face_u8: u8 = try readNextInt(bytes, &cursor, u8);
+            const col_u8: u8 = try readNextInt(bytes, &cursor, u8);
+            const face: voxel.Neighbor = std.enums.fromInt(voxel.Neighbor, face_u8) orelse
+                return error.InvalidBackcountryArchive;
+            const col: FlagColor = std.enums.fromInt(FlagColor, col_u8) orelse
+                return error.InvalidBackcountryArchive;
+            const day: u16 = try readNextInt(bytes, &cursor, u16);
+            const owner: u32 = try readNextInt(bytes, &cursor, u32);
+            try staged.trail_flags.append(staged.allocator, .{
+                .id = id,
+                .trunk_block = tb,
+                .face = face,
+                .color = col,
+                .placed_day = day,
+                .owner_peer_id = owner,
+            });
+            staged.next_flag_id = @max(staged.next_flag_id, id + 1);
+        }
+
+        const cairn_count: u32 = try readNextInt(bytes, &cursor, u32);
+        if (cairn_count > max_stone_cairns) {
+            return error.InvalidBackcountryArchive;
+        }
+        var cai: u32 = 0;
+        while (cai < cairn_count) : (cai += 1) {
+            const id: u32 = try readNextInt(bytes, &cursor, u32);
+            const bb_pos: [3]i32 = .{
+                try readNextInt(bytes, &cursor, i32),
+                try readNextInt(bytes, &cursor, i32),
+                try readNextInt(bytes, &cursor, i32),
+            };
+            const cnt: u8 = @min(try readNextInt(bytes, &cursor, u8), 5);
+            const owner: u32 = try readNextInt(bytes, &cursor, u32);
+            try staged.stone_cairns.append(staged.allocator, .{
+                .id = id,
+                .base_block = bb_pos,
+                .stone_count = @max(cnt, 1),
+                .owner_peer_id = owner,
+            });
+            staged.next_cairn_id = @max(staged.next_cairn_id, id + 1);
+        }
+
+        const trap_count: u32 = try readNextInt(bytes, &cursor, u32);
+        if (trap_count > max_traps) {
+            return error.InvalidBackcountryArchive;
+        }
+        var ti: u32 = 0;
+        while (ti < trap_count) : (ti += 1) {
+            const id: u32 = try readNextInt(bytes, &cursor, u32);
+            const tk_u8: u8 = try readNextInt(bytes, &cursor, u8);
+            const tkind: TrapKind = std.enums.fromInt(TrapKind, tk_u8) orelse
+                return error.InvalidBackcountryArchive;
+            const tpos: [3]i32 = .{
+                try readNextInt(bytes, &cursor, i32),
+                try readNextInt(bytes, &cursor, i32),
+                try readNextInt(bytes, &cursor, i32),
+            };
+            const yaw: f32 = try readNextF32(bytes, &cursor);
+            const st_u8: u8 = try readNextInt(bytes, &cursor, u8);
+            const tstate: TrapState = std.enums.fromInt(TrapState, st_u8) orelse
+                return error.InvalidBackcountryArchive;
+            const hab: f32 = clamp01(try readNextF32(bytes, &cursor));
+            const placed_t: f64 = try readNextF64(bytes, &cursor);
+            const next_t: f64 = try readNextF64(bytes, &cursor);
+            const owner: u32 = try readNextInt(bytes, &cursor, u32);
+            try staged.traps.append(staged.allocator, .{
+                .id = id,
+                .kind = tkind,
+                .world_pos = tpos,
+                .facing_yaw = yaw,
+                .state = tstate,
+                .habitat_score = hab,
+                .placed_time_sec = placed_t,
+                .next_eval_time_sec = next_t,
+                .owner_peer_id = owner,
+            });
+            staged.next_trap_id = @max(staged.next_trap_id, id + 1);
+        }
+
+        const eco_count: u32 = try readNextInt(bytes, &cursor, u32);
+        if (eco_count > 4096) {
+            return error.InvalidBackcountryArchive;
+        }
+        var ei: u32 = 0;
+        while (ei < eco_count) : (ei += 1) {
+            const ex: i32 = try readNextInt(bytes, &cursor, i32);
+            const ey: i32 = try readNextInt(bytes, &cursor, i32);
+            const yld: f32 = clamp(try readNextF32(bytes, &cursor), 0.15, 1.0);
+            const upd: f64 = try readNextF64(bytes, &cursor);
+            try staged.eco_cells.put(staged.allocator, .{ ex, ey }, .{
+                .yield_factor = yld,
+                .last_update_sec = upd,
+            });
+        }
+
+        const scatter_count: u32 = try readNextInt(bytes, &cursor, u32);
+        if (scatter_count > 4096) {
+            return error.InvalidBackcountryArchive;
+        }
+        var sci: u32 = 0;
+        while (sci < scatter_count) : (sci += 1) {
+            const sx: i32 = try readNextInt(bytes, &cursor, i32);
+            const sy: i32 = try readNextInt(bytes, &cursor, i32);
+            const mask: u64 = try readNextInt(bytes, &cursor, u64);
+            try staged.gathered_scatter.put(staged.allocator, .{ sx, sy }, mask);
+        }
+
+        // Commit validated staged state cleanly and rehydrate nearby physics bodies.
+        self.deinit();
+        self.* = staged;
+        self.syncFirewoodStasis(phys_world, item_registry, phys_world.worldPositionF64(), true);
+        for (self.cooking_bodies.items) |*rec| {
+            const item_id: items.ItemId = if (rec.kind == .rabbit)
+                item_registry.built_ins.raw_rabbit
+            else
+                item_registry.built_ins.raw_trout;
+            if (phys_world.spawnCookingFoodBody(rec.world_pos, rec.rot, .{ 0.0, 0.0, 0.0 }, item_id)) |pid| {
+                rec.phys_entity_id = pid;
+            } else |_| {}
         }
     }
 };
@@ -3156,4 +4440,202 @@ test "B3.1 campfire light clustering merges close flames, ranks nearest first, a
     // Merged two-stick fire has a wider glow radius than a single small twig.
     try expect(lights[0].radius_m > 9.0);
     try expect(lights[0].intensity > lights[7].intensity);
+}
+
+test "B4.1 lazy unloaded-chunk trap evaluation, nomadic depletion, and multi-day valley recovery" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+
+    // Plant a 5x5 grassy woodland clearing + spruce trunks + berry bush for high rabbit habitat score.
+    var gy: i32 = 4;
+    while (gy <= 8) : (gy += 1) {
+        var gx: i32 = 4;
+        while (gx <= 8) : (gx += 1) {
+            try world.setBlock(&vfs, gx, gy, 10, .{ .typ = block_reg.built_ins.grass, .data = 0 });
+        }
+    }
+    try world.setBlock(&vfs, 7, 6, 11, .{ .typ = block_reg.built_ins.spruce_log, .data = 0 });
+    try world.setBlock(&vfs, 6, 8, 11, .{ .typ = block_reg.built_ins.spruce_log, .data = 0 });
+    try world.setBlock(&vfs, 5, 6, 11, .{ .typ = block_reg.built_ins.berry_bush, .data = 0 });
+
+    var bc: BackcountryState = .init(testing_allocator, 4242);
+    defer bc.deinit();
+
+    // Place rabbit snare on (6, 6, 10) top face -> lives at (6, 6, 11).
+    try expect(bc.placeRabbitSnare(&world, .{ 6, 6, 10 }, .{ 0, 0, 1 }, 0.0, 0.0, 0));
+    try expectEqual(@as(usize, 1), bc.traps.items.len);
+    try expect(bc.traps.items[0].habitat_score >= 0.70);
+
+    // Standing right beside the trap (< 24 m) delays catch evaluation!
+    bc.traps.items[0].next_eval_time_sec = 100.0;
+    bc.stepTraps(120.0, &.{.{ 8.0, 6.0, 12.0 }});
+    try expectEqual(TrapState.set, bc.traps.items[0].state);
+    try expect(bc.traps.items[0].next_eval_time_sec > 150.0);
+
+    // Hike 2 km away (completely outside loaded chunks!) and harvest 5 times to test depletion.
+    const far_hiker: [3]f64 = .{ 2048.0, 2048.0, 40.0 };
+    var sim_t: f64 = 200.0;
+    var catches: usize = 0;
+    var iter: usize = 0;
+    while (iter < 120 and catches < 5) : (iter += 1) {
+        sim_t += 160.0;
+        bc.stepTraps(sim_t, &.{far_hiker});
+        if (bc.traps.items[0].state == .caught) {
+            catches += 1;
+            bc.traps.items[0].state = .set;
+            bc.traps.items[0].next_eval_time_sec = sim_t + 100.0;
+        } else if (bc.traps.items[0].state == .sprung_empty) {
+            bc.traps.items[0].state = .set;
+            bc.traps.items[0].next_eval_time_sec = sim_t + 100.0;
+        }
+    }
+    try expect(catches >= 4);
+    const cell_key: [2]i32 = .{ 0, 0 };
+    const depleted_yield: f32 = bc.eco_cells.get(cell_key).?.yield_factor;
+    try expect(depleted_yield <= 0.35);
+
+    // Leave valley untouched for 6 in-game days (6 * 1200 s) -> ecological yield recovers cleanly!
+    bc.traps.items[0].state = .set;
+    bc.traps.items[0].next_eval_time_sec = sim_t + 7200.0;
+    bc.stepTraps(sim_t + 7200.0, &.{far_hiker});
+    const recovered_yield: f32 = bc.eco_cells.get(cell_key).?.yield_factor;
+    try expect(recovered_yield > depleted_yield + 0.40);
+}
+
+test "B4.2 alpine weather smoothly modulates precipitation and wind without NaN" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+
+    var bc: BackcountryState = .init(testing_allocator, 777);
+    defer bc.deinit();
+    bc.weather.kind = .bluebird;
+    bc.weather.target_kind = .mountain_rain;
+    bc.weather.transition_t = 0.0;
+    bc.weather.next_change_sec = 999.0;
+
+    // Step 40 seconds in low valley -> rain intensity ramps smoothly into (0.5..1.0].
+    var s: usize = 0;
+    while (s < 40) : (s += 1) {
+        bc.stepWeather(&world, .{ 6.0, 6.0, 12.0 }, 1.0);
+    }
+    try expect(bc.rain_intensity > 0.55);
+    try expect(bc.weather.snow_intensity < 0.05);
+
+    // Move to high alpine altitude (z = 85 m) during precipitation -> switches cleanly to snow!
+    s = 0;
+    while (s < 10) : (s += 1) {
+        bc.stepWeather(&world, .{ 6.0, 6.0, 85.0 }, 1.0);
+    }
+    try expect(bc.weather.snow_intensity > 0.50);
+    try expect(bc.wind_speed > 0.40);
+}
+
+test "B4.3 backcountry.bin round-trips inside .cubyzsave v1, preserves backward-compat, and rejects bad CRC" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+
+    try world.setBlock(&vfs, 6, 6, 11, .{ .typ = block_reg.built_ins.spruce_log, .data = 0 });
+    try world.setBlock(&vfs, 8, 6, 10, .{ .typ = block_reg.built_ins.grass, .data = 0 });
+
+    var phys_a: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, .{ 4.0, 4.0, 13.0 });
+    defer phys_a.deinit();
+    var bc_a: BackcountryState = .init(testing_allocator, 1337);
+    defer bc_a.deinit();
+
+    // Populate burning firewood, cooking rabbit, trail flag, cairn, trap, eco cell, and vitals.
+    const wid: u32 = try bc_a.spawnFirewood(
+        &phys_a,
+        &item_reg,
+        .log,
+        .{ 5.2, 5.2, 11.2 },
+        physics.quat_identity,
+        .{ 0.0, 0.0, 0.0 },
+        0.04,
+        .{ 0, 0 },
+        3,
+    );
+    try expect(bc_a.trySeedFireElement(wid, .{ 0.12, 0.0, 0.04 }, 0.82, 0.05));
+    _ = try bc_a.spawnCookingFood(
+        &phys_a,
+        &item_reg,
+        .rabbit,
+        .{ 5.6, 5.2, 11.2 },
+        physics.quat_identity,
+        .{ 0, 0, 0 },
+        0.65,
+    );
+    try expect(bc_a.placeTrailFlag(&world, .{ 6, 6, 11 }, .{ 1, 0, 0 }, 2));
+    try expect(bc_a.placeOrStackCairn(&world, .{ 7, 7, 10 }));
+    try expect(bc_a.placeOrStackCairn(&world, .{ 7, 7, 10 }));
+    try expect(bc_a.placeRabbitSnare(&world, .{ 8, 6, 10 }, .{ 0, 0, 1 }, 0.5, 42.0, 0));
+    try bc_a.eco_cells.put(testing_allocator, .{ 0, 0 }, .{ .yield_factor = 0.42, .last_update_sec = 400.0 });
+    try bc_a.gathered_scatter.put(testing_allocator, .{ 0, 0 }, 0b10101);
+    bc_a.vitals.hunger = 0.48;
+    bc_a.vitals.cold = 0.31;
+    bc_a.vitals.days_survived = 3;
+
+    // Encode backcountry.bin, store inside VFS, export .cubyzsave v1, and re-import!
+    const encoded_bc: []u8 = try bc_a.encodeBackcountryBin(testing_allocator);
+    defer testing_allocator.free(encoded_bc);
+    try vfs.writeFile("backcountry.bin", encoded_bc);
+
+    const archive: []u8 = try world_sim.exportWorldArchive(testing_allocator, &world, &vfs, "AlpineHike");
+    defer testing_allocator.free(archive);
+
+    var restored_vfs: world_sim.VirtualFs = .initMemory(testing_allocator);
+    defer restored_vfs.deinit();
+    const info: world_sim.WorldArchiveInfo = try world_sim.importWorldArchive(
+        testing_allocator,
+        &restored_vfs,
+        archive,
+    );
+    try expectEqual(@as(u64, 1337), info.world_seed);
+
+    const restored_bin: []u8 = try restored_vfs.readFileAlloc(testing_allocator, "backcountry.bin");
+    defer testing_allocator.free(restored_bin);
+
+    var phys_b: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, .{ 4.0, 4.0, 13.0 });
+    defer phys_b.deinit();
+    var bc_b: BackcountryState = .init(testing_allocator, 1337);
+    defer bc_b.deinit();
+    try bc_b.decodeBackcountryBin(restored_bin, &phys_b, &item_reg);
+
+    try expectEqual(@as(usize, 1), bc_b.firewoods.items.len);
+    try expectEqual(@as(usize, 1), bc_b.activeFireElementCount());
+    try expectEqual(@as(usize, 1), bc_b.cooking_bodies.items.len);
+    try expectEqual(@as(usize, 1), bc_b.trail_flags.items.len);
+    try expectEqual(@as(usize, 1), bc_b.stone_cairns.items.len);
+    try expectEqual(@as(u8, 2), bc_b.stone_cairns.items[0].stone_count);
+    try expectEqual(@as(usize, 1), bc_b.traps.items.len);
+    try expect(@abs(bc_b.eco_cells.get(.{ 0, 0 }).?.yield_factor - 0.42) < 0.001);
+    try expectEqual(@as(u64, 0b10101), bc_b.gathered_scatter.get(.{ 0, 0 }).?);
+    try expect(@abs(bc_b.vitals.hunger - 0.48) < 0.001);
+    try expectEqual(@as(u32, 3), bc_b.vitals.days_survived);
+
+    // Corrupt a payload byte -> CRC32 verification MUST reject cleanly without leaking or panicking!
+    restored_bin[restored_bin.len - 1] ^= 0x5A;
+    var bc_bad: BackcountryState = .init(testing_allocator, 1337);
+    defer bc_bad.deinit();
+    try expectError(error.InvalidBackcountryArchive, bc_bad.decodeBackcountryBin(restored_bin, &phys_b, &item_reg));
 }

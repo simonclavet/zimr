@@ -107,8 +107,10 @@ pub const ItemIconSlot = enum(u8) {
     raw_trout = 39,
     cooked_trout = 40,
     charred_meat = 41,
+    rabbit_snare = 42,
+    fish_trap = 43,
 
-    pub const slot_count: u32 = 42;
+    pub const slot_count: u32 = 44;
     pub const atlas_cols: u32 = 8;
     pub const atlas_rows: u32 = 6;
 };
@@ -252,6 +254,12 @@ pub fn iconSlotForStack(
             }
             if (id == bi.charred_meat) {
                 break :blk .charred_meat;
+            }
+            if (id == bi.rabbit_snare) {
+                break :blk .rabbit_snare;
+            }
+            if (id == bi.fish_trap) {
+                break :blk .fish_trap;
             }
             break :blk .stone;
         },
