@@ -137,11 +137,8 @@ const allocPrint = std.fmt.allocPrint;
 const lastIndexOfScalar = std.mem.lastIndexOfScalar;
 const indexOfScalar = std.mem.indexOfScalar;
 const indexOf = std.mem.indexOf;
-const sliceAsBytes = std.mem.sliceAsBytes;
 const z = @import("zimr");
 const zm = @import("zm");
-const Vec = zm.Vec;
-const vec = zm.vec;
 const maxInt = zm.maxInt;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
@@ -175,6 +172,7 @@ const dynaflow_learner = z.robot_dynaflow_learner;
 const dynaflow_trainer = z.robot_dynaflow_trainer;
 const robot_stream = z.robot_stream;
 const robot_course = z.robot_course;
+const WatchedCourse = robot_course.WatchedCourse;
 const CharacterInput = z.character_input.CharacterInput;
 const DynaFlowRun = dynaflow_trainer.Run(zn_mlp);
 const ppo_track = z.robot_ppo_track;
@@ -2946,125 +2944,6 @@ const RunStream = struct {
     }
 };
 
-/// THE COURSE AS A PAGE READS IT (`--course-motions`): the first characters of every trial, a moment a decision.
-const WatchedCourse = struct {
-    seconds_a_moment: f32,
-    /// Each body's parent in the model, the world's body first: the bones to draw.
-    parents: []const u32,
-    trials: []const Trial,
-
-    const characters_a_trial: usize = 8;
-
-    const Trial = struct {
-        stick: robot_course.Stick,
-        way: robot_course.Way,
-        is_shoved: bool,
-        characters: []const Character,
-    };
-
-    const Character = struct {
-        own: Figure,
-        matched: Figure,
-        /// What was asked, each from the moment it changed.
-        asked: []const Asked,
-        /// The moment his fall was read in; null: he never fell.
-        fell_at: ?usize,
-    };
-
-    const Asked = struct {
-        from_moment: usize,
-        /// In m/s over the robot's ground, x and y.
-        velocity: [2]f32,
-        action: CharacterInput.Action,
-    };
-
-    /// ONE BODY's MINUTE: base64 of little-endian whole millimetres. A minute's run is 200 m long, more than 16 bits
-    /// hold: where he is stands apart from how he stands.
-    const Figure = struct {
-        /// His root's x and y a moment, in 32 bits each.
-        places: []const u8,
-        /// Every body's x, y and z from there, a moment after another, in 16 bits each; zero for the world's own.
-        bodies: []const u8,
-
-        /// Memory: `arena`'s.
-        fn of(
-            arena: Allocator,
-            positions: []const Vec,
-            body_count: usize,
-        ) Allocator.Error!Figure {
-            const places: [][2]i32 = try arena.alloc([2]i32, positions.len / body_count);
-            const bodies: [][3]i16 = try arena.alloc([3]i16, positions.len);
-            @memset(bodies, @splat(0));
-            for (places, 0..) |*place, moment| {
-                const all: []const Vec = positions[moment * body_count ..][0..body_count];
-                const root: Vec = all[root_body];
-                place.* = .{ @round(1000 * root[0]), @round(1000 * root[1]) };
-                const out_all: [][3]i16 = bodies[moment * body_count ..][0..body_count];
-                for (all[root_body..], out_all[root_body..]) |position, *out_body| {
-                    const from_there: Vec = position - vec(root[0], root[1], 0);
-                    out_body.* = .{
-                        shortMillimetres(from_there[0]),
-                        shortMillimetres(from_there[1]),
-                        shortMillimetres(from_there[2]),
-                    };
-                }
-            }
-            return .{
-                .places = try inBase64(arena, sliceAsBytes(places)),
-                .bodies = try inBase64(arena, sliceAsBytes(bodies)),
-            };
-        }
-    };
-
-    /// The world's own body comes first in a model, then the robot's root.
-    const root_body: usize = 1;
-
-    fn shortMillimetres(metres: f32) i16 {
-        return @round(1000 * clamp(metres, -32, 32));
-    }
-
-    fn inBase64(arena: Allocator, bytes: []const u8) Allocator.Error![]const u8 {
-        const encoder: std.base64.Base64Encoder = std.base64.standard.Encoder;
-        return encoder.encode(try arena.alloc(u8, encoder.calcSize(bytes.len)), bytes);
-    }
-
-    /// A trial's first characters, as `recording` kept them. Memory: `arena`'s.
-    fn charactersOf(
-        arena: Allocator,
-        recording: *const robot_course.Recording,
-        body_count: usize,
-    ) Allocator.Error![]const Character {
-        const count: usize = @min(characters_a_trial, recording.characters.len);
-        const characters: []Character = try arena.alloc(Character, count);
-        for (characters, recording.characters[0..count]) |*character, recorded| {
-            const position_count: usize = recorded.moment_count * body_count;
-            var asked: ArrayList(Asked) = .empty;
-            for (recorded.inputs[0..recorded.moment_count], 0..) |input, moment| {
-                const velocity: Vec = dynaflow.toRobotWorld(input.velocity);
-                const now: Asked = .{
-                    .from_moment = moment,
-                    .velocity = .{ velocity[0], velocity[1] },
-                    .action = input.action,
-                };
-                const is_new: bool = if (asked.getLastOrNull()) |last|
-                    last.action != now.action or !eql(f32, &last.velocity, &now.velocity)
-                else
-                    true;
-                if (is_new) {
-                    try asked.append(arena, now);
-                }
-            }
-            character.* = .{
-                .own = try .of(arena, recorded.own[0..position_count], body_count),
-                .matched = try .of(arena, recorded.matched[0..position_count], body_count),
-                .asked = asked.items,
-                .fell_at = recorded.fell_at,
-            };
-        }
-        return characters;
-    }
-};
-
 /// THE MINUTES A RUN's POLICY IS JUDGED BY (`robot_course`; robotgpu_plan.md v10's section 7): what each player asks,
 /// played once by the run's own motion matching, and how the policy did in them at each judgement - a line each, and a
 /// row each in the folder's `course_file_name`.
@@ -3158,6 +3037,7 @@ const RunCourse = struct {
         var watched_arena: ArenaAllocator = .init(gpa);
         defer watched_arena.deinit();
         var watched: ArrayList(WatchedCourse.Trial) = .empty;
+        const watched_characters: usize = WatchedCourse.characters_a_trial;
         const body_count: usize = dynaflow_run.model.body_count;
         const recipe: dynaflow_trainer.Recipe = dynaflow_run.recipe;
         const alone: dynaflow_learner.ActorSettings = dynaflow_run.playedSettings(recipe.play_steps);
@@ -3194,7 +3074,7 @@ const RunCourse = struct {
                     .stick = trial.stick,
                     .way = trial.way,
                     .is_shoved = trial.shove != null,
-                    .characters = try WatchedCourse.charactersOf(arena, one, body_count),
+                    .characters = try WatchedCourse.charactersOf(arena, one, body_count, watched_characters),
                 });
             }
             var line_buffer: [600]u8 = undefined;
@@ -3226,7 +3106,7 @@ const RunCourse = struct {
             say(io, "geno_trainer: --course-motions: {d} trials, {d} characters each at most, written to be " ++
                 "watched: {s}, {d} MB", .{
                 watched.items.len,
-                WatchedCourse.characters_a_trial,
+                watched_characters,
                 path,
                 json.len / 1_000_000,
             });

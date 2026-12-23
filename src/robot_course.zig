@@ -31,6 +31,9 @@ const trainer = @import("robot_dynaflow_trainer.zig");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
+const ArrayList = std.ArrayList;
+const eql = std.mem.eql;
+const sliceAsBytes = std.mem.sliceAsBytes;
 const Prng = Random.DefaultPrng;
 const ChunkActor = learner.ChunkActor;
 const CharacterInput = character_input.CharacterInput;
@@ -50,6 +53,7 @@ const vec = zm.vec;
 const splat = zm.splat;
 const dot3 = zm.dot3;
 const length3 = zm.length3;
+const clamp = zm.clamp;
 const lerp = zm.lerp;
 const atan2Rad = zm.atan2Rad;
 const wrapAngleRad = zm.wrapAngleRad;
@@ -693,7 +697,8 @@ pub const Recording = struct {
         /// The moment his fall was read in; null: he never fell.
         fell_at: ?usize = null,
 
-        fn see(
+        /// One moment more.
+        pub fn see(
             recorded: *Recorded,
             own: []const Vec,
             matched: []const Vec,
@@ -732,6 +737,128 @@ pub const Recording = struct {
             };
         }
         return .{ .characters = characters };
+    }
+};
+
+/// MOTIONS AS A PAGE READS THEM, OR WHOEVER MEASURES THEIR STEPS (`Recording`s, as JSON): the first characters of every
+/// trial, a moment a decision.
+pub const WatchedCourse = struct {
+    seconds_a_moment: f32,
+    /// Each body's parent in the model, the world's body first: the bones to draw.
+    parents: []const u32,
+    trials: []const Trial,
+
+    /// How many of a trial's characters a page is given.
+    pub const characters_a_trial: usize = 8;
+
+    pub const Trial = struct {
+        stick: Stick,
+        way: Way,
+        is_shoved: bool,
+        characters: []const Character,
+    };
+
+    pub const Character = struct {
+        own: Figure,
+        matched: Figure,
+        /// What was asked, each from the moment it changed.
+        asked: []const Asked,
+        /// The moment his fall was read in; null: he never fell.
+        fell_at: ?usize,
+    };
+
+    pub const Asked = struct {
+        from_moment: usize,
+        /// In m/s over the robot's ground, x and y.
+        velocity: [2]f32,
+        action: CharacterInput.Action,
+    };
+
+    /// ONE BODY's MINUTE: base64 of little-endian whole millimetres. A minute's run is 200 m long, more than 16 bits
+    /// hold: where he is stands apart from how he stands.
+    pub const Figure = struct {
+        /// His root's x and y a moment, in 32 bits each.
+        places: []const u8,
+        /// Every body's x, y and z from there, a moment after another, in 16 bits each; zero for the world's own.
+        bodies: []const u8,
+
+        /// Memory: `arena`'s.
+        fn of(
+            arena: Allocator,
+            positions: []const Vec,
+            body_count: usize,
+        ) Allocator.Error!Figure {
+            const places: [][2]i32 = try arena.alloc([2]i32, positions.len / body_count);
+            const bodies: [][3]i16 = try arena.alloc([3]i16, positions.len);
+            @memset(bodies, @splat(0));
+            for (places, 0..) |*place, moment| {
+                const all: []const Vec = positions[moment * body_count ..][0..body_count];
+                const root: Vec = all[root_body];
+                place.* = .{ @round(1000 * root[0]), @round(1000 * root[1]) };
+                const out_all: [][3]i16 = bodies[moment * body_count ..][0..body_count];
+                for (all[root_body..], out_all[root_body..]) |position, *out_body| {
+                    const from_there: Vec = position - vec(root[0], root[1], 0);
+                    out_body.* = .{
+                        shortMillimetres(from_there[0]),
+                        shortMillimetres(from_there[1]),
+                        shortMillimetres(from_there[2]),
+                    };
+                }
+            }
+            return .{
+                .places = try inBase64(arena, sliceAsBytes(places)),
+                .bodies = try inBase64(arena, sliceAsBytes(bodies)),
+            };
+        }
+    };
+
+    /// The world's own body comes first in a model, then the robot's root.
+    const root_body: usize = 1;
+
+    fn shortMillimetres(metres: f32) i16 {
+        return @round(1000 * clamp(metres, -32, 32));
+    }
+
+    fn inBase64(arena: Allocator, bytes: []const u8) Allocator.Error![]const u8 {
+        const encoder: std.base64.Base64Encoder = std.base64.standard.Encoder;
+        return encoder.encode(try arena.alloc(u8, encoder.calcSize(bytes.len)), bytes);
+    }
+
+    /// A trial's first characters, `most_characters` of them, as `recording` kept them. Memory: `arena`'s.
+    pub fn charactersOf(
+        arena: Allocator,
+        recording: *const Recording,
+        body_count: usize,
+        most_characters: usize,
+    ) Allocator.Error![]const Character {
+        const count: usize = @min(most_characters, recording.characters.len);
+        const characters: []Character = try arena.alloc(Character, count);
+        for (characters, recording.characters[0..count]) |*character, recorded| {
+            const position_count: usize = recorded.moment_count * body_count;
+            var asked: ArrayList(Asked) = .empty;
+            for (recorded.inputs[0..recorded.moment_count], 0..) |input, moment| {
+                const velocity: Vec = dynaflow.toRobotWorld(input.velocity);
+                const now: Asked = .{
+                    .from_moment = moment,
+                    .velocity = .{ velocity[0], velocity[1] },
+                    .action = input.action,
+                };
+                const is_new: bool = if (asked.getLastOrNull()) |last|
+                    last.action != now.action or !eql(f32, &last.velocity, &now.velocity)
+                else
+                    true;
+                if (is_new) {
+                    try asked.append(arena, now);
+                }
+            }
+            character.* = .{
+                .own = try .of(arena, recorded.own[0..position_count], body_count),
+                .matched = try .of(arena, recorded.matched[0..position_count], body_count),
+                .asked = asked.items,
+                .fell_at = recorded.fell_at,
+            };
+        }
+        return characters;
     }
 };
 
