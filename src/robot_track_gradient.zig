@@ -486,6 +486,9 @@ pub const Window = struct {
     /// is valued 0, not the constant of being alive (`pieceEndValue`). False where no learner keeps them - N4a never
     /// does.
     deviated: []bool,
+    /// Each row whose piece stops there though its character's episode goes on (`beginPieceAt`): what it earns after
+    /// that decision is answered for by its later choices alone. False where no learner cuts.
+    cut: []bool,
     /// Their gradients in the character's positions, along their tangents, and velocities: nv numbers each.
     tracking_positions: []f32,
     tracking_velocities: []f32,
@@ -604,6 +607,8 @@ pub const Window = struct {
         @memset(tracking_weights, 0);
         const deviated: []bool = try arena.alloc(bool, row_count);
         @memset(deviated, false);
+        const cut: []bool = try arena.alloc(bool, row_count);
+        @memset(cut, false);
         const window: Window = .{
             .options = options,
             .sizes = sizes,
@@ -613,6 +618,7 @@ pub const Window = struct {
             .termination = try arena.alloc(f32, row_count),
             .ended = try arena.alloc(bool, row_count),
             .deviated = deviated,
+            .cut = cut,
             .tracking_positions = try arena.alloc(f32, row_count * dof_count),
             .tracking_velocities = try arena.alloc(f32, row_count * dof_count),
             .termination_positions = try arena.alloc(f32, row_count * dof_count),
@@ -765,6 +771,7 @@ pub const Window = struct {
         const first: usize = window.rowOf(decision, 0);
         @memcpy(window.ended[first..][0..window.sizes.characters], ended);
         @memset(window.deviated[first..][0..window.sizes.characters], false);
+        @memset(window.cut[first..][0..window.sizes.characters], false);
         const rate_weight: f32 = window.options.action_rate_weight;
         if (rate_weight != 0) {
             for (window.records[first..][0..window.sizes.characters], first..) |record, row| {
@@ -796,6 +803,27 @@ pub const Window = struct {
         @memcpy(window.deviated[first..][0..characters], deviated);
     }
 
+    /// A NEW PIECE BEGINS AT DECISION `decision`, THE NEXT ONE TAKEN, OF CHARACTER `character`, its episode going on:
+    /// nothing from there on - what a decision earns, a fall - is answered for by a choice made before, and the piece
+    /// that stops there is valued as one alive (`pieceEndValue`). For a learner that tells its policy something new
+    /// there, which no earlier choice could know (`robot_dynaflow_learner.Options.cuts_at_new_input`). Returns whether
+    /// anything was cut: not where the window begins, nor where the character's episode has just ended.
+    pub fn beginPieceAt(window: *Window, decision: usize, character: usize) bool {
+        assertf(decision == window.kept, @src(), "a piece begun at decision {d}, {d} kept", .{ decision, window.kept });
+        const episode_goes_on: bool = decision > 0 and !window.ended[window.rowOf(decision - 1, character)];
+        if (episode_goes_on) {
+            window.cut[window.rowOf(decision - 1, character)] = true;
+        }
+        return episode_goes_on;
+    }
+
+    /// Whether what character `character` earns after decision `decision` is out of its choices' reach there: its
+    /// episode ended at it, or its piece was cut after it (`beginPieceAt`).
+    pub fn pieceStopsAt(window: *const Window, decision: usize, character: usize) bool {
+        const row: usize = window.rowOf(decision, character);
+        return window.ended[row] or window.cut[row];
+    }
+
     /// Whether the window holds all its decisions.
     pub fn isFull(window: *const Window) bool {
         return window.kept == window.options.decisions;
@@ -815,10 +843,10 @@ pub const Window = struct {
     }
 
     /// The last decision of the piece that begins at decision `first` of character `character`: the decision its
-    /// episode ended at, or the last the window holds.
+    /// episode ended at, or its piece was cut after, or the last the window holds.
     fn pieceLast(window: *const Window, character: usize, first: usize) usize {
         var last: usize = first;
-        while (last + 1 < window.kept and !window.ended[window.rowOf(last, character)]) {
+        while (last + 1 < window.kept and !window.pieceStopsAt(last, character)) {
             last += 1;
         }
         return last;
@@ -834,9 +862,9 @@ pub const Window = struct {
     /// THE VALUE THE PIECE THAT STOPS AT DECISION `last` OF CHARACTER `character` ENDS ON: `window_end_value` - a
     /// critic's value of the state the window ends in - where the piece ends with the window and a critic values it;
     /// 0 where its episode ended at a deviation end kept as a termination (`keepDeviationEnds`); else `alive_value`,
-    /// the constant of being alive - an episode cut by its cap or its clip goes on, and what a fall loses is its
-    /// termination's (its survival). The walk's weights (`backwardPiece`) and the critic's targets (`valueTargets`)
-    /// both read it.
+    /// the constant of being alive - an episode cut by its cap or its clip goes on, and so does one whose piece was cut
+    /// (`beginPieceAt`), and what a fall loses is its termination's (its survival). The walk's weights
+    /// (`backwardPiece`) and the critic's targets (`valueTargets`) both read it.
     fn pieceEndValue(
         window: *const Window,
         character: usize,
@@ -1002,11 +1030,12 @@ pub const Window = struct {
         }
     }
 
-    /// ONE CHARACTER's BACKWARD, in task `task`'s scratch: its window cut into pieces where its episodes ended - a
-    /// piece ends with the decision its episode ended at, or with the window - each walked back (`backwardPiece`).
-    /// The piece that ends with the window, its episode going on, is valued by `end_values` where given; a piece
-    /// whose episode ended - by a fall, the cap or the clip - by the constant. The walk leaves the character at a
-    /// piece's start, so where it stood is kept first and it is put back after, forward-current as a decision leaves it
+    /// ONE CHARACTER's BACKWARD, in task `task`'s scratch: its window cut into pieces where its episodes ended, and
+    /// where a learner began a new one (`beginPieceAt`) - a piece ends with the decision its episode ended at, with the
+    /// one before the next piece's first, or with the window - each walked back (`backwardPiece`). The piece that ends
+    /// with the window, its episode going on, is valued by `end_values` where given; a piece whose episode ended - by a
+    /// fall, the cap or the clip - or that was cut, by the constant. The walk leaves the character at a piece's start,
+    /// so where it stood is kept first and it is put back after, forward-current as a decision leaves it
     /// (`track.Fleet.driveOnce`'s last four stages).
     fn backwardCharacter(
         window: *Window,
@@ -1154,9 +1183,10 @@ pub const Window = struct {
     /// for it. Each row's tracking holds the rate's value (`keepEnds`), but its slope is not the state's, so the walk
     /// back cannot carry it: it is the given actions', and a given action is the choice blended into the one given
     /// before it at each number's share (`rbt.givenAtDecision`). So each character is walked back once more, its last
-    /// decision first (`actionRateStepBackward`), within each episode the window holds: the action given before an
+    /// decision first (`actionRateStepBackward`), within each piece the window holds: the action given before an
     /// episode's first decision - the one it was begun from - and before the window's first is no choice of this
-    /// window's, and takes nothing. `shares` are the decision's blend's, as the learner gave the actions.
+    /// window's, and takes nothing; nor does the one before a piece that was cut (`beginPieceAt`). `shares` are the
+    /// decision's blend's, as the learner gave the actions.
     pub fn addActionRateGradients(window: *Window, shares: track.DecisionShares) void {
         const rate_weight: f32 = window.options.action_rate_weight;
         if (rate_weight == 0) {
@@ -1180,8 +1210,8 @@ pub const Window = struct {
                     window.rate_given_bar,
                     rowNumbers(window.gradients, row, width),
                 );
-                const episode_began_here: bool = decision == 0 or window.ended[window.rowOf(decision - 1, character)];
-                if (episode_began_here) {
+                const piece_began_here: bool = decision == 0 or window.pieceStopsAt(decision - 1, character);
+                if (piece_began_here) {
                     @memset(window.rate_given_bar, 0);
                 }
             }

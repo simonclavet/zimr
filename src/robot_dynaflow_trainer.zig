@@ -134,6 +134,10 @@ pub const Recipe = struct {
     /// run back to, and the deviation end then measures a stumble against a stumble. 0: off, the reference stays where
     /// it was.
     push_absorb_seconds: f32 = 0,
+    /// THE WALK BACK CUT WHERE HE IS TOLD SOMETHING NEW (robotgpu_plan.md v10's 4.21;
+    /// `learner.Options.cuts_at_new_input`): no choice answers for what is asked after it, which it cannot know. With
+    /// the input told (`draws.input_draw`) alone.
+    cuts_at_new_input: bool = false,
     /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a;
     /// `learner.Options.policy_lambda`): below 1, the critic's value and its gradient at every decision of a piece,
     /// the far tracking weighted down by (discount lambda)^k - the paper's form - each decision's gradient its own
@@ -236,6 +240,9 @@ pub const Recipe = struct {
         const absorb_usable: bool = recipe.push_absorb_seconds >= 0 and recipe.push_absorb_seconds < 1.0e3;
         if (!absorb_usable) {
             return "learner.supertrack.dynaflow.push_absorb_seconds: 0 (off) or the seconds a push is absorbed in";
+        }
+        if (recipe.cuts_at_new_input and !recipe.draws.input_draw.enabled) {
+            return "learner.supertrack.dynaflow.cuts_at_new_input: with the input told (draws.input_draw)";
         }
         if (recipe.brake_counts_falls and recipe.deviation_end == 0) {
             return "learner.supertrack.dynaflow.brake_counts_falls: with a deviation end (deviation_end above 0)";
@@ -489,6 +496,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .order_book = shared.order_book,
         .input_book = shared.input_book,
         .push_absorb_seconds = recipe.push_absorb_seconds,
+        .cuts_at_new_input = recipe.cuts_at_new_input,
         .exploration = shared.sigma,
         .chunk_exploration = recipe.chunk_exploration,
         .filter = shared.filter,

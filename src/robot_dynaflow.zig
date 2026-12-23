@@ -1782,7 +1782,8 @@ pub const ChunkTerms = struct {
     /// gradient is the choices' own: at each decision whose episode held a choice before it, the rate's slope
     /// (`choiceRate`) at the weight the walk back gave that decision's T (`gradient.Window.tracking_weights`: its
     /// survival and its discount) - taken from its choice, and given to the choice before where the window holds that
-    /// one. The window's first decision pairs with the choice kept at its start (`beginWindow`).
+    /// one in the same piece (`gradient.Window.beginPieceAt`). The window's first decision pairs with the choice kept
+    /// at its start (`beginWindow`).
     pub fn addRateGradients(terms: *ChunkTerms, window: *gradient.Window) void {
         const weight: f32 = terms.aux.choice_rate;
         if (weight == 0) {
@@ -1808,7 +1809,8 @@ pub const ChunkTerms = struct {
                 for (window.gradients[row * width ..][0..width], terms.rate_slope) |*number, slope| {
                     number.* -= scale * slope;
                 }
-                if (decision > 0) {
+                const answers_before: bool = decision > 0 and !window.pieceStopsAt(decision - 1, character);
+                if (answers_before) {
                     const row_before: usize = window.rowOf(decision - 1, character);
                     for (window.gradients[row_before * width ..][0..width], terms.rate_slope) |*number, slope| {
                         number.* += scale * slope;

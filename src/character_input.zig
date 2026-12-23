@@ -85,6 +85,22 @@ pub const CharacterInput = struct {
         }
         return alongGround(self.velocity) orelse forward;
     }
+
+    /// WHETHER `self` ASKS FOR SOMETHING ELSE THAN `before` DID: another velocity, another way to face, another action.
+    /// The same thing asked twice may differ by the rounding of the turn that placed it (`robot_dynaflow`'s
+    /// `placedInput`): a millimetre a second, or a thousandth of a radian, asks for nothing new.
+    pub fn asksAnew(self: CharacterInput, before: CharacterInput) bool {
+        const least_change: f32 = 1.0e-3;
+        const asks_another_action: bool = self.action != before.action;
+        const asks_another_velocity: bool = distance(self.velocity, before.velocity) > least_change;
+        const aim_now: ?Vec = if (self.aim_direction) |aim| alongGround(aim) else null;
+        const aim_before: ?Vec = if (before.aim_direction) |aim| alongGround(aim) else null;
+        const asks_another_facing: bool = if (aim_now) |aim|
+            aim_before == null or distance(aim, aim_before.?) > least_change
+        else
+            aim_before != null;
+        return asks_another_action or asks_another_velocity or asks_another_facing;
+    }
 };
 
 /// How many numbers `numbersInto` writes: the velocity 2, the facing 2, the action 5.
@@ -251,6 +267,28 @@ fn expectNumbers(expected: [number_count]f32, input: CharacterInput, forward: Ve
     for (expected, numbers) |wanted, number| {
         try expectApproxEqAbs(wanted, number, 1.0e-5);
     }
+}
+
+test "asksAnew: another velocity, another way to face or another action, and never the same thing turned" {
+    const walk: CharacterInput = .{ .velocity = vec(0, 0, 1.4) };
+    const walk_aimed: CharacterInput = .{ .velocity = vec(0, 0, 1.4), .aim_direction = vec(2, 0, 0) };
+    try expect(!walk.asksAnew(walk));
+    try expect(!walk_aimed.asksAnew(walk_aimed));
+    // The same direction to face at any length; and what a turn's rounding leaves.
+    try expect(!walk_aimed.asksAnew(.{ .velocity = vec(0, 0, 1.4), .aim_direction = vec(5, 0, 0) }));
+    try expect(!walk.asksAnew(.{ .velocity = vec(1.0e-7, 0, 1.4000001) }));
+    // Each part alone, both ways round.
+    const others = [_]CharacterInput{
+        .{ .velocity = vec(0, 0, 0) },
+        .{ .velocity = vec(0.01, 0, 1.4) },
+        .{ .velocity = vec(0, 0, 1.4), .action = .dance },
+        walk_aimed,
+    };
+    for (others) |other| {
+        try expect(walk.asksAnew(other));
+        try expect(other.asksAnew(walk));
+    }
+    try expect(walk_aimed.asksAnew(.{ .velocity = vec(0, 0, 1.4), .aim_direction = vec(2, 0, 0.01) }));
 }
 
 test "numbersInto: the velocity ahead and to his left, whichever way he faces" {

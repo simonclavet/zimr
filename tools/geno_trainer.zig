@@ -17098,6 +17098,10 @@ fn runDynaFlow(
                     measures.failed_rehearsals,
                 });
             }
+            if (dynaflow_run.recipe.cuts_at_new_input) {
+                say(io, "geno_trainer: {d} times this round a character was told something new, and its walk back " ++
+                    "was cut there", .{measures.pieces_cut});
+            }
             say(io, "geno_trainer: round {d}'s time - rows {d:.0} ms, policy {d:.0} ms, physics {d:.0} ms, the walk " ++
                 "back {d:.0} ms, regression {d:.0} ms", .{
                 iteration,

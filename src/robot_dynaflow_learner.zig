@@ -1187,6 +1187,12 @@ pub const Options = struct {
     /// own return's (`gradient.Window.takeOutHorizonDecay`). Needs the critic. 1: the critic's value at the window's
     /// end alone - and so it is for a window acted with the critic still fresh, or a window in which the critic failed.
     policy_lambda: f32 = 1,
+    /// THE WALK BACK CUT WHERE HE IS TOLD SOMETHING NEW (robotgpu_plan.md v10's 4.21): a choice answers for what comes
+    /// after it only while the input told stays the same (`CharacterInput.asksAnew`, `gradient.Window.beginPieceAt`).
+    /// Uncut, it answers to the window's end, a second away, for whatever the player asks next, which it cannot know,
+    /// and learns to be ready for it: most of what is asked after a stand is to go ahead, and asked to stand he leaned
+    /// ahead and walked on. With the input told (`draws.input_draw`) alone. Off by default.
+    cuts_at_new_input: bool = false,
     /// The seed of every draw (`zn.Rng`).
     seed: u32 = 2612,
 };
@@ -1266,6 +1272,8 @@ pub const RoundMeasures = struct {
     times: RoundTimes = .{},
     /// How many times a reference slid with its character's push (`Options.push_absorb_seconds`).
     references_moved: u32 = 0,
+    /// How many times a character's walk back was cut where it was told something new (`Options.cuts_at_new_input`).
+    pieces_cut: u32 = 0,
 };
 
 /// The episodes a window's acting ended (`Learner.actWindow`; `RoundMeasures` says what each count is).
@@ -1282,8 +1290,9 @@ const ChunkAim = enum { reference, kernels, jumped, self_taught };
 
 /// WHERE A CHUNK's ROW IS MADE (`Learner.beginChunk`), one a thread: a block's scratch, the chunk's noise, its flow
 /// times, its condition and the masks it is made under; the policy's forward in rows of its own
-/// (`Learner.forwardChunks`); and, where characters rehearse, the sampler that plays their chunks
-/// (`Learner.rehearsedRow`), and how many of its samplings failed in the window.
+/// (`Learner.forwardChunks`); where characters rehearse, the sampler that plays their chunks
+/// (`Learner.rehearsedRow`), and how many of its samplings failed in the window; and how many of the window's walks
+/// back were cut by the chunks begun here (`Options.cuts_at_new_input`).
 const RowScratch = struct {
     block: dynaflow.BlockScratch,
     noise: []f32,
@@ -1293,6 +1302,7 @@ const RowScratch = struct {
     forward: HostForward,
     rehearser: ?*ChunkSampler = null,
     failed_rehearsals: u32 = 0,
+    pieces_cut: u32 = 0,
 };
 
 /// THE LEARNER ON THE CPU's FLEET (this file's head). Borrowed: the fleet - its characters, its clips, its command and
@@ -1351,6 +1361,8 @@ pub fn Learner(comptime M: type) type {
         /// whether it is told the path behind it (`dynaflow.InputDraw`).
         orders_given: []dynaflow.OrderGiven,
         paths_given: []bool,
+        /// The input each character was told when its last chunk began (`Options.cuts_at_new_input`).
+        told_inputs: []CharacterInput,
         /// EACH CHUNK BEGUN IN THE WINDOW, in the order begun: its character, the window's decision it began at, how
         /// many of its decisions were played, its flow time, the row the policy read, the policy's H choices, and its
         /// H labels.
@@ -1638,6 +1650,8 @@ pub fn Learner(comptime M: type) type {
                     .rehearser = if (index < rehearsers.len) &rehearsers[index] else null,
                 };
             }
+            const told_inputs: []CharacterInput = try arena.alloc(CharacterInput, characters);
+            @memset(told_inputs, .{});
             const self: *Self = try gpa.create(Self);
             errdefer gpa.destroy(self);
             self.* = .{
@@ -1666,6 +1680,7 @@ pub fn Learner(comptime M: type) type {
                 .masks = try arena.alloc(dynaflow.SiteMask, characters),
                 .orders_given = try arena.alloc(dynaflow.OrderGiven, characters),
                 .paths_given = try arena.alloc(bool, characters),
+                .told_inputs = told_inputs,
                 .chunk_characters = try arena.alloc(u32, most_chunks),
                 .chunk_firsts = try arena.alloc(u32, most_chunks),
                 .chunk_played = try arena.alloc(u32, most_chunks),
@@ -1798,8 +1813,10 @@ pub fn Learner(comptime M: type) type {
             }
             const terms_read: dynaflow.TermsRead = self.readTerms();
             var failed_rehearsals: u32 = 0;
+            var pieces_cut: u32 = 0;
             for (self.row_scratches) |row_scratch| {
                 failed_rehearsals += row_scratch.failed_rehearsals;
+                pieces_cut += row_scratch.pieces_cut;
             }
             const measures: RoundMeasures = .{
                 .mean_term = mean_term,
@@ -1827,6 +1844,7 @@ pub fn Learner(comptime M: type) type {
                 .reference_parts = self.readPartsOf(.reference),
                 .times = self.round_times,
                 .references_moved = self.references_moved,
+                .pieces_cut = pieces_cut,
             };
             return measures;
         }
@@ -2227,6 +2245,7 @@ pub fn Learner(comptime M: type) type {
             }
             for (self.row_scratches) |*row_scratch| {
                 row_scratch.failed_rehearsals = 0;
+                row_scratch.pieces_cut = 0;
             }
             self.chunk_count = 0;
             self.references_moved = 0;
@@ -2528,6 +2547,13 @@ pub fn Learner(comptime M: type) type {
                     const behind: ?dynaflow.Path =
                         if (self.paths_given[character]) dynaflow.pathBehind(fleet, character) else null;
                     dynaflow.inputInto(input, behind, characterFrame(fleet, character), after_sites);
+                    // Told something new: what comes from here on is not answered for by what he chose before.
+                    const told_before: CharacterInput = self.told_inputs[character];
+                    self.told_inputs[character] = input;
+                    if (self.options.cuts_at_new_input and input.asksAnew(told_before)) {
+                        const is_cut: bool = self.window.beginPieceAt(self.chunk_firsts[chunk], character);
+                        row_scratch.pieces_cut += @intFromBool(is_cut);
+                    }
                 },
             }
             const input_width: usize = self.layout.inputWidth();

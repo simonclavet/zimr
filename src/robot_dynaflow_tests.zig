@@ -6366,6 +6366,124 @@ test "robot_dynaflow_learner: who will be told no site is known before the round
     try expect(counts[0] > 0 and counts[1] > 0 and by_rehearsal > 0 and by_following > 0);
 }
 
+/// A ROUND WHOSE TWO CHARACTERS ARE ASKED TO STAND, THEN TO GO (the test below), told no site: what its walk back
+/// found, each list a number or a row a decision and a character (`gradient.Window.rowOf`).
+const AskedToGo = struct {
+    const window_chunks: u32 = 4;
+    const decision_count: usize = 3 * window_chunks;
+
+    gradients: []const f32,
+    /// Each row's share of its piece's objective: 1 at a piece's first decision.
+    weights: []const f32,
+    cut: []const bool,
+    /// The decision each character was first told to go at, read from its chunks' rows.
+    first_told: [2]usize,
+    pieces_cut: u32,
+    /// The action's numbers, a row's.
+    width: usize,
+
+    /// One round from the same start, the same policy and the same draws whatever is asked: a stand, then to go ahead
+    /// at `speed`, from the second chunk of the first character (frame 127 of the dance; its episode begins at 120) and
+    /// from the third of the second (313, of 300). Survival is not counted and nothing is clipped: either would mix
+    /// what comes after into what came before. Memory: the arena's.
+    fn learnOnce(
+        arena: Allocator,
+        objective: learner.Objective,
+        speed: f32,
+        cuts_at_new_input: bool,
+    ) !?AskedToGo {
+        var learning: DanceLearning = (try DanceLearning.initTold(arena, .pose, 600, 1, .input)) orelse return null;
+        defer learning.deinit();
+        const fleet: *track.Fleet = learning.fleet;
+        const clip: *const dance.Clip = fleet.clips[0];
+        const inputs: []CharacterInput = try arena.alloc(CharacterInput, clip.frame_count);
+        for (inputs, 0..) |*input, frame| {
+            const asks_to_go: bool = (frame > 126 and frame < 200) or frame > 312;
+            input.* = .{ .velocity = if (asks_to_go) vec(0, 0, speed) else splat(0) };
+        }
+        var options: learner.Options = DanceLearning.options;
+        options.window_chunks = window_chunks;
+        options.regression_steps = 1;
+        options.objective = objective;
+        options.differentiates_penalties = objective == .kernels;
+        options.counts_survival = false;
+        options.clip_ratio = 1.0e9;
+        options.input_book = .{ .clips = &.{clip}, .inputs = &.{inputs} };
+        options.draws = .{
+            .mask_draw = .{ .none_given = 1, .every_given = 0 },
+            .input_draw = .{ .enabled = true },
+        };
+        options.cuts_at_new_input = cuts_at_new_input;
+        var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+        const own: *learner.Learner(zn_mlp) =
+            try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
+        defer own.deinit();
+        const measures: learner.RoundMeasures = try own.learnRound();
+        try expectEqual(@as(u32, 2 * window_chunks), measures.chunks);
+        const asked_at: usize = own.layout.conditionAt() + dynaflow.conditionWidth(options.times_ahead);
+        var first_told: [2]usize = @splat(decision_count);
+        for (0..measures.chunks) |chunk| {
+            const row: []const f32 = own.rows[chunk * own.layout.inputWidth() ..][0..own.layout.inputWidth()];
+            const is_told_to_go: bool = @abs(row[asked_at]) + @abs(row[asked_at + 1]) > 0.5;
+            const first: *usize = &first_told[own.chunk_characters[chunk]];
+            if (is_told_to_go) {
+                first.* = @min(first.*, own.chunk_firsts[chunk]);
+            }
+        }
+        return .{
+            .gradients = try arena.dupe(f32, own.window.gradients),
+            .weights = try arena.dupe(f32, own.window.tracking_weights),
+            .cut = try arena.dupe(bool, own.window.cut),
+            .first_told = first_told,
+            .pieces_cut = measures.pieces_cut,
+            .width = own.layout.action_width,
+        };
+    }
+
+    /// The gradient in the choices of `character` at `decision`.
+    fn gradientAt(
+        asked: *const AskedToGo,
+        decision: usize,
+        character: usize,
+    ) []const f32 {
+        return asked.gradients[(decision * 2 + character) * asked.width ..][0..asked.width];
+    }
+};
+
+test "robot_dynaflow_learner: told something new, he answers for it by no choice he made before (v10's 4.21)" {
+    // The same round asked to go at 1 m/s and at 3, its walk back cut where he is told and not, scored by the chunk's
+    // terms and by N4a's kernels: each has a choice's rate, which asks something of the choice before it. Cut, what his
+    // earlier choices are taught is the same to the bit whichever comes; uncut, it is not: each was moved by what was
+    // asked after it. The later choices differ either way. A cut stands before the chunk first told to go, and nowhere
+    // else; the piece it begins counts from there.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    for ([2]learner.Objective{ .chunk_terms, .kernels }) |objective| {
+        for ([2]bool{ true, false }) |cuts| {
+            const walk: AskedToGo = (try AskedToGo.learnOnce(arena, objective, 1, cuts)) orelse
+                return error.SkipZigTest;
+            const run: AskedToGo = (try AskedToGo.learnOnce(arena, objective, 3, cuts)) orelse
+                return error.SkipZigTest;
+            try expectEqualDeep([2]usize{ 3, 6 }, walk.first_told);
+            try expectEqualDeep(walk.first_told, run.first_told);
+            try expectEqual(@as(u32, if (cuts) 2 else 0), walk.pieces_cut);
+            for (walk.first_told, 0..) |first_told, character| {
+                for (0..AskedToGo.decision_count) |decision| {
+                    const is_before: bool = decision < first_told;
+                    const is_taught_the_same: bool =
+                        eql(f32, walk.gradientAt(decision, character), run.gradientAt(decision, character));
+                    try expectEqual(cuts and is_before, is_taught_the_same);
+                    const is_cut_here: bool = walk.cut[decision * 2 + character];
+                    try expectEqual(cuts and decision + 1 == first_told, is_cut_here);
+                }
+                const weight_when_told: f32 = walk.weights[first_told * 2 + character];
+                try expectEqual(cuts, weight_when_told == 1);
+            }
+        }
+    }
+}
+
 test "robot_dynaflow_trainer: a policy told the input - its file says how it reads it, its player does (v10's 4.5)" {
     // A run whose recipe tells the input, one round of it, its judge playing a clip under its book's inputs. ITS
     // PLAYER's FILE, read with no kit: it reads the input and no order, on a fleet as the judge's - the heading
