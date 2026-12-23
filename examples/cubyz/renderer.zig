@@ -68,6 +68,7 @@ const cull_wgsl = @embedFile("buildChunkIndirectDraws_wgsl");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const findIgnoreCase = std.ascii.findIgnoreCase;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const Mat = zm.Mat;
 const Vec = zm.Vec;
@@ -2669,8 +2670,15 @@ pub const WorldRenderer = struct {
     /// Upgrade `cull_pipe` from the CPU fallback to GPU compute borrowing `indirect_cmds_buf`.
     /// Called by `ClientApp.initState` (`cubyz.zig`) right after `app_state.world_renderer` lands at
     /// its final address so `&self.indirect_loan_count` stays valid for the lifetime of the app.
+    ///
+    /// NOT ON A QUALCOMM GPU: there the CPU keeps making the list. On an Adreno 7xx (Galaxy S23 FE, Android 16,
+    /// Chrome 159, Dec 23) the device was lost within two seconds of the first indirect draws, at full and at quarter
+    /// resolution; with the kernel running but its list not drawn, and with the CPU's list, everything ran at 60 fps.
     pub fn attachGpuCullPipe(self: *WorldRenderer, frame: *z.Frame) !void {
-        if (!self.caps.flags.indirect_first_instance) {
+        var gpu_name_buf: [192]u8 = undefined;
+        const gpu_name: []const u8 = z.wgpu.adapterInfo(&gpu_name_buf);
+        const loses_device_on_indirect_draws: bool = findIgnoreCase(gpu_name, "qualcomm") != null;
+        if (!self.caps.flags.indirect_first_instance or loses_device_on_indirect_draws) {
             return;
         }
         const indirect_bytes: u64 = @as(u64, cubyz_compute.max_chunk_slots) * 4 * @sizeOf(u32);
