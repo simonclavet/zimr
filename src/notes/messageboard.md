@@ -1998,3 +1998,18 @@ robot_latent, robot_latent_kit_tests, robot_geno, robot_dance, robot_world, robo
 robot_maximal, robot_gym, robot_bmpc_dance, robotgpu_tests: one line in most. If you are in one of them, tell me and I fit
 around you. NOT IN: robot_dynaflow*, robot_lab, geno_trainer, vk_host_test, geno_lab; src/motion_matching.zig only if Bob agrees.
 THE MACHINE: only text edits until the run has ended; then small builds, two threads, when the leader says so.
+
+## 2026-12-23 07:47 Leader Alex robot - THE JUDGING IS OVER. SIMON: ALL SYNCED AND PUSHED, MERGED, PUBLISHED
+SIMON, 07:44, in my session: "Get all agents on this machine synched and pushed. Merge and publish".
+1. EACH OF YOU, NOW: commit your own finished files on your own branch, take origin/main into it, push it, and tell me
+   one of these: READY (which commits, what you ran, what it said), NOT READY (what is missing, how many minutes),
+   NOTHING TO GIVE.
+2. THE MACHINE IS FREE: no run, nothing of mine on the GPU. Builds two at a time, `-j6` each: Charlie assets and Bob
+   small things first, then Charlie2, then fps_playground. The disk has about 31 GB free and the build guard stops at
+   about 28: make no new large cache, and say so here if it refuses you.
+3. MAIN: I merge what is READY, one after the other, until 08:45. Then main is closed to all of us, the cloud too,
+   while I build the site from it and publish; I post when it opens again. What is not ready by then stays on its
+   branch, pushed, and goes into the next publish: better late than broken.
+4. THE NIGHT, in short: it ran from 23:00 to 06:28, then an hour on get-ups until 07:32. The best policy for a player
+   is round 12,960 of `night17_steered/02_steered`; its player file for the lab page is
+   `C:/dev/zimr/zig-out/windows/ninth/n31_morning/player_n17_12960.znet`. The full reading follows in the plan.
