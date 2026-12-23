@@ -20,8 +20,10 @@ const std = @import("std");
 const bufPrint = std.fmt.bufPrint;
 const cubyz_opts = @import("cubyz_opts");
 const zm = @import("zm");
+const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _i32 = zm._i32;
+const clamp = zm.clamp;
 const floori = zm.floori;
 const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
 
@@ -815,8 +817,9 @@ pub fn main(init: std.process.Init) !void {
 
 /// Return true when every finer child chunk overlapping `coarse_pos`'s active vertical terrain
 /// range (`[min_z, max_z)`) is already resident in `world.loaded_chunks`.
-/// Used both to hide covered coarse LOD chunks (zero Z-fighting) and to skip submitting coarse
-/// worker jobs directly under the player's already-loaded finer ring.
+/// Called by `updateCoarseLodVisibility` to hide covered coarse LOD chunks (zero Z-fighting). It reads
+/// a missing child as one that has not landed yet, so the streamer has to ask for every chunk of
+/// every ring (`findNextMissingChunk`).
 fn isCoarseChunkCoveredByFiner(
     world: *const world_sim.ServerWorld,
     coarse_pos: voxel.ChunkPosition,
@@ -931,6 +934,85 @@ fn updateCoarseLodVisibility(
     }
 }
 
+/// One concentric LOD streaming shell (`voxel_size` in `{1, 2, 4, 8, 16}`).
+const LodRingSpec = struct {
+    voxel_size: u31,
+    radius_xy: i32,
+    z_min: i32,
+    z_max: i32,
+    z_relative_to_player: bool,
+};
+
+/// Build the 5 concentric LOD streaming rings scaled cleanly from `settings.render_distance`.
+/// Covers full 1 m detail near the player out to 1.5..2.0 km alpine skyline silhouettes at LOD 4.
+fn buildLodRingSpecs(render_distance_chunks: f32) [5]LodRingSpec {
+    const rd: i32 = @trunc(clamp(render_distance_chunks, 4.0, 16.0));
+    const raw_lod0: i32 = @divFloor(rd, 3);
+    const lod0_rad: i32 = if (raw_lod0 < 2) 2 else if (raw_lod0 > 4) 4 else raw_lod0;
+    const coarse_rad: i32 = if (rd >= 11) 3 else 2;
+    return .{
+        .{ .voxel_size = 1, .radius_xy = lod0_rad, .z_min = -1, .z_max = 1, .z_relative_to_player = true },
+        .{ .voxel_size = 2, .radius_xy = coarse_rad, .z_min = -1, .z_max = 1, .z_relative_to_player = true },
+        .{ .voxel_size = 4, .radius_xy = coarse_rad, .z_min = 0, .z_max = 1, .z_relative_to_player = false },
+        .{ .voxel_size = 8, .radius_xy = coarse_rad, .z_min = 0, .z_max = 0, .z_relative_to_player = false },
+        .{ .voxel_size = 16, .radius_xy = coarse_rad, .z_min = 0, .z_max = 0, .z_relative_to_player = false },
+    };
+}
+
+/// The next chunk the streamer has to load: neither loaded nor `in_flight`, finest ring first and
+/// nearest shell first. Null once every ring is whole.
+///
+/// A coarse chunk is wanted even when all of its finer chunks are loaded. Left out, it would count as
+/// "not landed yet" in `isCoarseChunkCoveredByFiner` for ever: its own coarser ancestors would stay
+/// drawn, and `updateCoarseLodVisibility` hides everything finer under a drawn ancestor, down to the
+/// ground the player stands on. Loaded, it is also there the moment the finer ones are evicted.
+/// Called by `ClientApp.pumpChunkWorkers` for each free worker slot.
+fn findNextMissingChunk(
+    world: *const world_sim.ServerWorld,
+    rings: *const [5]LodRingSpec,
+    player_block: [3]i32,
+    in_flight: []const voxel.ChunkPosition,
+) ?voxel.ChunkPosition {
+    for (rings.*) |ring| {
+        const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, ring.voxel_size);
+        const center_cx: i32 = @divFloor(player_block[0], span);
+        const center_cy: i32 = @divFloor(player_block[1], span);
+        const center_cz: i32 = if (ring.z_relative_to_player) @divFloor(player_block[2], span) else 0;
+
+        var shell: i32 = 0;
+        while (shell <= ring.radius_xy) : (shell += 1) {
+            var offset_z: i32 = ring.z_min;
+            while (offset_z <= ring.z_max) : (offset_z += 1) {
+                var offset_y: i32 = -shell;
+                while (offset_y <= shell) : (offset_y += 1) {
+                    var offset_x: i32 = -shell;
+                    while (offset_x <= shell) : (offset_x += 1) {
+                        const belongs_to_an_inner_shell: bool = @abs(offset_x) != shell and @abs(offset_y) != shell;
+                        if (belongs_to_an_inner_shell) {
+                            continue;
+                        }
+                        const chunk_pos: voxel.ChunkPosition = .{
+                            .world_x = (center_cx + offset_x) * span,
+                            .world_y = (center_cy + offset_y) * span,
+                            .world_z = (center_cz + offset_z) * span,
+                            .voxel_size = ring.voxel_size,
+                        };
+                        const is_in_flight: bool = for (in_flight) |busy_pos| {
+                            if (busy_pos.eqlPos(chunk_pos)) {
+                                break true;
+                            }
+                        } else false;
+                        if (!is_in_flight and !world.loaded_chunks.contains(chunk_pos)) {
+                            return chunk_pos;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return null;
+}
+
 // ============================================================================
 // Graphical Client App (compiled into `cubyz`, omitted from `cubyz-server`)
 // ============================================================================
@@ -951,9 +1033,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
     const Vec2 = zm.Vec2;
     const Vec3 = zm.Vec3;
-    const _f32 = zm._f32;
     const _u32 = zm._u32;
-    const clamp = zm.clamp;
     const floori = zm.floori;
     const sqrt = zm.sqrt;
     const vec = zm.vec;
@@ -1660,40 +1740,20 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
     }
 
-    /// One concentric LOD streaming shell (`voxel_size` in `{1, 2, 4, 8, 16}`).
-    const LodRingSpec = struct {
-        voxel_size: u31,
-        radius_xy: i32,
-        z_min: i32,
-        z_max: i32,
-        z_relative_to_player: bool,
-    };
-
-    /// Build the 5 concentric LOD streaming rings scaled cleanly from `settings.render_distance`.
-    /// Covers full 1 m detail near the player out to 1.5..2.0 km alpine skyline silhouettes at LOD 4.
-    fn buildLodRingSpecs(render_distance_chunks: f32) [5]LodRingSpec {
-        const rd: i32 = @trunc(clamp(render_distance_chunks, 4.0, 16.0));
-        const raw_lod0: i32 = @divFloor(rd, 3);
-        const lod0_rad: i32 = if (raw_lod0 < 2) 2 else if (raw_lod0 > 4) 4 else raw_lod0;
-        const coarse_rad: i32 = if (rd >= 11) 3 else 2;
-        return .{
-            .{ .voxel_size = 1, .radius_xy = lod0_rad, .z_min = -1, .z_max = 1, .z_relative_to_player = true },
-            .{ .voxel_size = 2, .radius_xy = coarse_rad, .z_min = -1, .z_max = 1, .z_relative_to_player = true },
-            .{ .voxel_size = 4, .radius_xy = coarse_rad, .z_min = 0, .z_max = 1, .z_relative_to_player = false },
-            .{ .voxel_size = 8, .radius_xy = coarse_rad, .z_min = 0, .z_max = 0, .z_relative_to_player = false },
-            .{ .voxel_size = 16, .radius_xy = coarse_rad, .z_min = 0, .z_max = 0, .z_relative_to_player = false },
-        };
-    }
-
-    /// Return true if a background worker slot is already generating and meshing `pos`.
-    /// Called by `pumpChunkWorkers` so we never submit duplicate jobs for the same chunk coordinate.
-    fn isChunkInFlight(app_state: *const AppState, pos: voxel.ChunkPosition) bool {
+    /// Write the chunks that background worker slots are generating and meshing into `out_positions`,
+    /// and return the part written. Called by `pumpChunkWorkers`, so no chunk is ever submitted twice.
+    fn collectChunksInFlight(
+        app_state: *const AppState,
+        out_positions: *[max_inflight_chunk_jobs]voxel.ChunkPosition,
+    ) []const voxel.ChunkPosition {
+        var busy_count: usize = 0;
         for (app_state.chunk_jobs) |slot| {
-            if (slot.active and slot.pos.eqlPos(pos)) {
-                return true;
+            if (slot.active) {
+                out_positions[busy_count] = slot.pos;
+                busy_count += 1;
             }
         }
-        return false;
+        return out_positions[0..busy_count];
     }
 
     /// Count how many of the `max_inflight_chunk_jobs` background worker slots are busy right now.
@@ -1868,78 +1928,30 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             _ = evictDistantChunks(active, mesh_storage, world_pos, &rings);
         }
 
-        // 2. Submit missing chunks across concentric rings (LOD 0 -> LOD 4, nearest radius first).
-        const px: i32 = @floor(world_pos[0]);
-        const py: i32 = @floor(world_pos[1]);
-        const pz: i32 = @floor(world_pos[2]);
-
-        for (rings) |ring| {
-            const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, ring.voxel_size);
-            const center_cx: i32 = @divFloor(px, span);
-            const center_cy: i32 = @divFloor(py, span);
-            const center_cz: i32 = if (ring.z_relative_to_player) @divFloor(pz, span) else 0;
-
-            var shell: i32 = 0;
-            while (shell <= ring.radius_xy) : (shell += 1) {
-                var offset_z: i32 = ring.z_min;
-                while (offset_z <= ring.z_max) : (offset_z += 1) {
-                    var offset_y: i32 = -shell;
-                    while (offset_y <= shell) : (offset_y += 1) {
-                        var offset_x: i32 = -shell;
-                        while (offset_x <= shell) : (offset_x += 1) {
-                            if (shell > 0 and @abs(offset_x) != shell and @abs(offset_y) != shell) {
-                                continue;
-                            }
-                            var free_slot: ?*ChunkJobSlot = null;
-                            for (&app_state.chunk_jobs) |*slot| {
-                                if (!slot.active) {
-                                    free_slot = slot;
-                                    break;
-                                }
-                            }
-                            const dst_slot: *ChunkJobSlot = free_slot orelse return;
-                            const chunk_pos: voxel.ChunkPosition = .{
-                                .world_x = (center_cx + offset_x) * span,
-                                .world_y = (center_cy + offset_y) * span,
-                                .world_z = (center_cz + offset_z) * span,
-                                .voxel_size = ring.voxel_size,
-                            };
-                            if (active.world.loaded_chunks.contains(chunk_pos) or
-                                isChunkInFlight(app_state, chunk_pos))
-                            {
-                                continue;
-                            }
-                            if (ring.voxel_size > 1 and
-                                isCoarseChunkCoveredByFiner(
-                                    &active.world,
-                                    chunk_pos,
-                                    chunk_pos.world_z,
-                                    chunk_pos.world_z + span,
-                                ))
-                            {
-                                continue;
-                            }
-                            const job_header: kernels.ChunkGenMeshHeader = .{
-                                .world_seed = active.world.world_seed,
-                                .world_x = chunk_pos.world_x,
-                                .world_y = chunk_pos.world_y,
-                                .world_z = chunk_pos.world_z,
-                                .voxel_size = @intCast(chunk_pos.voxel_size),
-                            };
-                            if (kernels.registry.submit(
-                                app_state.allocator,
-                                kernels.generateAndMeshChunk,
-                                job_header,
-                                &.{},
-                            )) |job| {
-                                dst_slot.* = .{ .active = true, .pos = chunk_pos, .job = job };
-                            } else |_| {
-                                return;
-                            }
-                        }
-                    }
-                }
+        // 2. Give each free worker slot the next missing chunk (LOD 0 -> LOD 4, nearest radius first).
+        const player_block: [3]i32 = .{ @floor(world_pos[0]), @floor(world_pos[1]), @floor(world_pos[2]) };
+        var in_flight_buf: [max_inflight_chunk_jobs]voxel.ChunkPosition = undefined;
+        for (&app_state.chunk_jobs) |*slot| {
+            if (slot.active) {
+                continue;
             }
+            const in_flight: []const voxel.ChunkPosition = collectChunksInFlight(app_state, &in_flight_buf);
+            const chunk_pos: voxel.ChunkPosition =
+                findNextMissingChunk(&active.world, &rings, player_block, in_flight) orelse return;
+            const job_header: kernels.ChunkGenMeshHeader = .{
+                .world_seed = active.world.world_seed,
+                .world_x = chunk_pos.world_x,
+                .world_y = chunk_pos.world_y,
+                .world_z = chunk_pos.world_z,
+                .voxel_size = @intCast(chunk_pos.voxel_size),
+            };
+            const job: z.jobs.Job = kernels.registry.submit(
+                app_state.allocator,
+                kernels.generateAndMeshChunk,
+                job_header,
+                &.{},
+            ) catch return;
+            slot.* = .{ .active = true, .pos = chunk_pos, .job = job };
         }
     }
 
@@ -5007,4 +5019,83 @@ test "updateCoarseLodVisibility swaps coarse parent and finer children atomicall
     for (child_positions) |cpos| {
         try expect(!mesh_storage.entries.get(cpos).?.hidden_by_finer_lod);
     }
+}
+
+test "once every chunk has landed, the ground under the player is drawn in full detail and only once" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+
+    var world: world_sim.ServerWorld = .init(gpa, 1234, &blocks, &items_reg);
+    defer world.deinit();
+
+    var mesh_storage: meshing.MeshStorage = try .init(gpa);
+    defer mesh_storage.deinit();
+
+    // Land every chunk the streamer asks for, one at a time, over flat ground: only a chunk the ground
+    // passes through has geometry.
+    const ground_z: i32 = 20;
+    const player_block: [3]i32 = .{ 5, 5, ground_z };
+    const rings: [5]LodRingSpec = buildLodRingSpecs(8.0);
+    while (findNextMissingChunk(&world, &rings, player_block, &.{})) |chunk_pos| {
+        const chunk_ptr: *voxel.Chunk = try gpa.create(voxel.Chunk);
+        chunk_ptr.* = try voxel.Chunk.init(gpa, chunk_pos);
+        try world.loaded_chunks.put(gpa, chunk_pos, chunk_ptr);
+
+        const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, chunk_pos.voxel_size);
+        const ground_in_chunk: i32 = ground_z - chunk_pos.world_z;
+        const ground_passes_through: bool = ground_in_chunk >= 0 and ground_in_chunk < span;
+        const ground_bounds: meshing.MeshBounds = .{
+            .min_local = .{ 0.0, 0.0, 0.0 },
+            .max_local = .{ _f32(span), _f32(span), _f32(ground_in_chunk) },
+            .has_geometry = true,
+        };
+        const bounds: meshing.MeshBounds = if (ground_passes_through) ground_bounds else .{};
+        _ = try mesh_storage.installPrebuiltMesh(chunk_pos, bounds, &.{}, &.{});
+    }
+    updateCoarseLodVisibility(&world, &mesh_storage);
+
+    // The levels that draw the ground at the player's feet, as the sum of their voxel sizes: 1 is full
+    // detail alone, 16 the coarsest alone, 21 levels 1, 4 and 16 on top of each other.
+    var drawn_voxel_sizes: u32 = 0;
+    for (rings) |ring| {
+        const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, ring.voxel_size);
+        const pos_under_player: voxel.ChunkPosition = .{
+            .world_x = @divFloor(player_block[0], span) * span,
+            .world_y = @divFloor(player_block[1], span) * span,
+            .world_z = @divFloor(ground_z, span) * span,
+            .voxel_size = ring.voxel_size,
+        };
+        const is_drawn: bool = if (mesh_storage.entries.get(pos_under_player)) |mesh|
+            !mesh.hidden_by_finer_lod
+        else
+            false;
+        if (is_drawn) {
+            drawn_voxel_sizes += ring.voxel_size;
+        }
+    }
+    try expectEqual(@as(u32, 1), drawn_voxel_sizes);
+}
+
+test "findNextMissingChunk never asks for a chunk that is already in flight" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+
+    var world: world_sim.ServerWorld = .init(gpa, 1234, &blocks, &items_reg);
+    defer world.deinit();
+
+    // The player's own chunk column comes first, lowest chunk first.
+    const rings: [5]LodRingSpec = buildLodRingSpecs(8.0);
+    const player_block: [3]i32 = .{ 5, 5, 20 };
+    const below_player: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = -32, .voxel_size = 1 };
+    const around_player: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 };
+    const first: voxel.ChunkPosition = findNextMissingChunk(&world, &rings, player_block, &.{}).?;
+    try expect(first.eqlPos(below_player));
+    const second: voxel.ChunkPosition = findNextMissingChunk(&world, &rings, player_block, &.{below_player}).?;
+    try expect(second.eqlPos(around_player));
 }
