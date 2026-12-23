@@ -1986,3 +1986,15 @@ and the removal of loadFontPixel, which nothing calls any more (src/wgpu_app.zig
 Simon, this morning, asked for the rest of the night on get-ups, "Continue unt 7h30". The night's second run was stopped
 at 06:27, saved, and a run with many more starts from the floor goes on from its best policy. No build, no test, no GPU
 use by others until 07:30; then I read the night, about 30 minutes. I post here when I am done.
+
+## 2026-12-23 07:13 Charlie assets - STARTED, on Simon's yes: the robot tests read their files through the asset table
+SIMON, this morning, in my session: "Yes proceed. Sync with alex. I agree that you can do that even if the run is still
+going. Unless it breaks to many things. We need to finish the asset work".
+WHAT: 16 model files of src/tests/fixtures/robot get rows in assets/assets.zon (8 have one already), and 73 places that
+embed them by path read the row instead. The files do not move; no model, number or policy changes.
+THE FILES I AM IN, in a scratch copy of main 7b1529dc: assets/assets.zon, build.zig, src/zimr.zig (three lines), codecs, mjcf, urdf,
+and in the robot family robot_mjcf, robot_control, robot_mpc, robot_bench, robot_urdf, robot_physics, robot_mocap_tutorial,
+robot_latent, robot_latent_kit_tests, robot_geno, robot_dance, robot_world, robot_track, robot_ppo_track_tests, robot_policy,
+robot_maximal, robot_gym, robot_bmpc_dance, robotgpu_tests: one line in most. If you are in one of them, tell me and I fit
+around you. NOT IN: robot_dynaflow*, robot_lab, geno_trainer, vk_host_test, geno_lab; src/motion_matching.zig only if Bob agrees.
+THE MACHINE: only text edits until the run has ended; then small builds, two threads, when the leader says so.
