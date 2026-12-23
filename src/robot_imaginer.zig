@@ -378,10 +378,16 @@ pub const FileBlock = struct {
 ///
 /// AN ANSWER is that body and the frames motion matching played on from it, to the end of the stream's slot: every
 /// second one, with what was asked as it was made, as in `Tracks`; and the velocities the body had.
+///
+/// OR FROM WHERE AN IMAGINER COMES TO BY HIMSELF (`answerImaginer`), which no track holds either. Each chunk goes on
+/// from the last one's end, errors and all: his codes lost a tenth of a dance, the next chunk began slower, and after
+/// two seconds he stood (Dec 23). Answered there, he learns the way back. Such an answer begins with how he came there,
+/// for the smoothing alone, and keeps his frame as he has it.
 pub const Answers = struct {
     gpa: Allocator,
-    /// Of each answer; its first frame is the body.
+    /// Of each answer; and which of them is the body: those before it are how he came there.
     frame_count: usize,
+    body_frame: usize,
     coordinate_count: usize,
     velocity_count: usize,
     /// How many are kept, and how many there is room for.
@@ -392,6 +398,19 @@ pub const Answers = struct {
     coordinates: []f32,
     velocities: []f32,
     inputs: []CharacterInput,
+    /// An imaginer's own frames where he was answered: the pose vectors, [answer][number], and his simulation bone's
+    /// place. Empty for bodies, which are read as at play (`Reader.readBody`).
+    own_frames: []f32,
+    own_places: []RootPlace,
+
+    const Counts = struct {
+        frames: usize,
+        body_frame: usize = 0,
+        coordinates: usize,
+        velocities: usize,
+        /// Of a pose vector, where an imaginer's own frames are kept; 0: none is.
+        own_numbers: usize = 0,
+    };
 
     const pose_block: []const u8 = "answer_coordinates";
     const velocity_block: []const u8 = "answer_velocities";
@@ -402,6 +421,18 @@ pub const Answers = struct {
     /// Of the characters, a round keeps the answers of one in so many, the others' in the rounds after it: one
     /// character's are seconds apart, and the policy's bodies come from a good stretch of its training.
     const rounds_apart: usize = 4;
+    /// How many frames of how he came there an imaginer's answer begins with: what the smoothing of the way he faces
+    /// reaches over (`track_preparation`). And of its chunks, how many begin after his own frame: a few.
+    const own_past: usize = 15;
+    const own_later_chunks: usize = 4;
+    /// Of an imaginer's characters answered, one in so many is asked something else just there.
+    const answers_a_change: usize = 4;
+
+    /// Whose wish `character` is asked at his answer: his own, or, once in `answers_a_change` rounds, the next one's.
+    fn askedAs(character: usize, round_number: usize, character_count: usize) usize {
+        const changes_his_mind: bool = (character + round_number) % answers_a_change == 0;
+        return if (changes_his_mind) (character + 1) % character_count else character;
+    }
 
     /// Room for `most` of them, of a stream whose slots are of `shape`.
     pub fn init(
@@ -410,31 +441,36 @@ pub const Answers = struct {
         shape: SlotShape,
         most: usize,
     ) !Answers {
-        const frame_count: usize = (shape.frameCount() - 1 - SlotShape.present) / frames_apart + 1;
-        return initCounts(gpa, frame_count, stage.coordinateCount(), stage.model.dof_count, most);
+        return initCounts(gpa, .{
+            .frames = (shape.frameCount() - 1 - SlotShape.present) / frames_apart + 1,
+            .coordinates = stage.coordinateCount(),
+            .velocities = stage.model.dof_count,
+        }, most);
     }
 
-    fn initCounts(
-        gpa: Allocator,
-        frame_count: usize,
-        coordinate_count: usize,
-        velocity_count: usize,
-        most: usize,
-    ) !Answers {
-        const coordinates: []f32 = try gpa.alloc(f32, most * frame_count * coordinate_count);
+    fn initCounts(gpa: Allocator, counts: Counts, most: usize) !Answers {
+        const coordinates: []f32 = try gpa.alloc(f32, most * counts.frames * counts.coordinates);
         errdefer gpa.free(coordinates);
-        const velocities: []f32 = try gpa.alloc(f32, most * velocity_count);
+        const velocities: []f32 = try gpa.alloc(f32, most * counts.velocities);
         errdefer gpa.free(velocities);
-        const inputs: []CharacterInput = try gpa.alloc(CharacterInput, most * frame_count);
+        const inputs: []CharacterInput = try gpa.alloc(CharacterInput, most * counts.frames);
+        errdefer gpa.free(inputs);
+        const own_frames: []f32 = try gpa.alloc(f32, most * counts.own_numbers);
+        errdefer gpa.free(own_frames);
+        const own_place_count: usize = if (counts.own_numbers > 0) most else 0;
+        const own_places: []RootPlace = try gpa.alloc(RootPlace, own_place_count);
         return .{
             .gpa = gpa,
-            .frame_count = frame_count,
-            .coordinate_count = coordinate_count,
-            .velocity_count = velocity_count,
+            .frame_count = counts.frames,
+            .body_frame = counts.body_frame,
+            .coordinate_count = counts.coordinates,
+            .velocity_count = counts.velocities,
             .most = most,
             .coordinates = coordinates,
             .velocities = velocities,
             .inputs = inputs,
+            .own_frames = own_frames,
+            .own_places = own_places,
         };
     }
 
@@ -442,7 +478,31 @@ pub const Answers = struct {
         answers.gpa.free(answers.coordinates);
         answers.gpa.free(answers.velocities);
         answers.gpa.free(answers.inputs);
+        answers.gpa.free(answers.own_frames);
+        answers.gpa.free(answers.own_places);
         answers.* = undefined;
+    }
+
+    /// WHERE HE WAS ANSWERED, AS HE READS IT AT PLAY: the frame, normalised, into `out_frame`, and his simulation
+    /// bone's place - an imaginer's own, or as a body is read. `scratch` is a frame's room.
+    fn readStart(
+        answers: *const Answers,
+        gpa: Allocator,
+        reader: *const Reader,
+        statistics: PoseStatistics,
+        answer: usize,
+        out_frame: []f32,
+        scratch: *PoseFrame,
+    ) !RootPlace {
+        const is_his_own: bool = answers.own_places.len > 0;
+        if (is_his_own) {
+            statistics.normalise(answers.ownFrameOf(answer), out_frame);
+            statistics.clipNormalised(out_frame);
+            return answers.own_places[answer];
+        }
+        const body: []const f32 = answers.poseAt(answer, answers.body_frame);
+        try reader.readBody(gpa, statistics, body, answers.velocitiesOf(answer), out_frame, scratch);
+        return .{ .position = scratch.local_positions[0], .rotation = scratch.local_rotations[0] };
     }
 
     pub fn isFull(answers: Answers) bool {
@@ -483,12 +543,23 @@ pub const Answers = struct {
         return answers.inputs[answer * answers.frame_count ..][0..answers.frame_count];
     }
 
-    fn velocitiesOf(answers: Answers, answer: usize) []const f32 {
+    fn poseAt(answers: Answers, answer: usize, frame: usize) []f32 {
+        return answers.posesAt(answer)[frame * answers.coordinate_count ..][0..answers.coordinate_count];
+    }
+
+    fn velocitiesOf(answers: Answers, answer: usize) []f32 {
         return answers.velocities[answer * answers.velocity_count ..][0..answers.velocity_count];
     }
 
-    /// Those kept, as a file's bytes: the caller's, from `gpa`.
+    fn ownFrameOf(answers: Answers, answer: usize) []f32 {
+        const width: usize = answers.own_frames.len / answers.most;
+        return answers.own_frames[answer * width ..][0..width];
+    }
+
+    /// Those kept, as a file's bytes: the caller's, from `gpa`. A policy's bodies' alone: an imaginer's own are made
+    /// again in less time than a file of them is read.
     pub fn encode(answers: Answers, gpa: Allocator) ![]u8 {
+        assertf(answers.own_places.len == 0, @src(), "an imaginer's own answers have no file", .{});
         const frame_total: usize = answers.count * answers.frame_count;
         const input_numbers: []f32 = try gpa.alloc(f32, frame_total * input_width);
         defer gpa.free(input_numbers);
@@ -527,9 +598,11 @@ pub const Answers = struct {
         if (!agrees) {
             return error.NotAnswers;
         }
-        const nq: usize = poses.shape[2];
-        const nv: usize = velocities.shape[1];
-        var answers: Answers = try .initCounts(gpa, frame_count, nq, nv, count);
+        var answers: Answers = try .initCounts(gpa, .{
+            .frames = frame_count,
+            .coordinates = poses.shape[2],
+            .velocities = velocities.shape[1],
+        }, count);
         errdefer answers.deinit();
         answers.count = count;
         @memcpy(answers.coordinates, poses.numbers);
@@ -562,8 +635,9 @@ pub const Answers = struct {
 /// Each frame's simulation bone steps from where the frame before has it to where the track has this one
 /// (`character_flow.writeRootStep`), so that a chunk played stays on its track.
 ///
-/// ANSWERS, where it is given some, are its last rows (`first_answer_row`), each from its body on: the body as he reads
-/// it at play (`Reader.readBody`), unsmoothed, a few centimetres and degrees from where a track's frame would be.
+/// ANSWERS, where it is given some, are its last rows (`first_answer_row`), each from where he was answered on, as he
+/// reads that at play (`Answers.readStart`): a body unsmoothed, a few centimetres and degrees from where a track's
+/// frame would be; an imaginer's own frame as he had it.
 pub const Table = struct {
     gpa: Allocator,
     /// The takes' skeleton with the simulation bone before it.
@@ -572,42 +646,60 @@ pub const Table = struct {
     examples: FlowExamples,
     /// [row][number], `goal_width` a row of the examples.
     goals: []f32,
-    /// The first row of an answer's, and how many of them are bodies: the row count and 0 without any.
+    /// The first row of an answer's, and how many of them are where he was answered: the row count and 0 without any.
     first_answer_row: usize,
     body_count: usize,
 
+    /// WHAT A PREPARED TAKE WAS MADE OF: a track, or answer `answer` of a set. `from` is the first of its frames that
+    /// is learned from.
+    const Source = struct {
+        coordinates: []const f32,
+        inputs: []const CharacterInput,
+        from: usize = edge_frames,
+        answers: ?*const Answers = null,
+        answer: usize = 0,
+    };
+
+    /// Of `tracks`, and of every set of `answers`.
     pub fn init(
         gpa: Allocator,
         reader: *const Reader,
         tracks: Tracks,
-        answers: ?Answers,
+        answers: []const Answers,
         chunk_frames: usize,
     ) !Table {
-        const answer_count: usize = if (answers) |kept| kept.count else 0;
         // The tracks, then the answers.
-        const prepared: []PreparedTake = try gpa.alloc(PreparedTake, tracks.track_count + answer_count);
+        var sources: ArrayList(Source) = .empty;
+        defer sources.deinit(gpa);
+        for (0..tracks.track_count) |track_index| {
+            const coordinates: []const f32 = tracks.coordinatesOf(track_index);
+            try sources.append(gpa, .{ .coordinates = coordinates, .inputs = tracks.inputsOf(track_index) });
+        }
+        for (answers) |*set| {
+            for (0..set.count) |answer| {
+                try sources.append(gpa, .{
+                    .coordinates = set.posesAt(answer),
+                    .inputs = set.inputsAt(answer),
+                    .from = set.body_frame,
+                    .answers = set,
+                    .answer = answer,
+                });
+            }
+        }
+        const prepared: []PreparedTake = try gpa.alloc(PreparedTake, sources.items.len);
         defer gpa.free(prepared);
         var prepared_count: usize = 0;
         defer for (prepared[0..prepared_count]) |*one| {
             one.deinit(gpa);
         };
-        for (prepared[0..tracks.track_count], 0..) |*one, track_index| {
-            one.* = try reader.prepare(gpa, tracks.coordinatesOf(track_index), track_preparation);
-            prepared_count += 1;
-        }
-        for (prepared[tracks.track_count..], 0..) |*one, answer| {
-            one.* = try reader.prepare(gpa, answers.?.posesAt(answer), track_preparation);
+        for (prepared, sources.items) |*one, source| {
+            one.* = try reader.prepare(gpa, source.coordinates, track_preparation);
             prepared_count += 1;
         }
         var ranges: ArrayList(TakeRange) = .empty;
         defer ranges.deinit(gpa);
-        for (prepared[0..tracks.track_count], 0..) |*one, track_index| {
-            try cutTrack(gpa, one, tracks.inputsOf(track_index), edge_frames, chunk_frames, &ranges);
-        }
-        const track_range_count: usize = ranges.items.len;
-        for (prepared[tracks.track_count..], 0..) |*one, answer| {
-            const the_body: usize = 0;
-            try cutTrack(gpa, one, answers.?.inputsAt(answer), the_body, chunk_frames, &ranges);
+        for (prepared, sources.items) |*one, source| {
+            try cutTrack(gpa, one, source.inputs, source.from, chunk_frames, &ranges);
         }
         var statistics: PoseStatistics = try .ofRanges(gpa, ranges.items);
         errdefer statistics.deinit(gpa);
@@ -620,18 +712,14 @@ pub const Table = struct {
         var body_count: usize = 0;
         var place: PoseFrame = try .init(gpa, reader.boneCount());
         defer place.deinit(gpa);
-        for (ranges.items, 0..) |range, range_index| {
-            // Its track, or its answer, is its prepared take's.
+        for (ranges.items) |range| {
             const bytes_before: usize = @intFromPtr(range.prepared) - @intFromPtr(prepared.ptr);
-            const index: usize = bytes_before / @sizeOf(PreparedTake);
-            const is_a_tracks: bool = range_index < track_range_count;
+            const source: Source = sources.items[bytes_before / @sizeOf(PreparedTake)];
+            const is_a_tracks: bool = source.answers == null;
             first_answer_row = if (is_a_tracks) row + range.count else first_answer_row;
-            const inputs: []const CharacterInput = if (is_a_tracks)
-                tracks.inputsOf(index)
-            else
-                answers.?.inputsAt(index - tracks.track_count);
+            const inputs: []const CharacterInput = source.inputs;
             for (range.first..range.first + range.count) |frame| {
-                // A body's own goal is nobody's: no chunk ends on it.
+                // The goal of a range's first frame is nobody's: no chunk begins with it.
                 const seen_from: usize = range.prepared.at(frame -| 1, 0);
                 const facing: Quat = range.prepared.local_rotations[seen_from];
                 writeGoal(inputs[frame], facing, goals[row * goal_width ..][0..goal_width]);
@@ -640,14 +728,13 @@ pub const Table = struct {
             const first_row: usize = row - range.count;
             const rows: []f32 = examples.normalised[first_row * examples.width ..][0 .. range.count * examples.width];
             var before: RootPlace = rootPlaceOf(range.prepared.*, range.first);
-            const begins_on_a_body: bool = !is_a_tracks and range.first == 0;
-            if (begins_on_a_body) {
-                const answer: usize = index - tracks.track_count;
-                const body: []const f32 = answers.?.posesAt(answer)[0..answers.?.coordinate_count];
-                const velocities: []const f32 = answers.?.velocitiesOf(answer);
-                try reader.readBody(gpa, statistics, body, velocities, rows[0..examples.width], &place);
-                before = .{ .position = place.local_positions[0], .rotation = place.local_rotations[0] };
-                writeGoal(inputs[1], before.rotation, goals[(first_row + 1) * goal_width ..][0..goal_width]);
+            const begins_where_answered: bool = !is_a_tracks and range.first == source.from;
+            if (begins_where_answered) {
+                const set: *const Answers = source.answers.?;
+                const first_numbers: []f32 = rows[0..examples.width];
+                before = try set.readStart(gpa, reader, statistics, source.answer, first_numbers, &place);
+                const next_goal: *[goal_width]f32 = goals[(first_row + 1) * goal_width ..][0..goal_width];
+                writeGoal(inputs[range.first + 1], before.rotation, next_goal);
                 body_count += 1;
             }
             for (1..range.count) |step| {
@@ -733,6 +820,38 @@ const AutoencoderShape = struct {
             .hidden_layers = counts[3],
             .hidden_width = counts[4],
         };
+    }
+
+    /// The encoder's layers, from the frame before a chunk and the chunk's frames to its code. Its weights lie first.
+    fn encoderWidths(shape: AutoencoderShape, arena: Allocator) ![]usize {
+        return shape.layerWidths(arena, (shape.chunk_frames + 1) * shape.pose_width, shape.code_width);
+    }
+
+    /// The decoder's layers, from the frame he is at and a code to the chunk's frames. Its weights lie last.
+    fn decoderWidths(shape: AutoencoderShape, arena: Allocator) ![]usize {
+        return shape.layerWidths(arena, shape.pose_width + shape.code_width, shape.chunk_frames * shape.pose_width);
+    }
+
+    fn layerWidths(
+        shape: AutoencoderShape,
+        arena: Allocator,
+        input_width: usize,
+        output_width: usize,
+    ) ![]usize {
+        const widths: []usize = try arena.alloc(usize, shape.hidden_layers + 2);
+        @memset(widths, shape.hidden_width);
+        widths[0] = input_width;
+        widths[widths.len - 1] = output_width;
+        return widths;
+    }
+
+    /// How many weights the layers of a network `widths` wide have.
+    fn weightCount(widths: []const usize) usize {
+        var count_of_all: usize = 0;
+        for (widths[0 .. widths.len - 1], widths[1..]) |from, to| {
+            count_of_all += (from + 1) * to;
+        }
+        return count_of_all;
     }
 };
 
@@ -1194,16 +1313,8 @@ pub const Imaginer = struct {
             .depth = flow_shape.depth,
             .output_width = flow_shape.code_width,
         };
-        // The decoder's layers, from the frame he is at and a code to the chunk's frames; its weights lie last.
-        const chunk_width: usize = autoencoder.chunk_frames * pose_width;
-        const widths: []usize = try read_arena.allocator().alloc(usize, autoencoder.hidden_layers + 2);
-        @memset(widths, autoencoder.hidden_width);
-        widths[0] = pose_width + code_width;
-        widths[widths.len - 1] = chunk_width;
-        var decoder_weights: usize = 0;
-        for (widths[0 .. widths.len - 1], widths[1..]) |from, to| {
-            decoder_weights += (from + 1) * to;
-        }
+        const widths: []const usize = try autoencoder.decoderWidths(read_arena.allocator());
+        const decoder_weights: usize = AutoencoderShape.weightCount(widths);
         const autoencoder_numbers: []const f32 = read.autoencoder.numbers;
         const has_its_weights: bool = autoencoder_numbers.len > decoder_weights and
             read.flow.numbers.len == kit_mlp.KitSkipNetwork.parameterCountOf(network_shape);
@@ -1238,7 +1349,7 @@ pub const Imaginer = struct {
         defer tracks.deinit();
         var reader: Reader = try .init(gpa, stage);
         defer reader.deinit();
-        var table: Table = try .init(gpa, &reader, tracks, null, 16);
+        var table: Table = try .init(gpa, &reader, tracks, &.{}, 16);
         defer table.deinit();
         const pose_width: u32 = @intCast(table.statistics.layout.width());
         const code_width: u32 = 4;
@@ -1435,14 +1546,31 @@ pub const Imaginer = struct {
                 point.* += step_share * codes.spreads[place % code_width] * velocity;
             }
         }
+        for (points, 0..) |*point, place| {
+            const number: usize = place % code_width;
+            const held: f32 = clamp(point.*, codes.lowest[number], codes.highest[number]);
+            point.* = held * codes.scales[number] + codes.offsets[number];
+        }
+        return imaginer.decodeChunks(room, starts, points);
+    }
+
+    /// The chunks that codes say, as the encoder writes them, each after its frame of `starts`: the played frames,
+    /// [row][frame][number], in `room`.
+    pub fn decodeChunks(
+        imaginer: *const Imaginer,
+        room: *Room,
+        starts: []const f32,
+        codes: []const f32,
+    ) []const f32 {
+        const statistics: PoseStatistics = imaginer.kept.statistics;
+        const pose_width: usize = statistics.layout.width();
+        const row_count: usize = starts.len / pose_width;
         const decoder_width: usize = imaginer.decoder.input_width;
+        const code_width: usize = decoder_width - pose_width;
         for (0..row_count) |row| {
             const input: []f32 = room.decoder_inputs[row * decoder_width ..][0..decoder_width];
             @memcpy(input[0..pose_width], starts[row * pose_width ..][0..pose_width]);
-            for (input[pose_width..], points[row * code_width ..][0..code_width], 0..) |*code, point, number| {
-                const held: f32 = clamp(point, codes.lowest[number], codes.highest[number]);
-                code.* = held * codes.scales[number] + codes.offsets[number];
-            }
+            @memcpy(input[pose_width..], codes[row * code_width ..][0..code_width]);
         }
         const chunk_numbers: usize = imaginer.decoder.output_width;
         const chunks: []f32 = room.chunks[0 .. row_count * chunk_numbers];
@@ -1460,6 +1588,131 @@ pub const Imaginer = struct {
             }
         }
         return chunks;
+    }
+};
+
+/// AN IMAGINER's ENCODER ON THE PROCESSOR: a chunk of frames as its code. Play has no use for it; it is here to measure
+/// what a code keeps of a motion.
+pub const Encoder = struct {
+    gpa: Allocator,
+    network: HostNetwork,
+    chunk_frames: usize,
+
+    pub fn init(gpa: Allocator, file_bytes: []const u8) !Encoder {
+        var arena_state: ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        const kept: Kept = try .decode(arena, file_bytes);
+        const shape: AutoencoderShape = .ofCounts(kept.autoencoder.shape);
+        const widths: []const usize = try shape.encoderWidths(arena);
+        const encoder_weights: []const f32 = kept.autoencoder.numbers[0..AutoencoderShape.weightCount(widths)];
+        return .{
+            .gpa = gpa,
+            .network = try HostNetwork.init(gpa, widths, encoder_weights, shape.code_width),
+            .chunk_frames = shape.chunk_frames,
+        };
+    }
+
+    pub fn deinit(encoder: *Encoder) void {
+        encoder.network.deinit(encoder.gpa);
+        encoder.* = undefined;
+    }
+
+    /// The codes of windows, [row][number]: each the frame before a chunk and the chunk's frames, normalised.
+    /// `room` holds `network.roomNumbers(row_count)` numbers.
+    pub fn encode(
+        encoder: *const Encoder,
+        windows: []const f32,
+        room: []f32,
+        out_codes: []f32,
+    ) void {
+        const row_count: usize = windows.len / encoder.network.input_width;
+        encoder.network.forward(row_count, windows, room, out_codes);
+    }
+};
+
+/// ONE CHARACTER, STEERED AS HE PLAYS: an imaginer's, a frame of the stream's at a time, as motion matching's is
+/// (`robot_stream.Character`). He makes two frames together, and is asked anew at the first of them.
+pub const Character = struct {
+    gpa: Allocator,
+    imaginer: *const Imaginer,
+    crowd: Crowd,
+    room: Imaginer.Room,
+    /// His newest frame; and the one after it, where it is made already.
+    coordinates: []f32,
+    coming: []f32,
+    is_next_made: bool = false,
+    halfway: []f32,
+
+    /// Where a motion has him: at `now`, a frame of the stream's after `before`. His draws are `seed`'s.
+    pub fn init(
+        gpa: Allocator,
+        stage: *const GenoMotions,
+        imaginer: *const Imaginer,
+        seed: u64,
+        before: []const f32,
+        now: []const f32,
+    ) !Character {
+        const one: usize = 1;
+        var crowd: Crowd = try imaginer.makeCrowd(gpa, stage, one, seed);
+        errdefer crowd.deinit();
+        try crowd.putOnMotion(0, before, now);
+        var room: Imaginer.Room = try .init(gpa, imaginer, one);
+        errdefer room.deinit();
+        const coordinates: []f32 = try gpa.dupe(f32, now);
+        errdefer gpa.free(coordinates);
+        const coming: []f32 = try gpa.alloc(f32, now.len);
+        errdefer gpa.free(coming);
+        const halfway: []f32 = try gpa.alloc(f32, now.len);
+        return .{
+            .gpa = gpa,
+            .imaginer = imaginer,
+            .crowd = crowd,
+            .room = room,
+            .coordinates = coordinates,
+            .coming = coming,
+            .halfway = halfway,
+        };
+    }
+
+    pub fn deinit(character: *Character) void {
+        character.room.deinit();
+        character.crowd.deinit();
+        character.gpa.free(character.coordinates);
+        character.gpa.free(character.coming);
+        character.gpa.free(character.halfway);
+        character.* = undefined;
+    }
+
+    /// One frame, 1/60 s, asked `input`.
+    pub fn step(character: *Character, input: CharacterInput) void {
+        const now: []f32 = character.coordinates;
+        if (character.is_next_made) {
+            @memcpy(now, character.coming);
+            character.is_next_made = false;
+            return;
+        }
+        character.imaginer.goOn(&character.room, &character.crowd, &.{input});
+        character.crowd.playTwoFrames(0, now, character.halfway, character.coming);
+        @memcpy(now, character.halfway);
+        character.is_next_made = true;
+    }
+
+    /// Geno's joint coordinates of the newest frame, as `robot_stream.Character.poseInto`.
+    pub fn poseInto(character: *const Character, out_coordinates: []f32) void {
+        @memcpy(out_coordinates, character.coordinates);
+    }
+
+    /// BEGUN AGAIN FROM A BODY, whose own pose goes into `out_now`, and where it was a frame earlier into `out_before`.
+    pub fn answerBody(
+        character: *Character,
+        body: BodyState,
+        out_before: []f32,
+        out_now: []f32,
+    ) !void {
+        try character.crowd.answerBody(0, body, out_before, out_now);
+        @memcpy(character.coordinates, out_now);
+        character.is_next_made = false;
     }
 };
 
@@ -1532,6 +1785,15 @@ pub const Leaders = struct {
         }
         leaders.gpa.free(leaders.bands);
         leaders.* = undefined;
+    }
+
+    /// One of a crowd.
+    const Member = struct { crowd: *Crowd, member: usize };
+
+    fn memberOf(leaders: *Leaders, character: usize) Member {
+        const most_a_band: usize = leaders.bands[0].asked.len;
+        const band: *Band = &leaders.bands[character / most_a_band];
+        return .{ .crowd = &band.crowd, .member = character - band.first };
     }
 
     /// Them, as a stream asks for them. It keeps the pointer.
@@ -1709,6 +1971,78 @@ pub const Leaders = struct {
     };
 };
 
+/// `most` ANSWERS FROM WHERE `imaginer` COMES TO BY HIMSELF, for chunks of `chunk_frames`. He leads every
+/// character of a stream made as `options` say, asked what a training's players ask, and nobody puts him on a
+/// body. At the end of each round motion matching goes on from every one of them, asked what he is, or for a few
+/// what another is.
+pub fn answerImaginer(
+    gpa: Allocator,
+    stage: *const GenoMotions,
+    imaginer: *const Imaginer,
+    options: Stream.Options,
+    chunk_frames: usize,
+    most: usize,
+) !Answers {
+    var leaders: Leaders = try .init(gpa, stage, imaginer, .{ .characters = options.characters });
+    defer leaders.deinit();
+    var led_by_him: Stream.Options = options;
+    led_by_him.other_leader = leaders.asOtherLeader();
+    const stream: *Stream = try .init(gpa, stage, led_by_him);
+    defer stream.deinit();
+    var mover: robot_stream.Mover = try .init(gpa, stage, options.character);
+    defer mover.deinit(gpa);
+    var room: robot_stream.Room = try .init(gpa, stage);
+    defer room.deinit(gpa);
+    var answers: Answers = try .initCounts(gpa, .{
+        .frames = Answers.own_past + 1 + chunk_frames + Answers.own_later_chunks + Table.edge_frames,
+        .body_frame = Answers.own_past,
+        .coordinates = stage.coordinateCount(),
+        .velocities = stage.model.dof_count,
+        .own_numbers = imaginer.kept.statistics.layout.width(),
+    }, most);
+    errdefer answers.deinit();
+    const pose_before: []f32 = try gpa.alloc(f32, stage.coordinateCount());
+    defer gpa.free(pose_before);
+    const last: usize = options.shape.frameCount() - 1;
+    const holds_his_past: bool = last >= Answers.own_past * frames_apart;
+    assertf(holds_his_past, @src(), "slots of {d} frames, {d} of his past", .{ last + 1, Answers.own_past });
+    while (!answers.isFull()) {
+        stream.playRound(&.{});
+        for (stream.clips, 0..) |clip, character| {
+            if (answers.isFull()) {
+                break;
+            }
+            const answer: usize = answers.count;
+            answers.count += 1;
+            const asked_as: usize = Answers.askedAs(character, stream.round_number, stream.clips.len);
+            const input: CharacterInput = stream.inputs[asked_as][last];
+            @memset(answers.inputsAt(answer), input);
+            for (0..Answers.own_past) |frame| {
+                const slot_frame: usize = last - (Answers.own_past - frame) * frames_apart;
+                @memcpy(answers.poseAt(answer, frame), clip.pose(slot_frame));
+            }
+            const now: []const f32 = clip.pose(last);
+            const velocities: []f32 = answers.velocitiesOf(answer);
+            rbt.differentiatePos(stage.model, velocities, clip.pose(last - 1), now, robot_stream.frame_seconds);
+            const body: []f32 = answers.poseAt(answer, Answers.own_past);
+            mover.answerBody(stage, &room, now, velocities, input, pose_before, body);
+            for (Answers.own_past + 1..answers.frame_count) |frame| {
+                for (0..frames_apart) |_| {
+                    mover.step(stage, &room, input, .{}, answers.poseAt(answer, frame));
+                }
+            }
+            const his: Leaders.Member = leaders.memberOf(character);
+            imaginer.kept.statistics.denormalise(his.crowd.nowOf(his.member), answers.ownFrameOf(answer));
+            const place: PoseFrame = his.crowd.places[his.member];
+            answers.own_places[answer] = .{
+                .position = place.local_positions[0],
+                .rotation = place.local_rotations[0],
+            };
+        }
+    }
+    return answers;
+}
+
 // ------------------------------------------------------------------------------------------------------------------
 // TESTS
 // ------------------------------------------------------------------------------------------------------------------
@@ -1846,7 +2180,7 @@ test "robot_imaginer: a track read as the flow's frames and written back is the 
     try expect(most_apart < 1.0e-4);
 
     const chunk_frames: usize = 16;
-    var table: Table = try .init(gpa, &reader, tracks, null, chunk_frames);
+    var table: Table = try .init(gpa, &reader, tracks, &.{}, chunk_frames);
     defer table.deinit();
     const examples: FlowExamples = table.examples;
     const alone: Crowd.Settings = .{ .characters = 1, .code_width = 4, .played_frames = chunk_frames };
@@ -1925,7 +2259,7 @@ test "robot_imaginer: a body is read as the frame its track has there, and he go
     var reader: Reader = try .init(gpa, stage);
     defer reader.deinit();
     const chunk_frames: usize = 16;
-    var table: Table = try .init(gpa, &reader, tracks, null, chunk_frames);
+    var table: Table = try .init(gpa, &reader, tracks, &.{}, chunk_frames);
     defer table.deinit();
     var prepared: PreparedTake = try reader.prepare(gpa, tracks.coordinatesOf(0), track_preparation);
     defer prepared.deinit(gpa);
@@ -2005,7 +2339,7 @@ test "robot_imaginer: begun on a body he goes on from it, and what lay between i
     var reader: Reader = try .init(gpa, stage);
     defer reader.deinit();
     const chunk_frames: usize = 24;
-    var table: Table = try .init(gpa, &reader, tracks, null, chunk_frames);
+    var table: Table = try .init(gpa, &reader, tracks, &.{}, chunk_frames);
     defer table.deinit();
     const two: Crowd.Settings = .{ .characters = 2, .code_width = 4, .played_frames = chunk_frames };
     var crowd: Crowd = try .init(gpa, stage, &table.statistics, two);
@@ -2137,6 +2471,79 @@ test "robot_imaginer: an imaginer of zeros goes on as he went, two of the stream
         crowd.playTwoFrames(1, now, halfway, next);
     }
     try expect(distance(standing, crowd.places[1].local_positions[0]) < 1.0e-3);
+}
+
+test "robot_imaginer: steered a frame at a time he plays what a crowd of one does two at a time, also from a body" {
+    const gpa: Allocator = testing_allocator;
+    const made: *robot_stream.TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    var imaginer: Imaginer = try .initUntaught(gpa, stage);
+    defer imaginer.deinit();
+    const travels: robot_stream.PlayerSettings = .{ .floor_share = 0, .dance_share = 0 };
+    var tracks: Tracks = try .play(gpa, stage, .{ .characters = 1, .player = travels }, 10);
+    defer tracks.deinit();
+    const width: usize = tracks.coordinate_count;
+    const track: []const f32 = tracks.coordinatesOf(0);
+    const fastest: usize = fastestFrame(track, width);
+    const poses: []f32 = try gpa.alloc(f32, 7 * width);
+    defer gpa.free(poses);
+    const before: []f32 = poses[0..width];
+    const now: []f32 = poses[width..][0..width];
+    const halfway: []f32 = poses[2 * width ..][0..width];
+    const next: []f32 = poses[3 * width ..][0..width];
+    const shown: []f32 = poses[4 * width ..][0..width];
+    const shown_before: []f32 = poses[5 * width ..][0..width];
+    const speeds: []f32 = poses[6 * width ..][0..stage.model.dof_count];
+    @memcpy(now, track[fastest * width ..][0..width]);
+    writeHalfway(stage.model, track[(fastest - 1) * width ..][0..width], now, speeds, before);
+    const seed: u64 = 7;
+    var crowd: Crowd = try imaginer.makeCrowd(gpa, stage, 1, seed);
+    defer crowd.deinit();
+    try crowd.putOnMotion(0, before, now);
+    var room: Imaginer.Room = try .init(gpa, &imaginer, 1);
+    defer room.deinit();
+    var character: Character = try .init(gpa, stage, &imaginer, seed, before, now);
+    defer character.deinit();
+    character.poseInto(shown);
+    try expectEqualSlices(f32, now, shown);
+    const stands: CharacterInput = .{};
+    const walks: CharacterInput = .{ .velocity = vec(0, 0, 1.2) };
+    for (0..30) |pair| {
+        // His mind changes between the two frames of the seventh pair: he is asked it at the eighth's first.
+        const first_ask: CharacterInput = if (pair <= 6) stands else walks;
+        const second_ask: CharacterInput = if (pair < 6) stands else walks;
+        imaginer.goOn(&room, &crowd, &.{first_ask});
+        crowd.playTwoFrames(0, now, halfway, next);
+        character.step(first_ask);
+        character.poseInto(shown);
+        try expectEqualSlices(f32, halfway, shown);
+        character.step(second_ask);
+        try expectEqualDeep(first_ask, character.crowd.asked[0]);
+        character.poseInto(shown);
+        try expectEqualSlices(f32, next, shown);
+        @memcpy(now, next);
+    }
+    // Between the two frames of a pair, a body: what he had made for the second is forgotten.
+    character.step(walks);
+    @memcpy(now, track[(fastest - 3) * width ..][0..width]);
+    rbt.differentiatePos(stage.model, speeds, now, track[(fastest - 2) * width ..][0..width], frame_seconds);
+    const body: BodyState = .{ .positions = now, .velocities = speeds };
+    try character.answerBody(body, shown_before, shown);
+    try expectEqualSlices(f32, now, shown);
+    rbt.differentiatePos(stage.model, crowd.speeds, shown_before, shown, robot_stream.frame_seconds);
+    for (speeds, crowd.speeds) |body_speed, shown_speed| {
+        try expectApproxEqAbs(body_speed, shown_speed, 2.0e-2);
+    }
+    try crowd.putOnBody(0, now, speeds);
+    imaginer.goOn(&room, &crowd, &.{walks});
+    crowd.playTwoFrames(0, now, halfway, next);
+    character.step(walks);
+    character.poseInto(shown);
+    try expectEqualSlices(f32, halfway, shown);
+    character.step(walks);
+    character.poseInto(shown);
+    try expectEqualSlices(f32, next, shown);
 }
 
 /// A stream of five whose first three an imaginer of zeros leads, in bands of two: stiff, he holds every joint as it
@@ -2504,9 +2911,9 @@ test "robot_imaginer: an answer is learned from its body on, as he reads it and 
     var reader: Reader = try .init(gpa, stage);
     defer reader.deinit();
     const chunk_frames: usize = 16;
-    var without: Table = try .init(gpa, &reader, tracks, null, chunk_frames);
+    var without: Table = try .init(gpa, &reader, tracks, &.{}, chunk_frames);
     defer without.deinit();
-    var table: Table = try .init(gpa, &reader, tracks, answers, chunk_frames);
+    var table: Table = try .init(gpa, &reader, tracks, &.{answers}, chunk_frames);
     defer table.deinit();
     const examples: FlowExamples = table.examples;
     try expectEqual(without.examples.frame_count, without.first_answer_row);
@@ -2557,6 +2964,131 @@ test "robot_imaginer: an answer is learned from its body on, as he reads it and 
     try expectEqual(examples.frame_count, row);
     try expectEqual(bodies, table.body_count);
     try expect(bodies >= 3 and farthest < 0.002);
+}
+
+test "robot_imaginer: one answer in four is asked what the next character is" {
+    const character_count: usize = 6;
+    for (0..character_count) |character| {
+        var changes: usize = 0;
+        for (3..7) |round_number| {
+            const asked_as: usize = Answers.askedAs(character, round_number, character_count);
+            const is_the_next: bool = asked_as == (character + 1) % character_count;
+            try expect(is_the_next or asked_as == character);
+            changes += @intFromBool(is_the_next);
+        }
+        try expectEqual(1, changes);
+    }
+}
+
+test "robot_imaginer: answered where he comes to by himself, his chunk from there is motion matching's" {
+    const gpa: Allocator = testing_allocator;
+    const made: *robot_stream.TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    const width: usize = stage.coordinateCount();
+    var imaginer: Imaginer = try .initUntaught(gpa, stage);
+    defer imaginer.deinit();
+    const travels: robot_stream.PlayerSettings = .{ .floor_share = 0, .dance_share = 0 };
+    const chunk_frames: usize = 16;
+    // Two rounds of three characters, and one of the third.
+    const options: Stream.Options = .{ .characters = 3, .player = travels };
+    var answers: Answers = try answerImaginer(gpa, stage, &imaginer, options, chunk_frames, 7);
+    defer answers.deinit();
+    try expect(answers.isFull());
+    const body: usize = answers.body_frame;
+    for (0..answers.count) |answer| {
+        // Nobody taught him: he came there stiff, and motion matching steps on.
+        const posture: []const f32 = answers.poseAt(answer, body)[7..];
+        var most_stiff: f32 = 0;
+        var most_moved: f32 = 0;
+        for (0..answers.frame_count) |frame| {
+            for (posture, answers.poseAt(answer, frame)[7..]) |held, coordinate| {
+                const change: f32 = @abs(coordinate - held);
+                most_stiff = if (frame < body) @max(most_stiff, change) else most_stiff;
+                most_moved = if (frame > body) @max(most_moved, change) else most_moved;
+            }
+        }
+        // His root goes on as it went: the answer's frames are as far apart in time as his.
+        const root_velocity: []const f32 = answers.velocitiesOf(answer)[0..2];
+        const root_before: []const f32 = answers.poseAt(answer, body)[0..2];
+        const root_after: []const f32 = answers.poseAt(answer, body + 1)[0..2];
+        const stepped: f32 = hypot(root_after[0] - root_before[0], root_after[1] - root_before[1]) / frame_seconds;
+        const went: f32 = hypot(root_velocity[0], root_velocity[1]);
+        report.print("\n  he had moved {e:.1} rad, and moves {d:.2}; he went {d:.2} m/s, and goes {d:.2}\n", .{
+            most_stiff,
+            most_moved,
+            went,
+            stepped,
+        });
+        try expect(most_stiff < 1.0e-3 and most_moved > 0.1);
+        try expect(went > 0.2 and @abs(stepped - went) < 0.25 * went);
+        for (answers.inputsAt(answer)) |input| {
+            try expect(!input.asksAnew(answers.inputsAt(answer)[0]));
+        }
+    }
+
+    var reader: Reader = try .init(gpa, stage);
+    defer reader.deinit();
+    var tracks: Tracks = try .play(gpa, stage, .{ .characters = 2, .player = travels }, 10);
+    defer tracks.deinit();
+    var table: Table = try .init(gpa, &reader, tracks, &.{answers}, chunk_frames);
+    defer table.deinit();
+    const examples: FlowExamples = table.examples;
+    try expectEqual(answers.count, table.body_count);
+    const rows_an_answer: usize = answers.frame_count - body - Table.edge_frames;
+    try expectEqual(examples.frame_count, table.first_answer_row + answers.count * rows_an_answer);
+
+    // From his frame, the table's rows after it take him along motion matching's answer, from where he was.
+    const alone: Crowd.Settings = .{ .characters = 1, .code_width = 4, .played_frames = chunk_frames };
+    var crowd: Crowd = try .init(gpa, stage, &table.statistics, alone);
+    defer crowd.deinit();
+    const written: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(written);
+    const his_frame: []f32 = try gpa.alloc(f32, examples.width);
+    defer gpa.free(his_frame);
+    const lowest: []const f32 = table.statistics.lowest;
+    const highest: []const f32 = table.statistics.highest;
+    var farthest: f32 = 0;
+    var farthest_from_him: f32 = 0;
+    var held_numbers: usize = 0;
+    for (0..answers.count) |answer| {
+        const row: usize = table.first_answer_row + answer * rows_an_answer;
+        // His frame is the row's, but where a number of it is past any the table holds.
+        table.statistics.normalise(answers.ownFrameOf(answer), his_frame);
+        for (his_frame, examples.rowOf(row), lowest, highest) |own, read, low, high| {
+            const is_held: bool = (own < low and read == low) or (own > high and read == high);
+            held_numbers += @intFromBool(is_held);
+            farthest_from_him = if (is_held) farthest_from_him else @max(farthest_from_him, @abs(read - own));
+        }
+        // It is he himself: played as a frame, his body is the one that was answered.
+        crowd.forgetChunks();
+        crowd.gather(&.{answers.inputsAt(answer)[0]});
+        table.statistics.normalise(answers.ownFrameOf(answer), crowd.chunkOf(0)[0..examples.width]);
+        crowd.step(0, written);
+        for (answers.poseAt(answer, body)[7..], written[7..]) |held, own| {
+            try expectApproxEqAbs(held, own, 2.0e-3);
+        }
+        const place: *PoseFrame = &crowd.places[0];
+        place.local_positions[0] = answers.own_places[answer].position;
+        place.local_rotations[0] = answers.own_places[answer].rotation;
+        crowd.forgetChunks();
+        crowd.gather(&.{answers.inputsAt(answer)[0]});
+        try expectEqualSlices(f32, table.goals[(row + 1) * goal_width ..][0..goal_width], crowd.goals);
+        const window: []const f32 = examples.normalised[(row + 1) * examples.width ..];
+        @memcpy(crowd.chunkOf(0), window[0 .. chunk_frames * examples.width]);
+        for (body + 1..body + chunk_frames + 1) |frame| {
+            crowd.step(0, written);
+            farthest = @max(farthest, try farthestBody(gpa, stage.model, answers.poseAt(answer, frame), written));
+        }
+    }
+    report.print("\n  his numbers {e:.1} apart, {d} of {d} held; no joint strays {d:.1} mm from the answer\n", .{
+        farthest_from_him,
+        held_numbers,
+        answers.count * examples.width,
+        farthest * 1000,
+    });
+    const few_are_held: bool = 20 * held_numbers < answers.count * examples.width;
+    try expect(farthest_from_him < 1.0e-3 and few_are_held and farthest < 0.002);
 }
 
 test "robot_imaginer: the same led stream on one thread and on three, to the bit" {

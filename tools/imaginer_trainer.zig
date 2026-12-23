@@ -11,16 +11,18 @@
 //!     2  THE CHUNK AUTOENCODER (`character_flow_kit.ChunkAutoencoder`): half a second of motion as one code, and back
 //!     3  THE FLOW over those codes (`ChunkCodeFlow`), told what the player asks
 //!     4  kept: `imaginer.znet` (`robot_imaginer.Kept`)
-//!     5  MEASURED ALONE, without physics, on the minutes a policy is judged by (`robot_course.Stick`): characters who
+//!     5  WHAT IS LEFT OF A MOTION, chunk by chunk from motion matching's own frames: by the code, and by the flow
+//!     6  MEASURED ALONE, without physics, on the minutes a policy is judged by (`robot_course.Stick`): characters who
 //!        play what it draws, chunk after chunk, beside motion matching asked the same - as motions
 //!        (`robot_course.WatchedCourse`), `motions.json`
 //!
-//! `--measure` does the last alone, on the file kept.
+//! `--measure` does the last two alone, on the file kept.
 
 const std = @import("std");
 const cli = @import("cli");
 const z = @import("zimr");
 const zm = @import("zm");
+const hypot = zm.hypot;
 const zn_mlp = @import("zn_mlp");
 /// The same kernels at the pages' sizes, on the processor: what the tensor cores' products are held against.
 const zn_mlp_twin = @import("zn_mlp_twin");
@@ -60,6 +62,7 @@ const Pipe = z.Compute(zn_mlp);
 const TimescaledWindow = flow_kit.TimescaledWindow;
 const WatchedCourse = robot_course.WatchedCourse;
 
+const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _u32 = zm._u32;
 
@@ -74,6 +77,7 @@ const Settings = struct {
     /// The file of what motion matching answered a policy's bodies with (`robot_imaginer.Answers`), told from the run's
     /// folder - empty for none - and the share of every batch that is drawn from them.
     answers: []const u8 = "",
+    own_answers: OwnAnswers = .{},
     answers_share: f32 = 0.25,
     /// A chunk is 16 frames, 0.53 s: about a step.
     chunk_code: flow_kit.ChunkCodeSettings = .{ .chunk_frames = 16 },
@@ -83,6 +87,14 @@ const Settings = struct {
     autoencoder_minutes: f32 = 15,
     flow_minutes: f32 = 35,
     measure: Measure = .{},
+
+    /// HIS OWN DRIFT ANSWERED (`robot_imaginer.answerImaginer`): so many times over, from where an imaginer taught
+    /// before comes to by himself. His file is told from the run's folder; empty: none.
+    const OwnAnswers = struct {
+        imaginer: []const u8 = "",
+        count: usize = 12_288,
+        characters: usize = 128,
+    };
 
     const Measure = struct {
         characters: u32 = 32,
@@ -455,6 +467,50 @@ fn readAnswers(
     return answers;
 }
 
+/// Motion matching's answers from where the imaginer the settings name comes to by himself; null where they name none.
+fn answerItself(
+    gpa: Allocator,
+    io: Io,
+    motions: *const GenoMotions,
+    folder: []const u8,
+    settings: Settings,
+    threads: u32,
+) !?imaginer.Answers {
+    const asked: Settings.OwnAnswers = settings.own_answers;
+    if (asked.imaginer.len == 0) {
+        return null;
+    }
+    const started_ms: f64 = wgpu.nowMs();
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const path: []const u8 = try resolveAlloc(arena, &.{ folder, asked.imaginer });
+    const bytes: []const u8 = try readWhole(arena, io, path, most_kept_bytes) orelse {
+        say(io, "refused: own_answers: no file {s}", .{path});
+        return error.NoAnswers;
+    };
+    var before: Imaginer = try .init(gpa, bytes, settings.measure.played);
+    defer before.deinit();
+    // Players the tracks do not follow, asking the same.
+    var player: robot_stream.PlayerSettings = settings.player;
+    player.seed +%= 2000;
+    const options: robot_stream.Stream.Options = .{
+        .characters = asked.characters,
+        .player = player,
+        .threads = threads,
+        .io = io,
+    };
+    const chunk_frames: usize = settings.chunk_code.chunk_frames;
+    const answers: imaginer.Answers =
+        try imaginer.answerImaginer(gpa, motions, &before, options, chunk_frames, asked.count);
+    say(io, "{d} of motion matching's answers from where he comes to by himself, in {d:.0} s: {s}", .{
+        answers.count,
+        (wgpu.nowMs() - started_ms) / 1000,
+        path,
+    });
+    return answers;
+}
+
 /// THE IMAGINER TAUGHT: its file's bytes, the caller's, from `gpa`.
 fn teach(
     gpa: Allocator,
@@ -462,8 +518,8 @@ fn teach(
     pipe: *Pipe,
     motions: *const GenoMotions,
     reader: *const imaginer.Reader,
+    folder: []const u8,
     settings: Settings,
-    answers: ?imaginer.Answers,
     threads: u32,
 ) ![]u8 {
     var arena_state: ArenaAllocator = .init(gpa);
@@ -480,12 +536,23 @@ fn teach(
         }, settings.seconds);
         defer tracks.deinit();
         const played_ms: f64 = wgpu.nowMs();
-        const made: imaginer.Table = try .init(gpa, reader, tracks, answers, chunk_frames);
+        var answers: ArrayList(imaginer.Answers) = .empty;
+        defer for (answers.items) |*set| {
+            set.deinit();
+        };
+        if (try readAnswers(gpa, io, motions, folder, settings)) |of_bodies| {
+            try answers.append(arena, of_bodies);
+        }
+        if (try answerItself(gpa, io, motions, folder, settings, threads)) |his_own| {
+            try answers.append(arena, his_own);
+        }
+        const answered_ms: f64 = wgpu.nowMs();
+        const made: imaginer.Table = try .init(gpa, reader, tracks, answers.items, chunk_frames);
         say(io, "{d:.2} hours of him played in {d:.0} s, their table in {d:.0}: {d} frames of {d} numbers, the last " ++
-            "{d} of them answers', {d} from a body on", .{
+            "{d} of them {d} answers'", .{
             tracks.hours(),
             (played_ms - started_ms) / 1000,
-            (wgpu.nowMs() - played_ms) / 1000,
+            (wgpu.nowMs() - answered_ms) / 1000,
             made.examples.frame_count,
             made.examples.width,
             made.examples.frame_count - made.first_answer_row,
@@ -643,6 +710,205 @@ fn measure(
     say(io, "measured in {d:.0} s: {s}, {d} MB", .{ (wgpu.nowMs() - started_ms) / 1000, path, json.len / 1_000_000 });
 }
 
+/// WHAT A WINDOW OF MOTION WAS ASKED.
+const Asked = enum {
+    to_stand,
+    to_travel,
+    to_lie,
+    to_dance,
+
+    const Action = z.character_input.CharacterInput.Action;
+    /// Asked to go slower than this, in m/s, he is asked to stand.
+    const least_speed: f32 = 0.3;
+
+    /// Read off a goal of the table's: its last numbers are the player's (`character_input.numbersInto`).
+    fn ofGoal(goal: []const f32) Asked {
+        const numbers: []const f32 = goal[goal.len - z.character_input.number_count ..];
+        const actions: []const f32 = numbers[4..];
+        if (actions[@backingInt(Action.dance)] == 1) {
+            return .to_dance;
+        }
+        if (actions[@backingInt(Action.move)] != 1) {
+            return .to_lie;
+        }
+        return if (hypot(numbers[0], numbers[1]) < least_speed) .to_stand else .to_travel;
+    }
+};
+
+/// How fast his joints turn over the frames that are played of a chunk after `start`, all normalised, in rad/s: the
+/// mean over joints of how far each rotation's six numbers go, two unit columns, from one frame to the one
+/// `frames_between` after it. Read from frame to frame, a capture's tremble counts as motion; over four, hardly.
+fn turningSpeed(
+    taught: *const Imaginer,
+    start: []const f32,
+    chunk: []const f32,
+    frames_between: usize,
+) f32 {
+    const statistics: character_flow.PoseStatistics = taught.kept.statistics;
+    const width: usize = statistics.layout.width();
+    const rotations: character_flow.PoseRange = statistics.layout.rangeOf(.rotations);
+    const numbers_a_joint: usize = 6;
+    const joint_count: usize = rotations.count / numbers_a_joint;
+    const steps: usize = taught.settings.played_frames / frames_between;
+    var before: []const f32 = start;
+    var gone: f32 = 0;
+    for (1..steps + 1) |step| {
+        const now: []const f32 = chunk[(step * frames_between - 1) * width ..][0..width];
+        for (0..joint_count) |joint| {
+            var squares: f32 = 0;
+            for (0..numbers_a_joint) |number| {
+                const at: usize = rotations.first + joint * numbers_a_joint + number;
+                const change: f32 = statistics.scales[at] * (now[at] - before[at]);
+                squares += change * change;
+            }
+            const both_columns: f32 = 2;
+            gone += @sqrt(squares / both_columns);
+        }
+        before = now;
+    }
+    return gone / (_f32(joint_count * steps * frames_between) * imaginer.frame_seconds);
+}
+
+fn mean(numbers: []const f32) f32 {
+    var sum: f32 = 0;
+    for (numbers) |number| {
+        sum += number;
+    }
+    return sum / _f32(numbers.len);
+}
+
+/// The number that `share` of `numbers` are under. They are left sorted.
+fn ofShare(numbers: []f32, share: f32) f32 {
+    std.mem.sortUnstable(f32, numbers, {}, std.sort.asc(f32));
+    const place: usize = @trunc(share * _f32(numbers.len));
+    return numbers[@min(place, numbers.len - 1)];
+}
+
+/// WHAT IS LEFT OF A MOTION, chunk by chunk, each from motion matching's own frame: how fast his joints turn in what
+/// motion matching did there, in the same chunk read back from its code, and in the one the flow draws. A motion that
+/// dies in the second is lost by the code; one that dies in the third alone is lost by the flow, which then draws the
+/// mean of what he might do. Neither says how he does chunk after chunk: `motions.json` does.
+fn measureWhatIsLeft(
+    gpa: Allocator,
+    io: Io,
+    stage: *const Stage,
+    settings: Settings,
+    kept_bytes: []const u8,
+    threads: robot_course.Threads,
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var taught: Imaginer = try .init(gpa, kept_bytes, settings.measure.played);
+    defer taught.deinit();
+    var encoder: imaginer.Encoder = try .init(gpa, kept_bytes);
+    defer encoder.deinit();
+    var reader: imaginer.Reader = try .init(gpa, &stage.motions);
+    defer reader.deinit();
+    const chunk_frames: usize = encoder.chunk_frames;
+    var table: imaginer.Table = table: {
+        // Players he did not learn from, asking the same.
+        var player: robot_stream.PlayerSettings = settings.player;
+        player.seed +%= 1000;
+        var tracks: imaginer.Tracks = try .play(gpa, &stage.motions, .{
+            .characters = 128,
+            .player = player,
+            .threads = threads.count,
+            .io = threads.io,
+        }, settings.seconds);
+        defer tracks.deinit();
+        break :table try imaginer.Table.init(gpa, &reader, tracks, &.{}, chunk_frames);
+    };
+    defer table.deinit();
+    const examples: character_flow.FlowExamples = table.examples;
+    const width: usize = examples.width;
+    var windows: flow_kit.ExampleWindows =
+        try .init(gpa, examples.previous_rows, examples.next_rows, _u32(chunk_frames));
+    defer windows.deinit(gpa);
+
+    const rows_together: usize = 64;
+    const batches: usize = 16;
+    const code_width: usize = encoder.network.output_width;
+    const goal_width: usize = imaginer.goal_width;
+    const window_width: usize = encoder.network.input_width;
+    const window_rows: []f32 = try arena.alloc(f32, rows_together * window_width);
+    const raw: []f32 = try arena.alloc(f32, width);
+    const starts: []f32 = try arena.alloc(f32, rows_together * width);
+    const goals: []f32 = try arena.alloc(f32, rows_together * goal_width);
+    const noise: []f32 = try arena.alloc(f32, rows_together * code_width);
+    const codes: []f32 = try arena.alloc(f32, rows_together * code_width);
+    const encoder_room: []f32 = try arena.alloc(f32, encoder.network.roomNumbers(rows_together));
+    var room: Imaginer.Room = try .init(gpa, &taught, rows_together);
+    defer room.deinit();
+    var generator: Random.DefaultPrng = .init(1);
+    const random: Random = generator.random();
+    for (std.enums.values(Asked)) |asked| {
+        var pairs: ArrayList(u32) = .empty;
+        for (windows.eligible) |pair| {
+            const row: usize = examples.previous_rows[pair];
+            const goal: []const f32 = table.goals[(row + 1) * goal_width ..][0..goal_width];
+            if (Asked.ofGoal(goal) == asked) {
+                try pairs.append(arena, pair);
+            }
+        }
+        if (pairs.items.len == 0) {
+            continue;
+        }
+        // [motion matching's, read back, drawn], each window's; and over four frames.
+        var speeds: [3]ArrayList(f32) = @splat(.empty);
+        var slow_speeds: [3]ArrayList(f32) = @splat(.empty);
+        for (0..batches) |_| {
+            for (0..rows_together) |row| {
+                const pair: u32 = pairs.items[random.uintLessThan(usize, pairs.items.len)];
+                const first: usize = examples.previous_rows[pair];
+                const window: []f32 = window_rows[row * window_width ..][0..window_width];
+                for (0..chunk_frames + 1) |frame| {
+                    // This table's own numbers, as the imaginer's: each was normalised by hours of its own.
+                    table.statistics.denormalise(examples.rowOf(first + frame), raw);
+                    taught.kept.statistics.normalise(raw, window[frame * width ..][0..width]);
+                }
+                @memcpy(starts[row * width ..][0..width], window[0..width]);
+                const goal: []const f32 = table.goals[(first + 1) * goal_width ..][0..goal_width];
+                @memcpy(goals[row * goal_width ..][0..goal_width], goal);
+                for (noise[row * code_width ..][0..code_width]) |*number| {
+                    number.* = random.floatNorm(f32);
+                }
+            }
+            encoder.encode(window_rows, encoder_room, codes);
+            for (&speeds, &slow_speeds, 0..) |*of_all, *slow_of_all, whose| {
+                const chunk_width: usize = if (whose == 0) window_width else taught.decoder.output_width;
+                const chunks: []const f32 = switch (whose) {
+                    0 => window_rows,
+                    1 => taught.decodeChunks(&room, starts, codes),
+                    else => taught.drawChunks(&room, starts, goals, noise),
+                };
+                // A window holds the frame before it too.
+                const first_number: usize = if (whose == 0) width else 0;
+                for (0..rows_together) |row| {
+                    const start: []const f32 = starts[row * width ..][0..width];
+                    const chunk: []const f32 = chunks[row * chunk_width ..][first_number..chunk_width];
+                    try of_all.append(arena, turningSpeed(&taught, start, chunk, 1));
+                    try slow_of_all.append(arena, turningSpeed(&taught, start, chunk, 4));
+                }
+            }
+        }
+        say(io, "asked {t}, {d:.0} % of the windows, his joints turn, in rad/s:", .{
+            asked,
+            100 * _f32(pairs.items.len) / _f32(windows.eligible.len),
+        });
+        const whose_names = [3][]const u8{ "motion matching's", "read back from their codes", "as the flow draws" };
+        for (whose_names, &speeds, &slow_speeds) |name, of_all, slow_of_all| {
+            say(io, "    {s}: {d:.2} (a tenth under {d:.2}, a tenth over {d:.2}); over four frames {d:.2}", .{
+                name,
+                mean(of_all.items),
+                ofShare(of_all.items, 0.1),
+                ofShare(of_all.items, 0.9),
+                mean(slow_of_all.items),
+            });
+        }
+    }
+}
+
 // ------------------------------------------------------------------------------------------------------------------
 // THE PROGRAM
 // ------------------------------------------------------------------------------------------------------------------
@@ -675,12 +941,8 @@ pub fn main(init: std.process.Init) !u8 {
         var reader: imaginer.Reader = try .init(gpa, &stage.motions);
         defer reader.deinit();
         const motions: *const GenoMotions = &stage.motions;
-        var answers: ?imaginer.Answers = try readAnswers(gpa, io, motions, folder, settings);
-        defer if (answers) |*read| {
-            read.deinit();
-        };
         const taught_bytes: []const u8 =
-            try teach(gpa, io, &pipe, motions, &reader, settings, answers, thread_count);
+            try teach(gpa, io, &pipe, motions, &reader, folder, settings, thread_count);
         defer gpa.free(taught_bytes);
         try writeWhole(gpa, io, kept_path, taught_bytes);
         say(io, "kept: {s}, {d} MB", .{ kept_path, taught_bytes.len / 1_000_000 });
@@ -689,6 +951,8 @@ pub fn main(init: std.process.Init) !u8 {
         say(io, "refused: no {s}", .{kept_path});
         return 1;
     };
-    try measure(gpa, io, &stage, settings, kept_bytes, folder, .{ .count = thread_count, .io = io });
+    const threads: robot_course.Threads = .{ .count = thread_count, .io = io };
+    try measureWhatIsLeft(gpa, io, &stage, settings, kept_bytes, threads);
+    try measure(gpa, io, &stage, settings, kept_bytes, folder, threads);
     return 0;
 }
