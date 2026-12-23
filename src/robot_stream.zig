@@ -1740,7 +1740,7 @@ pub const Stream = struct {
         }
     }
 
-    /// Row `row`, as a reader knows it: a travel's pace and kind, a way's take, the dance's second.
+    /// Row `row`, as a reader knows it: a travel's pace and kind, a way's take, a dance's take and second.
     pub fn writeRowName(
         stream: *const Stream,
         writer: *Io.Writer,
@@ -1758,8 +1758,10 @@ pub const Stream = struct {
         } else if (row < groups[2][1]) {
             try writer.print("up {s}", .{names[motions.ways_up.items[row - groups[2][0]].take]});
         } else {
-            const piece_seconds: usize = matched_character.dance_piece_frames / 60;
-            try writer.print("dance at {d} s", .{(row - groups[3][0]) * piece_seconds});
+            const piece: u32 = @intCast(row - groups[3][0]);
+            const danced: matched_character.Dance = motions.danceOfPiece(piece);
+            const second: u32 = (piece - danced.first_piece) * matched_character.dance_piece_frames / 60;
+            try writer.print("{s} at {d} s", .{ names[danced.take], second });
         }
     }
 
