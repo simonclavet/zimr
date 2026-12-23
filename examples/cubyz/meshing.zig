@@ -14,6 +14,7 @@ const std = @import("std");
 const zm = @import("zm");
 const voxel = @import("voxel.zig");
 const items = @import("items.zig");
+const terrain = @import("terrain.zig");
 const world_sim = @import("world_sim.zig");
 
 const Allocator = std.mem.Allocator;
@@ -425,13 +426,26 @@ pub const PackedLight = bitpack struct(u16) {
 
     pub const dark: PackedLight = .{ .sky = 0, .r = 0, .g = 0, .b = 0 };
     pub const full_sun: PackedLight = .{ .sky = 15, .r = 0, .g = 0, .b = 0 };
+
+    /// This light, or that of `other` less `loss` where it is brighter, for the sky and each color by itself.
+    fn brightened(self: PackedLight, other: PackedLight, loss: u4) PackedLight {
+        return .{
+            .sky = @max(self.sky, other.sky -| loss),
+            .r = @max(self.r, other.r -| loss),
+            .g = @max(self.g, other.g -| loss),
+            .b = @max(self.b, other.b -| loss),
+        };
+    }
 };
 
-/// Bundle of the 6 optional face-adjacent neighbor chunks (`+Z, -Z, +X, -X, +Y, -Y`) passed into
-/// `ChunkLightGrid.solveForChunk` and `meshChunkPure` so border faces cull cleanly and shadows from
-/// overhangs above spill seamlessly across chunk boundaries.
+/// The chunks around one chunk, as far as they are loaded, for `ChunkLightGrid.solveForChunk` and `meshChunkPure`: its
+/// faces on a border are left out where the next block hides them, and light comes in from the next chunk.
 pub const NeighborChunks = struct {
     chunks: [6]?*const voxel.Chunk = @splat(null),
+    /// The chunks above the four at the sides, by `aboveSideIndex`: they tell how much sun comes down into those.
+    above_sides: [4]?*const voxel.Chunk = @splat(null),
+    /// Tells where the natural ground lies in a column whose upper chunk is not loaded. Without it, the sky is open.
+    generator: ?*const terrain.TerrainGenerator = null,
 
     pub fn get(self: NeighborChunks, dir: voxel.Neighbor) ?*const voxel.Chunk {
         return self.chunks[@backingInt(dir)];
@@ -443,6 +457,11 @@ pub const NeighborChunks = struct {
         ptr: ?*const voxel.Chunk,
     ) void {
         self.chunks[@backingInt(dir)] = ptr;
+    }
+
+    /// Where `above_sides` keeps the chunk above the neighbor at `side`.
+    pub fn aboveSideIndex(side: voxel.Neighbor) usize {
+        return @backingInt(side) - @backingInt(voxel.Neighbor.pos_x);
     }
 };
 
@@ -690,21 +709,165 @@ fn fillPaddedBlockTypes(
     }
 }
 
+/// The sun that comes into the column (x, y) of the chunk at `below` while the chunk above it is not loaded: all of it
+/// where the natural ground lies below that chunk's top, none where it lies above, in a mountain.
+fn sunThroughUnloaded(
+    generator: ?*const terrain.TerrainGenerator,
+    below: voxel.ChunkPosition,
+    x: u5,
+    y: u5,
+) u4 {
+    const known: *const terrain.TerrainGenerator = generator orelse return 15;
+    const step: i32 = below.voxel_size;
+    const column: terrain.ColumnSample = known.sampleColumn(below.world_x + x * step, below.world_y + y * step);
+    return if (column.surface_height < below.world_z + voxel.chunk_size * step) 15 else 0;
+}
+
+/// What is left of the sun `sun` in and below a block with these flags.
+fn sunUnder(sun: u4, block_flags: u8) u4 {
+    if ((block_flags & block_flag_transparent) == 0) {
+        return 0;
+    }
+    return if ((block_flags & block_flag_absorbs_sky) != 0) sun -| 1 else sun;
+}
+
 /// Reusable 32x32x32 scratch buffer storing sky + torch RGB light for one chunk during meshing.
 /// Owned once by `MeshStorage.light_scratch` on the main thread (reused across every remesh) and
 /// allocated per-job inside `kernels.generateAndMeshChunk` / `kernels.meshChunkWithNeighbors`.
 pub const ChunkLightGrid = struct {
     cells: []PackedLight,
+    /// The light in the cells just beyond the chunk's six walls, 32 x 32 a wall: the sun that comes down the columns
+    /// there and the glow of the nearest torches. Light that turned a corner over there is not known. The faces on the
+    /// walls look at these cells, and the chunk's own light starts from them.
+    beyond_walls: []PackedLight,
+
+    /// How deep a neighbor is searched for torches, in blocks.
+    const torch_reach: usize = 4;
 
     pub fn init(allocator: Allocator) Allocator.Error!ChunkLightGrid {
         const cells_buf: []PackedLight = try allocator.alloc(PackedLight, voxel.chunk_volume);
+        errdefer allocator.free(cells_buf);
         @memset(cells_buf, PackedLight.dark);
-        return .{ .cells = cells_buf };
+        const beyond_len: usize = voxel.Neighbor.all.len * voxel.chunk_size * voxel.chunk_size;
+        const beyond_buf: []PackedLight = try allocator.alloc(PackedLight, beyond_len);
+        @memset(beyond_buf, PackedLight.dark);
+        return .{ .cells = cells_buf, .beyond_walls = beyond_buf };
     }
 
     pub fn deinit(self: *ChunkLightGrid, allocator: Allocator) void {
         allocator.free(self.cells);
+        allocator.free(self.beyond_walls);
         self.cells = &.{};
+        self.beyond_walls = &.{};
+    }
+
+    /// Where `beyond_walls` keeps the cell at (`across`, `along`) beyond `wall`: x and y above and below, else the one
+    /// of the two that runs along the wall, and z.
+    fn beyondIndex(wall: voxel.Neighbor, across: usize, along: usize) usize {
+        return (@backingInt(wall) * voxel.chunk_size + across) * voxel.chunk_size + along;
+    }
+
+    /// The light in the cell beyond `wall` that the chunk's own cell (x, y, z), which lies on that wall, looks at.
+    fn getBeyond(
+        self: *const ChunkLightGrid,
+        wall: voxel.Neighbor,
+        x: usize,
+        y: usize,
+        z: usize,
+    ) PackedLight {
+        return self.beyond_walls[
+            switch (wall) {
+                .up, .down => beyondIndex(wall, x, y),
+                .pos_x, .neg_x => beyondIndex(wall, y, z),
+                .pos_y, .neg_y => beyondIndex(wall, x, z),
+            }
+        ];
+    }
+
+    /// The cell of the neighbor beyond `wall` that lies `depth` blocks behind the one at (`across`, `along`), in the
+    /// neighbor's own coordinates.
+    fn cellBeyondWall(
+        wall: voxel.Neighbor,
+        across: usize,
+        along: usize,
+        depth: usize,
+    ) [3]u5 {
+        const a: u5 = @intCast(across);
+        const b: u5 = @intCast(along);
+        const from_low: u5 = @intCast(depth);
+        const from_high: u5 = @intCast(voxel.chunk_size - 1 - depth);
+        return switch (wall) {
+            .up => .{ a, b, from_low },
+            .down => .{ a, b, from_high },
+            .pos_x => .{ from_low, a, b },
+            .neg_x => .{ from_high, a, b },
+            .pos_y => .{ a, from_low, b },
+            .neg_y => .{ a, from_high, b },
+        };
+    }
+
+    /// Writes the sun that comes down the 32 columns of `side_chunk` along `wall` into `beyond_walls`.
+    fn readSunBesideWall(
+        self: *ChunkLightGrid,
+        wall: voxel.Neighbor,
+        side_chunk: *const voxel.Chunk,
+        neighbors: NeighborChunks,
+        flag_lut: *const BlockFlagLut,
+    ) void {
+        const above_side: ?*const voxel.Chunk = neighbors.above_sides[NeighborChunks.aboveSideIndex(wall)];
+        for (0..voxel.chunk_size) |across| {
+            const column: [3]u5 = cellBeyondWall(wall, across, 0, 0);
+            var sun: u4 = 15;
+            if (above_side) |above_chunk| {
+                var above_z: usize = voxel.chunk_size;
+                while (above_z > 0 and sun > 0) {
+                    above_z -= 1;
+                    const above_type: u16 = above_chunk.getBlock(column[0], column[1], @intCast(above_z)).typ;
+                    sun = sunUnder(sun, flag_lut.flagsOf(above_type));
+                }
+            } else {
+                sun = sunThroughUnloaded(neighbors.generator, side_chunk.pos, column[0], column[1]);
+            }
+            var z: usize = voxel.chunk_size;
+            while (z > 0 and sun > 0) {
+                z -= 1;
+                const block_type: u16 = side_chunk.getBlock(column[0], column[1], @intCast(z)).typ;
+                sun = sunUnder(sun, flag_lut.flagsOf(block_type));
+                self.beyond_walls[beyondIndex(wall, across, z)].sky = sun;
+            }
+        }
+    }
+
+    /// Adds the glow of the torches that stand in `neighbor` within `torch_reach` blocks of `wall` to `beyond_walls`.
+    fn readTorchesBeyondWall(
+        self: *ChunkLightGrid,
+        wall: voxel.Neighbor,
+        neighbor: *const voxel.Chunk,
+        flag_lut: *const BlockFlagLut,
+    ) void {
+        const holds_torches: bool = for (neighbor.voxels.palette_blocks.items) |block| {
+            if ((flag_lut.flagsOf(block.typ) & block_flag_emissive) != 0) {
+                break true;
+            }
+        } else false;
+        if (!holds_torches) {
+            return;
+        }
+        for (0..torch_reach) |depth| {
+            for (0..voxel.chunk_size) |across| {
+                for (0..voxel.chunk_size) |along| {
+                    const cell: [3]u5 = cellBeyondWall(wall, across, along, depth);
+                    const block_type: u16 = neighbor.getBlock(cell[0], cell[1], cell[2]).typ;
+                    if ((flag_lut.flagsOf(block_type) & block_flag_emissive) == 0) {
+                        continue;
+                    }
+                    const rgb: [3]u4 = flag_lut.emit_rgb[block_type];
+                    const glow: PackedLight = .{ .r = rgb[0], .g = rgb[1], .b = rgb[2] };
+                    const index: usize = beyondIndex(wall, across, along);
+                    self.beyond_walls[index] = self.beyond_walls[index].brightened(glow, @intCast(depth));
+                }
+            }
+        }
     }
 
     pub fn get(
@@ -728,9 +891,11 @@ pub const ChunkLightGrid = struct {
         self.cells[voxel_index] = value;
     }
 
-    /// Solve chunk-local lighting in three quick passes right before `meshChunkPure`:
+    /// Solve chunk-local lighting right before `meshChunkPure`:
+    ///   0. Read the light in the cells just beyond the walls from the loaded neighbors (`beyond_walls`).
     ///   1. Scan columns top-down (accounting for overhangs and dappled leaf canopies in `chunk_above`)
-    ///      to cast vertical sunlight and seed emissive blocks (like torches) into `out_bfs_queue`.
+    ///      to cast vertical sunlight and seed emissive blocks (like torches) into `out_bfs_queue`; then let the
+    ///      light beyond the walls in, one step darker.
     ///   2. Boundary-only skylight seeding: enqueue a sunlit voxel only if at least one adjacent
     ///      transparent voxel is darker than `sky - 1`, skipping ~90% of redundant open-sky pops.
     ///   3. 6-neighbor BFS flood-fill scattering both sunlight under overhangs and warm RGB torch glow.
@@ -757,21 +922,21 @@ pub const ChunkLightGrid = struct {
             neighbors.get(.neg_x) != null or
             neighbors.get(.pos_y) != null or
             neighbors.get(.neg_y) != null;
-        if (chunk.voxels.isUniform()) {
-            const uniform_type: u16 = chunk.getBlock(0, 0, 0).typ;
-            const uniform_flags: u8 = flag_lut.flagsOf(uniform_type);
-            if (uniform_type == 0 and !has_any_neighbor) {
-                @memset(self.cells, PackedLight.full_sun);
-                return;
-            }
-            if ((uniform_flags & block_flag_transparent) == 0 and (uniform_flags & block_flag_emissive) == 0) {
-                @memset(self.cells, PackedLight.dark);
-                return;
-            }
+        const only_type: ?u16 = if (chunk.voxels.isUniform()) chunk.getBlock(0, 0, 0).typ else null;
+        if (only_type == 0 and !has_any_neighbor) {
+            @memset(self.cells, PackedLight.full_sun);
+            return;
         }
 
-        var interior_types: [voxel.chunk_volume]u16 = undefined;
-        chunk.voxels.unpackAllBlockTypes(&interior_types);
+        // Pass 0: the light beyond the walls. The sun above the chunk itself follows with its columns, in pass 1.
+        @memset(self.beyond_walls, PackedLight.dark);
+        for (voxel.Neighbor.all) |wall| {
+            const neighbor: *const voxel.Chunk = neighbors.get(wall) orelse continue;
+            if (wall != .up and wall != .down) {
+                self.readSunBesideWall(wall, neighbor, neighbors, &flag_lut);
+            }
+            self.readTorchesBeyondWall(wall, neighbor, &flag_lut);
+        }
 
         var above_types_storage: [voxel.chunk_volume]u16 = undefined;
         var has_non_air_above: bool = false;
@@ -784,6 +949,16 @@ pub const ChunkLightGrid = struct {
             }
         }
 
+        // A chunk of one solid block has no light inside, only on the faces of its walls.
+        const only_flags: u8 = if (only_type) |block_type| flag_lut.flagsOf(block_type) else block_flag_transparent;
+        const is_solid: bool = (only_flags & (block_flag_transparent | block_flag_emissive)) == 0;
+        if (is_solid) {
+            @memset(self.cells, PackedLight.dark);
+        }
+
+        var interior_types: [voxel.chunk_volume]u16 = undefined;
+        chunk.voxels.unpackAllBlockTypes(&interior_types);
+
         // Pass 1: Vertical sunlight column propagation (top z=31 downward) + seed emissive blocks.
         var local_x: usize = 0;
         while (local_x < voxel.chunk_size) : (local_x += 1) {
@@ -791,7 +966,10 @@ pub const ChunkLightGrid = struct {
             while (local_y < voxel.chunk_size) : (local_y += 1) {
                 const column_base: usize = (local_x << 10) | (local_y << 5);
                 var sky_level: u4 = 15;
-                if (has_non_air_above) {
+                if (chunk_above == null) {
+                    sky_level =
+                        sunThroughUnloaded(neighbors.generator, chunk.pos, @intCast(local_x), @intCast(local_y));
+                } else if (has_non_air_above) {
                     var above_z: usize = voxel.chunk_size;
                     while (above_z > 0) {
                         above_z -= 1;
@@ -808,6 +986,10 @@ pub const ChunkLightGrid = struct {
                             sky_level -= 1;
                         }
                     }
+                }
+                self.beyond_walls[beyondIndex(.up, local_x, local_y)].sky = sky_level;
+                if (is_solid) {
+                    continue;
                 }
 
                 var descending_z: usize = voxel.chunk_size;
@@ -840,175 +1022,30 @@ pub const ChunkLightGrid = struct {
             }
         }
 
-        // Pass 1.25: Cross-chunk border light halo.
-        // Propagate neighbor skylight columns and nearby emissive blocks (within 4 voxels across
-        // chunk walls) into our border cells so overhangs and torches never clip at 32-block seams.
-        if (has_any_neighbor) {
-            const halo_depth: usize = 4;
-            for (voxel.Neighbor.all) |dir| {
-                const neighbor_chunk: *const voxel.Chunk = neighbors.get(dir) orelse continue;
-                const is_horizontal: bool = dir != .up and dir != .down;
-                const neighbor_uniform: bool = neighbor_chunk.voxels.isUniform();
-                if (neighbor_uniform) {
-                    const n_type: u16 = neighbor_chunk.getBlock(0, 0, 0).typ;
-                    const n_flags: u8 = flag_lut.flagsOf(n_type);
-                    const n_opaque_dark: bool = (n_flags & block_flag_transparent) == 0 and
-                        (n_flags & block_flag_emissive) == 0;
-                    if (n_opaque_dark) {
+        if (is_solid) {
+            return;
+        }
+
+        // Pass 1.25: the light beyond the walls comes in, one step darker.
+        for (voxel.Neighbor.all) |wall| {
+            for (0..voxel.chunk_size) |across| {
+                for (0..voxel.chunk_size) |along| {
+                    const beyond: PackedLight = self.beyond_walls[beyondIndex(wall, across, along)];
+                    if (beyond == PackedLight.dark) {
                         continue;
                     }
-                    // Uniform air neighbor on a horizontal wall injects sky=14 along our border.
-                    if (is_horizontal and n_type == 0) {
-                        var tangent_a: usize = 0;
-                        while (tangent_a < voxel.chunk_size) : (tangent_a += 1) {
-                            var bz: usize = 0;
-                            while (bz < voxel.chunk_size) : (bz += 1) {
-                                const bx: usize = switch (dir) {
-                                    .neg_x => 0,
-                                    .pos_x => voxel.chunk_size - 1,
-                                    else => tangent_a,
-                                };
-                                const by: usize = switch (dir) {
-                                    .neg_y => 0,
-                                    .pos_y => voxel.chunk_size - 1,
-                                    else => tangent_a,
-                                };
-                                const idx: usize = (bx << 10) | (by << 5) | bz;
-                                if ((flag_lut.flagsOf(interior_types[idx]) & block_flag_transparent) != 0 and
-                                    self.cells[idx].sky < 14)
-                                {
-                                    self.cells[idx].sky = 14;
-                                    try out_bfs_queue.append(allocator, @intCast(idx));
-                                }
-                            }
-                        }
+                    // The chunk's own cell on this side of the wall is where a neighbor on that side would have it.
+                    const own: [3]u5 = cellBeyondWall(wall.opposite(), across, along, 0);
+                    const own_index: usize = voxel.LocalBlockPos.init(own[0], own[1], own[2]).toIndex();
+                    const own_flags: u8 = flag_lut.flagsOf(interior_types[own_index]);
+                    if ((own_flags & block_flag_transparent) == 0) {
+                        continue;
                     }
-                    continue;
-                }
-
-                // 1) Horizontal skylight column bleed across the immediate 1-voxel neighbor wall.
-                if (is_horizontal) {
-                    var tangent: usize = 0;
-                    while (tangent < voxel.chunk_size) : (tangent += 1) {
-                        var n_sky: u4 = 15;
-                        var nz_desc: usize = voxel.chunk_size;
-                        while (nz_desc > 0) {
-                            nz_desc -= 1;
-                            const nx_u5: u5 = switch (dir) {
-                                .neg_x => voxel.chunk_size - 1,
-                                .pos_x => 0,
-                                else => @intCast(tangent),
-                            };
-                            const ny_u5: u5 = switch (dir) {
-                                .neg_y => voxel.chunk_size - 1,
-                                .pos_y => 0,
-                                else => @intCast(tangent),
-                            };
-                            const n_block: u16 = neighbor_chunk.getBlock(nx_u5, ny_u5, @intCast(nz_desc)).typ;
-                            const n_flags: u8 = flag_lut.flagsOf(n_block);
-                            if ((n_flags & block_flag_transparent) == 0) {
-                                n_sky = 0;
-                                continue;
-                            }
-                            if ((n_flags & block_flag_absorbs_sky) != 0 and n_sky >= 1) {
-                                n_sky -= 1;
-                            }
-                            if (n_sky <= 1) {
-                                continue;
-                            }
-                            const bx: usize = switch (dir) {
-                                .neg_x => 0,
-                                .pos_x => voxel.chunk_size - 1,
-                                else => tangent,
-                            };
-                            const by: usize = switch (dir) {
-                                .neg_y => 0,
-                                .pos_y => voxel.chunk_size - 1,
-                                else => tangent,
-                            };
-                            const idx: usize = (bx << 10) | (by << 5) | nz_desc;
-                            const b_flags: u8 = flag_lut.flagsOf(interior_types[idx]);
-                            if ((b_flags & block_flag_transparent) == 0) {
-                                continue;
-                            }
-                            const step_cost: u4 = if ((b_flags & block_flag_is_fluid) != 0) 2 else 1;
-                            if (n_sky > step_cost and n_sky - step_cost > self.cells[idx].sky) {
-                                self.cells[idx].sky = n_sky - step_cost;
-                                try out_bfs_queue.append(allocator, @intCast(idx));
-                            }
-                        }
-                    }
-                }
-
-                // 2) Cross-chunk emissive torch halo across the outer 4-voxel slab of `neighbor_chunk`.
-                var depth: usize = 0;
-                while (depth < halo_depth) : (depth += 1) {
-                    const atten: u4 = @intCast(depth + 1);
-                    var a_coord: usize = 0;
-                    while (a_coord < voxel.chunk_size) : (a_coord += 1) {
-                        var b_coord: usize = 0;
-                        while (b_coord < voxel.chunk_size) : (b_coord += 1) {
-                            const nx_u5: u5 = switch (dir) {
-                                .neg_x => @intCast(voxel.chunk_size - 1 - depth),
-                                .pos_x => @intCast(depth),
-                                else => @intCast(a_coord),
-                            };
-                            const ny_u5: u5 = switch (dir) {
-                                .neg_y => @intCast(voxel.chunk_size - 1 - depth),
-                                .pos_y => @intCast(depth),
-                                .neg_x, .pos_x => @intCast(a_coord),
-                                .up, .down => @intCast(b_coord),
-                            };
-                            const nz_u5: u5 = switch (dir) {
-                                .down => @intCast(voxel.chunk_size - 1 - depth),
-                                .up => @intCast(depth),
-                                else => @intCast(b_coord),
-                            };
-                            const n_type: u16 = neighbor_chunk.getBlock(nx_u5, ny_u5, nz_u5).typ;
-                            if ((flag_lut.flagsOf(n_type) & block_flag_emissive) == 0) {
-                                continue;
-                            }
-                            const bx: usize = switch (dir) {
-                                .neg_x => 0,
-                                .pos_x => voxel.chunk_size - 1,
-                                else => a_coord,
-                            };
-                            const by: usize = switch (dir) {
-                                .neg_y => 0,
-                                .pos_y => voxel.chunk_size - 1,
-                                .neg_x, .pos_x => a_coord,
-                                .up, .down => b_coord,
-                            };
-                            const bz: usize = switch (dir) {
-                                .down => 0,
-                                .up => voxel.chunk_size - 1,
-                                else => b_coord,
-                            };
-                            const idx: usize = (bx << 10) | (by << 5) | bz;
-                            if ((flag_lut.flagsOf(interior_types[idx]) & block_flag_transparent) == 0) {
-                                continue;
-                            }
-                            const emit_rgb: [3]u4 = flag_lut.emit_rgb[n_type];
-                            const seed_r: u4 = if (emit_rgb[0] > atten) emit_rgb[0] - atten else 0;
-                            const seed_g: u4 = if (emit_rgb[1] > atten) emit_rgb[1] - atten else 0;
-                            const seed_b: u4 = if (emit_rgb[2] > atten) emit_rgb[2] - atten else 0;
-                            var improved: bool = false;
-                            if (seed_r > self.cells[idx].r) {
-                                self.cells[idx].r = seed_r;
-                                improved = true;
-                            }
-                            if (seed_g > self.cells[idx].g) {
-                                self.cells[idx].g = seed_g;
-                                improved = true;
-                            }
-                            if (seed_b > self.cells[idx].b) {
-                                self.cells[idx].b = seed_b;
-                                improved = true;
-                            }
-                            if (improved) {
-                                try out_bfs_queue.append(allocator, @intCast(idx));
-                            }
-                        }
+                    const step_cost: u4 = if ((own_flags & block_flag_is_fluid) != 0) 2 else 1;
+                    const brighter: PackedLight = self.cells[own_index].brightened(beyond, step_cost);
+                    if (brighter != self.cells[own_index]) {
+                        self.cells[own_index] = brighter;
+                        try out_bfs_queue.append(allocator, @intCast(own_index));
                     }
                 }
             }
@@ -1133,28 +1170,9 @@ pub const ChunkLightGrid = struct {
                 }
 
                 const step_cost: u4 = if ((neighbor_flags & block_flag_is_fluid) != 0) 2 else 1;
-                var neighbor_light: PackedLight = self.cells[neighbor_index];
-                var improved: bool = false;
-
-                if (current_light.sky > step_cost and current_light.sky - step_cost > neighbor_light.sky) {
-                    neighbor_light.sky = current_light.sky - step_cost;
-                    improved = true;
-                }
-                if (current_light.r > step_cost and current_light.r - step_cost > neighbor_light.r) {
-                    neighbor_light.r = current_light.r - step_cost;
-                    improved = true;
-                }
-                if (current_light.g > step_cost and current_light.g - step_cost > neighbor_light.g) {
-                    neighbor_light.g = current_light.g - step_cost;
-                    improved = true;
-                }
-                if (current_light.b > step_cost and current_light.b - step_cost > neighbor_light.b) {
-                    neighbor_light.b = current_light.b - step_cost;
-                    improved = true;
-                }
-
-                if (improved) {
-                    self.cells[neighbor_index] = neighbor_light;
+                const brighter: PackedLight = self.cells[neighbor_index].brightened(current_light, step_cost);
+                if (brighter != self.cells[neighbor_index]) {
+                    self.cells[neighbor_index] = brighter;
                     try out_bfs_queue.append(allocator, @intCast(neighbor_index));
                 }
             }
@@ -1429,21 +1447,21 @@ fn sampleBorderFaceLight(
     light_grid: *const ChunkLightGrid,
     padded_types: *const [padded_volume]u16,
     flag_lut: *const BlockFlagLut,
-    neighbors: NeighborChunks,
     local_x: i32,
     local_y: i32,
     local_z: i32,
     face_direction: voxel.Neighbor,
     block_is_transparent: bool,
 ) PackedLight {
-    if (face_direction == .up and neighbors.get(.up) == null) {
-        return PackedLight.full_sun;
-    }
+    // The face shows the light of the cell before it, beyond the wall. The sun of that cell's own column and the
+    // nearest torches are known there. Light that came in sideways, under a roof or into a cave, is told by the
+    // chunk's own cells, one step darker a block: through the block itself, or around it through the open cells
+    // beside it.
+    const beyond: PackedLight =
+        light_grid.getBeyond(face_direction, @intCast(local_x), @intCast(local_y), @intCast(local_z));
     if (block_is_transparent) {
-        return light_grid.get(@intCast(local_x), @intCast(local_y), @intCast(local_z));
+        return beyond.brightened(light_grid.get(@intCast(local_x), @intCast(local_y), @intCast(local_z)), 1);
     }
-    // Check adjacent in-chunk transparent cells along the border plane so outdoor cliffs inherit sky=15
-    // while underground cave walls inherit cave darkness + nearby torch RGB instead of full sunlight.
     const basis: FaceBasis = faceBasis(face_direction);
     const offsets = [4][3]i32{
         basis.v_axis,
@@ -1451,8 +1469,7 @@ fn sampleBorderFaceLight(
         basis.u_axis,
         .{ -basis.u_axis[0], -basis.u_axis[1], -basis.u_axis[2] },
     };
-    var best_light: PackedLight = PackedLight.dark;
-    var found_transparent: bool = false;
+    var best_light: PackedLight = beyond;
     for (offsets) |offset| {
         const sample_x: i32 = local_x + offset[0];
         const sample_y: i32 = local_y + offset[1];
@@ -1472,17 +1489,10 @@ fn sampleBorderFaceLight(
         ];
         if ((flag_lut.flagsOf(sample_type) & block_flag_transparent) != 0) {
             const candidate: PackedLight = light_grid.get(@intCast(sample_x), @intCast(sample_y), @intCast(sample_z));
-            best_light.sky = @max(best_light.sky, candidate.sky);
-            best_light.r = @max(best_light.r, candidate.r);
-            best_light.g = @max(best_light.g, candidate.g);
-            best_light.b = @max(best_light.b, candidate.b);
-            found_transparent = true;
+            best_light = best_light.brightened(candidate, 2);
         }
     }
-    if (found_transparent) {
-        return best_light;
-    }
-    return if (neighbors.get(face_direction) == null) PackedLight.full_sun else PackedLight.dark;
+    return best_light;
 }
 
 /// Tight chunk-local bounding box of emitted geometry (in blocks relative to `chunk.pos`).
@@ -1644,7 +1654,6 @@ pub fn meshChunkPure(
                             light_grid,
                             &padded_types,
                             &flag_lut,
-                            neighbors,
                             x,
                             y,
                             z,
@@ -1904,7 +1913,7 @@ pub const MeshStorage = struct {
         }
     }
 
-    /// Re-light and re-mesh one chunk inside `world` against all 6 currently loaded neighbors,
+    /// Re-light and re-mesh one chunk inside `world` against the neighbors that are loaded now,
     /// bumping `next_revision` so `WorldRenderer.syncMeshes` picks up the change on the next frame.
     /// Called by `rebuildAroundWorldBlock`, `syncMissingChunks`, `ClientApp.pumpChunkWorkers`
     /// (to stitch borders when a neighbor lands), and `ClientApp.pollRemoteServerLink`.
@@ -1915,7 +1924,7 @@ pub const MeshStorage = struct {
     ) Allocator.Error!?*ChunkMeshEntry {
         const chunk_ptr: *voxel.Chunk = world.loaded_chunks.get(chunk_pos) orelse return null;
 
-        var neighbors: NeighborChunks = .{};
+        var neighbors: NeighborChunks = .{ .generator = &world.terrain_generator };
         const chunk_span: i32 = voxel.chunk_size * @as(i32, chunk_pos.voxel_size);
         for (voxel.Neighbor.all) |direction| {
             const step_delta: [3]i32 = direction.delta();
@@ -1927,6 +1936,16 @@ pub const MeshStorage = struct {
             };
             if (world.loaded_chunks.get(neighbor_pos)) |neighbor_chunk| {
                 neighbors.set(direction, neighbor_chunk);
+            }
+            if (direction != .up and direction != .down) {
+                const above_side_pos: voxel.ChunkPosition = .{
+                    .world_x = neighbor_pos.world_x,
+                    .world_y = neighbor_pos.world_y,
+                    .world_z = neighbor_pos.world_z + chunk_span,
+                    .voxel_size = chunk_pos.voxel_size,
+                };
+                neighbors.above_sides[NeighborChunks.aboveSideIndex(direction)] =
+                    world.loaded_chunks.get(above_side_pos);
             }
         }
 
@@ -2224,6 +2243,174 @@ test "meshChunkPure culls faces, greedy-merges planes, keeps AO, and lights acro
     try expect(border_glow.r >= 13);
     try expect(border_glow.r > deeper_glow.r);
     try expect(deeper_glow.r >= 9);
+}
+
+/// The light on the face of the block (x, y, z) that looks along `dir`, among a chunk's `faces`; null without one.
+fn lightOnFace(
+    faces: []const FaceData,
+    dir: voxel.Neighbor,
+    x: usize,
+    y: usize,
+    z: usize,
+) ?PackedLight {
+    for (faces) |face| {
+        const corner: [3]u5 = face.unpackLocalPos();
+        const size: [2]u5 = face.unpackQuadSize();
+        const reach: [3]usize = switch (face.unpackDir()) {
+            .up, .down => .{ size[0], size[1], 1 },
+            .pos_x, .neg_x => .{ 1, size[0], size[1] },
+            .pos_y, .neg_y => .{ size[0], 1, size[1] },
+        };
+        const holds_the_block: bool = x >= corner[0] and x < corner[0] + reach[0] and
+            y >= corner[1] and y < corner[1] + reach[1] and
+            z >= corner[2] and z < corner[2] + reach[2];
+        if (face.unpackDir() == dir and holds_the_block) {
+            const glow: [3]u4 = face.unpackBlockLight();
+            return .{ .sky = face.unpackSkyLight(), .r = glow[0], .g = glow[1], .b = glow[2] };
+        }
+    }
+    return null;
+}
+
+test "a face on a chunk's wall shows the light that the cell before it has in its own chunk" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    const stone: voxel.Block = .fromType(blocks.built_ins.stone);
+    const torch: voxel.Block = .fromType(blocks.built_ins.torch);
+
+    var rock: voxel.Chunk = try .init(gpa, .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 });
+    defer rock.deinit(gpa);
+    try rock.voxels.fillUniform(gpa, stone);
+    var air: voxel.Chunk = try .init(gpa, .{ .world_x = 32, .world_y = 0, .world_z = 0, .voxel_size = 1 });
+    defer air.deinit(gpa);
+    // A cave with a torch three blocks from the rock.
+    var cave: voxel.Chunk = try .init(gpa, .{ .world_x = 32, .world_y = 0, .world_z = 0, .voxel_size = 1 });
+    defer cave.deinit(gpa);
+    try cave.setBlock(gpa, 2, 16, 16, torch);
+
+    var lights: ChunkLightGrid = try .init(gpa);
+    defer lights.deinit(gpa);
+    var bfs: ArrayList(u15) = .empty;
+    defer bfs.deinit(gpa);
+    var opq: ArrayList(FaceData) = .empty;
+    defer opq.deinit(gpa);
+    var trn: ArrayList(FaceData) = .empty;
+    defer trn.deinit(gpa);
+
+    // Open sky above the rock and beside it: its flat top and its flat side lie in the sun.
+    const beside: usize = NeighborChunks.aboveSideIndex(.pos_x);
+    var around: NeighborChunks = .{};
+    around.set(.up, &air);
+    around.set(.pos_x, &air);
+    around.above_sides[beside] = &air;
+    try lights.solveForChunk(gpa, &rock, around, &blocks, &bfs);
+    _ = try meshChunkPure(gpa, &rock, around, &blocks, &lights, &opq, &trn);
+    try expectEqual(PackedLight.full_sun, lightOnFace(opq.items, .up, 16, 16, 31));
+    try expectEqual(PackedLight.full_sun, lightOnFace(opq.items, .pos_x, 31, 16, 16));
+
+    // A roof over the cave beside it: the side is a cave's wall, lit by the torch alone.
+    around.set(.pos_x, &cave);
+    around.above_sides[beside] = &rock;
+    try lights.solveForChunk(gpa, &rock, around, &blocks, &bfs);
+    _ = try meshChunkPure(gpa, &rock, around, &blocks, &lights, &opq, &trn);
+    var roof_over_cave: NeighborChunks = .{};
+    roof_over_cave.set(.up, &rock);
+    try lights.solveForChunk(gpa, &cave, roof_over_cave, &blocks, &bfs);
+    const before_the_torch: PackedLight = lights.get(0, 16, 16);
+    try expect(before_the_torch.r >= 10);
+    try expectEqual(@as(u4, 0), before_the_torch.sky);
+    try expectEqual(before_the_torch, lightOnFace(opq.items, .pos_x, 31, 16, 16));
+    try expectEqual(PackedLight.dark, lightOnFace(opq.items, .pos_x, 31, 2, 2));
+}
+
+test "under a chunk that is not loaded the sun reaches the natural ground and nothing below it" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    const generator: terrain.TerrainGenerator = .init(0x5A17_C0B12, &blocks);
+    const stone: voxel.Block = .fromType(blocks.built_ins.stone);
+
+    var lights: ChunkLightGrid = try .init(gpa);
+    defer lights.deinit(gpa);
+    var bfs: ArrayList(u15) = .empty;
+    defer bfs.deinit(gpa);
+    var opq: ArrayList(FaceData) = .empty;
+    defer opq.deinit(gpa);
+    var trn: ArrayList(FaceData) = .empty;
+    defer trn.deinit(gpa);
+
+    // The chunk's last layer holds the top block of the ground, then the block below that one.
+    for ([2]i32{ 0, 1 }, [2]u4{ 15, 0 }) |blocks_below_ground, sun| {
+        const ground: i32 = generator.sampleColumn(0, 0).surface_height;
+        const ground_beside: i32 = generator.sampleColumn(voxel.chunk_size, 0).surface_height;
+        var rock: voxel.Chunk = try .init(gpa, .{
+            .world_x = 0,
+            .world_y = 0,
+            .world_z = ground - blocks_below_ground - (voxel.chunk_size - 1),
+            .voxel_size = 1,
+        });
+        defer rock.deinit(gpa);
+        try rock.voxels.fillUniform(gpa, stone);
+        var air: voxel.Chunk = try .init(gpa, .{
+            .world_x = voxel.chunk_size,
+            .world_y = 0,
+            .world_z = ground_beside - blocks_below_ground - (voxel.chunk_size - 1),
+            .voxel_size = 1,
+        });
+        defer air.deinit(gpa);
+        var around: NeighborChunks = .{ .generator = &generator };
+        around.set(.pos_x, &air);
+        try lights.solveForChunk(gpa, &rock, around, &blocks, &bfs);
+        _ = try meshChunkPure(gpa, &rock, around, &blocks, &lights, &opq, &trn);
+        try expectEqual(sun, lightOnFace(opq.items, .up, 0, 0, 31).?.sky);
+        try expectEqual(sun, lightOnFace(opq.items, .pos_x, 31, 0, 31).?.sky);
+    }
+}
+
+test "MeshStorage.rebuildChunk sees a roof over a side neighbor, and the mountain over an unloaded chunk" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var item_reg: items.ItemRegistry = .init(gpa);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = .init(gpa, 0x5A17_C0B12, &blocks, &item_reg);
+    defer world.deinit();
+    var storage: MeshStorage = try .init(gpa);
+    defer storage.deinit();
+
+    const putChunk = struct {
+        fn put(
+            into: *world_sim.ServerWorld,
+            pos: voxel.ChunkPosition,
+            block_type: u16,
+        ) !void {
+            var chunk: voxel.Chunk = try .init(testing_allocator, pos);
+            defer chunk.deinit(testing_allocator);
+            try chunk.voxels.fillUniform(testing_allocator, .fromType(block_type));
+            const blob: []u8 = try chunk.voxels.serializeCompressed(testing_allocator);
+            defer testing_allocator.free(blob);
+            _ = try into.insertCompressedChunk(pos, blob, false);
+        }
+    }.put;
+
+    // High over the ground, a chunk of rock with air beside it: a cliff in the sun, until a roof lies over that air.
+    const cliff: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 512, .voxel_size = 1 };
+    const stone: u16 = blocks.built_ins.stone;
+    try putChunk(&world, cliff, stone);
+    try putChunk(&world, .{ .world_x = 32, .world_y = 0, .world_z = 512, .voxel_size = 1 }, voxel.Block.air.typ);
+    const in_the_sun: *ChunkMeshEntry = (try storage.rebuildChunk(&world, cliff)).?;
+    try expectEqual(PackedLight.full_sun, lightOnFace(in_the_sun.opaque_faces.items, .pos_x, 31, 16, 16));
+    try expectEqual(PackedLight.full_sun, lightOnFace(in_the_sun.opaque_faces.items, .up, 16, 16, 31));
+    try putChunk(&world, .{ .world_x = 32, .world_y = 0, .world_z = 544, .voxel_size = 1 }, stone);
+    const under_a_roof: *ChunkMeshEntry = (try storage.rebuildChunk(&world, cliff)).?;
+    try expectEqual(PackedLight.dark, lightOnFace(under_a_roof.opaque_faces.items, .pos_x, 31, 16, 16));
+
+    // Deep in the ground, the chunk above not loaded: what lies there keeps the sun out.
+    const deep: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = -64, .voxel_size = 1 };
+    try putChunk(&world, deep, stone);
+    const in_the_ground: *ChunkMeshEntry = (try storage.rebuildChunk(&world, deep)).?;
+    try expectEqual(PackedLight.dark, lightOnFace(in_the_ground.opaque_faces.items, .up, 16, 16, 31));
 }
 
 test "unloaded side and bottom borders cull solid cliffs and water sheets while keeping top faces" {

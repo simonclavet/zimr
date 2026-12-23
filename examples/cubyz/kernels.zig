@@ -135,7 +135,7 @@ pub fn generateAndMeshChunk(
     defer bfs_queue.deinit(gpa);
     try bfs_queue.ensureTotalCapacity(gpa, 2048);
 
-    const no_neighbors: meshing.NeighborChunks = .{};
+    const no_neighbors: meshing.NeighborChunks = .{ .generator = &terrain_generator };
     try light_grid.solveForChunk(gpa, &chunk, no_neighbors, &blocks, &bfs_queue);
 
     var opaque_faces: ArrayList(meshing.FaceData) = .empty;
@@ -416,7 +416,8 @@ test "kernels: generateAndMeshChunk matches synchronous terrain and meshing bit-
     defer light.deinit(testing_allocator);
     var bfs: ArrayList(u15) = .empty;
     defer bfs.deinit(testing_allocator);
-    try light.solveForChunk(testing_allocator, &sync_chunk, .{}, &blocks, &bfs);
+    const no_neighbors: meshing.NeighborChunks = .{ .generator = &gen };
+    try light.solveForChunk(testing_allocator, &sync_chunk, no_neighbors, &blocks, &bfs);
 
     var sync_opaque: ArrayList(meshing.FaceData) = .empty;
     defer sync_opaque.deinit(testing_allocator);
@@ -425,7 +426,7 @@ test "kernels: generateAndMeshChunk matches synchronous terrain and meshing bit-
     const sync_bounds: meshing.MeshBounds = try meshing.meshChunkPure(
         testing_allocator,
         &sync_chunk,
-        .{},
+        no_neighbors,
         &blocks,
         &light,
         &sync_opaque,

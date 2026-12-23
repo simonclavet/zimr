@@ -5341,7 +5341,6 @@ pub fn meshChunkPure(
                             light_grid,
                             &amp;padded_types,
                             &amp;flag_lut,
-                            neighbors,
                             x,
                             y,
                             z,
@@ -8556,7 +8555,7 @@ pub fn generateAndMeshChunk(
     defer bfs_queue.deinit(gpa);
     try bfs_queue.ensureTotalCapacity(gpa, 2048);
 
-    const no_neighbors: meshing.NeighborChunks = .{};
+    const no_neighbors: meshing.NeighborChunks = .{ .generator = &amp;terrain_generator };
     try light_grid.solveForChunk(gpa, &amp;chunk, no_neighbors, &amp;blocks, &amp;bfs_queue);
 
     var opaque_faces: ArrayList(meshing.FaceData) = .empty;
@@ -8753,7 +8752,8 @@ test "kernels: generateAndMeshChunk matches synchronous terrain and meshing bit-
     defer light.deinit(testing_allocator);
     var bfs: ArrayList(u15) = .empty;
     defer bfs.deinit(testing_allocator);
-    try light.solveForChunk(testing_allocator, &amp;sync_chunk, .{}, &amp;blocks, &amp;bfs);
+    const no_neighbors: meshing.NeighborChunks = .{ .generator = &amp;gen };
+    try light.solveForChunk(testing_allocator, &amp;sync_chunk, no_neighbors, &amp;blocks, &amp;bfs);
 
     var sync_opaque: ArrayList(meshing.FaceData) = .empty;
     defer sync_opaque.deinit(testing_allocator);
@@ -8762,7 +8762,7 @@ test "kernels: generateAndMeshChunk matches synchronous terrain and meshing bit-
     const sync_bounds: meshing.MeshBounds = try meshing.meshChunkPure(
         testing_allocator,
         &amp;sync_chunk,
-        .{},
+        no_neighbors,
         &amp;blocks,
         &amp;light,
         &amp;sync_opaque,
@@ -10904,7 +10904,7 @@ pub const P2pReassembler = struct {
 <tr><td><code>FaceTintKind</code></td><td>Biome tint tag packed into bits 30..31 of <code>FaceData.word0</code> and applied in <code>chunk_opaque_fs.zig</code>.</td></tr>
 <tr><td><code>FaceData</code></td><td>Compact 8-byte (<code>2 x u32</code>) quad descriptor pulled straight from GPU storage buffers by <code>shaders/chunk_opaque_vs.zig</code> with zero vertex buffers -- supports greedy merged rectangles up to 16x16 voxels with hardware <code>.repeat</code> texture tiling at zero extra bytes per face.</td></tr>
 <tr><td><code>PackedLight</code></td><td>Packed 16-bit lighting sample for one voxel inside <code>ChunkLightGrid</code>: 4 bits each for sky light (<code>0..15</code>) and block/torch RGB (<code>0..15</code>).</td></tr>
-<tr><td><code>NeighborChunks</code></td><td>Bundle of the 6 optional face-adjacent neighbor chunks (<code>+Z, -Z, +X, -X, +Y, -Y</code>) passed into <code>ChunkLightGrid.solveForChunk</code> and <code>meshChunkPure</code> so border faces cull cleanly and shadows from overhangs above spill seamlessly across chunk boundaries.</td></tr>
+<tr><td><code>NeighborChunks</code></td><td>The chunks around one chunk, as far as they are loaded, for <code>ChunkLightGrid.solveForChunk</code> and <code>meshChunkPure</code>: its faces on a border are left out where the next block hides them, and light comes in from the next chunk.</td></tr>
 <tr><td><code>ChunkLightGrid</code></td><td>Reusable 32x32x32 scratch buffer storing sky + torch RGB light for one chunk during meshing.</td></tr>
 <tr><td><code>FaceAppearance</code></td><td>Visual recipe for one <code>(block_type, face_direction)</code> pair: texture array layer, biome tint, and shader animation flag.</td></tr>
 <tr><td><code>appearanceForBlockFace</code></td><td>Decide which procedural texture layer, biome tint, and animation flag a block face uses (e.g.</td></tr>
