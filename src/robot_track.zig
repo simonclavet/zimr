@@ -13855,6 +13855,31 @@ test "robot_track: a push changes the whole body's velocity by its speed, in its
     try expect(fleet.segment[0] != segment_before);
 }
 
+test "robot_track: the roots of the frames rewritten are read again, and no other's" {
+    const gpa: Allocator = testing_allocator;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 1.0);
+    defer walk.deinit();
+    var rig: Rig = undefined;
+    try rig.init(gpa, 1.0 / 60.0);
+    defer rig.deinit();
+    const fleet: *Fleet = try .init(gpa, rig.model(), &.{&walk}, .{ .envs = 1, .capacity = 16 });
+    defer fleet.deinit();
+    const before: []rbt.Pose = try gpa.dupe(rbt.Pose, fleet.clip_roots);
+    defer gpa.free(before);
+    // The whole walk is a metre further on, and ten frames of it are read again.
+    for (0..walk.frame_count) |frame| {
+        walk.targets[frame * walk.nq] += 1;
+    }
+    const first: usize = 20;
+    const end: usize = 30;
+    fleet.refreshClipRootsBetween(0, first, end);
+    for (fleet.clip_roots, before, 0..) |root, was, frame| {
+        const is_read_again: bool = frame >= first and frame < end;
+        const further: f32 = if (is_read_again) 1 else 0;
+        try expectApproxEqAbs(further, root.pos[0] - was.pos[0], 1.0e-4);
+    }
+}
+
 test "robot_track: the recovery probe - a nudge kept more often than a hard push; every loss accounted for" {
     // The probe on the servo with no policy (every action zero: PD toward the reference), on a walk: a push of 0 m/s
     // and one of 1.5 m/s, each in four directions. Harder pushes cannot keep the reference more often - the probe's
