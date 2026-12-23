@@ -3004,7 +3004,7 @@ pub const WorldRenderer = struct {
                 resident_count += 1;
                 const local_origin_x: f32 = _f32(slot.pos.world_x - floating_origin[0]);
                 const local_origin_y: f32 = _f32(slot.pos.world_y - floating_origin[1]);
-                const local_origin_z: f32 = _f32(slot.pos.world_z - floating_origin[2]);
+                const local_origin_z: f32 = _f32(slot.pos.world_z - floating_origin[2]) - slot.pos.drawnLowerByM();
                 const voxel_scale: f32 = _f32(slot.pos.voxel_size);
                 self.staging_origins[slot_index] = vec4(local_origin_x, local_origin_y, local_origin_z, voxel_scale);
 

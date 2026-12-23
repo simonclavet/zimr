@@ -9943,6 +9943,21 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
 
 <p>Navigation without a map only feels natural when you can actually read mountain ridgelines, valleys, spruce timberlines, and distant campfire smoke plumes a kilometer away. To see about <code>1 km</code> far at the usual render distance, and <code>1.9 km</code> at the longest, while keeping WebGPU memory compact, we kept our exact 8-byte <code>FaceData</code> format and packed greedy run-length spans (up to <code>16 &times; 16</code> blocks per quad) into its unused width/height bits, added a 1-voxel cross-chunk skylight halo so chunk seams never band, and skipped fine-grained BFS at coarse LODs (<code>lod_2</code>..<code>lod_16</code>). A 4,096-slot concentric streaming cache (<code>2.0M</code> face arena) pairs an anti-Z-fighting child coverage mask with <code>1.35&times;</code> hysteresis LRU eviction so coarse mountains hand off seamlessly to detailed forests as you hike toward them.</p>
 
+<p>Where two levels meet, they have to stand at one height. A block of a coarse level is filled as soon as the ground reaches its bottom, so its top stands up to one coarse block above the ground: a sea whose surface lies 1 m up in full detail would lie at 2, 4, 8 and 16 m on the levels around it. Each would be a terrace with an open rim, since a chunk makes no side faces toward a loaded neighbour, and one would look in under it, through the world, into the sky. So the renderer draws every chunk <code>voxel_size - 1</code> meters lower than its blocks are. The sea then has one height out to the horizon, and no coarse hill stands above the ground it was sampled from.</p>
+
+<details class="src-fold" data-src="examples/cubyz/voxel.zig" data-decl="pub fn drawnLowerByM(">
+  <summary><code>ChunkPosition.drawnLowerByM</code> &mdash; how much lower than its blocks a chunk is drawn</summary>
+  <pre><code class="zig">/// How much lower than its blocks this chunk is drawn, in meters: 0 at full detail.
+///
+/// A block of a coarse level is filled as soon as the ground reaches its bottom, so its top stands up to
+/// `voxel_size` above the ground. The sea, whose top is 1 m up at full detail, would stand at 2, 4, 8 and 16 m,
+/// and under the rim of every level one would look through the world into the sky. Drawn this much lower, the sea
+/// has one height at every level, and no ground stands above the ground it was sampled from.
+pub fn drawnLowerByM(self: ChunkPosition) f32 {
+    return _f32(self.voxel_size - 1);
+}</code></pre>
+</details>
+
 <h3 id="outfirst-campfire">9.2 Physics-First Freeform Campfires, 20-Minute Clock &amp; Zero-Bar Vitals</h3>
 
 <p>Instead of placing a prefabricated "campfire block" with canned particle animations, firewood in <code>examples/cubyz/backcountry.zig</code> is made of real dynamic rigid bodies inside <code>zimrphysics</code> (<code>Dry Twig</code>, <code>Medium Branch</code>, and <code>Thick Log</code>). You drop sticks freeform into a pile, aim a match directly at a twig, and <code>igniteWoodAtWorldHit</code> transforms the raycast impact point into the stick's body-local frame (<code>rotate(qconj(pose.rot), hit - com)</code>) so the first ember spawns right where the match touched bark &mdash; and follows the branch automatically if it rolls or across a 256 m floating-origin rebase.</p>

@@ -1855,3 +1855,67 @@ test "TerrainGenerator: generates coarse LOD chunks cleanly without allocating s
     try gen.generateChunkPure(testing_allocator, &lod_chunk);
     try expect(lod_chunk.is_generated);
 }
+
+test "every level draws the sea at one height, and no ground above the ground it was sampled from" {
+    var registry: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer registry.deinit();
+    const gen: TerrainGenerator = .init(24_184_097_554, &registry);
+
+    // The top of the highest filled block in a column, as the player sees it.
+    const drawnTopM = struct {
+        fn of(chunk: *const voxel.Chunk, local_x: u5, local_y: u5) f32 {
+            var filled: i32 = voxel.chunk_size;
+            while (filled > 0 and chunk.getBlock(local_x, local_y, @intCast(filled - 1)).isAir()) {
+                filled -= 1;
+            }
+            const top_z: i32 = chunk.pos.world_z + filled * @as(i32, chunk.pos.voxel_size);
+            return _f32(top_z) - chunk.pos.drawnLowerByM();
+        }
+    }.of;
+
+    // A bay near the trailhead, at every level: the water's top is 1 m above sea level at full detail.
+    for ([_]u31{ 1, 2, 4, 8, 16 }) |voxel_size| {
+        const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, voxel_size);
+        var chunk: voxel.Chunk = try .init(testing_allocator, .{
+            .world_x = @divFloor(-200, span) * span,
+            .world_y = @divFloor(288, span) * span,
+            .world_z = 0,
+            .voxel_size = voxel_size,
+        });
+        defer chunk.deinit(testing_allocator);
+        try gen.generateChunkPure(testing_allocator, &chunk);
+        var sea_columns: u32 = 0;
+        var column: u32 = 0;
+        while (column < voxel.chunk_size * voxel.chunk_size) : (column += 1) {
+            const local_x: u5 = @intCast(column / voxel.chunk_size);
+            const local_y: u5 = @intCast(column % voxel.chunk_size);
+            if (chunk.getBlock(local_x, local_y, 0).typ == registry.built_ins.water) {
+                try expectEqual(_f32(gen.sea_level_z + 1), drawnTopM(&chunk, local_x, local_y));
+                sea_columns += 1;
+            }
+        }
+        try expect(sea_columns > 100);
+    }
+
+    // The meadow of the trailhead at level 2, against the real ground, or the stream over it, at the same places.
+    var meadow: voxel.Chunk = try .init(testing_allocator, .{
+        .world_x = -320,
+        .world_y = 256,
+        .world_z = 0,
+        .voxel_size = 2,
+    });
+    defer meadow.deinit(testing_allocator);
+    try gen.generateChunkPure(testing_allocator, &meadow);
+    var column: u32 = 0;
+    while (column < voxel.chunk_size * voxel.chunk_size) : (column += 1) {
+        const local_x: u5 = @intCast(column / voxel.chunk_size);
+        const local_y: u5 = @intCast(column % voxel.chunk_size);
+        const world_x: i32 = meadow.pos.world_x + 2 * @as(i32, local_x);
+        const world_y: i32 = meadow.pos.world_y + 2 * @as(i32, local_y);
+        const real: ColumnSample = gen.sampleColumn(world_x, world_y);
+        const real_top_m: f32 = _f32(@max(real.surface_height, real.water_level_z) + 1);
+        const drawn_top_m: f32 = drawnTopM(&meadow, local_x, local_y);
+        try expect(drawn_top_m <= real_top_m);
+        try expect(drawn_top_m > real_top_m - 2.0);
+    }
+}
