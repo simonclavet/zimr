@@ -95,6 +95,8 @@ const report = @import("test_report.zig");
 const resident = @import("robot_track_resident.zig");
 const robot_critic = @import("robot_critic.zig");
 const robot_stream = @import("robot_stream.zig");
+const character_input = @import("character_input.zig");
+const CharacterInput = character_input.CharacterInput;
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 const dynaflow = @import("robot_dynaflow.zig");
 const dynaflow_learner = @import("robot_dynaflow_learner.zig");
@@ -14955,19 +14957,21 @@ pub const ChunkShow = struct {
     /// whenever the dance crouches. One character: the show's one actor plays one way at a time. Or a character that
     /// OBEYS (`ordered`, robotgpu_plan.md v9's 4.11; Simon, Dec 21: "get up from falls, resist perturbations, dance
     /// randomly when we toggle a checkbox, and walk in a desired direction when we use wasd or left stick"): no
-    /// reference, no site and nothing that ends - the policy plays from noise on its user's order alone (`Wish`), one
-    /// it can be given whatever state it is in (`orderNow`). Or a character that FOLLOWS SOMEBODY WHO IS BEING MADE UP
-    /// AS IT GOES (`follows`, robotgpu_plan.md v10's 4.9, "motion matching in physics"): a `Leader`, a little ahead of
-    /// it, whose newest frames are its reference (`Following`); it falls and gets up as `rises` does, and follows on
-    /// from where it stands. Begun by `startFollowing`.
+    /// reference, no site and nothing that ends - the policy plays from noise on what its user asks alone (`Wish`): the
+    /// input itself where it reads one (v10's 4.5), else an order, one it can be given whatever state it is in
+    /// (`tellNow`). Or a character that FOLLOWS SOMEBODY WHO IS BEING MADE UP AS IT GOES (`follows`, robotgpu_plan.md
+    /// v10's 4.9, "motion matching in physics"): a `Leader`, a little ahead of it, whose newest frames are its
+    /// reference (`Following`); it falls and gets up as `rises` does, and follows on from where it stands. Begun by
+    /// `startFollowing`.
     pub const Episodes = enum { judged, get_up, rises, ordered, follows };
 
     /// WHO GOES AHEAD OF A CHARACTER THAT FOLLOWS (`Episodes.follows`): whoever makes a motion frame after frame, each
     /// as long as a physics step - the motion matching character, steered while it is followed.
     pub const Leader = struct {
         context: *anyopaque,
-        /// One frame on: the leader's coordinates, the model's, into `out_coordinates`.
-        step: *const fn (context: *anyopaque, out_coordinates: []f32) void,
+        /// One frame on: the leader's coordinates, the model's, into `out_coordinates`. Returned, what it was asked for
+        /// that frame.
+        step: *const fn (context: *anyopaque, out_coordinates: []f32) CharacterInput,
         /// THE LEADER TOLD WHERE ITS FOLLOWER IS: its place and its facing moved by `share` of what lies between its
         /// own root, `frames_ago` frames before its newest, and `body_root`.
         pull: *const fn (
@@ -14982,9 +14986,13 @@ pub const ChunkShow = struct {
     /// frames - the one before the character's own moment, which gives that moment's velocities, that moment, and as
     /// many after it as the policy looks ahead. Before each decision the frames it has played leave at the slot's
     /// front, and as many new ones come in at its end (`leadOn`): the leader hears a stick at most a decision late.
+    /// What it was asked stays beside each frame, for a policy that reads the input: with its sites it is told the one
+    /// that played the frame they show, as in training (`dynaflow.referenceInput`).
     pub const Following = struct {
         leader: Leader,
         slot: *dance.Clip,
+        /// What the leader was asked for each of the slot's frames.
+        inputs: []CharacterInput,
         /// The slot's frames after the character's own moment.
         look_ahead: u32,
 
@@ -14994,10 +15002,9 @@ pub const ChunkShow = struct {
 
     /// WHAT A USER ASKS OF A CHARACTER THAT OBEYS (`Episodes.ordered`; `ChunkShow.wish`), set whenever it changes.
     pub const Wish = struct {
-        /// Where to go: a velocity along the world's floor, in m/s. None: stay.
-        velocity: Vec = vec_zero,
-        /// Whether to dance while no velocity is asked.
-        dances: bool = false,
+        /// What to do, as a game asks it. A policy that reads the input is told just this; one that reads orders, the
+        /// order for it (`orderFor`), which knows no facing and no lying down.
+        input: CharacterInput = .{},
         /// HOW HE PLAYS IT: how much of the noise his chunks begin from (`dynaflow_learner.ActorSettings.noise_share`),
         /// and in how many Euler steps each is made (`dynaflow_learner.SamplerSettings.steps`) - G2's by default. In
         /// one, from a quarter of the noise, as he rehearsed it (`dynaflow_learner.Rehearsal`): the motion's middle.
@@ -15010,8 +15017,8 @@ pub const ChunkShow = struct {
     };
 
     /// HOW A CHARACTER THAT OBEYS IS WATCHED (`Episodes.ordered`): down with its root under `down_height`, and up
-    /// again - its user's orders followed again - once its head has held `up_height` for `hold_decisions`; begun
-    /// again after `give_up_decisions` down.
+    /// again once its head has held `up_height` for `hold_decisions`; begun again after `give_up_decisions` down. One
+    /// that lies as it was asked is not down.
     pub const Obeying = struct {
         head_body: usize,
         down_height: f32,
@@ -15020,8 +15027,6 @@ pub const ChunkShow = struct {
         give_up_decisions: u32,
     };
 
-    /// HOW A SHOW OF EPISODES `rises` PLAYS ITS TWO WAYS (`Episodes.rises`): the actor's tracking and its free play,
-    /// and the decisions a risen character holds up before it tracks again.
     /// Every this many frames of the clip, one a risen character may resume at (`resume_frames`).
     pub const resume_stride: usize = 4;
 
@@ -15029,6 +15034,8 @@ pub const ChunkShow = struct {
     /// it (robotgpu_plan.md v10's section 7): its leader stands, so there is no crouch of a reference's to allow for.
     pub const follower_down_share: f32 = 0.6;
 
+    /// HOW A SHOW OF EPISODES `rises` PLAYS ITS TWO WAYS (`Episodes.rises`): the actor's tracking and its free play,
+    /// and the decisions a risen character holds up before it tracks again.
     pub const Rising = struct {
         tracking: dynaflow_learner.ActorSettings,
         free: dynaflow_learner.ActorSettings,
@@ -15056,11 +15063,12 @@ pub const ChunkShow = struct {
     is_rising: bool = false,
     up_streak: u32 = 0,
     /// A CHARACTER THAT OBEYS (`Episodes.ordered`): how it is watched, what its user asks, the stick's path as it is
-    /// led (`dynaflow.Steering`), and the order its actor reads; null and unread for the other episodes.
+    /// led (`dynaflow.Steering`), and the order or the input its actor reads; null and unread for the other episodes.
     obeying: ?Obeying = null,
     wish: Wish = .{},
     steering: dynaflow.Steering = .{},
     orders: []dynaflow.Order = &.{},
+    inputs: []CharacterInput = &.{},
     /// A CHARACTER THAT FOLLOWS (`Episodes.follows`): its leader and the slot; null for the other episodes.
     following: ?Following = null,
     /// Its decisions in a row with its head under `Rising.up_height` while its leader stands: bent low, not lying.
@@ -15216,20 +15224,59 @@ pub const ChunkShow = struct {
         };
         @memset(slot.residual, 0);
         @memset(slot.residual_body, 0);
-        const following: Following = .{ .leader = leader, .slot = slot, .look_ahead = look_ahead };
+        const inputs: []CharacterInput = try arena.alloc(CharacterInput, frame_count);
+        const following: Following = .{ .leader = leader, .slot = slot, .inputs = inputs, .look_ahead = look_ahead };
         writeLeaderFrames(following, 0);
+        var told_settings: dynaflow_learner.ActorSettings = settings;
+        told_settings.inputs = try inputsOfSlot(arena, slot, inputs);
         var show: ChunkShow =
-            try .start(arena, model, slot, Following.now_frame, player, base, settings, .follows);
+            try .start(arena, model, slot, Following.now_frame, player, base, told_settings, .follows);
         show.following = following;
         return show;
     }
 
-    /// The slot's frames from `first_frame` to its last, each the leader's next.
-    fn writeLeaderFrames(following: Following, first_frame: usize) void {
-        const slot: *dance.Clip = following.slot;
-        for (first_frame..slot.frame_count) |frame| {
-            following.leader.step(following.leader.context, slot.targets[frame * slot.nq ..][0..slot.nq]);
+    /// WHAT AN ACTOR IS TOLD OF ONE CLIP: `inputs`, one a frame, read where its reference stands in it. Memory:
+    /// `arena`'s.
+    fn inputsOfSlot(
+        arena: Allocator,
+        clip: *const dance.Clip,
+        inputs: []const CharacterInput,
+    ) !dynaflow_learner.Inputs {
+        return .{ .reference = .{
+            .clips = try arena.dupe(*const dance.Clip, &.{clip}),
+            .inputs = try arena.dupe([]const CharacterInput, &.{inputs}),
+        } };
+    }
+
+    /// THE CLIP IT TRACKS TOLD AS AN INPUT TOO, to a policy that reads one (`dynaflow.inputsOfClip`, `action` all
+    /// along): what its judge tells it beside the sites. Told nothing it would hear that it must stand still - which is
+    /// what it is told when it is down. Nothing changes for another policy. Memory: `arena`'s, the show's.
+    pub fn tellClipInputs(
+        show: *ChunkShow,
+        arena: Allocator,
+        clip: *const dance.Clip,
+        action: CharacterInput.Action,
+    ) !void {
+        const inputs: []const CharacterInput = try dynaflow.inputsOfClip(arena, show.fleet, clip, action);
+        const told: dynaflow_learner.Inputs = try inputsOfSlot(arena, clip, inputs);
+        show.chunk_actor.settings.inputs = told;
+        if (show.rising) |*rising| {
+            rising.tracking.inputs = told;
         }
+    }
+
+    /// The slot's frames from `first_frame` to its last, each the leader's next, and what it was asked for each.
+    fn writeLeaderFrames(following: Following, first_frame: usize) void {
+        for (first_frame..following.slot.frame_count) |frame| {
+            writeLeaderFrame(following, frame);
+        }
+    }
+
+    /// The slot's frame `frame`: the leader's next, and what it was asked for it.
+    fn writeLeaderFrame(following: Following, frame: usize) void {
+        const slot: *dance.Clip = following.slot;
+        const leader: Leader = following.leader;
+        following.inputs[frame] = leader.step(leader.context, slot.targets[frame * slot.nq ..][0..slot.nq]);
     }
 
     /// THE LEADER BROUGHT ON BEFORE A DECISION (`Episodes.follows`): the frames the character has played leave the
@@ -15251,6 +15298,7 @@ pub const ChunkShow = struct {
         const slot: *dance.Clip = following.slot;
         const kept_frames: usize = slot.frame_count - frames_played;
         @memmove(slot.targets[0 .. kept_frames * slot.nq], slot.targets[frames_played * slot.nq ..]);
+        @memmove(following.inputs[0..kept_frames], following.inputs[frames_played..]);
         const body_root: rbt.Pose = show.rootOf(character);
         for (kept_frames..slot.frame_count, 0..) |frame, frames_made| {
             const frames_ago: u32 = @intCast(following.look_ahead - frames_played + frames_made);
@@ -15260,7 +15308,7 @@ pub const ChunkShow = struct {
                 const share: f32 = robot_stream.pullShare(slot.frame_time);
                 following.leader.pull(following.leader.context, body_root, frames_ago, share);
             }
-            following.leader.step(following.leader.context, slot.targets[frame * slot.nq ..][0..slot.nq]);
+            writeLeaderFrame(following, frame);
         }
         fleet.refreshClipRoots(0);
         fleet.placeReferenceAt(character, Following.now_frame);
@@ -15275,7 +15323,7 @@ pub const ChunkShow = struct {
 
     /// A SHOW OF ONE CHARACTER THAT OBEYS (`Episodes.ordered`), once its fleet is made: its heights from `clip` - the
     /// highest head, and the median root its down share is of, as training's orders judge it down
-    /// (`dynaflow.down_share`) - and its actor playing from noise on its order alone. Memory: `arena`'s.
+    /// (`dynaflow.down_share`) - and its actor playing from noise on what it is told alone. Memory: `arena`'s.
     fn obey(
         show: *ChunkShow,
         arena: Allocator,
@@ -15307,54 +15355,89 @@ pub const ChunkShow = struct {
         };
         show.orders = try arena.alloc(dynaflow.Order, 1);
         show.orders[0] = .{ .style = .travel };
+        show.inputs = try arena.alloc(CharacterInput, 1);
+        show.inputs[0] = .{};
         var settings: dynaflow_learner.ActorSettings =
             dynaflow_trainer.generationSettingsOf(show.chunk_actor.settings, dynaflow.no_site);
+        // The actor reads the one its policy was told in training.
         settings.orders = .{ .given = show.orders };
+        settings.inputs = .{ .given = show.inputs };
         show.chunk_actor.useSettings(settings);
     }
 
-    /// THE ORDER A CHARACTER THAT OBEYS IS GIVEN NOW (`Episodes.ordered`), made before each decision: DOWN, to rise -
-    /// whatever its user asks, until it stands again; asked to go somewhere, to travel there, the path the stick leads
-    /// from where it stands (`dynaflow.Steering`); else to dance where that is asked, wherever it takes him; else to
-    /// travel nowhere: to stand. Down its whole watch, it begins again.
-    fn orderNow(show: *ChunkShow) void {
+    /// WHAT A CHARACTER THAT OBEYS IS TOLD NOW (`Episodes.ordered`), before each decision: what its user asks, as it
+    /// is, where its policy reads the input - down or not, since that policy gets up by itself and goes on - or else
+    /// the order for it (`orderFor`). And how it is played: on its feet, and lying as it was asked, as its user's wish
+    /// says; down, as one that rises (`Wish.rise_steps`).
+    fn tellNow(show: *ChunkShow) void {
         const obeying: Obeying = show.obeying orelse return;
         const character: usize = 0;
-        const fleet: *const robot_track.Fleet = show.fleet;
-        const data: *const rbt.Data = &fleet.data[character];
-        const place: Vec = data.body_positions[fleet.root];
-        if (!show.is_rising) {
-            show.is_rising = place[2] < obeying.down_height;
-            show.up_streak = 0;
-            show.down_decisions = 0;
-        } else {
-            const is_up: bool = data.body_positions[obeying.head_body][2] >= obeying.up_height;
-            show.up_streak = if (is_up) show.up_streak + 1 else 0;
-            show.is_rising = show.up_streak < obeying.hold_decisions;
-            show.down_decisions += 1;
-            if (show.is_rising and show.down_decisions >= obeying.give_up_decisions) {
-                show.given_up += 1;
-                show.is_rising = false;
-                show.restart(character);
-                return;
-            }
-        }
+        const input: CharacterInput = show.wish.input;
+        const reads_input: bool = show.chunk_actor.told == .input;
+        const lies_as_asked: bool = reads_input and input.action.isLie();
+        show.watchObeying(obeying, lies_as_asked);
         const steps: u32 = if (show.is_rising) show.wish.rise_steps else show.wish.steps;
         show.chunk_actor.settings.noise_share =
             if (show.is_rising) show.wish.rise_noise_share else show.wish.noise_share;
         show.chunk_actor.settings.sampler.steps = steps;
         show.chunk_actor.sampler.settings.steps = steps;
-        const asked: Vec = show.wish.velocity;
+        if (reads_input) {
+            show.inputs[character] = input;
+        } else {
+            show.orders[character] = show.orderFor(input);
+        }
+    }
+
+    /// WHETHER A CHARACTER THAT OBEYS IS DOWN (`is_rising`; `Obeying`), before each decision. One that `lies_as_asked`
+    /// is not, until it is asked up. Down its whole watch, it begins again.
+    fn watchObeying(show: *ChunkShow, obeying: Obeying, lies_as_asked: bool) void {
+        const character: usize = 0;
+        const fleet: *const robot_track.Fleet = show.fleet;
+        const data: *const rbt.Data = &fleet.data[character];
+        if (lies_as_asked) {
+            show.is_rising = false;
+            return;
+        }
+        if (!show.is_rising) {
+            show.is_rising = data.body_positions[fleet.root][2] < obeying.down_height;
+            show.up_streak = 0;
+            show.down_decisions = 0;
+            return;
+        }
+        const is_up: bool = data.body_positions[obeying.head_body][2] >= obeying.up_height;
+        show.up_streak = if (is_up) show.up_streak + 1 else 0;
+        show.is_rising = show.up_streak < obeying.hold_decisions;
+        show.down_decisions += 1;
+        const gives_up: bool = show.is_rising and show.down_decisions >= obeying.give_up_decisions;
+        if (gives_up) {
+            show.given_up += 1;
+            show.is_rising = false;
+            show.restart(character);
+        }
+    }
+
+    /// THE ORDER FOR `input`, for a policy that reads orders: DOWN, to rise - whatever its user asks, until it stands
+    /// again; asked to go somewhere, to travel there, the path the stick leads from where it stands
+    /// (`dynaflow.Steering`); else to dance where that is asked, wherever it takes him; else to travel nowhere: to
+    /// stand.
+    fn orderFor(show: *ChunkShow, input: CharacterInput) dynaflow.Order {
+        const character: usize = 0;
+        const fleet: *const robot_track.Fleet = show.fleet;
+        const data: *const rbt.Data = &fleet.data[character];
+        const asked_velocity: Vec = dynaflow.toRobotWorld(input.velocity);
+        const asked: Vec = vec(asked_velocity[0], asked_velocity[1], 0);
         show.steering.advance(asked, show.decision_seconds);
-        const heading_rad: f32 = fleet.headingRad(data.body_orientations[fleet.root]);
+        if (show.is_rising) {
+            return .{ .style = .rise };
+        }
         const goes_somewhere: bool = asked[0] != 0 or asked[1] != 0;
-        const dances: bool = show.wish.dances and !goes_somewhere;
-        show.orders[character] = if (show.is_rising)
-            .{ .style = .rise }
-        else if (dances)
-            .{ .style = .dance }
-        else
-            .{ .style = .travel, .path = show.steering.path(place, heading_rad, asked, show.decision_seconds) };
+        const dances: bool = input.action == .dance and !goes_somewhere;
+        if (dances) {
+            return .{ .style = .dance };
+        }
+        const place: Vec = data.body_positions[fleet.root];
+        const heading_rad: f32 = fleet.headingRad(data.body_orientations[fleet.root]);
+        return .{ .style = .travel, .path = show.steering.path(place, heading_rad, asked, show.decision_seconds) };
     }
 
     /// THE RESUMES' TABLE (`resume_frames`, `resume_features`): `clip`'s frames every `resume_stride` from its second,
@@ -15449,15 +15532,15 @@ pub const ChunkShow = struct {
 
     /// ONE DECISION, now: every character's action from the actor, then the decision's physics, whole - each
     /// character's joints before it kept (`previous_joints`), and kept again where its episode began anew - its leader
-    /// brought on before it, where it follows one (`leadOn`) - and, in a show that rises or follows, its way after it
-    /// (`followFall`).
+    /// brought on before it, where it follows one (`leadOn`), or its user heard, where it obeys one (`tellNow`) - and,
+    /// in a show that rises or follows, its way after it (`followFall`).
     pub fn decide(show: *ChunkShow) void {
         const characters: usize = show.fleet.options.envs;
         for (0..characters) |character| {
             show.keepJoints(character);
         }
         show.leadOn();
-        show.orderNow();
+        show.tellNow();
         const actor: robot_track.Actor = show.chunk_actor.actor();
         actor.act(actor.context, show.fleet, show.actions);
         _ = show.fleet.step(show.actions);
@@ -20031,16 +20114,23 @@ const TakeLeader = struct {
         return .{ .context = self, .step = step, .pull = pull };
     }
 
-    fn step(context: *anyopaque, out_coordinates: []f32) void {
+    fn step(context: *anyopaque, out_coordinates: []f32) CharacterInput {
         const self: *TakeLeader = @ptrCast(@alignCast(context));
         @memcpy(out_coordinates, self.take.pose(self.next_frame));
         out_coordinates[0] += self.moved_by[0];
         out_coordinates[1] += self.moved_by[1];
         self.roots[self.frames_made] = vec(out_coordinates[0], out_coordinates[1], out_coordinates[2]);
+        const asked: CharacterInput = askedAt(self.frames_made);
         self.frames_made += 1;
         if (!self.holds_still) {
             self.next_frame += 1;
         }
+        return asked;
+    }
+
+    /// What it was asked for the frame it made after `frames_before` others: a velocity no other frame was.
+    fn askedAt(frames_before: usize) CharacterInput {
+        return .{ .velocity = vec(0.01 * _f32(frames_before), 0, 0.5) };
     }
 
     fn pull(context: *anyopaque, body_root: rbt.Pose, frames_ago: u32, share: f32) void {
@@ -20352,4 +20442,222 @@ test "robot_lab: a follower with its head under six tenths of the highest is dow
     layFlat(&show, vec(0, 0, 0.54 * highest_head));
     show.decide();
     try expect(show.is_rising);
+}
+
+// -------- A policy that reads the input, obeying and following --------
+
+/// A POLICY THAT READS THE INPUT, and nobody's: the page's policy with the condition an input needs, looking
+/// `time_ahead` decisions ahead, and every weight zero - its chunk is the noise it is given. What it is told is all
+/// that is read of it. Memory: `arena`'s, the rest borrowed from `like`.
+fn blankInputPlayer(
+    arena: Allocator,
+    like: *const dynaflow_trainer.Player,
+    time_ahead: u32,
+) !dynaflow_trainer.Player {
+    const hidden: u32 = 8;
+    var made: dynaflow_trainer.Player = like.*;
+    made.told = .input;
+    made.times_ahead = try arena.dupe(u32, &.{time_ahead});
+    made.layout.condition_width = dynaflow.toldConditionWidth(made.times_ahead, .input);
+    const inputs: u32 = @intCast(made.layout.inputWidth());
+    const outputs: u32 = @intCast(made.layout.outputWidth());
+    made.forward = try dynaflow_learner.HostForward.init(arena, inputs, hidden, outputs);
+    made.weights = try arena.alloc(f32, made.forward.weightCount());
+    @memset(made.weights, 0);
+    return made;
+}
+
+/// What a show's character was told when its last chunk was drawn: its condition's numbers for what is asked.
+fn toldNumbers(show: *const ChunkShow) []const f32 {
+    const sites_width: usize = dynaflow.conditionWidth(show.chunk_actor.settings.times_ahead);
+    return show.chunk_actor.condition[sites_width..][0..character_input.number_count];
+}
+
+/// The way a show's character faces, in the game's world: what an input is read from.
+fn facingOf(show: *const ChunkShow) Vec {
+    const fleet: *const robot_track.Fleet = show.fleet;
+    const heading_rad: f32 = fleet.headingRad(fleet.data[0].body_orientations[fleet.root]);
+    return vec(@cos(heading_rad), 0, -@sin(heading_rad));
+}
+
+test "robot_lab: a character that obeys is told its user's input itself where its policy reads one, lying among it" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const model: *rbt.Model = &made.imported.model;
+    var player: dynaflow_trainer.Player = try blankInputPlayer(arena, &made.player, 4);
+    const settings: dynaflow_learner.ActorSettings = player.trackingSettings();
+    var show: ChunkShow = try .start(arena, model, &made.walk, 40, &player, made.base(), settings, .ordered);
+    defer show.end();
+    const standing: []const f32 = try arena.dupe(f32, show.fleet.data[0].joint_positions);
+    const chunk_decisions: usize = player.layout.decisions;
+    const steps: u32 = 1;
+    const noise_share: f32 = 0.25;
+
+    // On his feet, asked to go one way and to face another: each of the nine numbers, from the way he faces now.
+    const asked: CharacterInput = .{ .velocity = vec(0.4, 0, -1.1), .aim_direction = vec(1, 0, 0.5) };
+    show.wish = .{ .input = asked, .steps = steps, .noise_share = noise_share };
+    var expected: [character_input.number_count]f32 = undefined;
+    character_input.numbersInto(asked, facingOf(&show), &expected);
+    show.decide();
+    for (expected, toldNumbers(&show)) |number, told| {
+        try expectApproxEqAbs(number, told, 1.0e-5);
+    }
+    try expect(!show.is_rising);
+    try expect(!dynaflow.givesASite(show.chunk_actor.settings.site_mask));
+    try expectEqual(steps, show.chunk_actor.settings.sampler.steps);
+    try expectEqual(noise_share, show.chunk_actor.settings.noise_share);
+
+    // Asked to lie, and flat on the floor however long: told so, played as his user wishes, and never down.
+    show.wish.input = .{ .action = .lie_on_front };
+    const give_up_decisions: u32 = show.obeying.?.give_up_decisions;
+    for (0..give_up_decisions + 2 * chunk_decisions) |_| {
+        putInPose(&show, standing);
+        layFlat(&show, vec(0, 0, lying_height));
+        show.decide();
+        try expect(!show.is_rising);
+    }
+    const lie_place: usize = 4 + @as(usize, @backingInt(CharacterInput.Action.lie_on_front));
+    try expectEqual(@as(f32, 1), toldNumbers(&show)[lie_place]);
+    try expectEqual(steps, show.chunk_actor.settings.sampler.steps);
+    try expectEqual(@as(u32, 0), show.given_up);
+
+    // Asked up and away at once: down until he stands, told just that all the while, and played as one that rises.
+    show.wish.input = asked;
+    for (0..chunk_decisions) |_| {
+        putInPose(&show, standing);
+        layFlat(&show, vec(0, 0, lying_height));
+        character_input.numbersInto(asked, facingOf(&show), &expected);
+        show.decide();
+        try expect(show.is_rising);
+    }
+    try expectEqual(show.wish.rise_steps, show.chunk_actor.settings.sampler.steps);
+    try expectEqual(show.wish.rise_noise_share, show.chunk_actor.settings.noise_share);
+    try expectEqual(@as(f32, 0), toldNumbers(&show)[lie_place]);
+    try expectEqual(@as(f32, 1), toldNumbers(&show)[4]);
+    const speed_asked: f32 = length3(asked.velocity);
+    const speed_told: f32 = length3(vec(toldNumbers(&show)[0], toldNumbers(&show)[1], 0));
+    try expectApproxEqAbs(speed_asked, speed_told, 1.0e-5);
+}
+
+test "robot_lab: a policy that reads orders knows no lying down: flat on the floor, asked to lie, it is told to rise" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const model: *rbt.Model = &made.imported.model;
+    const settings: dynaflow_learner.ActorSettings = made.player.trackingSettings();
+    var show: ChunkShow = try .start(arena, model, &made.walk, 40, &made.player, made.base(), settings, .ordered);
+    defer show.end();
+    show.wish = .{ .input = .{ .action = .lie_on_back } };
+    show.decide();
+    try expectEqual(dynaflow.Style.travel, show.orders[0].style.?);
+    layFlat(&show, vec(0, 0, lying_height));
+    show.decide();
+    try expect(show.is_rising);
+    try expectEqual(dynaflow.Style.rise, show.orders[0].style.?);
+}
+
+test "robot_lab: a follower is told what its leader was asked for the frame its sites show, and for the next one down" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const model: *rbt.Model = &made.imported.model;
+    // It looks 2 decisions of 2 frames ahead, and its chunks go on for 3: the slot holds 6 frames after his moment, and
+    // the sites show the fourth.
+    var player: dynaflow_trainer.Player = try blankInputPlayer(arena, &made.player, 2);
+    const settings: dynaflow_learner.ActorSettings = player.trackingSettings();
+    var take_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .holds_still = true, .heeds_pulls = true };
+    var show: ChunkShow = try .startFollowing(arena, model, take_leader.leader(), &player, made.base(), settings);
+    defer show.end();
+    const standing: []const f32 = try arena.dupe(f32, show.fleet.data[0].joint_positions);
+    const chunk_decisions: usize = player.layout.decisions;
+    try expectEqual(@as(usize, 3), chunk_decisions);
+    try expectEqual(@as(usize, 8), take_leader.frames_made);
+    var expected: [character_input.number_count]f32 = undefined;
+    // Four chunks on his feet, each drawn as the decision before it is over.
+    for (0..4) |_| {
+        putInPose(&show, standing);
+        const forward: Vec = facingOf(&show);
+        show.decide();
+        // Two of the frames made lie after the one the sites show.
+        character_input.numbersInto(TakeLeader.askedAt(take_leader.frames_made - 3), forward, &expected);
+        for (expected, toldNumbers(&show)) |number, told| {
+            try expectApproxEqAbs(number, told, 1.0e-5);
+        }
+        for (1..chunk_decisions) |_| {
+            show.decide();
+        }
+        try expect(!show.is_rising);
+    }
+    // Down, no site is given: he is told what goes with the frame after his moment.
+    putInPose(&show, standing);
+    layFlat(&show, vec(0, 0, lying_height));
+    show.decide();
+    try expect(show.is_rising);
+    putInPose(&show, standing);
+    layFlat(&show, vec(0, 0, lying_height));
+    const forward_down: Vec = facingOf(&show);
+    show.decide();
+    character_input.numbersInto(TakeLeader.askedAt(take_leader.frames_made - 6), forward_down, &expected);
+    for (expected, toldNumbers(&show)) |number, told| {
+        try expectApproxEqAbs(number, told, 1.0e-5);
+    }
+}
+
+test "robot_lab: a tracked clip is told as an input too, where the policy reads one, and nothing of it while down" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const model: *rbt.Model = &made.imported.model;
+    var player: dynaflow_trainer.Player = try blankInputPlayer(arena, &made.player, 4);
+    const settings: dynaflow_learner.ActorSettings = player.trackingSettings();
+    const start_frame: usize = 132;
+    var show: ChunkShow =
+        try .start(arena, model, &made.walk, start_frame, &player, made.base(), settings, .rises);
+    defer show.end();
+    const standing: []const f32 = try arena.dupe(f32, show.fleet.data[0].joint_positions);
+    try show.tellClipInputs(arena, &made.walk, .dance);
+    show.decide();
+    const dance_place: usize = 4 + @as(usize, @backingInt(CharacterInput.Action.dance));
+    try expectEqual(@as(f32, 1), toldNumbers(&show)[dance_place]);
+    // A step's speed, as the clip goes there: its root over the quarter second about the frame the sites show.
+    const shown_frame: usize = start_frame + 4 * player.rule.decision_steps;
+    const half_window: usize = 7;
+    const behind: []const f32 = made.walk.pose(shown_frame - half_window);
+    const ahead: []const f32 = made.walk.pose(shown_frame + half_window);
+    const moved: Vec = vec(ahead[0] - behind[0], ahead[1] - behind[1], 0);
+    const walked_speed: f32 = length3(moved) / (2 * half_window * made.walk.frame_time);
+    const told_speed: f32 = length3(vec(toldNumbers(&show)[0], toldNumbers(&show)[1], 0));
+    try expect(walked_speed > 0.5);
+    try expectApproxEqAbs(walked_speed, told_speed, 1.0e-3);
+    // Down: asked to stand, and no more.
+    for (0..player.layout.decisions) |_| {
+        putInPose(&show, standing);
+        layFlat(&show, vec(0, 0, lying_height));
+        show.decide();
+    }
+    try expect(show.is_rising);
+    putInPose(&show, standing);
+    layFlat(&show, vec(0, 0, lying_height));
+    show.decide();
+    var asked_nothing: [character_input.number_count]f32 = undefined;
+    character_input.numbersInto(.{}, vec(1, 0, 0), &asked_nothing);
+    for (asked_nothing, toldNumbers(&show)) |number, told| {
+        try expectApproxEqAbs(number, told, 1.0e-5);
+    }
+    // Up for as long as a rise holds, he tracks on, and is told it again.
+    for (0..show.rising.?.hold_decisions + player.layout.decisions) |_| {
+        putInPose(&show, standing);
+        show.decide();
+    }
+    try expect(!show.is_rising);
+    try expectEqual(@as(f32, 1), toldNumbers(&show)[dance_place]);
 }

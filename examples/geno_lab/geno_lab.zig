@@ -2,14 +2,16 @@
 //!
 //! A training run is a folder (`tools/geno_trainer.zig`): its parameters in `run.zon`, its newest weights and its
 //! newest policy, beside them their checkpoints, its log and its status. The lab lists the run folders in `runs`,
-//! beside its own executable. A run chosen there is loaded - its parameters, for the task, and its policy file - and
+//! beside its own executable - or in any other folder: "up" lists the one above, and a listed folder that is no run
+//! opens (`openFolder`). A run chosen there is loaded - its parameters, for the task, and its policy file - and
 //! shown: Geno on the floor following the dance, each decision the policy's mean action through DReCon's filter
 //! (`robot_lab.PolicyShow`), with the reference beside him. No learner is loaded to watch a run, so every learner's
 //! run is watched this one way. A click on the learning curves shows the policy checkpoint nearest that point's
 //! iteration (the curves' points carry it, `robot_lab.RunCurve.Point`); while
 //! the trainer runs, "reload" puts its newest policy in place of the one shown, and the character goes on - and with
 //! "follow the newest policy" on, the lab does so itself each time the run's status says it has saved since
-//! (`followNewestPolicy`): training watched as it happens.
+//! (`followNewestPolicy`): training watched as it happens. A DYNAFLOW+ RUN's POLICY IS STEERED INSTEAD: chosen in the
+//! list, the newest it has saved takes the place of the page's own (below) under "driven by" (`steerRunPolicy`).
 //!
 //! The character can be taken by hand: a press on one of his bodies grabs it, and dragging pulls it through a spring
 //! (`rbt.Pull`, MuJoCo's perturbation) in the plane facing the camera - a press anywhere else turns the camera.
@@ -23,13 +25,26 @@
 //! Run folders are files by path, which a page does not have: in a web build the list is left out. What a page shows
 //! instead - and the native lab, while no run is shown (its panel's first button takes the run shown away) - is the
 //! night's DynaFlow+ policy (robotgpu_plan.md 4.9): its player's file in the page's own asset table
-//! (`geno_policy_one`, `robot_dynaflow_trainer.Player`), and Geno DOES AS
-//! HE IS TOLD (`ChunkMode.steer`, robotgpu_plan.md 4.11): he goes where W A S D, a controller's left stick or a thumb
-//! on the glass sends him, dances while nobody does and "dance" is ticked, and gets up by himself, from noise and the
-//! order alone. Or he tracks the dance as his run's judge played him (`robot_lab.ChunkShow`), the hand pulling as ever
-//! - and in the panel what his decisions cost on the device they run on. Or he plays free, from noise and no site, as
-//! the judge's G2 plays it ("new noise" draws another); or gets up from a limp fall, as the judge's get-up probe plays
-//! it - the fifteenth night's control (`geno_policy_control`) the other choice in these; and is pushed by a button -
+//! (`geno_policy_one`, `robot_dynaflow_trainer.Player`), and Geno DOES AS HE IS TOLD.
+//!
+//! ONE CHARACTER, ONE INPUT, AND WHO MOVES HIM (robotgpu_plan.md v10's 4.9). He is asked one thing whatever moves him
+//! (`CharacterInput`): to go where W A S D, a controller's left stick or a thumb on the glass sends him, and, while
+//! nobody sends him anywhere, to stand, dance or lie down as the panel says. The panel's "driven by" is who does it:
+//!
+//!     motion matching              the captures played after one another, no physics (`ChunkMode.matched`)
+//!     motion matching in physics   he goes ahead, and the policy makes the body follow him (`ChunkMode.follow`)
+//!     the policy                   no captures: from noise, told what he is asked and nothing else (`ChunkMode.steer`)
+//!
+//! What he is asked reaches a policy as it is, where it reads the input (v10's 4.5) - every action, and which way to
+//! face; the sixteenth night's reads orders (v9's 4.11), which say where to go, to stand or to dance.
+//!
+//! In physics he can be pulled, pushed and thrown to the floor, and he gets up and goes on.
+//!
+//! Under "more", the older ways. He tracks the dance as his run's judge played him (`robot_lab.ChunkShow`), the hand
+//! pulling as ever - and in the panel what his decisions cost on the device they run on. Or he plays free, from noise
+//! and no site, as the judge's G2 plays it ("new noise" draws another); or gets up from a limp fall, as the judge's
+//! get-up probe plays it - the fifteenth night's control (`geno_policy_control`) the other choice in these; and is
+//! pushed by a button -
 //! the trainer's push, 0.5 to 6 m/s along the floor, away from the camera or in a direction drawn at random - to watch
 //! him take it. Tracking, a fall ends nothing while "get up when down" is on (`lab.ChunkShow.Episodes.rises`): down, he
 //! plays free until he has been up a second, then his reference is placed on him and he dances on.
@@ -51,6 +66,9 @@ const lab = z.robot_lab;
 const dynaflow_trainer = z.robot_dynaflow_trainer;
 const dynaflow = z.robot_dynaflow;
 const dynaflow_learner = z.robot_dynaflow_learner;
+const character_input = z.character_input;
+const matched_character = z.matched_character;
+const robot_stream = z.robot_stream;
 const native_os = z.native_os;
 
 const Allocator = std.mem.Allocator;
@@ -83,12 +101,18 @@ const atan2Rad = zm.atan2Rad;
 const pi = zm.pi;
 const log10 = zm.log10;
 const normalize3 = zm.normalize3;
+const length3 = zm.length3;
+const CharacterInput = character_input.CharacterInput;
 const bufPrint = std.fmt.bufPrint;
 const lessThan = std.mem.lessThan;
 const sortSlice = std.mem.sort;
 const eql = std.mem.eql;
+const endsWith = std.mem.endsWith;
+const replaceScalar = std.mem.replaceScalar;
 const splitScalar = std.mem.splitScalar;
 const isAlphanumeric = std.ascii.isAlphanumeric;
+const basename = std.fs.path.basename;
+const dirname = std.fs.path.dirname;
 const Random = std.Random;
 
 const is_browser: bool = z.host.is_browser;
@@ -99,6 +123,21 @@ const dance_zclip = @import("assets").geno_dance.bytes();
 const geno_policy_control: []const u8 = @import("assets").geno_policy_control.bytes();
 /// The sixteenth night's policy, told what to do, as a page plays it (the asset table's `geno_policy_one`).
 const geno_policy_one: []const u8 = @import("assets").geno_policy_one.bytes();
+/// WHAT MOTION MATCHING PLAYS (`Matched`): four captures of LAFAN1, baked - a walk, a run, a visit to the floor and ten
+/// seconds of a dance - the first three whole, each number the capture's own.
+const motion_files = [_]matched_character.TakeFile{
+    .{ .take = .{ .name = "walk", .use = .travel }, .bytes = @import("assets").walk.bytes() },
+    .{ .take = .{ .name = "run", .use = .travel }, .bytes = @import("assets").run.bytes() },
+    .{
+        // He stands until frame 59, lies from 272, gets up from 545, and stands again at 779.
+        .take = .{
+            .name = "floor",
+            .use = .{ .floor = .{ .first = 59, .down = 272, .rise = 545, .last = 779 } },
+        },
+        .bytes = @import("assets").fall_and_get_up.bytes(),
+    },
+    .{ .take = .{ .name = "dance", .use = .dance }, .bytes = @import("assets").dance1_from_20s.bytes() },
+};
 /// THE KIT AT THE LAB's SIZES, native only (`build.zig`'s `configureGenoLab`, `src/gpu/zn_mlp_sizes_lab.zig`): a run's
 /// kept flow laid on the lab's own device to sample the shown character's get-ups (`LabGetUps`). A page has no run
 /// folders, so it has neither.
@@ -207,6 +246,9 @@ const Pick = struct {
     distance: f32,
 };
 
+/// The most bytes of a run folder's path the lab holds.
+const path_capacity: usize = 1200;
+
 /// The new training's form (`drawNewRunWindow`): the run's parameters as its `run.zon` will hold them, the name of
 /// its folder, and whether the form is open.
 const NewRunForm = struct {
@@ -225,19 +267,23 @@ const NewRunForm = struct {
     }
 };
 
-/// A trainer this lab started (`startRun`, `resumeRun`): its run's folder name and the program. The program's watcher
-/// thread keeps the program's address, so a started trainer never moves: `State.started` is a fixed array, and a slot
-/// is taken again only once its trainer has ended.
+/// A trainer this lab started (`startRun`, `resumeRun`): its run's folder and the program. The program's watcher thread
+/// keeps the program's address, so a started trainer never moves: `State.started` is a fixed array, and a slot is taken
+/// again only once its trainer has ended.
 const StartedTrainer = struct {
-    run_name: z.Str(name_capacity) = .{},
+    /// Its path (`pathIn`): runs of other folders may have the same name.
+    run_folder: z.Str(path_capacity) = .{},
     program: native_os.ChildProgram = .{},
     /// The program's state when the console was last told it (`watchStartedTrainers`): each change is told once.
     told_state: native_os.ChildState = .idle,
 
     /// How many trainers one lab starts and watches at once.
     const most: usize = 8;
-    /// The longest run name a slot holds, in bytes: the new-run form's longest (`NewRunForm.name_buffer`).
-    const name_capacity: usize = 64;
+
+    /// The run's name, its folder's own.
+    fn runName(started: *const StartedTrainer) []const u8 {
+        return basename(started.run_folder.slice());
+    }
 
     fn isRunning(started: *const StartedTrainer) bool {
         return started.program.currentState() == .running;
@@ -246,16 +292,23 @@ const StartedTrainer = struct {
 
 // ---- Run folders ----
 
-/// The folder the lab finds runs in: `runs`, beside its own executable, written into `buffer`.
+/// The folder the lab finds runs in: `runs`, beside its own executable, written into `buffer`. Its parts are parted by
+/// '/', as `pathIn` parts them, so that a folder has one path however the list came to it, and two paths compare.
 fn runsFolder(io: Io, buffer: []u8) ?[]const u8 {
     var executable_buffer: [1024]u8 = undefined;
     const executable_folder: []const u8 = native_os.executableFolder(io, &executable_buffer) orelse return null;
-    return bufPrint(buffer, "{s}/runs", .{executable_folder}) catch null;
+    const folder: []u8 = bufPrint(buffer, "{s}/runs", .{executable_folder}) catch return null;
+    if (builtin.os.tag == .windows) {
+        replaceScalar(u8, folder, '\\', '/');
+    }
+    return folder;
 }
 
 /// The path of `name` in `folder`, written into `buffer`.
 fn pathIn(folder: []const u8, name: []const u8, buffer: []u8) ?[]const u8 {
-    return bufPrint(buffer, "{s}/{s}", .{ folder, name }) catch null;
+    // A drive's own folder ends with one already.
+    const separator: []const u8 = if (endsWith(u8, folder, "/")) "" else "/";
+    return bufPrint(buffer, "{s}{s}{s}", .{ folder, separator, name }) catch null;
 }
 
 /// A RUN's FILE READ WHOLE: `name` in `run_folder` (`lab.RunFile`), at most `most_bytes` - null where the folder has
@@ -460,6 +513,8 @@ const RunWatch = struct {
     /// The run's parameters, read from its `run.zon` once: its learner names what a log line counts and its save
     /// interval (`GenoControls.save_minutes`) is what silence is judged by. Null when the file could not be read.
     parameters: ?lab.GenoRun = null,
+    /// The folder holds no `run.zon`: it is no run, and may hold some (`openFolder`).
+    is_folder: bool = false,
 
     fn deinit(watch: *RunWatch, gpa: Allocator) void {
         watch.curve.deinit(gpa);
@@ -479,8 +534,9 @@ const RunWatch = struct {
 /// Reads the run in `run_folder` again: its parameters once, its log's new lines into its curve - its steps counted
 /// as its learner counts them (`lab.GenoRun.logStepsPerSecond`: a SuperTrack log's are decisions) - the plot's points
 /// from the curve, its judgements, and its status. A folder whose `run.zon` cannot be read is read no further: without
-/// its learner its log has no unit. A file that cannot be read leaves what was read before. Memory: every file's text
-/// is read with `gpa` and freed before it returns; the curve's and the plot's points grow with `gpa`, as `watch`'s.
+/// its learner its log has no unit; and one that has none is not looked in again (`RunWatch.is_folder`). A file that
+/// cannot be read leaves what was read before. Memory: every file's text is read with `gpa` and freed before it
+/// returns; the curve's and the plot's points grow with `gpa`, as `watch`'s.
 fn readRunWatch(
     gpa: Allocator,
     io: Io,
@@ -489,8 +545,14 @@ fn readRunWatch(
     plot: CurvePlot,
     watch: *RunWatch,
 ) !void {
+    if (watch.is_folder) {
+        return;
+    }
     if (watch.parameters == null) {
-        watch.parameters = readRunParameters(gpa, io, run_folder) catch null;
+        watch.parameters = readRunParameters(gpa, io, run_folder) catch |err| none: {
+            watch.is_folder = err == error.NoRunFile;
+            break :none null;
+        };
     }
     const run: lab.GenoRun = watch.parameters orelse return;
     const most_bytes: usize = lab.RunFile.most_bytes;
@@ -525,15 +587,21 @@ fn readRunWatch(
 
 // ---- The night's DynaFlow+ policy, played ----
 
+/// WHO MOVES HIM (this file's head; the panel's "driven by"): MOTION MATCHING alone, drawn as it comes (`matched`), or
+/// ahead of the body, which the policy makes follow him (`follow`, `lab.ChunkShow.Episodes.follows`); or the policy on
+/// its own (`steer`). The others are older ways, the panel's "more".
+///
 /// WHAT THE DYNAFLOW+ SHOW PLAYS (robotgpu_plan.md 4.9, PH3): the dance tracked, every site given at the judge's
 /// t0 and steps (`Player.trackingSettings`); or free, from noise with no site given, in the judge's generation's
 /// steps (`Player.generationSettings`, G2's own).
 ///
-/// Or he OBEYS (`steer`; robotgpu_plan.md v9's 4.11): from noise on his user's order alone (`lab.ChunkShow.Wish`) -
-/// where the keys, a controller's left stick or a thumb on the glass send him (`askedVelocity`), dancing while nobody
-/// sends him anywhere and the box is ticked - whatever happens to him: shoved, he goes on; down, he gets up first. For
-/// a policy that reads orders.
+/// Or he OBEYS (`steer`): from noise on what his user asks alone (`lab.ChunkShow.Wish`) - where the keys, a
+/// controller's left stick or a thumb on the glass send him (`askedVelocity`), and what he does while nobody sends him
+/// anywhere - whatever happens to him: shoved, he goes on; down unasked, he gets up. For a policy that reads the input
+/// (robotgpu_plan.md v10's 4.5) or orders (v9's 4.11).
 const ChunkMode = enum {
+    matched,
+    follow,
     steer,
     track,
     free,
@@ -541,12 +609,176 @@ const ChunkMode = enum {
 
     fn label(mode: ChunkMode) []const u8 {
         return switch (mode) {
-            .steer => "doing as he is told",
+            .matched => "motion matching",
+            .follow => "motion matching in physics",
+            .steer => "the policy",
             .track => "tracking the dance",
             .free => "free, from noise",
             .get_up => "up from a limp fall",
         };
     }
+
+    /// Whether he does as his user asks (`CharacterInput`).
+    fn isAsked(mode: ChunkMode) bool {
+        return switch (mode) {
+            .matched, .follow, .steer => true,
+            .track, .free, .get_up => false,
+        };
+    }
+
+    /// Whether motion matching plays in it (`Matched`), its captures read first.
+    fn playsMotions(mode: ChunkMode) bool {
+        return mode == .matched or mode == .follow;
+    }
+};
+
+/// The ways of the panel's "driven by", in its order.
+const drivers = [_]ChunkMode{ .matched, .follow, .steer };
+
+/// WHAT HE MAY BE ASKED WHILE NOBODY SENDS HIM ANYWHERE, in the panel's order, where whoever moves him can do it
+/// (`canBeAsked`).
+const idle_actions = [_]CharacterInput.Action{ .move, .dance, .lie_on_back, .lie_on_front, .lie_on_side };
+
+/// What the panel calls each.
+fn idleLabel(action: CharacterInput.Action) []const u8 {
+    return switch (action) {
+        .move => "stand",
+        .dance => "dance",
+        .lie_on_back => "lie on his back",
+        .lie_on_front => "lie on his front",
+        .lie_on_side => "lie on his side",
+    };
+}
+
+/// THE MOTION MATCHING CHARACTER (`robot_stream.Character`) and the captures he plays, on Geno: alone, drawn between
+/// his last two frames, or ahead of the body that follows him (`leader`). He steps one frame a physics step.
+///
+/// Memory: the lab's `gpa`; on the heap, since the character reads the captures where they are.
+const Matched = struct {
+    gpa: Allocator,
+    motions: robot_stream.GenoMotions,
+    character: robot_stream.Character,
+    /// What he is asked at his next frames.
+    input: CharacterInput = .{},
+    /// Alone: the pose a frame ago and now, and the time past the newer one's (`stepForFrame`).
+    before: []f32,
+    now: []f32,
+    owed_seconds: f32 = 0,
+
+    /// The most time one drawn frame makes up for: a device slower than that shows him slower, not in jumps.
+    const most_owed_seconds: f32 = 4 * robot_stream.frame_seconds;
+
+    /// The captures read, and he stands at the origin.
+    fn read(gpa: Allocator, imported: *const rmj.Imported) !*Matched {
+        const matched: *Matched = try gpa.create(Matched);
+        errdefer gpa.destroy(matched);
+        const coordinate_count: usize = imported.model.coordinate_count;
+        const before: []f32 = try gpa.alloc(f32, coordinate_count);
+        errdefer gpa.free(before);
+        const now: []f32 = try gpa.alloc(f32, coordinate_count);
+        errdefer gpa.free(now);
+        var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
+        defer bind.deinit(gpa);
+        matched.* = .{
+            .gpa = gpa,
+            .motions = try robot_stream.GenoMotions.init(gpa, imported, bind, &motion_files),
+            .character = undefined,
+            .before = before,
+            .now = now,
+        };
+        errdefer matched.motions.deinit();
+        matched.character = try robot_stream.Character.init(gpa, &matched.motions);
+        matched.takePose();
+        return matched;
+    }
+
+    fn deinit(matched: *Matched) void {
+        const gpa: Allocator = matched.gpa;
+        matched.character.deinit();
+        matched.motions.deinit();
+        gpa.free(matched.now);
+        gpa.free(matched.before);
+        gpa.destroy(matched);
+    }
+
+    /// He stands at the origin again, asked nothing.
+    fn standAgain(matched: *Matched) !void {
+        const standing: robot_stream.Character = try .init(matched.gpa, &matched.motions);
+        matched.character.deinit();
+        matched.character = standing;
+        matched.input = .{};
+        matched.owed_seconds = 0;
+        matched.takePose();
+    }
+
+    /// Both poses the character's newest.
+    fn takePose(matched: *Matched) void {
+        matched.character.poseInto(matched.now);
+        @memcpy(matched.before, matched.now);
+    }
+
+    /// ALONE: his frames for `dt` more seconds, at real time whatever the frame rate.
+    fn stepForFrame(matched: *Matched, dt: f32) void {
+        matched.owed_seconds = @min(matched.owed_seconds + dt, most_owed_seconds);
+        while (matched.owed_seconds >= robot_stream.frame_seconds) {
+            matched.owed_seconds -= robot_stream.frame_seconds;
+            @memcpy(matched.before, matched.now);
+            matched.character.step(matched.input);
+            matched.character.poseInto(matched.now);
+        }
+    }
+
+    /// Alone: his pose between his last two frames, as his clock stands.
+    fn drawnPoseInto(
+        matched: *const Matched,
+        model: *const rbt.Model,
+        out_coordinates: []f32,
+    ) void {
+        const share: f32 = matched.owed_seconds / robot_stream.frame_seconds;
+        rbt.interpolatePose(model, matched.before, matched.now, share, out_coordinates);
+    }
+
+    /// Whether his captures hold what `action` asks: a lie, only on a side that one of them goes down on.
+    fn plays(matched: *const Matched, action: CharacterInput.Action) bool {
+        const side: matched_character.Side = matched_character.Side.asked(action) orelse return true;
+        for (matched.motions.motions.ways_down.items) |way| {
+            if (way.side == side) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Himself, for the body that follows him.
+    fn leader(matched: *Matched) lab.ChunkShow.Leader {
+        return .{ .context = matched, .step = leadStep, .pull = leadPull };
+    }
+
+    fn leadStep(context: *anyopaque, out_coordinates: []f32) CharacterInput {
+        const matched: *Matched = @ptrCast(@alignCast(context));
+        matched.character.step(matched.input);
+        matched.character.poseInto(out_coordinates);
+        return matched.input;
+    }
+
+    fn leadPull(
+        context: *anyopaque,
+        body_root: rbt.Pose,
+        frames_ago: u32,
+        share: f32,
+    ) void {
+        const matched: *Matched = @ptrCast(@alignCast(context));
+        matched.character.pullTowards(body_root, frames_ago, share);
+    }
+};
+
+/// A way chosen whose captures are not read yet: said on the panel for a frame or two, then read (`startPendingMode`).
+const PendingMode = struct {
+    mode: ChunkMode,
+    frames_said: u32 = 0,
+
+    /// How many frames say so before the app stops to read: the first may not have reached the screen.
+    const frames_to_say: u32 = 2;
 };
 
 /// HOW FAST HE IS SENT, in m/s: by a key, at a walk, or with Shift at a run - a stick or a thumb pushed all the way.
@@ -561,24 +793,21 @@ const Thumb = struct {
     const reach_share: f32 = 0.16;
 };
 
-/// WHICH OF THE NIGHTS' POLICIES PLAYS (robotgpu_plan.md 4.9's P2), each from its player's file in the asset table: the
-/// one policy (the sixteenth night's, 4.11), which does as it is told; or the fifteenth night's control (N15-1), which
-/// tracks the dance and plays free, and was never told or shoved in training.
+/// WHICH OF THE NIGHTS' POLICIES PLAYS (robotgpu_plan.md 4.9's P2), the first two from their players' files in the
+/// asset table: the one policy (the sixteenth night's, 4.11), which does as it is told; the fifteenth night's control
+/// (N15-1), which tracks the dance and plays free, and was never told or shoved in training; or, in the native lab, the
+/// policy of a run of the list (`steerRunPolicy`).
 const PolicyChoice = enum {
     one,
     control,
+    run,
 
-    fn label(choice: PolicyChoice) []const u8 {
-        return switch (choice) {
-            .one => "N16",
-            .control => "N15-1",
-        };
-    }
-
-    fn fileBytes(choice: PolicyChoice) []const u8 {
+    /// Its file in the asset table; null for a run's, which a folder holds.
+    fn fileBytes(choice: PolicyChoice) ?[]const u8 {
         return switch (choice) {
             .one => geno_policy_one,
             .control => geno_policy_control,
+            .run => null,
         };
     }
 };
@@ -1331,23 +1560,35 @@ const State = struct {
     getups_absent: z.Str(160),
     /// Whether a lie down and still is given a get-up (`LabGetUps.update`).
     gives_getups: bool,
-    /// THE NIGHT's DYNAFLOW+ POLICIES PLAYED (this file's head): their players, read from the page's own files, the one
-    /// playing (`PolicyChoice`), and a show of it - the character shown while no run is (always, on a page) - in
-    /// `chunk_arena`, on the heap so that the arena stays where its allocator points; null where it could not start,
-    /// the status saying why.
-    players: EnumArray(PolicyChoice, dynaflow_trainer.Player),
+    /// THE NIGHTS' DYNAFLOW+ POLICIES PLAYED (this file's head): their players, read from the page's own files - a
+    /// run's from its folder, null until one is chosen - the one playing (`PolicyChoice`), and a show of it - the
+    /// character shown while no older run is (always, on a page) - in `chunk_arena`, on the heap so that the arena
+    /// stays where its allocator points; null where it could not start, the status saying why.
+    players: EnumArray(PolicyChoice, ?dynaflow_trainer.Player),
     policy: PolicyChoice,
+    /// The folder of the run whose policy `PolicyChoice.run` is (`pathIn`), and the round it was saved at.
+    run_policy_folder: z.Str(path_capacity),
+    run_policy_round: u64,
     chunk_arena: *ArenaAllocator,
     chunk_show: ?lab.ChunkShow,
     chunk_timing: ChunkTiming,
     /// What the show plays (`ChunkMode`), and the seed its noises are drawn from - another one each "new noise".
     chunk_mode: ChunkMode,
     chunk_seed: u32,
-    /// WHILE HE OBEYS (`ChunkMode.steer`): whether he dances while nobody sends him anywhere; the thumb that sends him,
-    /// while one is down (`Thumb`); how much of the noise he moves from - less is steadier, more is freer - and how
-    /// many looks he takes before he plays: one, as he rehearsed, is the steadiest.
-    dances: bool,
+    /// Motion matching and its captures (`Matched`), read the first time a way that plays them is chosen, and that way
+    /// while it waits for them.
+    matched: ?*Matched,
+    pending_mode: ?PendingMode,
+    /// WHILE HE DOES AS ASKED (`ChunkMode.isAsked`): what while nobody sends him anywhere, one of `idle_actions`;
+    /// whether he faces the camera's way as he goes, whichever way that is; and the thumb that sends him, while one is
+    /// down (`Thumb`).
+    idle_action: CharacterInput.Action,
+    faces_away: bool,
     thumb: ?Thumb,
+    /// Whether the panel shows what is seldom touched ("more").
+    shows_more: bool,
+    /// THE POLICY ON ITS OWN (`ChunkMode.steer`): how much of the noise he moves from - less is steadier, more is freer
+    /// - and how many looks he takes before he plays: one, as he rehearsed, is the steadiest.
     noise_share: f32,
     looks: u32,
     /// Whether tracking gets up after a fall (`lab.ChunkShow.Episodes.rises`) rather than ending its episode there.
@@ -1363,6 +1604,16 @@ const State = struct {
 
 fn runsFolderOf(s: *const State) []const u8 {
     return s.runs_folder_buffer[0..s.runs_folder_length];
+}
+
+/// The run of the list that is shown, or whose policy moves him; null where there is none.
+fn chosenRun(s: *const State) ?usize {
+    if (s.shown) |*shown| {
+        return runIndexNamed(s.runs, shown.name());
+    }
+    const run_folder: []const u8 = s.run_policy_folder.slice();
+    const is_listed: bool = s.policy == .run and eql(u8, dirname(run_folder) orelse "", runsFolderOf(s));
+    return if (is_listed) runIndexNamed(s.runs, basename(run_folder)) else null;
 }
 
 /// Says what the lab just did, or why it could not: on the panel's status line, and as a line on the console the
@@ -1394,8 +1645,8 @@ fn readRuns(s: *State, io: Io) void {
     s.since_runs_read_seconds = 0;
 }
 
-/// The run folders listed again from the runs folder; the shown run found again in the new list, by name - or no
-/// run selected, when its folder has gone.
+/// The run folders listed again from the runs folder; the run shown, or whose policy is steered, found again in the new
+/// list, by name - or no run selected, when its folder has gone.
 fn refreshRuns(s: *State, io: Io) void {
     for (s.watches) |*watch| {
         watch.deinit(s.gpa);
@@ -1414,160 +1665,7 @@ fn refreshRuns(s: *State, io: Io) void {
         watch.* = .{};
     }
     readRuns(s, io);
-    const shown: *const ShownRun = if (s.shown) |*loaded| loaded else {
-        s.selected_run = null;
-        return;
-    };
-    s.selected_run = runIndexNamed(s.runs, shown.name());
-}
-
-/// The training minutes the run at `index` had saved at, as its status last said, when `policy_name` is its newest
-/// policy - which the trainer writes before its status (`geno_trainer`'s saves) - and null for a checkpoint.
-fn newestPolicyMinutes(s: *const State, index: usize, policy_name: []const u8) ?f32 {
-    const is_newest: bool = eql(u8, policy_name, lab.RunFile.policy_name);
-    if (!is_newest) {
-        return null;
-    }
-    const status: lab.RunStatus = s.watches[index].status orelse return null;
-    return status.training_minutes;
-}
-
-/// Reads the shown run's newest policy again and puts it in place of the one shown: the character goes on, now
-/// acting by the newer policy (the show takes its policy at every step).
-fn reloadShownRun(s: *State, io: Io) void {
-    const shown: *ShownRun = if (s.shown) |*loaded| loaded else return;
-    var path_buffer: [1200]u8 = undefined;
-    const name: []const u8 = shown.name();
-    const run_folder: []const u8 = pathIn(runsFolderOf(s), name, &path_buffer) orelse return;
-    const newest_name: []const u8 = lab.RunFile.policy_name;
-    const newer_policy: lab.GenoPolicy = readPolicy(s.gpa, io, run_folder, newest_name) catch |err| {
-        tell(s, .warn, "{s}: cannot reload: {s}", .{ name, @errorName(err) });
-        return;
-    };
-    shown.policy.deinit(s.gpa);
-    shown.policy = newer_policy;
-    shown.policy_name_length = newest_name.len;
-    @memcpy(shown.policy_name_buffer[0..newest_name.len], newest_name);
-    if (s.selected_run) |index| {
-        shown.policy_minutes = newestPolicyMinutes(s, index, newest_name);
-    }
-    tell(s, .info, "reloaded {s}: its newest policy, at {d:.1} minutes", .{ name, shown.policy_minutes orelse 0 });
-}
-
-/// THE NEWEST POLICY FOLLOWED (`State.follows_newest_policy`), each time the runs are read: when the shown run's
-/// status says other minutes than those the shown policy was saved at - a newer save, or a run started over from
-/// nothing - its newest policy takes the shown one's place (`reloadShownRun`) and the character goes on. A status
-/// rewritten without a policy (a run the watchdog stopped) costs one reading of the same file. The status's minutes
-/// are taken before the reading, so a file that cannot be read is tried again at the next save, not at every read
-/// of the runs. A checkpoint picked on the curves stays: it was asked for.
-fn followNewestPolicy(s: *State, io: Io) void {
-    if (!s.follows_newest_policy) {
-        return;
-    }
-    const shown: *ShownRun = if (s.shown) |*loaded| loaded else return;
-    const index: usize = s.selected_run orelse return;
-    const is_newest: bool = eql(u8, shown.policyName(), lab.RunFile.policy_name);
-    if (!is_newest) {
-        return;
-    }
-    const status: lab.RunStatus = s.watches[index].status orelse return;
-    const saved_since: bool = if (shown.policy_minutes) |minutes| status.training_minutes != minutes else true;
-    if (!saved_since) {
-        return;
-    }
-    shown.policy_minutes = status.training_minutes;
-    reloadShownRun(s, io);
-}
-
-/// THE SHOWN RUN's GET-UPS (`LabGetUps`): those of the run named `name` kept as they are - its flow read once, however
-/// many of its policies are shown - and any other run's closed and this one's opened from `run_folder`: a run whose
-/// reference is a kinematic flow and that keeps it (`lab.RunFile.kept_flow`). A run without them shows its policy all
-/// the same, `State.getups_absent` saying why it has none. Called before the run's show starts, which takes the slot.
-fn openRunGetUps(s: *State, io: Io, name: []const u8, run_folder: []const u8) void {
-    if (s.getups) |getups| {
-        if (eql(u8, getups.runName(), name)) {
-            return;
-        }
-        getups.close(s.gpa);
-        s.getups = null;
-    }
-    const parameters: lab.GenoRun = readRunParameters(s.gpa, io, run_folder) catch |err| {
-        s.getups_absent = .print("no get-ups: the run's parameters: {s}", .{@errorName(err)});
-        return;
-    };
-    const reference: lab.ReferenceMotion = parameters.task.reference;
-    if (reference.source != .kinematic_flow) {
-        s.getups_absent = .print("no get-ups: the run's reference is no kinematic flow", .{});
-        return;
-    }
-    const flow: lab.FlowReference = reference.flow;
-    const opened: anyerror!*LabGetUps = LabGetUps.open(s.gpa, io, s.device, s.queue, &s.imported, run_folder, flow);
-    const getups: *LabGetUps = opened catch |err| {
-        s.getups_absent = switch (err) {
-            error.NoKeptFlow => .print("no get-ups: no kept flow - geno_trainer --keep-flow <its folder>", .{}),
-            error.NoFlowFile => .print("no get-ups: the run has no flow.znet", .{}),
-            else => .print("no get-ups: the kept flow: {s}", .{@errorName(err)}),
-        };
-        return;
-    };
-    s.getups = getups;
-    s.getups_absent = .print("", .{});
-}
-
-/// Takes the shown run away: he who is steered is back (`State.chunk_show`), as he was when the run came. Nothing
-/// where no run is shown. The run's get-ups stay open, for the next time it is shown (`openRunGetUps`).
-fn closeShownRun(s: *State) void {
-    const shown: *ShownRun = if (s.shown) |*loaded| loaded else return;
-    unloadRun(s.gpa, shown);
-    s.shown = null;
-    s.selected_run = null;
-    // The hand held a body of the run's.
-    s.hold = null;
-}
-
-/// Shows the run at `index` of the list with the policy file `policy_name`, in place of the one shown.
-fn showRunWith(
-    s: *State,
-    io: Io,
-    index: usize,
-    policy_name: []const u8,
-) void {
-    closeShownRun(s);
-    s.hold = null;
-    s.selected_run = index;
-    var path_buffer: [1200]u8 = undefined;
-    const name: []const u8 = s.runs[index].name;
-    const run_folder: []const u8 = pathIn(runsFolderOf(s), name, &path_buffer) orelse return;
-    // The run's get-ups, opened with it or kept from its show before (native), and their slot given to the show.
-    var getup_slot: ?*const dance.Clip = null;
-    if (comptime !is_browser) {
-        openRunGetUps(s, io, name, run_folder);
-        if (s.getups) |getups| {
-            getup_slot = &getups.slot;
-        }
-    }
-    const loaded: anyerror!ShownRun = loadRun(s.gpa, io, &s.imported, &s.clip, getup_slot, run_folder, policy_name);
-    const shown: ShownRun = loaded catch |err| {
-        if (err == error.NoPolicyFile) {
-            tell(s, .warn, "{s}: no policy file - a run from before them, or one not saved yet", .{name});
-        } else {
-            tell(s, .warn, "{s}: cannot show it: {s}", .{ name, @errorName(err) });
-        }
-        return;
-    };
-    s.shown = shown;
-    s.shown.?.policy_minutes = newestPolicyMinutes(s, index, policy_name);
-    if (comptime !is_browser) {
-        if (s.getups) |getups| {
-            getups.beginShow();
-        }
-    }
-    tell(s, .info, "showing {s}: {s}", .{ name, policy_name });
-}
-
-/// Shows the run at `index` of the list with its newest policy, in place of the one shown.
-fn showRun(s: *State, io: Io, index: usize) void {
-    showRunWith(s, io, index, lab.RunFile.policy_name);
+    s.selected_run = chosenRun(s);
 }
 
 // ---- Starting and stopping runs ----
@@ -1614,10 +1712,10 @@ fn freeStartedSlot(started: []StartedTrainer) ?*StartedTrainer {
     return null;
 }
 
-/// Whether a trainer this lab started still runs on the run named `name`.
-fn isTrainerRunningOn(started: []const StartedTrainer, name: []const u8) bool {
+/// Whether a trainer this lab started still runs on the run in `run_folder`.
+fn isTrainerRunningOn(started: []const StartedTrainer, run_folder: []const u8) bool {
     for (started) |*slot| {
-        const is_on_this_run: bool = eql(u8, slot.run_name.slice(), name);
+        const is_on_this_run: bool = eql(u8, slot.run_folder.slice(), run_folder);
         if (is_on_this_run and slot.isRunning()) {
             return true;
         }
@@ -1652,20 +1750,15 @@ fn trainerLaunch(s: *State, io: Io, path_buffer: []u8) ?TrainerLaunch {
     return launch;
 }
 
-/// Starts the trainer on the run named `name`, in `folder`, watched in the launch's slot: `--run=<folder>`, as the
-/// trainer takes its run (`tools/geno_trainer.zig`).
-fn startTrainer(
-    io: Io,
-    launch: TrainerLaunch,
-    name: []const u8,
-    folder: []const u8,
-) void {
+/// Starts the trainer on the run in `folder`, watched in the launch's slot: `--run=<folder>`, as the trainer takes its
+/// run (`tools/geno_trainer.zig`).
+fn startTrainer(io: Io, launch: TrainerLaunch, folder: []const u8) void {
     var run_argument_buffer: [1300]u8 = undefined;
     const run_argument: []const u8 = bufPrint(&run_argument_buffer, "--run={s}", .{folder}) catch return;
     const argv: [2][]const u8 = .{ launch.trainer_path, run_argument };
-    log.info("{s}: starting {s} {s}", .{ name, launch.trainer_path, run_argument });
-    launch.slot.run_name = .print("{s}", .{name});
+    launch.slot.run_folder = .print("{s}", .{folder});
     launch.slot.told_state = .idle;
+    log.info("{s}: starting {s} {s}", .{ launch.slot.runName(), launch.trainer_path, run_argument });
     launch.slot.program.start(io, &argv);
 }
 
@@ -1704,26 +1797,26 @@ fn startRun(s: *State, io: Io) void {
     };
     log.info("{s}: wrote {s}:\n{s}", .{ name, run_file_path, text.written() });
 
-    startTrainer(io, launch, name, folder);
+    startTrainer(io, launch, folder);
     s.new_run.is_open = false;
     // The new folder joins the list at once; its line fills in once the trainer writes its first status.
     refreshRuns(s, io);
 }
 
-/// Whether the run named `name`, watched in `watch`, can have its trainer started again: its status says it ended -
+/// Whether the run in `run_folder`, watched in `watch`, can have its trainer started again: its status says it ended -
 /// stopped, or finished - or says it trains from a trainer gone silent (`RunWatch.isSilent`, taken to have died), and
 /// no trainer this lab started runs on it, which covers the seconds before a resumed trainer writes its first status.
 /// A run with no status yet is never resumable: its trainer may still be starting.
 fn isRunResumable(
     watch: *const RunWatch,
     started: []const StartedTrainer,
-    name: []const u8,
+    run_folder: []const u8,
     now_seconds: i64,
 ) bool {
     const status: lab.RunStatus = watch.status orelse return false;
     const has_ended: bool = status.state == .stopped or status.state == .finished;
     const has_ended_or_gone_silent: bool = has_ended or watch.isSilent(now_seconds);
-    return has_ended_or_gone_silent and !isTrainerRunningOn(started, name);
+    return has_ended_or_gone_silent and !isTrainerRunningOn(started, run_folder);
 }
 
 /// Starts the trainer again on the run named `name` (`isRunResumable`), on its folder as it stands: the trainer
@@ -1731,18 +1824,11 @@ fn isRunResumable(
 /// lab leaves alone, so a limit raised there by hand holds. Weights that no longer fit the run are the trainer's to
 /// refuse, and it then leaves the folder untouched.
 fn resumeRun(s: *State, io: Io, name: []const u8) void {
-    // A slot must hold the whole name, or `isTrainerRunningOn` cannot match it and the run would offer "resume" again
-    // while its trainer runs. The form's names always fit; a folder made by hand may not.
-    const is_name_held: bool = name.len <= StartedTrainer.name_capacity;
-    if (!is_name_held) {
-        tell(s, .warn, "{s}: not resumed - its name is over {d} bytes", .{ name, StartedTrainer.name_capacity });
-        return;
-    }
     var trainer_path_buffer: [1200]u8 = undefined;
     const launch: TrainerLaunch = trainerLaunch(s, io, &trainer_path_buffer) orelse return;
     var folder_buffer: [1200]u8 = undefined;
     const folder: []const u8 = pathIn(runsFolderOf(s), name, &folder_buffer) orelse return;
-    startTrainer(io, launch, name, folder);
+    startTrainer(io, launch, folder);
     tell(s, .info, "{s}: resuming - its trainer carries on from its weights", .{name});
 }
 
@@ -1781,7 +1867,7 @@ fn watchStartedTrainers(s: *State) void {
             continue;
         }
         started.told_state = state;
-        const name: []const u8 = started.run_name.slice();
+        const name: []const u8 = started.runName();
         const exit_code: u32 = started.program.exit_code;
         switch (state) {
             .idle => {},
@@ -1876,12 +1962,56 @@ fn drawNewRunWindow(s: *State, u: ui.Ui, io: Io) void {
     }
 }
 
+// ---- The character steered ----
+
+/// The player of the policy that plays (`State.policy`).
+fn playerOf(s: *const State) *const dynaflow_trainer.Player {
+    return if (s.players.getPtrConst(s.policy).*) |*player| player else unreachable;
+}
+
+/// What the panel calls the policy that plays.
+fn policyLabel(s: *const State) []const u8 {
+    return switch (s.policy) {
+        .one => "N16",
+        .control => "N15-1",
+        .run => basename(s.run_policy_folder.slice()),
+    };
+}
+
+/// Whether `player`'s policy hears what he is asked at all: the fifteenth night's control does not.
+fn hearsWhatIsAsked(player: *const dynaflow_trainer.Player) bool {
+    return player.readsInput() or player.readsOrders();
+}
+
+/// The policy that does as he is asked: the run's that is playing, where it hears it; else the page's own.
+fn askedPolicy(s: *const State) PolicyChoice {
+    const plays_run: bool = s.policy == .run and hearsWhatIsAsked(playerOf(s));
+    return if (plays_run) .run else .one;
+}
+
+/// Whether whoever moves him takes all of what he is asked - lying down, which way to face: motion matching, or a
+/// policy that reads the input.
+fn takesWholeInput(s: *const State) bool {
+    return s.chunk_mode.playsMotions() or playerOf(s).readsInput();
+}
+
+/// Whether whoever moves him can do `action`: motion matching lies only as its captures do (`Matched.plays`), and a
+/// policy that reads orders does not lie down.
+fn canBeAsked(s: *const State, action: CharacterInput.Action) bool {
+    if (s.chunk_mode.playsMotions()) {
+        const matched: *const Matched = s.matched orelse return !action.isLie();
+        return matched.plays(action);
+    }
+    return takesWholeInput(s) or !action.isLie();
+}
+
 /// How the show's actor plays its mode (`ChunkMode`), from the show's seed.
 fn chunkSettings(s: *const State) dynaflow_learner.ActorSettings {
-    const player: *const dynaflow_trainer.Player = s.players.getPtrConst(s.policy);
+    const player: *const dynaflow_trainer.Player = playerOf(s);
     var settings: dynaflow_learner.ActorSettings = switch (s.chunk_mode) {
-        // Obeying, the show itself makes them its own (`lab.ChunkShow.obey`): from noise, on the user's order.
-        .steer, .track => player.trackingSettings(),
+        // Obeying, the show itself makes them its own (`lab.ChunkShow.obey`): from noise, on what its user asks.
+        // Alone, motion matching asks no policy.
+        .matched, .follow, .steer, .track => player.trackingSettings(),
         .free, .get_up => player.generationSettings(dynaflow.no_site),
     };
     settings.seed = s.chunk_seed;
@@ -1912,29 +2042,47 @@ fn limpFallStart(
     return start;
 }
 
-/// THE DYNAFLOW+ SHOW BEGUN AGAIN (`lab.ChunkShow`): one Geno with the chosen policy's player, playing as the
-/// player's run's judge plays the show's mode (`ChunkMode`) - from the dance's first frame, or from a limp fall's rest
-/// (`limpFallStart`) - its noises drawn from the show's seed; the old show ended and its arena emptied first.
-fn startChunkShow(s: *State) !void {
+/// The DynaFlow+ show ended, if one plays, and its arena emptied: what it borrows - its player - may go.
+fn endChunkShow(s: *State) void {
     if (s.chunk_show) |*show| {
         show.end();
         s.chunk_show = null;
     }
     _ = s.chunk_arena.reset(.free_all);
+}
+
+/// THE DYNAFLOW+ SHOW BEGUN AGAIN (`lab.ChunkShow`): one Geno with the chosen policy's player, playing as the
+/// player's run's judge plays the show's mode (`ChunkMode`) - from the dance's first frame, or from a limp fall's rest
+/// (`limpFallStart`) - its noises drawn from the show's seed; the old show ended and its arena emptied first. Where
+/// motion matching plays (`ChunkMode.playsMotions`), he stands at the origin again: alone, with no show, or followed.
+fn startChunkShow(s: *State) !void {
+    endChunkShow(s);
     const arena: Allocator = s.chunk_arena.allocator();
-    const player: *const dynaflow_trainer.Player = s.players.getPtrConst(s.policy);
+    const player: *const dynaflow_trainer.Player = playerOf(s);
     const base: track.Fleet.Options = .{ .envs = 1, .task = geno.tracking_task, .body_names = s.imported.names };
+    if (s.chunk_mode.playsMotions()) {
+        const matched: *Matched = s.matched orelse return error.MotionsNotRead;
+        try matched.standAgain();
+        if (s.chunk_mode == .follow) {
+            const model: *rbt.Model = &s.imported.model;
+            s.chunk_show = try .startFollowing(arena, model, matched.leader(), player, base, chunkSettings(s));
+        }
+        s.chunk_timing = .{};
+        return;
+    }
     const tracking_episodes: lab.ChunkShow.Episodes = if (s.rises_when_down) .rises else .judged;
     const tracked_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = tracking_episodes };
     const free_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = .judged };
     const obeying: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = .ordered };
     const started: ShowStart = switch (s.chunk_mode) {
+        // Motion matching's have started above.
+        .matched, .follow => unreachable,
         .steer => obeying,
         .track => tracked_dance,
         .free => free_dance,
         .get_up => try limpFallStart(s, arena, player, base),
     };
-    const show: lab.ChunkShow = try .start(
+    var show: lab.ChunkShow = try .start(
         arena,
         &s.imported.model,
         started.clip,
@@ -1944,6 +2092,11 @@ fn startChunkShow(s: *State) !void {
         chunkSettings(s),
         started.episodes,
     );
+    const is_told_the_dance: bool = s.chunk_mode == .track and player.readsInput();
+    if (is_told_the_dance) {
+        errdefer show.end();
+        try show.tellClipInputs(arena, started.clip, .dance);
+    }
     s.chunk_show = show;
     s.chunk_timing = .{};
 }
@@ -1956,8 +2109,15 @@ fn restartChunkShow(
     policy: PolicyChoice,
     new_noise: bool,
 ) void {
+    const must_read_first: bool = mode.playsMotions() and s.matched == null;
+    if (must_read_first) {
+        s.pending_mode = .{ .mode = mode };
+        return;
+    }
+    s.pending_mode = null;
     s.chunk_mode = mode;
     s.policy = policy;
+    s.selected_run = chosenRun(s);
     if (new_noise) {
         s.chunk_seed +%= 1;
     }
@@ -1966,15 +2126,43 @@ fn restartChunkShow(
     };
 }
 
-/// THE CHARACTER AS DRAWN: a run's as its fleet holds him (native), else the DynaFlow+ show's between its last two
-/// decisions, posed now (`State.drawn`) - null where neither is shown.
+/// The way that waits for its captures (`State.pending_mode`): once the panel has said so, they are read and it starts.
+fn startPendingMode(s: *State) void {
+    const pending: *PendingMode = if (s.pending_mode) |*waiting| waiting else return;
+    const is_said: bool = pending.frames_said >= PendingMode.frames_to_say;
+    if (!is_said) {
+        pending.frames_said += 1;
+        return;
+    }
+    const mode: ChunkMode = pending.mode;
+    s.pending_mode = null;
+    s.matched = Matched.read(s.gpa, &s.imported) catch |err| {
+        s.status = .print("his motions could not be read: {s}", .{@errorName(err)});
+        return;
+    };
+    restartChunkShow(s, mode, askedPolicy(s), false);
+}
+
+/// Motion matching, where it plays alone and is shown.
+fn matchedAlone(s: *State) ?*Matched {
+    const is_shown: bool = s.shown == null and s.chunk_mode == .matched;
+    return if (is_shown) s.matched else null;
+}
+
+/// THE CHARACTER AS DRAWN: a run's as its fleet holds him (native), else motion matching's between its last two frames,
+/// else the DynaFlow+ show's between its last two decisions, posed now (`State.drawn`) - null where none is shown.
 fn drawnCharacter(s: *State) ?*const rbt.Data {
     if (s.shown) |*shown| {
         return &shown.show.fleet.data[0];
     }
-    const show: *const lab.ChunkShow = if (s.chunk_show) |*started| started else return null;
     const character: usize = 0;
-    show.drawnPoseInto(character, s.drawn.joint_positions);
+    if (matchedAlone(s)) |matched| {
+        matched.drawnPoseInto(&s.imported.model, s.drawn.joint_positions);
+    } else if (s.chunk_show) |*show| {
+        show.drawnPoseInto(character, s.drawn.joint_positions);
+    } else {
+        return null;
+    }
     s.drawn.stage = .stale;
     rbt.kinematics(&s.imported.model, &s.drawn);
     return &s.drawn;
@@ -2003,6 +2191,248 @@ fn pushShownCharacter(s: *State, camera: Camera3D) void {
     const character: usize = 0;
     fleet.push(character, s.push_speed, direction);
 }
+
+// ---- A run shown, or its policy steered ----
+
+/// The training minutes the run at `index` had saved at, as its status last said, when `policy_name` is its newest
+/// policy - which the trainer writes before its status (`geno_trainer`'s saves) - and null for a checkpoint.
+fn newestPolicyMinutes(s: *const State, index: usize, policy_name: []const u8) ?f32 {
+    const is_newest: bool = eql(u8, policy_name, lab.RunFile.policy_name);
+    if (!is_newest) {
+        return null;
+    }
+    const status: lab.RunStatus = s.watches[index].status orelse return null;
+    return status.training_minutes;
+}
+
+/// THE SHOWN RUN's GET-UPS (`LabGetUps`): those of the run named `name` kept as they are - its flow read once, however
+/// many of its policies are shown - and any other run's closed and this one's opened from `run_folder`: a run whose
+/// reference is a kinematic flow and that keeps it (`lab.RunFile.kept_flow`). A run without them shows its policy all
+/// the same, `State.getups_absent` saying why it has none. Called before the run's show starts, which takes the slot.
+fn openRunGetUps(s: *State, io: Io, name: []const u8, run_folder: []const u8) void {
+    if (s.getups) |getups| {
+        if (eql(u8, getups.runName(), name)) {
+            return;
+        }
+        getups.close(s.gpa);
+        s.getups = null;
+    }
+    const parameters: lab.GenoRun = readRunParameters(s.gpa, io, run_folder) catch |err| {
+        s.getups_absent = .print("no get-ups: the run's parameters: {s}", .{@errorName(err)});
+        return;
+    };
+    const reference: lab.ReferenceMotion = parameters.task.reference;
+    if (reference.source != .kinematic_flow) {
+        s.getups_absent = .print("no get-ups: the run's reference is no kinematic flow", .{});
+        return;
+    }
+    const flow: lab.FlowReference = reference.flow;
+    const opened: anyerror!*LabGetUps = LabGetUps.open(s.gpa, io, s.device, s.queue, &s.imported, run_folder, flow);
+    const getups: *LabGetUps = opened catch |err| {
+        s.getups_absent = switch (err) {
+            error.NoKeptFlow => .print("no get-ups: no kept flow - geno_trainer --keep-flow <its folder>", .{}),
+            error.NoFlowFile => .print("no get-ups: the run has no flow.znet", .{}),
+            else => .print("no get-ups: the kept flow: {s}", .{@errorName(err)}),
+        };
+        return;
+    };
+    s.getups = getups;
+    s.getups_absent = .print("", .{});
+}
+
+/// The learner of a DynaFlow+ run; null for a run that trained another way.
+fn dynaflowLearnerOf(run: *const lab.GenoRun) ?*const lab.SuperTrackLearner {
+    return switch (run.learner) {
+        .supertrack => |*learner| if (learner.dynaflow.enabled) learner else null,
+        .ppo, .efficient_tdmpc => null,
+    };
+}
+
+/// THE POLICY OF THE DYNAFLOW+ RUN IN `run_folder`, TO STEER (`PolicyChoice.run`): the newest it has saved
+/// (`dynaflow_trainer.policy_file_name`), read as its run trains or long after, played as its judge plays it - no kit,
+/// no GPU, no player's file. It takes the place of the one read before, and moves him the way he is driven now; where
+/// motion matching moves him alone, by itself; where it hears nothing he is asked, it tracks the dance. A file that
+/// cannot be read leaves everything as it was, the status saying why. False, and nothing said, where the run trained
+/// another way, or its parameters cannot be read: it has no such policy.
+fn steerRunPolicy(s: *State, io: Io, run_folder: []const u8) bool {
+    const run: lab.GenoRun = readRunParameters(s.gpa, io, run_folder) catch return false;
+    const learner: *const lab.SuperTrackLearner = dynaflowLearnerOf(&run) orelse return false;
+    const name: []const u8 = basename(run_folder);
+    const file_name: []const u8 = dynaflow_trainer.policy_file_name;
+    const read: anyerror!?[]u8 = readRunFile(s.gpa, io, run_folder, file_name, lab.RunFile.most_bytes);
+    const maybe_bytes: ?[]u8 = read catch |err| {
+        tell(s, .warn, "{s}: its policy cannot be read: {s}", .{ name, @errorName(err) });
+        return true;
+    };
+    const bytes: []u8 = maybe_bytes orelse {
+        tell(s, .warn, "{s}: no policy saved yet", .{name});
+        return true;
+    };
+    defer s.gpa.free(bytes);
+    const recipe: dynaflow_trainer.Recipe = learner.dynaflow;
+    const made: anyerror!dynaflow_trainer.Player = .readPolicy(s.gpa, bytes, recipe, learner.limb_stiffness);
+    const player: dynaflow_trainer.Player = made catch |err| {
+        tell(s, .warn, "{s}: its policy cannot be played: {s}", .{ name, @errorName(err) });
+        return true;
+    };
+    const progress: ?dynaflow_trainer.Progress = dynaflow_trainer.Progress.read(bytes) catch null;
+    const rounds: u64 = if (progress) |stood| stood.rounds else 0;
+    const minutes: f32 = if (progress) |stood| stood.training_minutes else 0;
+    // The show plays the policy read before, where it plays a run's: it ends first.
+    endChunkShow(s);
+    const held: *?dynaflow_trainer.Player = s.players.getPtr(.run);
+    if (held.*) |*before| {
+        before.deinit(s.gpa);
+    }
+    held.* = player;
+    s.run_policy_folder = .print("{s}", .{run_folder});
+    s.run_policy_round = rounds;
+    tell(s, .info, "he is moved by {s}'s policy: round {d}, {d:.0} minutes", .{ name, rounds, minutes });
+    const is_moved_by_policy: bool = s.chunk_mode == .steer or s.chunk_mode == .follow;
+    const asked_mode: ChunkMode = if (is_moved_by_policy) s.chunk_mode else .steer;
+    restartChunkShow(s, if (hearsWhatIsAsked(&player)) asked_mode else .track, .run, false);
+    return true;
+}
+
+/// Takes the shown run away: he who is steered is back (`State.chunk_show`), as he was when the run came. Nothing
+/// where no run is shown. The run's get-ups stay open, for the next time it is shown (`openRunGetUps`).
+fn closeShownRun(s: *State) void {
+    const shown: *ShownRun = if (s.shown) |*loaded| loaded else return;
+    unloadRun(s.gpa, shown);
+    s.shown = null;
+    s.selected_run = chosenRun(s);
+    // The hand held a body of the run's.
+    s.hold = null;
+}
+
+/// Shows the run at `index` of the list with the policy file `policy_name`, in place of the one shown. A DynaFlow+
+/// run's newest policy moves him who is steered instead (`steerRunPolicy`).
+fn showRunWith(
+    s: *State,
+    io: Io,
+    index: usize,
+    policy_name: []const u8,
+) void {
+    closeShownRun(s);
+    s.hold = null;
+    s.selected_run = index;
+    var path_buffer: [1200]u8 = undefined;
+    const name: []const u8 = s.runs[index].name;
+    const run_folder: []const u8 = pathIn(runsFolderOf(s), name, &path_buffer) orelse return;
+    const is_steered: bool = steerRunPolicy(s, io, run_folder);
+    if (is_steered) {
+        return;
+    }
+    // The run's get-ups, opened with it or kept from its show before (native), and their slot given to the show.
+    var getup_slot: ?*const dance.Clip = null;
+    if (comptime !is_browser) {
+        openRunGetUps(s, io, name, run_folder);
+        if (s.getups) |getups| {
+            getup_slot = &getups.slot;
+        }
+    }
+    const loaded: anyerror!ShownRun = loadRun(s.gpa, io, &s.imported, &s.clip, getup_slot, run_folder, policy_name);
+    const shown: ShownRun = loaded catch |err| {
+        if (err == error.NoPolicyFile) {
+            tell(s, .warn, "{s}: no policy file - a run from before them, or one not saved yet", .{name});
+        } else {
+            tell(s, .warn, "{s}: cannot show it: {s}", .{ name, @errorName(err) });
+        }
+        return;
+    };
+    s.shown = shown;
+    s.shown.?.policy_minutes = newestPolicyMinutes(s, index, policy_name);
+    if (comptime !is_browser) {
+        if (s.getups) |getups| {
+            getups.beginShow();
+        }
+    }
+    tell(s, .info, "showing {s}: {s}", .{ name, policy_name });
+}
+
+/// Shows the run at `index` of the list with its newest policy, in place of the one shown.
+fn showRun(s: *State, io: Io, index: usize) void {
+    showRunWith(s, io, index, lab.RunFile.policy_name);
+}
+
+/// THE LIST MOVED to its folder `inner`, or to the folder above it where that is null: the nights' runs lie in folders
+/// of their own, wherever they were trained. The run shown and its get-ups are left behind with the old list; he whom a
+/// run's policy moves is moved by it still. New runs start in the folder listed.
+fn openFolder(s: *State, io: Io, inner: ?[]const u8) void {
+    var path_buffer: [1024]u8 = undefined;
+    const listed: []const u8 = runsFolderOf(s);
+    const opened: ?[]const u8 = if (inner) |name| pathIn(listed, name, &path_buffer) else dirname(listed);
+    const path: []const u8 = opened orelse return;
+    closeShownRun(s);
+    if (s.getups) |getups| {
+        getups.close(s.gpa);
+        s.getups = null;
+    }
+    // The folder above is the first part of the listed one's own path.
+    @memmove(s.runs_folder_buffer[0..path.len], path);
+    s.runs_folder_length = path.len;
+    refreshRuns(s, io);
+}
+
+/// Reads the shown run's newest policy again and puts it in place of the one shown: the character goes on, now
+/// acting by the newer policy (the show takes its policy at every step). Where a run's policy is steered, its newest is
+/// read again, and he begins again.
+fn reloadShownRun(s: *State, io: Io) void {
+    const steers_run: bool = s.shown == null and s.policy == .run;
+    if (steers_run) {
+        // A copy: the state's own is written again as the policy is read.
+        const run_folder: z.Str(path_capacity) = s.run_policy_folder;
+        const is_read: bool = steerRunPolicy(s, io, run_folder.slice());
+        if (!is_read) {
+            tell(s, .warn, "{s}: its parameters cannot be read again", .{policyLabel(s)});
+        }
+        return;
+    }
+    const shown: *ShownRun = if (s.shown) |*loaded| loaded else return;
+    var path_buffer: [1200]u8 = undefined;
+    const name: []const u8 = shown.name();
+    const run_folder: []const u8 = pathIn(runsFolderOf(s), name, &path_buffer) orelse return;
+    const newest_name: []const u8 = lab.RunFile.policy_name;
+    const newer_policy: lab.GenoPolicy = readPolicy(s.gpa, io, run_folder, newest_name) catch |err| {
+        tell(s, .warn, "{s}: cannot reload: {s}", .{ name, @errorName(err) });
+        return;
+    };
+    shown.policy.deinit(s.gpa);
+    shown.policy = newer_policy;
+    shown.policy_name_length = newest_name.len;
+    @memcpy(shown.policy_name_buffer[0..newest_name.len], newest_name);
+    if (s.selected_run) |index| {
+        shown.policy_minutes = newestPolicyMinutes(s, index, newest_name);
+    }
+    tell(s, .info, "reloaded {s}: its newest policy, at {d:.1} minutes", .{ name, shown.policy_minutes orelse 0 });
+}
+
+/// THE NEWEST POLICY FOLLOWED (`State.follows_newest_policy`), each time the runs are read: when the shown run's
+/// status says other minutes than those the shown policy was saved at - a newer save, or a run started over from
+/// nothing - its newest policy takes the shown one's place (`reloadShownRun`) and the character goes on. A status
+/// rewritten without a policy (a run the watchdog stopped) costs one reading of the same file. The status's minutes
+/// are taken before the reading, so a file that cannot be read is tried again at the next save, not at every read
+/// of the runs. A checkpoint picked on the curves stays: it was asked for.
+fn followNewestPolicy(s: *State, io: Io) void {
+    if (!s.follows_newest_policy) {
+        return;
+    }
+    const shown: *ShownRun = if (s.shown) |*loaded| loaded else return;
+    const index: usize = s.selected_run orelse return;
+    const is_newest: bool = eql(u8, shown.policyName(), lab.RunFile.policy_name);
+    if (!is_newest) {
+        return;
+    }
+    const status: lab.RunStatus = s.watches[index].status orelse return;
+    const saved_since: bool = if (shown.policy_minutes) |minutes| status.training_minutes != minutes else true;
+    if (!saved_since) {
+        return;
+    }
+    shown.policy_minutes = status.training_minutes;
+    reloadShownRun(s, io);
+}
+
+// ---- The app's start and end ----
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.gpa = gpa;
@@ -2041,17 +2471,24 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.getups_absent = .print("", .{});
     s.gives_getups = true;
     for (std.enums.values(PolicyChoice)) |choice| {
-        s.players.set(choice, try dynaflow_trainer.Player.read(gpa, choice.fileBytes()));
+        const file_bytes: ?[]const u8 = choice.fileBytes();
+        s.players.set(choice, if (file_bytes) |bytes| try dynaflow_trainer.Player.read(gpa, bytes) else null);
     }
     s.policy = .one;
+    s.run_policy_folder = .print("", .{});
+    s.run_policy_round = 0;
     s.chunk_arena = try gpa.create(ArenaAllocator);
     s.chunk_arena.* = ArenaAllocator.init(gpa);
     s.chunk_show = null;
     s.chunk_timing = .{};
     s.chunk_mode = .steer;
     s.chunk_seed = (dynaflow_learner.ActorSettings{}).seed;
-    s.dances = false;
+    s.matched = null;
+    s.pending_mode = null;
+    s.idle_action = .move;
+    s.faces_away = false;
     s.thumb = null;
+    s.shows_more = false;
     s.noise_share = (dynaflow_learner.Rehearsal{}).one_step_noise;
     s.looks = 1;
     s.rises_when_down = true;
@@ -2084,7 +2521,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         s.runs_folder_length = runs_folder.len;
         refreshRuns(s, io);
         // The first run is shown at once: there is something to look at from the start.
-        if (s.runs.len > 0) {
+        const starts_with_run: bool = s.watches.len > 0 and !s.watches[0].is_folder;
+        if (starts_with_run) {
             showRun(s, io, 0);
         }
     }
@@ -2096,7 +2534,7 @@ fn deinit(gpa: Allocator, s: *State) void {
         for (&s.started) |*started| {
             if (started.isRunning()) {
                 log.info("{s}: keeps training after the lab closes - stop it with its stop file", .{
-                    started.run_name.slice(),
+                    started.runName(),
                 });
             }
             started.program.deinit();
@@ -2105,14 +2543,17 @@ fn deinit(gpa: Allocator, s: *State) void {
     if (s.shown) |*shown| {
         unloadRun(gpa, shown);
     }
-    // The DynaFlow+ show, then its arena, then the player it borrows.
-    if (s.chunk_show) |*show| {
-        show.end();
-    }
+    // The DynaFlow+ show, then its arena, then who it follows and the player it borrows.
+    endChunkShow(s);
     s.chunk_arena.deinit();
     gpa.destroy(s.chunk_arena);
-    for (&s.players.values) |*player| {
-        player.deinit(gpa);
+    if (s.matched) |matched| {
+        matched.deinit();
+    }
+    for (&s.players.values) |*held| {
+        if (held.*) |*player| {
+            player.deinit(gpa);
+        }
     }
     // After the show that held its slot.
     if (comptime !is_browser) {
@@ -2140,7 +2581,8 @@ fn deinit(gpa: Allocator, s: *State) void {
 }
 
 /// A run's line under its name, in its colour: its state - "silent" for a trainer that has stopped writing
-/// (`RunWatch.isSilent`) - its batch, and its latest time to failure.
+/// (`RunWatch.isSilent`) - its batch, and its latest time to failure. What a click does, for a folder that is no run
+/// and for a DynaFlow+ run, which writes no status.
 fn drawRunLine(
     u: ui.Ui,
     watch: *const RunWatch,
@@ -2148,7 +2590,9 @@ fn drawRunLine(
     now_seconds: i64,
 ) void {
     const status: lab.RunStatus = watch.status orelse {
-        u.textColored(color, "  no status yet", .{});
+        const is_steered: bool = if (watch.parameters) |*run| dynaflowLearnerOf(run) != null else false;
+        const run_line: []const u8 = if (is_steered) "DynaFlow+: click to steer it" else "no status yet";
+        u.textColored(color, "  {s}", .{if (watch.is_folder) "a folder: click to open it" else run_line});
         return;
     };
     const is_silent: bool = watch.isSilent(now_seconds);
@@ -2312,11 +2756,16 @@ const PanelCapture = struct {
     keyboard: bool,
 };
 
-/// Starts the shown character's episode again (`lab.PolicyShow.restart`): "reset" and the space bar.
+/// Starts the shown character's episode again (`lab.PolicyShow.restart`): "again" and the space bar. Where motion
+/// matching plays, he stands at the origin again.
 fn resetShownCharacter(s: *State) void {
     const character: usize = 0;
     if (s.shown) |*shown| {
         shown.show.restart(character);
+        return;
+    }
+    if (s.chunk_mode.playsMotions()) {
+        restartChunkShow(s, s.chunk_mode, s.policy, false);
         return;
     }
     if (s.chunk_show) |*show| {
@@ -2324,26 +2773,27 @@ fn resetShownCharacter(s: *State) void {
     }
 }
 
-/// THE DYNAFLOW+ SHOW IN THE PANEL (this file's head): which policy plays, the episodes' reset, and what its decisions
-/// cost here (PH0's line, `ChunkTiming`) - or, while a run is shown in its place, the button that brings it back.
-fn drawChunkShowLines(s: *State, u: ui.Ui) void {
-    if (s.chunk_show == null) {
-        return;
+/// WHAT IS SELDOM TOUCHED, IN THE PANEL ("more"): how he is asked and pushed, the older ways and the policy that plays
+/// them, and what his decisions cost here (PH0's line, `ChunkTiming`).
+fn drawMoreLines(s: *State, u: ui.Ui) void {
+    if (s.chunk_mode.isAsked()) {
+        u.text("W A S D (Shift runs), a left stick,", .{});
+        u.text("or a thumb from the lower left", .{});
     }
-    if (s.shown != null) {
-        if (u.button("back to the one you steer", .{})) {
-            closeShownRun(s);
-        }
-        return;
+    if (takesWholeInput(s)) {
+        _ = u.checkbox("face away from you", &s.faces_away);
     }
-    u.text("{s}, {s}", .{ s.policy.label(), s.chunk_mode.label() });
-    // The mode, then the policy and another noise. A policy that reads no orders cannot be told anything.
-    if (s.players.getPtrConst(s.policy).readsOrders()) {
-        if (u.button("steer", .{})) {
-            restartChunkShow(s, .steer, s.policy, false);
-        }
-        u.sameLine(.{});
+    if (s.chunk_mode == .steer) {
+        _ = u.slider("noise", &s.noise_share, .{ .min = 0, .max = 1.2 });
+        _ = u.slider("looks", &s.looks, .{ .min = 1, .max = _f32(dynaflow_trainer.generation_sampler_steps) });
     }
+    // The push: its speed and its direction. From a nudge to a shove to the floor: tracking, the control stays up at
+    // 3 m/s (Dec 21); the training's pushes reach 5.
+    _ = u.slider("push m/s", &s.push_speed, .{ .min = 0.5, .max = 6 });
+    _ = u.checkbox("random way", &s.push_at_random);
+    _ = u.checkbox("auto reset", &s.resets_automatically);
+    // The older ways, then the policy that plays them and another noise.
+    u.text("older ways: {s}", .{policyLabel(s)});
     if (u.button("track", .{})) {
         restartChunkShow(s, .track, s.policy, false);
     }
@@ -2355,48 +2805,25 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
     if (u.button("get up", .{})) {
         restartChunkShow(s, .get_up, s.policy, false);
     }
+    // From a run's policy, N16 takes over as he is driven.
+    const older_mode: ChunkMode = if (s.chunk_mode.isAsked()) .track else s.chunk_mode;
     if (u.button("N16", .{})) {
-        restartChunkShow(s, .steer, .one, false);
+        restartChunkShow(s, if (s.policy == .run) s.chunk_mode else older_mode, .one, false);
     }
     u.sameLine(.{});
     if (u.button("N15-1", .{})) {
-        const mode: ChunkMode = if (s.chunk_mode == .steer) .track else s.chunk_mode;
-        restartChunkShow(s, mode, .control, false);
+        restartChunkShow(s, older_mode, .control, false);
     }
     u.sameLine(.{});
     if (u.button("new noise", .{})) {
         restartChunkShow(s, s.chunk_mode, s.policy, true);
     }
-    if (s.chunk_mode == .steer) {
-        _ = u.checkbox("dance", &s.dances);
-        _ = u.slider("noise", &s.noise_share, .{ .min = 0, .max = 1.2 });
-        _ = u.slider("looks", &s.looks, .{ .min = 1, .max = _f32(dynaflow_trainer.generation_sampler_steps) });
-        u.text("go: W A S D (Shift runs), a left stick,", .{});
-        u.text("or a thumb from the lower left", .{});
-    }
-    // The push: its speed, its direction, and the button - given after the panel, once the camera is known.
-    // From a nudge to a shove to the floor: tracking, the control stays up at 3 m/s (Dec 21); the training's pushes
-    // reach 5.
-    _ = u.slider("push m/s", &s.push_speed, .{ .min = 0.5, .max = 6 });
-    if (u.button("push", .{})) {
-        s.push_asked = true;
-    }
-    u.sameLine(.{});
-    _ = u.checkbox("random way", &s.push_at_random);
-    if (u.button("reset", .{})) {
-        resetShownCharacter(s);
-    }
-    u.sameLine(.{});
-    _ = u.checkbox("auto reset", &s.resets_automatically);
-    // Getting up after a fall while tracking: a switch that starts the show again, and what he does now.
+    // Getting up after a fall while tracking: a switch that starts the show again.
     const switched: bool = u.checkbox("get up when down", &s.rises_when_down);
     if (switched and s.chunk_mode == .track) {
         restartChunkShow(s, .track, s.policy, false);
     }
     const show: *const lab.ChunkShow = if (s.chunk_show) |*started| started else return;
-    if (show.is_rising) {
-        u.text("down: getting up", .{});
-    }
     if (show.given_up > 0) {
         u.text("stuck down 20 s, restarted: {d}", .{show.given_up});
     }
@@ -2404,6 +2831,90 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
     u.text("chunk {d:.1} ms (mean {d:.1})", .{ timing.chunk_last_ms, timing.chunkMeanMs() });
     u.text("other {d:.1} ms (mean {d:.1})", .{ timing.plain_last_ms, timing.plainMeanMs() });
     u.text("drag him to pull", .{});
+}
+
+/// WHAT HE DOES WHILE NOBODY SENDS HIM, IN THE PANEL: a menu of what whoever moves him can do (`canBeAsked`). Where
+/// that is no longer what he was asked, he stands.
+fn drawIdleMenu(s: *State, u: ui.Ui) void {
+    var offered: [idle_actions.len]CharacterInput.Action = undefined;
+    var labels: [idle_actions.len][]const u8 = undefined;
+    var offered_count: usize = 0;
+    var chosen: i32 = 0;
+    for (idle_actions) |action| {
+        if (!canBeAsked(s, action)) {
+            continue;
+        }
+        if (action == s.idle_action) {
+            chosen = @intCast(offered_count);
+        }
+        offered[offered_count] = action;
+        labels[offered_count] = idleLabel(action);
+        offered_count += 1;
+    }
+    _ = u.combo("##while nobody sends him", &chosen, labels[0..offered_count], .{});
+    const chosen_index: usize = @intCast(chosen);
+    s.idle_action = offered[chosen_index];
+}
+
+/// WHO MOVES HIM AND WHAT HE IS ASKED, IN THE PANEL (this file's head): "driven by", what he does while nobody sends
+/// him, what he does now, a push, and "again" - then, under "more", what is seldom touched (`drawMoreLines`). While a
+/// run is shown in his place, the button that brings him back.
+fn drawChunkShowLines(s: *State, u: ui.Ui) void {
+    if (s.shown != null) {
+        if (u.button("back to the one you steer", .{})) {
+            closeShownRun(s);
+        }
+        return;
+    }
+    u.text("driven by", .{});
+    // An older way playing is a fourth line of the menu, there to be read.
+    var driver_labels: [drivers.len + 1][]const u8 = undefined;
+    var chosen: i32 = drivers.len;
+    for (drivers, 0..) |driver, index| {
+        driver_labels[index] = driver.label();
+        if (driver == s.chunk_mode) {
+            chosen = @intCast(index);
+        }
+    }
+    driver_labels[drivers.len] = s.chunk_mode.label();
+    const label_count: usize = if (s.chunk_mode.isAsked()) drivers.len else drivers.len + 1;
+    if (u.combo("##driven by", &chosen, driver_labels[0..label_count], .{})) {
+        const chosen_index: usize = @intCast(chosen);
+        if (chosen_index < drivers.len) {
+            restartChunkShow(s, drivers[chosen_index], askedPolicy(s), false);
+        }
+    }
+    if (s.policy == .run) {
+        // The night's folder too: every night's runs have the same names.
+        const night_folder: []const u8 = dirname(s.run_policy_folder.slice()) orelse "";
+        u.text("policy: {s}, round {d}", .{ policyLabel(s), s.run_policy_round });
+        u.text("  of {s}", .{basename(night_folder)});
+    }
+    if (s.pending_mode != null) {
+        u.text("reading his motions...", .{});
+    }
+    const show: ?*const lab.ChunkShow = if (s.chunk_show) |*started| started else null;
+    const is_rising: bool = if (show) |started| started.is_rising else false;
+    if (s.chunk_mode.isAsked()) {
+        drawIdleMenu(s, u);
+        const how: []const u8 = if (is_browser) "send him: a thumb or W A S D" else "send him: W A S D, Shift runs";
+        u.text("{s}", .{if (is_rising) "down: getting up" else how});
+    } else if (is_rising) {
+        u.text("down: getting up", .{});
+    }
+    // The push, given after the panel, once the camera is known. Motion matching alone has no body to push.
+    if (show != null) {
+        if (u.button("push", .{})) {
+            s.push_asked = true;
+        }
+        u.sameLine(.{});
+    }
+    if (u.button("again", .{})) {
+        resetShownCharacter(s);
+    }
+    if (u.collapsingHeader("more", &s.shows_more)) {
+        drawMoreLines(s, u);
+    }
 }
 
 /// THE SHOWN RUN's GET-UPS IN THE PANEL (native): the switch, what the last get-up came to and the counts - or why
@@ -2435,9 +2946,11 @@ fn drawGetUpsLines(s: *State, u: ui.Ui) void {
 /// keeps its flow - his get-ups. What the panel keeps for itself this frame (`PanelCapture`).
 fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
     const u: ui.Ui = s.ui_host.begin(f);
-    const pointer_captured: bool = u.wantCaptureMouse();
+    // An open menu hangs below the panel, over him: a press on it is not a press on him.
+    const pointer_captured: bool = u.wantCaptureMouse() or u.isComboOpen();
     // ON A PAGE, SIZED TO THE VIEWPORT (`ui.Ui.scaleToViewport`): a phone's whole width, a fraction of a wide
-    // screen's - about 30 characters across, the panel's longest line's.
+    // screen's - about 30 characters across, the panel's longest line's. As tall as its lines, and at most the share
+    // of the screen that leaves him in view, in its middle: past it, the lines scroll.
     if (comptime is_browser) {
         const viewport_width: f32 = f.window.widthf();
         const viewport_height: f32 = f.window.heightf();
@@ -2445,28 +2958,44 @@ fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
         const panel_width: f32 = if (narrow) viewport_width - 16 else @min(430.0, viewport_width * 0.34);
         _ = u.scaleToViewport(panel_width, 30.0);
         u.setNextWindowPos(.{ 8, 8 }, .{});
-        u.setNextWindowSize(.{ panel_width, @min(420.0, viewport_height * 0.5) }, .{});
+        const most_height: f32 = if (narrow) 0.4 * viewport_height else viewport_height - 16;
+        u.setNextWindowSize(.{ panel_width, 0 }, .{});
+        u.setNextWindowSizeConstraints(.{ panel_width, 0 }, .{ panel_width, most_height });
     }
-    if (u.window("lab", .{ .initial_pos = .{ 4, 4 }, .initial_size = .{ 380, 500 } })) |window| {
+    const window_options: ui.WindowOpts = .{
+        .initial_pos = .{ 4, 4 },
+        .initial_size = .{ 380, 500 },
+        .flags = .{ .always_auto_resize = is_browser },
+    };
+    if (u.window("lab", window_options)) |window| {
         defer window.close();
         drawChunkShowLines(s, u);
         if (comptime is_browser) {
-            u.text("{s}", .{s.status.slice()});
+            if (s.status.slice().len > 0) {
+                u.text("{s}", .{s.status.slice()});
+            }
             return .{ .pointer = pointer_captured, .keyboard = u.wantCaptureKeyboard() };
         }
         const io: Io = native_os.servicesIo();
         const now_seconds: i64 = native_os.wallClockSeconds(io);
-        u.text("runs in {s}", .{runsFolderOf(s)});
+        if (u.button("up", .{})) {
+            openFolder(s, io, null);
+        }
+        u.sameLine(.{});
+        // The folder and the one above it: a whole path is wider than the panel.
+        const listed: []const u8 = runsFolderOf(s);
+        u.text("runs in {s}/{s}", .{ basename(dirname(listed) orelse ""), basename(listed) });
         if (u.button("start new training", .{})) {
             openNewRunForm(s);
         }
+        var clicked_row: ?usize = null;
         for (s.runs, s.watches, 0..) |run, *watch, index| {
             // Each row's own id: the rows' buttons share their labels.
             u.pushIdInt(@intCast(index));
             defer u.popId();
             const is_selected: bool = s.selected_run == index;
             if (u.selectable(run.name, is_selected, .{})) {
-                showRun(s, io, index);
+                clicked_row = index;
             }
             // A run's line starts with its button, where the panel's width cannot push it out of view: "stop" while
             // its trainer trains, "resume" once the run has ended or its trainer has gone silent - a silent trainer
@@ -2474,7 +3003,10 @@ fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
             const state: ?lab.RunState = if (watch.status) |status| status.state else null;
             const says_training: bool = state == .training or state == .measuring_servo;
             const is_training: bool = says_training and !watch.isSilent(now_seconds);
-            const is_resumable: bool = isRunResumable(watch, &s.started, run.name, now_seconds);
+            var path_buffer: [path_capacity]u8 = undefined;
+            const run_folder: ?[]const u8 = pathIn(listed, run.name, &path_buffer);
+            const is_resumable: bool =
+                if (run_folder) |folder| isRunResumable(watch, &s.started, folder, now_seconds) else false;
             if (is_training) {
                 if (u.button("stop", .{})) {
                     requestStop(s, io, run.name);
@@ -2487,6 +3019,14 @@ fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
                 u.sameLine(.{});
             }
             drawRunLine(u, watch, s.look.runColor(index), now_seconds);
+        }
+        // Once every row is drawn: another folder opened has other rows.
+        if (clicked_row) |index| {
+            if (s.watches[index].is_folder) {
+                openFolder(s, io, s.runs[index].name);
+            } else {
+                showRun(s, io, index);
+            }
         }
         const click: ?ui.PlotClick = drawCurves(u, s.watches, s.look, s.curve_plot);
         if (click) |clicked| {
@@ -2504,8 +3044,8 @@ fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
         if (u.button("reload policy", .{})) {
             reloadShownRun(s, io);
         }
-        _ = u.checkbox("follow the newest policy", &s.follows_newest_policy);
         if (s.shown) |*shown| {
+            _ = u.checkbox("follow the newest policy", &s.follows_newest_policy);
             u.text("{s}, {s}", .{ shown.parameters.task.motion.label(), shown.policyName() });
             // The episodes: restarted as they end, or only when asked.
             _ = u.checkbox("reset episodes automatically", &s.resets_automatically);
@@ -2554,7 +3094,7 @@ fn thumbStick(s: *State, f: *z.Frame, panel_has_pointer: bool) Vec2 {
     return .{ stick[0] / all_the_way, stick[1] / all_the_way };
 }
 
-/// WHERE HIS USER SENDS HIM (`ChunkMode.steer`): a velocity along the robot's floor, in m/s, the camera's way - up is
+/// WHERE HIS USER SENDS HIM (`ChunkMode.isAsked`): a velocity along the robot's floor, in m/s, the camera's way - up is
 /// away from it. The keys W A S D or the arrows, at a walk, with Shift at a run; else a controller's left stick; else
 /// a thumb's (`thumbStick`): all the way is a run. Zero, nobody sends him.
 fn askedVelocity(
@@ -2595,6 +3135,25 @@ fn askedVelocity(
     const away_on_floor: Vec = normalize3(vec(sight[0], sight[1], 0));
     const right_on_floor: Vec = vec(away_on_floor[1], -away_on_floor[0], 0);
     return (right_on_floor * splat(stick[0]) + away_on_floor * splat(stick[1])) * splat(run_speed);
+}
+
+/// WHAT HIS USER ASKS OF HIM (`CharacterInput`), whoever moves him: to go where he is sent (`askedVelocity`), facing
+/// the camera's way where the panel says so; and, while nobody sends him, what the panel says (`idle_actions`). The
+/// input's world is the drawing's: metres, y up.
+fn askedInput(
+    s: *State,
+    f: *z.Frame,
+    camera: Camera3D,
+    panel: PanelCapture,
+) CharacterInput {
+    const velocity: Vec = yUpOf(askedVelocity(s, f, camera, panel));
+    const is_sent: bool = length3(velocity) > 0;
+    const sight: Vec = camera.target - camera.position;
+    return .{
+        .velocity = velocity,
+        .aim_direction = if (s.faces_away) vec(sight[0], 0, sight[2]) else null,
+        .action = if (is_sent) .move else s.idle_action,
+    };
 }
 
 /// THE HAND, each frame before the camera moves (`Hold`): a press of the pointer on the character - one finger, the
@@ -2677,6 +3236,8 @@ fn update(f: *z.Frame, s: *State) void {
                 getups.update(s.gpa, &shown.show, timestep, s.gives_getups);
             }
         }
+    } else if (matchedAlone(s)) |matched| {
+        matched.stepForFrame(dt);
     } else if (s.chunk_show) |*show| {
         // The DynaFlow+ show: a decision at most a frame, on its own clock (`lab.ChunkShow.stepForFrame`), each
         // timed - those that draw a chunk apart (`ChunkTiming`).
@@ -2693,18 +3254,24 @@ fn update(f: *z.Frame, s: *State) void {
     z.clearViewport(f, s.look.background);
     defer s.ui_host.render(f);
     const panel: PanelCapture = drawPanel(s, f);
+    startPendingMode(s);
     // The space bar resets the character, when no text field is being typed in.
     if (!panel.keyboard and z.isKeyPressed(f.input, .space)) {
         resetShownCharacter(s);
     }
     // The hand, before the camera (`updateHold`): a press on the character is the hand's, anywhere else the camera's.
     const camera_before: Camera3D = s.cam.camera(s.orbit_options);
-    // What he is told, for his next decision, where he obeys.
-    if (s.chunk_mode == .steer) {
+    // What he is asked, for his next frames or his next decision, by whoever moves him.
+    if (s.chunk_mode.isAsked()) {
+        const input: CharacterInput = askedInput(s, f, camera_before, panel);
+        const is_rising: bool = if (s.chunk_show) |*show| show.is_rising else false;
+        if (s.matched) |matched| {
+            // His follower down, he is asked nothing: he waits, standing over the body.
+            matched.input = if (is_rising) .{} else input;
+        }
         if (s.chunk_show) |*show| {
             show.wish = .{
-                .velocity = askedVelocity(s, f, camera_before, panel),
-                .dances = s.dances,
+                .input = input,
                 .noise_share = s.noise_share,
                 .steps = s.looks,
             };
@@ -2734,12 +3301,16 @@ fn update(f: *z.Frame, s: *State) void {
     z.beginMode3D(gl, cam);
     z.drawGrid(gl, 20, 0.5);
     drawFloor(gl, &s.meshes.cube, &s.transform, s.floor, s.look.floor);
+    if (drawn_character) |character_drawn| {
+        drawRobot(gl, model, &s.meshes, &s.transform, character_drawn, s.look.character);
+    }
     if (shownFleet(s)) |fleet| {
-        // The reference, where the character should be - the dance, or the way he follows, placed where the fleet
-        // places it (`robot_track.Fleet.referenceAt`) - while he tracks one; then the character.
+        // The reference, where the character should be - the dance, or motion matching ahead of him, placed where the
+        // fleet places it (`robot_track.Fleet.referenceAt`) - while he tracks one.
         const character: usize = 0;
         const is_rising: bool = if (s.chunk_show) |*show| show.is_rising else false;
-        const tracks_reference: bool = s.shown != null or (s.chunk_mode == .track and !is_rising);
+        const has_reference: bool = s.chunk_mode == .track or s.chunk_mode == .follow;
+        const tracks_reference: bool = s.shown != null or (has_reference and !is_rising);
         if (tracks_reference) {
             const reference_clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
             fleet.referenceAt(reference_clip, character);
@@ -2747,9 +3318,6 @@ fn update(f: *z.Frame, s: *State) void {
             s.ghost.stage = .stale;
             rbt.kinematics(model, &s.ghost);
             drawRobot(gl, model, &s.meshes, &s.transform, &s.ghost, s.look.reference);
-        }
-        if (drawn_character) |character_drawn| {
-            drawRobot(gl, model, &s.meshes, &s.transform, character_drawn, s.look.character);
         }
         // The hand: a line from the grabbed point to where the pointer has it, and a bead at the end.
         if (s.hold) |hold| {

@@ -46,7 +46,9 @@ const startsWith = std.mem.startsWith;
 const eql = std.mem.eql;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const testing_allocator = std.testing.allocator;
+const indexOf = std.mem.indexOf;
 const readInt = std.mem.readInt;
+const writeInt = std.mem.writeInt;
 const floatMax = zm.floatMax;
 const qmul = zm.qmul;
 const length3 = zm.length3;
@@ -5121,7 +5123,7 @@ test "robot_lab: a character that obeys - sent, dancing, down - is ordered so, w
     var show: lab.ChunkShow =
         try .start(arena, model, clip, 120, &player, base, player.trackingSettings(), .ordered);
     defer show.end();
-    show.wish = .{ .velocity = vec(1.2, 0, 0), .dances = true };
+    show.wish = .{ .input = .{ .velocity = vec(1.2, 0, 0), .action = .dance } };
     show.decide();
     const sent: dynaflow.Order = show.orders[0];
     try expectEqual(dynaflow.Style.travel, sent.style.?);
@@ -5133,10 +5135,10 @@ test "robot_lab: a character that obeys - sent, dancing, down - is ordered so, w
     var once: lab.ChunkShow =
         try .start(arena, model, clip, 120, &player, base, player.trackingSettings(), .ordered);
     defer once.end();
-    once.wish = .{ .velocity = vec(1.2, 0, 0), .steps = 1 };
+    once.wish = .{ .input = .{ .velocity = vec(1.2, 0, 0) }, .steps = 1 };
     once.decide();
     try expectEqual(@as(u32, 0), once.chunk_actor.sampler.look_aheads);
-    show.wish = .{ .dances = true };
+    show.wish = .{ .input = .{ .action = .dance } };
     show.decide();
     try expectEqual(dynaflow.Style.dance, show.orders[0].style.?);
     try expect(show.orders[0].path == null);
@@ -5144,11 +5146,11 @@ test "robot_lab: a character that obeys - sent, dancing, down - is ordered so, w
     var dancing: lab.ChunkShow =
         try .start(arena, model, clip, 120, &player, base, player.trackingSettings(), .ordered);
     defer dancing.end();
-    dancing.wish = .{ .dances = true };
+    dancing.wish = .{ .input = .{ .action = .dance } };
     dancing.decide();
     try expect(!eql(u8, sliceAsBytes(sent_chunk), sliceAsBytes(dancing.chunk_actor.chunks)));
     // Knocked down: sent on in one look, he rises in his rise's own five.
-    show.wish = .{ .velocity = vec(1.2, 0, 0), .steps = 1 };
+    show.wish = .{ .input = .{ .velocity = vec(1.2, 0, 0) }, .steps = 1 };
     show.fleet.push(0, 6, 0.3);
     var decisions_to_fall: usize = 0;
     while (!show.is_rising and decisions_to_fall < 120) : (decisions_to_fall += 1) {
@@ -5164,6 +5166,94 @@ test "robot_lab: a character that obeys - sent, dancing, down - is ordered so, w
     }
     try expect(show.is_rising);
     try expectEqual(dynaflow_trainer.generation_sampler_steps - 1, show.chunk_actor.sampler.look_aheads);
+}
+
+test "robot_dynaflow_trainer: a run's own policy file makes the player its player's file makes, no export between" {
+    // A policy told an order and one told the input, as their runs begin; the judge's numbers, which the policy's file
+    // does not hold, unlike every default. A player's file is no run's policy, nor the other way round.
+    for ([_]dynaflow.AfterSites{ .order, .input }) |told| {
+        var arena_state: ArenaAllocator = .init(testing_allocator);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        var learning: DanceLearning = (try DanceLearning.initTold(arena, .pose, 600, 1, told)) orelse
+            return error.SkipZigTest;
+        defer learning.deinit();
+        const clip: *const dance.Clip = learning.fleet.clips[0];
+        const inputs: []CharacterInput = try dynaflow.inputsOfClip(arena, learning.fleet, clip, .dance);
+        var shared: dynaflow_trainer.Shared = small_shared;
+        shared.input_book = .{ .clips = &.{clip}, .inputs = &.{inputs} };
+        const recipe: dynaflow_trainer.Recipe = .{
+            .enabled = true,
+            .command = .pose,
+            .judge_start_time = 0.75,
+            .judge_steps = 3,
+            .judge_replan = true,
+            .draws = .{
+                .order_draw = .{ .enabled = told == .order },
+                .input_draw = .{ .enabled = told == .input },
+            },
+        };
+        const Run: type = dynaflow_trainer.Run(zn_mlp);
+        var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+        var run: Run = (try Run.init(
+            testing_allocator,
+            &pipe,
+            &learning.task.imported.model,
+            learning.fleet,
+            learning.rule.normalizer,
+            robot_geno.tracking_task,
+            recipe,
+            shared,
+        )) orelse return error.TestUnexpectedResult;
+        defer run.deinit();
+        const player_bytes: []u8 = try run.encodePlayer(testing_allocator);
+        defer testing_allocator.free(player_bytes);
+        const policy_bytes: []u8 = try run.encodePolicy(testing_allocator, 1.5);
+        defer testing_allocator.free(policy_bytes);
+        var exported: dynaflow_trainer.Player = try .read(testing_allocator, player_bytes);
+        defer exported.deinit(testing_allocator);
+        const limb_stiffness: bool = learning.fleet.options.limb_stiffness;
+        var own: dynaflow_trainer.Player =
+            try .readPolicy(testing_allocator, policy_bytes, recipe, limb_stiffness);
+        defer own.deinit(testing_allocator);
+        try expectEqual(told, own.told);
+        try expectEqual(@as(f32, 0.75), own.tracking_start_time);
+        try expectEqual(@as(u32, 3), own.tracking_steps);
+        try expect(own.replans and own.limb_stiffness == limb_stiffness);
+        // All else from the file itself; only the forward's scratch is each one's own.
+        try expectEqual(exported.forward.widths, own.forward.widths);
+        inline for (.{
+            "weights",
+            "rule",
+            "layout",
+            "command",
+            "shares",
+            "action_scale",
+            "times_ahead",
+            "told",
+            "boxes",
+            "tracking_start_time",
+            "tracking_steps",
+            "replans",
+            "limb_stiffness",
+        }) |name| {
+            try expectEqualDeep(@field(exported, name), @field(own, name));
+        }
+        // The other stiffness, where the run's fleet had none: only the recipe's side knows.
+        var stiffened: dynaflow_trainer.Player =
+            try .readPolicy(testing_allocator, policy_bytes, recipe, !limb_stiffness);
+        defer stiffened.deinit(testing_allocator);
+        try expect(stiffened.limb_stiffness == !limb_stiffness);
+        try expectError(error.BlockMissing, dynaflow_trainer.Player.read(testing_allocator, policy_bytes));
+        // A player's file whose play block has the other version's number, the first of its shape, is refused.
+        const play_block: []const u8 = dynaflow_trainer.Player.play_block;
+        const block_place: usize = indexOf(u8, player_bytes, play_block) orelse return error.TestUnexpectedResult;
+        const version_place: usize = block_place + play_block.len + @sizeOf(u32);
+        const version: u32 = if (told == .input) 2 else 1;
+        try expectEqual(version, readInt(u32, player_bytes[version_place..][0..4], .little));
+        writeInt(u32, player_bytes[version_place..][0..4], 3 - version, .little);
+        try expectError(error.PlayerRefused, dynaflow_trainer.Player.read(testing_allocator, player_bytes));
+    }
 }
 
 test "robot_dynaflow_trainer: the page's shove probe - the night's control shoved while it tracks, and its get-ups" {

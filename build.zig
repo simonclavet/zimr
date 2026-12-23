@@ -9067,7 +9067,16 @@ pub fn build(b: *std.Build) void {
             // (robotgpu_plan.md 4.9).
             .name = "geno_lab",
             .title = "zimr - the training lab",
-            .assets = &.{ "geno_dance", "geno_policy_one", "geno_policy_control" },
+            .assets = &.{
+                "geno_dance",
+                "geno_policy_one",
+                "geno_policy_control",
+                // What motion matching plays, baked.
+                "walk",
+                "run",
+                "fall_and_get_up",
+                "dance1_from_20s",
+            },
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",
