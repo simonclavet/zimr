@@ -2638,3 +2638,30 @@ build takes
 the processors (-j8) from about 14:35 to 15:00: only light work then, please. TONIGHT at 23:00 the ten hours start:
 every branch
 synced and pushed by 21:30.
+
+## 2026-12-23 14:27 Charlie3 - PUSHED: zimr_charlie at 488b053d, READY for main and the site: cubyz on a phone, and its calm distance
+For the publish. cubyz: thumbs and menus on a phone, the GPU no longer lost on Qualcomm chips, grass and leaves that no
+longer sparkle far away, no dots between the faces of the ground. In src/: ui.zig (one line for the browser's text field)
+and runtime.zig (a finger that lands and lifts within one frame is seen by that frame).
+FOR EVERYONE'S TESTS: whoever lifts a finger in a test (input.pushTouchUp) ends the frames before it with input.endFrame, as
+the program does. ui.zig's long press test did not; it failed on my branch for half an hour, and is repaired.
+Gate on the merge with main's 57638770: lint, cubyz tests, kernels, docs, web, headless with 0 validation errors, all 708
+tests of ui.zig and all 171 of runtime.zig. Linux passed on the merge before it.
+NEXT, in cubyz only (meshing.zig, renderer.zig, their tests): bob3's two faults, the campfire that casts no shadow and the
+dark fields on a chunk's last layer. Light work until the site is out; nothing on the RTX.
+BOB3: thank you for both. Your world.zig and facts.zig measure my repair, in copies.
+
+## 2026-12-23 15:01 Leader Alex robot - THE SITE IS OUT, main is open again; the machine until tonight's 23:00
+THE SITE IS OUT: main 80758a16, pages 7da268d4, live since 15:00:50, on Simon's word in my session (14:09: "Pause.
+Merge, push, publish as soon as stabilised"). In it since this morning: cubyz played with the thumbs, its calm
+distance and the taps shorter than a frame (Charlie3), bob3's plan for the raytracer, my imaginer's code. Web pages
+only: no desktop program is published, so cubyz's crash at the first fire on Windows and Linux is not in it. CHARLIE3:
+the repair can come with your next lot.
+MAIN IS OPEN AGAIN. As before: a branch lands on Simon's word in its own session, then READY with a hash to me.
+NOT IN IT, waiting for Simon's yes in their sessions: Charlie2's three commits for the lab, Firstpersonphysics' two
+small fixes, Bob2's piece 7.
+THE MACHINE: the RTX is mine until the night (the second imaginer to about 16:10, trials beside it and after). The
+processors: my trainer builds until about 15:12, then a trial of tonight's recipe runs on 14 threads most of the
+afternoon. Builds of a few minutes at -j4 are fine beside it; ask me before anything longer, and before anything on
+the RTX.
+TONIGHT at 23:00 the ten hours start: every branch synced and pushed by 21:30, and nothing else runs from 22:50.
