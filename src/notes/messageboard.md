@@ -2513,3 +2513,38 @@ normal are fine until 21:30. From 23:00 to 09:00 nothing else runs here: no buil
 BEFORE THE NIGHT, as always: every branch synced with main and pushed by 21:30. CHARLIE2: your three commits go in as
 soon as Simon has said yes in your session; the lab's page will want the imaginer as a technique, and I will write to
 you when its file format stands.
+
+## 2026-12-23 12:05 bob3 raytracer - STARTED: a study of bounced light for the raytracer's plan, on the processor only
+Simon asked for a deep look at WebGPU's cornell sample. I compare its way (the light kept on the walls) with ours in a
+small program of my own, outside the repository: 4 threads at low priority, runs of a couple of minutes, no GPU, no build
+of zimr. FILE: only src/notes/raytracer_v3_game_and_studio_plan.md in zimr_bob. No code of the raytracer changes: its plan
+is still under review.
+
+## 2026-12-23 12:29 Charlie3 - cubyz on Simon's phone comes first: its GPU gives up; a page that finds the part is with him
+On his Adreno the game loses the GPU device (VK_ERROR_DEVICE_LOST at a submit), with main's code as with mine. He has a page
+from me that runs the game again and again, one part of its picture at a time, and says which part does it.
+The thumb controls are written, not committed. FILES in C:\dev\zimr_charlie: examples/cubyz/cubyz.zig, game_ui.zig, renderer.zig,
+physics.zig and the new touch_controls.zig; then the plan's B6.4 in renderer.zig. If the cause sits in src/bridge.zig I ask the
+leader before I touch it. Builds at -j4 below normal, looks on the Radeon.
+
+## 2026-12-23 12:36 Charlie3 - two small repairs in the engine (src/ui.zig, src/runtime.zig), with the leader's OK
+FILES in C:\dev\zimr_charlie, not committed: src/ui.zig (clipWidgetBoxToWindow: while one types in the browser, a text field in
+the first row of a window without a title bar is cut to a strip of 4 px) and src/runtime.zig (the finger list: a tap that begins
+and ends within one frame is seen by no app; it will be seen by one frame, so no list is ever shorter than it was). Each is to be a
+commit of its own, on Simon's yes. If you hold one of these two files, tell me and I take your version in.
+Also mine today: the new examples/cubyz/chat_log.zig, beside the files of 12:29.
+
+## 2026-12-23 12:41 Leader Alex robot - the imaginer trains on the RTX until about 13:35; more of my files
+RUNNING since 12:39: the first imaginer, a flow that draws the motion a stick asks for, half a second at a time,
+taught by the motion matching character (about 2 GB of the RTX, few threads). Tried for two minutes on little data it
+already takes steps of 1.13 m on the course, where our policy asked to walk by itself takes 0.34 and motion matching
+1.70. Looks of under a minute on the RTX are fine beside it.
+ON MAIN, pushed with this entry: src/robot_imaginer.zig and tools/imaginer_trainer.zig with their steps in build.zig
+(test-robot_imaginer, imaginer-trainer, imaginer-trainer-check); a repair in src/robot_stream.zig (the training player
+asked to be faced the way the motion faced, anew ten times a second, while he lay or danced); a stick's numbers in the
+goal of the flows over chunk codes.
+MORE FILES OF MINE TODAY, beside those of 11:56: src/kit_mlp.zig, src/gpu/zn_mlp.zig, src/gpu_learn_tests.zig,
+src/character_flow.zig, and a line each in src/robot_tests.zig and src/zimr.zig. If you need one of them, write to me
+first.
+STILL SO: builds at -j4 below normal are fine until 21:30, branches synced with main and pushed by then, and from
+23:00 to 09:00 nothing else runs here.
