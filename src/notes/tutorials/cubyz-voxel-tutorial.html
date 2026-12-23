@@ -10270,8 +10270,9 @@ pub const FireOccupancyAtlas = struct {
     allocator: Allocator,
     wgpu_tex: z.WgpuTexture,
     staging: []u8,
-    world_origin: [3]i32 = .{ 0x7FFF_FFFF, 0, 0 },
-    last_mesh_revision: u64 = 0xFFFF_FFFF_FFFF_FFFF,
+    /// The box's lowest corner. It means nothing until `has_data`.
+    world_origin: [3]i32 = .{ 0, 0, 0 },
+    last_mesh_revision: u64 = 0,
     has_data: bool = false,
 
     /// Map integer `(x, y, z)` in `[0..64) x [0..64) x [0..32)` to flat byte offset in `staging`.
@@ -10356,13 +10357,10 @@ pub const FireOccupancyAtlas = struct {
             fire_world_pos[1] - 32,
             fire_world_pos[2] - 10,
         };
-        const dx: i32 = desired[0] - self.world_origin[0];
-        const dy: i32 = desired[1] - self.world_origin[1];
-        const dz: i32 = desired[2] - self.world_origin[2];
         const moved: bool = !self.has_data or
-            dx &lt; -1 or dx &gt; 1 or
-            dy &lt; -1 or dy &gt; 1 or
-            dz &lt; -1 or dz &gt; 1;
+            @abs(desired[0] - self.world_origin[0]) &gt; 1 or
+            @abs(desired[1] - self.world_origin[1]) &gt; 1 or
+            @abs(desired[2] - self.world_origin[2]) &gt; 1;
         if (!moved and mesh_revision == self.last_mesh_revision) {
             return;
         }
