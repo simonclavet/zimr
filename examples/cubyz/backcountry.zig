@@ -2544,9 +2544,9 @@ pub const BackcountryState = struct {
         const bi: items.BuiltInItems = item_registry.built_ins;
         out_modified_block.* = null;
 
-        // 1. Dynamic physics entity pickup (firewood, cooking food, river stone) within 3.4 m.
+        // 1. Dynamic physics entity pickup (firewood, cooking food, river stone) within the hands' reach.
         if (target_entity) |hit| {
-            if (hit.distance <= 3.4) {
+            if (hit.distance <= physics.hands_reach) {
                 if (hit.kind.isFirewood()) {
                     if (self.findWoodIndexByPhysId(hit.entity_id)) |w_idx| {
                         const wood: FirewoodRecord = self.firewoods.items[w_idx];
@@ -2675,7 +2675,7 @@ pub const BackcountryState = struct {
         };
 
         if (target_entity) |hit| {
-            if (hit.distance <= 3.4) {
+            if (hit.distance <= physics.hands_reach) {
                 if (hit.kind.isFirewood()) {
                     if (self.findWoodIndexByPhysId(hit.entity_id)) |w_idx| {
                         const wood: FirewoodRecord = self.firewoods.items[w_idx];

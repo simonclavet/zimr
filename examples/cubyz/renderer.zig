@@ -3078,6 +3078,9 @@ pub const WorldRenderer = struct {
     /// `view_distance_m` is where the distance fog is complete, and nothing is drawn beyond it: it must lie inside
     /// the loaded ground (`cubyz.zig`'s `viewDistanceM`), or the last chunks are seen to end.
     ///
+    /// `resolution_scale` is the scene's width and height in window pixels: under 1 it is drawn smaller and stretched
+    /// over the window, with the HUD still at full resolution.
+    ///
     /// Called once per frame by `ClientApp.updateFrame` (`cubyz.zig`) whenever a 3D world is active.
     pub fn renderWorld(
         self: *WorldRenderer,
@@ -3091,6 +3094,7 @@ pub const WorldRenderer = struct {
         day_phase: f32,
         fov_degrees: f32,
         view_distance_m: f32,
+        resolution_scale: f32,
         bloom_enabled: bool,
         shadows_enabled: bool,
     ) void {
@@ -3099,14 +3103,12 @@ pub const WorldRenderer = struct {
         const aspect: f32 = screen_width / screen_height;
         const fov_y_rad: f32 = physics.verticalFov(fov_degrees, aspect);
 
-        const target_width: u32 = if (frame.gpu.depth_width > 0)
-            frame.gpu.depth_width
-        else
-            @max(trunci(u32, screen_width), 1);
-        const target_height: u32 = if (frame.gpu.depth_height > 0)
-            frame.gpu.depth_height
-        else
-            @max(trunci(u32, screen_height), 1);
+        // In steps of a twentieth, so that dragging the setting's slider does not build new targets every frame.
+        const scale: f32 = @round(resolution_scale * 20.0) / 20.0;
+        const window_width: f32 = if (frame.gpu.depth_width > 0) _f32(frame.gpu.depth_width) else screen_width;
+        const window_height: f32 = if (frame.gpu.depth_height > 0) _f32(frame.gpu.depth_height) else screen_height;
+        const target_width: u32 = @max(trunci(u32, window_width * scale), 1);
+        const target_height: u32 = @max(trunci(u32, window_height * scale), 1);
         self.ensureHdrTargets(frame, target_width, target_height);
 
         const eye_pos3: Vec3 = phys_world.eyePositionLocal();

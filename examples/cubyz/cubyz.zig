@@ -36,6 +36,8 @@ pub const meshing = @import("meshing.zig");
 pub const physics = @import("physics.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
+pub const chat_log = @import("chat_log.zig");
+pub const touch_controls = @import("touch_controls.zig");
 pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
 const distance_fog = @import("shaders/distance_fog.zig");
@@ -1064,6 +1066,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     const Vec3 = zm.Vec3;
     const _u32 = zm._u32;
     const floori = zm.floori;
+    const splat2 = zm.splat2;
     const sqrt = zm.sqrt;
     const vec = zm.vec;
 
@@ -1539,6 +1542,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         phys_world: ?physics.VoxelPhysicsWorld = null,
         target_block: ?physics.BlockRayTarget = null,
         target_entity: ?physics.EntityRayHit = null,
+        touch: touch_controls.TouchControls = .{},
+        /// Whether the crosshair's prompt offered something to pick up, last frame: the thumbs' TAKE shows then.
+        has_take_prompt: bool = false,
         chunk_jobs: [max_inflight_chunk_jobs]ChunkJobSlot = @splat(.{}),
         worker_result_buf: []u8 = &.{},
         worker_jobs_completed: u64 = 0,
@@ -3537,8 +3543,53 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.ui_state.pushToast(toast_msg, .{ .r = 236, .g = 112, .b = 80, .a = 255 });
     }
 
+    /// Whether a finger is what the player points with, and where the thumbs' controls lie on the screen now. Called
+    /// once a frame by `updateFrame`, before anything reads or draws them.
+    fn placeTouchControls(frame: *const z.Frame, app_state: *AppState) void {
+        app_state.touch.is_in_use = z.pointerKind(frame.input) != .mouse;
+        if (app_state.touch.is_in_use) {
+            app_state.ui_state.chat.greetThumbs();
+        }
+        // In a brook JUMP jumps as on land; from the waist up it swims, and DOWN dives.
+        const is_down_shown: bool = app_state.touch.layout.buttons.get(.sink) != null;
+        const can_sink: bool = if (app_state.phys_world) |*phys_world|
+            touch_controls.canSink(phys_world.flying, phys_world.submersion_fraction, is_down_shown)
+        else
+            false;
+        const screen: Vec2 = .{ frame.window.widthf(), frame.window.heightf() };
+        app_state.touch.layout = touch_controls.Layout.init(screen, .{
+            .has_take = app_state.has_take_prompt,
+            .has_sink = can_sink,
+        });
+    }
+
+    /// The most fingers the engine follows at once.
+    const most_touches: usize = 10;
+
+    /// The fingers on the screen now, gathered in `room`. Windows, and a headless script, report a finger as the
+    /// mouse's left button without a touch point: it is one like the others here, under an id no touch point has.
+    fn touchesNow(
+        frame: *const z.Frame,
+        room: *[most_touches]touch_controls.Touch,
+    ) []const touch_controls.Touch {
+        var touch_count: usize = 0;
+        while (touch_count < most_touches and touch_count < z.getTouchPointCount(frame.input)) : (touch_count += 1) {
+            const slot: i32 = @intCast(touch_count);
+            room[touch_count] = .{
+                .id = z.getTouchPointId(frame.input, slot),
+                .position = z.getTouchPosition(frame.input, slot),
+            };
+        }
+        if (touch_count == 0 and z.isMouseButtonDown(frame.input, .left)) {
+            room[0] = .{ .id = -1, .position = z.getMousePosition(frame.input) };
+            touch_count = 1;
+        }
+        return room[0..touch_count];
+    }
+
     /// Heart of the active gameplay tick, called once per frame by `updateFrame` whenever the world
-    /// is unpaused. Handles pointer lock and mouselook, physics sandbox hotkeys (`G`/`B`/`X`),
+    /// is unpaused. Handles pointer lock and mouselook, the thumbs' controls (`touch_controls.zig`),
+    /// physics sandbox hotkeys (`G`/`B`/`X`),
     /// fixed 60 Hz `VoxelPhysicsWorld` stepping + telemetry timing, footstep/landing/pickup audio,
     /// `WorldFxState.step`, block & dynamic-entity raycasting, left/right-click mining, kicking,
     /// placing (and forwarding edits over WebSocket when connected), background chunk worker
@@ -3558,7 +3609,31 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             z.enableCursor(frame.input);
         }
 
-        if (playing) {
+        // The mouse or the fingers, never both: a browser reports every finger as the mouse's left button too.
+        var thumbs: touch_controls.Wishes = .{};
+        var turns_held_item: bool = false;
+        // A larger yaw turns right (`horizontalRight`), so a motion's x goes in with its own sign.
+        const look_sensitivity: f32 = app_state.ui_state.settings.mouse_sensitivity;
+        const pitch_sign: f32 = if (app_state.ui_state.settings.invert_y) 1.0 else -1.0;
+        if (!playing) {
+            app_state.touch.letGo();
+        } else if (app_state.touch.is_in_use) {
+            var touch_room: [most_touches]touch_controls.Touch = undefined;
+            thumbs = app_state.touch.read(touchesNow(frame, &touch_room));
+            const turn: Vec2 = thumbs.look * splat2(touch_controls.look_rad_per_pixel * look_sensitivity);
+            phys_world.applyLookDelta(turn[0], turn[1] * pitch_sign);
+            if (thumbs.slot) |slot| {
+                // A tap on the slot already in hand turns what it holds, as `R` does.
+                turns_held_item = slot == app_state.ui_state.selected_hotbar_slot;
+                app_state.ui_state.selected_hotbar_slot = slot;
+            }
+            if (thumbs.tapped.contains(.pack)) {
+                app_state.ui_state.screen = .inventory;
+            }
+            if (thumbs.tapped.contains(.menu)) {
+                app_state.ui_state.screen = .pause;
+            }
+        } else {
             const ui_probe: z.ui_real.Ui = .{ .ctx = &app_state.ui_host.ctx };
             const ui_wants_mouse: bool = ui_probe.wantCaptureMouse();
             if (!pointer_locked and !ui_wants_mouse and z.isMouseButtonPressed(frame.input, .left)) {
@@ -3568,11 +3643,20 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 (!ui_wants_mouse and z.isMouseButtonDown(frame.input, .right));
             if (mouse_looking) {
                 const mouse_delta: Vec2 = z.getMouseDelta(frame.input);
-                const sensitivity: f32 = 0.0026 * app_state.ui_state.settings.mouse_sensitivity;
-                const pitch_sign: f32 = if (app_state.ui_state.settings.invert_y) 1.0 else -1.0;
-                // A larger yaw turns right (`horizontalRight`), so the mouse's x goes in with its own sign.
+                const sensitivity: f32 = 0.0026 * look_sensitivity;
                 phys_world.applyLookDelta(mouse_delta[0] * sensitivity, mouse_delta[1] * sensitivity * pitch_sign);
             }
+        }
+
+        // The mouse acts once the window holds it: before that, its clicks are for the menus and for taking it.
+        const hits: bool = thumbs.pressed.contains(.hit) or
+            (pointer_locked and z.isMouseButtonPressed(frame.input, .left));
+        const keeps_hitting: bool = thumbs.held.contains(.hit) or
+            (pointer_locked and z.isMouseButtonDown(frame.input, .left));
+        const uses_item: bool = thumbs.pressed.contains(.use) or
+            (pointer_locked and z.isMouseButtonPressed(frame.input, .right));
+
+        if (playing) {
             if (z.isKeyPressed(frame.input, .g)) {
                 throwCrateFromCamera(app_state);
             }
@@ -3600,16 +3684,18 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             if (z.isKeyDown(frame.input, .a)) {
                 move_right -= 1.0;
             }
+            const goes_up: bool = z.isKeyDown(frame.input, .space) or thumbs.held.contains(.jump);
+            const goes_down: bool = z.isKeyDown(frame.input, .left_shift) or thumbs.held.contains(.sink);
             input = .{
-                .move_forward = move_forward,
-                .move_right = move_right,
-                .jump_held = z.isKeyDown(frame.input, .space),
-                .jump_pressed = z.isKeyPressed(frame.input, .space),
-                .sprint_held = z.isKeyDown(frame.input, .left_control),
-                .crouch_held = z.isKeyDown(frame.input, .left_shift),
-                .fly_up_held = z.isKeyDown(frame.input, .space),
-                .fly_down_held = z.isKeyDown(frame.input, .left_shift),
-                .toggle_fly_pressed = z.isKeyPressed(frame.input, .f),
+                .move_forward = move_forward + thumbs.move[1],
+                .move_right = move_right + thumbs.move[0],
+                .jump_held = goes_up,
+                .jump_pressed = z.isKeyPressed(frame.input, .space) or thumbs.pressed.contains(.jump),
+                .sprint_held = z.isKeyDown(frame.input, .left_control) or thumbs.is_running,
+                .crouch_held = goes_down,
+                .fly_up_held = goes_up,
+                .fly_down_held = goes_down,
+                .toggle_fly_pressed = z.isKeyPressed(frame.input, .f) or thumbs.tapped.contains(.fly),
             };
         }
 
@@ -3724,7 +3810,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         if (playing) {
             app_state.target_block = phys_world.pickTargetBlock(&active.world, 6.5);
-            app_state.target_entity = phys_world.pickDynamicEntity(6.5);
+            app_state.target_entity = if (app_state.touch.is_in_use)
+                phys_world.pickForThumb(6.5, app_state.target_block)
+            else
+                phys_world.pickDynamicEntity(6.5);
         }
 
         const is_creative: bool = active.world.players.items.len > 0 and
@@ -3739,7 +3828,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         if (playing) {
             // `R` toggles trail-flag color (Orange/Yellow/Blue/Red) or firewood drop alignment.
-            if (z.isKeyPressed(frame.input, .r)) {
+            if (z.isKeyPressed(frame.input, .r) or turns_held_item) {
                 if (held_item_id == bi.trail_flag) {
                     app_state.bc.active_flag_color = app_state.bc.active_flag_color.next();
                     var cbuf: [64]u8 = undefined;
@@ -3761,7 +3850,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
 
             // `E` picks up targeted firewood, cooking food, river stone, trail flag, or wild berries.
-            if (z.isKeyPressed(frame.input, .e)) {
+            if (z.isKeyPressed(frame.input, .e) or thumbs.pressed.contains(.take)) {
                 if (player_inventory) |inv| {
                     var mod_block: ?[3]i32 = null;
                     const outcome: backcountry.InteractOutcome = app_state.bc.interactWithTarget(
@@ -3845,13 +3934,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
 
-        if (playing and pointer_locked) {
+        if (playing and (pointer_locked or app_state.touch.is_in_use)) {
             // Emergency Bow Drill friction ignition while holding LMB on a dry twig (3.0 s).
             if (held_item_id == bi.bow_drill) {
                 const bow_ignited: bool = app_state.bc.stepBowDrill(
                     phys_world,
                     app_state.target_entity,
-                    z.isMouseButtonDown(frame.input, .left),
+                    keeps_hitting,
                     delta_seconds,
                 );
                 if (bow_ignited) {
@@ -3882,12 +3971,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.bc.bow_drill_progress = 0.0;
             }
 
-            if (z.isMouseButtonPressed(frame.input, .left)) {
+            if (hits) {
                 app_state.fx.triggerSwing();
                 const striking_match_on_wood: bool = held_item_id == bi.matches and
                     app_state.target_entity != null and
                     app_state.target_entity.?.kind.isFirewood() and
-                    app_state.target_entity.?.distance <= 3.4;
+                    app_state.target_entity.?.distance <= physics.hands_reach;
                 if (striking_match_on_wood) {
                     const hit: physics.EntityRayHit = app_state.target_entity.?;
                     const res: backcountry.MatchIgniteResult = app_state.bc.igniteWoodAtWorldHit(
@@ -3936,8 +4025,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         }
                     }
                 } else {
+                    // A blow pushes only what the line of sight itself meets, not what a thumb could take beside it.
                     const hit_entity_closer: bool = if (app_state.target_entity) |entity_hit|
-                        (if (app_state.target_block) |target| entity_hit.distance <= target.distance else true)
+                        !entity_hit.is_beside_ray and
+                            (if (app_state.target_block) |target| entity_hit.distance <= target.distance else true)
                     else
                         false;
                     if (hit_entity_closer) {
@@ -4021,7 +4112,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         }
                     }
                 }
-            } else if (z.isMouseButtonPressed(frame.input, .right)) {
+            } else if (uses_item) {
                 var consumed_item: bool = false;
                 var handled_bc_rmb: bool = false;
 
@@ -4029,7 +4120,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     if (id == bi.matches) {
                         handled_bc_rmb = true;
                         if (app_state.target_entity) |hit| {
-                            if (hit.kind.isFirewood() and hit.distance <= 3.4) {
+                            if (hit.kind.isFirewood() and hit.distance <= physics.hands_reach) {
                                 app_state.fx.triggerSwing();
                                 const res: backcountry.MatchIgniteResult = app_state.bc.igniteWoodAtWorldHit(
                                     phys_world,
@@ -4493,6 +4584,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             app_state.voxel_audio.wilderness.noteUserGesture();
         }
         app_state.voxel_audio.syncMusicVolume(app_state.ui_state.settings);
+        placeTouchControls(frame, app_state);
 
         pollOpfsAndUserfileImports(frame, app_state);
         pollRemoteServerLink(frame, app_state, delta_seconds);
@@ -4569,6 +4661,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.ui_state.day_phase,
                 app_state.ui_state.settings.fov_degrees,
                 viewDistanceM(app_state.ui_state.settings.render_distance),
+                app_state.ui_state.settings.resolution_scale,
                 app_state.ui_state.settings.bloom_enabled,
                 app_state.ui_state.settings.shadows_enabled,
             );
@@ -4600,6 +4693,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .caps = app_state.caps,
             .fps = app_state.smoothed_fps,
             .frame_ms = app_state.smoothed_frame_ms,
+            .scene_width = app_state.world_renderer.hdr_width,
+            .scene_height = app_state.world_renderer.hdr_height,
             .regions_saved_total = app_state.regions_saved_total,
             .last_net_handshake_ok = app_state.last_net_handshake_ok,
             .last_net_encrypted_bytes = app_state.last_net_encrypted_bytes,
@@ -4616,6 +4711,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .bloom_active = render_stats.bloom_active,
             .eye_in_water = render_stats.eye_in_water,
             .pointer_locked = z.isPointerLocked(frame.input),
+            .thumbs = if (app_state.touch.is_in_use) &app_state.touch else null,
             .workers_parallel = z.jobs.parallel(),
             .worker_jobs_active = activeChunkJobCount(app_state),
             .worker_jobs_completed = app_state.worker_jobs_completed,
@@ -4665,6 +4761,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 );
                 view.interact_prompt = prompt.text;
                 view.has_e_interact = app_state.e_interact_consumed or prompt.has_e_action;
+                app_state.has_take_prompt = prompt.has_e_action;
             }
         }
         if (app_state.phys_world) |*phys_world| {
@@ -4817,6 +4914,8 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(physics);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
+    refAllDecls(touch_controls);
+    refAllDecls(chat_log);
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
 }

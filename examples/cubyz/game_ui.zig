@@ -23,13 +23,18 @@ const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
 const physics = @import("physics.zig");
 const backcountry = @import("backcountry.zig");
+const chat_log = @import("chat_log.zig");
+const touch_controls = @import("touch_controls.zig");
 
 const Allocator = std.mem.Allocator;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const _f32 = zm._f32;
 const clamp = zm.clamp;
+const length = zm.length;
+const splat2 = zm.splat2;
 const bufPrint = std.fmt.bufPrint;
+const cut = std.mem.cut;
 const parseInt = std.fmt.parseInt;
 const startsWith = std.mem.startsWith;
 
@@ -103,16 +108,6 @@ pub const ClientSettings = struct {
     invert_y: bool = false,
 };
 
-/// One fixed-capacity chat line stored inline in `UiState.chat_lines` (supports `#rrggbb` color tags).
-pub const ChatLine = struct {
-    buf: [192]u8 = @splat(0),
-    len: usize = 0,
-
-    pub fn slice(self: *const ChatLine) []const u8 {
-        return self.buf[0..self.len];
-    }
-};
-
 /// One fading toast notification stored inline in `UiState.toasts` and ticked by `UiState.tick`.
 pub const LiveToast = struct {
     buf: [128]u8 = @splat(0),
@@ -160,6 +155,9 @@ pub const LiveWorldView = struct {
     caps: z.wgpu.DeviceCapabilities = .{},
     fps: f32 = 60.0,
     frame_ms: f32 = 16.67,
+    /// The size the scene is drawn at, in pixels, before it is stretched over the window.
+    scene_width: u32 = 0,
+    scene_height: u32 = 0,
     regions_saved_total: usize = 0,
     last_net_handshake_ok: bool = false,
     last_net_encrypted_bytes: u64 = 0,
@@ -181,6 +179,8 @@ pub const LiveWorldView = struct {
     player_flying: bool = false,
     player_in_water: bool = false,
     pointer_locked: bool = false,
+    /// The thumbs' controls while the player points with a finger, else null: the HUD then makes room for them.
+    thumbs: ?*const touch_controls.TouchControls = null,
     target_block: ?[3]i32 = null,
     workers_parallel: bool = false,
     worker_jobs_active: u32 = 0,
@@ -470,6 +470,9 @@ fn copyIntoBuf(dst_buf: []u8, out_len: *usize, text: []const u8) void {
     out_len.* = copy_len;
 }
 
+/// The least a panel leaves free on each side of the screen, in logical pixels.
+const panel_margin: f32 = 8.0;
+
 /// Center the next modal window cleanly inside `(screen_width, screen_height)` with an optional
 /// vertical nudge (`y_bias`). Shared by all modal screens so resizing the browser or desktop window
 /// keeps dialogs centered.
@@ -482,9 +485,26 @@ fn positionCenteredModal(
     y_bias: f32,
 ) void {
     const pos_x: f32 = (screen_width - panel_width) * 0.5;
-    const pos_y: f32 = @max(24.0, (screen_height - panel_height) * 0.5 + y_bias);
+    // A panel as high as a phone held sideways starts at the margin, whatever the bias.
+    const lowest_top: f32 = @max(panel_margin, screen_height - panel_height - panel_margin);
+    const pos_y: f32 = clamp((screen_height - panel_height) * 0.5 + y_bias, panel_margin, lowest_top);
     ui.setNextWindowPos(.{ pos_x, pos_y }, .{ .once = false });
     ui.setNextWindowSize(.{ panel_width, panel_height }, .{ .once = false });
+}
+
+/// A panel's side: the length it wants, or what the screen has.
+fn fitToScreen(wanted: f32, screen: f32) f32 {
+    return @min(wanted, screen - 2.0 * panel_margin);
+}
+
+/// Puts the next widget beside the last one where `next_width` still fits in the panel, and leaves it on the next line
+/// where it does not: a row of buttons breaks in two on a phone held upright.
+fn sameLineIfRoom(ui: Ui, next_width: f32) void {
+    const panel_right: f32 = ui.getWindowPos()[0] + ui.getWindowSize()[0];
+    const next_right: f32 = ui.getItemRectMax()[0] + ui.style().item_spacing[0] + next_width;
+    if (next_right <= panel_right - panel_margin) {
+        ui.sameLine(.{});
+    }
 }
 
 /// Explicit, zero-global UI state owned by `ClientApp` in `cubyz.zig`.
@@ -544,8 +564,7 @@ pub const UiState = struct {
     chat_open: bool = false,
     chat_input_buf: [140]u8 = @splat(0),
     chat_input_len: usize = 0,
-    chat_lines: [12]ChatLine = @splat(.{}),
-    chat_count: usize = 0,
+    chat: chat_log.ChatLog = .{},
     pending_p2p_chat_buf: [192]u8 = @splat(0),
     pending_p2p_chat_len: usize = 0,
 
@@ -556,23 +575,10 @@ pub const UiState = struct {
     // Transient toast notifications.
     toasts: [6]LiveToast = @splat(.{}),
 
-    fn writeChatAt(self: *UiState, line_index: usize, line: []const u8) void {
-        copyIntoBuf(&self.chat_lines[line_index].buf, &self.chat_lines[line_index].len, line);
-    }
-
     /// Append a message to the 12-line rolling chat history, shifting older lines off the top when full.
     /// Called by `submitChatLine` here and by `ClientApp` (`cubyz.zig`) for server notices and remote chat.
     pub fn pushChat(self: *UiState, line: []const u8) void {
-        if (self.chat_count < self.chat_lines.len) {
-            self.writeChatAt(self.chat_count, line);
-            self.chat_count += 1;
-        } else {
-            var shift_index: usize = 1;
-            while (shift_index < self.chat_lines.len) : (shift_index += 1) {
-                self.chat_lines[shift_index - 1] = self.chat_lines[shift_index];
-            }
-            self.writeChatAt(self.chat_lines.len - 1, line);
-        }
+        self.chat.push(line);
     }
 
     /// Show a fading bottom-right toast banner for 3.6 seconds, overwriting the oldest active toast
@@ -606,6 +612,7 @@ pub const UiState = struct {
         if (advance_day) {
             self.day_phase = @mod(self.day_phase + clamped_dt * 0.008 * self.settings.day_cycle_speed, 1.0);
         }
+        self.chat.tick(clamped_dt);
         for (&self.toasts) |*slot| {
             if (!slot.active) {
                 continue;
@@ -649,10 +656,7 @@ pub const UiState = struct {
         copyIntoBuf(&state.player_name_buf, &state.player_name_len, "Explorer");
         copyIntoBuf(&state.account_phrase_buf, &state.account_phrase_len, "zimr-pure-zig-voxel-key");
         state.refreshAccountFingerprint();
-        state.pushChat(
-            "#78d48c[Outfirst Trails]## Press #ffcf5cI## Pack, #ffcf5cE## Pick up, " ++
-                "#ffcf5cT## Chat, #ffcf5cEsc## Host Co-op.",
-        );
+        state.chat = chat_log.ChatLog.init();
         return state;
     }
 };
@@ -1045,8 +1049,8 @@ fn drawTitleScreen(
     var action: UiAction = .none;
 
     // Centered hero title card.
-    const panel_width: f32 = @min(440.0, screen_width - 40.0);
-    const panel_height: f32 = 388.0;
+    const panel_width: f32 = fitToScreen(440.0, screen_width);
+    const panel_height: f32 = fitToScreen(388.0, screen_height);
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, -12.0);
 
     if (ui.window("##cubyz_title", .{
@@ -1097,7 +1101,7 @@ fn drawTitleScreen(
                 view.fps,
             },
         ) catch "GPU ready";
-        ui.richText(cap_line);
+        ui.richTextWrapped(cap_line, panel_width - 32.0);
     }
 
     return action;
@@ -1113,8 +1117,8 @@ fn drawWorldsScreen(
     screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_width: f32 = @min(620.0, screen_width - 40.0);
-    const panel_height: f32 = @min(460.0, screen_height - 40.0);
+    const panel_width: f32 = fitToScreen(620.0, screen_width);
+    const panel_height: f32 = fitToScreen(460.0, screen_height);
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("Singleplayer Worlds", .{
@@ -1126,21 +1130,28 @@ fn drawWorldsScreen(
 
         var world_index: usize = 0;
         while (world_index < state.world_count) : (world_index += 1) {
+            // Two worlds may share a name: the row's number tells their buttons apart.
+            ui.pushIdInt(@intCast(world_index));
+            defer ui.popId();
             const world_summary: *const WorldSummary = &state.worlds[world_index];
             const is_selected: bool = world_index == state.selected_world_index;
             var row_buf: [128]u8 = undefined;
             const gamemode_label: []const u8 = if (world_summary.gamemode == .creative) "Creative" else "Survival";
-            const row_label: []const u8 = bufPrint(
-                &row_buf,
-                "{s} {s}  [seed={d} | {s}]##world_{d}",
-                .{
-                    if (is_selected) ">" else " ",
+            const mark: []const u8 = if (is_selected) ">" else " ";
+            // The seed does not fit across a phone held upright.
+            const row_label: []const u8 = if (Ui.isNarrow(screen_width))
+                bufPrint(&row_buf, "{s} {s}  [{s}]", .{
+                    mark,
+                    world_summary.nameSlice(),
+                    gamemode_label,
+                }) catch world_summary.nameSlice()
+            else
+                bufPrint(&row_buf, "{s} {s}  [seed={d} | {s}]", .{
+                    mark,
                     world_summary.nameSlice(),
                     world_summary.seed,
                     gamemode_label,
-                    world_index,
-                },
-            ) catch world_summary.nameSlice();
+                }) catch world_summary.nameSlice();
             if (ui.button(row_label, .{ .size = .{ panel_width - 34.0, 34 } })) {
                 state.selected_world_index = world_index;
             }
@@ -1158,7 +1169,7 @@ fn drawWorldsScreen(
         if (ui.button(mode_label, .{ .size = .{ 170, 32 } })) {
             state.new_world_gamemode = if (state.new_world_gamemode == .survival) .creative else .survival;
         }
-        ui.sameLine(.{});
+        sameLineIfRoom(ui, 180.0);
         if (ui.button("Create & Launch", .{ .size = .{ 180, 32 } })) {
             if (state.world_count < state.worlds.len) {
                 const raw_name: []const u8 = state.new_world_name_buf[0..state.new_world_name_len];
@@ -1178,11 +1189,11 @@ fn drawWorldsScreen(
                 action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
             }
         }
-        ui.sameLine(.{});
+        sameLineIfRoom(ui, 170.0);
         const import_origin: Vec2 = ui.getCursorScreenPos();
         _ = ui.button("Import .cubyzsave", .{ .size = .{ 170, 36 } });
         z.userfile.setPickerRect(import_origin[0], import_origin[1], 170.0, 36.0, ".cubyzsave");
-        ui.sameLine(.{});
+        sameLineIfRoom(ui, 96.0);
         if (ui.button("Delete", .{ .size = .{ 96, 36 } })) {
             if (state.world_count > 1 and state.selected_world_index < state.world_count) {
                 var shift_index: usize = state.selected_world_index + 1;
@@ -1196,7 +1207,7 @@ fn drawWorldsScreen(
                 state.pushToast("#ff9070World removed from local list##", .{ .r = 228, .g = 92, .b = 76, .a = 255 });
             }
         }
-        ui.sameLine(.{});
+        sameLineIfRoom(ui, 84.0);
         if (ui.button("Back", .{ .size = .{ 84, 36 } })) {
             state.screen = .title;
         }
@@ -1215,15 +1226,16 @@ fn drawMultiplayerScreen(
     screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_width: f32 = @min(640.0, screen_width - 40.0);
-    const panel_height: f32 = @min(560.0, screen_height - 32.0);
+    const panel_width: f32 = fitToScreen(640.0, screen_width);
+    const panel_height: f32 = fitToScreen(560.0, screen_height);
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("Co-op P2P & Multiplayer", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
     })) |window| {
         defer window.close();
-        ui.richText("#ffd264**16-Player Peer-to-Peer Co-op** ##(Native + WebGPU, No Accounts)");
+        const text_width: f32 = panel_width - 28.0;
+        ui.richTextWrapped("#ffd264**16-Player Peer-to-Peer Co-op** ##(Native + WebGPU, No Accounts)", text_width);
         _ = ui.inputText("Hiker Name", &state.player_name_buf, &state.player_name_len, .{});
         _ = ui.inputText("Join Code", &state.p2p_join_code_buf, &state.p2p_join_code_len, .{});
         _ = ui.inputText("Relay URL", &state.p2p_signal_url_buf, &state.p2p_signal_url_len, .{});
@@ -1243,23 +1255,26 @@ fn drawMultiplayerScreen(
         if (ui.button("Join by Code", .{ .size = .{ 148, 36 } })) {
             action = .join_p2p_world;
         }
-        ui.sameLine(.{});
+        sameLineIfRoom(ui, 176.0);
         if (ui.button("Host Selected World", .{ .size = .{ 176, 36 } })) {
             action = .host_p2p_world;
         }
         if (view.p2p_active) {
-            ui.sameLine(.{});
+            sameLineIfRoom(ui, 108.0);
             if (ui.button("Copy Code", .{ .size = .{ 108, 36 } })) {
                 action = .copy_p2p_code;
             }
-            ui.sameLine(.{});
+            sameLineIfRoom(ui, 118.0);
             if (ui.button("Leave Co-op", .{ .size = .{ 118, 36 } })) {
                 action = .stop_p2p_world;
             }
         }
 
         ui.separator();
-        ui.richText("#78e09a**Dedicated Encrypted WebSocket Server**## (X25519 + ChaCha20-Poly1305 + MLDSA44)");
+        ui.richTextWrapped(
+            "#78e09a**Dedicated Encrypted WebSocket Server**## (X25519 + ChaCha20-Poly1305 + MLDSA44)",
+            text_width,
+        );
 
         _ = ui.inputText("Server URL", &state.server_addr_buf, &state.server_addr_len, .{});
         if (ui.inputText("Account Phrase", &state.account_phrase_buf, &state.account_phrase_len, .{})) {
@@ -1272,7 +1287,7 @@ fn drawMultiplayerScreen(
             "#9fb2c8Key Fingerprint (Ed25519/ECDSA/MLDSA44): #ffd264{s}##",
             .{state.account_fingerprint_buf[0..state.account_fingerprint_len]},
         ) catch "Key ready";
-        ui.richText(fingerprint_line);
+        ui.richTextWrapped(fingerprint_line, text_width);
 
         var conn_buf: [144]u8 = undefined;
         const conn_line: []const u8 = bufPrint(
@@ -1291,11 +1306,11 @@ fn drawMultiplayerScreen(
                 action = .connect_remote_server;
             }
         }
-        ui.sameLine(.{});
+        sameLineIfRoom(ui, 190.0);
         if (ui.button("Test Local Handshake", .{ .size = .{ 190, 34 } })) {
             action = .run_local_net_handshake;
         }
-        ui.sameLine(.{});
+        sameLineIfRoom(ui, 96.0);
         if (ui.button("Back", .{ .size = .{ 96, 34 } })) {
             state.screen = .title;
         }
@@ -1307,7 +1322,7 @@ fn drawMultiplayerScreen(
                 "#78e09aHandshake verified:## sealed {d} bytes with zero C crypto libraries.",
                 .{view.last_net_encrypted_bytes},
             ) catch "Handshake verified";
-            ui.richText(status_line);
+            ui.richTextWrapped(status_line, text_width);
         }
     }
     return action;
@@ -1321,8 +1336,9 @@ fn drawSettingsScreen(
     screen_width: f32,
     screen_height: f32,
 ) void {
-    const panel_width: f32 = @min(560.0, screen_width - 40.0);
-    const panel_height: f32 = @min(440.0, screen_height - 40.0);
+    const panel_width: f32 = fitToScreen(560.0, screen_width);
+    const panel_height: f32 = fitToScreen(440.0, screen_height);
+    const tab_width: f32 = @min(130.0, (panel_width - 44.0) / 3.0);
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("Settings", .{
@@ -1330,15 +1346,15 @@ fn drawSettingsScreen(
     })) |window| {
         defer window.close();
 
-        if (ui.button("Graphics", .{ .size = .{ 130, 32 } })) {
+        if (ui.button("Graphics", .{ .size = .{ tab_width, 32 } })) {
             state.settings_tab = 0;
         }
         ui.sameLine(.{});
-        if (ui.button("Audio", .{ .size = .{ 130, 32 } })) {
+        if (ui.button("Audio", .{ .size = .{ tab_width, 32 } })) {
             state.settings_tab = 1;
         }
         ui.sameLine(.{});
-        if (ui.button("Controls", .{ .size = .{ 130, 32 } })) {
+        if (ui.button("Controls", .{ .size = .{ tab_width, 32 } })) {
             state.settings_tab = 2;
         }
         ui.separator();
@@ -1367,6 +1383,7 @@ fn drawSettingsScreen(
             _ = ui.checkbox("Use 9-Slice Pixel Skin", &state.settings.use_9slice_skin);
             _ = ui.checkbox("HDR Bloom (rgba16_float)", &state.settings.bloom_enabled);
             _ = ui.checkbox("Sun/Moon & Fire Shadows", &state.settings.shadows_enabled);
+            _ = ui.checkbox("Frame Statistics [F3]", &state.show_f3_debug);
 
             const preset_label: []const u8 = if (state.settings.ui_preset == .game_voxel)
                 "Theme: Game Voxel"
@@ -1375,7 +1392,7 @@ fn drawSettingsScreen(
             if (ui.button(preset_label, .{ .size = .{ 200, 32 } })) {
                 state.settings.ui_preset = if (state.settings.ui_preset == .game_voxel) .game_dark else .game_voxel;
             }
-            ui.sameLine(.{});
+            sameLineIfRoom(ui, 190.0);
             const crosshair_label: []const u8 = switch (state.settings.crosshair_style) {
                 .plus => "Crosshair: Plus",
                 .dot => "Crosshair: Dot",
@@ -1412,7 +1429,7 @@ fn drawSettingsScreen(
                 panel_width - 36.0,
             );
         } else {
-            _ = ui.slider("Mouse Sensitivity", &state.settings.mouse_sensitivity, .{
+            _ = ui.slider("Look Sensitivity", &state.settings.mouse_sensitivity, .{
                 .min = 0.2,
                 .max = 3.0,
                 .fmt = "{d:.2}x",
@@ -1421,11 +1438,15 @@ fn drawSettingsScreen(
             ui.separator();
             ui.richText("#ffd264**Keybinds**##");
             ui.richText("  #90d8ffE / I##   Inventory & Crafting Workbench");
-            ui.richText("  #90d8ff1 - 9##   Select Hotbar Slot (or Mouse Wheel)");
+            ui.richText("  #90d8ff1 - 9##   Select Hotbar Slot (or Wheel)");
             ui.richText("  #90d8ffT##       Open Chat & Slash Commands");
             ui.richText("  #90d8ffF3##      Toggle Telemetry Overlay");
             ui.richText("  #90d8ffF8##      Toggle UI Skin Inspector");
             ui.richText("  #90d8ffEsc##     Pause / Back");
+            ui.richText("#ffd264**Touch**##");
+            ui.richText("  Left thumb: walk; past the ring: run");
+            ui.richText("  Right thumb: look");
+            ui.richText("  A tap on the held slot turns the item");
         }
 
         ui.separator();
@@ -1492,7 +1513,10 @@ fn submitChatLine(state: *UiState, view: LiveWorldView) void {
             var out_buf: [192]u8 = undefined;
             const formatted: []const u8 = bufPrint(&out_buf, "#7cd6ff[Server]## {s}", .{reply}) catch reply;
             state.pushChat(formatted);
-            state.pushToast(reply, .{ .r = 104, .g = 186, .b = 248, .a = 255 });
+            // A touch screen brings the chat up for the answer, where the toasts are.
+            if (view.thumbs == null) {
+                state.pushToast(reply, .{ .r = 104, .g = 186, .b = 248, .a = 255 });
+            }
         } else {
             state.pushChat("#ff8474[Server]## No active world.");
         }
@@ -1506,6 +1530,139 @@ fn submitChatLine(state: *UiState, view: LiveWorldView) void {
     }
     state.chat_input_len = 0;
     state.chat_open = false;
+}
+
+/// The line being typed, and the button that sends it.
+fn drawChatInput(
+    ui: Ui,
+    state: *UiState,
+    view: LiveWorldView,
+    chat_width: f32,
+) void {
+    const submitted_enter: bool = ui.inputText("##chat_in", &state.chat_input_buf, &state.chat_input_len, .{
+        .width = chat_width - 96.0,
+        .hint = "/seed, /stats, /time, /tp ...",
+        .enter_returns_true = true,
+    });
+    ui.sameLine(.{});
+    // An empty line closes the chat, and a phone has no Escape key for that.
+    const is_empty: bool = state.chat_input_len == 0;
+    const send_label: []const u8 = if (is_empty and view.thumbs != null) "Close" else "Send";
+    const clicked_send: bool = ui.button(send_label, .{ .size = .{ 64, 28 } });
+    if (submitted_enter or clicked_send) {
+        submitChatLine(state, view);
+    }
+}
+
+/// The letters of a touch screen's HUD, in logical pixels: smaller, for a view that stays free.
+const touch_font_size: f32 = 14.0;
+/// What the column of small buttons takes of an upright screen's width.
+const touch_small_column: f32 = 64.0;
+
+/// The day and the place on a touch screen: two lines, and one more for each other thing there is to say.
+fn touchBannerSize(state: *const UiState, view: LiveWorldView, canvas_w: f32) Vec2 {
+    var line_count: f32 = 2.0;
+    if (view.p2p_active or !view.thumbs.?.isLearned()) {
+        line_count += 1.0;
+    }
+    if (state.show_f3_debug) {
+        line_count += 1.0;
+    }
+    return .{ fitToScreen(276.0, canvas_w - touch_small_column), 12.0 + 22.0 * line_count };
+}
+
+/// What a line of the toasts takes of a touch screen's height, in logical pixels.
+const touch_toast_height: f32 = 36.0;
+
+/// Where a touch screen's toasts begin: under the day and the place.
+fn touchToastY(state: *const UiState, view: LiveWorldView, canvas_w: f32) f32 {
+    return 2.0 * panel_margin + touchBannerSize(state, view, canvas_w)[1];
+}
+
+fn thumbButtonLabel(role: touch_controls.Role, goes_up: bool) []const u8 {
+    return switch (role) {
+        .jump => if (goes_up) "UP" else "JUMP",
+        .sink => "DOWN",
+        .hit => "HIT",
+        .use => "USE",
+        .take => "TAKE",
+        .fly => "FLY",
+        .pack => "PACK",
+        .menu => "MENU",
+        .stick, .look, .hotbar => "",
+    };
+}
+
+/// How large `text` comes out of a draw list's `addText`, which sets the letters 1 px apart: `calcTextSize` measures
+/// the widgets' own texts, which have no such gap.
+fn drawnTextSize(ui: Ui, text: []const u8, font_size: f32) Vec2 {
+    const measured: Vec2 = ui.calcTextSize(text) * splat2(font_size / ui.style().font_size);
+    return measured + Vec2{ _f32(text.len -| 1), 0 };
+}
+
+/// Draw the thumbs' controls where `touch_controls.Layout` places them: the stick under the thumb that holds it, or
+/// faint where it waits for one, the round buttons, and the crosshair's prompt with their names in it.
+fn drawThumbControls(
+    ui: Ui,
+    view: LiveWorldView,
+    thumbs: *const touch_controls.TouchControls,
+) void {
+    const list: z.ui_real.DrawListHandle = ui.getBackgroundDrawList();
+    const layout: *const touch_controls.Layout = &thumbs.layout;
+    const rim: Color = .{ .r = 226, .g = 232, .b = 240, .a = 190 };
+    const lit_rim: Color = .{ .r = 251, .g = 191, .b = 36, .a = 255 };
+    const face: Color = .{ .r = 15, .g = 23, .b = 42, .a = 110 };
+    const pressed_face: Color = .{ .r = 148, .g = 163, .b = 184, .a = 150 };
+    const label_color: Color = .{ .r = 248, .g = 250, .b = 252, .a = 245 };
+
+    if (thumbs.stickPull()) |thumb| {
+        const pull_length: f32 = length(thumb.pull);
+        const kept: f32 = @min(1.0, layout.stick_radius / @max(pull_length, 1.0));
+        const ring: Color = if (thumbs.isRunning(pull_length)) lit_rim else rim;
+        list.addCircleFilled(thumb.landed_at, layout.stick_radius, face);
+        list.addCircle(thumb.landed_at, layout.stick_radius, ring, 2.0);
+        list.addCircleFilled(thumb.landed_at + thumb.pull * splat2(kept), 0.4 * layout.stick_radius, rim);
+    } else {
+        const faint: Color = .{ .r = 226, .g = 232, .b = 240, .a = 80 };
+        list.addCircle(layout.stick_rest, layout.stick_radius, faint, 2.0);
+        list.addCircleFilled(layout.stick_rest, 0.4 * layout.stick_radius, faint);
+    }
+
+    const goes_up: bool = layout.buttons.get(.sink) != null;
+    for (std.enums.values(touch_controls.Role)) |role| {
+        const button: touch_controls.Circle = layout.buttons.get(role) orelse continue;
+        const is_lit: bool = role == .take or (role == .fly and view.player_flying);
+        list.addCircleFilled(button.center, button.radius, if (thumbs.isHeld(role)) pressed_face else face);
+        list.addCircle(button.center, button.radius, if (is_lit) lit_rim else rim, 2.0);
+        const label: []const u8 = thumbButtonLabel(role, goes_up);
+        const label_size: f32 = clamp(0.4 * button.radius, 11.0, 18.0);
+        const measured: Vec2 = drawnTextSize(ui, label, label_size);
+        list.addText(label, button.center - measured * Vec2{ 0.5, 0.5 }, label_size, label_color);
+    }
+
+    if (view.interact_prompt.len > 0) {
+        var prompt_buf: [160]u8 = undefined;
+        const prompt: []const u8 = touch_controls.promptForThumbs(view.interact_prompt, &prompt_buf);
+        // A phone held upright has no room for what USE does and the item's other way side by side: a line for each.
+        var lines: [2][]const u8 = .{ prompt, "" };
+        const room: f32 = layout.screen[0] - 2.0 * panel_margin;
+        if (drawnTextSize(ui, prompt, touch_font_size)[0] > room) {
+            if (cut(u8, prompt, "  ")) |halves| {
+                lines = .{ halves[0], halves[1] };
+            }
+        }
+        var bottom: f32 = layout.prompt_bottom;
+        for ([_][]const u8{ lines[1], lines[0] }) |line| {
+            if (line.len == 0) {
+                continue;
+            }
+            const measured: Vec2 = drawnTextSize(ui, line, touch_font_size);
+            const corner: Vec2 = .{ (layout.screen[0] - measured[0]) / 2.0, bottom - measured[1] };
+            list.addText(line, corner + Vec2{ 1, 1 }, touch_font_size, .{ .r = 0, .g = 0, .b = 0, .a = 200 });
+            list.addText(line, corner, touch_font_size, .{ .r = 246, .g = 235, .b = 212, .a = 255 });
+            bottom -= measured[1];
+        }
+    }
 }
 
 /// Draw the full gameplay HUD: center reticle, contextual interaction prompt, top-left day/biome
@@ -1526,7 +1683,9 @@ fn drawInGameHud(
     // 1. Center reticle + quiet contextual prompt directly beneath it.
     if (state.screen == .in_game and !state.chat_open) {
         ui.drawCrosshair(state.settings.crosshair_style, 16.0, 2.0, .{ .r = 248, .g = 248, .b = 242, .a = 235 });
-        if (view.interact_prompt.len > 0) {
+        if (view.thumbs) |thumbs| {
+            drawThumbControls(ui, view, thumbs);
+        } else if (view.interact_prompt.len > 0) {
             const prompt_w: f32 = 380.0;
             const prompt_h: f32 = 32.0;
             ui.setNextWindowPos(.{ (canvas_w - prompt_w) * 0.5, canvas_h * 0.5 + 24.0 }, .{ .once = false });
@@ -1552,12 +1711,20 @@ fn drawInGameHud(
     }
 
     // 2. Top-left click-through status ribbon (never steals mouse capture).
-    if (ui.beginHudLayer("##hud_banner", .{
-        .anchor = .top_left,
-        .offset = .{ 16, 14 },
-        .size = .{ 520, 88 },
-        .show_background = true,
-    })) |hud_layer| {
+    const is_touch: bool = view.thumbs != null;
+    ui.pushStyle("font_size", if (is_touch) touch_font_size else ui.style().font_size);
+    defer ui.popStyle();
+    // The chat being typed in takes its place on a touch screen.
+    const banner: ?z.ui_real.WindowHandle = if (is_touch and state.chat_open)
+        null
+    else
+        ui.beginHudLayer("##hud_banner", .{
+            .anchor = .top_left,
+            .offset = if (is_touch) .{ panel_margin, panel_margin } else .{ 16, 14 },
+            .size = if (is_touch) touchBannerSize(state, view, canvas_w) else .{ 520, 88 },
+            .show_background = true,
+        });
+    if (banner) |hud_layer| {
         defer hud_layer.close();
         const world_name: []const u8 = if (state.active_world_index) |world_index|
             (if (world_index < state.world_count) state.worlds[world_index].nameSlice() else "Trailhead")
@@ -1592,12 +1759,14 @@ fn drawInGameHud(
                 state.last_biome_kind = world.terrain_generator.sampleColumn(player_col_x, player_col_y).biome.kind;
             }
             var pos_buf: [144]u8 = undefined;
+            const keys_help: []const u8 = if (is_touch) "" else " | [I] Pack [E] Pick up [R] Flip/Color";
             const pos_line: []const u8 = bufPrint(
                 &pos_buf,
-                "#9fb2c8Elev {d:.0} m | #78e09a{s}## | [I] Pack [E] Pick up [R] Flip/Color",
+                "#9fb2c8Elev {d:.0} m | #78e09a{s}##{s}",
                 .{
                     view.player_world_pos[2],
                     @tagName(state.last_biome_kind),
+                    keys_help,
                 },
             ) catch "Ready";
             ui.richText(pos_line);
@@ -1610,16 +1779,31 @@ fn drawInGameHud(
                 view.p2p_player_count,
             }) catch "Co-op active";
             ui.richText(p2p_hud);
+        } else if (view.thumbs) |thumbs| {
+            if (!thumbs.isLearned()) {
+                ui.richText("#b8cbe0Left thumb: walk, right: look##");
+            }
         } else if (state.screen == .in_game and !view.pointer_locked and !state.chat_open) {
             ui.richText("#b8cbe0Click viewport to lock mouse | WASD + LMB/RMB + E##");
+        }
+        if (is_touch and state.show_f3_debug) {
+            var numbers_buf: [96]u8 = undefined;
+            ui.richText(bufPrint(&numbers_buf, "#78e09a{d:.0} fps##  {d:.1} ms  {d}x{d}", .{
+                view.fps,
+                view.frame_ms,
+                view.scene_width,
+                view.scene_height,
+            }) catch "");
         }
     }
 
     // 3. Quiet lower-center survival text cue (invisible Hunger & Night Cold -- zero HUD bars!).
     if (state.screen == .in_game and view.survival_cue != .none) {
-        const cue_w: f32 = 460.0;
+        const cue_w: f32 = fitToScreen(460.0, canvas_w);
         const cue_h: f32 = 34.0;
-        ui.setNextWindowPos(.{ (canvas_w - cue_w) * 0.5, canvas_h - 134.0 }, .{ .once = false });
+        // Under the crosshair on a touch screen, whose lower part belongs to the thumbs.
+        const cue_y: f32 = if (is_touch) canvas_h * 0.5 + 24.0 else canvas_h - 134.0;
+        ui.setNextWindowPos(.{ (canvas_w - cue_w) * 0.5, cue_y }, .{ .once = false });
         ui.setNextWindowSize(.{ cue_w, cue_h }, .{ .once = false });
         if (ui.window("##hud_survival_cue", .{
             .flags = .{
@@ -1655,20 +1839,25 @@ fn drawInGameHud(
         }
     }
 
-    // 4. Clean 9-Slot Hotbar at bottom-center (zero stat bars!).
-    const slot_size: f32 = 50.0;
-    const hotbar_width: f32 = slot_size * 9.0 + 8.0 * 8.0 + 28.0;
-    const hotbar_height: f32 = 76.0;
-    const hotbar_interactive: bool = state.screen == .in_game;
-    const hotbar_pos: Vec2 = z.ui_real.hudAnchorOrigin(
-        canvas_w,
-        canvas_h,
-        .{ hotbar_width, hotbar_height },
-        .bottom_center,
-        .{ 0, 14 },
-    );
+    // 4. Clean 9-Slot Hotbar at bottom-center (zero stat bars!). A touch screen's lies where the fingers find it
+    // (`touch_controls.Layout`), and they take a slot without the UI, which cannot tell one finger from another.
+    var slot_size: f32 = 50.0;
+    var hotbar_size: Vec2 = .{ slot_size * 9.0 + 8.0 * 8.0 + 28.0, 76.0 };
+    var hotbar_pos: Vec2 = z.ui_real.hudAnchorOrigin(canvas_w, canvas_h, hotbar_size, .bottom_center, .{ 0, 14 });
+    var hotbar_padding: Vec2 = ui.style().window_padding;
+    var slot_spacing: Vec2 = ui.style().item_spacing;
+    if (view.thumbs) |thumbs| {
+        slot_size = thumbs.layout.hotbar.slot_size;
+        hotbar_size = thumbs.layout.hotbar.size();
+        hotbar_pos = thumbs.layout.hotbar.corner;
+        hotbar_padding = splat2(touch_controls.Hotbar.padding);
+        slot_spacing = splat2(touch_controls.Hotbar.gap);
+    }
+    const hotbar_interactive: bool = state.screen == .in_game and !is_touch;
+    ui.pushStyle("window_padding", hotbar_padding);
+    ui.pushStyle("item_spacing", slot_spacing);
     ui.setNextWindowPos(hotbar_pos, .{ .once = false });
-    ui.setNextWindowSize(.{ hotbar_width, hotbar_height }, .{ .once = false });
+    ui.setNextWindowSize(hotbar_size, .{ .once = false });
 
     if (ui.window("##hud_hotbar", .{
         .flags = .{
@@ -1732,20 +1921,36 @@ fn drawInGameHud(
             }
         }
     }
+    ui.popStyle();
+    ui.popStyle();
 
-    // 5. Bottom-left chat log & interactive slash command bar.
-    const chat_width: f32 = 410.0;
+    // 5. Bottom-left chat log & interactive slash command bar. A touch screen shows only the lines that just came, in a
+    // panel no taller than they are, and while one types all of them, at the top, the line being typed first: its
+    // keyboard covers the lower half.
+    const is_touch_glance: bool = is_touch and !state.chat_open;
+    const most_lines: usize = 6;
+    const first_line: usize = if (is_touch_glance) state.chat.firstAtAGlance() else state.chat.count -| most_lines;
+    if (is_touch_glance and first_line == state.chat.count) {
+        return;
+    }
+    const chat_width: f32 = fitToScreen(410.0, canvas_w - if (is_touch) touch_small_column else 0.0);
     const chat_height: f32 = if (state.chat_open) 210.0 else 155.0;
-    const chat_pos: Vec2 = z.ui_real.hudAnchorOrigin(
+    var chat_pos: Vec2 = z.ui_real.hudAnchorOrigin(
         canvas_w,
         canvas_h,
         .{ chat_width, chat_height },
         .bottom_left,
         .{ 16, 110 },
     );
+    if (is_touch) {
+        const under_a_toast: f32 = touchToastY(state, view, canvas_w) + touch_toast_height;
+        chat_pos = .{ panel_margin, if (state.chat_open) panel_margin else under_a_toast };
+    }
     ui.setNextWindowPos(chat_pos, .{ .once = false });
-    ui.setNextWindowSize(.{ chat_width, chat_height }, .{ .once = false });
-    if (ui.window("##hud_chat", .{
+    if (!is_touch_glance) {
+        ui.setNextWindowSize(.{ chat_width, chat_height }, .{ .once = false });
+    }
+    if (ui.window(if (is_touch_glance) "##hud_chat_glance" else "##hud_chat", .{
         .flags = .{
             .no_title_bar = true,
             .no_resize = true,
@@ -1753,31 +1958,25 @@ fn drawInGameHud(
             .no_scrollbar = true,
             .no_saved_settings = true,
             .no_inputs = !state.chat_open,
+            .always_auto_resize = is_touch_glance,
         },
     })) |window| {
         defer window.close();
-        const visible_start: usize = if (state.chat_count > 6) state.chat_count - 6 else 0;
-        var line_index: usize = visible_start;
-        while (line_index < state.chat_count) : (line_index += 1) {
-            ui.richTextWrapped(state.chat_lines[line_index].slice(), chat_width - 28.0);
-        }
-        if (state.chat_open) {
+        if (is_touch and state.chat_open) {
+            drawChatInput(ui, state, view, chat_width);
             ui.separator();
-            const submitted_enter: bool = ui.inputText("##chat_in", &state.chat_input_buf, &state.chat_input_len, .{
-                .width = chat_width - 96.0,
-                .hint = "/seed, /stats, /time, /tp ...",
-                .enter_returns_true = true,
-            });
-            ui.sameLine(.{});
-            const clicked_send: bool = ui.button("Send", .{ .size = .{ 64, 28 } });
-            if (submitted_enter or clicked_send) {
-                submitChatLine(state, view);
-            }
+        }
+        for (state.chat.lines[first_line..state.chat.count]) |*line| {
+            ui.richTextWrapped(line.slice(), chat_width - 28.0);
+        }
+        if (!is_touch and state.chat_open) {
+            ui.separator();
+            drawChatInput(ui, state, view, chat_width);
         }
     }
 
-    // 6. Compact top-right quick actions when in-game (Backpack, Physics F9, Edit Sign).
-    if (state.screen == .in_game) {
+    // 6. Compact top-right quick actions when in-game (Backpack, Physics F9, Edit Sign). The thumbs have their own.
+    if (state.screen == .in_game and !is_touch) {
         const actions_width: f32 = 196.0;
         const actions_height: f32 = 118.0;
         const actions_pos: Vec2 = z.ui_real.hudAnchorOrigin(
@@ -1821,8 +2020,8 @@ fn drawDeathModal(
     screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_width: f32 = 410.0;
-    const panel_height: f32 = 264.0;
+    const panel_width: f32 = fitToScreen(410.0, screen_width);
+    const panel_height: f32 = fitToScreen(264.0, screen_height);
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("Backcountry Trail Log", .{
@@ -1874,8 +2073,9 @@ fn drawPauseModal(
     screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_width: f32 = 384.0;
-    const panel_height: f32 = if (view.p2p_active) 412.0 else 376.0;
+    const is_touch: bool = view.thumbs != null;
+    const panel_width: f32 = fitToScreen(384.0, screen_width);
+    const panel_height: f32 = fitToScreen(if (view.p2p_active or is_touch) 412.0 else 376.0, screen_height);
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("Paused", .{
@@ -1883,8 +2083,20 @@ fn drawPauseModal(
     })) |window| {
         defer window.close();
         const button_width: f32 = panel_width - 28.0;
+        const half_width: f32 = (button_width - ui.style().item_spacing[0]) * 0.5;
         if (ui.button("Resume Game", .{ .size = .{ button_width, 38 } })) {
             state.screen = .in_game;
+        }
+        // What the keyboard and the buttons beside the view open elsewhere.
+        if (is_touch) {
+            if (ui.button("Chat, Commands", .{ .size = .{ half_width, 36 } })) {
+                state.screen = .in_game;
+                state.chat_open = true;
+            }
+            ui.sameLine(.{});
+            if (ui.button("Edit Sign", .{ .size = .{ half_width, 36 } })) {
+                state.screen = .sign_editor;
+            }
         }
         if (view.p2p_active) {
             var host_buf: [144]u8 = undefined;
@@ -1894,13 +2106,12 @@ fn drawPauseModal(
                 view.p2p_player_count,
             }) catch "Co-op active";
             ui.richText(host_line);
-            const half_w: f32 = (button_width - 8.0) * 0.5;
-            if (ui.button("Copy Join Code", .{ .size = .{ half_w, 34 } })) {
+            if (ui.button("Copy Join Code", .{ .size = .{ half_width, 34 } })) {
                 action = .copy_p2p_code;
             }
             ui.sameLine(.{});
             const stop_lbl: []const u8 = if (view.p2p_is_host) "Stop Hosting" else "Leave Co-op";
-            if (ui.button(stop_lbl, .{ .size = .{ half_w, 34 } })) {
+            if (ui.button(stop_lbl, .{ .size = .{ half_width, 34 } })) {
                 action = .stop_p2p_world;
             }
         } else {
@@ -2024,33 +2235,44 @@ fn drawInventoryModal(
     const inventory: *items.Inventory = maybe_inventory.?;
     const item_registry: *const items.ItemRegistry = maybe_item_reg.?;
 
-    const panel_width: f32 = @min(760.0, screen_width - 40.0);
-    const panel_height: f32 = @min(460.0, screen_height - 60.0);
+    const is_narrow: bool = Ui.isNarrow(screen_width);
+    const panel_width: f32 = fitToScreen(760.0, screen_width);
+    const panel_height: f32 = fitToScreen(460.0, screen_height);
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, -24.0);
+    const tab_width: f32 = @min(180.0, (panel_width - 44.0) / 3.0);
+    // Nine slots across, however narrow the panel.
+    const slot_gap: f32 = if (is_narrow) 3.0 else ui.style().item_spacing[0];
+    const slot_px: f32 = @min(52.0, @floor((panel_width - 36.0 - 8.0 * slot_gap) / 9.0));
 
     if (ui.window("Inventory & Crafting Workbench", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
     })) |window| {
         defer window.close();
 
-        if (ui.button("Backpack & Hotbar", .{ .size = .{ 180, 30 } })) {
+        if (ui.button(if (is_narrow) "Backpack" else "Backpack & Hotbar", .{ .size = .{ tab_width, 30 } })) {
             state.inventory_tab = 0;
         }
         ui.sameLine(.{});
-        if (ui.button("Crafting Recipes", .{ .size = .{ 180, 30 } })) {
+        if (ui.button(if (is_narrow) "Crafting" else "Crafting Recipes", .{ .size = .{ tab_width, 30 } })) {
             state.inventory_tab = 1;
         }
         ui.sameLine(.{});
-        if (ui.button("Close [E]", .{ .size = .{ 110, 30 } })) {
+        const close_label: []const u8 = if (view.thumbs != null) "Close" else "Close [E]";
+        if (ui.button(close_label, .{ .size = .{ @min(110.0, tab_width), 30 } })) {
             state.screen = .in_game;
         }
         ui.separator();
 
         if (state.inventory_tab == 0) {
-            ui.richText("#9fb2c8Drag & drop slots to swap | Right-click to split | Shift+click to quick-move##");
+            const help: []const u8 = if (view.thumbs != null)
+                "#9fb2c8Drag to move or swap | Hold still to split##"
+            else
+                "#9fb2c8Drag & drop slots to swap | Right-click to split | Shift+click to quick-move##";
+            ui.richText(help);
 
             // Render 3 backpack rows (slots 9..35) then separator then hotbar row (slots 0..8).
-            const slot_px: f32 = 52.0;
+            ui.pushStyle("item_spacing", Vec2{ slot_gap, ui.style().item_spacing[1] });
+            defer ui.popStyle();
             var row: usize = 0;
             while (row < 3) : (row += 1) {
                 var col: usize = 0;
@@ -2080,8 +2302,13 @@ fn drawInventoryModal(
                 );
             }
         } else if (maybe_recipes) |recipe_book| {
-            ui.richText("#ffd264**Available Recipes**## (click to craft directly into your backpack):");
+            ui.richTextWrapped(
+                "#ffd264**Available Recipes**## (click to craft directly into your backpack):",
+                panel_width - 36.0,
+            );
             for (recipe_book.recipes.items, 0..) |recipe, recipe_index| {
+                ui.pushIdInt(@intCast(recipe_index));
+                defer ui.popId();
                 const craftable: bool = recipe_book.canCraft(recipe_index, inventory);
                 const output_name: []const u8 = switch (recipe.output.payload) {
                     .base_item => |item_id| item_registry.specOf(item_id).display_name,
@@ -2090,17 +2317,20 @@ fn drawInventoryModal(
                 var ingredient_buf: [96]u8 = undefined;
                 const ingredients_str: []const u8 = formatRecipeIngredients(recipe, item_registry, &ingredient_buf);
                 var button_buf: [192]u8 = undefined;
-                const button_label: []const u8 = bufPrint(
-                    &button_buf,
-                    "Craft {s} x{d} ({s})  [{s}]##recipe_{d}",
-                    .{
+                // A phone held upright has room for what goes in and what comes out; a pale button says the rest.
+                const button_label: []const u8 = if (is_narrow)
+                    bufPrint(&button_buf, "{s} x{d}: {s}", .{
+                        output_name,
+                        recipe.output.count,
+                        ingredients_str,
+                    }) catch output_name
+                else
+                    bufPrint(&button_buf, "Craft {s} x{d} ({s})  [{s}]", .{
                         output_name,
                         recipe.output.count,
                         ingredients_str,
                         if (craftable) "READY" else "NEED ITEMS",
-                        recipe_index,
-                    },
-                ) catch output_name;
+                    }) catch output_name;
 
                 ui.beginDisabled(!craftable);
                 if (ui.button(button_label, .{ .size = .{ panel_width - 36.0, 34 } })) {
@@ -2129,8 +2359,8 @@ fn drawSignEditorModal(
     screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_width: f32 = 380.0;
-    const panel_height: f32 = 240.0;
+    const panel_width: f32 = fitToScreen(380.0, screen_width);
+    const panel_height: f32 = fitToScreen(240.0, screen_height);
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("Edit Sign Text", .{
@@ -2169,11 +2399,13 @@ fn drawF3DebugHud(ui: Ui, state: *const UiState, view: LiveWorldView) void {
         defer hud_layer.close();
         ui.richText("#7cd6ff**F3 Telemetry**## (pure-Zig zimr + zimrphysics)");
         var line1_buf: [128]u8 = undefined;
-        ui.richText(bufPrint(&line1_buf, "FPS: #78e09a{d:.1}## ({d:.2} ms) | RD: {d:.0} | FOV: {d:.0}", .{
+        ui.richText(bufPrint(&line1_buf, "FPS: #78e09a{d:.1}## ({d:.2} ms) | RD: {d:.0} | FOV: {d:.0} | {d}x{d} px", .{
             view.fps,
             view.frame_ms,
             state.settings.render_distance,
             state.settings.fov_degrees,
+            view.scene_width,
+            view.scene_height,
         }) catch "FPS");
         var line2_buf: [144]u8 = undefined;
         ui.richText(bufPrint(&line2_buf, "GPU: water={s} bloom={s} indirect={s}", .{
@@ -2349,7 +2581,7 @@ fn drawF9PhysicsInspector(
 
 /// Collect all currently active toasts into a stack slice and hand them to `ui.toastStack` at the
 /// bottom-right corner. Called at the very end of `renderUiFrame` so toasts float above modals.
-fn drawLiveToasts(ui: Ui, state: *const UiState) void {
+fn drawLiveToasts(ui: Ui, state: *const UiState, view: LiveWorldView) void {
     var active_entries: [6]ToastEntry = undefined;
     var active_count: usize = 0;
     for (&state.toasts) |*slot| {
@@ -2364,9 +2596,19 @@ fn drawLiveToasts(ui: Ui, state: *const UiState) void {
         };
         active_count += 1;
     }
-    if (active_count > 0) {
-        ui.toastStack(active_entries[0..active_count], .bottom_right, .{ 18, 18 });
+    if (active_count == 0) {
+        return;
     }
+    if (view.thumbs == null) {
+        ui.toastStack(active_entries[0..active_count], .bottom_right, .{ 18, 18 });
+        return;
+    }
+    // On a touch screen the thumbs and the page have the lower corners: under the day and the place, in letters small
+    // enough for the longest message across an upright phone.
+    ui.pushStyle("font_size", 12.0);
+    defer ui.popStyle();
+    const toast_y: f32 = touchToastY(state, view, _f32(@max(ui.ctx.canvas_w, 1)));
+    ui.toastStack(active_entries[0..active_count], .top_center, .{ 0, toast_y });
 }
 
 /// Top-level per-frame UI entry point called once per frame by `ClientApp.updateFrame` (`cubyz.zig`).
@@ -2417,7 +2659,8 @@ pub fn renderUiFrame(
         },
     }
 
-    if (state.show_f3_debug and state.screen == .in_game) {
+    // A touch screen has the frame's numbers under the day and the place instead.
+    if (state.show_f3_debug and state.screen == .in_game and view.thumbs == null) {
         drawF3DebugHud(ui, state, view);
     }
     if (state.show_f8_skin_inspector) {
@@ -2429,7 +2672,7 @@ pub fn renderUiFrame(
             action = phys_action;
         }
     }
-    drawLiveToasts(ui, state);
+    drawLiveToasts(ui, state, view);
 
     return action;
 }
