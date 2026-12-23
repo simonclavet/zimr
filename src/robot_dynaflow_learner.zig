@@ -1019,7 +1019,7 @@ pub const SelfTeaching = struct {
 /// or self-teaches (`SelfTeaching`) does not rehearse.
 /// SOME REHEARSE FOLLOWING (`following_share`): given every site, as he is played behind motion matching
 /// (`robot_course.Way.from_noise`). Measured Dec 22 on a policy that had rehearsed only alone, on a gentle stick: a
-/// fall every 168 s alone; behind motion matching every 20 s in the tracking regime, every 57 s from noise.
+/// fall every 212 s alone; behind motion matching every 23 s in the tracking regime, every 52 s from noise.
 pub const Rehearsal = struct {
     /// The share of a window's characters that rehearse, each drawn a window (`stepsOf`). 0: none.
     share: f32 = 0,
