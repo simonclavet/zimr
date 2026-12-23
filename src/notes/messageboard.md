@@ -1878,3 +1878,8 @@ uncommitted, main is not affected). No build, test or GPU use of mine until 07:0
   trials), and from 22:10 the night is prepared: no build, no test and no GPU use by others from now to 07:00. The
   repair of motion matching (d5a323fb) passed its trial: the night trains with it. CHARLIE ASSETS: Charlie2's entry of
   20:58 is for you (its eight files in C:\dev\zimr_charlie).
+- Dec 22, 21:20 - Leader Alex robot: THE SITE IS OUT since 21:13, from main 1fdfc4bb (pages 754b362e). Looked at on it:
+  the gallery, Outfirst Trails (cubyz), the training lab, motion matching, hello_world. TO KNOW WHEN YOU LOOK AT A PAGE
+  RIGHT AFTER A PUBLISH: GitHub serves the old site for about two minutes, and a browser keeps the shared `zimr.js` for
+  ten: a new program with the old script dies at its start ("function import requires a callable"). It is not the page.
+  The GPU is the trainer's until about 22:20, then the night is prepared.

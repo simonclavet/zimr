@@ -552,12 +552,25 @@ THE WHOLE
   from his body, which comes at 1.94, asked 3.3, it shows him 2.15 over the round, and he goes 2.08: there he does what
   he is shown. AT THE BOTTOM IT IS HE: a stand asked, it shows him 0.04, and he goes 0.24 behind it, 0.6 alone. For
   tomorrow, with Bob motion matching: a run asked at 3 m/s that is run at 3.
+  HE CAN NEITHER STOP NOR STAY (21:22, `stand_or_stop.py`). Asked to stand from rest he is at 0.11 m/s in the first
+  half second and at 0.40 in the fourth; asked while he goes, he brakes to 0.36 in two seconds and is back at 0.6 in
+  three. HIS TEACHER HARDLY MINDS: walking on at 0.5 m/s through a whole round costs him 0.10 a decision for his place,
+  of the 1.5 that a decision costs in all. If four times that is not enough, the term to write tomorrow is one that a
+  slow drift feels and a metre does not drown in: his place's error, bounded, or the speed of his hips against the
+  motion's.
   TRIED NEXT, one number of the recipe: his place weighs four times as much in the chunk's term
   (`aux.world_positions`, 1 since Dec 17: 0.09 a decision at 0.3 m off). Held to the round's end (4.10) taught him not
   to go at one and a half times the speed asked, and what holds him there is his place. From the policy 4.10's run began
   on, 720 rounds, this alone changed. THE BAR, set before it: alone he takes up 0.55 of the speed asked or more, and
   walks at 0.4 m/s or less where a stand is asked, and falls no more often than one judgement scatters. Then the
   night's second run takes it; its first, where whoever strays half a metre is put back, stays as it was measured.
+
+4.14 THE NIGHT'S FIRST RUN, AS IT WILL RUN (Dec 22, 21:45 to 22:13; `n27_from_nothing`). Its trainer has changed since
+  17:55, where that run was measured: the repair of 4.12, and what 4.11 left switched off. From nothing again, the
+  same recipe, to round 720. THE BAR, set at 21:26, before it began: at round 720 he follows the three sticks with a
+  fall every 3.5 s or more (4.2 at 17:55: 96 falls, so a judgement scatters by 10 %), and in training falls 30 times a
+  minute or less over rounds 601 to 720 (26.0 then). `answered` is not compared: a fall is read by another rule since.
+  Under the bar, the cause is found before anything is launched.
 
 ## 5. The day
 
