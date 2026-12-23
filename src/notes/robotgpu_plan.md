@@ -691,6 +691,24 @@ THE WHOLE
   32 each way are next (`rise_noise_share`, `rise_steps`, in `robot_lab`). FOR THE COURSE: a lie of 8 s beside the one
   of 2 s, so that the judge sees it.
 
+4.19 A MEAN OF SAVED POLICIES: the slower average, tried without training (Dec 23; the bar written before the judging).
+  WHY. What is judged and played is a slow average of the policy, half-life 17 rounds. Measured on the night's files:
+  between rounds 12,960 and 13,136 it moves by 0.0075 a weight (rms, of weights of 0.066), nearly as much as the trained
+  weights themselves (0.0081). Over that distance it smooths nothing, so a judgement reads a policy that swings, and
+  which round is kept is partly luck.
+  THE TEST (`zig-out/windows/ninth/n33_means/`). The mean, weight by weight, of the night's last two saved averages
+  (12,960 and 13,136), of its last three (11,520 too) and of its last five (8,640 and 10,080 too). Each is judged as the
+  night's own were, from the same starts.
+  THE COUNT: ten counts of 32 starts, added. Alone: the course, a gentle stick, shoved while running, a dance. Getting
+  up: from lying still, from a limp fall. Behind the leader, from noise: a gentle stick, a wild one, the course, a long
+  stand. Round 12,960 has 233 of 320, round 13,136 has 241, the round after the hour on get-ups 212.
+  THE BAR: 257 or more of 320, and no count more than 4 under the lower of rounds 12,960's and 13,136's. 257 is 16 above
+  the better of the two: two standard deviations of such a sum if every start were drawn anew (sqrt(320 x 0.75 x 0.25)
+  = 7.7). What passes is judged once more from another seed, beside both parents, before anything is built on it.
+  THEN. A mean that passes goes to the lab's count, by Charlie2's starts; and the next training keeps a slower average
+  (`policy_average_decay` 0.9995) with no run spent on the question. If none passes, the two runs prepared in
+  `n32_average/` can tell: 1,440 rounds each from round 12,960, 0.995 against 0.9995, judged every 360.
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
