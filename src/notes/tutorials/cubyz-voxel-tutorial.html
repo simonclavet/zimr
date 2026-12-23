@@ -4563,7 +4563,7 @@ pub const Asound = struct {
 
 <ul>
   <li><b>9-slice texture skinning in 1 draw atlas:</b> <code>NineSlice</code> + <code>computeNineSliceQuads</code> decompose any target rectangle into up to 9 textured sub-quads &mdash; 4 unstretched corners, 4 single-axis edges, and 1 center fill &mdash; with automatic border clamping when a tiny button is smaller than <code>left + right</code>. Cubyz synthesizes a single <b>256&times;64 procedural voxel atlas</b> (<code>UiSkinAtlas</code>, 8 beveled pixel-art tiles: window, button normal/hover/active, recessed slot, selected gold slot, bar frame, tooltip) and uploads it once as <code>1</code> GPU texture, replacing all 8 upstream UI shaders.</li>
-  <li><b>Pixel-crisp fonts &amp; shadowed inline rich text without FreeType/HarfBuzz:</b> <code>z.loadFontPixel</code> bakes exact <code>1:1</code> pixel heights with hard alpha thresholding (<code>alpha &gt;= 128</code>) and nearest-neighbor (<code>.point</code>) sampling. <code>parseRichText</code> parses Cubyz's inline markup (<code>#RRGGBB</code> hex color, <code>**bold**</code>, <code>*italic*</code>, <code>##</code> reset, <code>\#</code> escape) into a fixed stack array with zero heap allocations, and <code>drawTextAtS</code> draws a configurable <code>1&ndash;2 px</code> drop shadow behind every glyph so labels stay legible over bright sky or snow.</li>
+  <li><b>Sharp fonts &amp; shadowed inline rich text without FreeType/HarfBuzz:</b> <code>z.loadFont</code> draws each letter of zimr's own font, Atkinson Hyperlegible Mono, in pure Zig at the size it has on the screen (font size &times; display scale), sets its baseline on a whole pixel, and keeps it in a shared glyph cache, so text stays sharp at any display scale or browser zoom. <code>parseRichText</code> parses Cubyz's inline markup (<code>#RRGGBB</code> hex color, <code>**bold**</code>, <code>*italic*</code>, <code>##</code> reset, <code>\#</code> escape) into a fixed stack array with zero heap allocations, and <code>drawTextAtS</code> draws a configurable <code>1&ndash;2 px</code> drop shadow behind every glyph so labels stay legible over bright sky or snow.</li>
   <li><b>Click-through HUD layers &amp; game widgets:</b> First-person games need health bars, crosshairs, coordinates, and hotbars on screen without ever stealing mouse capture from the 3D camera. <code>Ui.beginHudLayer</code> anchors frameless overlays to any of 9 screen anchor points with <code>no_inputs = true</code>, and both <code>wantCaptureMouse</code> and <code>prev_window_rects</code> skip non-interactive windows so FPS camera look stays completely unobstructed. On top of that foundation sit reusable game primitives: <code>Ui.itemSlot</code> (drag-and-drop payload, stack badge, durability strip, right-click split, Shift-click quick-move), <code>Ui.statBar</code> (smooth or segmented hearts/energy/bubbles), <code>Ui.drawCrosshair</code>, <code>Ui.toastStack</code>, and D-pad/keyboard directional focus navigation.</li>
   <li><b>One codebase for zero-C server and WebGPU/Vulkan client:</b> <code>examples/cubyz/cubyz.zig</code> gates its client harness with <code>cubyz_opts.enable_client</code> and hides desktop-only lifecycle calls behind <code>comptime z.host.drives_own_frames</code>. That lets <code>cubyz-server</code> compile as a static executable with zero C libraries while <code>cubyz</code> compiles the exact same world simulation with an animated stepped-voxel panorama shader (<code>menu_background_fs.zig</code>) and full GUI into a <b>1.60 MiB</b> release WebGPU <code>.wasm</code> module.</li>
 </ul>
@@ -4816,67 +4816,41 @@ pub fn parseRichText(
 }</code></pre>
 </details>
 
-<details class="src-fold" data-src="src/wgpu_app.zig" data-decl="pub fn loadFontPixel(">
-  <summary><code>loadFontPixel</code> &mdash; crisp 1:1 nearest-neighbor pixel font rasterizer (no FreeType/HarfBuzz)</summary>
-  <pre><code class="zig">/// Pixel-crisp game font loader (ideal for pixel/bitmap TTFs such as `unscii-16`):
-/// bakes ASCII (32..126) + Latin-1 upper (160..255) at exact `pixel_height` without
-/// DPR multiplication, thresholds coverage to razor-sharp 1-bit pixel edges, and
-/// uploads with nearest-neighbor (`.point`) filtering so integer 1x/2x/3x scales
-/// stay crisp on every display. Free with `z.unloadFont` / `z.releaseFont`.
-pub fn loadFontPixel(
+<details class="src-fold" data-src="src/wgpu_app.zig" data-decl="pub fn loadFont(">
+  <summary><code>loadFont</code> &mdash; every letter drawn at its own size on the screen, from the outline (no FreeType/HarfBuzz)</summary>
+  <pre><code class="zig">/// Load a TTF/OTF font for the WebGPU 2D path, with the printable characters of ASCII (32..126) and of Latin-1's upper
+/// half (160..255): the letters, accented letters and signs of the languages of Western Europe - what the built-in
+/// bitmap font covers. A codepoint outside them draws as '?'; `loadFontEx` takes a list of your own.
+///
+/// Text drawn with it is rasterized at the size it LANDS AT on screen - `size`
+/// x devicePixelRatio x any `.fit` scale, camera zoom or viewport scale - the
+/// first time it is drawn at that size, then kept in the shared glyph cache
+/// (see `glyph_atlas.zig`). So it stays sharp at any drawn size, after a
+/// resize, in fullscreen, at any browser zoom. `size` is the nominal size
+/// (`baseSize` metrics, and the size of the baked fallback atlas the CPU
+/// backends draw from); it does not limit the sizes you can draw at.
+///
+/// The Font keeps a copy of `ttf_bytes`, so the caller's buffer may be freed.
+/// The glyph/rec slices and that copy are gpa-owned (free with `z.unloadFont`).
+/// Must be called from initState (needs the App's renderer + device; the
+/// renderer is created lazily on first beginDrawing, so this triggers that).
+pub fn loadFont(
     f: *Frame,
     gpa: Allocator,
     ttf_bytes: []const u8,
-    pixel_height: i32,
+    size: i32,
 ) !Font {
-    const app: *App = appOf(f.gl);
-    _ = try app.ensureRenderer2D();
-    const r: *Renderer2D = &amp;app.renderer_2d.?;
-
+    // Printable ASCII, then Latin-1's upper half: 127..159 are control codes, and 160 is the no-break space.
     const ascii_count: usize = 126 - 32 + 1;
     const latin1_count: usize = 255 - 160 + 1;
     var codepoints: [ascii_count + latin1_count]u21 = undefined;
-    for (codepoints[0..ascii_count], 0..) |*cp, offset| {
-        cp.* = @intCast(32 + offset);
+    for (codepoints[0..ascii_count], 0..) |*codepoint, offset| {
+        codepoint.* = @intCast(32 + offset);
     }
-    for (codepoints[ascii_count..], 0..) |*cp, offset| {
-        cp.* = @intCast(160 + offset);
+    for (codepoints[ascii_count..], 0..) |*codepoint, offset| {
+        codepoint.* = @intCast(160 + offset);
     }
-
-    const tt: codecs.truetype.Font = try codecs.truetype.loadFontFromTtf(gpa, ttf_bytes);
-    const clamped_height: i32 = @max(pixel_height, 6);
-    const atlas: text2d.FontAtlas = try text2d.bakeFontAtlas(gpa, &amp;tt, clamped_height, &amp;codepoints, 1);
-    defer image_mod.unloadImage(gpa, atlas.image);
-
-    const aw: u32 = @intCast(atlas.image.width);
-    const ah: u32 = @intCast(atlas.image.height);
-    const pixels: []u8 = @as([*]u8, @ptrCast(atlas.image.data.?))[0 .. aw * ah * 4];
-    var byte_index: usize = 0;
-    while (byte_index &lt; pixels.len) : (byte_index += 4) {
-        const alpha: u8 = pixels[byte_index + 3];
-        const sharp_alpha: u8 = if (alpha &gt;= 128) 255 else 0;
-        pixels[byte_index + 0] = 255;
-        pixels[byte_index + 1] = 255;
-        pixels[byte_index + 2] = 255;
-        pixels[byte_index + 3] = sharp_alpha;
-    }
-
-    const tex: WgpuTexture = .createFromPixels(app.gpu_frame.device, app.gpu_frame.queue, .{
-        .pixels = pixels,
-        .width = aw,
-        .height = ah,
-        .label = "pixel_font_atlas",
-    });
-    const tex_id: u32 = r.registerOwnedTexture(tex);
-
-    return .{
-        .baseSize = atlas.base_size,
-        .glyphCount = @intCast(atlas.glyphs.len),
-        .glyphPadding = atlas.glyph_padding,
-        .texture = .{ .id = tex_id, .width = @intCast(aw), .height = @intCast(ah) },
-        .recs = atlas.recs.ptr,
-        .glyphs = atlas.glyphs.ptr,
-    };
+    return loadFontEx(f, gpa, ttf_bytes, size, &amp;codepoints);
 }</code></pre>
 </details>
 

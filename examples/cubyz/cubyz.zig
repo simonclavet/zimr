@@ -3541,7 +3541,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 const mouse_delta: Vec2 = z.getMouseDelta(frame.input);
                 const sensitivity: f32 = 0.0026 * app_state.ui_state.settings.mouse_sensitivity;
                 const pitch_sign: f32 = if (app_state.ui_state.settings.invert_y) 1.0 else -1.0;
-                phys_world.applyLookDelta(-mouse_delta[0] * sensitivity, mouse_delta[1] * sensitivity * pitch_sign);
+                // A larger yaw turns right (`horizontalRight`), so the mouse's x goes in with its own sign.
+                phys_world.applyLookDelta(mouse_delta[0] * sensitivity, mouse_delta[1] * sensitivity * pitch_sign);
             }
             if (z.isKeyPressed(frame.input, .g)) {
                 throwCrateFromCamera(app_state);
@@ -4371,13 +4372,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     }
 
     /// Startup hook registered on `app_spec.init` and called once by `zimr` after the GPU device is
-    /// ready. Loads the crisp monospace pixel font, initializes the UI host and 9-slice stone atlas,
-    /// compiles the animated menu background shader, allocates `WorldRenderer` (with GPU compute
-    /// frustum culling if supported, falling back cleanly to the CPU twin otherwise), synthesizes
-    /// the procedural sound bank, allocates reusable worker and WebSocket buffers, and kicks off
-    /// the async browser OPFS save scan on the web.
+    /// ready. Loads Atkinson Mono with `loadFont` (it is an outline font: `loadFontPixel`, made for
+    /// fonts drawn as pixels, breaks its thin strokes), initializes the UI host and 9-slice stone
+    /// atlas, compiles the animated menu background shader, allocates `WorldRenderer` (with GPU
+    /// compute frustum culling if supported, falling back cleanly to the CPU twin otherwise),
+    /// synthesizes the procedural sound bank, allocates reusable worker and WebSocket buffers, and
+    /// kicks off the async browser OPFS save scan on the web.
     fn initState(allocator: Allocator, frame: *z.Frame, app_state: *AppState) !void {
-        const font: z.Font = try z.loadFontPixel(frame, allocator, atkinson_mono_ttf, 16);
+        const font: z.Font = try z.loadFont(frame, allocator, atkinson_mono_ttf, 16);
         errdefer z.unloadFont(allocator, font);
 
         var ui_host: z.UiHost = .init(allocator, font);
