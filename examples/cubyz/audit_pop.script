@@ -1,0 +1,93 @@
+// Chunk pop audit: turn in 45 degree steps (300 px of right-drag), capture right after the turn and 30 frames later.
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 240 }
+.{ .capture_to = "pop_h0_settled.png" }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 500, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .capture_to = "pop_h1_now.png" }
+.{ .advance = 30 }
+.{ .capture_to = "pop_h1_settled.png" }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 500, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .capture_to = "pop_h2_now.png" }
+.{ .advance = 30 }
+.{ .capture_to = "pop_h2_settled.png" }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 500, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .capture_to = "pop_h3_now.png" }
+.{ .advance = 30 }
+.{ .capture_to = "pop_h3_settled.png" }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 500, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .capture_to = "pop_h4_now.png" }
+.{ .advance = 30 }
+.{ .capture_to = "pop_h4_settled.png" }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 500, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .capture_to = "pop_h5_now.png" }
+.{ .advance = 30 }
+.{ .capture_to = "pop_h5_settled.png" }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 500, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .capture_to = "pop_h6_now.png" }
+.{ .advance = 30 }
+.{ .capture_to = "pop_h6_settled.png" }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 500, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .capture_to = "pop_h7_now.png" }
+.{ .advance = 30 }
+.{ .capture_to = "pop_h7_settled.png" }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 500, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .capture_to = "pop_h8_now.png" }
+.{ .advance = 30 }
+.{ .capture_to = "pop_h8_settled.png" }
+.{ .key_down = .left_control }
+.{ .key_down = .w }
+.{ .advance = 120 }
+.{ .capture_to = "pop_run_1.png" }
+.{ .advance = 120 }
+.{ .capture_to = "pop_run_2.png" }
+.{ .key_up = .w }
+.{ .key_up = .left_control }
+.quit

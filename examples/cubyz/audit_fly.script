@@ -1,0 +1,51 @@
+// Aerial audit: fly up 40 m, look at the horizon, then down at the chunk rings, then toward the sea.
+.{ .move = .{ .x = 640, .y = 100 } }
+.{ .advance = 240 }
+.{ .key_down = .f }
+.{ .advance = 1 }
+.{ .key_up = .f }
+.{ .key_down = .space }
+.{ .advance = 150 }
+.{ .key_up = .space }
+.{ .advance = 60 }
+.{ .capture_to = "fly_a_horizon.png" }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 640, .y = 400 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .advance = 30 }
+.{ .capture_to = "fly_b_down.png" }
+.{ .move = .{ .x = 100, .y = 400 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 1180, .y = 400 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .advance = 30 }
+.{ .capture_to = "fly_c_down_sea.png" }
+.{ .move = .{ .x = 640, .y = 400 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 640, .y = 150 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .advance = 30 }
+.{ .capture_to = "fly_d_sea_horizon.png" }
+.{ .key_down = .space }
+.{ .advance = 300 }
+.{ .key_up = .space }
+.{ .advance = 30 }
+.{ .capture_to = "fly_e_high_horizon.png" }
+.{ .move = .{ .x = 640, .y = 150 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 640, .y = 700 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .advance = 30 }
+.{ .capture_to = "fly_f_high_down.png" }
+.quit

@@ -455,6 +455,12 @@ const block_flag_emissive: u8 = 1 << 2;
 const block_flag_translucent_pass: u8 = 1 << 3;
 const block_flag_absorbs_sky: u8 = 1 << 4;
 
+/// Sentinel block type written into unloaded side/bottom apron cells of `padded_types` whenever
+/// the adjacent interior voxel is non-air. `BlockFlagLut.flagsOf` reports it as opaque so solid
+/// cliffs and water sheets on chunk borders are culled until the neighbor chunk actually lands,
+/// while air interior cells keep air across the border so flat-edge AO and greedy quads stay clean.
+const unloaded_opaque_sentinel: u16 = 0xFFFF;
+
 const BlockFlagLut = struct {
     flags: [256]u8 = @splat(block_flag_transparent),
     emit_rgb: [256][3]u4 = @splat(.{ 0, 0, 0 }),
@@ -496,6 +502,9 @@ const BlockFlagLut = struct {
     }
 
     fn flagsOf(self: *const BlockFlagLut, block_type: u16) u8 {
+        if (block_type == unloaded_opaque_sentinel) {
+            return 0;
+        }
         if (block_type < self.registered_count) {
             return self.flags[block_type];
         }
@@ -524,7 +533,9 @@ fn paddedIndex(padded_x: usize, padded_y: usize, padded_z: usize) usize {
 }
 
 /// Unpack `chunk` into the interior `[1..32]^3` of `out_padded` and copy the 1-voxel boundary slices
-/// from whichever face neighbors are loaded (unloaded borders remain 0 / air).
+/// from whichever face neighbors are loaded. Unloaded side and bottom borders default to
+/// `unloaded_opaque_sentinel` next to non-air interior voxels so ring edges do not emit cliffs or
+/// water curtains; an unloaded `.up` border remains 0 (air) so tops always render and catch skylight.
 /// Called once per chunk at the start of `meshChunkPure`.
 fn fillPaddedBlockTypes(
     chunk: *const voxel.Chunk,
@@ -561,6 +572,16 @@ fn fillPaddedBlockTypes(
                 ).typ;
             }
         }
+    } else {
+        var local_y: usize = 0;
+        while (local_y < voxel.chunk_size) : (local_y += 1) {
+            var local_z: usize = 0;
+            while (local_z < voxel.chunk_size) : (local_z += 1) {
+                if (out_padded[paddedIndex(1, local_y + 1, local_z + 1)] != 0) {
+                    out_padded[paddedIndex(0, local_y + 1, local_z + 1)] = unloaded_opaque_sentinel;
+                }
+            }
+        }
     }
     if (neighbors.get(.pos_x)) |neighbor_chunk| {
         var local_y: usize = 0;
@@ -572,6 +593,16 @@ fn fillPaddedBlockTypes(
                     @intCast(local_y),
                     @intCast(local_z),
                 ).typ;
+            }
+        }
+    } else {
+        var local_y: usize = 0;
+        while (local_y < voxel.chunk_size) : (local_y += 1) {
+            var local_z: usize = 0;
+            while (local_z < voxel.chunk_size) : (local_z += 1) {
+                if (out_padded[paddedIndex(voxel.chunk_size, local_y + 1, local_z + 1)] != 0) {
+                    out_padded[paddedIndex(padded_dim - 1, local_y + 1, local_z + 1)] = unloaded_opaque_sentinel;
+                }
             }
         }
     }
@@ -587,6 +618,16 @@ fn fillPaddedBlockTypes(
                 ).typ;
             }
         }
+    } else {
+        var local_x_iter: usize = 0;
+        while (local_x_iter < voxel.chunk_size) : (local_x_iter += 1) {
+            var local_z: usize = 0;
+            while (local_z < voxel.chunk_size) : (local_z += 1) {
+                if (out_padded[paddedIndex(local_x_iter + 1, 1, local_z + 1)] != 0) {
+                    out_padded[paddedIndex(local_x_iter + 1, 0, local_z + 1)] = unloaded_opaque_sentinel;
+                }
+            }
+        }
     }
     if (neighbors.get(.pos_y)) |neighbor_chunk| {
         var local_x_iter: usize = 0;
@@ -600,6 +641,16 @@ fn fillPaddedBlockTypes(
                 ).typ;
             }
         }
+    } else {
+        var local_x_iter: usize = 0;
+        while (local_x_iter < voxel.chunk_size) : (local_x_iter += 1) {
+            var local_z: usize = 0;
+            while (local_z < voxel.chunk_size) : (local_z += 1) {
+                if (out_padded[paddedIndex(local_x_iter + 1, voxel.chunk_size, local_z + 1)] != 0) {
+                    out_padded[paddedIndex(local_x_iter + 1, padded_dim - 1, local_z + 1)] = unloaded_opaque_sentinel;
+                }
+            }
+        }
     }
     if (neighbors.get(.down)) |neighbor_chunk| {
         var local_x_iter: usize = 0;
@@ -611,6 +662,16 @@ fn fillPaddedBlockTypes(
                     @intCast(local_y),
                     voxel.chunk_size - 1,
                 ).typ;
+            }
+        }
+    } else {
+        var local_x_iter: usize = 0;
+        while (local_x_iter < voxel.chunk_size) : (local_x_iter += 1) {
+            var local_y: usize = 0;
+            while (local_y < voxel.chunk_size) : (local_y += 1) {
+                if (out_padded[paddedIndex(local_x_iter + 1, local_y + 1, 1)] != 0) {
+                    out_padded[paddedIndex(local_x_iter + 1, local_y + 1, 0)] = unloaded_opaque_sentinel;
+                }
             }
         }
     }
@@ -2163,4 +2224,67 @@ test "meshChunkPure culls faces, greedy-merges planes, keeps AO, and lights acro
     try expect(border_glow.r >= 13);
     try expect(border_glow.r > deeper_glow.r);
     try expect(deeper_glow.r >= 9);
+}
+
+test "unloaded side and bottom borders cull solid cliffs and water sheets while keeping top faces" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+
+    var chunk: voxel.Chunk = try .init(gpa, .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 });
+    defer chunk.deinit(gpa);
+
+    const stone: voxel.Block = .{ .typ = blocks.built_ins.stone, .data = 0 };
+    const water: voxel.Block = .{ .typ = blocks.built_ins.water, .data = 0 };
+
+    // Fill z=0..3 with stone and z=4..7 with water across the full 32x32 footprint (no neighbors loaded).
+    var x: u5 = 0;
+    while (true) : (x += 1) {
+        var y: u5 = 0;
+        while (true) : (y += 1) {
+            var z: u5 = 0;
+            while (z < 4) : (z += 1) {
+                try chunk.setBlock(gpa, x, y, z, stone);
+            }
+            while (z < 8) : (z += 1) {
+                try chunk.setBlock(gpa, x, y, z, water);
+            }
+            if (y == 31) {
+                break;
+            }
+        }
+        if (x == 31) {
+            break;
+        }
+    }
+
+    var lights: ChunkLightGrid = try .init(gpa);
+    defer lights.deinit(gpa);
+    var bfs: ArrayList(u15) = .empty;
+    defer bfs.deinit(gpa);
+    try lights.solveForChunk(gpa, &chunk, .{}, &blocks, &bfs);
+
+    var opq: ArrayList(FaceData) = .empty;
+    defer opq.deinit(gpa);
+    var trn: ArrayList(FaceData) = .empty;
+    defer trn.deinit(gpa);
+    _ = try meshChunkPure(gpa, &chunk, .{}, &blocks, &lights, &opq, &trn);
+
+    // Zero side or bottom faces on opaque stone (only the stone top at z=3 facing water).
+    var opq_up_area: usize = 0;
+    for (opq.items) |face| {
+        try expectEqual(voxel.Neighbor.up, face.unpackDir());
+        const q: [2]u5 = face.unpackQuadSize();
+        opq_up_area += @as(usize, q[0]) * @as(usize, q[1]);
+    }
+    try expectEqual(@as(usize, 1024), opq_up_area);
+
+    // Zero side or bottom faces on translucent water (only the water surface at z=7 facing air).
+    var trn_up_area: usize = 0;
+    for (trn.items) |face| {
+        try expectEqual(voxel.Neighbor.up, face.unpackDir());
+        const q: [2]u5 = face.unpackQuadSize();
+        trn_up_area += @as(usize, q[0]) * @as(usize, q[1]);
+    }
+    try expectEqual(@as(usize, 1024), trn_up_area);
 }
