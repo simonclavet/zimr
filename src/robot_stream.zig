@@ -1801,6 +1801,9 @@ pub const Recipe = struct {
     /// How many characters its policy is judged on in each player's minute (`robot_course`), where it reads the input.
     /// 0: none.
     course_characters: u32 = 32,
+    /// Led in which ways he is judged, by their names with commas between them (`robot_course.Way`):
+    /// "answered,imagined" for a policy that only ever follows. Empty: every way.
+    course_ways: []const u8 = "",
     /// The file of an imaginer (`robot_imaginer.Imaginer`), told from the run's folder: the policy is judged behind it
     /// too. Empty: none.
     imaginer: []const u8 = "",

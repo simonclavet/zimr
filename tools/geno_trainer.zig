@@ -2993,6 +2993,8 @@ const RunCourse = struct {
     minutes: std.EnumArray(robot_course.Stick, robot_course.Minutes),
     /// Who leads where an imaginer does (`robot_course.Way.imagined`); null: those trials are left out.
     imaginer: ?*const Imaginer,
+    /// The ways judged, where none are named beside a judgement (`robot_stream.Recipe.course_ways`).
+    ways: []const u8,
     rows: ArrayList(u8) = .empty,
     threads: robot_course.Threads,
 
@@ -3021,17 +3023,22 @@ const RunCourse = struct {
         .{ .stick = .course, .way = .alone },
         .{ .stick = .gentle, .way = .alone },
         .{ .stick = .running, .way = .alone, .shove = .{} },
+        .{ .stick = .running, .way = .answered, .shove = .{} },
         .{ .stick = .running, .way = .imagined, .shove = .{} },
         .{ .stick = .dancing, .way = .alone },
+        .{ .stick = .dancing, .way = .answered },
         .{ .stick = .dancing, .way = .imagined },
         .{ .stick = .standing, .way = .from_noise },
         .{ .stick = .standing, .way = .alone },
+        .{ .stick = .standing, .way = .answered },
         .{ .stick = .standing, .way = .imagined },
         .{ .stick = .turning, .way = .from_noise },
         .{ .stick = .turning, .way = .alone },
+        .{ .stick = .turning, .way = .answered },
         .{ .stick = .turning, .way = .imagined },
         .{ .stick = .lying, .way = .from_noise },
         .{ .stick = .lying, .way = .alone },
+        .{ .stick = .lying, .way = .answered },
         .{ .stick = .lying, .way = .imagined },
     };
 
@@ -3063,7 +3070,8 @@ const RunCourse = struct {
             "each, in {d:.1} s", .{ characters, (wgpu.nowMs() - started_ms) / 1000 });
         const threads: robot_course.Threads = .{ .count = thread_count, .io = io };
         const imaginer: ?*const Imaginer = if (run_stream.imaginer) |*read| read else null;
-        return .{ .gpa = gpa, .minutes = minutes, .imaginer = imaginer, .threads = threads };
+        const ways: []const u8 = run_stream.recipe.course_ways;
+        return .{ .gpa = gpa, .minutes = minutes, .imaginer = imaginer, .ways = ways, .threads = threads };
     }
 
     fn deinit(course: *RunCourse) void {
@@ -3075,7 +3083,8 @@ const RunCourse = struct {
     }
 
     /// WHAT IS JUDGED TO BE WATCHED (`--judge-saved`): its motions written to `motions_path`, where one is given
-    /// (`WatchedCourse`); and the ways alone whose names `ways` lists, commas between them, where it lists any.
+    /// (`WatchedCourse`); and the ways alone whose names `ways` lists, commas between them, where it lists any - in
+    /// place of the recipe's own (`robot_stream.Recipe.course_ways`).
     const Watch = struct {
         motions_path: ?[]const u8 = null,
         ways: []const u8 = "",
@@ -3121,6 +3130,7 @@ const RunCourse = struct {
             .alone = alone,
             .imaginer = course.imaginer,
         };
+        const ways: []const u8 = if (watch.ways.len > 0) watch.ways else course.ways;
         if (course.rows.items.len == 0) {
             try course.rows.appendSlice(gpa, robot_course.Reading.csv_header);
         }
@@ -3128,7 +3138,7 @@ const RunCourse = struct {
         defer course.rows = rows.toArrayList();
         for (trials) |trial| {
             const has_its_leader: bool = trial.way != .imagined or course.imaginer != null;
-            if (!has_its_leader or !asksForWay(watch.ways, trial.way)) {
+            if (!has_its_leader or !asksForWay(ways, trial.way)) {
                 continue;
             }
             const minutes: *const robot_course.Minutes = course.minutes.getPtrConst(trial.stick);
