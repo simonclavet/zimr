@@ -953,6 +953,10 @@ pub const Player = struct {
 
     /// WHAT HE ASKS FROM HERE, at a frame where a chunk of the policy's may begin: the errand he has goes on, or
     /// another is drawn. `mover` is as his last frame left him.
+    ///
+    /// To lie or to dance he asks for no way to face, as whoever plays does. Until Dec 23 he asked for the way the
+    /// motion faced, anew every chunk: a wish that never held still, and that told the policy how far its body had
+    /// turned from the motion's - what nobody tells it at play.
     fn think(
         player: *Player,
         stage: *const GenoMotions,
@@ -963,7 +967,6 @@ pub const Player = struct {
         if (player.isDone()) {
             player.drawErrand(stage, settings, book, mover);
         }
-        const forward: Vec = mover.matched.forward(&stage.motions);
         player.input = switch (player.errand) {
             .travel => |travel| .{
                 .velocity = if (player.frames_done < travel.first_frames) travel.first_velocity else travel.velocity,
@@ -978,11 +981,6 @@ pub const Player = struct {
             },
             .dance => .{ .action = .dance },
         };
-        // Lying or dancing he is asked to face as he does.
-        const is_travelling: bool = player.errand == .travel;
-        if (!is_travelling) {
-            player.input.aim_direction = forward;
-        }
     }
 
     fn isDone(player: *const Player) bool {
@@ -2350,6 +2348,35 @@ test "robot_stream: of the stands he asks for a share are long, and nothing else
     report.print("\n  {d} stands asked for, {d} of them long\n", .{ stands, long_stands });
     try expect(stands > 800);
     try expectApproxEqAbs(@as(f32, 0.5), _f32(long_stands) / _f32(stands), 0.06);
+}
+
+test "robot_stream: to lie or to dance he asks for no way to face, and while he asks the same nothing of it changes" {
+    // What a learner is told of an input is held to what a player says at play: an action, and no facing.
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const lies_and_dances: PlayerSettings = .{ .floor_share = 0.5, .dance_share = 0.4 };
+    var stream: *Stream = try .init(gpa, &made.stage, .{ .characters = 6, .player = lies_and_dances });
+    defer stream.deinit();
+    const frame_count: usize = stream.options.shape.frameCount();
+    var still_asked: usize = 0;
+    for (0..8) |_| {
+        stream.playRound(&.{});
+        for (stream.inputs) |inputs| {
+            for (inputs[1..frame_count], inputs[0 .. frame_count - 1]) |input, before| {
+                if (input.action == .move) {
+                    continue;
+                }
+                try expect(input.aim_direction == null);
+                if (input.action == before.action) {
+                    try expect(!input.asksAnew(before));
+                    still_asked += 1;
+                }
+            }
+        }
+    }
+    report.print("\n  {d} frames asked to lie or to dance on\n", .{still_asked});
+    try expect(still_asked > 1000);
 }
 
 test "robot_stream: a row fallen in is asked for more, none is asked for more than four times its share, and it fades" {
