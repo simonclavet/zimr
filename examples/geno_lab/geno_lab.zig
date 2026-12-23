@@ -1272,6 +1272,10 @@ fn drawFloor(
 /// The get-ups' state where there are get-ups (`LabGetUps`): none on a page, which has no run folders.
 const LabGetUpsOnHost = if (is_browser) void else LabGetUps;
 
+/// The most bytes of what the lab says it did (`tell`): a sentence, with a folder's name in it - on Windows, up to 255
+/// letters of three bytes.
+const status_capacity: usize = 160 + 3 * 255;
+
 const State = struct {
     gpa: Allocator,
     font: z.Font,
@@ -1299,7 +1303,7 @@ const State = struct {
     since_runs_read_seconds: f32,
     selected_run: ?usize,
     shown: ?ShownRun,
-    status: z.Str(160),
+    status: z.Str(status_capacity),
     look: Look,
     floor: Floor,
     new_run: NewRunForm,
