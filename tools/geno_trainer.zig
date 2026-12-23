@@ -15694,14 +15694,16 @@ fn judgeDynaFlow(
     try writeWhole(arena, io, judgements_path, judgements.items);
 }
 
-/// THE POLICY A JUDGEMENT JUDGED, AS A FILE (`robot_dynaflow_trainer.policy_file_name`): what another run starts from,
-/// and with where the run stands, what this run carries on from (`carryDynaFlowOn`). Written LAST, after every file
-/// of its judgement - the judge's log, the probes', generation's: a process ended before it leaves rows past the
-/// file's round, which the carried-on run drops (`appendJudgementsThrough`, `lab.appendRowsThrough`) and makes again.
+/// THE RUN's POLICY AS A FILE (`robot_dynaflow_trainer.policy_file_name`): what another run starts from, and with where
+/// the run stands, what this run carries on from (`carryDynaFlowOn`). Written at every judgement, and between them
+/// every `save_minutes` of training: the most work a run cut short can lose. At a judgement it is written LAST, after
+/// the judge's log, the probes' and generation's: a process ended before it leaves rows past the file's round, which
+/// the carried-on run drops (`appendJudgementsThrough`, `lab.appendRowsThrough`) and makes again.
 ///
-/// AND KEPT AS THIS JUDGEMENT JUDGED IT, beside it (`chunk_policy_round_<iteration>.znet`; 12 MB at 1,024 wide): a
-/// night that goes wrong late still holds its best policy, and any of them can be judged again (`--judge-saved
-/// --policy=`). Not the one before the first round.
+/// WHERE `is_kept`, A COPY UNDER ITS ROUND STAYS BESIDE IT (`chunk_policy_round_<iteration>.znet`; 24 MB at 1,024
+/// wide): at every judgement, and every `checkpoint_every_iterations`. A night that goes wrong late still holds its
+/// best policy; any of them can be judged again (`--judge-saved --policy=`), and a mean of several made. Not the one
+/// before the first round.
 /// Memory: the file's bytes in an arena of `gpa`, freed before the return.
 fn saveChunkPolicyFile(
     gpa: Allocator,
@@ -15710,12 +15712,13 @@ fn saveChunkPolicyFile(
     dynaflow_run: *DynaFlowRun,
     iteration: u64,
     training_minutes: f32,
+    is_kept: bool,
 ) !void {
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
     const policy_bytes: []u8 = try dynaflow_run.encodePolicy(arena, training_minutes);
-    if (iteration > 0) {
+    if (is_kept and iteration > 0) {
         const kept_name: []const u8 = try allocPrint(arena, "chunk_policy_round_{d}.znet", .{iteration});
         try writeWhole(arena, io, try pathIn(arena, folder, kept_name), policy_bytes);
     }
@@ -16960,7 +16963,7 @@ fn runDynaFlow(
         );
         if (!servo_first) {
             try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, 0, 0, captures);
-            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, 0, 0);
+            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, 0, 0, false);
         }
     }
     const seconds_a_decision: f32 = track.secondsPerDecision(run_clips.clips[0].frame_time, fleet.options.decide_every);
@@ -16975,6 +16978,7 @@ fn runDynaFlow(
     // here too.
     var recent_rounds: RecentRounds = .{};
     var minutes_told: f32 = minutes_before;
+    var saved_at_minutes: f32 = minutes_before;
     const characters: u64 = fleet.options.envs;
     if (run_stream) |streamed| {
         dynaflow_run.chunk_learner.answerer = streamed.answerer();
@@ -17179,7 +17183,8 @@ fn runDynaFlow(
             iteration >= controls.stop_after_training_rounds;
         const past_hours: bool = controls.stop_after_hours > 0 and minutes / 60.0 >= controls.stop_after_hours;
         const ends: bool = past_rounds or past_hours or try isStopAsked(gpa, io, folder);
-        if (controls.judge.judgesAt(iteration) or ends) {
+        const is_judged: bool = controls.judge.judgesAt(iteration) or ends;
+        if (is_judged) {
             const judging_start: ClockReading = .now(machine_share);
             try judgeDynaFlow(
                 gpa,
@@ -17223,7 +17228,8 @@ fn runDynaFlow(
                     minutes,
                 );
             }
-            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, iteration, minutes);
+            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, iteration, minutes, true);
+            saved_at_minutes = minutes;
             judging_ms += ClockReading.now(machine_share).workingMsSince(judging_start);
             const scales: track.SuperMimicScales = geno.tracking_task.super_mimic;
             const success: ?lab.JudgeLog.SuperMimicSuccess =
@@ -17250,6 +17256,13 @@ fn runDynaFlow(
                 dynaflow_run.decisions,
             });
             return .finished;
+        }
+        // Saved between judgements too, and kept under its round where the run's controls ask.
+        const is_checkpoint: bool = lab.keepsPolicyAt(controls.checkpoint_every_iterations, iteration);
+        const is_save_due: bool = minutes - saved_at_minutes >= controls.save_minutes;
+        if (!is_judged and (is_checkpoint or is_save_due)) {
+            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, iteration, minutes, is_checkpoint);
+            saved_at_minutes = minutes;
         }
     }
 }
