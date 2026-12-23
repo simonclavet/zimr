@@ -1,7 +1,9 @@
 # A better motion matching - the plan (v3, Dec 22 2026)
 
 STATUS: PIECES 1 TO 6 ARE BUILT, on Dec 22, on Simon's go of 11:12 (D21), and the knees that leapt are repaired (F33).
-The journal (section 10) says more. Pieces 7 to 10 and the decisions D22 to D26 wait for him, one question at a time.
+PIECE 7 IS BUILT, on Dec 23, on his "Yes do piece 7": each setting comes as it was, with a slider or a switch on the
+page, and D22 to D24 are his to settle there with his hand. The journal (section 10) says more. Pieces 8 to 10, D25 and
+D26 wait for him, one question at a time.
 
 Simon, Dec 22: "Brainstorm and plan ways to make our motion matching system better. Synchronise with alex so we use it
 correctly in dynaflow+." Written by the session "Bob motion matching" after `motion_matching_plan.md` (the port, whose
@@ -347,9 +349,20 @@ My own times. Each piece ends with its tests, a mutation seen red, the bench, th
   D21 THE GO FOR PIECES 1 TO 6, TODAY: DECIDED (a), all six, each into main when its tests are green. Simon, Dec 22,
       11:12: "yes, build all six and push each to main". Not taken: (b) all six on zimr_bob only, main on his word each
       time; (c) the exact drag and the facing alone.
-  D22 HOW MUCH STEERING, once the foot steps: none, 0.3 or 0.5 of the control's speed. With his hand on the page.
-  D23 FLOMO's TWO SETTINGS: 10 m/s2 for 5.92, 0.10 s for 0.23. His tuning, so his choice.
-  D24 THE MIRROR IMAGES on the page, for twice the memory of the takes.
+  D22 HOW MUCH STEERING, of the speed and of the facing, each from 0 to 1 on the page, with his hand. It comes at 0:
+        (a) none: a new stick is followed within 0.93 s, he is 25 degrees off the aim, 28 feet a minute are left behind
+        (b) 0.3 of both: 0.72 s, 18 degrees, 31 a minute. MY ADVICE: of what (d) gains, 32 % in speed and 51 % in
+            facing, for 8 to 15 % of what it costs the feet
+        (c) 0.5 of both: 0.54 s, 16 degrees, 37 a minute, and both toes up for 11 % of the time, not 4
+        (d) all of it: 0.28 s, 12 degrees, 61 a minute, both toes up for 21 %
+  D23 FLOMO's TWO SETTINGS, each with its slider. His tuning, so his choice. My advice: the first, not the second.
+        10 m/s2 for 5.92: 22 feet a minute left behind, not 28, and the stick followed as soon as before
+        0.10 s between searches for 0.23: 24 a minute and no sooner either, for twice the searches
+  D24 THE MIRROR IMAGES, by a switch on the page, for no memory (4.10) and one more search each time. My advice: on.
+        a new stick followed within 0.86 s, not 0.93; 23 degrees off the aim, not 25; 26 feet a minute left behind,
+        not 28
+  THE THREE AS I ADVISE, TOGETHER: a new stick is followed within 0.64 s, not 0.93; he is 18 degrees off the aim, not
+  25; and the feet do as now, 27 a minute left behind for 28, a standing toe at 0.045 m/s for 0.039.
   D25 WHICH ACTIONS the page gets: lie down and get up, a dance, a jump.
   D26 WHAT OF PIECE 10, and in which order.
 
@@ -363,6 +376,32 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
 
 ## 10. Journal
 
+- Dec 23, 13:10 to 17:15: PIECE 7 BUILT, the settings, the steering (4.9) and the mirror images (4.10). Everything
+  comes as it was: at every step of two courses of five minutes, with stretches on the way, each joint is where it was
+  to the bit, and the bench is piece 5's. Set otherwise, the mean of the bench's five courses:
+
+                                           off the   followed    off the  left behind  a standing  both toes
+                                        stick, m/s  within, s   aim, rad     a minute    toe, m/s      up, %
+      as it comes                            0.773      0.934      0.443         28.0       0.039        4.2
+      steered 0.3 of the way                 0.601      0.722      0.322         30.6       0.054        6.7
+      steered 0.5                            0.499      0.544      0.272         36.6       0.077       10.7
+      steered all the way                    0.243      0.278      0.204         61.4       0.148       21.4
+      10 m/s2 for 5.92                       0.764      0.962      0.439         21.7       0.035        3.3
+      0.10 s between searches for 0.23       0.762      0.940      0.436         24.5       0.037        4.2
+      the mirror images                      0.735      0.856      0.410         26.4       0.039        4.1
+      the images, steered 0.3                0.566      0.643      0.307         31.2       0.048        6.0
+      the images, 0.5, 10 m/s2, 0.10 s       0.405      0.421      0.267         32.0       0.069       10.3
+      MY ADVICE: images, 0.3, 10 m/s2        0.523      0.639      0.310         26.9       0.045        5.4
+
+  With every slider at an end it still moves as a character does: the joints' acceleration is 20 rad/s2 at the quick
+  ends and 24 at the slow ones, for 20.
+  A step takes as long as before (6.1 us for 6.2, at the quarter of 90 courses played in turn, beside other work), and
+  7.8 with the mirror images, for the second search and the reading across. At first it was more than a tenth slower: a
+  row's numbers were summed one by one, and are now summed side by side (`RowPlace.numbersFrom`).
+  Every capture of the tests has a mirror image, the Mixamo ones too. Found on the way: flomo's order in which feet
+  catch up is not the same for the left one and the right one (F35). 66 mutations, 66 red; four passed unseen at
+  first and have their tests now: a toe's pace left out in two places, a joint's partner by its name alone, a dropped
+  mirror that is too short.
 - Dec 22, 16:20 to 17:30: THE KNEES THAT LEAPT (F33), found by Alex in his trial of the starts from a body, with F34
   beside them. The leg IK now has three changes from flomo's: the turn square to the reach (F10), the knee's own axis,
   and the folded leg left to the pose. Put on 6,000 bodies, the fastest knee:

@@ -7544,12 +7544,23 @@ test "a drop's reading refuses bytes it did not write - cut short anywhere, run 
     try expectError(error.MalformedBytes, readDropReading(gpa, run_on));
     bytes[0] ^= 1;
     try expectError(error.MalformedBytes, readDropReading(gpa, bytes));
-    // a mirror that reads a number past a row's last, which a cursor would do without a look
+    // a mirror that a cursor would read past a row's last number, or past its own, without a look
     const mirror: RowMirror = reading.character.prepared.row_mirror orelse return error.TestUnexpectedResult;
-    mirror.columns[7] = _u32(mirror.columns.len);
-    const outside_a_row: []u8 = try testDropReadingBytes(gpa, reading);
-    defer gpa.free(outside_a_row);
-    try expectError(error.MalformedBytes, readDropReading(gpa, outside_a_row));
+    defer reading.character.prepared.row_mirror = mirror;
+    const width: usize = mirror.columns.len;
+    const outside_the_row: []u32 = try gpa.dupe(u32, mirror.columns);
+    defer gpa.free(outside_the_row);
+    outside_the_row[7] = _u32(width);
+    for ([_]RowMirror{
+        .{ .columns = outside_the_row, .signs = mirror.signs },
+        .{ .columns = mirror.columns[0 .. width - 1], .signs = mirror.signs },
+        .{ .columns = mirror.columns, .signs = mirror.signs[0 .. width - 1] },
+    }) |broken| {
+        reading.character.prepared.row_mirror = broken;
+        const broken_bytes: []u8 = try testDropReadingBytes(gpa, reading);
+        defer gpa.free(broken_bytes);
+        try expectError(error.MalformedBytes, readDropReading(gpa, broken_bytes));
+    }
 }
 
 test "a drop of two frames prepares, every number finite; of one frame it is too short to move" {
@@ -10697,6 +10708,10 @@ test "a character steered for a minute goes and faces as it is asked to, its sha
         // goes along with what is added, and what it would be if it went all the way
         var goes_along: f64 = 0;
         var all_the_way: f64 = 0;
+        // over the steps where the body goes 1.3 times as fast as in the takes, or faster: how fast a toe in the air
+        // goes over the floor, and how fast it goes in the takes
+        var swing: f64 = 0;
+        var swing_in_the_takes: f64 = 0;
         for (0..step_count) |_| {
             _ = stick.step(dt);
             const asked: Vec = stick.input.velocity;
@@ -10716,22 +10731,42 @@ test "a character steered for a minute goes and faces as it is asked to, its sha
             const added: Vec = velocity - rotateAboutYUp(controller.root_velocity, yaw_before);
             try expect(length3(added - added_before) < longest_change + 2.0e-3);
             added_before = added;
+            const own_speed: f32 = length3(controller.root_velocity);
+            const goes_faster: bool = own_speed > 0.5 and length3(velocity) > 1.3 * own_speed;
             for (controller.virtual_toes, toes_before, controller.toe_velocities) |toe, toe_before, toe_velocity| {
-                const stands_in_the_takes: bool = length3(overTheFloor(toe_velocity)) < 0.15;
+                const speed_in_the_takes: f32 = length3(overTheFloor(toe_velocity));
+                const stands_in_the_takes: bool = speed_in_the_takes < 0.15;
                 const is_steered_on: bool = length3(added) > 0.3;
                 if (stands_in_the_takes and is_steered_on) {
                     const place_velocity: Vec = overTheFloor(toe.free_position - toe_before.free_position) / splat(dt);
                     goes_along += dot3(place_velocity, added);
                     all_the_way += dot3(added, added);
                 }
+                const is_in_the_air: bool = speed_in_the_takes > 1;
+                const catches_up: bool = toe.unlock_seconds_left > 0 or toe_before.unlock_seconds_left > 0;
+                if (goes_faster and is_in_the_air and !catches_up) {
+                    swing += length3(overTheFloor(toe.position - toe_before.position)) / dt;
+                    swing_in_the_takes += speed_in_the_takes;
+                }
             }
         }
         const share_along: f64 = goes_along / @max(all_the_way, 1.0e-9);
+        const swing_pace: f64 = swing / @max(swing_in_the_takes, 1.0e-9);
         report.print("steered {d:.1} of the way: {d:.3} m/s off the control, {d:.3} rad off; a toe that stands goes " ++
-            "along with {d:.2} of it\n", .{ share, speed_off.*, facing_off.*, share_along });
+            "along with {d:.2} of it, one in the air {d:.3} times as fast as in the takes\n", .{
+            share,
+            speed_off.*,
+            facing_off.*,
+            share_along,
+            swing_pace,
+        });
         // the stride: what stands in the takes stands under him too, or nearly. Without it, it goes along with all of
         // it; and it never stands wholly, as the steering itself changes
         try expect(share_along < 0.5);
+        // the pace: a foot in the air goes faster as the body does, 1.6 times. Without it, 1.1 times
+        if (share > 0) {
+            try expect(swing_pace > 1.3);
+        }
         // put elsewhere it keeps nothing of it
         controller.startAt(&database, 0, 100);
         try expectEqual(@as(Vec, splat(0)), controller.steering_velocity);
@@ -10893,6 +10928,25 @@ test "a foot that stands in the takes stands under a steered character, and its 
     try expectEqual(@as(f32, 2), steeredPace(splat(0), vec(0, 0, 3)));
 }
 
+test "a toe goes as many times as fast as in the takes as the pace of a steered character says, by hand" {
+    const dt: f32 = 1.0 / 60.0;
+    // the left toe at 2 m/s in the takes, far behind its place, and the right one still: it may go at 1.3 times that,
+    // which is 0.6 m/s too much, and is slowed by 0.6^2 (3 - 2 * 0.6) of it
+    const speed_alone: f32 = 2 * 1.3 - 0.6 * 0.648;
+    for ([_]f32{ 1, 1.5, 2 }) |pace| {
+        var toes: [2]VirtualToe = @splat(.{});
+        toes[0].free_position = vec(0, 0, 1);
+        moveVirtualToes(&toes, .{
+            .speeds = .{ 2, 0 },
+            .places_ahead = .{ vec(0, 0, 2), splat(0) },
+            .speed_difference = 2,
+            .pace = pace,
+        }, .{ .left_behind = .stays }, dt);
+        try expectApproxEqAbs(pace * speed_alone, toes[0].position[2] / dt, 1.0e-3);
+        try expect(length3(toes[1].position) < 1.0e-6);
+    }
+}
+
 // ---- MIRROR IMAGES (idea 12 of the better plan): a capture played and found with its left side for its right -------
 
 /// `vector` across the plane x = 0.
@@ -10947,6 +11001,7 @@ test "a take's mirror image, read from its own rows, is the take mirrored first:
     defer walk.deinit(gpa);
     var prepared: PreparedTake = try prepareTake(gpa, walk.take, walk.roles, test_page_preparation);
     defer prepared.deinit(gpa);
+    try expect(prepared.row_mirror != null);
     // the robots' own way of mirroring a take, which turns every joint's x axis round, as Geno's have it
     var mirrored_walk: character_flow.Take = try character_flow.mirrorTake(gpa, walk.take);
     defer mirrored_walk.deinit(gpa);
@@ -10997,6 +11052,7 @@ test "in the mirror each joint stands where its partner does across from it: Gen
         defer roled.deinit(gpa);
         var prepared: PreparedTake = try prepareTake(gpa, roled.take, roled.roles, test_page_preparation);
         defer prepared.deinit(gpa);
+        try expect(prepared.row_mirror != null);
         const joint_count: usize = prepared.skeleton.jointCount();
         const local_positions: []Vec = try gpa.dupe(Vec, prepared.skeleton.offsets);
         defer gpa.free(local_positions);
@@ -11246,6 +11302,7 @@ test "a body and its mirror image go on best from one frame, as it is and in the
     };
     var heap: SearchHeap = try database.makeSearchHeap(gpa);
     defer heap.deinit(gpa);
+    try expect(database.hasMirrorImages());
     var controller: Controller = try .init(gpa, &database, .{ .mirrors = true });
     defer controller.deinit(gpa);
     const input: ControlInput = .{ .velocity = vec(1, 0, 0.5), .aim_direction = vec(1, 0, 0.5) };
@@ -11291,6 +11348,35 @@ test "two joints are partners by their names, the one's Left for the other's Rig
     }) |pair| {
         try expectEqual(pair.are_partners, areNamesOfTwoSides(pair.name, pair.other));
         try expectEqual(pair.are_partners, areNamesOfTwoSides(pair.other, pair.name));
+    }
+}
+
+test "where a name is there twice, a joint's partner is the one that hangs from its parent's partner (D24)" {
+    const Joint = struct { name: []const u8, parent: i32, partner: usize };
+    const joints = [_]Joint{
+        .{ .name = "Hips", .parent = -1, .partner = 0 },
+        .{ .name = "LeftLeg", .parent = 0, .partner = 3 },
+        .{ .name = "LeftEnd", .parent = 1, .partner = 4 },
+        .{ .name = "RightLeg", .parent = 0, .partner = 1 },
+        .{ .name = "RightEnd", .parent = 3, .partner = 2 },
+        .{ .name = "LeftArm", .parent = 0, .partner = 7 },
+        .{ .name = "LeftEnd", .parent = 5, .partner = 8 },
+        .{ .name = "RightArm", .parent = 0, .partner = 5 },
+        .{ .name = "RightEnd", .parent = 7, .partner = 6 },
+    };
+    var names: [joints.len][]const u8 = undefined;
+    var parents: [joints.len]i32 = undefined;
+    var offsets: [joints.len]Vec = @splat(splat(0));
+    for (joints, &names, &parents) |joint, *name, *parent| {
+        name.* = joint.name;
+        parent.* = joint.parent;
+    }
+    var partners: [joints.len]usize = undefined;
+    const every_joint_has_one: bool =
+        findPartners(.{ .names = &names, .parents = &parents, .offsets = &offsets }, &partners);
+    try expect(every_joint_has_one);
+    for (joints, partners) |joint, partner| {
+        try expectEqual(joint.partner, partner);
     }
 }
 
