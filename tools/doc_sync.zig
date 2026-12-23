@@ -202,6 +202,8 @@ const pairs = [_]Pair{
             "examples/cubyz/kernels.zig",
             "examples/cubyz/physics.zig",
             "examples/cubyz/entities_fx.zig",
+            "examples/cubyz/backcountry.zig",
+            "examples/cubyz/wilderness_audio.zig",
             "examples/cubyz/cubyz_compute.zig",
             "examples/cubyz/renderer.zig",
             "examples/cubyz/game_ui.zig",
