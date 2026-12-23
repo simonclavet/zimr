@@ -1555,7 +1555,7 @@ fn drawInGameHud(
     if (ui.beginHudLayer("##hud_banner", .{
         .anchor = .top_left,
         .offset = .{ 16, 14 },
-        .size = .{ 446, 88 },
+        .size = .{ 520, 88 },
         .show_background = true,
     })) |hud_layer| {
         defer hud_layer.close();
@@ -2163,7 +2163,7 @@ fn drawF3DebugHud(ui: Ui, state: *const UiState, view: LiveWorldView) void {
     if (ui.beginHudLayer("##f3_debug", .{
         .anchor = .top_left,
         .offset = .{ 16, 112 },
-        .size = .{ 560, 236 },
+        .size = .{ 640, 236 },
         .show_background = true,
     })) |hud_layer| {
         defer hud_layer.close();
@@ -2237,8 +2237,8 @@ fn drawF3DebugHud(ui: Ui, state: *const UiState, view: LiveWorldView) void {
 /// Render the small floating F8 UI skin inspector so you can compare the 9-slice pixel-art skin
 /// against flat presets on the fly. Toggled via F8 and drawn by `renderUiFrame`.
 fn drawF8SkinInspector(ui: Ui, state: *UiState) void {
-    // Place beside the 440 px top-left HUD banner (`x = 16..456`) so the two never overlap.
-    ui.setNextWindowPos(.{ 472, 14 }, .{ .once = true });
+    // Place beside the 520 px top-left HUD banner (`x = 16..536`) so the two never overlap.
+    ui.setNextWindowPos(.{ 552, 14 }, .{ .once = true });
     ui.setNextWindowSize(.{ 250, 140 }, .{ .once = true });
     if (ui.window("F8 UI Skin Inspector", .{
         .flags = .{ .no_saved_settings = true },
@@ -2261,7 +2261,7 @@ fn drawF9PhysicsInspector(
     screen_width: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_width: f32 = 348.0;
+    const panel_width: f32 = 430.0;
     const panel_height: f32 = 326.0;
     const panel_x: f32 = @max(16.0, screen_width - panel_width - 16.0);
     ui.setNextWindowPos(.{ panel_x, 208.0 }, .{ .once = false });

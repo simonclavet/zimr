@@ -4319,13 +4319,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     }
 
     /// Startup hook registered on `app_spec.init` and called once by `zimr` after the GPU device is
-    /// ready. Loads the crisp monospace pixel font, initializes the UI host and 9-slice stone atlas,
-    /// compiles the animated menu background shader, allocates `WorldRenderer` (with GPU compute
-    /// frustum culling if supported, falling back cleanly to the CPU twin otherwise), synthesizes
-    /// the procedural sound bank, allocates reusable worker and WebSocket buffers, and kicks off
-    /// the async browser OPFS save scan on the web.
+    /// ready. Loads Atkinson Mono with `loadFont` (it is an outline font: `loadFontPixel`, made for
+    /// fonts drawn as pixels, breaks its thin strokes), initializes the UI host and 9-slice stone
+    /// atlas, compiles the animated menu background shader, allocates `WorldRenderer` (with GPU
+    /// compute frustum culling if supported, falling back cleanly to the CPU twin otherwise),
+    /// synthesizes the procedural sound bank, allocates reusable worker and WebSocket buffers, and
+    /// kicks off the async browser OPFS save scan on the web.
     fn initState(allocator: Allocator, frame: *z.Frame, app_state: *AppState) !void {
-        const font: z.Font = try z.loadFontPixel(frame, allocator, atkinson_mono_ttf, 16);
+        const font: z.Font = try z.loadFont(frame, allocator, atkinson_mono_ttf, 16);
         errdefer z.unloadFont(allocator, font);
 
         var ui_host: z.UiHost = .init(allocator, font);
