@@ -613,15 +613,19 @@ pub const Kept = struct {
 /// CHARACTERS IMAGINED SIDE BY SIDE, each asked something of his own. The networks draw the chunks, on the device or on
 /// the processor (`Imaginer.draw`), all that are needed at a time; the crowd keeps where each is, and what he plays.
 ///
-///     gather(inputs)       who needs a chunk: whoever has played his, or is asked something new. A row for each: the
-///                          frame he is at (`starts`), what is asked (`goals`), and the noise his chunk is drawn from
+///     putOnMotion, putOnBody    where he begins, or begins again
+///     gather(inputs)            who needs a chunk: whoever has played his, or is asked something new. A row for each:
+///                               the frame he is at (`starts`), what is asked (`goals`), the noise his chunk is drawn
+///                               from
 ///     ... the networks draw a chunk a row, into `chunkOf(rows[row])` ...
-///     step(character)      he plays the next frame of his
+///     step(character)           he plays the next frame of his; `playTwoFrames`: that, and the one before it
+///
+/// `Imaginer.goOn` is the two in the middle.
 pub const Crowd = struct {
     gpa: Allocator,
-    /// All it keeps.
+    /// All it keeps but its reader.
     arena: ArenaAllocator,
-    reader: *const Reader,
+    reader: Reader,
     statistics: *const PoseStatistics,
     settings: Settings,
     /// [character]: where he is in the world, how many frames of his chunk he has played, and what it was drawn for.
@@ -641,9 +645,10 @@ pub const Crowd = struct {
     noise: []f32,
     generator: Random.DefaultPrng,
 
-    /// A frame's room for `step`: one character stepped at a time.
+    /// A frame's room: one character stepped at a time. `speeds` holds a number a degree of freedom of Geno's.
     decoded: PoseFrame,
     pose_vector: []f32,
+    speeds: []f32,
 
     pub const Settings = struct {
         characters: usize,
@@ -655,10 +660,12 @@ pub const Crowd = struct {
 
     pub fn init(
         gpa: Allocator,
-        reader: *const Reader,
+        stage: *const GenoMotions,
         statistics: *const PoseStatistics,
         settings: Settings,
     ) !Crowd {
+        var reader: Reader = try .init(gpa, stage);
+        errdefer reader.deinit();
         var arena_state: ArenaAllocator = .init(gpa);
         errdefer arena_state.deinit();
         const arena: Allocator = arena_state.allocator();
@@ -681,6 +688,7 @@ pub const Crowd = struct {
         const noise: []f32 = try arena.alloc(f32, count * settings.code_width);
         const decoded: PoseFrame = try .init(arena, bone_count);
         const pose_vector: []f32 = try arena.alloc(f32, width);
+        const speeds: []f32 = try arena.alloc(f32, stage.model.dof_count);
         return .{
             .gpa = gpa,
             .arena = arena_state,
@@ -699,10 +707,12 @@ pub const Crowd = struct {
             .generator = Random.DefaultPrng.init(settings.seed),
             .decoded = decoded,
             .pose_vector = pose_vector,
+            .speeds = speeds,
         };
     }
 
     pub fn deinit(crowd: *Crowd) void {
+        crowd.reader.deinit();
         crowd.arena.deinit();
         crowd.* = undefined;
     }
@@ -733,6 +743,18 @@ pub const Crowd = struct {
         const now: []f32 = crowd.nowOf(character);
         try crowd.reader.readBody(crowd.gpa, crowd.statistics.*, positions, velocities, now, place);
         crowd.played[character] = crowd.settings.played_frames;
+    }
+
+    /// He is where a motion has him: at `now`, a frame of the stream's after `before`.
+    pub fn putOnMotion(
+        crowd: *Crowd,
+        character: usize,
+        before: []const f32,
+        now: []const f32,
+    ) !void {
+        const model: *const rbt.Model = crowd.reader.stage.model;
+        rbt.differentiatePos(model, crowd.speeds, before, now, robot_stream.frame_seconds);
+        try crowd.putOnBody(character, now, crowd.speeds);
     }
 
     /// WHO NEEDS A CHUNK, each asked what `inputs` say: a row for each of them. Before any of them steps, his chunk is
@@ -772,6 +794,18 @@ pub const Crowd = struct {
         @memcpy(crowd.nowOf(character), frame);
         crowd.played[character] += 1;
         crowd.reader.writeCoordinates(place.*, out_coordinates);
+    }
+
+    /// He plays the next frame of his chunk: the stream's next two after `now`, where he is.
+    pub fn playTwoFrames(
+        crowd: *Crowd,
+        character: usize,
+        now: []const f32,
+        out_halfway: []f32,
+        out_next: []f32,
+    ) void {
+        crowd.step(character, out_next);
+        writeHalfway(crowd.reader.stage.model, now, out_next, crowd.speeds, out_halfway);
     }
 };
 
@@ -857,6 +891,57 @@ pub const Imaginer = struct {
         };
     }
 
+    /// ONE NOBODY TAUGHT, for tests: networks of zeros, whose chunks hold the frame they begin on. He goes on as he
+    /// went, stiff. Its frames are read as ten seconds of two characters are.
+    pub fn initUntaught(gpa: Allocator, stage: *const GenoMotions) !Imaginer {
+        var arena_state: ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        var tracks: Tracks = try .play(gpa, stage, .{ .characters = 2 }, 10);
+        defer tracks.deinit();
+        var reader: Reader = try .init(gpa, stage);
+        defer reader.deinit();
+        var table: Table = try .init(gpa, &reader, tracks, 16);
+        defer table.deinit();
+        const pose_width: u32 = @intCast(table.statistics.layout.width());
+        const code_width: u32 = 4;
+        const hidden_width: u32 = 8;
+        const asked_width: u32 = goal_width;
+        const encoder_numbers: usize = (17 * pose_width + 1) * hidden_width + (hidden_width + 1) * code_width;
+        const decoder_numbers: usize =
+            (pose_width + code_width + 1) * hidden_width + (hidden_width + 1) * 16 * pose_width;
+        const flow_numbers: usize = kit_mlp.KitSkipNetwork.parameterCountOf(.{
+            .input_width = code_width + pose_width + asked_width + 1,
+            .hidden_width = hidden_width,
+            .depth = 2,
+            .output_width = code_width,
+        });
+        const zeros: []f32 = try arena.alloc(f32, encoder_numbers + decoder_numbers + flow_numbers);
+        @memset(zeros, 0);
+        const ones: []f32 = try arena.alloc(f32, pose_width);
+        @memset(ones, 1);
+        const kept: Kept = .{
+            .statistics = table.statistics,
+            .pose_weights = ones,
+            .codes = .{
+                .offsets = zeros[0..code_width],
+                .scales = ones[0..code_width],
+                .spreads = ones[0..code_width],
+                .lowest = zeros[0..code_width],
+                .highest = ones[0..code_width],
+            },
+            .autoencoder = .{
+                .shape = &.{ pose_width, 16, code_width, 1, hidden_width },
+                .numbers = zeros[0 .. encoder_numbers + decoder_numbers],
+            },
+            .flow = .{
+                .shape = &.{ code_width, pose_width, asked_width, hidden_width, 2, 1, 0, 0, 0 },
+                .numbers = zeros[0..flow_numbers],
+            },
+        };
+        return Imaginer.init(gpa, try kept.encode(arena), .{});
+    }
+
     pub fn deinit(imaginer: *Imaginer) void {
         imaginer.decoder.deinit(imaginer.gpa);
         imaginer.flow.deinit(imaginer.gpa);
@@ -867,11 +952,12 @@ pub const Imaginer = struct {
     /// A crowd whose chunks this imaginer draws.
     pub fn makeCrowd(
         imaginer: *const Imaginer,
-        reader: *const Reader,
+        gpa: Allocator,
+        stage: *const GenoMotions,
         characters: usize,
         seed: u64,
     ) !Crowd {
-        return Crowd.init(imaginer.gpa, reader, &imaginer.kept.statistics, .{
+        return Crowd.init(gpa, stage, &imaginer.kept.statistics, .{
             .characters = characters,
             .code_width = imaginer.kept.codes.offsets.len,
             .played_frames = imaginer.settings.played_frames,
@@ -923,6 +1009,21 @@ pub const Imaginer = struct {
             room.* = undefined;
         }
     };
+
+    /// EVERYONE IN A CROWD HAS A CHUNK TO PLAY, each asked what `inputs` say: whoever needs one is drawn his.
+    pub fn goOn(
+        imaginer: *const Imaginer,
+        room: *Room,
+        crowd: *Crowd,
+        inputs: []const CharacterInput,
+    ) void {
+        crowd.gather(inputs);
+        const row_count: usize = crowd.rows.items.len;
+        var first_row: usize = 0;
+        while (first_row < row_count) : (first_row += room.most_rows) {
+            imaginer.draw(room, crowd, first_row, @min(first_row + room.most_rows, row_count));
+        }
+    }
 
     /// THE CHUNKS OF A CROWD's ROWS from `first_row` to `end_row`, drawn: each into the chunk of whom it is for.
     pub fn draw(
@@ -1165,7 +1266,7 @@ test "robot_imaginer: a track read as the flow's frames and written back is the 
     defer table.deinit();
     const examples: FlowExamples = table.examples;
     const alone: Crowd.Settings = .{ .characters = 1, .code_width = 4, .played_frames = chunk_frames };
-    var crowd: Crowd = try .init(gpa, &reader, &table.statistics, alone);
+    var crowd: Crowd = try .init(gpa, stage, &table.statistics, alone);
     defer crowd.deinit();
     // The second window of the first track: begun where the track is, then the table's own frames.
     var ranges: ArrayList(TakeRange) = .empty;
@@ -1215,6 +1316,21 @@ test "robot_imaginer: a track read as the flow's frames and written back is the 
     try expect(followed > 300 and turned > 50);
 }
 
+/// The frame of a track where he goes the fastest, `edge_frames` from its ends: his root's x and y are his first two
+/// coordinates.
+fn fastestFrame(track: []const f32, width: usize) usize {
+    var fastest: usize = Table.edge_frames;
+    var farthest_gone: f32 = 0;
+    for (Table.edge_frames..track.len / width - Table.edge_frames) |frame| {
+        const before: []const f32 = track[(frame - 1) * width ..][0..width];
+        const after: []const f32 = track[(frame + 1) * width ..][0..width];
+        const gone: f32 = hypot(after[0] - before[0], after[1] - before[1]);
+        fastest = if (gone > farthest_gone) frame else fastest;
+        farthest_gone = @max(farthest_gone, gone);
+    }
+    return fastest;
+}
+
 test "robot_imaginer: a body is read as the frame its track has there, and he goes on from where it is" {
     const gpa: Allocator = testing_allocator;
     const made: *robot_stream.TestStage = try .init(gpa);
@@ -1231,20 +1347,11 @@ test "robot_imaginer: a body is read as the frame its track has there, and he go
     defer prepared.deinit(gpa);
     const played_frames: usize = 9;
     const two: Crowd.Settings = .{ .characters = 2, .code_width = 4, .played_frames = played_frames };
-    var crowd: Crowd = try .init(gpa, &reader, &table.statistics, two);
+    var crowd: Crowd = try .init(gpa, stage, &table.statistics, two);
     defer crowd.deinit();
     const width: usize = tracks.coordinate_count;
     const track: []const f32 = tracks.coordinatesOf(0);
-    // Where he goes the fastest: his root's x and y are his first two coordinates.
-    var frame: usize = Table.edge_frames;
-    var farthest_gone: f32 = 0;
-    for (Table.edge_frames..tracks.frame_count - Table.edge_frames) |candidate| {
-        const pose_before: []const f32 = track[(candidate - 1) * width ..][0..width];
-        const pose_after: []const f32 = track[(candidate + 1) * width ..][0..width];
-        const gone: f32 = hypot(pose_after[0] - pose_before[0], pose_after[1] - pose_before[1]);
-        frame = if (gone > farthest_gone) candidate else frame;
-        farthest_gone = @max(farthest_gone, gone);
-    }
+    const frame: usize = fastestFrame(track, width);
     const velocities: []f32 = try gpa.alloc(f32, stage.model.dof_count);
     defer gpa.free(velocities);
     const before: []const f32 = track[(frame - 1) * width ..][0..width];
@@ -1260,7 +1367,7 @@ test "robot_imaginer: a body is read as the frame its track has there, and he go
     const track_facing: Vec = rotate(prepared.local_rotations[prepared.at(frame, 0)], vec(0, 0, 1));
     const body_facing: Vec = rotate(crowd.places[0].local_rotations[0], vec(0, 0, 1));
     const apart: Vec = prepared.local_positions[prepared.at(frame, 0)] - crowd.places[0].local_positions[0];
-    const speed: f32 = farthest_gone / (2 * frame_seconds);
+    const speed: f32 = hypot(after[0] - before[0], after[1] - before[1]) / (2 * frame_seconds);
     report.print("\n  at {d:.2} m/s a body's simulation bone is {d:.1} cm from its track's, facing {d:.1} deg off\n", .{
         speed,
         length3(apart) * 100,
@@ -1300,4 +1407,62 @@ test "robot_imaginer: a body is read as the frame its track has there, and he go
     }
     crowd.gather(&.{ ahead, .{} });
     try expectEqualSlices(u32, &.{ 0, 1 }, crowd.rows.items);
+}
+
+test "robot_imaginer: an imaginer of zeros goes on as he went, two of the stream's frames at a time" {
+    // One walks, one stands, each drawn chunk after chunk for two seconds. Stiff, he goes as far in every frame as in
+    // the one before, seen from the way he faces, and is midway halfway.
+    const gpa: Allocator = testing_allocator;
+    const made: *robot_stream.TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    var imaginer: Imaginer = try .initUntaught(gpa, stage);
+    defer imaginer.deinit();
+    const travels: robot_stream.PlayerSettings = .{ .floor_share = 0, .dance_share = 0 };
+    var tracks: Tracks = try .play(gpa, stage, .{ .characters = 1, .player = travels }, 10);
+    defer tracks.deinit();
+    const width: usize = tracks.coordinate_count;
+    const track: []const f32 = tracks.coordinatesOf(0);
+    const fastest: usize = fastestFrame(track, width);
+    const poses: []f32 = try gpa.alloc(f32, 4 * width);
+    defer gpa.free(poses);
+    const before: []f32 = poses[0..width];
+    const now: []f32 = poses[width..][0..width];
+    const halfway: []f32 = poses[2 * width ..][0..width];
+    const next: []f32 = poses[3 * width ..];
+    var crowd: Crowd = try imaginer.makeCrowd(gpa, stage, 2, 1);
+    defer crowd.deinit();
+    // The stream's frame before the fastest: midway to the track's.
+    const scratch: []f32 = try gpa.alloc(f32, stage.model.dof_count);
+    defer gpa.free(scratch);
+    @memcpy(now, track[fastest * width ..][0..width]);
+    writeHalfway(stage.model, track[(fastest - 1) * width ..][0..width], now, scratch, before);
+    try crowd.putOnMotion(0, before, now);
+    try crowd.putOnMotion(1, now, now);
+    var room: Imaginer.Room = try .init(gpa, &imaginer, 1);
+    defer room.deinit();
+    const speed: f32 = hypot(now[0] - before[0], now[1] - before[1]) / robot_stream.frame_seconds;
+    const bone_speed: f32 = length3(crowd.places[0].local_velocities[0]);
+    // The bone is under his chest, and his root sways beside it.
+    report.print("\n  his root goes at {d:.2} m/s, his simulation bone at {d:.2}\n", .{ speed, bone_speed });
+    try expect(speed > 1.2 and @abs(speed - bone_speed) < 0.4);
+    const standing: Vec = crowd.places[1].local_positions[0];
+    for (0..60) |_| {
+        const inputs = [2]CharacterInput{ .{ .velocity = vec(0, 0, 2) }, .{} };
+        imaginer.goOn(&room, &crowd, &inputs);
+        const bone: Vec = crowd.places[0].local_positions[0];
+        crowd.playTwoFrames(0, now, halfway, next);
+        const gone: f32 = distance(crowd.places[0].local_positions[0], bone);
+        try expectApproxEqAbs(bone_speed * frame_seconds, gone, 1.0e-4);
+        for (0..2) |axis| {
+            try expectApproxEqAbs(0.5 * (now[axis] + next[axis]), halfway[axis], 1.0e-4);
+        }
+        // His joints are held: every coordinate after his root's place and turn.
+        for (now[7..], next[7..]) |held, number| {
+            try expectApproxEqAbs(held, number, 1.0e-4);
+        }
+        @memcpy(now, next);
+        crowd.playTwoFrames(1, now, halfway, next);
+    }
+    try expect(distance(standing, crowd.places[1].local_positions[0]) < 1.0e-3);
 }

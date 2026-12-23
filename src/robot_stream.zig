@@ -1795,6 +1795,9 @@ pub const Recipe = struct {
     /// How many characters its policy is judged on in each player's minute (`robot_course`), where it reads the input.
     /// 0: none.
     course_characters: u32 = 32,
+    /// The file of an imaginer (`robot_imaginer.Imaginer`), told from the run's folder: the policy is judged behind it
+    /// too. Empty: none.
+    imaginer: []const u8 = "",
 
     pub fn isOn(recipe: Recipe) bool {
         return recipe.folder.len > 0;

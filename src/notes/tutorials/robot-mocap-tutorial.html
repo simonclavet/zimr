@@ -2324,7 +2324,7 @@ pub fn uploadClipTable(
 /// frames change. A blend's steps and a way's placement read the roots, so a rewritten clip's are read again
 /// before anything plays it.
 pub fn refreshClipRoots(self: *Fleet, clip_index: usize) void {
-    self.readClipRoots(clip_index, &amp;self.reference);
+    self.readClipRoots(clip_index, 0, self.clips[clip_index].frame_count, &amp;self.reference);
 }</code></pre></details>
 
 <p id="waycode"><strong>A way chosen by a noise.</strong> The rule gives every character in the same place the same
@@ -17420,11 +17420,27 @@ pub const Fleet = struct {
     /// frames change. A blend's steps and a way's placement read the roots, so a rewritten clip's are read again
     /// before anything plays it.
     pub fn refreshClipRoots(self: *Fleet, clip_index: usize) void {
-        self.readClipRoots(clip_index, &amp;self.reference);
+        self.readClipRoots(clip_index, 0, self.clips[clip_index].frame_count, &amp;self.reference);
     }
 
-    /// `refreshClipRoots`, in `reference`: a thread's own.
-    fn readClipRoots(self: *Fleet, clip_index: usize, reference: *ReferenceScratch) void {
+    /// The same of the frames from `first_frame` to `end_frame` alone: of a clip written as it is played.
+    pub fn refreshClipRootsBetween(
+        self: *Fleet,
+        clip_index: usize,
+        first_frame: usize,
+        end_frame: usize,
+    ) void {
+        self.readClipRoots(clip_index, first_frame, end_frame, &amp;self.reference);
+    }
+
+    /// `refreshClipRootsBetween`, in `reference`: a thread's own.
+    fn readClipRoots(
+        self: *Fleet,
+        clip_index: usize,
+        first_frame: usize,
+        end_frame: usize,
+        reference: *ReferenceScratch,
+    ) void {
         const clip: *const dance.Clip = self.clips[clip_index];
         const made_frames: usize = self.madeFrameCount(clip_index);
         assertf(clip.frame_count == made_frames, @src(), "clip {d} rewritten with {d} frames, made with {d}", .{
@@ -17433,7 +17449,7 @@ pub const Fleet = struct {
             made_frames,
         });
         const roots: []rbt.Pose = self.clip_roots[self.clip_root_starts[clip_index]..][0..clip.frame_count];
-        for (roots, 0..) |*root_pose, frame| {
+        for (roots[first_frame..end_frame], first_frame..) |*root_pose, frame| {
             self.referenceStateInto(clip, @intCast(frame), &amp;reference.data, &amp;reference.state);
             root_pose.* = .{
                 .pos = reference.state.positions[self.root],
@@ -17493,7 +17509,8 @@ pub const Fleet = struct {
     ) void {
         while (queue.take()) |taken| {
             for (taken.first..taken.end) |env| {
-                self.readClipRoots(self.clip_of[env], reference);
+                const clip_index: usize = self.clip_of[env];
+                self.readClipRoots(clip_index, 0, self.clips[clip_index].frame_count, reference);
             }
         }
     }

@@ -172,6 +172,7 @@ const dynaflow_learner = z.robot_dynaflow_learner;
 const dynaflow_trainer = z.robot_dynaflow_trainer;
 const robot_stream = z.robot_stream;
 const robot_course = z.robot_course;
+const Imaginer = z.robot_imaginer.Imaginer;
 const WatchedCourse = robot_course.WatchedCourse;
 const CharacterInput = z.character_input.CharacterInput;
 const DynaFlowRun = dynaflow_trainer.Run(zn_mlp);
@@ -1657,6 +1658,7 @@ const TrainerArgs = struct {
     @"--g2-captures": []const u8 = "",
     @"--player": []const u8 = "",
     @"--course-motions": []const u8 = "",
+    @"--course-ways": []const u8 = "",
     @"--flow-views": []const u8 = "",
     @"--keep-flow": []const u8 = "",
     @"--compare": []const u8 = "",
@@ -1739,6 +1741,11 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
             .description = "with --judge-saved on a DynaFlow+ run judged by the course: the first characters of " ++
                 "each of its trials written to this file to be watched - their bodies, motion matching's and what " ++
                 "was asked, as JSON (WatchedCourse); one alone is played on after his fall",
+        },
+        .@"--course-ways" = .{
+            .description = "with --judge-saved on a DynaFlow+ run judged by the course: only its trials of these " ++
+                "ways, by name, commas between them (robot_course.Way: following, answered, from_noise, imagined, " ++
+                "alone); all of them where none is named",
         },
         .@"--flow-views" = .{
             .description = "write a run's kinematic flow views again from its kept rollouts (flow_rollouts.bin): " ++
@@ -2759,6 +2766,8 @@ const RunStream = struct {
     gpa: Allocator,
     recipe: robot_stream.Recipe,
     stage: robot_stream.GenoMotions,
+    /// The recipe's, where it names one.
+    imaginer: ?Imaginer,
     stream: *robot_stream.Stream,
     /// The slots: the stream's own clips, each with a label.
     slots: FlowClips,
@@ -2773,7 +2782,7 @@ const RunStream = struct {
     limp_falls: []const track.FallenPose = &.{},
 
     /// The takes of the recipe's folder read, the motions made of them and the stream played its measured rounds. A
-    /// take that cannot be read is said and refused (`error.RunRefused`).
+    /// take that cannot be read, or an imaginer, is said and refused (`error.RunRefused`).
     fn init(
         run_stream: *RunStream,
         gpa: Allocator,
@@ -2801,6 +2810,10 @@ const RunStream = struct {
         defer bind.deinit(gpa);
         var stage: robot_stream.GenoMotions = try .init(gpa, &body.imported, bind, files);
         errdefer stage.deinit();
+        var imaginer: ?Imaginer = try readImaginer(gpa, io, recipe.imaginer);
+        errdefer if (imaginer) |*read| {
+            read.deinit();
+        };
         const model: *const rbt.Model = &body.imported.model;
         const rotation_boxes: []?rbt.RotationBox = try gpa.alloc(?rbt.RotationBox, model.joint_count);
         errdefer gpa.free(rotation_boxes);
@@ -2811,6 +2824,7 @@ const RunStream = struct {
             .gpa = gpa,
             .recipe = recipe,
             .stage = stage,
+            .imaginer = imaginer,
             .stream = undefined,
             .slots = undefined,
             .sample = undefined,
@@ -2882,6 +2896,29 @@ const RunStream = struct {
         });
     }
 
+    /// The imaginer kept at `path`; none where that is empty.
+    fn readImaginer(gpa: Allocator, io: Io, path: []const u8) !?Imaginer {
+        if (path.len == 0) {
+            return null;
+        }
+        var arena_state: ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const file: ?[]const u8 = try readWhole(arena_state.allocator(), io, path, RunFile.most_network_bytes);
+        const bytes: []const u8 = file orelse {
+            say(io, "geno_trainer: refused: task.stream.imaginer: no file {s}", .{path});
+            return error.RunRefused;
+        };
+        const imaginer: Imaginer = Imaginer.init(gpa, bytes, .{}) catch |err| {
+            if (err == error.OutOfMemory) {
+                return err;
+            }
+            say(io, "geno_trainer: refused: task.stream.imaginer: {s}: {s}", .{ path, @errorName(err) });
+            return error.RunRefused;
+        };
+        say(io, "geno_trainer: an imaginer read, {d} MB: {s}", .{ bytes.len / 1_000_000, path });
+        return imaginer;
+    }
+
     fn deinitClips(gpa: Allocator, clips: []dance.Clip) void {
         for (clips) |*clip| {
             clip.deinit();
@@ -2895,6 +2932,9 @@ const RunStream = struct {
         deinitClips(gpa, run_stream.sample);
         gpa.free(run_stream.slots.labels);
         run_stream.stream.deinit();
+        if (run_stream.imaginer) |*imaginer| {
+            imaginer.deinit();
+        }
         gpa.free(run_stream.told_nothing);
         gpa.free(run_stream.rotation_boxes);
         run_stream.stage.deinit();
@@ -2950,6 +2990,8 @@ const RunStream = struct {
 const RunCourse = struct {
     gpa: Allocator,
     minutes: std.EnumArray(robot_course.Stick, robot_course.Minutes),
+    /// Who leads where an imaginer does (`robot_course.Way.imagined`); null: those trials are left out.
+    imaginer: ?*const Imaginer,
     rows: ArrayList(u8) = .empty,
     threads: robot_course.Threads,
 
@@ -2972,16 +3014,24 @@ const RunCourse = struct {
         .{ .stick = .gentle, .way = .from_noise },
         .{ .stick = .wild, .way = .from_noise },
         .{ .stick = .course, .way = .from_noise },
+        .{ .stick = .gentle, .way = .imagined },
+        .{ .stick = .wild, .way = .imagined },
+        .{ .stick = .course, .way = .imagined },
         .{ .stick = .course, .way = .alone },
         .{ .stick = .gentle, .way = .alone },
         .{ .stick = .running, .way = .alone, .shove = .{} },
+        .{ .stick = .running, .way = .imagined, .shove = .{} },
         .{ .stick = .dancing, .way = .alone },
+        .{ .stick = .dancing, .way = .imagined },
         .{ .stick = .standing, .way = .from_noise },
         .{ .stick = .standing, .way = .alone },
+        .{ .stick = .standing, .way = .imagined },
         .{ .stick = .turning, .way = .from_noise },
         .{ .stick = .turning, .way = .alone },
+        .{ .stick = .turning, .way = .imagined },
         .{ .stick = .lying, .way = .from_noise },
         .{ .stick = .lying, .way = .alone },
+        .{ .stick = .lying, .way = .imagined },
     };
 
     /// `characters` of each player, on `thread_count` of `io`'s threads.
@@ -3010,7 +3060,9 @@ const RunCourse = struct {
         }
         say(io, "geno_trainer: the course and the other players' minutes played by motion matching, {d} characters " ++
             "each, in {d:.1} s", .{ characters, (wgpu.nowMs() - started_ms) / 1000 });
-        return .{ .gpa = gpa, .minutes = minutes, .threads = .{ .count = thread_count, .io = io } };
+        const threads: robot_course.Threads = .{ .count = thread_count, .io = io };
+        const imaginer: ?*const Imaginer = if (run_stream.imaginer) |*read| read else null;
+        return .{ .gpa = gpa, .minutes = minutes, .imaginer = imaginer, .threads = threads };
     }
 
     fn deinit(course: *RunCourse) void {
@@ -3021,8 +3073,24 @@ const RunCourse = struct {
         course.* = undefined;
     }
 
+    /// WHAT IS JUDGED TO BE WATCHED (`--judge-saved`): its motions written to `motions_path`, where one is given
+    /// (`WatchedCourse`); and the ways alone whose names `ways` lists, commas between them, where it lists any.
+    const Watch = struct {
+        motions_path: ?[]const u8 = null,
+        ways: []const u8 = "",
+    };
+
+    fn asksForWay(ways: []const u8, way: robot_course.Way) bool {
+        var names: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, ways, ',');
+        return ways.len == 0 or while (names.next()) |name| {
+            if (eql(u8, name, @tagName(way))) {
+                break true;
+            }
+        } else false;
+    }
+
     /// `dynaflow_run`'s policy, its slow average, judged by every trial at `iteration`: said, and written to `folder`'s
-    /// file where one is given; its motions written to `motions_path`, where one is given (`WatchedCourse`).
+    /// file where one is given.
     fn judge(
         course: *RunCourse,
         io: Io,
@@ -3030,7 +3098,7 @@ const RunCourse = struct {
         dynaflow_run: *const DynaFlowRun,
         iteration: u64,
         training_minutes: f32,
-        motions_path: ?[]const u8,
+        watch: Watch,
     ) !void {
         const gpa: Allocator = course.gpa;
         const started_ms: f64 = wgpu.nowMs();
@@ -3050,6 +3118,7 @@ const RunCourse = struct {
             .following = dynaflow_trainer.actorSettings(recipe, dynaflow_run.chunk_learner.options),
             .from_noise = from_noise,
             .alone = alone,
+            .imaginer = course.imaginer,
         };
         if (course.rows.items.len == 0) {
             try course.rows.appendSlice(gpa, robot_course.Reading.csv_header);
@@ -3057,11 +3126,15 @@ const RunCourse = struct {
         var rows: Io.Writer.Allocating = .fromArrayList(gpa, &course.rows);
         defer course.rows = rows.toArrayList();
         for (trials) |trial| {
+            const has_its_leader: bool = trial.way != .imagined or course.imaginer != null;
+            if (!has_its_leader or !asksForWay(watch.ways, trial.way)) {
+                continue;
+            }
             const minutes: *const robot_course.Minutes = course.minutes.getPtrConst(trial.stick);
             // Every body of every character: a trial's are let go before the next one's are kept.
             var trial_arena: ArenaAllocator = .init(gpa);
             defer trial_arena.deinit();
-            const recording: ?robot_course.Recording = if (motions_path != null)
+            const recording: ?robot_course.Recording = if (watch.motions_path != null)
                 try .init(trial_arena.allocator(), minutes, body_count, judged.options.decide_every)
             else
                 null;
@@ -3093,7 +3166,7 @@ const RunCourse = struct {
             const arena: Allocator = arena_state.allocator();
             try writeWhole(arena, io, try pathIn(arena, named, course_file_name), rows.written());
         }
-        if (motions_path) |path| {
+        if (watch.motions_path) |path| {
             const arena: Allocator = watched_arena.allocator();
             const frame_time: f32 = course.minutes.getPtrConst(.gentle).clips[0].frame_time;
             const watched_course: WatchedCourse = .{
@@ -16155,6 +16228,24 @@ fn readGenerationsBack(
     }
 }
 
+/// THE ROTATION BOXES OF THE POLICY IN `path`, which a stream's run reads: a pose command is a place in the boxes its
+/// policy was trained in, so they come with it, as its features' normaliser does. Measured on this run's own stream,
+/// they would be others as soon as the stream is changed, and no policy from before could be judged again. Null: there
+/// is no such file, or it keeps none - which whoever reads the policy then says. Memory: `arena`'s.
+fn policyBoxes(arena: Allocator, io: Io, path: []const u8) !?[]const ?rbt.RotationBox {
+    if (path.len == 0) {
+        return null;
+    }
+    var scratch: ArenaAllocator = .init(arena);
+    defer scratch.deinit();
+    const file: ?[]const u8 = try readWhole(scratch.allocator(), io, path, RunFile.most_network_bytes);
+    const bytes: []const u8 = file orelse return null;
+    return dynaflow_trainer.Meaning.readBoxes(arena, bytes) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return null,
+    };
+}
+
 /// DYNAFLOW+'s CHUNK POLICY FROM A FILE - another run's (`robot_dynaflow_trainer.Recipe.start_from`; `path` as the
 /// run's entry settled it, `resolveStartFile`), or the one `--judge-saved` reads (`named_by` says which, in its
 /// lines): read whole (`readStartFile`) and taken (`robot_dynaflow_trainer.Run.readPolicy`) - its trained weights
@@ -16228,24 +16319,6 @@ fn appendJudgementsThrough(
 ) !void {
     var lines: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, judgements_text, '\n');
     while (lines.next()) |line| {
-/// THE ROTATION BOXES OF THE POLICY IN `path`, which a stream's run reads: a pose command is a place in the boxes its
-/// policy was trained in, so they come with it, as its features' normaliser does. Measured on this run's own stream,
-/// they would be others as soon as the stream is changed, and no policy from before could be judged again. Null: there
-/// is no such file, or it keeps none - which whoever reads the policy then says. Memory: `arena`'s.
-fn policyBoxes(arena: Allocator, io: Io, path: []const u8) !?[]const ?rbt.RotationBox {
-    if (path.len == 0) {
-        return null;
-    }
-    var scratch: ArenaAllocator = .init(arena);
-    defer scratch.deinit();
-    const file: ?[]const u8 = try readWhole(scratch.allocator(), io, path, RunFile.most_network_bytes);
-    const bytes: []const u8 = file orelse return null;
-    return dynaflow_trainer.Meaning.readBoxes(arena, bytes) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => return null,
-    };
-}
-
         const judged: lab.JudgeLog.Line = lab.JudgeLog.parseLine(line) orelse continue;
         if (judged.iteration > last_round) {
             continue;
@@ -16472,8 +16545,8 @@ const SavedDynaFlowPolicy = struct {
     policy_path: []const u8,
     /// Where G2's kept rollouts are written to be watched (`--g2-captures`); empty, nothing is written.
     g2_captures: []const u8,
-    /// The file the course's motions are written to, to be watched (`--course-motions`); null, none is.
-    course_motions: ?[]const u8 = null,
+    /// What of the course is judged, and written to be watched (`--course-motions`, `--course-ways`).
+    course: RunCourse.Watch = .{},
 };
 
 /// THE PATH OF THE POLICY A DYNAFLOW+ RUN's `--judge-saved` READS (`SavedDynaFlowPolicy`'s order): the file
@@ -16593,7 +16666,7 @@ fn judgeSavedDynaFlow(
         const kept_round: u64 = if (kept_progress) |progress| progress.rounds else 0;
         try sayRecipeRollouts(gpa, io, arena, dynaflow_run, run_clips, kept_round, null, saved.folder);
         if (run_course) |course| {
-            try course.judge(io, null, dynaflow_run, kept_round, 0, saved.course_motions);
+            try course.judge(io, null, dynaflow_run, kept_round, 0, saved.course);
         }
         return .finished;
     }
@@ -16662,7 +16735,7 @@ fn runDynaFlow(
     imported: *const rmj.Imported,
     g2_captures_folder: []const u8,
     player_path: []const u8,
-    course_motions_path: []const u8,
+    watch: RunCourse.Watch,
 ) !Exit {
     const settings: lab.SuperTrackLearner = run.learner.supertrack;
     const controls: lab.GenoControls = run.controls;
@@ -16775,7 +16848,7 @@ fn runDynaFlow(
             .start_from = settings.dynaflow.start_from,
             .policy_path = judged_policy_path,
             .g2_captures = g2_captures_folder,
-            .course_motions = if (course_motions_path.len > 0) course_motions_path else null,
+            .course = watch,
         };
         // `--player`: the saved policy written for a page to play, in place of any judgement.
         if (player_path.len > 0) {
@@ -17118,7 +17191,7 @@ fn runDynaFlow(
                 captures,
             );
             if (run_course) |*course| {
-                try course.judge(io, folder, &dynaflow_run, iteration, minutes, null);
+                try course.judge(io, folder, &dynaflow_run, iteration, minutes, .{});
             }
             // Best of N's probe at the last judgement alone (F4): some twelve minutes a judgement.
             if (ends) {
@@ -17193,7 +17266,7 @@ fn runSuperTrack(
     judged_policy_path: []const u8,
     g2_captures_folder: []const u8,
     player_path: []const u8,
-    course_motions_path: []const u8,
+    watch: RunCourse.Watch,
 ) !Exit {
     const arena: Allocator = arena_state.allocator();
     // A stop file left from an earlier run, cleared before training - never by `--judge-saved`, which trains nothing
@@ -17455,7 +17528,7 @@ fn runSuperTrack(
             &body.imported,
             g2_captures_folder,
             player_path,
-            course_motions_path,
+            watch,
         );
     }
     // THE PIPE CLEARED for the learner. Three jobs have written its buffers before it: the kernels' check at the start,
@@ -18453,6 +18526,9 @@ fn settleRunFiles(
     const recipe_stream: robot_stream.Recipe = written_run.task.stream;
     if (recipe_stream.isOn()) {
         run.task.stream.folder = try resolvedPathIn(lasting, folder, recipe_stream.folder);
+        if (recipe_stream.imaginer.len > 0) {
+            run.task.stream.imaginer = try resolvedPathIn(lasting, folder, recipe_stream.imaginer);
+        }
     }
     const recipe_kept: lab.KeptRises = written_run.task.kept_rises;
     if (recipe_kept.isOn()) {
@@ -18725,7 +18801,10 @@ pub fn main(init: std.process.Init) !u8 {
             arguments.@"--policy",
             arguments.@"--g2-captures",
             arguments.@"--player",
-            arguments.@"--course-motions",
+            .{
+                .motions_path = if (arguments.@"--course-motions".len > 0) arguments.@"--course-motions" else null,
+                .ways = arguments.@"--course-ways",
+            },
         ),
         .efficient_tdmpc => {
             say(io, "geno_trainer: refused: run.zon: learner.efficient_tdmpc is not in the trainer yet", .{});
