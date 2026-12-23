@@ -1480,7 +1480,8 @@ pub fn main(init: std.process.Init) !void {
     const arguments: []const [:0]const u8 = try init.minimal.args.toSlice(arena);
     const request: Request = try readRequest(arguments);
     var out_buffer: [4096]u8 = undefined;
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buffer);
+    // Streaming: written at positions counted from 0, a report appended to a file (`>>`) would cover what it holds.
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buffer);
     const out: *Io.Writer = &out_writer.interface;
     const cwd: Io.Dir = .cwd();
 
