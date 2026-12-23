@@ -32,6 +32,8 @@ pub const Ubo = struct {
     sky_ambient: Vec,
     fog_color: Vec,
     camera_pos: Vec,
+    /// xyz = unit vector the camera looks along, w = the size of a pixel one metre in front of it, in metres.
+    view_axis: Vec,
     /// x = fog_start, y = fog_end, z = day_brightness, w = time_sec.
     params: Vec,
     /// x = camera_underwater (0 or 1), y = unused, z = unused, w = unused.

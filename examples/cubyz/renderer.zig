@@ -9,10 +9,10 @@
 //! What lives here:
 //!   - `GpuFaceArena`: coalescing free-list suballocator over a single `STORAGE | COPY_DST` face
 //!     buffer (~8.58 MiB opaque + 2 MiB transparent, instead of upstream Cubyz's 208 MiB slab);
-//!   - `BlockTextureArray`: 20-layer 16x16 procedural pixel-art `Sampler2DArray` synthesized once
-//!     on the CPU and uploaded in one coalesced `beginUploadBatch` transfer;
-//!   - `BlockIconBaker`: 512x256 3D isometric item-icon atlas baked from those same 20 texture
-//!     layers so hotbar/inventory icons match the 3D blocks identically;
+//!   - `BlockTextureArray`: the blocks' 16x16 pictures, a layer each, painted once on the CPU and
+//!     uploaded with their smaller copies in one coalesced `beginUploadBatch` transfer;
+//!   - `BlockIconBaker`: 512x256 3D isometric item-icon atlas baked from those same pictures,
+//!     so hotbar/inventory icons match the 3D blocks identically;
 //!   - `WorldRenderer`: zero-VBO vertex-pulled opaque and transparent chunk passes (with dual-source
 //!     Beer-Lambert water blending + universal alpha fallback), `kompute` GPU/CPU frustum culling,
 //!     instanced 64-byte `OrientedBoxInstance` entities + depth-sliced held viewmodel, atmospheric
@@ -32,6 +32,7 @@ const physics = @import("physics.zig");
 const entities_fx = @import("entities_fx.zig");
 const backcountry = @import("backcountry.zig");
 const cubyz_compute = @import("cubyz_compute.zig");
+const texture_levels = @import("texture_levels.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
 const chunk_fs_io = @import("cubyz_chunk_opaque_fs_io");
@@ -251,16 +252,24 @@ pub const GpuFaceArena = struct {
     }
 };
 
-/// Procedural 20-layer 16x16 RGBA8 pixel-art block texture array uploaded once at startup.
-/// Bound as `Sampler2DArray` in terrain and entity fragment shaders so faces pick their material
-/// with a plain integer `layer` index and zero UV atlas bleeding.
+/// The blocks' pictures: 28 layers of 16x16 RGBA8 pixel art, painted by code and uploaded once at startup, each with
+/// its smaller copies for far faces (`texture_levels.zig`). Bound as `Sampler2DArray` in the ground's and the boxes'
+/// fragment shaders, so faces pick their material with a plain integer `layer` and no picture bleeds into another.
 pub const BlockTextureArray = struct {
     pub const tile_size: u32 = 16;
     pub const layer_count: u32 = meshing.BlockTextureLayer.layer_count;
     pub const LayerPixels = [tile_size * tile_size * 4]u8;
     pub const AllLayerPixels = [layer_count]LayerPixels;
+    /// How many samples the ground's sampler may spread along the slant of a face. A pixel covers a long, thin strip of
+    /// the ground ahead. With 1, a square as wide as the strip is long was averaged, and the grass ten metres ahead
+    /// kept half of its detail; with 4 it kept four fifths, and 8 looked like 4.
+    const ground_anisotropy: u16 = 4;
 
-    wgpu_tex: z.WgpuTexture,
+    /// For the ground, the water and the glass, whose shaders keep the texels square themselves
+    /// (`shaders/crisp_texels.zig`): the sampler blends neighbors, levels, and along the slant of the face.
+    ground_tex: z.WgpuTexture,
+    /// For the boxes, whose faces turn any way: square texels up close, the smaller copies farther off.
+    boxes_tex: z.WgpuTexture,
 
     /// Deterministic integer pixel hash giving each 16x16 tile crisp procedural grain.
     fn hashPixel(pixel_x: u32, pixel_y: u32, seed: u32) u32 {
@@ -708,7 +717,7 @@ pub const BlockTextureArray = struct {
         }
     }
 
-    /// Synthesize all 20 procedural block textures into one CPU array so `WorldRenderer.init` can
+    /// Synthesize every procedural block texture into one CPU array so `WorldRenderer.init` can
     /// feed both the GPU `BlockTextureArray` and `BlockIconBaker` without painting them twice.
     pub fn synthesizeAllLayers() AllLayerPixels {
         var layers: AllLayerPixels = undefined;
@@ -720,8 +729,8 @@ pub const BlockTextureArray = struct {
         return layers;
     }
 
-    /// Create the 20-layer GPU texture array with nearest-neighbor pixel-art sampling and upload
-    /// every layer inside one coalesced upload batch. Called by `WorldRenderer.init`.
+    /// Creates the texture array and its two samplers, and uploads every layer, with its smaller copies, inside one
+    /// batch. Called by `WorldRenderer.init`.
     pub fn initFromLayers(
         device: z.wgpu.DeviceHandle,
         queue: z.wgpu.QueueHandle,
@@ -733,64 +742,84 @@ pub const BlockTextureArray = struct {
             .format = .rgba8_unorm,
             .usage = .{ .texture_binding = true, .copy_dst = true },
             .array_layers = layer_count,
+            .mip_level_count = texture_levels.level_count,
             .label = "cubyz_block_atlas_array",
         });
         const view: z.wgpu.TextureViewHandle = z.wgpu.createTextureViewArray(texture_handle, layer_count);
-        const sampler: z.wgpu.SamplerHandle = z.wgpu.createSampler(device, .{
-            .mag_filter_linear = false,
-            .min_filter_linear = false,
+        const ground_sampler: z.wgpu.SamplerHandle = z.wgpu.createSampler(device, .{
+            .mag_filter_linear = true,
+            .min_filter_linear = true,
             .address_mode = .repeat,
-            .mipmap_filter_linear = false,
+            .mipmap_filter_linear = true,
+            .max_anisotropy = ground_anisotropy,
+        });
+        const boxes_sampler: z.wgpu.SamplerHandle = z.wgpu.createSampler(device, .{
+            .mag_filter_linear = false,
+            .min_filter_linear = true,
+            .address_mode = .repeat,
+            .mipmap_filter_linear = true,
         });
 
         z.wgpu.beginUploadBatch(queue);
-        var layer_index: u32 = 0;
-        while (layer_index < layer_count) : (layer_index += 1) {
-            z.wgpu.queueWriteTextureLayer(
-                queue,
-                texture_handle,
-                0,
-                0,
-                tile_size,
-                tile_size,
-                tile_size * 4,
-                &layers[layer_index],
-                0,
-                layer_index,
-            );
+        for (layers, 0..) |*layer, layer_index| {
+            for (0..texture_levels.level_count) |level_index| {
+                const level: u32 = @intCast(level_index);
+                const side: u32 = texture_levels.sideOf(level);
+                var level_room: LayerPixels = undefined;
+                const level_pixels: []u8 = level_room[0 .. side * side * 4];
+                texture_levels.writeLevel(layer, level, level_pixels);
+                z.wgpu.queueWriteTextureLayer(
+                    queue,
+                    texture_handle,
+                    0,
+                    0,
+                    side,
+                    side,
+                    side * 4,
+                    level_pixels,
+                    level,
+                    @intCast(layer_index),
+                );
+            }
         }
         z.wgpu.endUploadBatch(queue);
 
-        return .{
-            .wgpu_tex = .{
-                .handle = texture_handle,
-                .view = view,
-                .sampler = sampler,
-                .width = tile_size,
-                .height = tile_size,
-            },
+        const ground_tex: z.WgpuTexture = .{
+            .handle = texture_handle,
+            .view = view,
+            .sampler = ground_sampler,
+            .width = tile_size,
+            .height = tile_size,
         };
+        var boxes_tex: z.WgpuTexture = ground_tex;
+        boxes_tex.sampler = boxes_sampler;
+        return .{ .ground_tex = ground_tex, .boxes_tex = boxes_tex };
     }
 
-    /// Convenience constructor that synthesizes and uploads all 20 layers in one call.
+    /// Convenience constructor that synthesizes and uploads every layer in one call.
     pub fn init(device: z.wgpu.DeviceHandle, queue: z.wgpu.QueueHandle) BlockTextureArray {
         const layers: AllLayerPixels = synthesizeAllLayers();
         return initFromLayers(device, queue, &layers);
     }
 
-    /// Release the sampler, array view, and GPU texture during `WorldRenderer.deinit`.
+    /// Release the samplers, the array view and the GPU texture during `WorldRenderer.deinit`.
     pub fn deinit(self: *BlockTextureArray) void {
-        if (self.wgpu_tex.sampler != .invalid) {
-            z.wgpu.destroySampler(self.wgpu_tex.sampler);
-            self.wgpu_tex.sampler = .invalid;
+        for ([_]*z.WgpuTexture{ &self.ground_tex, &self.boxes_tex }) |tex| {
+            if (tex.sampler != .invalid) {
+                z.wgpu.destroySampler(tex.sampler);
+                tex.sampler = .invalid;
+            }
         }
-        if (self.wgpu_tex.view != .invalid) {
-            z.wgpu.destroyTextureView(self.wgpu_tex.view);
-            self.wgpu_tex.view = .invalid;
+        // Both show the one texture, through the one view.
+        if (self.ground_tex.view != .invalid) {
+            z.wgpu.destroyTextureView(self.ground_tex.view);
+            self.ground_tex.view = .invalid;
+            self.boxes_tex.view = .invalid;
         }
-        if (self.wgpu_tex.handle != .invalid) {
-            z.wgpu.destroyTexture(self.wgpu_tex.handle);
-            self.wgpu_tex.handle = .invalid;
+        if (self.ground_tex.handle != .invalid) {
+            z.wgpu.destroyTexture(self.ground_tex.handle);
+            self.ground_tex.handle = .invalid;
+            self.boxes_tex.handle = .invalid;
         }
     }
 };
@@ -1436,7 +1465,7 @@ pub const BlockIconBaker = struct {
         };
     }
 
-    /// Convenience constructor that synthesizes all 20 layers and immediately bakes the icon atlas.
+    /// Convenience constructor that synthesizes every layer and immediately bakes the icon atlas.
     pub fn init(allocator: Allocator, frame: *z.Frame) Allocator.Error!BlockIconBaker {
         const layers: BlockTextureArray.AllLayerPixels = BlockTextureArray.synthesizeAllLayers();
         return initFromLayers(allocator, frame, &layers);
@@ -2100,7 +2129,7 @@ pub const WorldRenderer = struct {
         );
         errdefer transparent_arena.deinit();
 
-        // Synthesize all 20 procedural block textures once and share them across the 3D array
+        // Synthesize every procedural block texture once and share them across the 3D array
         // atlas and the 2D isometric UI icon baker.
         const texture_layers: BlockTextureArray.AllLayerPixels = BlockTextureArray.synthesizeAllLayers();
         var block_atlas: BlockTextureArray = .initFromLayers(frame.gpu.device, frame.gpu.queue, &texture_layers);
@@ -2232,7 +2261,7 @@ pub const WorldRenderer = struct {
 
         var chunk_fs_res: z.shader.Resources(chunk_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
-            .block_atlas = block_atlas.wgpu_tex,
+            .block_atlas = block_atlas.ground_tex,
             .sun_shadow = sun_shadow_rt.asTexture(),
             .fire_occ = fire_occ_atlas.wgpu_tex,
         });
@@ -2263,13 +2292,13 @@ pub const WorldRenderer = struct {
 
         var chunk_trans_dual_fs_res: z.shader.Resources(chunk_trans_dual_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
-            .block_atlas = block_atlas.wgpu_tex,
+            .block_atlas = block_atlas.ground_tex,
         });
         errdefer chunk_trans_dual_fs_res.deinit();
 
         var chunk_trans_alpha_fs_res: z.shader.Resources(chunk_trans_alpha_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
-            .block_atlas = block_atlas.wgpu_tex,
+            .block_atlas = block_atlas.ground_tex,
         });
         errdefer chunk_trans_alpha_fs_res.deinit();
 
@@ -2326,7 +2355,7 @@ pub const WorldRenderer = struct {
 
         var entity_world_fs_res: z.shader.Resources(entity_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
-            .block_atlas = block_atlas.wgpu_tex,
+            .block_atlas = block_atlas.boxes_tex,
         });
         errdefer entity_world_fs_res.deinit();
 
@@ -2338,7 +2367,7 @@ pub const WorldRenderer = struct {
 
         var entity_held_fs_res: z.shader.Resources(entity_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
-            .block_atlas = block_atlas.wgpu_tex,
+            .block_atlas = block_atlas.boxes_tex,
         });
         errdefer entity_held_fs_res.deinit();
 
@@ -3124,6 +3153,8 @@ pub const WorldRenderer = struct {
         const view_proj: Mat = mulMat(proj_mat, view_mat);
         const frustum_planes: [6]Vec = extractFrustumPlanes(view_proj);
         const atmosphere: AtmospherePalette = evaluateAtmosphere(day_phase);
+        const pixel_at_one_metre: f32 = 2.0 * tanRad(fov_y_rad * 0.5) / _f32(target_height);
+        const view_axis: Vec = vec4(look_forward3[0], look_forward3[1], look_forward3[2], pixel_at_one_metre);
 
         // Detect whether the camera eye is currently submerged inside a fluid voxel.
         const floating_origin: [3]i32 = phys_world.floating_origin;
@@ -3478,6 +3509,7 @@ pub const WorldRenderer = struct {
             .sky_ambient = atmosphere.sky_ambient,
             .fog_color = active_fog_color,
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
+            .view_axis = view_axis,
             .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
             .fire_pos_rad = fire_pos_rad,
             .fire_col_int = fire_col_int,
@@ -3501,6 +3533,7 @@ pub const WorldRenderer = struct {
                     .sky_ambient = atmosphere.sky_ambient,
                     .fog_color = active_fog_color,
                     .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
+                    .view_axis = view_axis,
                     .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
                     .water_state = vec4(water_flag, 0.0, 0.0, 0.0),
                     .fire_pos_rad = fire_pos_rad,
@@ -3513,6 +3546,7 @@ pub const WorldRenderer = struct {
                     .sky_ambient = atmosphere.sky_ambient,
                     .fog_color = active_fog_color,
                     .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
+                    .view_axis = view_axis,
                     .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
                     .water_state = vec4(water_flag, 0.0, 0.0, 0.0),
                     .fire_pos_rad = fire_pos_rad,

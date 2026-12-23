@@ -40,6 +40,8 @@ pub const chat_log = @import("chat_log.zig");
 pub const touch_controls = @import("touch_controls.zig");
 pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
+pub const texture_levels = @import("texture_levels.zig");
+const crisp_texels = @import("shaders/crisp_texels.zig");
 const distance_fog = @import("shaders/distance_fog.zig");
 
 const Allocator = std.mem.Allocator;
@@ -54,6 +56,7 @@ const startsWith = std.mem.startsWith;
 const trim = std.mem.trim;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const indexOf = std.mem.indexOf;
@@ -4916,6 +4919,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(backcountry);
     refAllDecls(touch_controls);
     refAllDecls(chat_log);
+    refAllDecls(texture_levels);
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
 }
@@ -5266,6 +5270,91 @@ test "the haze glows toward the sun and toward the moon, each with its own stren
     for (across) |glow| {
         try expectEqual(@as(f32, 0.0), glow);
     }
+}
+
+test "a pixel's span of texels is what the camera's own projection gives, on every side of a block" {
+    const Mat = zm.Mat;
+    const Vec = zm.Vec;
+    const Vec2 = zm.Vec2;
+    const Vec3 = zm.Vec3;
+    const length = zm.length;
+    const lookAtRh = zm.lookAtRh;
+    const mulMat = zm.mulMat;
+    const mulMatPoint = zm.mulMatPoint;
+    const perspectiveFovRh = zm.perspectiveFovRh;
+    const splat2 = zm.splat2;
+    const splat3 = zm.splat3;
+    const tanRad = zm.tanRad;
+    const vec = zm.vec;
+    const vec3 = zm.vec3;
+    const vec4 = zm.vec4;
+    const screen: Vec2 = .{ 1280.0, 720.0 };
+    const aspect: f32 = screen[0] / screen[1];
+    const fov_y_rad: f32 = physics.verticalFov(75.0, aspect);
+    // Ahead, to the right and down: 0.48, 0.80 and -0.36 make a vector of length 1.
+    const forward: Vec3 = vec3(0.48, 0.80, -0.36);
+    const view: Mat = lookAtRh(vec(0.0, 0.0, 0.0), vec(forward[0], forward[1], forward[2]), vec(0.0, 0.0, 1.0));
+    const view_proj: Mat = mulMat(perspectiveFovRh(fov_y_rad, aspect, 0.1, 500.0), view);
+    const view_axis: Vec = vec4(forward[0], forward[1], forward[2], 2.0 * tanRad(fov_y_rad * 0.5) / screen[1]);
+    const onScreen = struct {
+        fn pixelOf(seen_through: Mat, size: Vec2, point: Vec3) Vec2 {
+            const clip: Vec = mulMatPoint(seen_through, point);
+            return .{ clip[0] / clip[3] * 0.5 * size[0], clip[1] / clip[3] * 0.5 * size[1] };
+        }
+    }.pixelOf;
+
+    // Each side of a block with the two axes that `chunk_opaque_vs.zig` lays its picture along.
+    const up: Vec3 = vec3(0.0, 0.0, 1.0);
+    const east: Vec3 = vec3(1.0, 0.0, 0.0);
+    const north: Vec3 = vec3(0.0, 1.0, 0.0);
+    const sides = [_][3]Vec3{ .{ up, east, north }, .{ east, north, up }, .{ north, east, up } };
+    // From the eye: the ground nearby, far ahead, and toward the side of the picture, where a wide view stretches.
+    const rays = [_]Vec3{ vec3(2.0, 3.0, -1.6), vec3(40.0, 60.0, -1.6), vec3(9.0, 2.0, -1.6), vec3(-1.0, 6.0, 2.5) };
+    for (sides) |side| {
+        const normal: Vec3, const first_axis: Vec3, const second_axis: Vec3 = side;
+        for (rays) |ray| {
+            const spans: Vec2 = crisp_texels.texelsPerPixel(normal, ray, view_axis);
+            // How far the point moves over the screen for a metre along each axis, from a step to either side of it.
+            const step_m: f32 = 0.002 * length(ray);
+            const first_step: Vec3 = first_axis * splat3(step_m);
+            const second_step: Vec3 = second_axis * splat3(step_m);
+            const along_first: Vec2 = (onScreen(view_proj, screen, ray + first_step) -
+                onScreen(view_proj, screen, ray - first_step)) / splat2(2.0 * step_m);
+            const along_second: Vec2 = (onScreen(view_proj, screen, ray + second_step) -
+                onScreen(view_proj, screen, ray - second_step)) / splat2(2.0 * step_m);
+            const area: f32 = @abs(along_first[0] * along_second[1] - along_first[1] * along_second[0]);
+            try expectApproxEqRel(16.0 * length(along_second) / area, spans[0], 0.01);
+            try expectApproxEqRel(16.0 * length(along_first) / area, spans[1], 0.01);
+        }
+    }
+}
+
+test "texels larger than a pixel stay square with edges a pixel wide, and smaller ones are read where they lie" {
+    const Vec2 = zm.Vec2;
+    const splat2 = zm.splat2;
+    // A pixel spans a tenth of a texel. Inside texel 3 the sampler reads its middle, whose color is the texel's own.
+    const fine: Vec2 = @splat(0.1);
+    for ([_]f32{ 3.06, 3.3, 3.5, 3.94 }) |position| {
+        const read: Vec2 = crisp_texels.crispUv(splat2(position / 16.0), fine);
+        try expectApproxEqAbs(@as(f32, 3.5), read[0] * 16.0, 1.0e-4);
+        try expectApproxEqAbs(@as(f32, 3.5), read[1] * 16.0, 1.0e-4);
+    }
+    // On the edge between two texels it reads half of each, and it crosses over within that pixel, never backwards.
+    try expectApproxEqAbs(@as(f32, 4.0), crisp_texels.crispUv(splat2(4.0 / 16.0), fine)[0] * 16.0, 1.0e-4);
+    var before: f32 = 0.0;
+    var step: u32 = 0;
+    while (step <= 1000) : (step += 1) {
+        const read: f32 = crisp_texels.crispUv(splat2(_f32(step) * 0.002 / 16.0), fine)[0] * 16.0;
+        try expect(read >= before - 1.0e-4 and read <= before + 0.021);
+        before = @max(before, read);
+        if (step == 0) {
+            before = read;
+        }
+    }
+    // Two spans at once: the ground far ahead is coarse along the view and still fine across it.
+    const slanted: Vec2 = crisp_texels.crispUv(splat2(3.3 / 16.0), .{ 4.0, 0.1 });
+    try expectApproxEqAbs(@as(f32, 3.3), slanted[0] * 16.0, 1.0e-4);
+    try expectApproxEqAbs(@as(f32, 3.5), slanted[1] * 16.0, 1.0e-4);
 }
 
 test "findNextMissingChunk never asks for a chunk that is already in flight" {

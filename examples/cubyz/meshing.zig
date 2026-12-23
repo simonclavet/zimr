@@ -27,7 +27,7 @@ const testing_allocator = std.testing.allocator;
 
 /// Texture-array layer indices shared between `meshing.zig` (which packs layer IDs into `FaceData`),
 /// `entities_fx.zig` (which textures dynamic drops and crates), and `renderer.zig` (which generates
-/// the matching 20-layer 16x16 procedural `Sampler2DArray`).
+/// the matching 16x16 procedural `Sampler2DArray`).
 pub const BlockTextureLayer = enum(u16) {
     stone = 0,
     dirt = 1,

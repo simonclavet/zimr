@@ -15,6 +15,7 @@ const sqrt = zm.sqrt;
 const vec2 = zm.vec2;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
+const crisp_texels = @import("crisp_texels.zig");
 const distance_fog = @import("distance_fog.zig");
 const shader_io = @import("chunk_transparent_dual_fs_io.zig");
 const shader_externs = @import("chunk_transparent_dual_fs_externs");
@@ -36,19 +37,26 @@ pub fn shaderMain(io_in: Io) Out {
     // Branchless animated UV wave ripple for water surfaces (zero offset for glass panes).
     const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.04 * water_mask;
     const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.04 * water_mask;
-    const sample_uv: Vec2 = vec2(uv_lt[0] + wave_u, uv_lt[1] + wave_v);
+    const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
+    // From the eye to this point, in metres.
+    const eye_ray: Vec3 = vec3(
+        wp_ao[0] - io_in.u.camera_pos[0],
+        wp_ao[1] - io_in.u.camera_pos[1],
+        wp_ao[2] - io_in.u.camera_pos[2],
+    );
+    const texels_per_pixel: Vec2 = crisp_texels.texelsPerPixel(normal, eye_ray, io_in.u.view_axis);
+    const sample_uv: Vec2 = crisp_texels.crispUv(
+        vec2(uv_lt[0] + wave_u, uv_lt[1] + wave_v),
+        texels_per_pixel,
+    );
 
     // Sample unconditionally at uniform top-level control flow.
     const tex_col: Vec = io_in.block_atlas(sample_uv, uv_lt[2]);
 
-    const cam_dx: f32 = io_in.u.camera_pos[0] - wp_ao[0];
-    const cam_dy: f32 = io_in.u.camera_pos[1] - wp_ao[1];
-    const cam_dz: f32 = io_in.u.camera_pos[2] - wp_ao[2];
-    const dist: f32 = sqrt(cam_dx * cam_dx + cam_dy * cam_dy + cam_dz * cam_dz);
+    const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
-    const view_dir: Vec3 = vec3(cam_dx * inv_dist, cam_dy * inv_dist, cam_dz * inv_dist);
+    const view_dir: Vec3 = vec3(-eye_ray[0] * inv_dist, -eye_ray[1] * inv_dist, -eye_ray[2] * inv_dist);
 
-    const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
 
     const ndotv: f32 = clamp01(@abs(normal[0] * view_dir[0] + normal[1] * view_dir[1] + normal[2] * view_dir[2]));
