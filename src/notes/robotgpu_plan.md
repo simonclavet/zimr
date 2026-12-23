@@ -511,6 +511,25 @@ THE WHOLE
   before it: of those who lay down in the judged course and were asked to go, 6 of 24 were up in 4 s alone and 13 of 21
   behind motion matching from noise, at round 720 without the repair. Twice as many alone, and nothing else worse by
   more than one judgement scatters, and the night takes it; if not, the night's trainer stays the one that was measured.
+  IT PASSES (20:57). The three runs from the one policy, held, at round 720; the second had a tenth of the characters
+  rehearse to follow, the third has the repair:
+
+    of those who lay down, up again in 4 s        4.10's     4.11's     the repair
+      alone                                       6 of 24    12 of 23   21 of 25
+      from noise                                  13 of 21   13 of 14   9 of 12
+    alone through the course, never fell          4 of 32    12 of 32   20 of 32
+    - a fall every                                39 s       65 s       128 s
+    alone, gentle stick, never fell               30 of 32   28 of 32   29 of 32
+    alone, shoved while running, up in 6 s        31 of 32   29 of 32   31 of 32
+    alone, dancing 20 s                           30 of 32   32 of 32   30 of 32
+    from noise, a fall every: gentle stick        1,880 s    256 s      353 s     (1, 7 and 5 fell)
+    - wild stick                                  38 s       27 s       24 s      (27, 28 and 30 fell)
+    - course                                      54 s       46 s       41 s      (23, 23 and 24 fell)
+    up from a limp fall, alone                    26 of 32   27 of 32   30 of 32
+
+  At round 360 it was the worst of the three alone (2 of 32 through the gentle stick's minute, against 12 and 17): a
+  judgement so early says little of the next. In training getting up is still where he is lost most, 13 times a minute
+  against 11.5: he is shown to rise from more bodies, and sooner.
 
 4.13 ALONE HE TAKES UP HALF OF THE SPEED ASKED (Dec 22, 20:50), read in the judged minutes, once a speed has been asked
   for 1.5 s, on every stick:
@@ -528,6 +547,11 @@ THE WHOLE
   and 0.44 in the course, with it 0.67 and 0.55); motion matching's 14 repeated frames (his hips sway at half a time
   to once a second, not at 4); motion matching begun again from his moving body, which might have walked on with him
   (it stands within 0.2 s, 4 cm in a round in the median, while he goes 35).
+  AT THE TOP IT IS THE LEADER, NOT HE (21:05; n20_plan's `lead_alone_speeds.py`, `after_a_start_speeds.py`). Asked
+  2.8 m/s after a walk, motion matching itself is at 2.15 within a second and stays between 2.1 and 2.4. Begun again
+  from his body, which comes at 1.94, asked 3.3, it shows him 2.15 over the round, and he goes 2.08: there he does what
+  he is shown. AT THE BOTTOM IT IS HE: a stand asked, it shows him 0.04, and he goes 0.24 behind it, 0.6 alone. For
+  tomorrow, with Bob motion matching: a run asked at 3 m/s that is run at 3.
   TRIED NEXT, one number of the recipe: his place weighs four times as much in the chunk's term
   (`aux.world_positions`, 1 since Dec 17: 0.09 a decision at 0.3 m off). Held to the round's end (4.10) taught him not
   to go at one and a half times the speed asked, and what holds him there is his place. From the policy 4.10's run began
@@ -608,9 +632,13 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
             test's; round 2,160, at 19:07, no better alone than 1,440, where the afternoon's was: stopped at 19:10
     19:11   HELD TO THE ROUND'S END, from the trial's policy of round 1,440: 4.10's second table; stopped at 19:44
     19:44   the same with a tenth of the characters rehearsing to follow: 4.11's end, at 20:16
-    20:15   what is ready merged, tested, pushed, THE SITE PUBLISHED (Simon, 17:47: "Take the time to merge and push and
-            publish when stabilised"); by 21:30 nothing else runs here
-    22:00   the night's folder, and the evening as above
+    20:15   what was ready merged, tested, pushed
+    20:25   the repair of 4.12, from the same policy: it passes, at 20:57
+    20:58   the gates, then THE SITE BUILT AND PUBLISHED (Simon, 17:47: "Take the time to merge and push and publish
+            when stabilised")
+    21:20   4.13's trial, his place weighing four times as much, to its round 720
+    21:45   the night's first run with the repaired trainer, from nothing, to its first judgement (round 720)
+    22:10   the night's folder, and the evening as above
 
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in
@@ -847,3 +875,11 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   the next, 4 times a second - the hips up and down by 2 mm or less in eight stands of fifteen of the trainer's own
   stream, by 5 to 21 in seven. HE DOES NOT STAND STILL EITHER, and not for that: his hips sway slowly, half a time to
   once a second, with nothing at 4, while he steps about at 0.5 to 0.7 m/s (section 7's last row).
+- Dec 22, 20:25 to 21:05: THE REPAIR OF 4.12 PASSES (its table), and the night's trainer has it. HE WALKS ON WHERE A
+  STAND IS ASKED because alone he takes up half of any speed asked (4.13): three explanations looked for and not found,
+  one number of the recipe left to try. CHARLIE2, at 20:43: the fall 1.2 s after the lab's start is the lab's, whose
+  leader began unsettled: 2 of 24 fell so within 3 s, none of 24 where he had stood a second first. And at 20:58: last
+  night's policy, asked only to stand behind a leader that it pulls, falls 8 times in 8 between 7.3 and 7.6 s, none of
+  12 having fallen within 5. FOR TOMORROW: the training's player asks for no stand longer than 3 s and the judge for
+  none longer than 4, so neither would have shown it. Longer stands in the stream, which train only from nothing (a
+  policy is refused once the stream's errands change), and a judged stand of 20 s.
