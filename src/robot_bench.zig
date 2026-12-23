@@ -45,7 +45,6 @@ const kuka = @import("tests/fixtures/robot/kuka_iiwa.zig");
 
 const vec = zm.vec;
 const Vec = zm.Vec;
-const _u64 = zm._u64;
 
 /// A two-link arm, the same one the tests use.
 const TwoLink = rbt.Spec(.{
@@ -76,16 +75,9 @@ const TwoLink = rbt.Spec(.{
 /// so the difference from case 2 IS the cost of constraints.
 const steps_per_case: usize = 200_000;
 
-/// A monotonic clock, since this pinned std has no `std.time.Timer`.
-///
-/// The POSIX call directly. Native-only, which is exactly what a benchmark is - there is
-/// nothing to measure in a wasm build that does not run the same code on the same silicon.
-fn monotonicNanos() u64 {
-    var ts: std.os.linux.timespec = undefined;
-    // lint:off own-clock: a benchmark timing its own work on the build machine
-    _ = std.os.linux.clock_gettime(std.os.linux.CLOCK.MONOTONIC, &ts);
-    return _u64(ts.sec) * 1_000_000_000 + _u64(ts.nsec);
-}
+/// The engine's own clock for native programs, in milliseconds: Windows' performance counter, Linux's monotonic clock.
+/// Only differences mean anything. The profiler takes it as it is (`profileStages`).
+const monotonicMilliseconds = @import("native_os.zig").monotonicMilliseconds;
 
 /// Hold a pose with a PD servo on every hinge, gravity-compensated.
 ///
@@ -185,7 +177,7 @@ fn benchmarkHeld(
     // typically costs, the max says whether anything is ever hard.
     var iter_total: u64 = 0;
     var iter_max: u32 = 0;
-    const started: u64 = monotonicNanos();
+    const started_ms: f64 = monotonicMilliseconds();
     for (0..steps) |_| {
         if (hold) |h| {
             h.apply(model, data);
@@ -194,8 +186,8 @@ fn benchmarkHeld(
         iter_total += data.solver_iterations;
         iter_max = @max(iter_max, data.solver_iterations);
     }
-    const elapsed_ns: u64 = monotonicNanos() - started;
-    const per_step: f64 = toF64(elapsed_ns) / toF64(steps);
+    const elapsed_ns: f64 = (monotonicMilliseconds() - started_ms) * 1.0e6;
+    const per_step: f64 = elapsed_ns / toF64(steps);
     const iter_mean: f64 = toF64(iter_total) / toF64(steps);
 
     // Realtime factor: how many seconds of simulation per second of wall clock. The number
@@ -215,11 +207,6 @@ fn benchmark(
     steps: usize,
 ) void {
     benchmarkHeld(label, model, data, steps, null);
-}
-
-/// The profiler wants milliseconds as an f64.
-fn profilerClockMs() f64 {
-    return toF64(monotonicNanos()) * 1.0e-6;
 }
 
 /// Break one model's step down by pipeline stage, using the profiler zones that
@@ -254,7 +241,7 @@ fn profileStages(
         std.debug.print("   (stage breakdown needs the profiler: -Dmode=release, not ship)\n", .{});
         return;
     }
-    profiler.setClock(&profilerClockMs);
+    profiler.setClock(&monotonicMilliseconds);
     profiler.reset();
     // * THE FRAME RING HOLDS 256 AND SILENTLY KEEPS THE NEWEST. Asking for 400 frames
     // does not fail - `aggregate` just summarises the 256 it still has, and every
