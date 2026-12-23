@@ -12089,6 +12089,8 @@ pub fn build(b: *std.Build) void {
             // file of the zimr module may not do - see the file's header).
             "src/gpu_learn_tests.zig",
             "src/kit_mlp.zig",
+            // The kit's networks on the processor, many rows together.
+            "src/kit_host.zig",
             "src/robot_track.zig",
             "src/robot_track_gradient.zig",
             "src/robot_critic.zig",
