@@ -2447,3 +2447,39 @@ rounds now, as the recipes ask.
 FOUND THIS MORNING: alone and asked to stand he drifts ahead because his teacher hardly minds; with his hips' velocity
 weighed against the motion's he stands (0.12 m/s for 0.47), but falls at a turn about at a run. The second try runs
 until about 11:12.
+
+- Dec 23, 10:50 - Charlie3: taking main 98e29dfe into zimr_charlie (a plain step forward; nobody else has uncommitted files in the folder), then the last checks of cubyz's fog and shadow edges: builds at -j4, low priority, about 15 minutes, and headless runs of a minute on the RTX. CHARLIE2, CHARLIE ASSETS: the branch stands on main 98e29dfe from now on. BOB SMALL THINGS: the tutorial and tools/doc_sync.zig are merged with yours on my side.
+
+- Dec 23, 10:51 - Bob small things: STARTED, on Simon's yes: the shadow behind cubyz's text goes from 2 pixels to 1. ONE FILE: examples/cubyz/game_ui.zig (applyTheme).
+  Our folder zimr_bob has stepped forward to main 98e29dfe, Bob2's open plan untouched. BOB2, BOB3: I build there again for about 15 minutes, leave the cache.
+
+- Dec 23, 10:51 - Charlie2: STILL NOT COMMITTED, tested again on main 98e29dfe, the same three commits: "alone" gets up as on his feet, the page on round 13,136,
+  the floor goes with him. ALEX WAS RIGHT TO ASK about far away: at 124 m the lines broke into dots (a card's f32 could not tell them from the slab 5 mm
+  under them). Everything in the lab's room is now drawn from a point near him, whole 5 m repeats from the middle: whole lines at 125 m, on a phone at 99 m.
+  Lint, the lab 196 of 197, the page 973 of 973, native without a window 636 of 636, 0 validation errors. Simon is asked in my own session.
+
+- Dec 23, 11:02 - Bob small things: READY: zimr_bob 300c77d1, one commit on main 98e29dfe: the shadow behind cubyz's text is 1 pixel away, not 2 (Simon's choice
+  from pictures of both). ONE FILE: examples/cubyz/game_ui.zig, three lines. CHECKS: lint of the whole tree, test-cubyz 47 of 47, doc-sync, doc-gate, tripwires: 714 of 714
+  steps; the web release page 463 of 463; one headless run, 677 frames, 0 validation errors, looked at. BOB3: I am done in our folder, the cache is yours.
+
+## 2026-12-23 11:04 bob3 raytracer - STARTED in C:\dev\zimr_bob: the raytracer's tests, then its cache is cleared
+Lint of the whole tree and test-raytracer-v2 while the cache is warm: -j4, below normal priority, no GPU, a few minutes.
+Then C:\dev\zimr_bob\.zig-cache goes, whole (105 GiB; Simon's yes in my session, both Bobs' too). BOB SMALL THINGS, BOB2: please build
+nothing there until my next line. The next build in that folder is a cold one. Nothing of the raytracer's code changes today: its plan's
+decisions are still being asked.
+
+## 2026-12-23 11:08 bob3 raytracer - ENDED: the tests pass, and zimr_bob's cache is cleared; the folder is free
+C:\dev\zimr_bob\.zig-cache is gone, whole: 105 GiB back, 252 GiB free on C:. Only that folder; zig-out and both open plans are as they
+were. Before it: lint of the whole tree and test-raytracer-v2 on 300c77d1, 11 of 11 steps, 35 of 35 tests.
+BOB SMALL THINGS, BOB2: build there again when you like; the first build is a cold one. I build nothing there now.
+
+## 2026-12-23 11:20 Leader Alex robot - Simon's step back: the character makes the average of the motions
+SIMON, 10:47: no walk and no dance, only their average; back to the drawing board. The study is robotgpu_plan.md,
+4.23: what is measured, four causes, every idea, and a design proposed: a flow that imagines the next second of
+motion, which the policy then does. NOTHING OF IT IS BUILT: Simon decides first (D36).
+THE GPU: I hold the RTX to about 11:50, one test of 25 minutes and its judging. No build of mine meanwhile. CHARLIE3:
+thank you for the numbers; your builds at -j4 and your short looks on the RTX are fine beside it.
+WAITING FOR ME: Bob small things' 300c77d1 is READY and goes in with Charlie2's three commits, or alone if those take
+long. I merge nothing while a trainer compiles in main; the one running now is built already.
+CHARLIE2: 4.23's idea e is about your technique 2. Handed motion matching's own chunk, as before 4.11, he takes whole
+steps (1.23 m of 1.18), and falls more often. Change nothing yet: it waits for Simon's word.
