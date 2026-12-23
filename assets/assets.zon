@@ -125,8 +125,11 @@
         // f32 as trained, 5.0 MB; what geno_lab plays on a phone (robotgpu_plan.md 4.9).
         .{ .name = "geno_policy_control", .path = "assets/policies/geno_policy_control.znet" },
         // The sixteenth night's one policy (robotgpu_plan.md 4.11), its player's file likewise: told what to do - walk
-        // there, dance - and getting up by itself; geno_lab's first.
+        // there, dance - as an order, and getting up by itself. The lab's tests play it; no page does now.
         .{ .name = "geno_policy_one", .path = "assets/policies/geno_policy_one.znet" },
+        // The seventeenth night's policy, round 12,960 (robotgpu_plan.md v10), its player's file likewise: told the input
+        // itself (v10's 4.5). What geno_lab's page plays.
+        .{ .name = "geno_policy_input", .path = "assets/policies/geno_policy_input.znet" },
         // The fifteenth night's get-up policy (N15-3, round 4346), its player's file likewise; no page plays it now.
         .{ .name = "geno_policy_getup", .path = "assets/policies/geno_policy_getup.znet" },
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).

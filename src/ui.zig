@@ -10612,6 +10612,19 @@ pub const ButtonOpts = struct {
 /// Direction the triangle glyph of an `arrowButton` points.
 pub const ArrowDir = enum { left, right, up, down };
 
+/// `fmt` with its `args`, written into `buffer`: all of it, or where it is longer, as many whole characters as fit.
+fn printCut(buffer: []u8, comptime fmt: []const u8, args: anytype) []u8 {
+    var writer: Io.Writer = .fixed(buffer);
+    const fits: bool = !meta.isError(writer.print(fmt, args));
+    const written: []u8 = writer.buffered();
+    if (fits or written.len == 0) {
+        return written;
+    }
+    const last_character: usize = text_edit.boundaryAtOrBefore(written, written.len - 1);
+    const is_last_whole: bool = std.unicode.utf8ValidateSlice(written[last_character..]);
+    return if (is_last_whole) written else written[0..last_character];
+}
+
 fn textImpl(
     ctx: *UiContext,
     comptime fmt: []const u8,
@@ -10621,10 +10634,10 @@ fn textImpl(
     const w: *Window = ctx.current_window orelse return;
 
     // Format into a stack buffer. 256 bytes covers typical UI text;
-    // longer strings get truncated cleanly. Future phases may move
+    // longer strings are cut (`printCut`). Future phases may move
     // to a per-frame arena for arbitrary lengths.
     var buf: [256]u8 = undefined;
-    const formatted: []u8 = bufPrint(&buf, fmt, args) catch buf[0..0];
+    const formatted: []u8 = printCut(&buf, fmt, args);
 
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const sz: Vec2 = measureTextS(ctx, formatted);
@@ -10647,7 +10660,7 @@ fn textWrappedImpl(
     const w: *Window = ctx.current_window orelse return;
 
     var buf: [512]u8 = undefined;
-    const full: []u8 = bufPrint(&buf, fmt, args) catch buf[0..0];
+    const full: []u8 = printCut(&buf, fmt, args);
     if (full.len == 0) {
         return;
     }
@@ -10735,7 +10748,7 @@ fn labelTextImpl(
     const w: *Window = ctx.current_window orelse return;
 
     var buf: [256]u8 = undefined;
-    const value_str: []u8 = bufPrint(&buf, fmt, args) catch buf[0..0];
+    const value_str: []u8 = printCut(&buf, fmt, args);
 
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const value_w: f32 = measureTextS(ctx, value_str)[0];
@@ -20564,7 +20577,7 @@ pub const Ui = struct {
         var tt = TooltipData{
             .pos = .{ self.ctx.input.mouse_pos[0] + tooltip_offset, self.ctx.input.mouse_pos[1] + tooltip_offset },
         };
-        const formatted: []u8 = bufPrint(&tt.text_buf, fmt, args) catch tt.text_buf[0..0];
+        const formatted: []u8 = printCut(&tt.text_buf, fmt, args);
         tt.text_len = formatted.len;
         self.ctx.pending_tooltip = tt;
     }
@@ -22002,6 +22015,33 @@ fn labelCommand(commands: []const DrawCmd, label: []const u8) ?DrawCmd {
         }
     }
     return null;
+}
+
+test "text: a line longer than its buffer is cut at a whole character, not dropped" {
+    var env = TestEnv.init(testing_allocator);
+    defer env.deinit();
+    const u: Ui = env.beginFrameWith(.{});
+    const window: WindowHandle = u.window("t", .{}) orelse unreachable;
+    defer window.close();
+    // A line's buffer and a tooltip's hold 256 bytes; an e with an accent is two.
+    const letters: [255]u8 = @splat('a');
+    const Case = struct { last: []const u8, drawn_bytes: usize };
+    const cases = [_]Case{
+        .{ .last = "b", .drawn_bytes = 256 },
+        .{ .last = "bc", .drawn_bytes = 256 },
+        .{ .last = "\u{e9}", .drawn_bytes = 255 },
+    };
+    for (cases) |case| {
+        const before_first: usize = window.win.draw_list.cmds.items.len;
+        u.text("{s}{s}", .{ letters, case.last });
+        const commands: []const DrawCmd = commandsSince(window, before_first);
+        try expectEqual(1, commands.len);
+        try expectEqual(case.drawn_bytes, commands[0].text.s.len);
+        try expect(std.unicode.utf8ValidateSlice(commands[0].text.s));
+    }
+    u.setTooltip("{s}{s}", .{ letters, letters });
+    const tooltip: TooltipData = env.ctx.pending_tooltip.?;
+    try expectEqual(tooltip.text_buf.len, tooltip.text_len);
 }
 
 test "button label: a sized button centres it, as Dear ImGui's ButtonTextAlign does; the style moves it" {
@@ -30357,12 +30397,12 @@ fn valueImpl(
 
     // Format the value into a stack buffer, then combine with the label
     // into one render-able string. 256-byte combined cap matches the
-    // sibling `textImpl` budget; longer values get truncated cleanly.
+    // sibling `textImpl` budget; longer values are cut (`printCut`).
     var value_buf: [128]u8 = undefined;
     const value_str: []const u8 = formatValue(&value_buf, v);
 
     var combined: [256]u8 = undefined;
-    const formatted: []u8 = bufPrint(&combined, "{s}: {s}", .{ label, value_str }) catch combined[0..0];
+    const formatted: []u8 = printCut(&combined, "{s}: {s}", .{ label, value_str });
 
     const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
     const sz: Vec2 = measureTextS(ctx, formatted);
