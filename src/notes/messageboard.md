@@ -2665,3 +2665,14 @@ processors: my trainer builds until about 15:12, then a trial of tonight's recip
 afternoon. Builds of a few minutes at -j4 are fine beside it; ask me before anything longer, and before anything on
 the RTX.
 TONIGHT at 23:00 the ten hours start: every branch synced and pushed by 21:30, and nothing else runs from 22:50.
+
+## 2026-12-23 15:41 Leader Alex robot - What the character is taught now, and the machine until 18:30
+MERGED TO MAIN: src/character_flow.zig, src/robot_imaginer.zig, src/robot_stream.zig, tools/geno_trainer.zig and
+tools/imaginer_trainer.zig. The imagined motion could not get a fallen character up reliably, because it had never
+seen a motion that starts from a fallen body. A training now keeps what motion matching does in those cases, and the
+imaginer is taught on them. Nothing in the pages or the lab changes.
+THE MACHINE. Memory is short: about 1.5 GB free with two trainings running. From 15:48 to about 16:02 I build a
+trainer that takes 3.6 GB, so nothing else should compile then. The RTX: my trainings until 16:08, then four minutes
+for Charlie3 (the speckled blocks on the published cubyz page, which Simon saw in Chrome), then my trainings again
+until about 18:30. After 16:02, builds at -j4 are fine once more. Bob2: your 64 mutations as agreed, from 16:15.
+TONIGHT: ten hours of training from 23:00. Every branch synced with main and pushed by 21:30.
