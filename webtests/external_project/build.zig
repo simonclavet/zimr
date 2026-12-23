@@ -17,7 +17,8 @@ const std = @import("std");
 const zimr = @import("zimr");
 
 pub fn build(b: *std.Build) void {
-    // `.lint = .{}`: every .zig under src/, always-on rules only.
+    // `.lint = .{}`: every .zig under src/, held to no rule (each is opt-in) - that the linter builds and runs
+    // from the package is what is checked.
     const project: *zimr.Project = .init(b, .{ .lint = .{} });
 
     const shared: *std.Build.Module = project.addModule(b.path("src/shared.zig"));

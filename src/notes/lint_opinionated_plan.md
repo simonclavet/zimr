@@ -944,3 +944,16 @@ as much as any syntax. `prefer-decl-literal`, the last rule still flagged, finis
 and is enforced. Every rule is on: zimr's own list holds all 58, and the example project's (template/build.zig), which
 lacked six - `arch-check`, `browser-call`, `own-clock`, `process-exit`, `prefer-decl-literal`,
 `constructor-in-view` - now holds all 58 too.
+
+## The asset table (Dec 22)
+
+`embed-by-path` - an `@embedFile` naming a data file by its path. Every file a program or a test reads is a row of
+assets/assets.zon (`asset_pipeline_plan.md`, D10), and a path goes around the table: Zig lets `@embedFile` read only
+inside the program's own folder, so a file two programs want was copied into both - 11 sets of copies, 7.7 MB, on
+Dec 21. The rule judges the name and never asks the disk (S6-d there says why): a folder in it or an extension makes a
+path; a name the build gives has neither; `.zig`, `.wgsl` and `.html` are source text. It is enforced from its first
+day: the fixtures whose rows are still to come are named in the rule (`fixtures_awaiting_rows`), so that their owners'
+builds stay green, and goban's generated index opts out whole, saying why.
+
+Every rule is on: zimr's own list holds all 64, and the starter's (template/build.zig), which had missed
+`file-as-struct`, `as-cast` and `renamed-zm` as they came, holds all 64 again.
