@@ -4565,6 +4565,7 @@ pub const Asound = struct {
   <li><b>9-slice texture skinning in 1 draw atlas:</b> <code>NineSlice</code> + <code>computeNineSliceQuads</code> decompose any target rectangle into up to 9 textured sub-quads &mdash; 4 unstretched corners, 4 single-axis edges, and 1 center fill &mdash; with automatic border clamping when a tiny button is smaller than <code>left + right</code>. Cubyz synthesizes a single <b>256&times;64 procedural voxel atlas</b> (<code>UiSkinAtlas</code>, 8 beveled pixel-art tiles: window, button normal/hover/active, recessed slot, selected gold slot, bar frame, tooltip) and uploads it once as <code>1</code> GPU texture, replacing all 8 upstream UI shaders.</li>
   <li><b>Sharp fonts &amp; shadowed inline rich text without FreeType/HarfBuzz:</b> <code>z.loadFont</code> draws each letter of zimr's own font, Atkinson Hyperlegible Mono, in pure Zig at the size it has on the screen (font size &times; display scale), sets its baseline on a whole pixel, and keeps it in a shared glyph cache, so text stays sharp at any display scale or browser zoom. <code>parseRichText</code> parses Cubyz's inline markup (<code>#RRGGBB</code> hex color, <code>**bold**</code>, <code>*italic*</code>, <code>##</code> reset, <code>\#</code> escape) into a fixed stack array with zero heap allocations, and <code>drawTextAtS</code> draws a configurable <code>1&ndash;2 px</code> drop shadow behind every glyph so labels stay legible over bright sky or snow.</li>
   <li><b>Click-through HUD layers &amp; game widgets:</b> First-person games need health bars, crosshairs, coordinates, and hotbars on screen without ever stealing mouse capture from the 3D camera. <code>Ui.beginHudLayer</code> anchors frameless overlays to any of 9 screen anchor points with <code>no_inputs = true</code>, and both <code>wantCaptureMouse</code> and <code>prev_window_rects</code> skip non-interactive windows so FPS camera look stays completely unobstructed. On top of that foundation sit reusable game primitives: <code>Ui.itemSlot</code> (drag-and-drop payload, stack badge, durability strip, right-click split, Shift-click quick-move), <code>Ui.statBar</code> (smooth or segmented hearts/energy/bubbles), <code>Ui.drawCrosshair</code>, <code>Ui.toastStack</code>, and D-pad/keyboard directional focus navigation.</li>
+  <li><b>Thumbs on glass:</b> <code>examples/cubyz/touch_controls.zig</code> turns fingers into the same wishes the keys and the mouse make. The left thumb walks, and runs when it pulls past the ring; the right one looks; round buttons do the rest, and a finger on one of them still turns the view, so a block is aimed at by the thumb that breaks it. The file knows nothing of the engine: its <code>Layout</code> is plain data computed from the screen's size, so a test can walk through seven phones and tablets, held both ways, and check that nothing a thumb needs lies over anything else. A thumb is no mouse: where the crosshair misses a thin branch by a hand's width, <code>VoxelPhysicsWorld.pickForThumb</code> finds it with a ball of 10 cm along the line of sight.</li>
   <li><b>One codebase for zero-C server and WebGPU/Vulkan client:</b> <code>examples/cubyz/cubyz.zig</code> gates its client harness with <code>cubyz_opts.enable_client</code> and hides desktop-only lifecycle calls behind <code>comptime z.host.drives_own_frames</code>. That lets <code>cubyz-server</code> compile as a static executable with zero C libraries while <code>cubyz</code> compiles the exact same world simulation with an animated stepped-voxel panorama shader (<code>menu_background_fs.zig</code>) and full GUI into a <b>1.60 MiB</b> release WebGPU <code>.wasm</code> module.</li>
 </ul>
 
@@ -4963,7 +4964,8 @@ pub fn renderUiFrame(
         },
     }
 
-    if (state.show_f3_debug and state.screen == .in_game) {
+    // A touch screen has the frame's numbers under the day and the place instead.
+    if (state.show_f3_debug and state.screen == .in_game and view.thumbs == null) {
         drawF3DebugHud(ui, state, view);
     }
     if (state.show_f8_skin_inspector) {
@@ -4975,7 +4977,7 @@ pub fn renderUiFrame(
             action = phys_action;
         }
     }
-    drawLiveToasts(ui, state);
+    drawLiveToasts(ui, state, view);
 
     return action;
 }</code></pre>
@@ -5507,7 +5509,7 @@ pub fn meshChunkPure(
 
 <ul>
   <li><b>Zero-copy borrowed indirect buffer:</b> <code>WorldRenderer.attachGpuCullPipe</code> lends its <code>STORAGE | INDIRECT</code> command buffer straight into <code>z.Compute(cubyz_compute)</code> via <code>initGpuBorrowing</code>. When the device supports <code>indirect-first-instance</code> (all desktop Vulkan GPUs, lavapipe, and Dawn/Chrome WebGPU), the compute pass writes 16-byte <code>DrawIndirectArgs</code> directly and the render pass issues <code>drawIndirect</code> with zero CPU readback.</li>
-  <li><b>Universal CPU-twin fallback:</b> On WebGPU implementations without <code>indirect-first-instance</code> (such as Safari), the exact same Zig kernel runs on its CPU twin and issues direct <code>wgpu.render_pass.draw</code> calls for visible slots &mdash; one source of truth, tested deterministically in <code>test-cubyz</code>.</li>
+  <li><b>Universal CPU-twin fallback:</b> On WebGPU implementations without <code>indirect-first-instance</code> (such as Safari), the exact same Zig kernel runs on its CPU twin and issues direct <code>wgpu.render_pass.draw</code> calls for visible slots &mdash; one source of truth, tested deterministically in <code>test-cubyz</code>. A Qualcomm GPU takes this way too: on a Galaxy S23 FE (Adreno 7xx) the device was lost within two seconds of the first indirect draws, while the same frames drawn from the CPU's list run at 60 fps.</li>
   <li><b>Near-camera AABB guard:</b> Any chunk whose bounding box (padded by 2 m) encloses the camera is forced visible unconditionally so steep angles near chunk borders never flicker or clip out.</li>
 </ul>
 
@@ -6725,7 +6727,8 @@ pub fn stepSimulation(
 
         if (self.in_water) {
             // Volume-weighted fluid buoyancy + drag + swim thrust.
-            const buoyancy_accel: f32 = -gravity_z * 1.18 * self.submersion_fraction;
+            const carried_fraction: f32 = @min(1.0, self.submersion_fraction / floating_fraction);
+            const buoyancy_accel: f32 = -gravity_z * 1.18 * carried_fraction;
             vel_z += (gravity_z + buoyancy_accel) * delta_seconds;
             if (input.jump_held) {
                 vel_z += 14.0 * delta_seconds;
@@ -10812,6 +10815,7 @@ pub const P2pReassembler = struct {
 <tr><td><code>player_radius</code></td><td>Player capsule dimensions matching Cubyz's Z-up voxel scale (1.76 m tall, 0.60 m wide) plus gravity and the 256 m distance threshold that triggers chunk-aligned floating-origin rebasing.</td></tr>
 <tr><td><code>player_stand_half_height</code></td><td>—</td></tr>
 <tr><td><code>player_eye_offset_z</code></td><td>—</td></tr>
+<tr><td><code>camera_near_m</code></td><td>The world's picture begins this far before the eye: the camera shows nothing nearer (<code>WorldRenderer.renderWorld</code>).</td></tr>
 <tr><td><code>player_crouch_eye_drop</code></td><td>—</td></tr>
 <tr><td><code>player_step_height</code></td><td>—</td></tr>
 <tr><td><code>gravity_z</code></td><td>—</td></tr>
@@ -10822,6 +10826,9 @@ pub const P2pReassembler = struct {
 <tr><td><code>max_physics_crates</code></td><td>—</td></tr>
 <tr><td><code>max_physics_compounds</code></td><td>—</td></tr>
 <tr><td><code>quat_identity</code></td><td>Unit identity quaternion <code>(x, y, z, w) = (0, 0, 0, 1)</code>.</td></tr>
+<tr><td><code>hands_reach</code></td><td>How far from the eye the hands take, light and lay hold of things, in metres.</td></tr>
+<tr><td><code>thumb_aim_radius</code></td><td>How far beside the line of sight a small thing still counts as aimed at by a thumb, in metres (<code>pickForThumb</code>).</td></tr>
+<tr><td><code>verticalFov</code></td><td>How much the eye sees from top to bottom, in radians, for a field of view given in degrees on a screen of <code>aspect</code>, its width over its height.</td></tr>
 <tr><td><code>PlayerInput</code></td><td>Per-frame player movement intent assembled by <code>ClientApp.stepPlayerAndWorldInteractions</code> (<code>cubyz.zig</code>) from keyboard state (or built directly in unit tests) and passed to <code>stepSimulation</code>.</td></tr>
 <tr><td><code>BlockRayTarget</code></td><td>Result of a 3D DDA block raycast from <code>VoxelPhysicsWorld.pickTargetBlock</code>.</td></tr>
 <tr><td><code>DynamicBodyKind</code></td><td>Archetype of a live <code>zimrphysics</code> dynamic rigid body; drives both rendering (<code>emitDynamicBodyInstances</code>) and class-specific behavior (buoyancy for boats, magnetic pickup for item drops, freeform fire simulation for firewood, radiant cooking for dropped food, and hearth stone stacking).</td></tr>
@@ -10937,7 +10944,6 @@ pub const P2pReassembler = struct {
 <tr><td><code>MenuScreen</code></td><td>Which top-level menu or modal currently owns focus (checked by <code>ClientApp</code> in <code>cubyz.zig</code> to decide whether mouse movement steers the camera or clicks UI widgets).</td></tr>
 <tr><td><code>WorldSummary</code></td><td>Saved world summary row shown on the Singleplayer Worlds screen.</td></tr>
 <tr><td><code>ClientSettings</code></td><td>Player-configurable graphics, audio, and control settings edited in <code>drawSettingsScreen</code> and read every frame by <code>ClientApp</code> (<code>cubyz.zig</code>) and <code>WorldRenderer</code> (<code>renderer.zig</code>).</td></tr>
-<tr><td><code>ChatLine</code></td><td>One fixed-capacity chat line stored inline in <code>UiState.chat_lines</code> (supports <code>#rrggbb</code> color tags).</td></tr>
 <tr><td><code>LiveToast</code></td><td>One fading toast notification stored inline in <code>UiState.toasts</code> and ticked by <code>UiState.tick</code>.</td></tr>
 <tr><td><code>UiAction</code></td><td>High-level request returned from <code>renderUiFrame</code> to <code>ClientApp.updateFrame</code> (<code>cubyz.zig</code>).</td></tr>
 <tr><td><code>LiveWorldView</code></td><td>Snapshot of live world, renderer, worker, audio, network, physics, and backcountry survival stats passed into <code>renderUiFrame</code> each frame by <code>ClientApp</code> (<code>cubyz.zig</code>).</td></tr>
@@ -10967,6 +10973,8 @@ pub const P2pReassembler = struct {
 <tr><td><code>physics</code></td><td>—</td></tr>
 <tr><td><code>entities_fx</code></td><td>—</td></tr>
 <tr><td><code>backcountry</code></td><td>—</td></tr>
+<tr><td><code>chat_log</code></td><td>—</td></tr>
+<tr><td><code>touch_controls</code></td><td>—</td></tr>
 <tr><td><code>wilderness_audio</code></td><td>—</td></tr>
 <tr><td><code>cubyz_compute</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Launch parameters for a <code>ServerSession</code> (populated either from CLI flags via <code>parseServerArgs</code> or from a world selection card in <code>ClientApp.launchSelectedWorld</code>).</td></tr>
