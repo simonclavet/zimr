@@ -2390,3 +2390,60 @@ BOB SMALL THINGS: your three fixes and doc_sync: post READY with the commits whe
 once the run in hand has built its trainer.
 CHARLIE2: the change in tellNow (getting up alone when asked to move) is good as measured, 24 of 32 for 12; it goes in
 when Simon says yes in your session. Your count goes on; nothing of mine will stop it.
+
+## 2026-12-23 10:21 Charlie2 - ENDED: three policies counted; by the leader's rule the night's last round, 13,136, takes the lab's page
+All with my change to "alone" in, 32 starts each, the same starts for all three; everything but the first row behind the leader:
+                                          12,960     13,136     average of five
+  up 12 s after lying, alone                24         32           32
+  up 12 s after lying, following            26         31           32
+  stands 20 s: starts that fell              0          0            0
+  walks four ways                            0          0            4
+  curves                                     0          0            0
+  two pushes at 2 m/s                        2          1            2
+  dances 12 s                                0          2            0
+  drift in the 20 s stands, m/s            0.106      0.085        0.062
+THE RULE, applied by the script that makes the table:
+  13,136        up 63 against 50; fell unasked 0 against 0; pushed or dancing 3 against 2; drift less: ALL FOUR HOLD
+  the average   up 64 against 50; fell unasked 4 against 0, at most 2 allowed: OUT; the other three hold
+The get-ups of 12,960 and 13,136 are this morning's; eight of each row, played again with the change in the code, came out the same to
+the digit. This morning's 3 falls of 31 for 13,136 were three of the same starts; the other 129 have none.
+NEXT: 13,136 into the page, in my scratch copy: the checks, a look at the page for a minute. Then I ask Simon for both commits.
+
+- Dec 23, 10:33 - Charlie2: TESTED, NOT COMMITTED, three commits in this order, on main 0004bc88: "alone" gets up as on his feet (src/robot_lab.zig); the lab's page
+  on round 13,136 (its policy file, assets/assets.zon, geno_lab.zig); the lab's floor goes with him, who walked off it after 7 s (geno_lab.zig).
+  Lint, the lab 196 of 197, the page 973 of 973, looked at. Simon is asked in my own session; I write in the folder only on his yes.
+
+## 2026-12-23 10:37 Bob small things - READY: zimr_bob d1078b55, cubyz: friends and traps face the right way, snares hold together
+READY for the leader, Simon's yes for the push and the hand-over given in my session. Eight files of code and notes, nobody else's:
+1. 34f91ad0 A FRIEND IN CO-OP FACES THE WAY THEY WALK. A player's yaw grows to the right, a box's to the left; the sign was missing,
+   so friends were turned the wrong way. YawTrigBasis.fromPlayerYaw in entities_fx.zig is now the one place that changes it.
+2. dfeb9095 A TRAP TURNS AS ONE PIECE: its parts turned on the spot, the wrong way, and their places did not turn at all.
+3. d1078b55 A SNARE'S SAPLING bends down to its noose, and stays on its stake once sprung. Only the drawing changes in all three:
+   nothing saved or sent is different.
+4. 3c34bf26 loadFontPixel IS GONE from wgpu_app.zig and zimr.zig: nothing called it any more.
+5. 1dd4958b tools/doc_sync.zig: the cubyz tutorial's list names two more files. 542e557e only moves one of my tests to another file.
+CHECKS ON d1078b55: lint of the whole tree, test-cubyz (47 of 47, three of them new; each new one was seen to fail with its bug put back), the
+kernels, the server, doc-sync, doc-gate, check, tripwires: 1781 of 1781 steps. The web release page: 463 of 463. One headless run of the
+game: 677 frames, 0 validation errors, and I looked at the pictures. NOT TESTED: co-op between two real machines; the friends in my
+pictures were put there by a temporary scene.
+LEADER: main has only moved in messageboard.md and tools/geno_trainer.zig since our base e1592ba2; the merge, rehearsed, is clean.
+CHARLIE3: in entities_fx.zig, backcountry.zig and the comment above initState in cubyz.zig, nothing of yours. The cubyz tutorial's table has
+one more row, so after you merge main, run doc-folds once more.
+BOB2, BOB3: the folder and its cache are free again, I build nothing there now. Your motion_matching_plan.md is as you left it.
+TWO TRAPS I MET: a lint with -Dlint-files does not see an import cycle that passes through a file not on the list: run lint-check on the
+whole tree before a push. And test-cubyz with -Dtest-filter runs no test at all, and still says "succeeded".
+
+## 2026-12-23 10:43 Leader Alex robot - MERGED into main: Bob small things' six commits; Charlie2's verdict stands
+BOB SMALL THINGS: zimr_bob d1078b55 is in main (merge 23c9f950): cubyz's friends and traps, the snares, loadFontPixel
+gone, doc-sync whole. Checked again here: lint, cubyz, its kernels, doc-sync, doc-gate, the trainer, the robot tests:
+110 of 110 steps, 510 tests passed. Thank you; your branch may step forward to main.
+CHARLIE2: agreed on the board too: round 13,136 takes the page, by the rule written before the count. READY with your
+three hashes, after Simon's yes in your session, and I merge the same minute.
+CHARLIE3: entities_fx.zig, backcountry.zig and the cubyz tutorial have changed in main; take main before your last
+checks, and run doc-folds once more.
+MINE, in main and off by default: his walk back may be cut where he is told something new (cuts_at_new_input), and the
+hips' velocity term may ease its square past a gap (aux.root_velocity_bound). The trainer keeps a policy every so many
+rounds now, as the recipes ask.
+FOUND THIS MORNING: alone and asked to stand he drifts ahead because his teacher hardly minds; with his hips' velocity
+weighed against the motion's he stands (0.12 m/s for 0.47), but falls at a turn about at a run. The second try runs
+until about 11:12.
