@@ -17,18 +17,23 @@
 //! speed, and how the simulation bone - him on the floor, smoothed, facing the way he faces - moves. Where he is in the
 //! world is no part of it: `character_flow.PoseFrame` carries that from frame to frame.
 //!
+//! A policy learns to follow him in training (`Leaders`), where he leads some of a stream's characters.
+//!
 //! COORDINATES: the flow's and the player's are the game's, y up; Geno's (`Reader.writeCoordinates`) the robot's, z up.
 
 const std = @import("std");
+const Io = std.Io;
 const zm = @import("zm");
 const rbt = @import("robot");
 const character_flow = @import("character_flow.zig");
 const character_flow_kit = @import("character_flow_kit.zig");
 const character_input = @import("character_input.zig");
 const codecs = @import("codecs.zig");
+const dance = @import("robot_dance.zig");
 const geno = @import("robot_geno.zig");
 const kit_host = @import("kit_host.zig");
 const kit_mlp = @import("kit_mlp.zig");
+const matched_character = @import("matched_character.zig");
 const motion_matching = @import("motion_matching.zig");
 const robot_stream = @import("robot_stream.zig");
 
@@ -37,8 +42,10 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const ArrayList = std.ArrayList;
 const Random = std.Random;
 const concat = std.mem.concat;
+const BodyState = robot_stream.BodyState;
 const CharacterInput = character_input.CharacterInput;
 const CodeFlowShape = character_flow_kit.CodeFlowShape;
+const Doing = matched_character.Doing;
 const FlowExamples = character_flow.FlowExamples;
 const FlowGoal = character_flow.FlowGoal;
 const GenoMotions = robot_stream.GenoMotions;
@@ -74,6 +81,7 @@ const acosRad = zm.acosRad;
 const splat = zm.splat;
 const clamp = zm.clamp;
 const assertf = zm.assertf;
+const assertUnreachable = zm.assertUnreachable;
 const _f32 = zm._f32;
 
 /// THE FLOW's FRAMES COME 30 A SECOND, one a decision of the policy's: every second frame of the stream's.
@@ -163,7 +171,8 @@ pub const Reader = struct {
 
     /// A BODY AS THE FRAME THE FLOW GOES ON FROM: his joints at `positions` moving at `velocities`, normalised into
     /// `out_frame`, and where he is into `out_place`. His past is not known, so nothing is smoothed: his simulation
-    /// bone is under his chest and faces as he does, a few centimetres and degrees from where a track's would be.
+    /// bone is under his chest and faces as he does, a few centimetres and degrees from where a track's would be. What
+    /// is past anything the table holds - a thrown body's speed - is held to the table's most.
     pub fn readBody(
         reader: *const Reader,
         gpa: Allocator,
@@ -745,6 +754,21 @@ pub const Crowd = struct {
         crowd.played[character] = crowd.settings.played_frames;
     }
 
+    /// As `putOnBody`, and the stream's two frames there: the body's own pose into `out_now`, and into `out_before`
+    /// where it was a frame earlier.
+    pub fn answerBody(
+        crowd: *Crowd,
+        character: usize,
+        body: BodyState,
+        out_before: []f32,
+        out_now: []f32,
+    ) !void {
+        @memcpy(out_now, body.positions);
+        @memcpy(out_before, body.positions);
+        rbt.integratePos(crowd.reader.stage.model, out_before, body.velocities, -robot_stream.frame_seconds);
+        try crowd.putOnBody(character, body.positions, body.velocities);
+    }
+
     /// He is where a motion has him: at `now`, a frame of the stream's after `before`.
     pub fn putOnMotion(
         crowd: *Crowd,
@@ -757,14 +781,20 @@ pub const Crowd = struct {
         try crowd.putOnBody(character, now, crowd.speeds);
     }
 
-    /// WHO NEEDS A CHUNK, each asked what `inputs` say: a row for each of them. Before any of them steps, his chunk is
-    /// drawn (`chunkOf`).
-    pub fn gather(crowd: *Crowd, inputs: []const CharacterInput) void {
+    /// Everyone needs a chunk, wherever he is in his: the next `gather` has a row for each.
+    pub fn forgetChunks(crowd: *Crowd) void {
+        @memset(crowd.played, crowd.settings.played_frames);
+    }
+
+    /// WHO NEEDS A CHUNK, each asked what `inputs` say - null: he does not play now -: a row for each of them. Before
+    /// any of them steps, his chunk is drawn (`chunkOf`).
+    pub fn gather(crowd: *Crowd, inputs: []const ?CharacterInput) void {
         const width: usize = crowd.poseWidth();
         const code_width: usize = crowd.settings.code_width;
         const random: Random = crowd.generator.random();
         crowd.rows.clearRetainingCapacity();
-        for (inputs, 0..) |input, character| {
+        for (inputs, 0..) |asked, character| {
+            const input: CharacterInput = asked orelse continue;
             const has_played_his: bool = crowd.played[character] >= crowd.settings.played_frames;
             const goes_on: bool = !has_played_his and !input.asksAnew(crowd.asked[character]);
             if (goes_on) {
@@ -1010,12 +1040,13 @@ pub const Imaginer = struct {
         }
     };
 
-    /// EVERYONE IN A CROWD HAS A CHUNK TO PLAY, each asked what `inputs` say: whoever needs one is drawn his.
+    /// EVERYONE IN A CROWD HAS A CHUNK TO PLAY, each asked what `inputs` say - null: he does not play now -: whoever
+    /// needs one is drawn his.
     pub fn goOn(
         imaginer: *const Imaginer,
         room: *Room,
         crowd: *Crowd,
-        inputs: []const CharacterInput,
+        inputs: []const ?CharacterInput,
     ) void {
         crowd.gather(inputs);
         const row_count: usize = crowd.rows.items.len;
@@ -1123,6 +1154,252 @@ pub const Imaginer = struct {
         }
         return chunks;
     }
+};
+
+// ------------------------------------------------------------------------------------------------------------------
+// A STREAM LED BY HIM
+// ------------------------------------------------------------------------------------------------------------------
+
+/// How low his hips are when he lies, and how high when he is on his feet, in metres.
+const lying_under: f32 = 0.35;
+const on_his_feet_over: f32 = 0.7;
+
+/// WHAT HE IS DOING, in motion matching's words, asked `action` and his hips `hips_height` over the floor: no way of
+/// the takes' says it for him.
+fn doingOf(action: CharacterInput.Action, hips_height: f32) Doing {
+    const is_on_his_feet: bool = hips_height > on_his_feet_over;
+    if (action.isLie()) {
+        return if (hips_height < lying_under) .lying else .going_down;
+    }
+    if (!is_on_his_feet) {
+        return .getting_up;
+    }
+    return if (action == .dance) .dancing else .travelling;
+}
+
+/// LEADERS IMAGINED, for a training stream's first characters (`Stream.OtherLeader`). Behind motion matching alone a
+/// policy never meets the leader it is to follow at play, whose feet slide a little and whose steps are his own.
+/// (CLoSD's tracker got up 98 times of 100 trained behind its planner, 53 before: arXiv 2410.03441.)
+///
+/// THEY PLAY IN BANDS, `band_characters` side by side on one thread, their chunks drawn IN STEP: everyone's at once as
+/// a round begins and every `played_frames` after, and between two of those only his who is asked something new. A row
+/// drawn alone costs five of a band's (`kit_host`).
+///
+/// They are one stream's for as long as it lives: each goes on, round after round, from where he is.
+pub const Leaders = struct {
+    gpa: Allocator,
+    characters: usize,
+    bands: []Band,
+
+    pub const Options = struct {
+        characters: usize,
+        band_characters: usize = 8,
+        seed: u64 = 1,
+    };
+
+    pub fn init(
+        gpa: Allocator,
+        stage: *const GenoMotions,
+        imaginer: *const Imaginer,
+        options: Options,
+    ) !Leaders {
+        const most_a_band: usize = options.band_characters;
+        const bands: []Band = try gpa.alloc(Band, (options.characters + most_a_band - 1) / most_a_band);
+        errdefer gpa.free(bands);
+        var made: usize = 0;
+        errdefer for (bands[0..made]) |*band| {
+            band.deinit(gpa);
+        };
+        for (bands, 0..) |*band, index| {
+            const first: usize = index * most_a_band;
+            const count: usize = @min(most_a_band, options.characters - first);
+            band.* = try Band.init(gpa, stage, imaginer, first, count, options.seed + index);
+            made += 1;
+        }
+        return .{ .gpa = gpa, .characters = options.characters, .bands = bands };
+    }
+
+    pub fn deinit(leaders: *Leaders) void {
+        for (leaders.bands) |*band| {
+            band.deinit(leaders.gpa);
+        }
+        leaders.gpa.free(leaders.bands);
+        leaders.* = undefined;
+    }
+
+    /// Them, as a stream asks for them. It keeps the pointer.
+    pub fn asOtherLeader(leaders: *Leaders) Stream.OtherLeader {
+        return .{ .characters = leaders.characters, .context = leaders, .playFn = play };
+    }
+
+    /// THE NEXT ROUND's SLOTS OF ALL OF THEM, on the stream's threads.
+    fn play(context: *anyopaque, stream: *Stream, bodies: []const ?BodyState) void {
+        const leaders: *Leaders = @ptrCast(@alignCast(context));
+        var queue: Queue = .{ .bands = leaders.bands, .stream = stream, .bodies = bodies };
+        const io: Io = stream.options.io orelse {
+            queue.playAll();
+            return;
+        };
+        var group: Io.Group = .init;
+        for (0..stream.options.threads) |_| {
+            group.async(io, Queue.playAll, .{&queue});
+        }
+        group.await(io) catch |err| {
+            assertUnreachable(@src(), "the leaders' tasks were canceled: {s}", .{@errorName(err)});
+        };
+    }
+
+    const Queue = struct {
+        bands: []Band,
+        stream: *Stream,
+        bodies: []const ?BodyState,
+        next: std.atomic.Value(usize) = .init(0),
+
+        fn playAll(queue: *Queue) void {
+            while (true) {
+                const index: usize = queue.next.fetchAdd(1, .monotonic);
+                if (index >= queue.bands.len) {
+                    return;
+                }
+                queue.bands[index].play(queue.stream, queue.bodies);
+            }
+        }
+    };
+
+    /// A FEW OF THEM, played by one thread at a time: the stream's characters from `first` on, one a member.
+    const Band = struct {
+        imaginer: *const Imaginer,
+        first: usize,
+        crowd: Crowd,
+        room: Imaginer.Room,
+        /// [member]: what each is asked now, null while he does not play; and the frame of his slot he plays on from.
+        asked: []?CharacterInput,
+        plays_from: []usize,
+        /// Whether a round has been played: until then motion matching's last frames are where he begins.
+        has_begun: bool = false,
+
+        fn init(
+            gpa: Allocator,
+            stage: *const GenoMotions,
+            imaginer: *const Imaginer,
+            first: usize,
+            count: usize,
+            seed: u64,
+        ) !Band {
+            var crowd: Crowd = try imaginer.makeCrowd(gpa, stage, count, seed);
+            errdefer crowd.deinit();
+            var room: Imaginer.Room = try .init(gpa, imaginer, count);
+            errdefer room.deinit();
+            const asked: []?CharacterInput = try gpa.alloc(?CharacterInput, count);
+            errdefer gpa.free(asked);
+            const plays_from: []usize = try gpa.alloc(usize, count);
+            return .{
+                .imaginer = imaginer,
+                .first = first,
+                .crowd = crowd,
+                .room = room,
+                .asked = asked,
+                .plays_from = plays_from,
+            };
+        }
+
+        fn deinit(band: *Band, gpa: Allocator) void {
+            gpa.free(band.plays_from);
+            gpa.free(band.asked);
+            band.room.deinit();
+            band.crowd.deinit();
+        }
+
+        /// THE NEXT ROUND's SLOTS OF THE BAND: two of the stream's frames at a time, from the present to the slot's
+        /// end. Whoever begins on a body plays from the present, asked what he had been; the others from their last
+        /// frame.
+        fn play(band: *Band, stream: *Stream, bodies: []const ?BodyState) void {
+            const shape: SlotShape = stream.options.shape;
+            const kept: usize = shape.keptFrames();
+            const last_frame: usize = shape.frameCount() - 1;
+            const present: usize = SlotShape.present;
+            const last_kept: usize = kept - 1;
+            const falls_in_step: bool = (last_kept - present) % frames_apart == 0 and
+                shape.round_frames % frames_apart == 0;
+            assertf(falls_in_step, @src(), "{d} frames kept, rounds of {d}", .{ kept, shape.round_frames });
+            for (band.plays_from, band.first.., 0..) |*plays_from, character, member| {
+                stream.keepLastFrames(character);
+                const clip: dance.Clip = stream.clips[character];
+                const body: ?BodyState = if (bodies.len > 0) bodies[character] else null;
+                plays_from.* = if (body != null) present else last_kept;
+                const begun: anyerror!void = if (body) |state|
+                    band.crowd.answerBody(member, state, poseOf(clip, present - 1), poseOf(clip, present))
+                else if (!band.has_begun)
+                    band.crowd.putOnMotion(member, clip.pose(last_kept - 1), clip.pose(last_kept));
+                begun catch |err| {
+                    assertUnreachable(@src(), "a leader could not begin: {s}", .{@errorName(err)});
+                };
+            }
+            band.has_begun = true;
+            const frames_a_beat: usize = frames_apart * band.crowd.settings.played_frames;
+            var now: usize = present;
+            while (now < last_frame) : (now += frames_apart) {
+                const is_a_beat: bool = now >= last_kept and (now - last_kept) % frames_a_beat == 0;
+                if (is_a_beat) {
+                    band.crowd.forgetChunks();
+                }
+                for (band.asked, band.plays_from, band.first.., 0..) |*asked, plays_from, character, member| {
+                    asked.* = if (now >= plays_from) band.askedAfter(stream, character, member, now) else null;
+                }
+                band.imaginer.goOn(&band.room, &band.crowd, band.asked);
+                for (band.asked, band.first.., 0..) |asked, character, member| {
+                    if (asked) |input| {
+                        band.playAfter(stream, character, member, now, input);
+                    }
+                }
+            }
+        }
+
+        /// What `character` is asked at the two frames after `now`: a player never changes his mind between them.
+        fn askedAfter(
+            band: *const Band,
+            stream: *Stream,
+            character: usize,
+            member: usize,
+            now: usize,
+        ) CharacterInput {
+            const kept: usize = stream.options.shape.keptFrames();
+            const seen: robot_stream.Seen = band.seenDoing(member, .travelling);
+            const input: CharacterInput = stream.askedAt(character, now + 1, kept, seen);
+            _ = stream.askedAt(character, now + 2, kept, seen);
+            return input;
+        }
+
+        /// The two frames after `now` played, asked `input`, and counted.
+        fn playAfter(
+            band: *Band,
+            stream: *Stream,
+            character: usize,
+            member: usize,
+            now: usize,
+            input: CharacterInput,
+        ) void {
+            const kept: usize = stream.options.shape.keptFrames();
+            const clip: dance.Clip = stream.clips[character];
+            const halfway: []f32 = poseOf(clip, now + 1);
+            const next: []f32 = poseOf(clip, now + 2);
+            band.crowd.playTwoFrames(member, clip.pose(now), halfway, next);
+            for ([_][]const f32{ halfway, next }, now + 1..) |pose, frame| {
+                const doing: Doing = doingOf(input.action, pose[2]);
+                stream.countFrame(character, frame, kept, band.seenDoing(member, doing));
+            }
+        }
+
+        fn seenDoing(band: *const Band, member: usize, doing: Doing) robot_stream.Seen {
+            const place: PoseFrame = band.crowd.places[member];
+            const forward: Vec = rotate(place.local_rotations[0], vec(0, 0, 1));
+            return .{ .forward = forward, .place = place.local_positions[0], .doing = doing };
+        }
+
+        fn poseOf(clip: dance.Clip, frame: usize) []f32 {
+            return clip.targets[frame * clip.nq ..][0..clip.nq];
+        }
+    };
 };
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -1448,7 +1725,7 @@ test "robot_imaginer: an imaginer of zeros goes on as he went, two of the stream
     try expect(speed > 1.2 and @abs(speed - bone_speed) < 0.4);
     const standing: Vec = crowd.places[1].local_positions[0];
     for (0..60) |_| {
-        const inputs = [2]CharacterInput{ .{ .velocity = vec(0, 0, 2) }, .{} };
+        const inputs = [2]?CharacterInput{ .{ .velocity = vec(0, 0, 2) }, .{} };
         imaginer.goOn(&room, &crowd, &inputs);
         const bone: Vec = crowd.places[0].local_positions[0];
         crowd.playTwoFrames(0, now, halfway, next);
@@ -1465,4 +1742,310 @@ test "robot_imaginer: an imaginer of zeros goes on as he went, two of the stream
         crowd.playTwoFrames(1, now, halfway, next);
     }
     try expect(distance(standing, crowd.places[1].local_positions[0]) < 1.0e-3);
+}
+
+/// A stream of five whose first three an imaginer of zeros leads, in bands of two: stiff, he holds every joint as it
+/// was when he began, and goes on as he went.
+const LedStream = struct {
+    made: *robot_stream.TestStage,
+    imaginer: Imaginer,
+    leaders: Leaders,
+    stream: *Stream,
+
+    const characters: usize = 5;
+    const led: usize = 3;
+
+    /// In place: the stream keeps pointers to it.
+    fn init(
+        self: *LedStream,
+        gpa: Allocator,
+        player: robot_stream.PlayerSettings,
+        threads: usize,
+        io: ?Io,
+    ) !void {
+        const made: *robot_stream.TestStage = try .init(gpa);
+        errdefer made.deinit(gpa);
+        self.* = .{ .made = made, .imaginer = undefined, .leaders = undefined, .stream = undefined };
+        self.imaginer = try Imaginer.initUntaught(gpa, &made.stage);
+        errdefer self.imaginer.deinit();
+        const options: Leaders.Options = .{ .characters = led, .band_characters = 2 };
+        self.leaders = try Leaders.init(gpa, &made.stage, &self.imaginer, options);
+        errdefer self.leaders.deinit();
+        self.stream = try Stream.init(gpa, &made.stage, .{
+            .characters = characters,
+            .player = player,
+            .other_leader = self.leaders.asOtherLeader(),
+            .threads = threads,
+            .io = io,
+        });
+    }
+
+    fn deinit(self: *LedStream, gpa: Allocator) void {
+        self.stream.deinit();
+        self.leaders.deinit();
+        self.imaginer.deinit();
+        self.made.deinit(gpa);
+    }
+
+    /// How far a joint of `character`'s turns over his slot's frames from `first` on, at most, in radians.
+    fn mostTurned(self: *const LedStream, character: usize, first: usize) f32 {
+        const clip: dance.Clip = self.stream.clips[character];
+        var most: f32 = 0;
+        for (first + 1..clip.frame_count) |frame| {
+            for (clip.pose(first)[7..], clip.pose(frame)[7..]) |held, number| {
+                most = @max(most, @abs(number - held));
+            }
+        }
+        return most;
+    }
+};
+
+test "robot_imaginer: he leads a stream's first characters, asked as he is seen, and motion matching the others" {
+    const gpa: Allocator = testing_allocator;
+    const travels: robot_stream.PlayerSettings = .{ .floor_share = 0, .dance_share = 0, .aimed_share = 0 };
+    var five: LedStream = undefined;
+    try five.init(gpa, travels, 1, null);
+    defer five.deinit(gpa);
+    const stream: *Stream = five.stream;
+    const shape: SlotShape = stream.options.shape;
+    const kept: usize = shape.keptFrames();
+    const width: usize = five.made.stage.coordinateCount();
+    const last_frames: []f32 = try gpa.alloc(f32, LedStream.characters * kept * width);
+    defer gpa.free(last_frames);
+    var last_inputs: [LedStream.characters][16]CharacterInput = undefined;
+    // Reads the way a pose faces, off the slot.
+    var onlooker: Crowd = try five.imaginer.makeCrowd(gpa, &five.made.stage, 1, 1);
+    defer onlooker.deinit();
+    const still: []f32 = try gpa.alloc(f32, five.made.stage.model.dof_count);
+    defer gpa.free(still);
+    @memset(still, 0);
+    var turned_about: usize = 0;
+    var went_on: usize = 0;
+    for (0..16) |_| {
+        for (stream.clips, stream.inputs, 0..) |clip, inputs, character| {
+            const frames: []const f32 = clip.targets[shape.round_frames * width ..];
+            @memcpy(last_frames[character * kept * width ..][0 .. kept * width], frames);
+            @memcpy(last_inputs[character][0..kept], inputs[shape.round_frames..]);
+        }
+        stream.playRound(&.{});
+        for (stream.clips, stream.inputs, stream.rows, 0..) |clip, inputs, rows, character| {
+            const kept_frames: []const f32 = last_frames[character * kept * width ..][0 .. kept * width];
+            try expectEqualSlices(f32, kept_frames, clip.targets[0 .. kept * width]);
+            for (last_inputs[character][0..kept], inputs[0..kept]) |was, is| {
+                try expect(!is.asksAnew(was));
+            }
+            const is_led: bool = character < LedStream.led;
+            const turned_rad: f32 = five.mostTurned(character, kept - 1);
+            try expect(if (is_led) turned_rad < 1.0e-3 else turned_rad > 0.1);
+            if (!is_led) {
+                continue;
+            }
+            // THE WAY HE IS ASKED TO GO is told from the way HE faces: straight on, or back.
+            for (kept..clip.frame_count) |frame| {
+                const input: CharacterInput = inputs[frame];
+                const row: u32 = rows[frame] orelse return error.TestUnexpectedResult;
+                const is_asked_anew: bool = input.asksAnew(inputs[frame - 1]);
+                const speed: f32 = length3(input.velocity);
+                const before: []const f32 = clip.pose(frame - 1);
+                const is_far: bool = hypot(before[0], before[1]) > 35;
+                if (!is_asked_anew or speed == 0 or is_far) {
+                    continue;
+                }
+                try onlooker.putOnBody(0, before, still);
+                const facing: Vec = rotate(onlooker.places[0].local_rotations[0], vec(0, 0, 1));
+                const apart_deg: f32 = degFromRad(acosRad(clamp(dot3(facing, input.velocity) / speed, -1, 1)));
+                // The rows of a pace: straight on, a turn, back, a start, a stop.
+                const kind: u32 = row % 5;
+                const goes_straight: bool = kind == 0;
+                const turns_back: bool = kind == 2;
+                if (goes_straight) {
+                    try expect(apart_deg < 25);
+                    went_on += 1;
+                } else if (turns_back) {
+                    try expect(apart_deg > 105);
+                    turned_about += 1;
+                }
+            }
+        }
+    }
+    report.print("\n  asked to go straight on {d} times, back {d}\n", .{ went_on, turned_about });
+    try expect(went_on >= 2 and turned_about >= 2);
+}
+
+test "robot_imaginer: a band's chunks are drawn in step, and between the beats only his who is asked something new" {
+    // How far into his chunk each stands as a round ends, against what his slot says he was asked: all chunks are drawn
+    // where the slot's frames 9, 27, 45 and 63 are now, and a frame after 63 only for a new wish.
+    const gpa: Allocator = testing_allocator;
+    var five: LedStream = undefined;
+    try five.init(gpa, .{ .floor_share = 0.2, .dance_share = 0.2 }, 1, null);
+    defer five.deinit(gpa);
+    const stream: *Stream = five.stream;
+    const last_beat: usize = 63;
+    var in_step: usize = 0;
+    var asked_since: usize = 0;
+    for (0..24) |_| {
+        stream.playRound(&.{});
+        for (stream.inputs[0..LedStream.led], 0..) |inputs, character| {
+            const last_frame: usize = inputs.len - 1;
+            try expectEqual(@as(usize, 75), last_frame);
+            var drawn_at: usize = last_beat;
+            var now: usize = last_beat + frames_apart;
+            while (now < last_frame) : (now += frames_apart) {
+                if (inputs[now + 1].asksAnew(inputs[drawn_at + 1])) {
+                    drawn_at = now;
+                }
+            }
+            const band: Leaders.Band = five.leaders.bands[character / 2];
+            try expectEqual((last_frame - drawn_at) / frames_apart, band.crowd.played[character % 2]);
+            in_step += @intFromBool(drawn_at == last_beat);
+            asked_since += @intFromBool(drawn_at != last_beat);
+        }
+    }
+    report.print("\n  in step {d} times, asked something new since {d}\n", .{ in_step, asked_since });
+    try expect(in_step > 8 and asked_since > 1);
+}
+
+test "robot_imaginer: he begins again from a body, asked what he had been, and the others go on" {
+    const gpa: Allocator = testing_allocator;
+    var five: LedStream = undefined;
+    try five.init(gpa, .{}, 1, null);
+    defer five.deinit(gpa);
+    const stream: *Stream = five.stream;
+    const stage: *const GenoMotions = &five.made.stage;
+    const model: *const rbt.Model = stage.model;
+    const shape: SlotShape = stream.options.shape;
+    const kept: usize = shape.keptFrames();
+    // The second and the fourth are put on a body: as the fifth will be, a metre aside, moving the way it faces.
+    const velocities: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(velocities);
+    @memset(velocities, 0);
+    const positions: []f32 = try gpa.dupe(f32, stream.clips[4].pose(shape.round_frames + 1));
+    defer gpa.free(positions);
+    positions[0] += 1;
+    var onlooker: Crowd = try five.imaginer.makeCrowd(gpa, stage, 1, 1);
+    defer onlooker.deinit();
+    try onlooker.putOnBody(0, positions, velocities);
+    const facing: Vec = rotate(onlooker.places[0].local_rotations[0], vec(0, 0, 1));
+    // The robot's x and y are the game's x and minus its z.
+    const speed: f32 = 0.6;
+    velocities[0] = speed * facing[0];
+    velocities[1] = -speed * facing[2];
+    var bodies: [LedStream.characters]?BodyState = @splat(null);
+    bodies[1] = .{ .positions = positions, .velocities = velocities };
+    bodies[3] = bodies[1];
+    var asked_before: [LedStream.characters][16]CharacterInput = undefined;
+    const last_frames: []f32 = try gpa.alloc(f32, LedStream.characters * kept * model.coordinate_count);
+    defer gpa.free(last_frames);
+    const kept_numbers: usize = kept * model.coordinate_count;
+    for (stream.clips, stream.inputs, 0..) |clip, inputs, character| {
+        @memcpy(asked_before[character][0..kept], inputs[shape.round_frames..]);
+        const frames: []const f32 = clip.targets[shape.round_frames * model.coordinate_count ..];
+        @memcpy(last_frames[character * kept_numbers ..][0..kept_numbers], frames);
+    }
+    stream.playRound(&bodies);
+    for (stream.clips, stream.inputs, bodies, 0..) |clip, inputs, body, character| {
+        for (asked_before[character][0..kept], inputs[0..kept]) |was, is| {
+            try expect(!is.asksAnew(was));
+        }
+        const were: []const f32 = last_frames[character * kept_numbers ..][0..kept_numbers];
+        if (body == null) {
+            try expectEqualSlices(f32, were, clip.targets[0..kept_numbers]);
+            continue;
+        }
+        try expectEqualSlices(f32, positions, clip.pose(SlotShape.present));
+        for (0..2) |axis| {
+            const earlier: f32 = positions[axis] - velocities[axis] * robot_stream.frame_seconds;
+            try expectApproxEqAbs(earlier, clip.pose(0)[axis], 1.0e-4);
+        }
+        // On from there: no frame of his is where he had been, and the first few are a step from the body.
+        const third: []const f32 = clip.pose(SlotShape.present + 2);
+        try expect(hypot(third[0] - positions[0], third[1] - positions[1]) < 0.1);
+        const is_led: bool = character < LedStream.led;
+        if (is_led) {
+            const turned_rad: f32 = five.mostTurned(character, SlotShape.present);
+            try expect(turned_rad < 1.0e-3);
+            const last: []const f32 = clip.pose(clip.frame_count - 1);
+            const seconds: f32 = _f32(clip.frame_count - 1 - SlotShape.present) * robot_stream.frame_seconds;
+            var worst: f32 = 0;
+            for (0..2) |axis| {
+                worst = @max(worst, @abs(positions[axis] + velocities[axis] * seconds - last[axis]));
+            }
+            report.print("\n  he ends {d:.3} m from where the body went\n", .{worst});
+            try expect(worst < 0.1);
+        }
+    }
+}
+
+test "robot_imaginer: the same led stream on one thread and on three, to the bit" {
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const asks: robot_stream.PlayerSettings = .{ .floor_share = 0.2, .dance_share = 0.2 };
+    var alone: LedStream = undefined;
+    try alone.init(gpa, asks, 1, null);
+    defer alone.deinit(gpa);
+    var together: LedStream = undefined;
+    try together.init(gpa, asks, 3, threaded.io());
+    defer together.deinit(gpa);
+    for (0..3) |round| {
+        for ([_]*Stream{ alone.stream, together.stream }) |stream| {
+            const still: []f32 = try gpa.alloc(f32, alone.made.stage.model.dof_count);
+            defer gpa.free(still);
+            @memset(still, 0);
+            const body: []f32 = try gpa.dupe(f32, stream.clips[round].pose(40));
+            defer gpa.free(body);
+            var bodies: [LedStream.characters]?BodyState = @splat(null);
+            bodies[round] = .{ .positions = body, .velocities = still };
+            stream.playRound(&bodies);
+        }
+        const one: *const Stream = alone.stream;
+        const three: *const Stream = together.stream;
+        for (one.clips, three.clips, one.rows, three.rows) |clip, other, rows, other_rows| {
+            try expectEqualSlices(f32, clip.targets, other.targets);
+            try expectEqualSlices(?u16, rows, other_rows);
+        }
+    }
+}
+
+test "robot_imaginer: what he is doing is read off what he is asked and his hips, and a fall by no way counts nowhere" {
+    try expectEqual(Doing.travelling, doingOf(.move, 0.9));
+    try expectEqual(Doing.getting_up, doingOf(.move, 0.5));
+    try expectEqual(Doing.getting_up, doingOf(.dance, 0.2));
+    try expectEqual(Doing.dancing, doingOf(.dance, 0.9));
+    try expectEqual(Doing.going_down, doingOf(.lie_on_back, 0.9));
+    try expectEqual(Doing.going_down, doingOf(.lie_on_side, 0.5));
+    try expectEqual(Doing.lying, doingOf(.lie_on_front, 0.2));
+    // Stiff on his feet, asked to lie or to dance, he does neither by a take's way.
+    const gpa: Allocator = testing_allocator;
+    var five: LedStream = undefined;
+    try five.init(gpa, .{ .floor_share = 0.5, .dance_share = 0.4 }, 1, null);
+    defer five.deinit(gpa);
+    const stream: *Stream = five.stream;
+    var by_no_way: usize = 0;
+    var by_one: usize = 0;
+    for (0..6) |_| {
+        stream.playRound(&.{});
+        for (stream.rows, stream.inputs, 0..) |rows, inputs, character| {
+            const frame: usize = 40;
+            const is_led: bool = character < LedStream.led;
+            const is_a_travel: bool = inputs[frame].action == .move;
+            try expectEqual(is_led and !is_a_travel, rows[frame] == null);
+            var falls_before: f32 = 0;
+            for (stream.book.falls) |falls| {
+                falls_before += falls;
+            }
+            stream.players[character].again = null;
+            stream.countFall(character, frame);
+            var falls_after: f32 = 0;
+            for (stream.book.falls) |falls| {
+                falls_after += falls;
+            }
+            const counted: f32 = if (rows[frame] == null) 0 else 1;
+            try expectApproxEqAbs(counted, falls_after - falls_before, 1.0e-3);
+            by_no_way += @intFromBool(rows[frame] == null);
+            by_one += @intFromBool(rows[frame] != null);
+        }
+    }
+    report.print("\n  {d} falls by no way, {d} by one\n", .{ by_no_way, by_one });
+    try expect(by_no_way > 3 and by_one > 3);
 }

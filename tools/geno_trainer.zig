@@ -173,6 +173,7 @@ const dynaflow_trainer = z.robot_dynaflow_trainer;
 const robot_stream = z.robot_stream;
 const robot_course = z.robot_course;
 const Imaginer = z.robot_imaginer.Imaginer;
+const Leaders = z.robot_imaginer.Leaders;
 const WatchedCourse = robot_course.WatchedCourse;
 const CharacterInput = z.character_input.CharacterInput;
 const DynaFlowRun = dynaflow_trainer.Run(zn_mlp);
@@ -2766,8 +2767,9 @@ const RunStream = struct {
     gpa: Allocator,
     recipe: robot_stream.Recipe,
     stage: robot_stream.GenoMotions,
-    /// The recipe's, where it names one.
+    /// The recipe's, where it names one; and those of the stream's characters it leads, where it leads any.
     imaginer: ?Imaginer,
+    leaders: ?Leaders = null,
     stream: *robot_stream.Stream,
     /// The slots: the stream's own clips, each with a label.
     slots: FlowClips,
@@ -2845,6 +2847,17 @@ const RunStream = struct {
         var player: robot_stream.PlayerSettings = recipe.player;
         player.chunk_frames = settings.dynaflow.chunk_decisions * decide_every;
         player.long_stand_share = 0;
+        const led_count: usize = @round(recipe.imagined_share * _f32(settings.characters));
+        if (led_count > 0) {
+            // A band a thread: every row of a chunk's draw shares the reading of the network.
+            run_stream.leaders = try Leaders.init(gpa, &run_stream.stage, &run_stream.imaginer.?, .{
+                .characters = led_count,
+                .band_characters = (led_count + thread_count - 1) / thread_count,
+            });
+        }
+        errdefer if (run_stream.leaders) |*leaders| {
+            leaders.deinit();
+        };
         const stream: *robot_stream.Stream = try .init(gpa, &run_stream.stage, .{
             .characters = settings.characters,
             .shape = .{
@@ -2854,6 +2867,7 @@ const RunStream = struct {
             .player = player,
             .body_starts = recipe.body_starts,
             .answers_followers = recipe.answers_followers,
+            .other_leader = if (run_stream.leaders) |*leaders| leaders.asOtherLeader() else null,
             .threads = thread_count,
             .io = io,
         });
@@ -2883,14 +2897,15 @@ const RunStream = struct {
             sampled_seconds += _f32(clip.frame_count) * clip.frame_time;
         }
         say(io, "geno_trainer: the stream - {d} takes on Geno, {d} frames searched, {d} ways down, {d} ways up, {d} " ++
-            "pieces of the dance; {d} characters, a slot of {d} frames each; {d:.1} minutes of it played to measure " ++
-            "on; in {d:.1} s", .{
+            "pieces of the dance; {d} characters, {d} of them led by the imaginer, a slot of {d} frames each; " ++
+            "{d:.1} minutes of it played to measure on; in {d:.1} s", .{
             files.len,
             motions.database.searchTable(0).frames.len,
             motions.ways_down.items.len,
             motions.ways_up.items.len,
             motions.dance_piece_count,
             stream.clips.len,
+            stream.otherLedCount(),
             stream.options.shape.frameCount(),
             sampled_seconds / 60,
             (wgpu.nowMs() - started_ms) / 1000,
@@ -2933,6 +2948,9 @@ const RunStream = struct {
         deinitClips(gpa, run_stream.sample);
         gpa.free(run_stream.slots.labels);
         run_stream.stream.deinit();
+        if (run_stream.leaders) |*leaders| {
+            leaders.deinit();
+        }
         if (run_stream.imaginer) |*imaginer| {
             imaginer.deinit();
         }
@@ -2975,11 +2993,13 @@ const RunStream = struct {
         run_stream.stream.writeFalls(&falls) catch {};
         const turns: f32 = _f32(@max(counts.turns, 1));
         say(io, "geno_trainer: the stream, a round - {d:.0} characters' motions begun again on their bodies, {d:.0} " ++
-            "more where they had strayed, {d:.1} episodes begun on a fallen body, {d:.0} references lost; {s}", .{
+            "more where they had strayed, {d:.1} episodes begun on a fallen body, {d:.0} references lost, {d:.0} of " ++
+            "them the imaginer's; {s}", .{
             _f32(counts.answered) / turns,
             _f32(counts.answered_midway) / turns,
             _f32(counts.begun_on_bodies) / turns,
             _f32(counts.lost) / turns,
+            _f32(counts.lost_by_other) / turns,
             falls.buffered(),
         });
     }

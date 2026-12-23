@@ -251,7 +251,7 @@ const Band = struct {
     crowd: Crowd,
     room: Imaginer.Room,
     /// [character]: what each is asked now.
-    asked: [most_characters]CharacterInput = @splat(.{}),
+    asked: [most_characters]?CharacterInput = @splat(null),
 
     const most_characters: usize = 8;
 
@@ -1276,7 +1276,7 @@ const Leader = struct {
                 // Two frames at a time: a minute holds a whole number of them after its present.
                 while (leader.played_to < wanted) {
                     const from: usize = leader.played_to;
-                    imagined.imaginer.goOn(&imagined.room, &imagined.crowd, inputs[from + 1 ..][0..1]);
+                    imagined.imaginer.goOn(&imagined.room, &imagined.crowd, &.{inputs[from + 1]});
                     const halfway: []f32 = leader.poseAt(from + 1);
                     imagined.crowd.playTwoFrames(0, leader.poseAt(from), halfway, leader.poseAt(from + 2));
                     leader.played_to = from + 2;
@@ -1303,10 +1303,8 @@ const Leader = struct {
                 matched.mover.answerBody(leader.stage, room, positions, velocities, input, before, on_the_body);
             },
             .imagined => |*imagined| {
-                @memcpy(on_the_body, positions);
-                @memcpy(before, positions);
-                rbt.integratePos(leader.stage.model, before, velocities, -frame_seconds);
-                try imagined.crowd.putOnBody(0, positions, velocities);
+                const body: track.BodyState = .{ .positions = positions, .velocities = velocities };
+                try imagined.crowd.answerBody(0, body, before, on_the_body);
             },
         }
         leader.played_to = now;

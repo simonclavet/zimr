@@ -13,7 +13,7 @@
 //! policy has already been shown, become its first ones, and the rest are played anew - or, for a character who is
 //! told what a game tells and no more, the mover starts again from his simulated body, so that what he is asked to
 //! follow is always what motion matching would do from where he really is (D32). Nothing in a slot changes while a
-//! round runs.
+//! round runs. Its first characters may have ANOTHER LEADER (`OtherLeader`): the imaginer they are to follow at play.
 //!
 //! COORDINATES: the robot's, z up, metres, Geno's joints in the model's own order; the mover's are y up inside.
 
@@ -65,7 +65,7 @@ const pi = zm.pi;
 const tau = zm.tau;
 
 const CharacterInput = character_input.CharacterInput;
-const BodyState = track.BodyState;
+pub const BodyState = track.BodyState;
 const Doing = matched_character.Doing;
 const MatchedCharacter = matched_character.MatchedCharacter;
 const Motions = matched_character.Motions;
@@ -422,6 +422,15 @@ pub const default_settings: matched_character.Settings = .{};
 /// threw him up 25 cm.
 const most_carried_turning: f32 = 10;
 
+/// A CHARACTER AS WHOEVER ASKS HIM SEES HIM: the way he faces along the ground and where he is on it, in his own world,
+/// y up; what he is doing; and by which of the takes' ways, if by one.
+pub const Seen = struct {
+    forward: Vec,
+    place: Vec,
+    doing: Doing,
+    way: ?u32 = null,
+};
+
 /// THE CHARACTER ON GENO: motion matching's frames, each copied onto Geno's joints and lifted onto the floor.
 pub const Mover = struct {
     matched: MatchedCharacter,
@@ -559,6 +568,16 @@ pub const Mover = struct {
                 one.* *= share;
             }
         }
+    }
+
+    /// Him, as whoever asks him sees him.
+    fn seen(mover: *const Mover, stage: *const GenoMotions) Seen {
+        return .{
+            .forward = mover.matched.forward(&stage.motions),
+            .place = mover.matched.controller.anchor_position,
+            .doing = mover.matched.doing,
+            .way = mover.matched.way,
+        };
     }
 
     /// His root in the robot's world, as his newest frame before its lift.
@@ -952,7 +971,7 @@ pub const Player = struct {
     }
 
     /// WHAT HE ASKS FROM HERE, at a frame where a chunk of the policy's may begin: the errand he has goes on, or
-    /// another is drawn. `mover` is as his last frame left him.
+    /// another is drawn. `seen` is him as his last frame left him.
     ///
     /// To lie or to dance he asks for no way to face, as whoever plays does. Until Dec 23 he asked for the way the
     /// motion faced, anew every chunk: a wish that never held still, and that told the policy how far its body had
@@ -962,10 +981,10 @@ pub const Player = struct {
         stage: *const GenoMotions,
         settings: PlayerSettings,
         book: RowBook,
-        mover: *const Mover,
+        seen: Seen,
     ) void {
         if (player.isDone()) {
-            player.drawErrand(stage, settings, book, mover);
+            player.drawErrand(stage, settings, book, seen);
         }
         player.input = switch (player.errand) {
             .travel => |travel| .{
@@ -1004,14 +1023,14 @@ pub const Player = struct {
         player.frames_since += 1;
     }
 
-    /// Which row the frame just played belongs to: what he was doing, by which way, or the travel that was asked.
-    fn rowOf(player: *const Player, rows: Rows, mover: *const Mover) u32 {
-        const way: u32 = mover.matched.way;
-        return switch (mover.matched.doing) {
+    /// Which row the frame just played belongs to: what he was doing, by which way, or the travel that was asked. None
+    /// where he lay, got up or danced by no way of the takes'.
+    fn rowOf(player: *const Player, rows: Rows, seen: Seen) ?u32 {
+        return switch (seen.doing) {
             .travelling => player.row,
-            .going_down, .lying => Rows.ofWayDown(way),
-            .getting_up => rows.ofWayUp(way),
-            .dancing => rows.ofDancePiece(way),
+            .going_down, .lying => if (seen.way) |way| Rows.ofWayDown(way) else null,
+            .getting_up => if (seen.way) |way| rows.ofWayUp(way) else null,
+            .dancing => if (seen.way) |way| rows.ofDancePiece(way) else null,
         };
     }
 
@@ -1020,7 +1039,7 @@ pub const Player = struct {
         stage: *const GenoMotions,
         settings: PlayerSettings,
         book: RowBook,
-        mover: *const Mover,
+        seen: Seen,
     ) void {
         const lay: bool = player.errand == .lie;
         player.errand_number +%= 1;
@@ -1029,11 +1048,11 @@ pub const Player = struct {
         const again: ?u32 = player.again;
         player.again = null;
         if (lay) {
-            player.riseErrand(stage, settings, mover);
+            player.riseErrand(settings, seen);
             return;
         }
         if (again) |row| {
-            player.errandOfRow(stage, settings, book, mover, row);
+            player.errandOfRow(stage, settings, book, seen, row);
             return;
         }
         const kind: f32 = player.uniform(settings, .kind);
@@ -1047,7 +1066,7 @@ pub const Player = struct {
             rows.ofDancePiece(book.drawn(3, row_draw))
         else
             book.drawn(0, row_draw);
-        player.errandOfRow(stage, settings, book, mover, row);
+        player.errandOfRow(stage, settings, book, seen, row);
     }
 
     /// The errand that asks for row `row`. A way up cannot be asked for by itself: he is asked to lie on its side.
@@ -1056,15 +1075,15 @@ pub const Player = struct {
         stage: *const GenoMotions,
         settings: PlayerSettings,
         book: RowBook,
-        mover: *const Mover,
+        seen: Seen,
         row: u32,
     ) void {
         const groups: [4][2]usize = book.rows.groups();
         const motions: *const Motions = &stage.motions;
         if (row < groups[0][1]) {
-            player.travelErrand(stage, settings, mover, row);
+            player.travelErrand(settings, seen, row);
         } else if (row < groups[1][1]) {
-            player.lieErrand(stage, settings, mover, row - _u32(groups[1][0]));
+            player.lieErrand(stage, settings, seen, row - _u32(groups[1][0]));
         } else if (row < groups[2][1]) {
             const side: matched_character.Side = motions.ways_up.items[row - groups[2][0]].side;
             const way_down: ?usize = for (motions.ways_down.items, 0..) |way, index| {
@@ -1073,7 +1092,7 @@ pub const Player = struct {
                 }
             } else null;
             const way: usize = way_down orelse book.drawn(1, player.uniform(settings, .row));
-            player.lieErrand(stage, settings, mover, _u32(way));
+            player.lieErrand(stage, settings, seen, _u32(way));
         } else {
             player.row = row;
             const seconds: f32 = player.between(settings, .length, .{ 5, 15 });
@@ -1084,9 +1103,8 @@ pub const Player = struct {
     /// TRAVEL ROW `row`: its pace and its kind, the way turned from where he faces now.
     fn travelErrand(
         player: *Player,
-        stage: *const GenoMotions,
         settings: PlayerSettings,
-        mover: *const Mover,
+        seen: Seen,
         row: u32,
     ) void {
         const pace: usize = row / travel_kind_count;
@@ -1100,8 +1118,8 @@ pub const Player = struct {
             .start => player.between(settings, .turn, .{ 0, 120 }),
         };
         const turn_rad: f32 = radFromDeg(if (turns_left) turned_degrees else -turned_degrees);
-        const forward: Vec = mover.matched.forward(&stage.motions);
-        const place: Vec = mover.matched.controller.anchor_position;
+        const forward: Vec = seen.forward;
+        const place: Vec = seen.place;
         const from_the_middle: Vec = vec(place[0], 0, place[2]);
         const distance: f32 = length3(from_the_middle);
         const is_far: bool = distance > settings.field_radius;
@@ -1138,11 +1156,11 @@ pub const Player = struct {
         player: *Player,
         stage: *const GenoMotions,
         settings: PlayerSettings,
-        mover: *const Mover,
+        seen: Seen,
         way: u32,
     ) void {
         const way_down: matched_character.WayDown = stage.motions.ways_down.items[way];
-        const forward: Vec = mover.matched.forward(&stage.motions);
+        const forward: Vec = seen.forward;
         const seconds: f32 = player.between(settings, .length, .{ 1, 5 });
         player.row = Rows.ofWayDown(way);
         player.errand = .{ .lie = .{
@@ -1154,16 +1172,11 @@ pub const Player = struct {
     }
 
     /// AFTER A LIE: up, half the time to stand, half the time off at once at a jog or a run. Its row is a start's.
-    fn riseErrand(
-        player: *Player,
-        stage: *const GenoMotions,
-        settings: PlayerSettings,
-        mover: *const Mover,
-    ) void {
+    fn riseErrand(player: *Player, settings: PlayerSettings, seen: Seen) void {
         const runs: bool = player.uniform(settings, .kind) < 0.5;
         const speed: f32 = if (runs) player.between(settings, .speed, .{ 1.5, 3.5 }) else 0;
         const turn_degrees: f32 = player.between(settings, .turn, .{ -60, 60 });
-        const forward: Vec = mover.matched.forward(&stage.motions);
+        const forward: Vec = seen.forward;
         const seconds: f32 = player.between(settings, .length, .{ 0.5, 2 });
         const pace: u32 = if (speed < paces[1][1]) 1 else 2;
         const frames: u32 = settings.wholeChunks(seconds);
@@ -1225,10 +1238,10 @@ pub const Stream = struct {
     players: []Player,
     /// One a thread.
     rooms: []Room,
-    /// A slot a character: its frames as a clip, what was asked at each, and the row each belongs to.
+    /// A slot a character: its frames as a clip, what was asked at each, and the row each belongs to, if to one.
     clips: []dance.Clip,
     inputs: [][]CharacterInput,
-    rows: [][]u16,
+    rows: [][]?u16,
     book: RowBook,
     /// How many rounds have been played.
     round_number: u32 = 0,
@@ -1259,7 +1272,24 @@ pub const Stream = struct {
         answered: u32 = 0,
         answered_midway: u32 = 0,
         begun_on_bodies: u32 = 0,
+        /// References lost; and how many of them another leader's (`OtherLeader`).
         lost: u32 = 0,
+        lost_by_other: u32 = 0,
+    };
+
+    /// WHO PLAYS SOME OF A STREAM's SLOTS IN MOTION MATCHING'S PLACE: those of its first `characters`. He is
+    /// `robot_imaginer.Leaders`, whose file reads this one: this one cannot name him. At every round `playFn` writes
+    /// their slots, as `playSlot` does the others' - on from each one's last frames (`keepLastFrames`), or, where
+    /// `bodies` holds one for him, from his body - asks their players (`askedAt`) and counts what is played
+    /// (`countFrame`).
+    pub const OtherLeader = struct {
+        characters: usize,
+        context: *anyopaque,
+        playFn: *const fn (
+            context: *anyopaque,
+            stream: *Stream,
+            bodies: []const ?BodyState,
+        ) void,
     };
 
     pub const Options = struct {
@@ -1268,6 +1298,8 @@ pub const Stream = struct {
         player: PlayerSettings = .{},
         body_starts: BodyStarts = .{},
         answers_followers: bool = false,
+        /// Who leads its first characters, if not motion matching; his for as long as the stream lives.
+        other_leader: ?OtherLeader = null,
         character: matched_character.Settings = default_settings,
         /// How many threads step the movers, and on what: without an `Io`, the caller's own.
         threads: usize = 1,
@@ -1291,7 +1323,7 @@ pub const Stream = struct {
             .rooms = try gpa.alloc(Room, @max(options.threads, 1)),
             .clips = try gpa.alloc(dance.Clip, count),
             .inputs = try gpa.alloc([]CharacterInput, count),
-            .rows = try gpa.alloc([]u16, count),
+            .rows = try gpa.alloc([]?u16, count),
             .book = try RowBook.init(gpa, .of(&stage.motions)),
             .bodies = try gpa.alloc(?BodyState, count),
             .was_told_nothing = try gpa.alloc(bool, count),
@@ -1307,7 +1339,7 @@ pub const Stream = struct {
             stream.players[character] = .{ .world = @intCast(character) };
             stream.clips[character] = try emptyClip(gpa, frame_count, coordinate_count);
             stream.inputs[character] = try gpa.alloc(CharacterInput, frame_count);
-            stream.rows[character] = try gpa.alloc(u16, frame_count);
+            stream.rows[character] = try gpa.alloc(?u16, frame_count);
             stream.setGoing(character);
         }
         for (0..warm_up_rounds) |_| {
@@ -1368,6 +1400,11 @@ pub const Stream = struct {
         }
     }
 
+    /// How many of its characters, its first, motion matching does not lead.
+    pub fn otherLedCount(stream: *const Stream) usize {
+        return if (stream.options.other_leader) |leader| leader.characters else 0;
+    }
+
     /// The clips, as a fleet takes them: one pointer a slot, in the characters' order.
     pub fn clipPointers(stream: *const Stream, gpa: Allocator) Allocator.Error![]*const dance.Clip {
         const pointers: []*const dance.Clip = try gpa.alloc(*const dance.Clip, stream.clips.len);
@@ -1393,7 +1430,11 @@ pub const Stream = struct {
         bodies: []const ?BodyState,
         moments: []const u32,
     ) void {
-        var queue: track.CharacterQueue = .{ .count = stream.clips.len };
+        if (stream.options.other_leader) |leader| {
+            assertf(moments.len == 0, @src(), "another leader answers nobody in the middle of a round", .{});
+            leader.playFn(leader.context, stream, bodies);
+        }
+        var queue: track.CharacterQueue = .{ .count = stream.clips.len - stream.otherLedCount() };
         const io: Io = stream.options.io orelse {
             stream.playFromQueue(&queue, &stream.rooms[0], bodies, moments);
             return;
@@ -1414,8 +1455,9 @@ pub const Stream = struct {
         bodies: []const ?BodyState,
         moments: []const u32,
     ) void {
+        const first: usize = stream.otherLedCount();
         while (queue.take()) |taken| {
-            for (taken.first..taken.end) |character| {
+            for (first + taken.first..first + taken.end) |character| {
                 const body: ?BodyState = if (bodies.len > 0) bodies[character] else null;
                 if (moments.len == 0) {
                     stream.playSlot(room, character, body);
@@ -1430,14 +1472,7 @@ pub const Stream = struct {
     fn playSlot(stream: *Stream, room: *Room, character: usize, body: ?BodyState) void {
         const shape: SlotShape = stream.options.shape;
         const kept: usize = shape.keptFrames();
-        const round_frames: usize = shape.round_frames;
-        const clip: *dance.Clip = &stream.clips[character];
-        const width: usize = clip.nq;
-        @memmove(clip.targets[0 .. kept * width], clip.targets[round_frames * width ..][0 .. kept * width]);
-        const inputs: []CharacterInput = stream.inputs[character];
-        @memmove(inputs[0..kept], inputs[round_frames..][0..kept]);
-        const rows: []u16 = stream.rows[character];
-        @memmove(rows[0..kept], rows[round_frames..][0..kept]);
+        stream.keepLastFrames(character);
         if (body) |state| {
             stream.playFromBody(room, character, SlotShape.present, state, kept);
             return;
@@ -1445,6 +1480,20 @@ pub const Stream = struct {
         for (kept..shape.frameCount()) |frame| {
             stream.playFrame(room, character, frame, kept);
         }
+    }
+
+    /// CHARACTER `character`'s LAST FRAMES MADE THE FIRST OF HIS NEXT ROUND: the poses, what was asked, the rows.
+    pub fn keepLastFrames(stream: *Stream, character: usize) void {
+        const shape: SlotShape = stream.options.shape;
+        const kept: usize = shape.keptFrames();
+        const round_frames: usize = shape.round_frames;
+        const clip: *dance.Clip = &stream.clips[character];
+        const width: usize = clip.nq;
+        @memmove(clip.targets[0 .. kept * width], clip.targets[round_frames * width ..][0 .. kept * width]);
+        const inputs: []CharacterInput = stream.inputs[character];
+        @memmove(inputs[0..kept], inputs[round_frames..][0..kept]);
+        const rows: []?u16 = stream.rows[character];
+        @memmove(rows[0..kept], rows[round_frames..][0..kept]);
     }
 
     /// A SLOT PLAYED ON FROM A BODY, to its end: at frame `now` of the slot he is where `body` is, at the frame before
@@ -1485,31 +1534,60 @@ pub const Stream = struct {
         frame: usize,
         asked_frames: usize,
     ) void {
-        const settings: PlayerSettings = stream.options.player;
         const stage: *const GenoMotions = stream.stage;
         const mover: *Mover = &stream.movers[character];
-        const player: *Player = &stream.players[character];
-        const is_new: bool = frame >= asked_frames;
-        const is_first_asked: usize = SlotShape.present + 1;
-        const may_change: bool = frame % settings.chunk_frames == is_first_asked % settings.chunk_frames;
-        if (is_new and may_change) {
-            player.think(stage, settings, stream.book, mover);
-        }
-        const input: *CharacterInput = &stream.inputs[character][frame];
-        if (is_new) {
-            input.* = player.input;
-        }
+        const input: CharacterInput = stream.askedAt(character, frame, asked_frames, mover.seen(stage));
+        const taste: Taste = stream.players[character].taste(stream.options.player, stream.book);
         const clip: *dance.Clip = &stream.clips[character];
         const pose: []f32 = clip.targets[frame * clip.nq ..][0..clip.nq];
-        mover.step(stage, room, input.*, player.taste(settings, stream.book), pose);
+        mover.step(stage, room, input, taste, pose);
+        stream.countFrame(character, frame, asked_frames, mover.seen(stage));
+    }
+
+    /// WHAT CHARACTER `character` IS ASKED AT FRAME `frame` OF HIS SLOT, about to be played, `seen` as the frame before
+    /// left him: what his player asks, who changes his mind only where a chunk of the policy's may begin - or, among
+    /// the slot's first `asked_frames`, what he had asked already.
+    pub fn askedAt(
+        stream: *Stream,
+        character: usize,
+        frame: usize,
+        asked_frames: usize,
+        seen: Seen,
+    ) CharacterInput {
+        const settings: PlayerSettings = stream.options.player;
+        const player: *Player = &stream.players[character];
+        const input: *CharacterInput = &stream.inputs[character][frame];
+        const is_new: bool = frame >= asked_frames;
         if (is_new) {
-            player.count(mover.matched.doing);
+            const is_first_asked: usize = SlotShape.present + 1;
+            const may_change: bool = frame % settings.chunk_frames == is_first_asked % settings.chunk_frames;
+            if (may_change) {
+                player.think(stream.stage, settings, stream.book, seen);
+            }
+            input.* = player.input;
+        }
+        return input.*;
+    }
+
+    /// THAT FRAME PLAYED, `seen` in it: counted by his player, if it is new, and given its row.
+    pub fn countFrame(
+        stream: *Stream,
+        character: usize,
+        frame: usize,
+        asked_frames: usize,
+        seen: Seen,
+    ) void {
+        const player: *Player = &stream.players[character];
+        const is_new: bool = frame >= asked_frames;
+        if (is_new) {
+            player.count(seen.doing);
         }
         // A travel asked before keeps the row it was asked as: the player may be on another errand by now.
-        const row: *u16 = &stream.rows[character][frame];
-        const keeps_its_row: bool = !is_new and mover.matched.doing == .travelling and row.* < Rows.travels;
+        const row: *?u16 = &stream.rows[character][frame];
+        const was_a_travel: bool = if (row.*) |known| known < Rows.travels else false;
+        const keeps_its_row: bool = !is_new and seen.doing == .travelling and was_a_travel;
         if (!keeps_its_row) {
-            row.* = @intCast(player.rowOf(stream.book.rows, mover));
+            row.* = if (player.rowOf(stream.book.rows, seen)) |its| @intCast(its) else null;
         }
     }
 
@@ -1518,7 +1596,9 @@ pub const Stream = struct {
         const shape: SlotShape = stream.options.shape;
         for (stream.rows) |rows| {
             for (rows[SlotShape.present..][0..shape.round_frames]) |row| {
-                stream.book.seconds[row] += frame_seconds;
+                if (row) |known| {
+                    stream.book.seconds[known] += frame_seconds;
+                }
             }
         }
         stream.book.fold();
@@ -1560,6 +1640,7 @@ pub const Stream = struct {
         const losses: []const track.SlotLoss = fleet.slotLosses();
         for (losses) |loss| {
             stream.countFall(loss.character, loss.frame);
+            stream.turned.lost_by_other += @intFromBool(loss.character < stream.otherLedCount());
         }
         stream.turned.turns += 1;
         stream.turned.lost += _u32(losses.len);
@@ -1768,10 +1849,11 @@ pub const Stream = struct {
         }
     }
 
-    /// CHARACTER `character` FELL at frame `frame` of his slot, in the round just run: counted in the frame's row,
-    /// which his player may ask for again next.
+    /// CHARACTER `character` FELL at frame `frame` of his slot, in the round just run: counted in the frame's row, if
+    /// it has one, which his player may ask for again next.
     pub fn countFall(stream: *Stream, character: usize, frame: usize) void {
-        const row: u16 = stream.rows[character][@min(frame, stream.rows[character].len - 1)];
+        const rows: []const ?u16 = stream.rows[character];
+        const row: u16 = rows[@min(frame, rows.len - 1)] orelse return;
         stream.book.falls[row] += 1;
         const player: *Player = &stream.players[character];
         const settings: PlayerSettings = stream.options.player;
@@ -1807,6 +1889,8 @@ pub const Recipe = struct {
     /// The file of an imaginer (`robot_imaginer.Imaginer`), told from the run's folder: the policy is judged behind it
     /// too. Empty: none.
     imaginer: []const u8 = "",
+    /// Of the characters, how many it leads in training, in motion matching's place (`robot_imaginer.Leaders`).
+    imagined_share: f32 = 0,
 
     pub fn isOn(recipe: Recipe) bool {
         return recipe.folder.len > 0;
@@ -1828,12 +1912,16 @@ pub const Recipe = struct {
             starts.share,
             starts.left_share,
             starts.most_at_once,
+            recipe.imagined_share,
         };
         for (shares) |share| {
             if (!(share >= 0 and share <= 1)) {
                 return "task.stream: player's aimed_share, again_share and long_stand_share, body_starts' share, " ++
-                    "left_share and most_at_once, from 0 to 1";
+                    "left_share and most_at_once, and imagined_share, from 0 to 1";
             }
+        }
+        if (recipe.imagined_share > 0 and recipe.imaginer.len == 0) {
+            return "task.stream.imagined_share: with an imaginer (task.stream.imaginer), who leads them";
         }
         if (!(player.field_radius > 0)) {
             return "task.stream.player.field_radius: in metres, over 0";
@@ -2049,6 +2137,30 @@ test "robot_stream: a slot answered from a body begins on it, as it moves, and w
     }
     // The other goes on as if nothing had been.
     try expectEqualSlices(f32, others_kept, stream.clips[1].targets[0..others_kept.len]);
+
+    // A TRAVEL ASKED BEFORE KEEPS ITS ROW, though his player is on another errand by now: round after round, begun
+    // again from where he is about to be anyway.
+    var changes: usize = 0;
+    for (0..40) |_| {
+        const about_to_be: []const f32 = stream.clips[0].pose(shape.round_frames + SlotShape.present);
+        @memcpy(positions, about_to_be);
+        @memset(velocities, 0);
+        var rows_before: [16]?u16 = undefined;
+        @memcpy(rows_before[0..kept], stream.rows[0][shape.round_frames..]);
+        stream.playRound(&bodies);
+        const first: ?u16 = rows_before[SlotShape.present + 1];
+        const last: ?u16 = rows_before[kept - 1];
+        var all_travels: bool = true;
+        for (rows_before[0..kept], stream.rows[0][0..kept]) |was, is| {
+            all_travels = all_travels and was.? < Rows.travels and is.? < Rows.travels;
+        }
+        if (all_travels) {
+            try expectEqualSlices(?u16, rows_before[0..kept], stream.rows[0][0..kept]);
+            changes += @intFromBool(first.? != last.?);
+        }
+    }
+    report.print("  on another errand by the slot's end {d} times\n", .{changes});
+    try expect(changes > 0);
 }
 
 test "robot_stream: put on a body that stands in the floor, he is raised out of it little by little" {
@@ -2306,7 +2418,7 @@ test "robot_stream: the same stream on one thread and on four, to the bit" {
         }
         for (alone.clips, together.clips, alone.rows, together.rows) |clip, other, rows, other_rows| {
             try expectEqualSlices(f32, clip.targets, other.targets);
-            try expectEqualSlices(u16, rows, other_rows);
+            try expectEqualSlices(?u16, rows, other_rows);
         }
         try expectEqualSlices(f32, alone.book.weights, together.book.weights);
     }
@@ -2331,9 +2443,9 @@ test "robot_stream: of the stands he asks for a share are long, and nothing else
             for (&travels, &rows, all_settings) |*travel, *asked_row, settings| {
                 var player: Player = .{ .world = @intCast(world), .errand_number = @intCast(row) };
                 if (row < Rows.travels) {
-                    player.travelErrand(stage, settings, &mover, @intCast(row));
+                    player.travelErrand(settings, mover.seen(stage), @intCast(row));
                 } else {
-                    player.riseErrand(stage, settings, &mover);
+                    player.riseErrand(settings, mover.seen(stage));
                 }
                 travel.* = player.errand.travel;
                 asked_row.* = player.row;
@@ -2581,9 +2693,10 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
     // is counted, in all, and the clocks are back on the present. NEXT ROUND they are told everything again. The first
     // has strayed 45 cm from his slot's motion - not lost, half a metre off - and the last has turned 50 degrees from
     // it: they begin on their bodies once more. The second, who walked a metre meanwhile, is a hand's breadth from
-    // his: it goes on. IN THE THIRD ROUND the third is pushed, and his reference slides with him: it is no longer
-    // where his slot was written, and he too begins on his body. IN THE FOURTH, told everything, they stray as they
-    // did, the third by a hand's breadth, and followers are answered: the same two begin on their bodies.
+    // his: it goes on. The third's goes on too, as far off as the first: he followed it, and no follower is answered.
+    // IN THE THIRD ROUND the third is pushed, and his reference slides with him: it is no longer where his slot was
+    // written, and he too begins on his body. IN THE FOURTH, told everything, they stray as they did, the third by a
+    // hand's breadth, and followers are answered: the first and the last begin on their bodies.
     // THEN EVERY EPISODE THAT HAS JUST BEGUN is begun again on a body fallen limp - here the get-up take's lying frame:
     // he lies where he stood, and his slot is a way up from there, whose first frames keep him down.
     const gpa: Allocator = testing_allocator;
@@ -2623,13 +2736,13 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
     const ahead: []f32 = try gpa.alloc(f32, characters * width);
     defer gpa.free(ahead);
     var told_nothing = [characters]bool{ true, true, false, true };
-    // Where the three are put as their round alone ends: so far aside of their slots' motion, and turned so far.
-    const Strayed = struct { character: usize, metres: f32, turned_rad: f32 };
-    const strayed_ones = [_]Strayed{
-        .{ .character = 0, .metres = 0.45, .turned_rad = 0 },
-        .{ .character = 1, .metres = 0.1, .turned_rad = 0.2 },
-        .{ .character = 3, .metres = 0.1, .turned_rad = 50.0 * pi / 180.0 },
-        .{ .character = 2, .metres = 0.1, .turned_rad = 0 },
+    // Where they are put as the lone round and the fourth end: so far aside of their slots' motion, turned so far.
+    const Strayed = struct { metres: f32, turned_rad: f32 = 0 };
+    var strayed_ones = [characters]Strayed{
+        .{ .metres = 0.45 },
+        .{ .metres = 0.1, .turned_rad = 0.2 },
+        .{ .metres = 0.45 },
+        .{ .metres = 0.1, .turned_rad = 50.0 * pi / 180.0 },
     };
     const turn: []f32 = try gpa.alloc(f32, model.dof_count);
     defer gpa.free(turn);
@@ -2647,15 +2760,14 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
         }
         const strays: bool = round == 1 or round == 3;
         if (strays) {
-            // In the lone round the third lies wherever he fell: told everything, he is not answered.
-            const those_placed: []const Strayed = if (round == 1) strayed_ones[0..3] else &strayed_ones;
-            for (those_placed) |strayed| {
-                const body: []f32 = fleet.data[strayed.character].joint_positions;
-                @memcpy(body, stream.clips[strayed.character].pose(present + shape.round_frames));
+            for (strayed_ones, stream.clips, fleet.data) |strayed, clip, *data| {
+                const body: []f32 = data.joint_positions;
+                @memcpy(body, clip.pose(present + shape.round_frames));
                 body[0] += strayed.metres;
                 turn[5] = strayed.turned_rad;
                 rbt.integratePos(model, body, turn, 1);
             }
+            strayed_ones[2].metres = 0.1;
         }
         try expectEqual(present + shape.round_frames, fleet.frame[0]);
         losses += fleet.slotLosses().len;
