@@ -48,7 +48,7 @@ const aux_cli: cli.Config(AuxArgs) = .{
 /// with one: say which, print the generated usage, exit 1 - the parser's own convention for a bad command line.
 fn usageError(io: Io, message: []const u8) noreturn {
     var buf: [1024]u8 = undefined;
-    var stderr: Io.File.Writer = Io.File.stderr().writer(io, &buf);
+    var stderr: Io.File.Writer = Io.File.stderr().writerStreaming(io, &buf);
     // A report that cannot be written has nowhere left to go: exit 1 either way - it IS a bad command line.
     stderr.interface.print("buildaux: {s}\n\n", .{message}) catch std.process.exit(1);
     cli.printUsage(&stderr.interface, AuxArgs, aux_cli, "buildaux") catch std.process.exit(1);
@@ -102,7 +102,7 @@ fn die(
     args: anytype,
 ) noreturn {
     var buf: [1024]u8 = undefined;
-    var w: Io.File.Writer = Io.File.stderr().writer(io, &buf);
+    var w: Io.File.Writer = Io.File.stderr().writerStreaming(io, &buf);
     w.interface.print(fmt, args) catch {}; // lint:off catch-suppression: stderr write, best-effort
     w.interface.flush() catch {}; // lint:off catch-suppression: stderr flush, best-effort
     std.process.exit(1);

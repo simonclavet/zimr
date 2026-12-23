@@ -655,7 +655,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     var stderr_buf: [1024]u8 = undefined;
-    var stderr_writer: Io.File.Writer = Io.File.stderr().writer(io, &stderr_buf);
+    var stderr_writer: Io.File.Writer = Io.File.stderr().writerStreaming(io, &stderr_buf);
     const stderr: *Io.Writer = &stderr_writer.interface;
 
     var root_buffer: [Io.Dir.max_path_bytes]u8 = undefined;

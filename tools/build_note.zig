@@ -15,7 +15,7 @@ pub fn main(init: std.process.Init) !void {
     const cwd: Io.Dir = .cwd();
     const note: []const u8 = try cwd.readFileAlloc(io, arguments[1], init.arena.allocator(), .unlimited);
     var out_buffer: [4096]u8 = undefined;
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buffer);
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buffer);
     const out: *Io.Writer = &out_writer.interface;
     try out.writeAll(note);
     try out.flush();

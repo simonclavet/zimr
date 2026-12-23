@@ -675,7 +675,7 @@ pub fn main(init: std.process.Init) !u8 {
     const cwd: Io.Dir = .cwd();
 
     var out_buf: [512]u8 = undefined;
-    var ow: Io.File.Writer = Io.File.stdout().writer(io, &out_buf);
+    var ow: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buf);
     const out: *Writer = &ow.interface;
 
     // A missing list would write the configs without those apps, and `--check` would then hold the files to that.

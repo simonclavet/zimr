@@ -66,7 +66,7 @@ const spv_cli: cli.Config(SpvArgs) = .{
 /// none: say which, print the generated usage, exit 1 (the parser's own code for a bad command line).
 fn usageError(io: Io, message: []const u8) noreturn {
     var buf: [2048]u8 = undefined;
-    var stderr: Io.File.Writer = Io.File.stderr().writer(io, &buf);
+    var stderr: Io.File.Writer = Io.File.stderr().writerStreaming(io, &buf);
     // A report that cannot be written has nowhere left to go: exit 1 either way - it IS a bad command line.
     stderr.interface.print("spv2wgsl: {s}\n\n", .{message}) catch std.process.exit(1);
     cli.printUsage(&stderr.interface, SpvArgs, spv_cli, "spv2wgsl") catch std.process.exit(1);
@@ -80,7 +80,7 @@ fn printErrorLine(
     args: anytype,
 ) !void {
     var stderr_buf: [1024]u8 = undefined;
-    var stderr_w: Io.File.Writer = Io.File.stderr().writer(io, &stderr_buf);
+    var stderr_w: Io.File.Writer = Io.File.stderr().writerStreaming(io, &stderr_buf);
     try stderr_w.interface.print(fmt ++ "\n", args);
     try stderr_w.interface.flush();
 }
@@ -123,7 +123,7 @@ fn cmdCheck(
     };
     // Quick stat - confirms work was done; aids casual debugging.
     var stdout_buf: [256]u8 = undefined;
-    var stdout_w: Io.File.Writer = Io.File.stdout().writer(io, &stdout_buf);
+    var stdout_w: Io.File.Writer = Io.File.stdout().writerStreaming(io, &stdout_buf);
     stdout_w.interface.print(
         "spv2wgsl: {s} OK ({d} spv bytes -> {d} wgsl bytes)\n",
         .{ input_path, bytes.len, wgsl.len },

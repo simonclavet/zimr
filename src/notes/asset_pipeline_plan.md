@@ -1210,3 +1210,16 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   steps), tripwires (705); st_bench; asset_costs and geno_dance for the web, geno_mirror for the web and Windows,
   the engine's files whole in them. robot_bench compiled for Linux alone: it reads Linux's clock, and has never
   compiled on Windows. doc-sync is clean but for cubyz's page, red on main that morning, its owner on it.
+* Dec 23 (09:22) - AFTER S6, three small faults met on its way, a commit each.
+  THE BENCH. robot_bench told time by a call of Linux's kernel and had never compiled on Windows. It takes the engine's
+  clock (`native_os.monotonicMilliseconds`), and ran there for the first time: 0.35 us a step for the two-link arm, 13.8
+  for a standing Go1 (pgs), 17.2 for humanoid_flex2 - with other builds beside it, so not numbers to hold it to.
+  TINT'S MODULE stands in its test as its 65 words, and the test opens no file. The entry above is wrong about the old
+  one: without its file it did not pass "without a word", it logged a warning, and passed ("All 90 tests passed", seen
+  with the file taken away). The new one fails when one word is wrong, seen with the merge planted on the other block.
+  WHAT A TOOL PRINTS. `File.stdout().writer(..)` starts at the file's first byte, so a tool that joined a log wrote over
+  the lines of those before it; `writerStreaming(..)` writes where the log stands: 25 places in 19 files, one word each.
+  The last three are in files the leader (two) and Charlie3 (cubyz's server) have in hand, and go in with their work.
+  Checks: lint, asset-corpus (25 held, 0 notes), test-spv2wgsl (90 of 90), robot-bench on Windows, and compiled for
+  Linux; goban (101 of 110); check (1,408 steps); tripwires and doc-gate (706); template-check and external-check, the
+  second time: at the first, Windows would not open one of Zig's own files for a moment.

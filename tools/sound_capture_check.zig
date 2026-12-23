@@ -234,7 +234,7 @@ pub fn main(init: std.process.Init) !void {
     const args: CheckArgs = cli.args(&init, CheckArgs, check_cli);
     const cwd: Io.Dir = .cwd();
     var out_buffer: [4096]u8 = undefined;
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buffer);
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buffer);
     const out: *Io.Writer = &out_writer.interface;
     const wav_bytes: []const u8 = try cwd.readFileAlloc(io, args.capture, gpa, .unlimited);
     const left: []const f32 = try readLeftChannel(gpa, wav_bytes);

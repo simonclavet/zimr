@@ -56,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
     const n: usize = g.nodeCount();
 
     var out_buf: [8192]u8 = undefined;
-    var ow: Io.File.Writer = Io.File.stdout().writer(io, &out_buf);
+    var ow: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buf);
     const out: *Io.Writer = &ow.interface;
 
     // Cycle detection - the gate.  No whitelist.

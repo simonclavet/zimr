@@ -127,7 +127,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var out_buf: [1 << 16]u8 = undefined;
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buf);
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buf);
     const out: *Io.Writer = &out_writer.interface;
     for (0..n) |idx| {
         const fl: usize = ast.tokenLocation(0, ftok[idx]).line + 1;
