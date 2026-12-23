@@ -17139,6 +17139,21 @@ fn runDynaFlow(
                 taught_l.choice_rate,
             });
         }
+        // The chunks that aim at the reference, where the recipe weighs his hips' velocity: their l in its parts, so
+        // that the term's share is seen beside the others'.
+        if (dynaflow_run.recipe.aux.root_velocity > 0) {
+            const reference_l: dynaflow.TermParts = measures.reference_parts.mean();
+            say(io, "geno_trainer: the chunks aimed at the reference - their l {d:.4} a decision: the squared term " ++
+                "{d:.4}, the world positions {d:.4}, his hips' velocity {d:.4}, the feet's slip {d:.4}, the " ++
+                "choice's rate {d:.4}", .{
+                reference_l.total(),
+                reference_l.squared,
+                reference_l.world_positions,
+                reference_l.root_velocity,
+                reference_l.feet_slip,
+                reference_l.choice_rate,
+            });
+        }
         // The critic's line, N4a's (`saySimulatorGradientLine`), where the window's end is valued by one.
         // And its explained variance of the round's targets; the window walked as a lambda-return where it was (D30a).
         if (dynaflow_run.chunk_learner.critic) |window_critic| {

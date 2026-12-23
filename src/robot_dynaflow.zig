@@ -9,9 +9,9 @@
 //!     THE SQUARED TERM (5.5, DF1)     l = || x-hat - x ||^2_W / |X| of one block (`squaredTerm`), and its gradient
 //!                                     back to the character's bodies (`rolledBlockBackward`) and joints
 //!                                     (`squaredTermOfState`)
-//!     THE AUX TERMS (5.5, DF4)        l_aux beside it: the bodies' world positions and the feet's slip
-//!                                     (`auxTermsOfState`, in the same sweep back to the joints), and the choice's
-//!                                     rate (`choiceRate`)
+//!     THE AUX TERMS (5.5, DF4)        l_aux beside it: the bodies' world positions, the hips' velocity and the
+//!                                     feet's slip (`auxTermsOfState`, in the same sweep back to the joints), and the
+//!                                     choice's rate (`choiceRate`)
 //!     THE CONDITION (5.2, DF6)        where six of the reference's bodies will be, seen from the character's heading
 //!                                     (`conditionInto`), and which of them a window gives (`MaskDraw`)
 //!     THE ORDER (v9's 4.11)           what a player asks: a style and the path ahead (`Order`, `orderInto`) - in
@@ -349,8 +349,8 @@ pub fn rolledBlockBackward(
 }
 
 // =============================================================================
-// THE AUX TERMS (5.5, D5): l_aux beside the squared term - the bodies' world positions, the feet's slip, the choice's
-// rate
+// THE AUX TERMS (5.5, D5): l_aux beside the squared term - the bodies' world positions, the hips' velocity, the feet's
+// slip, the choice's rate
 // =============================================================================
 
 /// THE AUX TERMS' WEIGHTS (5.5, D5): what each adds to a decision's l beside the squared term - 0 leaves it out. The
@@ -361,6 +361,12 @@ pub const AuxWeights = struct {
     /// THE BODIES' WORLD POSITIONS against the reference's: the mean over the bodies of the squared distance, in
     /// m^2 - what G-MPJPE measures (`PoseErrors`), squared.
     world_positions: f32 = 1,
+    /// HIS HIPS' VELOCITY OVER THE FLOOR against the reference's: the squared distance of the two, in (m/s)^2 - how
+    /// fast he goes, and which way; not up and down, which is the gait's, its steps at other times than his. A window
+    /// of 0.2 s changes his velocity long before it changes his place: 30 cm off his place asks a decision for 0.06 a
+    /// m/s, half a metre a second off the velocity for 1 (robotgpu_plan.md, 4.13). Off by default. A chunk aimed at a
+    /// target of its own goes without: its target says no velocity (`ChunkTerms.aimAtOwnTarget`).
+    root_velocity: f32 = 0,
     /// THE FEET's SLIP: each of the task's floor-touching bodies (`track.Task.contact_exempt`) that touches the floor
     /// - its lowest point under the judge's 12 mm (`track.QualityRule`) - its horizontal speed squared, (m/s)^2,
     /// summed over the feet. Whether a foot touches is read, never differentiated: the gradient is the speed's.
@@ -371,20 +377,21 @@ pub const AuxWeights = struct {
 };
 
 /// No aux term: l the squared term alone.
-pub const no_aux: AuxWeights = .{ .world_positions = 0, .feet_slip = 0, .choice_rate = 0 };
+pub const no_aux: AuxWeights = .{ .world_positions = 0, .root_velocity = 0, .feet_slip = 0, .choice_rate = 0 };
 
 /// l's PARTS AT ONE DECISION (5.5), each as l counts it - weighted, the squared term a mean over the block's numbers:
-/// the squared term, the bodies' world positions, the feet's slip and the choice's rate.
+/// the squared term, the bodies' world positions, the hips' velocity, the feet's slip and the choice's rate.
 pub const TermParts = struct {
     squared: f32 = 0,
     world_positions: f32 = 0,
+    root_velocity: f32 = 0,
     feet_slip: f32 = 0,
     choice_rate: f32 = 0,
 
     /// The state's part of l - the squared term and the state's aux terms, summed as the step's measure sums them
     /// (`ChunkTerms.measureOf`): l less the choice's rate.
     pub fn ofState(parts: TermParts) f32 {
-        return parts.squared + (parts.world_positions + parts.feet_slip);
+        return parts.squared + (parts.world_positions + parts.feet_slip + parts.root_velocity);
     }
 
     /// l: every part.
@@ -393,20 +400,32 @@ pub const TermParts = struct {
     }
 };
 
-/// THE AUX TERMS OF ONE STATE (`AuxWeights`: the world positions and the feet's slip - the rate is the choices',
-/// `choiceRate`): their weighted parts of l (`TermParts`, the squared term's and the rate's left at 0), and their
-/// gradient in the bodies' positions and velocities ADDED into `bodies`, so that it goes back through the tree with
-/// the squared term's in one sweep (`squaredTermOfState`). `simulated` read with its lowest points
-/// (`track.stateOf`); `aimed_positions` the bodies' world positions the world positions term aims at, one a body -
-/// the reference's where the decision ended, or a chunk's own target's (`ChunkTerms.aimAtOwnTarget`); `feet` a flag
-/// a body (`track.Fleet.contact_exempt`). Body 0 - the world - is no body.
-pub fn auxTermsOfState(
-    simulated: track.State,
+/// WHAT THE AUX TERMS OF A STATE AIM AT, AND THEIR WEIGHTS (`auxTermsOfState`).
+pub const StateAux = struct {
+    /// The bodies' world positions the world positions term aims at, one a body: the reference's where the decision
+    /// ended, or a chunk's own target's (`ChunkTerms.aimAtOwnTarget`).
     aimed_positions: []const Vec,
+    /// The hips' body, and the velocity in the world its term aims at: the reference's where the decision ended. Null
+    /// where the target says none - a chunk aimed at a target of its own: the term is then left out.
+    root: usize,
+    aimed_root_velocity: ?Vec,
+    /// The task's feet, a flag a body (`track.Fleet.contact_exempt`).
     feet: []const bool,
     weights: AuxWeights,
+};
+
+/// THE AUX TERMS OF ONE STATE (`AuxWeights`: the world positions, the hips' velocity and the feet's slip - the rate is
+/// the choices', `choiceRate`): their weighted parts of l (`TermParts`, the squared term's and the rate's left at 0),
+/// and their gradient in the bodies' positions and velocities ADDED into `bodies`, so that it goes back through the
+/// tree with the squared term's in one sweep (`squaredTermOfState`). `simulated` read with its lowest points
+/// (`track.stateOf`), `aux` what the terms aim at and weigh (`StateAux`). Body 0 - the world - is no body.
+pub fn auxTermsOfState(
+    simulated: track.State,
+    aux: StateAux,
     bodies: rbt.BodyStateCotangents,
 ) TermParts {
+    const aimed_positions: []const Vec = aux.aimed_positions;
+    const weights: AuxWeights = aux.weights;
     const body_count: usize = simulated.positions.len;
     assertf(aimed_positions.len == body_count, @src(), "the aux terms: {d} positions aimed at for {d} bodies", .{
         aimed_positions.len,
@@ -423,10 +442,18 @@ pub fn auxTermsOfState(
         }
         parts.world_positions = per_body * squared_sum;
     }
+    if (weights.root_velocity != 0) {
+        if (aux.aimed_root_velocity) |aimed_velocity| {
+            const gap: Vec = simulated.velocities[aux.root] - aimed_velocity;
+            const over_the_floor: Vec = vec(gap[0], gap[1], 0);
+            bodies.addVelocity(aux.root, over_the_floor * splat(2 * weights.root_velocity));
+            parts.root_velocity = weights.root_velocity * dot3(over_the_floor, over_the_floor);
+        }
+    }
     if (weights.feet_slip != 0) {
         const contact_rule: track.QualityRule = .{};
         var slip_sum: f32 = 0;
-        for (feet, 0..) |is_foot, body| {
+        for (aux.feet, 0..) |is_foot, body| {
             const touches: bool = is_foot and simulated.lowest[body] < contact_rule.contact_height;
             if (!touches) {
                 continue;
@@ -474,15 +501,6 @@ pub const TermScratch = struct {
     rolled_gradient: []f32,
 };
 
-/// THE AUX TERMS AS A STATE's TERM ADDS THEM (`squaredTermOfState`, `auxTermsOfState`): the bodies' world positions
-/// the world positions term aims at - the reference's where the decision ended, or a chunk's own target's - the
-/// task's feet (a flag a body) and the weights.
-pub const StateAux = struct {
-    aimed_positions: []const Vec,
-    feet: []const bool,
-    weights: AuxWeights,
-};
-
 /// THE TERM AT CHARACTER `character`'s STATE, AND ITS GRADIENT IN ITS JOINTS - what the learner asks at the end of
 /// each of a chunk's decisions, in the slot of N4a's tracking reward (`Fleet.trackingGradient`): x-hat's block made
 /// (`rolledBlock`), its squared term against `target` (`squaredTerm`), its gradient back to the bodies
@@ -520,9 +538,7 @@ pub fn squaredTermOfState(
     // The backward above left the character's state, its lowest points read, in the block's scratch.
     var parts: TermParts = .{};
     if (aux) |state_aux| {
-        const simulated: track.State = scratch.block.simulated.*;
-        const aimed_positions: []const Vec = state_aux.aimed_positions;
-        parts = auxTermsOfState(simulated, aimed_positions, state_aux.feet, state_aux.weights, bodies);
+        parts = auxTermsOfState(scratch.block.simulated.*, state_aux, bodies);
     }
     parts.squared = squared;
     const d: *const rbt.Data = &fleet.data[character];
@@ -1911,12 +1927,17 @@ pub const ChunkTerms = struct {
             // else the reference's where the decision ended - the fleet's own, evaluated for this character before
             // its measure.
             const body_count: usize = terms.fleet.m.body_count;
-            const aimed_positions: []const Vec = if (terms.aims_own_positions[env])
+            const root: usize = terms.fleet.root;
+            const reference: track.State = terms.fleet.reference.state;
+            const aims_own_positions: bool = terms.aims_own_positions[env];
+            const aimed_positions: []const Vec = if (aims_own_positions)
                 terms.aimedPositionsOf(env)[place * body_count ..][0..body_count]
             else
-                terms.fleet.reference.state.positions;
+                reference.positions;
             const state_aux: StateAux = .{
                 .aimed_positions = aimed_positions,
+                .root = root,
+                .aimed_root_velocity = if (aims_own_positions) null else reference.velocities[root],
                 .feet = terms.fleet.contact_exempt,
                 .weights = terms.aux,
             };
@@ -2027,13 +2048,15 @@ pub const TermsRead = struct {
     }
 };
 
-/// l's PARTS OVER SOME DECISIONS (`TermParts`), summed in f64: what the round's line says of the chunks aimed at their
-/// own targets (robotgpu_plan.md v9's F2b) - each part's mean, and so its share of their l. A decision whose l is not
-/// finite - a broken character's - is counted nowhere, as `TermsRead` leaves it out.
+/// l's PARTS OVER SOME DECISIONS (`TermParts`), summed in f64: what the round's lines say of the chunks that aim at the
+/// reference, and of those aimed at their own targets (robotgpu_plan.md v9's F2b) - each part's mean, and so its share
+/// of their l. A decision whose l is not finite - a broken character's - is counted nowhere, as `TermsRead` leaves it
+/// out.
 pub const PartsRead = struct {
     decisions: u32 = 0,
     squared_sum: f64 = 0,
     world_positions_sum: f64 = 0,
+    root_velocity_sum: f64 = 0,
     feet_slip_sum: f64 = 0,
     choice_rate_sum: f64 = 0,
 
@@ -2045,6 +2068,7 @@ pub const PartsRead = struct {
         read.decisions += 1;
         read.squared_sum += parts.squared;
         read.world_positions_sum += parts.world_positions;
+        read.root_velocity_sum += parts.root_velocity;
         read.feet_slip_sum += parts.feet_slip;
         read.choice_rate_sum += parts.choice_rate;
     }
@@ -2058,6 +2082,7 @@ pub const PartsRead = struct {
         const means: TermParts = .{
             .squared = @floatCast(read.squared_sum / count),
             .world_positions = @floatCast(read.world_positions_sum / count),
+            .root_velocity = @floatCast(read.root_velocity_sum / count),
             .feet_slip = @floatCast(read.feet_slip_sum / count),
             .choice_rate = @floatCast(read.choice_rate_sum / count),
         };

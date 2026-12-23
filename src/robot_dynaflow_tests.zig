@@ -939,7 +939,7 @@ test "robot_dynaflow: the lambda-return's walk - against differences of G_0, V r
     try expect(moved_rows > 0);
 }
 
-test "robot_dynaflow: the aux terms alone - the world positions and the feet's slip, against differences (DF4)" {
+test "robot_dynaflow: the aux terms alone - world positions, hips' velocity, feet's slip, against differences (DF4)" {
     // Geno where the dance's frame 120 stands him, his own task's feet named (`robot_geno.tracking_task`), moved along
     // a random tangent and given random joint velocities: the bodies off the reference's, the feet that touch the
     // floor sliding. Each term alone (`AuxWeights`, the others at 0): its gradient - added into the bodies' cotangents
@@ -1005,17 +1005,26 @@ test "robot_dynaflow: the aux terms alone - the world positions and the feet's s
     const position_direction: []f32 = try arena.alloc(f32, dof_count);
     const velocity_direction: []f32 = try arena.alloc(f32, dof_count);
     const alone = [_]dynaflow.AuxWeights{
-        .{ .world_positions = 1, .feet_slip = 0, .choice_rate = 0 },
-        .{ .world_positions = 0, .feet_slip = 1, .choice_rate = 0 },
+        .{ .world_positions = 1, .root_velocity = 0, .feet_slip = 0, .choice_rate = 0 },
+        .{ .world_positions = 0, .root_velocity = 1, .feet_slip = 0, .choice_rate = 0 },
+        .{ .world_positions = 0, .root_velocity = 0, .feet_slip = 1, .choice_rate = 0 },
     };
     const step: f32 = 1.0e-3;
-    for (alone, [_][]const u8{ "world positions", "feet's slip" }) |weights, name| {
+    for (alone, [_][]const u8{ "world positions", "hips' velocity", "feet's slip" }) |weights, name| {
+        const aux: dynaflow.StateAux = .{
+            .aimed_positions = aimed_at,
+            .root = fleet.root,
+            .aimed_root_velocity = fleet.reference.state.velocities[fleet.root],
+            .feet = feet,
+            .weights = weights,
+        };
         adjoint.bodies.clear();
-        const value: f32 = dynaflow.auxTermsOfState(simulated, aimed_at, feet, weights, adjoint.bodies).total();
+        const value: f32 = dynaflow.auxTermsOfState(simulated, aux, adjoint.bodies).total();
         rbt.bodyStatesBackward(m, d, adjoint.bodies, &adjoint.tree, position_bar, velocity_bar);
         try expect(value > 0);
         var worst_share: f64 = 0;
         var smallest_slope: f64 = floatMax(f64);
+        var slopes_compared: u32 = 0;
         for (0..2) |_| {
             for (position_direction, velocity_direction) |*along_positions, *along_velocities| {
                 along_positions.* = random.floatNorm(f32);
@@ -1033,7 +1042,7 @@ test "robot_dynaflow: the aux terms alone - the world positions and the feet's s
                 d.stage = .stale;
                 rbt.forward(m, d);
                 track.stateOf(m, d, &simulated);
-                sides[side] = dynaflow.auxTermsOfState(simulated, aimed_at, feet, weights, thrown_away).total();
+                sides[side] = dynaflow.auxTermsOfState(simulated, aux, thrown_away).total();
                 @memcpy(d.joint_positions, kept_positions);
                 for (d.joint_velocities, kept_velocities, velocity_direction) |*velocity, kept, along| {
                     velocity.* = kept + signed_step * along;
@@ -1041,7 +1050,7 @@ test "robot_dynaflow: the aux terms alone - the world positions and the feet's s
                 d.stage = .stale;
                 rbt.forward(m, d);
                 track.stateOf(m, d, &simulated);
-                sides[2 + side] = dynaflow.auxTermsOfState(simulated, aimed_at, feet, weights, thrown_away).total();
+                sides[2 + side] = dynaflow.auxTermsOfState(simulated, aux, thrown_away).total();
                 @memcpy(d.joint_velocities, kept_velocities);
             }
             d.stage = .stale;
@@ -1050,11 +1059,13 @@ test "robot_dynaflow: the aux terms alone - the world positions and the feet's s
             const positions_slope: f64 = (sides[0] - sides[1]) / (2.0 * step);
             const velocities_slope: f64 = (sides[2] - sides[3]) / (2.0 * step);
             for ([_][2]f64{ .{ positions_slope, exact_positions }, .{ velocities_slope, exact_velocities } }) |pair| {
-                // A term the direction cannot move - the world positions along the velocities - is 0 both ways.
+                // A term the direction cannot move - the world positions along the velocities, the hips' velocity along
+                // the positions - is 0 both ways, to the f32 rounding of the term over the step (3e-6 and 5e-6 seen).
                 const scale: f64 = @max(@abs(pair[0]), @abs(pair[1]));
-                if (scale == 0) {
+                if (scale < 1.0e-5) {
                     continue;
                 }
+                slopes_compared += 1;
                 smallest_slope = @min(smallest_slope, scale);
                 worst_share = @max(worst_share, @abs(pair[0] - pair[1]) / scale);
             }
@@ -1068,6 +1079,8 @@ test "robot_dynaflow: the aux terms alone - the world positions and the feet's s
             smallest_slope,
             worst_share,
         });
+        // Both draws moved each term, along the positions or the velocities.
+        try expect(slopes_compared >= 2);
         try expect(smallest_slope > 1.0e-3);
         try expect(worst_share < 1.0e-3);
     }
@@ -1197,7 +1210,7 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
         .decision_steps = 2,
     };
     const chunk_decisions: usize = 3;
-    const aux: dynaflow.AuxWeights = .{ .world_positions = 1, .feet_slip = 1, .choice_rate = 1 };
+    const aux: dynaflow.AuxWeights = .{ .world_positions = 1, .root_velocity = 1, .feet_slip = 1, .choice_rate = 1 };
     const root_weights: dynaflow.SpaceWeights = .{ .root_position = 2 };
     var terms: dynaflow.ChunkTerms = try .init(arena, fleet, rule, root_weights, aux, 4.5, chunk_decisions);
     const width: usize = fleet.action_width;
@@ -1911,6 +1924,9 @@ test "robot_dynaflow_learner: the objective by regime - each row the kernels' wh
     // kernels carry none). In its first round a learner acts from its untrained policy on its draws, the same for
     // the three, so the three windows hold the same decisions; and by regime each row of the window must be the
     // kernels' row where its chunk's flow time is the tracking regime's and the chunk terms' row below, to the bit.
+    // And the round's l in its parts (`RoundMeasures.reference_parts`): the decisions the chunk's terms scored and no
+    // other, counted here from the flow times, the parts adding up to what those decisions earned less than beta -
+    // his hips' velocity among them, weighed here.
     const RoundRows = struct {
         fn of(
             objective: learner.Objective,
@@ -1929,11 +1945,12 @@ test "robot_dynaflow_learner: the objective by regime - each row the kernels' wh
             options.window_chunks = 6;
             options.objective = objective;
             options.aux.choice_rate = 0;
+            options.aux.root_velocity = 0.5;
             options.draws = .{ .time_draw = .{ .tracking_share = .{ .share = 0.5 } }, .time_per_chunk = true };
             const own: *Learner =
                 try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, options);
             defer own.deinit();
-            _ = try own.learnRound();
+            const measures: learner.RoundMeasures = try own.learnRound();
             @memcpy(out_rows, own.window.tracking);
             @memset(out_kernel_rows, false);
             for (0..own.chunk_count) |chunk| {
@@ -1943,6 +1960,24 @@ test "robot_dynaflow_learner: the objective by regime - each row the kernels' wh
                     out_kernel_rows[own.window.rowOf(decision, own.chunk_characters[chunk])] = in_tracking_regime;
                 }
             }
+            var scored_by_terms: u32 = 0;
+            var distance_sum: f64 = 0;
+            for (out_kernel_rows, own.earned_rows) |in_tracking_regime, earned| {
+                const kernels_score: bool = switch (objective) {
+                    .chunk_terms => false,
+                    .kernels => true,
+                    .by_regime => in_tracking_regime,
+                };
+                if (!kernels_score) {
+                    scored_by_terms += 1;
+                    distance_sum += options.beta - earned;
+                }
+            }
+            const reference_parts: dynaflow.PartsRead = measures.reference_parts;
+            const parts_l: dynaflow.TermParts = reference_parts.mean();
+            try expect(reference_parts.decisions == scored_by_terms);
+            try expectApproxEqAbs(distance_sum, @as(f64, parts_l.total()) * _f64(scored_by_terms), 1.0e-3);
+            try expect((parts_l.root_velocity > 0) == (scored_by_terms > 0));
             return true;
         }
     };
@@ -5653,6 +5688,58 @@ test "robot_dynaflow: a chunk aimed at its own target - its world positions term
         against_reference.world_positions,
         delta_squared,
     });
+}
+
+test "robot_dynaflow: his hips' velocity weighs against the reference's alone, by hand (4.13)" {
+    // Geno on the dance, a chunk begun where he stands, his hips' velocity off the reference's by (0.3, -0.4, 0.7) m/s:
+    // over the floor 0.5, 0.25 squared, and what is up and down counts for nothing. Weighed 2 the term is 0.5, and what
+    // the decision earns is less by just that; weighed nothing it is 0, and so is it where the chunk aims at a target
+    // of its own, which says no velocity.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var prng: Random.DefaultPrng = .init(4131);
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, prng.random())) orelse
+        return error.SkipZigTest;
+    defer blocks.deinit();
+    const fleet: *track.Fleet = blocks.fleet;
+    const m: *rbt.Model = &blocks.task.imported.model;
+    const d: *rbt.Data = &fleet.data[0];
+    fleet.referenceAt(&blocks.task.clip, 0);
+    var simulated: track.State = try .init(arena, m.body_count);
+    track.stateOf(m, d, &simulated);
+    // The free joint's first three velocities are the root's in the world: set so that the hips are off by `off`.
+    const off: Vec = vec(0.3, -0.4, 0.7);
+    const change: Vec = fleet.reference.state.velocities[fleet.root] + off - simulated.velocities[fleet.root];
+    d.joint_velocities[0] += change[0];
+    d.joint_velocities[1] += change[1];
+    d.joint_velocities[2] += change[2];
+    d.stage = .stale;
+    rbt.forward(m, d);
+
+    const position_slopes: []f32 = try arena.alloc(f32, m.dof_count);
+    const velocity_slopes: []f32 = try arena.alloc(f32, m.dof_count);
+    var earned: [2]f32 = undefined;
+    for ([_]f32{ 0, 2 }, [_]f32{ 0, 0.5 }, &earned) |weight, expected, *out_earned| {
+        const weights: dynaflow.AuxWeights = .{
+            .world_positions = 0,
+            .root_velocity = weight,
+            .feet_slip = 0,
+            .choice_rate = 0,
+        };
+        var terms: dynaflow.ChunkTerms = try .init(arena, fleet, blocks.block_rule, .{}, weights, 4.5, 3);
+        terms.startChunk(0);
+        const measure: track.DecisionMeasure = terms.measure();
+        out_earned.* = measure.measure(0, position_slopes, velocity_slopes);
+        try expectApproxEqAbs(expected, terms.parts[0].root_velocity, 1.0e-5);
+
+        const own_blocks: []const f32 = try arena.dupe(f32, terms.chunkOf(0));
+        const own_positions: []const Vec = try arena.dupe(Vec, terms.aimedPositionsOf(0));
+        terms.aimAtOwnTarget(0, own_blocks, own_positions);
+        _ = measure.measure(0, position_slopes, velocity_slopes);
+        try expect(terms.parts[0].root_velocity == 0);
+    }
+    try expectApproxEqAbs(@as(f32, 0.5), earned[0] - earned[1], 1.0e-5);
 }
 
 test "robot_dynaflow: MPJPE and G-MPJPE by hand, and over one site (DF7)" {

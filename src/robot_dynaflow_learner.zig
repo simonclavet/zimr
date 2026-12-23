@@ -1260,6 +1260,8 @@ pub const RoundMeasures = struct {
     /// and what share of that each term is.
     jump_parts: dynaflow.PartsRead = .{},
     self_taught_parts: dynaflow.PartsRead = .{},
+    /// THE CHUNKS THE TERMS SCORE AGAINST THE REFERENCE, l read in its parts the same way (`ChunkAim`).
+    reference_parts: dynaflow.PartsRead = .{},
     /// Where the round's time went (`RoundTimes`).
     times: RoundTimes = .{},
     /// How many times a reference slid with its character's push (`Options.push_absorb_seconds`).
@@ -1273,8 +1275,10 @@ const WindowEnds = struct {
     fell: u32 = 0,
 };
 
-/// How a chunk came to aim at a target of its own: it jumped (`Shortcut`), or it was self-taught (`SelfTeaching`).
-const OwnTargetKind = enum { jumped, self_taught };
+/// WHAT A CHUNK IS SCORED AGAINST (`Learner.aimOf`): the reference, by the chunk's terms or by N4a's kernels, which
+/// measure no chunk term (`Objective`); or a target of its own, by the terms - it jumped (`Shortcut`), or it was
+/// self-taught (`SelfTeaching`).
+const ChunkAim = enum { reference, kernels, jumped, self_taught };
 
 /// WHERE A CHUNK's ROW IS MADE (`Learner.beginChunk`), one a thread: a block's scratch, the chunk's noise, its flow
 /// times, its condition and the masks it is made under; the policy's forward in rows of its own
@@ -1818,22 +1822,35 @@ pub fn Learner(comptime M: type) type {
                 .failed_self_teaching = self.failed_self_teaching,
                 .rehearsed_chunks = self.rehearsed_chunks,
                 .failed_rehearsals = failed_rehearsals,
-                .jump_parts = self.readOwnTargetParts(.jumped),
-                .self_taught_parts = self.readOwnTargetParts(.self_taught),
+                .jump_parts = self.readPartsOf(.jumped),
+                .self_taught_parts = self.readPartsOf(.self_taught),
+                .reference_parts = self.readPartsOf(.reference),
                 .times = self.round_times,
                 .references_moved = self.references_moved,
             };
             return measures;
         }
 
-        /// THE CHUNKS AIMED AT THEIR OWN TARGETS of one kind, l READ IN ITS PARTS (robotgpu_plan.md v9's F2b): each
-        /// such chunk's played decisions (`dynaflow.PartsRead`).
-        fn readOwnTargetParts(self: *const Self, kind: OwnTargetKind) dynaflow.PartsRead {
+        /// WHAT CHUNK `chunk` OF THE WINDOW IS SCORED AGAINST (`ChunkAim`). One with a target of its own is never the
+        /// kernels': only the chunk's terms read that target.
+        fn aimOf(self: *const Self, chunk: usize) ChunkAim {
+            if (self.chunk_own_target[chunk]) {
+                return if (self.chunk_jumps[chunk] > 0) .jumped else .self_taught;
+            }
+            const kernels_score: bool = switch (self.options.objective) {
+                .chunk_terms => false,
+                .kernels => true,
+                .by_regime => self.chunk_times[chunk] >= dynaflow.tracking_regime_from,
+            };
+            return if (kernels_score) .kernels else .reference;
+        }
+
+        /// THE CHUNKS OF ONE AIM, l READ IN ITS PARTS (robotgpu_plan.md v9's F2b): each such chunk's played decisions
+        /// (`dynaflow.PartsRead`).
+        fn readPartsOf(self: *const Self, aim: ChunkAim) dynaflow.PartsRead {
             var read: dynaflow.PartsRead = .{};
             for (0..self.chunk_count) |chunk| {
-                const chunk_kind: OwnTargetKind = if (self.chunk_jumps[chunk] > 0) .jumped else .self_taught;
-                const is_counted: bool = self.chunk_own_target[chunk] and chunk_kind == kind;
-                if (!is_counted) {
+                if (self.aimOf(chunk) != aim) {
                     continue;
                 }
                 const character: usize = self.chunk_characters[chunk];
@@ -1845,21 +1862,15 @@ pub fn Learner(comptime M: type) type {
             return read;
         }
 
-        /// THE WINDOW's TERMS READ APART (`dynaflow.TermsRead`): each chunk's played decisions, at the chunk's flow
-        /// time. Nothing where N4a's kernels scored the window: no chunk term was measured.
+        /// THE WINDOW's TERMS READ APART (`dynaflow.TermsRead`): the played decisions of each chunk the terms score
+        /// against the reference, at the chunk's flow time. A chunk the kernels scored measured no chunk term; one with
+        /// a target of its own - jumping or self-taught - measured its distance to that target, its count on the
+        /// shortcut's and self-teaching's own lines.
         fn readTerms(self: *const Self) dynaflow.TermsRead {
             var read: dynaflow.TermsRead = .{};
-            if (self.options.objective == .kernels) {
-                return read;
-            }
             for (0..self.chunk_count) |chunk| {
                 const character: usize = self.chunk_characters[chunk];
-                // A chunk the kernels scored (by regime, D20) measured no chunk term. One with a target of its own -
-                // jumping or self-taught - measured its distance to that target, not to the reference: left out too,
-                // its count on the shortcut's and self-teaching's own lines.
-                const kernels_scored: bool = self.options.objective == .by_regime and
-                    self.chunk_times[chunk] >= dynaflow.tracking_regime_from and !self.chunk_own_target[chunk];
-                if (kernels_scored or self.chunk_own_target[chunk]) {
+                if (self.aimOf(chunk) != .reference) {
                     continue;
                 }
                 for (0..self.chunk_played[chunk]) |place| {
