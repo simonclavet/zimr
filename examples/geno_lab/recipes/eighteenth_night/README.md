@@ -1,0 +1,74 @@
+# The eighteenth night (Dec 23) - HE FOLLOWS WHAT IS IMAGINED FOR HIM
+
+Simon, Dec 23, in the morning: "The character does not generate any dance or walking now. It is clearly going to the
+average. And we get stuck in poses. So we need to get more diversity. And maybe have bigger chunks, and go more in
+velocity space, to get larger feet velocities and good large steps." And at noon: "Yes proceed in the best order. We run
+a 10h training at 23:00." robotgpu_plan.md, 4.23 to 4.25.
+
+WHY HE WENT TO THE AVERAGE. Last night's policy, told only what the stick asks, took steps of 0.34 m where motion matching
+takes 1.19. The same network, on the same body, takes the whole step when the motion is handed to it. So making a motion
+up and carrying it out on a body are two jobs now, with a network each:
+
+| | the imaginer | the follower |
+| --- | --- | --- |
+| what it does | makes up the next half second of motion, whole steps, from the frame he is at and what is asked | makes the simulated body do it, and keeps it on its feet |
+| what it learns from | hours of motion matching on LAFAN1, played in seconds; and what motion matching does next from a pushed or a fallen body, and from where the imaginer's own dance drifts to | the simulator's gradient, on 256 characters |
+| when | by day, two hours | tonight, ten hours, from nothing |
+
+Half of tonight's characters follow the imaginer and half follow motion matching, so that he can be steered behind
+either: the web page has motion matching, the lab on the laptop has both.
+
+Launched only on Simon's word (`run_eighteenth.bat`, through Explorer), at 23:00, until 09:00 on Dec 24; queue
+`night18_imagined`. `01_follow.zon`, from nothing: he learns to follow, 1,440 rounds, about fifty minutes. `02_steered.zon`
+goes on from its policy to the morning, and there nobody is put back for having strayed. The rounds, the network, the
+pushes (up to 4 m/s as they are borne, over four hours) and the fallen bodies are last night's. What is new:
+
+| last night | tonight |
+| --- | --- |
+| one chunk in thirty was handed to him whole; mostly he had to make it up | eight in ten, every site told, at the flow times he is played at |
+| he rehearsed playing alone, from noise, and learned its middle | no rehearsal |
+| motion matching led everybody | the imaginer leads half |
+| a minute and a half of one dance | nine minutes of five |
+| who strayed half a metre went on beside a motion he had lost | his leader begins again from his body, as at play |
+
+## The bars, set before the run
+
+The judge's trials, 32 characters each, every 2,160 rounds (`course.csv`, and the console's lines "led by"). One judgement
+scatters by about 4 of 32: the last three are read together. STEPS FIRST: a count of who stays up rewards standing still.
+They are read from the judged motions (`--judge-saved --course-motions`), beside the leader's own.
+
+"The trial" is tonight's recipe, from nothing, for 75 minutes this afternoon (`n43_from_nothing`). "The best so far" is
+last night's network, 48 minutes further on this recipe's idea (`n42_follower`).
+
+| what | leader | the trial | the best so far | the bar |
+| --- | --- | --- | --- | --- |
+| gentle stick: the length of his steps, against his leader's | imaginer | 1.17 of 1.17 m | 1.15 of 1.16 m | 0.9 of it |
+| told to dance: the share of the time his limbs hardly move | imaginer | 5 % | 3 % | under 5 % |
+| gentle stick: a fall every | imaginer | 112 s | 183 s | 300 s |
+| | motion matching | 43 s | 243 s | 300 s |
+| wild stick: a fall every | imaginer | 36 s | 47 s | 90 s |
+| | motion matching | 21 s | 112 s | 120 s |
+| the course, everything in a minute: a fall every | imaginer | 45 s | 82 s | 150 s |
+| | motion matching | 30 s | 106 s | 150 s |
+| a dance of 20 s: never fell, of 32 | imaginer | 9 | 30 | 30 |
+| | motion matching | 1 | 28 | 28 |
+| a long stand: never fell, of 32 | imaginer | 28 | 30 | 31, drifting under 0.05 m/s |
+| | motion matching | 10 | 25 | 31, drifting under 0.05 m/s |
+| lies down and gets up: never fell, of 32 | imaginer | 20 | 13 | 28 |
+| | motion matching | 22 | 30 | 30 |
+| shoved at 3 m/s while running: on his feet, or up again in 6 s, of 32 | both | not read | 29 and 32 | 31 |
+
+## Read
+
+(After the night.) In this order:
+
+1. The steps, the feet and the dance of the best judgements, by `--judge-saved --course-motions`; then the falls, the last
+   three judgements against the bars. Still rising at the end, or flat for hours? Every judgement's policy is kept
+   (`chunk_policy_round_<n>.znet`).
+2. What he falls in: `grep "the stream, a round"` in the console - lost a minute travelling, going down, getting up and
+   dancing, the imaginer's own losses, and the three rows lost in most.
+3. The pushes (`grep "push top"`): how far the top opened, how many watched ones he came back from.
+4. Steer him: the lab on the laptop, "imagined motion in physics".
+5. The page's player file: `geno_trainer_n18 --judge-saved --policy=<the best>.znet --player=<file>`, WITH THE NIGHT'S OWN
+   TRAINER, which stays beside its queue: a pose command is a place in the joints' boxes, measured on the stream it was
+   trained on.
