@@ -2853,6 +2853,7 @@ const RunStream = struct {
             },
             .player = player,
             .body_starts = recipe.body_starts,
+            .answers_followers = recipe.answers_followers,
             .threads = thread_count,
             .io = io,
         });
