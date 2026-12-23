@@ -41262,18 +41262,21 @@ test "P3: touch lifted then re-pressed re-arms the tracker" {
 
     var s1: InputSnapshot = .{ .mouse_left_down = true, .delta_time = 0.0 };
     applyLongPressSynthesis(&ctx, &s1, &input_state);
+    runtime.input.endFrame(&input_state);
     runtime.input.pushTouchMove(&input_state, 5, 200, 200); // drift
     var s2: InputSnapshot = .{ .mouse_left_down = true, .delta_time = 0.1 };
     applyLongPressSynthesis(&ctx, &s2, &input_state);
     try expectEqual(@as(f32, -1), ctx.long_press.elapsed_ms);
+    runtime.input.endFrame(&input_state);
 
-    // Release the touch.
+    // Release the touch: frames have seen it, so it leaves the list at once.
     runtime.input.pushTouchUp(&input_state, 5);
     runtime.input.pushMouseButtonUp(&input_state, 0);
     var s3: InputSnapshot = .{ .delta_time = 0.02 };
     applyLongPressSynthesis(&ctx, &s3, &input_state);
     try expectEqual(@as(i32, -1), ctx.long_press.touch_id);
     try expectEqual(@as(f32, 0), ctx.long_press.elapsed_ms); // re-armed
+    runtime.input.endFrame(&input_state);
 
     // Fresh press with different id -> fresh tracking.
     runtime.input.pushTouchDown(&input_state, 99, 50, 50);
