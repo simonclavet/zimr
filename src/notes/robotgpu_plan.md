@@ -4,6 +4,9 @@ STATUS (Dec 22 2026, 12:10): FINAL, AND BEING BUILT since 12:04 on Simon's go ("
 (section 9), the hours are section 5's. THE RUN STARTS TONIGHT AT 23:00, on a second go of his, from scratch, to about
 07:00.
 
+DEC 23, 11:20: SIMON ASKED FOR A STEP BACK, and 4.23 is the answer: he is right, the character makes the average of the
+motions; why, every idea, and a design preferred. It is a proposal: D36 is open, and nothing of it is built.
+
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
 getups including the "getupandrun" combined transitions. The condition for the generational/tracking flow will be
@@ -615,6 +618,8 @@ THE WHOLE
   alone in all four: it is the last 360 that brought n26 on and not him. Why is not known. Whether he stands still is
   read tomorrow, with the judged long stand (8086f146): n26 goes at 0.58 m/s through its twenty seconds, alone, and 31
   of 32 never fall; from noise at 0.25, and none falls.
+  JUDGED ON THE LONG STAND (Dec 23, 10:14): half of the stands long did not teach him to stand. Alone, asked to stand,
+  he walks on at 0.65 m/s, from noise at 0.38, where n26 went at 0.58 and 0.25.
   SO THE NIGHT TRAINS WHAT WAS MEASURED BEST: n26's recipe, `02_steered.zon` as it has stood since 19:31.
 
 4.16 THE NIGHT, READ (Dec 23, 07:33 to 07:55). `01_follow` ran 23:00 to 23:46, `02_steered` to 06:28, round 13,136,
@@ -708,6 +713,29 @@ THE WHOLE
   THEN. A mean that passes goes to the lab's count, by Charlie2's starts; and the next training keeps a slower average
   (`policy_average_decay` 0.9995) with no run spent on the question. If none passes, the two runs prepared in
   `n32_average/` can tell: 1,440 rounds each from round 12,960, 0.995 against 0.9995, judged every 360.
+  THE RESULT (09:30): NONE PASSES. The best is 3 under the bar, and by that rule no mean is taken.
+
+    of 32                                        round 12,960  round 13,136   the last two   three   five
+    alone: the course                                 20            16             22          18      16
+    alone: a gentle stick                             27            26             25          25      24
+    alone: shoved at 3 m/s, running                   29            29             29          25      29
+    alone: a dance                                    27            24             29          32      32
+    getting up: from lying still                       8            31             21          32      32
+    getting up: from a limp fall                      26            31             27          32      32
+    behind the leader: a gentle stick                 26            26             29          26      28
+    behind the leader: a wild stick                   13             9             14           9       6
+    behind the leader: the course                     25            17             19          17      23
+    behind the leader: a long stand                   32            32             32          32      32
+    TOGETHER, of 320                                 233           241            247         248     254
+
+  The sum rises with each policy averaged, which is worth more than any one of these numbers. With three or five he gets
+  up every time, both ways, in 4.8 s where it took 6.3 to 7.5, and dances through. A wild stick behind the leader gets
+  worse, 13 to 6. How fast he goes is the same in all: averaging does nothing for the drift, which is the next
+  section's.
+  ONE MORE LOOK, by other eyes. Charlie2 counts rounds 12,960 and 13,136 in the lab, on starts and sticks of the lab's
+  own, and the mean of five beside them. Its rule was written before it began (the board, 09:35): getting up at least 8
+  more of 64 than 12,960; standing, walking and curving at most 2 more falls of 96; pushed or dancing at most 4 fewer of
+  64 on their feet; no more than 0.05 m/s of drift added.
 
 4.20 HIS HIPS' VELOCITY AGAINST THE MOTION'S: the term 4.13 left to be written (Dec 23; the bar written before the run).
   WHY. Alone he is drawn to one speed. Asked to stand he goes at 0.47 m/s, asked 0.9 at 1.22, asked 2.5 at 1.88, where
@@ -720,12 +748,210 @@ THE WHOLE
   steps at other times than his. The chunks N4a's kernels score, about a third, go without it. The console gives the
   term's share beside the others', every round.
   THE TEST (`n34_hips/01_hips_velocity`). The night's recipe from its round 12,960, 720 rounds (about 25 minutes),
-  weight 1, nothing else changed. A policy is kept every minute, so means of them can be judged as in 4.19: the average
-  never reaches the training in this recipe, and one run answers for every average.
+  weight 1, nothing else changed. I first wrote here that a policy is kept every minute, for means to be judged: it is
+  not. A DynaFlow+ run wrote its policy only when it was judged, and its recipe's `save_minutes` and
+  `checkpoint_every_iterations` did nothing. Mended for the next build (09:43): a night cut short loses two minutes
+  where it lost up to 45, and every 500th round is kept.
   THE BAR. Alone, asked to stand, 0.30 m/s or less. Alone, asked 0.9 m/s, 1.10 or less. And the ten counts of 4.19 at
   218 of 320 or more: round 12,960's 233 less two standard deviations of chance. Met, the term enters the next recipe
   and the policy goes to the lab's count. Stands at 0.40 or more would say that the teacher is not what is missing, and
   what he is told is looked at next.
+  THE RESULT (10:10): THE DRIFT IS GONE, AND A TURN ABOUT AT A RUN THROWS HIM DOWN. Alone, asked to stand, he goes at
+  0.12 m/s where round 12,960 goes at 0.47; asked 0.9, at 1.00 where it goes at 1.22; asked 3.1, at 2.14 where it goes
+  at 2.02. He gets up from lying still and from a limp fall 32 times of 32, and dances 32 of 32. But the ten counts are
+  210 of 320, 8 under the bar: the course 5 of 32 alone (20) and 7 behind the leader (25), the wild stick 3 (13), shoved
+  22 (29). The policy goes nowhere.
+  WHERE HE FALLS (`what_before_falls.py`, the watched trials). Asked to turn about at a run, 10 falls of 18, a third of
+  a second to a second and a half after he is told; round 12,960 falls there once in 46. Asked to start at a run, 4 of
+  21 against 1 of 29. Nothing else is worse. WHY: the term is a square. Three quarters of it come from gaps over 1 m/s,
+  which are a quarter of the time (`velocity_gaps.py`, the course alone), and a turn about from 3 m/s begins with a gap
+  of 6: it pulls twelve times as hard as the drift, and he learns to brake harder than his feet can.
+  NEXT (4.22): the same pull on a small gap, and one that grows no more past half a metre a second.
+
+4.21 NOBODY ANSWERS FOR WHAT IS ASKED NEXT (Dec 23, 09:50 to 10:10; the bar written before the run).
+  WHAT IS SEEN (`drift_way.py`, the judged long stand). Asked to stand, alone, he stands a second or two, his neck 4 to
+  6 cm ahead of his hips, then walks straight ahead at 0.4 to 0.8 m/s for as long as he is watched: 15 stands of 16,
+  round 12,960's and the mean of five's, and never to a side or turning. Behind motion matching the same policy stands
+  upright, and still, 16 times of 16. And a stand is only the end of it: alone he goes at 0.62 m/s and 0.52 of what is
+  asked, faster than asked below 1.3 m/s, slower above.
+  WHY, AS I READ IT. A choice's gradient comes from the whole round after it, up to 1.1 s, and the player changes his
+  mind every 0.5 to 3 s. So what a choice is taught while a stand is asked holds what would have served whatever was
+  asked next. It cannot know what: the best it can do is to be ready for the mean of it. And after a stand he is nearly
+  always asked to go ahead (`Player.travelErrand`: straight on within 10 degrees, a start within 120, a turn within 90;
+  one kind in five turns him back). To lean ahead costs little while he stands and saves much when he is asked to go; to
+  hold back at a run is the same bet. Behind motion matching the sites tell him what comes, so he has nothing to guess.
+  THE CHANGE (`learner.supertrack.dynaflow.cuts_at_new_input`, off by default). Where what a character is told changes,
+  his walk back is cut (`gradient.Window.beginPieceAt`): what comes from there on is answered for by the choices made
+  from there on. The piece before it ends as one alive. Tested: what the earlier choices are taught is the same to the
+  bit whether 1 m/s or 3 is asked after them, and without the cut it is not.
+  WHAT ALREADY SPEAKS AGAINST IT (10:14). The policy that trained with half of its stands long, 3 to 10 s, had nothing
+  new asked of it in most of its standing, and walks on as the others do (4.15). So the drift is more likely the
+  teacher's (4.20) than a bet; the cut is tried for what it may do at a run, and after 4.22.
+  THE TESTS, each 720 rounds from round 12,960, about 25 minutes. `n36_control`: the night's recipe with nothing
+  changed, which every test of today is held against. `n37_cut`: the same with the cut, alone.
+  THE CONTROL (10:44). 720 rounds more of the night's own recipe: 252 of 320, where round 12,960 has 233 and the night's
+  last, 13,136, 241. He gets up 32 times of 32 both ways and dances 32 of 32, which 12,960 did not: so that is the
+  rounds' work, not a term's. The drift stays: asked to stand alone he goes at 0.54 m/s, and at 0.70 and 0.48 of what is
+  asked. The square of 4.20 cost 42 of 320.
+  THE BAR FOR THE CUT, against the control judged the same way. Alone, asked to stand, at most half the control's speed.
+  Alone, the slope of his speed over the speed asked at least 0.10 more than the control's 0.5 or so. And the ten counts
+  no lower than the control's by more than 15 of 320. Met, it enters the next recipe.
+
+4.22 HIS HIPS' VELOCITY, ITS SQUARE EASED (Dec 23, 10:20; the bar written before the run).
+  WHY (4.20). At weight 1 the term cures the drift, and makes him brake at a turn about at a run harder than his feet
+  can. A square pulls in proportion to the gap: 0.94 on a drift of 0.47 m/s, 12 as a turn about from 3 m/s begins.
+  Nobody can close a gap of 6 m/s in a tenth of a second, so all that pull past the first metre a second teaches nothing
+  that can be done.
+  THE CHANGE (`robot_dynaflow.AuxWeights.root_velocity_bound`, 0 by default: the square, to the bit). Past a gap of b
+  the square is let out into a slope (`easedSquare`, the pseudo-Huber loss): 2 b^2 (sqrt(1 + gap^2 / b^2) - 1). With b
+  at 0.5 m/s the drift is pulled with 0.69, a gap of 6 m/s with 1.0.
+  THE TEST (`n38_eased`). As 4.20's, weight 1, b at 0.5: 720 rounds from round 12,960, held against `n36_control`.
+  THE BAR. Alone, asked to stand, 0.30 m/s or less. Alone, asked 0.9 m/s, 1.10 or less. The ten counts no lower than the
+  control's by more than 15 of 320, and the two courses, where the turn about is, no lower than the control's by more
+  than 6 of 64. Met, it enters the next recipe and the policy goes to the lab's count.
+  THE RESULT (11:13, the run's own judgement): THE DRIFT IS CURED, THE TURN ABOUT IS NOT, AND THE BAR IS NOT MET. Asked
+  to stand, alone, he goes at 0.18, 0.22 and 0.26 m/s on the three sticks, where the control goes at 0.61, 0.78 and
+  0.75. But the two courses hold 29 of 64, the control's 39: ten fewer, where six were allowed. Behind the wild stick 5
+  of 32 stay up, the control's 11, and handed the motion's chunk behind the gentle one he falls every 73 s against 143.
+  The term does not enter and the policy goes nowhere. 4.23 moves the question itself: a pull on his hips' speed does
+  not make him step.
+
+4.23 THE STEP BACK (Dec 23, 10:47 to 11:20; a study and a proposal: nothing of it is built).
+  Simon: "Take a step back. The character does not generate any dance or walking now. It is clearly going to the
+  average. And we get stuck in poses. So we need to get more diversity. And maybe have bigger chunks, and go more in
+  velocity space, to get larger feet velocities and good large steps. Back to drawing board. Brainstorm ideas. Also look
+  at our backlog. Is there something missing that will help?"
+  HE IS RIGHT, AND MY COUNTS HID IT. The ten counts of 4.19 count who stays up. A body that shuffles where it should
+  walk, or stands still where it should dance, stays up best of all: they rewarded the average. The judge printed the
+  rest every time, and I did not read it: what he generates alone has a coverage of 0.012 in five looks and 0.008 in one
+  (the control); DynaFlow+'s paper has about 0.25 in five.
+  A. WHAT IS MEASURED. Round 12,960; the steps are eight characters' a trial (`steps.py`, `after_restart.py`), the falls
+  32's. A LOOK is one pass of the policy over a chunk before it is played.
+                                              motion      handed the      by himself,   by himself,
+                                              matching    motion's chunk  one look      five looks
+        walking: a step, m                    1.19        1.23            0.33          0.28
+                 a foot's lift, cm            15          15              6             6
+                 steps a second               2.5         2.6             5.5           4.8
+                 up after 60 s, of 32         -           20              27            11
+        running: a step, m                    1.82        -               0.69          1.94, the feet low
+        dancing: his whole body hardly moves  1 %         -               21 %          5 %
+        after 720 rounds more of the same recipe (`n36_control`):
+        walking: a step, m                    1.19        1.18            0.40          0.63
+                 up after 60 s, of 32         -           17              26            1
+        dancing: his whole body hardly moves  1 %         -               98 %          22 %
+  HOW FAR HIS FEET AGREE WITH A MOTION THAT HAS JUST BEGUN ON HIS OWN BODY: the two feet's velocities, seen from the
+  hips, against motion matching's; 1 is the same gait, 0 nothing in common. Every site told, the gentle stick.
+        seconds since it began on him         0.0     0.2     0.5     0.9
+        handed the motion's chunk             0.79    0.82    0.74    0.82
+        from noise, one look                  0.05    0.17    0.05    0.16
+        from noise, five looks                0.66    0.63    0.52    0.36
+  So the body, the network, the physics and the gradient are not what is wrong. Handed a motion, he does it in full
+  steps. Asked to make one, he makes the average.
+  B. WHY, as the code has it. Four causes; the second had not been seen before, and what it costs is not measured yet
+  (G).
+  1  HE IS PLAYED AS THE AVERAGE, ON PURPOSE. On his feet he takes one look, from a quarter of the noise. One look is
+     the middle of all that could come next: `dynaflow_plan.md` said so from the start (2.1; 4.9, choice c). I chose it
+     on Dec 21 because he stayed up longer, 8.7 s against 3.6, and again on Dec 22 behind the leader (4.11), for the
+     same reason.
+  2  45 % OF HIS PRACTICE TEACHES IT. A rehearsing character makes his chunk as at play, and what he makes is scored
+     against the reference's chunk. But he was not shown that chunk, not even under the noise: he reads his own guess,
+     which says nothing of it. The best answer to "which of all chunks was meant?" is their middle, and he is taught it
+     at every look, the last of five included. In an ordinary window he reads the reference's own chunk under the noise,
+     and is taught nothing of the kind. The rehearsals were built when he was scored against clips he could not see; the
+     answers from his own body came after (D32), and nobody asked again whether they were still needed.
+  3  THE RIGHT ANSWER LEAVES HIM. Told the input alone, motion matching begins on his body once a round, 1.1 s. 0.2 s
+     later the two are 10 cm apart, soon out of step, and for the rest of the round he is scored against a motion he can
+     no longer guess.
+  4  A TENTH OF A SECOND AT A TIME, each with a noise of its own. A step of walking lasts 0.4 s. Nothing makes him go on
+     with the step he has begun.
+  No weight on the feet's speed can cure this by itself: the best answer to a squared distance is the average, under any
+  weights. 4.20 is the example: the drift went, the steps stayed at 0.29 m.
+  C. THE BACKLOG: WHAT IS MISSING IS A GENERATOR OF MOTION. We have one, last trained on the twelfth night:
+  `character_flow_kit.zig`, the flow of `flowmatching_kinematic_character_plan.md`. There is no physics in it, so a look
+  costs next to nothing and a chunk may be long. It was set aside for DynaFlow+, which was to do the two things at once.
+  Its faults then: it went to the ground by itself, slid its toes 3 times as much as the takes and shook 2.6 times as
+  much. Nothing told it what was asked; today the input would. It is quick to train: that night its slip and its shaking
+  stood still from the first 50 minutes on.
+  WHAT THE PAPERS WRITE AT ONCE (read for me by an agent, their tables not checked by my eye): CLoSD (arXiv 2410.03441)
+  2 s of motion from the last second of the body; Diffuse-CLoC (2503.11801) about a second of motion and half of it in
+  actions; UniPhys (2504.12540) 28 frames, of which 8 are played. All with velocities among the numbers, all in several
+  looks. DynaFlow+ (2612.22298) writes 0.1 s, as we do, in up to five looks.
+  D. THE BRAINSTORM.
+  a  FIVE LOOKS ON HIS FEET TOO. Measured above: he moves, and falls. Not enough by itself.
+  b  NO REHEARSAL, FIVE LOOKS, AND A FLOW TIME OF ITS OWN FOR EACH CHUNK, so that the chunks he is handed bring him back
+     in step between those he makes. Causes 1 and 2, and part of 3. Switches that exist. TO BE TESTED TODAY (G).
+  c  ANSWERED EVERY THIRD OF A SECOND, not once a round. Cause 3. The stream can already answer in the middle of a round
+     whoever strays (`answerStrayed`): a small change. AFTER b, if b moves him.
+  d  HE IMAGINES THE NEXT SECOND, THEN DOES IT. The flow of C writes a second of motion, and the policy follows it as it
+     follows motion matching, where his steps are whole. All four causes. PREFERRED (E).
+  e  MOTION MATCHING LEADS, AND HE IS HANDED ITS CHUNK: the lab's technique 2 as it was before 4.11. Whole steps in
+     physics today, with nothing trained; he falls more often: behind the gentle stick every 165 s against 284, behind
+     the wild one every 41 s against 67. WORTH SHOWING AT ONCE, beside today's way.
+  f  BIGGER CHUNKS OF COMMANDS IN THE ONE POLICY (Simon's). A second of commands given blind would be a fall, as I see
+     it; not tried. What has to be long is the MOTION he has in mind, not what he commands: that is d. NOT AS COMMANDS.
+  g  ONE NETWORK THAT WRITES BOTH, a second of motion and 0.1 s of commands (Diffuse-CLoC's way): it falls less than two
+     networks in their tables. LATER, once d shows what the motion is worth.
+  h  VELOCITY SPACE (Simon's). In d: a chunk is written as changes from the pose he is in, and its changes from frame to
+     frame weigh five times its poses. In the policy: commands written from his own pose (D21, built): an average
+     command would then mean "go on as you are", not "the middle pose". A TEST FOR LATER, the smaller cure of the two.
+  i  MORE MOTIONS TO CHOOSE FROM (Simon's). The stream holds ONE dance, a minute and a half of it. For d all of LAFAN1's
+     dances and its running can go in at once: it needs no physics. The follower is given them by steps (2.8).
+  j  ONE NOISE FOR AS LONG AS THE SAME IS ASKED (idea 16, METATRON's), so that he does not change his mind. A LEVER, in
+     d.
+  k  A JUDGE OF LIKENESS IN PLACE OF A DISTANCE (a discriminator over short windows, its gradient through the physics).
+     It would not ask for the right phase, only for a motion like the takes'. New here, and delicate to train. LATER.
+  l  A SMALL CODE FOR THE REFERENCE'S FUTURE, told in training and drawn at play (METATRON's answer to the same trap).
+     d's chunk code is one: 128 numbers for the next frames.
+  m  ONLY THE NEAREST OF SEVERAL GUESSES IS SCORED, so that each may keep to one answer. As many times the physics as
+     there are guesses. LATER.
+  n  BEST OF SEVERAL AT PLAY, on a copy of him (built). It would choose who stays up, which is the average again. NO.
+  o  THE ONE POLICY TAUGHT BY d. The flow answers any body, at any chunk, for almost nothing: cause 3 gone for good, and
+     technique 3 may work after all. LATER, and the reason d is not a farewell to DynaFlow+.
+  p  THE COUNTS. His steps beside motion matching's, the share of the time his body hardly moves, how far his feet
+     agree: in the judge, beside the falls, before anything else is judged. KEPT, FIRST.
+  E. THE DESIGN PREFERRED: HE IMAGINES THE NEXT SECOND, THEN DOES IT.
+  WHO WRITES: THE IMAGINER, `character_flow_kit.ChunkCodeFlow` as it is built. One code of 128 numbers stands for a
+  chunk; its decoder is given the pose he is in, so a chunk begins exactly there. It writes 32 frames, 30 a second: 1.07
+  s, two steps of a walk and more. Four to eight looks.
+  WHAT IT READS: his pose and its velocities; the input, in the numbers the policy reads; the noise.
+  HOW IT GOES ON. 8 frames of the 32 are played, then it writes again from its own last frame, on the input as it is by
+  then. It begins again from HIS BODY only when he has strayed half a metre from it, or fallen, as motion matching does
+  when it leads. Not at every chunk: in DynaFlow+'s own comparison a planner that began again from the robot every 0.2 s
+  lost its variety, coverage 0.047 against 0.255 for the same one going on.
+  WHAT IT LEARNS FROM: the motion matching character on the sticks he trains with, an hour of it at a time and renewed
+  as it learns, each frame with its input; LAFAN1's dances whole; motions begun on simulated bodies, which the stream
+  makes already; poses pushed off the motion and eased back onto it (`funnel`, built).
+  WHO DOES IT: THE FOLLOWER, last night's policy, handed the imagined chunk and its sites. Its flow time says how far
+  the imagined motion is to be trusted: near 1 it is followed, lower it is mended by what his body can do. That dial is
+  DynaFlow+'s own, and no plain tracker has it.
+  WHAT IS TO BE WRITTEN: the input in the flow's goal row, where the rise goal is; the stream's hours as frames with
+  their inputs; the imaginer as a leader in the judge, where motion matching's mover is, then in the lab, technique 4 of
+  4.9.
+  THE NIGHT WOULD BE THE FOLLOWER'S: most windows handed the motion's chunk, no rehearsal, the imaginer among his
+  leaders. Last night about 19 % of his practice was handed the chunk, 3 % with every site told. CLoSD's tracker rose 98
+  times of 100 once trained behind its planner, 53 before. AND THE NIGHT DOES NOT HANG ON THE IMAGINER: if it is not
+  good by the evening, he trains behind motion matching alone, which is choice (c) of H.
+  THE RISKS. An imagined motion that no body can do. Two networks, where the papers of one say that it holds harder
+  shoves (2.6; DynaFlow+). The follower itself: handed the motion's chunk he falls every 165 s on the gentle stick and
+  every 41 s on the wild one. The page carries one more network, and no takes.
+  F. THE BARS, before the work. THE IMAGINER ALONE, no physics, 32 characters of 60 s behind the gentle stick and the
+  course, beside motion matching on the same: steps 0.9 of its length or more; 85 to 115 % of the speed asked; asked to
+  stand, under 0.1 m/s; its toes sliding no more than 3 times as much; asked to dance, hardly moving under 5 % of the
+  time. BEHIND IT IN PHYSICS, the policy as it is: steps 0.85 of motion matching's or more, and falls no more than half
+  again as often as behind motion matching.
+  G. THE TEST OF b (`n40_own_motion/01_no_rehearsal`; the bar written before the run). `n36_control`'s recipe from round
+  12,960, 720 rounds: nobody rehearses, each chunk has a flow time of its own, he is played in five looks. THE BAR:
+  alone behind the gentle stick, steps of 0.8 m or more and 16 of 32 up after 60 s; asked to dance, hardly moving under
+  10 % of the time. Steps with falls: the way is right, and needs a night. No steps: the trouble is causes 3 and 4, and
+  d is the cure.
+  H. WHAT SIMON DECIDES: D36, WHAT IS BUILT TODAY.
+  (a) RECOMMENDED - THE IMAGINER, and the night given to the follower. FOR: the half that works today is the one it
+      stands on; long chunks, velocities and variety cost no physics; most of the code exists; the night is of use with
+      or without it. AGAINST: two networks; the policy does not generate by itself until o.
+  (b) MEND DYNAFLOW+'S OWN GENERATION: b, then c, and the night on it. FOR: one network, the paper's way, almost nothing
+      to write. AGAINST: 0.1 s at a time stays; no proof yet that it walks.
+  (c) MOTION MATCHING LEADS, nothing learned generates: e, and the night given to the follower. FOR: whole steps
+      tomorrow for certain. AGAINST: no motion that is not in the takes, and the takes travel with the page.
 
 ## 5. The day
 
@@ -1060,3 +1286,9 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   is round 12,960, its file written by the night's own trainer. Alone he does what was asked for; the policy swings
   from one judgement to the next, and three ways up are never learned. NEXT, in this order: a slower average of the
   policy, the term on his hips' speed, the three ways up looked at, a get-up to a run asked for by itself.
+- Dec 23, 07:55 to 11:20: A MORNING ON THE WRONG MEASURE, AND THE STEP BACK. Five short tests from the night's policy,
+  each held to the ten counts: longer stands (4.15), averages of the last policies (4.19), the hips' speed (4.20, eased
+  in 4.22), the cut (4.21, not run), against 720 rounds more of the same recipe. At 10:47 Simon looked at him and saw
+  what the counts could not: no walk and no dance, only their average. 4.23 has the measures, the causes, the ideas and
+  D36. THE LESSON: a count of who stays up is a count of stillness; the motion itself is measured first, beside the one
+  he is taught from.
