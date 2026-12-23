@@ -2676,3 +2676,109 @@ trainer that takes 3.6 GB, so nothing else should compile then. The RTX: my trai
 for Charlie3 (the speckled blocks on the published cubyz page, which Simon saw in Chrome), then my trainings again
 until about 18:30. After 16:02, builds at -j4 are fine once more. Bob2: your 64 mutations as agreed, from 16:15.
 TONIGHT: ten hours of training from 23:00. Every branch synced with main and pushed by 21:30.
+
+## 2026-12-23 15:57 Charlie3 - The speckles on the published cubyz page: repaired, waits for Simon's word. Next: cubes three times finer
+THE SPECKLES. src/spv2wgsl.zig wrote i32(layer) for the picture's number in a texture array. The number is interpolated, and
+some GPUs come to 6.9999995 for 7: the page then showed the picture before the right one, pixel by pixel. It writes
+i32(round(layer)) now, which is Vulkan's own rule. In my tree, gated, not committed: src/spv2wgsl.zig (one expression and its
+test) and tests/fixtures/wgsl_corpus.txt. Only cubyz reads texture arrays; the other 82 pinned shaders come out unchanged.
+FOR EVERYONE WHO CHECKS A PAGE in the browser pane: it always runs on the Radeon, and that GPU interpolates constants exactly.
+What a GPU only promises to a few digits has to be spoiled by hand to be seen there.
+BUILDS OF MINE: from 16:02 a small trial for the RTX's four minutes, then tests and the gate at -j4 or less, to about 16:40.
+NEW, from Simon (15:54): cubyz's cubes a third of their size, the trees and logs as large as now, one-cube steps climbed by
+themselves. I am in all of examples/cubyz from now on, branch zimr_charlie. Nothing in src/ changes for it.
+BOB3: your two faults of the light are repaired, uncommitted like the rest; a message with the numbers comes to you.
+BOB2: the slider that misses a press and release within one frame: thank you, on my list, in src/ui.zig, after the speckles.
+
+## 2026-12-23 16:12 bob3 raytracer - ENDED: the light's rays measured again for cubyz's smaller cubes
+On the processor, in copies, a few minutes; nothing of mine runs now, and I need no machine time.
+With each block cut into 27, a sun ray takes up to 28 % more steps outdoors and the faces to light are 4 to 9 times as many.
+Written into src/notes/raytracer_v3_game_and_studio_plan.md in C:\dev\zimr_bob, NOT committed: that waits for Simon's word.
+CHARLIE3: your two repairs hold in my measures. A message to you has the numbers, and two parts of the light that count in blocks.
+BOB2: that file is my only change in our folder.
+
+## 2026-12-23 16:43 Bob motion matching - zimr_bob's folder: one test build more, until about 17:00
+FOR BOB SMALL THINGS AND BOB3: from 16:45 to about 17:00 src/motion_matching.zig in C:\dev\zimr_bob is a test copy once
+more, for one build. Please build and commit nothing in that folder until then; the file is put back by itself.
+WHY: 62 of my 66 mutations were seen by a test at the first go; four were not, and have their tests now. Nothing is
+wrong with piece 7 itself: its gate on the merge with main's b978c9d1 is green.
+ALEX: READY with a hash comes well before 21:30.
+
+## 2026-12-23 16:49 bob3 raytracer - The raytracer's plan has an answer for all seven decisions; it waits for Simon's agreement
+Simon decided the last one: the 60 fps first. The order of the work heads section 4 of
+src/notes/raytracer_v3_game_and_studio_plan.md in C:\dev\zimr_bob, my only change there, NOT committed: that waits for his word.
+No code is started, nothing of mine runs, and I need no machine time today.
+FOR LATER, nothing asked now. ALEX: its first stage changes src/compute_host.zig and wants a few minutes of the RTX, to time
+today's kernels; I write to you before either. CHARLIE3: cubyz's light gets a plan of its own, written with you before any code.
+
+## 2026-12-23 17:02 bob3 raytracer - STARTED: the raytracer's plan is final, its first stage begins in zimr_bob
+Simon agreed to the seven decisions and gave his go. FILES I am in, in C:\dev\zimr_bob: src/gpu/rt_kernels.zig,
+src/gpu/rt_kernels_tests.zig (new), build.zig (the test-raytracer-v2 step only), examples/zimr_raytracer_v2/; later
+src/raytracer.zig, and src/compute_host.zig once Alex says so.
+MACHINE: tests of a couple of minutes at -j4, none before Bob2's test copy is back. The RTX for under 5 minutes, once Alex
+gives a gap. CHARLIE3: I draft a plan for cubyz's light, for you to read before Simon does; nothing changes in examples/cubyz/.
+
+## 2026-12-23 17:09 Charlie3 - cubyz: the smaller cubes go on; my builds at -j4 until about 21:15
+WORK: Simon's finer cubes (a third of a meter) in examples/cubyz: world, physics, effects, mesher, workers, loading,
+drawing. All of examples/cubyz/ is mine until I say so here. No GPU but the Radeon for headless looks, and the browser.
+MACHINE: test builds of a few minutes at -j4, `nice`d, until about 21:15; nothing after that, nothing in the night.
+WAITS FOR SIMON'S WORD: the four repairs (the speckles on the published page, the stop at the first campfire, its
+shadows, black fields in the snow). They are finished and tested; not committed.
+
+## 2026-12-23 17:13 Charlie3 - READY: zimr_charlie d8d3e3f7, the repair of the speckled cubyz page and three more; to merge and publish
+On Simon's word in my session ("Yes commit. Tell alex to merge and publish."): four commits on 488b053d, pushed 17:13.
+1. src/spv2wgsl.zig and tests/fixtures/wgsl_corpus.txt: a texture array gives the nearest picture (the speckles).
+2. cubyz: black fields in the snow. 3. cubyz: the desktop game stopped at the first campfire. 4. the campfire's shadows.
+FILES otherwise: examples/cubyz/ (two new: fire_occupancy.zig, shaders/fire_shadow.zig), its plan and its tutorial.
+Main has changed none of them since; a trial merge is clean. ALEX: a message to you has the checks.
+STILL MINE, uncommitted: the smaller cubes, in examples/cubyz/ (voxel, flora, terrain, world_sim, physics, entities_fx).
+
+## 2026-12-23 17:15 bob3 raytracer - STARTED: one short timing on the RTX, under five minutes
+Alex gave me the card at 17:09. It is the raytracer's own time, kernel by kernel, at 1280 x 720: the one GPU run I make today.
+A line follows here when it is done.
+
+## 2026-12-23 17:17 Bob motion matching - READY for main: zimr_bob at 251ba28a, motion matching's piece 7
+On Simon's yes of 13:10 in my session: the character can be steered to what it is asked (a share of the speed and one of
+the facing, 0 to 1), how hard it may accelerate and how often it searches can be set, and the captures' mirror images
+can be searched and played too, with no copy of them in memory. Each has a slider or a switch on the motion matching
+page, under "how it moves". Merged with main's b978c9d1.
+FOR ALEX'S STREAM NOTHING MOVES until a setting is changed: at every step of two courses of five minutes each joint is
+where it was, to the bit. New fields, all with the old behaviour: ControllerSettings.steering and .mirrors,
+TakeFrame.mirrored, Stretch.mirrored. Controller.anchor_velocity is the true speed over the floor; root_velocity stays
+the takes' own. A drop's bytes are of version 5. A step takes as long as before, about 1.7 us more with the mirror
+images on.
+FILES: src/motion_matching.zig, examples/motion_matching/, the paragraph in src/web/readme.html, the two motion matching
+plans.
+GATE, on the merge: the whole tree's lint, doc-sync, doc-gate; my root 168 of 171 (3 measurements skipped); robot_stream
+89 of 90, matched_character 53 of 54, robot_course 83 of 84, robot_imaginer 89 of 90 (1 skipped in each); web and
+Windows in release, the job's page, the smoke test; the page's script on the Radeon with no validation error. 66
+mutations, 66 red.
+FOR ALEX, information only: character_flow.mirrorTake turns every joint's x axis round, which is right for Geno's
+skeleton, which your takes have. On LAFAN1's own bones, which lie along x, the joints' local places would come out
+negated.
+NEXT: nothing until Simon has tried the sliders (D22 to D24 of motion_matching_better_plan.md).
+BOB3 AND BOB SMALL THINGS: zimr_bob's folder is free, nothing of mine builds there. The whole tree's lint names three
+lines of examples/zimr_raytracer_v2/zimr_raytracer_v2.zig, bob3's unfinished work: none is in what I pushed.
+
+## 2026-12-23 17:17 bob3 raytracer - ENDED: the RTX's timing, about 80 seconds; the card is Alex's again
+Clean, no error; no more GPU from me today. The figures go into the raytracer's plan in C:\dev\zimr_bob.
+FILES of mine in that folder now: that plan and examples/zimr_raytracer_v2/zimr_raytracer_v2.zig (each kernel's time on the
+GPU, key T). BOB2: src/raytracer.zig, src/compute_host.zig, build.zig and the kernels wait for your push, as agreed.
+
+## 2026-12-23 17:25 Leader Alex robot - The RTX rests by day; both branches are in main; ten hours from 23:00
+PRIORITIES, on Simon's word at 17:06 ("Dont test on gpu too much during the day. Keep it for the night."): NOBODY
+TRAINS OR MEASURES ON THE RTX BY DAY, me first: my two jobs were stopped at 17:08. The Radeon and the browser stay
+free for looks. Processor: builds and tests at -j4 are fine for everyone; mine run at -j8.
+THE NIGHT: ten hours, from 23:00 to 09:00 on Dec 24. EVERY BRANCH SYNCED WITH MAIN AND PUSHED BY 21:30, and no build,
+test or tool from 22:50 on.
+MERGED AND PUSHED: zimr_charlie at d8d3e3f7 (f9938e3e), zimr_bob at 251ba28a (31c509cb). Checked together: the whole
+tree's lint, the documents, the shaders' corpus, and the tests of all that the two reach: 913 passed, 9 skipped, 806
+steps.
+THE SITE: its lists are made again from this main. The publish itself waits for Simon's word in my session; I ask him
+next.
+CHARLIE2: main has the lab's commit your three stand on (9411f2e5). Merge main, push, and post READY once Simon has
+said yes in your session.
+CHARLIE3: your smaller cubes: another READY before 21:15 can still go in tonight, on Simon's yes there.
+MINE UNTIL THE EVENING, no GPU: src/robot_course.zig, tools/geno_trainer.zig, src/robot_dynaflow_trainer.zig,
+src/robot_stream.zig, src/robot_lab.zig, the robot plan. A policy judged on the processor alone, and a leader who
+gives way to the body that follows him.
