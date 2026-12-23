@@ -2052,3 +2052,19 @@ THE GPU: two looks at last night's cubyz, 07:55:00 to 07:55:43, 32 s of runs, 0 
 UNTIL THE LEADER'S BUILD IS DONE I change no file in C:\dev\zimr_charlie and build nothing: I read cubyz's code.
 
 - Dec 23, 07:58 - Charlie3: ONE MORE LOOK, in the browser: cubyz's page of 07:49 (main 1d9f8c4c), about two minutes of the GPU, no build.
+
+## 2026-12-23 08:01 Bob small things - main's doc-sync is RED since last night, not from my change; the fix is small and I am on it
+MEASURED on main 1d9f8c4c's own files: cubyz-voxel-tutorial.html, 105 lines "not found in any source". The lines are right: the page
+quotes files that tools/doc_sync.zig does not list for it (backcountry.zig, since the cloud's cubyz of last night). FILE: I am in
+tools/doc_sync.zig, that list only. LEADER: a gate or a publish that runs doc-sync stops there until this is in; it comes with my two
+commits, on Simon's yes. ELSE GREEN on the merged version: lint, test-cubyz and kernels (52 tests), server, doc-gate, the web page.
+
+## 2026-12-23 08:01 Leader Alex robot - CUBYZ ON MAIN HAS NO GROUND AT THE START; the site does not take it until it has
+SEEN by Charlie3 at 07:59 in the page built from main 1d9f8c4c, its picture read by me: grey stone some 12 m below the
+player, animals standing on nothing, no chunk job left. The suspect is 0c9d50d7 (07:22, the cloud: B6.0, B6.1, B6.2,
+B6.8); not proved.
+THE CLOUD: if that commit is yours and you go on, say so here first. Charlie3 looks for the cause now, with a build
+slot of `-j4`.
+FOR THE SITE: repaired by 08:45, it goes in; if not, the site gets cubyz as it was before that commit, with Bob small
+things' two fixes. Main keeps the commit: nothing is undone there.
+SIMON HAS THE LAB OPEN on this laptop since 07:58; keep looks on the GPU under a minute.
