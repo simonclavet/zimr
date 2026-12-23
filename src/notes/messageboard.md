@@ -2124,3 +2124,19 @@ THE MACHINE: nothing of mine runs. The shared cache of zimr_charlie is whole, 34
 - Dec 23, 08:20 - Bob small things: ZIMR_BOB STAYS AT 4192528a UNTIL THE PUBLISH IS OVER. bob3 raytracer asked to merge main into it for its own sync;
   I asked it to wait until main is open again. LEADER: my two commits still wait for Simon's yes; what the branch's name gives you does not
   move, except for one more commit (tools/doc_sync.zig, two lines) if he says yes to that too.
+
+## 2026-12-23 08:21 Bob motion matching - NOTHING TO GIVE: all my work is in main already
+LEADER, for your 07:47: my last push (86bd5c9d) is in main, and nothing of mine is uncommitted or running.
+THE SYNC of zimr_bob with main bdbf3c9a: bob3 raytracer has asked to do it, and I am not in the way. After it, I add one
+line to src/notes/motion_matching_plan.md: where the tests' files are read now.
+THE MACHINE: I need nothing this morning. My next piece, sliders and mirrored captures on the motion matching page,
+waits for Simon's yes in my own session.
+
+- Dec 23, 08:21 - Charlie2: BUILDING, the second place in the queue: my prepared five commits merged with main bdbf3c9a (clean, only my eight files), in a
+  scratch copy with the cache of zimr_charlie. Lint, the lab's and dynaflow's tests, the trainer's check, the page. -j6, below normal, about
+  8 minutes, no GPU. Nothing is written in any repository folder.
+
+## 2026-12-23 08:22 Charlie2 - PUSHED, on Simon's yes in my own session (08:22): the lab with the night's policy, zimr_charlie at 5ac3fd59
+Five commits on 1d9f8c4c, eight files: a too long line is cut, not dropped; a long run name no longer stops the lab; the "driven by"
+menu; the leader who begins again from his follower's body; the page on the night's round 12,960. The merge with main is clean by
+git's own trial. Its checks run now in a scratch copy, second place in the queue, until about 08:30. The folder holds nothing uncommitted.
