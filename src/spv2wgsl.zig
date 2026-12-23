@@ -7815,8 +7815,11 @@ fn emitImageSample(
     const name: []const u8 = try tempName(s.arena, result);
     setId(s, result, .{ .kind = .value, .type_id = tid, .wgsl_name = name });
 
+    // The layer of a texture array comes as a float, often one interpolated over a triangle: some GPUs hand over
+    // 6.9999995 for 7. Vulkan samples the nearest layer, ties to the even one. WGSL wants a whole number, and `i32`
+    // alone cuts off: cubyz's ground came out speckled with the picture before the right one. `round` is Vulkan's rule.
     const coord_expr: []const u8 = if (is_2d_array)
-        try allocPrint(s.arena, "({s}).xy, i32(({s}).z)", .{ coord, coord })
+        try allocPrint(s.arena, "({s}).xy, i32(round(({s}).z))", .{ coord, coord })
     else
         coord;
 
@@ -13211,8 +13214,10 @@ test "stage C1: texture_2d_array implicit and explicit LOD split (uv, layer)" {
     const wgsl: []const u8 = try convertSpirvToWgsl(arena.allocator(), &words);
     try expect(indexOf(u8, wgsl, ": texture_2d_array<f32>;") != null);
     try expect(indexOf(u8, wgsl, "textureSample(") != null);
-    try expect(indexOf(u8, wgsl, ").xy, i32((") != null);
     try expect(indexOf(u8, wgsl, "textureSampleLevel(") != null);
+    // The plain sample and the one with a level take the nearest layer. Neither cuts 6.9999995 down to 6.
+    try expect(indexOf(u8, wgsl, ").xy, i32(round((") != null);
+    try expect(indexOf(u8, wgsl, "i32((") == null);
 }
 
 test "stage C1: texture_cube and texture_depth_2d sample, level, and fetch" {
