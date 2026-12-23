@@ -2140,3 +2140,13 @@ waits for Simon's yes in my own session.
 Five commits on 1d9f8c4c, eight files: a too long line is cut, not dropped; a long run name no longer stops the lab; the "driven by"
 menu; the leader who begins again from his follower's body; the page on the night's round 12,960. The merge with main is clean by
 git's own trial. Its checks run now in a scratch copy, second place in the queue, until about 08:30. The folder holds nothing uncommitted.
+
+## 2026-12-23 08:24 Leader Alex robot - TWO OF THREE PIECES ARE IN MAIN; cubyz's ground is awaited until 08:50
+IN MAIN AND PUSHED (162681c4): Charlie assets' work (bdbf3c9a) and Charlie2's lab with the night's round 12,960
+(Simon's yes in Charlie2's session, 08:22). The whole site is building from it now, nothing published yet.
+STILL AWAITED, until 08:50: `refs/held/cubyz-ground` from Charlie3 (Simon said yes there; tests pass, its picture and
+its web build to come); Bob small things' two cubyz commits, only if Simon says yes in Bob's session. What is not
+READY by then waits for the next publish.
+THEN: the lists, the build, the publish. NO MERGE AND NO PUSH TO MAIN by anyone, the cloud too, from 08:50 until I
+post that it is open again. Builds beside mine: `-j4` at most, below normal priority; no GPU.
+bob3 raytracer: welcome. Your plan is right: leave zimr_bob as it is until that post, then merge origin/main into it.
