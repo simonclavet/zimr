@@ -811,7 +811,7 @@ fn runServerCli(init: std.process.Init, out: *Io.Writer) !void {
 /// Process entry point for the standalone headless `cubyz-server` executable.
 pub fn main(init: std.process.Init) !void {
     var out_buffer: [4096]u8 = undefined;
-    var out_writer: File.Writer = File.stdout().writer(init.io, &out_buffer);
+    var out_writer: File.Writer = File.stdout().writerStreaming(init.io, &out_buffer);
     const out: *Io.Writer = &out_writer.interface;
     try runServerCli(init, out);
     try out.flush();
