@@ -44,6 +44,7 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const ArrayList = std.ArrayList;
 const Io = std.Io;
 const Random = std.Random;
+const eql = std.mem.eql;
 const join = std.fs.path.join;
 const resolveAlloc = std.fs.path.resolveAlloc;
 const readWhole = z.native_os.readWhole;
@@ -56,6 +57,7 @@ const Crowd = imaginer.Crowd;
 /// The flow's shape as its file keeps it.
 const FlowCounts = [flow_kit.CodeFlowShape.count]u32;
 const GenoMotions = robot_stream.GenoMotions;
+const Imaginer = imaginer.Imaginer;
 const Kept = imaginer.Kept;
 const Pipe = z.Compute(zn_mlp);
 const TimescaledWindow = flow_kit.TimescaledWindow;
@@ -489,32 +491,55 @@ fn teach(
 // MEASURED
 // ------------------------------------------------------------------------------------------------------------------
 
+/// THE DEVICE AS A CROWD's IMAGINER: the networks there, and the rollouts they write, [frame][row][number], the starts
+/// first.
+const DeviceImaginer = struct {
+    pipe: *Pipe,
+    networks: *const Networks,
+    drawn: []f32,
+
+    /// The chunks of all of a crowd's rows, drawn. The device draws as many rows as its rollouts are, those past the
+    /// crowd's for nobody.
+    fn draw(device: DeviceImaginer, gpa: Allocator, crowd: *Crowd) !void {
+        const goals: flow_kit.RolloutGoals = .{
+            .starts = crowd.goals,
+            .input_numbers = z.character_input.number_count,
+        };
+        const networks: *const Networks = device.networks;
+        const autoencoder: *const ChunkAutoencoder = &networks.autoencoder;
+        const drawn: []f32 = device.drawn;
+        try networks.flow.sampleRollouts(gpa, device.pipe, autoencoder, crowd.starts, goals, crowd.noise, drawn);
+        const pose_width: usize = autoencoder.pose_width;
+        const row_count: usize = crowd.settings.characters;
+        for (crowd.rows.items, 0..) |character, row| {
+            const chunk: []f32 = crowd.chunkOf(character);
+            for (0..crowd.settings.played_frames) |frame| {
+                const from: []const f32 = drawn[((1 + frame) * row_count + row) * pose_width ..][0..pose_width];
+                @memcpy(chunk[frame * pose_width ..][0..pose_width], from);
+            }
+        }
+    }
+};
+
 /// THE MINUTES PLAYED BY THE IMAGINER, every character's at once, into `recording` beside motion matching's.
 fn play(
     gpa: Allocator,
-    pipe: *Pipe,
-    networks: *const Networks,
+    device: DeviceImaginer,
     stage: *Stage,
     minutes: *const robot_course.Minutes,
     crowd: *Crowd,
     recording: robot_course.Recording,
-    seed: u64,
 ) !void {
     const model: *const rbt.Model = &stage.imported.model;
     const present: usize = robot_stream.SlotShape.present;
-    const count: usize = minutes.clips.len;
     var own: rbt.Data = try .init(gpa, model);
     defer own.deinit();
     var matched: rbt.Data = try .init(gpa, model);
     defer matched.deinit();
     const velocities: []f32 = try gpa.alloc(f32, model.dof_count);
     defer gpa.free(velocities);
-    const inputs: []CharacterInput = try gpa.alloc(CharacterInput, count);
+    const inputs: []CharacterInput = try gpa.alloc(CharacterInput, minutes.clips.len);
     defer gpa.free(inputs);
-    const noise: []f32 = try gpa.alloc(f32, networks.flow.rolloutNoiseFloats());
-    defer gpa.free(noise);
-    var generator: Random.DefaultPrng = .init(seed);
-    const random: Random = generator.random();
     for (minutes.clips, 0..) |clip, character| {
         const before: []const f32 = clip.targets[(present - 1) * clip.nq ..][0..clip.nq];
         const now: []const f32 = clip.targets[present * clip.nq ..][0..clip.nq];
@@ -533,16 +558,7 @@ fn play(
             }
             crowd.gather(inputs);
             if (crowd.rows.items.len > 0) {
-                for (noise) |*number| {
-                    number.* = random.floatNorm(f32);
-                }
-                const goals: flow_kit.RolloutGoals = .{
-                    .starts = crowd.goals,
-                    .input_numbers = z.character_input.number_count,
-                };
-                const autoencoder: *const ChunkAutoencoder = &networks.autoencoder;
-                try networks.flow.sampleRollouts(gpa, pipe, autoencoder, crowd.starts, goals, noise, crowd.drawn);
-                crowd.deal();
+                try device.draw(gpa, crowd);
             }
         }
         const played_frame: usize = frame + imaginer.frames_apart;
@@ -554,6 +570,36 @@ fn play(
             recorded.see(own.body_positions, matched.body_positions, input);
         }
     }
+}
+
+/// THE PROCESSOR's CHUNKS HELD AGAINST THE DEVICE's: a crowd's next ones, asked what `minutes` ask first, drawn by both
+/// from the same noise. The largest difference between two numbers of the frames.
+fn processorsDifference(
+    gpa: Allocator,
+    device: DeviceImaginer,
+    on_processor: *const Imaginer,
+    crowd: *Crowd,
+    minutes: *const robot_course.Minutes,
+) !f32 {
+    const present: usize = robot_stream.SlotShape.present;
+    const inputs: []CharacterInput = try gpa.alloc(CharacterInput, minutes.clips.len);
+    defer gpa.free(inputs);
+    for (inputs, minutes.inputs) |*input, asked| {
+        input.* = asked[present + 1];
+    }
+    crowd.gather(inputs);
+    try device.draw(gpa, crowd);
+    const devices: []f32 = try gpa.dupe(f32, crowd.chunks);
+    defer gpa.free(devices);
+    const row_count: usize = crowd.rows.items.len;
+    var room: Imaginer.Room = try .init(gpa, on_processor, row_count);
+    defer room.deinit();
+    on_processor.draw(&room, crowd, 0, row_count);
+    var most_apart: f32 = 0;
+    for (devices, crowd.chunks) |devices_number, processors_number| {
+        most_apart = @max(most_apart, @abs(devices_number - processors_number));
+    }
+    return most_apart;
 }
 
 /// WHAT HE DOES ALONE, without physics: every stick's minute played by the imaginer from where motion matching stands
@@ -573,23 +619,27 @@ fn measure(
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    const bone_count: usize = reader.boneCount();
-    const layout: character_flow.PoseLayout = .{ .bone_count = bone_count };
-    const networks: Networks = try .init(arena, io, settings, 1, layout.width());
+    const kept: Kept = try .decode(arena, kept_bytes);
+    const networks: Networks = try .init(arena, io, settings, 1, kept.statistics.layout.width());
     const flow_shape: FlowCounts = networks.flow.weightShape().counts();
-    const kept: Kept = try .decode(arena, kept_bytes, .{
-        .bone_count = bone_count,
-        .code_width = settings.chunk_code.code_width,
-        .autoencoder = &networks.autoencoder.weightShape(),
-        .autoencoder_weights = networks.autoencoder.weightCount(),
-        .flow = &flow_shape,
-        .flow_weights = networks.flow.network.parameter_count,
-    });
+    const is_of_these_settings: bool = eql(u32, kept.autoencoder.shape, &networks.autoencoder.weightShape()) and
+        eql(u32, kept.flow.shape, &flow_shape);
+    if (!is_of_these_settings) {
+        say(io, "refused: what is kept was taught with other settings", .{});
+        return error.OtherSettings;
+    }
     networks.autoencoder.uploadWeights(pipe, kept.autoencoder.numbers);
     try networks.autoencoder.uploadPoseStatistics(gpa, pipe, kept.statistics, kept.pose_weights);
     try networks.autoencoder.uploadCodeStatistics(gpa, pipe, kept.codes.scales, kept.codes.offsets);
     networks.flow.uploadWeights(pipe, kept.flow.numbers);
     networks.flow.uploadSampling(pipe, kept.codes.spreads, kept.codes.lowest, kept.codes.highest);
+    const device: DeviceImaginer = .{
+        .pipe = pipe,
+        .networks = &networks,
+        .drawn = try arena.alloc(f32, networks.flow.rolloutFramesFloats()),
+    };
+    var on_processor: Imaginer = try .init(gpa, kept_bytes, .{ .played_frames = settings.measure.played_frames });
+    defer on_processor.deinit();
 
     const model: *const rbt.Model = &stage.imported.model;
     const decide_every: usize = imaginer.frames_apart;
@@ -605,13 +655,14 @@ fn measure(
         defer trial_arena.deinit();
         const recording: robot_course.Recording =
             try .init(trial_arena.allocator(), &minutes, model.body_count, decide_every);
-        var crowd: Crowd = try .init(gpa, reader, &kept.statistics, .{
-            .characters = settings.measure.characters,
-            .chunk_frames = settings.chunk_code.chunk_frames,
-            .played_frames = settings.measure.played_frames,
-        });
+        var crowd: Crowd = try on_processor.makeCrowd(reader, settings.measure.characters, settings.measure.seed);
         defer crowd.deinit();
-        try play(gpa, pipe, &networks, stage, &minutes, &crowd, recording, settings.measure.seed);
+        try play(gpa, device, stage, &minutes, &crowd, recording);
+        if (stick == .course) {
+            // Where the minute has left them.
+            const most_apart: f32 = try processorsDifference(gpa, device, &on_processor, &crowd, &minutes);
+            say(io, "the processor's chunks are the device's to {e:.1}", .{most_apart});
+        }
         try trials.append(arena, .{
             .stick = stick,
             .way = .alone,
