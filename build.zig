@@ -5568,7 +5568,7 @@ const HostTestWiring = struct {
 /// * the seventh night's (`recipes/seventh_night/`) - its three runs - each as `seventh_night_<its name>`;
 /// * the eighth night's (`recipes/eighth_night/`) - its four runs - each as `eighth_night_<its name>`;
 /// * the projection's bench (`recipes/projection_bench/`) - its three runs - each as `projection_bench_<its name>`;
-/// * the seventeenth night's (`recipes/seventeenth_night/`) - its one run - as `seventeenth_night_01_steered`.
+/// * the seventeenth night's (`recipes/seventeenth_night/`) - its two runs - each as `seventeenth_night_<its name>`.
 fn addGenoRecipeEmbeds(b: *std.Build, mod: *Module) void {
     mod.addAnonymousImport("first_run_recipe", .{
         .root_source_file = b.path("examples/geno_lab/recipes/first_run.zon"),
@@ -5695,9 +5695,16 @@ fn addGenoRecipeEmbeds(b: *std.Build, mod: *Module) void {
         });
     }
     // The seventeenth night: one character told the input, trained on a motion matching stream.
-    mod.addAnonymousImport("seventeenth_night_01_steered", .{
-        .root_source_file = b.path("examples/geno_lab/recipes/seventeenth_night/01_steered.zon"),
-    });
+    const seventeenth_night_recipe_names = [_][]const u8{
+        "01_follow",
+        "02_steered",
+    };
+    for (seventeenth_night_recipe_names) |recipe_name| {
+        const recipe_path: []const u8 = b.fmt("examples/geno_lab/recipes/seventeenth_night/{s}.zon", .{recipe_name});
+        mod.addAnonymousImport(b.fmt("seventeenth_night_{s}", .{recipe_name}), .{
+            .root_source_file = b.path(recipe_path),
+        });
+    }
 }
 
 /// Every import `src/tests.zig`'s module needs, for `target`. ONE definition, used by the host

@@ -5121,14 +5121,29 @@ test "the seventh night's recipes: everything, the flow's get-ups alone, the mot
     try checks.finish();
 }
 
-test "GenoRunTask.stream: the seventeenth night's recipe, as written and as a dry run, and what is refused by name" {
+test "GenoRunTask.stream: the seventeenth night's two recipes, as written and dry-run, and what is refused by name" {
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    const night: GenoRun = try embeddedNightRun("seventeenth_night_01_steered", arena);
+    const follow: GenoRun = try embeddedNightRun("seventeenth_night_01_follow", arena);
+    const night: GenoRun = try embeddedNightRun("seventeenth_night_02_steered", arena);
     const no_problem: ?[]const u8 = null;
-    try expectEqual(no_problem, night.problem());
-    try expectEqual(no_problem, night.dryRun().problem());
+    for ([_]GenoRun{ follow, night }) |run| {
+        try expectEqual(no_problem, run.problem());
+        try expectEqual(no_problem, run.dryRun().problem());
+    }
+    // The first puts back whoever strays half a metre, and ends; the second begins on its policy, puts nobody back, and
+    // is the same in everything else.
+    const first_policy: dynaflow_trainer.Recipe = follow.learner.supertrack.dynaflow;
+    try expectEqual(@as(f32, 0.5), first_policy.deviation_end);
+    try expectEqual(@as(u64, 1_440), follow.controls.stop_after_training_rounds);
+    var as_the_first: GenoRun = night;
+    try expectEqual(@as(f32, 100), as_the_first.learner.supertrack.dynaflow.deviation_end);
+    try expectEqualStrings("../01_follow/chunk_policy.znet", as_the_first.learner.supertrack.dynaflow.start_from);
+    as_the_first.learner.supertrack.dynaflow.deviation_end = first_policy.deviation_end;
+    as_the_first.learner.supertrack.dynaflow.start_from = first_policy.start_from;
+    as_the_first.controls.stop_after_training_rounds = follow.controls.stop_after_training_rounds;
+    try expectEqualDeep(follow, as_the_first);
     // Told the input at play and in training, and judged through the course.
     try expect(night.task.stream.isOn());
     try expect(night.learner.supertrack.dynaflow.draws.input_draw.enabled);

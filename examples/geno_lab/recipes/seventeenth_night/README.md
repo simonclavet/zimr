@@ -5,7 +5,8 @@ on the floor with randomly chosen lying down segment from lafan, and then choosi
 "getupandrun" combined transitions. The condition for the generational/tracking flow will be infered from what motion
 matching did ... So now we train the state of the art dynaflow+ on a stream of curriculum weighted motion matching."
 robotgpu_plan.md v10. Launched only on Simon's "go" (`run_seventeenth.bat`, through Explorer), until 07:00 on Dec 23:
-one run, `01_steered.zon`, from nothing, queue `night17_steered`.
+two runs of one recipe, queue `night17_steered`. `01_follow.zon`, from nothing: he learns to follow, 1,440 rounds, about
+fifty minutes. `02_steered.zon` goes on from its policy to the morning, and there nobody is put back for having strayed.
 
 What he can be asked, in one small struct (`src/character_input.zig`), and where it comes from in training:
 
@@ -23,7 +24,7 @@ What last night lacked (its morning read, robotgpu_plan.md, section 2), and toni
 | last night | tonight |
 | --- | --- |
 | told an order alone he stood, whatever was asked: he was scored against a clip he could not see | told the input alone, the motion matching character starts again from HIS body before every round (1.1 s), and shows him the way on from wherever he is |
-| half a metre off his motion he was put back on it, on a perfect pose, every second or two: he never met what comes after two seconds of his own choices | he goes on from where he is, and motion matching begins again there, in the middle of the round; only a fall or ten seconds puts him back. Nobody for the first 48 minutes, then everybody at once: opened little by little from the first round, it kept him from learning to follow |
+| half a metre off his motion he was put back on it, on a perfect pose, every second or two: he never met what comes after two seconds of his own choices | the first run does the same, until he can follow at all. In the second he goes on, held against his motion to the round's end however far he has strayed, and is answered from where he is before the next; only a fall or ten seconds puts him back |
 | 36 minutes of motion, each second practised 900 times: he fell every 5 to 15 s behind anything longer than a clip | about 8 minutes, each second practised thousands of times; what he falls in is asked for more, up to four times |
 | obeyed the first way only, his order a path no stick makes | the input is what a stick or a game gives, and training's player gives the same |
 | the judge read four clips he trained on | a minute's course, a gentle stick and a wild one, on seeds never trained on |

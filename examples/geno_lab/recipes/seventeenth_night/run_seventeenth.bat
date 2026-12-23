@@ -1,13 +1,14 @@
 @echo off
 rem THE SEVENTEENTH NIGHT ON THE LAPTOP (Dec 22, about 23:00; robotgpu_plan.md v10), launched only on Simon's "go":
-rem ONE RUN, ONE CHARACTER, STEERED, UNTIL 07:00 ON DEC 23 - "we will train dynaflow+ on a motion matching character that
-rem can run around and volontarily go lie down on the floor" (Simon, Dec 22). Its hours are what is left to 07:00
-rem (:hours_left); at its deadline the trainer saves and ends.
+rem ONE CHARACTER, STEERED, IN TWO RUNS, UNTIL 07:00 ON DEC 23 - "we will train dynaflow+ on a motion matching character
+rem that can run around and volontarily go lie down on the floor" (Simon, Dec 22). The queue's hours are what is left to
+rem 07:00 (:hours_left); at its deadline the trainer saves and ends.
 rem
-rem     night17_steered\01_steered       told a velocity, a facing, an action; runs, the floor, a dance; pushes
+rem     night17_steered\01_follow        from nothing: he learns to follow; 1,440 rounds, about fifty minutes
+rem     night17_steered\02_steered       on its policy, to the morning: nobody is put back for having strayed
 rem
-rem Recipe and README, the bars in it: examples\geno_lab\recipes\seventeenth_night. The trainer: geno_trainer_n17.exe,
-rem ReleaseFast (-Dtrainer-fast=true), the recipe dry-run on it. The takes its stream plays: lafan_stream, beside the
+rem Recipes and README, the bars in it: examples\geno_lab\recipes\seventeenth_night. The trainer: geno_trainer_n17.exe,
+rem ReleaseFast (-Dtrainer-fast=true), the recipes dry-run on it. The takes its stream plays: lafan_stream, beside the
 rem night's folder. The GPU's state every five minutes beside it (night17_gpu_log.csv). Plugged in, THE LID OPEN.
 rem Windows Update is not paused tonight.
 setlocal
@@ -19,8 +20,12 @@ if not exist geno_trainer_n17.exe (
     echo The trainer geno_trainer_n17.exe is not beside this file.
     exit /b 1
 )
-if not exist night17_steered\01_steered\run.zon (
-    echo The recipe night17_steered\01_steered\run.zon is missing.
+if not exist night17_steered\01_follow\run.zon (
+    echo The recipe night17_steered\01_follow\run.zon is missing.
+    exit /b 1
+)
+if not exist night17_steered\02_steered\run.zon (
+    echo The recipe night17_steered\02_steered\run.zon is missing.
     exit /b 1
 )
 
