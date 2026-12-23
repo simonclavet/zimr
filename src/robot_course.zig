@@ -50,6 +50,7 @@ const vec = zm.vec;
 const splat = zm.splat;
 const dot3 = zm.dot3;
 const length3 = zm.length3;
+const lerp = zm.lerp;
 const atan2Rad = zm.atan2Rad;
 const wrapAngleRad = zm.wrapAngleRad;
 const pi = zm.pi;
@@ -122,6 +123,9 @@ pub const Stick = enum {
     running,
     /// A second of standing, then the dance.
     dancing,
+    /// Twenty seconds of standing, once the stick is let go of: after two seconds of walking, or, every other
+    /// character, never touched. What the lab asks before anything else, and longer than any other stick does.
+    standing,
 
     /// How long it asks, in seconds.
     pub fn seconds(stick: Stick) f32 {
@@ -129,6 +133,7 @@ pub const Stick = enum {
             .course, .gentle, .wild => character_input.course_seconds,
             .running => 12,
             .dancing => 21,
+            .standing => let_go_at + 20,
         };
     }
 
@@ -139,10 +144,14 @@ pub const Stick = enum {
             .wild => "a wild stick",
             .running => "a straight run",
             .dancing => "a dance",
+            .standing => "a long stand",
         };
     }
 
     const running_speed: f32 = 3;
+    const walking_speed: f32 = 1.4;
+    /// When whoever walks before he stands is asked to stop, in seconds.
+    const let_go_at: f32 = 3;
 
     /// WHAT `character`'s PLAYER ASKS, an input a frame of a slot (`robot_stream.SlotShape`: frame 1 is the present),
     /// into `out`. He changes his mind only where a chunk of the policy's begins, every `chunk_frames`, as the players
@@ -165,11 +174,13 @@ pub const Stick = enum {
             }
             const now: f32 = _f32(frames_in) * frame_seconds;
             const stands_first: bool = now < 1;
+            const walks_now: bool = character % 2 == 1 and !stands_first and now < let_go_at;
             input.* = switch (stick) {
                 .course => character_input.courseInput(character, now),
                 .gentle, .wild => wandering.inputAt(now),
                 .running => .{ .velocity = if (stands_first) splat(0) else vec(0, 0, running_speed) },
                 .dancing => .{ .action = if (stands_first) .move else .dance },
+                .standing => .{ .velocity = if (walks_now) vec(0, 0, walking_speed) else splat(0) },
             };
         }
     }
@@ -368,6 +379,9 @@ const settled_seconds: f32 = 1.5;
 /// Under this, in m/s, he is not asked to go anywhere.
 const least_asked_speed: f32 = 0.3;
 
+/// How fast he drifts is his velocity averaged over about this long: a sway is not a walk.
+const drift_seconds: f32 = 0.5;
+
 /// HOW FAR SOMETHING WAS, decision after decision: a count for every half centimetre, the last those farther.
 const Spread = struct {
     counts: [bin_count]u32 = @splat(0),
@@ -460,6 +474,8 @@ pub const Reading = struct {
     /// asked to go somewhere, and asked to dance.
     travelling: Limbs = .{},
     dancing: Limbs = .{},
+    /// Asked to stand, for a while already (`settled_seconds`): how far he drifts in a second (`drift_seconds`).
+    standing: Spread = .{},
     /// Those on their feet as the minute ended.
     up_at_the_end: u32 = 0,
 
@@ -495,6 +511,7 @@ pub const Reading = struct {
         reading.bodies_apart.add(other.bodies_apart);
         reading.travelling.add(other.travelling);
         reading.dancing.add(other.dancing);
+        reading.standing.add(other.standing);
     }
 
     /// How many seconds of watching a fall: all of it, where nobody fell.
@@ -517,7 +534,7 @@ pub const Reading = struct {
     pub const csv_header: []const u8 = "iteration,minutes,stick,way,characters,fell,bent,strayed,seconds_watched," ++
         "seconds_a_fall," ++
         "bodies_apart_cm,root_apart_cm,asked_to_lie,lay,rose,speed_share,turned_away_deg,travelling_limbs," ++
-        "dancing_limbs,up_at_the_end,answers\n";
+        "dancing_limbs,up_at_the_end,answers,standing_speed\n";
 
     /// What was read as a row of a file (`csv_header`).
     pub fn writeRow(
@@ -538,7 +555,7 @@ pub const Reading = struct {
             100 * reading.bodies_apart.median(),
             100 * reading.root_apart.median(),
         });
-        try writer.print("{d},{d},{d},{d:.3},{d:.1},{d:.3},{d:.3},{d},{d}\n", .{
+        try writer.print("{d},{d},{d},{d:.3},{d:.1},{d:.3},{d:.3},{d},{d},{d:.3}\n", .{
             reading.asked_to_lie,
             reading.lay,
             reading.rose,
@@ -548,6 +565,7 @@ pub const Reading = struct {
             reading.dancing.share(),
             reading.up_at_the_end,
             reading.answers,
+            reading.standing.median(),
         });
     }
 
@@ -605,6 +623,10 @@ pub const Reading = struct {
         }
         if (reading.dancing.matched_sum > 0) {
             try writer.print("; dancing at {d:.0}%", .{100 * reading.dancing.share()});
+        }
+        const standing_speed: f32 = reading.standing.median();
+        if (standing_speed > 0) {
+            try writer.print("; asked to stand, he goes at {d:.2} m/s (median)", .{standing_speed});
         }
         if (reading.asked_to_lie > 0) {
             try writer.print("; {d} lay down as asked, {d} were up again in {d:.0} s", .{
@@ -708,6 +730,8 @@ const Watched = struct {
     forgiven_seconds: f32 = 0,
     /// So long he has been bent over (`isBentOver`).
     bent_seconds: f32 = 0,
+    /// His velocity over the ground, averaged over the last moments (`drift_seconds`).
+    drift: Vec = splat(0),
 
     /// WHETHER HE STAYS BENT OVER: his head under a stander's height while motion matching's is up, for
     /// `most_bent_seconds` on end, this decision of `seconds` the last.
@@ -783,6 +807,12 @@ const Watched = struct {
             reading.travelling.see(own, matched);
         }
         const has_settled: bool = watched.asked_for >= settled_seconds;
+        const over_ground: Vec = vec(own.root_velocity[0], own.root_velocity[1], 0);
+        watched.drift = lerp(watched.drift, over_ground, @min(seconds / drift_seconds, 1));
+        const is_to_stand: bool = input.action == .move and !goes_somewhere and !may_be_down;
+        if (is_to_stand and has_settled) {
+            reading.standing.see(length3(watched.drift));
+        }
         if (goes_somewhere and has_settled) {
             const asked_way: Vec = dynaflow.toRobotWorld(input.velocity) / splat(asked_speed);
             const way_rad: f32 = atan2Rad(asked_way[1], asked_way[0]);
@@ -1149,6 +1179,19 @@ test "robot_course: a stick changes its mind only where a chunk begins, and asks
             else => try expect(fastest > 2.5 and fastest < 3.5),
         }
     }
+    // The long stand: one character is never asked to move; the next walks for two seconds, and is then left alone for
+    // twenty.
+    const stand_frames: []CharacterInput = asked[0 .. SlotShape.present + 1 + 23 * 60];
+    try expectEqual(@as(f32, 23), Stick.standing.seconds());
+    for ([_]u32{ 0, 1, 6, 7 }) |character| {
+        Stick.standing.askInto(character, chunk_frames, stand_frames);
+        const walks_first: bool = character % 2 == 1;
+        for (stand_frames[SlotShape.present + 1 ..], 0..) |input, frame| {
+            const walks_now: bool = walks_first and frame >= 60 and frame < 3 * 60;
+            try expectEqual(CharacterInput.Action.move, input.action);
+            try expectApproxEqAbs(@as(f32, if (walks_now) 1.4 else 0), length3(input.velocity), 1.0e-6);
+        }
+    }
     // The course as it is written, ten seconds in: a rounding of the time apart.
     Stick.course.askInto(3, chunk_frames, asked);
     const written: Vec = character_input.courseInput(3, 10).velocity;
@@ -1214,6 +1257,32 @@ test "robot_course: what is read of a character alone - his way, his limbs, his 
     try expectEqual(@as(u32, 1), reading.fell);
     try expectApproxEqAbs(@as(f64, 3 + 3 + 5 + 3), reading.seconds_watched, 0.1);
 
+    // Asked to stand, he walks on at 0.3 m/s: read once it has been asked for a second and a half. One who sways at
+    // 0.3 m/s, half a second each way, is all but still; and nothing is read of a stand while he is asked to go.
+    var walker: Reading = .{ .characters = 1 };
+    watched = .{ .standing_height = 1.6 };
+    for (0..2 * second) |_| {
+        watched.see(&walker, going, matched, matched, decision);
+    }
+    try expectEqual(@as(f32, 0), walker.standing.median());
+    for (0..4 * second) |_| {
+        watched.see(&walker, .{}, momentOf(1.6, 0.3, 90, 0.1), standing, decision);
+    }
+    // To a centimetre a second: what is left of the walk before it has not all faded.
+    try expectApproxEqAbs(@as(f32, 0.3), walker.standing.median(), 0.01);
+    var seen: u32 = 0;
+    for (walker.standing.counts) |count| {
+        seen += count;
+    }
+    try expect(seen >= 74 and seen <= 76);
+    var swayer: Reading = .{ .characters = 1 };
+    watched = .{ .standing_height = 1.6 };
+    for (0..6 * second) |step| {
+        const speed: f32 = if (step % second < second / 2) 0.3 else -0.3;
+        watched.see(&swayer, .{}, momentOf(1.6, speed, 90, 0.1), standing, decision);
+    }
+    try expect(swayer.standing.median() > 0 and swayer.standing.median() < 0.12);
+
     // One who bends over while motion matching stands has fallen after a second of it; half a second is a stoop, and
     // as long as motion matching stoops too, so may he.
     const bent: BodyMoment = momentOf(1.2, 0, 90, 0.1);
@@ -1257,6 +1326,30 @@ test "robot_course: what is read of a character alone - his way, his limbs, his 
     try expectEqual([4]u32{ 1, 1, 0, 1 }, [4]u32{ sleeper.asked_to_lie, sleeper.lay, sleeper.rose, sleeper.fell });
     try expectEqual(@as(u32, 0), sleeper.bent);
     try expectApproxEqAbs(@as(f64, 2 + rise_seconds), sleeper.seconds_watched, 0.1);
+}
+
+/// A reading whose every number is `number`.
+fn readingOf(number: u32) Reading {
+    const limbs: Reading.Limbs = .{ .own_sum = _f64(number), .matched_sum = _f64(number) };
+    const spread: Spread = .{ .counts = @splat(number) };
+    var reading: Reading = .{};
+    inline for (@typeInfo(Reading).@"struct".field_names) |name| {
+        @field(reading, name) = switch (@TypeOf(@field(reading, name))) {
+            u32 => number,
+            f64 => _f64(number),
+            Reading.Limbs => limbs,
+            Spread => spread,
+            else => @compileError("a kind of number this does not know: " ++ name),
+        };
+    }
+    return reading;
+}
+
+test "robot_course: characters' readings are added up, every number of them" {
+    // One and two of everything are three: a number `add` forgets stays one.
+    var sum: Reading = readingOf(1);
+    sum.add(readingOf(2));
+    try expectEqualDeep(readingOf(3), sum);
 }
 
 test "robot_course: a follower had strayed when he was half a metre from his place a second before he fell" {
