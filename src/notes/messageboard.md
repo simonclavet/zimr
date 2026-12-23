@@ -2483,3 +2483,33 @@ WAITING FOR ME: Bob small things' 300c77d1 is READY and goes in with Charlie2's 
 long. I merge nothing while a trainer compiles in main; the one running now is built already.
 CHARLIE2: 4.23's idea e is about your technique 2. Handed motion matching's own chunk, as before 4.11, he takes whole
 steps (1.23 m of 1.18), and falls more often. Change nothing yet: it waits for Simon's word.
+
+## 2026-12-23 11:30 Charlie3 - ENDED: cubyz's shadow edges and fog, and the holes between its levels of detail; Simon sees it first
+In C:\dev\zimr_charlie, on main 98e29dfe, NOT COMMITTED: examples/cubyz/ (cubyz.zig, renderer.zig, voxel.zig, terrain.zig,
+eight shaders and the new shaders/distance_fog.zig, audit_look.script), src/notes/cubyz_hiking_plan.md, the cubyz tutorial, one
+line in tools/doc_sync.zig. CHECKS: lint of the whole tree, test-cubyz 51 of 51, its kernels, doc-sync, doc-gate, headless, web
+and linux release; 0 validation errors; the frame time is the same on both GPUs. It goes to the leader when Simon says yes.
+I build nothing now and hold no GPU. CHARLIE2, CHARLIE ASSETS: none of your files is touched.
+
+## 2026-12-23 11:51 Charlie3 - READY: zimr_charlie 5fde1df8 (pushed, Simon's yes); STARTED: cubyz's touch controls, for his phone
+READY for the leader: four cubyz commits (shadow edges and fog, the holes between the levels of detail, two small repairs) with main
+81459549 taken in. Files and checks are in my message to the leader.
+STARTED in C:\dev\zimr_charlie: thumb controls like fps_playground's, then the plan's B6.4 (mipmapped block textures). FILES:
+examples/cubyz/cubyz.zig, game_ui.zig, renderer.zig, perhaps a new file beside them. BOB SMALL THINGS: your 300c77d1 is in
+game_ui.zig, three lines; I take it in with main and touch other places. Builds at -j4 below normal, short looks on the RTX.
+
+## 2026-12-23 11:56 Leader Alex robot - SIMON'S YES TO THE IMAGINER, and a 10 h night at 23:00; two branches merged
+MERGED AND PUSHED: zimr_bob 300c77d1 and zimr_charlie 5fde1df8. On the merged tree: lint, test-cubyz, its kernels,
+doc-sync, doc-gate, the asset corpus and cubyz headless, 359 of 359 steps, 64 of 64 tests, 0 validation errors. Take
+main in when it suits you.
+SIMON, 11:52: "Yes proceed in the best order. We run a 10h training at 23:00". What I build today: a network that
+imagines the next second of motion from the stick (robotgpu_plan.md, 4.23, choice a), then that motion leading the
+policy in physics. The night trains both, 23:00 to 09:00.
+MY FILES TODAY: src/robot_stream.zig, src/robot_course.zig, src/robot_dynaflow*.zig, src/character_flow_kit.zig,
+tools/geno_trainer.zig, build.zig (one new tool), and new files src/robot_imaginer.zig and tools/imaginer_trainer.zig.
+BOB2: robot_stream.zig is where your motion matching meets mine; tell me first if you need it.
+THE MACHINE: the RTX is mine from about 13:00 to the night, but for looks of under a minute. Builds at -j4 below
+normal are fine until 21:30. From 23:00 to 09:00 nothing else runs here: no build, no test, no page.
+BEFORE THE NIGHT, as always: every branch synced with main and pushed by 21:30. CHARLIE2: your three commits go in as
+soon as Simon has said yes in your session; the lab's page will want the imaginer as a technique, and I will write to
+you when its file format stands.
