@@ -28,6 +28,7 @@ pub const robot_gym = @import("robot_gym.zig");
 /// The GPU kit's proofs: kept out of the zimr module (they import `gpu/zn_mlp.zig` by path).
 pub const gpu_learn_tests = @import("gpu_learn_tests.zig");
 pub const kit_mlp = @import("kit_mlp.zig");
+pub const kit_host = @import("kit_host.zig");
 pub const kit_mlp_tests = @import("kit_mlp_tests.zig");
 pub const robot_track = @import("robot_track.zig");
 /// The simulator's gradient as a teacher: a window of the fleet's decisions walked back, clipped, made targets.
@@ -46,6 +47,8 @@ pub const stream_measures = @import("stream_measures.zig");
 pub const robot_stream = @import("robot_stream.zig");
 /// The minutes a policy is judged by, followed and alone.
 pub const robot_course = @import("robot_course.zig");
+/// The motion a stick asks for, imagined by a flow over chunks of motion.
+pub const robot_imaginer = @import("robot_imaginer.zig");
 pub const robot_world = @import("robot_world.zig");
 pub const robot_supertrack = @import("robot_supertrack.zig");
 pub const robot_latent = @import("robot_latent.zig");

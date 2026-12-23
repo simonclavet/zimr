@@ -2324,7 +2324,7 @@ pub fn uploadClipTable(
 /// frames change. A blend's steps and a way's placement read the roots, so a rewritten clip's are read again
 /// before anything plays it.
 pub fn refreshClipRoots(self: *Fleet, clip_index: usize) void {
-    self.readClipRoots(clip_index, &amp;self.reference);
+    self.readClipRoots(clip_index, 0, self.clips[clip_index].frame_count, &amp;self.reference);
 }</code></pre></details>
 
 <p id="waycode"><strong>A way chosen by a noise.</strong> The rule gives every character in the same place the same
@@ -17420,11 +17420,27 @@ pub const Fleet = struct {
     /// frames change. A blend's steps and a way's placement read the roots, so a rewritten clip's are read again
     /// before anything plays it.
     pub fn refreshClipRoots(self: *Fleet, clip_index: usize) void {
-        self.readClipRoots(clip_index, &amp;self.reference);
+        self.readClipRoots(clip_index, 0, self.clips[clip_index].frame_count, &amp;self.reference);
     }
 
-    /// `refreshClipRoots`, in `reference`: a thread's own.
-    fn readClipRoots(self: *Fleet, clip_index: usize, reference: *ReferenceScratch) void {
+    /// The same of the frames from `first_frame` to `end_frame` alone: of a clip written as it is played.
+    pub fn refreshClipRootsBetween(
+        self: *Fleet,
+        clip_index: usize,
+        first_frame: usize,
+        end_frame: usize,
+    ) void {
+        self.readClipRoots(clip_index, first_frame, end_frame, &amp;self.reference);
+    }
+
+    /// `refreshClipRootsBetween`, in `reference`: a thread's own.
+    fn readClipRoots(
+        self: *Fleet,
+        clip_index: usize,
+        first_frame: usize,
+        end_frame: usize,
+        reference: *ReferenceScratch,
+    ) void {
         const clip: *const dance.Clip = self.clips[clip_index];
         const made_frames: usize = self.madeFrameCount(clip_index);
         assertf(clip.frame_count == made_frames, @src(), "clip {d} rewritten with {d} frames, made with {d}", .{
@@ -17433,7 +17449,7 @@ pub const Fleet = struct {
             made_frames,
         });
         const roots: []rbt.Pose = self.clip_roots[self.clip_root_starts[clip_index]..][0..clip.frame_count];
-        for (roots, 0..) |*root_pose, frame| {
+        for (roots[first_frame..end_frame], first_frame..) |*root_pose, frame| {
             self.referenceStateInto(clip, @intCast(frame), &amp;reference.data, &amp;reference.state);
             root_pose.* = .{
                 .pos = reference.state.positions[self.root],
@@ -17493,7 +17509,8 @@ pub const Fleet = struct {
     ) void {
         while (queue.take()) |taken| {
             for (taken.first..taken.end) |env| {
-                self.readClipRoots(self.clip_of[env], reference);
+                const clip_index: usize = self.clip_of[env];
+                self.readClipRoots(clip_index, 0, self.clips[clip_index].frame_count, reference);
             }
         }
     }
@@ -26964,6 +26981,13 @@ pub const Params = extern struct {
     flow_goal_gain: u32 = 0,
     flow_goal_gain_most: f32 = 0,
     flow_goal_gain_power: f32 = 0,
+    // -- WHAT A PLAYER ASKS, IN THE GOAL (`flowGoalWidth`): how many numbers every goal holds after the state asked -
+    // a player's input (`character_input.numbersInto`), for a flow that a stick steers. 0, none: the goal of the
+    // kinematic flow, every caller's as it was. Then three words. 16 bytes.
+    flow_goal_input_numbers: u32 = 0,
+    _p38: u32 = 0,
+    _p39: u32 = 0,
+    _p40: u32 = 0,
 };</code></pre></details>
 <details class="src-fold" data-src="src/gpu/zn_mlp.zig" data-decl="pub const Buffers ="><summary><code>Buffers</code></summary><pre><code class="zig">pub const Buffers = extern struct {
     acts: [acts_len]f32,
@@ -34801,7 +34825,8 @@ already trained.</p>
 
 <details class="src-fold" data-src="src/character_flow_kit.zig" data-decl="fn recordSampleVelocity("><summary><code>recordSampleVelocity</code></summary><pre><code class="zig">/// ONE EULER STEP's VELOCITY FOR `rows` SAMPLES, recorded on `pipe` into the network's outputs (rows of its output
 /// width from `network.outputs_at`): the network's pass over the samples' input rows (`input_rows_at`, `input_width`
-/// apart, each a sample's [points | condition | goal | time] as both flows lay them, the goal from `goal_column`) -
+/// apart, each a sample's [points | condition | goal | time] as both flows lay them, the goal `goal_width` numbers from
+/// `goal_column`) -
 /// and, where `guidance` is not 1 (`KinematicFlowSettings.goal_guidance`), classifier-free guidance on the rise goal:
 /// the rows copied after themselves, the copies' goals dropped - set to the zeros at acts `zero_goal_at`, which no
 /// goal is - both halves through one pass of twice the rows, and the guided velocity written over the first half's
@@ -34815,6 +34840,7 @@ fn recordSampleVelocity(
     input_rows_at: u32,
     input_width: u32,
     goal_column: u32,
+    goal_width: u32,
     zero_goal_at: u32,
     guidance: f32,
 ) void {
@@ -34833,7 +34859,7 @@ fn recordSampleVelocity(
         .row_stride = input_width,
         .first_column = goal_column,
     };
-    kit_mlp.copyColumns(M, pipe, rows, M.flow_goal_width, zero_goal, free_goals);
+    kit_mlp.copyColumns(M, pipe, rows, goal_width, zero_goal, free_goals);
     network.forward(M, pipe, 2 * rows, input);
     const output_width: u32 = network.shape.output_width;
     pipe.params = .{
@@ -36871,6 +36897,7 @@ fn recordChunk(
             kinematic_flow.input_rows_at,
             input_width,
             goal_column,
+            goal_width,
             kinematic_flow.zero_goal_at,
             kinematic_flow.settings.passGuidance(),
         );
@@ -37772,9 +37799,12 @@ pub fn sampleRollouts(
         starts.len,
         pose_block_floats,
     });
-    assertf(goals.starts.len == @as(usize, rows) * goal_width, @src(), "{d} numbers of goals, {d} rollouts", .{
+    const goals_fit: bool = goals.rowWidth() == code_flow.goalWidth() and
+        goals.starts.len == @as(usize, rows) * goals.rowWidth();
+    assertf(goals_fit, @src(), "{d} numbers of goals for {d} rollouts, {d} each", .{
         goals.starts.len,
         rows,
+        code_flow.goalWidth(),
     });
     const frame_count: usize = out_frames.len / pose_block_floats;
     const frames_fit: bool = out_frames.len % pose_block_floats == 0 and frame_count &gt;= 1 and
@@ -37870,6 +37900,7 @@ fn recordChunk(
             code_flow.input_rows_at,
             input_width,
             goal_column,
+            code_flow.goalWidth(),
             code_flow.zero_goal_at,
             code_flow.settings.passGuidance(),
         );
@@ -42116,7 +42147,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>TimescaleColumn</code></td><td>HOW THE DATA AT ANOTHER SPEED READS A NUMBER OF A POSE (<code>timescale_rows</code>), held in acts as a float of its value:</td></tr>
 <tr><td><code>timescale_window_floats</code></td><td>A WINDOW OF FRAMES AT ANOTHER SPEED, as the host lays it (<code>character_flow_kit.TimescaledWindow</code>): its first frame's row of the table, the speed, its push - the row of the frame it is pushed toward, and the share of the way (0: not pushed) - and the row of the noise table its chunk was sampled under (-1: none, <code>flowSourceDraw</code>).</td></tr>
 <tr><td><code>timescale_rows</code></td><td>THE DATA AT ANOTHER SPEED, ONE THREAD PER (row, number): a batch's windows of frames as they would be were the motion played <code>s</code> times as fast.</td></tr>
-<tr><td><code>timescale_goals</code></td><td>THE RISE GOALS AT ANOTHER SPEED, ONE THREAD PER WINDOW (<code>timescale_rows</code>'s, <code>rows</code> of them): each window's frame 1's goal (<code>flow_goal_width</code>) - the nearer of its two rows', from the frames' goals at acts <code>x_off</code> ([frame][goal]) - its countdown divided by the speed: a rise c caps away at the data's speed is c / s of them away at s times as fast, and past the cap, above 1, no goal at all.</td></tr>
+<tr><td><code>timescale_goals</code></td><td>THE RISE GOALS AT ANOTHER SPEED, ONE THREAD PER WINDOW (<code>timescale_rows</code>'s, <code>rows</code> of them): each window's frame 1's goal (<code>flowGoalWidth</code>) - the nearer of its two rows', from the frames' goals at acts <code>x_off</code> ([frame][goal]) - its countdown divided by the speed: a rise c caps away at the data's speed is c / s of them away at s times as fast, and past the cap, above 1, no goal at all.</td></tr>
 <tr><td><code>flow_reference_gradient</code></td><td>THE CONTROL OPERATORS FLOW's LOSS GRADIENT, ONE THREAD PER (row, number of the chunk) - the reference's loss (train.py:942-947), mean((spread V - (P - z~))^2) over <code>rows</code> x the chunk's numbers (<code>flowChunkFrames</code> frames of <code>in_dim</code>): V the network's output at acts <code>x_off</code> (packed), a number's spread at acts <code>l_off</code> + its number in its frame, the target at dacts <code>dy_off</code> (<code>flow_reference_rows</code>'s).</td></tr>
 <tr><td><code>flow_chunk_delta_gradient</code></td><td>THE CHUNK's DELTA TERM ADDED TO THE GRADIENT, ONE THREAD PER (row, number of the chunk) - for a chunk of C &gt;= 2 frames (<code>flowChunkFrames</code>), after <code>flow_reference_gradient</code> left each number's error e in dacts <code>dy_off</code>: the mean square of each error's change from a frame of the chunk to the next, mean((e_k - e_(k-1))^2) over the rows, the C - 1 changes and the frame's numbers (Holden's frame-delta loss, an L2 on the velocity's error and so a loss flow matching keeps).</td></tr>
 <tr><td><code>flow_sample_begin</code></td><td>THE CONTROL OPERATORS FLOW's SAMPLE BEGUN, ONE THREAD PER (row, number of the chunk) - one chunk of frames (<code>flowChunkFrames</code>, frames of <code>in_dim</code> numbers) for each of <code>rows</code> rollouts sampled side by side (controller.py:997-1000).</td></tr>

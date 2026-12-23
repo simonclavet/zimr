@@ -1956,6 +1956,11 @@ pub fn PoseAutoencoder(comptime M: type) type {
 ///                     its own goal velocity less its free one, at a gain of 1 (`zn_mlp.goal_gain_free_target`). A
 ///                     sample asks for `goal_guidance` (1 to the most) in one pass; a row whose goal is dropped keeps
 ///                     the free field taught, its target the data's velocity alone
+///     the input       `goal_input_numbers` - 0, the reference's flow. Above 0, that many numbers more in every goal,
+///                     after the state asked: what a player asks of the character (`character_input.numbersInto`), for
+///                     a flow that a stick steers (`robot_imaginer`; the chunk code's flow alone). A row whose goal is
+///                     dropped is asked nothing, so that `goal_guidance` pulls toward the stick as it does toward a
+///                     rise
 ///
 /// THE FORM, each the reference's at 1, 1 and off:
 ///
@@ -1994,6 +1999,19 @@ pub const KinematicFlowSettings = struct {
     goal_gain_column: bool = false,
     goal_gain_most: f32 = 8,
     goal_gain_power: f32 = 1,
+    goal_input_numbers: u32 = 0,
+
+    /// The most numbers a goal may hold: the room a dropped goal's zeros, and the host's kept goal, are given.
+    pub const most_goal_width: u32 = 32;
+
+    /// The numbers of a goal in this flow's rows (`zn_mlp.flowGoalWidth`): the kinematic flow's
+    /// (`character_flow.FlowGoal`), then the player's input's.
+    pub fn goalWidth(settings: KinematicFlowSettings) u32 {
+        const kinematic_width: u32 = character_flow.FlowGoal.width;
+        const width: u32 = kinematic_width + settings.goal_input_numbers;
+        assertf(width <= most_goal_width, @src(), "a goal of {d} numbers, {d} at most", .{ width, most_goal_width });
+        return width;
+    }
 
     /// The learning rate at update `update` (from 1): linear to zero over `training_steps` (`linearRate`).
     pub fn rateAt(settings: KinematicFlowSettings, update: u32) f32 {
@@ -2073,7 +2091,8 @@ pub const KinematicFlowSettings = struct {
 
 /// ONE EULER STEP's VELOCITY FOR `rows` SAMPLES, recorded on `pipe` into the network's outputs (rows of its output
 /// width from `network.outputs_at`): the network's pass over the samples' input rows (`input_rows_at`, `input_width`
-/// apart, each a sample's [points | condition | goal | time] as both flows lay them, the goal from `goal_column`) -
+/// apart, each a sample's [points | condition | goal | time] as both flows lay them, the goal `goal_width` numbers from
+/// `goal_column`) -
 /// and, where `guidance` is not 1 (`KinematicFlowSettings.goal_guidance`), classifier-free guidance on the rise goal:
 /// the rows copied after themselves, the copies' goals dropped - set to the zeros at acts `zero_goal_at`, which no
 /// goal is - both halves through one pass of twice the rows, and the guided velocity written over the first half's
@@ -2087,6 +2106,7 @@ fn recordSampleVelocity(
     input_rows_at: u32,
     input_width: u32,
     goal_column: u32,
+    goal_width: u32,
     zero_goal_at: u32,
     guidance: f32,
 ) void {
@@ -2105,7 +2125,7 @@ fn recordSampleVelocity(
         .row_stride = input_width,
         .first_column = goal_column,
     };
-    kit_mlp.copyColumns(M, pipe, rows, M.flow_goal_width, zero_goal, free_goals);
+    kit_mlp.copyColumns(M, pipe, rows, goal_width, zero_goal, free_goals);
     network.forward(M, pipe, 2 * rows, input);
     const output_width: u32 = network.shape.output_width;
     pipe.params = .{
@@ -2119,13 +2139,15 @@ fn recordSampleVelocity(
 
 /// ONE EULER STEP's VELOCITY ON THE HOST for one sample's input row `input` (`recordSampleVelocity`, transcribed for
 /// the host's samplers): the network's velocity on the weights in `host_params`, into `out_velocity` - and where
-/// `guidance` is not 1, the velocity with the row's goal dropped (its numbers from `goal_column` zero for the pass,
-/// then given back) into `free_velocity`, and the guided velocity v_free + w (v_goal - v_free) left in `out_velocity`.
+/// `guidance` is not 1, the velocity with the row's goal dropped (its `goal_width` numbers from `goal_column` zero for
+/// the pass, then given back) into `free_velocity`, and the guided velocity v_free + w (v_goal - v_free) left in
+/// `out_velocity`.
 fn sampleVelocityHost(
     network: kit_mlp.KitSkipNetwork,
     host_params: []const f32,
     input: []f32,
     goal_column: usize,
+    goal_width: usize,
     guidance: f32,
     network_scratch: kit_mlp.KitSkipNetwork.HostScratch,
     free_velocity: []f32,
@@ -2136,12 +2158,13 @@ fn sampleVelocityHost(
     if (!is_guided) {
         return;
     }
-    const goal: []f32 = input[goal_column..][0..character_flow.FlowGoal.width];
-    var kept_goal: [character_flow.FlowGoal.width]f32 = undefined;
-    @memcpy(&kept_goal, goal);
+    const goal: []f32 = input[goal_column..][0..goal_width];
+    var goal_room: [KinematicFlowSettings.most_goal_width]f32 = undefined;
+    const kept_goal: []f32 = goal_room[0..goal_width];
+    @memcpy(kept_goal, goal);
     @memset(goal, 0);
     network.forwardHost(host_params, input, network_scratch, free_velocity);
-    @memcpy(goal, &kept_goal);
+    @memcpy(goal, kept_goal);
     for (out_velocity, free_velocity) |*velocity, free| {
         velocity.* = free + guidance * (velocity.* - free);
     }
@@ -2152,11 +2175,14 @@ fn sampleVelocityHost(
 /// (`RiseGoal.ofSeconds`; none for a rollout left free), then the state it is asked to hold (`BodyState`, one-hot; all
 /// zero, none) - how far a countdown runs in a frame, in the same units (`RiseGoal.countdownStep`), and the states
 /// asked along the way (`state_changes`): from its frame on, a change's rollout is asked its state - the latest change
-/// at or before a frame holds, the start's state before any. A free rollout's goal stays none whatever the step.
+/// at or before a frame holds, the start's state before any. A free rollout's goal stays none whatever the step. Where
+/// a player asks (`input_numbers`, `KinematicFlowSettings.goal_input_numbers`), a rollout's numbers go on with what
+/// they ask, the same at every frame.
 pub const RolloutGoals = struct {
     starts: []const f32,
     countdown_step: f32 = 0,
     state_changes: []const StateChange = &.{},
+    input_numbers: usize = 0,
 
     const width: usize = character_flow.FlowGoal.width;
 
@@ -2173,11 +2199,16 @@ pub const RolloutGoals = struct {
         return _f32(frame) * goals.countdown_step;
     }
 
-    /// Rollout `rollout`'s goal at frame `frame`, as the device writes it (`flow_sample_begin`): the countdown run on,
-    /// never below zero, its mask, and the state asked at that frame - for the host's sampler
-    /// (`KinematicFlow.sampleHost`).
+    /// How many numbers a rollout's goal holds (`KinematicFlowSettings.goalWidth`).
+    pub fn rowWidth(goals: RolloutGoals) usize {
+        return width + goals.input_numbers;
+    }
+
+    /// Rollout `rollout`'s goal at frame `frame`, as the device writes it (`flow_sample_begin`), what a player asks
+    /// apart: the countdown run on, never below zero, its mask, and the state asked at that frame - for the host's
+    /// sampler (`KinematicFlow.sampleHost`).
     pub fn goalAt(goals: RolloutGoals, rollout: usize, frame: u32) [width]f32 {
-        var goal: [width]f32 = goals.starts[rollout * width ..][0..width].*;
+        var goal: [width]f32 = goals.starts[rollout * goals.rowWidth() ..][0..width].*;
         const mask: f32 = goal[1];
         goal[0] = @max(goal[0] - goals.elapsedAt(frame), 0) * mask;
         goals.writeStateAt(rollout, frame, &goal);
@@ -2193,9 +2224,10 @@ pub const RolloutGoals = struct {
             goals.starts.len,
         });
         @memcpy(out_goals, goals.starts);
-        const rollout_count: usize = goals.starts.len / width;
+        const row_width: usize = goals.rowWidth();
+        const rollout_count: usize = goals.starts.len / row_width;
         for (0..rollout_count) |rollout| {
-            goals.writeStateAt(rollout, frame, out_goals[rollout * width ..][0..width]);
+            goals.writeStateAt(rollout, frame, out_goals[rollout * row_width ..][0..width]);
         }
     }
 
@@ -2533,6 +2565,9 @@ pub fn KinematicFlow(comptime M: type) type {
                 settings.chunk_frames,
                 settings.projection_frames,
             });
+            // A stick steers the flow over chunk codes alone (`ChunkCodeFlow`).
+            const input_numbers: u32 = settings.goal_input_numbers;
+            assertf(input_numbers == 0, @src(), "{d} numbers of input asked of a kinematic flow", .{input_numbers});
             // The shortcut is the chunk code flow's alone: this flow's rows have no step column, and its kernels
             // (`flow_reference_rows`, `flow_sample_begin`) write none.
             assertf(!settings.isShortcut(), @src(), "a shortcut of {d} levels for the frame latent's flow", .{
@@ -3174,6 +3209,7 @@ pub fn KinematicFlow(comptime M: type) type {
                     kinematic_flow.input_rows_at,
                     input_width,
                     goal_column,
+                    goal_width,
                     kinematic_flow.zero_goal_at,
                     kinematic_flow.settings.passGuidance(),
                 );
@@ -3363,6 +3399,7 @@ pub fn KinematicFlow(comptime M: type) type {
                     host_params,
                     scratch.input,
                     goal_column,
+                    goal_width,
                     guidance,
                     scratch.network,
                     scratch.free_velocity,
@@ -4192,10 +4229,13 @@ pub fn ChunkCodeFlow(comptime M: type) type {
         /// Updates taken so far.
         updates: u32 = 0,
 
-        /// The goal's numbers in a row (`character_flow.FlowGoal`), as the kernels lay them (`flow_goal_width`).
-        pub const goal_width: u32 = M.flow_goal_width;
+        /// The goal's numbers in a row (`KinematicFlowSettings.goalWidth`), as the kernels lay them
+        /// (`zn_mlp.flowGoalWidth`).
+        pub fn goalWidth(code_flow: Self) u32 {
+            return code_flow.settings.goalWidth();
+        }
 
-        /// The network's input width: z_bar, a code; the condition, a pose; the rise goal; the time; and, as `settings`
+        /// The network's input width: z_bar, a code; the condition, a pose; the goal; the time; and, as `settings`
         /// says, a shortcut flow's step or a mean flow's jump (`KinematicFlowSettings.hasStepColumn`), then the goal's
         /// gain (`goal_gain_column`).
         pub fn inputWidth(
@@ -4205,7 +4245,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
         ) u32 {
             const step_width: u32 = @intFromBool(settings.hasStepColumn());
             const gain_width: u32 = @intFromBool(settings.goal_gain_column);
-            return code_width + pose_width + goal_width + 1 + step_width + gain_width;
+            return code_width + pose_width + settings.goalWidth() + 1 + step_width + gain_width;
         }
 
         /// This flow's input width (`inputWidth`).
@@ -4260,11 +4300,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             const code_width: u32 = autoencoder.settings.code_width;
             const pose_width: u32 = autoencoder.pose_width;
             const chunk_frames: u32 = autoencoder.settings.chunk_frames;
-            // A row's goal and time are written by its condition's first threads, one a number (`code_flow_rows`).
-            assertf(pose_width >= goal_width, @src(), "poses of {d} numbers for a goal of {d}", .{
-                pose_width,
-                goal_width,
-            });
+            const goal_width: u32 = settings.goalWidth();
             const input_width: u32 = inputWidth(code_width, pose_width, settings);
             const shape: kit_mlp.KitSkipNetwork.Shape = .{
                 .input_width = input_width,
@@ -4405,7 +4441,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             lowest: []const f32,
             highest: []const f32,
         ) !void {
-            const goal_floats: usize = @as(usize, code_flow.frame_count) * goal_width;
+            const goal_floats: usize = @as(usize, code_flow.frame_count) * code_flow.goalWidth();
             assertf(goals.len == goal_floats, @src(), "{d} numbers for the goals of {d} frames", .{
                 goals.len,
                 code_flow.frame_count,
@@ -4456,8 +4492,8 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             pipe.uploadAt(.acts, code_flow.code_spreads_at, spreads);
             pipe.uploadAt(.acts, code_flow.code_bounds_at, lowest);
             pipe.uploadAt(.acts, code_flow.code_bounds_at + code_flow.code_width, highest);
-            const dropped_goal: [goal_width]f32 = @splat(0);
-            pipe.uploadAt(.acts, code_flow.zero_goal_at, &dropped_goal);
+            const dropped_goal: [KinematicFlowSettings.most_goal_width]f32 = @splat(0);
+            pipe.uploadAt(.acts, code_flow.zero_goal_at, dropped_goal[0..code_flow.goalWidth()]);
         }
 
         /// THE PAIRED NOISE's ROOM, reserved in `layout` for a training flow whose batches hold paired windows
@@ -4507,6 +4543,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             pipe.params.flow_mean_time_scale = settings.mean_flow_time_scale;
             pipe.params.flow_mean_loss_floor = settings.mean_flow_loss_floor;
             pipe.params.flow_goal_drop = settings.goal_drop_share;
+            pipe.params.flow_goal_input_numbers = settings.goal_input_numbers;
             pipe.params.flow_goal_gain = @intFromBool(settings.goal_gain_column);
             pipe.params.flow_goal_gain_most = settings.goal_gain_most;
             pipe.params.flow_goal_gain_power = settings.goal_gain_power;
@@ -4700,6 +4737,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                 .x_off = code_flow.goals_at,
                 .t_off = windows_at,
                 .y_off = code_flow.batch_goals_at,
+                .flow_goal_input_numbers = settings.goal_input_numbers,
             };
             pipe.run("timescale_goals", rows);
             pipe.params = .{
@@ -4805,7 +4843,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             return .{
                 .code_width = code_flow.code_width,
                 .pose_width = code_flow.pose_width,
-                .goal_width = goal_width,
+                .goal_width = code_flow.goalWidth(),
                 .hidden_width = settings.hidden_width,
                 .depth = settings.depth,
                 .path_scaling = @intFromBool(settings.path_scaling),
@@ -5016,6 +5054,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                     code_flow.input_rows_at,
                     input_width,
                     goal_column,
+                    code_flow.goalWidth(),
                     code_flow.zero_goal_at,
                     code_flow.settings.passGuidance(),
                 );
@@ -5065,9 +5104,12 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                 starts.len,
                 pose_block_floats,
             });
-            assertf(goals.starts.len == @as(usize, rows) * goal_width, @src(), "{d} numbers of goals, {d} rollouts", .{
+            const goals_fit: bool = goals.rowWidth() == code_flow.goalWidth() and
+                goals.starts.len == @as(usize, rows) * goals.rowWidth();
+            assertf(goals_fit, @src(), "{d} numbers of goals for {d} rollouts, {d} each", .{
                 goals.starts.len,
                 rows,
+                code_flow.goalWidth(),
             });
             const frame_count: usize = out_frames.len / pose_block_floats;
             const frames_fit: bool = out_frames.len % pose_block_floats == 0 and frame_count >= 1 and
@@ -5175,6 +5217,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
         ) void {
             const code_width: usize = code_flow.code_width;
             const pose_width: usize = code_flow.pose_width;
+            const goal_width: usize = code_flow.goalWidth();
             assertf(goal.len == goal_width, @src(), "a goal of {d} numbers, the flow's {d}", .{ goal.len, goal_width });
             assertf(noise.len == code_width and frame_before.len == pose_width, @src(), "{d}, {d} for {d}, {d}", .{
                 noise.len,
@@ -5214,6 +5257,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                     host_params,
                     scratch.input,
                     goal_column,
+                    goal_width,
                     guidance,
                     scratch.network,
                     scratch.free_velocity,

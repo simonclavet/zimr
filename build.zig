@@ -1754,7 +1754,7 @@ fn buildNativeExamples(
 /// take minutes and come again on every change to the robot family or the learning kit. Its own steps build those
 /// (`geno-trainer`, `geno-trainer-windows`), and so does `build-everything`; the gate compiles the trainer once, in
 /// Debug, for `geno-trainer-layout` - so it cannot rot unseen either.
-const tools_left_out_of_gate = [_][]const u8{"tools/geno_trainer.zig"};
+const tools_left_out_of_gate = [_][]const u8{ "tools/geno_trainer.zig", "tools/imaginer_trainer.zig" };
 
 /// Tools that compile only on Linux, left out of `tools` and `check` elsewhere: the shader probe opens the Vulkan
 /// loader with `std.DynLib`, which this Zig has only where there is `dlopen`. Its own step (`vk-shader-probe`) fails
@@ -3331,6 +3331,122 @@ fn addKitNativeKernels(
     return shader_pipeline.addNativeComputeOutput(native_source, kit_kernel_modules);
 }
 
+/// THE ENGINE A HEADLESS TRAINER STANDS ON, built for its target: the module, and those it is made of.
+const HeadlessEngine = struct {
+    module: *Module,
+    numerics: NumericsModules,
+    robot: RobotModules,
+};
+
+fn addHeadlessEngine(
+    b: *std.Build,
+    target: ResolvedTarget,
+    inputs: VulkanHostTestInputs,
+    optimize: std.builtin.OptimizeMode,
+) HeadlessEngine {
+    const native_options: *Options = b.addOptions();
+    native_options.addOption(bool, "assert_log", inputs.assert_log);
+    native_options.addOption(bool, "profile_enabled", inputs.profile_enabled);
+    native_options.addOption(bool, "ui_backend_wgpu", true);
+    native_options.addOption([]const u8, "host", "native");
+    const numerics: NumericsModules = addNumericsModules(b, null, null, inputs.zimrmath_mod);
+    const engine_mod: *Module = b.createModule(.{
+        .root_source_file = b.path("src/zimr.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = target.result.os.tag != .windows,
+    });
+    engine_mod.addImport("shader_interface", inputs.shader_interface_mod);
+    engine_mod.addImport("zm", inputs.zimrmath_mod);
+    engine_mod.addImport("zn", numerics.zimrnum);
+    engine_mod.addImport("zrl", numerics.zimrrl);
+    addSharedFiles(engine_mod, inputs.shared_file_mods);
+    const robot: RobotModules = addEngineOptionsAndRobot(b, engine_mod, native_options, inputs.zimrmath_mod);
+    return .{ .module = engine_mod, .numerics = numerics, .robot = robot };
+}
+
+/// A headless tool's own module over that engine, rooted at `root_source_file`.
+fn addHeadlessTool(
+    b: *std.Build,
+    target: ResolvedTarget,
+    inputs: VulkanHostTestInputs,
+    cli_mod: *Module,
+    engine: HeadlessEngine,
+    root_source_file: []const u8,
+    optimize: std.builtin.OptimizeMode,
+) *Module {
+    const tool_mod: *Module = b.createModule(.{
+        .root_source_file = b.path(root_source_file),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = target.result.os.tag != .windows,
+    });
+    tool_mod.addImport("zimr", engine.module);
+    tool_mod.addImport("zm", inputs.zimrmath_mod);
+    tool_mod.addImport("cli", cli_mod);
+    return tool_mod;
+}
+
+/// THE KIT's KERNELS AT A TOOL's OWN SIZES (`sizes_file`), for `tool_mod`: as SPIR-V (`zn_mlp_spv`, and the native
+/// ones, the tensor cores' products, `zn_mlp_native_spv`), as the module its host reads (`zn_mlp`) - and their twin on
+/// the processor (`zn_mlp_twin`). `zn_mlp.zig` is copied beside the tool's sizes file under the name it imports
+/// (`src/gpu/zn_mlp_sizes.zig` holds the pages'), so that the declared buffers, the SPIR-V and the module all agree -
+/// and every other build of the kernels keeps the pages' sizes.
+fn addSizedKitKernels(
+    b: *std.Build,
+    inputs: VulkanHostTestInputs,
+    engine: HeadlessEngine,
+    tool_mod: *Module,
+    sizes_file: []const u8,
+) void {
+    const numerics: NumericsModules = engine.numerics;
+    const sized_kernels: *Step.WriteFile = b.addWriteFiles();
+    _ = sized_kernels.addCopyFile(b.path(sizes_file), "zn_mlp_sizes.zig");
+    // The kit's list of its kernels, which it imports from beside it.
+    _ = sized_kernels.addCopyFile(b.path("src/gpu/zn_mlp_kernels.zig"), "zn_mlp_kernels.zig");
+    const kernel_source: LazyPath = sized_kernels.addCopyFile(b.path("src/gpu/zn_mlp.zig"), "zn_mlp.zig");
+    // The kit's kernels import robot.zig (the reward in imagination).
+    const kit_kernel_modules: ShaderPipeline.KernelModules = .{ .robot = true };
+    const kernel_output: ShaderPipeline.ComputeOutput = inputs.shader_pipeline.addComputeOutputWithModules(
+        kernel_source,
+        "dense_fwd",
+        kit_kernel_modules,
+    );
+    tool_mod.addAnonymousImport("zn_mlp_spv", .{ .root_source_file = kernel_output.spv });
+    // The kit's native kernels, the tensor-core products, at the same sizes: their own SPIR-V module.
+    const native_kernels_spv: LazyPath = addKitNativeKernels(b, inputs.shader_pipeline, sizes_file);
+    tool_mod.addAnonymousImport("zn_mlp_native_spv", .{ .root_source_file = native_kernels_spv });
+    const kernel_mod: *Module = b.createModule(.{ .root_source_file = kernel_source });
+    kernel_mod.addImport("kompute", numerics.kompute);
+    kernel_mod.addImport("zm", inputs.zimrmath_mod);
+    kernel_mod.addImport("robot", engine.robot.robot);
+    tool_mod.addImport("zn_mlp", kernel_mod);
+    // THE KERNELS' CPU TWIN FOR THE CHECK AT A RUN's START (`checkKernelsAtStart`): the kernel module at the pages'
+    // sizes, which keep their twin (`src/gpu/zn_mlp_sizes.zig`, a few megabytes of static buffers) - compiled for the
+    // host alone, with no SPIR-V: the check's device side is the trainer's own pipe, the kernels it trains with.
+    const twin_kernel_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/gpu/zn_mlp.zig") });
+    twin_kernel_mod.addImport("kompute", numerics.kompute);
+    twin_kernel_mod.addImport("zm", inputs.zimrmath_mod);
+    twin_kernel_mod.addImport("robot", engine.robot.robot);
+    tool_mod.addImport("zn_mlp_twin", twin_kernel_mod);
+}
+
+/// THE IMAGINER's TRAINER (`tools/imaginer_trainer.zig`): the engine on the native host and the kit's kernels at its
+/// own sizes - no simulator, no clip.
+fn addImaginerTrainer(
+    b: *std.Build,
+    target: ResolvedTarget,
+    inputs: VulkanHostTestInputs,
+    cli_mod: *Module,
+    optimize: std.builtin.OptimizeMode,
+) *Compile {
+    const engine: HeadlessEngine = addHeadlessEngine(b, target, inputs, optimize);
+    const tool_mod: *Module =
+        addHeadlessTool(b, target, inputs, cli_mod, engine, "tools/imaginer_trainer.zig", optimize);
+    addSizedKitKernels(b, inputs, engine, tool_mod, "src/gpu/zn_mlp_sizes_imaginer.zig");
+    return b.addExecutable(.{ .name = "imaginer_trainer", .root_module = tool_mod });
+}
+
 /// The headless trainer (`tools/geno_trainer.zig`) built for `target`, in `optimize`: the engine on the native host,
 /// `zn_mlp`'s kernels and robotgpu's simulator each as their SPIR-V and their CPU module (and the simulator's host),
 /// the baked clips, and the command-line reader. A trainer that trains is `night_trainer_optimize`; Debug is for
@@ -3344,34 +3460,12 @@ fn addGenoTrainer(
     trainer_portable: bool,
     optimize: std.builtin.OptimizeMode,
 ) *Compile {
-    const native_options: *Options = b.addOptions();
-    native_options.addOption(bool, "assert_log", inputs.assert_log);
-    native_options.addOption(bool, "profile_enabled", inputs.profile_enabled);
-    native_options.addOption(bool, "ui_backend_wgpu", true);
-    native_options.addOption([]const u8, "host", "native");
-    const numerics: NumericsModules = addNumericsModules(b, null, null, inputs.zimrmath_mod);
-    const links_libc: bool = target.result.os.tag != .windows;
-    const engine_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("src/zimr.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = links_libc,
-    });
-    engine_mod.addImport("shader_interface", inputs.shader_interface_mod);
-    engine_mod.addImport("zm", inputs.zimrmath_mod);
-    engine_mod.addImport("zn", numerics.zimrnum);
-    engine_mod.addImport("zrl", numerics.zimrrl);
-    addSharedFiles(engine_mod, inputs.shared_file_mods);
-    const engine_robot: RobotModules = addEngineOptionsAndRobot(b, engine_mod, native_options, inputs.zimrmath_mod);
-    const trainer_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("tools/geno_trainer.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = links_libc,
-    });
-    trainer_mod.addImport("zimr", engine_mod);
-    trainer_mod.addImport("zm", inputs.zimrmath_mod);
-    trainer_mod.addImport("cli", cli_mod);
+    const engine: HeadlessEngine = addHeadlessEngine(b, target, inputs, optimize);
+    const numerics: NumericsModules = engine.numerics;
+    const engine_robot: RobotModules = engine.robot;
+    const engine_mod: *Module = engine.module;
+    const root_source_file: []const u8 = "tools/geno_trainer.zig";
+    const trainer_mod: *Module = addHeadlessTool(b, target, inputs, cli_mod, engine, root_source_file, optimize);
     // The trainer's files from the asset table, embedded: the minute's four clips on Geno and their mirror images
     // (`robot_lab.GenoMotion`, `robot_lab.ClipVariants`), and the captures they are cut from (`robot_geno.minute_cuts`,
     // in its order) as baked takes - a run whose reference is a kinematic flow trains the flow on them at its start
@@ -3400,35 +3494,7 @@ fn addGenoTrainer(
         "src/gpu/zn_mlp_sizes_trainer_portable.zig"
     else
         "src/gpu/zn_mlp_sizes_trainer.zig";
-    const sized_kernels: *Step.WriteFile = b.addWriteFiles();
-    _ = sized_kernels.addCopyFile(b.path(trainer_sizes), "zn_mlp_sizes.zig");
-    // The kit's list of its kernels, which it imports from beside it.
-    _ = sized_kernels.addCopyFile(b.path("src/gpu/zn_mlp_kernels.zig"), "zn_mlp_kernels.zig");
-    const kernel_source: LazyPath = sized_kernels.addCopyFile(b.path("src/gpu/zn_mlp.zig"), "zn_mlp.zig");
-    // The kit's kernels import robot.zig (the reward in imagination).
-    const kit_kernel_modules: ShaderPipeline.KernelModules = .{ .robot = true };
-    const kernel_output: ShaderPipeline.ComputeOutput = inputs.shader_pipeline.addComputeOutputWithModules(
-        kernel_source,
-        "dense_fwd",
-        kit_kernel_modules,
-    );
-    trainer_mod.addAnonymousImport("zn_mlp_spv", .{ .root_source_file = kernel_output.spv });
-    // The kit's native kernels, the tensor-core products, at the same sizes: their own SPIR-V module.
-    const native_kernels_spv: LazyPath = addKitNativeKernels(b, inputs.shader_pipeline, trainer_sizes);
-    trainer_mod.addAnonymousImport("zn_mlp_native_spv", .{ .root_source_file = native_kernels_spv });
-    const kernel_mod: *Module = b.createModule(.{ .root_source_file = kernel_source });
-    kernel_mod.addImport("kompute", numerics.kompute);
-    kernel_mod.addImport("zm", inputs.zimrmath_mod);
-    kernel_mod.addImport("robot", engine_robot.robot);
-    trainer_mod.addImport("zn_mlp", kernel_mod);
-    // THE KERNELS' CPU TWIN FOR THE CHECK AT A RUN's START (`checkKernelsAtStart`): the kernel module at the pages'
-    // sizes, which keep their twin (`src/gpu/zn_mlp_sizes.zig`, a few megabytes of static buffers) - compiled for the
-    // host alone, with no SPIR-V: the check's device side is the trainer's own pipe, the kernels it trains with.
-    const twin_kernel_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/gpu/zn_mlp.zig") });
-    twin_kernel_mod.addImport("kompute", numerics.kompute);
-    twin_kernel_mod.addImport("zm", inputs.zimrmath_mod);
-    twin_kernel_mod.addImport("robot", engine_robot.robot);
-    trainer_mod.addImport("zn_mlp_twin", twin_kernel_mod);
+    addSizedKitKernels(b, inputs, engine, trainer_mod, trainer_sizes);
     // THE SIMULATOR ON THE DEVICE (robotgpu), for a run whose characters live there: its kernels as SPIR-V, its CPU
     // module, and its host (`Sim`) over that very module, as the Vulkan host test wires them - at the trainer's own
     // arena lengths, a desktop GPU's or the portable ones every device binds, chosen with the networks' sizes above.
@@ -7562,6 +7628,25 @@ pub fn build(b: *std.Build) void {
             "Analyse the headless trainer without making it: its compile errors, without code generation",
         );
         trainer_check_step.dependOn(&checked_trainer_exe.step);
+        // ---- imaginer-trainer: the flow that imagines the motion a stick asks for (`tools/imaginer_trainer.zig`),
+        // beside the trainer; `imaginer-trainer-check` its analysis alone.
+        const imaginer_exe: *Compile =
+            addImaginerTrainer(b, b.graph.host, host_test_inputs, cli_mod, trainer_optimize);
+        const imaginer_install: *InstallArtifact = b.addInstallArtifact(imaginer_exe, .{
+            .dest_dir = .{ .override = .{ .custom = "headless/bin" } },
+        });
+        const imaginer_step: *Step = steps.build(
+            "imaginer-trainer",
+            "Build zig-out/headless/bin/imaginer_trainer, which teaches a flow the motion a stick asks for",
+        );
+        imaginer_step.dependOn(&imaginer_install.step);
+        const checked_imaginer_exe: *Compile =
+            addImaginerTrainer(b, b.graph.host, host_test_inputs, cli_mod, .Debug);
+        const imaginer_check_step: *Step = steps.part(
+            "imaginer-trainer-check",
+            "Analyse the imaginer's trainer without making it: its compile errors, without code generation",
+        );
+        imaginer_check_step.dependOn(&checked_imaginer_exe.step);
         const windows_trainer_exe: *Compile =
             addGenoTrainer(b, windows_target, host_test_inputs, cli_mod, trainer_portable, night_trainer_optimize);
         const windows_trainer_install: *InstallArtifact = installWindowsProgram(
@@ -12004,6 +12089,8 @@ pub fn build(b: *std.Build) void {
             // file of the zimr module may not do - see the file's header).
             "src/gpu_learn_tests.zig",
             "src/kit_mlp.zig",
+            // The kit's networks on the processor, many rows together.
+            "src/kit_host.zig",
             "src/robot_track.zig",
             "src/robot_track_gradient.zig",
             "src/robot_critic.zig",
@@ -12018,6 +12105,8 @@ pub fn build(b: *std.Build) void {
             "src/robot_stream.zig",
             // The minutes a policy is judged by: a course of inputs, a gentle stick and a wild one.
             "src/robot_course.zig",
+            // The motion a stick asks for, imagined: what the flow over chunks learns, and who plays what it draws.
+            "src/robot_imaginer.zig",
             "src/robot_world.zig",
             "src/robot_supertrack.zig",
             "src/robot_latent.zig",

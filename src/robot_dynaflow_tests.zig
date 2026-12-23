@@ -19,6 +19,7 @@ const learner = @import("robot_dynaflow_learner.zig");
 const robot_critic = @import("robot_critic.zig");
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 const robot_course = @import("robot_course.zig");
+const robot_imaginer = @import("robot_imaginer.zig");
 const robot_stream = @import("robot_stream.zig");
 const compute_host = @import("compute_host.zig");
 const kit_mlp = @import("kit_mlp.zig");
@@ -6676,9 +6677,12 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
         asked.* = try arena.alloc(CharacterInput, frame_count);
         robot_course.Stick.wild.askInto(@intCast(character), 6, asked.*);
     }
-    // What a leader who begins again from him goes on with: motion matching on the repository's captures.
+    // What a leader who begins again from him goes on with: motion matching on the repository's captures, or an
+    // imaginer nobody taught, who goes on as his body went.
     const leaders: *robot_stream.TestStage = try .init(testing_allocator);
     defer leaders.deinit(testing_allocator);
+    var imaginer: robot_imaginer.Imaginer = try .initUntaught(testing_allocator, &leaders.stage);
+    defer imaginer.deinit();
     const minutes: robot_course.Minutes = .{
         .gpa = arena,
         .stage = &leaders.stage,
@@ -6716,6 +6720,7 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
         .following = .{ .times_ahead = options.times_ahead },
         .from_noise = .{ .times_ahead = options.times_ahead, .sampler = .{ .start_time = 0 } },
         .alone = .{ .times_ahead = options.times_ahead, .site_mask = dynaflow.no_site },
+        .imaginer = &imaginer,
     };
     var threaded: Io.Threaded = .init(testing_allocator, .{});
     defer threaded.deinit();
@@ -6771,7 +6776,7 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
         // decisions at the latest - and is where he is a decision later; nobody else does. What is read of it ends with
         // his fall.
         const begins_on_the_clock: bool = way == .from_noise;
-        if (way == .answered or begins_on_the_clock) {
+        if (way == .answered or way == .imagined or begins_on_the_clock) {
             var times_off: u32 = 0;
             var times_due: u32 = 0;
             var times_read: u32 = 0;
@@ -6784,8 +6789,10 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
                     const apart: Vec = recorded.own[root] - recorded.matched[root];
                     const metres_apart: f32 = length3(vec(apart[0], apart[1], 0));
                     if (begins_again) {
-                        // On his feet, his very place; from the floor, the way up that fits him may begin beside it.
-                        const farthest: f32 = if (moment <= read_moments) 0.005 else 0.05;
+                        // On his feet, his very place; from the floor, the way up that fits him may begin beside it. An
+                        // imaginer of zeros goes on as his chest does, whatever his hips do as he falls.
+                        const is_his_very_place: bool = moment <= read_moments and way != .imagined;
+                        const farthest: f32 = if (is_his_very_place) 0.005 else 0.05;
                         try expect(metres_apart < farthest);
                         led_for = 0;
                     }

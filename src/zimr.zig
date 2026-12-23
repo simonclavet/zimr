@@ -518,6 +518,8 @@ pub const robot_sites_and_activations_arm = @import("tests/fixtures/robot/sites_
 /// The networks and the resident data on the GPU: blocks, the feature ring, the reference tables.
 pub const robot_latent_kit = @import("robot_latent_kit.zig");
 pub const kit_mlp = @import("kit_mlp.zig");
+/// The kit's networks on the processor, many rows together: a flow and its decoder played without a device.
+pub const kit_host = @import("kit_host.zig");
 /// The flow-matching character's motion, read and prepared as the reference prepares it, its pose vector, its frame
 /// decoded and its motion written as a capture.
 pub const character_flow = @import("character_flow.zig");
@@ -535,6 +537,8 @@ pub const matched_character = @import("matched_character.zig");
 pub const robot_stream = @import("robot_stream.zig");
 /// The minutes a policy is judged by: a course of inputs, a gentle stick and a wild one, followed and alone.
 pub const robot_course = @import("robot_course.zig");
+/// The motion a stick asks for, imagined by a flow over chunks of motion (`character_flow_kit.ChunkCodeFlow`).
+pub const robot_imaginer = @import("robot_imaginer.zig");
 /// SuperTrack's loop with the data and both networks resident on the GPU - what the training page runs.
 pub const robot_track_resident = @import("robot_track_resident.zig");
 /// SuperTrack (a supervised world model + a policy through it) and its kit driver.

@@ -5,7 +5,7 @@
 //! put where a body is, standing, falling or lying (`answerBody`): from there he shows the way on.
 //!
 //!     Motions            what he can do, read from takes: the travel takes, which are searched; and those only played,
-//!                        in stretches - a dance, and visits to the floor, cut into WAYS DOWN and WAYS UP
+//!                        in stretches - dances, and visits to the floor, cut into WAYS DOWN and WAYS UP
 //!     Postures           each frame that is played in stretches, as thirteen joints' places and speeds: the frame a
 //!                        body is nearest to, whichever way it is turned about the vertical
 //!     MatchedCharacter   what he is doing (`Doing`), and the step that takes him from one thing to the next
@@ -172,8 +172,21 @@ pub const WayUp = struct {
     }
 };
 
-/// A stretch of the dance, which is counted in pieces of this many frames: ten seconds at 60 a second.
+/// The dances are counted in pieces of this many frames: ten seconds at 60 a second.
 pub const dance_piece_frames: u32 = 600;
+
+/// A TAKE HE DANCES BY, to its last frame. Its pieces are numbered on from the dance before it.
+pub const Dance = struct {
+    take: u32,
+    last: u32,
+    first_piece: u32,
+
+    /// The piece that frame `frame` is of.
+    pub fn pieceOf(dance: Dance, frame: f64) u32 {
+        const whole_frame: u32 = @trunc(@max(frame, 0));
+        return dance.first_piece + whole_frame / dance_piece_frames;
+    }
+};
 
 // ------------------------------------------------------------------------------------------------------------------
 // THE POSTURES: which frame a body is nearest to
@@ -394,9 +407,8 @@ pub const Motions = struct {
     database: Database,
     ways_down: ArrayList(WayDown) = .empty,
     ways_up: ArrayList(WayUp) = .empty,
-    /// The dance's take, its last frame and its pieces (`dance_piece_frames`); none given: he cannot dance.
-    dance_take: ?u32 = null,
-    dance_last: u32 = 0,
+    /// The dances, and how many pieces they have together; none given: he cannot dance.
+    dances: ArrayList(Dance) = .empty,
     dance_piece_count: u32 = 0,
     postures: Postures = .{},
     posture_joints: PostureJoints,
@@ -408,7 +420,7 @@ pub const Motions = struct {
         UnreadableTake,
         /// No travel take: he could not stand.
         NoTravelTake,
-        /// A visit whose frames are not in order, or not in its take; a second dance; more ways than `most_ways`.
+        /// A visit whose frames are not in order, or not in its take; more ways, or pieces of dance, than `most_ways`.
         BadMotionList,
     };
 
@@ -437,6 +449,7 @@ pub const Motions = struct {
         errdefer {
             motions.ways_down.deinit(gpa);
             motions.ways_up.deinit(gpa);
+            motions.dances.deinit(gpa);
             motions.postures.deinit(gpa);
         }
         for (files, 0..) |file, take_index| {
@@ -500,6 +513,7 @@ pub const Motions = struct {
         motions.database.deinit(gpa);
         motions.ways_down.deinit(gpa);
         motions.ways_up.deinit(gpa);
+        motions.dances.deinit(gpa);
         motions.postures.deinit(gpa);
         motions.* = undefined;
     }
@@ -568,19 +582,19 @@ pub const Motions = struct {
     }
 
     fn addDance(motions: *Motions, read: ReadTake) !void {
-        const has_one: bool = motions.dance_take != null;
-        if (has_one) {
-            return error.BadMotionList;
-        }
         const frame_count: u32 = @intCast(read.poses.frame_count);
-        motions.dance_take = read.index;
-        motions.dance_last = frame_count - 1;
-        motions.dance_piece_count = (frame_count + dance_piece_frames - 1) / dance_piece_frames;
+        const dance: Dance = .{
+            .take = read.index,
+            .last = frame_count - 1,
+            .first_piece = motions.dance_piece_count,
+        };
+        try motions.dances.append(motions.gpa, dance);
+        motions.dance_piece_count += (frame_count + dance_piece_frames - 1) / dance_piece_frames;
         // He dances on for two seconds at least from wherever he enters it.
         const last_entry: u32 = frame_count -| 120;
         var frame: u32 = 0;
         while (frame < last_entry) : (frame += 2) {
-            try motions.addPosture(read, frame, .dancing, frame / dance_piece_frames, .side);
+            try motions.addPosture(read, frame, .dancing, dance.pieceOf(_f64(frame)), .side);
         }
     }
 
@@ -639,10 +653,16 @@ pub const Motions = struct {
         }
     }
 
-    /// The dance's piece that frame `frame` is of.
-    pub fn dancePieceOf(frame: f64) u32 {
-        const whole_frame: u32 = @trunc(@max(frame, 0));
-        return whole_frame / dance_piece_frames;
+    /// The dance that piece `piece` is of.
+    pub fn danceOfPiece(motions: *const Motions, piece: u32) Dance {
+        var found: Dance = motions.dances.items[0];
+        for (motions.dances.items) |dance| {
+            const begins_by_then: bool = dance.first_piece <= piece;
+            if (begins_by_then) {
+                found = dance;
+            }
+        }
+        return found;
     }
 };
 
@@ -654,14 +674,14 @@ pub const Motions = struct {
 pub const Doing = enum { travelling, going_down, lying, getting_up, dancing };
 
 /// WHICH WAY HE TAKES, WHERE SEVERAL FIT HIM. By default the one that fits him best: at play, and in answer to a body.
-/// A player in training, who wants the hard ones met, names a way down, and weighs the ways up and the pieces of the
-/// dance: drawn, then, among those that fit.
+/// A player in training, who wants the hard ones met, names a way down, and weighs the ways up and the dances' pieces:
+/// drawn, then, among those that fit.
 pub const Taste = struct {
     /// The way down taken if it fits, and approached at its own speed until it does.
     way_down: ?u32 = null,
     /// One weight a way up; none: no draw.
     ways_up: []const f32 = &.{},
-    /// One weight a piece of the dance; none: no draw.
+    /// One weight a piece of the dances; none: no draw.
     dance_pieces: []const f32 = &.{},
     /// What they are drawn by, from 0 up to 1.
     draw: f32 = 0,
@@ -773,7 +793,7 @@ pub const MatchedCharacter = struct {
     settings: Settings,
     controller: Controller,
     doing: Doing = .travelling,
-    /// Which way down, way up or piece of the dance: what `doing` says.
+    /// Which way down, way up or piece of the dances: what `doing` says.
     way: u32 = 0,
     /// Whether a body he answered last was down (`Settings.down_share`, `up_share`).
     body_is_down: bool = false,
@@ -853,7 +873,7 @@ pub const MatchedCharacter = struct {
         seconds: f32,
     ) Vec {
         const side_asked: ?Side = .asked(input.action);
-        const dance_asked: bool = input.action == .dance and motions.dance_take != null;
+        const dance_asked: bool = input.action == .dance and motions.dance_piece_count > 0;
         const progress: ?motion_matching.StretchProgress = character.controller.stretchProgress(&motions.database);
         switch (character.doing) {
             .travelling => {
@@ -893,7 +913,7 @@ pub const MatchedCharacter = struct {
                     character.controller.endStretch();
                     character.doing = .travelling;
                 } else if (progress) |played| {
-                    character.way = Motions.dancePieceOf(played.frame);
+                    character.way = motions.danceOfPiece(character.way).pieceOf(played.frame);
                 } else {
                     character.dance(motions, taste);
                 }
@@ -976,9 +996,8 @@ pub const MatchedCharacter = struct {
         });
     }
 
-    /// HE DANCES: from the frame of the dance that fits him, on to its end.
+    /// HE DANCES: from the frame of a dance that fits him, on to that dance's end.
     fn dance(character: *MatchedCharacter, motions: *const Motions, taste: Taste) void {
-        const dance_take: u32 = motions.dance_take orelse return;
         var of_each: [most_ways]?NearestPosture = undefined;
         const candidates: []?NearestPosture = of_each[0..motions.dance_piece_count];
         const dancing: EnumSet(PostureKind) = .initOne(.dancing);
@@ -987,12 +1006,13 @@ pub const MatchedCharacter = struct {
         const fits_within: f32 = character.settings.fits_within;
         const chosen: NearestPosture = chooseAmong(candidates, taste.dance_pieces, taste.draw, fits_within) orelse
             return;
+        const danced: Dance = motions.danceOfPiece(chosen.row.way);
         character.doing = .dancing;
         character.way = chosen.row.way;
         character.controller.playStretch(&motions.database, .{
-            .take = dance_take,
+            .take = danced.take,
             .first_frame = chosen.row.frame,
-            .last_frame = motions.dance_last,
+            .last_frame = danced.last,
             .blend_seconds = character.settings.dance_blend_seconds,
             .at_the_end = .search,
         });
@@ -1058,7 +1078,7 @@ pub const MatchedCharacter = struct {
             .travelling => row.frame,
             .going_down, .lying => motions.ways_down.items[row.way].hold,
             .getting_up => motions.ways_up.items[row.way].last,
-            .dancing => motions.dance_last,
+            .dancing => motions.danceOfPiece(row.way).last,
         };
         const holds: bool = character.doing == .going_down or character.doing == .lying;
         const stretch: Stretch = .{
@@ -1355,6 +1375,63 @@ test "matched_character: he walks, lies down, gets up, runs and dances as he is 
     report.print("  the fastest joint went {d:.1} m/s\n", .{fastest});
     // The fastest goes 4.5 m/s; with no blend into the way down it goes 6.7, and into the dance 7.5.
     try expect(fastest < 6);
+}
+
+test "matched_character: of two dances he dances the one drawn, to its own end, and is put on the one a body dances" {
+    const gpa: Allocator = testing_allocator;
+    const files = [_]TakeFile{
+        .{ .take = .{ .name = "walk", .use = .travel }, .bytes = assets.walk_bvh.bytes() },
+        // Twenty seconds, two pieces: the walk once more, as a dance.
+        .{ .take = .{ .name = "long", .use = .dance }, .bytes = assets.walk_bvh.bytes() },
+        .{ .take = .{ .name = "short", .use = .dance }, .bytes = assets.dance1_300_frames_bvh.bytes() },
+    };
+    var motions: Motions = try .init(gpa, &files, null);
+    defer motions.deinit();
+    const long: Dance = motions.danceOfPiece(1);
+    const short: Dance = motions.danceOfPiece(2);
+    try expectEqual(@as(u32, 3), motions.dance_piece_count);
+    try expectEqual(@as(u32, 1), long.take);
+    try expectEqual(@as(u32, 2), short.take);
+    try expectEqual(@as(u32, 299), short.last);
+    try expectEqual(@as(u32, 1), long.pieceOf(700));
+    try expectEqual(@as(u32, 2), short.pieceOf(299));
+
+    var heap: SearchHeap = try motions.database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    const asked: CharacterInput = .{ .action = .dance };
+    for ([_]Dance{ long, short }, [_][3]f32{ .{ 1, 0, 0 }, .{ 0, 0, 1 } }) |drawn, weights| {
+        // Every frame fits him: the weights alone say which is danced.
+        var character: MatchedCharacter = try .init(gpa, &motions, .{ .fits_within = 100 });
+        defer character.deinit(gpa);
+        var body: TestBody = .{};
+        const taste: Taste = .{ .dance_pieces = &weights, .draw = 0.5 };
+        var begun: u32 = 0;
+        var furthest_piece: u32 = 0;
+        var frame_before: f64 = inf(f64);
+        for (0..720) |_| {
+            character.step(&motions, &heap, asked, taste, step_seconds);
+            body.keep(&character.controller);
+            const progress: ?motion_matching.StretchProgress = character.controller.stretchProgress(&motions.database);
+            // Between a dance's end and its next beginning he is on none for a step.
+            const played: motion_matching.StretchProgress = progress orelse continue;
+            begun += @intFromBool(played.frame < frame_before);
+            furthest_piece = @max(furthest_piece, character.way);
+            frame_before = played.frame;
+            try expectEqual(drawn.take, played.stretch.take);
+            // Which piece it is he reads before he steps.
+            const is_its_piece: bool = character.way == drawn.pieceOf(played.frame) or
+                character.way == drawn.pieceOf(played.frame - 1);
+            try expect(is_its_piece);
+            try expect(played.frame <= _f64(drawn.last));
+        }
+        report.print("  take {d}, begun {d} times in 12 s, to piece {d}\n", .{ drawn.take, begun, furthest_piece });
+        // The short one is over after five seconds, and begun again; the long one goes on into its second piece.
+        try expectEqual(@as(u32, if (drawn.take == long.take) 1 else 2), furthest_piece);
+        try expect(drawn.take == long.take or begun >= 3);
+        character.answerBody(&motions, &heap, body.asBody(), asked);
+        try expectEqual(Doing.dancing, character.doing);
+        try expectEqual(drawn.take, motions.danceOfPiece(character.way).take);
+    }
 }
 
 test "matched_character: put where a body is, he begins on it - and goes on, lies on or gets up as asked" {
