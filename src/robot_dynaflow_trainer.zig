@@ -1256,7 +1256,8 @@ pub const policy_file_name: []const u8 = "chunk_policy.znet";
 ///                                    differs (`Run.meaningProblem`)
 ///     `boxes_block`                  every joint's rotation box (`track.Fleet.rotation_boxes`) - COMPARED where the
 ///                                    fleet is commanded by pose, a command being a place in them; a tracker's only
-///                                    clamp its targets
+///                                    clamp its targets. A reader whose clips are a stream's makes its fleet in the
+///                                    file's (`readBoxes`): a stream is changed from one day to the next
 ///     `input_block`                  how the input is read (`input_numbers`) - COMPARED. A policy told an order, or
 ///                                    nothing, has no such block: its file means what it meant before there was one
 ///
@@ -1297,6 +1298,31 @@ pub const Meaning = struct {
     /// Whether a file's bytes say what its rows mean.
     pub fn isSaidBy(bytes: []const u8) !bool {
         return NetworkFile.hasBlock(bytes, rule_block);
+    }
+
+    /// EVERY JOINT's ROTATION BOX, as a file keeps them: null for a joint without. Memory: `gpa`'s, the caller's.
+    pub fn readBoxes(gpa: Allocator, bytes: []const u8) ![]?rbt.RotationBox {
+        var shape: [1]u32 = undefined;
+        try NetworkFile.readShape(bytes, boxes_block, &shape);
+        const joint_count: usize = shape[0];
+        const numbers: []f32 = try gpa.alloc(f32, joint_count * box_numbers);
+        defer gpa.free(numbers);
+        try NetworkFile.readBlock(bytes, boxes_block, &shape, numbers);
+        const are_finite: bool = robot_critic.allFinite(numbers);
+        if (!are_finite) {
+            return error.PolicyMeaningNotFinite;
+        }
+        const boxes: []?rbt.RotationBox = try gpa.alloc(?rbt.RotationBox, joint_count);
+        for (boxes, 0..) |*box, joint| {
+            const of_joint: []const f32 = numbers[joint * box_numbers ..][0..box_numbers];
+            const has_box: bool = of_joint[0] == 1;
+            box.* = if (has_box) .{
+                .center = of_joint[1..5].*,
+                .low = vec(of_joint[5], of_joint[6], of_joint[7]),
+                .high = vec(of_joint[8], of_joint[9], of_joint[10]),
+            } else null;
+        }
+        return boxes;
     }
 
     /// WHETHER A FILE's POLICY READS THE INPUT AS THIS BUILD WRITES IT. False for one that was told something else.
@@ -1535,16 +1561,8 @@ pub const Player = struct {
         const rule_numbers: []f32 = try gpa.alloc(f32, named_count + rule_shape[1]);
         defer gpa.free(rule_numbers);
         try NetworkFile.readBlock(bytes, Meaning.rule_block, &rule_shape, rule_numbers);
-        // The boxes, a joint's numbers each (`Meaning.box_numbers`).
-        var boxes_shape: [1]u32 = undefined;
-        try NetworkFile.readShape(bytes, Meaning.boxes_block, &boxes_shape);
-        const joint_count: usize = boxes_shape[0];
-        const box_numbers: []f32 = try gpa.alloc(f32, joint_count * Meaning.box_numbers);
-        defer gpa.free(box_numbers);
-        try NetworkFile.readBlock(bytes, Meaning.boxes_block, &boxes_shape, box_numbers);
         const usable: bool = robot_critic.allFinite(weights) and robot_critic.allFinite(normalizer_numbers) and
-            robot_critic.allFinite(rule_numbers) and robot_critic.allFinite(box_numbers) and
-            robot_critic.allFinite(&play_numbers);
+            robot_critic.allFinite(rule_numbers) and robot_critic.allFinite(&play_numbers);
         if (!usable) {
             return error.PlayerRefused;
         }
@@ -1568,16 +1586,9 @@ pub const Player = struct {
         if (!input_usable) {
             return error.PlayerRefused;
         }
-        const boxes: []?rbt.RotationBox = try gpa.alloc(?rbt.RotationBox, joint_count);
-        for (boxes, 0..) |*box, joint| {
-            const joint_numbers: []const f32 = box_numbers[joint * Meaning.box_numbers ..][0..Meaning.box_numbers];
-            const has_box: bool = joint_numbers[0] == 1;
-            box.* = if (has_box) .{
-                .center = joint_numbers[1..5].*,
-                .low = vec(joint_numbers[5], joint_numbers[6], joint_numbers[7]),
-                .high = vec(joint_numbers[8], joint_numbers[9], joint_numbers[10]),
-            } else null;
-        }
+        const boxes: []?rbt.RotationBox = Meaning.readBoxes(gpa, bytes) catch |err| {
+            return if (err == error.PolicyMeaningNotFinite) error.PlayerRefused else err;
+        };
         const player: Player = .{
             .forward = forward,
             .weights = weights,

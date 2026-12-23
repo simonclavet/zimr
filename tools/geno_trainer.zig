@@ -16228,6 +16228,24 @@ fn appendJudgementsThrough(
 ) !void {
     var lines: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, judgements_text, '\n');
     while (lines.next()) |line| {
+/// THE ROTATION BOXES OF THE POLICY IN `path`, which a stream's run reads: a pose command is a place in the boxes its
+/// policy was trained in, so they come with it, as its features' normaliser does. Measured on this run's own stream,
+/// they would be others as soon as the stream is changed, and no policy from before could be judged again. Null: there
+/// is no such file, or it keeps none - which whoever reads the policy then says. Memory: `arena`'s.
+fn policyBoxes(arena: Allocator, io: Io, path: []const u8) !?[]const ?rbt.RotationBox {
+    if (path.len == 0) {
+        return null;
+    }
+    var scratch: ArenaAllocator = .init(arena);
+    defer scratch.deinit();
+    const file: ?[]const u8 = try readWhole(scratch.allocator(), io, path, RunFile.most_network_bytes);
+    const bytes: []const u8 = file orelse return null;
+    return dynaflow_trainer.Meaning.readBoxes(arena, bytes) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return null,
+    };
+}
+
         const judged: lab.JudgeLog.Line = lab.JudgeLog.parseLine(line) orelse continue;
         if (judged.iteration > last_round) {
             continue;
@@ -17329,7 +17347,10 @@ fn runSuperTrack(
     var fleet_options: track.Fleet.Options = superTrackFleetOptions(settings, variants, &body, clips.len, share);
     if (streams) {
         fleet_options.slots = true;
-        fleet_options.rotation_boxes = run_stream.rotation_boxes;
+        const names_one: bool = judged_policy_path.len > 0;
+        const policy_path: []const u8 = if (names_one) judged_policy_path else settings.dynaflow.start_from;
+        const boxes_of_policy: ?[]const ?rbt.RotationBox = try policyBoxes(arena, io, policy_path);
+        fleet_options.rotation_boxes = boxes_of_policy orelse run_stream.rotation_boxes;
     }
     // DynaFlow+'s action form, where its switch is on (`robot_dynaflow_trainer.Recipe.command`; dynaflow_plan.md 5.3a).
     if (settings.dynaflow.enabled) {
