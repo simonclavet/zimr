@@ -172,6 +172,7 @@ const dynaflow_learner = z.robot_dynaflow_learner;
 const dynaflow_trainer = z.robot_dynaflow_trainer;
 const robot_stream = z.robot_stream;
 const robot_course = z.robot_course;
+const Answers = z.robot_imaginer.Answers;
 const Imaginer = z.robot_imaginer.Imaginer;
 const Leaders = z.robot_imaginer.Leaders;
 const WatchedCourse = robot_course.WatchedCourse;
@@ -2782,6 +2783,11 @@ const RunStream = struct {
     told_nothing: []bool,
     /// The bodies fallen limp that episodes may begin on: made once the learner is (`runDynaFlow`), in its arena.
     limp_falls: []const track.FallenPose = &.{},
+    /// What motion matching answers the policy's bodies with, while the recipe wants more of them kept.
+    answers: ?Answers = null,
+
+    /// Where they are written, in the run's folder.
+    const answers_file_name: []const u8 = "answers.znet";
 
     /// The takes of the recipe's folder read, the motions made of them and the stream played its measured rounds. A
     /// take that cannot be read, or an imaginer, is said and refused (`error.RunRefused`).
@@ -2873,6 +2879,13 @@ const RunStream = struct {
         });
         errdefer stream.deinit();
         run_stream.stream = stream;
+        if (recipe.kept_answers > 0) {
+            run_stream.answers =
+                try Answers.init(gpa, &run_stream.stage, stream.options.shape, recipe.kept_answers);
+        }
+        errdefer if (run_stream.answers) |*answers| {
+            answers.deinit();
+        };
         const labels: [][]const u8 = try gpa.alloc([]const u8, stream.clips.len);
         errdefer gpa.free(labels);
         @memset(labels, "stream");
@@ -2947,6 +2960,9 @@ const RunStream = struct {
         gpa.free(run_stream.sample_pointers);
         deinitClips(gpa, run_stream.sample);
         gpa.free(run_stream.slots.labels);
+        if (run_stream.answers) |*answers| {
+            answers.deinit();
+        }
         run_stream.stream.deinit();
         if (run_stream.leaders) |*leaders| {
             leaders.deinit();
@@ -2972,6 +2988,30 @@ const RunStream = struct {
             told.* = chunk_learner.toldNoSite(character);
         }
         run_stream.stream.beginRound(chunk_learner.fleet, run_stream.told_nothing, run_stream.limp_falls);
+    }
+
+    /// Motion matching's answers of the round just made ready kept (`Recipe.kept_answers`), and written into the run's
+    /// `folder` once there are as many as the recipe asks for.
+    fn keepAnswers(run_stream: *RunStream, io: Io, folder: []const u8) !void {
+        const answers: *Answers = if (run_stream.answers) |*kept| kept else return;
+        if (answers.isFull()) {
+            return;
+        }
+        answers.keep(run_stream.stream);
+        if (!answers.isFull()) {
+            return;
+        }
+        const gpa: Allocator = run_stream.gpa;
+        const bytes: []u8 = try answers.encode(gpa);
+        defer gpa.free(bytes);
+        const path: []const u8 = try std.fs.path.join(gpa, &.{ folder, answers_file_name });
+        defer gpa.free(path);
+        try writeWhole(gpa, io, path, bytes);
+        say(io, "geno_trainer: {d} of motion matching's answers to the policy's bodies kept, {d} MB: {s}", .{
+            answers.count,
+            bytes.len / 1_000_000,
+            path,
+        });
     }
 
     /// The stream as the learner asks it in the middle of a round, for those who stray and go on.
@@ -17002,6 +17042,7 @@ fn runDynaFlow(
         }
         if (run_stream) |streamed| {
             streamed.beginRound(dynaflow_run.chunk_learner);
+            try streamed.keepAnswers(io, folder);
         }
         const measures: dynaflow_learner.RoundMeasures = try dynaflow_run.learnRound();
         const iteration: u64 = dynaflow_run.rounds;

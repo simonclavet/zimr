@@ -551,7 +551,7 @@ pub const Mover = struct {
     }
 
     /// The root's turning and each joint's held to `most_carried_turning`, the axis kept.
-    fn holdTurning(model: *const rbt.Model, velocities: []f32) void {
+    pub fn holdTurning(model: *const rbt.Model, velocities: []f32) void {
         for (0..model.joint_count) |joint| {
             const is_last: bool = joint + 1 == model.joint_count;
             const end: usize = if (is_last) model.dof_count else model.joint_first_dof[joint + 1];
@@ -1245,8 +1245,9 @@ pub const Stream = struct {
     book: RowBook,
     /// How many rounds have been played.
     round_number: u32 = 0,
-    /// What `turnOver` works with: the body each character's next round begins on, if on one; whether he was told the
-    /// input alone in the round just run; and a pose to begin an episode on.
+    /// What `turnOver` works with: the body each character's round began on, if on one - the fleet's own numbers, and
+    /// so that body until the fleet steps -; whether he was told the input alone in the round just run; and a pose to
+    /// begin an episode on.
     bodies: []?BodyState,
     was_told_nothing: []bool,
     start_pose: []f32,
@@ -1644,6 +1645,7 @@ pub const Stream = struct {
         }
         stream.turned.turns += 1;
         stream.turned.lost += _u32(losses.len);
+        @memset(stream.bodies, null);
         stream.beginOnBodies(fleet, limp_falls);
         for (stream.bodies, told_nothing, stream.was_told_nothing, 0..) |*body, is_alone, *was_alone, character| {
             const placement: rbt.ReferencePlacement = fleet.placements[character];
@@ -1662,7 +1664,6 @@ pub const Stream = struct {
             stream.turned.answered += @intFromBool(is_answered);
         }
         stream.playRound(stream.bodies);
-        @memset(stream.bodies, null);
         fleet.turnSlotsOver();
     }
 
@@ -1891,6 +1892,9 @@ pub const Recipe = struct {
     imaginer: []const u8 = "",
     /// Of the characters, how many it leads in training, in motion matching's place (`robot_imaginer.Leaders`).
     imagined_share: f32 = 0,
+    /// How many of motion matching's answers to the policy's bodies are kept (`robot_imaginer.Answers`), for an
+    /// imaginer to learn: written into the run's folder once there are so many. 0: none.
+    kept_answers: u32 = 0,
 
     pub fn isOn(recipe: Recipe) bool {
         return recipe.folder.len > 0;

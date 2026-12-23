@@ -66,6 +66,7 @@ const quatFromAxisAngle = zm.quatFromAxisAngle;
 const quatFromEulerXYZ = zm.quatFromEulerXYZ;
 const radFromDeg = zm.radFromDeg;
 const length3 = zm.length3;
+const distance = zm.distance;
 const dot3 = zm.dot3;
 const dot4 = zm.dot4;
 const cross = zm.cross;
@@ -1989,6 +1990,36 @@ pub fn decodePoseVector(
     out_frame.contacts = .{ pose[contacts.first] > 0.5, pose[contacts.first + 1] > 0.5 };
 }
 
+/// Where a simulation bone is, and how it is turned.
+pub const RootPlace = struct { position: Vec, rotation: Quat };
+
+/// THE SIMULATION BONE's STEP from `before` to `after`, a frame later, over the six numbers of the normalised pose
+/// vector `normalised` that say how it moves: played from `before` (`advancePoseFrame`, unsmoothed), it lands on
+/// `after`. A prepared take's own velocities are central differences, and land beside it where its speed changes, by
+/// half the change of a frame's step: 8 mm on average in the third of a second after a player turns his stick, and
+/// 4 cm where a motion takes over from a body that moved another way.
+pub fn writeRootStep(
+    statistics: PoseStatistics,
+    before: RootPlace,
+    after: RootPlace,
+    normalised: []f32,
+) void {
+    const a_second: Vec = splat(1 / statistics.frame_seconds);
+    const into_root_frame: Quat = conjugate(before.rotation);
+    const way: Vec = (after.position - before.position) * a_second;
+    const turn: Vec = scaledAngleAxis(shorterWayRound(qmul(after.rotation, into_root_frame))) * a_second;
+    const moves = [2]Vec{ rotate(into_root_frame, way), rotate(into_root_frame, turn) };
+    const kinds = [2]PoseKind{ .root_velocity, .root_angular_velocity };
+    for (moves, kinds) |move, kind| {
+        var numbers: [3]f32 = undefined;
+        storeVecAt(&numbers, 0, move);
+        for (numbers, statistics.layout.rangeOf(kind).first..) |unnormalised, number| {
+            const value: f32 = (unnormalised - statistics.offsets[number]) / statistics.scales[number];
+            normalised[number] = clamp(value, statistics.lowest[number], statistics.highest[number]);
+        }
+    }
+}
+
 /// ONE FRAME OF THE CHARACTER (the reference controller's frame, controller.py:1132-1144): the next pose's normalised
 /// vector `normalised` decoded against `pose` (`decodePoseVector`) into `decoded`, then SMOOTHED against `pose` carried
 /// on by the decoded velocities - every bone's position (1 - alpha) decoded + alpha (p_pose + dt v), every rotation the
@@ -2021,6 +2052,55 @@ pub fn advancePoseFrame(
         pose.local_angular_velocities[bone] = decoded.local_angular_velocities[bone];
     }
     pose.contacts = decoded.contacts;
+}
+
+test "character_flow: a simulation bone's step played from where it was lands where it goes" {
+    // From facing 175 degrees round to 190, past the half turn, and a step of the running kind; each number of the
+    // vector normalised otherwise.
+    const bone_count: usize = 2;
+    const layout: PoseLayout = .{ .bone_count = bone_count };
+    const width: usize = layout.width();
+    var numbers: [6 * 32]f32 = @splat(0);
+    const offsets: []f32 = numbers[0..width];
+    const scales: []f32 = numbers[32..][0..width];
+    const lowest: []f32 = numbers[64..][0..width];
+    const highest: []f32 = numbers[96..][0..width];
+    const normalised: []f32 = numbers[128..][0..width];
+    const scratch: []f32 = numbers[160..][0..width];
+    for (offsets, scales, 0..) |*offset, *scale, number| {
+        offset.* = 0.1 * _f32(number) - 1;
+        scale.* = 0.5 + 0.1 * _f32(number);
+    }
+    @memset(lowest, -100);
+    @memset(highest, 100);
+    var rest: [bone_count]Vec = @splat(splat(0));
+    const statistics: PoseStatistics = .{
+        .layout = layout,
+        .frame_seconds = 1.0 / 30.0,
+        .offsets = offsets,
+        .scales = scales,
+        .spreads = scales,
+        .lowest = lowest,
+        .highest = highest,
+        .reference_positions = &rest,
+    };
+    const up: Vec = vec(0, 1, 0);
+    const before: RootPlace = .{ .position = vec(3, 0, -2), .rotation = quatFromAxisAngle(up, radFromDeg(175.0)) };
+    // Its quaternion written the other way round, as a turn past 180 degrees reads.
+    const after: RootPlace = .{ .position = vec(3.1, 0, -1.95), .rotation = -quatFromAxisAngle(up, radFromDeg(190.0)) };
+    writeRootStep(statistics, before, after, normalised);
+    const gpa: Allocator = testing_allocator;
+    var decoded: PoseFrame = try .init(gpa, bone_count);
+    defer decoded.deinit(gpa);
+    var pose: PoseFrame = try .init(gpa, bone_count);
+    defer pose.deinit(gpa);
+    pose.local_positions[0] = before.position;
+    pose.local_rotations[0] = before.rotation;
+    advancePoseFrame(statistics, normalised, 0, scratch, &decoded, &pose);
+    try expect(distance(after.position, pose.local_positions[0]) < 1.0e-5);
+    try expect(angleBetween(after.rotation, pose.local_rotations[0]) < 1.0e-3);
+    // Fifteen degrees in a thirtieth of a second, not the long way round.
+    try expectApproxEqAbs(radFromDeg(15.0) * 30, length3(pose.local_angular_velocities[0]), 1.0e-3);
 }
 
 /// THE FIRST FRAME OF A ROLLOUT (the reference controller's reset, controller.py:1072-1074): the normalised vector

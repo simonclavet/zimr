@@ -61,6 +61,7 @@ const TimescaledWindow = flow_kit.TimescaledWindow;
 const WatchedCourse = robot_course.WatchedCourse;
 
 const _f64 = zm._f64;
+const _u32 = zm._u32;
 
 /// WHAT IS TAUGHT, AND FOR HOW LONG (`imaginer.zon`).
 const Settings = struct {
@@ -70,6 +71,10 @@ const Settings = struct {
     characters: u32 = 256,
     seconds: f32 = 45,
     player: robot_stream.PlayerSettings = .{ .dance_share = 0.06 },
+    /// The file of what motion matching answered a policy's bodies with (`robot_imaginer.Answers`), told from the run's
+    /// folder - empty for none - and the share of every batch that is drawn from them.
+    answers: []const u8 = "",
+    answers_share: f32 = 0.25,
     /// A chunk is 16 frames, 0.53 s: about a step.
     chunk_code: flow_kit.ChunkCodeSettings = .{ .chunk_frames = 16 },
     flow: flow_kit.KinematicFlowSettings = .{ .goal_input_numbers = 9, .goal_drop_share = 0.15 },
@@ -285,6 +290,9 @@ const Lesson = struct {
     networks: *Networks,
     examples: character_flow.FlowExamples,
     funnel: *const flow_kit.Funnel,
+    /// The table's rows from `first_answer_row` on are drawn at this share of every batch; 0: as the others.
+    answers_share: f32,
+    first_answer_row: usize,
 
     const Which = enum { autoencoder, flow };
 
@@ -315,6 +323,9 @@ const Lesson = struct {
         var windows: flow_kit.ExampleWindows =
             try .init(gpa, examples.previous_rows, examples.next_rows, chunk_frames);
         defer windows.deinit(gpa);
+        if (lesson.answers_share > 0) {
+            windows.poolLastRows(_u32(lesson.first_answer_row), lesson.answers_share);
+        }
         const batch: []TimescaledWindow = try gpa.alloc(TimescaledWindow, batch_rows);
         defer gpa.free(batch);
         var generator: Random.DefaultPrng = .init(seed);
@@ -420,6 +431,30 @@ fn holdAgainstDevice(
     say(io, "what is kept draws what the device draws, to {e:.1} of a normalised number", .{most_apart});
 }
 
+/// What motion matching answered a policy's bodies with, of the file the settings name; null where they name none.
+fn readAnswers(
+    gpa: Allocator,
+    io: Io,
+    motions: *const GenoMotions,
+    folder: []const u8,
+    settings: Settings,
+) !?imaginer.Answers {
+    if (settings.answers.len == 0) {
+        return null;
+    }
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const path: []const u8 = try resolveAlloc(arena, &.{ folder, settings.answers });
+    const bytes: []const u8 = try readWhole(arena, io, path, most_kept_bytes) orelse {
+        say(io, "refused: answers: no file {s}", .{path});
+        return error.NoAnswers;
+    };
+    const answers: imaginer.Answers = try .decode(gpa, motions, bytes);
+    say(io, "{d} of motion matching's answers to a policy's bodies: {s}", .{ answers.count, path });
+    return answers;
+}
+
 /// THE IMAGINER TAUGHT: its file's bytes, the caller's, from `gpa`.
 fn teach(
     gpa: Allocator,
@@ -428,6 +463,7 @@ fn teach(
     motions: *const GenoMotions,
     reader: *const imaginer.Reader,
     settings: Settings,
+    answers: ?imaginer.Answers,
     threads: u32,
 ) ![]u8 {
     var arena_state: ArenaAllocator = .init(gpa);
@@ -444,13 +480,16 @@ fn teach(
         }, settings.seconds);
         defer tracks.deinit();
         const played_ms: f64 = wgpu.nowMs();
-        const made: imaginer.Table = try .init(gpa, reader, tracks, chunk_frames);
-        say(io, "{d:.2} hours of him played in {d:.0} s, their table in {d:.0}: {d} frames of {d} numbers", .{
+        const made: imaginer.Table = try .init(gpa, reader, tracks, answers, chunk_frames);
+        say(io, "{d:.2} hours of him played in {d:.0} s, their table in {d:.0}: {d} frames of {d} numbers, the last " ++
+            "{d} of them answers', {d} from a body on", .{
             tracks.hours(),
             (played_ms - started_ms) / 1000,
             (wgpu.nowMs() - played_ms) / 1000,
             made.examples.frame_count,
             made.examples.width,
+            made.examples.frame_count - made.first_answer_row,
+            made.body_count,
         });
         break :table made;
     };
@@ -480,6 +519,8 @@ fn teach(
         .networks = &networks,
         .examples = examples,
         .funnel = &funnel,
+        .answers_share = if (table.body_count > 0) settings.answers_share else 0,
+        .first_answer_row = table.first_answer_row,
     };
     try lesson.teach(.autoencoder, settings.autoencoder_minutes);
 
@@ -633,7 +674,13 @@ pub fn main(init: std.process.Init) !u8 {
         try useTensorCores(gpa, io, &pipe);
         var reader: imaginer.Reader = try .init(gpa, &stage.motions);
         defer reader.deinit();
-        const taught_bytes: []const u8 = try teach(gpa, io, &pipe, &stage.motions, &reader, settings, thread_count);
+        const motions: *const GenoMotions = &stage.motions;
+        var answers: ?imaginer.Answers = try readAnswers(gpa, io, motions, folder, settings);
+        defer if (answers) |*read| {
+            read.deinit();
+        };
+        const taught_bytes: []const u8 =
+            try teach(gpa, io, &pipe, motions, &reader, settings, answers, thread_count);
         defer gpa.free(taught_bytes);
         try writeWhole(gpa, io, kept_path, taught_bytes);
         say(io, "kept: {s}, {d} MB", .{ kept_path, taught_bytes.len / 1_000_000 });
