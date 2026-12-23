@@ -1007,10 +1007,12 @@ test "robot_dynaflow: the aux terms alone - world positions, hips' velocity, fee
     const alone = [_]dynaflow.AuxWeights{
         .{ .world_positions = 1, .root_velocity = 0, .feet_slip = 0, .choice_rate = 0 },
         .{ .world_positions = 0, .root_velocity = 1, .feet_slip = 0, .choice_rate = 0 },
+        .{ .world_positions = 0, .root_velocity = 1, .root_velocity_bound = 0.5, .feet_slip = 0, .choice_rate = 0 },
         .{ .world_positions = 0, .root_velocity = 0, .feet_slip = 1, .choice_rate = 0 },
     };
+    const names = [_][]const u8{ "world positions", "hips' velocity", "hips' velocity, eased", "feet's slip" };
     const step: f32 = 1.0e-3;
-    for (alone, [_][]const u8{ "world positions", "hips' velocity", "feet's slip" }) |weights, name| {
+    for (alone, names) |weights, name| {
         const aux: dynaflow.StateAux = .{
             .aimed_positions = aimed_at,
             .root = fleet.root,
@@ -5694,7 +5696,7 @@ test "robot_dynaflow: his hips' velocity weighs against the reference's alone, b
     // Geno on the dance, a chunk begun where he stands, his hips' velocity off the reference's by (0.3, -0.4, 0.7) m/s:
     // over the floor 0.5, 0.25 squared, and what is up and down counts for nothing. Weighed 2 the term is 0.5, and what
     // the decision earns is less by just that; weighed nothing it is 0, and so is it where the chunk aims at a target
-    // of its own, which says no velocity.
+    // of its own, which says no velocity. Its square eased past 0.5 (4.22), 2 x 0.207107 (`easedSquare`'s own test).
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -5719,11 +5721,13 @@ test "robot_dynaflow: his hips' velocity weighs against the reference's alone, b
 
     const position_slopes: []f32 = try arena.alloc(f32, m.dof_count);
     const velocity_slopes: []f32 = try arena.alloc(f32, m.dof_count);
-    var earned: [2]f32 = undefined;
-    for ([_]f32{ 0, 2 }, [_]f32{ 0, 0.5 }, &earned) |weight, expected, *out_earned| {
+    const costs = [_]f32{ 0, 0.5, 0.414214 };
+    var earned: [costs.len]f32 = undefined;
+    for ([_]f32{ 0, 2, 2 }, [_]f32{ 0, 0, 0.5 }, costs, &earned) |weight, bound, expected, *out_earned| {
         const weights: dynaflow.AuxWeights = .{
             .world_positions = 0,
             .root_velocity = weight,
+            .root_velocity_bound = bound,
             .feet_slip = 0,
             .choice_rate = 0,
         };
@@ -5739,7 +5743,27 @@ test "robot_dynaflow: his hips' velocity weighs against the reference's alone, b
         _ = measure.measure(0, position_slopes, velocity_slopes);
         try expect(terms.parts[0].root_velocity == 0);
     }
-    try expectApproxEqAbs(@as(f32, 0.5), earned[0] - earned[1], 1.0e-5);
+    for (costs, earned) |cost, earned_so| {
+        try expectApproxEqAbs(cost, earned[0] - earned_so, 1.0e-5);
+    }
+}
+
+test "robot_dynaflow: a gap's square eased past a bound, by hand (4.22)" {
+    // Nothing eased: the square, and twice the gap to pull with, to the bit. Eased past 0.5: a gap of 0.5 costs
+    // 2 x 0.25 / (1 + sqrt(2)) = 0.207107 and pulls with 0.5 x 2 / sqrt(2) = 0.707107; a gap of 6 costs
+    // 0.5 x (sqrt(145) - 1) = 5.520797 where its square is 36, and pulls with 12 / sqrt(145) = 0.996546, not 12.
+    for ([_]f32{ 0, 0.25, 0.3, 36 }) |squared_gap| {
+        try expectEqual(
+            dynaflow.EasedSquare{ .cost = squared_gap, .pull = 2 },
+            dynaflow.easedSquare(squared_gap, 0),
+        );
+    }
+    const drift: dynaflow.EasedSquare = dynaflow.easedSquare(0.25, 0.5);
+    try expectApproxEqAbs(@as(f32, 0.207107), drift.cost, 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.707107), 0.5 * drift.pull, 1.0e-6);
+    const turn_about: dynaflow.EasedSquare = dynaflow.easedSquare(36, 0.5);
+    try expectApproxEqAbs(@as(f32, 5.520797), turn_about.cost, 1.0e-5);
+    try expectApproxEqAbs(@as(f32, 0.996546), 6 * turn_about.pull, 1.0e-6);
 }
 
 test "robot_dynaflow: MPJPE and G-MPJPE by hand, and over one site (DF7)" {

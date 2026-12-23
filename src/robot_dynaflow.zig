@@ -367,6 +367,11 @@ pub const AuxWeights = struct {
     /// m/s, half a metre a second off the velocity for 1 (robotgpu_plan.md, 4.13). Off by default. A chunk aimed at a
     /// target of its own goes without: its target says no velocity (`ChunkTerms.aimAtOwnTarget`).
     root_velocity: f32 = 0,
+    /// THE GAP PAST WHICH THAT TERM's PULL HARDLY GROWS, in m/s: under it the term is the square, well past it the pull
+    /// is twice this, whatever the gap (`easedSquare`). 0, the square whole. Squared, a turn about asked at a run - a
+    /// gap of 6 m/s as it begins - pulls twelve times as hard as a drift of 0.5: he learned to brake harder than his
+    /// feet can, and fell (robotgpu_plan.md, 4.20 and 4.22).
+    root_velocity_bound: f32 = 0,
     /// THE FEET's SLIP: each of the task's floor-touching bodies (`track.Task.contact_exempt`) that touches the floor
     /// - its lowest point under the judge's 12 mm (`track.QualityRule`) - its horizontal speed squared, (m/s)^2,
     /// summed over the feet. Whether a foot touches is read, never differentiated: the gradient is the speed's.
@@ -414,6 +419,21 @@ pub const StateAux = struct {
     weights: AuxWeights,
 };
 
+/// WHAT A GAP COSTS WHERE ITS SQUARE IS EASED (`easedSquare`): the cost, and its pull - the cost's gradient in the gap
+/// is the gap times it.
+pub const EasedSquare = struct {
+    cost: f32,
+    pull: f32,
+};
+
+/// THE SQUARE OF A GAP, EASED PAST `bound` (the pseudo-Huber loss): 2 b^2 (sqrt(1 + gap^2 / b^2) - 1), which is the
+/// square itself where the gap is small and 2 b times the gap where it is large, so that what it pulls with never
+/// passes 2 b. `squared_gap` is the gap's square; a `bound` of 0 eases nothing: the square, to the bit.
+pub fn easedSquare(squared_gap: f32, bound: f32) EasedSquare {
+    const easing: f32 = if (bound > 0) @sqrt(1 + squared_gap / (bound * bound)) else 1;
+    return .{ .cost = 2 * squared_gap / (1 + easing), .pull = 2 / easing };
+}
+
 /// THE AUX TERMS OF ONE STATE (`AuxWeights`: the world positions, the hips' velocity and the feet's slip - the rate is
 /// the choices', `choiceRate`): their weighted parts of l (`TermParts`, the squared term's and the rate's left at 0),
 /// and their gradient in the bodies' positions and velocities ADDED into `bodies`, so that it goes back through the
@@ -446,8 +466,9 @@ pub fn auxTermsOfState(
         if (aux.aimed_root_velocity) |aimed_velocity| {
             const gap: Vec = simulated.velocities[aux.root] - aimed_velocity;
             const over_the_floor: Vec = vec(gap[0], gap[1], 0);
-            bodies.addVelocity(aux.root, over_the_floor * splat(2 * weights.root_velocity));
-            parts.root_velocity = weights.root_velocity * dot3(over_the_floor, over_the_floor);
+            const eased: EasedSquare = easedSquare(dot3(over_the_floor, over_the_floor), weights.root_velocity_bound);
+            bodies.addVelocity(aux.root, over_the_floor * splat(weights.root_velocity * eased.pull));
+            parts.root_velocity = weights.root_velocity * eased.cost;
         }
     }
     if (weights.feet_slip != 0) {
