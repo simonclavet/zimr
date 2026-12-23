@@ -193,6 +193,17 @@
         .{ .name = "starter_walk_from_45s", .path = "assets/mocap/lafan1/starter/walk1_subject1_from_45s.ztake" },
         .{ .name = "starter_run_from_15s", .path = "assets/mocap/lafan1/starter/run1_subject2_from_15s.ztake" },
         .{ .name = "starter_run_from_120s", .path = "assets/mocap/lafan1/starter/run1_subject2_from_120s.ztake" },
+        // What motion matching's tests are held to (how each file was made: the README.md beside them).
+        // flomo's numbers for LAFAN1's walk (assets/mocap/lafan1/walk1_subject2.bvh: Geno, 20 s at 60 fps, no
+        // fingers).
+        .{ .name = "flomo_walk_dump", .path = "src/tests/fixtures/motion_matching/flomo_walk1_subject2.mmdump" },
+        // The aiming cut - 6 s of LAFAN1's aiming1_subject1 on Geno, walking while aiming aside - and flomo's
+        // numbers for it.
+        .{ .name = "aiming_cut_bvh", .path = "src/tests/fixtures/motion_matching/aiming1_subject1_cut.bvh" },
+        .{ .name = "flomo_aiming_dump", .path = "src/tests/fixtures/motion_matching/flomo_aiming1_subject1_cut.mmdump" },
+        // LAFAN1's walk1 by subject 5, its first 8 frames, on LAFAN1's own skeleton: each bone along x, stood up by
+        // the rotations. In centimetres and y up.
+        .{ .name = "walk1_subject5_cut_bvh", .path = "src/tests/fixtures/motion_matching/walk1_subject5_cut.bvh" },
         // What flow_player plays: motion sampled from noise by a flow that learned LAFAN1, packed by tools/flow_pack.zig
         // from a run's folder, which the tree does not keep (assets/mocap/flow/README.md).
         .{ .name = "flow_rollouts", .path = "assets/mocap/flow/rollouts.bin" },
