@@ -1360,8 +1360,8 @@ pub fn worstBodyErrorDeg(
 const robot_mjcf = @import("robot_mjcf.zig");
 const mjcf = @import("mjcf.zig");
 const zimrphysics = @import("zimrphysics.zig");
-/// The captures and clips the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this
-/// file has no `assets` module, and needs none, since it compiles no `test` block.
+/// The robots, captures and clips the tests read (`test_assets` in build.zig) - the tests' alone: a program that
+/// reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
 const assets = @import("assets");
 const expect = std.testing.expect;
 
@@ -1417,8 +1417,6 @@ const Loaded = struct {
         gpa.free(l.source);
     }
 };
-
-const flex_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
 
 /// The clip and T-pose the dance examples use: the 20 s dance as its baked take, Geno's stance as its text, both from
 /// the tests' `assets`.
@@ -1528,8 +1526,6 @@ fn measureTargets(
     }
 }
 
-const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
-
 test "robot_dance: the retargeted dance's TARGETS - does the IK reach them, are they smooth, are they in range" {
     // *** DRECON2 0as's THREE QUESTIONS, ANSWERED FOR THE FIRST TIME. Every tracking failure in
     // that log was measured against these targets without anyone knowing whether they were
@@ -1558,6 +1554,8 @@ test "robot_dance: the retargeted dance's TARGETS - does the IK reach them, are 
         settle: u32 = 8,
         posture: f32 = 0.15,
     };
+    const flex_xml: []const u8 = assets.humanoid_flex_xml.bytes();
+    const flex2_xml: []const u8 = assets.humanoid_flex2_xml.bytes();
     const cases = [_]Case{
         .{ .xml = flex_xml, .label = "humanoid_flex, swizzle (dance_track's)", .convert = .swizzle, .settle = 0 },
         .{ .xml = flex_xml, .label = "humanoid_flex, proper rotation" },
@@ -1623,7 +1621,8 @@ test "robot_dance: following the retargeted dance LOCALLY - fixed base, both eng
     const dt: f32 = 1.0 / 60.0;
     const frequency: f32 = 20.0;
 
-    for ([_][]const u8{ flex_xml, flex2_xml }, [_][]const u8{ "humanoid_flex", "humanoid_flex2" }) |xml, label| {
+    const models = [_][]const u8{ assets.humanoid_flex_xml.bytes(), assets.humanoid_flex2_xml.bytes() };
+    for (models, [_][]const u8{ "humanoid_flex", "humanoid_flex2" }) |xml, label| {
         var floating: Loaded = undefined;
         try Loaded.load(gpa, &floating, xml, false, dt);
         defer floating.deinit(gpa);
@@ -1972,7 +1971,8 @@ test "robot_dance: B3 the PUPPET - and how much of the balance demand filtering 
     defer dance.deinit();
     const dt: f32 = 1.0 / 60.0;
 
-    for ([_][]const u8{ flex_xml, flex2_xml }, [_][]const u8{ "humanoid_flex", "humanoid_flex2" }) |xml, label| {
+    const models = [_][]const u8{ assets.humanoid_flex_xml.bytes(), assets.humanoid_flex2_xml.bytes() };
+    for (models, [_][]const u8{ "humanoid_flex", "humanoid_flex2" }) |xml, label| {
         var model: Loaded = undefined;
         try Loaded.load(gpa, &model, xml, false, dt);
         defer model.deinit(gpa);
@@ -2047,7 +2047,8 @@ test "robot_dance: are the reference's FEET on the floor?" {
     var dance: Dance = undefined;
     try Dance.load(gpa, &dance);
     defer dance.deinit();
-    for ([_][]const u8{ flex_xml, flex2_xml }, [_][]const u8{ "humanoid_flex", "humanoid_flex2" }) |xml, label| {
+    const models = [_][]const u8{ assets.humanoid_flex_xml.bytes(), assets.humanoid_flex2_xml.bytes() };
+    for (models, [_][]const u8{ "humanoid_flex", "humanoid_flex2" }) |xml, label| {
         var model: Loaded = undefined;
         try Loaded.load(gpa, &model, xml, false, 1.0 / 60.0);
         defer model.deinit(gpa);
@@ -2252,7 +2253,7 @@ test "robot_dance: R0 - the free root on a FLOOR, assisted, the assist scaled to
     try Dance.load(gpa, &dance);
     defer dance.deinit();
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
+    try Loaded.load(gpa, &model, assets.humanoid_flex2_xml.bytes(), false, 1.0 / 60.0);
     defer model.deinit(gpa);
     const m: *rbt.Model = &model.imported.model;
     limpKeepArmature(m);
@@ -2300,7 +2301,7 @@ test "robot_dance: S0-S1 - standing on the floor with the consistent controller,
     const gpa: Allocator = testing_allocator;
     const dt: f32 = 1.0 / 60.0;
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex2_xml, false, dt);
+    try Loaded.load(gpa, &model, assets.humanoid_flex2_xml.bytes(), false, dt);
     defer model.deinit(gpa);
     const m: *rbt.Model = &model.imported.model;
     limpKeepArmature(m);
@@ -2372,7 +2373,7 @@ test "robot_dance: W1.1a - the body-velocity conventions, MEASURED by finite dif
     try expect(length3(composed - rotate(qb, rotate(qa, probe))) > 1.0e-2);
 
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
+    try Loaded.load(gpa, &model, assets.humanoid_flex2_xml.bytes(), false, 1.0 / 60.0);
     defer model.deinit(gpa);
     const m: *rbt.Model = &model.imported.model;
     var a: rbt.Data = try .init(gpa, m);
@@ -2476,7 +2477,7 @@ test "robot_dance: W1.0 - the dance reference, audited before anything learns fr
     try Dance.load(gpa, &dance);
     defer dance.deinit();
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
+    try Loaded.load(gpa, &model, assets.humanoid_flex2_xml.bytes(), false, 1.0 / 60.0);
     defer model.deinit(gpa);
     const m: *rbt.Model = &model.imported.model;
     limpKeepArmature(m);
@@ -2660,7 +2661,7 @@ test "robot_dance: T1a - the conversion keeps the capture's handedness in every 
     try Dance.load(gpa, &dance);
     defer dance.deinit();
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
+    try Loaded.load(gpa, &model, assets.humanoid_flex2_xml.bytes(), false, 1.0 / 60.0);
     defer model.deinit(gpa);
     const chiral: ChiralBodies = try .resolve(gpa, model.imported.names, &dance.capture);
     const capture: *const codecs.bvh.Data = &dance.capture;
@@ -2725,7 +2726,7 @@ test "robot_dance: T1b - the retarget through the old mirror cannot fit; through
     try Dance.load(gpa, &dance);
     defer dance.deinit();
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
+    try Loaded.load(gpa, &model, assets.humanoid_flex2_xml.bytes(), false, 1.0 / 60.0);
     defer model.deinit(gpa);
     const m: *rbt.Model = &model.imported.model;
     const names: []const []const u8 = model.imported.names;
@@ -2821,7 +2822,7 @@ test "robot_dance: T0 - the capture's rest pose, retargeted, points every limb w
     try Dance.load(gpa, &dance);
     defer dance.deinit();
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
+    try Loaded.load(gpa, &model, assets.humanoid_flex2_xml.bytes(), false, 1.0 / 60.0);
     defer model.deinit(gpa);
     const m: *rbt.Model = &model.imported.model;
     const names: []const []const u8 = model.imported.names;
@@ -3120,7 +3121,7 @@ test "robot_dance: T2 - the IK recovers flex2's own poses from known configurati
     // an equivalent branch, and that is not an error.
     const gpa: Allocator = testing_allocator;
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
+    try Loaded.load(gpa, &model, assets.humanoid_flex2_xml.bytes(), false, 1.0 / 60.0);
     defer model.deinit(gpa);
     const m: *rbt.Model = &model.imported.model;
     var known: rbt.Data = try .init(gpa, m);
@@ -3232,7 +3233,7 @@ test "robot_dance: J2 - a fixed-base limb tracks a smooth trajectory in its own 
     // beyond is the chain - joint coupling, the shoulder's axes, the ball elbow.
     const gpa: Allocator = testing_allocator;
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex2_xml, true, 1.0 / 60.0);
+    try Loaded.load(gpa, &model, assets.humanoid_flex2_xml.bytes(), true, 1.0 / 60.0);
     defer model.deinit(gpa);
     const m: *rbt.Model = &model.imported.model;
     const names: []const []const u8 = model.imported.names;
@@ -3420,7 +3421,7 @@ test "robot_dance: J3b - the maximal ragdoll has NO ball joints: it refuses them
     const Case = struct { xml: []const u8, fixed_base: bool };
     const cases = [_]Case{
         .{ .xml = weldedJointXml("<joint name=\"ball\" type=\"ball\"/>"), .fixed_base = false },
-        .{ .xml = flex2_xml, .fixed_base = true },
+        .{ .xml = assets.humanoid_flex2_xml.bytes(), .fixed_base = true },
     };
     for (cases) |case| {
         var model: Loaded = undefined;
@@ -3458,7 +3459,7 @@ test "robot_dance: J3c - the ragdoll's arm against the SAME servo law on the red
     // the size of J3a's 10% overshoot) or not (the swing-twist mapping of the shoulder, say).
     const gpa: Allocator = testing_allocator;
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex_xml, true, 1.0 / 60.0);
+    try Loaded.load(gpa, &model, assets.humanoid_flex_xml.bytes(), true, 1.0 / 60.0);
     defer model.deinit(gpa);
     const m: *rbt.Model = &model.imported.model;
     rmx.limpReduced(m);
@@ -3598,9 +3599,9 @@ test "robot_dance: D1 - the right elbow, ranged hinge against ball, on the dance
     defer dance.deinit();
     const hinge: []const u8 = "<joint name=\"elbow_right\" axis=\"0 -1 1\" class=\"elbow\"/>";
     const ball: []const u8 = "<joint name=\"elbow_right\" type=\"ball\"/>";
-    const ball_xml: []u8 = try std.mem.replaceOwned(u8, gpa, flex2_xml, hinge, ball);
+    const ball_xml: []u8 = try std.mem.replaceOwned(u8, gpa, assets.humanoid_flex2_xml.bytes(), hinge, ball);
     defer gpa.free(ball_xml);
-    try expect(!eql(u8, ball_xml, flex2_xml));
+    try expect(!eql(u8, ball_xml, assets.humanoid_flex2_xml.bytes()));
     var forearm_mean: [2]f32 = .{ 0.0, 0.0 };
     const to_robot: Quat = quatFromAxisAngle(vec(1, 0, 0), 0.5 * pi);
     const n: usize = dance.capture.joints.len;
@@ -3615,7 +3616,7 @@ test "robot_dance: D1 - the right elbow, ranged hinge against ball, on the dance
         .{ .from = "RightArm", .to = "RightForeArm", .body_from = "upper_arm_right", .body_to = "lower_arm_right" },
         .{ .from = "RightForeArm", .to = "RightHand", .body_from = "lower_arm_right", .body_to = "hand_right" },
     };
-    for ([_][]const u8{ flex2_xml, ball_xml }, 0..) |xml, variant| {
+    for ([_][]const u8{ assets.humanoid_flex2_xml.bytes(), ball_xml }, 0..) |xml, variant| {
         var model: Loaded = undefined;
         try Loaded.load(gpa, &model, xml, false, 1.0 / 60.0);
         defer model.deinit(gpa);
@@ -3695,7 +3696,7 @@ test "robot_dance: the reference set - four clips retargeted onto flex2 and audi
     var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.lafan1_geno_stance.bytes(), null);
     defer rest.deinit();
     var model: Loaded = undefined;
-    try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
+    try Loaded.load(gpa, &model, assets.humanoid_flex2_xml.bytes(), false, 1.0 / 60.0);
     defer model.deinit(gpa);
     const m: *rbt.Model = &model.imported.model;
     const names: []const []const u8 = model.imported.names;
@@ -3749,7 +3750,7 @@ test "robot_dance: the get-up reference on the robot - are its feet flat when th
     var clip: Clip = try .fromBytes(gpa, bytes);
     defer clip.deinit();
 
-    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, flex2_xml, null);
+    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, assets.humanoid_flex2_xml.bytes(), null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
     defer robot.deinit();
@@ -3857,7 +3858,7 @@ test "robot_dance: a clip at another speed - landing frames the clip's own, the 
     const bytes: []const u8 = assets.flex2_getup.bytes();
     var clip: Clip = try .fromBytes(gpa, bytes);
     defer clip.deinit();
-    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, flex2_xml, null);
+    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, assets.humanoid_flex2_xml.bytes(), null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
     defer robot.deinit();

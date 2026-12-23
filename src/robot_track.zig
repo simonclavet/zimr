@@ -8051,12 +8051,10 @@ pub fn freeDrift(gpa: Allocator, drift: Drift) void {
 const codecs = @import("codecs.zig");
 const mjcf = @import("mjcf.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
-/// The captures the tests retarget, as their baked takes, and the stance they start from (`test_assets` in
-/// build.zig) - the tests' alone: a program that reaches this file has no `assets` module, and needs none, since it
-/// compiles no `test` block.
+/// The captures the tests retarget, as their baked takes, the stance they start from and the robot they go onto
+/// (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no `assets` module, and needs
+/// none, since it compiles no `test` block.
 const assets = @import("assets");
-
-const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
 
 /// A model and a place to put its state, for the tests below.
 const Rig = struct {
@@ -8074,9 +8072,9 @@ const Rig = struct {
     fn initAs(rig: *Rig, gpa: Allocator, timestep: f32, weld_root: bool) !void {
         const free_joint: []const u8 = "<freejoint name=\"root\"/>";
         const text: []const u8 = if (weld_root)
-            try std.mem.replaceOwned(u8, gpa, flex2_xml, free_joint, "")
+            try std.mem.replaceOwned(u8, gpa, assets.humanoid_flex2_xml.bytes(), free_joint, "")
         else
-            flex2_xml;
+            assets.humanoid_flex2_xml.bytes();
         defer if (weld_root) gpa.free(@constCast(text));
         // whole-init-first: the whole struct first - defaults applied, every field named.
         rig.* = .{

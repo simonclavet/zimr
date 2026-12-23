@@ -1110,6 +1110,9 @@ pub const Bridge = struct {
 // compiles either way, so each gets an assertion.
 // =============================================================================
 
+/// The robots the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no
+/// `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -2041,7 +2044,7 @@ test "** a ragdoll comes to rest under Newton, and keeps twitching under PGS" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -2221,7 +2224,7 @@ test "* THE GATE: a Unitree Go1 stands still for 30 seconds" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/go1/go1.xml");
+    const source: []const u8 = assets.go1_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);

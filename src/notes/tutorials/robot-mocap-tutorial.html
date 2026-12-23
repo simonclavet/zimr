@@ -341,9 +341,11 @@ follows. Everything later in this document takes one of its steps apart.</p>
 program names no file. The dance is baked there as a <em>take</em>: its text parsed once, when the build made it, and
 <code>codecs.bvh.loadBakedTake</code> gives back the very <code>bvh.Data</code> that parsing the text gives (section
 3). Geno's stance stays text, read by <code>codecs.bvh.parse</code>.</p>
-<pre data-src="src/robot_mocap_tutorial.zig" data-decl="const assets ="><code class="zig">/// The captures, from the asset table (assets/assets.zon): `assets.dance1_from_20s` is ten seconds of a dance baked as
-/// a take - its skeleton as BVH text, its frames already the floats that text parses to - and `assets.geno_stance` the
-/// pose the performer's skeleton was built in, as BVH text.
+<pre data-src="src/robot_mocap_tutorial.zig" data-decl="const assets ="><code class="zig">/// The robots and the captures, from the asset table (assets/assets.zon). `assets.humanoid_flex2_xml` is the humanoid
+/// the dance is retargeted onto, and `assets.humanoid_flex_xml` an older one with hinge joints only - what the maximal
+/// ragdoll can build. `assets.dance1_from_20s` is ten seconds of a dance baked as a take - its skeleton as BVH text,
+/// its frames already the floats that text parses to - and `assets.geno_stance` the pose the performer's skeleton was
+/// built in, as BVH text.
 const assets = @import("assets");</code></pre>
 <p>One small helper comes first: <code>Robot</code> reads a model from MJCF in the three steps every model goes
 through: parse the XML, read it as an MJCF robot description, and build the simulator's model from that — stepping at
@@ -404,7 +406,7 @@ const Robot = struct {
 
     // The robot, floating: what the dance is retargeted onto.
     var floating: Robot = undefined;
-    try floating.load(gpa, flex2_xml, false);
+    try floating.load(gpa, assets.humanoid_flex2_xml.bytes(), false);
     defer floating.deinit(gpa);
     const fm: *rbt.Model = floating.model();
 
@@ -418,7 +420,7 @@ const Robot = struct {
     // The same robot with its root welded where the model puts it, its joints limp: the servo's
     // torques are the only ones acting on them.
     var welded: Robot = undefined;
-    try welded.load(gpa, flex2_xml, true);
+    try welded.load(gpa, assets.humanoid_flex2_xml.bytes(), true);
     defer welded.deinit(gpa);
     const m: *rbt.Model = welded.model();
     dance.limpKeepArmature(m);
@@ -1078,7 +1080,7 @@ pub fn bodyVelocity(m: *const rbt.Model, d: *const rbt.Data, body: usize) rbt.Mo
 <pre data-src="src/robot_mocap_tutorial.zig" data-decl="test &quot;tutorial 5:"><code class="zig">test "tutorial 5: the robot's coordinates - joints, poses and velocities" {
     const gpa: Allocator = testing_allocator;
     var r: Robot = undefined;
-    try r.load(gpa, flex2_xml, false);
+    try r.load(gpa, assets.humanoid_flex2_xml.bytes(), false);
     defer r.deinit(gpa);
     const m: *rbt.Model = r.model();
 
@@ -1198,7 +1200,7 @@ run uses is this measured one made symmetric, each body its partner's mirror ima
 the end of this section (<a href="#symmetric">a symmetric Geno</a>). The whole build, from the files to the model's
 text:</p>
 <pre><code>var bind: Posed = try readPose(gpa, bind_bvh);
-var mesh: Mesh = try readMesh(gpa, mesh_bin);
+var mesh: Mesh = try readMesh(gpa, assets.geno_bin.bytes());
 var masses: BodyVolume = try measureVolume(gpa, mesh, volume_step, .joint_planes);
 const ranges: []Range = try measureRanges(gpa, bind, &amp;files);
 var bind_capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bind_bvh, null);
@@ -6102,7 +6104,7 @@ pub fn auditClip(m: *const rbt.Model, clip: *const Clip) ClipAudit {
     var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer rest.deinit();
     var r: Robot = undefined;
-    try r.load(gpa, flex2_xml, false);
+    try r.load(gpa, assets.humanoid_flex2_xml.bytes(), false);
     defer r.deinit(gpa);
     const m: *rbt.Model = r.model();
     const names: []const []const u8 = r.imported.names;
@@ -6435,7 +6437,7 @@ acceleration, so what is left is the spring alone:</p>
 <pre data-src="src/robot_mocap_tutorial.zig" data-decl="test &quot;tutorial 7b:"><code class="zig">test "tutorial 7b: a moving target followed exactly - and what passive forces do to it" {
     const gpa: Allocator = testing_allocator;
     var r: Robot = undefined;
-    try r.load(gpa, flex2_xml, true);
+    try r.load(gpa, assets.humanoid_flex2_xml.bytes(), true);
     defer r.deinit(gpa);
     const m: *rbt.Model = r.model();
     const shoulder: usize = for (0..m.joint_count) |j| {
@@ -6523,7 +6525,7 @@ to perform the frame exactly. On a floor, that is the floor's job.</p>
     var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer rest.deinit();
     var r: Robot = undefined;
-    try r.load(gpa, flex2_xml, false);
+    try r.load(gpa, assets.humanoid_flex2_xml.bytes(), false);
     defer r.deinit(gpa);
     const m: *rbt.Model = r.model();
     var raw: dance.Clip = try dance.retargetClip(gpa, m, r.imported.names, &amp;capture, &amp;rest, .{ .seconds = 1.0 });
@@ -7492,7 +7494,7 @@ pub fn limpReduced(m: *rbt.Model) void {
 <pre data-src="src/robot_mocap_tutorial.zig" data-decl="test &quot;tutorial 9:"><code class="zig">test "tutorial 9: a ragdoll - the same humanoid as rigid bodies, joints and motors" {
     const gpa: Allocator = testing_allocator;
     var r: Robot = undefined;
-    try r.load(gpa, flex_xml, true);
+    try r.load(gpa, assets.humanoid_flex_xml.bytes(), true);
     defer r.deinit(gpa);
     const m: *rbt.Model = r.model();
     var rest: rbt.Data = try .init(gpa, m);
@@ -7537,7 +7539,7 @@ pub fn limpReduced(m: *rbt.Model) void {
 
     // humanoid_flex2 has ball joints, which the ragdoll does not build.
     var ball: Robot = undefined;
-    try ball.load(gpa, flex2_xml, true);
+    try ball.load(gpa, assets.humanoid_flex2_xml.bytes(), true);
     defer ball.deinit(gpa);
     var ball_rest: rbt.Data = try .init(gpa, ball.model());
     defer ball_rest.deinit();
@@ -13933,7 +13935,7 @@ pub fn stepShow(self: *Self, show: *Show) void {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    const env: *gym.HumanoidEnv = try .init(gpa, flex2_xml, .{});
+    const env: *gym.HumanoidEnv = try .init(gpa, assets.humanoid_flex2_xml.bytes(), .{});
     defer env.deinit();
     const observation: []f32 = try gpa.alloc(f32, env.observationSize());
     defer gpa.free(observation);

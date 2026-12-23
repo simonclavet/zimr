@@ -60,9 +60,10 @@ const rbt = @import("robot");
 const robot_maximal = @import("robot_maximal.zig");
 /// The collision shapes `tools/geno_fit.py` fitted to Geno's mesh (R4), in bind-pose world coordinates.
 const shapes = @import("robot_geno_shapes.zig");
-/// The asset table's rows (assets/assets.zon) this file reads: Geno's model and his captures, by `GenoTask` and the
-/// tests. A program that makes a task gives its build an `assets` module with them (st_bench's, in build.zig); one that
-/// does not - the trainer - needs none, since Zig resolves the import only where code that reads it is compiled.
+/// The asset table's rows (assets/assets.zon) this file reads: Geno's model, his bind pose and his captures, by
+/// `GenoTask` and the tests, and his mesh, by the tests. A program that makes a task gives its build an `assets`
+/// module with the task's rows (st_bench's, in build.zig); one that does not - the trainer - needs none, since Zig
+/// resolves the import only where code that reads it is compiled.
 const assets = @import("assets");
 
 const Allocator = std.mem.Allocator;
@@ -4587,12 +4588,12 @@ const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqualSlices = std.testing.expectEqualSlices;
-/// Geno's bind pose as a capture (`readPose`): the rest every capture is copied onto him from (`copyClip`).
-pub const bind_bvh: []const u8 = @embedFile("tests/fixtures/robot/geno_bind.bvh");
+/// Geno's bind pose as a capture (`readPose`): the rest every capture is copied onto him from (`copyClip`). The asset
+/// table's `geno_bind`, which build.zig gives the engine and its tests by that name (`shared_file_rows`).
+pub const bind_bvh: []const u8 = @embedFile("geno_bind");
 /// Geno's stance on his own skeleton (the asset table's `geno_stance`): the T-pose the tests and `trackTrial` start
 /// from.
 const stance_bvh: assets.Asset = assets.geno_stance;
-const mesh_bin: []const u8 = @embedFile("tests/fixtures/robot/geno.bin");
 
 /// How far apart two rotations are, in degrees (0 = the same rotation, whichever sign each carries).
 ///
@@ -4761,7 +4762,7 @@ test "robot_geno: R2 - the robot's zero pose is Geno's bind pose, and a pose is 
 
 test "robot_geno: R3 - the sole plane, derived from Geno's own mesh" {
     const gpa: Allocator = testing_allocator;
-    var mesh: Mesh = try readMesh(gpa, mesh_bin);
+    var mesh: Mesh = try readMesh(gpa, assets.geno_bin.bytes());
     defer mesh.deinit(gpa);
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
@@ -4993,7 +4994,7 @@ fn compareWithTables(mesh: Mesh, body: BodyVolume, total: f32) ![anthropometry.l
 
 test "robot_geno: R5 - Geno's mass and inertia, from its own volume" {
     const gpa: Allocator = testing_allocator;
-    var mesh: Mesh = try readMesh(gpa, mesh_bin);
+    var mesh: Mesh = try readMesh(gpa, assets.geno_bin.bytes());
     defer mesh.deinit(gpa);
     var body: BodyVolume = try measureVolume(gpa, mesh, volume_step, .skin_weights);
     defer body.deinit(gpa);
@@ -5035,7 +5036,7 @@ test "robot_geno: R5 - Geno's mass and inertia, from its own volume" {
 
 test "robot_geno: R5b - cut the tables' way, and what it shows about Geno's build" {
     const gpa: Allocator = testing_allocator;
-    var mesh: Mesh = try readMesh(gpa, mesh_bin);
+    var mesh: Mesh = try readMesh(gpa, assets.geno_bin.bytes());
     defer mesh.deinit(gpa);
     var by_skin: BodyVolume = try measureVolume(gpa, mesh, volume_step, .skin_weights);
     defer by_skin.deinit(gpa);
@@ -6041,7 +6042,7 @@ test "robot_geno: R6b, R6c, R7 - the model: assembled in the bind pose, standing
     };
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var mesh: Mesh = try readMesh(gpa, mesh_bin);
+    var mesh: Mesh = try readMesh(gpa, assets.geno_bin.bytes());
     defer mesh.deinit(gpa);
     var masses: BodyVolume = try measureVolume(gpa, mesh, volume_step, .joint_planes);
     defer masses.deinit(gpa);
@@ -9120,7 +9121,7 @@ pub const GenoTask = struct {
         self.imported = try robot_mjcf.build(gpa, &self.robot, build_options);
         errdefer self.imported.deinit();
         const m: *rbt.Model = &self.imported.model;
-        var bind: Posed = try readPose(gpa, bind_bvh);
+        var bind: Posed = try readPose(gpa, assets.geno_bind.bytes());
         defer bind.deinit(gpa);
         var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, motion.capture().bytes());
         defer capture.deinit();

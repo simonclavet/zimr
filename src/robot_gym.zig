@@ -379,9 +379,11 @@ pub const HumanoidEnv = struct {
 // Tests: the environment before any learner - baselines, determinism, cost.
 // ============================================================================
 
+/// The robot the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no
+/// `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
-const humanoid_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
 
 /// A fixed action rule for the baselines.
 const Rule = enum { zero, random };
@@ -428,7 +430,7 @@ test "robot_gym: the humanoid environment - baselines before any learner" {
     // two resets with the same seed must give the same episode to the bit, or no learning curve
     // can be compared with another.
     const gpa: Allocator = testing_allocator;
-    const env: *HumanoidEnv = try .init(gpa, humanoid_xml, .{});
+    const env: *HumanoidEnv = try .init(gpa, assets.humanoid_xml.bytes(), .{});
     defer env.deinit();
     const obs: []f32 = try gpa.alloc(f32, env.observationSize());
     defer gpa.free(obs);
@@ -981,7 +983,7 @@ test "robot_gym: P1 - PPO learns to stay up and move on HumanoidEnv" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    const env: *HumanoidEnv = try .init(gpa, humanoid_xml, .{});
+    const env: *HumanoidEnv = try .init(gpa, assets.humanoid_xml.bytes(), .{});
     defer env.deinit();
     const trainer: *PpoTrainer = try .init(gpa, env, .{});
     defer trainer.deinit();
@@ -1028,7 +1030,10 @@ test "robot_gym: FOOT SLIP - how far a statue's feet slide while it still stands
     const rates = [_]Rate{ .{ .hz = 60, .substeps = 2 }, .{ .hz = 120, .substeps = 4 }, .{ .hz = 240, .substeps = 8 } };
     report.print("\n  foot slip, the statue (zero actions), first 0.5 s:\n", .{});
     for (rates) |rate| {
-        const env: *HumanoidEnv = try .init(gpa, humanoid_xml, .{ .physics_hz = rate.hz, .substeps = rate.substeps });
+        const env: *HumanoidEnv = try .init(gpa, assets.humanoid_xml.bytes(), .{
+            .physics_hz = rate.hz,
+            .substeps = rate.substeps,
+        });
         defer env.deinit();
         const obs: []f32 = try gpa.alloc(f32, env.observationSize());
         defer gpa.free(obs);
@@ -1090,7 +1095,7 @@ test "robot_gym: P1 LONG - does PPO learn to stand past the statue, given 300k s
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    const env: *HumanoidEnv = try .init(gpa, humanoid_xml, .{});
+    const env: *HumanoidEnv = try .init(gpa, assets.humanoid_xml.bytes(), .{});
     defer env.deinit();
     const trainer: *PpoTrainer = try .init(gpa, env, .{});
     defer trainer.deinit();

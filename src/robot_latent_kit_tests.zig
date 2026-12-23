@@ -41,7 +41,7 @@ const track_resident = @import("robot_track_resident.zig");
 const track_gradient = @import("robot_track_gradient.zig");
 const robotgpu = @import("robotgpu.zig");
 const dance = @import("robot_dance.zig");
-/// The baked clips the fleets run on (`test_assets` in build.zig).
+/// The robot and the baked clips the fleets run on (`test_assets` in build.zig).
 const assets = @import("assets");
 const latent = @import("robot_latent.zig");
 const compute_host = @import("compute_host.zig");
@@ -1175,7 +1175,7 @@ test "robot_latent_kit: the resident tables and ring hold exactly what the CPU w
     const codecs = @import("codecs.zig");
     const mjcf = @import("mjcf.zig");
     const robot_mjcf = @import("robot_mjcf.zig");
-    const xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
+    const xml: []const u8 = assets.humanoid_flex2_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xml, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1349,7 +1349,7 @@ pub const FleetSetup = struct {
             .actions_buffer = undefined,
         };
         self.gpa = gpa;
-        self.doc = try codecs.xml.parse(gpa, @embedFile("tests/fixtures/robot/humanoid_flex2.xml"), null);
+        self.doc = try codecs.xml.parse(gpa, assets.humanoid_flex2_xml.bytes(), null);
         errdefer self.doc.deinit();
         self.robot = try mjcf.readRobot(gpa, &self.doc);
         errdefer self.robot.deinit();

@@ -4009,6 +4009,9 @@ pub fn footPosition(m: *const rbt.Model, d: *const rbt.Data, geom: u32) Vec {
 const codecs = @import("codecs.zig");
 const mjcf = @import("mjcf.zig");
 const rmj = @import("robot_mjcf.zig");
+/// The robots the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no
+/// `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 
 test "*** quadruped: the mapped foot forces satisfy the floating base's own equilibrium" {
     // -- THE CROSS-CHECK PHASE 4 EXISTS FOR --
@@ -4025,7 +4028,7 @@ test "*** quadruped: the mapped foot forces satisfy the floating base's own equi
     // the correlation, not the magnitudes: (A) carries only what the feet carry, while (B)
     // carries the legs' own weight too, so they agree in direction and not to the digit.
     const gpa: Allocator = testing_allocator;
-    const go1_xml: []const u8 = @embedFile("tests/fixtures/robot/go1/go1.xml");
+    const go1_xml: []const u8 = assets.go1_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, go1_xml, null);
     defer doc.deinit();
@@ -6594,7 +6597,7 @@ test "*** a fresh Plan is already bounded by the model's actuators" {
     // invisible: the optimiser converges, reports success, and hands back a plan the robot
     // cannot execute. Nothing in the result says so.
     const gpa: Allocator = testing_allocator;
-    const keeper_xml: []const u8 = @embedFile("tests/fixtures/robot/keeper.xml");
+    const keeper_xml: []const u8 = assets.keeper_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, keeper_xml, null);
     defer doc.deinit();
@@ -6760,7 +6763,7 @@ test "*** the task reduction matches a numerical gradient of the task cost" {
     // is transposed, or the weight enters at the wrong power, or the sign is flipped, these
     // disagree - and none of those could be tuned away.
     const gpa: Allocator = testing_allocator;
-    const keeper_xml: []const u8 = @embedFile("tests/fixtures/robot/keeper.xml");
+    const keeper_xml: []const u8 = assets.keeper_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, keeper_xml, null);
     defer doc.deinit();
@@ -6859,7 +6862,7 @@ test "*** a task cost alone drives the hand to a target, with no joint reference
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    const keeper_xml: []const u8 = @embedFile("tests/fixtures/robot/keeper.xml");
+    const keeper_xml: []const u8 = assets.keeper_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, keeper_xml, null);
     defer doc.deinit();

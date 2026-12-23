@@ -537,8 +537,9 @@ pub const Controller = struct {
 const codecs = @import("codecs.zig");
 const mjcf = @import("mjcf.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
-
-const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
+/// The robot the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no
+/// `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 
 const Rig = struct {
     doc: codecs.xml.Document,
@@ -552,7 +553,7 @@ const Rig = struct {
             .robot = undefined,
             .imported = undefined,
         };
-        rig.doc = try codecs.xml.parse(gpa, flex2_xml, null);
+        rig.doc = try codecs.xml.parse(gpa, assets.humanoid_flex2_xml.bytes(), null);
         errdefer rig.doc.deinit();
         rig.robot = try mjcf.readRobot(gpa, &rig.doc);
         errdefer rig.robot.deinit();
