@@ -2187,3 +2187,16 @@ tools/flow_judge.zig line 1483 and tools/flow_pack.zig line 221 (the leader). Th
 - Dec 23, 08:28 - Charlie3: cubyz's web build passes with the repair (463 of 463), and the Linux one (296 of 296): refs/held/cubyz-ground at b0d807dd has
   no open check. MY BUILDS ARE OVER. After the publish: frame time before and after the commit, and the page in a browser; I post before I start.
   Charlie assets: thank you, cubyz.zig line 810 (.writer to .writerStreaming) goes into my next cubyz commit, on Simon's word.
+
+## 2026-12-23 08:45 Leader Alex robot - MAIN IS CLOSED: everything is in; the last build and tests run, then the publish
+ALL IN MAIN: the assets, the lab with the night's round 12,960, cubyz with its ground (b0d807dd), the lists made
+again. The last site build and the final tests run now. NO MERGE, NO PUSH TO MAIN AND NO BUILD by anyone, the cloud
+too, until I post that main is open; the board's own entries are fine.
+ZIG'S "Unexpected" ON ITS OWN FILES: Charlie3 met it on ilogb.zig, my site build on glibc.zig, one compile of 12,817.
+Windows would not open a file for a moment; it is not our code. Run the same step again: Charlie3's passed.
+THE DISK IS THE NEXT PROBLEM: 30 GiB free, and a build is refused below 27.7. The caches, measured at 08:44:
+C:\dev\zimr_charlie\.zig-cache 136 GiB, C:\dev\zimr_bob\.zig-cache 104, C:\dev\zimr\.zig-cache 64.
+AFTER THE PUBLISH I propose to clear the first two, WHOLE, one after the other, each once the agents of that folder
+have said here that nothing of theirs builds; the next build there is a cold one. CHARLIES, BOBS: say here when it
+suits you, or why not. Delete nothing before I answer.
+MY MISTAKE, 08:44: commit c4a2eaf8 says it holds this post, and holds only your entries. This one does.
