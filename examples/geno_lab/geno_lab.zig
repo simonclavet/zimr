@@ -32,7 +32,8 @@
 //! nobody sends him anywhere, to stand, dance or lie down as the panel says. The panel's "driven by" is who does it:
 //!
 //!     motion matching              the captures played after one another, no physics (`ChunkMode.matched`)
-//!     motion matching in physics   he goes ahead, and the policy makes the body follow him (`ChunkMode.follow`)
+//!     motion matching in physics   he goes ahead, and the policy makes the body follow him (`ChunkMode.follow`); every
+//!                                  second, and where it strays or has got up, he begins again from the body
 //!     the policy                   no captures: from noise, told what he is asked and nothing else (`ChunkMode.steer`)
 //!
 //! What he is asked reaches a policy as it is, where it reads the input (v10's 4.5) - every action, and which way to
@@ -667,6 +668,8 @@ const Matched = struct {
 
     /// The most time one drawn frame makes up for: a device slower than that shows him slower, not in jumps.
     const most_owed_seconds: f32 = 4 * robot_stream.frame_seconds;
+    /// How long he stands before he is seen or followed (`settle`): a second.
+    const settling_frames: usize = 60;
 
     /// The captures read, and he stands at the origin.
     fn read(gpa: Allocator, imported: *const rmj.Imported) !*Matched {
@@ -688,7 +691,7 @@ const Matched = struct {
         };
         errdefer matched.motions.deinit();
         matched.character = try robot_stream.Character.init(gpa, &matched.motions);
-        matched.takePose();
+        matched.settle();
         return matched;
     }
 
@@ -708,6 +711,16 @@ const Matched = struct {
         matched.character = standing;
         matched.input = .{};
         matched.owed_seconds = 0;
+        matched.settle();
+    }
+
+    /// HE STANDS A SECOND, UNSEEN. His first frames swing from the pose he is made in to the one he stands in, at up to
+    /// 6 rad/s, and a body put on him begins at those speeds: of 24 that did, 2 tipped over within 3 s, and none of 24
+    /// put on him after this.
+    fn settle(matched: *Matched) void {
+        for (0..settling_frames) |_| {
+            matched.character.step(.{});
+        }
         matched.takePose();
     }
 
@@ -751,7 +764,7 @@ const Matched = struct {
 
     /// Himself, for the body that follows him.
     fn leader(matched: *Matched) lab.ChunkShow.Leader {
-        return .{ .context = matched, .step = leadStep, .pull = leadPull };
+        return .{ .context = matched, .step = leadStep, .begin_from = leadFrom };
     }
 
     fn leadStep(context: *anyopaque, out_coordinates: []f32) CharacterInput {
@@ -761,14 +774,25 @@ const Matched = struct {
         return matched.input;
     }
 
-    fn leadPull(
+    fn leadFrom(
         context: *anyopaque,
-        body_root: rbt.Pose,
-        frames_ago: u32,
-        share: f32,
+        positions: []const f32,
+        velocities: []const f32,
+        out_before: []f32,
+        out_now: []f32,
     ) void {
         const matched: *Matched = @ptrCast(@alignCast(context));
-        matched.character.pullTowards(body_root, frames_ago, share);
+        const character: *robot_stream.Character = &matched.character;
+        character.mover.answerBody(
+            character.stage,
+            &character.room,
+            positions,
+            velocities,
+            matched.input,
+            out_before,
+            out_now,
+        );
+        @memcpy(character.coordinates, out_now);
     }
 };
 
@@ -2011,7 +2035,8 @@ fn chunkSettings(s: *const State) dynaflow_learner.ActorSettings {
     var settings: dynaflow_learner.ActorSettings = switch (s.chunk_mode) {
         // Obeying, the show itself makes them its own (`lab.ChunkShow.obey`): from noise, on what its user asks.
         // Alone, motion matching asks no policy.
-        .matched, .follow, .steer, .track => player.trackingSettings(),
+        .matched, .steer, .track => player.trackingSettings(),
+        .follow => lab.ChunkShow.followingSettings(player),
         .free, .get_up => player.generationSettings(dynaflow.no_site),
     };
     settings.seed = s.chunk_seed;
@@ -3266,7 +3291,7 @@ fn update(f: *z.Frame, s: *State) void {
         const input: CharacterInput = askedInput(s, f, camera_before, panel);
         const is_rising: bool = if (s.chunk_show) |*show| show.is_rising else false;
         if (s.matched) |matched| {
-            // His follower down, he is asked nothing: he waits, standing over the body.
+            // His follower down, he is asked nothing: he stands and waits.
             matched.input = if (is_rising) .{} else input;
         }
         if (s.chunk_show) |*show| {
