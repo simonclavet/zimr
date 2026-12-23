@@ -611,17 +611,17 @@ Everything known to be wrong or wanted, gathered from the Dec 23 headless audit 
 
 **Order and why:** B6 first — its defects are what a player sees in the first minute (walls at the ring edge, doubled LOD terrain, shadow rectangles). B7 next — hitching and judder are felt, not seen, and B7.2 also removes the remesh spikes B6.1 can add. B8/B9 are polish and can be interleaved once B6/B7 hold. The engine backlog touches `src/` (ZLIB) and waits for the leader's OK.
 
-**Every B6–B9 gate:** `zbuild lint-check`, `test-cubyz`, `test-cubyz-kernels`, `cubyz-headless` (0 validation errors), `cubyz -Dplatform=web -Dmode=release`, `cubyz -Dplatform=linux -Dmode=release`, `zbuild doc-folds` (tutorial in sync), plus the item's own check below. Visual items are judged on before/after headless frames from the same script (`look`/`pop`/`fly`; they live outside the repo today, so committing them is B6.0).
+**Every B6–B9 gate:** `zbuild lint-check`, `test-cubyz`, `test-cubyz-kernels`, `cubyz-headless` (0 validation errors), `cubyz -Dplatform=web -Dmode=release`, `cubyz -Dplatform=linux -Dmode=release`, `zbuild doc-folds` (tutorial in sync), plus the item's own check below. Visual items are judged on before/after headless frames from the same script (`examples/cubyz/audit_look.script`, `audit_pop.script`, `audit_fly.script` — **B6.0 DONE**).
 
 ### Milestone B6 — Visual Correctness (P0)
 
-- **B6.1 Unloaded neighbours are not air.**
+- **B6.1 Unloaded neighbours are not air — DONE.**
   - *Problem:* walls of faces at every ring edge — blue water sheets and stone cliffs, seen through the sea as a gray band.
   - *Evidence:* `meshing.zig:527` `fillPaddedBlockTypes` leaves an unloaded neighbour's border slice at 0 (air), so every solid and water voxel on the chunk boundary emits a side face.
   - *Approach:* an unloaded neighbour **to the sides or below counts as opaque, above counts as air**, for both face culling and AO. Water beside an unloaded side neighbour therefore emits no sheet; tops still light from the sky. When the neighbour lands the existing border remesh fixes the seam (and B7.2 budgets it).
   - *Check:* unit test meshing one isolated chunk of flat stone under water — zero side faces on its four sides and bottom, top faces unchanged; headless frame from altitude over the sea shows no band.
   - *Source:* audit #1; CrossCraft `mesher.zig:127-153` (idea only).
-- **B6.2 One LOD per place, and fine chunks leave.**
+- **B6.2 One LOD per place, and fine chunks leave — DONE.**
   - *Problem:* coarse and fine terrain overlap (steps, Z-fighting) during streaming; spawn's fine chunks stay loaded after flying kilometres away.
   - *Evidence:* `cubyz.zig:1596` `isCoarseChunkCoveredByFiner` hides a coarse chunk only when **all** its children are loaded; `updateCoarseLodVisibility` (`cubyz.zig:1643`) leaves the already-loaded children drawn meanwhile.
   - *Approach:* all-or-nothing swap per parent — while a coarse chunk is drawn, its loaded children are hidden; the swap happens in one frame when all 8 children are meshed (and back again when one is evicted). Measure first why spawn chunks survive (ring membership vs the `1.35×` LRU hysteresis), then evict fine chunks outside their ring.
@@ -647,7 +647,7 @@ Everything known to be wrong or wanted, gathered from the Dec 23 headless audit 
   - *Source:* audit #7.
 - **B6.6 Fog ends before the loaded edge** — `fog_end` = loaded radius minus one outer-ring chunk, so the edge is never visible. *Check:* high-altitude headless frame. *Source:* CrossCraft (`fog_end = rd*16-16`).
 - **B6.7 Camera keeps turning after the right-drag is released** — measure first: log yaw per frame in a headless script; suspect look smoothing. *Source:* audit #8.
-- **B6.8 Cosmetic:** `physics.zig:871` `supporting_volume_normal = (0, 1, 0)` should be `(0, 0, 1)` in this Z-up world. Harmless today (its constant is `-1e10`).
+- **B6.8 Cosmetic — DONE:** `physics.zig:871` `supporting_volume_normal = (0, 1, 0)` changed to `(0, 0, 1)` in this Z-up world.
 
 ### Milestone B7 — Smoothness (P1)
 

@@ -22,6 +22,7 @@ const cubyz_opts = @import("cubyz_opts");
 const zm = @import("zm");
 const _f64 = zm._f64;
 const _i32 = zm._i32;
+const floori = zm.floori;
 const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
 
 pub const voxel = @import("voxel.zig");
@@ -812,6 +813,124 @@ pub fn main(init: std.process.Init) !void {
     try out.flush();
 }
 
+/// Return true when every finer child chunk overlapping `coarse_pos`'s active vertical terrain
+/// range (`[min_z, max_z)`) is already resident in `world.loaded_chunks`.
+/// Used both to hide covered coarse LOD chunks (zero Z-fighting) and to skip submitting coarse
+/// worker jobs directly under the player's already-loaded finer ring.
+fn isCoarseChunkCoveredByFiner(
+    world: *const world_sim.ServerWorld,
+    coarse_pos: voxel.ChunkPosition,
+    geom_min_z_world: i32,
+    geom_max_z_world: i32,
+) bool {
+    if (coarse_pos.voxel_size <= 1) {
+        return false;
+    }
+    const child_vs: u31 = coarse_pos.voxel_size >> 1;
+    const child_span: i32 = @as(i32, voxel.chunk_size) * @as(i32, child_vs);
+    const terrain_top_z: i32 = world.terrain_generator.max_terrain_height_z + 16;
+    const terrain_bot_z: i32 = world.terrain_generator.bedrock_z;
+
+    var checked_any: bool = false;
+    var dz: i32 = 0;
+    while (dz < 2) : (dz += 1) {
+        const child_z: i32 = coarse_pos.world_z + dz * child_span;
+        const child_top_z: i32 = child_z + child_span;
+        if (child_z > terrain_top_z or child_top_z <= terrain_bot_z) {
+            continue;
+        }
+        if (child_top_z <= geom_min_z_world or child_z >= geom_max_z_world) {
+            continue;
+        }
+        var dy: i32 = 0;
+        while (dy < 2) : (dy += 1) {
+            var dx: i32 = 0;
+            while (dx < 2) : (dx += 1) {
+                const child_pos: voxel.ChunkPosition = .{
+                    .world_x = coarse_pos.world_x + dx * child_span,
+                    .world_y = coarse_pos.world_y + dy * child_span,
+                    .world_z = child_z,
+                    .voxel_size = child_vs,
+                };
+                checked_any = true;
+                if (!world.loaded_chunks.contains(child_pos)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return checked_any;
+}
+
+/// Refresh `hidden_by_finer_lod` on every chunk in `mesh_storage` whenever a chunk lands or
+/// evicts so every world column is drawn by exactly one LOD level (zero Z-fighting and zero
+/// double-terrain steps):
+///   1. Hide any coarse chunk (`voxel_size > 1`) whose terrain Z-range is completely covered
+///      by loaded finer child chunks at `voxel_size / 2`.
+///   2. Hide any finer chunk (`voxel_size < 16`) that still has a visible, non-empty coarser
+///      ancestor so partially-loaded child sets swap in atomically once the last child lands.
+fn updateCoarseLodVisibility(
+    world: *const world_sim.ServerWorld,
+    mesh_storage: *meshing.MeshStorage,
+) void {
+    // Pass 1: coarse coverage check (reset finer chunks to visible before Pass 2).
+    var iter: meshing.MeshStorage.EntryMap.Iterator = mesh_storage.entries.iterator();
+    while (iter.next()) |entry| {
+        const pos: voxel.ChunkPosition = entry.key_ptr.*;
+        const mesh: *meshing.ChunkMeshEntry = entry.value_ptr.*;
+        const covered: bool = if (pos.voxel_size > 1) blk: {
+            const span_i32: i32 = @as(i32, voxel.chunk_size) * @as(i32, pos.voxel_size);
+            const min_z: i32 = if (mesh.bounds.has_geometry)
+                pos.world_z + floori(i32, mesh.bounds.min_local[2])
+            else
+                pos.world_z;
+            const max_z: i32 = if (mesh.bounds.has_geometry)
+                pos.world_z + floori(i32, mesh.bounds.max_local[2]) + 1
+            else
+                pos.world_z + span_i32;
+            break :blk isCoarseChunkCoveredByFiner(world, pos, min_z, max_z);
+        } else false;
+        if (mesh.hidden_by_finer_lod != covered) {
+            mesh.hidden_by_finer_lod = covered;
+            mesh_storage.next_revision += 1;
+        }
+    }
+
+    // Pass 2: hide any finer chunk whose coarser ancestor is still being drawn.
+    var fine_iter: meshing.MeshStorage.EntryMap.Iterator = mesh_storage.entries.iterator();
+    while (fine_iter.next()) |entry| {
+        const pos: voxel.ChunkPosition = entry.key_ptr.*;
+        if (pos.voxel_size >= 16) {
+            continue;
+        }
+        const mesh: *meshing.ChunkMeshEntry = entry.value_ptr.*;
+        if (mesh.hidden_by_finer_lod) {
+            continue;
+        }
+        var hidden_by_ancestor: bool = false;
+        var parent_vs: u31 = pos.voxel_size << 1;
+        while (parent_vs <= 16) : (parent_vs <<= 1) {
+            const parent_span: i32 = @as(i32, voxel.chunk_size) * @as(i32, parent_vs);
+            const parent_pos: voxel.ChunkPosition = .{
+                .world_x = @divFloor(pos.world_x, parent_span) * parent_span,
+                .world_y = @divFloor(pos.world_y, parent_span) * parent_span,
+                .world_z = @divFloor(pos.world_z, parent_span) * parent_span,
+                .voxel_size = parent_vs,
+            };
+            if (mesh_storage.entries.get(parent_pos)) |parent_mesh| {
+                if (!parent_mesh.hidden_by_finer_lod and parent_mesh.bounds.has_geometry) {
+                    hidden_by_ancestor = true;
+                    break;
+                }
+            }
+        }
+        if (hidden_by_ancestor) {
+            mesh.hidden_by_finer_lod = true;
+            mesh_storage.next_revision += 1;
+        }
+    }
+}
+
 // ============================================================================
 // Graphical Client App (compiled into `cubyz`, omitted from `cubyz-server`)
 // ============================================================================
@@ -1589,87 +1708,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return active_count;
     }
 
-    /// Return true when every finer child chunk overlapping `coarse_pos`'s active vertical terrain
-    /// range (`[min_z, max_z)`) is already resident in `world.loaded_chunks`.
-    /// Used both to hide covered coarse LOD chunks (zero Z-fighting) and to skip submitting coarse
-    /// worker jobs directly under the player's already-loaded finer ring.
-    fn isCoarseChunkCoveredByFiner(
-        world: *const world_sim.ServerWorld,
-        coarse_pos: voxel.ChunkPosition,
-        geom_min_z_world: i32,
-        geom_max_z_world: i32,
-    ) bool {
-        if (coarse_pos.voxel_size <= 1) {
-            return false;
-        }
-        const child_vs: u31 = coarse_pos.voxel_size >> 1;
-        const child_span: i32 = @as(i32, voxel.chunk_size) * @as(i32, child_vs);
-        const terrain_top_z: i32 = world.terrain_generator.max_terrain_height_z + 16;
-        const terrain_bot_z: i32 = world.terrain_generator.bedrock_z;
-
-        var checked_any: bool = false;
-        var dz: i32 = 0;
-        while (dz < 2) : (dz += 1) {
-            const child_z: i32 = coarse_pos.world_z + dz * child_span;
-            const child_top_z: i32 = child_z + child_span;
-            if (child_z > terrain_top_z or child_top_z <= terrain_bot_z) {
-                continue;
-            }
-            if (child_top_z <= geom_min_z_world or child_z >= geom_max_z_world) {
-                continue;
-            }
-            var dy: i32 = 0;
-            while (dy < 2) : (dy += 1) {
-                var dx: i32 = 0;
-                while (dx < 2) : (dx += 1) {
-                    const child_pos: voxel.ChunkPosition = .{
-                        .world_x = coarse_pos.world_x + dx * child_span,
-                        .world_y = coarse_pos.world_y + dy * child_span,
-                        .world_z = child_z,
-                        .voxel_size = child_vs,
-                    };
-                    checked_any = true;
-                    if (!world.loaded_chunks.contains(child_pos)) {
-                        return false;
-                    }
-                }
-            }
-        }
-        return checked_any;
-    }
-
-    /// Refresh `hidden_by_finer_lod` on every coarse chunk in `mesh_storage` whenever a chunk lands
-    /// or evicts so ring transitions stay seamless with zero Z-fighting and zero holes.
-    fn updateCoarseLodVisibility(
-        world: *const world_sim.ServerWorld,
-        mesh_storage: *meshing.MeshStorage,
-    ) void {
-        var iter: meshing.MeshStorage.EntryMap.Iterator = mesh_storage.entries.iterator();
-        while (iter.next()) |entry| {
-            const pos: voxel.ChunkPosition = entry.key_ptr.*;
-            if (pos.voxel_size <= 1) {
-                continue;
-            }
-            const mesh: *meshing.ChunkMeshEntry = entry.value_ptr.*;
-            const span_i32: i32 = @as(i32, voxel.chunk_size) * @as(i32, pos.voxel_size);
-            const min_z: i32 = if (mesh.bounds.has_geometry)
-                pos.world_z + floori(i32, mesh.bounds.min_local[2])
-            else
-                pos.world_z;
-            const max_z: i32 = if (mesh.bounds.has_geometry)
-                pos.world_z + floori(i32, mesh.bounds.max_local[2]) + 1
-            else
-                pos.world_z + span_i32;
-            const covered: bool = isCoarseChunkCoveredByFiner(world, pos, min_z, max_z);
-            if (mesh.hidden_by_finer_lod != covered) {
-                mesh.hidden_by_finer_lod = covered;
-                mesh_storage.next_revision += 1;
-            }
-        }
-    }
-
-    /// Evict chunks that have drifted beyond `1.35x` their LOD ring's radius around the player,
-    /// flushing modified LOD-0 chunks to `.region` storage first and freeing CPU + GPU memory.
+    /// Evict chunks that have drifted beyond one chunk of hysteresis past their LOD ring's radius
+    /// around the player, flushing modified LOD-0 chunks to `.region` storage first and freeing
+    /// CPU + GPU memory.
     fn evictDistantChunks(
         active: *ServerSession,
         mesh_storage: *meshing.MeshStorage,
@@ -1695,7 +1736,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
             const ring: LodRingSpec = ring_opt orelse continue;
             const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, pos.voxel_size);
-            const evict_xy: i32 = (ring.radius_xy + 2) * span;
+            const evict_xy: i32 = (ring.radius_xy + 1) * span + @divFloor(span, 2);
             const center_x: i32 = pos.world_x + @divFloor(span, 2);
             const center_y: i32 = pos.world_y + @divFloor(span, 2);
             const dist_x: i32 = @intCast(@abs(center_x - px));
@@ -1704,7 +1745,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             if (!out_of_range and ring.z_relative_to_player) {
                 const center_z: i32 = pos.world_z + @divFloor(span, 2);
                 const dist_z: i32 = @intCast(@abs(center_z - pz));
-                const evict_z: i32 = (@max(_i32(@abs(ring.z_max)), 2) + 2) * span;
+                const evict_z: i32 = (@max(_i32(@abs(ring.z_max)), 1) + 1) * span + @divFloor(span, 2);
                 if (dist_z > evict_z) {
                     out_of_range = true;
                 }
@@ -4902,4 +4943,68 @@ test "parseServerArgs parses all supported flags" {
     const bench_cfg: GameSettings = try parseServerArgs(&bench_argv);
     try expect(bench_cfg.bench_mode);
     try expect(!bench_cfg.smoke_mode);
+}
+
+test "updateCoarseLodVisibility swaps coarse parent and finer children atomically with zero overlap" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+
+    var world: world_sim.ServerWorld = .init(gpa, 1234, &blocks, &items_reg);
+    defer world.deinit();
+
+    var mesh_storage: meshing.MeshStorage = try .init(gpa);
+    defer mesh_storage.deinit();
+
+    const parent_pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 2 };
+    const parent_bounds: meshing.MeshBounds = .{
+        .min_local = .{ 0.0, 0.0, 0.0 },
+        .max_local = .{ 64.0, 64.0, 20.0 },
+        .has_geometry = true,
+    };
+    const child_bounds: meshing.MeshBounds = .{
+        .min_local = .{ 0.0, 0.0, 0.0 },
+        .max_local = .{ 32.0, 32.0, 20.0 },
+        .has_geometry = true,
+    };
+
+    _ = try mesh_storage.installPrebuiltMesh(parent_pos, parent_bounds, &.{}, &.{});
+
+    // Install 3 of the 4 z=0 children: coarse parent must stay visible and all 3 children hidden.
+    const child_positions = [4]voxel.ChunkPosition{
+        .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 },
+        .{ .world_x = 32, .world_y = 0, .world_z = 0, .voxel_size = 1 },
+        .{ .world_x = 0, .world_y = 32, .world_z = 0, .voxel_size = 1 },
+        .{ .world_x = 32, .world_y = 32, .world_z = 0, .voxel_size = 1 },
+    };
+    var idx: usize = 0;
+    while (idx < 3) : (idx += 1) {
+        const cpos: voxel.ChunkPosition = child_positions[idx];
+        const chunk_ptr: *voxel.Chunk = try gpa.create(voxel.Chunk);
+        chunk_ptr.* = try voxel.Chunk.init(gpa, cpos);
+        try world.loaded_chunks.put(gpa, cpos, chunk_ptr);
+        _ = try mesh_storage.installPrebuiltMesh(cpos, child_bounds, &.{}, &.{});
+    }
+
+    updateCoarseLodVisibility(&world, &mesh_storage);
+    try expect(!mesh_storage.entries.get(parent_pos).?.hidden_by_finer_lod);
+    idx = 0;
+    while (idx < 3) : (idx += 1) {
+        try expect(mesh_storage.entries.get(child_positions[idx]).?.hidden_by_finer_lod);
+    }
+
+    // Install the 4th child: coarse parent hides and all 4 children become visible in one swap.
+    const last_pos: voxel.ChunkPosition = child_positions[3];
+    const last_chunk: *voxel.Chunk = try gpa.create(voxel.Chunk);
+    last_chunk.* = try voxel.Chunk.init(gpa, last_pos);
+    try world.loaded_chunks.put(gpa, last_pos, last_chunk);
+    _ = try mesh_storage.installPrebuiltMesh(last_pos, child_bounds, &.{}, &.{});
+
+    updateCoarseLodVisibility(&world, &mesh_storage);
+    try expect(mesh_storage.entries.get(parent_pos).?.hidden_by_finer_lod);
+    for (child_positions) |cpos| {
+        try expect(!mesh_storage.entries.get(cpos).?.hidden_by_finer_lod);
+    }
 }
