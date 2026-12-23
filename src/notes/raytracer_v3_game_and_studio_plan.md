@@ -1,6 +1,6 @@
 # `zimr` Ray Tracer v3 — 60 fps Game Engine & 10-Second Studio Renderer Plan
 
-**Status:** DRAFT (awaiting Simon's decisions on D1–D7; no implementation until explicit go-ahead).  
+**Status:** DRAFT. Seven decisions (section 5): D1, D3, D4, D5 and D7 decided, D2 taken as (a) until the final list, D6 open. No implementation until Simon's explicit go.  
 **Date:** 2026-12-22  
 **Baseline:** `zimr` at commit `73cbabd` (`BVTree` + Wavefront Path Tracer + SVGF + Textured Principled PBR + Volumetric Beer-Lambert Glass, Stages P0–P10 complete).
 
@@ -34,10 +34,11 @@ We are evolving `zimr`'s ray-tracing stack from a showcase example into a **scal
 
 Before designing, we audited the exact capabilities and bottlenecks in the repository:
 
-1. **`kompute` ALREADY emits runtime-sized GPU storage arrays (`src/spv2wgsl.zig:1752`, verified in emitted `compute.wgsl`):**
-   - Emitted WGSL declares `struct kbuf_nodes_block { field_0: array<u32> }` and `struct kbuf_accum_block { field_0: array<vec4<f32>> }` (`OpTypeRuntimeArray`), with **zero compile-time array lengths baked into SPIR-V or WGSL**.
+1. **The web's kernels carry no buffer length; the Windows ones do** *(corrected Dec 23: this said that neither did)*:
+   - WGSL: `spv2wgsl` drops the length on purpose (`src/spv2wgsl.zig:2064`), so a kernel takes the length of the buffer it is given: `struct kbuf_nodes_block { field_0: array<u32> }`.
+   - SPIR-V, which Windows runs: each `Buffers` field keeps its declared length (`OpTypeArray`; `kompute.bind` declares the field's own array type). Read in the raytracer's `native.spv` of Dec 21: `kbuf_nodes` 4,194,304, `kbuf_accum` 921,600. An index past the declared length is undefined there, whatever buffer is bound.
    - **Bottleneck found:** `src/compute_host.zig:1243` sizes every GPU buffer strictly from `@sizeOf(@FieldType(Buffers, fname))`. That forces every app to pay fixed compile-time VRAM (55 MiB web / 154 MiB native) and prevents resizing resolutions (e.g. 720p 60 fps ↔ 1080p 10 s still) or scaling triangle counts (10k mobile game ↔ 2M desktop scene) at runtime.
-   - **Fix:** Add `initGpuSized` + `resizeField` (~50 LOC in `src/compute_host.zig`), recreating only the affected GPU buffer and bind group—zero shader recompilation! Benefits *every* `zimr` compute app.
+   - **Fix:** D2 (section 5), which lists what it takes.
 2. **Showcase GLBs ALREADY carry unused PBR detail maps (verified via GLB JSON inspection):**
    - `assets/models/damaged_helmet/damaged_helmet.glb`: carries `normalTexture` (`index: 4`) and `occlusionTexture` (`index: 3`).
    - `assets/models/barn_lamp/anisotropy_barn_lamp.glb`: carries `normalTexture` (`index: 0`), `occlusionTexture` (`index: 1`), `KHR_materials_clearcoat`, and `KHR_materials_anisotropy`.
@@ -50,6 +51,17 @@ Before designing, we audited the exact capabilities and bottlenecks in the repos
    - Native desktop builds cleanly use `std.Thread.spawn` + `std.Thread.getCpuCount()` (already used in `tools/geno_trainer.zig:10887`, `src/motion_matching.zig:9188`), while browser builds stay single-threaded (or offload via `z.jobs` Web Workers) behind a `comptime !builtin.target.cpu.arch.isWasm()` gate.
 6. **Current standalone bundle footprint:**
    - `zig-out/standalone/zimr_raytracer_v2.html` is `10.55 MiB`, of which `assets/models/bunny.obj` raw ASCII text accounts for **~3.0 MB** (~4.0 MB base64-encoded inside HTML!). Converting `bunny.obj` to compact binary `.glb` (`~900 KB` raw) or baking via `tools/bake_model.zig` immediately recovers ~2.8 MB of standalone bundle size for HDRIs and new assets.
+7. **The WebGPU sample `cornell`** *(read and rebuilt on the processor on Dec 23; Simon: "Maybe there is inspiration there? This result is nice and fast")*:
+   - It follows no path from a pixel. Each frame 262,144 photons leave the lamp, meet five walls each and leave light in a light map of 256 × 256 texels a wall; the picture draws the walls with that map, one read a pixel.
+   - Hence its speed and its calm: every pixel and every later frame share the light, a turning camera costs nothing, and 19 walls need no tree.
+   - Where it is wrong: its walls bounce light as blurred mirrors do, yet are drawn as matte; a texel does not know its own area, so its boxes come out 8 to 30 times too dark beside the floor (seen by rebuilding it). It never forgets, so nothing in it may move. Every surface needs its own rectangle of texels.
+   - **Worth taking: the light is kept in the world, not on the screen.** That is D7.
+8. **cubyz, the voxel game, as it lights its world today** *(read on Dec 23, nothing changed in it; Simon: "look at our cubys port renderer. Start to think about which parts of our raytracer could be useful there")*:
+   - The sun and the moon shade through a map 96 m wide: nothing farther casts a shadow. Torches and daylight are counted block by block, one chunk at a time: flat steps, and errors along the chunks' borders. A campfire's shadow looks for its blocks and finds none. A closed cave is lit by day, at a third of the open shade. Water mirrors the fog's colour, not the world. Creatures and people neither cast a shadow nor stand in one.
+   - It draws triangles straight to the screen: no G-buffer, no motion vectors, no memory between frames. A pixel's shader there can read a buffer, so it can send a ray itself.
+   - **What fits:** the shadow ray; D7's cells, one on each face of a block; one mirror ray for water; `z.BVTree` for what moves (creatures, people, logs); the path tracer as it is, for the hiker's photos.
+   - **What does not:** the triangle trees for the blocks (a block is one bit, the world in view 1 MB, and a ray walks through it directly); the denoiser, which needs what the second point lacks; the glossy materials and the glass.
+   - Tried on the processor: the measures are under D5, choice (c).
 
 ---
 
@@ -100,13 +112,13 @@ Instead of hardcoded compile-time offsets, `GpuArenaLayout.compute(spec)` calcul
 | **3** | `b_prim_meta` | `u32` | `[0..tri_meta)` 8 words/tri (IDs, oct normals, Q4.11 UVs, `alpha_mask` bit) · `[atlas..)` RGBA8 2D Atlas (albedo, MR, **normal**, emissive, alpha) · `[env_rgbe..)` **HDRI RGBE/RGB9E5 pixels** + **2D Alias/CDF table** | 6.5 MiB (`1024²` + `256×128` HDRI) | 29.0 MiB (`2048²` + `512×256` HDRI) | 78.5 MiB (`2048²` + `1024×512` HDRI) |
 | **4** | `b_instances` | `Vec` | `[0..inst_curr)` TLAS instances (4 `Vec`/inst: `world_to_obj` + BLAS root) · `[inst_prev..)` **Prev-frame `obj_to_world`** (3 `Vec`/inst, for dynamic entity motion vectors!) · `[lights..)` **Unified Light Table** (emissive tris + point/spot/rect lights, 4 `Vec`/light + power CDF) | 0.4 MiB | 1.5 MiB | 4.0 MiB |
 | **5** | `b_materials` | `Vec` | `[0..max_mats)` Materials (**8 `Vec`/mat**, power-of-two: albedo, emission, PBR/IOR/clearcoat, Beer-Lambert `sigma_a`, `base_color_rect`, `mr_rect`, `emissive_rect`, `normal_rect` + `normal_scale` + `alpha_cutoff`) · `[stbn..)` **64×64×8 Spatiotemporal Blue-Noise / Sobol table** (`128 KiB`) | 0.2 MiB | 0.2 MiB | 0.2 MiB |
-| **6** | `b_accum` | `Vec` | `[0..W*H)` Progressive / current HDR sum (`.w = spp`) · `[hist_a..+W*H)` **Temporal History A** (`xyz = filtered_hdr, w = history_len`) · `[hist_b..+W*H)` **Temporal History B** (ping-pong swap, zero copy!) · `[moments..+W*H)` **Temporal 1st/2nd luminance moments + specular history** · `[wf_or_ping..)` Wavefront float scratch (aliased with `denoise_ping`!) · `[denoise_pong..+W*H)` Wavelet pong | 12.0 MiB | 72.5 MiB *(720p)* | **106.0 MiB** *(1080p studio disables temporal history planes—only `accum + wf_ping + pong` = 3 planes!)* |
-| **7** | `b_display` | `u32` | `[0..W*H)` Tonemapped RGBA8 display (`DrawComputeImage`) · `[wf_u32..)` Wavefront integer state · `[gbuf_a..+W*H*4)` **4-word G-buffer A** (`oct_norm`, `depth`, `albedo|kind`, `inst_id|rough8`) · `[gbuf_b..+W*H*4)` **4-word G-buffer B** (ping-pong prev frame, zero copy!) · `[restir_a/b..+W*H*4×2)` **ReSTIR DI reservoirs** (`4 u32/px` curr + prev) | 6.5 MiB | 58.2 MiB *(720p)* | **56.0 MiB** *(1080p studio skips prev-gbuf & ReSTIR planes!)* |
-| **8** | `b_stats` | `u32` | Atomic telemetry, peak stats, atomic bounds, adaptive tile convergence flags (256 words) | 1 KiB | 1 KiB | 1 KiB |
-| | **TOTAL VRAM** | | **Max single binding always < 107 MiB (safe under 128 MiB floor!)** | **~32 MiB** | **~200 MiB** | **~388 MiB** |
+| **6** | `b_accum` | `Vec` | `[0..W*H)` Progressive / current HDR sum (`.w = spp`) · `[hist_a..+W*H)` **Temporal History A** (`xyz = filtered_hdr, w = history_len`) · `[hist_b..+W*H)` **Temporal History B** (ping-pong swap, zero copy!) · `[moments..+W*H)` **Temporal 1st/2nd luminance moments + specular history** · `[wf_or_ping..)` Wavefront float scratch (aliased with `denoise_ping`!) · `[denoise_pong..+W*H)` Wavelet pong | 16.8 MiB | 86.3 MiB *(720p)* | **94.9 MiB** *(1080p studio disables temporal history planes—only `accum + wf_ping + pong` = 3 planes!)* |
+| **7** | `b_display` | `u32` | `[0..W*H)` Tonemapped RGBA8 display (`DrawComputeImage`) · `[wf_u32..)` Wavefront integer state · `[gbuf_a..+W*H*4)` **4-word G-buffer A** (`oct_norm`, `depth`, `albedo|kind`, `inst_id|rough8`) · `[gbuf_b..+W*H*4)` **4-word G-buffer B** (ping-pong prev frame, zero copy!) · `[restir_a/b..+W*H*4×2)` **ReSTIR DI reservoirs** (`4 u32/px` curr + prev) | 9.5 MiB | 63.8 MiB *(720p)* | **43.6 MiB** *(1080p studio skips prev-gbuf & ReSTIR planes!)* |
+| **8** | `b_stats` | `u32` | Atomic telemetry, peak stats, atomic bounds, adaptive tile convergence flags (256 words) · `[cells..)` **D7's cells of light** (12 words each; 32,768 on a phone is a first guess, 131,072 on the desktop, none for the still) | 1.5 MiB | 6.0 MiB | 1 KiB |
+| | **TOTAL VRAM** | | **Max single binding always < 95 MiB (safe under 128 MiB floor!)** *(rows 6 and 7 counted again Dec 23, plane by plane; 1 to 5 not)* | **~42 MiB** | **~226 MiB** | **~365 MiB** |
 
 > **Why this memory map scales so cleanly:**
-> * **Mode-aware plane allocation:** 60 fps Game mode enables Temporal History + Dual G-buffer + ReSTIR Reservoirs at `720p` (peak single buffer = `72.5 MiB`). 10-second Studio mode switches those exact same slots to `1080p` high-res progressive `accum + variance + ping/pong` without needing dual temporal planes (peak single buffer = `106 MiB`—still strictly `< 128 MiB`!).
+> * **Mode-aware plane allocation:** 60 fps Game mode enables Temporal History + Dual G-buffer + ReSTIR Reservoirs at `720p` (peak single buffer = `86.3 MiB`). 10-second Studio mode switches those exact same slots to `1080p` high-res progressive `accum + variance + ping/pong` without needing dual temporal planes (peak single buffer = `94.9 MiB`—still strictly `< 128 MiB`!).
 > * **Ping-pong by offset swap (zero GPU-to-GPU copies):** Swapping `hist_a ↔ hist_b`, `gbuf_a ↔ gbuf_b`, and `restir_a ↔ restir_b` costs **0 bytes of bandwidth**—just flip two `u32` offsets in `Params` each frame!
 > * **Optional `f16` (RG16F/RGBA16F packed into `u32` via pure integer math or native half-float):** If we later want `1440p` Temporal SVGF + ReSTIR under 128 MiB per buffer, packing temporal history / moments into 2 `u32`s (`RGB9E5` shared exponent + `u16` history!) halves `b_accum` cleanly without breaking any shader interface.
 
@@ -117,10 +129,10 @@ Instead of hardcoded compile-time offsets, `GpuArenaLayout.compute(spec)` calcul
 ### Stage 1 — Scalable Engine Foundation & Game Scene API (`src/compute_host.zig`, `src/raytracer.zig`, `src/bvtree.zig`)
 *Objective: Unlock dynamic VRAM/resolution scaling and give games a clean, zero-allocation-per-frame scene API.*
 
-1. **Dynamic Buffer Sizing in `src/compute_host.zig`:**
-   - Add `initGpuSized(gpa, dev, queue, kernels, field_byte_sizes)` and `resizeField(field, new_byte_size)` to `Compute(M)`.
-   - Re-creates only the resized buffer and rebuilds the bind group cleanly; asserts `new_byte_size <= wgpu.computeCapabilities().max_storage_buffer_range` (with 128 MiB fallback on WebGPU).
-   - Keeps CPU twin tests running on compact compile-time `Buffers` unchanged.
+**First, before any of it (D4):** the kernels' tests, and the two functions that run the kernels on the processor for them, move out of `src/gpu/rt_kernels.zig` into `src/gpu/rt_kernels_tests.zig`, in a commit that only moves lines.
+
+1. **Buffer sizes chosen at run time, in `src/compute_host.zig`:** as D2 (section 5) says, its first check first.
+   - The CPU twin's tests keep the compact lengths declared today.
 2. **Centralized `GpuArenaLayout` in `src/gpu/rt_kernels.zig` & `src/raytracer.zig`:**
    - Single pure struct computing exact element offsets for `b_prim_meta`, `b_instances`, `b_materials`, `b_accum`, `b_display` from a `RenderBudget` (`.mobile_rt`, `.game_60fps`, `.studio_10s`, `.custom`).
 3. **Game-Ready `RtWorld` (`src/raytracer.zig`):**
@@ -159,6 +171,7 @@ Instead of hardcoded compile-time offsets, `GpuArenaLayout.compute(spec)` calcul
 5. **Unified `LightTable` & Emissive Triangle NEE (`src/raytracer.zig` + `src/gpu/rt_kernels.zig`):**
    - Unified `GpuLight` (`4 Vec` = 64 B): supports **emissive triangles** (`v0, e1, e2, radiance, area`), **point/sphere lights**, **spotlights** (for game flashlights & streetlamps!), and **rect area lights**.
    - Power-weighted alias/CDF table in `b_instances` tail lets `wfShadeBounce` sample *any* light source in the scene with exact area/solid-angle PDF and Veach MIS—making `AnisotropyBarnLamp`'s glowing tungsten filament and `DamagedHelmet`'s HUD visor cast real soft colored light!
+   - **The pick (D3, step 1):** at the first hit a pixel draws 16 lights by power, weighs each by the light it would give there were nothing in between, keeps one in proportion, and sends it one shadow ray. For stills and games alike: nothing is stored between frames, and the light is exact on average. How many a later bounce looks at is to be measured.
 6. **AgX Filmic Tonemapper (`tonemapDisplay`):**
    - Offer selectable **AgX** (Troy Sobotka's modern filmic curve—preserves saturated highlights like fiery amber dragon, neon lights, and warm filaments without hue-shifting yellow/cyan!) alongside **ACES** in `tonemapDisplay`.
 
@@ -187,21 +200,29 @@ Instead of hardcoded compile-time offsets, `GpuArenaLayout.compute(spec)` calcul
    - Replace pure white/R2 per-frame jitter in 60 fps mode with a **64×64×8 Spatiotemporal Blue Noise (STBN)** mask (generated deterministically at comptime/init via Void-and-Cluster or Cranley-Patterson R2-scrambled Owen-Sobol) so 1-spp noise sits purely in high spatial/temporal frequencies that SVGF erases completely.
 4. **Adaptive Half-Res / Checkerboard GI Toggle (Mobile & Low-End 60 fps Boost):**
    - Optional `half_res_gi` mode traces primary G-buffer at full resolution (razor-sharp edges & textures!) and traces indirect bounce + shadow at half resolution with bilateral G-buffer upsampling in `wfDenoisePrefilter`—doubling or quadrupling interactive fps on phones and integrated GPUs!
+   - With D7's cells only one bounce ray a pixel is left to halve: measured again before this is built.
 
 ---
 
 ### Stage 4 — 60 fps Many-Light Illumination (ReSTIR DI)
-*Objective: Let a real 60 fps game have 50–1,000+ dynamic lights (torches, windows, headlights, explosions, emissive panels) with clean soft shadows at 1–2 shadow rays per pixel.*
+*Objective: Let a real 60 fps game have 50–1,000+ dynamic lights (torches, windows, headlights, explosions, emissive panels) with clean soft shadows at 2 shadow rays per pixel.* Its steps and their measures are in D3 (section 5).
 
-1. **Compact 16-Byte Reservoir (`4 × u32` per pixel in `b_display`):**
-   - `r0`: `light_id` (index into unified `LightTable`, or `0xFFFF_FFFF` for invalid/HDRI)
-   - `r1`: `w_sum_f32_ordered` (or quantized `u32` weight / `W_Y` stored in `b_accum` scratch—staying **100% free of `f32↔u32` bitcasts** by storing reservoir float weights `(W_Y, target_pdf, pos_u, pos_v)` in `b_accum` and integer `(light_id, M, seed, flags)` in `b_display`!!)
-   - *Look how cleanly that obeys our zero-bitcast rule!*
-2. **Three Tiny, Loop-Free Wavefront Stages (Lazy-Compiled Only When Multi-Light ReSTIR Is Enabled!):**
-   - **`wfRestirInitial` (~28 KB WGSL):** For each primary hit, draw `M_init = 8..16` candidate lights from `LightTable` CDF, evaluate unshadowed `target_pdf = luminance(BSDF * L_e * G)`, run weighted reservoir sampling (`RIS`), then dispatch **1 visibility shadow ray** (`wfShadowQbvh8`) to zero out occluded winners before spatial reuse!
-   - **`wfRestirTemporal` (~24 KB WGSL):** Reproject via motion vector to previous frame's reservoir, check G-buffer consistency, cap `prev.M <= 20`, combine reservoirs (`RIS`).
-   - **`wfRestirSpatial` (~30 KB WGSL):** Sample `K = 4` blue-noise disk neighbors within radius `16 px`, accept same-surface G-buffer neighbors, combine with **unbiased pairwise MIS weights (Talbot / Bitterli 2020)** so light boundaries never darken or leak across walls!
-   - Final shaded direct lighting feeds straight into `wfAccumulate` + Temporal SVGF, while secondary GI bounces continue through `wfShadeBounce`!
+1. **Compact 16-Byte Reservoir (`4 × u32` per pixel in `b_display`)** *(corrected Dec 23: four floats more in `b_accum` made it 32 bytes)*:
+   - `r0`: the light (index into the `LightTable`, all ones for none) and the count it stands for · `r1`: the point on the light, two 16-bit halves · `r2`: its weight · `r3`: to spare.
+   - The weight is kept by `zm.floatToOrderedU32`, exact both ways, as the G-buffer keeps its depth today. Two frames at 720p: 28 MiB.
+2. **Three Tiny, Loop-Free Wavefront Stages (Lazy-Compiled Only When Multi-Light ReSTIR Is Enabled!)**, each kept only if it beats the one before (D3):
+   - **`wfRestirInitial` (~28 KB WGSL):** Stage 2's pick of one light out of 16 and its shadow ray (`wfShadowQbvh8`), as a stage of its own: a hidden light is dropped before it is stored.
+   - **`wfRestirTemporal` (~24 KB WGSL; D3, step 2):** Reproject via motion vector to previous frame's reservoir, check G-buffer consistency, cap `prev.M <= 20`, combine reservoirs (`RIS`).
+   - **`wfRestirSpatial` (~30 KB WGSL; D3, step 3):** Sample `K = 4` blue-noise disk neighbors within radius `16 px`, accept same-surface G-buffer neighbors, combine for this frame only: the pixel stores its own past, never what its neighbors gave. *(Corrected Dec 23: once a ray has weeded out the hidden lights, pairwise weights alone do not keep the light exact; that takes a ray for each neighbor, 6 a pixel. D3 has the darkening each form costs.)*
+   - Final shaded direct lighting feeds straight into `wfAccumulate` + Temporal SVGF. The bounced light comes from D7's cells (item 4).
+   - The still uses Stage 2's pick alone. Its light is exact on average, which makes it the reference the other steps are measured against.
+3. **Measured, before the next step is written:**
+   - First, the GPU's time for a 720p frame with one and with two shadow rays a pixel: nobody has it yet, and the 60 fps rest on it.
+   - Then the noise of one frame and the light lost, against the reference: in a still scene, and in what D3's simulation left out - the camera turning, a torch that moves, a door that opens, a glossy floor.
+4. **The light that has bounced: cells of light in the world (D7: (b)).** Its steps are in D7, under "What (b) would take".
+   - At a matte first hit the pixel sends one bounce ray, reads the light of the cell where it lands, and the path ends there. A path through glass or off a mirror goes on in `wfShadeBounce` to its first matte hit, and reads the cell there.
+   - The still never reads a cell: it keeps its full paths, and is the reference the cells are measured against.
+   - Kept only if it beats today's bounces in the same GPU time.
 
 ---
 
@@ -224,6 +245,7 @@ Instead of hardcoded compile-time offsets, `GpuArenaLayout.compute(spec)` calcul
 
 ### Stage 6 — Real-Game Proof (`examples/rt_game_demo/`) & Living Course Update
 *Objective: Prove every engine piece in an actual playable 60 fps game—and document every technique in the tutorial.*
+*D5 (Dec 23): cubyz is the first game, with a plan of its own. Whether this small one is still wanted is asked when the stage comes.*
 
 1. **Playable 60 fps Ray-Traced Game Testbed (`examples/rt_game_demo/`):**
    - Built **100% on `z.bvtree` + `raytracer.RtWorld` + `raytracer.RtRenderer`** (proving the public engine API is clean, ergonomic, and fast!):
@@ -241,7 +263,7 @@ Instead of hardcoded compile-time offsets, `GpuArenaLayout.compute(spec)` calcul
 
 ## 5. Open Design Decisions (Brainstormed Alternatives & Recommendations)
 
-Below are the **6 key architectural decisions** we should lock down one at a time before writing any code.
+Below are the **7 key architectural decisions** we should lock down one at a time before writing any code.
 
 ### D1 — 60 fps Real-Time Rendering Strategy — **DECIDED: (c)** *(Simon, Dec 23)*
 * **(a) Full Path-Traced Wavefront + Temporal SVGF + ReSTIR DI (with optional half-res bounce GI)**
@@ -254,51 +276,162 @@ Below are the **6 key architectural decisions** we should lock down one at a tim
   * *Pros:* Gets all benefits of (a) immediately, AND designs the 4-word G-buffer format (`oct_normal`, `ordered_depth`, `albedo_rgb8|kind`, `entity_id|roughness8|flags`) cleanly so any `pbr3d` rasterizer pass can populate `gbuf_curr` directly via `RtRenderer.traceFromExternalGbuffer(...)` if a mega-mesh game wants raster primary visibility.
   * *Cons:* Slightly more careful G-buffer contract upfront (very small cost: ~20 LOC of clean struct design).
 
-### D2 — Dynamic Scaling in `zimr`'s `Compute(M)` (`src/compute_host.zig`)
-* **(a) Add `initGpuSized` + `resizeField` to `src/compute_host.zig` + `GpuArenaLayout` *(Recommended)***
-  * *Pros:* Exploits the fact that `kompute` ALREADY emits unsized `OpTypeRuntimeArray` in SPIR-V/WGSL; lets one compiled shader scale from 30 MiB on phones to 380 MiB (1.5M+ tris, 1080p) on desktop AND dynamically resize framebuffers without wasting VRAM; upgrades `zimr` for every compute app.
-  * *Cons:* Touches `src/compute_host.zig` (~50 LOC) and needs host + headless Vulkan tests verifying bind-group rebuild on resize.
-* **(b) Keep Fixed Compile-Time `Buffers` Capacities (Expand Desktop Constants)**
-  * *Pros:* Zero changes to `src/compute_host.zig`.
-  * *Cons:* Wastes 200+ MiB on small scenes; cannot resize resolution smoothly between 720p 60 fps and 1080p 10 s still; hits 128 MiB per-buffer ceiling quickly when Temporal SVGF + ReSTIR + 1080p coexist.
+### D2 — How the GPU buffers get their sizes (`src/compute_host.zig`) — **(a), PROVISIONAL** *(Dec 23: asked with (a) recommended, Simon answered "Continue"; to be confirmed when all seven are listed back)*
+* **(a) Sizes chosen at run time and changed while running *(TAKEN)***
+  * *Pros:* one web page serves phones and desktops, which fixed sizes cannot, since a page is compiled once: the helmet at 240×480 in about 21 MiB instead of 55.5, and 1080p with 1.5M triangles in about 320 (today's planes, computed from the formulas in `rt_kernels.zig`). A new resolution or a bigger scene compiles no shader again: Photo Mode goes from 720p to 1080p in the middle of a game.
+  * *Cons:* changes `src/compute_host.zig`, which some 60 files use, the trainer's nights among them: about 150 lines with tests, not 50.
+* **(b) Fixed sizes, larger on Windows**
+  * *Pros:* no change to `src/compute_host.zig`; enough for Windows alone.
+  * *Cons:* every scene on Windows takes the full 320 MiB or so; the web stays at 960×540 and 140,000 triangles.
+* **(c) Sizes chosen once, when the pipe is made** *(added Dec 23)*
+  * *Pros:* (a)'s memory with a smaller change: no resize, no layouts kept.
+  * *Cons:* a new resolution or a bigger scene makes the whole pipe again and compiles its kernels again: one kernel of 100 KB took about 0.4 s on an Adreno 7xx (v2 plan, P8.6).
 
-### D3 — 60 fps Many-Light Direct Illumination
-* **(a) ReSTIR DI (Initial + Temporal + Spatial Reuse, 16 B/px, lazy-compiled) + Unified `LightTable` *(Recommended)***
-  * *Pros:* Industry-standard breakthrough for real-time games—cleanly renders 50–1,000+ moving lights & glowing meshes at 1 shadow ray/px; fits inside our 8 storage buffers with zero bitcasts; lazy-compiled so simple scenes pay 0 ms compile overhead; teaches one of the most famous modern graphics papers cleanly in the tutorial!
-  * *Cons:* Adds 3 new compute stages (`wfRestirInitial`, `wfRestirTemporal`, `wfRestirSpatial`, ~80 KB total WGSL) and requires careful unbiased MIS weights to avoid dark bias seams.
-* **(b) Power-Weighted Light CDF NEE Only (No ReSTIR)**
-  * *Pros:* Simpler (~100 LOC less shader code); still great for 10 s offline renders and scenes with 1–5 lights.
-  * *Cons:* Struggles badly at 60 fps (1 spp) in real game levels with 20+ localized torches/lamps/windows, where Temporal SVGF alone blurs out small light pools.
+**What (a) takes, read in the code on Dec 23:**
+1. A constructor that takes a length for each field, kept on the pipe. `upload`, `uploadAt`, `readRange`, `requestRange`, `readLatest`, `deviceField` and `lendField` check against it instead of the declared length. The constructors that exist keep the declared lengths, so no other app changes. Only a pipe that reads back by ranges may be sized: a mirror is a whole `Buffers`.
+2. `resizeField`: refused while the field is lent or borrowed, or a batch is open; makes the new buffer, destroys the old one, makes again the bind groups that hold it. It keeps no contents: the caller uploads or clears.
+3. A pipe destroys each bind group layout once the pipeline is made (`src/compute_host.zig:928`, `:1470`, `:2142`), and the layout carries the declared size as its minimum (`:1363`). A sized pipe keeps its layouts, with a minimum of 0, because every later bind group must match the layout its pipeline was made with.
+4. Windows (section 2, item 1): compiled for the GPU, `rt_kernels.zig` declares the largest lengths we will ever allow, and the host refuses more. A length in a type takes no memory.
+5. `config.max` is also the most invocations one dispatch may have (`:2495`): 921,600 on Windows, where 1080p needs 2,073,600. `dispatch_max` sets it apart.
+6. `z.DrawComputeImage` takes the display buffer when it is made, so it is given the new one after `display` is resized.
+7. The device's limit is `wgpu.computeCapabilities().max_storage_binding_bytes` on Windows. On the web that call returns zeros: 128 MiB is what every device has, and the bridge already asks for the adapter's own maximum (`src/bridge.zig:7777`), which nothing reads back yet.
 
-### D4 — Code Organization of `src/gpu/rt_kernels.zig`
-* **(a) Keep One Fat-and-Flat `src/gpu/rt_kernels.zig` with Clear Section Banners (~7–8k LOC total) *(Recommended if following `robot.zig`/`zimrnum.zig` style)***
-  * *Pros:* Matches `zimr`'s fat-and-flat philosophy (`robot.zig` is 20k LOC, `codecs.zig` is 22k LOC); zero cross-file import plumbing for `kompute` / `doc_folds` / `build.zig`; every `g.bind(...)` alias stays in one module scope.
-  * *Cons:* Large single file as Temporal SVGF + ReSTIR DI + HDRI + Normal Maps land.
-* **(b) Split Internal Helpers into Flat Siblings (`src/gpu/rt_math.zig`, `src/gpu/rt_restir.zig`, `src/gpu/rt_svgf.zig`) Imported by Root `src/gpu/rt_kernels.zig`**
-  * *Pros:* Keeps each subsystem ~1,500–2,000 lines and easy to navigate; `build.zig` still compiles one root module `src/gpu/rt_kernels.zig`.
-  * *Cons:* `kompute`'s `b_*` buffer bindings live at the root module scope, so helpers either pass buffer refs or stay at root.
+**First check, before anything is built on it:** headless, with the validation layer: a pipe whose buffers are a tenth of the declared lengths draws the same picture as today's, then again after a resize.
 
-### D5 — Playable Game Proof (`examples/rt_game_demo/`) vs. Inside `zimr_raytracer_v2`
-* **(a) Build a Dedicated Small Playable 60 fps Game (`examples/rt_game_demo/`) Using `RtWorld` + `RtRenderer`, Keeping `zimr_raytracer_v2` as the Studio/Embree Lab *(Recommended)***
+### D3 — How a scene with many lights is lit at 60 fps — **DECIDED: (a)** *(Simon, Dec 23; (c) and the measures were new)*
+All three need the `LightTable` of Stage 2, item 5: today a kernel samples one light, the lamp, the sun or the studio's key light, chosen by `light_kind`.
+* **(a) ReSTIR DI, in three steps, each kept only if it beats the one before against the exact reference *(CHOSEN)***
+  1. Look at 16 lights, keep one, and send it one shadow ray (Stage 2, for stills too).
+  2. Add the light the pixel itself kept in the last frames (Stage 4; it needs Stage 3's motion vectors).
+  3. Add the lights of four neighbours, for this frame only: they are not stored.
+  * *Pros:* by far the least noise in one frame. To equal it inside a room, (c) would need about 120 rays a pixel and (b) about 1,700.
+  * *Cons:* two shadow rays a pixel, not one; 28 MiB more at 720p; three GPU stages more; where neighbours see other lights, across a thin wall, it darkens a little; the pixel's past is about 20 frames long, so the light may take about a third of a second to settle behind a moving shadow (not measured).
+* **(b) One light a pixel, picked by its power**
+  * *Pros:* the smallest: no memory between frames, the exact light on average, one ray.
+  * *Cons:* inside a room lit by 200 torches, most pixels are black in any one frame.
+* **(c) Look at 16 lights, keep one** *(added Dec 23; it is step 1 of (a))*
+  * *Pros:* nearly four times less noise than (b) for the same ray; no memory between frames; the exact light on average.
+  * *Cons:* still about ten times (a)'s noise in a game: the denoiser would have to blur the light pools away.
+
+**Measured on Dec 23**, in a small program on the processor, against the exact light: a floor lit by 200 torches over 48 m × 48 m, seen as 256 × 256 pixels. Noise of ONE frame before any denoiser, as a share of the mean light; in brackets, the light lost.
+
+| Method | Rays a pixel | In the open | Inside a room | Four rooms from above |
+|---|---:|---:|---:|---:|
+| (b) by power | 1 | 5.49 | 6.57 | 8.08 |
+| (c) 16 looked at, one kept | 1 | 1.40 | 1.74 | 2.16 |
+| (a) steps 1 and 2: the pixel's own past | 2 | 0.24 | 0.31 | 0.38 |
+| **(a) with step 3: neighbours, for this frame** | 2 | **0.14** (0.4 %) | **0.16** (0.3 %) | **0.27** (3.7 %) |
+| Neighbours stored too, as this plan had it | 2 | 0.13 (1.4 %) | 0.14 (1.5 %) | 0.34 (13.8 %) |
+| Neighbours corrected with rays | 6 | 0.12 | 0.12 | 0.31 |
+
+- Where a pixel has no past (the camera turns), step 3 more than halves the noise: 0.82 against 1.74 inside a room.
+- Picking near lights with a small tree over the lights, instead of by power, halves (a)'s noise in a big world (1,000 lights over 192 m: 1.53 to 0.74 in rooms, for step 2) and changes little at 48 m. It can come later: only the first pick changes.
+- NOT measured: what a frame costs on the GPU (nobody has written down this raytracer's rays a second); lights, things or a camera that move; materials other than a plain floor.
+
+### D4 — Where the kernels and their tests live (`src/gpu/rt_kernels.zig`) — **DECIDED: (c)** *(Simon, Dec 23; (c) was new)*
+Today it is one file of 5,227 lines: about 3,480 of kernels and 1,750 of tests, counting the two functions that run the kernels on the processor, which only the tests call. The stages above take it to some 7,000 or 8,000.
+* **(a) One file, as today, with section banners**
+  * *Pros:* nothing moves; a test sees every private function.
+  * *Cons:* a third of the file is tests, and a change to a test compiles the shaders again (Zig's cache goes by a file's content).
+* **(b) One file for each part - maths, lights, denoiser - under a root**
+  * *Pros:* 1,500 to 2,000 lines a file.
+  * *Cons:* the lint forbids two files to import each other (`import-cycle`), so `Buffers`, `Params`, `PushConstants` and the bindings go into one more file below them all (`k.Globals` allows it: it reads nothing else of the module); most of the tutorial's 39 quotes change file; nothing compiles faster, the parts being one module; no kernel file of zimr is built so.
+* **(c) The kernels in one file, the tests in their own, `src/gpu/rt_kernels_tests.zig` *(CHOSEN)***
+  * *Pros:* how zimr's two largest kernel files are kept: `robotgpu.zig` (12,310 lines) with `robotgpu_tests.zig`, `gpu/zn_mlp.zig` (10,939) with `gpu_learn_tests.zig`. A few large flat files, as Simon asked on Dec 21 (`cubyz_port_plan.md`); a change to a test leaves the shaders alone.
+  * *Cons:* one file more; nine helpers the tests call become `pub`, four of them quoted by the tutorial, whose quotes gain the word.
+  * Done first in Stage 1, in a commit that only moves lines; `test-raytracer-v2` takes the new file as its root, one line of `build.zig`. `bvtree.zig` keeps its own 20 tests, as zimr's libraries do.
+
+### D5 — Which game proves the engine first — **DECIDED: (c)** *(Simon, Dec 23; (c) was new)*
+* **(a) Build a Dedicated Small Playable 60 fps Game (`examples/rt_game_demo/`) Using `RtWorld` + `RtRenderer`, Keeping `zimr_raytracer_v2` as the Studio/Embree Lab**
   * *Pros:* Brutally honest proof that our engine pieces (`RtWorld`, `RtRenderer`, `BVTree` gameplay raycasts, dynamic lights, moving entities, 10 s Photo Mode) truly work in a real game with zero hidden coupling to the studio UI!
   * *Cons:* Adds one more lightweight example entry in `build.zig` & `manifest.json` (zero extra shader compilation thanks to `compute_kernel_cache`!).
 * **(b) Add an "Interactive Game Mode" Scene Inside `examples/zimr_raytracer_v2/` Only**
   * *Pros:* Everything in one HTML file/app.
   * *Cons:* Doesn't force the public `src/raytracer.zig` engine boundary to be genuinely self-contained for external game code.
+* **(c) cubyz first, lit by rays and by light kept in its blocks' faces; (a) is asked again when Stage 6 comes *(CHOSEN)***
+  * *Pros:* a game that exists and is played, on the phone too; its faults of light are the ones rays cure; blocks make the hard parts easy: no tree, an exact key for each cell (no hash, no leak through a wall), no denoiser; it waits for none of the stages.
+  * *Cons:* it tries nothing of the triangles' side: `RtWorld`, the trees, the materials, ReSTIR. cubyz is Charlie3's, and GPLv3: a kernel both use is written in `src/`. The game's look changes: by day a hut without a torch gets four times less light, so the exposure must adapt. The GPU's time is unknown, the phone's above all.
 
-### D6 — Stage Execution Order
-* **(a) Foundation → Photorealism (10s Studio) → 60 fps Temporal SVGF → 60 fps ReSTIR DI → Parallel/Open-Merge Scale → Playable Game Proof *(Recommended)***
-  * *Pros:* Builds the ground-truth unbiased 10-second reference renderer *first* (HDRI + Normal Maps + Alpha Cutout + Emissive Lights + AgX), giving us an exact ground-truth visual & PSNR oracle to verify Temporal SVGF and ReSTIR DI against! Every stage immediately makes existing scenes (`Helmet`, `BarnLamp`, `Bunny`, `Dragon`) visibly better.
-* **(b) Foundation → 60 fps Temporal SVGF + ReSTIR DI First → 10s Photorealism Second**
-  * *Pros:* Delivers smooth 60 fps camera orbiting earliest.
-  * *Cons:* Harder to validate ReSTIR DI before unified emissive/analytical lights and HDRI exist; would have to retrofit normal maps and alpha cutout into the temporal G-buffer afterward.
+**(c) measured on Dec 23**, in a small program on the processor, on copies of cubyz's terrain, light and mesh code. Its world is drawn by its own formulas; by a ray a pixel for the sun, the moon and the campfires, with the torches and all bounced light kept in the faces; and by full paths. How far the light is off the full paths, at 1,000 to 2,000 pixels a place, each way first made as strong as they are, so that only where the light falls counts:
+
+| Place | Today | Rays, light in the faces | Sun's or moon's rays a pixel | Steps a ray |
+|---|---:|---:|---:|---:|
+| Evening, ground on a chunk's last layer | 88 % | 2 % | 0.59 | 63 |
+| Morning by a lake | 14 % | 1 % | 0.53 | 56 |
+| Campfire between posts, dusk | 25 % | 1 % | 0.75 | 82 |
+| Hut with one torch, night | 55 % | 4 % | 0.47 | 6 |
+| Cave with one torch | 75 % | 5 % | 0.30 | 7 |
+| Hut without a torch, by day | 124 % | 8 % | 0.76 | 6 |
+
+- The full paths' own noise is 1 % or less, 6 % in the last row. Today's column counts the campfire's shadow as it was meant. Of the first row's 88 %, half is a fault, that ground being drawn dark, and two fifths the shadow of a mountain more than 48 m away, which the map cannot hold.
+- 17,000 to 20,000 faces lie within 48 m of the eye; past them the light is the sky's, with the sun's ray. One ray from each face a frame takes 0.7 to 0.8 million steps, the sun's rays of a 720p frame outdoors 28 to 57 million (a step is one block, or one empty group of 8 × 8 × 8): **the sun's ray is what costs, and it goes by the pixels**.
+- A torch set down in a dark hut, with 4 rays a frame from each of the 1,846 faces around it: 11 % off after 4 frames, 4 % after 15, 2 % after 60.
+- Memory: 1 MB for the blocks in view (2.5 at the longest view) and 1.7 MB for the light of the nearest 75 chunks' faces, as a texture read once a pixel; the shadow map takes 12.
+- Simplified: leaves stop every ray, far ground is made of 4 m blocks, the sky has one colour for the rays, glow is left out. A torch's shadow is no finer than a block, being kept in the faces.
+- NOT measured: the GPU's time for any of it; a wall dug open to daylight; what moves.
+
+**What (c) takes**, written up as a plan of its own and agreed with Charlie3 before any code; each step kept only if it is worth its time:
+1. In `src/gpu/`: the world as one bit a block and the ray that walks it, with its tests on the processor. Then the first measure: the GPU's time for one sun ray a pixel in place of the shadow map, on the RTX, on the Radeon and on Simon's phone. If the phone cannot, it keeps the map near the eye and sends the ray only past it.
+2. The campfires' ray.
+3. The light in the faces, in place of the count chunk by chunk and of the caves' fixed light, and an exposure that adapts.
+4. Water's mirror ray; creatures and people in `z.BVTree`, to cast shadows and stand in them.
+5. The photo: the loaded faces as triangles, through the path tracer. On the web it needs Stage 1's buffer sizes.
+
+### D6 — What comes first after the foundation
+*(Rewritten Dec 23, after D3, D5 and D7.)* D5 puts cubyz's light first, as a plan of its own. It needs none of the stages; while it waits, for Charlie3 or for a try on the phone, Stage 1 goes on. The many lights and the cells need one part of Stage 2 first, its lights (item 5): D3's pick and D7's cells rest on it. What is left to choose is what follows Stage 1.
+* **(a) The still's beauty first, as this plan had it: all of Stage 2, then Stages 3 to 6** *(recommended until Dec 23)*
+  * *Pros:* every step is seen at once in the scenes there are (`Helmet`, `BarnLamp`, `Bunny`, `Dragon`): skies, normal maps, cut-out leaves, clearcoat, AgX. The reference has all its materials before Stages 3 and 4 are measured against it.
+  * *Cons:* the 60 fps are proven late, and they rest on a GPU time nobody has measured yet.
+* **(b) The 60 fps first: Stage 2's lights alone, D7's cells (Stage 4, item 4), Stage 3, the rest of Stage 4, then the rest of Stage 2, Stages 5 and 6** *(Recommended)*
+  * *Pros:* it goes straight on from cubyz: the same idea, with its measures at hand. The plan's greatest unknown, the GPU's time, is met early, while the plan can still change. The lights come first, so the exact reference that D3's and D7's checks need is there; without it, this order was the weaker one until now.
+  * *Cons:* the showcase's scenes keep today's look longer; normal maps and cut-out leaves come to a denoiser already built, whose checks are then run again.
+
+### D7 — Where the bounced light is kept at 60 fps — **DECIDED: (b)** *(Simon, Dec 23; new that day, it comes from the sample of section 2, item 7)*
+D3 settles the light that comes straight from a lamp. This is the light that has bounced off something first. Today each pixel follows its own path: up to 5 bounces after the first hit, two rays each.
+* **(a) On the screen, as this plan first had it: each pixel follows its own path, and the denoiser cleans it**
+  * *Pros:* nothing new to build; the quickest to answer a change of light; the still uses the same kernels.
+  * *Cons:* 10 rays a pixel, 9.2 million a frame at 720p. Fewer bounces lose light for good: a quarter to a third of it with two bounces, about half with one. Clouds on the walls in the first frame after a turn of the camera.
+* **(b) In the world: cells of half a metre that light each other, read where a pixel's bounce lands *(CHOSEN)***
+  * *Pros:* about the same error as (a) for 1.2 to 1.7 rays a pixel; every bounce is in it; clean from the first frame after a turn; a mirror's ray can read them too; most of its cost goes by the cells, not by the pixels.
+  * *Cons:* the old light lingers when lamps change, unless the game says so (below); three small GPU stages and a hash table of about 6 MiB; the still keeps (a), so the light may shift by a few percent when Photo Mode starts.
+* **(c) The same cells, read at the first hit: no bounce ray at all**
+  * *Pros:* under one ray a pixel; the form that may suit a phone, with larger cells.
+  * *Cons:* light leaks in a thin line along corners and ceilings, seen in its pictures; no bounced shadow finer than a cell.
+* **(d) The sample's own way: photons into light maps**
+  * *Pros:* one read a pixel, and fine detail.
+  * *Cons:* every mesh unwrapped; 20 MiB for the level below at 10 cm a texel; 19 % error after 60 frames, where the cells read at the first hit have 8 % for 40 % of the rays; whatever moves makes it forget, and so makes it noisy.
+
+**Measured on Dec 23**, in a small program on the processor, against the exact light (itself known to 1.5 %): 36 rooms with doors, 200 torches, 640 × 360 pixels. Bounced light only. Error: root mean square over the pixels, as a share of the mean, after a denoiser of four blur passes that stop at edges, except (c), which needs none. Rays: a pixel's share at 720p.
+
+| Method | Rays a pixel | Settled | First frame after a turn | Half of the torches go out: after 4 frames, after 15 | A torch carried at 2 m/s |
+|---|---:|---:|---:|---:|---:|
+| (a) 5 bounces | 10 | 5 % | 12 % | 12 %, 6 % | 6 to 10 % |
+| (a) 2 bounces | 4 | 24 % | 27 % | - | - |
+| **(b)** a memory of 30 frames, 4 rays a cell | 1.2 | 5 % | 5 % | 29 %, 11 % | 12 to 21 % |
+| **(b)** a memory of 4 frames, 16 rays a cell | 1.7 | 7 % | 7 % | 30 %, 10 % | 7 to 11 % |
+| (c) a memory of 4 frames, 16 rays a cell | 0.7 | 10 % | 8 % | 23 %, 12 % | 6 to 11 % |
+
+- The torches column is with the game telling everyone: cells and screen then count all their old light as one look, and the cells are updated three times a frame for 8 frames, at three times their cost. **Not told**, the cells themselves are still wrong by 103 % after a second with a memory of 30 frames, and by 13 % after half a second with 4 frames and 16 rays; (a), its screen not told, by 36 % after half a second. Letting the cells notice by themselves was too slow (48 % after a second).
+- In a Cornell room with one lamp: (a) loses 7 % of the bounced light and stays at 8 % error; (b) has 4 %, for 1.1 rays a pixel.
+- A cell that is young remembers half its age, not all of it: its first guesses, made before its neighbours had any light, then go. From empty, 22 % error after 10 frames and 12 % after 30, instead of 36 and 18.
+- NOT measured: the GPU's time for any of it; curved or finely detailed meshes; glossy floors; a door that swings; phones.
+
+**What (b) would take:**
+1. First, the GPU's time for today's bounces at 720p. (b) is kept only if it beats (a) in the same time.
+2. A cell for each half-metre cube, larger with distance, and each of the six ways a surface can face: a key, a point of its surface, its direct and its bounced light, its age. 48 bytes; 37,500 cells were in use in the level above, so 131,072 places, 6 MiB, in `b_stats`, the one buffer already used with atomics.
+3. The place is found by a hash. zimr's kernels have no compare-exchange, so a cell would take a free place with `atomicExchange`, and choose its point of the frame with one `atomicMax` (a random draw in the high bits, the place inside the cell in the low ones). Thought through, not tried: the first thing to test.
+4. The cells' rays go through today's trace stages as a tile of their own; at each hit the cell there is read, and marked as needed. The lights are picked as D3 picks them.
+5. A bounce that lands closer than the size of a cell goes on for one more bounce instead of reading.
+6. It needs D3's step 1 and Stage 1's buffer sizes, not the motion vectors.
+
+Known elsewhere (SHaRC's guide read, the two papers seen in summary; no code taken): NVIDIA's SHaRC keeps light in hashed cells read at every hit but the first; it has the rule of item 5 too, and a special mode for lights that change fast ([its guide](https://github.com/NVIDIA-RTX/SHARC/blob/main/docs/Integration.md)). AMD's GI-1.0 puts such cells behind probes on the screen ([paper](https://arxiv.org/abs/2310.19855)). Binder, Fricke and Keller shift each look-up at random, so that one read stands for a blend of the cells around ([paper](https://arxiv.org/abs/1902.05942)).
 
 ---
 
 ## 6. Verification & Quality Gates (Every Stage)
 
 Every stage ships only after passing **all** of:
-1. **Unit tests (`zbuild test-bvtree test-raytracer-v2 test-codecs`):** exact numerical/energy-conservation tests (HDRI 2D CDF white-furnace, normal-map tangent orthogonality, alpha-cutout hit rejection, ReSTIR DI unbiasedness vs. brute-force NEE, Temporal SVGF motion-vector reprojection accuracy, parallel vs. serial BVH determinism).
+1. **Unit tests (`zbuild test-bvtree test-raytracer-v2 test-codecs`):** exact numerical/energy-conservation tests (HDRI 2D CDF white-furnace, normal-map tangent orthogonality, alpha-cutout hit rejection, ReSTIR DI vs. brute-force NEE: exact on average for D3's steps 1 and 2, and for step 3 the light lost, measured and bounded, D7's cells vs. full paths: the error and the light lost, Temporal SVGF motion-vector reprojection accuracy, parallel vs. serial BVH determinism).
 2. **Visual & Quantitative Reference Checks (Headless Vulkan + `view_file`):** inspect captured PNGs of both **60 fps (`1 spp` + Temporal SVGF + ReSTIR)** and **10-second studio stills** across `DamagedHelmet`, `AnisotropyBarnLamp`, `Stanford Bunny`, `DragonAttenuation`, a foliage/alpha-mask scene, and the multi-light game arena—zero Vulkan validation errors, `Ovfl:0 NaN:0`.
 3. **WebGPU & Mobile Verification:** Chrome Dawn validates 100% of emitted WGSL kernels (`Stg <= 8`, `0 /*?`, `0` errors); mobile portrait standalone HTML loads fast with `0` console errors.
 4. **Repo Hygiene:** `zbuild --complete doc-folds doc-pages doc-sync doc-gate lint-check asset-corpus` all green (`0 drifted`, `0` lint findings).
@@ -306,4 +439,18 @@ Every stage ships only after passing **all** of:
 ---
 
 ## 7. Journal
-*(Stage execution entries will be appended here once all decisions are finalized and Simon gives explicit go-ahead.)*
+**Dec 23, bob3 (Simon's machine): the decisions, before any code.**
+- D2 asked with three choices, (c) being new, and (a) recommended. Simon: "Continue". Taken as (a) until the six are listed back; what it takes was read in the code and stands under D2.
+- Corrected on the way: the Windows kernels do carry their buffers' lengths (section 2, item 1); the device limit's name; the cost, about 150 lines and not 50; the status line counted seven decisions where there are six.
+- D3 asked, with (c) new and (a) recommended in three steps: the neighbours serve one frame and are not stored, which takes the same rays as the form planned before and loses less light. Measured first, in a small program on the processor (the table under D3).
+- Corrected on the way: two shadow rays a pixel, not one; 16 bytes a pixel only if all four words are integers; `b_accum` at 720p is 86.3 MiB, not 72.5, a plane having been left out.
+- The code as it stands, at 300c77d1: lint of the whole tree and `test-raytracer-v2` pass, 35 tests of 35. No code of the raytracer has changed since P10.
+- D3 decided: (a). Simon: "A". It is written into Stage 2 (item 5) and Stage 4; the first check no longer asks step 3 to be exact, which it is not.
+- D4 asked, with (c) new and recommended: the kernels in one file, their tests in their own, as `robotgpu.zig` and `zn_mlp.zig` are kept. Corrected on the way: the buffers' bindings can live in a file below the root, which this plan denied; what stands against a split is the lint's rule on import cycles and the tutorial's quotes.
+- D4 decided: (c). Simon: "I agree with c". The move is Stage 1's first commit.
+- The WebGPU sample `cornell` studied, on Simon's word: 13 of its 14 files read (not the page's markup), its light rebuilt in a small program on the processor (section 2, item 7). From it a seventh decision, D7, measured before it is asked: the bounced light kept in the world costs six to eight times fewer rays than today's path for about the same error, and answers a change of light more slowly.
+- Corrected on the way: a first run said that cells lose 8.6 % of the light whatever their size; it was time, not size, each bounce waiting for the one before (under half a percent after 300 frames).
+- D7 decided: (b). Simon: "B". Written into Stage 4 (item 4), the buffer table (row 8), Stage 3 (item 4), D6 and the checks.
+- cubyz's renderer read, on Simon's word, and its light tried on the processor in copies of its code (section 2, item 8; the measures under D5). From it a third choice for D5, (c), now the one recommended. No code changed, in cubyz or here.
+- Two faults of cubyz's light found by running copies of its functions, for Charlie3: a campfire's shadow asks for chunks by their number where the map's keys are in blocks, and finds 0 of 9; a face on a chunk's border gets no light when its four neighbours in the wall are solid, so 3 % of the flat ground within 800 m of the spawn is drawn dark. The light also stops at some borders: a torch on flat ground loses 7 % of it on average and 33 % at worst (counted by its rule, not by its solver).
+- D5 decided: (c). Simon: "C". Written into Stage 6, D5 and D6. D6's two orders are rewritten with it: cubyz's light comes first in both, and (b) now begins with Stage 2's lights, which makes it the one recommended.
