@@ -1884,10 +1884,19 @@ test "robot_course: minutes imagined begin as motion matching's, and are the sam
         try expect(hypot(matched_end[0] - begun[0], matched_end[1] - begun[1]) > 5);
         try expect(hypot(own_end[0] - begun[0], own_end[1] - begun[1]) < 0.5);
     }
-    // Seen side by side, a moment is each one's own pose there.
+    // Each step is drawn for what is asked at the frame after the one he is at: asked something else at the last but
+    // one, he has read it by the end.
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
+    const asked: []CharacterInput = try arena.dupe(CharacterInput, minutes.inputs[0]);
+    asked[asked.len - 2] = .{ .action = .dance };
+    var band: Band = try .init(gpa, stage, &imaginer, by_three.clips[0..1], &.{asked}, 1);
+    defer band.deinit();
+    band.play();
+    try expectEqual(CharacterInput.Action.dance, band.crowd.asked[0].action);
+
+    // Seen side by side, a moment is each one's own pose there.
     const recording: Recording = try .ofMinutes(arena, stage.model, &by_one, &minutes, 2);
     const kept: Recording.Recorded = recording.characters[7];
     try expectEqual((minutes.clips[7].frame_count - 2) / 2, kept.moment_count);
@@ -1919,13 +1928,14 @@ test "robot_course: a leader is played as far ahead as he is read, and begins ag
     const minute: *const dance.Clip = &minutes.clips[0];
     const inputs: []const CharacterInput = minutes.inputs[0];
     const width: usize = minute.nq;
-    // Six seconds in, motion matching runs: a body that does what it does there.
+    // Six seconds in, motion matching runs: a body that does what it does there, a metre aside.
     const now: usize = SlotShape.present + 360;
     var data: rbt.Data = try .init(gpa, stage.model);
     defer data.deinit();
     @memcpy(data.joint_positions, minute.targets[now * width ..][0..width]);
     const pose_before: []const f32 = minute.targets[(now - 1) * width ..][0..width];
     rbt.differentiatePos(stage.model, data.joint_velocities, pose_before, data.joint_positions, frame_seconds);
+    data.joint_positions[0] += 1;
     const last_frame: usize = minute.frame_count - 1;
     const read_ahead: usize = Leader.read_ahead;
     try expectEqual(@as(usize, 14), read_ahead);
@@ -1942,6 +1952,33 @@ test "robot_course: a leader is played as far ahead as he is read, and begins ag
     imagined.playAhead(SlotShape.present, inputs);
     try expectEqual(SlotShape.present + read_ahead, imagined.played_to);
 
+    // He goes on as motion matching went: from where it runs, at its speed.
+    var running: dance.Clip = minute.*;
+    running.targets = minute.targets[(now - SlotShape.present) * width ..];
+    running.frame_count = minute.frame_count - (now - SlotShape.present);
+    const at_a_run: *Leader = try .initImagined(gpa, arena, stage, &imaginer, &running, 1);
+    defer at_a_run.deinit();
+    at_a_run.playAhead(SlotShape.present, inputs);
+    const begun: []const f32 = at_a_run.poseAt(SlotShape.present);
+    const gone_to: []const f32 = at_a_run.poseAt(SlotShape.present + read_ahead);
+    for (0..2) |axis| {
+        const went: f32 = _f32(read_ahead) * frame_seconds * data.joint_velocities[axis];
+        try expectApproxEqAbs(went, gone_to[axis] - begun[axis], 0.08);
+    }
+
+    // Each of the imaginer's steps is drawn for what is asked at the frame after it begins, motion matching's for what
+    // is asked at its own.
+    const asked: []CharacterInput = try arena.dupe(CharacterInput, inputs);
+    asked[now + read_ahead - 1] = .{ .action = .dance };
+    try imagined.beginFrom(&data, now, asked);
+    imagined.playAhead(now, asked);
+    try expectEqual(CharacterInput.Action.dance, imagined.motion.imagined.crowd.asked[0].action);
+    asked[now + read_ahead - 1] = inputs[now];
+    asked[now + read_ahead] = .{ .action = .dance };
+    try matched.beginFrom(&data, now, asked);
+    matched.playAhead(now, asked);
+    try expect(matched.motion.matched.mover.matched.doing == .dancing);
+
     for ([2]*Leader{ matched, imagined }) |leader| {
         try leader.beginFrom(&data, now, inputs);
         try expectEqual(now, leader.played_to);
@@ -1950,10 +1987,11 @@ test "robot_course: a leader is played as far ahead as he is read, and begins ag
         // A frame before, where the body was; and on at the body's 3 m/s.
         for ([_]usize{ 0, 3, read_ahead + 1 }) |frames_on| {
             const seconds: f32 = (_f32(frames_on) - 1) * frame_seconds;
+            const most_apart: f32 = if (frames_on == 0) 0.01 else 0.08;
             const pose: []const f32 = leader.poseAt(now + frames_on - 1);
             for (0..2) |axis| {
                 const expected: f32 = data.joint_positions[axis] + seconds * data.joint_velocities[axis];
-                try expectApproxEqAbs(expected, pose[axis], 0.08);
+                try expectApproxEqAbs(expected, pose[axis], most_apart);
             }
         }
         // To the minute's end, and no further.
