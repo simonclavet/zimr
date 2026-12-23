@@ -990,8 +990,40 @@ THE WHOLE
   tonight's stream.
   THE DRY RUN (12:36): twelve minutes of motion, 24 s for each network. Barely taught, he already does not make the
   average: steps of 1.15 m on the course and 1.46 m running (motion matching 1.70 and 1.82), 0.28 m on the gentle stick
-  (1.18); he goes at 0.4 of the speed asked, slides four times as much and does not stand. THE FIRST REAL ONE: 4.4 hours
-  of motion, 15 minutes and 35, from 12:39.
+  (1.18); he goes at 0.4 of the speed asked, slides four times as much and does not stand.
+  THE FIRST REAL ONE (`i1/01_imaginer`: 4.5 hours of motion, 15 minutes and 40, from 12:39). ALONE, 32 characters of
+  60 s, motion matching / he. F's BARS ARE MET:
+        a step on the gentle stick, m    1.18 / 1.15        the speed asked      97 / 90 %    slides, cm/s   21.8 / 31.1
+        on the wild one                  1.19 / 1.08                             90 / 85 %                   21.0 / 42.9
+        a run                            1.82 / 1.83                             75 / 79 %
+        a long stand, m/s                0.010 / 0.027      down, and up again   32 / 32 of 32
+        a dance: a step, m               0.21 / 0.09        hardly moving        1 / 2 %
+  Weak: the dance's steps, a third of the takes', and the feet in the turns, which slide twice as much.
+  BEHIND HIM IN PHYSICS, the policy of 4.23 G as it is, never trained for it (`own_720_behind`; 32 characters). F's
+  second half is met too: he falls no more often than behind motion matching, and steps as his leader does:
+                                     behind motion matching        behind the imaginer
+        the gentle stick             a fall every 56 s             78 s; steps 1.15 m, his leader's 1.16; 95 % of
+                                                                   the speed
+        the wild one                 64 s                          50 s; 1.02 m, 0.97; 85 %
+        the course                   69 s                          82 s; 1.22 m, 1.19; 26 lie down, 23 up in 4 s
+        a run shoved at 3 m/s        -                             31 of 32 stay up
+        a long stand                 -                             30 of 32, at 0.00 m/s
+        a dance                      -                             a fall every 34 s, hardly moving 3 %
+  SO THE AVERAGE IS GONE: he walks, runs, turns and dances in whole steps. What is left is a fall a minute, and getting
+  up behind the imaginer (17 of 32 in 4 s after a long lie; 31 behind motion matching). That is the night's work.
+  THE SECOND ONE (`i2/01_imaginer`, from 13:38, two hours and a half): nine hours of motion, and FIVE DANCES of LAFAN1
+  in place of one, 9.1 minutes against 1.5 (`lafan_stream_dances`, 83 files). Many characters dance at once now, each
+  through the dance nearest to him.
+  4.25 THE FOLLOWER (Dec 23, from 13:50).
+  a  HE IS TRAINED AS HE IS PLAYED: handed the whole chunk, every site told, at tracking's flow times. Until now flow
+     time and mask were drawn apart, and only 3 to 5 % of the windows were so. In the trial, 64 %.
+  b  A FOLLOWER WHO HAS STRAYED GETS HIS LEADER BACK as the round ends (`task.stream.answers_followers`), as his leader
+     at play does it: half a metre away or 45 degrees turned, the motion begins again from his body.
+  c  THE IMAGINER MAY LEAD A SHARE OF THE TRAINING'S CHARACTERS (`task.stream.imagined_share`,
+     `robot_imaginer.Leaders`): in bands, a thread each, their chunks drawn together. Built and tested; no recipe uses
+     it yet. WHAT DECIDES: the trial, trained behind motion matching alone, then judged behind both. If the falls behind
+     the imaginer go down as much as behind motion matching, the night does without it; if a gap opens, half the
+     characters are led by him.
 
 ## 5. The day
 
@@ -1078,6 +1110,14 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
             many, THE SITE IS OUT at 22:37 (pages 493b1093)
     22:15   the night's first run with the night's trainer, from nothing (4.14), to its round 720: it passes, at 22:42
     22:43   the night's folder, the dry run, the report; 23:00, the night
+
+  DEC 23, AS IT GOES (Simon at 11:52: "Yes proceed in the best order. We run a 10h training at 23:00"):
+
+    11:53   the ready branches merged; the imaginer written, tested, trained alone by 13:35: F's first bars met
+    13:38   the second imaginer, to about 16:10
+    13:44   the policy judged behind both leaders: F's second bars met
+    13:59   the follower's first trial, 720 rounds from this morning's policy (`n42_follower`)
+    14:10   Simon: "Pause. Merge, push, publish as soon as stabilised". The day's work goes on after that
 
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in
@@ -1332,3 +1372,9 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   what the counts could not: no walk and no dance, only their average. 4.23 has the measures, the causes, the ideas and
   D36. THE LESSON: a count of who stays up is a count of stillness; the motion itself is measured first, beside the one
   he is taught from.
+- Dec 23, 11:52 to 14:20: THE IMAGINER (D36 a), from nothing to a character who walks behind it in physics. Its networks
+  run on the processor as fast as its registers allow (`src/kit_host.zig`), to 1e-5 of the device; a table of 4.5 hours
+  of motion matching; an hour of training; a way to be led in the judge. 4.24 has the numbers, 4.25 what the policy that
+  follows it is to be trained like. Two faults met: this morning's policies were read with joint boxes measured on
+  another stream (they come from the policy's own file now, 09733b9d), and the player who asked a lying or dancing
+  character to face the way his motion faced (4.24; 9f85d9a3).
