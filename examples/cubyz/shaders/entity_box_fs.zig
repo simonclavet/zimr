@@ -1,8 +1,13 @@
-//! examples/cubyz/shaders/entity_box_fs.zig - textured/colored 3D entity, item drop, and held-item FS.
+//! examples/cubyz/shaders/entity_box_fs.zig - textured/colored 3D entity, firewood, flame, and held-item FS.
+//!
+//! Applies directional sun/sky shading, 8-light dynamic flickering campfire lighting, and unclamped
+//! HDR emissive radiance (`tint_emissive[3]`) so flames, glowing embers, match flares, and sparks
+//! bloom warmly in the `.rgba16_float` HDR pipeline.
 
 const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
+const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const exp = zm.exp;
 const lerp = zm.lerp;
@@ -41,13 +46,41 @@ pub fn shaderMain(io_in: Io) Out {
     const day_bright: f32 = io_in.u.params[2];
     const hemi: f32 = 0.68 + 0.32 * clamp01(normal[2] * 0.5 + 0.5);
 
-    const lit_r: f32 = (io_in.u.sky_ambient[0] * 0.72 + io_in.u.sun_color[0] * ndotl * 0.78) * day_bright * hemi;
-    const lit_g: f32 = (io_in.u.sky_ambient[1] * 0.72 + io_in.u.sun_color[1] * ndotl * 0.78) * day_bright * hemi;
-    const lit_b: f32 = (io_in.u.sky_ambient[2] * 0.72 + io_in.u.sun_color[2] * ndotl * 0.78) * day_bright * hemi;
+    var lit_r: f32 = (io_in.u.sky_ambient[0] * 0.72 + io_in.u.sun_color[0] * ndotl * 0.78) * day_bright * hemi;
+    var lit_g: f32 = (io_in.u.sky_ambient[1] * 0.72 + io_in.u.sun_color[1] * ndotl * 0.78) * day_bright * hemi;
+    var lit_b: f32 = (io_in.u.sky_ambient[2] * 0.72 + io_in.u.sun_color[2] * ndotl * 0.78) * day_bright * hemi;
 
-    var col_r: f32 = albedo[0] * lit_r;
-    var col_g: f32 = albedo[1] * lit_g;
-    var col_b: f32 = albedo[2] * lit_b;
+    // 8-light dynamic flickering campfire lighting on all 3D firewood, food, cairns, flags, and hikers.
+    var li: u32 = 0;
+    while (li < 8) : (li += 1) {
+        const pr: Vec = io_in.u.fire_pos_rad[li];
+        const ci: Vec = io_in.u.fire_col_int[li];
+        const rad: f32 = pr[3];
+        if (rad > 0.05 and ci[3] > 0.001) {
+            const lx: f32 = pr[0] - wp[0];
+            const ly: f32 = pr[1] - wp[1];
+            const lz: f32 = pr[2] - wp[2];
+            const d2: f32 = lx * lx + ly * ly + lz * lz;
+            const r2: f32 = rad * rad;
+            if (d2 < r2) {
+                const inv_d: f32 = 1.0 / @max(sqrt(d2), 0.14);
+                const ndl: f32 = clamp01((normal[0] * lx + normal[1] * ly + normal[2] * lz) * inv_d);
+                const wrap: f32 = 0.28 + 0.72 * ndl;
+                const win: f32 = clamp01(1.0 - d2 / r2);
+                const atten: f32 = (win * win) / (1.0 + 0.24 * d2);
+                const contrib: f32 = ci[3] * atten * wrap;
+                lit_r += ci[0] * contrib;
+                lit_g += ci[1] * contrib;
+                lit_b += ci[2] * contrib;
+            }
+        }
+    }
+
+    // Add HDR emissive radiance (flames, glowing ember crusts, sparks, match flare, moonlit flags).
+    const emissive: f32 = @max(tint[3], 0.0);
+    var col_r: f32 = albedo[0] * (lit_r + emissive);
+    var col_g: f32 = albedo[1] * (lit_g + emissive);
+    var col_b: f32 = albedo[2] * (lit_b + emissive);
 
     if (io_in.u.params[3] > 0.5) {
         const dx: f32 = wp[0] - io_in.u.camera_pos[0];
@@ -58,12 +91,14 @@ pub fn shaderMain(io_in: Io) Out {
         const fog_end: f32 = @max(io_in.u.params[1], fog_start + 1.0);
         const fog_t: f32 = clamp01((dist - fog_start) / (fog_end - fog_start));
         const fog_factor: f32 = 1.0 - exp(-fog_t * fog_t * 2.8);
-        col_r = lerp(col_r, io_in.u.fog_color[0], fog_factor);
-        col_g = lerp(col_g, io_in.u.fog_color[1], fog_factor);
-        col_b = lerp(col_b, io_in.u.fog_color[2], fog_factor);
+        // Keep bright HDR flames cutting gently through light mist while still receding at long range.
+        const emissive_fog: f32 = fog_factor * (1.0 / (1.0 + emissive * 0.25));
+        col_r = lerp(col_r, io_in.u.fog_color[0], emissive_fog);
+        col_g = lerp(col_g, io_in.u.fog_color[1], emissive_fog);
+        col_b = lerp(col_b, io_in.u.fog_color[2], emissive_fog);
     }
 
-    out.out_color = vec4(clamp01(col_r), clamp01(col_g), clamp01(col_b), 1.0);
+    out.out_color = vec4(clamp(col_r, 0.0, 12.0), clamp(col_g, 0.0, 12.0), clamp(col_b, 0.0, 12.0), 1.0);
     return out;
 }
 

@@ -3211,6 +3211,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.ui_state.settings.fov_degrees,
                 app_state.ui_state.settings.render_distance,
                 app_state.ui_state.settings.bloom_enabled,
+                app_state.ui_state.settings.shadows_enabled,
             );
         } else {
             const screen_width: f32 = @max(frame.window.widthf(), 1.0);

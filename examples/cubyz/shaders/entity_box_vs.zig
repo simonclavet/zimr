@@ -113,7 +113,7 @@ pub fn shaderMain(io_in: Io) Out {
     out.uv_layer = vec4(cu, 1.0 - cv, color_layer[3], 0.0);
     out.world_pos = vec4(world_pos[0], world_pos[1], world_pos[2], 0.0);
     out.normal = vec4(rotated_n[0], rotated_n[1], rotated_n[2], 0.0);
-    out.tint_emissive = vec4(color_layer[0], color_layer[1], color_layer[2], 0.0);
+    out.tint_emissive = vec4(color_layer[0], color_layer[1], color_layer[2], half_pad[3]);
     return out;
 }
 

@@ -93,6 +93,7 @@ pub const ClientSettings = struct {
     ui_preset: Preset = .game_voxel,
     use_9slice_skin: bool = true,
     bloom_enabled: bool = true,
+    shadows_enabled: bool = true,
     crosshair_style: CrosshairStyle = .plus,
     day_cycle_speed: f32 = 1.0,
     master_volume: f32 = 0.80,
@@ -1310,6 +1311,7 @@ fn drawSettingsScreen(
             });
             _ = ui.checkbox("Use 9-Slice Pixel Skin", &state.settings.use_9slice_skin);
             _ = ui.checkbox("HDR Bloom (rgba16_float)", &state.settings.bloom_enabled);
+            _ = ui.checkbox("Sun/Moon & Fire Shadows", &state.settings.shadows_enabled);
 
             const preset_label: []const u8 = if (state.settings.ui_preset == .game_voxel)
                 "Theme: Game Voxel"

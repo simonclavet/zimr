@@ -3087,3 +3087,73 @@ test "B2.7 trail flags, 5-stone cairns, and spring-damped Brass Compass North co
     }
     try expect(@abs(compass.needle_yaw - pi * 0.5) < 0.02);
 }
+
+test "B3.1 campfire light clustering merges close flames, ranks nearest first, and caps at 8" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+
+    var phys_world: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, .{ 4.0, 4.0, 13.0 });
+    defer phys_world.deinit();
+    var bc: BackcountryState = .init(testing_allocator, 1337);
+    defer bc.deinit();
+
+    // Two sticks stacked inside one campfire near camera (5, 4, 11.2) -> merge into ONE light bucket!
+    const near_a: u32 = try bc.spawnFirewood(
+        &phys_world,
+        &item_reg,
+        .branch,
+        .{ 5.0, 4.0, 11.2 },
+        physics.quat_identity,
+        .{ 0.0, 0.0, 0.0 },
+        0.0,
+        .{ 0, 0 },
+        255,
+    );
+    const near_b: u32 = try bc.spawnFirewood(
+        &phys_world,
+        &item_reg,
+        .log,
+        .{ 5.4, 4.2, 11.3 },
+        physics.quat_identity,
+        .{ 0.0, 0.0, 0.0 },
+        0.0,
+        .{ 0, 0 },
+        255,
+    );
+    try expect(bc.trySeedFireElement(near_a, .{ 0.0, 0.0, 0.0 }, 0.85, 0.05));
+    try expect(bc.trySeedFireElement(near_b, .{ 0.0, 0.0, 0.0 }, 0.90, 0.05));
+
+    // Spawn 9 separate distant campfires spaced 4 m apart -> total 10 distinct buckets -> capped at 8!
+    var camp_i: usize = 0;
+    while (camp_i < 9) : (camp_i += 1) {
+        const fx: f64 = 12.0 + _f64(camp_i) * 4.0;
+        const wid: u32 = try bc.spawnFirewood(
+            &phys_world,
+            &item_reg,
+            .twig,
+            .{ fx, 10.0, 11.2 },
+            physics.quat_identity,
+            .{ 0.0, 0.0, 0.0 },
+            0.0,
+            .{ 0, 0 },
+            255,
+        );
+        try expect(bc.trySeedFireElement(wid, .{ 0.0, 0.0, 0.0 }, 0.65, 0.05));
+    }
+
+    var lights: [max_clustered_fire_lights]ClusteredFireLight = @splat(.{});
+    const count: usize = bc.clusterFireLights(&phys_world, .{ 4.0, 4.0, 12.0 }, &lights);
+    try expectEqual(@as(usize, 8), count);
+    // Light #0 (the primary shadow-casting fire) must be the merged camp nearest to camera (~x=5.2).
+    try expect(lights[0].local_pos[0] > 4.5 and lights[0].local_pos[0] < 6.0);
+    // Merged two-stick fire has a wider glow radius than a single small twig.
+    try expect(lights[0].radius_m > 9.0);
+    try expect(lights[0].intensity > lights[7].intensity);
+}

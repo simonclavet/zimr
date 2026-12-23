@@ -30,4 +30,6 @@ pub const Ubo = struct {
     camera_pos: Vec,
     params: Vec,
     water_state: Vec,
+    fire_pos_rad: [8]Vec,
+    fire_col_int: [8]Vec,
 };
