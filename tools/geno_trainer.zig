@@ -5372,7 +5372,7 @@ const ChunkCodeNetworks = struct {
         defer gpa.free(zeros);
         @memset(zeros, 0);
         try networks.autoencoder.uploadCodeStatistics(gpa, pipe, ones, zeros);
-        const goal_floats: usize = @as(usize, networks.code_flow.frame_count) * ChunkCodeFlow.goal_width;
+        const goal_floats: usize = @as(usize, networks.code_flow.frame_count) * networks.code_flow.goalWidth();
         const goals: []f32 = try gpa.alloc(f32, goal_floats);
         defer gpa.free(goals);
         @memset(goals, 0);
