@@ -3097,7 +3097,7 @@ pub const WorldRenderer = struct {
         const screen_width: f32 = @max(frame.window.widthf(), 1.0);
         const screen_height: f32 = @max(frame.window.heightf(), 1.0);
         const aspect: f32 = screen_width / screen_height;
-        const fov_y_rad: f32 = fov_degrees * (pi / 180.0);
+        const fov_y_rad: f32 = physics.verticalFov(fov_degrees, aspect);
 
         const target_width: u32 = if (frame.gpu.depth_width > 0)
             frame.gpu.depth_width
@@ -3118,7 +3118,7 @@ pub const WorldRenderer = struct {
         const cam_up: Vec = normalize3(cross(cam_right, look_forward));
 
         const view_mat: Mat = lookAtRh(eye_pos, eye_pos + look_forward, world_up);
-        const proj_mat: Mat = perspectiveFovRh(fov_y_rad, aspect, 0.1, view_distance_m);
+        const proj_mat: Mat = perspectiveFovRh(fov_y_rad, aspect, physics.camera_near_m, view_distance_m);
         const view_proj: Mat = mulMat(proj_mat, view_mat);
         const frustum_planes: [6]Vec = extractFrustumPlanes(view_proj);
         const atmosphere: AtmospherePalette = evaluateAtmosphere(day_phase);
@@ -3538,7 +3538,7 @@ pub const WorldRenderer = struct {
 
         if (held_box_count > 0) {
             const held_view: Mat = lookAtRh(vec(0.0, 0.0, 0.0), vec(0.0, 1.0, 0.0), world_up);
-            const held_proj: Mat = perspectiveFovRh(65.0 * (pi / 180.0), aspect, 0.05, 8.0);
+            const held_proj: Mat = perspectiveFovRh(physics.verticalFov(65.0, aspect), aspect, 0.05, 8.0);
             const held_view_proj: Mat = mulMat(held_proj, held_view);
             const held_sun: Vec = normalize3(vec(-0.36, -0.44, 0.82));
             var held_fire_pos: [8]Vec = @splat(vec4(0.0, 0.0, 0.0, 0.0));

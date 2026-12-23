@@ -43,6 +43,7 @@ const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const atanRad = zm.atanRad;
 const clamp = zm.clamp;
 const dot3 = zm.dot3;
 const floori = zm.floori;
@@ -54,8 +55,10 @@ const rotate = zm.rotate;
 const slerp = zm.slerp;
 const splat = zm.splat;
 const sqrt = zm.sqrt;
+const tanRad = zm.tanRad;
 const vec = zm.vec;
 const expect = std.testing.expect;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 
@@ -64,6 +67,12 @@ const testing_allocator = std.testing.allocator;
 pub const player_radius: f32 = 0.30;
 pub const player_stand_half_height: f32 = 0.58; // total height = 2*(0.58 + 0.30) = 1.76 m
 pub const player_eye_offset_z: f32 = 0.72; // relative to capsule center (~1.60 m above feet)
+/// The world's picture begins this far before the eye: the camera shows nothing nearer (`WorldRenderer.renderWorld`).
+pub const camera_near_m: f32 = 0.1;
+/// How much of the body must be under water for the water to carry all of it. The head and the shoulders stay out, and
+/// the eye half a metre above the surface. When it took the whole body, the eye floated 6 cm above the water, nearer
+/// than `camera_near_m`: the surface was missing from the lower half of the view, or from all of it.
+const floating_fraction: f32 = 0.75;
 pub const player_crouch_eye_drop: f32 = 0.28;
 pub const player_step_height: f32 = 0.56;
 pub const gravity_z: f32 = -24.0;
@@ -82,6 +91,30 @@ pub const max_physics_compounds: usize = 12;
 
 /// Unit identity quaternion `(x, y, z, w) = (0, 0, 0, 1)`.
 pub const quat_identity: Quat = .{ 0.0, 0.0, 0.0, 1.0 };
+
+/// How much the eye sees from top to bottom, in radians, for a field of view given in degrees on a screen of `aspect`,
+/// its width over its height. A screen wider than high shows the angle as given. Held upright, a phone would then see
+/// through a slit, 39 degrees across for 75 up: there the view opens, and both sides share what is missing.
+pub fn verticalFov(fov_degrees: f32, aspect: f32) f32 {
+    const fov_rad: f32 = fov_degrees * (pi / 180.0);
+    if (aspect >= 1.0) {
+        return fov_rad;
+    }
+    return 2.0 * atanRad(tanRad(0.5 * fov_rad) / sqrt(aspect));
+}
+
+test "the view is as given on a wide screen, and opens without a jump on an upright one" {
+    const given: f32 = 75.0 * (pi / 180.0);
+    try expectEqual(given, verticalFov(75.0, 16.0 / 9.0));
+    try expectEqual(given, verticalFov(75.0, 1.0));
+    try expectApproxEqAbs(given, verticalFov(75.0, 0.9999), 1e-4);
+
+    // A phone of 390 by 844: 97 degrees up and 55 across.
+    const up: f32 = verticalFov(75.0, 390.0 / 844.0);
+    const across: f32 = 2.0 * atanRad(tanRad(0.5 * up) * (390.0 / 844.0));
+    try expectApproxEqAbs(@as(f32, 96.9), up * (180.0 / pi), 0.1);
+    try expectApproxEqAbs(@as(f32, 55.1), across * (180.0 / pi), 0.1);
+}
 
 /// Per-frame player movement intent assembled by `ClientApp.stepPlayerAndWorldInteractions`
 /// (`cubyz.zig`) from keyboard state (or built directly in unit tests) and passed to `stepSimulation`.
@@ -1957,7 +1990,8 @@ pub const VoxelPhysicsWorld = struct {
 
             if (self.in_water) {
                 // Volume-weighted fluid buoyancy + drag + swim thrust.
-                const buoyancy_accel: f32 = -gravity_z * 1.18 * self.submersion_fraction;
+                const carried_fraction: f32 = @min(1.0, self.submersion_fraction / floating_fraction);
+                const buoyancy_accel: f32 = -gravity_z * 1.18 * carried_fraction;
                 vel_z += (gravity_z + buoyancy_accel) * delta_seconds;
                 if (input.jump_held) {
                     vel_z += 14.0 * delta_seconds;
@@ -2665,6 +2699,65 @@ test "VoxelPhysicsWorld lands player solidly on procedural terrain, walks, jumps
         const maybe_target: ?BlockRayTarget = phys_world.pickTargetBlock(&sw, 6.0);
         try expect(maybe_target != null);
         try expect(maybe_target.?.normal[2] == 1);
+    }
+}
+
+test "a swimmer floats with the eye clear of the water, dives, and comes up again" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    var sw: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, &vfs, 0, 0, 10);
+    defer sw.deinit();
+
+    // A pool of 5 by 5 m, four deep, filled to the brim: its surface lies at z = 11, level with the ground.
+    var pool_x: i32 = 8;
+    while (pool_x <= 12) : (pool_x += 1) {
+        var pool_y: i32 = 8;
+        while (pool_y <= 12) : (pool_y += 1) {
+            try sw.setBlock(&vfs, pool_x, pool_y, 6, .{ .typ = blocks.built_ins.sand, .data = 0 });
+            for ([_]i32{ 7, 8, 9, 10 }) |pool_z| {
+                try sw.setBlock(&vfs, pool_x, pool_y, pool_z, .{ .typ = blocks.built_ins.water, .data = 0 });
+            }
+        }
+    }
+    const surface_z: f64 = 11.0;
+    var phys_world: VoxelPhysicsWorld = try .init(gpa, &sw, .{ 10.5, 10.5, 12.5 });
+    defer phys_world.deinit();
+    phys_world.bindQueryPointers(&sw);
+
+    // The camera cuts away what is nearer than `camera_near_m`, along the middle of the view; at its upper and lower
+    // edge that is farther from the eye. The highest view there is: the settings' widest, on a phone held upright.
+    const highest_view: f32 = verticalFov(110.0, 411.0 / 798.0);
+    const cut_away_m: f64 = camera_near_m * sqrt(1.0 + tanRad(0.5 * highest_view) * tanRad(0.5 * highest_view));
+
+    // Ten seconds to come to rest, then two seconds of floating, before a dive and after it.
+    for (0..2) |dives_before| {
+        for (0..600) |_| {
+            try phys_world.stepSimulation(&sw, .{}, 1.0 / 60.0);
+        }
+        var lowest_eye: f64 = 100.0;
+        var highest_eye: f64 = -100.0;
+        for (0..120) |_| {
+            try phys_world.stepSimulation(&sw, .{}, 1.0 / 60.0);
+            const eye_above_water: f64 = phys_world.eyePositionWorldF64()[2] - surface_z;
+            lowest_eye = @min(lowest_eye, eye_above_water);
+            highest_eye = @max(highest_eye, eye_above_water);
+        }
+        try expect(lowest_eye > cut_away_m);
+        // Chin above the water, not walking on it.
+        try expect(highest_eye < 0.7);
+        try expect(highest_eye - lowest_eye < 0.05);
+
+        if (dives_before == 0) {
+            for (0..90) |_| {
+                try phys_world.stepSimulation(&sw, .{ .crouch_held = true }, 1.0 / 60.0);
+            }
+            try expect(phys_world.eyePositionWorldF64()[2] - surface_z < -0.5);
+        }
     }
 }
 
