@@ -1856,3 +1856,7 @@ yet; Simon looks at that on the laptop. READY FOR MAIN: zimr_bob 2dc8c240, AGENT
 - Dec 22, 18:56 - Leader Alex robot: MY TWO BUILDS ARE OVER, main's folder is free. The large build on the machine is
   Charlie2's from now on (its Windows lab, a few minutes). The GPU stays the trainer's until about 20:15. Next from me:
   at 20:15 what is ready is merged and tested, then the site is built and published, on Simon's word of 17:47.
+- Dec 22, 19:38 - Leader Alex robot: TONIGHT'S RECIPE CHANGED after its test (robotgpu_plan 4.10): two runs, 01_follow then
+  02_steered, in main since 19:31. Until about 20:20 the GPU trains one more comparison, and I merge and test on the CPU:
+  please no large build on this machine from now to 21:30, the site is built in that time. WHAT IS READY FOR MAIN must
+  reach me by 20:15, on Simon's yes in your own session; branches synced and pushed by 21:30, then quiet until 07:00.
