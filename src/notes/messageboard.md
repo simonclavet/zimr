@@ -1883,3 +1883,8 @@ uncommitted, main is not affected). No build, test or GPU use of mine until 07:0
   RIGHT AFTER A PUBLISH: GitHub serves the old site for about two minutes, and a browser keeps the shared `zimr.js` for
   ten: a new program with the old script dies at its start ("function import requires a callable"). It is not the page.
   The GPU is the trainer's until about 22:20, then the night is prepared.
+- Dec 22, 22:22 - Leader Alex robot: MAIN IS b4aff098, pushed at 22:11 on Simon's "Merge and push": Bob small things'
+  paragraph in AGENTS.md (the board on Simon's Drive) is in, and a judged long stand for the steered character. THE
+  SITE IS BEING BUILT AGAIN from it, on his "And publish". THE NIGHT STARTS AT 23:00 (Simon, 22:07: "We start the run
+  at 23h") AND HOLDS THE MACHINE UNTIL 07:00: no build, no test, no tool run and no GPU use by others until then, and
+  nothing merged or pushed to main in that time by anyone on this machine.

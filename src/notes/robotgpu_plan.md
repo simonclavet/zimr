@@ -579,12 +579,19 @@ THE WHOLE
   of speed at a tenth of a second times twice the distance, 0.06 a m/s at 30 cm; his hips' speed, off by 0.5 m/s and
   squared, would answer at 1. That term is tomorrow's to write, not a heavier place.
 
-4.14 THE NIGHT'S FIRST RUN, AS IT WILL RUN (Dec 22, 21:45 to 22:13; `n27_from_nothing`). Its trainer has changed since
+4.14 THE NIGHT'S FIRST RUN, AS IT WILL RUN (Dec 22, 22:15 to 22:42; `n30_from_nothing`). Its trainer has changed since
   17:55, where that run was measured: the repair of 4.12, and what 4.11 left switched off. From nothing again, the
   same recipe, to round 720. THE BAR, set at 21:26, before it began: at round 720 he follows the three sticks with a
-  fall every 3.5 s or more (4.2 at 17:55: 96 falls, so a judgement scatters by 10 %), and in training falls 30 times a
-  minute or less over rounds 601 to 720 (26.0 then). `answered` is not compared: a fall is read by another rule since.
+  fall every 3.5 s or more (4.2 at 17:55: 96 falls, so a judgement scatters by 10 %), and in training there are 30
+  falls a round or less, all 256 characters together, over rounds 601 to 720 (26.0 then; "a minute" as first written
+  was a wrong name for the same column). `answered` is not compared: a fall is read by another rule since.
   Under the bar, the cause is found before anything is launched.
+  THE RESULT (22:42): THE BAR IS MET. The three sticks together, a fall every 4.6 s at round 720 (gentle 4.8, wild 3.4,
+  the course 5.6); in training, 23.6 falls a round over rounds 601 to 720. In the first 240 rounds he lost his motion
+  more often than this afternoon's, and only in getting up: 46 times a minute at round 104 where it was 34, the three
+  other kinds the same. Whoever lies still and is asked to go is shown his way up at once now, and is given that way
+  up more often than he can follow it. From round 240 on he falls less. (`n27` was this run, stopped at its start to
+  let 4.15's trial go first.)
 
 4.15 LONG STANDS (Dec 22, 21:32). In training a stand is asked for 0.5 to 3 s, a stop's one time in five; whoever lets
   go of the stick in the lab asks it for as long as he likes, and there he walks on (4.13). So of the stands asked for -
@@ -596,6 +603,19 @@ THE WHOLE
   THE BAR, set at 21:35, before it runs: asked to stand alone he goes at 0.35 m/s or less (n26: 0.54; median of the
   judged minutes, `obeys.py`), and falls no more often than one judgement scatters. Then the night's second run takes
   it. Its first is not changed, and what is not measured by 22:35 does not go in.
+  THE RESULT (22:15): UNDER THE BAR, not taken: he falls more often alone, in all four. A fall every so many seconds,
+  after 720 rounds:
+
+                             alone                              from noise             following
+                             gentle   course  running  dancing  gentle  wild  course   gentle  wild  course
+    stands of 3 s (n26)      620      128     374      326      353     24    41       19      11    23
+    half of them long (n29)  82       37      71       74       56      21    52       18      8     20
+
+  In training he fell as often as before (19 falls a round, 20 before), and after 360 rounds he was the better one
+  alone in all four: it is the last 360 that brought n26 on and not him. Why is not known. Whether he stands still is
+  read tomorrow, with the judged long stand (8086f146): n26 goes at 0.58 m/s through its twenty seconds, alone, and 31
+  of 32 never fall; from noise at 0.25, and none falls.
+  SO THE NIGHT TRAINS WHAT WAS MEASURED BEST: n26's recipe, `02_steered.zon` as it has stood since 19:31.
 
 ## 5. The day
 
@@ -676,8 +696,12 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
             when stabilised")
     21:11   4.13's trial, his place weighing four times as much, to its round 720: under its bar, at 21:44
     21:32   long stands (4.15) written, tested, built; 21:44: their trial, to its round 720 at about 22:12
-    22:16   the night's first run with that trainer, from nothing (4.14)
-    22:35   what is measured by then goes in; the night's folder, the dry run, the report
+    22:07   Simon: "We start the run at 23h. In the meantime. Merge and push", and "And publish": Bob's paragraph merged
+            and pushed (b4aff098), the site built from it. Twice, at 22:16 and 22:17, the build stopped on a file of
+            Zig's library that could not be read, another each time: many compilers beside a run. Built with half as
+            many, THE SITE IS OUT at 22:37 (pages 493b1093)
+    22:15   the night's first run with the night's trainer, from nothing (4.14), to its round 720: it passes, at 22:42
+    22:43   the night's folder, the dry run, the report; 23:00, the night
 
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in

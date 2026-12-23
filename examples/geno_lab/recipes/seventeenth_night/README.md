@@ -58,8 +58,9 @@ THE LAST ROW is not in the night's own `course.csv`: the judge has asked for a l
 `standing`: twenty seconds, after a walk or from rest; the column `standing_speed`, his velocity averaged over half a
 second), and the night's trainer was built before. In the morning its policies are judged again by a trainer built
 from the tree: `geno_trainer --judge-saved --policy=<chunk_policy_round_n.znet>`, the lines "a long stand". Before the
-night, read from the judged minutes' short stands: 0.54 m/s after 720 rounds of the second run's kind, motion matching
-itself 0.02.
+night, after 720 rounds of the second run's kind: 0.58 m/s alone through the twenty seconds, 31 of 32 never down (0.54
+read from the judged minutes' short stands); behind motion matching, from noise, 0.25, and nobody down. Motion matching
+itself: 0.02.
 
 A STANDER MUST FAIL: every line that counts falls is read with the limbs' speed beside it. And one who stays BENT OVER
 at the hips has fallen, though his feet are under him: his head below 0.8 of a stander's height for a second while
