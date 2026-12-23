@@ -2828,8 +2828,11 @@ const RunStream = struct {
         for (settings.dynaflow.times_ahead) |time_ahead| {
             ahead_decisions = @max(ahead_decisions, time_ahead);
         }
+        // What is measured on the stream - the inputs' normaliser, the joints' boxes - is measured before any stand is
+        // long, so that a run can begin on the policy of one whose player asked for none.
         var player: robot_stream.PlayerSettings = recipe.player;
         player.chunk_frames = settings.dynaflow.chunk_decisions * decide_every;
+        player.long_stand_share = 0;
         const stream: *robot_stream.Stream = try .init(gpa, &run_stream.stage, .{
             .characters = settings.characters,
             .shape = .{
@@ -2850,6 +2853,7 @@ const RunStream = struct {
         const sample: []dance.Clip = try stream.sampleClips(gpa, recipe.measured_rounds);
         errdefer deinitClips(gpa, sample);
         run_stream.sample = sample;
+        stream.options.player.long_stand_share = recipe.player.long_stand_share;
         const own_clips: [4]*const dance.Clip = body.clipsOf(false);
         const measured: []*const dance.Clip = try gpa.alloc(*const dance.Clip, sample.len + own_clips.len);
         for (measured[0..sample.len], sample) |*pointer, *clip| {

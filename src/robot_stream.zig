@@ -860,6 +860,11 @@ pub const PlayerSettings = struct {
     dance_share: f32 = 0.031,
     /// Of the travels at a stroll or a walk, how many are asked to face another way than they go.
     aimed_share: f32 = 0.1,
+    /// Of the times he asks to stand - a stop, or up from a lie and not off at once - how many are long:
+    /// `long_stand_seconds` in place of 3 s at most. WHY: whoever lets go of the stick asks it for as long as he likes.
+    /// Asked for 3 s at most in training, alone he stood for one and walked on (Dec 22: 0.11 m/s in the first half
+    /// second of a stand from rest, 0.40 in the fourth).
+    long_stand_share: f32 = 0,
     /// Fallen, the chance that he asks for the same row again next.
     again_share: f32 = 0.5,
     /// Farther than this from where the world begins, in metres, a travel is turned back towards it.
@@ -920,8 +925,26 @@ pub const Player = struct {
     /// The longest he waits for an errand to be done, in frames: 20 s.
     const most_frames: u32 = 1200;
 
+    /// How long a long stand lasts (`PlayerSettings.long_stand_share`): to the length of an episode.
+    const long_stand_seconds: [2]f32 = .{ 3, 10 };
+
     /// The draws an errand is made of, by their place in the counter's index.
-    const Draw = enum(u32) { kind, row, speed, turn, side, length, first_length, aim, aim_turn, again, taste, facing };
+    const Draw = enum(u32) {
+        kind,
+        row,
+        speed,
+        turn,
+        side,
+        length,
+        first_length,
+        aim,
+        aim_turn,
+        again,
+        taste,
+        facing,
+        stand,
+        stand_length,
+    };
 
     fn uniform(player: *const Player, settings: PlayerSettings, draw: Draw) f32 {
         const counter: u32 = player.errand_number;
@@ -1109,6 +1132,7 @@ pub const Player = struct {
                 travel.first_velocity = velocity;
                 travel.first_frames = first_frames;
                 travel.velocity = splat(0);
+                travel.frames = player.standFrames(settings, travel.frames);
             },
         }
         const is_slow: bool = pace < 2;
@@ -1153,11 +1177,21 @@ pub const Player = struct {
         const forward: Vec = mover.matched.forward(&stage.motions);
         const seconds: f32 = player.between(settings, .length, .{ 0.5, 2 });
         const pace: u32 = if (speed < paces[1][1]) 1 else 2;
+        const frames: u32 = settings.wholeChunks(seconds);
         player.row = pace * travel_kind_count + @backingInt(TravelKind.start);
         player.errand = .{ .travel = .{
             .velocity = rotateAboutYUp(forward, radFromDeg(turn_degrees)) * splat(speed),
-            .frames = settings.wholeChunks(seconds),
+            .frames = if (runs) frames else player.standFrames(settings, frames),
         } };
+    }
+
+    /// HOW LONG HE ASKS TO STAND: `frames`, or, for a share of the stands (`PlayerSettings.long_stand_share`), long.
+    fn standFrames(player: *const Player, settings: PlayerSettings, frames: u32) u32 {
+        const is_long: bool = player.uniform(settings, .stand) < settings.long_stand_share;
+        if (!is_long) {
+            return frames;
+        }
+        return settings.wholeChunks(player.between(settings, .stand_length, long_stand_seconds));
     }
 
     /// The way down he has in mind, and what the ways up and the dance's pieces are drawn by.
@@ -1787,14 +1821,15 @@ pub const Recipe = struct {
         const shares = [_]f32{
             player.aimed_share,
             player.again_share,
+            player.long_stand_share,
             starts.share,
             starts.left_share,
             starts.most_at_once,
         };
         for (shares) |share| {
             if (!(share >= 0 and share <= 1)) {
-                return "task.stream: player's aimed_share and again_share, body_starts' share, left_share and " ++
-                    "most_at_once, from 0 to 1";
+                return "task.stream: player's aimed_share, again_share and long_stand_share, body_starts' share, " ++
+                    "left_share and most_at_once, from 0 to 1";
             }
         }
         if (!(player.field_radius > 0)) {
@@ -2272,6 +2307,58 @@ test "robot_stream: the same stream on one thread and on four, to the bit" {
         }
         try expectEqualSlices(f32, alone.book.weights, together.book.weights);
     }
+}
+
+test "robot_stream: of the stands he asks for a share are long, and nothing else he asks for changes" {
+    // Every travel, and up from a lie, asked by 200 players: with no long stand, with half of them long, and with all.
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    var mover: Mover = try .init(gpa, stage, default_settings);
+    defer mover.deinit(gpa);
+    const all_settings = [3]PlayerSettings{ .{}, .{ .long_stand_share = 0.5 }, .{ .long_stand_share = 1 } };
+    const second: u32 = 60;
+    var stands: u32 = 0;
+    var long_stands: u32 = 0;
+    for (0..200) |world| {
+        for (0..Rows.travels + 1) |row| {
+            var travels: [3]Player.Travel = undefined;
+            var rows: [3]u32 = undefined;
+            for (&travels, &rows, all_settings) |*travel, *asked_row, settings| {
+                var player: Player = .{ .world = @intCast(world), .errand_number = @intCast(row) };
+                if (row < Rows.travels) {
+                    player.travelErrand(stage, settings, &mover, @intCast(row));
+                } else {
+                    player.riseErrand(stage, settings, &mover);
+                }
+                travel.* = player.errand.travel;
+                asked_row.* = player.row;
+            }
+            const plain: Player.Travel = travels[0];
+            const is_a_stand: bool = length3(plain.velocity) == 0;
+            for (travels, rows) |travel, asked_row| {
+                var with_its_frames: Player.Travel = plain;
+                with_its_frames.frames = travel.frames;
+                try expect(std.meta.eql(with_its_frames, travel));
+                try expectEqual(rows[0], asked_row);
+                try expect(is_a_stand or travel.frames == plain.frames);
+            }
+            if (!is_a_stand) {
+                continue;
+            }
+            const half: u32 = travels[1].frames;
+            const long: u32 = travels[2].frames;
+            try expect(plain.frames <= 3 * second);
+            try expect(long >= 3 * second and long <= 10 * second);
+            try expect(half == plain.frames or half == long);
+            stands += 1;
+            long_stands += @intFromBool(half == long);
+        }
+    }
+    report.print("\n  {d} stands asked for, {d} of them long\n", .{ stands, long_stands });
+    try expect(stands > 800);
+    try expectApproxEqAbs(@as(f32, 0.5), _f32(long_stands) / _f32(stands), 0.06);
 }
 
 test "robot_stream: a row fallen in is asked for more, none is asked for more than four times its share, and it fades" {

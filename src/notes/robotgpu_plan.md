@@ -572,6 +572,17 @@ THE WHOLE
   minute or less over rounds 601 to 720 (26.0 then). `answered` is not compared: a fall is read by another rule since.
   Under the bar, the cause is found before anything is launched.
 
+4.15 LONG STANDS (Dec 22, 21:32). In training a stand is asked for 0.5 to 3 s, a stop's one time in five; whoever lets
+  go of the stick in the lab asks it for as long as he likes, and there he walks on (4.13). So of the stands asked for -
+  a stop's, and the one after a lie - a share is long, 3 to 10 s, to the length of an episode
+  (`task.stream.player.long_stand_share`, 0 by default: the stream as it was, to the bit). What is measured on the
+  stream, the normaliser and the joints' boxes, is measured before any stand is long, so that a run can begin on the
+  policy of one whose player asked for none.
+  THE TRIAL (`n29_stands`): n26 again, from the same policy, 720 rounds, half of the stands long, that alone changed.
+  THE BAR, set at 21:35, before it runs: asked to stand alone he goes at 0.35 m/s or less (n26: 0.54; median of the
+  judged minutes, `obeys.py`), and falls no more often than one judgement scatters. Then the night's second run takes
+  it. Its first is not changed, and what is not measured by 22:35 does not go in.
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
