@@ -1451,6 +1451,42 @@ pub const Player = struct {
     /// otherwise (`error.PlayerRefused`, or the file's own `kit_mlp.NetworkFile.ReadError`), nothing kept. Memory:
     /// `gpa`'s, freed by `deinit`.
     pub fn read(gpa: Allocator, bytes: []const u8) !Player {
+        var play_shape: [2]u32 = undefined;
+        try NetworkFile.readShape(bytes, play_block, &play_shape);
+        var play_numbers: [play_names.len]f32 = undefined;
+        try NetworkFile.readBlock(bytes, play_block, &play_shape, &play_numbers);
+        var player: Player = try readPlayedAs(gpa, bytes, play_numbers);
+        // A play block of another version than its policy's is refused (`playShape`).
+        const version_usable: bool = eql(u32, &play_shape, &playShape(player.told));
+        if (!version_usable) {
+            player.deinit(gpa);
+            return error.PlayerRefused;
+        }
+        return player;
+    }
+
+    /// THE PLAYER A RUN's OWN POLICY MAKES (`Run.encodePolicy`'s `bytes`, `policy_file_name`), with no player's file
+    /// written first: what a run has saved so far, to be watched while it trains. Its slow average; and its
+    /// normaliser, rule and boxes THE FILE's, as trained - a pose command is a place in those boxes, so that boxes
+    /// measured again, on other takes, would make other poses of the same numbers. How the judge plays it is not in
+    /// that file: it is the run's `recipe`'s, with whether its fleet's action commands the limbs' stiffness. Refused,
+    /// and its memory, as `read`'s.
+    pub fn readPolicy(
+        gpa: Allocator,
+        bytes: []const u8,
+        recipe: Recipe,
+        limb_stiffness: bool,
+    ) !Player {
+        return readPlayedAs(gpa, bytes, playNumbers(recipe, limb_stiffness));
+    }
+
+    /// The player that the policy in `bytes` makes, played as `play_numbers` say (`play_names`); all else is read from
+    /// the file and checked (`read`).
+    fn readPlayedAs(
+        gpa: Allocator,
+        bytes: []const u8,
+        play_numbers: [play_names.len]f32,
+    ) !Player {
         // The network's widths, the rows' layout and the command, from the average's shape (`fileShape`).
         var policy_shape: [8]u32 = undefined;
         try NetworkFile.readShape(bytes, learner.average_block, &policy_shape);
@@ -1498,11 +1534,6 @@ pub const Player = struct {
         const box_numbers: []f32 = try gpa.alloc(f32, joint_count * Meaning.box_numbers);
         defer gpa.free(box_numbers);
         try NetworkFile.readBlock(bytes, Meaning.boxes_block, &boxes_shape, box_numbers);
-        // How the judge plays it.
-        var play_shape: [2]u32 = undefined;
-        try NetworkFile.readShape(bytes, play_block, &play_shape);
-        var play_numbers: [play_names.len]f32 = undefined;
-        try NetworkFile.readBlock(bytes, play_block, &play_shape, &play_numbers);
         const usable: bool = robot_critic.allFinite(weights) and robot_critic.allFinite(normalizer_numbers) and
             robot_critic.allFinite(rule_numbers) and robot_critic.allFinite(box_numbers) and
             robot_critic.allFinite(&play_numbers);
@@ -1521,14 +1552,12 @@ pub const Player = struct {
         for (times_ahead, times_ahead_numbers) |*ahead, number| {
             ahead.* = @trunc(number);
         }
-        // What it is told after its sites: a width no condition has is refused, and so is an input read otherwise, or
-        // a play block of another version.
+        // What it is told after its sites: a width no condition has is refused, and so is an input read otherwise.
         const told: dynaflow.AfterSites = dynaflow.afterSitesOf(layout.condition_width, times_ahead) orelse {
             return error.PlayerRefused;
         };
         const input_usable: bool = told != .input or try Meaning.readsThisInput(bytes);
-        const version_usable: bool = eql(u32, &play_shape, &playShape(told));
-        if (!input_usable or !version_usable) {
+        if (!input_usable) {
             return error.PlayerRefused;
         }
         const boxes: []?rbt.RotationBox = try gpa.alloc(?rbt.RotationBox, joint_count);

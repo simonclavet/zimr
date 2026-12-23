@@ -617,8 +617,8 @@ const rmj = @import("robot_mjcf.zig");
 const zimrphysics = @import("zimrphysics.zig");
 const robot_physics = @import("robot_physics.zig");
 const kuka = @import("tests/fixtures/robot/kuka_iiwa.zig");
-/// The dance and Geno's stance, the stage-0 test's (`test_assets` in build.zig) - the tests' alone: a program that
-/// reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
+/// The robots the tests read, and the stage-0 test's dance and stance (`test_assets` in build.zig) - the tests' alone:
+/// a program that reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
 const assets = @import("assets");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -801,7 +801,7 @@ test "* THE GATE: a 27-DOF humanoid stands for 10 seconds" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1261,7 +1261,7 @@ test "ik: reaching while holding the centre of mass" {
     // A 27-DOF humanoid reaching with one hand has 24 spare dimensions, so there is usually
     // room to lean and counterweight without the hand drifting at all.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1539,7 +1539,7 @@ test "* ik: an orientation target aims the jaws, which a position target cannot"
     // its nullspace happened to drift into. On the demo the jaws sat sideways at rest and no
     // choice of target position changed it, because position targets cannot express it.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/arm_gripper.xml");
+    const source: []const u8 = assets.arm_gripper_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1825,7 +1825,7 @@ test "** PoseHold: inertia-scaled gains must both HOLD and not explode" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1974,7 +1974,7 @@ test "*** centroidal momentum: the matrix agrees with a sum that shares no code 
     // which never touches a Jacobian. If they agree on a non-trivial velocity, the assembly is
     // right - the same cross-check that caught a missing block in the trunk model.
     const gpa: Allocator = testing_allocator;
-    const humanoid_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const humanoid_xml: []const u8 = assets.humanoid_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, humanoid_xml, null);
     defer doc.deinit();
@@ -2049,7 +2049,7 @@ test "*** centroidal momentum: angular momentum is CONSERVED in free flight" {
     // This tests the quantity against the world rather than against another formula: an error
     // shared between the matrix and the direct sum would pass the previous test and fail here.
     const gpa: Allocator = testing_allocator;
-    const humanoid_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const humanoid_xml: []const u8 = assets.humanoid_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, humanoid_xml, null);
     defer doc.deinit();
@@ -2138,7 +2138,7 @@ test "momentum torques: SKIPPED - free flight is the wrong gate; see the note ab
     // assumes quasi-statics and this is a dynamics problem. `tau = G^T(G*G^T)^-1*w` inverts the
     // operator that was in the way.
     const gpa: Allocator = testing_allocator;
-    const humanoid_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const humanoid_xml: []const u8 = assets.humanoid_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, humanoid_xml, null);
     defer doc.deinit();
@@ -2291,7 +2291,7 @@ test "stage 0: how long does open-loop clip playback keep a humanoid upright" {
     }
     const gpa: Allocator = testing_allocator;
 
-    const robot_bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_ball.xml");
+    const robot_bytes: []const u8 = assets.humanoid_ball_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, robot_bytes, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -2534,7 +2534,7 @@ test "stage 0 debug: does the IK solve wind joints past their limits" {
     // physics**, so the answer costs one test run rather than a device round trip.
     const gpa: Allocator = testing_allocator;
 
-    const robot_bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
+    const robot_bytes: []const u8 = assets.humanoid_flex_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, robot_bytes, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -2585,7 +2585,7 @@ test "stage 0 debug: can a PD servo hold ONE elbow, with everything else frozen"
     }
     const gpa: Allocator = testing_allocator;
 
-    const bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
+    const bytes: []const u8 = assets.humanoid_flex_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();
@@ -2786,7 +2786,7 @@ test "stage 0 debug: are excluded body pairs actually colliding" {
     // ask how far the excluded pairs interpenetrate.
     const gpa: Allocator = testing_allocator;
 
-    const bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
+    const bytes: []const u8 = assets.humanoid_flex_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();
@@ -2866,7 +2866,7 @@ test "stage 0 debug: one arm free, everything else frozen, watch the motor" {
     }
     const gpa: Allocator = testing_allocator;
 
-    const bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
+    const bytes: []const u8 = assets.humanoid_flex_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();
@@ -3020,7 +3020,7 @@ test "stage 0 debug: can one elbow follow a MOVING target, everything else froze
     }
     const gpa: Allocator = testing_allocator;
 
-    const bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
+    const bytes: []const u8 = assets.humanoid_flex_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();
@@ -3200,7 +3200,7 @@ test "rung 2: can the full humanoid hold the pose it is already in" {
     }
     const gpa: Allocator = testing_allocator;
 
-    const bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
+    const bytes: []const u8 = assets.humanoid_flex_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();

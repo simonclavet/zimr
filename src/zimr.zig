@@ -501,15 +501,17 @@ pub const robot_geno_shapes = @import("robot_geno_shapes.zig");
 /// A robot built from the character its captures were recorded on (Phase R of archive/rl_track_plan_v4.md).
 pub const robot_geno = @import("robot_geno.zig");
 pub const robot_lab = @import("robot_lab.zig");
+// The three robots below are rows of the asset table (assets/assets.zon), which build.zig gives the engine and its
+// tests by the rows' names (`shared_file_rows`).
 /// Geno's robot model as `robot_geno.writeSymmetricModel` makes it - measured, then each body made its partner's mirror
 /// image - a fixture its tests hold byte-equal to a fresh build, so pages load the body without re-measuring it.
-pub const robot_geno_model: []const u8 = @embedFile("tests/fixtures/robot/geno.xml");
+pub const robot_geno_model: []const u8 = @embedFile("geno_xml");
 /// MuJoCo's humanoid, as MJCF: hinges with ranges, for what Geno's ball joints cannot carry - joint limits.
-pub const robot_humanoid_model: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+pub const robot_humanoid_model: []const u8 = @embedFile("humanoid_xml");
 /// Unitree's Go1, as MuJoCo Menagerie writes it: a quadruped on a free root, its collision shapes primitives - the
 /// trunk a box, the legs capsules and cylinders, the feet spheres - and its home pose its first keyframe. Its visual
 /// meshes are not carried: the shapes are what the engines collide and what pages draw.
-pub const robot_go1_model: []const u8 = @embedFile("tests/fixtures/robot/go1/go1.xml");
+pub const robot_go1_model: []const u8 = @embedFile("go1_xml");
 /// A three-link arm stated as a `robot.Spec`: the one test robot with sites, and with actuators that carry a state - an
 /// integrator and two filters beside a servo with none - so the simulators' sites and activations have work to check.
 pub const robot_sites_and_activations_arm = @import("tests/fixtures/robot/sites_and_activations_arm.zig");

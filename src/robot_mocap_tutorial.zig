@@ -46,13 +46,11 @@ const eql = std.mem.eql;
 const indexOf = std.mem.indexOf;
 const sortSlice = std.mem.sort;
 
-/// The humanoid the dance is retargeted onto.
-const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
-/// An older humanoid with hinge joints only - what the maximal ragdoll can build.
-const flex_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
-/// The captures, from the asset table (assets/assets.zon): `assets.dance1_from_20s` is ten seconds of a dance baked as
-/// a take - its skeleton as BVH text, its frames already the floats that text parses to - and `assets.geno_stance` the
-/// pose the performer's skeleton was built in, as BVH text.
+/// The robots and the captures, from the asset table (assets/assets.zon). `assets.humanoid_flex2_xml` is the humanoid
+/// the dance is retargeted onto, and `assets.humanoid_flex_xml` an older one with hinge joints only - what the maximal
+/// ragdoll can build. `assets.dance1_from_20s` is ten seconds of a dance baked as a take - its skeleton as BVH text,
+/// its frames already the floats that text parses to - and `assets.geno_stance` the pose the performer's skeleton was
+/// built in, as BVH text.
 const assets = @import("assets");
 
 /// A robot, read from MJCF. Every model goes through the same three steps: parse the XML, read it
@@ -121,7 +119,7 @@ test "tutorial 2: a dance, retargeted onto a humanoid and servoed along" {
 
     // The robot, floating: what the dance is retargeted onto.
     var floating: Robot = undefined;
-    try floating.load(gpa, flex2_xml, false);
+    try floating.load(gpa, assets.humanoid_flex2_xml.bytes(), false);
     defer floating.deinit(gpa);
     const fm: *rbt.Model = floating.model();
 
@@ -135,7 +133,7 @@ test "tutorial 2: a dance, retargeted onto a humanoid and servoed along" {
     // The same robot with its root welded where the model puts it, its joints limp: the servo's
     // torques are the only ones acting on them.
     var welded: Robot = undefined;
-    try welded.load(gpa, flex2_xml, true);
+    try welded.load(gpa, assets.humanoid_flex2_xml.bytes(), true);
     defer welded.deinit(gpa);
     const m: *rbt.Model = welded.model();
     dance.limpKeepArmature(m);
@@ -280,7 +278,7 @@ test "tutorial 4: into the robot's frame - a rotation, never a swizzle" {
 test "tutorial 5: the robot's coordinates - joints, poses and velocities" {
     const gpa: Allocator = testing_allocator;
     var r: Robot = undefined;
-    try r.load(gpa, flex2_xml, false);
+    try r.load(gpa, assets.humanoid_flex2_xml.bytes(), false);
     defer r.deinit(gpa);
     const m: *rbt.Model = r.model();
 
@@ -370,7 +368,7 @@ test "tutorial 6: retargeting - one second of the dance, and what the IK achieve
     var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer rest.deinit();
     var r: Robot = undefined;
-    try r.load(gpa, flex2_xml, false);
+    try r.load(gpa, assets.humanoid_flex2_xml.bytes(), false);
     defer r.deinit(gpa);
     const m: *rbt.Model = r.model();
     const names: []const []const u8 = r.imported.names;
@@ -471,7 +469,7 @@ test "tutorial 7a: a held target - the spring alone" {
 test "tutorial 7b: a moving target followed exactly - and what passive forces do to it" {
     const gpa: Allocator = testing_allocator;
     var r: Robot = undefined;
-    try r.load(gpa, flex2_xml, true);
+    try r.load(gpa, assets.humanoid_flex2_xml.bytes(), true);
     defer r.deinit(gpa);
     const m: *rbt.Model = r.model();
     const shoulder: usize = for (0..m.joint_count) |j| {
@@ -542,7 +540,7 @@ test "tutorial 8: what the floor must supply to perform a clip" {
     var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer rest.deinit();
     var r: Robot = undefined;
-    try r.load(gpa, flex2_xml, false);
+    try r.load(gpa, assets.humanoid_flex2_xml.bytes(), false);
     defer r.deinit(gpa);
     const m: *rbt.Model = r.model();
     var raw: dance.Clip = try dance.retargetClip(gpa, m, r.imported.names, &capture, &rest, .{ .seconds = 1.0 });
@@ -603,7 +601,7 @@ test "tutorial 8: what the floor must supply to perform a clip" {
 test "tutorial 9: a ragdoll - the same humanoid as rigid bodies, joints and motors" {
     const gpa: Allocator = testing_allocator;
     var r: Robot = undefined;
-    try r.load(gpa, flex_xml, true);
+    try r.load(gpa, assets.humanoid_flex_xml.bytes(), true);
     defer r.deinit(gpa);
     const m: *rbt.Model = r.model();
     var rest: rbt.Data = try .init(gpa, m);
@@ -648,7 +646,7 @@ test "tutorial 9: a ragdoll - the same humanoid as rigid bodies, joints and moto
 
     // humanoid_flex2 has ball joints, which the ragdoll does not build.
     var ball: Robot = undefined;
-    try ball.load(gpa, flex2_xml, true);
+    try ball.load(gpa, assets.humanoid_flex2_xml.bytes(), true);
     defer ball.deinit(gpa);
     var ball_rest: rbt.Data = try .init(gpa, ball.model());
     defer ball_rest.deinit();
@@ -666,7 +664,7 @@ test "tutorial 10a: the humanoid gym, and one iteration of PPO" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    const env: *gym.HumanoidEnv = try .init(gpa, flex2_xml, .{});
+    const env: *gym.HumanoidEnv = try .init(gpa, assets.humanoid_flex2_xml.bytes(), .{});
     defer env.deinit();
     const observation: []f32 = try gpa.alloc(f32, env.observationSize());
     defer gpa.free(observation);

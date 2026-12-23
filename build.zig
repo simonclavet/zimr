@@ -187,8 +187,6 @@ const EngineShader = struct {
     sh_name: ?[]const u8 = null,
 };
 
-/// The host-side tool executables, built once and shared. Returned as a set
-/// so build() can destructure them without threading eight separate values.
 /// Every zimrlint rule - each is OPT-IN, so a build names the rules it holds its sources to (zimr's own in
 /// `zimr_lint_rules`, an app's in `addLint`'s / `Project`'s `.lint.enable`) and nothing runs by accident.
 /// Field names are the rule tags with `-` spelled `_`, in `rule_notes` order (tools/zimrlint.zig); the linter
@@ -257,6 +255,7 @@ pub const LintRule = enum {
     browser_call, // reach the browser through the platform contract
     own_clock, // read the platform's clock, not the system's
     process_exit, // only a program's entry point exits
+    embed_by_path, // a data file is read through the asset table, not embedded by its path
 };
 
 /// The rules zimr holds its own sources to: every rule. (`decl_order` joined last, once the tree was in order:
@@ -324,6 +323,7 @@ const zimr_lint_rules = [_]LintRule{
     .browser_call,
     .own_clock,
     .process_exit,
+    .embed_by_path,
     // A decl literal where the declaration names the type - one LOGICAL line, however `zig fmt` splits it; `zig build
     // fix` converts every site.
     .prefer_decl_literal,
@@ -408,6 +408,7 @@ pub fn addLint(b: *std.Build, zimr_dep: *std.Build.Dependency, opts: LintOptions
     return run;
 }
 
+/// The host-side tool executables, built once and shared: one value for `build` to hand around.
 const Tools = struct {
     spv2wgsl: *Compile,
     spv2wgsl_check: *Compile,
@@ -3042,6 +3043,55 @@ fn addNumericsModules(
     return .{ .kompute = kompute_mod, .zimrnum = zimrnum_mod, .zimrrl = zimrrl_mod };
 }
 
+/// Stops the build unless zimr's build.zig.zon lists `path`, or a folder it is in, among its `.paths`. A project that
+/// fetches zimr gets only what is listed there, and needs `path` to build: from Dec 19 to 21 the asset table was not
+/// listed, and no such project could configure, while every check here - each on a whole checkout - passed.
+fn requirePackaged(path: []const u8) void {
+    inline for (zimr_package.paths) |listed| {
+        const is_in_listed_folder: bool = startsWith(u8, path, listed ++ "/");
+        if (eql(u8, path, listed) or is_in_listed_folder) {
+            return;
+        }
+    }
+    std.debug.panic("build.zig.zon: `.paths` lacks {s}, which a project that fetches zimr needs", .{path});
+}
+
+/// The asset table's rows that the engine, its tests and every app get as a module of the row's own name. An app embeds
+/// one without listing it in its `.assets` - `@embedFile("atkinson_mono_ttf")` (asset_pipeline_plan.md, S6-a) - and
+/// the engine embeds the files it offers as constants (`zimr.robot_geno_model`, `robot_geno.bind_bvh`). A project's
+/// apps get them too.
+const shared_file_rows = [_][]const u8{
+    "roboto_mono_ttf",
+    "atkinson_mono_ttf",
+    "sample_ogg",
+    "test_sine_wav",
+    // The engine's constants: Geno, his bind pose, MuJoCo's humanoid and Unitree's Go1.
+    "geno_xml",
+    "geno_bind",
+    "humanoid_xml",
+    "go1_xml",
+};
+
+/// One module a row of `shared_file_rows`, each the row's file itself: made once, so a launcher that imports many
+/// apps into one binary holds each file once.
+fn sharedFileModules(b: *std.Build, assets: *const AssetPipeline) [shared_file_rows.len]*Module {
+    requirePackaged(assets.table_path);
+    var modules: [shared_file_rows.len]*Module = undefined;
+    for (shared_file_rows, &modules) |row_name, *module| {
+        const path: []const u8 = assets.filePath(row_name);
+        requirePackaged(path);
+        module.* = b.createModule(.{ .root_source_file = b.path(path) });
+    }
+    return modules;
+}
+
+/// Gives `module` each file of `shared_file_rows` under its row's name.
+fn addSharedFiles(module: *Module, shared_file_mods: [shared_file_rows.len]*Module) void {
+    for (shared_file_rows, shared_file_mods) |row_name, file_mod| {
+        module.addImport(row_name, file_mod);
+    }
+}
+
 /// What the headless Vulkan host test takes from the rest of the build.
 const VulkanHostTestInputs = struct {
     shader_pipeline: *ShaderPipeline,
@@ -3061,6 +3111,8 @@ const VulkanHostTestInputs = struct {
     robotgpu_sizes: ?[]const u8,
     /// zimr's asset table (assets/assets.zon): the trainer's takes reach it through its `assets` module.
     assets: *AssetPipeline,
+    /// The files behind the engine's constants, for the engine module each of them makes (`shared_file_rows`).
+    shared_file_mods: [shared_file_rows.len]*Module,
 };
 
 /// One of the test's kernel files, built twice: as SPIR-V (one module holding every entry; `entry` only labels the
@@ -3158,6 +3210,7 @@ fn addVulkanHostTest(
     engine_mod.addImport("zm", inputs.zimrmath_mod);
     engine_mod.addImport("zn", numerics.zimrnum);
     engine_mod.addImport("zrl", numerics.zimrrl);
+    addSharedFiles(engine_mod, inputs.shared_file_mods);
     const engine_robot: RobotModules = addEngineOptionsAndRobot(b, engine_mod, native_options, inputs.zimrmath_mod);
     const test_mod: *Module = b.createModule(.{
         .root_source_file = b.path("tools/vk_host_test.zig"),
@@ -3308,6 +3361,7 @@ fn addGenoTrainer(
     engine_mod.addImport("zm", inputs.zimrmath_mod);
     engine_mod.addImport("zn", numerics.zimrnum);
     engine_mod.addImport("zrl", numerics.zimrrl);
+    addSharedFiles(engine_mod, inputs.shared_file_mods);
     const engine_robot: RobotModules = addEngineOptionsAndRobot(b, engine_mod, native_options, inputs.zimrmath_mod);
     const trainer_mod: *Module = b.createModule(.{
         .root_source_file = b.path("tools/geno_trainer.zig"),
@@ -4009,42 +4063,6 @@ const PlatformCheckEngine = struct {
     zimr_mod: *Module,
     numerics: NumericsModules,
 };
-
-/// Stops the build unless zimr's build.zig.zon lists `path`, or a folder it is in, among its `.paths`. A project that
-/// fetches zimr gets only what is listed there, and needs `path` to build: from Dec 19 to 21 the asset table was not
-/// listed, and no such project could configure, while every check here - each on a whole checkout - passed.
-fn requirePackaged(path: []const u8) void {
-    inline for (zimr_package.paths) |listed| {
-        const is_in_listed_folder: bool = startsWith(u8, path, listed ++ "/");
-        if (eql(u8, path, listed) or is_in_listed_folder) {
-            return;
-        }
-    }
-    std.debug.panic("build.zig.zon: `.paths` lacks {s}, which a project that fetches zimr needs", .{path});
-}
-
-/// The asset table's rows every app gets as a module of the row's own name, so a page embeds one without listing it in
-/// its `.assets`: `@embedFile("atkinson_mono_ttf")` (asset_pipeline_plan.md, S6-a). A project's apps get them too.
-const shared_file_rows = [_][]const u8{ "roboto_mono_ttf", "atkinson_mono_ttf", "sample_ogg", "test_sine_wav" };
-
-/// One module a row of `shared_file_rows`, each the row's file itself: made once, so a launcher that imports many
-/// apps into one binary holds each file once.
-fn sharedFileModules(b: *std.Build, assets: *const AssetPipeline) [shared_file_rows.len]*Module {
-    requirePackaged(assets.table_path);
-    var modules: [shared_file_rows.len]*Module = undefined;
-    for (shared_file_rows, &modules) |row_name, *module| {
-        const path: []const u8 = assets.filePath(row_name);
-        requirePackaged(path);
-        module.* = b.createModule(.{ .root_source_file = b.path(path) });
-    }
-    return modules;
-}
-
-fn addSharedFiles(module: *Module, shared_file_mods: [shared_file_rows.len]*Module) void {
-    for (shared_file_rows, shared_file_mods) |row_name, file_mod| {
-        module.addImport(row_name, file_mod);
-    }
-}
 
 pub const AppContext = struct {
     b: *std.Build,
@@ -5554,6 +5572,8 @@ const HostTestWiring = struct {
     build_opts: *Options,
     /// The assets the tests read (`test_assets` in `build`): `tests.zig` reaches the robot family and draw3d by path.
     test_assets: *Module,
+    /// The files behind the engine's constants (`shared_file_rows`): it reaches `zimr.zig` by path too.
+    shared_file_mods: [shared_file_rows.len]*Module,
 };
 
 /// The geno_lab recipes in the repository, embedded into `mod` for robot_lab's tests that the trainer takes each one as
@@ -5778,14 +5798,12 @@ fn wireHostTestImports(
     // `robot_gym`, which imports `zn`. A module import runs none of zimrnum's own tests.
     test_mod.addImport("zn", wiring.zimrnum_mod);
     test_mod.addImport("zrl", wiring.zimrrl_mod);
-    test_mod.addAnonymousImport("atomic_buildgrid_spv", .{
-        .root_source_file = b.path("tests/fixtures/atomics/atomic_buildgrid.spv"),
-    });
     _ = addEngineOptionsAndRobot(b, test_mod, wiring.build_opts, wiring.zimrmath_mod);
     // `tests.zig` reaches robot_lab.zig through `zimr.zig`, so its recipe tests compile here too.
     addGenoRecipeEmbeds(b, test_mod);
     // And the robot family's and draw3d's tests, which read their captures, clips and models from `assets`.
     test_mod.addImport("assets", wiring.test_assets);
+    addSharedFiles(test_mod, wiring.shared_file_mods);
 }
 
 /// `zig build vorbis-reference`: the engine's Vorbis decoder against stb_vorbis, decoding the same file, compared frame
@@ -5873,6 +5891,8 @@ const FastTestWiring = struct {
     zimrrl_mod: *Module,
     /// The assets the tests read (`test_assets` in `build`).
     test_assets: *Module,
+    /// The files behind the engine's constants (`shared_file_rows`), which the robot family's tests read too.
+    shared_file_mods: [shared_file_rows.len]*Module,
 };
 
 /// One fast root's test binary, built against `options`: its module, and the named modules beside it that read the
@@ -5922,6 +5942,7 @@ fn addFastTestCompile(
     addGenoRecipeEmbeds(b, fast_mod);
     // The captures, clips and models the tests read (`test_assets` in `build`).
     fast_mod.addImport("assets", wiring.test_assets);
+    addSharedFiles(fast_mod, wiring.shared_file_mods);
     // The MJCF importer as a MODULE of its own (robot_mjcf.zig and the files it reaches by path), for a root
     // that needs a robot from MJCF text without running the importer's own tests - robotgpu's. A root that
     // imports robot_mjcf.zig by path (the robot family) never names this module, so the two never meet.
@@ -6736,6 +6757,14 @@ pub fn build(b: *std.Build) void {
     // clip baker's. A program that reaches the same files builds no `test` block, so it needs no `assets` of its own.
     const test_assets: *Module = zimr_assets.testModule();
     const shared_file_mods: [shared_file_rows.len]*Module = sharedFileModules(b, zimr_assets);
+    // The engine's modules stood before the table was read: the files behind its constants reach them here. The job
+    // kernels' engine (`JobKernelModules`) goes without, since no job reads those constants.
+    for ([_]*Module{ zimr_mod, zimr_windows_mod, zimr_linux_mod, zimr_headless_mod }) |engine_mod| {
+        addSharedFiles(engine_mod, shared_file_mods);
+    }
+    for (platform_check_engines) |check_engine| {
+        addSharedFiles(check_engine.zimr_mod, shared_file_mods);
+    }
     // tools/asset_corpus.zig: holds each baked file to the corpus beside its table (`asset-corpus`, below) - zimr's,
     // and every project's.
     const asset_corpus_exe: *Compile = b.addExecutable(.{
@@ -6765,6 +6794,7 @@ pub fn build(b: *std.Build) void {
     });
     zimr_native_mod.addImport("zm", zimrmath_mod);
     zimr_native_mod.addImport("shader_interface", shader_interface_mod);
+    addSharedFiles(zimr_native_mod, shared_file_mods);
     _ = addEngineOptionsAndRobot(b, zimr_native_mod, build_opts_wgpu, zimrmath_mod);
     const native_plot_png_exe: *Compile = b.addExecutable(.{
         .name = "native_plot_png",
@@ -6802,6 +6832,13 @@ pub fn build(b: *std.Build) void {
         }),
     });
     robot_bench_exe.root_module.addImport("zm", zimrmath_mod);
+    const robot_bench_assets: *Module = zimr_assets.module("robot_bench", &.{
+        "go1_xml",
+        "humanoid_flex_xml",
+        "humanoid_flex2_xml",
+        "humanoid_ball_xml",
+    });
+    robot_bench_exe.root_module.addImport("assets", robot_bench_assets);
     _ = addEngineOptionsAndRobot(b, robot_bench_exe.root_module, build_opts_wgpu, zimrmath_mod);
     const robot_bench_run: *Run = b.addRunArtifact(robot_bench_exe);
     const robot_bench_step: *Step = steps.runs(
@@ -6839,8 +6876,14 @@ pub fn build(b: *std.Build) void {
         exe.root_module.addImport("zn", zimrnum_mod);
         exe.root_module.addImport("zrl", zimrrl_mod);
         exe.root_module.addImport("cli", cli_mod);
-        // Geno's model and the dance its task copies (`robot_geno.GenoTask`), embedded: the bench runs from anywhere.
-        const st_bench_assets: *Module = zimr_assets.module("st_bench", &.{ "geno_xml", "dance1", "fall_and_get_up" });
+        // Geno's model, his bind pose and the captures his task copies (`robot_geno.GenoTask`), embedded: the bench
+        // runs from anywhere.
+        const st_bench_assets: *Module = zimr_assets.module("st_bench", &.{
+            "geno_xml",
+            "geno_bind",
+            "dance1",
+            "fall_and_get_up",
+        });
         exe.root_module.addImport("assets", st_bench_assets);
         _ = addEngineOptionsAndRobot(b, exe.root_module, build_opts, zimrmath_mod);
         const install: *Step.InstallArtifact = b.addInstallArtifact(exe, .{
@@ -7371,6 +7414,7 @@ pub fn build(b: *std.Build) void {
                 "vk-host-test: a file of robotgpu arena lengths in place of the tests' (src/robotgpu_sizes_bench.zig)",
             ),
             .assets = zimr_assets,
+            .shared_file_mods = shared_file_mods,
         };
         const host_test_exe: *Compile = addVulkanHostTest(b, b.graph.host, host_test_inputs);
         const host_test_run: *Step.Run = b.addRunArtifact(host_test_exe);
@@ -9067,7 +9111,16 @@ pub fn build(b: *std.Build) void {
             // (robotgpu_plan.md 4.9).
             .name = "geno_lab",
             .title = "zimr - the training lab",
-            .assets = &.{ "geno_dance", "geno_policy_one", "geno_policy_control" },
+            .assets = &.{
+                "geno_dance",
+                "geno_policy_input",
+                "geno_policy_control",
+                // What motion matching plays, baked.
+                "walk",
+                "run",
+                "fall_and_get_up",
+                "dance1_from_20s",
+            },
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",
@@ -10577,6 +10630,7 @@ pub fn build(b: *std.Build) void {
     clip_bake_test_mod.addImport("zm", zimrmath_mod);
     clip_bake_test_mod.addImport("cli", cli_mod);
     clip_bake_test_mod.addImport("assets", test_assets);
+    addSharedFiles(clip_bake_test_mod, shared_file_mods);
     _ = addEngineOptionsAndRobot(b, clip_bake_test_mod, build_opts_wgpu, zimrmath_mod);
     const clip_bake_tests: *Compile = b.addTest(.{
         .root_module = clip_bake_test_mod,
@@ -11202,15 +11256,13 @@ pub fn build(b: *std.Build) void {
         diff_mod.addImport("zm", zimrmath_mod);
         diff_mod.addImport("zn", zimrnum_mod);
         diff_mod.addImport("zrl", zimrrl_mod);
-        diff_mod.addAnonymousImport("atomic_buildgrid_spv", .{
-            .root_source_file = b.path("tests/fixtures/atomics/atomic_buildgrid.spv"),
-        });
         diff_mod.addImport("shader_interface", shader_interface_mod);
         _ = addEngineOptionsAndRobot(b, diff_mod, build_opts, zimrmath_mod);
         // The recipes robot_lab's tests embed, as test_mod has them: since 0.18.0-dev.1829 the filters below no longer
         // keep the compiler from analyzing those tests, and each one's `@embedFile` fails without its import.
         addGenoRecipeEmbeds(b, diff_mod);
         diff_mod.addImport("assets", test_assets);
+        addSharedFiles(diff_mod, shared_file_mods);
         const t: *Compile = b.addTest(.{
             .root_module = diff_mod,
             .filters = &.{
@@ -11792,6 +11844,7 @@ pub fn build(b: *std.Build) void {
         .zimrrl_mod = zimrrl_mod,
         .build_opts = build_opts,
         .test_assets = test_assets,
+        .shared_file_mods = shared_file_mods,
     };
     for (test_files) |tf| {
         const test_mod: *Module = b.createModule(.{
@@ -12058,6 +12111,7 @@ pub fn build(b: *std.Build) void {
             .zimrnum_mod = zimrnum_mod,
             .zimrrl_mod = zimrrl_mod,
             .test_assets = test_assets,
+            .shared_file_mods = shared_file_mods,
         };
         // The slow twins' (`test-everything`): ReleaseSafe unless `-Dtest-optimize` names a mode, their backend by the
         // same rule as the quick binaries'.

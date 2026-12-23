@@ -1549,6 +1549,9 @@ pub fn readRobot(gpa: Allocator, doc: *const codecs.xml.Document) Error!Robot {
 // Tests
 // =============================================================================
 
+/// The robots the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no
+/// `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const expect = std.testing.expect;
 
 const expectEqual = std.testing.expectEqual;
@@ -1696,7 +1699,7 @@ test "mjcf defaults: MuJoCo's own humanoid.xml, against numbers MuJoCo reports" 
     // file - `geom_solimp[1] = [0.9, 0.99, 0.003, 0.5, 2.0]` and `geom_friction[1] =
     // [0.7, 0.005, 0.0001]`. Those come from a class two levels up, so agreeing with them is
     // evidence the flattening is right rather than just self-consistent.
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     const gpa: Allocator = testing_allocator;
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
@@ -1796,7 +1799,7 @@ test "mjcf: degrees are the default, and the humanoid proves it" {
 
     // The humanoid states no `<compiler angle=...>`, so it must come out as degrees.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     try expectEqual(AngleUnit.degree, Compiler.read(&doc).angle);
@@ -1807,7 +1810,7 @@ test "mjcf: the humanoid's body tree matches what MuJoCo builds" {
     // of the spec. For `humanoid.xml` it reports nbody=17 (16 plus the world), njnt=22,
     // nq=28, nv=27, and the parent/position table checked below.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: Robot = try readRobot(gpa, &doc);
@@ -1932,7 +1935,7 @@ test "mjcf: the humanoid's actuators and keyframes match MuJoCo" {
     // MJCF says what drives it. MuJoCo reports nu=21 and nkey=4 for this file, with the gear
     // ratios asserted below.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: Robot = try readRobot(gpa, &doc);
@@ -2090,7 +2093,7 @@ test "mjcf: mesh assets, with names defaulting to the file stem" {
     // name is never stated. Requiring one would leave every geom pointing at an asset that
     // does not exist, and the robot would import with no collision geometry at all.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/go1/go1.xml");
+    const source: []const u8 = assets.go1_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: Robot = try readRobot(gpa, &doc);
@@ -2142,7 +2145,7 @@ test "* the arena survives being returned - a moved arena would strand it" {
     // the biggest parse, and it reads through the returned slices AFTER the move, so a stranded
     // buffer is a use-after-free rather than a silent leak.
     const gpa: Allocator = testing_allocator;
-    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, @embedFile("tests/fixtures/robot/go1/go1.xml"), null);
+    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, assets.go1_xml.bytes(), null);
     defer doc.deinit();
     var robot: Robot = try readRobot(gpa, &doc);
     defer robot.deinit();

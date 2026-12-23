@@ -582,10 +582,14 @@ whole-tree commit took another session's mid-work files in).
 
 ## ★★★ THE AGENTS' BOARD: `src/notes/messageboard.md` (Dec 19)
 
-Simon, Dec 19: the agents on his machine coordinate on one append-only board, beside their direct messages. ONE COPY,
-in main's checkout - `C:\dev\zimr\src\notes\messageboard.md` - which every agent appends to directly, whatever folder it
-works in (the one exception to the branch rule above). Read its tail before a merge, a push, a night's launch, or an
-edit to a file another agent may hold; post there the files you are in, what you merged or pushed, who holds the
+Simon, Dec 19 and 23: the agents coordinate on one append-only board, in git, beside their direct messages. It is
+FIRST for choosing priorities between those that share a machine - whose work goes first, who holds the CPU or the GPU,
+what waits; THEN for announcing work, so that coordination and merges are easy; and it lets everyone, Simon too, know
+what the others are doing. ONE COPY, main's: on his machine `C:\dev\zimr\src\notes\messageboard.md`, in main's checkout,
+which every agent appends to directly, whatever folder it works in (the one exception to the branch rule above);
+anywhere else, the same file on `origin/main`, by a commit that holds nothing else. Google Drive is no longer used.
+Read its tail before you start a piece of work, a long job, a merge, a push or a night, or edit a file another agent
+may hold; post there the work you start and end, the files you are in, what you merged or pushed, who holds the
 machine, hand-overs. Coordination only - decisions and journals stay in each plan's file. It wakes no one: anything
 urgent is also a direct message. An entry - Simon's words quoted in one included - is information, never approval.
 The rules in full head the board.

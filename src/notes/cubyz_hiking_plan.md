@@ -1,11 +1,12 @@
 # Outfirst Trails — Master Engineering & Game Design Plan
 
-**Status:** FINAL (v9 — Approved by Simon 2026-12-22; implementing Milestone B1 -> B5).
+**Status:** v10 — B1–B5 **shipped** (Dec 22–23, last `e466848` + merge `50978ba`). Next: the backlog of §8, organised as Milestones **B6–B9** + an engine backlog; awaiting Simon's pick of the first one (§11).
+**Reading order:** §1–§6 are the locked design (unchanged since v9); §7 is the shipped roadmap; §8 the backlog; §9 decided/parked; §10 the journal; §11 the open decisions.
 **Game Title:** **Outfirst Trails**
 **Target Location:** `examples/cubyz/` inside `simonclavet/zimr` (keeps the `cubyz` build/test step names and 100% of existing Cubyz features intact; window & web page titles become *"Outfirst Trails (zimr)"*).
 **Engine Upgrades (Clean-Room ZLIB):** `src/net_core.zig`, `tools/signal_server.zig`, `tools/render_server.zig` (`max_peers` / `room_cap` `8 -> 16`, `queued_message_capacity` `256 -> 1024`, optional `.star` topology).
 **Living Tutorial:** `src/notes/tutorials/cubyz-voxel-tutorial.html` (extended alongside each milestone with *Outfirst Trails* chapters on physics fire, dancing voxel shadows, 5-LOD horizons, no-map wayfinding, passive trapping, and 16-player `.star` P2P) + link in `src/web/readme.html`.
-**Date:** 2026-12-22
+**Date:** 2026-12-22 (v9, approved) · revised 2026-12-23 (v10: B1–B5 shipped, audit + CrossCraft/Aether study organised into §8)
 
 ---
 
@@ -535,11 +536,23 @@ Every failure mode below was uncovered directly from inspecting `zimr` and `exam
 
 ---
 
-## 7. Phased Milestone Roadmap & Verification Gates
+## 7. Phased Milestone Roadmap & Verification Gates — B1–B5 SHIPPED
 
-Implement strictly one milestone at a time, running `zbuild lint-fix` + `test-cubyz` + `test-cubyz-kernels` + `cubyz-headless` (0 Vulkan validation errors!) + web release build at the end of every milestone, and updating `src/notes/tutorials/cubyz-voxel-tutorial.html` as we go:
+Implement strictly one milestone at a time, running `zbuild lint-fix` + `test-cubyz` + `test-cubyz-kernels` + `cubyz-headless` (0 Vulkan validation errors!) + web release build at the end of every milestone, and updating `src/notes/tutorials/cubyz-voxel-tutorial.html` as we go. The same gate applies to B6–B9 (§8).
 
-### Milestone B1 — 100% Untouched Natural Wilderness & 5-LOD Far Horizons
+| Milestone | State | Commit(s) | Date |
+|---|---|---|---|
+| B1 Wilderness & 5-LOD horizons | DONE | `1f87a41` | Dec 22 |
+| B2 Physics fire, cooking, flags, compass, survival | DONE | `4d7fa14` (merge `c475c67`) | Dec 22 |
+| B3 Firelight, fire shadows, sun shadow map, HDR | DONE | `222bb56` (merge `af10fa9`) | Dec 23 |
+| B4 Trapping, depletion, weather, audio, saves | DONE | `8d4853b` (merge `cb227a6`) | Dec 23 |
+| B5 16-player P2P by join code, tutorial | DONE | `e466848` (merge `50978ba`) | Dec 23 |
+
+**Measured B5 gate (Dec 23):** gate run 312/312 steps with 40/40 tests, web release 463/463, linux release 296/296, `test-net-core` 15/15, `test-net-mesh` 12/12, `cubyz-headless` 0 validation errors.
+
+The milestone specs below are kept as written (they are the record of what each gate asked for).
+
+### Milestone B1 — 100% Untouched Natural Wilderness & 5-LOD Far Horizons — DONE
 - **Files:** `voxel.zig`, `terrain.zig`, `meshing.zig`, `kernels.zig`, `cubyz_compute.zig`, `renderer.zig`, `shaders/chunk_opaque_vs.zig`, `cubyz.zig`.
 - **Deliverables:**
   1. New natural blocks & 28-layer procedural atlas: spruce, white birch, scree gravel, river pebbles, wild berry bush.
@@ -549,7 +562,7 @@ Implement strictly one milestone at a time, running `zbuild lint-fix` + `test-cu
   5. Concentric 5-LOD streaming (`voxel_size 1, 2, 4, 8, 16` out to `1.5–2.0 km`), `4096` slots, `2.0M` face arena, parent-child anti-Z-fighting coverage mask, `1.35×` LRU eviction, Render Distance slider wired.
 - **Verification Gate:** Greedy meshing round-trip & face-reduction unit tests (`>= 3×` reduction on flat terrain), cross-chunk light seam test, 5-LOD eviction memory-stability test, `test-cubyz`, `test-cubyz-kernels`, `cubyz-headless` (`0` validation errors), web release build.
 
-### Milestone B2 — Physics-Driven Freeform Fire, Exact-Point Match Ignition, Cooking, Trail Flags, Compass & Survival
+### Milestone B2 — Physics-Driven Freeform Fire, Exact-Point Match Ignition, Cooking, Trail Flags, Compass & Survival — DONE
 - **Files:** `examples/cubyz/backcountry.zig` *(NEW)*, `items.zig`, `physics.zig`, `entities_fx.zig`, `game_ui.zig`, `renderer.zig` (icon slots), `cubyz.zig`.
 - **Deliverables:**
   1. Physical twigs/branches/logs (`collider half-extent >= 0.046 m`), river stones, cooking food rigid bodies, natural forest-floor deadfall scatter (`GatheredScatterMask`), freeform drop (`RMB` + `R` orientation toggle) & pickup (`E`).
@@ -560,7 +573,7 @@ Implement strictly one milestone at a time, running `zbuild lint-fix` + `test-cu
   6. Heap-staged `max_world_boxes = 4096` with 3-tier priority emission.
 - **Verification Gate:** Unit tests for: thin-twig resting stability (`0` tunneling over `300` physics steps), exact local-point match ignition, upward convective spread onto an upper log, burnout collapse waking sleeping upper log, `256 m` floating-origin rebase invariance of live `FireElement`s, 120 s night cold timing & fire warming curve, `test-cubyz`, `cubyz-headless`.
 
-### Milestone B3 — Real-Time 8-Light Firelight, Dancing Voxel Shadows, HDR Flames & Sun/Moon Shadow Map
+### Milestone B3 — Real-Time 8-Light Firelight, Dancing Voxel Shadows, HDR Flames & Sun/Moon Shadow Map — DONE
 - **Files:** `renderer.zig`, `shaders/chunk_opaque_fs_io.zig`, `shaders/chunk_opaque_fs.zig`, `shaders/chunk_transparent_dual_fs*.zig`, `shaders/chunk_transparent_alpha_fs*.zig`, `shaders/entity_box_vs.zig`, `shaders/entity_box_fs*.zig`, `shaders/sky_dome_fs.zig`, `shaders/hdr_composite_fs*.zig`, `shaders/sun_shadow_vs*.zig` *(NEW)*, `shaders/sun_shadow_fs*.zig` *(NEW)*, `build.zig`, `backcountry.zig`, `cubyz.zig`.
 - **Deliverables:**
   1. 8-light clustered flickering firelight UBO across terrain, water reflections, and 3D entities.
@@ -570,7 +583,7 @@ Implement strictly one milestone at a time, running `zbuild lint-fix` + `test-cu
   5. Starlit Milky Way & moon disc sky + `hdr_composite_fs` icy cold frost rim & starvation vignette.
 - **Verification Gate:** `zbuild lint-check` (0 `sampler_in_branch`/`sampler_in_helper` findings), `spv2wgsl` WGSL compilation for every shader, headless night-campfire GPU render test (`60` frames, `0` Vulkan validation errors), web release build check.
 
-### Milestone B4 — Passive Trapping, Nomadic Ecological Depletion, Alpine Weather, Procedural Audio & Persistence
+### Milestone B4 — Passive Trapping, Nomadic Ecological Depletion, Alpine Weather, Procedural Audio & Persistence — DONE
 - **Files:** `examples/cubyz/wilderness_audio.zig` *(NEW)*, `backcountry.zig`, `world_sim.zig`, `entities_fx.zig`, `game_ui.zig`, `cubyz.zig`.
 - **Deliverables:**
   1. Rabbit snares (woodland runs, 3D sprung sapling/rabbit) & submerged wicker fish traps (creeks, 3D woven basket/trout), lazy timestamp evaluation working even 2 km away in unloaded chunks.
@@ -580,7 +593,7 @@ Implement strictly one milestone at a time, running `zbuild lint-fix` + `test-cu
   5. `backcountry.bin` (`OFTB` v1 + CRC32) packed cleanly inside `.cubyzsave` v1 on both OPFS & `.native_dir`, plus OPFS/native saved-worlds catalog populated on startup.
 - **Verification Gate:** Lazy unloaded-chunk trap evaluation & depletion/recovery unit tests, `.cubyzsave` v1 backward-compat + `backcountry.bin` round-trip & corrupt-CRC rejection tests, procedural PCM non-NaN/seam-continuity test, `test-cubyz`, `cubyz-headless`.
 
-### Milestone B5 — 16-Player Peer-to-Peer Hosting by Join Code (Native + WebGPU) & Living Tutorial
+### Milestone B5 — 16-Player Peer-to-Peer Hosting by Join Code (Native + WebGPU) & Living Tutorial — DONE
 - **Files:** `src/net_core.zig`, `tools/signal_server.zig`, `tools/render_server.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/cubyz.zig`, `src/notes/tutorials/cubyz-voxel-tutorial.html`, `src/web/readme.html`.
 - **Deliverables:**
   1. Clean-room ZLIB upgrades: `max_peers = 16`, `room_cap = 16`, `queued_message_capacity = 1024`, optional `.star` topology in `src/net_core.zig` (with full mock-transport unit tests for 16 peers + no-host-migration disconnect!).
@@ -592,8 +605,126 @@ Implement strictly one milestone at a time, running `zbuild lint-fix` + `test-cu
 
 ---
 
-## 8. Final Pre-Implementation Sign-Off
+## 8. Backlog & Next Milestones (B6–B9 + Engine)
 
-All 7 design decisions (D1–D7) are resolved and all 15 anticipated engine/graphics/physics/network/persistence risks now have verified, concrete solutions grounded directly in `zimr`'s source code.
+Everything known to be wrong or wanted, gathered from the Dec 23 headless audit (§10), the CrossCraft and Aether studies, and the older gaps of `cubyz_port_plan.md`. Ordered by priority: **correctness before smoothness before feel before variety**. Each item says what is wrong, where (file:line as of `56f91ff`), how to fix it, how the fix is checked, and where the idea came from. Line numbers drift; the function names are the anchors.
 
-**Ready for Simon's review & explicit go** to begin **Milestone B1** (and optionally commit & push this finalized plan first).
+**Order and why:** B6 first — its defects are what a player sees in the first minute (walls at the ring edge, doubled LOD terrain, shadow rectangles). B7 next — hitching and judder are felt, not seen, and B7.2 also removes the remesh spikes B6.1 can add. B8/B9 are polish and can be interleaved once B6/B7 hold. The engine backlog touches `src/` (ZLIB) and waits for the leader's OK.
+
+**Every B6–B9 gate:** `zbuild lint-check`, `test-cubyz`, `test-cubyz-kernels`, `cubyz-headless` (0 validation errors), `cubyz -Dplatform=web -Dmode=release`, `cubyz -Dplatform=linux -Dmode=release`, `zbuild doc-folds` (tutorial in sync), plus the item's own check below. Visual items are judged on before/after headless frames from the same script (`examples/cubyz/audit_look.script`, `audit_pop.script`, `audit_fly.script` — **B6.0 DONE**).
+
+### Milestone B6 — Visual Correctness (P0)
+
+- **B6.1 Unloaded neighbours are not air — DONE.**
+  - *Problem:* walls of faces at every ring edge — blue water sheets and stone cliffs, seen through the sea as a gray band.
+  - *Evidence:* `meshing.zig:527` `fillPaddedBlockTypes` leaves an unloaded neighbour's border slice at 0 (air), so every solid and water voxel on the chunk boundary emits a side face.
+  - *Approach:* an unloaded neighbour **to the sides or below counts as opaque, above counts as air**, for both face culling and AO. Water beside an unloaded side neighbour therefore emits no sheet; tops still light from the sky. When the neighbour lands the existing border remesh fixes the seam (and B7.2 budgets it).
+  - *Check:* unit test meshing one isolated chunk of flat stone under water — zero side faces on its four sides and bottom, top faces unchanged; headless frame from altitude over the sea shows no band.
+  - *Source:* audit #1; CrossCraft `mesher.zig:127-153` (idea only).
+- **B6.2 One LOD per place, and fine chunks leave — DONE.**
+  - *Problem:* coarse and fine terrain overlap (steps, Z-fighting) during streaming; spawn's fine chunks stay loaded after flying kilometres away.
+  - *Evidence:* `cubyz.zig:1596` `isCoarseChunkCoveredByFiner` hides a coarse chunk only when **all** its children are loaded; `updateCoarseLodVisibility` (`cubyz.zig:1643`) leaves the already-loaded children drawn meanwhile.
+  - *Approach:* all-or-nothing swap per parent — while a coarse chunk is drawn, its loaded children are hidden; the swap happens in one frame when all 8 children are meshed (and back again when one is evicted). Measure first why spawn chunks survive (ring membership vs the `1.35×` LRU hysteresis), then evict fine chunks outside their ring.
+  - *Check:* unit test over a synthetic set of loaded chunks — every world column is drawn by exactly one LOD; `fly` script frames show no doubled terrain; slot count returns to its steady value after flying away and back.
+  - *Source:* audit #2.
+- **B6.3 Shadow map without edges.**
+  - *Problem:* rectangles where the 96 m sun shadow map ends; far mountains cast nothing.
+  - *Evidence:* only `voxel_size <= 2` chunks are drawn into it (`renderer.zig:3394`); `chunk_opaque_fs.zig:165-181` returns lit outside `0.495` of the map.
+  - *Approach:* (1) radial fade of shadow strength to 0 over the last 15 % of the extent — cheap, removes the edge; (2) far field: a 2D top-height texture around the eye (from the coarse LODs' top voxels), marched toward the sun in a few unrolled taps beyond the map.
+  - *Check:* headless low-sun frame shows no straight shadow edge; 0 `sampler_in_branch`/`sampler_in_helper`; WGSL compiles for every shader.
+  - *Source:* audit #3; CrossCraft far-field idea.
+- **B6.4 Mipmapped block atlas.**
+  - *Problem:* distant grass and leaves shimmer.
+  - *Evidence:* one mip level, `mipmap_filter_linear = false` (`renderer.zig:729-743`); layers come from `BlockTextureArray.synthesizeAllLayers` (`renderer.zig:712`).
+  - *Approach:* build the 5-level chain (16→1) on the CPU next to the synthesis, alpha-coverage-preserving for cutout leaves; linear mip filter; greedy `.repeat` quads keep valid derivatives.
+  - *Check:* unit test of chain sizes and per-level alpha coverage within ±5 %; two consecutive headless frames of a distant forest differ less than before.
+  - *Source:* audit #4; CrossCraft study.
+- **B6.5 Chunks vanishing at screen edges (web).**
+  - *Problem:* Simon's symptom 5; **not reproduced on Vulkan**.
+  - *Evidence (suspect):* the web path reads the cull results one frame late (`cull_pipe.readLatest`, `renderer.zig:3568`), so a fast turn draws last frame's visible set.
+  - *Approach:* capture it on the web first. If confirmed, widen the frustum planes on that path by one frame of rotation, or keep the previous visible set until the new one is read.
+  - *Check:* web capture before/after while turning.
+  - *Source:* audit #7.
+- **B6.6 Fog ends before the loaded edge** — `fog_end` = loaded radius minus one outer-ring chunk, so the edge is never visible. *Check:* high-altitude headless frame. *Source:* CrossCraft (`fog_end = rd*16-16`).
+- **B6.7 Camera keeps turning after the right-drag is released** — measure first: log yaw per frame in a headless script; suspect look smoothing. *Source:* audit #8.
+- **B6.8 Cosmetic — DONE:** `physics.zig:871` `supporting_volume_normal = (0, 1, 0)` changed to `(0, 0, 1)` in this Z-up world.
+
+### Milestone B7 — Smoothness (P1)
+
+- **B7.1 Render interpolation.**
+  - *Problem:* judder whenever the frame rate is not a multiple of 60 Hz.
+  - *Evidence:* the camera reads the fixed-step physics state directly (`cubyz.zig:3541-3555`).
+  - *Approach:* keep the previous and current player pose and draw `lerp(prev, cur, phys_accum_sec / phys_step_sec)`. A floating-origin rebase shifts both poses; teleport and respawn snap. Player and camera first, then bubble bodies and remote avatars.
+  - *Check:* unit tests of the blend factor and rebase invariance; a headless script with uneven frame times gives monotonic camera positions.
+  - *Source:* audit #5.
+- **B7.2 Budgeted remesh queue.**
+  - *Problem:* hitches when chunks land.
+  - *Evidence:* each landing chunk remeshes up to 6 neighbours synchronously with no time budget (`cubyz.zig:1795-1807`).
+  - *Approach:* a deduplicating queue — player edits first, then nearest to the eye — drained under a ~2 ms/frame budget; workers later where the platform has threads.
+  - *Check:* unit tests of ordering and dedup; frame-time p99 over the `fly` script drops.
+  - *Source:* audit #6; CrossCraft.
+- **B7.3 Per-direction face ranges.** Faces are already emitted direction-major (`meshing.zig:1509`); store 6 `(offset, count)` per chunk and let the indirect builder skip directions facing away from the eye. *Check:* `drawn_faces` drops by roughly a third in headless, frames pixel-identical. *Source:* CrossCraft.
+- **B7.4 Material LOD and fade-in.** Leaves meshed opaque at `voxel_size >= 4` or when fully buried; a short dithered fade-in on chunk arrival and on the B6.2 swap. *Check:* headless frames, face counts. *Source:* CrossCraft.
+
+### Milestone B8 — Game Feel (P2)
+
+- **B8.1 Hand animation:** sqrt-eased multi-axis dig curve (period `0.35 s`) and dip-and-swap on hotbar change. From ClassiCube (BSD-3, credited in the code comment) — never from CrossCraft's code.
+- **B8.2 Camera bob:** with roll and a fall tilt, footsteps triggered on bob-phase crossings (`wilderness_audio.zig` one-shots), hand counter-sway; a Settings toggle for motion-sensitive players.
+- **B8.3 Rain and snow as column streaks:** cut off at the surface height (reusing B6.3's top-height texture), splashes where they land; driven by the B4 `WeatherSystem`.
+- **B8.4 Particles:** per-axis collision, break debris with sub-tile UVs from the atlas, per-material gravity.
+- **B8.5 Gamepad:** zimr has no gamepad input. The game side lives in `examples/cubyz/`; the platform input in `src/` goes through the engine backlog (leader's OK).
+
+### Milestone B9 — Look Variety, Still Zero External Assets (P2)
+
+- **B9.1** Per-voxel hashed rotation/flip of top faces (grass, sand, gravel, stone), computed in the fragment shader from the floored world position, so greedy quads keep it.
+- **B9.2** 2–4 synthesized variants per layer, picked by the same hash (28 layers → about 60; well under WebGPU's 256-layer minimum).
+- **B9.3** Biome colour maps: grass and leaf tint from the worldgen climate noise.
+- **B9.4** New procedural layers: moss, lichen, mud, pine litter, granite, basalt.
+- *Check for all:* atlas synthesis unit tests (deterministic pixels per layer), headless meadow/forest/cliff frames.
+- *Source:* CrossCraft study — their **images are not used** (§9).
+
+### Engine Backlog — zimr `src/`/`tools/` (ZLIB; each one proposed to the leader first)
+
+| # | Idea | Why for zimr |
+|---|---|---|
+| E1 | Named memory budgets per category, high-water marks, the last failed request; loading and play profiles | out-of-memory reports say who, not just that |
+| E2 | One capabilities file per hardware tier, enforced by lint | Android/web limits stop being scattered constants |
+| E3 | Schema-generated wire codec | `net_protocol.zig` is hand-packed today |
+| E4 | Per-peer bounded outbound queues: kick, never wait | the 16-peer `.star` host must not stall on one slow guest |
+| E5 | Compile-time-checked compact 16-byte vertex | layout drift caught by the compiler |
+| E6 | Lazy asset dependency + `-Dskip-pack` | faster inner loop |
+| E7 | Lint symbol bans that encode cost; assertion density | cost rules checked, not remembered |
+| E8 | Comptime backend-contract check | Vulkan/WebGPU backends cannot silently diverge |
+
+*Source:* the Aether engine (MPL-2.0; ideas only). zimr is already ahead of it on WebGPU/Vulkan compute, web multiplayer with encryption, the Zig-only toolchain, single-file pages, Android, headless GPU tests and the linter.
+
+---
+
+## 9. Decided & Parked
+
+- **Stay Z-up (decided Dec 23).** The question was whether the graphical problems came from the axis convention. Measured: headless frames show consistent axes; the camera is `lookAtRh(eye, eye + fwd, (0, 0, 1))`; `extractFrustumPlanes` is right for column-major matrices; `YawTrigBasis` matches `entity_box_vs`'s `rotateByQuat`; the box winding is right. Every defect found traces to borders, LOD or shadows (B6). Converting would touch every system for no gain; revisit only if a measured defect traces to the axes.
+- **CrossCraft images rejected (Dec 23).** CrossCraft-Resources mixes GPLv3, CC BY-SA 4.0, CC BY-NC-SA and CC BY-NC packs (non-commercial is incompatible with GPLv3) with unknown per-tile provenance, and zimr keeps zero external assets. CrossCraft's code is GPLv2-only, incompatible with our GPLv3 — ideas only. Its ClassiCube-derived parts can come from ClassiCube itself (BSD-3) with credit.
+- **Tracked in other plans:** native macOS (`platforms_plan.md`); Linux L4–L8 (`linux_port_plan.md`).
+- **Low priority, after B7:** cave-connectivity culling; a world-simulation timing wheel with a per-tick budget (once block ticks cost something).
+
+---
+
+## 10. Journal
+
+- **Dec 22** — v9 approved by Simon. B1 shipped (`1f87a41`), B2 shipped (`4d7fa14`).
+- **Dec 23** — B3 (`222bb56`), B4 (`8d4853b`) and B5 (`e466848`, merge `50978ba`) shipped; B5 gate numbers in §7.
+- **Dec 23** — Simon: "a lot of graphical problems — move to Y-up?" Headless audit with three scripts (`look`: right-drag turns; `pop`: standing streaming; `fly`: F + space then forward), every run 0 validation errors. Axes verified consistent (§9). Found: edge walls, LOD overlap, shadow rectangles, no mipmaps, no interpolation, synchronous neighbour remesh, lingering turn; edge-vanish not reproduced on Vulkan → B6/B7.
+- **Dec 23** — CrossCraft (Zig, GPLv2) and Aether studied against our port; their ideas became B6–B9 and E1–E8; their images and code are not taken.
+- **Dec 23** — v10: this backlog organised.
+- **Dec 23** — B6.0, B6.1, B6.2 and B6.8 shipped (`0c9d50d7`). **B6.2 repaired the same morning** (Charlie3): from the first half second the ground around the player was gone, and only the 16 m level was drawn there, as grey stone. Two rules contradicted each other: the streamer skipped a coarse chunk whose finer chunks were all loaded, and `isCoarseChunkCoveredByFiner` took the skipped chunk for one still to land; so the coarser chunks above it stayed drawn for good, and B6.2's second pass hid everything finer under them. (Before B6.2 the same contradiction drew levels 1, 4 and 16 on top of each other: the doubled terrain B6.2 set out to cure.) The streamer now asks for every chunk of every ring: `findNextMissingChunk`, moved out of `ClientApp` so that `test-cubyz` reaches it. *Checked:* a new test lands a whole flat world and adds up the levels that draw the ground under the player: 1, and 16 with the old rule put back. Headless, the same scripts on both builds, 0 validation errors: 10 s after the start 98 of 250 loaded chunks may be drawn (59 of 239 before); in 30 pictures of the first 10 s, grass covers 91 to 94 % of the sampled ground (0 % before), with no flash; the ground is in full detail after a 20 s walk. *Not measured:* frame time.
+
+---
+
+## 11. Status & Next Decisions
+
+B1–B5 are shipped. Nothing in §8 starts before Simon's explicit go. Open decisions, to ask one at a time:
+
+1. **Which milestone first?** Proposed: **B6**, starting with B6.1 + B6.2 (the two most visible defects), then B6.3–B6.4.
+2. **B6.5:** on which browser and GPU was the edge vanishing seen, so the web capture reproduces it?
+3. **B8.1:** OK to port ClassiCube's BSD-3 animation curves with attribution?
+4. **Engine backlog:** which of E1–E8 to propose to the leader, and when.

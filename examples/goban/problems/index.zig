@@ -2,6 +2,7 @@
 //! file: run the converter to change it, not an editor. The families are the published problems with
 //! their levels and the later starts the converter accepted; the lists are every kill and every life
 //! problem's file.
+//! lint:off embed-by-path: this list is these files' own table, written beside them by the converter
 /// A start of a family's ladder: the moves of the correct line before it, and which of its two
 /// puzzles the test of interest kept - the book's own kind, and the twin.
 pub const Start = struct {
