@@ -5773,7 +5773,7 @@ pub const GpuFaceArena = struct {
 <p>All three 3D passes (<code>sky_dome</code>, <code>chunk_opaque</code>, <code>block_selection</code>) run inside <code>zimr</code>'s single <code>depth24_plus</code> render pass with zero vertex buffers, using <code>z.WgpuBackend.setPipelineHandle</code> and <code>invalidateBindGroups</code> so 2D immediate-mode HUD/UI composites seamlessly on top without a pass split:</p>
 
 <ul>
-  <li><b><code>chunk_opaque_vs.zig</code> &amp; <code>chunk_opaque_fs.zig</code>:</b> Pulls <code>FaceData</code> from group 0 binding 1 and per-chunk floating-origin-relative <code>(origin, voxel_scale)</code> from group 0 binding 2, unpacks the 6 CCW face bases matching <code>meshing.faceBasis</code>, samples the 20-layer procedural 16&times;16 <code>Sampler2DArray</code> at group 1, and blends biome grass/foliage tints, sun+sky+torch lighting, corner AO, and exponential atmospheric fog matching the sky horizon.</li>
+  <li><b><code>chunk_opaque_vs.zig</code> &amp; <code>chunk_opaque_fs.zig</code>:</b> Pulls <code>FaceData</code> from group 0 binding 1 and per-chunk floating-origin-relative <code>(origin, voxel_scale)</code> from group 0 binding 2, unpacks the 6 CCW face bases matching <code>meshing.faceBasis</code>, samples the 20-layer procedural 16&times;16 <code>Sampler2DArray</code> at group 1, and blends biome grass/foliage tints, sun+sky+torch lighting, corner AO, and the distance fog that all outdoor shaders share.</li>
   <li><b><code>sky_dome_{vs,fs}.zig</code>:</b> Fullscreen zero-VBO triangle at <code>z = 0.9999</code> (<code>DepthMode.always</code>, no depth write) computing per-pixel 3D Z-up view rays for Rayleigh sky gradient, solar disc + warm halo, drifting procedural blocky clouds, and twilight stars.</li>
   <li><b><code>block_selection_{vs,fs}.zig</code>:</b> Zero-VBO 36-vertex inflated cube around the voxel returned by <code>VoxelPhysicsWorld.pickTargetBlock</code>, drawn with <code>DepthMode.less_equal_no_write</code> and alpha blending.</li>
 </ul>
@@ -6039,23 +6039,26 @@ pub const GpuFaceArena = struct {
         normal[0] * shadow_light_dir[0] + normal[1] * shadow_light_dir[1] + normal[2] * shadow_light_dir[2],
     );
 
-    // Evaluate 4-tap PCF directional sun/moon shadow visibility with smooth frustum-edge fade.
+    // 4-tap PCF sun/moon shadow visibility. The shadow map covers a box around the eye, and a shadow that stopped at
+    // the box's sides would end in straight lines on the ground. So it stays in a rounded body that touches the six
+    // sides, and fades out over the last 15 %. Along the light the body is blunt, by the fourth power of the depth,
+    // so that the shadows far below someone who flies stay whole.
     var sun_vis: f32 = 1.0;
-    if (io_in.u.sun_shadow_params[0] &gt; 0.5) {
-        const edge_u: f32 = @abs(su - 0.5);
-        const edge_v: f32 = @abs(sv - 0.5);
-        const edge_max: f32 = @max(edge_u, edge_v);
-        if (edge_max &lt; 0.495 and sz &gt; 0.0 and sz &lt; 0.998) {
-            const bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
-            const cur_z: f32 = sz - bias;
-            const p0: f32 = if (cur_z &gt; sd00) 0.0 else 1.0;
-            const p1: f32 = if (cur_z &gt; sd10) 0.0 else 1.0;
-            const p2: f32 = if (cur_z &gt; sd01) 0.0 else 1.0;
-            const p3: f32 = if (cur_z &gt; sd11) 0.0 else 1.0;
-            const pcf: f32 = (p0 + p1 + p2 + p3) * 0.25;
-            const edge_fade: f32 = clamp01((0.495 - edge_max) / 0.065);
-            sun_vis = lerp(1.0, pcf, edge_fade);
-        }
+    const depth_from_middle: f32 = sz * 2.0 - 1.0;
+    const depth_squared: f32 = depth_from_middle * depth_from_middle;
+    const box_radius: f32 = sqrt(
+        sun_clip[0] * sun_clip[0] + sun_clip[1] * sun_clip[1] + depth_squared * depth_squared,
+    );
+    if (io_in.u.sun_shadow_params[0] &gt; 0.5 and box_radius &lt; 1.0) {
+        const bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
+        const cur_z: f32 = sz - bias;
+        const p0: f32 = if (cur_z &gt; sd00) 0.0 else 1.0;
+        const p1: f32 = if (cur_z &gt; sd10) 0.0 else 1.0;
+        const p2: f32 = if (cur_z &gt; sd01) 0.0 else 1.0;
+        const p3: f32 = if (cur_z &gt; sd11) 0.0 else 1.0;
+        const pcf: f32 = (p0 + p1 + p2 + p3) * 0.25;
+        const shadow_strength: f32 = clamp01((1.0 - box_radius) / 0.15);
+        sun_vis = lerp(1.0, pcf, shadow_strength);
     }
 
     // Classic readable voxel face contrast so edges pop even in shadow.
@@ -6156,22 +6159,50 @@ pub const GpuFaceArena = struct {
     var color_g: f32 = albedo[1] * lit_g;
     var color_b: f32 = albedo[2] * lit_b;
 
-    // Smooth exponential distance fog toward the sky dome horizon color.
+    // Distance fog toward the sky dome's horizon color. At `fog_end` it hides everything, as nothing is drawn beyond.
     const dx: f32 = wp_ao[0] - io_in.u.camera_pos[0];
     const dy: f32 = wp_ao[1] - io_in.u.camera_pos[1];
     const dz: f32 = wp_ao[2] - io_in.u.camera_pos[2];
     const dist: f32 = sqrt(dx * dx + dy * dy + dz * dz);
-    const fog_start: f32 = io_in.u.params[0];
-    const fog_end: f32 = @max(io_in.u.params[1], fog_start + 1.0);
-    const fog_t: f32 = clamp01((dist - fog_start) / (fog_end - fog_start));
-    const fog_factor: f32 = 1.0 - exp(-fog_t * fog_t * 2.8);
+    const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
+    const from_eye: Vec3 = vec3(dx * inv_dist, dy * inv_dist, dz * inv_dist);
+    const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
+    const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
 
-    color_r = lerp(color_r, io_in.u.fog_color[0], fog_factor);
-    color_g = lerp(color_g, io_in.u.fog_color[1], fog_factor);
-    color_b = lerp(color_b, io_in.u.fog_color[2], fog_factor);
+    color_r = lerp(color_r, io_in.u.fog_color[0] + glow[0], fog_factor);
+    color_g = lerp(color_g, io_in.u.fog_color[1] + glow[1], fog_factor);
+    color_b = lerp(color_b, io_in.u.fog_color[2] + glow[2], fog_factor);
 
     out.out_color = vec4(@max(color_r, 0.0), @max(color_g, 0.0), @max(color_b, 0.0), 1.0);
     return out;
+}</code></pre>
+</details>
+
+<p>Ground, water, creatures and sky must reach the same color at the same distance, or the last loaded chunks stand out from the sky behind them. So the fog lives in one file, <code>distance_fog.zig</code>, which all five outdoor shaders import. <code>fogAmount</code> hides everything where the view ends, and the view ends inside the loaded ground at every render distance (<code>viewDistanceM</code> in <code>cubyz.zig</code>: 973 m at the usual 8 chunks, 1.9 km at 16). <code>hazeGlow</code> is the light that sun and moon spread in the haze around them: the sky shows it, so the fog has to show it too.</p>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/distance_fog.zig" data-decl="pub fn fogAmount(">
+  <summary><code>distance_fog.fogAmount</code> &mdash; how much the fog hides at a distance</summary>
+  <pre><code class="zig">/// How much the fog hides of what lies `distance_m` from the eye: nothing up to `start_m`, everything from `end_m` on.
+pub fn fogAmount(distance_m: f32, start_m: f32, end_m: f32) f32 {
+    const into_the_fog: f32 = clamp01((distance_m - start_m) / @max(end_m - start_m, 1.0));
+    return into_the_fog * sqrt(sqrt(into_the_fog));
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/distance_fog.zig" data-decl="pub fn hazeGlow(">
+  <summary><code>distance_fog.hazeGlow</code> &mdash; the glow around sun and moon, for the sky and the fog alike</summary>
+  <pre><code class="zig">/// The light that the sun, and the moon opposite it, spread in the haze around them, seen along the unit vector
+/// `direction`. The sky shows it, so the fog has to show it too: without it, the farthest hills stand as dark boxes in
+/// front of the evening's glow. `sun_dir` holds the unit vector toward the sun and, in w, the moon's strength.
+pub fn hazeGlow(direction: Vec3, sun_dir: Vec, sun_strength: f32) Vec3 {
+    const sun_cos: f32 = direction[0] * sun_dir[0] + direction[1] * sun_dir[1] + direction[2] * sun_dir[2];
+    const toward: f32 = @abs(sun_cos);
+    const toward_2: f32 = toward * toward;
+    const toward_4: f32 = toward_2 * toward_2;
+    const toward_10: f32 = toward_4 * toward_4 * toward_2;
+    const sun: f32 = if (sun_cos &gt; 0.0) toward_10 * sun_strength else 0.0;
+    const moon: f32 = if (sun_cos &gt; 0.0) 0.0 else toward_10 * toward_4 * sun_dir[3];
+    return vec3(sun + moon * 0.56, sun * 0.62 + moon * 0.68, sun * 0.28 + moon * 0.96);
 }</code></pre>
 </details>
 
@@ -6985,10 +7016,9 @@ pub fn stepSimulation(
 
     const sky_light: f32 = clamp01(n_sky[3]);
     const day_bright: f32 = io_in.u.params[2];
-    const fog_start: f32 = io_in.u.params[0];
-    const fog_end: f32 = @max(io_in.u.params[1], fog_start + 1.0);
-    const fog_t: f32 = clamp01((dist - fog_start) / (fog_end - fog_start));
-    const fog_factor: f32 = 1.0 - exp(-fog_t * fog_t * 2.8);
+    const from_eye: Vec3 = vec3(-view_dir[0], -view_dir[1], -view_dir[2]);
+    const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
+    const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
 
     // Additive scattered light (`src0`) and Beer-Lambert background transmittance (`src1`).
     var add_r: f32 = 0.0;
@@ -7032,9 +7062,9 @@ pub fn stepSimulation(
     }
 
     // Distance fog pushes `src0` toward fog_color and `src1` toward 0 (opaque horizon haze).
-    add_r = lerp(add_r, io_in.u.fog_color[0], fog_factor);
-    add_g = lerp(add_g, io_in.u.fog_color[1], fog_factor);
-    add_b = lerp(add_b, io_in.u.fog_color[2], fog_factor);
+    add_r = lerp(add_r, io_in.u.fog_color[0] + glow[0], fog_factor);
+    add_g = lerp(add_g, io_in.u.fog_color[1] + glow[1], fog_factor);
+    add_b = lerp(add_b, io_in.u.fog_color[2] + glow[2], fog_factor);
     trans_r = lerp(trans_r, 0.0, fog_factor);
     trans_g = lerp(trans_g, 0.0, fog_factor);
     trans_b = lerp(trans_b, 0.0, fog_factor);
@@ -7113,10 +7143,9 @@ pub fn stepSimulation(
 
     const sky_light: f32 = clamp01(n_sky[3]);
     const day_bright: f32 = io_in.u.params[2];
-    const fog_start: f32 = io_in.u.params[0];
-    const fog_end: f32 = @max(io_in.u.params[1], fog_start + 1.0);
-    const fog_t: f32 = clamp01((dist - fog_start) / (fog_end - fog_start));
-    const fog_factor: f32 = 1.0 - exp(-fog_t * fog_t * 2.8);
+    const from_eye: Vec3 = vec3(-view_dir[0], -view_dir[1], -view_dir[2]);
+    const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
+    const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
 
     var r: f32 = 0.0;
     var g: f32 = 0.0;
@@ -7137,9 +7166,9 @@ pub fn stepSimulation(
         alpha = clamp01(tex_col[3]);
     }
 
-    r = lerp(r, io_in.u.fog_color[0], fog_factor);
-    g = lerp(g, io_in.u.fog_color[1], fog_factor);
-    b = lerp(b, io_in.u.fog_color[2], fog_factor);
+    r = lerp(r, io_in.u.fog_color[0] + glow[0], fog_factor);
+    g = lerp(g, io_in.u.fog_color[1] + glow[1], fog_factor);
+    b = lerp(b, io_in.u.fog_color[2] + glow[2], fog_factor);
     alpha = lerp(alpha, 1.0, fog_factor);
 
     out.out_color = vec4(clamp(r, 0.0, 8.0), clamp(g, 0.0, 8.0), clamp(b, 0.0, 8.0), clamp01(alpha));
@@ -9863,7 +9892,7 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
   <text x="112" y="40" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">5-LOD Wilderness</text>
   <text x="112" y="58" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">16&times;16 greedy 8B quads</text>
   <text x="112" y="74" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">4096 slots, 2.0M arena</text>
-  <text x="112" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">1.2 km natural horizon</text>
+  <text x="112" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">1 km natural horizon</text>
 
   <line x1="204" y1="61" x2="230" y2="61" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#ot-arr)"/>
 
@@ -9912,7 +9941,22 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
 
 <h3 id="outfirst-horizons">9.1 5-LOD Natural Horizons &amp; Greedy 8-Byte Meshing</h3>
 
-<p>Navigation without a map only feels natural when you can actually read mountain ridgelines, valleys, spruce timberlines, and distant campfire smoke plumes a kilometer away. To push view distance past <code>1.2 km</code> while keeping WebGPU memory compact, we kept our exact 8-byte <code>FaceData</code> format and packed greedy run-length spans (up to <code>16 &times; 16</code> blocks per quad) into its unused width/height bits, added a 1-voxel cross-chunk skylight halo so chunk seams never band, and skipped fine-grained BFS at coarse LODs (<code>lod_2</code>..<code>lod_16</code>). A 4,096-slot concentric streaming cache (<code>2.0M</code> face arena) pairs an anti-Z-fighting child coverage mask with <code>1.35&times;</code> hysteresis LRU eviction so coarse mountains hand off seamlessly to detailed forests as you hike toward them.</p>
+<p>Navigation without a map only feels natural when you can actually read mountain ridgelines, valleys, spruce timberlines, and distant campfire smoke plumes a kilometer away. To see about <code>1 km</code> far at the usual render distance, and <code>1.9 km</code> at the longest, while keeping WebGPU memory compact, we kept our exact 8-byte <code>FaceData</code> format and packed greedy run-length spans (up to <code>16 &times; 16</code> blocks per quad) into its unused width/height bits, added a 1-voxel cross-chunk skylight halo so chunk seams never band, and skipped fine-grained BFS at coarse LODs (<code>lod_2</code>..<code>lod_16</code>). A 4,096-slot concentric streaming cache (<code>2.0M</code> face arena) pairs an anti-Z-fighting child coverage mask with <code>1.35&times;</code> hysteresis LRU eviction so coarse mountains hand off seamlessly to detailed forests as you hike toward them.</p>
+
+<p>Where two levels meet, they have to stand at one height. A block of a coarse level is filled as soon as the ground reaches its bottom, so its top stands up to one coarse block above the ground: a sea whose surface lies 1 m up in full detail would lie at 2, 4, 8 and 16 m on the levels around it. Each would be a terrace with an open rim, since a chunk makes no side faces toward a loaded neighbour, and one would look in under it, through the world, into the sky. So the renderer draws every chunk <code>voxel_size - 1</code> meters lower than its blocks are. The sea then has one height out to the horizon, and no coarse hill stands above the ground it was sampled from.</p>
+
+<details class="src-fold" data-src="examples/cubyz/voxel.zig" data-decl="pub fn drawnLowerByM(">
+  <summary><code>ChunkPosition.drawnLowerByM</code> &mdash; how much lower than its blocks a chunk is drawn</summary>
+  <pre><code class="zig">/// How much lower than its blocks this chunk is drawn, in meters: 0 at full detail.
+///
+/// A block of a coarse level is filled as soon as the ground reaches its bottom, so its top stands up to
+/// `voxel_size` above the ground. The sea, whose top is 1 m up at full detail, would stand at 2, 4, 8 and 16 m,
+/// and under the rim of every level one would look through the world into the sky. Drawn this much lower, the sea
+/// has one height at every level, and no ground stands above the ground it was sampled from.
+pub fn drawnLowerByM(self: ChunkPosition) f32 {
+    return _f32(self.voxel_size - 1);
+}</code></pre>
+</details>
 
 <h3 id="outfirst-campfire">9.2 Physics-First Freeform Campfires, 20-Minute Clock &amp; Zero-Bar Vitals</h3>
 
@@ -10052,7 +10096,7 @@ pub const PlayerVitals = struct {
 
 <h3 id="outfirst-lighting">9.3 8-Light GPU Firelight, 64&times;64&times;32 Fire Shadows &amp; Sun/Moon Shadow Map</h3>
 
-<p>A real wilderness campfire has to own the night. Each frame, <code>clusterFireLights</code> groups nearby active <code>FireElement</code>s into up to 8 warm, organically flickering point lights uploaded into a shared firelight uniform buffer bound across every terrain, water, and 3D entity fragment shader. To make tree trunks, boulders, and shelters cast dancing fire shadows without blowing up WebGPU texture budgets, <code>FireOccupancyAtlas</code> packs a <code>64 &times; 64 &times; 32</code> local voxel occupancy volume around the player into a single <code>512 &times; 256 r8_unorm</code> 2D atlas sampled by an unrolled 6-tap shadow march per firelight. Overhead, a <code>1024 &times; 1024 rgba16_float</code> orthographic shadow map &mdash; texel-snapped in light space to eliminate shimmer &mdash; adds 4-tap PCF sun and moonlight shadows beneath a starry Milky Way sky dome.</p>
+<p>A real wilderness campfire has to own the night. Each frame, <code>clusterFireLights</code> groups nearby active <code>FireElement</code>s into up to 8 warm, organically flickering point lights uploaded into a shared firelight uniform buffer bound across every terrain, water, and 3D entity fragment shader. To make tree trunks, boulders, and shelters cast dancing fire shadows without blowing up WebGPU texture budgets, <code>FireOccupancyAtlas</code> packs a <code>64 &times; 64 &times; 32</code> local voxel occupancy volume around the player into a single <code>512 &times; 256 r8_unorm</code> 2D atlas sampled by an unrolled 6-tap shadow march per firelight. Overhead, a <code>1024 &times; 1024 rgba16_float</code> orthographic shadow map &mdash; texel-snapped in light space to eliminate shimmer &mdash; adds 4-tap PCF sun and moonlight shadows beneath a starry Milky Way sky dome. The map reaches 48 m to each side of the eye. Its shadows fade out over the last 15 % of that in a rounded shape, so the map's square never shows on the ground.</p>
 
 <details class="src-fold" data-src="examples/cubyz/renderer.zig" data-decl="pub const FireOccupancyAtlas =">
   <summary><code>FireOccupancyAtlas</code> &mdash; 64&times;64&times;32 local voxel occupancy grid packed into a 512&times;256 r8_unorm atlas for dancing fire shadows</summary>

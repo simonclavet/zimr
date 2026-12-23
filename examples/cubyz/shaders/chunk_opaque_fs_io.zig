@@ -27,13 +27,13 @@ pub const Samplers = struct {
 /// Group 2, binding 0: lighting, sun/moon shadows, 8 clustered dynamic firelights, and fog parameters.
 /// Every field is `Vec` (16 B) or `Mat` (64 B) so Vulkan & WebGPU std140 layout matches Zig byte-for-byte.
 pub const Ubo = struct {
-    /// xyz = unit vector toward sun, w = unused.
+    /// xyz = unit vector toward sun, w = strength of the moon's glow in the fog.
     sun_dir: Vec,
     /// rgb = sunlight tint, w = unused.
     sun_color: Vec,
     /// rgb = indirect hemisphere sky ambient, w = unused.
     sky_ambient: Vec,
-    /// rgb = atmospheric horizon fog color, w = unused.
+    /// rgb = atmospheric horizon fog color, w = strength of the sun's glow in it.
     fog_color: Vec,
     /// xyz = floating-origin-relative camera position, w = unused.
     camera_pos: Vec,

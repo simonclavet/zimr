@@ -89,7 +89,9 @@ pub fn shaderMain(io_in: Io) Out {
     const world_pos: Vec3 = vec3(world_x, world_y, world_z);
 
     const clip_pos: Vec = mulMatPoint(io_in.u.light_vp, world_pos);
-    out.position = clip_pos;
+    // What stands between the light and the map's box casts into the box too: it is drawn flat on the box's near side
+    // instead of being cut off there. Its written depth stays the true one, in front of everything in the box.
+    out.position = vec4(clip_pos[0], clip_pos[1], @max(clip_pos[2], 0.0), clip_pos[3]);
     out.light_depth = vec4(clip_pos[2], 0.0, 0.0, 0.0);
     return out;
 }

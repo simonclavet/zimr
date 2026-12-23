@@ -15,6 +15,7 @@ const sqrt = zm.sqrt;
 const vec2 = zm.vec2;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
+const distance_fog = @import("distance_fog.zig");
 const shader_io = @import("sky_dome_fs_io.zig");
 const shader_externs = @import("sky_dome_fs_externs");
 
@@ -59,36 +60,44 @@ pub fn shaderMain(io_in: Io) Out {
     var col_g: f32 = io_in.u.horizon_color[1];
     var col_b: f32 = io_in.u.horizon_color[2];
 
+    // How much of what is seen here is the sky, or the fog that ends in it, and not ground: 1 above the horizon.
+    var haze: f32 = 1.0;
+    // How much of the glow of sun and moon it takes: the fog under water has none.
+    var glow_share: f32 = 1.0;
     if (elev >= 0.0) {
         const up_t: f32 = pow(clamp01(elev), 0.55);
         col_r = lerp(io_in.u.horizon_color[0], io_in.u.zenith_color[0], up_t);
         col_g = lerp(io_in.u.horizon_color[1], io_in.u.zenith_color[1], up_t);
         col_b = lerp(io_in.u.horizon_color[2], io_in.u.zenith_color[2], up_t);
     } else {
-        const down_t: f32 = clamp01(-elev * 2.5);
+        // Below the horizon the sky stands for ground that is not loaded, such as the bed of the far sea. It lies at
+        // sea level and in the same fog as the rest: where the view ends, the loaded ground ends in this very color.
+        const ground_distance_m: f32 = io_in.u.fog_range[2] / @max(-elev, 1.0e-4);
+        haze = distance_fog.fogAmount(ground_distance_m, io_in.u.fog_range[0], io_in.u.fog_range[1]);
+        glow_share = 1.0 - io_in.u.fog_range[3];
+        const down_t: f32 = clamp01(-elev * 2.5) * (1.0 - haze);
         col_r = lerp(io_in.u.horizon_color[0], io_in.u.ground_color[0], down_t);
         col_g = lerp(io_in.u.horizon_color[1], io_in.u.ground_color[1], down_t);
         col_b = lerp(io_in.u.horizon_color[2], io_in.u.ground_color[2], down_t);
     }
 
-    // Glowing HDR solar disc + warm Rayleigh scatter halo near sun.
+    // Glowing HDR solar disc, and the light that sun and moon spread in the haze around them.
     const sun_cos: f32 = clamp01(dir[0] * sun_dir[0] + dir[1] * sun_dir[1] + dir[2] * sun_dir[2]);
-    const halo: f32 = pow(sun_cos, 10.0) * (0.28 + 0.45 * sunset_amt);
-    const disc: f32 = pow(sun_cos, 420.0) * 2.4;
-    col_r += halo * 1.00 + disc * 1.00;
-    col_g += halo * 0.62 + disc * 0.94;
-    col_b += halo * 0.28 + disc * 0.72;
+    const halo: Vec3 = distance_fog.hazeGlow(dir, io_in.u.sun_dir, io_in.u.params[3]);
+    const disc: f32 = pow(sun_cos, 420.0) * 2.4 * haze;
+    col_r += halo[0] * glow_share + disc * 1.00;
+    col_g += halo[1] * glow_share + disc * 0.94;
+    col_b += halo[2] * glow_share + disc * 0.72;
 
-    // Luminous silver alpine moon + cool lunar atmospheric halo opposite the sun at night!
-    if (night_amt > 0.02 and elev > -0.02) {
+    // Luminous silver alpine moon opposite the sun at night!
+    if (night_amt > 0.02) {
         const moon_cos: f32 = clamp01(dir[0] * moon_dir[0] + dir[1] * moon_dir[1] + dir[2] * moon_dir[2]);
-        const moon_halo: f32 = pow(moon_cos, 14.0) * 0.26 * night_amt;
-        const moon_disc: f32 = clamp01((moon_cos - 0.9982) * 1800.0) * night_amt;
+        const moon_disc: f32 = clamp01((moon_cos - 0.9982) * 1800.0) * night_amt * haze;
         const crater_n: f32 = valueNoise2D(vec2(dir[0] * 48.0, dir[1] * 48.0 + dir[2] * 32.0));
         const moon_surf: f32 = 0.84 + 0.16 * crater_n;
-        col_r += moon_halo * 0.56 + moon_disc * 1.48 * moon_surf;
-        col_g += moon_halo * 0.68 + moon_disc * 1.56 * moon_surf;
-        col_b += moon_halo * 0.96 + moon_disc * 1.72 * moon_surf;
+        col_r += moon_disc * 1.48 * moon_surf;
+        col_g += moon_disc * 1.56 * moon_surf;
+        col_b += moon_disc * 1.72 * moon_surf;
 
         // Alpine Milky Way galactic band arching obliquely overhead with dark cosmic dust lanes!
         if (elev > 0.04) {

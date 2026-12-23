@@ -6,7 +6,7 @@
 //!   - 8-light clustered flickering campfire/match dynamic lighting with grazing bark wrap,
 //!   - 64x64x32 local voxel occupancy atlas (`512x256 r8_unorm`) with 6 unrolled top-level uniform
 //!     shadow taps so pine trunks, boulders, and cliffs cast real dancing fire shadows,
-//!   - 4-corner smooth voxel AO, sky/torch RGB light, and smooth exponential distance fog.
+//!   - 4-corner smooth voxel AO, sky/torch RGB light, and distance fog, complete where the view ends.
 
 const zm = @import("zm");
 const Vec = zm.Vec;
@@ -14,7 +14,6 @@ const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
-const exp = zm.exp;
 const floor = zm.floor;
 const lerp = zm.lerp;
 const mulMatPoint = zm.mulMatPoint;
@@ -22,6 +21,7 @@ const sqrt = zm.sqrt;
 const vec2 = zm.vec2;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
+const distance_fog = @import("distance_fog.zig");
 const shader_io = @import("chunk_opaque_fs_io.zig");
 const shader_externs = @import("chunk_opaque_fs_externs");
 
@@ -162,23 +162,26 @@ pub fn shaderMain(io_in: Io) Out {
         normal[0] * shadow_light_dir[0] + normal[1] * shadow_light_dir[1] + normal[2] * shadow_light_dir[2],
     );
 
-    // Evaluate 4-tap PCF directional sun/moon shadow visibility with smooth frustum-edge fade.
+    // 4-tap PCF sun/moon shadow visibility. The shadow map covers a box around the eye, and a shadow that stopped at
+    // the box's sides would end in straight lines on the ground. So it stays in a rounded body that touches the six
+    // sides, and fades out over the last 15 %. Along the light the body is blunt, by the fourth power of the depth,
+    // so that the shadows far below someone who flies stay whole.
     var sun_vis: f32 = 1.0;
-    if (io_in.u.sun_shadow_params[0] > 0.5) {
-        const edge_u: f32 = @abs(su - 0.5);
-        const edge_v: f32 = @abs(sv - 0.5);
-        const edge_max: f32 = @max(edge_u, edge_v);
-        if (edge_max < 0.495 and sz > 0.0 and sz < 0.998) {
-            const bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
-            const cur_z: f32 = sz - bias;
-            const p0: f32 = if (cur_z > sd00) 0.0 else 1.0;
-            const p1: f32 = if (cur_z > sd10) 0.0 else 1.0;
-            const p2: f32 = if (cur_z > sd01) 0.0 else 1.0;
-            const p3: f32 = if (cur_z > sd11) 0.0 else 1.0;
-            const pcf: f32 = (p0 + p1 + p2 + p3) * 0.25;
-            const edge_fade: f32 = clamp01((0.495 - edge_max) / 0.065);
-            sun_vis = lerp(1.0, pcf, edge_fade);
-        }
+    const depth_from_middle: f32 = sz * 2.0 - 1.0;
+    const depth_squared: f32 = depth_from_middle * depth_from_middle;
+    const box_radius: f32 = sqrt(
+        sun_clip[0] * sun_clip[0] + sun_clip[1] * sun_clip[1] + depth_squared * depth_squared,
+    );
+    if (io_in.u.sun_shadow_params[0] > 0.5 and box_radius < 1.0) {
+        const bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
+        const cur_z: f32 = sz - bias;
+        const p0: f32 = if (cur_z > sd00) 0.0 else 1.0;
+        const p1: f32 = if (cur_z > sd10) 0.0 else 1.0;
+        const p2: f32 = if (cur_z > sd01) 0.0 else 1.0;
+        const p3: f32 = if (cur_z > sd11) 0.0 else 1.0;
+        const pcf: f32 = (p0 + p1 + p2 + p3) * 0.25;
+        const shadow_strength: f32 = clamp01((1.0 - box_radius) / 0.15);
+        sun_vis = lerp(1.0, pcf, shadow_strength);
     }
 
     // Classic readable voxel face contrast so edges pop even in shadow.
@@ -279,19 +282,19 @@ pub fn shaderMain(io_in: Io) Out {
     var color_g: f32 = albedo[1] * lit_g;
     var color_b: f32 = albedo[2] * lit_b;
 
-    // Smooth exponential distance fog toward the sky dome horizon color.
+    // Distance fog toward the sky dome's horizon color. At `fog_end` it hides everything, as nothing is drawn beyond.
     const dx: f32 = wp_ao[0] - io_in.u.camera_pos[0];
     const dy: f32 = wp_ao[1] - io_in.u.camera_pos[1];
     const dz: f32 = wp_ao[2] - io_in.u.camera_pos[2];
     const dist: f32 = sqrt(dx * dx + dy * dy + dz * dz);
-    const fog_start: f32 = io_in.u.params[0];
-    const fog_end: f32 = @max(io_in.u.params[1], fog_start + 1.0);
-    const fog_t: f32 = clamp01((dist - fog_start) / (fog_end - fog_start));
-    const fog_factor: f32 = 1.0 - exp(-fog_t * fog_t * 2.8);
+    const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
+    const from_eye: Vec3 = vec3(dx * inv_dist, dy * inv_dist, dz * inv_dist);
+    const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
+    const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
 
-    color_r = lerp(color_r, io_in.u.fog_color[0], fog_factor);
-    color_g = lerp(color_g, io_in.u.fog_color[1], fog_factor);
-    color_b = lerp(color_b, io_in.u.fog_color[2], fog_factor);
+    color_r = lerp(color_r, io_in.u.fog_color[0] + glow[0], fog_factor);
+    color_g = lerp(color_g, io_in.u.fog_color[1] + glow[1], fog_factor);
+    color_b = lerp(color_b, io_in.u.fog_color[2] + glow[2], fog_factor);
 
     out.out_color = vec4(@max(color_r, 0.0), @max(color_g, 0.0), @max(color_b, 0.0), 1.0);
     return out;

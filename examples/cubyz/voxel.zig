@@ -1121,6 +1121,16 @@ pub const ChunkPosition = struct {
         return self.voxel_size * chunk_size;
     }
 
+    /// How much lower than its blocks this chunk is drawn, in meters: 0 at full detail.
+    ///
+    /// A block of a coarse level is filled as soon as the ground reaches its bottom, so its top stands up to
+    /// `voxel_size` above the ground. The sea, whose top is 1 m up at full detail, would stand at 2, 4, 8 and 16 m,
+    /// and under the rim of every level one would look through the world into the sky. Drawn this much lower, the sea
+    /// has one height at every level, and no ground stands above the ground it was sampled from.
+    pub fn drawnLowerByM(self: ChunkPosition) f32 {
+        return _f32(self.voxel_size - 1);
+    }
+
     /// Fast 64-bit integer hash used by `HashContext` on every chunk map lookup.
     /// Uses a direct SplitMix64 integer mix instead of hashing bytes on the stack so physics and
     /// meshing chunk probes stay cheap.

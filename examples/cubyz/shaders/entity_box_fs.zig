@@ -9,12 +9,12 @@ const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
-const exp = zm.exp;
 const lerp = zm.lerp;
 const sqrt = zm.sqrt;
 const vec2 = zm.vec2;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
+const distance_fog = @import("distance_fog.zig");
 const shader_io = @import("entity_box_fs_io.zig");
 const shader_externs = @import("entity_box_fs_externs");
 
@@ -87,15 +87,15 @@ pub fn shaderMain(io_in: Io) Out {
         const dy: f32 = wp[1] - io_in.u.camera_pos[1];
         const dz: f32 = wp[2] - io_in.u.camera_pos[2];
         const dist: f32 = sqrt(dx * dx + dy * dy + dz * dz);
-        const fog_start: f32 = io_in.u.params[0];
-        const fog_end: f32 = @max(io_in.u.params[1], fog_start + 1.0);
-        const fog_t: f32 = clamp01((dist - fog_start) / (fog_end - fog_start));
-        const fog_factor: f32 = 1.0 - exp(-fog_t * fog_t * 2.8);
+        const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
+        const from_eye: Vec3 = vec3(dx * inv_dist, dy * inv_dist, dz * inv_dist);
+        const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
+        const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
         // Keep bright HDR flames cutting gently through light mist while still receding at long range.
         const emissive_fog: f32 = fog_factor * (1.0 / (1.0 + emissive * 0.25));
-        col_r = lerp(col_r, io_in.u.fog_color[0], emissive_fog);
-        col_g = lerp(col_g, io_in.u.fog_color[1], emissive_fog);
-        col_b = lerp(col_b, io_in.u.fog_color[2], emissive_fog);
+        col_r = lerp(col_r, io_in.u.fog_color[0] + glow[0], emissive_fog);
+        col_g = lerp(col_g, io_in.u.fog_color[1] + glow[1], emissive_fog);
+        col_b = lerp(col_b, io_in.u.fog_color[2] + glow[2], emissive_fog);
     }
 
     out.out_color = vec4(clamp(col_r, 0.0, 12.0), clamp(col_g, 0.0, 12.0), clamp(col_b, 0.0, 12.0), 1.0);
