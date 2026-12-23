@@ -39,11 +39,12 @@
 //!                   no-qualified-std,
 //!                   import-at-top, import-at-root, file-as-struct, line-length, ascii-test-names,
 //!                   named-struct-init, screaming-const, canonical-alias,
-//!                   redundant-import, duplicate-case, unused-global
+//!                   redundant-import, duplicate-case, unused-global,
+//!                   prefer-decl-literal, constructor-in-view
 //!     math -> zm  : no-qualified-zm, reserved-math-names, std-math, clamp-pattern,
 //!                   prefer-vec, array-mult, int-from-float, float-from-int,
 //!                   as-round, redundant-cast, std-debug-assert, custom-degrad,
-//!                   turn-in-radian-call, prefer-splat
+//!                   turn-in-radian-call, prefer-splat, as-cast, renamed-zm
 //!     errors      : catch-suppression, no-catch-return, useless-error-return,
 //!                   prefer-assert-unreachable
 //!     bugs        : returned-stack-reference, whole-init-first, state-uninit,
@@ -52,6 +53,8 @@
 //!     shaders     : shader-inline-fn, shader-missing-entry, shader-no-atan,
 //!                   shader-safe, sampler-in-branch, sampler-in-helper
 //!     gpu safety  : raw-pass-state-bind
+//!     platform    : arch-check, browser-call, own-clock, process-exit
+//!     assets      : embed-by-path
 //!     meta        : parse-error (file didn't parse -> AST rules skipped for it),
 //!                   unknown-lint-tag (a `lint:off` naming no rule),
 //!                   zig-fmt (the file is not laid out as `zig fmt` lays it out)
@@ -1887,6 +1890,27 @@ const rule_notes = [_]RuleNote{
         \\
         \\Fix: return an error or an outcome. The entry point's own exit opts out with
         \\`// lint:off process-exit: <why>`.
+        ,
+    },
+    .{
+        .tag = "embed-by-path",
+        .title = "embed-by-path - a data file is read through the asset table, not embedded by its path",
+        .body =
+        \\Every file a program or a test reads is a row of the asset table
+        \\(assets/assets.zon): one name, one place that says where the file is and what
+        \\it is made from. `@embedFile` of a path reaches only the files inside the
+        \\program's own folder, so a file that two programs read was copied into both:
+        \\on Dec 21 the tree held 11 such sets, 7.7 MB of copies.
+        \\
+        \\Fix: a row for the file in assets/assets.zon (`.files`, for a file read as it
+        \\is), the row's name in the program's `.assets` in build.zig - a test reads any
+        \\row without that - and in the code `@import("assets").<row>.bytes()`.
+        \\
+        \\What is judged is the name: a folder in it, or an extension. A name the build
+        \\gives a module has neither (`cube_fs_wgsl`), and source text - `.zig`, `.wgsl`,
+        \\`.html` - is the program, not something it reads. An exception opts out with
+        \\`// lint:off embed-by-path: <why>`; a generated list of files, whole, with
+        \\`//! lint:off embed-by-path: <why>`.
         ,
     },
 };
@@ -4404,11 +4428,58 @@ fn checkProcessExit(
     );
 }
 
-/// `debug-print` - bans `std.debug.print` in engine code (`src/`).
-///
-/// std.debug.print bypasses `std_options` and writes to the raw stderr
-/// writer, whose wasm path traps under ReleaseSmall - a SILENT freeze in
-/// a release standalone (a real bug: a UI font-misconfig diagnostic took
+/// Whether `name`, a string in an `@embedFile`, names a data file by its path: a folder in it, or an extension. A name
+/// the build gives has neither (`cube_fs_wgsl`), and source text is the program, not something it reads.
+fn namesDataFile(name: []const u8) bool {
+    const source_extensions = [_][]const u8{ ".zig", ".wgsl", ".html" };
+    for (source_extensions) |extension| {
+        if (endsWith(u8, name, extension)) {
+            return false;
+        }
+    }
+    return indexOfScalar(u8, name, '/') != null or indexOfScalar(u8, name, '.') != null;
+}
+
+/// `embed-by-path` - a data file embedded by its path, around the asset table. Every string of the call is judged, so
+/// that a path put together (`"clips/" ++ name`) is seen too; a call is reported once.
+fn checkEmbedByPath(
+    ctx: Ctx,
+    node: Index,
+    tag: Ast.Node.Tag,
+) !void {
+    const is_builtin_call: bool = tag == .builtin_call_two or tag == .builtin_call_two_comma or
+        tag == .builtin_call or tag == .builtin_call_comma;
+    if (!is_builtin_call) {
+        return;
+    }
+    const ast: *const Ast = ctx.ast;
+    const builtin_token: u32 = ast.nodeMainToken(node);
+    if (!eql(u8, ast.tokenSlice(builtin_token), "@embedFile")) {
+        return;
+    }
+    const closing_token: u32 = ast.lastToken(node);
+    var token: u32 = builtin_token + 1;
+    while (token < closing_token) : (token += 1) {
+        if (ast.tokenTag(token) != .string_literal) {
+            continue;
+        }
+        const quoted: []const u8 = ast.tokenSlice(token);
+        if (!namesDataFile(quoted[1 .. quoted.len - 1])) {
+            continue;
+        }
+        try ctx.emitAt(
+            token,
+            "embed-by-path",
+            0,
+            "{s} is embedded by its path, around the asset table: give the file a row in assets/assets.zon, " ++
+                "name the row in the program's .assets (build.zig), and read `@import(\"assets\").<row>.bytes()`; " ++
+                "an exception opts out with `// lint:off embed-by-path: <why>`",
+            .{quoted},
+        );
+        return;
+    }
+}
+
 /// `no-std-timer` - flags `std.time.Timer` (and it fires only on that exact
 /// field-access path). This pinned std (0.17-dev) has no `std.time.Timer`
 /// (nor `nanoTimestamp`/`milliTimestamp`), so reaching for it fails to compile
@@ -4461,6 +4532,11 @@ fn checkStdTimer(
     );
 }
 
+/// `debug-print` - bans `std.debug.print` in engine code (`src/`).
+///
+/// std.debug.print bypasses `std_options` and writes to the raw stderr
+/// writer, whose wasm path traps under ReleaseSmall - a SILENT freeze in
+/// a release standalone (a real bug: a UI font-misconfig diagnostic took
 /// down `wgpu-ui-demo` this way).  The one sanctioned sink is `std.log.*`,
 /// which funnels through `std_options.logFn` -> `web.zig`'s `dom.log` ->
 /// `js_log` on wasm (and stderr on host).  Scoped to `src/` because the
@@ -5939,13 +6015,13 @@ fn walkNode(
     if (pos == .statement) {
         try checkBranchBraces(ctx, node, tag);
     }
-    try checkStdMath(ctx, node, tag);
     try checkTurnInRadianCall(ctx, node, tag);
     try checkDebugPrint(ctx, node, tag);
     try checkArchCheck(ctx, node, tag);
     try checkBrowserCall(ctx, node, tag);
     try checkOwnClock(ctx, node, tag);
     try checkProcessExit(ctx, node, tag);
+    try checkEmbedByPath(ctx, node, tag);
     try checkStdTimer(ctx, node, tag);
     try checkNoQualifiedZm(ctx, node, tag);
     try checkNoQualifiedStd(ctx, node, tag);
@@ -7737,7 +7813,7 @@ fn coverageContext(ast: *const Ast, node: Index) []const u8 {
 /// complete as rules, the walker and the language move.
 fn runCoverage(io: Io, gpa: Allocator, files: []const []const u8) !u8 {
     var out_buffer: [4096]u8 = undefined;
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buffer);
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buffer);
     const out: *Io.Writer = &out_writer.interface;
     // Outermost unwalked nodes, and the files holding any - the summary, and the exit code.
     var root_count: usize = 0;
@@ -8069,22 +8145,16 @@ fn runChecks(ctx: Ctx) !void {
 
     // -- *** std-math IS SWEPT OVER EVERY NODE, NOT WALKED --
     //
-    // `childNodes` enumerates tags and returns NO children for anything unlisted, and `walkNode`
-    // visits only some children of the tags it does handle - `if`/`while` bodies but never their
-    // CONDITIONS, for instance. Every gap is a place a rule silently does not apply, and they
-    // were found one at a time by grepping for violations the linter reported zero of:
-    // `.assign` right-hand sides, `.while_cont` bodies, positional `.{ a, b, c }` initialisers,
-    // `if (std.math.isNan(x))` conditions. Each fix revealed the next.
+    // `childNodes` enumerates tags and returns NO children for anything unlisted, so a syntax shape
+    // the walk does not know is a place where a rule silently does not apply. Such gaps were found
+    // one at a time, by grepping for violations the linter reported zero of: `.assign` right-hand
+    // sides, `.while_cont` bodies, positional `.{ a, b, c }` initialisers, `if (std.math.isNan(x))`
+    // conditions. `--coverage` finds them all at once since Oct 11 - in the gate, not in every lint.
     //
-    // `std-math` is the rule that cannot afford any of them: it has no `lint:off`, and what it
-    // guards is that zimr's math compiles for SPIR-V at all. So it does not participate in the
-    // walk. It runs over EVERY node index in the file, which is complete by construction and
-    // cannot develop a new blind spot when an unfamiliar syntax shape appears.
-    //
-    // The other rules stay on the walk because they need `pos` (statement vs expression) or
-    // `fn_depth`, which a flat sweep does not have. Widening them is worth doing and is a
-    // separate job: each newly-reached node is a violation that has to be either fixed or
-    // baselined, and doing it rule-by-rule keeps that reviewable.
+    // `std-math` is the rule that cannot afford one in between: it has no `// lint:off`, and what it
+    // guards is that zimr's math compiles for SPIR-V at all. So it runs over EVERY node index in the
+    // file, which is complete by construction - and not on the walk as well, where it printed each
+    // finding a second time until Dec 22.
     {
         var node_index: u32 = 0;
         while (node_index < ctx.ast.nodes.len) : (node_index += 1) {
@@ -9829,7 +9899,7 @@ fn runReorderDecls(
     dry_run: bool,
 ) !u8 {
     var out_buf: [4096]u8 = undefined;
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buf);
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buf);
     const out: *Io.Writer = &out_writer.interface;
     var any_refused: bool = false;
     for (files) |path| {
@@ -10130,7 +10200,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     if (args.list_rules) {
         var list_buf: [1024]u8 = undefined;
-        var list_writer: Io.File.Writer = Io.File.stdout().writer(io, &list_buf);
+        var list_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &list_buf);
         for (rule_notes) |note| {
             const marker: []const u8 = if (note.work_in_progress) "  (work in progress)" else "";
             try list_writer.interface.print("{s}{s}\n", .{ note.tag, marker });
@@ -10240,12 +10310,10 @@ pub fn main(init: std.process.Init) !u8 {
     defer baseline_buf.deinit();
     const baseline_out: *Io.Writer = &baseline_buf.writer;
     var out_buf: [4096]u8 = undefined;
-    // Violations + fix notes go to STDERR, not out: when lint runs as a
-    // build GATE (a dependency of a compile), Zig's Run step surfaces a failed
-    // child's stderr but swallows its out - so out-only reports vanished
-    // from build logs, leaving just "run exe zimrlint failure". stderr makes
-    // the actual `[rule]` line visible (and nothing consumes lint's out).
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buf);
+    // Findings go to standard output, which the build passes straight through. STREAMING: they join a log where it
+    // stands. A positional writer starts at the file's first byte, and in a log shared with other programs
+    // (`zig build lint > log`) the linter wrote over the lines before its own.
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buf);
     const out: *Io.Writer = &out_writer.interface;
 
     // First-hit tag tracker - drives the detailed rule-note printing
@@ -10467,7 +10535,7 @@ pub fn main(init: std.process.Init) !u8 {
     // -- import-cycle: the one cross-file rule. It runs over EVERY input, after the per-file
     // reports, because the loop above skips stamped-clean files and a cycle is usually two clean
     // files. Not ratcheted: the baseline is per (file, rule), and a cycle belongs to no one file.
-    {
+    if (args.enabled[ruleIndex("import-cycle").?]) {
         var cycle_issues: ArrayList(Issue) = .empty;
         defer {
             for (cycle_issues.items) |is| {
@@ -12166,9 +12234,84 @@ test "own-clock: a system clock outside the platform layer fires; inside it, it 
     try expectClean("fn f(platform: anytype) u64 {\n    return platform.current.now();\n}\n", "own-clock");
 }
 
+test "std-math reports a use once, wherever it stands" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const source: []const u8 = "const half_turn: f32 = std.math.pi;\n" ++
+        "fn isBad(x: f32) bool {\n    if (std.math.isNan(x)) {\n        return true;\n    }\n    return false;\n}\n";
+    const issues: []Issue = try issuesTagged(arena.allocator(), source, "std-math");
+    try expect(issues.len == 2);
+    try expect(issues[0].line == 1 and issues[1].line == 3);
+}
+
 test "process-exit: std.process.exit fires; returning an error does not" {
     try expectFires("fn f() void {\n    @import(\"std\").process.exit(1);\n}\n", "process-exit");
     try expectClean("fn f() !void {\n    return error.Failed;\n}\n", "process-exit");
+}
+
+test "embed-by-path: a data file's path fires, wherever the call stands" {
+    try expectFires("const walk = @embedFile(\"clips/walk.bin\");\n", "embed-by-path");
+    try expectFires("const beep = @embedFile(\"beep.ogg\");\n", "embed-by-path");
+    try expectFires("const licence = @embedFile(\"../LICENSE\");\n", "embed-by-path");
+    try expectFires("const sine = @embedFile(\"tests/fixtures/sound/sine.wav\");\n", "embed-by-path");
+    // A path put together from a name: its folder tells, or its extension.
+    try expectFires(
+        "fn clip(comptime name: []const u8) []const u8 {\n    return @embedFile(\"clips/\" ++ name);\n}\n",
+        "embed-by-path",
+    );
+    try expectFires(
+        "fn clip(comptime name: []const u8) []const u8 {\n    return @embedFile(name ++ \".bin\");\n}\n",
+        "embed-by-path",
+    );
+    // In a condition, in the tuple a loop runs over, and in a list of structs.
+    try expectFires(
+        "fn isLong() bool {\n    if (@embedFile(\"clips/walk.bin\").len > 9) {\n        return true;\n    }\n" ++
+            "    return false;\n}\n",
+        "embed-by-path",
+    );
+    try expectFires(
+        "fn total() usize {\n    var sum: usize = 0;\n    inline for (.{@embedFile(\"clips/walk.bin\")}) |clip| {\n" ++
+            "        sum += clip.len;\n    }\n    return sum;\n}\n",
+        "embed-by-path",
+    );
+    try expectFires(
+        "const clips = [_]Clip{\n    .{ .name = \"walk\", .bytes = @embedFile(\"walk.bin\") },\n};\n",
+        "embed-by-path",
+    );
+}
+
+test "embed-by-path: a name the build gives, source text, and a call only written about do not fire" {
+    try expectClean("const shader = @embedFile(\"cube_fs_wgsl\");\n", "embed-by-path");
+    try expectClean(
+        "fn kernel(comptime name: []const u8) []const u8 {\n    return @embedFile(name ++ \"_wgsl\");\n}\n",
+        "embed-by-path",
+    );
+    try expectClean("const shader = @embedFile(\"cube_fs.wgsl\");\n", "embed-by-path");
+    try expectClean("const own_source = @embedFile(\"lint_fixture.zig\");\n", "embed-by-path");
+    try expectClean("const page = @embedFile(\"pages/index.html\");\n", "embed-by-path");
+    try expectClean("const graph = @import(\"tables/graph.zon\");\n", "embed-by-path");
+    try expectClean(
+        "// @embedFile(\"clips/walk.bin\")\nconst line = \"@embedFile(\\\"clips/walk.bin\\\")\";\n",
+        "embed-by-path",
+    );
+}
+
+test "embed-by-path: an explained exception, for a line or for a file, does not fire" {
+    const embed: []const u8 = "const walk = @embedFile(\"clips/walk.bin\");\n";
+    try expectClean("// lint:off embed-by-path: this program's own file\n" ++ embed, "embed-by-path");
+    try expectClean("//! lint:off embed-by-path: a generated list of files\n" ++ embed, "embed-by-path");
+}
+
+test "embed-by-path reports a call once, at the string that names the file" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const source: []const u8 = "const first = @embedFile(\"clips/walk.bin\");\n" ++
+        "const second = @embedFile(\"clips/\" ++ \"run.bin\");\n";
+    const issues: []Issue = try issuesTagged(arena.allocator(), source, "embed-by-path");
+    try expect(issues.len == 2);
+    try expect(issues[0].line == 1 and issues[0].col == 26);
+    try expect(indexOf(u8, issues[0].message, "\"clips/walk.bin\"") != null);
+    try expect(issues[1].line == 2 and issues[1].col == 27);
 }
 
 test "screaming-const: a SCREAMING value fires at file scope, in a namespace and in a function; a type alias does not" {

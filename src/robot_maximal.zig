@@ -650,6 +650,9 @@ const codecs = @import("codecs.zig");
 const mjcf = @import("mjcf.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
 const robot_physics = @import("robot_physics.zig");
+/// The robot the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no
+/// `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const expect = std.testing.expect;
 
 const test_timestep: f32 = 1.0 / 500.0;
@@ -672,7 +675,7 @@ const Humanoid = struct {
     /// honest way to pin a root. Snapping a floating root back after each step leaves the body
     /// free-falling within the step, and a free-falling body's joints carry no gravity load.
     fn loadWith(gpa: Allocator, h: *Humanoid, fixed_base: bool, timestep: f32) !void {
-        const embedded: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+        const embedded: []const u8 = assets.humanoid_xml.bytes();
         h.source = &.{};
         if (fixed_base) {
             const free_joint: []const u8 = "<freejoint name=\"root\"/>";

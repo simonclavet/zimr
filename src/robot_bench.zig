@@ -35,10 +35,12 @@ const rphys = @import("robot_physics.zig");
 const profiler = @import("profiler");
 const eql = std.mem.eql;
 
-const go1_xml = @embedFile("tests/fixtures/robot/go1/go1.xml");
-const humanoid_flex_xml = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
-const humanoid_flex2_xml = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
-const humanoid_ball_xml = @embedFile("tests/fixtures/robot/humanoid_ball.xml");
+/// The robots the cases step, as MJCF: the bench's rows of the asset table (`robot_bench` in build.zig).
+const assets = @import("assets");
+const go1_xml: []const u8 = assets.go1_xml.bytes();
+const humanoid_flex_xml: []const u8 = assets.humanoid_flex_xml.bytes();
+const humanoid_flex2_xml: []const u8 = assets.humanoid_flex2_xml.bytes();
+const humanoid_ball_xml: []const u8 = assets.humanoid_ball_xml.bytes();
 const kuka = @import("tests/fixtures/robot/kuka_iiwa.zig");
 
 const vec = zm.vec;

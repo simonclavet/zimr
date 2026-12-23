@@ -955,6 +955,9 @@ pub fn parse(
 // Tests
 // =============================================================================
 
+/// The robot the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no
+/// `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
@@ -1285,7 +1288,7 @@ test "hullPoints: a real KUKA collision mesh reduces by two orders of magnitude"
     // would be 347 KB of generated Zig per link - 2.7 MB for the arm - to describe a shape
     // with well under a hundred corners.
     const gpa: Allocator = testing_allocator;
-    const bytes: []const u8 = @embedFile("tests/fixtures/robot/meshes/link_0.stl");
+    const bytes: []const u8 = assets.kuka_link_0_stl.bytes();
     const mesh: codecs.stl.Mesh = try codecs.stl.parse(gpa, bytes);
     defer mesh.deinit(gpa);
     try expectEqual(@as(usize, 3038 * 3), mesh.positions.len / 3);
@@ -1325,7 +1328,7 @@ test "hullPoints: a real KUKA collision mesh reduces by two orders of magnitude"
 test "urdf: the real KUKA iiwa imports as a seven-DOF chain" {
     // * The whole point. A file written by someone else, for a different toolchain,
     // describing a robot that exists.
-    const source: []const u8 = @embedFile("tests/fixtures/robot/kuka_iiwa.urdf");
+    const source: []const u8 = assets.kuka_iiwa_urdf.bytes();
     var diagnostic: Diagnostic = .{};
     var robot: Robot = parse(testing_allocator, source, &diagnostic) catch |err| {
         // The diagnostic is the whole point of a strict parser: a failure here should say

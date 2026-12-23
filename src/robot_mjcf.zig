@@ -797,7 +797,7 @@ test "mjcf import: forward kinematics agrees with MuJoCo, body for body" {
     // `fromto` capsules, `childclass` inheritance and the tree walk - all at once, against a
     // reference that cannot be argued with.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -860,7 +860,7 @@ test "mjcf import: forward kinematics agrees with MuJoCo, body for body" {
 
 test "mjcf import: a keyframe loads, and one of the wrong length is refused" {
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -924,7 +924,7 @@ test "mjcf import: a REAL QUADRUPED - Unitree Go1 from Menagerie, FK against MuJ
     // MuJoCo reports nbody=14, njnt=13, nq=19, nv=18. The positions below are its own
     // forward kinematics for the same asymmetric pose used on the humanoid.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/go1/go1.xml");
+    const source: []const u8 = assets.go1_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1027,7 +1027,7 @@ test "* mass and inertia match MuJoCo, not the collision geoms" {
     //
     // The robot stood, walked plausibly in principle, and was not a Go1.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/go1/go1.xml");
+    const source: []const u8 = assets.go1_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1182,13 +1182,13 @@ test "* two robots and a ball in ONE tree" {
     // are authored separately and `torso`, `trunk` and `base` are the obvious words.
     const gpa: Allocator = testing_allocator;
 
-    const go1_src: []const u8 = @embedFile("tests/fixtures/robot/go1/go1.xml");
+    const go1_src: []const u8 = assets.go1_xml.bytes();
     var go1_doc: codecs.xml.Document = try codecs.xml.parse(gpa, go1_src, null);
     defer go1_doc.deinit();
     var go1: mjcf.Robot = try mjcf.readRobot(gpa, &go1_doc);
     defer go1.deinit();
 
-    const human_src: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const human_src: []const u8 = assets.humanoid_xml.bytes();
     var human_doc: codecs.xml.Document = try codecs.xml.parse(gpa, human_src, null);
     defer human_doc.deinit();
     var human: mjcf.Robot = try mjcf.readRobot(gpa, &human_doc);
@@ -1245,7 +1245,7 @@ test "mjcf: every robot of a scene keeps the pairs that it excludes" {
     // Until December 2026 only a robot built alone kept them. The gripper is built with its cube: its upper arm pressed
     // on the base that it turns in, and never reached its target.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1300,7 +1300,7 @@ test "mjcf: a keyframe applies to a robot inside a larger scene" {
     // its tree. An exact-length requirement then refused every one, and the demo discarded the
     // result: four pose buttons that did nothing, with a label claiming they had worked.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1367,7 +1367,7 @@ test "* mjcf import: sensors read what MuJoCo reads" {
     //
     // Neither the Go1 nor the humanoid declares a sensor, so this fixture exists to be an
     // oracle: MuJoCo's own readings for the same two-link arm at the same state.
-    const source: []const u8 = @embedFile("tests/fixtures/robot/sensors.xml");
+    const source: []const u8 = assets.sensors_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1428,7 +1428,7 @@ test "* mjcf import: a closed loop, and the derived anchor matches MuJoCo's" {
     // a ring, which no parent-child structure can express. MuJoCo builds the spanning tree and
     // closes the loop with a constraint; so does this.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/fourbar.xml");
+    const source: []const u8 = assets.fourbar_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1488,7 +1488,7 @@ test "* mjcf import: a geared gripper, driven through one motor" {
     // parallel gripper physically IS, and modelling it as two joints the controller must keep
     // synchronised is how a gripper ends up gripping crooked.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/gripper.xml");
+    const source: []const u8 = assets.gripper_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1538,7 +1538,7 @@ test "* mjcf import: a weld carries orientation" {
     // reports `eq_data = [0,0,0, -0.3,0,0, 1,0,0,0, 1]` for this file: two anchors it derived,
     // an IDENTITY relpose it also derived, and torquescale 1.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/weld.xml");
+    const source: []const u8 = assets.weld_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1594,7 +1594,7 @@ test "* observe: a flat vector, on a robot where nq and nv differ" {
     // six. So `nq = 28, nv = 27`, and the same off-by-one that is invisible on an arm shifts
     // every sensor reading by one slot on anything with legs.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    const source: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1692,7 +1692,7 @@ test "** a standing Go1: PGS stops short of tolerance, Newton reaches it, both s
     //
     // Measured over 20 000 steps at 500 Hz: pgs 3.0e-6, newton 1.2e-7, tolerance 1e-6.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/go1/go1.xml");
+    const source: []const u8 = assets.go1_xml.bytes();
 
     var trunk_height: [2]f32 = .{ 0, 0 };
     inline for (.{ rbt.Algorithm.pgs, rbt.Algorithm.newton }, 0..) |algorithm, slot| {
@@ -7375,7 +7375,7 @@ test "Newton's warm start on a standing Go1: the same stance, fewer rounds once 
     // last step's accelerations often already meet the gradient's rule, and that step takes no round. Measured Nov 3:
     // 901 rounds warm against 1,000 cold over the last 1,000 of 2,000 steps, the trunk at 0.30316 either way.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/go1/go1.xml");
+    const source: []const u8 = assets.go1_xml.bytes();
     var trunk_heights: [2]f32 = .{ 0, 0 };
     var settled_rounds: [2]u32 = .{ 0, 0 };
     for ([_]bool{ false, true }) |warm| {

@@ -967,6 +967,7 @@ fn writeIndex(
         "//! file: run the converter to change it, not an editor. The families are the published problems with\n" ++
         "//! their levels and the later starts the converter accepted; the lists are every kill and every life\n" ++
         "//! problem's file.\n" ++
+        "//! lint:off embed-by-path: this list is these files' own table, written beside them by the converter\n" ++
         "/// A start of a family's ladder: the moves of the correct line before it, and which of its two\n" ++
         "/// puzzles the test of interest kept - the book's own kind, and the twin.\n" ++
         "pub const Start = struct {\n" ++

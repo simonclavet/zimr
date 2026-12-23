@@ -39,8 +39,8 @@ const platform = @import("platform.zig");
 const zm = @import("zm");
 /// zimrnum, for the inverse MDCT Vorbis decodes its blocks with (`audio.vorbis.Decoder`).
 const zn = @import("zn");
-/// The captures, characters and sounds the tests here read (`test_assets` in build.zig) - the tests' alone: a program
-/// that reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
+/// The captures, characters, sounds and robot files the tests here read (`test_assets` in build.zig) - the tests'
+/// alone: a program that reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
 const assets = @import("assets");
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
@@ -15721,7 +15721,7 @@ test "xml: the real KUKA iiwa URDF parses, with its topology intact" {
     // robot the importer is aimed at. It exercises what synthetic cases do not: a full
     // declaration, comments between elements, 168 elements of real nesting, and attribute
     // values in every notation a CAD exporter emits.
-    const source: []const u8 = @embedFile("tests/fixtures/robot/kuka_iiwa.urdf");
+    const source: []const u8 = assets.kuka_iiwa_urdf.bytes();
     var diagnostic: xml.Diagnostic = .{};
     var doc: xml.Document = try xml.parse(testing_allocator, source, &diagnostic);
     defer doc.deinit();
@@ -15797,7 +15797,7 @@ test "stl: a real KUKA collision mesh parses" {
     // in. 151984 bytes = 84 + 50x3038, and 3038 is exactly the triangle count the matching
     // `.obj` has - the two describe the same shape in two encodings, which is a decent
     // independent check that this reader agrees with the OBJ one.
-    const bytes: []const u8 = @embedFile("tests/fixtures/robot/meshes/link_0.stl");
+    const bytes: []const u8 = assets.kuka_link_0_stl.bytes();
     try stl_expect(stl.isBinary(bytes));
 
     const mesh: stl.Mesh = try stl.parse(testing_allocator, bytes);

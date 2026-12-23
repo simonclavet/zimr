@@ -12,6 +12,8 @@ const robotgpu = @import("robotgpu.zig");
 const report = robot_import.report;
 const kuka = @import("tests/fixtures/robot/kuka_iiwa.zig");
 const sites_and_activations_arm = @import("tests/fixtures/robot/sites_and_activations_arm.zig");
+/// The three robots the counts come from: MuJoCo's humanoid, Geno and the Go1 (`test_assets` in build.zig).
+const assets = @import("assets");
 
 const Allocator = std.mem.Allocator;
 const Wyhash = std.hash.Wyhash;
@@ -34,10 +36,6 @@ const sinTurns = zm.sinTurns;
 const length3 = zm.length3;
 const _i32 = zm._i32;
 const _u32 = zm._u32;
-
-const humanoid_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
-const geno_xml: []const u8 = @embedFile("tests/fixtures/robot/geno.xml");
-const go1_xml: []const u8 = @embedFile("tests/fixtures/robot/go1/go1.xml");
 
 /// THE SIMPLE MODELS, each isolating one mechanism of the step: a single pendulum (one hinge), a double pendulum (a
 /// hinge whose axis the first one's motion carries), a free body (a box with a free joint, an asymmetric inertia
@@ -130,9 +128,9 @@ const Fixtures = struct {
     fn load(gpa: Allocator) !Fixtures {
         var kuka_model: robot.Model = try kuka.Model.build(gpa);
         errdefer kuka_model.deinit();
-        var humanoid: robot_import.Imported = try modelFromMjcf(gpa, humanoid_xml);
+        var humanoid: robot_import.Imported = try modelFromMjcf(gpa, assets.humanoid_xml.bytes());
         errdefer humanoid.deinit();
-        const geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+        const geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
         const fixtures: Fixtures = .{ .kuka = kuka_model, .humanoid = humanoid, .geno = geno };
         return fixtures;
     }
@@ -816,15 +814,15 @@ fn fingerprintOf200Steps(gpa: Allocator, source: []const u8) !u64 {
 }
 
 test "R1 gate: robot.zig's 200-step fingerprints are unchanged" {
-    const humanoid_fingerprint: u64 = try fingerprintOf200Steps(testing_allocator, humanoid_xml);
-    const geno_fingerprint: u64 = try fingerprintOf200Steps(testing_allocator, geno_xml);
+    const humanoid_fingerprint: u64 = try fingerprintOf200Steps(testing_allocator, assets.humanoid_xml.bytes());
+    const geno_fingerprint: u64 = try fingerprintOf200Steps(testing_allocator, assets.geno_xml.bytes());
     try expectEqual(@as(u64, 0x2acacc17d2834891), humanoid_fingerprint);
     try expectEqual(@as(u64, 0x0471b96c1df13d73), geno_fingerprint);
 }
 
 test "robotgpu: the twin, run directly - clear_overflow clears every world's word and writes nothing else" {
     const gpa: Allocator = testing_allocator;
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     const twin: Twin = try .init(&geno.model, 64);
     const poison: u32 = 0xdead_beef;
@@ -927,10 +925,10 @@ test "robotgpu: kinematics on the twin poses every body, geom and site as robot.
     var kuka_model: robot.Model = try kuka.Model.build(gpa);
     defer kuka_model.deinit();
     try expectTwinKinematics(gpa, &kuka_model);
-    var humanoid: robot_import.Imported = try modelFromMjcf(gpa, humanoid_xml);
+    var humanoid: robot_import.Imported = try modelFromMjcf(gpa, assets.humanoid_xml.bytes());
     defer humanoid.deinit();
     try expectTwinKinematics(gpa, &humanoid.model);
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     try expectTwinKinematics(gpa, &geno.model);
     // The only robot here with sites, one of them turned on its body.
@@ -1626,7 +1624,7 @@ test "robotgpu: the floor's contacts on the twin are robot.zig's, bit for bit - 
     var fixtures: Fixtures = try .load(gpa);
     defer fixtures.deinit();
     // The Go1 for its cylinders: its hip guards, at its trunk's height, cut the floor there.
-    var go1: robot_import.Imported = try modelFromMjcf(gpa, go1_xml);
+    var go1: robot_import.Imported = try modelFromMjcf(gpa, assets.go1_xml.bytes());
     defer go1.deinit();
     const models = [_]*const robot.Model{ &fixtures.geno.model, &fixtures.humanoid.model, &go1.model };
     for (models) |model| {
@@ -1951,7 +1949,7 @@ test "robotgpu: the twin's contacts buried deep are held at robot.zig's recovery
     // at that cap (`contactRecoveryCap`); the twin's projection holds it the same (`StepOptions.contact_recovery_cap`),
     // or its steps part from robot.zig's at once.
     const gpa: Allocator = testing_allocator;
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     const half_a_metre: f32 = 0.5;
     const seen: ConstrainedStepsSeen = try expectTwinStepsOnFloor(gpa, &geno.model, 3, true, .enabled, half_a_metre);
@@ -2229,10 +2227,10 @@ test "robotgpu: on the twin, the dynamics after kinematics match robot.zig, bit 
     undamped_kuka.joint_damping = no_damping;
     undamped_kuka.has_dof_damping = false;
     try expectTwinComPos(gpa, &undamped_kuka);
-    var humanoid: robot_import.Imported = try modelFromMjcf(gpa, humanoid_xml);
+    var humanoid: robot_import.Imported = try modelFromMjcf(gpa, assets.humanoid_xml.bytes());
     defer humanoid.deinit();
     try expectTwinComPos(gpa, &humanoid.model);
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     try expectTwinComPos(gpa, &geno.model);
 }
@@ -2299,7 +2297,7 @@ fn expectWorldsIdentical(
 
 test "robotgpu: a world made a copy of another steps as its source does, every number to the bit" {
     const gpa: Allocator = testing_allocator;
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     const world_count: u32 = 4;
     const twin: Twin = try .init(&geno.model, world_count);
@@ -2359,10 +2357,10 @@ test "robotgpu: the twin steps as robot.zig does, every world to the bit after t
     undamped_kuka.joint_damping = no_damping;
     undamped_kuka.has_dof_damping = false;
     try expectTwinSteps(gpa, &undamped_kuka, step_count);
-    var humanoid: robot_import.Imported = try modelFromMjcf(gpa, humanoid_xml);
+    var humanoid: robot_import.Imported = try modelFromMjcf(gpa, assets.humanoid_xml.bytes());
     defer humanoid.deinit();
     try expectTwinSteps(gpa, &humanoid.model, step_count);
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     try expectTwinSteps(gpa, &geno.model, step_count);
     // The only robot here whose actuators carry a state: an integrator and two filters, beside a servo with none.
@@ -3290,7 +3288,7 @@ test "robotgpu: a world commanded by pose, given a tracker's decisions re-expres
     // as the trainer steps it, its joints swinging at up to five radians a second - floating, where the servo alone
     // decides the gaps, and on the floor, where a contact made or missed by a hair can open them past any servo's.
     const gpa: Allocator = testing_allocator;
-    var geno: robot_import.Imported = try robot_import.importSource(gpa, geno_xml, .{
+    var geno: robot_import.Imported = try robot_import.importSource(gpa, assets.geno_xml.bytes(), .{
         .max_contacts = 256,
         .timestep = 1.0 / 60.0,
         .gravity = vec(0, 0, -9.81),
@@ -3510,7 +3508,7 @@ test "robotgpu: the step's backward sections on the twin are robot.zig's, bit fo
     // reach, each section alone. Geno: his free root and his balls, the turns' lanes; the sprung chain: a slide's and a
     // hinge's springs and dampers, and a damped ball.
     const gpa: Allocator = testing_allocator;
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     const geno_stopped: usize = try expectTwinStepBackwardSections(gpa, &geno.model);
     try expect(geno_stopped > 0);
@@ -3672,7 +3670,7 @@ test "robotgpu: the floor's rows backwards on the twin are robot.zig's, bit for 
     // Geno alone: his joints are balls, with no limit rows, which robot.zig's rows' backward refuses (the humanoid's
     // hinges have them).
     const gpa: Allocator = testing_allocator;
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     const active_rows: u32 = try expectTwinContactRowsBackward(gpa, &geno.model);
     try expect(active_rows > 0);
@@ -3770,7 +3768,7 @@ test "robotgpu: the tree's geometry backwards on the twin is robot.zig's, bit fo
     // nablamimic's N3b, robotgpu_plan.md v8's C2: each body's axes and placed inertia as a wrench, the wrenches summed
     // up the tree, each dof reading its body's - Geno's free root and his balls, each body of one joint.
     const gpa: Allocator = testing_allocator;
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     try expectTwinTreeGeometryBackward(gpa, &geno.model);
 }
@@ -3826,7 +3824,7 @@ test "robotgpu: the inverse dynamics' tree backwards on the twin is robot.zig's,
     // projection, the forces down the tree, each body's force, the accelerations up, the velocity pass, the tree's
     // geometry.
     const gpa: Allocator = testing_allocator;
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     try expectTwinInverseDynamicsBackward(gpa, &geno.model);
 }
@@ -3897,7 +3895,7 @@ test "robotgpu: the step backwards on the twin is robot.zig's, bit for bit - Gen
     // nablamimic's N3b, robotgpu_plan.md v8's C2, whole: the step's every section in robot.zig's order, Geno's damped
     // joints through the damped solve and its mass channel, his floor's rows through Newton's Hessian.
     const gpa: Allocator = testing_allocator;
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     try expect(geno.model.has_dof_damping);
     try expectTwinStepBackward(gpa, &geno.model);
@@ -4008,7 +4006,7 @@ test "robotgpu: the servo backwards on the twin is robot.zig's, bit for bit - Ge
     // nablamimic's N3b, the decision's backward: the root's multipliers, nu' ID's gradient, M nu, the law dof by dof
     // where its clamp left it free, the errors joint by joint.
     const gpa: Allocator = testing_allocator;
-    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, assets.geno_xml.bytes());
     defer geno.deinit();
     const branches: [2]usize = try expectTwinServoBackward(gpa, &geno.model);
     const clamped_dofs: usize = branches[0];

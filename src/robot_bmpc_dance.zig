@@ -235,8 +235,8 @@ const mjcf = @import("mjcf.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
 const zrl = @import("zrl");
 const report = @import("test_report.zig");
-/// Geno's dance clip, the tests' (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has
-/// no `assets` module, and needs none, since it compiles no `test` block.
+/// Geno and his dance clip (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no
+/// `assets` module, and needs none, since it compiles no `test` block.
 const assets = @import("assets");
 const ArenaAllocator = std.heap.ArenaAllocator;
 const testing_allocator = std.testing.allocator;
@@ -261,7 +261,7 @@ const GenoDance = struct {
             .clip = undefined,
         };
         const clip_bytes: []const u8 = assets.geno_dance.bytes();
-        setup.document = try codecs.xml.parse(gpa, @embedFile("tests/fixtures/robot/geno.xml"), null);
+        setup.document = try codecs.xml.parse(gpa, assets.geno_xml.bytes(), null);
         errdefer setup.document.deinit();
         setup.robot = try mjcf.readRobot(gpa, &setup.document);
         errdefer setup.robot.deinit();

@@ -53,8 +53,8 @@ const bufPrint = std.fmt.bufPrint;
 const Random = std.Random;
 const DefaultPrng = Random.DefaultPrng;
 
-const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
-/// The captures the tests track, as their baked takes, and Geno's model and poses (`test_assets` in build.zig).
+/// The captures the tests track, as their baked takes, the humanoid that tracks them, and Geno's model and poses
+/// (`test_assets` in build.zig).
 const assets = @import("assets");
 
 /// The capture's first `frame_count` frames (all it has, if fewer) - a baked take of the tests' `assets` -
@@ -97,7 +97,7 @@ const Setup = struct {
             .imported = undefined,
             .clip = undefined,
         };
-        setup.doc = try codecs.xml.parse(gpa, flex2_xml, null);
+        setup.doc = try codecs.xml.parse(gpa, assets.humanoid_flex2_xml.bytes(), null);
         errdefer setup.doc.deinit();
         setup.robot = try mjcf.readRobot(gpa, &setup.doc);
         errdefer setup.robot.deinit();

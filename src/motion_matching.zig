@@ -5073,14 +5073,9 @@ pub const Controller = struct {
 
 /// The measurement tests' tables, printed only under `-Dtest-report`.
 const report = @import("test_report.zig");
-
-/// flomo's numbers for `assets/lafan1/walk1_subject2.bvh` (Geno, 20 s at 60 fps, no fingers).
-const walk_dump_bytes: []const u8 = @embedFile("tests/fixtures/motion_matching/flomo_walk1_subject2.mmdump");
-/// flomo's numbers for the aiming cut beside it (6 s of LAFAN1's aiming1_subject1: walking while aiming aside).
-const aiming_dump_bytes: []const u8 = @embedFile("tests/fixtures/motion_matching/flomo_aiming1_subject1_cut.mmdump");
-/// LAFAN1's walk1 by subject 5, its first 8 frames, on LAFAN1's own skeleton: each bone along x, stood up by the
-/// rotations (the fixtures' README). In centimetres and y up.
-const own_skeleton_bvh: []const u8 = @embedFile("tests/fixtures/motion_matching/walk1_subject5_cut.bvh");
+/// The captures the tests read, and flomo's numbers for two of them, its dumps (`test_assets` in build.zig; each row's
+/// comment in assets/assets.zon says what it is): the walk is the take flomo's walk dump was made from.
+const assets = @import("assets");
 
 /// The name of the joint whose index is the 1 x 1 integer section `role`, from the dump's joint names.
 fn roleName(dump: FlomoDump, role: []const u8) ![]const u8 {
@@ -5090,7 +5085,7 @@ fn roleName(dump: FlomoDump, role: []const u8) ![]const u8 {
 }
 
 test "a flomo dump: the walk's sizes, roles and configuration read back as flomo printed them" {
-    const dump: FlomoDump = try .init(walk_dump_bytes);
+    const dump: FlomoDump = try .init(assets.flomo_walk_dump.bytes());
     // flomo's own report of this run: 1200 frames, 46 joints (35 named and 11 end sites), 34 features, 297 pose dims
     try expectEqual(1200, try dump.integer("frame_count"));
     try expectEqual(46, try dump.integer("joint_count"));
@@ -5132,7 +5127,7 @@ fn relativeDifference(a: f32, b: f32) f32 {
 }
 
 test "a flomo dump: its normalised features are its raw ones, centred, divided by their kind's spread, weighted" {
-    for ([_][]const u8{ walk_dump_bytes, aiming_dump_bytes }) |bytes| {
+    for ([_][]const u8{ assets.flomo_walk_dump.bytes(), assets.flomo_aiming_dump.bytes() }) |bytes| {
         const dump: FlomoDump = try .init(bytes);
         const frame_count: usize = _usize(try dump.integer("frame_count"));
         const feature_dim: usize = _usize(try dump.integer("feature_dim"));
@@ -5157,7 +5152,7 @@ test "a flomo dump: its normalised features are its raw ones, centred, divided b
 }
 
 test "a flomo dump: a plain scan of its normalised table answers each of its 100 queries as flomo's search did" {
-    for ([_][]const u8{ walk_dump_bytes, aiming_dump_bytes }) |bytes| {
+    for ([_][]const u8{ assets.flomo_walk_dump.bytes(), assets.flomo_aiming_dump.bytes() }) |bytes| {
         const dump: FlomoDump = try .init(bytes);
         const frame_count: usize = _usize(try dump.integer("frame_count"));
         const feature_dim: usize = _usize(try dump.integer("feature_dim"));
@@ -5416,12 +5411,9 @@ test "the leg IK: a leg folding up, and on past its fold, goes over to the pose'
     try expect(furthest_turned < 4 * bend_step);
 }
 
-/// The aiming cut beside the dumps: 6 s of Geno walking while aiming aside.
-const aiming_bvh: []const u8 = @embedFile("tests/fixtures/motion_matching/aiming1_subject1_cut.bvh");
-
 test "the leg IK on Geno's aiming cut: every tenth frame's toes, moved 3 cm, reached; the feet keep their rotation" {
     const gpa: Allocator = testing_allocator;
-    var take: character_flow.Take = try character_flow.readTake(gpa, aiming_bvh, .{});
+    var take: character_flow.Take = try character_flow.readTake(gpa, assets.aiming_cut_bvh.bytes(), .{});
     defer take.deinit(gpa);
     const skeleton: character_flow.Skeleton = take.skeleton;
     const joint_count: usize = skeleton.jointCount();
@@ -5485,7 +5477,7 @@ fn dumpVector(table: FlomoDump.FloatTable, row: usize) Vec {
 
 test "gaussianSmooth: flomo's anchor velocity - the forward difference of its position, smoothed over 0.2 s" {
     const gpa: Allocator = testing_allocator;
-    for ([_][]const u8{ walk_dump_bytes, aiming_dump_bytes }) |bytes| {
+    for ([_][]const u8{ assets.flomo_walk_dump.bytes(), assets.flomo_aiming_dump.bytes() }) |bytes| {
         const dump: FlomoDump = try .init(bytes);
         const frame_count: usize = _usize(try dump.integer("frame_count"));
         const frame_seconds: f32 = try dump.number("frame_time");
@@ -5514,7 +5506,7 @@ test "gaussianSmooth: flomo's anchor velocity - the forward difference of its po
 
 test "gaussianSmooth: flomo's anchor acceleration - its smoothed velocity's backward difference, smoothed over 0.4 s" {
     const gpa: Allocator = testing_allocator;
-    for ([_][]const u8{ walk_dump_bytes, aiming_dump_bytes }) |bytes| {
+    for ([_][]const u8{ assets.flomo_walk_dump.bytes(), assets.flomo_aiming_dump.bytes() }) |bytes| {
         const dump: FlomoDump = try .init(bytes);
         const frame_count: usize = _usize(try dump.integer("frame_count"));
         const frame_seconds: f32 = try dump.number("frame_time");
@@ -5562,10 +5554,7 @@ test "gaussianSmooth: a constant stays itself, a ramp stays itself inside, and a
     try expect(smoothed[0][0] > 0 and smoothed[0][0] < 6);
 }
 
-/// The captures the tests read (`test_assets` in build.zig): the walk is the take flomo's walk dump was made from.
-const assets = @import("assets");
-
-/// LAFAN1's walk on Geno (`assets/lafan1/walk1_subject2.bvh`), read as a dropped capture and made a take with its
+/// LAFAN1's walk on Geno (`assets/mocap/lafan1/walk1_subject2.bvh`), read as a dropped capture and made a take with its
 /// roles, in centimetres and y up as flomo read it - each joint where the capture puts it, as flomo's database has it,
 /// so that flomo's own numbers can be asked for closely (`takeAsCaptured`).
 fn testWalkTake(gpa: Allocator) !RoledTake {
@@ -5627,7 +5616,7 @@ fn testDumpJointNamed(dump: FlomoDump, name: []const u8) !usize {
 
 test "the walk read as a drop: flomo's roles, and flomo's poses at its sampled frames, joint by joint" {
     const gpa: Allocator = testing_allocator;
-    const dump: FlomoDump = try .init(walk_dump_bytes);
+    const dump: FlomoDump = try .init(assets.flomo_walk_dump.bytes());
     // the roles, on the capture's joints - end sites among them, as flomo keeps them
     var capture: codecs.bvh.DroppedCapture = try codecs.bvh.readDroppedCapture(gpa, assets.walk_bvh.bytes(), null);
     defer capture.deinit();
@@ -5690,7 +5679,7 @@ test "the walk read as a drop: flomo's roles, and flomo's poses at its sampled f
 
 test "the FLOMO anchor on the walk is flomo's magic anchor: Spine1 on the floor, the hips halfway to the right hand" {
     const gpa: Allocator = testing_allocator;
-    const dump: FlomoDump = try .init(walk_dump_bytes);
+    const dump: FlomoDump = try .init(assets.flomo_walk_dump.bytes());
     var roled: RoledTake = try testWalkTake(gpa);
     defer roled.deinit(gpa);
     var poses: TakePoses = try posesOfTake(gpa, roled.take);
@@ -5908,7 +5897,7 @@ fn testLargestNumberGap(values: []const f32, table: FlomoDump.FloatTable) f32 {
 
 test "the FLOMO anchor's motion is flomo's: velocity, acceleration past F11's reach, root velocity, yaw rate" {
     const gpa: Allocator = testing_allocator;
-    const dump: FlomoDump = try .init(walk_dump_bytes);
+    const dump: FlomoDump = try .init(assets.flomo_walk_dump.bytes());
     var walk: TestWalk = try .init(gpa);
     defer walk.deinit(gpa);
     const frame_count: usize = walk.poses.frame_count;
@@ -5927,7 +5916,7 @@ test "the FLOMO anchor's motion is flomo's: velocity, acceleration past F11's re
 
 test "the aim and the toes seen from the FLOMO anchor on the walk are flomo's" {
     const gpa: Allocator = testing_allocator;
-    const dump: FlomoDump = try .init(walk_dump_bytes);
+    const dump: FlomoDump = try .init(assets.flomo_walk_dump.bytes());
     var walk: TestWalk = try .init(gpa);
     defer walk.deinit(gpa);
     const frame_count: usize = walk.poses.frame_count;
@@ -5944,7 +5933,7 @@ test "the aim and the toes seen from the FLOMO anchor on the walk are flomo's" {
 
 test "the hips seen from the anchor, placed back by it, land where the take had them; flomo's are turned twice (F12)" {
     const gpa: Allocator = testing_allocator;
-    const dump: FlomoDump = try .init(walk_dump_bytes);
+    const dump: FlomoDump = try .init(assets.flomo_walk_dump.bytes());
     var walk: TestWalk = try .init(gpa);
     defer walk.deinit(gpa);
     const frame_count: usize = walk.poses.frame_count;
@@ -5983,7 +5972,7 @@ test "the hips seen from the anchor, placed back by it, land where the take had 
 
 test "the walk's feature rows are flomo's, column by column - but the toe velocity (D9) and early acceleration (F11)" {
     const gpa: Allocator = testing_allocator;
-    const dump: FlomoDump = try .init(walk_dump_bytes);
+    const dump: FlomoDump = try .init(assets.flomo_walk_dump.bytes());
     var walk: TestWalk = try .init(gpa);
     defer walk.deinit(gpa);
     const settings: FeatureSettings = .{};
@@ -6090,7 +6079,7 @@ test "writeFeatureRow: the clamped velocity, the acceleration's dead zone, remap
 
 test "normalisationOfFeatures on flomo's own rows gives back flomo's means, kind spreads and normalised rows" {
     const gpa: Allocator = testing_allocator;
-    const dump: FlomoDump = try .init(walk_dump_bytes);
+    const dump: FlomoDump = try .init(assets.flomo_walk_dump.bytes());
     const settings: FeatureSettings = .{};
     const width: usize = settings.rowWidth();
     const frame_count: usize = _usize(try dump.integer("frame_count"));
@@ -6175,7 +6164,7 @@ test "frameIsLegal on the walk: the past time behind, a segment and the farthest
 
 test "the walk's segment rows are flomo's at its sampled frames - but its root position (F12) and toe velocities (D9)" {
     const gpa: Allocator = testing_allocator;
-    const dump: FlomoDump = try .init(walk_dump_bytes);
+    const dump: FlomoDump = try .init(assets.flomo_walk_dump.bytes());
     var walk: TestWalk = try .init(gpa);
     defer walk.deinit(gpa);
     const take: character_flow.Take = walk.roled.take;
@@ -6283,7 +6272,7 @@ test "the database of the walk and the aiming cut: each take's own rows, normali
     var database: Database = .{ .features = .{} };
     defer database.deinit(gpa);
     try testAddTake(gpa, &database, assets.walk_bvh.bytes());
-    try testAddTake(gpa, &database, aiming_bvh);
+    try testAddTake(gpa, &database, assets.aiming_cut_bvh.bytes());
     const settings: FeatureSettings = database.features;
     const width: usize = settings.rowWidth();
     try expectEqual(@as(usize, 2), database.takes.items.len);
@@ -6439,7 +6428,7 @@ fn testWalkAndAimingDatabase(gpa: Allocator) !Database {
     var database: Database = .{ .features = .{} };
     errdefer database.deinit(gpa);
     try testAddTake(gpa, &database, assets.walk_bvh.bytes());
-    try testAddTake(gpa, &database, aiming_bvh);
+    try testAddTake(gpa, &database, assets.aiming_cut_bvh.bytes());
     return database;
 }
 
@@ -6466,7 +6455,7 @@ test "each search table is its own takes' alone, as if no other were there; a ta
         .{ .prepared = try testPreparedOf(gpa, assets.walk_bvh.bytes()) },
         .{ .prepared = try testPreparedOf(gpa, assets.run_bvh.bytes()), .table = 2 },
         .{ .prepared = try testPreparedOf(gpa, assets.dance1_300_frames_bvh.bytes()), .table = null },
-        .{ .prepared = try testPreparedOf(gpa, aiming_bvh), .table = 2 },
+        .{ .prepared = try testPreparedOf(gpa, assets.aiming_cut_bvh.bytes()), .table = 2 },
     };
     var database: Database = .{ .features = .{} };
     defer database.deinit(gpa);
@@ -6478,7 +6467,7 @@ test "each search table is its own takes' alone, as if no other were there; a ta
     var run_and_aiming: Database = .{ .features = .{} };
     defer run_and_aiming.deinit(gpa);
     try testAddTake(gpa, &run_and_aiming, assets.run_bvh.bytes());
-    try testAddTake(gpa, &run_and_aiming, aiming_bvh);
+    try testAddTake(gpa, &run_and_aiming, assets.aiming_cut_bvh.bytes());
     try testExpectSameTable(database.tables[0], walk_alone.tables[0], &.{0});
     try testExpectSameTable(database.tables[2], run_and_aiming.tables[0], &.{ 1, 3 });
     const fast_speed: f32 = (try run_and_aiming.movingSpeed(gpa, 0, 0.95)).?;
@@ -6634,7 +6623,7 @@ test "a take of another skeleton is refused, and stays the caller's to free: LAF
     defer database.deinit(gpa);
     try testAddTake(gpa, &database, assets.walk_bvh.bytes());
     const rows_before: usize = database.rowCount();
-    var roled: RoledTake = try testRoledTakeOf(gpa, own_skeleton_bvh, 100);
+    var roled: RoledTake = try testRoledTakeOf(gpa, assets.walk1_subject5_cut_bvh.bytes(), 100);
     defer roled.deinit(gpa);
     var prepared: PreparedTake = try prepareTake(gpa, roled.take, roled.roles, .{});
     const answer: Database.Error!void = database.addTake(gpa, prepared);
@@ -6845,13 +6834,13 @@ fn testTurnedZUp(gpa: Allocator, y_up_bytes: []const u8) ![]u8 {
 
 test "a drop's up axis is the way its figure stands: LAFAN1's own skeleton, its bones along x, y up and turned z up" {
     const gpa: Allocator = testing_allocator;
-    var reading: DropReading = try readDrop(gpa, own_skeleton_bvh, .{});
+    var reading: DropReading = try readDrop(gpa, assets.walk1_subject5_cut_bvh.bytes(), .{});
     defer reading.deinit(gpa);
     const character: DroppedCharacter = reading.character;
     try expectEqual(codecs.bvh.UpAxis.y, character.up_axis);
     // in centimetres: its bones tell the unit within a twentieth, though they lie along x
     try expect(@abs(character.units_per_metre - 100) < 5);
-    const z_up_bytes: []u8 = try testTurnedZUp(gpa, own_skeleton_bvh);
+    const z_up_bytes: []u8 = try testTurnedZUp(gpa, assets.walk1_subject5_cut_bvh.bytes());
     defer gpa.free(z_up_bytes);
     var z_up_reading: DropReading = try readDrop(gpa, z_up_bytes, .{});
     defer z_up_reading.deinit(gpa);
@@ -6877,7 +6866,7 @@ test "the body's forward and up are read from its bones: +z and +y on Geno; on L
     try expectEqual(vec(0, 0, 1), walk.roles.hips_forward);
     try expectEqual(vec(0, 0, 1), walk.roles.head_forward);
     try expectEqual(vec(0, 1, 0), walk.roles.hips_up);
-    var own_skeleton: RoledTake = try testRoledTakeOf(gpa, own_skeleton_bvh, 100);
+    var own_skeleton: RoledTake = try testRoledTakeOf(gpa, assets.walk1_subject5_cut_bvh.bytes(), 100);
     defer own_skeleton.deinit(gpa);
     const roles: TakeRoles = own_skeleton.roles;
     var poses: TakePoses = try posesOfTake(gpa, own_skeleton.take);
@@ -6912,7 +6901,7 @@ test "the axis a knee bends about, read from the takes, Geno's and LAFAN1's own;
     const gpa: Allocator = testing_allocator;
     var walk: RoledTake = try testWalkTake(gpa);
     defer walk.deinit(gpa);
-    var own_skeleton: RoledTake = try testRoledTakeOf(gpa, own_skeleton_bvh, 100);
+    var own_skeleton: RoledTake = try testRoledTakeOf(gpa, assets.walk1_subject5_cut_bvh.bytes(), 100);
     defer own_skeleton.deinit(gpa);
     for ([_]RoledTake{ walk, own_skeleton }) |roled| {
         const roles: TakeRoles = roled.roles;
@@ -7247,7 +7236,7 @@ test "the search: the owner's tree, across as bytes, answers as the rebuild's, a
     var owned: Database = .{ .features = .{}, .tree_builder = .owner };
     defer owned.deinit(gpa);
     try testAddTake(gpa, &owned, assets.walk_bvh.bytes());
-    try testAddTake(gpa, &owned, aiming_bvh);
+    try testAddTake(gpa, &owned, assets.aiming_cut_bvh.bytes());
     try expectEqual(@as(u32, 2), owned.tables[0].version);
     try expect(owned.tables[0].tree == null);
     const width: usize = owned.features.rowWidth();
@@ -7303,7 +7292,7 @@ test "the search: the tree of an earlier table is not taken, and the next rebuil
     const first_version: u32 = database.tables[0].version;
     var early: SearchTree = try searchTreeOf(gpa, database.tables[0].rows, width);
     defer early.deinit(gpa);
-    try testAddTake(gpa, &database, aiming_bvh);
+    try testAddTake(gpa, &database, assets.aiming_cut_bvh.bytes());
     try expect(!database.tables[0].installTree(gpa, early, first_version));
     try expect(database.tables[0].tree == null);
     var late: SearchTree = try searchTreeOf(gpa, database.tables[0].rows, width);
@@ -8034,7 +8023,7 @@ fn testTablesDatabase(gpa: Allocator) !Database {
             }
         }
     }
-    const sources = [_][]const u8{ assets.walk_bvh.bytes(), aiming_bvh, assets.run_bvh.bytes() };
+    const sources = [_][]const u8{ assets.walk_bvh.bytes(), assets.aiming_cut_bvh.bytes(), assets.run_bvh.bytes() };
     const tables = [_]?usize{ 0, 1, null };
     for (&new_takes, sources, tables) |*new_take, bytes, table| {
         var roled: RoledTake = try testRoledTakeOf(gpa, bytes, 100);

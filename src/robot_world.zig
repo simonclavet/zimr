@@ -201,13 +201,11 @@ const dance = @import("robot_dance.zig");
 const codecs = @import("codecs.zig");
 const mjcf = @import("mjcf.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
-/// The walk the check trains on (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has
-/// no `assets` module, and needs none, since it compiles no `test` block.
+/// The walk the check trains on, and the robot that walks it (`test_assets` in build.zig) - the tests' alone: a program
+/// that reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
 const assets = @import("assets");
 const zn_mlp = @import("gpu/zn_mlp.zig");
 const Host = compute_host.Compute(zn_mlp);
-
-const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
 
 /// The baked walk (`flex2_walk` in assets/assets.zon): retargeted, filtered and lifted exactly as these tests once
 /// did at startup, so the same clip - without half a minute of inverse kinematics before every test.
@@ -228,7 +226,7 @@ test "robot_world: the model predicts, and a planner acts through it" {
     }
     const gpa: Allocator = testing_allocator;
 
-    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, flex2_xml, null);
+    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, assets.humanoid_flex2_xml.bytes(), null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
     defer robot.deinit();
@@ -720,7 +718,7 @@ test "robot_world: D15 - the latent model against the structured one, on the sam
     }
     const gpa: Allocator = testing_allocator;
 
-    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, flex2_xml, null);
+    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, assets.humanoid_flex2_xml.bytes(), null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
     defer robot.deinit();

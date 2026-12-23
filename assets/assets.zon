@@ -83,8 +83,8 @@
         // Khronos DragonAttenuation (Stanford Dragon in Beer-Lambert amber glass + Adobe CC0 cloth backdrop).
         .{ .name = "dragon_attenuation", .path = "assets/models/dragon_attenuation/dragon_attenuation.glb" },
         // The two fonts and the two sounds every app can embed: build.zig gives each to every page as a module of its
-        // row's name (`shared_file_rows`), so a page lists none of them. The sounds are what the tests of codecs and of
-        // sound play, too.
+        // row's name (`shared_file_rows`), so a page lists none of them - and the engine four robot files the same way,
+        // which it offers as constants. The sounds are what the tests of codecs and of sound play, too.
         .{ .name = "atkinson_mono_ttf", .path = "assets/fonts/atkinson_mono.ttf" },
         .{ .name = "roboto_mono_ttf", .path = "assets/fonts/roboto_mono.ttf" },
         .{ .name = "sample_ogg", .path = "assets/audio/sample.ogg" },
@@ -131,7 +131,8 @@
         .{ .name = "geno_policy_getup", .path = "assets/policies/geno_policy_getup.znet" },
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).
         .{ .name = "geno_stance", .path = "assets/characters/geno/geno_stance.bvh" },
-        // Geno's bind pose, which `robot_geno.readPose` reads (a single frame of BVH).
+        // Geno's bind pose, which `robot_geno.readPose` reads (a single frame of BVH): the engine's too, as
+        // `robot_geno.bind_bvh` (build.zig's `shared_file_rows`).
         .{ .name = "geno_bind", .path = "src/tests/fixtures/robot/geno_bind.bvh" },
         // Geno, the skinned character (`draw3d.loadFbxModel`): 14 ms to load natively (asset_pipeline_plan.md, 2.3),
         // so embedded as it is - one copy where there were four.
@@ -157,8 +158,23 @@
         .{ .name = "keeper_xml", .path = "src/tests/fixtures/robot/keeper.xml" },
         // The tracking arm - the tracking page's.
         .{ .name = "tracker_xml", .path = "src/tests/fixtures/robot/tracker.xml" },
-        // Geno's own model, the MJCF robot made from his skeleton (robot_geno's tests).
+        // Geno's own model, the MJCF robot made from his skeleton: the engine's `robot_geno_model`, by which his pages
+        // and the trainer load him, and his tests' (robot_geno).
         .{ .name = "geno_xml", .path = "src/tests/fixtures/robot/geno.xml" },
+        // The files below only the robot family's tests read, and the first of them robot-bench too.
+        // humanoid_flex with a ball joint in place of each group of hinges.
+        .{ .name = "humanoid_ball_xml", .path = "src/tests/fixtures/robot/humanoid_ball.xml" },
+        // Geno's skinned mesh (`robot_geno.readMesh`), which his collision shapes are fitted to.
+        .{ .name = "geno_bin", .path = "src/tests/fixtures/robot/geno.bin" },
+        // KUKA's LBR iiwa as its URDF, and its base's collision mesh as STL: the URDF and STL readers' fixtures.
+        .{ .name = "kuka_iiwa_urdf", .path = "src/tests/fixtures/robot/kuka_iiwa.urdf" },
+        .{ .name = "kuka_link_0_stl", .path = "src/tests/fixtures/robot/meshes/link_0.stl" },
+        // Four small models for the MJCF importer, one feature each: a loop closed by a connect, two fingers geared to
+        // one motor, the sensors on a two-joint arm, a payload welded to an arm.
+        .{ .name = "fourbar_xml", .path = "src/tests/fixtures/robot/fourbar.xml" },
+        .{ .name = "gripper_xml", .path = "src/tests/fixtures/robot/gripper.xml" },
+        .{ .name = "sensors_xml", .path = "src/tests/fixtures/robot/sensors.xml" },
+        .{ .name = "weld_xml", .path = "src/tests/fixtures/robot/weld.xml" },
         // Geno's stance on LAFAN's skeleton, the T-pose the humanoid_flex2 retargets start from - not the same file as
         // geno_stance, which is on Geno's own skeleton.
         .{ .name = "lafan1_geno_stance", .path = "assets/mocap/lafan1/geno_stance.bvh" },
@@ -177,6 +193,17 @@
         .{ .name = "starter_walk_from_45s", .path = "assets/mocap/lafan1/starter/walk1_subject1_from_45s.ztake" },
         .{ .name = "starter_run_from_15s", .path = "assets/mocap/lafan1/starter/run1_subject2_from_15s.ztake" },
         .{ .name = "starter_run_from_120s", .path = "assets/mocap/lafan1/starter/run1_subject2_from_120s.ztake" },
+        // What motion matching's tests are held to (how each file was made: the README.md beside them).
+        // flomo's numbers for LAFAN1's walk (assets/mocap/lafan1/walk1_subject2.bvh: Geno, 20 s at 60 fps, no
+        // fingers).
+        .{ .name = "flomo_walk_dump", .path = "src/tests/fixtures/motion_matching/flomo_walk1_subject2.mmdump" },
+        // The aiming cut - 6 s of LAFAN1's aiming1_subject1 on Geno, walking while aiming aside - and flomo's
+        // numbers for it.
+        .{ .name = "aiming_cut_bvh", .path = "src/tests/fixtures/motion_matching/aiming1_subject1_cut.bvh" },
+        .{ .name = "flomo_aiming_dump", .path = "src/tests/fixtures/motion_matching/flomo_aiming1_subject1_cut.mmdump" },
+        // LAFAN1's walk1 by subject 5, its first 8 frames, on LAFAN1's own skeleton: each bone along x, stood up by
+        // the rotations. In centimetres and y up.
+        .{ .name = "walk1_subject5_cut_bvh", .path = "src/tests/fixtures/motion_matching/walk1_subject5_cut.bvh" },
         // What flow_player plays: motion sampled from noise by a flow that learned LAFAN1, packed by tools/flow_pack.zig
         // from a run's folder, which the tree does not keep (assets/mocap/flow/README.md).
         .{ .name = "flow_rollouts", .path = "assets/mocap/flow/rollouts.bin" },

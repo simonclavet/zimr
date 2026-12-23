@@ -168,6 +168,9 @@ pub fn buildModel(
 // Tests
 // =============================================================================
 
+/// The robot the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no
+/// `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -185,7 +188,7 @@ test "runtime load: the KUKA loaded at runtime matches the generated one" {
     // missed, and the drift would show up as a robot that behaves differently depending on
     // how it was loaded, which is close to undebuggable.
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/kuka_iiwa.urdf");
+    const source: []const u8 = assets.kuka_iiwa_urdf.bytes();
 
     var robot: urdf.Robot = try urdf.parse(gpa, source, null);
     defer robot.deinit();
@@ -239,7 +242,7 @@ test "runtime load: the KUKA loaded at runtime matches the generated one" {
 
 test "runtime load: a loaded model simulates like any other" {
     const gpa: Allocator = testing_allocator;
-    const source: []const u8 = @embedFile("tests/fixtures/robot/kuka_iiwa.urdf");
+    const source: []const u8 = assets.kuka_iiwa_urdf.bytes();
     var robot: urdf.Robot = try urdf.parse(gpa, source, null);
     defer robot.deinit();
     var model: rbt.Model = try buildModel(gpa, &robot, .{ .timestep = 1.0 / 240.0 });
