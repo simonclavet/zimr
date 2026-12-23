@@ -512,6 +512,29 @@ THE WHOLE
   behind motion matching from noise, at round 720 without the repair. Twice as many alone, and nothing else worse by
   more than one judgement scatters, and the night takes it; if not, the night's trainer stays the one that was measured.
 
+4.13 ALONE HE TAKES UP HALF OF THE SPEED ASKED (Dec 22, 20:50), read in the judged minutes, once a speed has been asked
+  for 1.5 s, on every stick:
+
+    asked, m/s                    0      0.9    1.5    2.5    3.1     he goes at
+    motion matching               0.02   0.98   1.40   2.13   2.39    0.14 + 0.80 x asked
+    he, alone, round 360          0.55   1.28   1.53   1.81   1.81    0.76 + 0.43 x asked
+    he, alone, round 720          0.63   1.14   1.47   1.82   1.92    0.72 + 0.44 x asked
+    he, from noise, round 360     0.77   1.27   1.39   1.63   1.75    0.92 + 0.27 x asked
+    he, from noise, round 720     0.32   1.11   1.43   1.95   2.05    0.57 + 0.48 x asked
+
+  Told where to be he learned it with the rounds; told the input alone he did not. It is also why he does not stand
+  still: asked to stand he brakes from 1.6 m/s to 0.6 in a second and walks on straight ahead, 1.51 m along a path of
+  1.53. Three explanations looked for and not found: the noise in his choices (without it 0.69 m/s on the gentle stick
+  and 0.44 in the course, with it 0.67 and 0.55); motion matching's 14 repeated frames (his hips sway at half a time
+  to once a second, not at 4); motion matching begun again from his moving body, which might have walked on with him
+  (it stands within 0.2 s, 4 cm in a round in the median, while he goes 35).
+  TRIED NEXT, one number of the recipe: his place weighs four times as much in the chunk's term
+  (`aux.world_positions`, 1 since Dec 17: 0.09 a decision at 0.3 m off). Held to the round's end (4.10) taught him not
+  to go at one and a half times the speed asked, and what holds him there is his place. From the policy 4.10's run began
+  on, 720 rounds, this alone changed. THE BAR, set before it: alone he takes up 0.55 of the speed asked or more, and
+  walks at 0.4 m/s or less where a stand is asked, and falls no more often than one judgement scatters. Then the
+  night's second run takes it; its first, where whoever strays half a metre is put back, stays as it was measured.
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
@@ -628,7 +651,12 @@ down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
     up again from a limp fall in 6 s, input alone              1 of 32               16 of 32
     shoved at 3 m/s while running: up, or up again in 6 s      -                     24 of 32
     told to dance 20 s, input alone                            32 of 32, standing    24 of 32, limbs at 60 %
+    asked to stand, input alone: he moves at                   not measured          0.15 m/s or less
 
+  THE LAST ROW WAS SET AT 20:40, before the run: no row of the judge's says it. Round 720 of 4.10's went at 0.67 m/s
+  where he was asked to stand on the gentle stick (0.83 at round 360), 0.55 in the course; with no noise in his choices
+  as much, so it is what he has learned. Motion matching itself moves at 0.02. Read from the judged minutes
+  (`--course-motions`): the hips over half seconds, once the stand has been asked for 1.5 s.
   A STANDER MUST FAIL: every line that counts falls is read with the limbs' speed beside it. One judgement scatters by
   about 4 of 32, so the last three are read together.
   THE BARS STAND ON `following`, the leader who goes on without him and the tracking's flow time, as they were set
@@ -815,5 +843,7 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   with the default seed (2612). The judge hardly sees it: 15 % of the gentle stick's pieces are stands of 2 to 4 s, and
   1 of 32 fell in the whole minute. So it is rare, or it is the lab's start, which is not the judge's (his characters
   begin on motion matching's pose after it has settled for a second). Charlie2 counts it over many seeds. FOR TOMORROW,
-  with Bob motion matching: asked to stand, motion matching repeats the same 14 frames of a walk, the hips 13 mm up and
-  down 4 times a second.
+  with Bob motion matching: asked to stand, motion matching repeats the same 14 frames of a take, from one search to
+  the next, 4 times a second - the hips up and down by 2 mm or less in eight stands of fifteen of the trainer's own
+  stream, by 5 to 21 in seven. HE DOES NOT STAND STILL EITHER, and not for that: his hips sway slowly, half a time to
+  once a second, with nothing at 4, while he steps about at 0.5 to 0.7 m/s (section 7's last row).

@@ -1005,7 +1005,8 @@ pub const MatchedCharacter = struct {
     ///     it is near, and gets up where none is: from the frame nearest to it, lying at a way up's start or half way
     ///     up one. ONE STILL FALLING (`Settings.falling_speed`) may go down to the floor first. Only that one: put on a
     ///     way down's last frames, a body that lay still was shown to lie on for most of a second before it rose, and
-    ///     answered anew every second, as in training, it never was shown to rise at all (Dec 22: 16 of 48 limp falls).
+    ///     answered anew every second, as in training, it could be shown to lie there again each time (Dec 22: 16 of 48
+    ///     limp falls were put there; 12 of them rose after 45 to 61 frames, 4 not within a round's 66).
     ///   * BETWEEN THE TWO it is what it was (`Settings.down_share`, `up_share`).
     /// `gap_seconds` says how long the gap between the body and that frame takes to close (`closingSeconds`).
     pub fn answerBody(

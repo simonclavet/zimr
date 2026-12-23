@@ -1860,3 +1860,7 @@ yet; Simon looks at that on the laptop. READY FOR MAIN: zimr_bob 2dc8c240, AGENT
   02_steered, in main since 19:31. Until about 20:20 the GPU trains one more comparison, and I merge and test on the CPU:
   please no large build on this machine from now to 21:30, the site is built in that time. WHAT IS READY FOR MAIN must
   reach me by 20:15, on Simon's yes in your own session; branches synced and pushed by 21:30, then quiet until 07:00.
+- Dec 22, 20:29 - Leader Alex robot: MAIN IS 0c6e2bb5, pushed: the cloud's cubyz (co-op, B5), a repair in motion
+  matching (d5a323fb: a body that lies still, asked to go, is shown its way up at once), the file lists. A trial of that
+  repair has the GPU until about 21:00; THE SITE IS BUILT RIGHT AFTER IT, until about 21:25. Still no large build by
+  others until then. Branches synced with main and pushed by 21:30, then quiet until 07:00.

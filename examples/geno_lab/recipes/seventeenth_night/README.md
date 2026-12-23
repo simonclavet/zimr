@@ -52,6 +52,12 @@ behind" and "alone, asked"). One judgement scatters by about 4 of 32: the last t
 | up again from a limp fall in 6 s, input alone | 1 of 32 | 16 of 32 |
 | shoved at 3 m/s while running: up, or up again in 6 s | - | 24 of 32 |
 | told to dance 20 s, input alone | 32 of 32, standing | 24 of 32, limbs at 60 % |
+| asked to stand, input alone: he moves at | not measured | 0.15 m/s or less |
+
+THE LAST ROW is in no file of the judge's: it is read from the judged minutes, his hips over half seconds once the
+stand has been asked for 1.5 s (Dec 22, 20:40: 0.67 m/s after 720 rounds of the second run's kind, motion matching
+itself 0.02). `geno_trainer_n17 --judge-saved --policy=<chunk_policy.znet> --course-motions=<file>`, then
+`python -I zig-out/windows/ninth/n20_plan/speed_error.py <file>`, the `alone` rows, `stand`.
 
 A STANDER MUST FAIL: every line that counts falls is read with the limbs' speed beside it. And one who stays BENT OVER
 at the hips has fallen, though his feet are under him: his head below 0.8 of a stander's height for a second while
