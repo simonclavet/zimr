@@ -372,13 +372,32 @@ THE WHOLE
   perfect pose. That happened to two characters in three every round, from round 100 on and all of last night: he was
   put back every 1.6 to 1.9 s, and never trained on what comes after two seconds of his own choices. Alone, he fell
   after two to three.
-  NOW he is not put back. Half a metre off, his episode ends as before, and the next one begins WHERE HE IS: his body,
-  his filters and his last action stay, and motion matching begins again from his body at that very moment, in the
-  middle of the round, asked what had been asked already (`robot_stream.Stream.answerStrayed`). Only a fall, or ten
+  NOW he is not put back. However far he strays, he is HELD against the motion he was given to the round's end, and
+  motion matching begins again from his body before the next (`deviation_end` out of reach). Only a fall, or ten
   seconds, puts him back.
-  NOT BEFORE HE CAN FOLLOW: one who can hardly walk learns little from the second before he falls. Nobody goes on for
-  the first 48 minutes, about 1,490 rounds; then everybody does, at once (`robot_dynaflow_learner.GoingOn`).
-  MEASURED, from the day test's policy of round 1,440, 360 rounds more (twelve minutes), then 720; 32 characters:
+  NOT BEFORE HE CAN FOLLOW: one who can hardly walk learns little from the second before he falls. So the night is two
+  runs: the first puts him back, for 1,440 rounds; the second begins on its policy and puts back nobody.
+  NOR ANSWERED ON THE SPOT. From 16:17 to 19:10 motion matching began again from his body the moment he was half a metre
+  off, in the middle of the round (`GoingOn`, `Stream.answerStrayed`). It looked like the same thing, gentler. The
+  evening's test from nothing said no. Two runs from its policy of round 1,440, this alone between them:
+
+    told the input alone                round 1,440     answered on the spot,    held to the round's end,
+                                                        625 rounds more          360 rounds more
+    the course, a fall every            3.2 s           3.6 s                    20.8 s
+      the speed asked, the way asked    147 %, 5 deg    159 %, 6                 85 %, 23
+    a gentle stick, a fall every        2.2 s           2.5 s, at 153 %          61.5 s, at 113 %
+    shoved at 3 m/s as he runs, up      0 of 32         0                        24
+    told to dance 20 s, up              0 of 32         9                        28
+    up from a limp fall in 20 s         15 of 32        12                       30
+    behind motion matching, gentle
+      in the tracking regime            5.7 s           4.0 s                    11.9 s
+      from noise (4.11)                 -               -                        43.0 s, at 101 %
+
+  WHY: an episode that ends for straying is paid as if he had gone on tracking (`deviation_terminates` is off), and the
+  next begins at no distance at all: being half a metre off, every second or so, cost him nothing, and he ran at one
+  and a half times the speed asked until he fell. Put back or answered, it is the same forgiveness. Held, a second at
+  the wrong speed costs him the square of a metre and more.
+  MEASURED FIRST, from the day test's policy of round 1,440, 360 rounds more (twelve minutes), then 720; 32 characters:
 
     told the input alone                 put back (1,440)   going on, + 360   + 720
     the course, a fall every             2.9 s              22 s              24 s
@@ -537,8 +556,9 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
             judged at round 720
     16:49   the same with feet that step, from nothing: stopped at 17:44, round 1,491, worse than the day test at 1,440
     17:46   nobody goes on before 48 minutes, the pushes lighter, Bob's knee repair in: the trainer built
-    17:55   THE TRIAL, brought forward: the night's own trainer and recipe from nothing, to about 20:15, judged at round
-            720, 1,440 (both to be read beside the day test's), 2,160, 2,880 and 3,600 (beside 4.10's first table)
+    17:55   THE TRIAL, brought forward: the night's own trainer and recipe from nothing. Round 1,440 as good as the day
+            test's; round 2,160, at 19:07, no better alone than 1,440, where the afternoon's was: stopped at 19:10
+    19:11   HELD TO THE ROUND'S END, from the trial's policy of round 1,440: 4.10's second table, at 19:29
     20:15   what is ready merged, tested, pushed, THE SITE PUBLISHED (Simon, 17:47: "Take the time to merge and push and
             publish when stabilised"); by 21:30 nothing else runs here
     22:00   the night's folder, and the evening as above
@@ -549,13 +569,14 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
 
 ## 6. Tonight's recipe
 
-`recipes/seventeenth_night/01_steered.zon`. Last night's (`recipes/sixteenth_night/one_policy/01_one_policy.zon`),
-with only this changed:
+`recipes/seventeenth_night/`: one recipe in two runs, `01_follow.zon` for 1,440 rounds, then `02_steered.zon` on its
+policy to the morning. Last night's (`recipes/sixteenth_night/one_policy/01_one_policy.zon`), with only this changed:
 
     the motion       the stream (4.2, 4.6), 256 characters steered live, in place of 16 takes and their mirrors
     begun fallen     on the bodies he is left on and on 256 limp falls, a fifth of the episodes, answered by 4.3
     what he reads    the input and the path behind the body (4.5) in place of last night's orders
-    once he strays   he goes on from where he is (4.10): nobody for the first 48 minutes, then everybody at once
+    once he strays   put back in the first run, as last night; in the second held to the round's end, and answered from
+                     where he is before the next (4.10)
     the pushes       one every five seconds, to 4 m/s over four hours; it was one every three, to 5 over two. He must
                      now live with what each push does to him, and is judged at 3
     dropped          `carry_on` and the clips' curriculum, which slots have no use for
@@ -750,3 +771,10 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   round 1,491. `GoingOn.from_hours` (b24f7bcb): nobody for 48 minutes, then everybody at once. The pushes lighter
   (section 6). BOB'S KNEE REPAIR IS IN (056e7967): after a start from a body a knee could turn at 67 rad/s in one frame;
   25 at most now on 6,000 bodies. Tests: 370 passed on that merge (7 skipped), 361 with `from_hours` (5 skipped).
+- Dec 22, 18:20 to 18:40: BEHIND MOTION MATCHING HE PLAYS FROM NOISE (4.11), measured by Charlie2 in the lab; the judge
+  reads it so (2b62b10c), its falls by what he was asked. Tests: 361 passed (5 skipped), ten mutations caught.
+- Dec 22, 19:07 to 19:30: THE EVENING'S TEST SAID THE NIGHT'S RECIPE WAS WRONG, AND WHY (4.10). Alone he was no better
+  after 625 rounds of going on. One suspect, tried alone: the answer on the spot, written after the afternoon's run that
+  learned, and never compared with it. Held to the round's end instead, 360 rounds do what the afternoon's did. The
+  night is two runs now, the path measured. THE LESSON: a repair that "looks like the same thing, gentler" is another
+  method, and is compared with the one that worked before anything is built on it.

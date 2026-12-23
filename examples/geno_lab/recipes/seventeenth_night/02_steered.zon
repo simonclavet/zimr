@@ -1,6 +1,7 @@
 // THE SEVENTEENTH NIGHT (Dec 22; robotgpu_plan.md v10) - ONE CHARACTER, STEERED: "we will train dynaflow+ on a motion
 // matching character that can run around and volontarily go lie down on the floor ... So now we train the state of the
-// art dynaflow+ on a stream of curriculum weighted motion matching" (Simon, Dec 22). From nothing.
+// art dynaflow+ on a stream of curriculum weighted motion matching" (Simon, Dec 22). From nothing: the first run,
+// `01_follow.zon`, begins the night, and this one goes on from its policy to the morning.
 // The sixteenth night's one policy, and what is changed:
 //   A STREAM IN PLACE OF CLIPS   each of the 256 characters follows a motion matching character of his own
 //                     (`stream`), played anew before every round by a player who walks, runs, turns, stops, lies
@@ -12,9 +13,10 @@
 //                     matching character starts again from the simulated body before each round (1.1 s), and shows him
 //                     the way on from wherever he is; told more, only if he has strayed from the motion he had
 //   NOT PUT BACK      half a metre off his motion he was put back on it, on a perfect pose, every second or two: alone,
-//                     he fell after two seconds. Now he goes on from where he is, and his motion begins again there
-//                     (`going_on`): nobody for the first 48 minutes, while he learns to follow at all; then all of
-//                     them at once. Opened little by little from the first round, it kept him from learning (Dec 22)
+//                     he fell after two seconds. Here he goes on (`deviation_end` 100), and is held against his motion
+//                     to the round's end, however far he has strayed; only then is he answered from where he is.
+//                     Answered the moment he strays, he learned nothing alone: straying cost him nothing (Dec 22).
+//                     And not from the first round: the first run puts him back, until he can follow at all
 //   LIGHTER PUSHES    one every five seconds where it was three, up to 4 m/s where it was 5, and growing over four
 //                     hours where it was two: he must now live with what each push does to him
 //   FALLEN BODIES     a fifth of the episodes begin on a body fallen limp or left by another, and he is shown the way
@@ -46,12 +48,11 @@
             .dynaflow = .{
                 .enabled = true,
                 .command = .pose,
-                // The reference takes each push too, absorbed over a third of a second; an episode ends half a metre
-                // off it, as N15-1's.
+                // The reference takes each push too, absorbed over a third of a second.
                 .push_absorb_seconds = 0.35,
-                .deviation_end = 0.5,
-                // And from wherever he then is he goes on: nobody at first, everybody from 48 minutes on.
-                .going_on = .{ .share = 1, .from_hours = 0.8 },
+                // Nobody is put back for having strayed: only a fall ends an episode, or its ten seconds.
+                .deviation_end = 100,
+                .start_from = "../01_follow/chunk_policy.znet",
                 .rehearsal = .{ .share = 0.45, .one_step_share = 0.67 },
                 .play_steps = 1,
                 .rise_steps = 5,

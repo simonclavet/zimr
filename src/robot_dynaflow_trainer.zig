@@ -118,6 +118,10 @@ pub const Recipe = struct {
     /// from far off. No rule of the paper's: its judge's 0.35 m is the base's HEIGHT off the reference's (or 60 degrees
     /// of tilt), not this distance (`dynaflow_vs_paper.md` B15). Half a metre, tracking RL's usual, measured Dec 20 on
     /// the own pose: +0.22 on the starts at round 432 against the same recipe without it. 0: off.
+    /// OUT OF REACH, 100 m, ONCE HE FOLLOWS (robotgpu_plan.md v10's 4.10): on a stream, whose motion begins again on
+    /// his body every round. An episode ended here is paid as if it went on tracking (below), so that half a metre off
+    /// he was forgiven, and alone he ran at one and a half times the speed asked and fell. Held against his motion to
+    /// the round's end, he goes at the speed asked and stays up (Dec 22, measured: `learner.GoingOn`).
     deviation_end: f32 = 0,
     /// THE DEVIATION END AS A TERMINATION (robotgpu_plan.md v9's F1): a piece whose episode ended at the deviation end
     /// is valued 0 past it - in the walk's weights and the critic's targets alike - as the paper's failure rule ends an
@@ -196,7 +200,8 @@ pub const Recipe = struct {
     /// GOING ON (robotgpu_plan.md v10's 4.10; `learner.GoingOn`): a share of the characters are not put back on their
     /// reference when they stray from it, half a metre off or however far `deviation_end` says: they go on from where
     /// they are, and their motion begins again there. Nobody before `from_hours`: he learns to follow first. For a run
-    /// on a stream, which plays a motion from anywhere (`robot_lab.GenoRun.problem`).
+    /// on a stream, which plays a motion from anywhere (`robot_lab.GenoRun.problem`). MEASURED, AND NOT WHAT TO TRAIN
+    /// WITH: a `deviation_end` out of reach is.
     going_on: learner.GoingOn = .{},
     /// THE EULER STEPS HE IS JUDGED IN AS HIS USER PLAYS HIM: five, the paper's - or one, the noise looked at once,
     /// where a motion's middle is what is asked for. `play_steps` on his feet - steered (`steering_rollouts`), and

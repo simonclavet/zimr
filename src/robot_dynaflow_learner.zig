@@ -1060,11 +1060,13 @@ pub const Rehearsal = struct {
 /// they stray from it (`track.Task.drift_end`, `track.Fleet.goes_on`). Their episode ends there as another's does, and
 /// the next begins where they are, with a motion that begins on their body (`Answerer`): until they fall they go on
 /// from where their own choices took them, as a player's character must. The others are put back on a perfect pose, and
-/// A POLICY THAT CANNOT FOLLOW YET LEARNS IT FROM THAT FIRST: nobody goes on before `from_hours`.
-/// Measured Dec 22. Every one put back, alone he fell after 2 to 3 s. None put back from the first round on, T a
-/// decision stood at 2.3 over 300 rounds, where it rises to 2.8. The share opened along a line over the first 45
-/// minutes, he was worse after 1,440 rounds than the one put back all along: through the judge's course a fall every
-/// 5.1 s against 12.3. All of them at once, on that one: after 720 rounds more a fall every 24 s alone, against 2.9.
+/// a policy that cannot follow yet learns it from that first: nobody goes on before `from_hours`.
+/// NOT WHAT TO TRAIN WITH, measured Dec 22: answered the moment he strays, straying costs him nothing. Two runs from
+/// one policy, round 1,440 of one put back all along, who fell every 3 s alone. With this, 625 rounds later, still
+/// every 3.6 s through the judge's course and every 2.5 behind a gentle stick, at one and a half times the speed asked.
+/// With nobody's episode ended for straying (`robot_dynaflow_trainer.Recipe.deviation_end` out of reach), so that he is
+/// held against his motion to the round's end however far he is, 360 rounds later: every 21 s and every 62, at the
+/// speed asked.
 pub const GoingOn = struct {
     /// The share of them, once it is open. 0: every one is put back.
     share: f32 = 0,
