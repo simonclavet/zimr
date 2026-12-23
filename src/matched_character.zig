@@ -684,6 +684,8 @@ pub const Settings = struct {
     /// He is down with his chest under this share of its standing height, and up again over that one.
     down_share: f32 = 0.65,
     up_share: f32 = 0.9,
+    /// A body that is down is still falling while its chest comes down faster than this, in m/s.
+    falling_speed: f32 = 0.5,
 };
 
 /// HOW LONG THE GAP between a body and the frame it goes on from takes to close, in seconds: a tenth where it is small,
@@ -1000,8 +1002,10 @@ pub const MatchedCharacter = struct {
     /// from the frame nearest to it.
     ///   * A BODY THAT IS UP travels on, goes down or dances, as asked.
     ///   * A BODY THAT IS DOWN - lying, or on its way down or up - lies on where a lie is asked, on the side asked if
-    ///     it is near, and gets up where none is: from the frame nearest to it, lying at a way up's start, half way up
-    ///     one, or still falling.
+    ///     it is near, and gets up where none is: from the frame nearest to it, lying at a way up's start or half way
+    ///     up one. ONE STILL FALLING (`Settings.falling_speed`) may go down to the floor first. Only that one: put on a
+    ///     way down's last frames, a body that lay still was shown to lie on for most of a second before it rose, and
+    ///     answered anew every second, as in training, it never was shown to rise at all (Dec 22: 16 of 48 limp falls).
     ///   * BETWEEN THE TWO it is what it was (`Settings.down_share`, `up_share`).
     /// `gap_seconds` says how long the gap between the body and that frame takes to close (`closingSeconds`).
     pub fn answerBody(
@@ -1022,7 +1026,9 @@ pub const MatchedCharacter = struct {
             character.body_is_down = false;
         }
         character.approach_seconds = 0;
-        const found: ?NearestPosture = character.nearestToBody(motions, body_posture, input.action);
+        const chest_comes_down_at: f32 = (before[1][1] - now[1][1]) / body.seconds_between;
+        const is_falling: bool = chest_comes_down_at > character.settings.falling_speed;
+        const found: ?NearestPosture = character.nearestToBody(motions, body_posture, is_falling, input.action);
         const nearest: NearestPosture = found orelse {
             const asked: motion_matching.ControlInput = .{
                 .velocity = input.velocity,
@@ -1080,6 +1086,7 @@ pub const MatchedCharacter = struct {
         character: *const MatchedCharacter,
         motions: *const Motions,
         body: Posture,
+        is_falling: bool,
         action: CharacterInput.Action,
     ) ?NearestPosture {
         const postures: Postures = motions.postures;
@@ -1095,7 +1102,10 @@ pub const MatchedCharacter = struct {
             return if (is_near_enough) asked else on_any;
         }
         if (character.body_is_down) {
-            const to_his_feet: EnumSet(PostureKind) = .initMany(&.{ .going_down, .about_to_rise, .rising });
+            const to_his_feet: EnumSet(PostureKind) = if (is_falling)
+                .initMany(&.{ .going_down, .about_to_rise, .rising })
+            else
+                .initMany(&.{ .about_to_rise, .rising });
             return postures.nearest(body, .{ .kinds = to_his_feet });
         }
         const is_to_dance: bool = action == .dance;
@@ -1459,4 +1469,47 @@ test "matched_character: put where a body is, he begins on it - and goes on, lie
     });
     try expect(brought_back > 0.8);
     try expect(fastest_turn < 5.5);
+}
+
+test "matched_character: a body that is down and asked to go is shown its way up at once, unless it still falls" {
+    // He goes down, slowly, and at each frame of the way his body is answered twice, asked to walk: stopped where it
+    // is, and falling there at three times the bar.
+    const gpa: Allocator = testing_allocator;
+    var motions: Motions = try testMotions(gpa);
+    defer motions.deinit();
+    var heap: SearchHeap = try motions.database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    var leader: MatchedCharacter = try .init(gpa, &motions, .{});
+    defer leader.deinit(gpa);
+    var character: MatchedCharacter = try .init(gpa, &motions, .{});
+    defer character.deinit(gpa);
+    var body: TestBody = .{};
+    const walks: CharacterInput = .{ .velocity = vec(0, 0, 1.4) };
+    const lies: CharacterInput = .{ .action = .lie_on_back };
+    body.keep(&leader.controller);
+    var frames_down: usize = 0;
+    for (0..480) |_| {
+        leader.step(&motions, &heap, lies, .{}, step_seconds);
+        body.keep(&leader.controller);
+        const chest_share: f32 = chestHeight(leader.joints(&motions)) / motions.standing_chest_height;
+        const is_on_the_way: bool = leader.doing == .going_down and chest_share < character.settings.down_share;
+        if (!is_on_the_way) {
+            continue;
+        }
+        frames_down += 1;
+        var stopped: TestBody = body;
+        stopped.before_rotations = stopped.now_rotations;
+        stopped.before_place = stopped.now_place;
+        character.answerBody(&motions, &heap, stopped.asBody(), walks);
+        try expectEqual(Doing.getting_up, character.doing);
+        var falling: TestBody = stopped;
+        falling.before_place[1] += 3 * character.settings.falling_speed * step_seconds;
+        character.answerBody(&motions, &heap, falling.asBody(), walks);
+        try expectEqual(Doing.going_down, character.doing);
+    }
+    report.print("  on his way down {d} frames, his chest under {d:.2} of its height\n", .{
+        frames_down,
+        character.settings.down_share,
+    });
+    try expect(frames_down > 100);
 }
