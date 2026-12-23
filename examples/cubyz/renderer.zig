@@ -1450,6 +1450,8 @@ pub const BlockIconBaker = struct {
 /// Smooth day/sunset/night lighting and sky gradient shared by the sky dome, terrain fog, water,
 /// and entity shaders so distant hills melt seamlessly into the horizon at every time of day.
 pub const AtmospherePalette = struct {
+    /// xyz = unit vector toward the sun (the moon stands opposite), w = strength of the light that the moon spreads
+    /// in the haze around it (`hazeGlow` in `shaders/distance_fog.zig`).
     sun_dir: Vec,
     sun_color: Vec,
     sky_ambient: Vec,
@@ -1458,6 +1460,8 @@ pub const AtmospherePalette = struct {
     ground_color: Vec,
     day_brightness: f32,
     sunset_amount: f32,
+    /// Strength of the light that the sun spreads in the haze around it (`hazeGlow`).
+    sun_glow: f32,
 };
 
 fn mixF32(a: f32, b: f32, t: f32) f32 {
@@ -1498,15 +1502,20 @@ pub fn evaluateAtmosphere(day_phase: f32) AtmospherePalette {
     const ambient_green: f32 = mixF32(0.17, 0.50, day_factor);
     const ambient_blue: f32 = mixF32(0.28, 0.64, day_factor) - sunset_factor * 0.12;
 
+    const day_brightness: f32 = mixF32(0.22, 1.00, day_factor);
+    const night_amount: f32 = clamp01(1.0 - day_brightness * 1.55); // as in `sky_dome_fs.zig`
+    const moon_glow: f32 = 0.26 * night_amount;
+
     return .{
-        .sun_dir = vec4(sun_dir[0], sun_dir[1], sun_dir[2], 0.0),
+        .sun_dir = vec4(sun_dir[0], sun_dir[1], sun_dir[2], moon_glow),
         .sun_color = vec4(clamp01(sun_red), clamp01(sun_green), clamp01(sun_blue), 1.0),
         .sky_ambient = vec4(clamp01(ambient_red), clamp01(ambient_green), clamp01(ambient_blue), 1.0),
         .zenith_color = vec4(clamp01(zenith_red), clamp01(zenith_green), clamp01(zenith_blue), 1.0),
         .horizon_color = vec4(clamp01(horizon_red), clamp01(horizon_green), clamp01(horizon_blue), 1.0),
         .ground_color = vec4(clamp01(ground_red), clamp01(ground_green), clamp01(ground_blue), 1.0),
-        .day_brightness = mixF32(0.22, 1.00, day_factor),
+        .day_brightness = day_brightness,
         .sunset_amount = sunset_factor,
+        .sun_glow = 0.28 + 0.45 * sunset_factor,
     };
 }
 
@@ -3058,6 +3067,9 @@ pub const WorldRenderer = struct {
     /// targeted block highlight, depth-sliced held tool) -> half-res separable Gaussian bloom ->
     /// ACES/underwater HDR composite -> restoring 2D batch state for the HUD.
     ///
+    /// `view_distance_m` is where the distance fog is complete, and nothing is drawn beyond it: it must lie inside
+    /// the loaded ground (`cubyz.zig`'s `viewDistanceM`), or the last chunks are seen to end.
+    ///
     /// Called once per frame by `ClientApp.updateFrame` (`cubyz.zig`) whenever a 3D world is active.
     pub fn renderWorld(
         self: *WorldRenderer,
@@ -3070,7 +3082,7 @@ pub const WorldRenderer = struct {
         target_block: ?physics.BlockRayTarget,
         day_phase: f32,
         fov_degrees: f32,
-        render_distance_chunks: f32,
+        view_distance_m: f32,
         bloom_enabled: bool,
         shadows_enabled: bool,
     ) void {
@@ -3097,10 +3109,8 @@ pub const WorldRenderer = struct {
         const cam_right: Vec = normalize3(cross(look_forward, world_up));
         const cam_up: Vec = normalize3(cross(cam_right, look_forward));
 
-        const horizon_m: f32 = @max(render_distance_chunks * _f32(voxel.chunk_size) * 4.5, 420.0);
-        const far_plane: f32 = @max(horizon_m * 1.45, 640.0);
         const view_mat: Mat = lookAtRh(eye_pos, eye_pos + look_forward, world_up);
-        const proj_mat: Mat = perspectiveFovRh(fov_y_rad, aspect, 0.1, far_plane);
+        const proj_mat: Mat = perspectiveFovRh(fov_y_rad, aspect, 0.1, view_distance_m);
         const view_proj: Mat = mulMat(proj_mat, view_mat);
         const frustum_planes: [6]Vec = extractFrustumPlanes(view_proj);
         const atmosphere: AtmospherePalette = evaluateAtmosphere(day_phase);
@@ -3253,18 +3263,28 @@ pub const WorldRenderer = struct {
         }
 
         // 4. Push uniform buffers (with underwater Beer-Lambert marine fog override when submerged).
-        const fog_end: f32 = if (eye_in_water)
-            26.0
+        const fog_end: f32 = if (eye_in_water) 22.0 else view_distance_m;
+        const fog_start: f32 = if (eye_in_water) 3.0 else view_distance_m * 0.37;
+        // The fog glows around the sun (its strength is in `active_fog_color`'s w) and around the moon (its strength
+        // is in `active_sun_dir`'s w), as the sky behind it does. Under water it does not.
+        const active_sun_dir: Vec = if (eye_in_water)
+            vec4(atmosphere.sun_dir[0], atmosphere.sun_dir[1], atmosphere.sun_dir[2], 0.0)
         else
-            horizon_m * 0.96;
-        const fog_start: f32 = if (eye_in_water) 1.5 else fog_end * 0.28;
-        const underwater_fog: Vec = vec4(
-            0.04 * atmosphere.day_brightness,
-            0.24 * atmosphere.day_brightness,
-            0.36 * atmosphere.day_brightness,
-            1.0,
-        );
-        const active_fog_color: Vec = if (eye_in_water) underwater_fog else atmosphere.horizon_color;
+            atmosphere.sun_dir;
+        const active_fog_color: Vec = if (eye_in_water)
+            vec4(
+                0.04 * atmosphere.day_brightness,
+                0.24 * atmosphere.day_brightness,
+                0.36 * atmosphere.day_brightness,
+                0.0,
+            )
+        else
+            vec4(
+                atmosphere.horizon_color[0],
+                atmosphere.horizon_color[1],
+                atmosphere.horizon_color[2],
+                atmosphere.sun_glow,
+            );
         const active_sun_color: Vec = if (eye_in_water)
             vec4(atmosphere.sun_color[0] * 0.55, atmosphere.sun_color[1] * 0.88, atmosphere.sun_color[2], 1.0)
         else
@@ -3287,6 +3307,7 @@ pub const WorldRenderer = struct {
             )
         else
             atmosphere.ground_color;
+        const eye_above_sea_m: f32 = _f32(floating_origin[2] - world.terrain_generator.sea_level_z) + eye_pos3[2];
 
         self.sky_vs_res.writeUbo(.{
             .cam_forward_tan = vec4(look_forward[0], look_forward[1], look_forward[2], tanRad(fov_y_rad * 0.5)),
@@ -3298,7 +3319,8 @@ pub const WorldRenderer = struct {
             .zenith_color = active_zenith,
             .horizon_color = active_fog_color,
             .ground_color = active_ground,
-            .params = vec4(frame.time.time, atmosphere.day_brightness, atmosphere.sunset_amount, 0.0),
+            .params = vec4(frame.time.time, atmosphere.day_brightness, atmosphere.sunset_amount, atmosphere.sun_glow),
+            .fog_range = vec4(fog_start, fog_end, eye_above_sea_m, if (eye_in_water) 1.0 else 0.0),
         });
 
         // 4b. Cluster top 8 dynamic firelights (campfires + active match flare + held torch).
@@ -3384,7 +3406,11 @@ pub const WorldRenderer = struct {
             z.WgpuBackend.invalidateBindGroups(shadow_pass);
             self.sun_shadow_vs_res.bind(shadow_pass);
 
-            const shadow_radius_sq: f32 = 82.0 * 82.0;
+            // Drawn into the map: every chunk that can cast into it. Those are the chunks in the light's box and the
+            // ones between the box and the light, so the box's near plane leaves nothing out here (all points pass
+            // the plane put in its place), and `sun_shadow_vs` flattens onto it what stands before it.
+            var caster_planes: [6]Vec = extractFrustumPlanes(sun_light_vp);
+            caster_planes[4] = vec4(0.0, 0.0, 0.0, 1.0);
             var s_idx: u32 = 0;
             while (s_idx < slot_count) : (s_idx += 1) {
                 const slot: GpuChunkSlot = self.slots[s_idx];
@@ -3395,10 +3421,18 @@ pub const WorldRenderer = struct {
                     continue;
                 }
                 const origin_vec: Vec = self.staging_origins[s_idx];
-                const half_span: f32 = _f32(voxel.chunk_size) * origin_vec[3] * 0.5;
-                const cdx: f32 = origin_vec[0] + half_span - eye_pos3[0];
-                const cdy: f32 = origin_vec[1] + half_span - eye_pos3[1];
-                if (cdx * cdx + cdy * cdy > shadow_radius_sq) {
+                const chunk_span: f32 = _f32(voxel.chunk_size) * origin_vec[3];
+                const casts_into_the_map: bool = aabbVisibleInFrustum(
+                    caster_planes,
+                    eye_pos3,
+                    origin_vec[0],
+                    origin_vec[1],
+                    origin_vec[2],
+                    origin_vec[0] + chunk_span,
+                    origin_vec[1] + chunk_span,
+                    origin_vec[2] + chunk_span,
+                );
+                if (!casts_into_the_map) {
                     continue;
                 }
                 z.wgpu.render_pass.draw(shadow_pass.pass, .{
@@ -3429,7 +3463,7 @@ pub const WorldRenderer = struct {
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
         });
         self.chunk_fs_res.writeUbo(.{
-            .sun_dir = atmosphere.sun_dir,
+            .sun_dir = active_sun_dir,
             .sun_color = active_sun_color,
             .sky_ambient = atmosphere.sky_ambient,
             .fog_color = active_fog_color,
@@ -3452,7 +3486,7 @@ pub const WorldRenderer = struct {
             const water_flag: f32 = if (eye_in_water) 1.0 else 0.0;
             if (use_dual_source) {
                 self.chunk_trans_dual_fs_res.writeUbo(.{
-                    .sun_dir = atmosphere.sun_dir,
+                    .sun_dir = active_sun_dir,
                     .sun_color = active_sun_color,
                     .sky_ambient = atmosphere.sky_ambient,
                     .fog_color = active_fog_color,
@@ -3464,7 +3498,7 @@ pub const WorldRenderer = struct {
                 });
             } else {
                 self.chunk_trans_alpha_fs_res.writeUbo(.{
-                    .sun_dir = atmosphere.sun_dir,
+                    .sun_dir = active_sun_dir,
                     .sun_color = active_sun_color,
                     .sky_ambient = atmosphere.sky_ambient,
                     .fog_color = active_fog_color,
@@ -3483,7 +3517,7 @@ pub const WorldRenderer = struct {
                 .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
             });
             self.entity_world_fs_res.writeUbo(.{
-                .sun_dir = atmosphere.sun_dir,
+                .sun_dir = active_sun_dir,
                 .sun_color = active_sun_color,
                 .sky_ambient = atmosphere.sky_ambient,
                 .fog_color = active_fog_color,

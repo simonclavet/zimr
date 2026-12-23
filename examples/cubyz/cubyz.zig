@@ -38,6 +38,7 @@ pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
 pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
+const distance_fog = @import("shaders/distance_fog.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -50,6 +51,7 @@ const splitScalar = std.mem.splitScalar;
 const startsWith = std.mem.startsWith;
 const trim = std.mem.trim;
 const expect = std.testing.expect;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const indexOf = std.mem.indexOf;
@@ -943,19 +945,46 @@ const LodRingSpec = struct {
     z_relative_to_player: bool,
 };
 
+/// Voxel size of the outermost ring: its chunks are 512 m wide.
+const outermost_voxel_size: u31 = 16;
+
+/// Where the view ends, as a share of the outermost ring's radius. The rest of it is a head start for the
+/// streamer: 51 m or more, almost two seconds of flight at full speed, for the next row of chunks to land.
+const view_share_of_loaded_radius: f32 = 0.95;
+
+/// How many chunks of the outermost ring the view is deep: 2 at the usual render distance of 8.
+fn outermostChunksInView(render_distance_chunks: f32) f32 {
+    return clamp(render_distance_chunks, 4.0, 16.0) / 4.0;
+}
+
+/// How far the player sees, in meters: `renderWorld` completes the distance fog here and draws nothing beyond.
+/// `buildLodRingSpecs` always loads more ground than that, so the last loaded chunk is never seen to end.
+fn viewDistanceM(render_distance_chunks: f32) f32 {
+    const outermost_chunk_m: f32 = _f32(voxel.chunk_size * outermost_voxel_size);
+    return outermostChunksInView(render_distance_chunks) * outermost_chunk_m * view_share_of_loaded_radius;
+}
+
 /// Build the 5 concentric LOD streaming rings scaled cleanly from `settings.render_distance`.
-/// Covers full 1 m detail near the player out to 1.5..2.0 km alpine skyline silhouettes at LOD 4.
+/// Covers full 1 m detail near the player out to 1.0..2.0 km alpine skyline silhouettes at LOD 4.
 fn buildLodRingSpecs(render_distance_chunks: f32) [5]LodRingSpec {
     const rd: i32 = @trunc(clamp(render_distance_chunks, 4.0, 16.0));
     const raw_lod0: i32 = @divFloor(rd, 3);
     const lod0_rad: i32 = if (raw_lod0 < 2) 2 else if (raw_lod0 > 4) 4 else raw_lod0;
     const coarse_rad: i32 = if (rd >= 11) 3 else 2;
+    const whole_chunks_in_view: i32 = @ceil(outermostChunksInView(render_distance_chunks));
+    const outermost_rad: i32 = @max(coarse_rad, whole_chunks_in_view);
     return .{
         .{ .voxel_size = 1, .radius_xy = lod0_rad, .z_min = -1, .z_max = 1, .z_relative_to_player = true },
         .{ .voxel_size = 2, .radius_xy = coarse_rad, .z_min = -1, .z_max = 1, .z_relative_to_player = true },
         .{ .voxel_size = 4, .radius_xy = coarse_rad, .z_min = 0, .z_max = 1, .z_relative_to_player = false },
         .{ .voxel_size = 8, .radius_xy = coarse_rad, .z_min = 0, .z_max = 0, .z_relative_to_player = false },
-        .{ .voxel_size = 16, .radius_xy = coarse_rad, .z_min = 0, .z_max = 0, .z_relative_to_player = false },
+        .{
+            .voxel_size = outermost_voxel_size,
+            .radius_xy = outermost_rad,
+            .z_min = 0,
+            .z_max = 0,
+            .z_relative_to_player = false,
+        },
     };
 }
 
@@ -4539,7 +4568,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.target_block,
                 app_state.ui_state.day_phase,
                 app_state.ui_state.settings.fov_degrees,
-                app_state.ui_state.settings.render_distance,
+                viewDistanceM(app_state.ui_state.settings.render_distance),
                 app_state.ui_state.settings.bloom_enabled,
                 app_state.ui_state.settings.shadows_enabled,
             );
@@ -5079,6 +5108,65 @@ test "once every chunk has landed, the ground under the player is drawn in full 
         }
     }
     try expectEqual(@as(u32, 1), drawn_voxel_sizes);
+}
+
+test "the view ends before the loaded ground does, at every render distance and wherever the player stands" {
+    var quarter_steps: u32 = 0;
+    while (quarter_steps <= 48) : (quarter_steps += 1) {
+        const render_distance: f32 = 4.0 + 0.25 * _f32(quarter_steps);
+        const rings: [5]LodRingSpec = buildLodRingSpecs(render_distance);
+        const outermost: LodRingSpec = rings[rings.len - 1];
+        const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, outermost.voxel_size);
+        // The first and the last block of a chunk are the two places nearest to where the loaded ground ends.
+        for ([_]i32{ 0, @divFloor(span, 2), span - 1 }) |player_x| {
+            const player_chunk: i32 = @divFloor(player_x, span);
+            const loaded_west_m: i32 = player_x - (player_chunk - outermost.radius_xy) * span;
+            const loaded_east_m: i32 = (player_chunk + outermost.radius_xy + 1) * span - player_x;
+            const nearest_end_m: f32 = _f32(@min(loaded_west_m, loaded_east_m));
+            try expect(viewDistanceM(render_distance) <= nearest_end_m - 50.0);
+        }
+    }
+    // The slider keeps its meaning: a longer render distance is a longer view, over its whole range.
+    try expect(viewDistanceM(8.0) > viewDistanceM(4.0) + 400.0);
+    try expect(viewDistanceM(16.0) > viewDistanceM(8.0) + 900.0);
+}
+
+test "the fog hides nothing where it starts, more with every step, and everything from the view's end on" {
+    const end_m: f32 = viewDistanceM(8.0);
+    const start_m: f32 = end_m * 0.37;
+    try expectEqual(@as(f32, 0.0), distance_fog.fogAmount(0.0, start_m, end_m));
+    try expectEqual(@as(f32, 0.0), distance_fog.fogAmount(start_m, start_m, end_m));
+    var hidden_so_far: f32 = 0.0;
+    var step: u32 = 1;
+    while (step <= 100) : (step += 1) {
+        const hidden: f32 = distance_fog.fogAmount(start_m + (end_m - start_m) * _f32(step) / 100.0, start_m, end_m);
+        try expect(hidden > hidden_so_far);
+        hidden_so_far = hidden;
+    }
+    try expectEqual(@as(f32, 1.0), distance_fog.fogAmount(end_m, start_m, end_m));
+    try expectEqual(@as(f32, 1.0), distance_fog.fogAmount(end_m * 2.0, start_m, end_m));
+}
+
+test "the haze glows toward the sun and toward the moon, each with its own strength and color, and not across" {
+    const Vec = zm.Vec;
+    const vec3 = zm.vec3;
+    const vec4 = zm.vec4;
+    const sun_strength: f32 = 0.5;
+    const moon_strength: f32 = 0.1;
+    const sun_dir: Vec = vec4(0.6, 0.0, 0.8, moon_strength);
+    const toward_sun: [3]f32 = distance_fog.hazeGlow(vec3(0.6, 0.0, 0.8), sun_dir, sun_strength);
+    const toward_moon: [3]f32 = distance_fog.hazeGlow(vec3(-0.6, 0.0, -0.8), sun_dir, sun_strength);
+    const across: [3]f32 = distance_fog.hazeGlow(vec3(0.0, 1.0, 0.0), sun_dir, sun_strength);
+    // Warm around the sun: most red, least blue. Cool around the moon: the other way round.
+    for ([_]f32{ 0.5, 0.31, 0.14 }, toward_sun) |expected, glow| {
+        try expectApproxEqAbs(expected, glow, 1.0e-5);
+    }
+    for ([_]f32{ 0.056, 0.068, 0.096 }, toward_moon) |expected, glow| {
+        try expectApproxEqAbs(expected, glow, 1.0e-5);
+    }
+    for (across) |glow| {
+        try expectEqual(@as(f32, 0.0), glow);
+    }
 }
 
 test "findNextMissingChunk never asks for a chunk that is already in flight" {
