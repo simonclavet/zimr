@@ -1,9 +1,11 @@
-// Outfirst Trails visual audit: spawn, wait for chunks, capture, turn, walk, capture.
+// Outfirst Trails visual audit: spawn, wait for chunks, capture, turn (a drag with the right button), walk, capture.
 .{ .move = .{ .x = 640, .y = 360 } }
 .{ .advance = 180 }
 .{ .capture_to = "shot_a_spawn.png" }
 .{ .advance = 120 }
 .{ .capture_to = "shot_b_later.png" }
+.{ .press = .right }
+.{ .advance = 1 }
 .{ .move = .{ .x = 840, .y = 360 } }
 .{ .advance = 4 }
 .{ .capture_to = "shot_c_turned.png" }
@@ -13,6 +15,8 @@
 .{ .move = .{ .x = 840, .y = 560 } }
 .{ .advance = 4 }
 .{ .capture_to = "shot_e_down.png" }
+.{ .release = .right }
+.{ .advance = 1 }
 .{ .key_down = .w }
 .{ .advance = 90 }
 .{ .key_up = .w }
