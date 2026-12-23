@@ -13,9 +13,13 @@ const vec3 = zm.vec3;
 const vec4 = zm.vec4;
 const shader_io = @import("chunk_opaque_vs_io.zig");
 const shader_externs = @import("chunk_opaque_vs_externs");
+const closed_seams = @import("closed_seams.zig");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
+
+/// How much deeper than its place the skirt of a coarse face is drawn: 32 steps of a 24-bit depth buffer.
+const skirt_depth: f32 = 32.0 / 16_777_216.0;
 
 fn aoFactor(level: u32) f32 {
     if (level == 0) {
@@ -156,7 +160,13 @@ pub fn shaderMain(io_in: Io) Out {
     const world_x: f32 = chunk_desc[0] + (lx + ox) * scale;
     const world_y: f32 = chunk_desc[1] + (ly + oy) * scale;
     const world_z: f32 = chunk_desc[2] + (lz + oz) * scale - skirt_drop;
-    const world_pos: Vec3 = vec3(world_x, world_y, world_z);
+    const world_pos: Vec3 = closed_seams.cornerBeyondEdges(
+        vec3(world_x, world_y, world_z),
+        vec3(ox, oy, oz),
+        vec3(nx, ny, nz),
+        vec3(io_in.u.camera_pos[0], io_in.u.camera_pos[1], io_in.u.camera_pos[2]),
+        io_in.u.view_axis,
+    );
 
     // Unpack lighting, tint kind, and animation flags.
     const sky_light: f32 = _f32((word0 >> 26) & 15) / 15.0;
@@ -167,6 +177,11 @@ pub fn shaderMain(io_in: Io) Out {
     const anim_flags: f32 = _f32((word1 >> 28) & 15);
 
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);
+    // The skirt lies in the plane of the face below it. At the same depth the two took turns from pixel to pixel, and
+    // far cliffs boiled along their seams: a little deeper, the skirt shows only where nothing else is.
+    if (skirt_drop > 0.0) {
+        out.position[2] += out.position[3] * skirt_depth;
+    }
     // Flip V on side faces so row 0 of the 16x16 texture (grass lip) sits at the top edge (+Z).
     // Hardware `.repeat` tiles textures across greedy quads seamlessly.
     out.uv_layer_tint = vec4(cu, quad_h - cv, tex_layer, tint_kind);

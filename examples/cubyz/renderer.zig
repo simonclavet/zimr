@@ -3502,6 +3502,7 @@ pub const WorldRenderer = struct {
         self.chunk_vs_res.writeUbo(.{
             .view_proj = view_proj,
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
+            .view_axis = view_axis,
         });
         self.chunk_fs_res.writeUbo(.{
             .sun_dir = active_sun_dir,
@@ -3524,6 +3525,8 @@ pub const WorldRenderer = struct {
             self.chunk_trans_vs_res.writeUbo(.{
                 .view_proj = view_proj,
                 .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
+                // No overlap: where two faces of water covered a pixel, it would be blended twice.
+                .view_axis = vec4(look_forward3[0], look_forward3[1], look_forward3[2], 0.0),
             });
             const water_flag: f32 = if (eye_in_water) 1.0 else 0.0;
             if (use_dual_source) {

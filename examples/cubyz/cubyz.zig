@@ -25,6 +25,7 @@ const _f64 = zm._f64;
 const _i32 = zm._i32;
 const clamp = zm.clamp;
 const floori = zm.floori;
+const dot = zm.dot;
 const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
 
 pub const voxel = @import("voxel.zig");
@@ -41,6 +42,7 @@ pub const touch_controls = @import("touch_controls.zig");
 pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
 pub const texture_levels = @import("texture_levels.zig");
+const closed_seams = @import("shaders/closed_seams.zig");
 const crisp_texels = @import("shaders/crisp_texels.zig");
 const distance_fog = @import("shaders/distance_fog.zig");
 
@@ -5355,6 +5357,91 @@ test "texels larger than a pixel stay square with edges a pixel wide, and smalle
     const slanted: Vec2 = crisp_texels.crispUv(splat2(3.3 / 16.0), .{ 4.0, 0.1 });
     try expectApproxEqAbs(@as(f32, 3.3), slanted[0] * 16.0, 1.0e-4);
     try expectApproxEqAbs(@as(f32, 3.5), slanted[1] * 16.0, 1.0e-4);
+}
+
+test "a face is drawn a 64th of a pixel beyond its edges, but a side not beyond its upper one" {
+    const Mat = zm.Mat;
+    const Vec = zm.Vec;
+    const Vec2 = zm.Vec2;
+    const Vec3 = zm.Vec3;
+    const length = zm.length;
+    const lookAtRh = zm.lookAtRh;
+    const mulMat = zm.mulMat;
+    const mulMatPoint = zm.mulMatPoint;
+    const perspectiveFovRh = zm.perspectiveFovRh;
+    const splat2 = zm.splat2;
+    const splat3 = zm.splat3;
+    const tanRad = zm.tanRad;
+    const vec = zm.vec;
+    const vec3 = zm.vec3;
+    const vec4 = zm.vec4;
+    const screen: Vec2 = .{ 1280.0, 720.0 };
+    const fov_y_rad: f32 = 1.0;
+    const eye: Vec3 = vec3(3.0, -2.0, 1.6);
+    const forward: Vec3 = vec3(0.48, 0.80, -0.36);
+    const view: Mat = lookAtRh(vec(3.0, -2.0, 1.6), vec(3.48, -1.2, 1.24), vec(0.0, 0.0, 1.0));
+    const view_proj: Mat = mulMat(perspectiveFovRh(fov_y_rad, screen[0] / screen[1], 0.1, 500.0), view);
+    const view_axis: Vec = vec4(forward[0], forward[1], forward[2], 2.0 * tanRad(fov_y_rad * 0.5) / screen[1]);
+    const onScreen = struct {
+        fn pixelOf(seen_through: Mat, size: Vec2, point: Vec3) Vec2 {
+            const clip: Vec = mulMatPoint(seen_through, point);
+            return .{ clip[0] / clip[3] * 0.5 * size[0], clip[1] / clip[3] * 0.5 * size[1] };
+        }
+    }.pixelOf;
+
+    // Faces of 4 by 2 blocks, one of each kind. Those that look up, east or north lie one block beyond the least
+    // corner.
+    const Face = struct { least: Vec3, normal: Vec3, first: Vec3, second: Vec3 };
+    const faces = [_]Face{
+        .{ .least = vec3(9.0, 12.0, -3.0), .normal = vec3(0, 0, 1), .first = vec3(4, 0, 0), .second = vec3(0, 2, 0) },
+        .{ .least = vec3(9.0, 12.0, 4.0), .normal = vec3(0, 0, -1), .first = vec3(4, 0, 0), .second = vec3(0, 2, 0) },
+        .{ .least = vec3(-3.0, 12.0, 0.0), .normal = vec3(1, 0, 0), .first = vec3(0, 4, 0), .second = vec3(0, 0, 2) },
+        .{ .least = vec3(16.0, 12.0, -2.0), .normal = vec3(-1, 0, 0), .first = vec3(0, 4, 0), .second = vec3(0, 0, 2) },
+        .{ .least = vec3(12.0, -6.0, -2.0), .normal = vec3(0, 1, 0), .first = vec3(4, 0, 0), .second = vec3(0, 0, 2) },
+        .{ .least = vec3(9.0, 20.0, -2.0), .normal = vec3(0, -1, 0), .first = vec3(4, 0, 0), .second = vec3(0, 0, 2) },
+    };
+    for (faces) |face| {
+        const raised: Vec3 = @max(face.normal, splat3(0.0));
+        // Around the face: each corner's neighbors along its two edges are the one before it and the one after it.
+        const offsets = [4]Vec3{
+            raised,
+            raised + face.first,
+            raised + face.first + face.second,
+            raised + face.second,
+        };
+        var exact: [4]Vec2 = undefined;
+        var drawn: [4]Vec2 = undefined;
+        var middle: Vec2 = .{ 0.0, 0.0 };
+        for (offsets, 0..) |offset, index| {
+            const corner: Vec3 = face.least + offset;
+            const moved: Vec3 = closed_seams.cornerBeyondEdges(corner, offset, face.normal, eye, view_axis);
+            exact[index] = onScreen(view_proj, screen, corner);
+            drawn[index] = onScreen(view_proj, screen, moved);
+            middle += exact[index] / splat2(4.0);
+
+            // The faces of the water stay as they are: where two of them covered a pixel, it would be blended twice.
+            const still: Vec = vec4(forward[0], forward[1], forward[2], 0.0);
+            try expectEqual(corner, closed_seams.cornerBeyondEdges(corner, offset, face.normal, eye, still));
+        }
+        for (0..4) |index| {
+            const next: usize = (index + 1) % 4;
+            const edge: Vec2 = exact[next] - exact[index];
+            const across: Vec2 = Vec2{ -edge[1], edge[0] } / splat2(length(edge));
+            const inward: f32 = dot(across, middle - exact[index]);
+            const outward: Vec2 = if (inward > 0.0) -across else across;
+            const is_upper_edge_of_side: bool = face.normal[2] == 0.0 and index == 2;
+            const expected_px: f32 = if (is_upper_edge_of_side) 0.0 else closed_seams.overlap_px;
+            for ([_]usize{ index, next }) |end| {
+                const beyond_px: f32 = dot(outward, drawn[end] - exact[index]);
+                try expectApproxEqAbs(expected_px, beyond_px, 0.05 * closed_seams.overlap_px);
+            }
+        }
+    }
+
+    // Flat ground far ahead, seen from a hand's height: a pixel spans kilometres there, the reach stays small.
+    const far_corner: Vec3 = vec3(483.0, 798.0, 1.5);
+    const reached: Vec3 = closed_seams.cornerBeyondEdges(far_corner, vec3(1, 1, 1), vec3(0, 0, 1), eye, view_axis);
+    try expect(length(reached - far_corner) < 0.08 * length(far_corner - eye));
 }
 
 test "findNextMissingChunk never asks for a chunk that is already in flight" {
