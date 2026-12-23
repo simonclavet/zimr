@@ -1305,6 +1305,37 @@ pub const BlockIconBaker = struct {
         addCrispOutline(atlas, slot);
     }
 
+    /// Paint a bent hazel sapling + cord loop rabbit snare icon.
+    fn bakeSnareIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        fillRect(atlas, slot, 14, 18, 6, 32, .{ 118, 82, 46, 255 });
+        fillRect(atlas, slot, 15, 18, 3, 30, .{ 156, 112, 66, 255 });
+        fillRect(atlas, slot, 16, 14, 24, 5, .{ 132, 94, 52, 255 });
+        fillRect(atlas, slot, 36, 16, 6, 10, .{ 132, 94, 52, 255 });
+        fillRect(atlas, slot, 38, 26, 2, 10, .{ 212, 194, 142, 255 });
+        fillRect(atlas, slot, 30, 36, 18, 3, .{ 216, 198, 148, 255 });
+        fillRect(atlas, slot, 30, 48, 18, 3, .{ 216, 198, 148, 255 });
+        fillRect(atlas, slot, 30, 36, 3, 14, .{ 216, 198, 148, 255 });
+        fillRect(atlas, slot, 45, 36, 3, 14, .{ 216, 198, 148, 255 });
+        addCrispOutline(atlas, slot);
+    }
+
+    /// Paint a woven wicker river fish trap basket pinned with smooth stones.
+    fn bakeFishTrapIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        fillRect(atlas, slot, 14, 20, 36, 24, .{ 148, 112, 60, 255 });
+        var x: u32 = 16;
+        while (x < 48) : (x += 6) {
+            fillRect(atlas, slot, x, 20, 2, 24, .{ 188, 148, 86, 255 });
+        }
+        var y: u32 = 22;
+        while (y < 42) : (y += 5) {
+            fillRect(atlas, slot, 14, y, 36, 2, .{ 112, 80, 40, 255 });
+        }
+        fillRect(atlas, slot, 44, 24, 8, 16, .{ 62, 44, 24, 255 });
+        fillRect(atlas, slot, 18, 42, 10, 7, .{ 124, 130, 138, 255 });
+        fillRect(atlas, slot, 34, 42, 10, 7, .{ 138, 144, 152, 255 });
+        addCrispOutline(atlas, slot);
+    }
+
     /// Bake every built-in block and item icon into one 512x384 RGBA8 atlas and register it with
     /// `frame.gl` so `game_ui.zig` can draw textured item slots. Called once by `WorldRenderer.init`.
     pub fn initFromLayers(
@@ -1385,6 +1416,8 @@ pub const BlockIconBaker = struct {
         bakeTroutIcon(pixels, .raw_trout, .{ 102, 148, 162, 255 }, .{ 198, 214, 220, 255 }, .{ 236, 112, 94, 255 });
         bakeTroutIcon(pixels, .cooked_trout, .{ 178, 116, 46, 255 }, .{ 224, 174, 96, 255 }, .{ 112, 62, 24, 255 });
         bakeMeatIcon(pixels, .charred_meat, .{ 36, 32, 30, 255 }, .{ 58, 48, 44, 255 }, .{ 164, 154, 142, 255 });
+        bakeSnareIcon(pixels, .rabbit_snare);
+        bakeFishTrapIcon(pixels, .fish_trap);
 
         const image: z.Image = .{
             .data = pixels.ptr,

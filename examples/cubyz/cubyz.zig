@@ -33,14 +33,19 @@ pub const meshing = @import("meshing.zig");
 pub const physics = @import("physics.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
+pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const Io = std.Io;
 const File = Io.File;
+const endsWith = std.mem.endsWith;
 const eql = std.mem.eql;
 const parseInt = std.fmt.parseInt;
+const splitScalar = std.mem.splitScalar;
+const startsWith = std.mem.startsWith;
+const trim = std.mem.trim;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
@@ -856,14 +861,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         jump_sfx: z.Sound = .{},
         pickup_sfx: z.Sound = .{},
         ambient_loop: z.Sound = .{},
+        wilderness: wilderness_audio.WildernessSoundscape = .{},
         ready: bool = false,
         stride_accum_m: f32 = 0.0,
         was_grounded: bool = true,
         last_music_volume: f32 = -1.0,
 
         /// Initialize the platform audio device and synthesize all five SFX plus the looping
-        /// pentatonic ambient track. Called once during `ClientApp.initState`; degrades silently
-        /// with `ready = false` on headless machines with no audio hardware.
+        /// pentatonic ambient track and procedural wilderness soundscape. Called once during
+        /// `ClientApp.initState`; degrades silently with `ready = false` on headless machines.
         fn init(allocator: Allocator, frame: *z.Frame) VoxelAudio {
             z.audio_device.init(frame.audio_device);
             var bank: VoxelAudio = .{};
@@ -969,6 +975,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 } else |_| {}
             } else |_| {}
 
+            bank.wilderness = wilderness_audio.WildernessSoundscape.init(
+                allocator,
+                &bank.audio.sounds,
+                frame.audio_device,
+            );
             bank.ready = true;
             return bank;
         }
@@ -977,6 +988,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         /// intentional: `z.sounds.unload` safely no-ops on empty handles, so even a partial-init
         /// failure still releases any earlier tones it allocated.
         fn deinit(self: *VoxelAudio) void {
+            self.wilderness.deinit(&self.audio.sounds);
             z.sounds.unload(&self.audio.sounds, self.break_sfx);
             z.sounds.unload(&self.audio.sounds, self.place_sfx);
             z.sounds.unload(&self.audio.sounds, self.step_sfx);
@@ -1004,6 +1016,25 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             z.sounds.setVolume(&self.audio.sounds, sound, volume);
             z.sounds.setPitch(&self.audio.sounds, sound, pitch);
             z.sounds.play(&self.audio.sounds, sound);
+        }
+
+        /// Play a procedural wilderness sound effect (match strike, branch snap, footsteps, traps).
+        fn playWildernessSfx(
+            self: *VoxelAudio,
+            kind: wilderness_audio.SfxKind,
+            settings: game_ui.ClientSettings,
+            pitch: f32,
+        ) void {
+            if (!self.ready) {
+                return;
+            }
+            self.wilderness.playSfx(
+                &self.audio.sounds,
+                kind,
+                settings.master_volume,
+                settings.sfx_volume,
+                pitch,
+            );
         }
 
         /// Push updated `master_volume * music_volume` to the looping ambient track whenever the
@@ -1754,18 +1785,37 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         if (app_state.phys_world) |*phys_world| {
             phys_world.bindQueryPointers(active_world);
             phys_world.pitch_rad = -0.22;
-            // Scatter natural fallen twigs, branches, logs, and creek stones across spawn ring.
-            var sy: i32 = spawn_cy - 1;
-            while (sy <= spawn_cy + 1) : (sy += 1) {
-                var sx: i32 = spawn_cx - 1;
-                while (sx <= spawn_cx + 1) : (sx += 1) {
-                    app_state.bc.populateChunkScatter(
-                        active_world,
-                        phys_world,
-                        &app_state.session.?.assets.items_reg,
-                        sx,
-                        sy,
+            var restored_backcountry: bool = false;
+            if (app_state.session.?.vfs.readFileAlloc(app_state.allocator, "backcountry.bin") catch null) |bc_bytes| {
+                defer app_state.allocator.free(bc_bytes);
+                if (app_state.bc.decodeBackcountryBin(
+                    bc_bytes,
+                    phys_world,
+                    &app_state.session.?.assets.items_reg,
+                )) |_| {
+                    app_state.bc.stepTraps(
+                        backcountry.worldTimeSec(active_world.world_time_ticks),
+                        &.{spawn_pos},
                     );
+                    restored_backcountry = true;
+                } else |err| {
+                    std.log.warn("cubyz backcountry.bin decode failed, regenerating scatter: {s}", .{@errorName(err)});
+                }
+            }
+            if (!restored_backcountry) {
+                // Scatter natural fallen twigs, branches, logs, and creek stones across spawn ring.
+                var sy: i32 = spawn_cy - 1;
+                while (sy <= spawn_cy + 1) : (sy += 1) {
+                    var sx: i32 = spawn_cx - 1;
+                    while (sx <= spawn_cx + 1) : (sx += 1) {
+                        app_state.bc.populateChunkScatter(
+                            active_world,
+                            phys_world,
+                            &app_state.session.?.assets.items_reg,
+                            sx,
+                            sy,
+                        );
+                    }
                 }
             }
             phys_world.refreshTelemetry(0.0);
@@ -1856,6 +1906,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             if (world_index < app_state.ui_state.world_count) {
                 world_name = app_state.ui_state.worlds[world_index].nameSlice();
             }
+        }
+
+        if (app_state.bc.encodeBackcountryBin(app_state.allocator)) |bc_bytes| {
+            defer app_state.allocator.free(bc_bytes);
+            active.vfs.writeFile("backcountry.bin", bc_bytes) catch |err| {
+                std.log.warn("cubyz backcountry.bin write failed: {s}", .{@errorName(err)});
+            };
+        } else |err| {
+            std.log.warn("cubyz backcountry.bin encode failed: {s}", .{@errorName(err)});
         }
 
         const archive: []u8 = world_sim.exportWorldArchive(
@@ -1971,8 +2030,53 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             if (status != .pending) {
                 if (z.web.storage.takeAlloc(app_state.allocator, app_state.opfs_list_handle) catch null) |listing| {
                     defer app_state.allocator.free(listing);
+                    var added_count: usize = 0;
+                    var line_it = splitScalar(u8, listing, '\n');
+                    while (line_it.next()) |raw_line| {
+                        var entry: []const u8 = trim(u8, raw_line, " \t\r\n");
+                        if (entry.len == 0) {
+                            continue;
+                        }
+                        if (startsWith(u8, entry, "worlds/")) {
+                            entry = entry["worlds/".len..];
+                        }
+                        if (!endsWith(u8, entry, ".cubyzsave")) {
+                            continue;
+                        }
+                        const world_stem: []const u8 = entry[0 .. entry.len - ".cubyzsave".len];
+                        if (world_stem.len == 0) {
+                            continue;
+                        }
+                        var already_listed: bool = false;
+                        for (app_state.ui_state.worlds[0..app_state.ui_state.world_count]) |existing| {
+                            if (eql(u8, existing.nameSlice(), world_stem)) {
+                                already_listed = true;
+                                break;
+                            }
+                        }
+                        if (!already_listed and app_state.ui_state.world_count < app_state.ui_state.worlds.len) {
+                            var seed_hash: u64 = 0x5A17_C0B12;
+                            for (world_stem) |ch| {
+                                seed_hash = (seed_hash *% 1099511628211) ^ ch;
+                            }
+                            app_state.ui_state.worlds[app_state.ui_state.world_count] = game_ui.WorldSummary.fromName(
+                                world_stem,
+                                seed_hash,
+                                .survival,
+                            );
+                            app_state.ui_state.worlds[app_state.ui_state.world_count].regions_saved = 1;
+                            app_state.ui_state.world_count += 1;
+                            added_count += 1;
+                        }
+                    }
                     if (listing.len > 0) {
-                        app_state.ui_state.pushToast("#7cd6ffBrowser OPFS saves detected##", .{
+                        var opfs_msg_buf: [112]u8 = undefined;
+                        const opfs_msg: []const u8 = if (added_count > 0)
+                            (bufPrint(&opfs_msg_buf, "#7cd6ffFound {d} browser OPFS world(s)##", .{added_count}) catch
+                                "#7cd6ffBrowser OPFS saves detected##")
+                        else
+                            "#7cd6ffBrowser OPFS saves detected##";
+                        app_state.ui_state.pushToast(opfs_msg, .{
                             .r = 96,
                             .g = 186,
                             .b = 248,
@@ -2527,15 +2631,48 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 phys_world.player.linear_velocity[1] * phys_world.player.linear_velocity[1],
         );
         const grounded: bool = phys_world.player.ground_state == .on_ground;
+        const foot_kind: wilderness_audio.SfxKind = blk: {
+            if (phys_world.in_water) {
+                break :blk .step_water;
+            }
+            const fx: i32 = @floor(world_pos[0]);
+            const fy: i32 = @floor(world_pos[1]);
+            const fz: i32 = @floor(world_pos[2] - 0.96);
+            const under: voxel.Block = active.world.getLoadedBlock(fx, fy, fz) orelse voxel.Block.air;
+            const bb: voxel.BuiltInBlocks = active.assets.blocks.built_ins;
+            if (under.typ == bb.snow) {
+                break :blk .step_snow;
+            }
+            if (under.typ == bb.oak_log or
+                under.typ == bb.spruce_log or
+                under.typ == bb.birch_log or
+                under.typ == bb.oak_planks or
+                under.typ == bb.oak_fence)
+            {
+                break :blk .step_wood;
+            }
+            if (under.typ == bb.stone or
+                under.typ == bb.cobblestone or
+                under.typ == bb.scree_gravel or
+                under.typ == bb.river_pebbles or
+                under.typ == bb.bedrock or
+                under.typ == bb.coal_ore or
+                under.typ == bb.iron_ore or
+                under.typ == bb.gold_ore)
+            {
+                break :blk .step_stone;
+            }
+            break :blk .step_grass;
+        };
         if (grounded and !app_state.voxel_audio.was_grounded and pre_step_vel_z < -5.0) {
-            app_state.voxel_audio.playSfx(app_state.voxel_audio.step_sfx, app_state.ui_state.settings, 0.72);
+            app_state.voxel_audio.playWildernessSfx(foot_kind, app_state.ui_state.settings, 0.78);
             app_state.voxel_audio.stride_accum_m = 0.0;
-        } else if (grounded and horiz_speed > 0.6) {
+        } else if ((grounded or phys_world.in_water) and horiz_speed > 0.6) {
             app_state.voxel_audio.stride_accum_m += horiz_speed * delta_seconds;
             if (app_state.voxel_audio.stride_accum_m >= 2.2) {
                 app_state.voxel_audio.stride_accum_m = 0.0;
                 const step_pitch: f32 = if ((app_state.frame_counter & 1) == 0) 0.94 else 1.08;
-                app_state.voxel_audio.playSfx(app_state.voxel_audio.step_sfx, app_state.ui_state.settings, step_pitch);
+                app_state.voxel_audio.playWildernessSfx(foot_kind, app_state.ui_state.settings, step_pitch);
             }
         }
         app_state.voxel_audio.was_grounded = grounded;
@@ -2632,6 +2769,32 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             }) catch "Picked up item";
                             app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 208, .b = 136, .a = 255 });
                         },
+                        .collected_trap_catch => |catch_info| {
+                            app_state.e_interact_consumed = true;
+                            app_state.voxel_audio.playWildernessSfx(
+                                if (catch_info.kind == .rabbit_snare) .snare_snap else .fish_splash,
+                                app_state.ui_state.settings,
+                                1.06,
+                            );
+                            var tbuf: [96]u8 = undefined;
+                            const msg: []const u8 = bufPrint(&tbuf, "Collected #78e09a{s}## from trap", .{
+                                catch_info.label,
+                            }) catch "Collected catch from trap";
+                            app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 216, .b = 148, .a = 255 });
+                        },
+                        .reset_trap => |trap_kind| {
+                            app_state.e_interact_consumed = true;
+                            app_state.voxel_audio.playWildernessSfx(
+                                if (trap_kind == .rabbit_snare) .snare_snap else .fish_splash,
+                                app_state.ui_state.settings,
+                                0.94,
+                            );
+                            const msg: []const u8 = if (trap_kind == .rabbit_snare)
+                                "#ffd264Reset Rabbit Snare.##"
+                            else
+                                "#7cd6ffReset Wicker Fish Trap.##";
+                            app_state.ui_state.pushToast(msg, .{ .r = 212, .g = 186, .b = 108, .a = 255 });
+                        },
                         .too_hot_to_pickup => {
                             app_state.e_interact_consumed = true;
                             app_state.ui_state.pushToast("#ff9c54Too hot to pick up.##", .{
@@ -2665,7 +2828,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     delta_seconds,
                 );
                 if (bow_ignited) {
-                    app_state.voxel_audio.playSfx(app_state.voxel_audio.place_sfx, app_state.ui_state.settings, 1.32);
+                    app_state.voxel_audio.playWildernessSfx(.match_strike, app_state.ui_state.settings, 0.88);
                     app_state.ui_state.pushToast("#ffb854Bow drill ember caught!##", .{
                         .r = 248,
                         .g = 166,
@@ -2702,10 +2865,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 }
                             }
                         }
-                        app_state.voxel_audio.playSfx(
-                            app_state.voxel_audio.place_sfx,
+                        app_state.voxel_audio.playWildernessSfx(
+                            if (res == .ignited) .match_strike else .steam_hiss,
                             app_state.ui_state.settings,
-                            if (res == .ignited) 1.38 else 0.72,
+                            if (res == .ignited) 1.04 else 0.96,
                         );
                         if (res == .fizzled_wet_or_thick) {
                             app_state.ui_state.pushToast("#b8cbe0Too thick or damp -- start with dry twigs.##", .{
@@ -2724,10 +2887,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     if (hit_entity_closer) {
                         const push_imp: f32 = if (app_state.target_entity.?.kind.isFirewood()) 18.0 else 180.0;
                         phys_world.pushTargetedEntity(app_state.target_entity.?, push_imp);
-                        app_state.voxel_audio.playSfx(
-                            app_state.voxel_audio.place_sfx,
+                        app_state.voxel_audio.playWildernessSfx(
+                            if (app_state.target_entity.?.kind.isFirewood()) .branch_clatter else .cairn_clink,
                             app_state.ui_state.settings,
-                            0.80,
+                            0.94,
                         );
                     } else if (app_state.target_block) |target| {
                         const hit_x: i32 = target.hit_block[0];
@@ -2815,10 +2978,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 );
                                 if (res == .ignited or res == .fizzled_wet_or_thick) {
                                     consumed_item = true;
-                                    app_state.voxel_audio.playSfx(
-                                        app_state.voxel_audio.place_sfx,
+                                    app_state.voxel_audio.playWildernessSfx(
+                                        if (res == .ignited) .match_strike else .steam_hiss,
                                         app_state.ui_state.settings,
-                                        if (res == .ignited) 1.38 else 0.72,
+                                        if (res == .ignited) 1.04 else 0.96,
                                     );
                                     if (res == .fizzled_wet_or_thick) {
                                         app_state.ui_state.pushToast(
@@ -2856,10 +3019,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         ) catch 0;
                         if (wood_id != 0) {
                             consumed_item = true;
-                            app_state.voxel_audio.playSfx(
-                                app_state.voxel_audio.place_sfx,
+                            app_state.voxel_audio.playWildernessSfx(
+                                .branch_clatter,
                                 app_state.ui_state.settings,
-                                0.88,
+                                if (size == .twig) 1.18 else if (size == .branch) 1.0 else 0.82,
                             );
                         }
                     } else if (id == bi.raw_rabbit or id == bi.raw_trout) {
@@ -2882,10 +3045,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         ) catch 0;
                         if (cook_id != 0) {
                             consumed_item = true;
-                            app_state.voxel_audio.playSfx(
-                                app_state.voxel_audio.place_sfx,
+                            app_state.voxel_audio.playWildernessSfx(
+                                .food_sizzle,
                                 app_state.ui_state.settings,
-                                1.05,
+                                1.0,
                             );
                         }
                     } else if (id == bi.cooked_rabbit or
@@ -2905,10 +3068,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             0.12;
                         app_state.bc.vitals.eatFood(relief);
                         consumed_item = true;
-                        app_state.voxel_audio.playSfx(
-                            app_state.voxel_audio.pickup_sfx,
+                        app_state.voxel_audio.playWildernessSfx(
+                            .eat_crunch,
                             app_state.ui_state.settings,
-                            0.85,
+                            1.02,
                         );
                     } else if (id == bi.trail_flag) {
                         handled_bc_rmb = true;
@@ -2923,10 +3086,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 )) {
                                     app_state.fx.triggerSwing();
                                     consumed_item = true;
-                                    app_state.voxel_audio.playSfx(
-                                        app_state.voxel_audio.place_sfx,
+                                    app_state.voxel_audio.playWildernessSfx(
+                                        .flag_tie,
                                         app_state.ui_state.settings,
-                                        1.22,
+                                        1.04,
                                     );
                                 }
                             }
@@ -2942,10 +3105,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         }
                         if (stacked_cairn) {
                             consumed_item = true;
-                            app_state.voxel_audio.playSfx(
-                                app_state.voxel_audio.place_sfx,
+                            app_state.voxel_audio.playWildernessSfx(
+                                .cairn_clink,
                                 app_state.ui_state.settings,
-                                0.78,
+                                1.06,
                             );
                         } else {
                             const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
@@ -2960,12 +3123,76 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 bi.river_stone,
                             )) |_| {
                                 consumed_item = true;
-                                app_state.voxel_audio.playSfx(
-                                    app_state.voxel_audio.place_sfx,
+                                app_state.voxel_audio.playWildernessSfx(
+                                    .cairn_clink,
                                     app_state.ui_state.settings,
-                                    0.72,
+                                    0.86,
                                 );
                             } else |_| {}
+                        }
+                    } else if (id == bi.rabbit_snare) {
+                        handled_bc_rmb = true;
+                        if (app_state.target_block) |target| {
+                            if (target.distance <= 4.5 and target.normal[2] > 0) {
+                                const now_sec: f64 = backcountry.worldTimeSec(active.world.world_time_ticks);
+                                if (app_state.bc.placeRabbitSnare(
+                                    &active.world,
+                                    target.hit_block,
+                                    target.normal,
+                                    phys_world.yaw_rad,
+                                    now_sec,
+                                    0,
+                                )) {
+                                    app_state.fx.triggerSwing();
+                                    consumed_item = true;
+                                    app_state.voxel_audio.playWildernessSfx(
+                                        .snare_snap,
+                                        app_state.ui_state.settings,
+                                        1.02,
+                                    );
+                                    app_state.ui_state.pushToast(
+                                        "#78e09aRabbit Snare set -- mark the trail and check back later.##",
+                                        .{ .r = 104, .g = 208, .b = 136, .a = 255 },
+                                    );
+                                } else {
+                                    app_state.ui_state.pushToast(
+                                        "#d8c088Place snares on flat grass, dirt, or snow in woodland.##",
+                                        .{ .r = 216, .g = 192, .b = 136, .a = 255 },
+                                    );
+                                }
+                            }
+                        }
+                    } else if (id == bi.fish_trap) {
+                        handled_bc_rmb = true;
+                        if (app_state.target_block) |target| {
+                            if (target.distance <= 5.0) {
+                                const now_sec: f64 = backcountry.worldTimeSec(active.world.world_time_ticks);
+                                if (app_state.bc.placeFishTrap(
+                                    &active.world,
+                                    target.hit_block,
+                                    target.place_block,
+                                    phys_world.yaw_rad,
+                                    now_sec,
+                                    0,
+                                )) {
+                                    app_state.fx.triggerSwing();
+                                    consumed_item = true;
+                                    app_state.voxel_audio.playWildernessSfx(
+                                        .fish_splash,
+                                        app_state.ui_state.settings,
+                                        0.98,
+                                    );
+                                    app_state.ui_state.pushToast(
+                                        "#7cd6ffWicker Fish Trap submerged -- check back after exploring.##",
+                                        .{ .r = 96, .g = 192, .b = 248, .a = 255 },
+                                    );
+                                } else {
+                                    app_state.ui_state.pushToast(
+                                        "#b8cbe0Aim at shallow creek or lake water over a solid bed.##",
+                                        .{ .r = 164, .g = 186, .b = 208, .a = 255 },
+                                    );
+                                }
+                            }
                         }
                     } else if (id == bi.brass_compass or id == bi.bow_drill or id == bi.plant_fiber) {
                         handled_bc_rmb = true;
@@ -3147,6 +3374,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.smoothed_frame_ms = app_state.smoothed_frame_ms * 0.90 + (delta_seconds * 1000.0) * 0.10;
         const advance_menu_day: bool = app_state.session == null and app_state.ui_state.screen != .pause;
         app_state.ui_state.tick(delta_seconds, advance_menu_day);
+        if (z.isMouseButtonPressed(frame.input, .left) or
+            z.isMouseButtonPressed(frame.input, .right) or
+            z.isKeyPressed(frame.input, .w) or
+            z.isKeyPressed(frame.input, .e) or
+            z.isKeyPressed(frame.input, .space) or
+            z.isKeyPressed(frame.input, .enter))
+        {
+            app_state.voxel_audio.wilderness.noteUserGesture();
+        }
         app_state.voxel_audio.syncMusicVolume(app_state.ui_state.settings);
 
         pollOpfsAndUserfileImports(frame, app_state);
@@ -3158,6 +3394,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
 
+        var ambient_targets: wilderness_audio.AmbientMixTargets = .{ .wind_level = 0.25 };
         if (app_state.session) |*active| {
             const world_is_running: bool = app_state.ui_state.screen == .in_game or
                 app_state.ui_state.screen == .inventory or
@@ -3180,6 +3417,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
                 if (app_state.mesh_storage) |*mesh_storage| {
                     if (app_state.phys_world) |*phys_world| {
+                        const burnouts_before: u64 = app_state.bc.burnout_events_total;
                         stepPlayerAndWorldInteractions(
                             frame,
                             app_state,
@@ -3188,10 +3426,21 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             phys_world,
                             delta_seconds,
                         );
+                        if (app_state.bc.burnout_events_total > burnouts_before) {
+                            app_state.voxel_audio.playWildernessSfx(.branch_snap, app_state.ui_state.settings, 0.96);
+                        }
+                        ambient_targets = app_state.bc.computeAmbientMixTargets(&active.world, phys_world, clock);
                     }
                 }
             }
         }
+        app_state.voxel_audio.wilderness.stepAmbient(
+            &app_state.voxel_audio.audio.sounds,
+            app_state.ui_state.settings.master_volume,
+            app_state.ui_state.settings.music_volume,
+            ambient_targets,
+            delta_seconds,
+        );
 
         z.clearViewport(frame, .{ .r = 10, .g = 14, .b = 22, .a = 255 });
         const has_3d_world: bool = app_state.session != null and app_state.phys_world != null;
@@ -3432,6 +3681,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(physics);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
+    refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
 }
 

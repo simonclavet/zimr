@@ -7767,6 +7767,63 @@ pub fn buildHeldItemInstances(
                     .{ 0.78, 0.14, 0.24 },
                     -1.0,
                 ));
+            } else if (item_id == bi.rabbit_snare) {
+                appendRotatedLocalBox(
+                    out_boxes,
+                    &amp;box_count,
+                    .{ base_x, base_y, base_z },
+                    base_yaw - 0.15,
+                    base_pitch + 0.12,
+                    .{ -0.04, 0.0, 0.02 },
+                    .{ 0.018, 0.018, 0.16 },
+                    .{ 0.66, 0.46, 0.28 },
+                    bark_layer,
+                );
+                appendRotatedLocalBox(
+                    out_boxes,
+                    &amp;box_count,
+                    .{ base_x, base_y, base_z },
+                    base_yaw,
+                    base_pitch + 0.25,
+                    .{ 0.03, 0.0, 0.05 },
+                    .{ 0.075, 0.014, 0.014 },
+                    .{ 0.86, 0.78, 0.56 },
+                    -1.0,
+                );
+                appendRotatedLocalBox(
+                    out_boxes,
+                    &amp;box_count,
+                    .{ base_x, base_y, base_z },
+                    base_yaw,
+                    base_pitch + 0.25,
+                    .{ 0.03, 0.0, -0.02 },
+                    .{ 0.062, 0.012, 0.012 },
+                    .{ 0.86, 0.78, 0.56 },
+                    -1.0,
+                );
+            } else if (item_id == bi.fish_trap) {
+                appendRotatedLocalBox(
+                    out_boxes,
+                    &amp;box_count,
+                    .{ base_x, base_y, base_z },
+                    base_yaw - 0.18,
+                    base_pitch + 0.16,
+                    .{ 0.0, 0.0, 0.02 },
+                    .{ 0.115, 0.078, 0.078 },
+                    .{ 0.68, 0.52, 0.28 },
+                    oak_bark_layer,
+                );
+                appendRotatedLocalBox(
+                    out_boxes,
+                    &amp;box_count,
+                    .{ base_x, base_y, base_z },
+                    base_yaw - 0.18,
+                    base_pitch + 0.16,
+                    .{ 0.08, 0.0, 0.02 },
+                    .{ 0.028, 0.056, 0.056 },
+                    .{ 0.24, 0.17, 0.10 },
+                    -1.0,
+                );
             } else if (item_id == bi.stick) {
                 appendRotatedLocalBox(
                     out_boxes,
@@ -8108,8 +8165,10 @@ pub const ItemIconSlot = enum(u8) {
     raw_trout = 39,
     cooked_trout = 40,
     charred_meat = 41,
+    rabbit_snare = 42,
+    fish_trap = 43,
 
-    pub const slot_count: u32 = 42;
+    pub const slot_count: u32 = 44;
     pub const atlas_cols: u32 = 8;
     pub const atlas_rows: u32 = 6;
 };</code></pre>
@@ -8825,6 +8884,19 @@ pub fn exportWorldArchive(
                 try uncompressed_archive.appendSlice(allocator, relative_path);
                 try appendLeInt(allocator, &amp;uncompressed_archive, u32, @intCast(encoded.len));
                 try uncompressed_archive.appendSlice(allocator, encoded);
+                file_count += 1;
+            }
+            const sidecar_files = [_][]const u8{ "backcountry.bin", "block_entities.bin" };
+            for (sidecar_files) |sidecar_path| {
+                const sidecar_bytes: []u8 = virtual_fs.readFileAlloc(allocator, sidecar_path) catch |err| switch (err) {
+                    error.FileNotFound =&gt; continue,
+                    else =&gt; return err,
+                };
+                defer allocator.free(sidecar_bytes);
+                try appendLeInt(allocator, &amp;uncompressed_archive, u16, @intCast(sidecar_path.len));
+                try uncompressed_archive.appendSlice(allocator, sidecar_path);
+                try appendLeInt(allocator, &amp;uncompressed_archive, u32, @intCast(sidecar_bytes.len));
+                try uncompressed_archive.appendSlice(allocator, sidecar_bytes);
                 file_count += 1;
             }
         },
@@ -10082,6 +10154,7 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
 <tr><td><code>physics</code></td><td>—</td></tr>
 <tr><td><code>entities_fx</code></td><td>—</td></tr>
 <tr><td><code>backcountry</code></td><td>—</td></tr>
+<tr><td><code>wilderness_audio</code></td><td>—</td></tr>
 <tr><td><code>cubyz_compute</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Launch parameters for a <code>ServerSession</code> (populated either from CLI flags via <code>parseServerArgs</code> or from a world selection card in <code>ClientApp.launchSelectedWorld</code>).</td></tr>
 <tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting recipe registries.</td></tr>

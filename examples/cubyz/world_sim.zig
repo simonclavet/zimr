@@ -994,6 +994,19 @@ pub fn exportWorldArchive(
                 try uncompressed_archive.appendSlice(allocator, encoded);
                 file_count += 1;
             }
+            const sidecar_files = [_][]const u8{ "backcountry.bin", "block_entities.bin" };
+            for (sidecar_files) |sidecar_path| {
+                const sidecar_bytes: []u8 = virtual_fs.readFileAlloc(allocator, sidecar_path) catch |err| switch (err) {
+                    error.FileNotFound => continue,
+                    else => return err,
+                };
+                defer allocator.free(sidecar_bytes);
+                try appendLeInt(allocator, &uncompressed_archive, u16, @intCast(sidecar_path.len));
+                try uncompressed_archive.appendSlice(allocator, sidecar_path);
+                try appendLeInt(allocator, &uncompressed_archive, u32, @intCast(sidecar_bytes.len));
+                try uncompressed_archive.appendSlice(allocator, sidecar_bytes);
+                file_count += 1;
+            }
         },
     }
     writeInt(u32, uncompressed_archive.items[count_offset..][0..4], file_count, .little);

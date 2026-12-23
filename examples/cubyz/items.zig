@@ -219,6 +219,8 @@ pub const BuiltInItems = struct {
     raw_trout: ItemId = 0,
     cooked_trout: ItemId = 0,
     charred_meat: ItemId = 0,
+    rabbit_snare: ItemId = 0,
+    fish_trap: ItemId = 0,
 };
 
 /// Explicit owner of every item definition and its heap-duplicated string names.
@@ -500,6 +502,16 @@ pub const ItemRegistry = struct {
             .display_name = "Charred Meat",
             .max_stack_size = 16,
         });
+        self.built_ins.rabbit_snare = try self.registerItem(.{
+            .id = "cubyz:rabbit_snare",
+            .display_name = "Rabbit Snare",
+            .max_stack_size = 8,
+        });
+        self.built_ins.fish_trap = try self.registerItem(.{
+            .id = "cubyz:fish_trap",
+            .display_name = "Wicker Fish Trap",
+            .max_stack_size = 4,
+        });
     }
 };
 
@@ -754,6 +766,27 @@ pub const RecipeBook = struct {
         try self.addRecipe(
             &.{.{ .item_id = built_in_items.river_pebbles, .count = 1 }},
             .fromBaseItem(built_in_items.river_stone, 3),
+        );
+        try self.addRecipe(
+            &.{
+                .{ .item_id = built_in_items.firewood_twig, .count = 2 },
+                .{ .item_id = built_in_items.plant_fiber, .count = 1 },
+            },
+            .fromBaseItem(built_in_items.rabbit_snare, 1),
+        );
+        try self.addRecipe(
+            &.{
+                .{ .item_id = built_in_items.firewood_twig, .count = 4 },
+                .{ .item_id = built_in_items.river_stone, .count = 2 },
+            },
+            .fromBaseItem(built_in_items.fish_trap, 1),
+        );
+        try self.addRecipe(
+            &.{
+                .{ .item_id = built_in_items.firewood_branch, .count = 2 },
+                .{ .item_id = built_in_items.river_stone, .count = 2 },
+            },
+            .fromBaseItem(built_in_items.fish_trap, 1),
         );
     }
 
