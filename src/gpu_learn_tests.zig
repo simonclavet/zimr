@@ -43,6 +43,7 @@ const pi = zm.pi;
 const Vec = zm.Vec;
 const pow = zm.pow;
 const _u32 = zm._u32;
+const splat = zm.splat;
 const Layer = gym.Layer;
 const AdamSet = gym.AdamSet;
 
@@ -51,6 +52,7 @@ const ppo_track = @import("robot_ppo_track.zig");
 const track_env = @import("robot_track_env.zig");
 const character_flow = @import("character_flow.zig");
 const character_flow_kit = @import("character_flow_kit.zig");
+const robot_imaginer = @import("robot_imaginer.zig");
 const trainer_sizes = @import("gpu/zn_mlp_sizes_trainer.zig");
 const codecs = @import("codecs.zig");
 const expectEqualSlices = std.testing.expectEqualSlices;
@@ -9330,6 +9332,134 @@ test "gpu learn: a flow that a stick steers - what a player asks is in every goa
     }
     try expect(moved > 1.0e-3);
     try expectEqual(@as(f32, 0), second_moved);
+}
+
+test "gpu learn: the imaginer on the processor draws the chunks the kit's host pass draws, from its file" {
+    // Networks as they are first drawn, statistics made up; seven rows at once, of a chunk of four frames two played.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const ChunkAutoencoder: type = character_flow_kit.ChunkAutoencoder(zn_mlp);
+    const ChunkCodeFlow: type = character_flow_kit.ChunkCodeFlow(zn_mlp);
+    const pose_layout: character_flow.PoseLayout = .{ .bone_count = 5 };
+    const pose_width: u32 = @intCast(pose_layout.width());
+    const code_settings: character_flow_kit.ChunkCodeSettings = .{
+        .code_width = 12,
+        .chunk_frames = 4,
+        .hidden_width = 24,
+        .hidden_layers = 2,
+        .batch_windows = 4,
+    };
+    const flow_settings: character_flow_kit.KinematicFlowSettings = .{
+        .hidden_width = 32,
+        .depth = 3,
+        .batch_rows = 4,
+        .goal_input_numbers = 9,
+    };
+    var layout: kit_mlp.KitLayout = .{};
+    const autoencoder: ChunkAutoencoder = try .init(arena, &layout, 16, pose_width, code_settings);
+    const code_flow: ChunkCodeFlow = .init(&layout, autoencoder, flow_settings, .{ .rollouts = 1, .frames = 5 });
+    const goal_width: usize = code_flow.goalWidth();
+    try expectEqual(robot_imaginer.goal_width, goal_width);
+    const host_params: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(host_params, 0);
+    var generator: Random.DefaultPrng = .init(3);
+    const random: Random = generator.random();
+    autoencoder.encoder.writePytorchParams(random, host_params);
+    autoencoder.decoder.writePytorchParams(random, host_params);
+    code_flow.network.writeInitialParams(random, host_params);
+    // Spreads and scales near one; the bounds near enough that some numbers of a code and of a pose meet them.
+    const code_width: usize = code_settings.code_width;
+    const made_up: []f32 = try arena.alloc(f32, 2 * pose_width + 3 * code_width);
+    for (made_up) |*number| {
+        number.* = 0.5 + random.float(f32);
+    }
+    const lowest: []f32 = try arena.alloc(f32, pose_width);
+    const highest: []f32 = try arena.alloc(f32, pose_width);
+    @memset(lowest, -1.2);
+    @memset(highest, 1.2);
+    const statistics: character_flow.PoseStatistics = .{
+        .layout = pose_layout,
+        .frame_seconds = robot_imaginer.frame_seconds,
+        .offsets = made_up[0..pose_width],
+        .scales = made_up[0..pose_width],
+        .spreads = made_up[pose_width..][0..pose_width],
+        .lowest = lowest,
+        .highest = highest,
+        .reference_positions = try arena.dupe(Vec, &@as([5]Vec, @splat(splat(0.5)))),
+    };
+    const code_numbers: []f32 = made_up[2 * pose_width ..];
+    const code_statistics: character_flow_kit.LatentStatistics = .{
+        .width = code_width,
+        .frame_count = 0,
+        .normalised = &.{},
+        .offsets = code_numbers[0..code_width],
+        .scales = code_numbers[code_width..][0..code_width],
+        .spreads = code_numbers[2 * code_width ..][0..code_width],
+        .lowest = lowest[0..code_width],
+        .highest = highest[0..code_width],
+    };
+    const flow_counts: [character_flow_kit.CodeFlowShape.count]u32 = code_flow.weightShape().counts();
+    const network: kit_mlp.KitSkipNetwork = code_flow.network;
+    const kept: robot_imaginer.Kept = .{
+        .statistics = statistics,
+        .pose_weights = made_up[0..pose_width],
+        .codes = .{
+            .offsets = code_statistics.offsets,
+            .scales = code_statistics.scales,
+            .spreads = code_statistics.spreads,
+            .lowest = code_statistics.lowest,
+            .highest = code_statistics.highest,
+        },
+        .autoencoder = .{
+            .shape = &autoencoder.weightShape(),
+            .numbers = host_params[autoencoder.encoder.paramsStart()..autoencoder.decoder.paramsEnd()],
+        },
+        .flow = .{ .shape = &flow_counts, .numbers = host_params[network.params_start..][0..network.parameter_count] },
+    };
+    const file_bytes: []const u8 = try kept.encode(arena);
+    const played_frames: usize = 2;
+    var imaginer: robot_imaginer.Imaginer = try .init(gpa, file_bytes, .{ .played_frames = played_frames });
+    defer imaginer.deinit();
+    const row_count: usize = 7;
+    var room: robot_imaginer.Imaginer.Room = try .init(gpa, &imaginer, row_count);
+    defer room.deinit();
+    const drawn: []f32 = try arena.alloc(f32, row_count * (pose_width + goal_width + code_width));
+    for (drawn) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    const starts: []const f32 = drawn[0 .. row_count * pose_width];
+    const goals: []const f32 = drawn[starts.len..][0 .. row_count * goal_width];
+    const noise: []const f32 = drawn[starts.len + goals.len ..];
+    const chunks: []const f32 = imaginer.drawChunks(&room, starts, goals, noise);
+    var sample_scratch: ChunkCodeFlow.SampleScratch = try .init(gpa, code_flow);
+    defer sample_scratch.deinit(gpa);
+    var decode_scratch: ChunkAutoencoder.DecodeScratch = try .init(gpa, autoencoder);
+    defer decode_scratch.deinit(gpa);
+    const host_chunk: []f32 = try arena.alloc(f32, code_settings.chunkWidth(pose_width));
+    const played_numbers: usize = played_frames * pose_width;
+    var held: usize = 0;
+    for (0..row_count) |row| {
+        code_flow.sampleChunkHost(
+            autoencoder,
+            host_params,
+            starts[row * pose_width ..][0..pose_width],
+            goals[row * goal_width ..][0..goal_width],
+            noise[row * code_width ..][0..code_width],
+            code_statistics,
+            statistics,
+            sample_scratch,
+            decode_scratch,
+            host_chunk,
+        );
+        const chunk: []const f32 = chunks[row * played_numbers ..][0..played_numbers];
+        for (host_chunk[0..played_numbers], chunk) |kits, own| {
+            try expectApproxEqAbs(kits, own, 1.0e-5);
+            held += @intFromBool(@abs(own) == 1.2);
+        }
+    }
+    try expect(held > 20 and held < row_count * played_numbers / 2);
 }
 
 test "gpu learn: the chunk code's paired noise - a row's source the noise its window names, the others drawn afresh" {

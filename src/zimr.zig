@@ -518,6 +518,8 @@ pub const robot_sites_and_activations_arm = @import("tests/fixtures/robot/sites_
 /// The networks and the resident data on the GPU: blocks, the feature ring, the reference tables.
 pub const robot_latent_kit = @import("robot_latent_kit.zig");
 pub const kit_mlp = @import("kit_mlp.zig");
+/// The kit's networks on the processor, many rows together: a flow and its decoder played without a device.
+pub const kit_host = @import("kit_host.zig");
 /// The flow-matching character's motion, read and prepared as the reference prepares it, its pose vector, its frame
 /// decoded and its motion written as a capture.
 pub const character_flow = @import("character_flow.zig");

@@ -3493,6 +3493,10 @@ pub const GenoRun = struct {
             return "task.stream: its own table asks for what is fallen in - learner.supertrack.curriculum's " ++
                 "bin_seconds 0";
         }
+        if (run.task.stream.imagined_share > 0 and recipe.going_on.share > 0) {
+            return "task.stream.imagined_share: an imaginer answers nobody in the middle of a round - " ++
+                "learner.supertrack.dynaflow.going_on's share 0";
+        }
         return null;
     }
 
@@ -5151,7 +5155,7 @@ test "GenoRunTask.stream: the seventeenth night's two recipes, as written and dr
     try expect(night.task.stream.course_characters == 32);
     // Its own numbers out of their ranges, then what else begins, blends or weighs an episode by a clip's frame: a
     // slot's frames are written again every round.
-    var refused: [9]GenoRun = @splat(night);
+    var refused: [11]GenoRun = @splat(night);
     refused[0].task.stream.player.floor_share = 0.99;
     refused[1].task.stream.body_starts.most_at_once = 1.5;
     refused[2].task.stream.player.field_radius = 0;
@@ -5161,6 +5165,10 @@ test "GenoRunTask.stream: the seventeenth night's two recipes, as written and dr
     refused[6].learner.supertrack.fallen_starts.share = 0.25;
     refused[7].learner.supertrack.judged_start_share = 0.1;
     refused[8].learner.supertrack.curriculum.bin_seconds = 0.5;
+    refused[9].task.stream.imagined_share = 0.5;
+    refused[10].task.stream.imagined_share = 0.5;
+    refused[10].task.stream.imaginer = "../imaginer.znet";
+    refused[10].learner.supertrack.dynaflow.going_on = .{ .share = 0.7, .full_hours = 1.5 };
     for (refused, 0..) |run, which| {
         const why: []const u8 = run.problem() orelse "taken";
         errdefer report.print("  refusal {d}: {s}\n", .{ which, why });
@@ -5170,6 +5178,11 @@ test "GenoRunTask.stream: the seventeenth night's two recipes, as written and dr
     var going_on: GenoRun = night;
     going_on.learner.supertrack.dynaflow.going_on = .{ .share = 0.7, .full_hours = 1.5 };
     try expectEqual(no_problem, going_on.problem());
+    // Half of them led by an imaginer, which the recipe names.
+    var half_imagined: GenoRun = night;
+    half_imagined.task.stream.imagined_share = 0.5;
+    half_imagined.task.stream.imaginer = "../imaginer.znet";
+    try expectEqual(no_problem, half_imagined.problem());
     var on_clips: GenoRun = try embeddedNightRun("seventh_night_01_everything", arena);
     try expectEqual(no_problem, on_clips.problem());
     on_clips.learner.supertrack.dynaflow.going_on = .{ .share = 0.7 };

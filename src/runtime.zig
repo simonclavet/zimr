@@ -1349,6 +1349,10 @@ pub const input = struct {
         id: i32 = -1,
         x: f32 = 0,
         y: f32 = 0,
+        /// It landed after the last `endFrame`: no frame has seen it yet.
+        has_just_landed: bool = false,
+        /// It has lifted since, and stays in the list for the one frame that sees it (`pushTouchUp`).
+        has_lifted: bool = false,
     };
 
     const Touch = struct {
@@ -1663,7 +1667,9 @@ pub const input = struct {
     // identified by a browser-assigned `id`.  Subsequent move events
     // route by id; up events remove the slot and compact remaining
     // active fingers down so callers iterating 0..count-1 see them
-    // in arrival order without gaps.
+    // in arrival order without gaps. A finger that landed and lifted
+    // between two frames keeps its slot until one frame has seen it,
+    // as a key pressed and released in between counts as pressed.
 
     pub fn pushTouchDown(
         state: *InputState,
@@ -1671,17 +1677,21 @@ pub const input = struct {
         x: f32,
         y: f32,
     ) void {
+        const landed: TouchPoint = .{ .id = id, .x = x, .y = y, .has_just_landed = true };
         // Reject if already tracked (browser shouldn't send dup but
-        // Safari has been known to).
-        for (state.touch.points[0..state.touch.count]) |p| {
+        // Safari has been known to). One that has lifted and still waits for its frame is down again, where it lands.
+        for (state.touch.points[0..state.touch.count]) |*p| {
             if (p.id == id) {
+                if (p.has_lifted) {
+                    p.* = landed;
+                }
                 return;
             }
         }
         if (state.touch.count >= max_touch_points) {
             return;
         }
-        state.touch.points[state.touch.count] = .{ .id = id, .x = x, .y = y };
+        state.touch.points[state.touch.count] = landed;
         state.touch.count += 1;
     }
 
@@ -1692,7 +1702,8 @@ pub const input = struct {
         y: f32,
     ) void {
         for (state.touch.points[0..state.touch.count]) |*p| {
-            if (p.id == id) {
+            // A mouse is in this list too, under one id, and moves on after its button lifts: a lifted point stays put.
+            if (p.id == id and !p.has_lifted) {
                 p.x = x;
                 p.y = y;
                 return;
@@ -1702,21 +1713,31 @@ pub const input = struct {
         // sometimes firing touchmove without a paired touchstart.
     }
 
+    /// The finger `id` has lifted. One that a frame has seen leaves the list at once. One that landed after the last
+    /// `endFrame` stays, where it lifted, until the next: a tap shorter than a frame is seen by one frame, instead of
+    /// by none.
     pub fn pushTouchUp(state: *InputState, id: i32) void {
-        var i: usize = 0;
-        while (i < state.touch.count) : (i += 1) {
-            if (state.touch.points[i].id != id) {
+        for (state.touch.points[0..state.touch.count], 0..) |*p, index| {
+            if (p.id != id) {
                 continue;
             }
-            // Compact: shift later points down by one.
-            var j: usize = i;
-            while (j + 1 < state.touch.count) : (j += 1) {
-                state.touch.points[j] = state.touch.points[j + 1];
+            if (p.has_just_landed) {
+                p.has_lifted = true;
+            } else {
+                removeTouchPoint(state, index);
             }
-            state.touch.points[state.touch.count - 1] = .{}; // clear tail
-            state.touch.count -= 1;
             return;
         }
+    }
+
+    /// Takes the point at `index` out of the list; the later ones move down by one, in the order they landed.
+    fn removeTouchPoint(state: *InputState, index: usize) void {
+        const last: usize = state.touch.count - 1;
+        for (index..last) |i| {
+            state.touch.points[i] = state.touch.points[i + 1];
+        }
+        state.touch.points[last] = .{};
+        state.touch.count = last;
     }
 
     // ===========================================================================
@@ -1760,6 +1781,16 @@ pub const input = struct {
         @memset(&state.keyboard.released_this_frame, 0);
         @memset(&state.mouse.pressed_this_frame, 0);
         @memset(&state.mouse.released_this_frame, 0);
+
+        // Every finger in the list has been seen by a frame now; those that have lifted meanwhile go.
+        var touches_left: usize = state.touch.count;
+        while (touches_left > 0) {
+            touches_left -= 1;
+            state.touch.points[touches_left].has_just_landed = false;
+            if (state.touch.points[touches_left].has_lifted) {
+                removeTouchPoint(state, touches_left);
+            }
+        }
 
         // Gamepad button history.
         inline for (0..max_gamepads) |i| {
@@ -2312,7 +2343,8 @@ pub const input = struct {
         return @intCast(state.touch.points[i].id);
     }
 
-    /// Number of currently-active touch points (fingers down).
+    /// Number of currently-active touch points: the fingers down, and those that landed and lifted again since the last
+    /// frame, which count in this one.
     pub fn getTouchPointCount(state: *const InputState) i32 {
         return @intCast(state.touch.count);
     }
@@ -2337,14 +2369,64 @@ pub const input = struct {
         pushTouchDown(&state, 20, 100, 100);
         pushTouchDown(&state, 30, 200, 200);
         try expectEqual(@as(i32, 3), getTouchPointCount(&state));
+        endFrame(&state);
 
-        // Lift the middle finger (id 20).
+        // Lift the middle finger (id 20): a frame has seen it, so it goes at once.
         pushTouchUp(&state, 20);
         try expectEqual(@as(i32, 2), getTouchPointCount(&state));
 
         // Slots compacted: slot 0 = id 10, slot 1 = id 30.
         try expectEqual(@as(i32, 10), getTouchPointId(&state, 0));
         try expectEqual(@as(i32, 30), getTouchPointId(&state, 1));
+    }
+
+    test "touch: a tap shorter than a frame is seen by one frame" {
+        var state: InputState = .{};
+        pushTouchDown(&state, 5, 10, 20);
+        pushTouchUp(&state, 5);
+        try expectEqual(@as(i32, 1), getTouchPointCount(&state));
+        try expectEqual(@as(i32, 5), getTouchPointId(&state, 0));
+        try expectEqual(Vec2{ 10, 20 }, getTouchPosition(&state, 0));
+        endFrame(&state);
+        try expectEqual(@as(i32, 0), getTouchPointCount(&state));
+    }
+
+    test "touch: a finger that lands, lifts and lands again within a frame is one finger, and down" {
+        var state: InputState = .{};
+        pushTouchDown(&state, 5, 10, 20);
+        pushTouchUp(&state, 5);
+        pushTouchDown(&state, 5, 60, 20);
+        try expectEqual(@as(i32, 1), getTouchPointCount(&state));
+        try expectEqual(Vec2{ 60, 20 }, getTouchPosition(&state, 0));
+        // Down it stays, until it lifts: then a frame has seen it, and it goes at once.
+        endFrame(&state);
+        try expectEqual(@as(i32, 1), getTouchPointCount(&state));
+        pushTouchUp(&state, 5);
+        try expectEqual(@as(i32, 0), getTouchPointCount(&state));
+    }
+
+    test "touch: a tap beside a finger that holds leaves that finger where it is" {
+        var state: InputState = .{};
+        pushTouchDown(&state, 1, 50, 300);
+        endFrame(&state);
+        pushTouchDown(&state, 2, 700, 300);
+        pushTouchUp(&state, 2);
+        try expectEqual(@as(i32, 2), getTouchPointCount(&state));
+        endFrame(&state);
+        try expectEqual(@as(i32, 1), getTouchPointCount(&state));
+        try expectEqual(@as(i32, 1), getTouchPointId(&state, 0));
+    }
+
+    test "touch: a click shorter than a frame stays where it lifted while the mouse moves on" {
+        var state: InputState = .{};
+        const mouse: i32 = 1;
+        pushTouchDown(&state, mouse, 10, 20);
+        pushTouchUp(&state, mouse);
+        pushTouchMove(&state, mouse, 400, 300);
+        try expectEqual(Vec2{ 10, 20 }, getTouchPosition(&state, 0));
+        endFrame(&state);
+        pushTouchMove(&state, mouse, 500, 300);
+        try expectEqual(@as(i32, 0), getTouchPointCount(&state));
     }
 
     test "touch: move updates by id, not slot index" {
@@ -4119,12 +4201,26 @@ pub const gestures = struct {
         input_mod.pushTouchDown(&input_state, 1, 100, 100);
         update(&state, &input_state, &time);
         try expectEqual(Gesture.tap, getGestureDetected(&state));
+        input_mod.endFrame(&input_state);
 
         // Frame 2: finger lifts (escalates from tap -> hold first,
         // but with finger gone, count drops to 0 so up event fires).
         input_mod.pushTouchUp(&input_state, 1);
         update(&state, &input_state, &time);
         // After up on a short press: gesture cleared to NONE.
+        try expectEqual(Gesture.none, getGestureDetected(&state));
+    }
+
+    test "tap: down and up between two frames emits TAP, once" {
+        var state: GesturesState = .{};
+        var input_state: input_mod.InputState = .{};
+        var time: core_mod.TimeState = .{};
+        input_mod.pushTouchDown(&input_state, 1, 100, 100);
+        input_mod.pushTouchUp(&input_state, 1);
+        update(&state, &input_state, &time);
+        try expectEqual(Gesture.tap, getGestureDetected(&state));
+        input_mod.endFrame(&input_state);
+        update(&state, &input_state, &time);
         try expectEqual(Gesture.none, getGestureDetected(&state));
     }
 
@@ -4135,9 +4231,11 @@ pub const gestures = struct {
         // Initial down at (0, 50).
         input_mod.pushTouchDown(&input_state, 1, 0, 50);
         update(&state, &input_state, &time);
+        input_mod.endFrame(&input_state);
         // Quick move to (200, 50).
         input_mod.pushTouchMove(&input_state, 1, 200, 50);
         update(&state, &input_state, &time);
+        input_mod.endFrame(&input_state);
         // Lift at (200, 50).
         input_mod.pushTouchUp(&input_state, 1);
         update(&state, &input_state, &time);

@@ -4216,11 +4216,27 @@ pub const Fleet = struct {
     /// frames change. A blend's steps and a way's placement read the roots, so a rewritten clip's are read again
     /// before anything plays it.
     pub fn refreshClipRoots(self: *Fleet, clip_index: usize) void {
-        self.readClipRoots(clip_index, &self.reference);
+        self.readClipRoots(clip_index, 0, self.clips[clip_index].frame_count, &self.reference);
     }
 
-    /// `refreshClipRoots`, in `reference`: a thread's own.
-    fn readClipRoots(self: *Fleet, clip_index: usize, reference: *ReferenceScratch) void {
+    /// The same of the frames from `first_frame` to `end_frame` alone: of a clip written as it is played.
+    pub fn refreshClipRootsBetween(
+        self: *Fleet,
+        clip_index: usize,
+        first_frame: usize,
+        end_frame: usize,
+    ) void {
+        self.readClipRoots(clip_index, first_frame, end_frame, &self.reference);
+    }
+
+    /// `refreshClipRootsBetween`, in `reference`: a thread's own.
+    fn readClipRoots(
+        self: *Fleet,
+        clip_index: usize,
+        first_frame: usize,
+        end_frame: usize,
+        reference: *ReferenceScratch,
+    ) void {
         const clip: *const dance.Clip = self.clips[clip_index];
         const made_frames: usize = self.madeFrameCount(clip_index);
         assertf(clip.frame_count == made_frames, @src(), "clip {d} rewritten with {d} frames, made with {d}", .{
@@ -4229,7 +4245,7 @@ pub const Fleet = struct {
             made_frames,
         });
         const roots: []rbt.Pose = self.clip_roots[self.clip_root_starts[clip_index]..][0..clip.frame_count];
-        for (roots, 0..) |*root_pose, frame| {
+        for (roots[first_frame..end_frame], first_frame..) |*root_pose, frame| {
             self.referenceStateInto(clip, @intCast(frame), &reference.data, &reference.state);
             root_pose.* = .{
                 .pos = reference.state.positions[self.root],
@@ -4289,7 +4305,8 @@ pub const Fleet = struct {
     ) void {
         while (queue.take()) |taken| {
             for (taken.first..taken.end) |env| {
-                self.readClipRoots(self.clip_of[env], reference);
+                const clip_index: usize = self.clip_of[env];
+                self.readClipRoots(clip_index, 0, self.clips[clip_index].frame_count, reference);
             }
         }
     }
@@ -13836,6 +13853,31 @@ test "robot_track: a push changes the whole body's velocity by its speed, in its
     try expectEqualSlices(f32, before[2..], fleet.data[0].joint_velocities[2..]);
     // Each push begins a new segment.
     try expect(fleet.segment[0] != segment_before);
+}
+
+test "robot_track: the roots of the frames rewritten are read again, and no other's" {
+    const gpa: Allocator = testing_allocator;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 1.0);
+    defer walk.deinit();
+    var rig: Rig = undefined;
+    try rig.init(gpa, 1.0 / 60.0);
+    defer rig.deinit();
+    const fleet: *Fleet = try .init(gpa, rig.model(), &.{&walk}, .{ .envs = 1, .capacity = 16 });
+    defer fleet.deinit();
+    const before: []rbt.Pose = try gpa.dupe(rbt.Pose, fleet.clip_roots);
+    defer gpa.free(before);
+    // The whole walk is a metre further on, and ten frames of it are read again.
+    for (0..walk.frame_count) |frame| {
+        walk.targets[frame * walk.nq] += 1;
+    }
+    const first: usize = 20;
+    const end: usize = 30;
+    fleet.refreshClipRootsBetween(0, first, end);
+    for (fleet.clip_roots, before, 0..) |root, was, frame| {
+        const is_read_again: bool = frame >= first and frame < end;
+        const further: f32 = if (is_read_again) 1 else 0;
+        try expectApproxEqAbs(further, root.pos[0] - was.pos[0], 1.0e-4);
+    }
 }
 
 test "robot_track: the recovery probe - a nudge kept more often than a hard push; every loss accounted for" {

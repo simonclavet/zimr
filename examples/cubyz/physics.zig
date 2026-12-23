@@ -43,6 +43,9 @@ const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const asinRad = zm.asinRad;
+const atan2Rad = zm.atan2Rad;
+const atanRad = zm.atanRad;
 const clamp = zm.clamp;
 const dot3 = zm.dot3;
 const floori = zm.floori;
@@ -54,8 +57,10 @@ const rotate = zm.rotate;
 const slerp = zm.slerp;
 const splat = zm.splat;
 const sqrt = zm.sqrt;
+const tanRad = zm.tanRad;
 const vec = zm.vec;
 const expect = std.testing.expect;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 
@@ -64,6 +69,12 @@ const testing_allocator = std.testing.allocator;
 pub const player_radius: f32 = 0.30;
 pub const player_stand_half_height: f32 = 0.58; // total height = 2*(0.58 + 0.30) = 1.76 m
 pub const player_eye_offset_z: f32 = 0.72; // relative to capsule center (~1.60 m above feet)
+/// The world's picture begins this far before the eye: the camera shows nothing nearer (`WorldRenderer.renderWorld`).
+pub const camera_near_m: f32 = 0.1;
+/// How much of the body must be under water for the water to carry all of it. The head and the shoulders stay out, and
+/// the eye half a metre above the surface. When it took the whole body, the eye floated 6 cm above the water, nearer
+/// than `camera_near_m`: the surface was missing from the lower half of the view, or from all of it.
+const floating_fraction: f32 = 0.75;
 pub const player_crouch_eye_drop: f32 = 0.28;
 pub const player_step_height: f32 = 0.56;
 pub const gravity_z: f32 = -24.0;
@@ -82,6 +93,36 @@ pub const max_physics_compounds: usize = 12;
 
 /// Unit identity quaternion `(x, y, z, w) = (0, 0, 0, 1)`.
 pub const quat_identity: Quat = .{ 0.0, 0.0, 0.0, 1.0 };
+
+/// How far from the eye the hands take, light and lay hold of things, in metres.
+pub const hands_reach: f32 = 3.4;
+
+/// How far beside the line of sight a small thing still counts as aimed at by a thumb, in metres (`pickForThumb`).
+pub const thumb_aim_radius: f32 = 0.10;
+
+/// How much the eye sees from top to bottom, in radians, for a field of view given in degrees on a screen of `aspect`,
+/// its width over its height. A screen wider than high shows the angle as given. Held upright, a phone would then see
+/// through a slit, 39 degrees across for 75 up: there the view opens, and both sides share what is missing.
+pub fn verticalFov(fov_degrees: f32, aspect: f32) f32 {
+    const fov_rad: f32 = fov_degrees * (pi / 180.0);
+    if (aspect >= 1.0) {
+        return fov_rad;
+    }
+    return 2.0 * atanRad(tanRad(0.5 * fov_rad) / sqrt(aspect));
+}
+
+test "the view is as given on a wide screen, and opens without a jump on an upright one" {
+    const given: f32 = 75.0 * (pi / 180.0);
+    try expectEqual(given, verticalFov(75.0, 16.0 / 9.0));
+    try expectEqual(given, verticalFov(75.0, 1.0));
+    try expectApproxEqAbs(given, verticalFov(75.0, 0.9999), 1e-4);
+
+    // A phone of 390 by 844: 97 degrees up and 55 across.
+    const up: f32 = verticalFov(75.0, 390.0 / 844.0);
+    const across: f32 = 2.0 * atanRad(tanRad(0.5 * up) * (390.0 / 844.0));
+    try expectApproxEqAbs(@as(f32, 96.9), up * (180.0 / pi), 0.1);
+    try expectApproxEqAbs(@as(f32, 55.1), across * (180.0 / pi), 0.1);
+}
 
 /// Per-frame player movement intent assembled by `ClientApp.stepPlayerAndWorldInteractions`
 /// (`cubyz.zig`) from keyboard state (or built directly in unit tests) and passed to `stepSimulation`.
@@ -130,6 +171,11 @@ pub const DynamicBodyKind = enum(u8) {
     pub fn isFirewood(self: DynamicBodyKind) bool {
         return self == .firewood_twig or self == .firewood_branch or self == .firewood_log;
     }
+
+    /// Small enough to be picked up by hand: firewood, food, a hearth stone.
+    pub fn fitsInHand(self: DynamicBodyKind) bool {
+        return self.isFirewood() or self == .cooking_food or self == .hearth_stone;
+    }
 };
 
 /// Instantaneous world + floating-origin-local pose queried by `backcountry.zig` to sync
@@ -167,6 +213,8 @@ pub const EntityRayHit = struct {
     point_local: Vec,
     normal: Vec,
     distance: f32,
+    /// The ray itself missed it: it lies within `thumb_aim_radius` of the line of sight (`pickForThumb`).
+    is_beside_ray: bool = false,
 };
 
 /// Network-ready snapshot of one server-authoritative dynamic rigid body exported by
@@ -1957,7 +2005,8 @@ pub const VoxelPhysicsWorld = struct {
 
             if (self.in_water) {
                 // Volume-weighted fluid buoyancy + drag + swim thrust.
-                const buoyancy_accel: f32 = -gravity_z * 1.18 * self.submersion_fraction;
+                const carried_fraction: f32 = @min(1.0, self.submersion_fraction / floating_fraction);
+                const buoyancy_accel: f32 = -gravity_z * 1.18 * carried_fraction;
                 vel_z += (gravity_z + buoyancy_accel) * delta_seconds;
                 if (input.jump_held) {
                     vel_z += 14.0 * delta_seconds;
@@ -2159,6 +2208,53 @@ pub const VoxelPhysicsWorld = struct {
                     .point_local = hit.point,
                     .normal = hit.normal,
                     .distance = hit.distance,
+                };
+            }
+        }
+        return null;
+    }
+
+    /// WHAT A THUMB AIMS AT: the body the ray hits, else the first thing that fits in a hand and that a ball of
+    /// `thumb_aim_radius` meets on the same line within the hands' reach. A thumb turns the view by a third of a
+    /// degree a pixel, and a branch three metres off is two degrees thick: with the ray alone, picking one up is
+    /// needlework. `target_block` is the ground or the wall the ray met: the ball goes no farther, so nothing is
+    /// taken from behind.
+    pub fn pickForThumb(
+        self: *const VoxelPhysicsWorld,
+        max_reach: f32,
+        target_block: ?BlockRayTarget,
+    ) ?EntityRayHit {
+        if (self.pickDynamicEntity(max_reach)) |hit| {
+            return hit;
+        }
+        const seen_to: f32 = if (target_block) |target| @min(target.distance, hands_reach) else hands_reach;
+        const ball: phys.Shape = .{ .sphere = .{ .radius = thumb_aim_radius } };
+        const eye_pos: Vec3 = self.eyePositionLocal();
+        const look_dir: Vec3 = self.lookForward();
+        const found: ?phys.ShapeCastHit = phys.castShapeClosest(
+            &self.phys_world,
+            self.allocator,
+            &ball,
+            vec(eye_pos[0], eye_pos[1], eye_pos[2]),
+            quat_identity,
+            vec(look_dir[0], look_dir[1], look_dir[2]),
+            seen_to,
+            .{ .mask = collision_layer_dynamic },
+        ) catch |err| {
+            std.log.warn("cubyz thumb aim failed: {s}", .{@errorName(err)});
+            return null;
+        };
+        const hit: phys.ShapeCastHit = found orelse return null;
+        for (self.dynamic_bodies.items) |entry| {
+            if (entry.handle.index() == hit.body and entry.kind.fitsInHand()) {
+                return .{
+                    .entity_id = entry.entity_id,
+                    .body_index = hit.body,
+                    .kind = entry.kind,
+                    .point_local = hit.point,
+                    .normal = hit.normal,
+                    .distance = hit.fraction * seen_to,
+                    .is_beside_ray = true,
                 };
             }
         }
@@ -2666,6 +2762,124 @@ test "VoxelPhysicsWorld lands player solidly on procedural terrain, walks, jumps
         try expect(maybe_target != null);
         try expect(maybe_target.?.normal[2] == 1);
     }
+}
+
+test "a swimmer floats with the eye clear of the water, dives, and comes up again" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    var sw: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, &vfs, 0, 0, 10);
+    defer sw.deinit();
+
+    // A pool of 5 by 5 m, four deep, filled to the brim: its surface lies at z = 11, level with the ground.
+    var pool_x: i32 = 8;
+    while (pool_x <= 12) : (pool_x += 1) {
+        var pool_y: i32 = 8;
+        while (pool_y <= 12) : (pool_y += 1) {
+            try sw.setBlock(&vfs, pool_x, pool_y, 6, .{ .typ = blocks.built_ins.sand, .data = 0 });
+            for ([_]i32{ 7, 8, 9, 10 }) |pool_z| {
+                try sw.setBlock(&vfs, pool_x, pool_y, pool_z, .{ .typ = blocks.built_ins.water, .data = 0 });
+            }
+        }
+    }
+    const surface_z: f64 = 11.0;
+    var phys_world: VoxelPhysicsWorld = try .init(gpa, &sw, .{ 10.5, 10.5, 12.5 });
+    defer phys_world.deinit();
+    phys_world.bindQueryPointers(&sw);
+
+    // The camera cuts away what is nearer than `camera_near_m`, along the middle of the view; at its upper and lower
+    // edge that is farther from the eye. The highest view there is: the settings' widest, on a phone held upright.
+    const highest_view: f32 = verticalFov(110.0, 411.0 / 798.0);
+    const cut_away_m: f64 = camera_near_m * sqrt(1.0 + tanRad(0.5 * highest_view) * tanRad(0.5 * highest_view));
+
+    // Ten seconds to come to rest, then two seconds of floating, before a dive and after it.
+    for (0..2) |dives_before| {
+        for (0..600) |_| {
+            try phys_world.stepSimulation(&sw, .{}, 1.0 / 60.0);
+        }
+        var lowest_eye: f64 = 100.0;
+        var highest_eye: f64 = -100.0;
+        for (0..120) |_| {
+            try phys_world.stepSimulation(&sw, .{}, 1.0 / 60.0);
+            const eye_above_water: f64 = phys_world.eyePositionWorldF64()[2] - surface_z;
+            lowest_eye = @min(lowest_eye, eye_above_water);
+            highest_eye = @max(highest_eye, eye_above_water);
+        }
+        try expect(lowest_eye > cut_away_m);
+        // Chin above the water, not walking on it.
+        try expect(highest_eye < 0.7);
+        try expect(highest_eye - lowest_eye < 0.05);
+
+        if (dives_before == 0) {
+            for (0..90) |_| {
+                try phys_world.stepSimulation(&sw, .{ .crouch_held = true }, 1.0 / 60.0);
+            }
+            try expect(phys_world.eyePositionWorldF64()[2] - surface_z < -0.5);
+        }
+    }
+}
+
+test "a thumb takes a branch a hand's width beside its aim, and none farther off or behind a wall" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    var sw: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, &vfs, 0, 0, 10);
+    defer sw.deinit();
+    var phys_world: VoxelPhysicsWorld = try .init(gpa, &sw, .{ 4.5, 4.5, 13.5 });
+    defer phys_world.deinit();
+    phys_world.bindQueryPointers(&sw);
+
+    // The player and a branch, lying across the view two metres ahead (+y), come to rest on the flat ground.
+    const above_ground: [3]f64 = .{ 4.5, 6.5, 12.0 };
+    const branch: u32 =
+        try phys_world.spawnFirewoodBody(above_ground, quat_identity, .{ 0, 0, 0 }, .firewood_branch, 1);
+    for (0..120) |_| {
+        try phys_world.stepSimulation(&sw, .{}, 1.0 / 60.0);
+    }
+    const lies_at: Vec = phys_world.findDynamicBodyPose(branch).?.local_pos;
+    const eye: Vec3 = phys_world.eyePositionLocal();
+    const ahead: f32 = lies_at[1] - eye[1];
+    const down: f32 = eye[2] - lies_at[2];
+    const distance: f32 = sqrt(ahead * ahead + down * down);
+    try expect(distance > 1.5 and distance < hands_reach);
+
+    // Aim so that the line of sight passes `beside` metres over the branch's axis (under it: negative).
+    const at_axis: f32 = -atan2Rad(down, ahead);
+    const Aim = struct { beside: f32, by_ray: bool, by_thumb: bool };
+    const half_thick: f32 = 0.054;
+    for ([_]Aim{
+        .{ .beside = 0, .by_ray = true, .by_thumb = true },
+        .{ .beside = 1.5 * half_thick + 0.6 * thumb_aim_radius, .by_ray = false, .by_thumb = true },
+        .{ .beside = -(1.5 * half_thick + 0.4 * thumb_aim_radius), .by_ray = false, .by_thumb = true },
+        .{ .beside = 1.5 * half_thick + 1.2 * thumb_aim_radius, .by_ray = false, .by_thumb = false },
+    }) |aim| {
+        phys_world.yaw_rad = 0;
+        phys_world.pitch_rad = at_axis + asinRad(aim.beside / distance);
+        const block: ?BlockRayTarget = phys_world.pickTargetBlock(&sw, 6.5);
+        try expect(block != null);
+        try expectEqual(aim.by_ray, phys_world.pickDynamicEntity(6.5) != null);
+        const taken: ?EntityRayHit = phys_world.pickForThumb(6.5, block);
+        try expectEqual(aim.by_thumb, taken != null);
+        if (taken) |hit| {
+            try expectEqual(branch, hit.entity_id);
+            try expectEqual(!aim.by_ray, hit.is_beside_ray);
+            try expect(@abs(hit.distance - distance) < 0.3);
+        }
+    }
+
+    // A wall one metre in front of the eye hides it from the ball.
+    phys_world.pitch_rad = at_axis + asinRad((1.5 * half_thick + 0.6 * thumb_aim_radius) / distance);
+    var wall: BlockRayTarget = phys_world.pickTargetBlock(&sw, 6.5).?;
+    wall.distance = 1.0;
+    try expect(phys_world.pickForThumb(6.5, wall) == null);
 }
 
 test "floating-origin bitwise invariance across 320-block rebase" {

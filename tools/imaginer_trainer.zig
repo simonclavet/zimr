@@ -49,19 +49,19 @@ const resolveAlloc = std.fs.path.resolveAlloc;
 const readWhole = z.native_os.readWhole;
 const writeWhole = z.native_os.writeWhole;
 
-const CharacterInput = z.character_input.CharacterInput;
 const ChunkAutoencoder = flow_kit.ChunkAutoencoder(zn_mlp);
 const ChunkCodeFlow = flow_kit.ChunkCodeFlow(zn_mlp);
-const Crowd = imaginer.Crowd;
 /// The flow's shape as its file keeps it.
 const FlowCounts = [flow_kit.CodeFlowShape.count]u32;
 const GenoMotions = robot_stream.GenoMotions;
+const Imaginer = imaginer.Imaginer;
 const Kept = imaginer.Kept;
 const Pipe = z.Compute(zn_mlp);
 const TimescaledWindow = flow_kit.TimescaledWindow;
 const WatchedCourse = robot_course.WatchedCourse;
 
 const _f64 = zm._f64;
+const _u32 = zm._u32;
 
 /// WHAT IS TAUGHT, AND FOR HOW LONG (`imaginer.zon`).
 const Settings = struct {
@@ -71,6 +71,10 @@ const Settings = struct {
     characters: u32 = 256,
     seconds: f32 = 45,
     player: robot_stream.PlayerSettings = .{ .dance_share = 0.06 },
+    /// The file of what motion matching answered a policy's bodies with (`robot_imaginer.Answers`), told from the run's
+    /// folder - empty for none - and the share of every batch that is drawn from them.
+    answers: []const u8 = "",
+    answers_share: f32 = 0.25,
     /// A chunk is 16 frames, 0.53 s: about a step.
     chunk_code: flow_kit.ChunkCodeSettings = .{ .chunk_frames = 16 },
     flow: flow_kit.KinematicFlowSettings = .{ .goal_input_numbers = 9, .goal_drop_share = 0.15 },
@@ -82,9 +86,8 @@ const Settings = struct {
 
     const Measure = struct {
         characters: u32 = 32,
-        /// How many frames of a chunk are played before the next is drawn: 0.3 s.
-        played_frames: u32 = 9,
-        seed: u64 = 1,
+        /// How he plays his chunks.
+        played: Imaginer.Settings = .{},
     };
 };
 
@@ -287,6 +290,9 @@ const Lesson = struct {
     networks: *Networks,
     examples: character_flow.FlowExamples,
     funnel: *const flow_kit.Funnel,
+    /// The table's rows from `first_answer_row` on are drawn at this share of every batch; 0: as the others.
+    answers_share: f32,
+    first_answer_row: usize,
 
     const Which = enum { autoencoder, flow };
 
@@ -317,6 +323,9 @@ const Lesson = struct {
         var windows: flow_kit.ExampleWindows =
             try .init(gpa, examples.previous_rows, examples.next_rows, chunk_frames);
         defer windows.deinit(gpa);
+        if (lesson.answers_share > 0) {
+            windows.poolLastRows(_u32(lesson.first_answer_row), lesson.answers_share);
+        }
         const batch: []TimescaledWindow = try gpa.alloc(TimescaledWindow, batch_rows);
         defer gpa.free(batch);
         var generator: Random.DefaultPrng = .init(seed);
@@ -369,6 +378,83 @@ const Lesson = struct {
     }
 };
 
+/// WHAT IS KEPT DRAWS WHAT THE DEVICE DRAWS: a chunk after each of a few of the table's frames, asked what is asked
+/// there, by the networks on the device and by the file's on the processor, from the same noise. How far apart two of
+/// their numbers are at most is said.
+fn holdAgainstDevice(
+    gpa: Allocator,
+    io: Io,
+    pipe: *Pipe,
+    networks: *const Networks,
+    table: imaginer.Table,
+    kept_bytes: []const u8,
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var taught: Imaginer = try .init(gpa, kept_bytes, .{});
+    defer taught.deinit();
+    const pose_width: usize = table.examples.width;
+    const goal_width: usize = imaginer.goal_width;
+    const row_count: usize = networks.flow.rollout_shape.rollouts;
+    const starts: []f32 = try arena.alloc(f32, row_count * pose_width);
+    const goals: []f32 = try arena.alloc(f32, row_count * goal_width);
+    for (0..row_count) |row| {
+        const frame: usize = row * table.examples.frame_count / row_count;
+        @memcpy(starts[row * pose_width ..][0..pose_width], table.examples.rowOf(frame));
+        @memcpy(goals[row * goal_width ..][0..goal_width], table.goals[frame * goal_width ..][0..goal_width]);
+    }
+    const noise: []f32 = try arena.alloc(f32, networks.flow.rolloutNoiseFloats());
+    var generator: Random.DefaultPrng = .init(1);
+    for (noise) |*number| {
+        number.* = generator.random().floatNorm(f32);
+    }
+    // [frame][row][number], the starts first.
+    const drawn: []f32 = try arena.alloc(f32, networks.flow.rolloutFramesFloats());
+    const asked: flow_kit.RolloutGoals = .{ .starts = goals, .input_numbers = z.character_input.number_count };
+    try networks.flow.sampleRollouts(gpa, pipe, &networks.autoencoder, starts, asked, noise, drawn);
+    var room: Imaginer.Room = try .init(gpa, &taught, row_count);
+    defer room.deinit();
+    const code_width: usize = networks.autoencoder.settings.code_width;
+    const chunks: []const f32 = taught.drawChunks(&room, starts, goals, noise[0 .. row_count * code_width]);
+    const played_frames: usize = taught.settings.played_frames;
+    var most_apart: f32 = 0;
+    for (0..row_count) |row| {
+        for (0..played_frames) |frame| {
+            const own: []const f32 = chunks[(row * played_frames + frame) * pose_width ..][0..pose_width];
+            const devices: []const f32 = drawn[((1 + frame) * row_count + row) * pose_width ..][0..pose_width];
+            for (own, devices) |one, other| {
+                most_apart = @max(most_apart, @abs(one - other));
+            }
+        }
+    }
+    say(io, "what is kept draws what the device draws, to {e:.1} of a normalised number", .{most_apart});
+}
+
+/// What motion matching answered a policy's bodies with, of the file the settings name; null where they name none.
+fn readAnswers(
+    gpa: Allocator,
+    io: Io,
+    motions: *const GenoMotions,
+    folder: []const u8,
+    settings: Settings,
+) !?imaginer.Answers {
+    if (settings.answers.len == 0) {
+        return null;
+    }
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const path: []const u8 = try resolveAlloc(arena, &.{ folder, settings.answers });
+    const bytes: []const u8 = try readWhole(arena, io, path, most_kept_bytes) orelse {
+        say(io, "refused: answers: no file {s}", .{path});
+        return error.NoAnswers;
+    };
+    const answers: imaginer.Answers = try .decode(gpa, motions, bytes);
+    say(io, "{d} of motion matching's answers to a policy's bodies: {s}", .{ answers.count, path });
+    return answers;
+}
+
 /// THE IMAGINER TAUGHT: its file's bytes, the caller's, from `gpa`.
 fn teach(
     gpa: Allocator,
@@ -377,6 +463,7 @@ fn teach(
     motions: *const GenoMotions,
     reader: *const imaginer.Reader,
     settings: Settings,
+    answers: ?imaginer.Answers,
     threads: u32,
 ) ![]u8 {
     var arena_state: ArenaAllocator = .init(gpa);
@@ -393,13 +480,16 @@ fn teach(
         }, settings.seconds);
         defer tracks.deinit();
         const played_ms: f64 = wgpu.nowMs();
-        const made: imaginer.Table = try .init(gpa, reader, tracks, chunk_frames);
-        say(io, "{d:.2} hours of him played in {d:.0} s, their table in {d:.0}: {d} frames of {d} numbers", .{
+        const made: imaginer.Table = try .init(gpa, reader, tracks, answers, chunk_frames);
+        say(io, "{d:.2} hours of him played in {d:.0} s, their table in {d:.0}: {d} frames of {d} numbers, the last " ++
+            "{d} of them answers', {d} from a body on", .{
             tracks.hours(),
             (played_ms - started_ms) / 1000,
             (wgpu.nowMs() - played_ms) / 1000,
             made.examples.frame_count,
             made.examples.width,
+            made.examples.frame_count - made.first_answer_row,
+            made.body_count,
         });
         break :table made;
     };
@@ -429,6 +519,8 @@ fn teach(
         .networks = &networks,
         .examples = examples,
         .funnel = &funnel,
+        .answers_share = if (table.body_count > 0) settings.answers_share else 0,
+        .first_answer_row = table.first_answer_row,
     };
     try lesson.teach(.autoencoder, settings.autoencoder_minutes);
 
@@ -482,143 +574,63 @@ fn teach(
         },
         .flow = .{ .shape = &flow_shape, .numbers = weights[flow_start..flow_end] },
     };
-    return kept.encode(gpa);
+    const kept_bytes: []u8 = try kept.encode(gpa);
+    errdefer gpa.free(kept_bytes);
+    try holdAgainstDevice(gpa, io, pipe, &networks, table, kept_bytes);
+    return kept_bytes;
 }
 
 // ------------------------------------------------------------------------------------------------------------------
 // MEASURED
 // ------------------------------------------------------------------------------------------------------------------
 
-/// THE MINUTES PLAYED BY THE IMAGINER, every character's at once, into `recording` beside motion matching's.
-fn play(
-    gpa: Allocator,
-    pipe: *Pipe,
-    networks: *const Networks,
-    stage: *Stage,
-    minutes: *const robot_course.Minutes,
-    crowd: *Crowd,
-    recording: robot_course.Recording,
-    seed: u64,
-) !void {
-    const model: *const rbt.Model = &stage.imported.model;
-    const present: usize = robot_stream.SlotShape.present;
-    const count: usize = minutes.clips.len;
-    var own: rbt.Data = try .init(gpa, model);
-    defer own.deinit();
-    var matched: rbt.Data = try .init(gpa, model);
-    defer matched.deinit();
-    const velocities: []f32 = try gpa.alloc(f32, model.dof_count);
-    defer gpa.free(velocities);
-    const inputs: []CharacterInput = try gpa.alloc(CharacterInput, count);
-    defer gpa.free(inputs);
-    const noise: []f32 = try gpa.alloc(f32, networks.flow.rolloutNoiseFloats());
-    defer gpa.free(noise);
-    var generator: Random.DefaultPrng = .init(seed);
-    const random: Random = generator.random();
-    for (minutes.clips, 0..) |clip, character| {
-        const before: []const f32 = clip.targets[(present - 1) * clip.nq ..][0..clip.nq];
-        const now: []const f32 = clip.targets[present * clip.nq ..][0..clip.nq];
-        rbt.differentiatePos(model, velocities, before, now, robot_stream.frame_seconds);
-        try crowd.putOnBody(character, now, velocities);
-    }
-    const chunk_decisions: usize = (robot_stream.PlayerSettings{}).chunk_frames / imaginer.frames_apart;
-    const moment_count: usize = (minutes.clips[0].frame_count - 1 - present) / imaginer.frames_apart;
-    for (0..moment_count) |moment| {
-        const frame: usize = present + moment * imaginer.frames_apart;
-        // A player changes his mind where a chunk of the policy's begins.
-        const may_be_asked_anew: bool = moment % chunk_decisions == 0;
-        if (may_be_asked_anew) {
-            for (inputs, minutes.inputs) |*input, asked| {
-                input.* = asked[frame + 1];
-            }
-            crowd.gather(inputs);
-            if (crowd.rows.items.len > 0) {
-                for (noise) |*number| {
-                    number.* = random.floatNorm(f32);
-                }
-                const goals: flow_kit.RolloutGoals = .{
-                    .starts = crowd.goals,
-                    .input_numbers = z.character_input.number_count,
-                };
-                const autoencoder: *const ChunkAutoencoder = &networks.autoencoder;
-                try networks.flow.sampleRollouts(gpa, pipe, autoencoder, crowd.starts, goals, noise, crowd.drawn);
-                crowd.deal();
-            }
-        }
-        const played_frame: usize = frame + imaginer.frames_apart;
-        for (minutes.clips, recording.characters, inputs, 0..) |clip, *recorded, input, character| {
-            crowd.step(character, own.joint_positions);
-            @memcpy(matched.joint_positions, clip.targets[played_frame * clip.nq ..][0..clip.nq]);
-            rbt.kinematics(model, &own);
-            rbt.kinematics(model, &matched);
-            recorded.see(own.body_positions, matched.body_positions, input);
-        }
-    }
-}
-
-/// WHAT HE DOES ALONE, without physics: every stick's minute played by the imaginer from where motion matching stands
-/// at its first frame, both written as motions into the run's folder.
+/// WHAT HE DOES ALONE, without physics: every stick's minute played by the imaginer kept in `kept_bytes`, from where
+/// motion matching stands at its first frame, both written as motions into the run's folder. On the processor: as a
+/// policy's judge, its training and a page play him.
 fn measure(
     gpa: Allocator,
     io: Io,
-    pipe: *Pipe,
-    stage: *Stage,
-    reader: *const imaginer.Reader,
+    stage: *const Stage,
     settings: Settings,
     kept_bytes: []const u8,
     folder: []const u8,
-    threads: u32,
+    threads: robot_course.Threads,
 ) !void {
     const started_ms: f64 = wgpu.nowMs();
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    const bone_count: usize = reader.boneCount();
-    const layout: character_flow.PoseLayout = .{ .bone_count = bone_count };
-    const networks: Networks = try .init(arena, io, settings, 1, layout.width());
-    const flow_shape: FlowCounts = networks.flow.weightShape().counts();
-    const kept: Kept = try .decode(arena, kept_bytes, .{
-        .bone_count = bone_count,
-        .code_width = settings.chunk_code.code_width,
-        .autoencoder = &networks.autoencoder.weightShape(),
-        .autoencoder_weights = networks.autoencoder.weightCount(),
-        .flow = &flow_shape,
-        .flow_weights = networks.flow.network.parameter_count,
-    });
-    networks.autoencoder.uploadWeights(pipe, kept.autoencoder.numbers);
-    try networks.autoencoder.uploadPoseStatistics(gpa, pipe, kept.statistics, kept.pose_weights);
-    try networks.autoencoder.uploadCodeStatistics(gpa, pipe, kept.codes.scales, kept.codes.offsets);
-    networks.flow.uploadWeights(pipe, kept.flow.numbers);
-    networks.flow.uploadSampling(pipe, kept.codes.spreads, kept.codes.lowest, kept.codes.highest);
-
+    var taught: Imaginer = try .init(gpa, kept_bytes, settings.measure.played);
+    defer taught.deinit();
     const model: *const rbt.Model = &stage.imported.model;
-    const decide_every: usize = imaginer.frames_apart;
     var trials: ArrayList(WatchedCourse.Trial) = .empty;
     for (std.enums.values(robot_course.Stick)) |stick| {
+        const stick_ms: f64 = wgpu.nowMs();
         var minutes: robot_course.Minutes = try .init(gpa, &stage.motions, stick, .{
             .characters = settings.measure.characters,
-            .threads = threads,
-            .io = io,
+            .threads = threads.count,
+            .io = threads.io,
         });
         defer minutes.deinit();
+        const matched_ms: f64 = wgpu.nowMs();
+        var imagined: robot_course.Minutes = try .initImagined(gpa, &stage.motions, &minutes, &taught, threads);
+        defer imagined.deinit();
+        const imagined_ms: f64 = wgpu.nowMs();
         var trial_arena: ArenaAllocator = .init(gpa);
         defer trial_arena.deinit();
         const recording: robot_course.Recording =
-            try .init(trial_arena.allocator(), &minutes, model.body_count, decide_every);
-        var crowd: Crowd = try .init(gpa, reader, &kept.statistics, .{
-            .characters = settings.measure.characters,
-            .chunk_frames = settings.chunk_code.chunk_frames,
-            .played_frames = settings.measure.played_frames,
-        });
-        defer crowd.deinit();
-        try play(gpa, pipe, &networks, stage, &minutes, &crowd, recording, settings.measure.seed);
+            try .ofMinutes(trial_arena.allocator(), model, &imagined, &minutes, imaginer.frames_apart);
         try trials.append(arena, .{
             .stick = stick,
             .way = .alone,
             .is_shoved = false,
             .characters = try WatchedCourse.charactersOf(arena, &recording, model.body_count, minutes.clips.len),
         });
-        say(io, "{s} played", .{stick.text()});
+        say(io, "{s} played by motion matching in {d:.1} s, by the imaginer in {d:.1}", .{
+            stick.text(),
+            (matched_ms - stick_ms) / 1000,
+            (imagined_ms - matched_ms) / 1000,
+        });
     }
     const watched: WatchedCourse = .{
         .seconds_a_moment = imaginer.frame_seconds,
@@ -651,27 +663,32 @@ pub fn main(init: std.process.Init) !u8 {
     try stage.init(gpa, arena, io, folder, settings);
     defer stage.deinit(gpa);
 
-    try vulkan_host.startHeadlessWithScreen(64, 64);
-    defer _ = vulkan_host.shutdown();
-    const device: wgpu.DeviceHandle = wgpu.initDevice();
-    var pipe: Pipe = try .initGpu(gpa, device, wgpu.getQueue(device), &kernelEntries());
-    defer pipe.deinit();
-    try useTensorCores(gpa, io, &pipe);
-
-    var reader: imaginer.Reader = try .init(gpa, &stage.motions);
-    defer reader.deinit();
     const kept_path: []const u8 = try join(arena, &.{ folder, kept_file });
-    const threads: u32 = arguments.@"--threads";
+    const thread_count: u32 = arguments.@"--threads";
     if (!arguments.@"--measure") {
-        const kept_bytes: []const u8 = try teach(gpa, io, &pipe, &stage.motions, &reader, settings, threads);
-        defer gpa.free(kept_bytes);
-        try writeWhole(gpa, io, kept_path, kept_bytes);
-        say(io, "kept: {s}, {d} MB", .{ kept_path, kept_bytes.len / 1_000_000 });
+        try vulkan_host.startHeadlessWithScreen(64, 64);
+        defer _ = vulkan_host.shutdown();
+        const device: wgpu.DeviceHandle = wgpu.initDevice();
+        var pipe: Pipe = try .initGpu(gpa, device, wgpu.getQueue(device), &kernelEntries());
+        defer pipe.deinit();
+        try useTensorCores(gpa, io, &pipe);
+        var reader: imaginer.Reader = try .init(gpa, &stage.motions);
+        defer reader.deinit();
+        const motions: *const GenoMotions = &stage.motions;
+        var answers: ?imaginer.Answers = try readAnswers(gpa, io, motions, folder, settings);
+        defer if (answers) |*read| {
+            read.deinit();
+        };
+        const taught_bytes: []const u8 =
+            try teach(gpa, io, &pipe, motions, &reader, settings, answers, thread_count);
+        defer gpa.free(taught_bytes);
+        try writeWhole(gpa, io, kept_path, taught_bytes);
+        say(io, "kept: {s}, {d} MB", .{ kept_path, taught_bytes.len / 1_000_000 });
     }
     const kept_bytes: []const u8 = try readWhole(arena, io, kept_path, most_kept_bytes) orelse {
         say(io, "refused: no {s}", .{kept_path});
         return 1;
     };
-    try measure(gpa, io, &pipe, &stage, &reader, settings, kept_bytes, folder, threads);
+    try measure(gpa, io, &stage, settings, kept_bytes, folder, .{ .count = thread_count, .io = io });
     return 0;
 }

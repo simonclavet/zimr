@@ -21,6 +21,7 @@ const sqrt = zm.sqrt;
 const vec2 = zm.vec2;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
+const crisp_texels = @import("crisp_texels.zig");
 const distance_fog = @import("distance_fog.zig");
 const shader_io = @import("chunk_opaque_fs_io.zig");
 const shader_externs = @import("chunk_opaque_fs_externs");
@@ -67,7 +68,14 @@ pub fn shaderMain(io_in: Io) Out {
     // ALL texture samples taken unconditionally at top-level uniform control flow
     // (1 block atlas + 4 sun/moon PCF shadow taps + 6 fire occupancy shadow taps).
     // ------------------------------------------------------------------------
-    const uv: Vec2 = vec2(uv_lt[0], uv_lt[1]);
+    // From the eye to this point, in metres.
+    const eye_ray: Vec3 = vec3(
+        world_pos[0] - io_in.u.camera_pos[0],
+        world_pos[1] - io_in.u.camera_pos[1],
+        world_pos[2] - io_in.u.camera_pos[2],
+    );
+    const texels_per_pixel: Vec2 = crisp_texels.texelsPerPixel(normal, eye_ray, io_in.u.view_axis);
+    const uv: Vec2 = crisp_texels.crispUv(vec2(uv_lt[0], uv_lt[1]), texels_per_pixel);
     const tex_col: Vec = io_in.block_atlas(uv, uv_lt[2]);
 
     // Project fragment slightly along outward normal to suppress shadow acne on voxel faces.
@@ -283,12 +291,9 @@ pub fn shaderMain(io_in: Io) Out {
     var color_b: f32 = albedo[2] * lit_b;
 
     // Distance fog toward the sky dome's horizon color. At `fog_end` it hides everything, as nothing is drawn beyond.
-    const dx: f32 = wp_ao[0] - io_in.u.camera_pos[0];
-    const dy: f32 = wp_ao[1] - io_in.u.camera_pos[1];
-    const dz: f32 = wp_ao[2] - io_in.u.camera_pos[2];
-    const dist: f32 = sqrt(dx * dx + dy * dy + dz * dz);
+    const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
-    const from_eye: Vec3 = vec3(dx * inv_dist, dy * inv_dist, dz * inv_dist);
+    const from_eye: Vec3 = vec3(eye_ray[0] * inv_dist, eye_ray[1] * inv_dist, eye_ray[2] * inv_dist);
     const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
     const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
 
