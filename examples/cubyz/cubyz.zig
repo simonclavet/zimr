@@ -1121,10 +1121,179 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
     };
 
+    /// Explicit role intent for 16-player `.star` P2P co-op (prevents typo'd join codes from
+    /// silently promoting a guest into an empty host room).
+    const P2pRole = enum(u8) {
+        none,
+        host,
+        guest,
+    };
+
+    /// Per-guest bookkeeping held on the star host (up to 15 remote guests + 1 host = 16 players).
+    const P2pGuestSlot = struct {
+        active: bool = false,
+        peer_id: u32 = 0,
+        welcomed: bool = false,
+        pose: net_protocol.P2pGuestPose = .{},
+        chunk_queue: [12]voxel.ChunkPosition = @splat(.{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 }),
+        chunk_queue_head: usize = 0,
+        chunk_queue_count: usize = 0,
+    };
+
+    /// Heap-backed 16-player `.star` P2P co-op runtime over `z.net.Session` (Native + WebGPU).
+    /// Heap-allocates `z.net.Session` (~48 KiB) off the WASM linear stack, enforces `<= 8 KiB`
+    /// Channel 1 fragmentation, paces chunk streaming at `2 chunks/tick/guest`, coalesces 15 Hz
+    /// Channel 0 snapshots, and enforces clean no-host-migration teardown when the host leaves.
+    const P2pCoopLink = struct {
+        role: P2pRole = .none,
+        session: ?*z.net.Session = null,
+        reassembler: net_protocol.P2pReassembler,
+        authoritative_host_id: u32 = 0,
+        welcome_received: bool = false,
+        handshake_elapsed_sec: f32 = 0.0,
+        next_frag_msg_id: u16 = 1,
+        pose_accum_sec: f32 = 0.0,
+        bc_sync_accum_sec: f32 = 0.0,
+        code_buf: [48]u8 = @splat(0),
+        code_len: usize = 0,
+        status_buf: [96]u8 = @splat(0),
+        status_len: usize = 0,
+        last_snapshot_hiker_count: usize = 1,
+        guests: [net_protocol.p2p_max_hikers]P2pGuestSlot = @splat(.{}),
+
+        fn initSolo(allocator: Allocator) P2pCoopLink {
+            var link: P2pCoopLink = .{
+                .reassembler = net_protocol.P2pReassembler.init(allocator),
+            };
+            link.setStatus("Solo");
+            return link;
+        }
+
+        fn setStatus(self: *P2pCoopLink, text: []const u8) void {
+            const n: usize = @min(text.len, self.status_buf.len);
+            @memcpy(self.status_buf[0..n], text[0..n]);
+            self.status_len = n;
+        }
+
+        fn statusSlice(self: *const P2pCoopLink) []const u8 {
+            return self.status_buf[0..self.status_len];
+        }
+
+        fn setCode(self: *P2pCoopLink, text: []const u8) void {
+            const n: usize = @min(text.len, self.code_buf.len);
+            @memcpy(self.code_buf[0..n], text[0..n]);
+            self.code_len = n;
+        }
+
+        fn codeSlice(self: *const P2pCoopLink) []const u8 {
+            return self.code_buf[0..self.code_len];
+        }
+
+        fn playerCount(self: *const P2pCoopLink) usize {
+            if (self.role == .none) {
+                return 1;
+            }
+            if (self.role == .host) {
+                var n: usize = 1;
+                for (self.guests) |g| {
+                    if (g.active) {
+                        n += 1;
+                    }
+                }
+                return n;
+            }
+            return @max(self.last_snapshot_hiker_count, 1);
+        }
+
+        fn findOrAddGuest(self: *P2pCoopLink, peer_id: u32) ?*P2pGuestSlot {
+            for (&self.guests) |*g| {
+                if (g.active and g.peer_id == peer_id) {
+                    return g;
+                }
+            }
+            for (&self.guests) |*g| {
+                if (!g.active) {
+                    g.* = .{ .active = true, .peer_id = peer_id };
+                    return g;
+                }
+            }
+            return null;
+        }
+
+        fn removeGuest(self: *P2pCoopLink, peer_id: u32) void {
+            for (&self.guests) |*g| {
+                if (g.active and g.peer_id == peer_id) {
+                    g.* = .{};
+                }
+            }
+            self.reassembler.resetPeer(peer_id);
+        }
+
+        fn sendCh1Peer(self: *P2pCoopLink, peer_id: u32, payload: []const u8) void {
+            const sess: *z.net.Session = self.session orelse return;
+            const Ctx = struct {
+                s: *z.net.Session,
+                pid: u32,
+                fn emit(c: @This(), frame: []const u8) void {
+                    c.s.sendTo(c.pid, 1, frame);
+                }
+            };
+            const msg_id: u16 = self.next_frag_msg_id;
+            self.next_frag_msg_id +%= 1;
+            net_protocol.sendFragmentedP2p(
+                msg_id,
+                payload,
+                Ctx{ .s = sess, .pid = peer_id },
+                Ctx.emit,
+            ) catch |err| {
+                std.log.warn("cubyz p2p sendCh1Peer skipped: {s}", .{@errorName(err)});
+            };
+        }
+
+        fn broadcastCh1(self: *P2pCoopLink, payload: []const u8) void {
+            const sess: *z.net.Session = self.session orelse return;
+            const Ctx = struct {
+                s: *z.net.Session,
+                fn emit(c: @This(), frame: []const u8) void {
+                    c.s.broadcast(1, frame);
+                }
+            };
+            const msg_id: u16 = self.next_frag_msg_id;
+            self.next_frag_msg_id +%= 1;
+            net_protocol.sendFragmentedP2p(msg_id, payload, Ctx{ .s = sess }, Ctx.emit) catch |err| {
+                std.log.warn("cubyz p2p broadcastCh1 skipped: {s}", .{@errorName(err)});
+            };
+        }
+
+        fn stop(self: *P2pCoopLink, allocator: Allocator) void {
+            if (self.session) |sess| {
+                sess.disconnect();
+                allocator.destroy(sess);
+                self.session = null;
+            }
+            for (&self.guests) |*g| {
+                g.* = .{};
+            }
+            self.role = .none;
+            self.authoritative_host_id = 0;
+            self.welcome_received = false;
+            self.handshake_elapsed_sec = 0.0;
+            self.pose_accum_sec = 0.0;
+            self.bc_sync_accum_sec = 0.0;
+            self.code_len = 0;
+            self.setStatus("Solo");
+        }
+
+        fn deinit(self: *P2pCoopLink, allocator: Allocator) void {
+            self.stop(allocator);
+            self.reassembler.deinit();
+        }
+    };
+
     /// Single root state struct owned by `zimr`'s managed app runner (`app_spec`).
     /// Holds everything the graphical client needs -- UI, shaders, GPU renderer, FX, audio,
-    /// optional live world/mesh/physics handles, background worker slots, OPFS/WebSocket handles,
-    /// and frame timing -- with zero mutable module-level globals anywhere in Cubyz.
+    /// optional live world/mesh/physics handles, background worker slots, OPFS/WebSocket/P2P
+    /// handles, and frame timing -- with zero mutable module-level globals anywhere in Cubyz.
     pub const AppState = struct {
         allocator: Allocator,
         font: z.Font,
@@ -1149,6 +1318,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         opfs_list_handle: z.web.storage.Handle = 0,
         last_archive_bytes: ?[]u8 = null,
         remote: RemoteServerLink = RemoteServerLink.initOffline(),
+        p2p: P2pCoopLink,
         ws_recv_buf: []u8 = &.{},
         sim_accum_sec: f32 = 0.0,
         phys_accum_sec: f32 = 0.0,
@@ -1204,6 +1374,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// Tears down any active world/network link first, then releases OPFS handles, scratch buffers,
     /// audio, FX, renderer, shaders, UI atlas, UI host, and font in reverse initialization order.
     fn deinitState(allocator: Allocator, app_state: *AppState) void {
+        app_state.p2p.deinit(allocator);
         app_state.remote.disconnect(allocator);
         tearDownActiveWorld(app_state);
         if (app_state.opfs_write_handle != 0) {
@@ -2356,6 +2527,778 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
     }
 
+    /// Resolve the active P2P signaling URL from the UI box, falling back to `z.net.ws.originUrl`
+    /// or `ws://127.0.0.1:7777` so zero manual typing is required on WebGPU or local LAN.
+    fn resolveP2pSignalUrl(app_state: *const AppState, fallback_buf: []u8) []const u8 {
+        const raw: []const u8 = trim(
+            u8,
+            app_state.ui_state.p2p_signal_url_buf[0..app_state.ui_state.p2p_signal_url_len],
+            " \t\r\n",
+        );
+        if (raw.len > 0) {
+            return raw;
+        }
+        const origin: []const u8 = z.net.ws.originUrl(fallback_buf);
+        return if (origin.len > 0) origin else "ws://127.0.0.1:7777";
+    }
+
+    /// Copy the active P2P shareable join code (e.g. `"brave-otter-42"`) to the system clipboard.
+    fn copyP2pJoinCode(app_state: *AppState) void {
+        const code: []const u8 = app_state.p2p.codeSlice();
+        if (code.len == 0) {
+            return;
+        }
+        z.setClipboardText(code);
+        var msg_buf: [96]u8 = undefined;
+        const msg: []const u8 = bufPrint(&msg_buf, "#78e09aCopied join code: #ffd264{s}##", .{code}) catch
+            "Join code copied";
+        app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 216, .b = 140, .a = 255 });
+    }
+
+    /// One-click Host World (16-player `.star` P2P on Native + WebGPU): launches the selected
+    /// world if none is open, generates a shareable room code (`"brave-otter-42"`), heap-allocates
+    /// `z.net.Session` off the WASM stack, and connects to the signaling relay as `.host`.
+    fn startHostP2pWorld(frame: *z.Frame, app_state: *AppState) void {
+        if (app_state.session == null) {
+            launchSelectedWorld(frame, app_state, app_state.ui_state.selected_world_index);
+            if (app_state.session == null) {
+                return;
+            }
+        }
+        app_state.remote.disconnect(app_state.allocator);
+        app_state.p2p.stop(app_state.allocator);
+        app_state.fx.clearRemoteHikers();
+
+        const world_seed: u64 = app_state.session.?.world.world_seed;
+        const mix_bits: u64 = @as(u64, @bitCast(z.monotonicMilliseconds())) ^
+            (@as(u64, app_state.frame_counter) *% 0x9E37_79B9);
+        var code_buf: [32]u8 = undefined;
+        const code: []const u8 = z.net.generateRoomName(world_seed ^ mix_bits, &code_buf);
+        if (code.len == 0) {
+            return;
+        }
+
+        const sess: *z.net.Session = app_state.allocator.create(z.net.Session) catch {
+            app_state.ui_state.pushToast("#ff8474Out of memory starting P2P host##", .{
+                .r = 228,
+                .g = 76,
+                .b = 72,
+                .a = 255,
+            });
+            return;
+        };
+        sess.* = z.net.Session.initWithConfig(.{ .topology = .star });
+
+        var url_fallback: [128]u8 = undefined;
+        const signal_url: []const u8 = resolveP2pSignalUrl(app_state, &url_fallback);
+        sess.connect(signal_url, code);
+
+        app_state.p2p.session = sess;
+        app_state.p2p.role = .host;
+        app_state.p2p.setCode(code);
+        app_state.p2p.setStatus("Connecting relay...");
+        // Mirror code into the join box so players can also view or copy it from Multiplayer.
+        const copy_n: usize = @min(code.len, app_state.ui_state.p2p_join_code_buf.len);
+        @memcpy(app_state.ui_state.p2p_join_code_buf[0..copy_n], code[0..copy_n]);
+        app_state.ui_state.p2p_join_code_len = copy_n;
+        z.setClipboardText(code);
+
+        var toast_buf: [128]u8 = undefined;
+        const toast_msg: []const u8 = bufPrint(
+            &toast_buf,
+            "#78e09aHosting Co-op:## #ffd264{s}## (copied -- up to 16 hikers)",
+            .{code},
+        ) catch "Hosting Co-op world";
+        app_state.ui_state.pushToast(toast_msg, .{ .r = 96, .g = 216, .b = 136, .a = 255 });
+    }
+
+    /// Join a friend's hosted world directly by shareable join code (explicit `.guest` intent with
+    /// Ghost-Room Guard: refuses empty rooms and times out cleanly after 2.5 s if no host responds).
+    fn startJoinP2pWorld(app_state: *AppState) void {
+        const raw_code: []const u8 = trim(
+            u8,
+            app_state.ui_state.p2p_join_code_buf[0..app_state.ui_state.p2p_join_code_len],
+            " \t\r\n",
+        );
+        if (raw_code.len == 0) {
+            app_state.ui_state.pushToast("#ff9c54Paste a friend's join code first (e.g. brave-otter-42).##", .{
+                .r = 240,
+                .g = 148,
+                .b = 72,
+                .a = 255,
+            });
+            return;
+        }
+        app_state.remote.disconnect(app_state.allocator);
+        app_state.p2p.stop(app_state.allocator);
+        app_state.fx.clearRemoteHikers();
+
+        const sess: *z.net.Session = app_state.allocator.create(z.net.Session) catch {
+            app_state.ui_state.pushToast("#ff8474Out of memory joining P2P world##", .{
+                .r = 228,
+                .g = 76,
+                .b = 72,
+                .a = 255,
+            });
+            return;
+        };
+        sess.* = z.net.Session.initWithConfig(.{ .topology = .star });
+
+        var url_fallback: [128]u8 = undefined;
+        const signal_url: []const u8 = resolveP2pSignalUrl(app_state, &url_fallback);
+        sess.connect(signal_url, raw_code);
+
+        app_state.p2p.session = sess;
+        app_state.p2p.role = .guest;
+        app_state.p2p.welcome_received = false;
+        app_state.p2p.handshake_elapsed_sec = 0.0;
+        app_state.p2p.authoritative_host_id = 0;
+        app_state.p2p.setCode(raw_code);
+        app_state.p2p.setStatus("Finding host...");
+
+        var toast_buf: [112]u8 = undefined;
+        const msg: []const u8 = bufPrint(&toast_buf, "#7cd6ffJoining code #ffd264{s}##...", .{raw_code}) catch
+            "Joining co-op world...";
+        app_state.ui_state.pushToast(msg, .{ .r = 96, .g = 186, .b = 248, .a = 255 });
+    }
+
+    /// Build a compact `P2pGuestPose` capturing our local hiker's position, look angles, speed,
+    /// crouching/lit-match/compass flags, held item, and display name.
+    fn buildLocalP2pPose(app_state: *const AppState) net_protocol.P2pGuestPose {
+        var pose: net_protocol.P2pGuestPose = .{};
+        if (app_state.phys_world) |*phys_world| {
+            pose.world_pos = phys_world.worldPositionF64();
+            pose.yaw_rad = phys_world.yaw_rad;
+            pose.pitch_rad = phys_world.pitch_rad;
+            pose.speed_mps = sqrt(
+                phys_world.player.linear_velocity[0] * phys_world.player.linear_velocity[0] +
+                    phys_world.player.linear_velocity[1] * phys_world.player.linear_velocity[1],
+            );
+            var flags: u8 = 0;
+            if (phys_world.crouch_blend > 0.35) {
+                flags |= net_protocol.P2pHikerFlags.crouching;
+            }
+            if (phys_world.player.ground_state == .on_ground) {
+                flags |= net_protocol.P2pHikerFlags.grounded;
+            }
+            if (app_state.bc.match_flare_timer > 0.02) {
+                flags |= net_protocol.P2pHikerFlags.match_lit;
+            }
+            if (app_state.session) |*active| {
+                const held: items.ItemStack = selectedHotbarStack(app_state, @constCast(active));
+                if (held.payload == .base_item) {
+                    const id: items.ItemId = held.payload.base_item;
+                    pose.held_item_id = id;
+                    if (id == active.assets.items_reg.built_ins.brass_compass) {
+                        flags |= net_protocol.P2pHikerFlags.compass_held;
+                    }
+                }
+            }
+            pose.flags = flags;
+        }
+        pose.active_flag_color = @backingInt(app_state.bc.active_flag_color);
+        const raw_name: []const u8 = app_state.ui_state.player_name_buf[0..app_state.ui_state.player_name_len];
+        pose.setName(if (raw_name.len > 0) raw_name else "Hiker");
+        return pose;
+    }
+
+    /// Replicate a terrain block edit over Channel 1 P2P (host broadcasts to all guests; guest
+    /// sends to authoritative host).
+    fn sendP2pBlockEdit(
+        app_state: *AppState,
+        world_pos: [3]i32,
+        block: voxel.Block,
+    ) void {
+        if (app_state.p2p.role == .none or app_state.p2p.session == null) {
+            return;
+        }
+        const bytes: []u8 = net_protocol.encodeP2pBlockEdit(app_state.allocator, world_pos, block) catch return;
+        defer app_state.allocator.free(bytes);
+        if (app_state.p2p.role == .host) {
+            app_state.p2p.broadcastCh1(bytes);
+        } else if (app_state.p2p.authoritative_host_id != 0 and app_state.p2p.welcome_received) {
+            app_state.p2p.sendCh1Peer(app_state.p2p.authoritative_host_id, bytes);
+        }
+    }
+
+    /// Replicate a backcountry survival action (firewood drop, match strike, flag, cairn, trap)
+    /// over Channel 1 P2P.
+    fn sendP2pBackcountryAction(app_state: *AppState, act: net_protocol.P2pBackcountryAction) void {
+        if (app_state.p2p.role == .none or app_state.p2p.session == null) {
+            return;
+        }
+        const bytes: []u8 = act.encode(app_state.allocator) catch return;
+        defer app_state.allocator.free(bytes);
+        if (app_state.p2p.role == .host) {
+            app_state.p2p.broadcastCh1(bytes);
+        } else if (app_state.p2p.authoritative_host_id != 0 and app_state.p2p.welcome_received) {
+            app_state.p2p.sendCh1Peer(app_state.p2p.authoritative_host_id, bytes);
+        }
+    }
+
+    /// Relay a formatted non-slash hiker chat message over Channel 1 P2P.
+    fn sendP2pChat(app_state: *AppState, formatted_line: []const u8) void {
+        if (app_state.p2p.role == .none or app_state.p2p.session == null or formatted_line.len == 0) {
+            return;
+        }
+        const sender_id: u32 = app_state.p2p.session.?.myId();
+        const bytes: []u8 = net_protocol.encodeP2pChat(app_state.allocator, sender_id, formatted_line) catch return;
+        defer app_state.allocator.free(bytes);
+        if (app_state.p2p.role == .host) {
+            app_state.p2p.broadcastCh1(bytes);
+        } else if (app_state.p2p.authoritative_host_id != 0 and app_state.p2p.welcome_received) {
+            app_state.p2p.sendCh1Peer(app_state.p2p.authoritative_host_id, bytes);
+        }
+    }
+
+    /// Apply a received `P2pBackcountryAction` into the local world & `BackcountryState`.
+    fn applyP2pBackcountryAction(
+        app_state: *AppState,
+        sender_peer_id: u32,
+        act: net_protocol.P2pBackcountryAction,
+    ) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        switch (act.kind) {
+            .drop_wood => {
+                const size: backcountry.FirewoodSize = switch (act.arg_u8) {
+                    0 => .twig,
+                    1 => .branch,
+                    else => .log,
+                };
+                _ = app_state.bc.spawnFirewood(
+                    phys_world,
+                    &active.assets.items_reg,
+                    size,
+                    act.pos_f64,
+                    physics.quat_identity,
+                    act.vec_f32,
+                    0.04,
+                    .{ 0, 0 },
+                    255,
+                ) catch 0;
+            },
+            .match_ignite => {
+                if (app_state.bc.findWoodByIdConst(act.arg_u32) != null) {
+                    _ = app_state.bc.trySeedFireElement(act.arg_u32, act.vec_f32, 0.42, 0.08);
+                } else {
+                    // Fallback: ignite closest firewood piece within 1.2 m of the strike point.
+                    var best_wid: u32 = 0;
+                    var best_d2: f64 = 1.44;
+                    for (app_state.bc.firewoods.items) |w| {
+                        const dx: f64 = w.world_pos[0] - act.pos_f64[0];
+                        const dy: f64 = w.world_pos[1] - act.pos_f64[1];
+                        const dz: f64 = w.world_pos[2] - act.pos_f64[2];
+                        const d2: f64 = dx * dx + dy * dy + dz * dz;
+                        if (d2 < best_d2) {
+                            best_d2 = d2;
+                            best_wid = w.wood_id;
+                        }
+                    }
+                    if (best_wid != 0) {
+                        _ = app_state.bc.trySeedFireElement(best_wid, act.vec_f32, 0.42, 0.08);
+                    }
+                }
+            },
+            .place_flag => {
+                const saved_col: backcountry.FlagColor = app_state.bc.active_flag_color;
+                app_state.bc.active_flag_color = switch (act.arg_u8 % 4) {
+                    0 => .orange,
+                    1 => .yellow,
+                    2 => .blue,
+                    else => .red,
+                };
+                _ = app_state.bc.placeTrailFlag(
+                    &active.world,
+                    act.block_a,
+                    act.block_b,
+                    @intCast(@min(act.arg_u32, 65535)),
+                );
+                app_state.bc.active_flag_color = saved_col;
+            },
+            .remove_flag => {
+                _ = app_state.bc.removeFlagsOnBlock(act.block_a);
+            },
+            .stack_cairn => {
+                _ = app_state.bc.placeOrStackCairn(&active.world, act.block_a);
+            },
+            .place_snare => {
+                const now_sec: f64 = backcountry.worldTimeSec(active.world.world_time_ticks);
+                _ = app_state.bc.placeRabbitSnare(
+                    &active.world,
+                    act.block_a,
+                    act.block_b,
+                    act.vec_f32[0],
+                    now_sec,
+                    sender_peer_id,
+                );
+            },
+            .place_fish_trap => {
+                const now_sec: f64 = backcountry.worldTimeSec(active.world.world_time_ticks);
+                _ = app_state.bc.placeFishTrap(
+                    &active.world,
+                    act.block_a,
+                    act.block_b,
+                    act.vec_f32[0],
+                    now_sec,
+                    sender_peer_id,
+                );
+            },
+        }
+    }
+
+    /// Send the authoritative Channel 1 `P2pWelcomeState` (seed, clock, host camp spawn, full
+    /// `backcountry.bin` snapshot) and enqueue modified chunks for paced `2 chunks/tick/guest` sync.
+    fn sendP2pWelcomeToGuest(app_state: *AppState, guest: *P2pGuestSlot) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        var world_name: []const u8 = "Outfirst Trails";
+        if (app_state.ui_state.active_world_index) |wi| {
+            if (wi < app_state.ui_state.world_count) {
+                world_name = app_state.ui_state.worlds[wi].nameSlice();
+            }
+        }
+        const spawn_pos: [3]f64 = if (app_state.phys_world) |*pw|
+            pw.worldPositionF64()
+        else
+            .{ 0.0, 0.0, 24.0 };
+        const bc_bytes: []u8 = app_state.bc.encodeBackcountryBin(app_state.allocator) catch return;
+        defer app_state.allocator.free(bc_bytes);
+        const welcome_pkt: []u8 = net_protocol.P2pWelcomeState.encode(
+            app_state.allocator,
+            active.world.world_seed,
+            active.world.world_time_ticks,
+            spawn_pos,
+            world_name,
+            bc_bytes,
+        ) catch return;
+        defer app_state.allocator.free(welcome_pkt);
+        app_state.p2p.sendCh1Peer(guest.peer_id, welcome_pkt);
+        guest.welcomed = true;
+
+        // Queue up to 12 modified LOD-0 chunks for paced streaming (2 chunks/tick/guest).
+        guest.chunk_queue_head = 0;
+        guest.chunk_queue_count = 0;
+        var it: world_sim.ServerWorld.ChunkMap.Iterator = active.world.loaded_chunks.iterator();
+        while (it.next()) |entry| {
+            if (guest.chunk_queue_count >= guest.chunk_queue.len) {
+                break;
+            }
+            const chunk: *voxel.Chunk = entry.value_ptr.*;
+            if (chunk.pos.voxel_size == 1 and chunk.is_modified) {
+                guest.chunk_queue[guest.chunk_queue_count] = chunk.pos;
+                guest.chunk_queue_count += 1;
+            }
+        }
+    }
+
+    /// Drive the 16-player `.star` P2P session each frame (`z.net.Session.poll`), enforcing the
+    /// Ghost-Room Guard, clean no-host-migration teardown, `<= 8 KiB` Channel 1 reassembly, paced
+    /// chunk streaming (`2 chunks/tick/guest`), 15 Hz coalesced Channel 0 snapshots, and 2 Hz
+    /// authoritative backcountry synchronization.
+    fn pollP2pCoop(frame: *z.Frame, app_state: *AppState, delta_seconds: f32) void {
+        if (app_state.p2p.role == .none) {
+            return;
+        }
+        const sess: *z.net.Session = app_state.p2p.session orelse {
+            app_state.p2p.role = .none;
+            return;
+        };
+
+        // Ghost-Room Guard timeout for guests if signaling server or host never sends Welcome.
+        if (app_state.p2p.role == .guest and !app_state.p2p.welcome_received) {
+            app_state.p2p.handshake_elapsed_sec += delta_seconds;
+            if (app_state.p2p.handshake_elapsed_sec >= 2.5) {
+                var code_copy: [48]u8 = @splat(0);
+                const code_len: usize = app_state.p2p.code_len;
+                @memcpy(code_copy[0..code_len], app_state.p2p.code_buf[0..code_len]);
+                app_state.p2p.stop(app_state.allocator);
+                app_state.p2p.setStatus("No active host found");
+                var msg_buf: [128]u8 = undefined;
+                const msg: []const u8 = bufPrint(
+                    &msg_buf,
+                    "#ff9c54No active host found for code '{s}'.##",
+                    .{code_copy[0..code_len]},
+                ) catch "No active host found for that code.";
+                app_state.ui_state.pushToast(msg, .{ .r = 240, .g = 128, .b = 64, .a = 255 });
+                return;
+            }
+        }
+
+        while (sess.poll(app_state.ws_recv_buf)) |ev| {
+            switch (ev) {
+                .joined_as => |my_id| {
+                    if (app_state.p2p.role == .host) {
+                        app_state.p2p.authoritative_host_id = my_id;
+                        app_state.p2p.setStatus("Hosting (ready)");
+                    } else {
+                        app_state.p2p.setStatus("Handshaking with host...");
+                    }
+                },
+                .host_changed => |hid| {
+                    if (app_state.p2p.role == .guest) {
+                        // Ghost-Room Guard: if the room was empty, signaling pinned us as host!
+                        if (hid == sess.myId() and hid != 0) {
+                            var code_copy: [48]u8 = @splat(0);
+                            const code_len: usize = app_state.p2p.code_len;
+                            @memcpy(code_copy[0..code_len], app_state.p2p.code_buf[0..code_len]);
+                            app_state.p2p.stop(app_state.allocator);
+                            app_state.p2p.setStatus("No active host found");
+                            var msg_buf: [128]u8 = undefined;
+                            const msg: []const u8 = bufPrint(
+                                &msg_buf,
+                                "#ff9c54No active host found for code '{s}'.##",
+                                .{code_copy[0..code_len]},
+                            ) catch "No active host found.";
+                            app_state.ui_state.pushToast(msg, .{ .r = 240, .g = 128, .b = 64, .a = 255 });
+                            return;
+                        }
+                        app_state.p2p.authoritative_host_id = hid;
+                    }
+                },
+                .room_full => {
+                    app_state.p2p.stop(app_state.allocator);
+                    app_state.p2p.setStatus("Room full (16/16)");
+                    app_state.ui_state.pushToast("#ff8474That world is full (16/16 hikers).##", .{
+                        .r = 228,
+                        .g = 86,
+                        .b = 76,
+                        .a = 255,
+                    });
+                    return;
+                },
+                .peer_joined => |pid| {
+                    if (app_state.p2p.role == .host) {
+                        _ = app_state.p2p.findOrAddGuest(pid);
+                    }
+                },
+                .peer_state => |ps| {
+                    if (app_state.p2p.role == .host and ps.state == .relayed) {
+                        if (app_state.p2p.findOrAddGuest(ps.peer)) |guest| {
+                            if (!guest.welcomed) {
+                                sendP2pWelcomeToGuest(app_state, guest);
+                            }
+                        }
+                    }
+                },
+                .channel_open => |ch| {
+                    if (app_state.p2p.role == .host and ch.channel == 1) {
+                        if (app_state.p2p.findOrAddGuest(ch.peer)) |guest| {
+                            if (!guest.welcomed) {
+                                sendP2pWelcomeToGuest(app_state, guest);
+                            }
+                        }
+                    }
+                },
+                .peer_left => |pid| {
+                    if (app_state.p2p.role == .host) {
+                        app_state.p2p.removeGuest(pid);
+                        app_state.fx.removeRemoteHiker(pid);
+                    } else if (app_state.p2p.role == .guest and pid == app_state.p2p.authoritative_host_id) {
+                        // Clean no-host-migration teardown when the host closes their world!
+                        z.enableCursor(frame.input);
+                        app_state.p2p.stop(app_state.allocator);
+                        app_state.p2p.setStatus("Host closed the world");
+                        tearDownActiveWorld(app_state);
+                        app_state.ui_state.active_world_index = null;
+                        app_state.ui_state.screen = .title;
+                        app_state.ui_state.pushToast("#ff9c54Host closed the world.##", .{
+                            .r = 240,
+                            .g = 128,
+                            .b = 64,
+                            .a = 255,
+                        });
+                        return;
+                    }
+                },
+                .message => |msg| {
+                    if (msg.channel == 0) {
+                        if (app_state.p2p.role == .host) {
+                            if (net_protocol.P2pGuestPose.decode(msg.bytes)) |pose| {
+                                if (app_state.p2p.findOrAddGuest(msg.peer)) |guest| {
+                                    guest.pose = pose;
+                                    app_state.fx.upsertRemoteHiker(
+                                        msg.peer,
+                                        pose.world_pos,
+                                        pose.yaw_rad,
+                                        pose.pitch_rad,
+                                        pose.speed_mps,
+                                        pose.flags,
+                                        pose.held_item_id,
+                                        pose.nameSlice(),
+                                    );
+                                }
+                            } else |_| {}
+                        } else if (app_state.p2p.role == .guest and msg.peer == app_state.p2p.authoritative_host_id) {
+                            if (net_protocol.P2pHostSnapshot.decode(msg.bytes)) |snap| {
+                                app_state.p2p.last_snapshot_hiker_count = snap.hiker_count;
+                                if (app_state.session) |*active| {
+                                    active.world.world_time_ticks = snap.world_time_ticks;
+                                }
+                                app_state.bc.weather.kind = switch (snap.weather_kind % 4) {
+                                    0 => .bluebird,
+                                    1 => .valley_mist,
+                                    2 => .mountain_rain,
+                                    else => .alpine_snow,
+                                };
+                                app_state.bc.rain_intensity = snap.rain_intensity;
+                                app_state.bc.wind_speed = snap.wind_speed;
+                                app_state.bc.weather.wind_angle_rad = snap.wind_angle_rad;
+                                const my_id: u32 = sess.myId();
+                                var hi: usize = 0;
+                                while (hi < snap.hiker_count) : (hi += 1) {
+                                    const h: net_protocol.P2pHikerSnapshot = snap.hikers[hi];
+                                    if (h.peer_id == my_id or h.peer_id == 0) {
+                                        continue;
+                                    }
+                                    app_state.fx.upsertRemoteHiker(
+                                        h.peer_id,
+                                        h.pose.world_pos,
+                                        h.pose.yaw_rad,
+                                        h.pose.pitch_rad,
+                                        h.pose.speed_mps,
+                                        h.pose.flags,
+                                        h.pose.held_item_id,
+                                        h.pose.nameSlice(),
+                                    );
+                                }
+                                var bi: usize = 0;
+                                while (bi < snap.body_count) : (bi += 1) {
+                                    const b: net_protocol.P2pBodySnapshot = snap.bodies[bi];
+                                    if (app_state.bc.findWoodById(b.body_id)) |wood| {
+                                        wood.world_pos = .{
+                                            _f64(b.world_pos[0]),
+                                            _f64(b.world_pos[1]),
+                                            _f64(b.world_pos[2]),
+                                        };
+                                        wood.rot = b.rot;
+                                    }
+                                }
+                            } else |_| {}
+                        }
+                    } else if (msg.channel == 1) {
+                        const maybe_full: ?[]const u8 = app_state.p2p.reassembler.feed(msg.peer, msg.bytes) catch
+                            continue;
+                        const full: []const u8 = maybe_full orelse continue;
+                        if (full.len == 0) {
+                            continue;
+                        }
+                        const tag_byte: u8 = full[0];
+                        if (tag_byte == @backingInt(net_protocol.P2pPacketKind.welcome_state) and
+                            app_state.p2p.role == .guest)
+                        {
+                            if (net_protocol.P2pWelcomeState.decode(full)) |w| {
+                                app_state.p2p.welcome_received = true;
+                                app_state.p2p.setStatus("Connected (Co-op)");
+                                tearDownActiveWorld(app_state);
+                                if (ServerSession.init(app_state.allocator, null, .{
+                                    .world_name = w.world_name,
+                                    .world_seed = w.world_seed,
+                                    .save_dir = null,
+                                    .spawn_radius_chunks = 2,
+                                })) |coop_sess_in| {
+                                    var coop_sess: ServerSession = coop_sess_in;
+                                    coop_sess.world.world_time_ticks = w.world_time_ticks;
+                                    launchSessionWithWorld(
+                                        frame,
+                                        app_state,
+                                        coop_sess,
+                                        w.world_name,
+                                        null,
+                                        .survival,
+                                        false,
+                                    );
+                                    if (app_state.phys_world) |*pw| {
+                                        pw.player.position = pw.worldToLocal(w.spawn_pos);
+                                        _ = pw.maybeRebaseOrigin();
+                                        if (w.backcountry_bin.len > 0) {
+                                            if (app_state.session) |*act| {
+                                                app_state.bc.decodeBackcountryBin(
+                                                    w.backcountry_bin,
+                                                    pw,
+                                                    &act.assets.items_reg,
+                                                ) catch |err| {
+                                                    std.log.warn(
+                                                        "cubyz p2p welcome bc decode: {s}",
+                                                        .{@errorName(err)},
+                                                    );
+                                                };
+                                            }
+                                        }
+                                    }
+                                } else |_| {}
+                            } else |_| {}
+                        } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.block_edit)) {
+                            if (net_protocol.decodeP2pBlockEdit(full)) |edit| {
+                                if (app_state.session) |*active| {
+                                    active.world.setBlock(
+                                        &active.vfs,
+                                        edit.world_pos[0],
+                                        edit.world_pos[1],
+                                        edit.world_pos[2],
+                                        edit.block,
+                                    ) catch |err| {
+                                        std.log.warn("cubyz p2p block edit: {s}", .{@errorName(err)});
+                                    };
+                                    if (app_state.mesh_storage) |*ms| {
+                                        ms.rebuildAroundWorldBlock(
+                                            &active.world,
+                                            edit.world_pos[0],
+                                            edit.world_pos[1],
+                                            edit.world_pos[2],
+                                        ) catch |err| {
+                                            std.log.warn("cubyz p2p remesh: {s}", .{@errorName(err)});
+                                        };
+                                    }
+                                }
+                                if (app_state.p2p.role == .host) {
+                                    app_state.p2p.broadcastCh1(full);
+                                }
+                            } else |_| {}
+                        } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.chunk_sync) and
+                            app_state.p2p.role == .guest)
+                        {
+                            if (net_protocol.decodeP2pChunkSync(full)) |ck| {
+                                if (app_state.session) |*active| {
+                                    _ = active.world.insertCompressedChunk(ck.pos, ck.compressed_voxels, false) catch
+                                        null;
+                                    if (app_state.mesh_storage) |*ms| {
+                                        _ = ms.rebuildChunk(&active.world, ck.pos) catch false;
+                                    }
+                                }
+                            } else |_| {}
+                        } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.backcountry_action)) {
+                            if (net_protocol.P2pBackcountryAction.decode(full)) |act| {
+                                applyP2pBackcountryAction(app_state, msg.peer, act);
+                                if (app_state.p2p.role == .host) {
+                                    app_state.p2p.broadcastCh1(full);
+                                }
+                            } else |_| {}
+                        } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.backcountry_sync) and
+                            app_state.p2p.role == .guest)
+                        {
+                            if (full.len > 1) {
+                                if (app_state.phys_world) |*pw| {
+                                    if (app_state.session) |*act| {
+                                        app_state.bc.decodeBackcountryBin(
+                                            full[1..],
+                                            pw,
+                                            &act.assets.items_reg,
+                                        ) catch |err| {
+                                            std.log.warn("cubyz p2p bc sync: {s}", .{@errorName(err)});
+                                        };
+                                    }
+                                }
+                            }
+                        } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.chat)) {
+                            if (net_protocol.decodeP2pChat(full)) |chat_pkt| {
+                                app_state.ui_state.pushChat(chat_pkt.message);
+                                if (app_state.p2p.role == .host) {
+                                    app_state.p2p.broadcastCh1(full);
+                                }
+                            } else |_| {}
+                        }
+                    }
+                },
+            }
+        }
+
+        // 15 Hz Channel 0 state loop + paced 2-chunk/tick/guest streaming + 2 Hz fire/camp sync.
+        app_state.p2p.pose_accum_sec += delta_seconds;
+        if (app_state.p2p.pose_accum_sec >= (1.0 / 15.0)) {
+            app_state.p2p.pose_accum_sec = 0.0;
+            if (app_state.p2p.role == .guest and app_state.p2p.welcome_received and
+                app_state.p2p.authoritative_host_id != 0)
+            {
+                const my_pose: net_protocol.P2pGuestPose = buildLocalP2pPose(app_state);
+                var pose_buf: [96]u8 = undefined;
+                if (my_pose.encode(&pose_buf)) |encoded| {
+                    sess.sendTo(app_state.p2p.authoritative_host_id, 0, encoded);
+                } else |_| {}
+            } else if (app_state.p2p.role == .host and app_state.session != null) {
+                const active: *ServerSession = &app_state.session.?;
+                // Build single coalesced Channel 0 snapshot (up to 16 hikers + 48 nearby bodies).
+                var snap: net_protocol.P2pHostSnapshot = .{
+                    .world_time_ticks = active.world.world_time_ticks,
+                    .weather_kind = @backingInt(app_state.bc.weather.kind),
+                    .rain_intensity = app_state.bc.rain_intensity,
+                    .wind_speed = app_state.bc.wind_speed,
+                    .wind_angle_rad = app_state.bc.weather.wind_angle_rad,
+                };
+                if (sess.myId() != 0) {
+                    snap.hikers[0] = .{
+                        .peer_id = sess.myId(),
+                        .pose = buildLocalP2pPose(app_state),
+                    };
+                    snap.hiker_count = 1;
+                }
+                for (app_state.p2p.guests) |g| {
+                    if (g.active and snap.hiker_count < net_protocol.p2p_max_hikers) {
+                        snap.hikers[snap.hiker_count] = .{ .peer_id = g.peer_id, .pose = g.pose };
+                        snap.hiker_count += 1;
+                    }
+                }
+                for (app_state.bc.firewoods.items) |w| {
+                    if (w.dormant or snap.body_count >= net_protocol.p2p_max_snapshot_bodies) {
+                        continue;
+                    }
+                    snap.bodies[snap.body_count] = .{
+                        .body_id = w.wood_id,
+                        .kind = @backingInt(w.size),
+                        .world_pos = .{
+                            @floatCast(w.world_pos[0]),
+                            @floatCast(w.world_pos[1]),
+                            @floatCast(w.world_pos[2]),
+                        },
+                        .rot = w.rot,
+                    };
+                    snap.body_count += 1;
+                }
+                if (snap.encode(app_state.allocator)) |snap_bytes| {
+                    defer app_state.allocator.free(snap_bytes);
+                    sess.broadcast(0, snap_bytes);
+                } else |_| {}
+
+                // Paced Channel 1 chunk streaming: at most 2 chunks/tick/guest!
+                for (&app_state.p2p.guests) |*g| {
+                    if (!g.active or !g.welcomed or g.chunk_queue_head >= g.chunk_queue_count) {
+                        continue;
+                    }
+                    var sent_chunks: usize = 0;
+                    while (sent_chunks < 2 and g.chunk_queue_head < g.chunk_queue_count) : (sent_chunks += 1) {
+                        const cpos: voxel.ChunkPosition = g.chunk_queue[g.chunk_queue_head];
+                        g.chunk_queue_head += 1;
+                        if (active.world.loaded_chunks.get(cpos)) |chunk| {
+                            if (chunk.voxels.serializeCompressed(app_state.allocator)) |comp| {
+                                defer app_state.allocator.free(comp);
+                                if (net_protocol.encodeP2pChunkSync(app_state.allocator, cpos, comp)) |pkt| {
+                                    defer app_state.allocator.free(pkt);
+                                    app_state.p2p.sendCh1Peer(g.peer_id, pkt);
+                                } else |_| {}
+                            } else |_| {}
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2 Hz authoritative backcountry fire/cooking/flag/trap sync from host to all guests.
+        if (app_state.p2p.role == .host and app_state.p2p.playerCount() > 1) {
+            app_state.p2p.bc_sync_accum_sec += delta_seconds;
+            if (app_state.p2p.bc_sync_accum_sec >= 0.50) {
+                app_state.p2p.bc_sync_accum_sec = 0.0;
+                if (app_state.bc.encodeBackcountryBin(app_state.allocator)) |bc_bin| {
+                    defer app_state.allocator.free(bc_bin);
+                    if (app_state.allocator.alloc(u8, bc_bin.len + 1)) |pkt| {
+                        defer app_state.allocator.free(pkt);
+                        pkt[0] = @backingInt(net_protocol.P2pPacketKind.backcountry_sync);
+                        @memcpy(pkt[1..], bc_bin);
+                        app_state.p2p.broadcastCh1(pkt);
+                    } else |_| {}
+                } else |_| {}
+            }
+        }
+    }
+
     /// Run an in-process X25519 + MLDSA44 + ChaCha20-Poly1305 encrypted handshake and chunk-stream
     /// self-test via `runHeadlessSmoke` so the player can verify crypto & serialization right from
     /// the Multiplayer screen without starting an external server. Called by `updateFrame`.
@@ -2761,6 +3704,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 mesh_storage.rebuildAroundWorldBlock(&active.world, mb[0], mb[1], mb[2]) catch |err| {
                                     std.log.warn("cubyz forage remesh failed: {s}", .{@errorName(err)});
                                 };
+                                sendP2pBlockEdit(app_state, mb, voxel.Block.air);
                             }
                             var pbuf: [96]u8 = undefined;
                             const msg: []const u8 = bufPrint(&pbuf, "Picked up #78e09a{d}x {s}##", .{
@@ -2835,6 +3779,21 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         .b = 64,
                         .a = 255,
                     });
+                    if (app_state.target_entity) |hit| {
+                        const wid: u32 = if (app_state.bc.findWoodIndexByPhysId(hit.entity_id)) |wi|
+                            app_state.bc.firewoods.items[wi].wood_id
+                        else
+                            0;
+                        sendP2pBackcountryAction(app_state, .{
+                            .kind = .match_ignite,
+                            .arg_u32 = wid,
+                            .pos_f64 = .{
+                                _f64(phys_world.floating_origin[0]) + _f64(hit.point_local[0]),
+                                _f64(phys_world.floating_origin[1]) + _f64(hit.point_local[1]),
+                                _f64(phys_world.floating_origin[2]) + _f64(hit.point_local[2]),
+                            },
+                        });
+                    }
                 }
             } else {
                 app_state.bc.bow_drill_progress = 0.0;
@@ -2870,7 +3829,21 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             app_state.ui_state.settings,
                             if (res == .ignited) 1.04 else 0.96,
                         );
-                        if (res == .fizzled_wet_or_thick) {
+                        if (res == .ignited) {
+                            const wid: u32 = if (app_state.bc.findWoodIndexByPhysId(hit.entity_id)) |wi|
+                                app_state.bc.firewoods.items[wi].wood_id
+                            else
+                                0;
+                            sendP2pBackcountryAction(app_state, .{
+                                .kind = .match_ignite,
+                                .arg_u32 = wid,
+                                .pos_f64 = .{
+                                    _f64(phys_world.floating_origin[0]) + _f64(hit.point_local[0]),
+                                    _f64(phys_world.floating_origin[1]) + _f64(hit.point_local[1]),
+                                    _f64(phys_world.floating_origin[2]) + _f64(hit.point_local[2]),
+                                },
+                            });
+                        } else if (res == .fizzled_wet_or_thick) {
                             app_state.ui_state.pushToast("#b8cbe0Too thick or damp -- start with dry twigs.##", .{
                                 .r = 164,
                                 .g = 186,
@@ -2909,6 +3882,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         .fromBaseItem(bi.trail_flag, popped_flags),
                                     );
                                 }
+                                sendP2pBackcountryAction(app_state, .{
+                                    .kind = .remove_flag,
+                                    .block_a = .{ hit_x, hit_y, hit_z },
+                                });
                             }
                             active.world.setBlock(&active.vfs, hit_x, hit_y, hit_z, voxel.Block.air) catch |err| {
                                 std.log.warn("cubyz break block failed: {s}", .{@errorName(err)});
@@ -2945,6 +3922,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 app_state.ui_state.settings,
                                 0.95,
                             );
+                            sendP2pBlockEdit(app_state, .{ hit_x, hit_y, hit_z }, voxel.Block.air);
                             if (app_state.remote.phase == .connected) {
                                 if (app_state.remote.session) |*net_session| {
                                     if (net_session.buildBlockUpdateFrame(
@@ -2983,7 +3961,21 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         app_state.ui_state.settings,
                                         if (res == .ignited) 1.04 else 0.96,
                                     );
-                                    if (res == .fizzled_wet_or_thick) {
+                                    if (res == .ignited) {
+                                        const wid: u32 = if (app_state.bc.findWoodIndexByPhysId(hit.entity_id)) |wi|
+                                            app_state.bc.firewoods.items[wi].wood_id
+                                        else
+                                            0;
+                                        sendP2pBackcountryAction(app_state, .{
+                                            .kind = .match_ignite,
+                                            .arg_u32 = wid,
+                                            .pos_f64 = .{
+                                                _f64(phys_world.floating_origin[0]) + _f64(hit.point_local[0]),
+                                                _f64(phys_world.floating_origin[1]) + _f64(hit.point_local[1]),
+                                                _f64(phys_world.floating_origin[2]) + _f64(hit.point_local[2]),
+                                            },
+                                        });
+                                    } else if (res == .fizzled_wet_or_thick) {
                                         app_state.ui_state.pushToast(
                                             "#b8cbe0Too thick or damp -- start with dry twigs.##",
                                             .{ .r = 164, .g = 186, .b = 208, .a = 255 },
@@ -3024,6 +4016,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 app_state.ui_state.settings,
                                 if (size == .twig) 1.18 else if (size == .branch) 1.0 else 0.82,
                             );
+                            sendP2pBackcountryAction(app_state, .{
+                                .kind = .drop_wood,
+                                .arg_u8 = @backingInt(size),
+                                .pos_f64 = drop_pose.world_pos,
+                                .vec_f32 = drop_pose.vel,
+                            });
                         }
                     } else if (id == bi.raw_rabbit or id == bi.raw_trout) {
                         handled_bc_rmb = true;
@@ -3091,6 +4089,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         app_state.ui_state.settings,
                                         1.04,
                                     );
+                                    sendP2pBackcountryAction(app_state, .{
+                                        .kind = .place_flag,
+                                        .arg_u8 = @backingInt(app_state.bc.active_flag_color),
+                                        .arg_u32 = day_num,
+                                        .block_a = target.hit_block,
+                                        .block_b = target.normal,
+                                    });
                                 }
                             }
                         }
@@ -3110,6 +4115,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 app_state.ui_state.settings,
                                 1.06,
                             );
+                            if (app_state.target_block) |target| {
+                                sendP2pBackcountryAction(app_state, .{
+                                    .kind = .stack_cairn,
+                                    .block_a = target.hit_block,
+                                });
+                            }
                         } else {
                             const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
                                 phys_world,
@@ -3154,6 +4165,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         "#78e09aRabbit Snare set -- mark the trail and check back later.##",
                                         .{ .r = 104, .g = 208, .b = 136, .a = 255 },
                                     );
+                                    sendP2pBackcountryAction(app_state, .{
+                                        .kind = .place_snare,
+                                        .block_a = target.hit_block,
+                                        .block_b = target.normal,
+                                        .vec_f32 = .{ phys_world.yaw_rad, 0.0, 0.0 },
+                                    });
                                 } else {
                                     app_state.ui_state.pushToast(
                                         "#d8c088Place snares on flat grass, dirt, or snow in woodland.##",
@@ -3186,6 +4203,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         "#7cd6ffWicker Fish Trap submerged -- check back after exploring.##",
                                         .{ .r = 96, .g = 192, .b = 248, .a = 255 },
                                     );
+                                    sendP2pBackcountryAction(app_state, .{
+                                        .kind = .place_fish_trap,
+                                        .block_a = target.hit_block,
+                                        .block_b = target.place_block,
+                                        .vec_f32 = .{ phys_world.yaw_rad, 0.0, 0.0 },
+                                    });
                                 } else {
                                     app_state.ui_state.pushToast(
                                         "#b8cbe0Aim at shallow creek or lake water over a solid bed.##",
@@ -3245,6 +4268,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     app_state.ui_state.settings,
                                     1.04,
                                 );
+                                sendP2pBlockEdit(app_state, .{ place_x, place_y, place_z }, place_block);
                                 if (app_state.remote.phase == .connected) {
                                     if (app_state.remote.session) |*net_session| {
                                         if (net_session.buildBlockUpdateFrame(
@@ -3348,6 +4372,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .caps = caps,
             .worker_result_buf = worker_buf,
             .ws_recv_buf = ws_buf,
+            .p2p = P2pCoopLink.initSolo(allocator),
         };
         if (comptime z.host.kind == .web) {
             app_state.opfs_list_handle = z.web.storage.listFiles("worlds/");
@@ -3387,6 +4412,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         pollOpfsAndUserfileImports(frame, app_state);
         pollRemoteServerLink(frame, app_state, delta_seconds);
+        pollP2pCoop(frame, app_state, delta_seconds);
 
         if (comptime z.host.kind == .headless) {
             if (app_state.frame_counter == 10 and app_state.session == null) {
@@ -3514,6 +4540,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .remote_connected = app_state.remote.phase == .connected,
             .remote_connecting = app_state.remote.phase != .disconnected and app_state.remote.phase != .connected,
             .remote_status = app_state.remote.statusSlice(),
+            .p2p_active = app_state.p2p.role != .none,
+            .p2p_is_host = app_state.p2p.role == .host,
+            .p2p_code = app_state.p2p.codeSlice(),
+            .p2p_player_count = app_state.p2p.playerCount(),
+            .p2p_status = app_state.p2p.statusSlice(),
             .audio_active = app_state.voxel_audio.ready,
             .survival_cue = app_state.bc.vitals.cue,
             .death_cause = app_state.bc.vitals.death_cause,
@@ -3576,6 +4607,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         );
         app_state.ui_host.render(frame);
 
+        if (app_state.ui_state.pending_p2p_chat_len > 0) {
+            const chat_len: usize = app_state.ui_state.pending_p2p_chat_len;
+            app_state.ui_state.pending_p2p_chat_len = 0;
+            sendP2pChat(app_state, app_state.ui_state.pending_p2p_chat_buf[0..chat_len]);
+        }
+
         // Synchronize `/time` and `/tp` slash-command mutations into the renderer and physics engine.
         if (app_state.session) |*active| {
             if (active.world.world_time_ticks != prev_world_time_ticks) {
@@ -3628,6 +4665,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .return_to_title => {
                 z.enableCursor(frame.input);
                 app_state.remote.disconnect(app_state.allocator);
+                app_state.p2p.stop(app_state.allocator);
+                app_state.fx.clearRemoteHikers();
                 tearDownActiveWorld(app_state);
                 app_state.ui_state.active_world_index = null;
                 app_state.ui_state.screen = .title;
@@ -3635,6 +4674,19 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .run_local_net_handshake => runLocalHandshakeCheck(app_state),
             .connect_remote_server => beginRemoteServerConnect(app_state),
             .disconnect_remote_server => app_state.remote.disconnect(app_state.allocator),
+            .host_p2p_world => startHostP2pWorld(frame, app_state),
+            .join_p2p_world => startJoinP2pWorld(app_state),
+            .stop_p2p_world => {
+                app_state.p2p.stop(app_state.allocator);
+                app_state.fx.clearRemoteHikers();
+                app_state.ui_state.pushToast("#ffd264Left Co-op P2P session.##", .{
+                    .r = 236,
+                    .g = 190,
+                    .b = 76,
+                    .a = 255,
+                });
+            },
+            .copy_p2p_code => copyP2pJoinCode(app_state),
             .throw_crate => throwCrateFromCamera(app_state),
             .drop_compound => dropCompoundAhead(app_state),
             .trigger_explosion => triggerExplosionAhead(app_state),

@@ -3206,8 +3206,9 @@ pub const WorldRenderer = struct {
         }
 
         // 3. Build and upload 3D world entities in strict 3-tier priority so sparks/smoke can never
-        //    evict firewood, cooking food, trail flags, cairns, or flickering flames.
+        //    evict co-op hikers, firewood, cooking food, trail flags, cairns, or flickering flames.
         var world_box_count_usize: usize = 0;
+        fx.emitTier1RemoteHikers(floating_origin, self.staging_world_boxes, &world_box_count_usize);
         bc.emitTier1Boxes(phys_world, self.staging_world_boxes, &world_box_count_usize);
         bc.emitTier2Flames(phys_world, self.staging_world_boxes, &world_box_count_usize);
         phys_world.emitDynamicBodyInstances(world.block_registry, self.staging_world_boxes, &world_box_count_usize);

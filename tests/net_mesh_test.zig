@@ -20,15 +20,17 @@ const eql = std.mem.eql;
 const indexOf = std.mem.indexOf;
 const indexOfScalar = std.mem.indexOfScalar;
 const parseInt = std.fmt.parseInt;
+const bufPrint = std.fmt.bufPrint;
+const startsWith = std.mem.startsWith;
 const core = @import("net_core");
 const typed = @import("net_typed");
 
 // ------------------------------------------------------------------ transports
 
 const msg_cap = 512; // mock SDP/ICE/control messages are tiny
-const max_sock = 16;
-const max_pc = 32;
-const q_cap = 64;
+const max_sock = 32;
+const max_pc = 320;
+const q_cap = 128;
 
 const WsState = enum(u8) { connecting, open, closed };
 const RtcEventKind = enum(u8) { none, local_offer, local_answer, local_ice, channel_open, data, state };
@@ -82,7 +84,9 @@ fn resetMocks() void {
 }
 
 fn sockEnqueue(sock: *MockSocket, text: []const u8) void {
-    if (sock.count >= q_cap) return;
+    if (sock.count >= q_cap) {
+        return;
+    }
     const slot: usize = (sock.head + sock.count) % q_cap;
     const n: usize = @min(text.len, msg_cap);
     @memcpy(sock.inbox[slot].buf[0..n], text[0..n]);
@@ -91,7 +95,9 @@ fn sockEnqueue(sock: *MockSocket, text: []const u8) void {
 }
 
 fn pcEnqueue(pc: *MockPc, kind: RtcEventKind, channel: u8, payload: []const u8) void {
-    if (pc.count >= q_cap) return;
+    if (pc.count >= q_cap) {
+        return;
+    }
     const slot: usize = (pc.head + pc.count) % q_cap;
     const n: usize = @min(payload.len, msg_cap);
     @memcpy(pc.events[slot].buf[0..n], payload[0..n]);
@@ -131,14 +137,18 @@ const mock_ws = struct {
     }
 
     pub fn state(h: Handle) State {
-        if (h == 0 or !g_sockets[h - 1].used) return .closed;
+        if (h == 0 or !g_sockets[h - 1].used) {
+            return .closed;
+        }
         return .open; // mock sockets are open immediately
     }
 
     pub fn send(h: Handle, bytes: []const u8) void {
-        if (h == 0 or !g_sockets[h - 1].used) return;
+        if (h == 0 or !g_sockets[h - 1].used) {
+            return;
+        }
         const me: *MockSocket = &g_sockets[h - 1];
-        if (std.mem.startsWith(u8, bytes, "JOIN ")) {
+        if (startsWith(u8, bytes, "JOIN ")) {
             const room: []const u8 = bytes[5..];
             const rn: usize = @min(room.len, me.room.len);
             @memcpy(me.room[0..rn], room[0..rn]);
@@ -162,20 +172,20 @@ const mock_ws = struct {
             // WELCOME <my id> <existing peer ids in this room>
             var wbuf: [msg_cap]u8 = undefined;
             var wlen: usize = 0;
-            const whead: []const u8 = std.fmt.bufPrint(wbuf[wlen..], "WELCOME {d}", .{me.id}) catch return;
+            const whead: []const u8 = bufPrint(wbuf[wlen..], "WELCOME {d}", .{me.id}) catch return;
             wlen += whead.len;
             var j: usize = 0;
             while (j < max_sock) : (j += 1) {
                 const other: *MockSocket = &g_sockets[j];
                 if (other.used and other.id != 0 and other.id != me.id and sameRoom(me, other)) {
-                    const part: []const u8 = std.fmt.bufPrint(wbuf[wlen..], " {d}", .{other.id}) catch break;
+                    const part: []const u8 = bufPrint(wbuf[wlen..], " {d}", .{other.id}) catch break;
                     wlen += part.len;
                 }
             }
             sockEnqueue(me, wbuf[0..wlen]);
             // JOINED <my id> to everyone already here
             var jbuf: [msg_cap]u8 = undefined;
-            const joined: []const u8 = std.fmt.bufPrint(&jbuf, "JOINED {d}", .{me.id}) catch return;
+            const joined: []const u8 = bufPrint(&jbuf, "JOINED {d}", .{me.id}) catch return;
             j = 0;
             while (j < max_sock) : (j += 1) {
                 const other: *MockSocket = &g_sockets[j];
@@ -183,26 +193,26 @@ const mock_ws = struct {
                     sockEnqueue(other, joined);
                 }
             }
-        } else if (std.mem.startsWith(u8, bytes, "SIGNAL ")) {
+        } else if (startsWith(u8, bytes, "SIGNAL ")) {
             const rest: []const u8 = bytes[7..];
             const to_tok: []const u8 = firstToken(rest);
             const to: u32 = parseInt(u32, to_tok, 10) catch return;
             const raw: []const u8 = rest[to_tok.len + 1 ..];
             var fbuf: [msg_cap]u8 = undefined;
-            const from_msg: []const u8 = std.fmt.bufPrint(&fbuf, "FROM {d} {s}", .{ me.id, raw }) catch return;
+            const from_msg: []const u8 = bufPrint(&fbuf, "FROM {d} {s}", .{ me.id, raw }) catch return;
             var j: usize = 0;
             while (j < max_sock) : (j += 1) {
                 if (g_sockets[j].used and g_sockets[j].id == to) {
                     sockEnqueue(&g_sockets[j], from_msg);
                 }
             }
-        } else if (std.mem.startsWith(u8, bytes, "RELAY ")) {
+        } else if (startsWith(u8, bytes, "RELAY ")) {
             const rrest: []const u8 = bytes[6..];
             const rto_tok: []const u8 = firstToken(rrest);
             const rto: u32 = parseInt(u32, rto_tok, 10) catch return;
             const rraw: []const u8 = rrest[rto_tok.len + 1 ..];
             var rbuf: [msg_cap]u8 = undefined;
-            const relayed: []const u8 = std.fmt.bufPrint(&rbuf, "RELAYED {d} {s}", .{ me.id, rraw }) catch return;
+            const relayed: []const u8 = bufPrint(&rbuf, "RELAYED {d} {s}", .{ me.id, rraw }) catch return;
             var k: usize = 0;
             while (k < max_sock) : (k += 1) {
                 if (g_sockets[k].used and g_sockets[k].id == rto) {
@@ -213,9 +223,13 @@ const mock_ws = struct {
     }
 
     pub fn poll(h: Handle, out: []u8) ?[]const u8 {
-        if (h == 0 or !g_sockets[h - 1].used) return null;
+        if (h == 0 or !g_sockets[h - 1].used) {
+            return null;
+        }
         const me: *MockSocket = &g_sockets[h - 1];
-        if (me.count == 0) return null;
+        if (me.count == 0) {
+            return null;
+        }
         const m: Msg = me.inbox[me.head];
         me.head = (me.head + 1) % q_cap;
         me.count -= 1;
@@ -225,10 +239,12 @@ const mock_ws = struct {
     }
 
     pub fn close(h: Handle) void {
-        if (h == 0 or !g_sockets[h - 1].used) return;
+        if (h == 0 or !g_sockets[h - 1].used) {
+            return;
+        }
         const me: *MockSocket = &g_sockets[h - 1];
         var lbuf: [msg_cap]u8 = undefined;
-        const left: []const u8 = std.fmt.bufPrint(&lbuf, "LEFT {d}", .{me.id}) catch "";
+        const left: []const u8 = bufPrint(&lbuf, "LEFT {d}", .{me.id}) catch "";
         var j: usize = 0;
         while (j < max_sock) : (j += 1) {
             const other: *MockSocket = &g_sockets[j];
@@ -241,7 +257,9 @@ const mock_ws = struct {
 };
 
 fn sameRoom(a: *const MockSocket, b: *const MockSocket) bool {
-    if (a.room_len != b.room_len) return false;
+    if (a.room_len != b.room_len) {
+        return false;
+    }
     return eql(u8, a.room[0..a.room_len], b.room[0..b.room_len]);
 }
 
@@ -262,21 +280,29 @@ const mock_rtc = struct {
     }
 
     pub fn createOffer(h: Handle) void {
-        if (h == 0 or !g_pcs[h - 1].used) return;
+        if (h == 0 or !g_pcs[h - 1].used) {
+            return;
+        }
         var ob: [msg_cap]u8 = undefined;
-        const offer: []const u8 = std.fmt.bufPrint(&ob, "SDP:offer:pc={d}", .{h}) catch return;
+        const offer: []const u8 = bufPrint(&ob, "SDP:offer:pc={d}", .{h}) catch return;
         pcEnqueue(&g_pcs[h - 1], .local_offer, 0, offer);
         var ib: [msg_cap]u8 = undefined;
-        const ice: []const u8 = std.fmt.bufPrint(&ib, "ICE:pc={d}", .{h}) catch return;
+        const ice: []const u8 = bufPrint(&ib, "ICE:pc={d}", .{h}) catch return;
         pcEnqueue(&g_pcs[h - 1], .local_ice, 0, ice);
     }
 
     pub fn setRemote(h: Handle, is_offer: bool, sdp: []const u8) void {
-        if (h == 0 or !g_pcs[h - 1].used) return;
+        if (h == 0 or !g_pcs[h - 1].used) {
+            return;
+        }
         const me: *MockPc = &g_pcs[h - 1];
-        if (me.linked != 0) return; // already wired (e.g. offerer getting the answer)
+        if (me.linked != 0) {
+            return;
+        } // already wired (e.g. offerer getting the answer)
         const src: u32 = parsePc(sdp);
-        if (src == 0 or src > max_pc or !g_pcs[src - 1].used) return;
+        if (src == 0 or src > max_pc or !g_pcs[src - 1].used) {
+            return;
+        }
         // Wire the two pcs together, both ways, and open both channels on each.
         me.linked = src;
         g_pcs[src - 1].linked = h;
@@ -286,10 +312,10 @@ const mock_rtc = struct {
         pcEnqueue(&g_pcs[src - 1], .channel_open, 1, "");
         if (is_offer) {
             var ab: [msg_cap]u8 = undefined;
-            const ans: []const u8 = std.fmt.bufPrint(&ab, "SDP:answer:pc={d}", .{h}) catch return;
+            const ans: []const u8 = bufPrint(&ab, "SDP:answer:pc={d}", .{h}) catch return;
             pcEnqueue(me, .local_answer, 0, ans);
             var ib: [msg_cap]u8 = undefined;
-            const ice: []const u8 = std.fmt.bufPrint(&ib, "ICE:pc={d}", .{h}) catch return;
+            const ice: []const u8 = bufPrint(&ib, "ICE:pc={d}", .{h}) catch return;
             pcEnqueue(me, .local_ice, 0, ice);
         }
     }
@@ -300,16 +326,24 @@ const mock_rtc = struct {
     }
 
     pub fn send(h: Handle, channel: u8, bytes: []const u8) void {
-        if (h == 0 or !g_pcs[h - 1].used) return;
+        if (h == 0 or !g_pcs[h - 1].used) {
+            return;
+        }
         const me: *MockPc = &g_pcs[h - 1];
-        if (me.linked == 0 or me.linked > max_pc) return;
+        if (me.linked == 0 or me.linked > max_pc) {
+            return;
+        }
         pcEnqueue(&g_pcs[me.linked - 1], .data, channel, bytes);
     }
 
     pub fn poll(h: Handle, out: []u8) ?Event {
-        if (h == 0 or !g_pcs[h - 1].used) return null;
+        if (h == 0 or !g_pcs[h - 1].used) {
+            return null;
+        }
         const me: *MockPc = &g_pcs[h - 1];
-        if (me.count == 0) return null;
+        if (me.count == 0) {
+            return null;
+        }
         const e: Ev = me.events[me.head];
         me.head = (me.head + 1) % q_cap;
         me.count -= 1;
@@ -319,7 +353,9 @@ const mock_rtc = struct {
     }
 
     pub fn close(h: Handle) void {
-        if (h == 0 or h > max_pc) return;
+        if (h == 0 or h > max_pc) {
+            return;
+        }
         g_pcs[h - 1].used = false;
     }
 };
@@ -338,10 +374,12 @@ fn mockFailAll() void {
 // Simulate the signaling socket dropping: the server notices and tells the room
 // (LEFT), and the socket is gone so the owner's client sees state == closed.
 fn mockDropSocket(h: u32) void {
-    if (h == 0 or h > max_sock or !g_sockets[h - 1].used) return;
+    if (h == 0 or h > max_sock or !g_sockets[h - 1].used) {
+        return;
+    }
     const me: *MockSocket = &g_sockets[h - 1];
     var lbuf: [msg_cap]u8 = undefined;
-    const left: []const u8 = std.fmt.bufPrint(&lbuf, "LEFT {d}", .{me.id}) catch "";
+    const left: []const u8 = bufPrint(&lbuf, "LEFT {d}", .{me.id}) catch "";
     var j: usize = 0;
     while (j < max_sock) : (j += 1) {
         const other: *MockSocket = &g_sockets[j];
@@ -414,7 +452,9 @@ const Log = struct {
     }
 
     fn add(self: *Log, ev: core.Event) void {
-        if (self.count >= self.recs.len) return;
+        if (self.count >= self.recs.len) {
+            return;
+        }
         var r: Rec = .{ .kind = .joined_as, .peer = 0, .channel = 0, .data = undefined, .data_len = 0 };
         switch (ev) {
             .joined_as => |id| {
@@ -462,7 +502,9 @@ const Log = struct {
     fn has(self: *const Log, kind: RecKind, peer: u32) bool {
         var i: usize = 0;
         while (i < self.count) : (i += 1) {
-            if (self.recs[i].kind == kind and self.recs[i].peer == peer) return true;
+            if (self.recs[i].kind == kind and self.recs[i].peer == peer) {
+                return true;
+            }
         }
         return false;
     }
@@ -471,7 +513,9 @@ const Log = struct {
         var i: usize = 0;
         while (i < self.count) : (i += 1) {
             const r: Rec = self.recs[i];
-            if (r.kind == .peer_state and r.peer == peer and r.channel == @backingInt(state)) return true;
+            if (r.kind == .peer_state and r.peer == peer and r.channel == @backingInt(state)) {
+                return true;
+            }
         }
         return false;
     }
@@ -480,7 +524,9 @@ const Log = struct {
         var i: usize = 0;
         while (i < self.count) : (i += 1) {
             const r: Rec = self.recs[i];
-            if (r.kind == .channel_open and r.peer == peer and r.channel == channel) return true;
+            if (r.kind == .channel_open and r.peer == peer and r.channel == channel) {
+                return true;
+            }
         }
         return false;
     }
@@ -502,7 +548,12 @@ fn pump(sessions: []const *TestSession, logs: []Log, rounds: usize) void {
 }
 
 /// Pumps every session's poll loop `rounds` times, logging what each reports - for sessions of any transports.
-fn pumpSessions(comptime Session: type, sessions: []const *Session, logs: []Log, rounds: usize) void {
+fn pumpSessions(
+    comptime Session: type,
+    sessions: []const *Session,
+    logs: []Log,
+    rounds: usize,
+) void {
     var r: usize = 0;
     while (r < rounds) : (r += 1) {
         var i: usize = 0;
@@ -516,15 +567,17 @@ fn pumpSessions(comptime Session: type, sessions: []const *Session, logs: []Log,
 }
 
 fn expect(ok: bool) !void {
-    if (!ok) return error.MeshAssertFailed;
+    if (!ok) {
+        return error.MeshAssertFailed;
+    }
 }
 
 // ------------------------------------------------------------------ the tests
 
 test "two peers connect, channels open, messages flow both ways" {
     resetMocks();
-    var a: TestSession = TestSession.init();
-    var b: TestSession = TestSession.init();
+    var a: TestSession = .init();
+    var b: TestSession = .init();
     a.connect("mock://server", "room-x");
     b.connect("mock://server", "room-x");
 
@@ -558,9 +611,9 @@ test "two peers connect, channels open, messages flow both ways" {
 
 test "three-peer full mesh: a broadcast reaches both others" {
     resetMocks();
-    var a: TestSession = TestSession.init();
-    var b: TestSession = TestSession.init();
-    var c: TestSession = TestSession.init();
+    var a: TestSession = .init();
+    var b: TestSession = .init();
+    var c: TestSession = .init();
     a.connect("mock://s", "tri");
     b.connect("mock://s", "tri");
     c.connect("mock://s", "tri");
@@ -589,8 +642,8 @@ test "three-peer full mesh: a broadcast reaches both others" {
 
 test "a peer leaving is reported to the others" {
     resetMocks();
-    var a: TestSession = TestSession.init();
-    var b: TestSession = TestSession.init();
+    var a: TestSession = .init();
+    var b: TestSession = .init();
     a.connect("mock://s", "bye");
     b.connect("mock://s", "bye");
     var sessions = [_]*TestSession{ &a, &b };
@@ -606,8 +659,8 @@ test "a peer leaving is reported to the others" {
 
 test "a failed connection falls back to relaying through the server" {
     resetMocks();
-    var a: TestSession = TestSession.init();
-    var b: TestSession = TestSession.init();
+    var a: TestSession = .init();
+    var b: TestSession = .init();
 
     a.connect("mock://s", "fail");
     b.connect("mock://s", "fail");
@@ -635,8 +688,8 @@ test "a failed connection falls back to relaying through the server" {
 
 test "with no direct connections at all, peers relay through the server from the start" {
     resetMocks();
-    var a: RelayOnlySession = RelayOnlySession.init();
-    var b: RelayOnlySession = RelayOnlySession.init();
+    var a: RelayOnlySession = .init();
+    var b: RelayOnlySession = .init();
     a.connect("mock://s", "native");
     b.connect("mock://s", "native");
     var sessions = [_]*RelayOnlySession{ &a, &b };
@@ -661,8 +714,8 @@ test "with no direct connections at all, peers relay through the server from the
 test "a mixed room - one side with direct connections, one without - relays both ways" {
     resetMocks();
     // `a` can make direct connections (a browser); `b` cannot (a native app).
-    var a: TestSession = TestSession.init();
-    var b: RelayOnlySession = RelayOnlySession.init();
+    var a: TestSession = .init();
+    var b: RelayOnlySession = .init();
     a.connect("mock://s", "mixed");
     b.connect("mock://s", "mixed");
     var logs = [_]Log{ Log.init(), Log.init() };
@@ -689,8 +742,8 @@ test "a mixed room - one side with direct connections, one without - relays both
 
 test "reconnects and re-establishes peers after the signaling socket drops" {
     resetMocks();
-    var a: TestSession = TestSession.init();
-    var b: TestSession = TestSession.init();
+    var a: TestSession = .init();
+    var b: TestSession = .init();
 
     a.connect("mock://s", "recon");
     b.connect("mock://s", "recon");
@@ -721,8 +774,8 @@ const Emote = struct { kind: u32 = 0, x: f32 = 0, y: f32 = 0 };
 
 test "typed messages round-trip a serialized struct over the mesh" {
     resetMocks();
-    var a: TestSession = TestSession.init();
-    var b: TestSession = TestSession.init();
+    var a: TestSession = .init();
+    var b: TestSession = .init();
 
     a.connect("mock://s", "typed");
     b.connect("mock://s", "typed");
@@ -773,9 +826,9 @@ test "a full room turns away the extra peer" {
 
 test "host is the lowest-id peer and migrates when it leaves" {
     resetMocks();
-    var a: TestSession = TestSession.init();
-    var b: TestSession = TestSession.init();
-    var c: TestSession = TestSession.init();
+    var a: TestSession = .init();
+    var b: TestSession = .init();
+    var c: TestSession = .init();
 
     a.connect("mock://s", "host");
     b.connect("mock://s", "host");
@@ -808,8 +861,74 @@ test "room names are valid, deterministic, and well-spread" {
     // format: contains two dashes, ends in two digits
     var dashes: usize = 0;
     for (a) |ch| {
-        if (ch == '-') dashes += 1;
+        if (ch == '-') {
+            dashes += 1;
+        }
     }
     try expect(dashes == 2);
     try expect(a[a.len - 1] >= '0' and a[a.len - 1] <= '9');
+}
+
+test "star topology supports 16 peers (1 host + 15 guests), O(N) links, and no host migration" {
+    resetMocks();
+    const total: usize = core.max_peers;
+    try expect(total == 16);
+
+    var sess: [total + 1]TestSession = undefined;
+    var logs: [total + 1]Log = undefined;
+    var ptrs: [total + 1]*TestSession = undefined;
+    var i: usize = 0;
+    while (i < total + 1) : (i += 1) {
+        sess[i] = TestSession.initWithConfig(.{ .topology = .star });
+        logs[i] = Log.init();
+        ptrs[i] = &sess[i];
+    }
+
+    // Host joins first (id 1), followed by 15 guests (ids 2..16), plus 17th rejected with room_full.
+    sess[0].connect("mock://s", "alpine-star");
+    pump(ptrs[0..1], logs[0..1], 6);
+    i = 1;
+    while (i < total + 1) : (i += 1) {
+        sess[i].connect("mock://s", "alpine-star");
+    }
+    pump(&ptrs, &logs, 90);
+
+    // 17th peer is rejected; host has 15 active links; each of 15 guests has ONLY 1 link (to host 1).
+    try expect(logs[total].has(.room_full, 0));
+    try expect(sess[0].isHost() and sess[0].hostId() == 1);
+    try expect(sess[0].activePeerCount() == total - 1);
+    i = 1;
+    while (i < total) : (i += 1) {
+        try expect(!sess[i].isHost());
+        try expect(sess[i].hostId() == 1);
+        try expect(sess[i].activePeerCount() == 1);
+        try expect(logs[i].hasChannel(1, 0));
+        try expect(logs[i].hasChannel(1, 1));
+    }
+
+    // Coalesced host broadcast reaches all 15 guests, and every guest reaches host on Ch 0 & Ch 1.
+    sess[0].broadcast(1, "welcome-camp");
+    i = 1;
+    while (i < total) : (i += 1) {
+        sess[i].sendTo(1, 0, "hiker-pose");
+    }
+    pump(ptrs[0..total], logs[0..total], 24);
+    i = 1;
+    while (i < total) : (i += 1) {
+        const from_host: ?[]const u8 = logs[i].message(1, 1);
+        try expect(from_host != null and eql(u8, from_host.?, "welcome-camp"));
+        const from_guest: ?[]const u8 = logs[0].message(@intCast(i + 1), 0);
+        try expect(from_guest != null and eql(u8, from_guest.?, "hiker-pose"));
+    }
+
+    // Host disconnects -> all 15 guests receive peer_left(1) with ZERO host migration!
+    sess[0].disconnect();
+    pump(ptrs[0..total], logs[0..total], 30);
+    i = 1;
+    while (i < total) : (i += 1) {
+        try expect(logs[i].has(.peer_left, 1));
+        try expect(!sess[i].isHost());
+        try expect(sess[i].hostId() == 1);
+        try expect(sess[i].activePeerCount() == 0);
+    }
 }

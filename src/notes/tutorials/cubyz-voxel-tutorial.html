@@ -83,6 +83,14 @@
   <li><a href="#c6-measured-gate">Measured Stage C6 Verification</a></li>
   <li><a href="#benchmarks-release">Side-by-Side Architecture, Benchmarks &amp; Public Release</a></li>
   </ol></li>
+<li><a href="#part9">Outfirst Trails: Nomadic Wilderness Survival &amp; 16-Player P2P Co-op</a>
+  <ol>
+  <li><a href="#outfirst-horizons">5-LOD Natural Horizons &amp; Greedy 8-Byte Meshing</a></li>
+  <li><a href="#outfirst-campfire">Physics-First Freeform Campfires, 20-Minute Clock &amp; Zero-Bar Vitals</a></li>
+  <li><a href="#outfirst-lighting">8-Light GPU Firelight, 64&times;64&times;32 Fire Shadows &amp; Sun/Moon Shadow Map</a></li>
+  <li><a href="#outfirst-trapping-audio">Passive Trapping, Ecological Depletion &amp; Procedural Wilderness Soundscape</a></li>
+  <li><a href="#outfirst-p2p">16-Player</a></li>
+  </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
 <!--doc-folds:toc-end-->
@@ -9866,9 +9874,701 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
 # 4. Reproduce all ReleaseSafe CPU &amp; physics benchmarks above
 ./zig-out/bin/cubyz-server --bench</code></pre>
 
-<h2 id="reference">9. API Reference</h2>
+<h2 id="part9">9. Outfirst Trails: Nomadic Wilderness Survival &amp; 16-Player P2P Co-op</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<p>With the complete pure-Zig Cubyz voxel engine, GPU indirect renderer, WebGPU worker pool, OPFS saves, and Jolt-grade <code>zimrphysics</code> sandbox in place, we keep 100% of Cubyz intact and build a complete wilderness survival game on top: <b>Outfirst Trails</b>. Every system follows the same zero-C-dependency, zero-global, physics-first discipline &mdash; untouched natural wilderness, freeform physical campfires with real shadows, no-map trailcraft, passive trapping, a procedural 24 kHz soundscape, and 1-click 16-player peer-to-peer co-op by shareable join code across both Native and WebGPU.</p>
+
+<figure>
+<svg class="sketch" viewBox="0 0 840 248" width="100%" style="max-width: 840px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="Outfirst Trails architecture from 5-LOD natural horizons to physics campfires, dynamic shadows, passive trapping, and 16-player star P2P" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="ot-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="20" y="18" width="184" height="86" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="112" y="40" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">5-LOD Wilderness</text>
+  <text x="112" y="58" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">16&times;16 greedy 8B quads</text>
+  <text x="112" y="74" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">4096 slots, 2.0M arena</text>
+  <text x="112" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">1.2 km natural horizon</text>
+
+  <line x1="204" y1="61" x2="230" y2="61" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#ot-arr)"/>
+
+  <rect x="234" y="18" width="184" height="86" rx="8" fill="#1e293b" stroke="#fb923c" stroke-width="1.8"/>
+  <text x="326" y="40" fill="#fed7aa" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">Physics Campfire</text>
+  <text x="326" y="58" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Exact-point match hit</text>
+  <text x="326" y="74" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Cellular FireElements</text>
+  <text x="326" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Wake-on-burnout collapse</text>
+
+  <line x1="418" y1="61" x2="444" y2="61" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#ot-arr)"/>
+
+  <rect x="448" y="18" width="184" height="86" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.8"/>
+  <text x="540" y="40" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">Fire &amp; Sun Shadows</text>
+  <text x="540" y="58" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">8-light fire UBO</text>
+  <text x="540" y="74" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">64&times;64&times;32 voxel atlas</text>
+  <text x="540" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">1024&sup2; texel-snapped PCF</text>
+
+  <line x1="632" y1="61" x2="658" y2="61" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#ot-arr)"/>
+
+  <rect x="662" y="18" width="158" height="86" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.8"/>
+  <text x="741" y="40" fill="#bae6fd" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">16p .star P2P</text>
+  <text x="741" y="58" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">1-click Join Code</text>
+  <text x="741" y="74" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">O(N) host star links</text>
+  <text x="741" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Native + WebGPU</text>
+
+  <rect x="20" y="128" width="256" height="96" rx="8" fill="#0b1220" stroke="#64748b" stroke-width="1.4"/>
+  <text x="148" y="150" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle" font-weight="bold">No-Map Trailcraft &amp; Vitals</text>
+  <text x="148" y="169" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">4-color flags, 5-stone cairns, smoke</text>
+  <text x="148" y="186" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Handheld 3D Brass Compass only</text>
+  <text x="148" y="203" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Invisible Hunger + 120 s Night Cold</text>
+
+  <rect x="292" y="128" width="256" height="96" rx="8" fill="#0b1220" stroke="#64748b" stroke-width="1.4"/>
+  <text x="420" y="150" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle" font-weight="bold">Passive Trapping &amp; Ecology</text>
+  <text x="420" y="169" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Rabbit snares + creek fish traps</text>
+  <text x="420" y="186" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Lazy timestamp catch 2 km away</text>
+  <text x="420" y="203" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">64&times;64 m depletion -&gt; nomadic moves</text>
+
+  <rect x="564" y="128" width="256" height="96" rx="8" fill="#0b1220" stroke="#64748b" stroke-width="1.4"/>
+  <text x="692" y="150" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle" font-weight="bold">Procedural Wilderness Audio</text>
+  <text x="692" y="169" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">6 zero-DC 24 kHz ambient loops</text>
+  <text x="692" y="186" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">15 physical SFX + 5 footstep surfaces</text>
+  <text x="692" y="203" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Click-free 125 ms exponential slew</text>
+</svg>
+<figcaption>Outfirst Trails layers natural 5-LOD horizons, physics campfires, dynamic fire &amp; sun shadows, no-map trailcraft, passive trapping, procedural wilderness audio, and 16-player <code>.star</code> P2P co-op onto the pure-Zig Cubyz core.</figcaption>
+</figure>
+
+<h3 id="outfirst-horizons">9.1 5-LOD Natural Horizons &amp; Greedy 8-Byte Meshing</h3>
+
+<p>Navigation without a map only feels natural when you can actually read mountain ridgelines, valleys, spruce timberlines, and distant campfire smoke plumes a kilometer away. To push view distance past <code>1.2 km</code> while keeping WebGPU memory compact, we kept our exact 8-byte <code>FaceData</code> format and packed greedy run-length spans (up to <code>16 &times; 16</code> blocks per quad) into its unused width/height bits, added a 1-voxel cross-chunk skylight halo so chunk seams never band, and skipped fine-grained BFS at coarse LODs (<code>lod_2</code>..<code>lod_16</code>). A 4,096-slot concentric streaming cache (<code>2.0M</code> face arena) pairs an anti-Z-fighting child coverage mask with <code>1.35&times;</code> hysteresis LRU eviction so coarse mountains hand off seamlessly to detailed forests as you hike toward them.</p>
+
+<h3 id="outfirst-campfire">9.2 Physics-First Freeform Campfires, 20-Minute Clock &amp; Zero-Bar Vitals</h3>
+
+<p>Instead of placing a prefabricated "campfire block" with canned particle animations, firewood in <code>examples/cubyz/backcountry.zig</code> is made of real dynamic rigid bodies inside <code>zimrphysics</code> (<code>Dry Twig</code>, <code>Medium Branch</code>, and <code>Thick Log</code>). You drop sticks freeform into a pile, aim a match directly at a twig, and <code>igniteWoodAtWorldHit</code> transforms the raycast impact point into the stick's body-local frame (<code>rotate(qconj(pose.rot), hit - com)</code>) so the first ember spawns right where the match touched bark &mdash; and follows the branch automatically if it rolls or across a 256 m floating-origin rebase.</p>
+
+<ul>
+  <li><b>Emergent cellular spread &amp; physical collapse:</b> Every <code>FireElement</code> creeps lengthwise along its host stick, radiates heat onto neighboring wood, and convects upward onto logs stacked above. Dry twigs catch in one match; damp or thick logs hiss steam until kindling dries and pre-heats them. When a load-bearing stick burns to ash, <code>BackcountryState</code> explicitly wakes nearby resting bodies before removing it so the log pile physically slumps and cracks inward.</li>
+  <li><b>20-minute day/night rhythm (no sleeping, no stamina):</b> <code>evaluateBackcountryClock</code> maps 24,000 world ticks onto 15 minutes of daylight and 5 minutes of night &mdash; long enough to tend the fire, cook rabbit or brook trout by physical radiant proximity, and plan tomorrow's hike without artificial sleep skips.</li>
+  <li><b>Two invisible survival meters, zero HUD bars:</b> <code>PlayerVitals</code> tracks <b>Hunger</b> and a <b>120-second Night Cold</b> budget silently behind quiet screen-bottom cues (<code>"You are getting cold -- find fire soon."</code>) and subtle frost/warmth/starvation edge tinting in the post-process composite shader. Every landmark is physical: 4-color fluttering tree flags, 1&ndash;5 stone cairns, 3D carved wooden signposts, towering campfire smoke, and a handheld spring-damped <b>3D Brass Compass</b>.</li>
+</ul>
+
+<details class="src-fold" data-src="examples/cubyz/backcountry.zig" data-decl="pub const FireElement =">
+  <summary><code>FireElement</code> &mdash; body-local cellular combustion point anchored directly to its host firewood rigid body</summary>
+  <pre><code class="zig">/// One cellular combustion point anchored in its host `FirewoodRecord`'s body-local space.
+/// Storing `local_pos` instead of world coordinates makes flames automatically follow tumbling
+/// logs and stay 100% invariant across `256 m` floating-origin rebases.
+pub const FireElement = struct {
+    active: bool = false,
+    wood_id: u32 = 0,
+    local_pos: [3]f32 = .{ 0.0, 0.0, 0.0 },
+    intensity: f32 = 0.0,
+    spread_timer: f32 = 0.0,
+    age_sec: f32 = 0.0,
+    phase: f32 = 0.0,
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/backcountry.zig" data-decl="pub fn evaluateBackcountryClock(">
+  <summary><code>evaluateBackcountryClock</code> &mdash; asymmetric 20-minute cycle (15 min day / 5 min night) with smooth twilight ramps</summary>
+  <pre><code class="zig">/// Map monotonic `world_time_ticks` (at 20 TPS -&gt; `24,000` ticks = exact `20.0` real minutes)
+/// into our asymmetric 15-minute day / 5-minute night cycle while keeping `/time set &lt;ticks&gt;` intact.
+pub fn evaluateBackcountryClock(world_time_ticks: u64) BackcountryClock {
+    const ticks_in_day: u32 = @intCast(world_time_ticks % 24000);
+    const day_number: u32 = @intCast(world_time_ticks / 24000);
+    const t_f: f32 = _f32(ticks_in_day);
+
+    var phase_label: []const u8 = "Day";
+    var is_night: bool = false;
+    var render_phase: f32 = 0.5;
+
+    if (ticks_in_day &lt; 1800) {
+        phase_label = "Dawn";
+        const u: f32 = t_f / 1800.0;
+        render_phase = mixF32(0.24, 0.30, u);
+    } else if (ticks_in_day &lt; 15600) {
+        phase_label = "Day";
+        const u: f32 = (t_f - 1800.0) / 13800.0;
+        render_phase = mixF32(0.30, 0.70, u);
+    } else if (ticks_in_day &lt; 18000) {
+        phase_label = "Golden Hour";
+        const u: f32 = (t_f - 15600.0) / 2400.0;
+        render_phase = mixF32(0.70, 0.76, u);
+    } else {
+        phase_label = "Night";
+        is_night = true;
+        const u: f32 = (t_f - 18000.0) / 6000.0;
+        const unwrapped: f32 = mixF32(0.76, 1.24, u);
+        render_phase = if (unwrapped &gt;= 1.0) unwrapped - 1.0 else unwrapped;
+    }
+
+    return .{
+        .ticks_in_day = ticks_in_day,
+        .day_number = day_number,
+        .phase_label = phase_label,
+        .is_night = is_night,
+        .render_day_phase = render_phase,
+    };
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/backcountry.zig" data-decl="pub const PlayerVitals =">
+  <summary><code>PlayerVitals</code> &mdash; invisible Hunger &amp; 120-second Night Cold meters driving quiet text cues and post-process screen rims</summary>
+  <pre><code class="zig">/// Two invisible survival meters (Hunger + 2-minute Night Cold) with zero HUD progress bars.
+pub const PlayerVitals = struct {
+    hunger: f32 = 0.0, // 0.0 full .. 1.0 dead
+    cold: f32 = 0.0, // 0.0 warm .. 1.0 frozen dead
+    wetness: f32 = 0.0, // 0.0 dry .. 1.0 soaked
+    fire_warmth: f32 = 0.0, // 0.0..1.0 smoothed line-of-sight campfire warmth
+    dead: bool = false,
+    death_cause: DeathCause = .none,
+    days_survived: u32 = 0,
+    distance_hiked_m: f64 = 0.0,
+    last_camp_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    last_player_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    has_prev_pos: bool = false,
+    cue: SurvivalCue = .none,
+    frost_rim: f32 = 0.0,
+    hunger_desat: f32 = 0.0,
+    breath_timer: f32 = 0.0,
+    warmth_query_timer: f32 = 0.0,
+    raw_fire_warmth: f32 = 0.0,
+    sheltered_overhead: bool = false,
+
+    /// Eat a food item, reducing hunger cleanly without dropping below 0.0.
+    pub fn eatFood(self: *PlayerVitals, hunger_relief: f32) void {
+        self.hunger = @max(0.0, self.hunger - hunger_relief);
+    }
+
+    /// Clear fatal vitals upon waking at the last campfire or trailhead (world stays 100% intact).
+    pub fn respawnAtCamp(self: *PlayerVitals) void {
+        self.hunger = 0.18;
+        self.cold = 0.0;
+        self.wetness = 0.0;
+        self.fire_warmth = 0.0;
+        self.dead = false;
+        self.death_cause = .none;
+        self.cue = .none;
+        self.frost_rim = 0.0;
+        self.hunger_desat = 0.0;
+    }
+
+    /// Resolve the single quiet lower-center survival text cue, letting immediate hypothermia
+    /// override mild hunger so the hiker always sees the most urgent signal.
+    pub fn resolveCue(self: *const PlayerVitals) SurvivalCue {
+        if (self.dead) {
+            return .none;
+        }
+        if (self.cold &gt;= 0.72) {
+            return if (self.fire_warmth &gt; 0.25) .warming_up else .freezing;
+        }
+        if (self.hunger &gt;= 0.90) {
+            return .starving;
+        }
+        if (self.cold &gt;= 0.45) {
+            return if (self.fire_warmth &gt; 0.25) .warming_up else .getting_cold;
+        }
+        if (self.hunger &gt;= 0.75) {
+            return .very_hungry;
+        }
+        if (self.hunger &gt;= 0.55) {
+            return .hungry;
+        }
+        return .none;
+    }
+};</code></pre>
+</details>
+
+<h3 id="outfirst-lighting">9.3 8-Light GPU Firelight, 64&times;64&times;32 Fire Shadows &amp; Sun/Moon Shadow Map</h3>
+
+<p>A real wilderness campfire has to own the night. Each frame, <code>clusterFireLights</code> groups nearby active <code>FireElement</code>s into up to 8 warm, organically flickering point lights uploaded into a shared firelight uniform buffer bound across every terrain, water, and 3D entity fragment shader. To make tree trunks, boulders, and shelters cast dancing fire shadows without blowing up WebGPU texture budgets, <code>FireOccupancyAtlas</code> packs a <code>64 &times; 64 &times; 32</code> local voxel occupancy volume around the player into a single <code>512 &times; 256 r8_unorm</code> 2D atlas sampled by an unrolled 6-tap shadow march per firelight. Overhead, a <code>1024 &times; 1024 rgba16_float</code> orthographic shadow map &mdash; texel-snapped in light space to eliminate shimmer &mdash; adds 4-tap PCF sun and moonlight shadows beneath a starry Milky Way sky dome.</p>
+
+<details class="src-fold" data-src="examples/cubyz/renderer.zig" data-decl="pub const FireOccupancyAtlas =">
+  <summary><code>FireOccupancyAtlas</code> &mdash; 64&times;64&times;32 local voxel occupancy grid packed into a 512&times;256 r8_unorm atlas for dancing fire shadows</summary>
+  <pre><code class="zig">/// `512x256 .r8_unorm` 2D texture packing a `64x64x32` integer voxel occupancy volume (`8x4` Z-slices
+/// of `64x64` texels) around the primary campfire so tree trunks, boulders, and cliffs cast real
+/// flickering shadows without light leaking through hillsides.
+pub const FireOccupancyAtlas = struct {
+    pub const grid_xy: i32 = 64;
+    pub const grid_z: i32 = 32;
+    pub const tex_width: u32 = 512;
+    pub const tex_height: u32 = 256;
+    pub const byte_count: usize = @as(usize, tex_width) * @as(usize, tex_height);
+
+    allocator: Allocator,
+    wgpu_tex: z.WgpuTexture,
+    staging: []u8,
+    world_origin: [3]i32 = .{ 0x7FFF_FFFF, 0, 0 },
+    last_mesh_revision: u64 = 0xFFFF_FFFF_FFFF_FFFF,
+    has_data: bool = false,
+
+    /// Map integer `(x, y, z)` in `[0..64) x [0..64) x [0..32)` to flat byte offset in `staging`.
+    /// Matches `chunk_opaque_fs.occAtlasUv` identically (`8x4` tile grid).
+    pub fn pixelIndex(x: usize, y: usize, z_idx: usize) usize {
+        const tile_x: usize = z_idx &amp; 7;
+        const tile_y: usize = z_idx &gt;&gt; 3;
+        const px: usize = tile_x * 64 + x;
+        const py: usize = tile_y * 64 + y;
+        return py * @as(usize, tex_width) + px;
+    }
+
+    /// Allocate the `.r8_unorm` texture, NEAREST clamp sampler, and zero-primed 128 KiB buffer.
+    /// Priming all zeroes during `init` ensures Vulkan validation sees a defined texture layout
+    /// even on frames with zero active campfires.
+    pub fn init(
+        allocator: Allocator,
+        device: z.wgpu.DeviceHandle,
+        queue: z.wgpu.QueueHandle,
+    ) Allocator.Error!FireOccupancyAtlas {
+        const staging: []u8 = try allocator.alloc(u8, byte_count);
+        errdefer allocator.free(staging);
+        @memset(staging, 0);
+
+        const tex: z.wgpu.TextureHandle = z.wgpu.createTexture(device, .{
+            .width = tex_width,
+            .height = tex_height,
+            .format = .r8_unorm,
+            .usage = .{ .texture_binding = true, .copy_dst = true },
+            .label = "cubyz_fire_occ_atlas",
+        });
+        const view: z.wgpu.TextureViewHandle = z.wgpu.createTextureView(tex);
+        const sampler: z.wgpu.SamplerHandle = z.wgpu.createSampler(device, .{
+            .mag_filter_linear = false,
+            .min_filter_linear = false,
+            .address_mode = .clamp_to_edge,
+            .mipmap_filter_linear = false,
+        });
+        z.wgpu.queueWriteTexture(queue, tex, tex_width, tex_height, tex_width, staging);
+
+        return .{
+            .allocator = allocator,
+            .wgpu_tex = .{
+                .handle = tex,
+                .view = view,
+                .sampler = sampler,
+                .width = tex_width,
+                .height = tex_height,
+            },
+            .staging = staging,
+        };
+    }
+
+    pub fn deinit(self: *FireOccupancyAtlas) void {
+        if (self.wgpu_tex.sampler != .invalid) {
+            z.wgpu.destroySampler(self.wgpu_tex.sampler);
+            self.wgpu_tex.sampler = .invalid;
+        }
+        if (self.wgpu_tex.view != .invalid) {
+            z.wgpu.destroyTextureView(self.wgpu_tex.view);
+            self.wgpu_tex.view = .invalid;
+        }
+        if (self.wgpu_tex.handle != .invalid) {
+            z.wgpu.destroyTexture(self.wgpu_tex.handle);
+            self.wgpu_tex.handle = .invalid;
+        }
+        self.allocator.free(self.staging);
+    }
+
+    /// Rebuild and upload the 128 KiB occupancy atlas ONLY when the primary campfire anchor shifts
+    /// by `&gt;= 2` blocks or a terrain edit bumped `mesh_revision`. Reads loaded LOD-0 chunks directly
+    /// (at most 18 hash lookups total, `&lt; 0.08 ms`).
+    pub fn updateIfNeeded(
+        self: *FireOccupancyAtlas,
+        queue: z.wgpu.QueueHandle,
+        world: *const world_sim.ServerWorld,
+        fire_world_pos: [3]i32,
+        mesh_revision: u64,
+    ) void {
+        const desired: [3]i32 = .{
+            fire_world_pos[0] - 32,
+            fire_world_pos[1] - 32,
+            fire_world_pos[2] - 10,
+        };
+        const dx: i32 = desired[0] - self.world_origin[0];
+        const dy: i32 = desired[1] - self.world_origin[1];
+        const dz: i32 = desired[2] - self.world_origin[2];
+        const moved: bool = !self.has_data or
+            dx &lt; -1 or dx &gt; 1 or
+            dy &lt; -1 or dy &gt; 1 or
+            dz &lt; -1 or dz &gt; 1;
+        if (!moved and mesh_revision == self.last_mesh_revision) {
+            return;
+        }
+
+        self.world_origin = desired;
+        self.last_mesh_revision = mesh_revision;
+        self.has_data = true;
+        @memset(self.staging, 0);
+
+        const min_x: i32 = desired[0];
+        const min_y: i32 = desired[1];
+        const min_z: i32 = desired[2];
+        const max_x: i32 = min_x + grid_xy - 1;
+        const max_y: i32 = min_y + grid_xy - 1;
+        const max_z: i32 = min_z + grid_z - 1;
+
+        const cx0: i32 = @divFloor(min_x, voxel.chunk_size);
+        const cy0: i32 = @divFloor(min_y, voxel.chunk_size);
+        const cz0: i32 = @divFloor(min_z, voxel.chunk_size);
+        const cx1: i32 = @divFloor(max_x, voxel.chunk_size);
+        const cy1: i32 = @divFloor(max_y, voxel.chunk_size);
+        const cz1: i32 = @divFloor(max_z, voxel.chunk_size);
+
+        var cz: i32 = cz0;
+        while (cz &lt;= cz1) : (cz += 1) {
+            const chunk_base_z: i32 = cz * voxel.chunk_size;
+            const wz_lo: i32 = @max(min_z, chunk_base_z);
+            const wz_hi: i32 = @min(max_z, chunk_base_z + voxel.chunk_size - 1);
+            var cy: i32 = cy0;
+            while (cy &lt;= cy1) : (cy += 1) {
+                const chunk_base_y: i32 = cy * voxel.chunk_size;
+                const wy_lo: i32 = @max(min_y, chunk_base_y);
+                const wy_hi: i32 = @min(max_y, chunk_base_y + voxel.chunk_size - 1);
+                var cx: i32 = cx0;
+                while (cx &lt;= cx1) : (cx += 1) {
+                    const chunk: *const voxel.Chunk = world.loaded_chunks.get(.{
+                        .world_x = cx,
+                        .world_y = cy,
+                        .world_z = cz,
+                        .voxel_size = 1,
+                    }) orelse continue;
+                    const chunk_base_x: i32 = cx * voxel.chunk_size;
+                    const wx_lo: i32 = @max(min_x, chunk_base_x);
+                    const wx_hi: i32 = @min(max_x, chunk_base_x + voxel.chunk_size - 1);
+
+                    var wz: i32 = wz_lo;
+                    while (wz &lt;= wz_hi) : (wz += 1) {
+                        const lz: u5 = @intCast(wz - chunk_base_z);
+                        const gz: usize = @intCast(wz - min_z);
+                        var wy: i32 = wy_lo;
+                        while (wy &lt;= wy_hi) : (wy += 1) {
+                            const ly: u5 = @intCast(wy - chunk_base_y);
+                            const gy: usize = @intCast(wy - min_y);
+                            var wx: i32 = wx_lo;
+                            while (wx &lt;= wx_hi) : (wx += 1) {
+                                const lx: u5 = @intCast(wx - chunk_base_x);
+                                const blk: voxel.Block = chunk.getBlock(lx, ly, lz);
+                                if (blk.typ == 0) {
+                                    continue;
+                                }
+                                const spec: voxel.BlockSpec = world.block_registry.blockSpec(blk.typ);
+                                if (!spec.collides or spec.is_fluid) {
+                                    continue;
+                                }
+                                const occ_val: u8 = if (spec.transparent) 105 else 255;
+                                const gx: usize = @intCast(wx - min_x);
+                                self.staging[pixelIndex(gx, gy, gz)] = occ_val;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        z.wgpu.queueWriteTexture(queue, self.wgpu_tex.handle, tex_width, tex_height, tex_width, self.staging);
+    }
+};</code></pre>
+</details>
+
+<h3 id="outfirst-trapping-audio">9.4 Passive Trapping, Ecological Depletion &amp; Procedural Wilderness Soundscape</h3>
+
+<p>You never hunt or fish actively in Outfirst Trails; instead, you set passive <b>Rabbit Snares</b> in woodland runs and <b>Wicker Fish Traps</b> in shallow streams, flag the trail back to camp, and hike on. Every trap evaluates lazily from its placement timestamp whenever you return &mdash; even if it spent half a day 2 km away in an unloaded chunk. Local <code>64 &times; 64 m</code> <code>EcoCellState</code> cells track firewood harvesting and trapping pressure, gently depleting over-worked valleys and recovering over multi-day windows so you naturally pack up and move base camp every couple of days. All backcountry state serializes into <code>backcountry.bin</code> (<code>OFTB</code> v1 with CRC32) right inside portable <code>.cubyzsave</code> archives.</p>
+
+<p>In <code>examples/cubyz/wilderness_audio.zig</code>, six 24 kHz zero-DC ambient loops (mountain wind, pine needles, campfire crackle, rushing creek, rainfall, and night crickets) are synthesized purely in Zig with 200 ms equal-power seam crossfades and click-free <code>tau = 0.125 s</code> exponential gain slewing, paired with 15 procedural physical one-shot SFX including five terrain-aware footsteps (grass, stone, snow, wood, water).</p>
+
+<details class="src-fold" data-src="examples/cubyz/backcountry.zig" data-decl="pub const EcoCellState =">
+  <summary><code>EcoCellState</code> &mdash; 64&times;64 m ecological depletion &amp; multi-day recovery encouraging nomadic camp moves</summary>
+  <pre><code class="zig">/// `64x64 m` valley wildlife yield state encouraging natural ~2-day nomadic camp migrations.
+pub const EcoCellState = struct {
+    yield_factor: f32 = 1.0,
+    last_update_sec: f64 = 0.0,
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/wilderness_audio.zig" data-decl="pub const AmbientMixTargets =">
+  <summary><code>AmbientMixTargets</code> &mdash; continuous acoustic state computed from wind, altitude, rain, creek proximity, and fire intensity</summary>
+  <pre><code class="zig">/// Continuous world-derived targets fed each frame into `WildernessSoundscape.stepAmbient`.
+pub const AmbientMixTargets = struct {
+    /// `0..1` loudness from nearby active `FireElement`s (`&lt; 18 m`).
+    fire_intensity: f32 = 0.0,
+    /// `0..1` ridge elevation + storm wind speed, attenuated under rock overhangs/caves.
+    wind_level: f32 = 0.0,
+    /// `0..1` proximity to mountain streams/waterfalls (`&lt; 16 m`).
+    brook_level: f32 = 0.0,
+    /// `0..1` active rainfall intensity (muffled gently under overhangs/canopy).
+    rain_level: f32 = 0.0,
+    /// `0..1` daylight clarity for alpine birdsong (quiets during heavy rain or night).
+    birds_level: f32 = 0.0,
+    /// `0..1` clear night calm for alpine crickets (quiets during storms or snow).
+    crickets_level: f32 = 0.0,
+};</code></pre>
+</details>
+
+<h3 id="outfirst-p2p">9.5 16-Player <code>.star</code> P2P Co-op by Join Code (Native + WebGPU)</h3>
+
+<p>Dedicated servers are great for permanent worlds, but hiking with friends works best when one player simply clicks <b>Host World (16p P2P Join Code)</b> right from the Pause menu, copies a human-readable code like <code>brave-otter-42</code>, and sends it to friends who paste it into <b>Join by Code</b> &mdash; with zero port forwarding, no friend list, and identical code on Native and WebGPU.</p>
+
+<p>A full mesh of 16 players would open 120 peer-to-peer connections and multiply state traffic quadratically. Instead, we extended <code>zimr</code>'s clean-room <code>src/net_core.zig</code> with <code>Topology.star</code> (<code>max_peers = 16</code>): the host opens at most 15 links, each guest opens exactly 1 link to the pinned <code>host_id</code> (no host migration &mdash; closing the host world cleanly returns guests to title with <code>"Host closed the world."</code>), and the <b>Ghost-Room Guard</b> rejects mistyped empty codes instead of silently promoting a guest into a blank solo room. Channel 0 carries 15 Hz unreliable coalesced world snapshots (up to 16 articulated hiker avatars + 48 live firewood bodies in under <code>2.8 KiB</code>), while Channel 1 carries reliable block edits, backcountry actions, co-op chat, paced <code>2 chunks/tick/guest</code> sync, and <code>&lt;= 8 KiB</code> fragmented <code>WelcomeState</code> / <code>backcountry.bin</code> transfers via <code>P2pReassembler</code>.</p>
+
+<details class="src-fold" data-src="src/net_core.zig" data-decl="pub const Topology =">
+  <summary><code>Topology</code> &mdash; clean-room <code>.mesh</code> vs 16-player <code>.star</code> routing mode in <code>zimr</code>'s <code>net_core.zig</code></summary>
+  <pre><code class="zig">/// Peer connection topology for `Net(WsT, RtcT).Session`.
+///   - `.mesh`: every peer connects directly to every other peer (O(N^2) links, automatic host migration).
+///   - `.star`: host connects to up to `max_peers - 1` guests (O(N) links); guests connect ONLY to the
+///     room host and never migrate host if the host disconnects.
+pub const Topology = enum(u8) {
+    mesh = 0,
+    star = 1,
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const P2pHostSnapshot =">
+  <summary><code>P2pHostSnapshot</code> &mdash; single coalesced 15 Hz Channel 0 snapshot carrying 16 hikers, weather, clock, and 48 live firewood poses</summary>
+  <pre><code class="zig">/// Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (`&lt;= 2.4 KiB`).
+pub const P2pHostSnapshot = struct {
+    world_time_ticks: u64 = 0,
+    weather_kind: u8 = 0,
+    rain_intensity: f32 = 0.0,
+    wind_speed: f32 = 0.0,
+    wind_angle_rad: f32 = 0.0,
+    hikers: [p2p_max_hikers]P2pHikerSnapshot = @splat(.{}),
+    hiker_count: usize = 0,
+    bodies: [p2p_max_snapshot_bodies]P2pBodySnapshot = @splat(.{}),
+    body_count: usize = 0,
+
+    pub fn encode(self: *const P2pHostSnapshot, allocator: Allocator) Allocator.Error![]u8 {
+        var w: BinaryWriter = .{};
+        errdefer w.deinit(allocator);
+        try w.writeU8(allocator, @backingInt(P2pPacketKind.host_world_snapshot));
+        try w.writeLeInt(allocator, u64, self.world_time_ticks);
+        try w.writeU8(allocator, self.weather_kind);
+        try w.writeF32(allocator, self.rain_intensity);
+        try w.writeF32(allocator, self.wind_speed);
+        try w.writeF32(allocator, self.wind_angle_rad);
+
+        const h_count: usize = @min(self.hiker_count, p2p_max_hikers);
+        try w.writeU8(allocator, @intCast(h_count));
+        var hi: usize = 0;
+        while (hi &lt; h_count) : (hi += 1) {
+            const h: P2pHikerSnapshot = self.hikers[hi];
+            try w.writeLeInt(allocator, u32, h.peer_id);
+            try w.writeF64(allocator, h.pose.world_pos[0]);
+            try w.writeF64(allocator, h.pose.world_pos[1]);
+            try w.writeF64(allocator, h.pose.world_pos[2]);
+            try w.writeF32(allocator, h.pose.yaw_rad);
+            try w.writeF32(allocator, h.pose.pitch_rad);
+            try w.writeF32(allocator, h.pose.speed_mps);
+            try w.writeU8(allocator, h.pose.flags);
+            try w.writeLeInt(allocator, u16, h.pose.held_item_id);
+            const name: []const u8 = h.pose.nameSlice();
+            try w.writeU8(allocator, @intCast(name.len));
+            try w.writeSlice(allocator, name);
+        }
+
+        const b_count: usize = @min(self.body_count, p2p_max_snapshot_bodies);
+        try w.writeU8(allocator, @intCast(b_count));
+        var bi: usize = 0;
+        while (bi &lt; b_count) : (bi += 1) {
+            const b: P2pBodySnapshot = self.bodies[bi];
+            try w.writeLeInt(allocator, u32, b.body_id);
+            try w.writeU8(allocator, b.kind);
+            try w.writeF32(allocator, b.world_pos[0]);
+            try w.writeF32(allocator, b.world_pos[1]);
+            try w.writeF32(allocator, b.world_pos[2]);
+            try w.writeF32(allocator, b.rot[0]);
+            try w.writeF32(allocator, b.rot[1]);
+            try w.writeF32(allocator, b.rot[2]);
+            try w.writeF32(allocator, b.rot[3]);
+        }
+        return w.bytes.toOwnedSlice(allocator);
+    }
+
+    pub fn decode(bytes: []const u8) BinaryReader.ReadError!P2pHostSnapshot {
+        var r: BinaryReader = .init(bytes);
+        const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+        if (tag != .host_world_snapshot) {
+            return error.InvalidEnumTag;
+        }
+        var out: P2pHostSnapshot = .{};
+        out.world_time_ticks = try r.readLeInt(u64);
+        out.weather_kind = try r.readU8();
+        out.rain_intensity = try r.readF32();
+        out.wind_speed = try r.readF32();
+        out.wind_angle_rad = try r.readF32();
+
+        const h_count: usize = try r.readU8();
+        if (h_count &gt; p2p_max_hikers) {
+            return error.PayloadTooLarge;
+        }
+        out.hiker_count = h_count;
+        var hi: usize = 0;
+        while (hi &lt; h_count) : (hi += 1) {
+            var h: P2pHikerSnapshot = .{};
+            h.peer_id = try r.readLeInt(u32);
+            h.pose.world_pos[0] = try r.readF64();
+            h.pose.world_pos[1] = try r.readF64();
+            h.pose.world_pos[2] = try r.readF64();
+            h.pose.yaw_rad = try r.readF32();
+            h.pose.pitch_rad = try r.readF32();
+            h.pose.speed_mps = try r.readF32();
+            h.pose.flags = try r.readU8();
+            h.pose.held_item_id = try r.readLeInt(u16);
+            const nlen: usize = @min(try r.readU8(), h.pose.name_buf.len);
+            const nslice: []const u8 = try r.readSlice(nlen);
+            @memcpy(h.pose.name_buf[0..nlen], nslice);
+            h.pose.name_len = @intCast(nlen);
+            if (!isFinitePlayerCoord(h.pose.world_pos[0]) or
+                !isFinitePlayerCoord(h.pose.world_pos[1]) or
+                !isFinitePlayerCoord(h.pose.world_pos[2]))
+            {
+                return error.InvalidEnumTag;
+            }
+            out.hikers[hi] = h;
+        }
+
+        const b_count: usize = try r.readU8();
+        if (b_count &gt; p2p_max_snapshot_bodies) {
+            return error.PayloadTooLarge;
+        }
+        out.body_count = b_count;
+        var bi: usize = 0;
+        while (bi &lt; b_count) : (bi += 1) {
+            out.bodies[bi] = .{
+                .body_id = try r.readLeInt(u32),
+                .kind = try r.readU8(),
+                .world_pos = .{ try r.readF32(), try r.readF32(), try r.readF32() },
+                .rot = .{ try r.readF32(), try r.readF32(), try r.readF32(), try r.readF32() },
+            };
+        }
+        return out;
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const P2pReassembler =">
+  <summary><code>P2pReassembler</code> &mdash; bounded <code>&lt;= 8 KiB</code> Channel 1 fragmenter and out-of-order reassembler safe under WebRTC SCTP limits</summary>
+  <pre><code class="zig">/// Per-peer Channel 1 fragment reassembler supporting up to 16 simultaneous P2P peers cleanly.
+/// Heap-allocates staging buffers lazily per peer so stack usage stays tiny on WASM.
+pub const P2pReassembler = struct {
+    const PeerSlot = struct {
+        active: bool = false,
+        peer_id: u32 = 0,
+        msg_id: u16 = 0,
+        frag_total: u16 = 0,
+        received_mask: u32 = 0,
+        final_len: usize = 0,
+        buf: ArrayList(u8) = .empty,
+    };
+
+    allocator: Allocator,
+    slots: [p2p_max_hikers]PeerSlot = @splat(.{}),
+
+    pub fn init(allocator: Allocator) P2pReassembler {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *P2pReassembler) void {
+        for (&amp;self.slots) |*slot| {
+            slot.buf.deinit(self.allocator);
+            slot.* = .{};
+        }
+    }
+
+    pub fn resetPeer(self: *P2pReassembler, peer_id: u32) void {
+        for (&amp;self.slots) |*slot| {
+            if (slot.active and slot.peer_id == peer_id) {
+                slot.active = false;
+                slot.received_mask = 0;
+                slot.final_len = 0;
+                slot.buf.clearRetainingCapacity();
+            }
+        }
+    }
+
+    /// Feed one raw Channel 1 frame from `peer_id`. Returns `frame` immediately for unfragmented
+    /// messages, `null` while waiting for remaining fragments, or the complete reassembled slice
+    /// (valid until the next `feed` for that peer) once the final missing fragment arrives.
+    pub fn feed(
+        self: *P2pReassembler,
+        peer_id: u32,
+        frame: []const u8,
+    ) error{ CorruptFragment, OutOfMemory }!?[]const u8 {
+        if (frame.len == 0 or frame[0] != p2p_frag_magic) {
+            return frame;
+        }
+        if (frame.len &lt; p2p_frag_header_bytes) {
+            return error.CorruptFragment;
+        }
+        const msg_id: u16 = readInt(u16, frame[2..4], .little);
+        const frag_idx: u16 = readInt(u16, frame[4..6], .little);
+        const frag_total: u16 = readInt(u16, frame[6..8], .little);
+        if (frag_total == 0 or frag_total &gt; p2p_max_fragments or frag_idx &gt;= frag_total) {
+            return error.CorruptFragment;
+        }
+        const piece: []const u8 = frame[p2p_frag_header_bytes..];
+        if (piece.len &gt; p2p_max_frag_payload_bytes) {
+            return error.CorruptFragment;
+        }
+        if (frag_idx + 1 &lt; frag_total and piece.len != p2p_max_frag_payload_bytes) {
+            return error.CorruptFragment;
+        }
+
+        // Find existing slot for `peer_id`, or claim an unused slot.
+        var target: ?*PeerSlot = null;
+        for (&amp;self.slots) |*slot| {
+            if (slot.active and slot.peer_id == peer_id) {
+                target = slot;
+                break;
+            }
+        }
+        if (target == null) {
+            for (&amp;self.slots) |*slot| {
+                if (!slot.active) {
+                    slot.active = true;
+                    slot.peer_id = peer_id;
+                    slot.received_mask = 0;
+                    slot.final_len = 0;
+                    slot.msg_id = msg_id;
+                    slot.frag_total = frag_total;
+                    target = slot;
+                    break;
+                }
+            }
+        }
+        const slot: *PeerSlot = target orelse return error.CorruptFragment;
+
+        // Starting a fresh message resets partial state cleanly.
+        if (slot.received_mask == 0 or slot.msg_id != msg_id or slot.frag_total != frag_total) {
+            slot.msg_id = msg_id;
+            slot.frag_total = frag_total;
+            slot.received_mask = 0;
+            slot.final_len = 0;
+            const max_needed: usize = @as(usize, frag_total) * p2p_max_frag_payload_bytes;
+            try slot.buf.resize(self.allocator, max_needed);
+        }
+        const offset: usize = @as(usize, frag_idx) * p2p_max_frag_payload_bytes;
+        if (offset + piece.len &gt; slot.buf.items.len) {
+            return error.CorruptFragment;
+        }
+        @memcpy(slot.buf.items[offset .. offset + piece.len], piece);
+        slot.received_mask |= (@as(u32, 1) &lt;&lt; @intCast(frag_idx));
+        if (frag_idx + 1 == frag_total) {
+            slot.final_len = offset + piece.len;
+        }
+
+        const full_mask: u32 = if (frag_total == 32)
+            ~@as(u32, 0)
+        else
+            (@as(u32, 1) &lt;&lt; @intCast(frag_total)) - 1;
+        if (slot.received_mask == full_mask) {
+            slot.received_mask = 0;
+            return slot.buf.items[0..slot.final_len];
+        }
+        return null;
+    }
+};</code></pre>
+</details>
+
+<h2 id="reference">10. API Reference</h2>
+
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -9993,6 +10693,31 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
 <tr><td><code>handleServerGameplayFrame</code></td><td>Authoritative server-side packet router called by <code>serveWebSocketPeer</code> (live server) and <code>runHeadlessSmoke</code> (<code>cubyz.zig</code>) for every encrypted client frame after authentication.</td></tr>
 <tr><td><code>PeerSessionSummary</code></td><td>Traffic and player summary returned by <code>serveWebSocketPeer</code> once a peer disconnects.</td></tr>
 <tr><td><code>serveWebSocketPeer</code></td><td>Run the full lifecycle of one accepted binary WebSocket client (browser WebGPU or native): X25519 hello -&gt; encrypted Ed25519/ECDSA/MLDSA44 auth -&gt; welcome -&gt; live gameplay loop.</td></tr>
+<tr><td><code>p2p_frag_magic</code></td><td>Magic prefix byte distinguishing fragmented Channel 1 envelopes from single-frame payloads.</td></tr>
+<tr><td><code>p2p_frag_header_bytes</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_single_frame_bytes</code></td><td>Strict &lt;= 8 KiB safe floor across both WebRTC SCTP DataChannels (16 KiB floor) and base64-encoded WebSocket relay frames (16,384 B wire cap =&gt; ~12,270 B raw).</td></tr>
+<tr><td><code>p2p_max_frag_payload_bytes</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_fragments</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_reassembled_bytes</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_hikers</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_snapshot_bodies</code></td><td>—</td></tr>
+<tr><td><code>P2pPacketKind</code></td><td>Packet tags carried over <code>z.net.Session</code> Channel 0 (unreliable 15 Hz) and Channel 1 (reliable).</td></tr>
+<tr><td><code>P2pHikerFlags</code></td><td>Compact player pose flags packed into one byte inside <code>P2pGuestPose</code> and <code>P2pHikerPose</code>.</td></tr>
+<tr><td><code>P2pGuestPose</code></td><td>44-byte unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.</td></tr>
+<tr><td><code>P2pHikerSnapshot</code></td><td>One hiker entry packed inside the host's coalesced Channel 0 snapshot.</td></tr>
+<tr><td><code>P2pBodySnapshot</code></td><td>Compact dynamic rigid-body pose (33 bytes) coalesced into the host's Channel 0 snapshot.</td></tr>
+<tr><td><code>P2pHostSnapshot</code></td><td>Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (<code>&lt;= 2.4 KiB</code>).</td></tr>
+<tr><td><code>P2pWelcomeState</code></td><td>Authoritative Channel 1 welcome packet sent by host to each newly connected guest.</td></tr>
+<tr><td><code>P2pBackcountryActionKind</code></td><td>Authoritative backcountry action tags replicated reliably over Channel 1 in star P2P co-op.</td></tr>
+<tr><td><code>P2pBackcountryAction</code></td><td>Compact Channel 1 backcountry action message (guests -&gt; host -&gt; broadcast to all guests).</td></tr>
+<tr><td><code>encodeP2pBlockEdit</code></td><td>Encode a Channel 1 P2P block-edit packet (<code>world_pos</code>, <code>voxel.Block</code>).</td></tr>
+<tr><td><code>decodeP2pBlockEdit</code></td><td>—</td></tr>
+<tr><td><code>encodeP2pChunkSync</code></td><td>Encode a Channel 1 P2P compressed chunk sync packet.</td></tr>
+<tr><td><code>decodeP2pChunkSync</code></td><td>—</td></tr>
+<tr><td><code>encodeP2pChat</code></td><td>Encode a Channel 1 P2P chat message (<code>sender_peer_id</code>, <code>text</code>).</td></tr>
+<tr><td><code>decodeP2pChat</code></td><td>—</td></tr>
+<tr><td><code>sendFragmentedP2p</code></td><td>Split <code>payload</code> into <code>&lt;= 8000 B</code> Channel 1 frames (zero-copy single frame when <code>&lt;= 8000 B</code>, otherwise 8-byte <code>0xF7</code> fragment headers capped at <code>32</code> fragments = <code>255 KiB</code>), invoking <code>sendFn(ctx, frame)</code> for each piece.</td></tr>
+<tr><td><code>P2pReassembler</code></td><td>Per-peer Channel 1 fragment reassembler supporting up to 16 simultaneous P2P peers cleanly.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/meshing.zig</code></strong></p>
@@ -10108,7 +10833,76 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
 <tr><td><code>boxVisualForBlock</code></td><td>Resolve the albedo tint RGB and texture-array layer for drawing <code>block_type</code> as a 3D box.</td></tr>
 <tr><td><code>findGroundSurfaceZ</code></td><td>Find the top solid walkable surface Z near <code>(world_x, world_y, hint_z)</code>, skipping tree leaf canopies so wildlife, dropped items, and spawn props land on actual ground instead of treetops.</td></tr>
 <tr><td><code>findItemIdForBlock</code></td><td>Map a broken world <code>block_type</code> to the collectible item ID it drops (ores yield coal or metal ingots, grass drops dirt, smooth stone drops cobblestone, and everything else matches its placeable item spec).</td></tr>
-<tr><td><code>WorldFxState</code></td><td>Explicit, zero-global owner of all client-side animated visuals: roaming meadow wildlife, spinning collectible drops, block-break particle bursts, and first-person held-item motion.</td></tr>
+<tr><td><code>max_remote_hikers</code></td><td>Maximum concurrent remote co-op hikers rendered in 16-player star P2P sessions.</td></tr>
+<tr><td><code>RemoteHikerAvatar</code></td><td>Live smoothed state for one remote co-op hiker synced over Channel 0 P2P snapshots.</td></tr>
+<tr><td><code>trailJacketColor</code></td><td>Deterministic 16-color backcountry shell-jacket palette so each co-op hiker is immediately recognizable around a campfire or across an alpine ridge with zero extra UI clutter.</td></tr>
+<tr><td><code>WorldFxState</code></td><td>Explicit, zero-global owner of all client-side animated visuals: roaming meadow wildlife, 16 remote co-op hiker avatars, spinning collectible drops, block-break particle bursts, and first-person held-item motion.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/backcountry.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>FreeformDropPose</code></td><td>Safe freeform drop pose computed ahead of the player eye for firewood, food, and stones.</td></tr>
+<tr><td><code>InteractPrompt</code></td><td>Contextual crosshair prompt and whether pressing <code>[E]</code> performs a backcountry interaction.</td></tr>
+<tr><td><code>max_live_firewood</code></td><td>Fixed upper bounds keeping CPU and physics simulation rock-steady at 60 FPS on WebGPU &amp; Vulkan.</td></tr>
+<tr><td><code>max_dormant_firewood</code></td><td>—</td></tr>
+<tr><td><code>max_fire_elements</code></td><td>—</td></tr>
+<tr><td><code>max_cooking_bodies</code></td><td>—</td></tr>
+<tr><td><code>max_clustered_fire_lights</code></td><td>—</td></tr>
+<tr><td><code>max_trail_flags</code></td><td>—</td></tr>
+<tr><td><code>max_stone_cairns</code></td><td>—</td></tr>
+<tr><td><code>max_traps</code></td><td>—</td></tr>
+<tr><td><code>max_bc_particles</code></td><td>—</td></tr>
+<tr><td><code>backcountry_bin_magic</code></td><td>Binary header constants for <code>backcountry.bin</code> stored inside <code>.cubyzsave</code> v1.</td></tr>
+<tr><td><code>backcountry_bin_version</code></td><td>—</td></tr>
+<tr><td><code>stasis_dehydrate_radius_m</code></td><td>Distance hysteresis (meters) for moving firewood in and out of <code>zimrphysics</code>.</td></tr>
+<tr><td><code>stasis_rehydrate_radius_m</code></td><td>—</td></tr>
+<tr><td><code>FirewoodSize</code></td><td>Three physical firewood tiers balancing quick kindling ignition against long-burning fuel logs.</td></tr>
+<tr><td><code>FirewoodRecord</code></td><td>One persistent piece of firewood in the wilderness, either live in <code>zimrphysics</code> or dehydrated.</td></tr>
+<tr><td><code>FireElement</code></td><td>One cellular combustion point anchored in its host <code>FirewoodRecord</code>'s body-local space.</td></tr>
+<tr><td><code>ClusteredFireLight</code></td><td>Output of <code>clusterFireLights</code>, ready to upload directly into the 8-light dynamic firelight UBO.</td></tr>
+<tr><td><code>CookingFoodKind</code></td><td>Wild game meat or fish cooking physically beside a campfire.</td></tr>
+<tr><td><code>CookingStage</code></td><td>Visual and nutritional progression of physical radiant cooking (no UI bars).</td></tr>
+<tr><td><code>CookingRecord</code></td><td>One physical piece of food dropped near flames to cook via radiant heat.</td></tr>
+<tr><td><code>FlagColor</code></td><td>Four distinct color bands for blazing trails, trap spurs, creek runs, and base camps.</td></tr>
+<tr><td><code>TrailFlag</code></td><td>One cloth trail flag tied around a tree trunk side face (<code>oak_log</code>, <code>spruce_log</code>, <code>birch_log</code>).</td></tr>
+<tr><td><code>StoneCairn</code></td><td>One stacked alpine stone cairn (1..5 tapered stones) marking treeless ridges and mountain passes.</td></tr>
+<tr><td><code>CompassNeedleState</code></td><td>Spring-damped magnetic needle tracking world North (<code>+Y</code>) relative to camera yaw.</td></tr>
+<tr><td><code>BackcountryClock</code></td><td>Evaluated asymmetric 20-minute day/night cycle (<code>15 min</code> day + <code>5 min</code> night on 24,000 ticks).</td></tr>
+<tr><td><code>evaluateBackcountryClock</code></td><td>Map monotonic <code>world_time_ticks</code> (at 20 TPS -&gt; <code>24,000</code> ticks = exact <code>20.0</code> real minutes) into our asymmetric 15-minute day / 5-minute night cycle while keeping <code>/time set &lt;ticks&gt;</code> intact.</td></tr>
+<tr><td><code>SurvivalCue</code></td><td>Quiet diegetic status cues replacing HUD progress bars (D5).</td></tr>
+<tr><td><code>DeathCause</code></td><td>Cause shown on the quiet death summary overlay before waking at the last camp.</td></tr>
+<tr><td><code>PlayerVitals</code></td><td>Two invisible survival meters (Hunger + 2-minute Night Cold) with zero HUD progress bars.</td></tr>
+<tr><td><code>TrapKind</code></td><td>Passive trapping kinds (zero hunting/fishing - pure backcountry passive trapcraft).</td></tr>
+<tr><td><code>TrapState</code></td><td>—</td></tr>
+<tr><td><code>TrapEntry</code></td><td>Persistent passive trap evaluated lazily from world clock timestamps regardless of chunk residency.</td></tr>
+<tr><td><code>EcoCellState</code></td><td><code>64x64 m</code> valley wildlife yield state encouraging natural ~2-day nomadic camp migrations.</td></tr>
+<tr><td><code>WeatherKind</code></td><td>Four natural alpine backcountry weather regimes cycling smoothly without abrupt cuts.</td></tr>
+<tr><td><code>WeatherState</code></td><td>—</td></tr>
+<tr><td><code>worldTimeSec</code></td><td>Convert world tick count (<code>20 TPS</code>, <code>24000</code> ticks = 20 real minutes) into world seconds.</td></tr>
+<tr><td><code>BackcountryParticleKind</code></td><td>Lightweight particle pool for HDR sparks, steam, towering smoke, cold breath, rain, and snow.</td></tr>
+<tr><td><code>BackcountryParticle</code></td><td>—</td></tr>
+<tr><td><code>MatchIgniteResult</code></td><td>Result of attempting to strike a match on a raycasted firewood body.</td></tr>
+<tr><td><code>InteractOutcome</code></td><td>Result of pressing <code>E</code> to interact with a backcountry object in front of the crosshair.</td></tr>
+<tr><td><code>isFlagHostBlock</code></td><td>Check whether <code>block_type</code> is one of the natural tree trunks (or fence post) that can hold flags.</td></tr>
+<tr><td><code>computeOverheadShelter</code></td><td>Check 10 voxels straight up (<code>+Z</code>) from <code>world_pos</code> to detect rocky cliff overhangs or spruce canopies that shield campfires (and hikers!) from rain and Alpine wind.</td></tr>
+<tr><td><code>hasFireLineOfSight</code></td><td>Cheap 4-step voxel line-of-sight ray from campfire element to player chest so a fire tucked behind a solid stone cliff does not warm you through rock.</td></tr>
+<tr><td><code>BackcountryState</code></td><td>Root zero-global state for *Outfirst Trails* survival, physics fire, cooking, trailcraft, and compass navigation.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/wilderness_audio.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>sample_rate</code></td><td>Sample rate for procedural wilderness buffers (<code>24 kHz</code> keeps RAM under ~1.8 MiB while preserving crisp fire crackles, cricket trills, and birdsong harmonics up to 12 kHz).</td></tr>
+<tr><td><code>loop_duration_sec</code></td><td>—</td></tr>
+<tr><td><code>loop_frames</code></td><td>—</td></tr>
+<tr><td><code>loop_xfade_frames</code></td><td>—</td></tr>
+<tr><td><code>LoopKind</code></td><td>Six seamless ambient soundscape layers mixed continuously from world &amp; weather telemetry.</td></tr>
+<tr><td><code>SfxKind</code></td><td>Fifteen physical wilderness one-shot effects (firecraft, cooking, wayfinding, trapping, steps).</td></tr>
+<tr><td><code>AmbientMixTargets</code></td><td>Continuous world-derived targets fed each frame into <code>WildernessSoundscape.stepAmbient</code>.</td></tr>
+<tr><td><code>generateLoopPcm</code></td><td>Synthesize one seamless <code>loop_frames</code> (3.0 s @ 24 kHz) ambient PCM buffer for <code>kind</code>.</td></tr>
+<tr><td><code>generateSfxPcm</code></td><td>Synthesize one crisp procedural one-shot SFX buffer (<code>out_samples.len == kind.frameCount()</code>).</td></tr>
+<tr><td><code>WildernessSoundscape</code></td><td>Live procedural wilderness soundscape owned by <code>ClientApp.AppState</code> (<code>cubyz.zig</code>).</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/game_ui.zig</code></strong></p>

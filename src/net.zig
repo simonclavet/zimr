@@ -316,6 +316,8 @@ pub const ChannelRef = net_core.ChannelRef;
 pub const Message = net_core.Message;
 pub const PeerState = net_core.PeerState;
 pub const ConnState = net_core.ConnState;
+pub const Topology = net_core.Topology;
+pub const SessionConfig = net_core.SessionConfig;
 
 /// Write a human-shareable room name like "brave-otter-42" into `out` (needs
 /// ~24 bytes) and return the slice. Deterministic in `seed`; pass a timestamp

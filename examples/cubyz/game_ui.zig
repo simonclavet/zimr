@@ -139,6 +139,10 @@ pub const UiAction = union(enum) {
     run_local_net_handshake: void,
     connect_remote_server: void,
     disconnect_remote_server: void,
+    host_p2p_world: void,
+    join_p2p_world: void,
+    stop_p2p_world: void,
+    copy_p2p_code: void,
     throw_crate: void,
     drop_compound: void,
     trigger_explosion: void,
@@ -186,6 +190,11 @@ pub const LiveWorldView = struct {
     remote_connected: bool = false,
     remote_connecting: bool = false,
     remote_status: []const u8 = "Offline",
+    p2p_active: bool = false,
+    p2p_is_host: bool = false,
+    p2p_code: []const u8 = "",
+    p2p_player_count: usize = 1,
+    p2p_status: []const u8 = "Solo",
     audio_active: bool = false,
     phys_telemetry: physics.PhysicsDebugTelemetry = .{},
     targeted_entity_kind: ?physics.DynamicBodyKind = null,
@@ -498,7 +507,11 @@ pub const UiState = struct {
     new_world_seed_len: usize = 0,
     new_world_gamemode: world_sim.Gamemode = .survival,
 
-    // Multiplayer + Account identity.
+    // Multiplayer + Account identity (16-player P2P Join-by-Code + dedicated WebSocket).
+    p2p_signal_url_buf: [128]u8 = @splat(0),
+    p2p_signal_url_len: usize = 0,
+    p2p_join_code_buf: [48]u8 = @splat(0),
+    p2p_join_code_len: usize = 0,
     server_addr_buf: [96]u8 = @splat(0),
     server_addr_len: usize = 0,
     player_name_buf: [32]u8 = @splat(0),
@@ -533,6 +546,8 @@ pub const UiState = struct {
     chat_input_len: usize = 0,
     chat_lines: [12]ChatLine = @splat(.{}),
     chat_count: usize = 0,
+    pending_p2p_chat_buf: [192]u8 = @splat(0),
+    pending_p2p_chat_len: usize = 0,
 
     // Sign editor text (4 lines).
     sign_lines: [4][40]u8 = @splat(@splat(0)),
@@ -626,12 +641,17 @@ pub const UiState = struct {
 
         copyIntoBuf(&state.new_world_name_buf, &state.new_world_name_len, "New Frontier");
         copyIntoBuf(&state.new_world_seed_buf, &state.new_world_seed_len, "20261221");
+        var origin_buf: [128]u8 = undefined;
+        const origin_url: []const u8 = z.net.ws.originUrl(&origin_buf);
+        const default_signal: []const u8 = if (origin_url.len > 0) origin_url else "ws://127.0.0.1:7777";
+        copyIntoBuf(&state.p2p_signal_url_buf, &state.p2p_signal_url_len, default_signal);
         copyIntoBuf(&state.server_addr_buf, &state.server_addr_len, "ws://127.0.0.1:47649");
         copyIntoBuf(&state.player_name_buf, &state.player_name_len, "Explorer");
         copyIntoBuf(&state.account_phrase_buf, &state.account_phrase_len, "zimr-pure-zig-voxel-key");
         state.refreshAccountFingerprint();
         state.pushChat(
-            "#78d48c[Cubyz]## Welcome! Press #ffcf5cE## Inv, #ffcf5cT## Chat, #ffcf5cF3## Debug.",
+            "#78d48c[Outfirst Trails]## Press #ffcf5cI## Pack, #ffcf5cE## Pick up, " ++
+                "#ffcf5cT## Chat, #ffcf5cEsc## Host Co-op.",
         );
         return state;
     }
@@ -1053,7 +1073,7 @@ fn drawTitleScreen(
         if (ui.button("Quick Launch Trailhead", .{ .size = .{ button_width, 40 } })) {
             action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
         }
-        if (ui.button("Multiplayer & Account", .{ .size = .{ button_width, 40 } })) {
+        if (ui.button("Co-op P2P / Join by Code", .{ .size = .{ button_width, 40 } })) {
             state.screen = .multiplayer;
         }
         if (ui.button("Settings", .{ .size = .{ button_width, 40 } })) {
@@ -1185,8 +1205,8 @@ fn drawWorldsScreen(
     return action;
 }
 
-/// Render the Multiplayer & Account screen (WebSocket server URL, player name, key passphrase,
-/// connect/disconnect controls, and local encrypted handshake self-test). Called by `renderUiFrame`.
+/// Render the Co-op P2P Join-by-Code & Dedicated Multiplayer screen (16-player star P2P hosting
+/// and direct code join on Native + WebGPU, plus encrypted binary WebSocket server cross-play).
 fn drawMultiplayerScreen(
     ui: Ui,
     state: *UiState,
@@ -1195,19 +1215,53 @@ fn drawMultiplayerScreen(
     screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_width: f32 = @min(600.0, screen_width - 40.0);
-    const panel_height: f32 = @min(440.0, screen_height - 40.0);
+    const panel_width: f32 = @min(640.0, screen_width - 40.0);
+    const panel_height: f32 = @min(560.0, screen_height - 32.0);
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
-    if (ui.window("Multiplayer & Account", .{
+    if (ui.window("Co-op P2P & Multiplayer", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
     })) |window| {
         defer window.close();
-        ui.richText("#78e09a**Encrypted Binary WebSocket Cross-Play**## (X25519 + ChaCha20-Poly1305 + MLDSA44)");
+        ui.richText("#ffd264**16-Player Peer-to-Peer Co-op** ##(Native + WebGPU, No Accounts)");
+        _ = ui.inputText("Hiker Name", &state.player_name_buf, &state.player_name_len, .{});
+        _ = ui.inputText("Join Code", &state.p2p_join_code_buf, &state.p2p_join_code_len, .{});
+        _ = ui.inputText("Relay URL", &state.p2p_signal_url_buf, &state.p2p_signal_url_len, .{});
+
+        var p2p_line_buf: [160]u8 = undefined;
+        const p2p_line: []const u8 = if (view.p2p_active)
+            (bufPrint(&p2p_line_buf, "#78e09aCo-op ({s}):## #ffd264{s}## ({d}/16) -- {s}", .{
+                if (view.p2p_is_host) "Host" else "Guest",
+                view.p2p_code,
+                view.p2p_player_count,
+                view.p2p_status,
+            }) catch "Co-op active")
+        else
+            (bufPrint(&p2p_line_buf, "#9fb2c8Co-op Status: #7cd6ff{s}##", .{view.p2p_status}) catch "Solo");
+        ui.richText(p2p_line);
+
+        if (ui.button("Join by Code", .{ .size = .{ 148, 36 } })) {
+            action = .join_p2p_world;
+        }
+        ui.sameLine(.{});
+        if (ui.button("Host Selected World", .{ .size = .{ 176, 36 } })) {
+            action = .host_p2p_world;
+        }
+        if (view.p2p_active) {
+            ui.sameLine(.{});
+            if (ui.button("Copy Code", .{ .size = .{ 108, 36 } })) {
+                action = .copy_p2p_code;
+            }
+            ui.sameLine(.{});
+            if (ui.button("Leave Co-op", .{ .size = .{ 118, 36 } })) {
+                action = .stop_p2p_world;
+            }
+        }
+
         ui.separator();
+        ui.richText("#78e09a**Dedicated Encrypted WebSocket Server**## (X25519 + ChaCha20-Poly1305 + MLDSA44)");
 
         _ = ui.inputText("Server URL", &state.server_addr_buf, &state.server_addr_len, .{});
-        _ = ui.inputText("Player Name", &state.player_name_buf, &state.player_name_len, .{});
         if (ui.inputText("Account Phrase", &state.account_phrase_buf, &state.account_phrase_len, .{})) {
             state.refreshAccountFingerprint();
         }
@@ -1228,22 +1282,21 @@ fn drawMultiplayerScreen(
         ) catch "Offline";
         ui.richText(conn_line);
 
-        ui.separator();
         if (view.remote_connected or view.remote_connecting) {
-            if (ui.button("Disconnect Server", .{ .size = .{ 200, 38 } })) {
+            if (ui.button("Disconnect Server", .{ .size = .{ 190, 34 } })) {
                 action = .disconnect_remote_server;
             }
         } else {
-            if (ui.button("Connect via WebSocket", .{ .size = .{ 210, 38 } })) {
+            if (ui.button("Connect via WebSocket", .{ .size = .{ 200, 34 } })) {
                 action = .connect_remote_server;
             }
         }
         ui.sameLine(.{});
-        if (ui.button("Test Local Handshake", .{ .size = .{ 200, 38 } })) {
+        if (ui.button("Test Local Handshake", .{ .size = .{ 190, 34 } })) {
             action = .run_local_net_handshake;
         }
         ui.sameLine(.{});
-        if (ui.button("Back", .{ .size = .{ 96, 38 } })) {
+        if (ui.button("Back", .{ .size = .{ 96, 34 } })) {
             state.screen = .title;
         }
 
@@ -1449,6 +1502,7 @@ fn submitChatLine(state: *UiState, view: LiveWorldView) void {
         const formatted: []const u8 = bufPrint(&line_buf, "#ffd264<{s}>## {s}", .{ player_name, raw_input }) catch
             raw_input;
         state.pushChat(formatted);
+        copyIntoBuf(&state.pending_p2p_chat_buf, &state.pending_p2p_chat_len, formatted);
     }
     state.chat_input_len = 0;
     state.chat_open = false;
@@ -1548,7 +1602,15 @@ fn drawInGameHud(
             ) catch "Ready";
             ui.richText(pos_line);
         }
-        if (state.screen == .in_game and !view.pointer_locked and !state.chat_open) {
+        if (view.p2p_active) {
+            var p2p_hud_buf: [144]u8 = undefined;
+            const p2p_hud: []const u8 = bufPrint(&p2p_hud_buf, "{s}: #ffd264{s}## ({d}/16)", .{
+                if (view.p2p_is_host) "#78e09aHosting##" else "#7cd6ffCo-op##",
+                view.p2p_code,
+                view.p2p_player_count,
+            }) catch "Co-op active";
+            ui.richText(p2p_hud);
+        } else if (state.screen == .in_game and !view.pointer_locked and !state.chat_open) {
             ui.richText("#b8cbe0Click viewport to lock mouse | WASD + LMB/RMB + E##");
         }
     }
@@ -1812,8 +1874,8 @@ fn drawPauseModal(
     screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_width: f32 = 360.0;
-    const panel_height: f32 = 324.0;
+    const panel_width: f32 = 384.0;
+    const panel_height: f32 = if (view.p2p_active) 412.0 else 376.0;
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("Paused", .{
@@ -1823,6 +1885,28 @@ fn drawPauseModal(
         const button_width: f32 = panel_width - 28.0;
         if (ui.button("Resume Game", .{ .size = .{ button_width, 38 } })) {
             state.screen = .in_game;
+        }
+        if (view.p2p_active) {
+            var host_buf: [144]u8 = undefined;
+            const host_line: []const u8 = bufPrint(&host_buf, "{s}: #ffd264{s}## ({d}/16)", .{
+                if (view.p2p_is_host) "#78e09aHosting##" else "#7cd6ffCo-op##",
+                view.p2p_code,
+                view.p2p_player_count,
+            }) catch "Co-op active";
+            ui.richText(host_line);
+            const half_w: f32 = (button_width - 8.0) * 0.5;
+            if (ui.button("Copy Join Code", .{ .size = .{ half_w, 34 } })) {
+                action = .copy_p2p_code;
+            }
+            ui.sameLine(.{});
+            const stop_lbl: []const u8 = if (view.p2p_is_host) "Stop Hosting" else "Leave Co-op";
+            if (ui.button(stop_lbl, .{ .size = .{ half_w, 34 } })) {
+                action = .stop_p2p_world;
+            }
+        } else {
+            if (ui.button("Host World (16p P2P Join Code)", .{ .size = .{ button_width, 36 } })) {
+                action = .host_p2p_world;
+            }
         }
         if (ui.button("Save World (OPFS / .region)", .{ .size = .{ button_width, 36 } })) {
             action = .save_world;

@@ -46,11 +46,25 @@ const indexOf = std.mem.indexOf;
 const readInt = std.mem.readInt;
 const writeInt = std.mem.writeInt;
 
-/// Friends-only scale. One connection per peer; this caps the mesh size.
-pub const max_peers: usize = 8;
+/// Friends-only scale. Supports up to 16 players per room (full mesh or host-star topology).
+pub const max_peers: usize = 16;
+
+/// Peer connection topology for `Net(WsT, RtcT).Session`.
+///   - `.mesh`: every peer connects directly to every other peer (O(N^2) links, automatic host migration).
+///   - `.star`: host connects to up to `max_peers - 1` guests (O(N) links); guests connect ONLY to the
+///     room host and never migrate host if the host disconnects.
+pub const Topology = enum(u8) {
+    mesh = 0,
+    star = 1,
+};
+
+/// Configuration passed to `Session.initWithConfig` (defaults to `.mesh` for backward compatibility).
+pub const SessionConfig = struct {
+    topology: Topology = .mesh,
+};
 
 const sdp_cap: usize = 16384; // SDP offers/answers run a few KB; ICE candidates are tiny
-const cq_cap: usize = max_peers * 2 + 8; // control events queued between poll() calls
+const cq_cap: usize = max_peers * 2 + 16; // control events queued between poll() calls
 const reconnect_cooldown: u32 = 30; // poll-calls between reconnect attempts (~0.5s @ 60fps)
 
 pub const ChannelRef = struct { peer: u32, channel: u8 };
@@ -434,8 +448,9 @@ pub const native_websocket = struct {
     /// The most sockets open at once.
     const socket_capacity: usize = 8;
     /// The most messages waiting in either of a socket's queues - sent, or received - beyond which more are dropped
-    /// until the other side catches up.
-    const queued_message_capacity: usize = 256;
+    /// until the other side catches up. Sized to 1024 so a 16-player native star host relaying coalesced snapshots
+    /// and paced chunks never drops frames under burst traffic.
+    const queued_message_capacity: usize = 1024;
     /// The longest message read, whole or gathered from its parts.
     const largest_message: usize = 1 << 20;
     /// The longest address accepted.
@@ -1202,8 +1217,14 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
             want_connected: bool, // true from connect() until disconnect()
             reconnect_wait: u32, // poll-calls left before the next reconnect attempt
             host_id: u32, // lowest active id (incl us) = the room host; 0 = unknown
+            topology: Topology, // .mesh (default) or .star (host-only links, no host migration)
 
             pub fn init() Session {
+                return initWithConfig(.{});
+            }
+
+            /// Initialize a session with explicit topology settings (`.mesh` or `.star`).
+            pub fn initWithConfig(config: SessionConfig) Session {
                 return .{
                     .sock = 0,
                     .joined = false,
@@ -1221,7 +1242,13 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     .want_connected = false,
                     .reconnect_wait = 0,
                     .host_id = 0,
+                    .topology = config.topology,
                 };
+            }
+
+            /// Change the session topology before calling `connect`.
+            pub fn setTopology(self: *Session, topology: Topology) void {
+                self.topology = topology;
             }
 
             /// Connect to the signaling server and join `room`. Tears down any
@@ -1240,6 +1267,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.sock = ws.open(self.url_buf[0..self.url_len]);
                 self.joined = false;
                 self.my_id = 0;
+                self.host_id = 0;
             }
 
             /// Close every connection and the signaling socket, and stop trying to
@@ -1258,6 +1286,8 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     self.sock = 0;
                 }
                 self.joined = false;
+                self.my_id = 0;
+                self.host_id = 0;
                 self.control = ControlQueue.init();
             }
 
@@ -1283,12 +1313,25 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 }
                 self.joined = false;
                 self.my_id = 0;
+                self.host_id = 0;
                 self.reconnect_wait = reconnect_cooldown;
             }
 
             /// Our peer id, or 0 before the server has assigned one.
             pub fn myId(self: *const Session) u32 {
                 return self.my_id;
+            }
+
+            /// Number of currently active remote peer connections held by this session.
+            pub fn activePeerCount(self: *const Session) usize {
+                var active: usize = 0;
+                var i: usize = 0;
+                while (i < self.peer_count) : (i += 1) {
+                    if (self.peers[i].active) {
+                        active += 1;
+                    }
+                }
+                return active;
             }
 
             /// True once we're connected and the server has given us an id.
@@ -1493,7 +1536,11 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
             // The host is the lowest-id peer in the room, counting us. Recompute
             // it and, if it changed, queue a host_changed event. Everyone runs the
             // same rule over the same membership, so they agree without any vote.
+            // In `.star` topology, `host_id` is pinned once on WELCOME (no host migration).
             fn recomputeHost(self: *Session) void {
+                if (self.topology == .star) {
+                    return;
+                }
                 var lowest: u32 = 0;
                 if (self.my_id != 0) {
                     lowest = self.my_id;
@@ -1602,19 +1649,55 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     self.my_id = parseInt(u32, first.tok, 10) catch 0;
                     self.control.push(.{ .kind = .joined_as, .peer = self.my_id, .channel = 0 });
                     rest = first.rest;
+                    var existing_ids: [max_peers]u32 = @splat(0);
+                    var existing_count: usize = 0;
                     while (rest.len > 0) {
                         const s: Split = splitFirst(rest);
                         const id: u32 = parseInt(u32, s.tok, 10) catch 0;
-                        if (id != 0) {
-                            _ = self.addPeer(id, self.my_id < id);
+                        if (id != 0 and existing_count < existing_ids.len) {
+                            existing_ids[existing_count] = id;
+                            existing_count += 1;
                         }
                         rest = s.rest;
                     }
+                    if (self.topology == .star) {
+                        var lowest: u32 = self.my_id;
+                        var k: usize = 0;
+                        while (k < existing_count) : (k += 1) {
+                            if (lowest == 0 or existing_ids[k] < lowest) {
+                                lowest = existing_ids[k];
+                            }
+                        }
+                        if (lowest != 0 and lowest != self.host_id) {
+                            self.host_id = lowest;
+                            self.control.push(.{ .kind = .host_changed, .peer = lowest, .channel = 0 });
+                        }
+                        if (self.my_id != 0 and self.my_id == self.host_id) {
+                            k = 0;
+                            while (k < existing_count) : (k += 1) {
+                                _ = self.addPeer(existing_ids[k], true);
+                            }
+                        } else if (self.host_id != 0) {
+                            _ = self.addPeer(self.host_id, false);
+                        }
+                    } else {
+                        var k: usize = 0;
+                        while (k < existing_count) : (k += 1) {
+                            const id: u32 = existing_ids[k];
+                            _ = self.addPeer(id, self.my_id < id);
+                        }
+                    }
                 } else if (startsWith(u8, msg, "JOINED ")) {
-                    // A newcomer (higher id) - we offer to them.
+                    // A newcomer (higher id) - in mesh everyone offers; in star only the host connects.
                     const id: u32 = parseInt(u32, splitFirst(msg[7..]).tok, 10) catch 0;
                     if (id != 0) {
-                        _ = self.addPeer(id, self.my_id < id);
+                        if (self.topology == .star) {
+                            if (self.my_id != 0 and self.my_id == self.host_id) {
+                                _ = self.addPeer(id, true);
+                            }
+                        } else {
+                            _ = self.addPeer(id, self.my_id < id);
+                        }
                     }
                 } else if (startsWith(u8, msg, "LEFT ")) {
                     const id: u32 = parseInt(u32, splitFirst(msg[5..]).tok, 10) catch 0;
@@ -1623,6 +1706,9 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     // FROM <from> <kind> <data> - the peer's half of the handshake.
                     const a: Split = splitFirst(msg[5..]); // from id
                     const from: u32 = parseInt(u32, a.tok, 10) catch 0;
+                    if (self.topology == .star and !self.isHost() and from != self.host_id) {
+                        return;
+                    }
                     const b: Split = splitFirst(a.rest); // kind
                     const kind: []const u8 = b.tok;
                     const data: []const u8 = b.rest;

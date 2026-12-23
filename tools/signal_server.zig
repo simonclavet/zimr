@@ -109,10 +109,10 @@ const max_message_bytes: usize = 16 * 1024;
 // slack costs nothing and keeps us clear of edge cases.)
 const read_buffer_bytes: usize = max_message_bytes + 4096;
 
-// The most peers we let into one room. This matches the mesh cap on the client
-// (net_core's max_peers): if we let a 9th peer in, the others' full-mesh caps
-// would reject it and the room would desync, so we turn it away with FULL.
-const room_cap: usize = 8;
+// The most peers we let into one room. This matches the cap on the client
+// (net_core's max_peers = 16): if we let a 17th peer in, the room cap would
+// reject it and the room would desync, so we turn it away with FULL.
+const room_cap: usize = 16;
 
 // ----------------------------------------------------------------------------
 // Peer - one connected client.
