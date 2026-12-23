@@ -607,9 +607,10 @@ maps come next, Geno's character once his pages feel slow.
   EXIT: no asset twice in the tree, none read around the table; every page builds. The second is held by a check, not
   by a search (S6-d): the lint rule `embed-by-path`, in tools/zimrlint.zig, fails an `@embedFile` of a data file's path,
   but for exceptions named where they are: there is one, goban's index (S6-c). MET Dec 23. The rule does not see a
-  file opened by its path when a program runs; searched for by hand that day, two are left on purpose: the
-  raytracer's dragon (6 MB, fetched or read only when it is asked for: D6's later), and one module of Tint's corpus
-  in a test of src/spv2wgsl.zig, whose name has capitals, which the table refuses (3.3).
+  file opened by its path when a program runs; searched for by hand that day, one is left on purpose: the
+  raytracer's dragon (6 MB, fetched or read only when it is asked for: D6's later). The other, one module of Tint's
+  corpus, whose name has capitals, which the table refuses (3.3), now stands in its test as its words
+  (src/spv2wgsl.zig).
 * **S7 LATER**, each only on a measured need: the UI font's atlas (19 ms, on nearly every page), a run-time folder for
   the served launcher (J), Geno's model fixture as a kind (robot_geno holds it byte-equal like the clips), the motion
   matching plan's starter set (its D3) as ordinary `take` rows.
