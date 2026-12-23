@@ -381,17 +381,20 @@ THE WHOLE
   off, in the middle of the round (`GoingOn`, `Stream.answerStrayed`). It looked like the same thing, gentler. The
   evening's test from nothing said no. Two runs from its policy of round 1,440, this alone between them:
 
-    told the input alone                round 1,440     answered on the spot,    held to the round's end,
-                                                        625 rounds more          360 rounds more
-    the course, a fall every            3.2 s           3.6 s                    20.8 s
-      the speed asked, the way asked    147 %, 5 deg    159 %, 6                 85 %, 23
-    a gentle stick, a fall every        2.2 s           2.5 s, at 153 %          61.5 s, at 113 %
-    shoved at 3 m/s as he runs, up      0 of 32         0                        24
-    told to dance 20 s, up              0 of 32         9                        28
-    up from a limp fall in 20 s         15 of 32        12                       30
-    behind motion matching, gentle
-      in the tracking regime            5.7 s           4.0 s                    11.9 s
-      from noise (4.11)                 -               -                        43.0 s, at 101 %
+    told the input alone                round 1,440     answered on the     held to the round's end
+                                                        spot, + 625         + 360                + 720
+    the course, a fall every            3.2 s           3.6 s               20.8 s               38.6 s
+      the speed asked, the way asked    147 %, 5 deg    159 %, 6            84 %, 23             79 %, 12
+    a gentle stick, a fall every        2.2 s           2.5 s, at 153 %     61.5 s, at 113 %     2 of 32 in a minute,
+                                                                                                 at 104 %
+    shoved at 3 m/s as he runs, up      0 of 32         0                   24                   31
+    told to dance 20 s, up              0 of 32         9                   28                   30
+    up from a limp fall in 20 s         15 of 32        12                  30                   26
+    behind motion matching
+      gentle, in the tracking regime    5.7 s           4.0 s               11.9 s               21.3 s
+      gentle, from noise (4.11)         -               -                   43.0 s, at 101 %     1 of 32 in a minute
+      wild, from noise                  -               -                   12.0 s               38.3 s
+      the course, from noise            -               -                   20.3 s               53.5 s
 
   WHY: an episode that ends for straying is paid as if he had gone on tracking (`deviation_terminates` is off), and the
   next begins at no distance at all: being half a metre off, every second or so, cost him nothing, and he ran at one
@@ -486,6 +489,28 @@ THE WHOLE
   A SHARE OF THE REHEARSALS MAY FOLLOW (`Rehearsal.following_share`): given every site, in one step, exactly as the lab
   plays him. Whether it closes the gap between 52 s and 212 s, and what it costs him alone, is compared from 19:15 on:
   tonight's recipe beside the same with a tenth of the characters following, 720 rounds each from one policy.
+  COMPARED (20:16), AND LEFT OUT. A fall every, from one policy, 32 characters:
+
+    after 720 rounds more                        nobody rehearses to follow     a tenth of the characters
+    behind motion matching, from noise
+      a gentle stick, a wild one, the course     1,880 s, 38 s, 54 s            256 s, 27 s, 46 s
+    alone: a gentle stick, the course            922 s, 39 s                    458 s, 65 s
+
+  It does not help what it was made for, and most of the gap it was to close has closed by itself.
+
+4.12 LYING AND ASKED TO GO, HE IS SHOWN HIS WAY UP AT ONCE (Dec 22, 20:15). What 4.10's policy still did badly: of 8
+  characters watched through the course, 3 sat still for 14 s and more once asked to go (head at 50 cm, limbs at 5 to
+  10 cm/s) and a fourth took 12 s; and in training getting up is where he is lost most, 11.5 times a minute against
+  1.9 while he travels, no better with the rounds.
+  MEASURED: what motion matching answers to the trainer's own limp falls, 48 bodies lying with their hips at 6 to
+  18 cm, asked to go. 16 were put on a frame of a way DOWN, there for the body that still falls: 12 of these were shown
+  to lie on for 45 to 61 frames before they rose, and 4 did not rise within the round's 66. Told the input alone he is
+  answered anew from his body every round: in those poses he was shown to lie there, round after round.
+  NOW only a body whose chest comes down faster than 0.5 m/s may go down first (`Settings.falling_speed`, d5a323fb).
+  WHETHER THIS IS WHY HE SITS is what a third run from the same policy says, this alone changed (section 5, 20:26). Set
+  before it: of those who lay down in the judged course and were asked to go, 6 of 24 were up in 4 s alone and 13 of 21
+  behind motion matching from noise, at round 720 without the repair. Twice as many alone, and nothing else worse by
+  more than one judgement scatters, and the night takes it; if not, the night's trainer stays the one that was measured.
 
 ## 5. The day
 
@@ -558,7 +583,8 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
     17:46   nobody goes on before 48 minutes, the pushes lighter, Bob's knee repair in: the trainer built
     17:55   THE TRIAL, brought forward: the night's own trainer and recipe from nothing. Round 1,440 as good as the day
             test's; round 2,160, at 19:07, no better alone than 1,440, where the afternoon's was: stopped at 19:10
-    19:11   HELD TO THE ROUND'S END, from the trial's policy of round 1,440: 4.10's second table, at 19:29
+    19:11   HELD TO THE ROUND'S END, from the trial's policy of round 1,440: 4.10's second table; stopped at 19:44
+    19:44   the same with a tenth of the characters rehearsing to follow: 4.11's end, at 20:16
     20:15   what is ready merged, tested, pushed, THE SITE PUBLISHED (Simon, 17:47: "Take the time to merge and push and
             publish when stabilised"); by 21:30 nothing else runs here
     22:00   the night's folder, and the evening as above
@@ -778,3 +804,16 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   learned, and never compared with it. Held to the round's end instead, 360 rounds do what the afternoon's did. The
   night is two runs now, the path measured. THE LESSON: a repair that "looks like the same thing, gentler" is another
   method, and is compared with the one that worked before anything is built on it.
+- Dec 22, 19:30 to 20:16: HELD, 720 ROUNDS: the best policy yet, alone and behind motion matching from noise (4.10).
+  WHAT HIS FALLS ARE, read in the judged minutes: at round 360 mostly dives - he speeds up to 3 or 4 m/s where 1.4 is
+  asked, his hands reach the floor, and he is up again within half a second; at round 720 none is left on the gentle
+  stick, 18 on the wild one. NOBODY REHEARSES TO FOLLOW (4.11's end). WHAT IS LEFT: standing up again after he has lain
+  down on purpose. Motion matching showed one lying body in three a way down first: repaired (4.12, d5a323fb), its test
+  catches both mutations; 371 tests passed (7 skipped).
+- Dec 22, 20:03 to 20:16: Charlie2 put the policy of round 720 on the page and saw him tip over behind motion matching
+  1.2 s after the start, standing. The page computes what the native lab does, to every printed digit; the fall is his,
+  with the default seed (2612). The judge hardly sees it: 15 % of the gentle stick's pieces are stands of 2 to 4 s, and
+  1 of 32 fell in the whole minute. So it is rare, or it is the lab's start, which is not the judge's (his characters
+  begin on motion matching's pose after it has settled for a second). Charlie2 counts it over many seeds. FOR TOMORROW,
+  with Bob motion matching: asked to stand, motion matching repeats the same 14 frames of a walk, the hips 13 mm up and
+  down 4 times a second.
