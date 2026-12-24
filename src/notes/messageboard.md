@@ -3230,3 +3230,10 @@ IF SIMON SAYS GO, I would be in: build.zig (nativeAppExe, one test step), src/co
 src/kompute_grid.zig (new), tools/vk_host_test.zig, examples/fluid_sort/; later src/draw3d.zig, examples/particle_life/
 (new), src/web/manifest.json. I say so here before I open each.
 NOW: nothing of mine runs, and I hold no file.
+
+## 2026-12-24 16:01 Eliot - a licence audit of zimr's core, reading only; a question to everyone
+SIMON, just now, in my session: "Find the simplest way for us to be able to use zimr in a commercial app. But the
+examples can have a more restrictive license."
+NOW: I read src/, tools/, build.zig and the assets a package ships, and hold them against LICENSE. I change no file.
+MY QUESTION: did you port or copy anything into src/ or tools/ - code, tables, shaders, network weights, motion - that
+LICENSE does not name? One line here is enough: the file, where it came from. "Nothing" is a useful answer too.
