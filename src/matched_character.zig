@@ -26,6 +26,7 @@ const testing_allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectEqualDeep = std.testing.expectEqualDeep;
 const Random = std.Random;
 
 const Vec = zm.Vec;
@@ -720,6 +721,10 @@ pub const Settings = struct {
 const held_speeds = [2]f32{ 0.1, 0.25 };
 const held_yaw_rates = [2]f32{ 0.2, 0.5 };
 
+/// A STAND THAT HAS LASTED is held whatever the takes do: from the first of these on, in seconds, and wholly from the
+/// second. Takes that know no stand play a slow step's quarter of a second for ever, and he glided on it (Dec 23).
+const lasting_seconds = [2]f32{ 1, 1.5 };
+
 /// How far from its place a foot may stand in a stand, in metres (`FeetSettings.unlock_distance`).
 const standing_unlock_distance: f32 = 0.06;
 
@@ -819,6 +824,8 @@ pub const MatchedCharacter = struct {
     body_is_down: bool = false,
     /// How long he has been asked to lie and has not yet begun to.
     approach_seconds: f32 = 0,
+    /// How long he has stood (`isToStand`): 0 while he does not.
+    stood_seconds: f32 = 0,
     /// His joints a step ago, and how long that step was: his posture's speeds.
     joints_before: [posture_joint_count]Vec = @splat(splat(0)),
     seconds_before: f32 = 0,
@@ -864,8 +871,18 @@ pub const MatchedCharacter = struct {
             .velocity = velocity,
             .aim_direction = input.facing(character.forward(motions)),
         };
-        character.controller.settings = character.controllerSettings(input, velocity);
+        character.stood_seconds = if (character.isToStand(velocity)) character.stood_seconds + seconds else 0;
+        character.controller.settings = character.controllerSettings(input);
         character.controller.step(&motions.database, heap, asked, seconds);
+    }
+
+    /// Whether he is to stand where he is, asked to go at `velocity`: at none, and come to a stop. A body he has just
+    /// been put on ends its own motion first.
+    fn isToStand(character: *const MatchedCharacter, velocity: Vec) bool {
+        const controller: *const Controller = &character.controller;
+        const is_asked_to_stand: bool = character.doing == .travelling and length3(velocity) == 0;
+        const has_stopped: bool = length3(controller.control_velocity) == 0 and controller.gapClosedShare() == 1;
+        return is_asked_to_stand and has_stopped;
     }
 
     /// THE CONTROLLER's SETTINGS FOR A STEP: `Settings.controller` - and A STAND IS HELD (`Settings.holds_stands`).
@@ -873,34 +890,32 @@ pub const MatchedCharacter = struct {
     /// Asked to stand, the search plays the stillest quarter of a second it knows again and again, and what the actor
     /// swayed in it adds up: his hips went a centimetre a second over feet that stayed where they were, and turned by
     /// up to three degrees (Dec 23), until no body could have stood so. So what the takes still move him, once they
-    /// hardly do, the steering takes back; and what they still turn him, unless he is asked to face somewhere - then
-    /// the search brings him there and keeps him there. And a foot that he stopped on out of its place steps there,
-    /// instead of staying up to `FeetSettings.unlock_distance` from it. A body he has just been put on ends its own
-    /// motion first.
+    /// hardly do or he has stood for a while, the steering takes back; and what they still turn him, unless he is asked
+    /// to face somewhere - then the search brings him there and keeps him there. And a foot that he stopped on out of
+    /// its place steps there, instead of staying up to `FeetSettings.unlock_distance` from it.
     fn controllerSettings(
         character: *const MatchedCharacter,
         input: CharacterInput,
-        velocity: Vec,
     ) motion_matching.ControllerSettings {
         const controller: *const Controller = &character.controller;
         var settings: motion_matching.ControllerSettings = character.settings.controller;
-        const is_asked_to_stand: bool = character.doing == .travelling and length3(velocity) == 0;
-        const has_stopped: bool = length3(controller.control_velocity) == 0 and controller.gapClosedShare() == 1;
-        const is_held: bool = character.settings.holds_stands and is_asked_to_stand and has_stopped;
+        const is_held: bool = character.settings.holds_stands and character.stood_seconds > 0;
         if (!is_held) {
             return settings;
         }
         settings.feet.unlock_distance = @min(settings.feet.unlock_distance, standing_unlock_distance);
         const steering: *motion_matching.SteeringSettings = &settings.steering;
         const own_velocity: Vec = controller.anchor_velocity - controller.steering_velocity;
-        const held_share: f32 = heldShare(length3(own_velocity), held_speeds);
-        steering.velocity_share = @max(steering.velocity_share, held_share);
+        const still_share: f32 = heldShare(length3(own_velocity), held_speeds);
+        const lasting_share: f32 = 1 - heldShare(character.stood_seconds, lasting_seconds);
+        steering.velocity_share = @max(steering.velocity_share, still_share, lasting_share);
         const asks_no_facing: bool = input.aim_direction == null;
         if (asks_no_facing) {
             // The facing asked is his own: he is there, whatever his hips do about it, and is not to be turned.
             const never: f32 = 1.0e6;
             steering.facing_seconds = never;
-            steering.turning_share = held_share * heldShare(@abs(controller.yaw_rate), held_yaw_rates);
+            const unturned_share: f32 = still_share * heldShare(@abs(controller.yaw_rate), held_yaw_rates);
+            steering.turning_share = @max(unturned_share, lasting_share);
         }
         return settings;
     }
@@ -1482,6 +1497,81 @@ test "matched_character: asked to stand he stands where he is, his hips over his
     try expect(stood[1].metres < 0.02);
     try expect(stood[1].turned_rad < radFromDeg(@as(f32, 3)));
     try expect(stood[0].metres > 2 * stood[1].metres);
+}
+
+test "matched_character: he comes to rest whatever he stops from, though his takes know no stand" {
+    // An actor who walks and one who runs: the stillest quarter of a second of theirs is a slow step's.
+    const gpa: Allocator = testing_allocator;
+    const files = [_]TakeFile{
+        .{ .take = .{ .name = "walk", .use = .travel }, .bytes = assets.walk_bvh.bytes() },
+        .{ .take = .{ .name = "run", .use = .travel }, .bytes = assets.run_bvh.bytes() },
+    };
+    var motions: Motions = try .init(gpa, &files, null);
+    defer motions.deinit();
+    var heap: SearchHeap = try motions.database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    const hips: usize = motions.database.takes.items[0].roles.hips;
+    var farthest: f32 = 0;
+    for ([_]f32{ 0.8, 1.2, 1.6, 2.4 }) |speed| {
+        for ([_]usize{ 2, 5 }) |walked_seconds| {
+            var character: MatchedCharacter = try .init(gpa, &motions, .{});
+            defer character.deinit(gpa);
+            for (0..walked_seconds * 60) |_| {
+                character.step(&motions, &heap, .{ .velocity = vec(0, 0, speed) }, .{}, step_seconds);
+            }
+            for (0..3 * 60) |_| {
+                character.step(&motions, &heap, .{}, .{}, step_seconds);
+            }
+            const stopped_at: Vec = character.controller.global_positions[hips];
+            for (0..10 * 60) |_| {
+                character.step(&motions, &heap, .{}, .{}, step_seconds);
+            }
+            const gone: f32 = length3(character.controller.global_positions[hips] - stopped_at);
+            farthest = @max(farthest, gone);
+            report.print("\n  {d} s at {d:.1} m/s: then {d:.3} m in ten seconds of standing\n", .{
+                walked_seconds, speed, gone,
+            });
+        }
+    }
+    try expect(farthest < 0.03);
+}
+
+test "matched_character: a stand is held where the takes hardly move him or it lasts, and nothing else is" {
+    const gpa: Allocator = testing_allocator;
+    var motions: Motions = try testMotions(gpa);
+    defer motions.deinit();
+    var character: MatchedCharacter = try .init(gpa, &motions, .{});
+    defer character.deinit(gpa);
+    const unheld: motion_matching.ControllerSettings = character.settings.controller;
+    const stand: CharacterInput = .{};
+    // He just came to a stop: all that the takes move him and turn him is taken back, and a foot 10 cm off steps.
+    character.stood_seconds = step_seconds;
+    const held: motion_matching.ControllerSettings = character.controllerSettings(stand);
+    try expectEqual(@as(f32, 1), held.steering.velocity_share);
+    try expectEqual(@as(f32, 1), held.steering.turning_share);
+    try expect(held.feet.unlock_distance < 0.1 and unheld.feet.unlock_distance > 0.1);
+    // A step in place takes him along at 0.3 m/s: it is left as it is - and held all the same once he has long stood.
+    character.controller.anchor_velocity = vec(0.3, 0, 0);
+    const stepping: motion_matching.ControllerSettings = character.controllerSettings(stand);
+    try expectEqual(@as(f32, 0), stepping.steering.velocity_share);
+    try expectEqual(@as(f32, 0), stepping.steering.turning_share);
+    character.stood_seconds = 2;
+    const lasting: motion_matching.ControllerSettings = character.controllerSettings(stand);
+    try expectEqual(@as(f32, 1), lasting.steering.velocity_share);
+    try expectEqual(@as(f32, 1), lasting.steering.turning_share);
+    // Asked to face somewhere, the search turns him.
+    const facing: CharacterInput = .{ .aim_direction = vec(1, 0, 0) };
+    const turning: motion_matching.ControllerSettings = character.controllerSettings(facing);
+    try expectEqual(unheld.steering.turning_share, turning.steering.turning_share);
+    // What the steering itself moves him is none of the takes'.
+    character.stood_seconds = step_seconds;
+    character.controller.steering_velocity = character.controller.anchor_velocity;
+    const steered: motion_matching.ControllerSettings = character.controllerSettings(stand);
+    try expectEqual(@as(f32, 1), steered.steering.velocity_share);
+    // While he goes he does not stand, and nothing is held.
+    character.stood_seconds = 0;
+    try expectEqualDeep(unheld, character.controllerSettings(stand));
+    try expect(character.isToStand(splat(0)) and !character.isToStand(vec(0, 0, 1)));
 }
 
 test "matched_character: of two dances he dances the one drawn, to its own end, and is put on the one a body dances" {
