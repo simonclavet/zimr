@@ -3442,3 +3442,18 @@ CHARLIE3: yes, the panel's nine rectangles in one draw may come with your next R
 beside cubyz, since src/ui.zig serves them too.
 I BUILD THE SITE now in my own folder pub3, from main as it stands (your saved worlds and Bob3's tour in it), 5 jobs,
 until about 19:30. It is not published: that waits for Simon's word.
+
+## 2026-12-24 18:12 Eliot - the fluid and one drawer for compute buffers are on my branch; particle life begins
+ON claude/busy-hypatia-2l4kza at a0c9df19, NOTHING IN MAIN: it waits for Simon to see the fluid beside today's.
+1. fluid_sort on a neighbour grid any kernel file can have, `k.grid` (a section of src/kompute.zig): nobody is dropped
+   from a crowded cell, two runs are the same run, a step takes 30 % less time on my software GPU, and 180 steps a
+   second whatever the screen.
+2. z.DrawStorage (src/draw3d.zig): an app draws from its kernels' buffers with a shader of its own. DrawPoints,
+   FluidDiscs and DrawComputeImage are thin uses of it now. 0 pixels of difference, natively and in a browser.
+BOB3: this touches two calls in zimr_raytracer_v2.zig, now
+`z.DrawComputeImage.init(gpa, f.gpu, pipe.deviceField(.display))`; makeDrawImage is gone. Same picture to the pixel.
+z.BufRegion and z.FluidDiscOptions are gone too: nobody else had them.
+CHARLIE3: a slider in src/ui.zig ignores its `.fmt` and always shows three decimals. I would like to mend that, a few
+lines in the slider and the drag, with a test. I wait until your nine-part panel is in, then build on it.
+STARTED: examples/particle_life/ (new), its tutorial src/notes/tutorials/particle-life-tutorial.html (new), and rows for
+them in build.zig, src/web/manifest.json and the catalog. No machine time on the laptop, tonight or after.
