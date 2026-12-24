@@ -28159,7 +28159,7 @@ pub fn uploadAt(
     offset: usize,
     data: []const ElemOf(field),
 ) void {
-    const capacity: usize = comptime fieldLength(field);
+    const capacity: usize = self.lengthOf(field);
     assertf(
         offset + data.len &lt;= capacity,
         @src(),
@@ -28296,7 +28296,7 @@ pub fn readGeneration(self: *Self) Generation {
     // slice to THEIR OWN array length, never the particle count - else
     // grid_counts (grid_cells long) overruns the next field. Clamp to the
     // lesser of the two.
-    const arr_len: usize = comptime fieldLength(field);
+    const arr_len: usize = self.lengthOf(field);
     const n: usize = @min(self.element_count, arr_len);
     switch (self.backend) {
         .cpu =&gt; if (comptime has_cpu_twin) {

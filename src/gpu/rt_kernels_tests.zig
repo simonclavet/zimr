@@ -1,0 +1,2051 @@
+//! src/gpu/rt_kernels_tests.zig - the tests of `rt_kernels.zig`, and the root of `zbuild test-raytracer-v2`.
+//!
+//! The kernels run here on the processor, one invocation after another: against brute force over every triangle,
+//! against each other (`.bvh2` and `.qbvh8` must draw the same pixels), against the builders' own bounds (`bvtree`),
+//! and against the light that must be neither made nor lost (the white furnaces). `runWavefrontTileCpu` and
+//! `runDenoiseAndTonemapCpu` run a whole tile that way, in the order `raytracer.zig` dispatches it.
+
+const std = @import("std");
+const zm = @import("zm");
+const rk = @import("rt_kernels.zig");
+
+const Allocator = std.mem.Allocator;
+const ArrayList = std.ArrayList;
+const expect = std.testing.expect;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectEqual = std.testing.expectEqual;
+const expectEqualSlices = std.testing.expectEqualSlices;
+const testing_allocator = std.testing.allocator;
+
+const Camera3D = zm.Camera3D;
+const RayCamera = zm.RayCamera;
+const Vec = zm.Vec;
+const dot3 = zm.dot3;
+const inf = zm.inf;
+const normalize3 = zm.normalize3;
+const orderedU32ToFloat = zm.orderedU32ToFloat;
+const splat = zm.splat;
+const vec = zm.vec;
+const vec4 = zm.vec4;
+const _f32 = zm._f32;
+const _u32 = zm._u32;
+
+const bvh = rk.bvh;
+const tex_atlas_width = rk.tex_atlas_width;
+const tex_atlas_base = rk.declared_layout.tex_atlas_base;
+const material_vec4s = rk.material_vec4s;
+const stat_rays = rk.stat_rays;
+const stat_shadow_rays = rk.stat_shadow_rays;
+const stat_stack_overflows = rk.stat_stack_overflows;
+const stat_nan_guards = rk.stat_nan_guards;
+const stat_hits = rk.stat_hits;
+const stat_max_node_steps = rk.stat_max_node_steps;
+const stat_max_tri_tests = rk.stat_max_tri_tests;
+const stat_bounds_min_x = rk.stat_bounds_min_x;
+const stat_bounds_min_y = rk.stat_bounds_min_y;
+const stat_bounds_min_z = rk.stat_bounds_min_z;
+const stat_bounds_max_x = rk.stat_bounds_max_x;
+const stat_bounds_max_y = rk.stat_bounds_max_y;
+const stat_bounds_max_z = rk.stat_bounds_max_z;
+const stat_refit_nodes = rk.stat_refit_nodes;
+const material_diffuse = rk.material_diffuse;
+const material_metal = rk.material_metal;
+const material_dielectric = rk.material_dielectric;
+const material_emissive = rk.material_emissive;
+const material_principled = rk.material_principled;
+const debug_shaded = rk.debug_shaded;
+const light_directional_sky = rk.light_directional_sky;
+const light_indoor_point = rk.light_indoor_point;
+const light_furnace = rk.light_furnace;
+const integrator_path_trace = rk.integrator_path_trace;
+const integrator_direct = rk.integrator_direct;
+const Material = rk.Material;
+const Params = rk.Params;
+const RenderBudget = rk.RenderBudget;
+const GpuArenaLayout = rk.GpuArenaLayout;
+const g = rk.g;
+const GpuHit = rk.GpuHit;
+const loadBvh2Node = rk.loadBvh2Node;
+const loadQbvh8Node = rk.loadQbvh8Node;
+const qbvh8NodeWorldBounds = rk.qbvh8NodeWorldBounds;
+const sampleAtlasBilinear = rk.sampleAtlasBilinear;
+const acesFilmic = rk.acesFilmic;
+const linearToSrgbChannel = rk.linearToSrgbChannel;
+const packRgba8 = rk.packRgba8;
+const pixelRayDirection = rk.pixelRayDirection;
+const traceBvh2Gpu = rk.traceBvh2Gpu;
+const traceQbvh8Gpu = rk.traceQbvh8Gpu;
+const HitNormals = rk.HitNormals;
+const resolveHitNormals = rk.resolveHitNormals;
+const r2Sample = rk.r2Sample;
+const misPowerWeight = rk.misPowerWeight;
+const writePrimaryGbuffer = rk.writePrimaryGbuffer;
+const wfInitRays = rk.wfInitRays;
+const wfTraceBvh2 = rk.wfTraceBvh2;
+const wfTraceQbvh8 = rk.wfTraceQbvh8;
+const wfShadowBvh2 = rk.wfShadowBvh2;
+const wfShadowQbvh8 = rk.wfShadowQbvh8;
+const wfShadeBounce = rk.wfShadeBounce;
+const wfShadeDebug = rk.wfShadeDebug;
+const wfAccumulate = rk.wfAccumulate;
+const wfDenoisePrefilter = rk.wfDenoisePrefilter;
+const wfDenoiseAtrous = rk.wfDenoiseAtrous;
+const tonemapDisplay = rk.tonemapDisplay;
+const computeBoundsAtomic = rk.computeBoundsAtomic;
+const refitBvh2Level = rk.refitBvh2Level;
+const refitBvh2LevelPushed = rk.refitBvh2LevelPushed;
+const refitQbvh8Level = rk.refitQbvh8Level;
+const refitQbvh8LevelPushed = rk.refitQbvh8LevelPushed;
+
+/// CPU-twin test driver matching `raytracer.dispatchDenoiseAndTonemap`: runs
+/// `wfDenoisePrefilter` -> 3x `wfDenoiseAtrous` (`step = 1, 2, 4`) -> `tonemapDisplay`
+/// when `enable_denoise != 0` in shaded view, or direct `tonemapDisplay` otherwise.
+fn runDenoiseAndTonemapCpu(base_params: Params) void {
+    var p: Params = base_params;
+    if (p.enable_denoise != 0 and p.debug_view == debug_shaded) {
+        p.tile_x = 0;
+        p.tile_y = 0;
+        p.tile_width = p.width;
+        p.tile_height = p.height;
+        const full_pixels: u32 = p.width * p.height;
+
+        g.P = p;
+        var pid: u32 = 0;
+        while (pid < full_pixels) : (pid += 1) {
+            wfDenoisePrefilter(pid);
+        }
+
+        const steps = [_]u32{ 1, 2, 4 };
+        for (steps, 0..) |st, idx| {
+            p.denoise_step = st;
+            p.denoise_src_is_pong = @intCast(idx & 1);
+            g.P = p;
+            pid = 0;
+            while (pid < full_pixels) : (pid += 1) {
+                wfDenoiseAtrous(pid);
+            }
+        }
+
+        p.denoise_src_is_pong = 1;
+        g.P = p;
+        pid = 0;
+        while (pid < full_pixels) : (pid += 1) {
+            tonemapDisplay(pid);
+        }
+    } else {
+        const tile_pixels: u32 = p.tile_width * p.tile_height;
+        g.P = p;
+        var pid: u32 = 0;
+        while (pid < tile_pixels) : (pid += 1) {
+            tonemapDisplay(pid);
+        }
+    }
+}
+
+/// CPU-twin test driver matching `raytracer.dispatchWavefrontTile`: executes
+/// `wfInitRays` -> (`wfTrace*` -> `wfShadeBounce`/`wfShadeDebug` -> optional `wfShadow*`)
+/// -> `wfAccumulate` -> optional SVGF denoise + `tonemapDisplay` across all tile pixels.
+fn runWavefrontTileCpu(
+    comptime node_format: bvh.NodeFormat,
+    base_params: Params,
+    include_tonemap: bool,
+) void {
+    const total_pixels: u32 = base_params.tile_width * base_params.tile_height;
+    const is_path_mode: bool = base_params.debug_view == debug_shaded and
+        base_params.integrator_mode == integrator_path_trace;
+    const spp: u32 = if (is_path_mode) @max(base_params.samples_per_frame, 1) else 1;
+    const base_sample: u32 = @max(base_params.sample_count, 1);
+
+    var s_idx: u32 = 0;
+    while (s_idx < spp) : (s_idx += 1) {
+        var step_params: Params = base_params;
+        step_params.sample_count = base_sample + s_idx;
+        step_params.clear_accum = if (s_idx == 0) base_params.clear_accum else 0;
+        g.P = step_params;
+
+        var tid: u32 = 0;
+        while (tid < total_pixels) : (tid += 1) {
+            wfInitRays(tid);
+        }
+
+        if (is_path_mode) {
+            const bounces: u32 = @max(step_params.max_bounces, 1);
+            const run_shadows: bool = step_params.enable_shadows != 0 and
+                step_params.light_kind != light_furnace;
+            var b: u32 = 0;
+            while (b < bounces) : (b += 1) {
+                tid = 0;
+                while (tid < total_pixels) : (tid += 1) {
+                    if (node_format == .qbvh8) {
+                        wfTraceQbvh8(tid);
+                    } else {
+                        wfTraceBvh2(tid);
+                    }
+                }
+                tid = 0;
+                while (tid < total_pixels) : (tid += 1) {
+                    wfShadeBounce(tid);
+                }
+                if (run_shadows) {
+                    tid = 0;
+                    while (tid < total_pixels) : (tid += 1) {
+                        if (node_format == .qbvh8) {
+                            wfShadowQbvh8(tid);
+                        } else {
+                            wfShadowBvh2(tid);
+                        }
+                    }
+                }
+            }
+        } else {
+            tid = 0;
+            while (tid < total_pixels) : (tid += 1) {
+                if (node_format == .qbvh8) {
+                    wfTraceQbvh8(tid);
+                } else {
+                    wfTraceBvh2(tid);
+                }
+            }
+            tid = 0;
+            while (tid < total_pixels) : (tid += 1) {
+                wfShadeDebug(tid);
+            }
+            if (step_params.debug_view == debug_shaded and step_params.enable_shadows != 0) {
+                tid = 0;
+                while (tid < total_pixels) : (tid += 1) {
+                    if (node_format == .qbvh8) {
+                        wfShadowQbvh8(tid);
+                    } else {
+                        wfShadowBvh2(tid);
+                    }
+                }
+            }
+        }
+
+        tid = 0;
+        while (tid < total_pixels) : (tid += 1) {
+            wfAccumulate(tid);
+        }
+        if (include_tonemap and s_idx + 1 == spp) {
+            runDenoiseAndTonemapCpu(step_params);
+        }
+    }
+}
+
+test "rt_kernels: Params alignment, IEC sRGB transfer curve, and ACES safety" {
+    try expectEqual(@as(usize, 0), @sizeOf(Params) % 16);
+    try expectEqual(@as(u32, 0xFF000000), packRgba8(vec(0.0, 0.0, 0.0)));
+    try expectEqual(@as(u32, 0xFFFFFFFF), packRgba8(vec(1.0, 1.0, 1.0)));
+
+    // IEC 61966-2-1 sRGB linear toe below 0.0031308 and mid-gray (~0.5 linear -> ~0.735 sRGB).
+    try expectApproxEqAbs(@as(f32, 0.01292), linearToSrgbChannel(0.001), 1.0e-5);
+    try expectApproxEqAbs(@as(f32, 0.73536), linearToSrgbChannel(0.5), 1.0e-4);
+
+    // ACES clamps negative inputs safely and preserves strict channel ordering.
+    const mapped: Vec = acesFilmic(vec(1.0, 0.5, -2.0));
+    try expect(mapped[0] > mapped[1] and mapped[1] > mapped[2]);
+    try expect(mapped[0] <= 1.0 and mapped[2] == 0.0);
+}
+
+test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p and a phone" {
+    // 1280 x 720, 600,000 triangles, 2048 x 2048 texels: the lengths the arrays had when they were constants.
+    const desktop: GpuArenaLayout = .compute(.twin);
+    try expectEqual(@as(u32, 9_600_000), desktop.nodes);
+    try expectEqual(@as(u32, 5_400_000), desktop.prims);
+    try expectEqual(@as(u32, 4_800_000 + 4_194_304), desktop.prim_meta);
+    try expectEqual(@as(u32, 32_768), desktop.instances);
+    try expectEqual(@as(u32, 921_600 + 1_048_576 + 921_600), desktop.accum);
+    try expectEqual(@as(u32, 921_600 + 1_048_576 + 2_764_800), desktop.display);
+    try expectEqual(@as(u32, 1_970_176), desktop.denoise_pong_base);
+    try expectEqual(@as(u32, 1_970_176), desktop.gbuf_base);
+    try expectEqual(@as(u32, 4_800_000), desktop.tex_atlas_base);
+
+    // 1920 x 1080: one plane is longer than a tile's rays, so the place the two share is as long as the plane.
+    const full_hd: GpuArenaLayout = .compute(.{ .width = 1920, .height = 1080 });
+    try expectEqual(@as(u32, 3 * 2_073_600), full_hd.accum);
+    try expectEqual(@as(u32, 2 * 2_073_600), full_hd.denoise_pong_base);
+
+    // 240 x 480 is less than a tile holds: the tile's planes are as long as the picture needs. With 1,000 triangles and
+    // 10 rows of textures.
+    const phone: GpuArenaLayout = .compute(.{
+        .width = 240,
+        .height = 480,
+        .node_words = 12_345,
+        .triangles = 1_000,
+        .atlas_rows = 10,
+    });
+    try expectEqual(@as(u32, 12_345), phone.nodes);
+    try expectEqual(@as(u32, 9_000), phone.prims);
+    try expectEqual(@as(u32, 8_000 + 20_480), phone.prim_meta);
+    try expectEqual(@as(u32, 115_200 + 921_600 + 115_200), phone.accum);
+    try expectEqual(@as(u32, 115_200 + 921_600 + 345_600), phone.display);
+    // Bytes: 4 a word (nodes, prims, prim_meta, display, 16 counters), 16 a Vec (1 instance, 256 materials, accum).
+    const phone_words: u64 = 12_345 + 9_000 + 28_480 + 1_382_400 + 16;
+    const phone_vecs: u64 = 4 + 1_792 + 1_152_000;
+    try expectEqual(phone_words * 4 + phone_vecs * 16, phone.byteCount());
+
+    // An empty scene still binds: no field is empty.
+    const empty: GpuArenaLayout = .compute(.{ .width = 8, .height = 8 });
+    try expect(empty.nodes > 0 and empty.prims > 0 and empty.prim_meta > 0 and empty.instances > 0);
+}
+
+test "rt_kernels: RenderBudget.fits judges a picture by its area, and each part of a scene by itself" {
+    const twin: RenderBudget = .twin;
+    try expect(twin.fits(.largest));
+    try expect(!RenderBudget.largest.fits(twin));
+    const upright: RenderBudget = .{ .width = 720, .height = 1280 };
+    try expect(upright.fits(twin));
+    const taller: RenderBudget = .{ .width = 720, .height = 1281 };
+    try expect(!taller.fits(twin));
+    // Its area passes 32 bits.
+    const endless: RenderBudget = .{ .width = 0xFFFF_FFFF, .height = 0xFFFF_FFFF };
+    try expect(!endless.fits(.largest));
+    inline for (.{ "node_words", "triangles", "instances", "atlas_rows" }) |part| {
+        var heavier: RenderBudget = twin;
+        @field(heavier, part) += 1;
+        try expect(!heavier.fits(twin));
+    }
+}
+
+test "rt_kernels: buffers as short as the picture and the scene draw what the long ones draw" {
+    // The Cornell box at 16 x 16, its white walls textured, denoised: every plane of the buffers is in use. Drawn over
+    // buffers laid out for the twin's largest picture, then over ones for this picture and this scene alone.
+    //
+    // Everything is spoiled first, so a kernel that reads past the short buffers finds what no scene holds, and one
+    // that writes there leaves its trace.
+    const gpa: Allocator = testing_allocator;
+    const tris: []bvh.Triangle = try bvh.buildCornellShowcaseMesh(gpa);
+    defer gpa.free(tris);
+    var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, tris, .{});
+    defer tree.deinit(gpa);
+
+    const side: u32 = 16;
+    const pixels: u32 = side * side;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 1.0, 3.55),
+        .target = vec(0.0, 1.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(side), _f32(side));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(side - 1));
+    const step_down: Vec = -ray_cam.pdv;
+    var params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = viewport_top_left[0],
+        .viewport_top_left_y = viewport_top_left[1],
+        .viewport_top_left_z = viewport_top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = side,
+        .height = side,
+        .tile_width = side,
+        .tile_height = side,
+        .sample_count = 1,
+        .samples_per_frame = 2,
+        .max_bounces = 4,
+        .node_count = _u32(tree.nodes.len),
+        .light_kind = light_indoor_point,
+        .enable_shadows = 1,
+        .integrator_mode = integrator_path_trace,
+        .robust_mode = 1,
+        .enable_denoise = 1,
+        .clear_accum = 1,
+    };
+
+    const atlas_rows: u32 = 3;
+    const layouts = [2]GpuArenaLayout{
+        .compute(.twin),
+        .compute(.{
+            .width = side,
+            .height = side,
+            .node_words = _u32(tree.nodes.len * bvh.qbvh8_node_words),
+            .triangles = _u32(tree.prims.len),
+            .atlas_rows = atlas_rows,
+        }),
+    };
+    const spoiled_word: u32 = 0x7FC0_0000;
+    const spoiled_vec: Vec = splat(3.0e33);
+    var shown: [2][pixels]u32 = undefined;
+    var summed: [2][pixels]Vec = undefined;
+    for (layouts, &shown, &summed) |layout, *display, *accum| {
+        inline for (.{ "nodes", "prims", "prim_meta", "display" }) |field| {
+            @memset(&@field(g.B, field), spoiled_word);
+        }
+        inline for (.{ "instances", "materials", "accum" }) |field| {
+            @memset(&@field(g.B, field), spoiled_vec);
+        }
+        @memset(&g.B.stats, 0);
+
+        tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+        // Its texture is one colour, in the atlas's last row.
+        const texel: Vec = vec4(0.0, _f32(atlas_rows - 1), 1.0, 1.0);
+        g.B.prim_meta[layout.tex_atlas_base + (atlas_rows - 1) * tex_atlas_width] = 0xFF40_C0E0;
+        for (0..8) |slot| {
+            const material: Material = switch (slot) {
+                0 => .{ .albedo = vec(0.9, 0.9, 0.9), .base_color_rect = texel },
+                3 => .{ .kind = material_emissive, .emission = vec(14.0, 12.6, 10.4) },
+                7 => .{ .albedo = vec(0.92, 0.94, 0.96), .kind = material_metal, .roughness = 0.03 },
+                else => .{ .albedo = vec(0.6, 0.3, 0.2) },
+            };
+            const words: [material_vec4s]Vec = material.pack();
+            @memcpy(g.B.materials[slot * material_vec4s ..][0..material_vec4s], &words);
+        }
+
+        params.setLayout(layout);
+        runWavefrontTileCpu(.qbvh8, params, true);
+        try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+        @memcpy(display, g.B.display[0..pixels]);
+        @memcpy(accum, g.B.accum[0..pixels]);
+
+        try expect(std.mem.allEqual(u32, g.B.nodes[layout.nodes..], spoiled_word));
+        try expect(std.mem.allEqual(u32, g.B.prims[layout.prims..], spoiled_word));
+        try expect(std.mem.allEqual(u32, g.B.prim_meta[layout.prim_meta..], spoiled_word));
+        try expect(std.mem.allEqual(u32, g.B.display[layout.display..], spoiled_word));
+        for (g.B.accum[layout.accum..]) |untouched| {
+            try expect(untouched[0] == spoiled_vec[0] and untouched[3] == spoiled_vec[3]);
+        }
+    }
+    try expectEqualSlices(u32, &shown[0], &shown[1]);
+    for (summed[0], summed[1]) |long, short| {
+        try expectEqual(long, short);
+    }
+    // The texture is seen: its blue is a quarter of its red, where a plain wall's are alike.
+    const wall: Vec = summed[1][2 * side + side / 2];
+    try expect(wall[2] < wall[0] * 0.8);
+}
+
+test "rt_kernels: top row points up (+Y sky) and bottom row points down (-Y ground)" {
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 1.5, 4.0),
+        .target = vec(0.0, 1.5, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const w: u32 = 16;
+    const h: u32 = 16;
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+    const params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = viewport_top_left[0],
+        .viewport_top_left_y = viewport_top_left[1],
+        .viewport_top_left_z = viewport_top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+    };
+    const top_dir: Vec = pixelRayDirection(params, w / 2, 0);
+    const bot_dir: Vec = pixelRayDirection(params, w / 2, h - 1);
+    try expect(top_dir[1] > 0.1);
+    try expect(bot_dir[1] < -0.1);
+}
+
+test "rt_kernels: traceBvh2Gpu matches brute-force oracle across all 3 robust modes on Cornell Box" {
+    const gpa: Allocator = testing_allocator;
+    const tris: []bvh.Triangle = try bvh.buildCornellBoxMesh(gpa);
+    defer gpa.free(tris);
+    var tree: bvh.Bvh2 = try bvh.buildBvh2(gpa, tris, .{});
+    defer tree.deinit(gpa);
+
+    tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    const default_mat: [material_vec4s]Vec = (Material{}).pack();
+    for (0..6) |mat_idx| {
+        const base: usize = mat_idx * material_vec4s;
+        @memcpy(g.B.materials[base .. base + material_vec4s], &default_mat);
+    }
+
+    const w: u32 = 16;
+    const h: u32 = 16;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 1.0, 3.6),
+        .target = vec(0.0, 1.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+    const node_count: u32 = _u32(tree.nodes.len);
+
+    inline for ([_]bvh.RobustMode{ .fast_moeller, .robust_pluecker, .robust_woop }) |mode| {
+        const params: Params = .{
+            .cam_origin_x = ray_cam.origin[0],
+            .cam_origin_y = ray_cam.origin[1],
+            .cam_origin_z = ray_cam.origin[2],
+            .viewport_top_left_x = viewport_top_left[0],
+            .viewport_top_left_y = viewport_top_left[1],
+            .viewport_top_left_z = viewport_top_left[2],
+            .pixel_step_right_x = ray_cam.pdu[0],
+            .pixel_step_right_y = ray_cam.pdu[1],
+            .pixel_step_right_z = ray_cam.pdu[2],
+            .pixel_step_down_x = step_down[0],
+            .pixel_step_down_y = step_down[1],
+            .pixel_step_down_z = step_down[2],
+            .width = w,
+            .height = h,
+            .tile_width = w,
+            .tile_height = h,
+            .robust_mode = @backingInt(mode),
+            .node_count = node_count,
+            .light_kind = light_indoor_point,
+            .enable_shadows = 1,
+        };
+
+        var py: u32 = 0;
+        var hits_found: u32 = 0;
+        while (py < h) : (py += 1) {
+            var px: u32 = 0;
+            while (px < w) : (px += 1) {
+                const ray: bvh.TraceRay = .{
+                    .origin = ray_cam.origin,
+                    .dir = pixelRayDirection(params, px, py),
+                    .t_near = 1.0e-4,
+                    .t_far = 1.0e5,
+                };
+                const gpu_hit: GpuHit = traceBvh2Gpu(
+                    .closest,
+                    mode,
+                    .none,
+                    0,
+                    node_count,
+                    false,
+                    bvh.default_instance_mask,
+                    ray,
+                );
+                const ref_hit: ?bvh.Hit = bvh.traceBruteForce(.closest, mode, .none, tris, ray);
+                try expectEqual(@as(u32, 0), gpu_hit.stack_overflows);
+                try expectEqual(ref_hit != null, gpu_hit.hit);
+                if (ref_hit) |ref| {
+                    hits_found += 1;
+                    try expectApproxEqAbs(ref.t, gpu_hit.t, 1.0e-4);
+                    const got_prim_id: u32 = g.B.prim_meta[gpu_hit.tri_index * bvh.tri_meta_words];
+                    if (got_prim_id != ref.prim_id) {
+                        const tie_hit: ?bvh.TriHit = bvh.intersectTriangle(
+                            mode,
+                            .none,
+                            ray,
+                            bvh.WoopPrecalc.init(ray.dir),
+                            tris[got_prim_id].verts(),
+                        );
+                        try expect(tie_hit != null);
+                        try expectApproxEqAbs(ref.t, tie_hit.?.t, 1.0e-4);
+                    }
+                }
+            }
+        }
+        try expect(hits_found > 100);
+    }
+
+    // Exercise the full Wavefront `BVH2` + `tonemapDisplay` pipeline on the CPU twin.
+    @memset(&g.B.stats, 0);
+    const run_params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = viewport_top_left[0],
+        .viewport_top_left_y = viewport_top_left[1],
+        .viewport_top_left_z = viewport_top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .sample_count = 1,
+        .robust_mode = @backingInt(bvh.RobustMode.robust_pluecker),
+        .node_count = node_count,
+        .light_kind = light_indoor_point,
+        .enable_shadows = 1,
+        .integrator_mode = integrator_direct,
+    };
+    const total_pixels: u32 = w * h;
+    runWavefrontTileCpu(.bvh2, run_params, true);
+    try expectEqual(total_pixels, g.B.stats[stat_rays]);
+    try expect(g.B.stats[stat_hits] > 100);
+    try expect(g.B.stats[stat_shadow_rays] > 80);
+    try expect(g.B.stats[stat_max_node_steps] > 0);
+    try expect(g.B.stats[stat_max_tri_tests] > 0);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+    _ = inf;
+}
+
+test "rt_kernels: traceQbvh8Gpu and Wavefront QBVH8 match brute-force oracle and BVH2 pixels" {
+    const gpa: Allocator = testing_allocator;
+    const tris: []bvh.Triangle = try bvh.buildCornellBoxMesh(gpa);
+    defer gpa.free(tris);
+    var bvh2_tree: bvh.Bvh2 = try bvh.buildBvh2(gpa, tris, .{});
+    defer bvh2_tree.deinit(gpa);
+    var qbvh_tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, tris, .{});
+    defer qbvh_tree.deinit(gpa);
+
+    const default_mat: [material_vec4s]Vec = (Material{}).pack();
+    for (0..6) |mat_idx| {
+        const base: usize = mat_idx * material_vec4s;
+        @memcpy(g.B.materials[base .. base + material_vec4s], &default_mat);
+    }
+
+    const w: u32 = 16;
+    const h: u32 = 16;
+    const total_pixels: u32 = w * h;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 1.0, 3.6),
+        .target = vec(0.0, 1.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+
+    // First render baseline `BVH2` image into `bvh2_pixels`.
+    bvh2_tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    const bvh2_params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = viewport_top_left[0],
+        .viewport_top_left_y = viewport_top_left[1],
+        .viewport_top_left_z = viewport_top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .sample_count = 1,
+        .robust_mode = @backingInt(bvh.RobustMode.robust_pluecker),
+        .node_count = _u32(bvh2_tree.nodes.len),
+        .light_kind = light_indoor_point,
+        .enable_shadows = 1,
+        .integrator_mode = integrator_direct,
+    };
+    var bvh2_pixels: [w * h]u32 = undefined;
+    runWavefrontTileCpu(.bvh2, bvh2_params, true);
+    @memcpy(&bvh2_pixels, g.B.display[0..total_pixels]);
+
+    // Now upload `QBVH8` and verify brute-force oracle across all 3 modes + pixel parity with `BVH2`.
+    qbvh_tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    const qbvh_node_count: u32 = _u32(qbvh_tree.nodes.len);
+
+    inline for ([_]bvh.RobustMode{ .fast_moeller, .robust_pluecker, .robust_woop }) |mode| {
+        var py: u32 = 0;
+        var hits_found: u32 = 0;
+        while (py < h) : (py += 1) {
+            var px: u32 = 0;
+            while (px < w) : (px += 1) {
+                const ray: bvh.TraceRay = .{
+                    .origin = ray_cam.origin,
+                    .dir = pixelRayDirection(bvh2_params, px, py),
+                    .t_near = 1.0e-4,
+                    .t_far = 1.0e5,
+                };
+                const gpu_hit: GpuHit = traceQbvh8Gpu(
+                    .closest,
+                    mode,
+                    .none,
+                    0,
+                    qbvh_node_count,
+                    false,
+                    bvh.default_instance_mask,
+                    ray,
+                );
+                const ref_hit: ?bvh.Hit = bvh.traceBruteForce(.closest, mode, .none, tris, ray);
+                try expectEqual(@as(u32, 0), gpu_hit.stack_overflows);
+                try expectEqual(ref_hit != null, gpu_hit.hit);
+                if (ref_hit) |ref| {
+                    hits_found += 1;
+                    try expectApproxEqAbs(ref.t, gpu_hit.t, 1.0e-4);
+                }
+            }
+        }
+        try expect(hits_found > 100);
+    }
+
+    @memset(&g.B.stats, 0);
+    var qbvh_params: Params = bvh2_params;
+    qbvh_params.node_format = @backingInt(bvh.NodeFormat.qbvh8);
+    qbvh_params.node_count = qbvh_node_count;
+    runWavefrontTileCpu(.qbvh8, qbvh_params, true);
+    for (0..total_pixels) |pid| {
+        try expectEqual(bvh2_pixels[pid], g.B.display[pid]);
+    }
+    try expectEqual(total_pixels, g.B.stats[stat_rays]);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+}
+
+test "rt_kernels: two-level TLAS/BLAS GPU traversal matches world-space oracle and BVH2/QBVH8 pixel parity" {
+    const gpa: Allocator = testing_allocator;
+
+    const torus: []bvh.Triangle = try bvh.buildTorusMesh(gpa, 0.72, 0.24, 12, 8, 1);
+    defer gpa.free(torus);
+    const crystal: []bvh.Triangle = try bvh.buildCrystalSpireMesh(gpa, 2);
+    defer gpa.free(crystal);
+    const platform: []bvh.Triangle = try bvh.buildGroundPlatformMesh(gpa, 3.6, 0);
+    defer gpa.free(platform);
+    const meshes = [_][]const bvh.Triangle{ torus, crystal, platform };
+
+    var blases2: [3]bvh.Bvh2 = undefined;
+    var blases8: [3]bvh.Qbvh8 = undefined;
+    for (meshes, 0..) |m, i| {
+        blases2[i] = try bvh.buildBvh2(gpa, m, .{});
+        blases8[i] = try bvh.buildQbvh8(gpa, m, .{});
+    }
+    defer for (&blases2) |*b| {
+        b.deinit(gpa);
+    };
+    defer for (&blases8) |*b| {
+        b.deinit(gpa);
+    };
+
+    // Build 12 diverse instances including non-uniform scaling, mirrored `det < 0`,
+    // material overrides, and mixed visibility masks (`0x01`, `0x02`).
+    var instances: [12]bvh.Instance = undefined;
+    instances[0] = bvh.Instance.init(bvh.Affine3.identity, 2, 0, 1, 0xFF);
+    instances[1] = bvh.Instance.init(
+        bvh.Affine3.fromTrs(vec(0.0, 1.0, 0.0), vec(0.3, 0.7, 0.2), vec(1.1, 0.85, 1.1)),
+        0,
+        1,
+        2,
+        0xFF,
+    );
+    for (2..12) |idx| {
+        const angle: f32 = _f32(idx - 2) * 0.6283185;
+        const mirror_x: f32 = if (idx % 3 == 0) -0.75 else 0.75;
+        const xform: bvh.Affine3 = .fromTrs(
+            vec(@cos(angle) * 2.1, 0.55 + _f32(idx % 3) * 0.45, @sin(angle) * 2.1),
+            vec(angle * 0.4, angle, angle * 0.25),
+            vec(mirror_x, 0.9 + _f32(idx % 2) * 0.4, 0.65),
+        );
+        const mask: u32 = if (idx % 4 == 0) 0x02 else 0x01;
+        instances[idx] = bvh.Instance.init(xform, @intCast(idx % 2), _u32(idx), @intCast((idx % 5) + 1), mask);
+    }
+
+    var tlas2: bvh.TlasBvh2 = try bvh.buildTlasBvh2(gpa, &blases2, &instances, .{});
+    defer tlas2.deinit(gpa);
+    var tlas8: bvh.TlasQbvh8 = try bvh.buildTlasQbvh8(gpa, &blases8, &instances, .{});
+    defer tlas8.deinit(gpa);
+
+    const palette = [_]Material{
+        .{ .albedo = vec(0.55, 0.58, 0.64) },
+        .{ .albedo = vec(0.84, 0.34, 0.22) },
+        .{ .albedo = vec(0.18, 0.68, 0.46) },
+        .{ .albedo = vec(0.24, 0.50, 0.84) },
+        .{ .albedo = vec(0.86, 0.66, 0.22) },
+        .{ .albedo = vec(0.66, 0.36, 0.78) },
+    };
+    for (palette, 0..) |mat, mat_idx| {
+        const packed_mat: [material_vec4s]Vec = mat.pack();
+        const base: usize = mat_idx * material_vec4s;
+        @memcpy(g.B.materials[base .. base + material_vec4s], &packed_mat);
+    }
+
+    const w: u32 = 16;
+    const h: u32 = 16;
+    const total_pixels: u32 = w * h;
+    const cam3d: Camera3D = .{
+        .position = vec(4.6, 2.7, 4.6),
+        .target = vec(0.0, 0.75, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+
+    // 1. Pack two-level BVH2 into GPU storage buffers and test oracle + full render.
+    var blas2_roots: [3]u32 = undefined;
+    bvh.packTwoLevelBvh2Gpu(
+        &tlas2,
+        &blases2,
+        &g.B.nodes,
+        &g.B.prims,
+        &g.B.prim_meta,
+        &g.B.instances,
+        &blas2_roots,
+    );
+    const layout2: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelBvh2Layout(&tlas2, &blases2);
+    const bvh2_params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = viewport_top_left[0],
+        .viewport_top_left_y = viewport_top_left[1],
+        .viewport_top_left_z = viewport_top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .sample_count = 1,
+        .robust_mode = @backingInt(bvh.RobustMode.robust_pluecker),
+        .node_count = _u32(layout2.total_nodes),
+        .light_kind = light_directional_sky,
+        .enable_shadows = 1,
+        .tlas_enabled = 1,
+        .integrator_mode = integrator_direct,
+    };
+
+    for ([_]u32{ 0xFF, 0x01 }) |ray_mask| {
+        inline for ([_]bvh.RobustMode{ .fast_moeller, .robust_pluecker, .robust_woop }) |mode| {
+            var py: u32 = 0;
+            while (py < h) : (py += 1) {
+                var px: u32 = 0;
+                while (px < w) : (px += 1) {
+                    const ray: bvh.TraceRay = .{
+                        .origin = ray_cam.origin,
+                        .dir = pixelRayDirection(bvh2_params, px, py),
+                        .t_near = 1.0e-4,
+                        .t_far = 1.0e5,
+                    };
+                    const hit2: GpuHit = traceBvh2Gpu(
+                        .closest,
+                        mode,
+                        .none,
+                        0,
+                        _u32(layout2.total_nodes),
+                        true,
+                        ray_mask,
+                        ray,
+                    );
+                    const ref_hit: ?bvh.Hit = bvh.traceInstancedBruteForce(
+                        .closest,
+                        mode,
+                        .none,
+                        &meshes,
+                        &instances,
+                        ray,
+                        ray_mask,
+                    );
+                    try expectEqual(@as(u32, 0), hit2.stack_overflows);
+                    try expectEqual(ref_hit != null, hit2.hit);
+                    if (ref_hit) |ref| {
+                        try expectApproxEqAbs(ref.t, hit2.t, 5.0e-4);
+                        if (hit2.instance_id == ref.instance_id) {
+                            const n_ref: Vec = normalize3(ref.geom_normal);
+                            const n_gpu: Vec = normalize3(hit2.geom_normal);
+                            try expect(dot3(n_ref, n_gpu) > 0.999);
+                        }
+                    }
+                    const ref_occ: bool = bvh.traceInstancedBruteForce(
+                        .occluded,
+                        mode,
+                        .none,
+                        &meshes,
+                        &instances,
+                        ray,
+                        ray_mask,
+                    ) != null;
+                    const occ2: bool = traceBvh2Gpu(
+                        .occluded,
+                        mode,
+                        .none,
+                        0,
+                        _u32(layout2.total_nodes),
+                        true,
+                        ray_mask,
+                        ray,
+                    ).hit;
+                    try expectEqual(ref_occ, occ2);
+                }
+            }
+        }
+    }
+
+    var bvh2_pixels: [w * h]u32 = undefined;
+    runWavefrontTileCpu(.bvh2, bvh2_params, true);
+    @memcpy(&bvh2_pixels, g.B.display[0..total_pixels]);
+
+    // 2. Pack two-level QBVH8 into GPU storage buffers and verify oracle + exact pixel parity with BVH2.
+    var blas8_roots: [3]u32 = undefined;
+    bvh.packTwoLevelQbvh8Gpu(
+        &tlas8,
+        &blases8,
+        &g.B.nodes,
+        &g.B.prims,
+        &g.B.prim_meta,
+        &g.B.instances,
+        &blas8_roots,
+    );
+    const layout8: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelQbvh8Layout(&tlas8, &blases8);
+    var qbvh_params: Params = bvh2_params;
+    qbvh_params.node_format = @backingInt(bvh.NodeFormat.qbvh8);
+    qbvh_params.node_count = _u32(layout8.total_nodes);
+
+    for ([_]u32{ 0xFF, 0x01 }) |ray_mask| {
+        inline for ([_]bvh.RobustMode{ .fast_moeller, .robust_pluecker, .robust_woop }) |mode| {
+            var py: u32 = 0;
+            while (py < h) : (py += 1) {
+                var px: u32 = 0;
+                while (px < w) : (px += 1) {
+                    const ray: bvh.TraceRay = .{
+                        .origin = ray_cam.origin,
+                        .dir = pixelRayDirection(qbvh_params, px, py),
+                        .t_near = 1.0e-4,
+                        .t_far = 1.0e5,
+                    };
+                    const hit8: GpuHit = traceQbvh8Gpu(
+                        .closest,
+                        mode,
+                        .none,
+                        0,
+                        _u32(layout8.total_nodes),
+                        true,
+                        ray_mask,
+                        ray,
+                    );
+                    const ref_hit: ?bvh.Hit = bvh.traceInstancedBruteForce(
+                        .closest,
+                        mode,
+                        .none,
+                        &meshes,
+                        &instances,
+                        ray,
+                        ray_mask,
+                    );
+                    try expectEqual(@as(u32, 0), hit8.stack_overflows);
+                    try expectEqual(ref_hit != null, hit8.hit);
+                    if (ref_hit) |ref| {
+                        try expectApproxEqAbs(ref.t, hit8.t, 5.0e-4);
+                        if (hit8.instance_id == ref.instance_id) {
+                            const n_ref: Vec = normalize3(ref.geom_normal);
+                            const n_gpu: Vec = normalize3(hit8.geom_normal);
+                            try expect(dot3(n_ref, n_gpu) > 0.999);
+                        }
+                    }
+                    const ref_occ: bool = bvh.traceInstancedBruteForce(
+                        .occluded,
+                        mode,
+                        .none,
+                        &meshes,
+                        &instances,
+                        ray,
+                        ray_mask,
+                    ) != null;
+                    const occ8: bool = traceQbvh8Gpu(
+                        .occluded,
+                        mode,
+                        .none,
+                        0,
+                        _u32(layout8.total_nodes),
+                        true,
+                        ray_mask,
+                        ray,
+                    ).hit;
+                    try expectEqual(ref_occ, occ8);
+                }
+            }
+        }
+    }
+
+    @memset(&g.B.stats, 0);
+    runWavefrontTileCpu(.qbvh8, qbvh_params, true);
+    for (0..total_pixels) |pid| {
+        try expectEqual(bvh2_pixels[pid], g.B.display[pid]);
+    }
+    try expectEqual(total_pixels, g.B.stats[stat_rays]);
+    try expect(g.B.stats[stat_hits] > 80);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+
+    // 3. Verify incremental dynamic TLAS REFIT (`packTlasUpdateQbvh8Gpu` touches ZERO BLAS nodes).
+    for (1..instances.len) |idx| {
+        const spin: bvh.Affine3 = .mul(bvh.Affine3.fromRotationY(0.45), instances[idx].obj_to_world);
+        instances[idx].setTransform(.mul(bvh.Affine3.fromTranslation(vec(0.2, 0.15, -0.25)), spin));
+    }
+    const scratch: []bvh.Bounds3 = try gpa.alloc(bvh.Bounds3, tlas8.nodes.len);
+    defer gpa.free(scratch);
+    bvh.refitTlasQbvh8(&tlas8, &blases8, &instances, scratch);
+    bvh.packTlasUpdateQbvh8Gpu(
+        &tlas8,
+        &blas8_roots,
+        g.B.nodes[0 .. tlas8.nodes.len * bvh.qbvh8_node_words],
+        &g.B.instances,
+    );
+    var py: u32 = 0;
+    while (py < h) : (py += 1) {
+        var px: u32 = 0;
+        while (px < w) : (px += 1) {
+            const ray: bvh.TraceRay = .{
+                .origin = ray_cam.origin,
+                .dir = pixelRayDirection(qbvh_params, px, py),
+                .t_near = 1.0e-4,
+                .t_far = 1.0e5,
+            };
+            const hit8: GpuHit = traceQbvh8Gpu(
+                .closest,
+                .robust_pluecker,
+                .none,
+                0,
+                _u32(layout8.total_nodes),
+                true,
+                0xFF,
+                ray,
+            );
+            const ref_hit: ?bvh.Hit = bvh.traceInstancedBruteForce(
+                .closest,
+                .robust_pluecker,
+                .none,
+                &meshes,
+                &instances,
+                ray,
+                0xFF,
+            );
+            try expectEqual(ref_hit != null, hit8.hit);
+            if (ref_hit) |ref| {
+                try expectApproxEqAbs(ref.t, hit8.t, 5.0e-4);
+            }
+        }
+    }
+}
+
+test "rt_kernels: white furnace energy conservation across diffuse, metal, and dielectric BSDFs" {
+    const gpa: Allocator = testing_allocator;
+    var sphere_tris: ArrayList(bvh.Triangle) = .empty;
+    defer sphere_tris.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &sphere_tris, vec(0.0, 0.0, 0.0), 0.75, 24, 14, 0);
+
+    var qbvh: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, sphere_tris.items, .{});
+    defer qbvh.deinit(gpa);
+    qbvh.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    const w: u32 = 12;
+    const h: u32 = 12;
+    const total_pixels: u32 = w * h;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 0.0, 2.2),
+        .target = vec(0.0, 0.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+
+    const furnace_materials = [_]Material{
+        .{ .albedo = vec(1.0, 1.0, 1.0), .kind = material_diffuse },
+        .{ .albedo = vec(1.0, 1.0, 1.0), .kind = material_metal, .roughness = 0.0 },
+        .{ .albedo = vec(1.0, 1.0, 1.0), .kind = material_dielectric, .ior = 1.5, .roughness = 0.0 },
+    };
+
+    for (furnace_materials) |mat| {
+        const packed_mat: [material_vec4s]Vec = mat.pack();
+        @memcpy(g.B.materials[0..material_vec4s], &packed_mat);
+        @memset(&g.B.stats, 0);
+
+        const params: Params = .{
+            .cam_origin_x = ray_cam.origin[0],
+            .cam_origin_y = ray_cam.origin[1],
+            .cam_origin_z = ray_cam.origin[2],
+            .viewport_top_left_x = viewport_top_left[0],
+            .viewport_top_left_y = viewport_top_left[1],
+            .viewport_top_left_z = viewport_top_left[2],
+            .pixel_step_right_x = ray_cam.pdu[0],
+            .pixel_step_right_y = ray_cam.pdu[1],
+            .pixel_step_right_z = ray_cam.pdu[2],
+            .pixel_step_down_x = step_down[0],
+            .pixel_step_down_y = step_down[1],
+            .pixel_step_down_z = step_down[2],
+            .width = w,
+            .height = h,
+            .tile_width = w,
+            .tile_height = h,
+            .sample_count = 1,
+            .samples_per_frame = 8,
+            .max_bounces = 12,
+            .node_count = _u32(qbvh.nodes.len),
+            .light_kind = light_furnace,
+            .enable_shadows = 0,
+            .integrator_mode = integrator_path_trace,
+            .firefly_clamp = 0.0,
+            .clear_accum = 1,
+        };
+
+        runWavefrontTileCpu(.qbvh8, params, false);
+
+        // Center pixel hits the sphere head-on; an energy-conserving BSDF inside a
+        // uniform (1, 1, 1) furnace must neither create nor destroy energy (avg == 1.0).
+        const center_accum: Vec = g.B.accum[(h / 2) * w + (w / 2)];
+        try expectEqual(@as(f32, 8.0), center_accum[3]);
+        const avg_r: f32 = center_accum[0] / center_accum[3];
+        const avg_g: f32 = center_accum[1] / center_accum[3];
+        const avg_b: f32 = center_accum[2] / center_accum[3];
+        try expectApproxEqAbs(@as(f32, 1.0), avg_r, 0.02);
+        try expectApproxEqAbs(@as(f32, 1.0), avg_g, 0.02);
+        try expectApproxEqAbs(@as(f32, 1.0), avg_b, 0.02);
+        try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+        try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
+    }
+    _ = total_pixels;
+}
+
+test "rt_kernels: wavefront path tracer BVH2 == QBVH8 parity on Cornell Showcase (GI, metal, glass)" {
+    const gpa: Allocator = testing_allocator;
+    const tris: []bvh.Triangle = try bvh.buildCornellShowcaseMesh(gpa);
+    defer gpa.free(tris);
+    var bvh2_tree: bvh.Bvh2 = try bvh.buildBvh2(gpa, tris, .{});
+    defer bvh2_tree.deinit(gpa);
+    var qbvh_tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, tris, .{});
+    defer qbvh_tree.deinit(gpa);
+
+    const showcase_mats = [_]Material{
+        .{ .albedo = vec(0.78, 0.77, 0.74) }, // 0: white matte
+        .{ .albedo = vec(0.72, 0.14, 0.12) }, // 1: red wall
+        .{ .albedo = vec(0.14, 0.62, 0.18) }, // 2: green wall
+        .{ .kind = material_emissive, .emission = vec(14.0, 12.6, 10.4) }, // 3: area light
+        .{ .albedo = vec(0.82, 0.80, 0.76) }, // 4: tall matte block
+        .{ .albedo = vec(0.76, 0.78, 0.82) }, // 5: short matte block
+        .{ .albedo = vec(0.98, 0.99, 1.00), .kind = material_dielectric, .ior = 1.5, .roughness = 0.0 },
+        .{ .albedo = vec(0.92, 0.94, 0.96), .kind = material_metal, .roughness = 0.03 },
+    };
+    for (showcase_mats, 0..) |mat, mat_idx| {
+        const packed_mat: [material_vec4s]Vec = mat.pack();
+        const base: usize = mat_idx * material_vec4s;
+        @memcpy(g.B.materials[base .. base + material_vec4s], &packed_mat);
+    }
+
+    const w: u32 = 16;
+    const h: u32 = 16;
+    const total_pixels: u32 = w * h;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 1.0, 3.55),
+        .target = vec(0.0, 1.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+
+    const base_params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = viewport_top_left[0],
+        .viewport_top_left_y = viewport_top_left[1],
+        .viewport_top_left_z = viewport_top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .max_bounces = 6,
+        .samples_per_frame = 2,
+        .light_kind = light_indoor_point,
+        .enable_shadows = 1,
+        .integrator_mode = integrator_path_trace,
+        .robust_mode = 1,
+    };
+
+    // Pass 1 (`clear_accum = 1`, 2 spp) + Pass 2 (`clear_accum = 0`, 2 spp) = 4 spp on BVH2.
+    bvh2_tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    @memset(&g.B.stats, 0);
+    var p2_pass1: Params = base_params;
+    p2_pass1.node_count = _u32(bvh2_tree.nodes.len);
+    p2_pass1.sample_count = 1;
+    p2_pass1.clear_accum = 1;
+    var p2_pass2: Params = p2_pass1;
+    p2_pass2.sample_count = 3;
+    p2_pass2.clear_accum = 0;
+
+    runWavefrontTileCpu(.bvh2, p2_pass1, false);
+    runWavefrontTileCpu(.bvh2, p2_pass2, true);
+    const bvh2_peak_nodes: u32 = g.B.stats[stat_max_node_steps];
+    var bvh2_pixels: [total_pixels]u32 = undefined;
+    @memcpy(&bvh2_pixels, g.B.display[0..total_pixels]);
+
+    // Exact same 2 passes on QBVH8 -> must produce bit-identical pixels and w == 4.0!
+    qbvh_tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    @memset(&g.B.stats, 0);
+    var p8_pass1: Params = base_params;
+    p8_pass1.node_count = _u32(qbvh_tree.nodes.len);
+    p8_pass1.sample_count = 1;
+    p8_pass1.clear_accum = 1;
+    var p8_pass2: Params = p8_pass1;
+    p8_pass2.sample_count = 3;
+    p8_pass2.clear_accum = 0;
+
+    runWavefrontTileCpu(.qbvh8, p8_pass1, false);
+    runWavefrontTileCpu(.qbvh8, p8_pass2, true);
+
+    try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
+    try expect(g.B.stats[stat_shadow_rays] > total_pixels);
+    // QBVH8 worst-case single-ray node steps (`atomicMax`) must stay well below BVH2's peak.
+    try expect(bvh2_peak_nodes > 0);
+    try expect(g.B.stats[stat_max_node_steps] > 0);
+    try expect(g.B.stats[stat_max_node_steps] < bvh2_peak_nodes);
+
+    for (0..total_pixels) |i| {
+        try expectEqual(@as(f32, 4.0), g.B.accum[i][3]);
+        try expectEqual(bvh2_pixels[i], g.B.display[i]);
+    }
+}
+
+test "rt_kernels: computeBoundsAtomic matches CPU Bounds3 bit-for-bit via atomicMin/atomicMax" {
+    const gpa: Allocator = testing_allocator;
+    const tris: []bvh.Triangle = try bvh.buildCornellShowcaseMesh(gpa);
+    defer gpa.free(tris);
+    var tree: bvh.Bvh2 = try bvh.buildBvh2(gpa, tris, .{});
+    defer tree.deinit(gpa);
+
+    tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    @memset(&g.B.stats, 0);
+    g.B.stats[stat_bounds_min_x] = 0xFFFF_FFFF;
+    g.B.stats[stat_bounds_min_y] = 0xFFFF_FFFF;
+    g.B.stats[stat_bounds_min_z] = 0xFFFF_FFFF;
+    g.B.stats[stat_bounds_max_x] = 0;
+    g.B.stats[stat_bounds_max_y] = 0;
+    g.B.stats[stat_bounds_max_z] = 0;
+
+    g.P = .{ .prim_count = _u32(tree.prims.len) };
+    var idx: u32 = 0;
+    while (idx < tree.prims.len) : (idx += 1) {
+        computeBoundsAtomic(idx);
+    }
+
+    const gpu_min_x: f32 = orderedU32ToFloat(g.B.stats[stat_bounds_min_x]);
+    const gpu_min_y: f32 = orderedU32ToFloat(g.B.stats[stat_bounds_min_y]);
+    const gpu_min_z: f32 = orderedU32ToFloat(g.B.stats[stat_bounds_min_z]);
+    const gpu_max_x: f32 = orderedU32ToFloat(g.B.stats[stat_bounds_max_x]);
+    const gpu_max_y: f32 = orderedU32ToFloat(g.B.stats[stat_bounds_max_y]);
+    const gpu_max_z: f32 = orderedU32ToFloat(g.B.stats[stat_bounds_max_z]);
+
+    try expectEqual(tree.root_bounds.lower[0], gpu_min_x);
+    try expectEqual(tree.root_bounds.lower[1], gpu_min_y);
+    try expectEqual(tree.root_bounds.lower[2], gpu_min_z);
+    try expectEqual(tree.root_bounds.upper[0], gpu_max_x);
+    try expectEqual(tree.root_bounds.upper[1], gpu_max_y);
+    try expectEqual(tree.root_bounds.upper[2], gpu_max_z);
+}
+
+test "rt_kernels: refitBvh2Level (mesh) and refitBvh2LevelPushed (146-instance TLAS) match CPU refit" {
+    const gpa: Allocator = testing_allocator;
+
+    // 1. Single-level deformed mesh refit via portable `refitBvh2Level`.
+    const tris: []bvh.Triangle = try bvh.buildCornellBoxMesh(gpa);
+    defer gpa.free(tris);
+    var mesh_tree: bvh.Bvh2 = try bvh.buildBvh2(gpa, tris, .{});
+    defer mesh_tree.deinit(gpa);
+    var mesh_sched: bvh.RefitSchedule = try bvh.buildRefitSchedule(gpa, mesh_tree.nodes);
+    defer mesh_sched.deinit(gpa);
+
+    mesh_tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    const mesh_table_off: u32 = _u32(mesh_tree.nodes.len) * bvh.bvh2_node_words;
+    @memcpy(g.B.nodes[mesh_table_off .. mesh_table_off + mesh_sched.order.len], mesh_sched.order);
+
+    const deformed: []bvh.Triangle = try gpa.dupe(bvh.Triangle, tris);
+    defer gpa.free(deformed);
+    for (deformed) |*tri| {
+        tri.v0 = tri.v0 * splat(1.25) + vec(-0.3, 0.2, 0.15);
+        tri.v1 = tri.v1 * splat(1.25) + vec(-0.3, 0.2, 0.15);
+        tri.v2 = tri.v2 * splat(1.25) + vec(-0.3, 0.2, 0.15);
+    }
+    // Upload updated vertices into `g.B.prims` (preserving leaf prim ordering), leaving `g.B.nodes` stale!
+    for (mesh_tree.prims, 0..) |tri, ti| {
+        const src: bvh.Triangle = deformed[tri.prim_id];
+        const base: usize = ti * bvh.tri_vertex_words;
+        g.B.prims[base + 0] = @bitCast(src.v0[0]);
+        g.B.prims[base + 1] = @bitCast(src.v0[1]);
+        g.B.prims[base + 2] = @bitCast(src.v0[2]);
+        g.B.prims[base + 3] = @bitCast(src.v1[0]);
+        g.B.prims[base + 4] = @bitCast(src.v1[1]);
+        g.B.prims[base + 5] = @bitCast(src.v1[2]);
+        g.B.prims[base + 6] = @bitCast(src.v2[0]);
+        g.B.prims[base + 7] = @bitCast(src.v2[1]);
+        g.B.prims[base + 8] = @bitCast(src.v2[2]);
+    }
+
+    @memset(&g.B.stats, 0);
+    var lvl: u32 = 0;
+    while (lvl < mesh_sched.level_count) : (lvl += 1) {
+        const count: u32 = mesh_sched.level_counts[lvl];
+        g.P = .{
+            .tlas_enabled = 0,
+            .refit_table_offset = mesh_table_off,
+            .refit_level_start = mesh_sched.level_starts[lvl],
+            .refit_level_count = count,
+        };
+        var tid: u32 = 0;
+        while (tid < count) : (tid += 1) {
+            refitBvh2Level(tid);
+        }
+    }
+    try expectEqual(_u32(mesh_tree.nodes.len), g.B.stats[stat_refit_nodes]);
+
+    bvh.refitBvh2(&mesh_tree, deformed);
+    for (mesh_tree.nodes, 0..) |ref_node, ni| {
+        const gpu_node: bvh.Bvh2Node = loadBvh2Node(_u32(ni));
+        try expectEqual(ref_node.lower_x, gpu_node.lower_x);
+        try expectEqual(ref_node.lower_y, gpu_node.lower_y);
+        try expectEqual(ref_node.lower_z, gpu_node.lower_z);
+        try expectEqual(ref_node.upper_x, gpu_node.upper_x);
+        try expectEqual(ref_node.upper_y, gpu_node.upper_y);
+        try expectEqual(ref_node.upper_z, gpu_node.upper_z);
+    }
+
+    // 2. Two-level 146-instance animated garden TLAS refit via native `refitBvh2LevelPushed`.
+    const plinth: []bvh.Triangle = try bvh.buildGroundPlatformMesh(gpa, 14.0, 0);
+    defer gpa.free(plinth);
+    const torus: []bvh.Triangle = try bvh.buildTorusMesh(gpa, 0.72, 0.24, 16, 10, 1);
+    defer gpa.free(torus);
+    const crystal: []bvh.Triangle = try bvh.buildCrystalSpireMesh(gpa, 2);
+    defer gpa.free(crystal);
+
+    var blases: [3]bvh.Bvh2 = .{
+        try bvh.buildBvh2(gpa, plinth, .{}),
+        try bvh.buildBvh2(gpa, torus, .{}),
+        try bvh.buildBvh2(gpa, crystal, .{}),
+    };
+    defer for (&blases) |*bl| bl.deinit(gpa);
+
+    const instances: []bvh.Instance = try bvh.buildInstancedGardenInstances(gpa, 0.0);
+    defer gpa.free(instances);
+    var tlas: bvh.TlasBvh2 = try bvh.buildTlasBvh2(gpa, &blases, instances, .{});
+    defer tlas.deinit(gpa);
+    var tlas_sched: bvh.RefitSchedule = try bvh.buildRefitSchedule(gpa, tlas.nodes);
+    defer tlas_sched.deinit(gpa);
+
+    var blas_roots: [3]u32 = undefined;
+    bvh.packTwoLevelBvh2Gpu(
+        &tlas,
+        &blases,
+        &g.B.nodes,
+        &g.B.prims,
+        &g.B.prim_meta,
+        &g.B.instances,
+        &blas_roots,
+    );
+    const layout: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelBvh2Layout(&tlas, &blases);
+    const tlas_table_off: u32 = _u32(layout.total_nodes) * bvh.bvh2_node_words;
+    @memcpy(g.B.nodes[tlas_table_off .. tlas_table_off + tlas_sched.order.len], tlas_sched.order);
+
+    // Advance animation phase -> upload ONLY updated `GpuInstance` transforms, leaving TLAS nodes stale!
+    bvh.updateInstancedGardenTransforms(instances, 0.85);
+    for (tlas.ordered_instances, 0..) |_, k_idx| {
+        const updated: bvh.Instance = instances[tlas.src_indices[k_idx]];
+        const gpu_inst: bvh.GpuInstance = .{
+            .world_to_obj = updated.world_to_obj,
+            .blas_root_node = blas_roots[updated.blas_index],
+            .material_override = updated.material_override,
+            .instance_id = updated.instance_id,
+            .mask = updated.mask,
+            .det_sign = updated.det_sign,
+        };
+        const packed_inst: [bvh.instance_vec4s]Vec = gpu_inst.pack();
+        const dst: usize = k_idx * bvh.instance_vec4s;
+        @memcpy(g.B.instances[dst .. dst + bvh.instance_vec4s], &packed_inst);
+    }
+
+    @memset(&g.B.stats, 0);
+    lvl = 0;
+    while (lvl < tlas_sched.level_count) : (lvl += 1) {
+        const count: u32 = tlas_sched.level_counts[lvl];
+        g.pushed_values = .{
+            .refit_table_offset = tlas_table_off,
+            .refit_level_start = tlas_sched.level_starts[lvl],
+            .refit_level_count = count,
+            .tlas_enabled = 1,
+        };
+        var tid: u32 = 0;
+        while (tid < count) : (tid += 1) {
+            refitBvh2LevelPushed(tid);
+        }
+    }
+    try expectEqual(_u32(tlas.nodes.len), g.B.stats[stat_refit_nodes]);
+
+    // Compare against CPU `refitTlasBvh2`: every TLAS node AABB matches tightly (within float-inverse eps).
+    bvh.refitTlasBvh2(&tlas, &blases, instances);
+    for (tlas.nodes, 0..) |ref_node, ni| {
+        const gpu_node: bvh.Bvh2Node = loadBvh2Node(_u32(ni));
+        try expectApproxEqAbs(ref_node.lower_x, gpu_node.lower_x, 1.0e-4);
+        try expectApproxEqAbs(ref_node.lower_y, gpu_node.lower_y, 1.0e-4);
+        try expectApproxEqAbs(ref_node.lower_z, gpu_node.lower_z, 1.0e-4);
+        try expectApproxEqAbs(ref_node.upper_x, gpu_node.upper_x, 1.0e-4);
+        try expectApproxEqAbs(ref_node.upper_y, gpu_node.upper_y, 1.0e-4);
+        try expectApproxEqAbs(ref_node.upper_z, gpu_node.upper_z, 1.0e-4);
+    }
+}
+
+test "rt_kernels: refitQbvh8Level (deformed mesh) and refitQbvh8LevelPushed (146-instance TLAS) match oracle" {
+    const gpa: Allocator = testing_allocator;
+
+    // 1. Single-level deformed mesh GPU QBVH8 refit (`refitQbvh8Level`, zero node upload).
+    const tris: []bvh.Triangle = try bvh.buildCornellBoxMesh(gpa);
+    defer gpa.free(tris);
+    var mesh_tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, tris, .{});
+    defer mesh_tree.deinit(gpa);
+    var mesh_sched: bvh.RefitSchedule = try bvh.buildQbvh8RefitSchedule(gpa, mesh_tree.nodes);
+    defer mesh_sched.deinit(gpa);
+
+    mesh_tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    const mesh_table_off: u32 = _u32(mesh_tree.nodes.len) * bvh.qbvh8_node_words;
+    @memcpy(g.B.nodes[mesh_table_off .. mesh_table_off + mesh_sched.order.len], mesh_sched.order);
+
+    const deformed: []bvh.Triangle = try gpa.dupe(bvh.Triangle, tris);
+    defer gpa.free(deformed);
+    for (deformed) |*tri| {
+        tri.v0 = tri.v0 * splat(1.22) + vec(-0.28, 0.18, 0.14);
+        tri.v1 = tri.v1 * splat(1.22) + vec(-0.28, 0.18, 0.14);
+        tri.v2 = tri.v2 * splat(1.22) + vec(-0.28, 0.18, 0.14);
+    }
+    mesh_tree.packUpdatedPrimVerts(deformed, &g.B.prims);
+
+    @memset(&g.B.stats, 0);
+    var lvl: u32 = 0;
+    while (lvl < mesh_sched.level_count) : (lvl += 1) {
+        const count: u32 = mesh_sched.level_counts[lvl];
+        g.P = .{
+            .tlas_enabled = 0,
+            .refit_table_offset = mesh_table_off,
+            .refit_level_start = mesh_sched.level_starts[lvl],
+            .refit_level_count = count,
+        };
+        var tid: u32 = 0;
+        while (tid < count) : (tid += 1) {
+            refitQbvh8Level(tid);
+        }
+    }
+    try expectEqual(_u32(mesh_tree.nodes.len), g.B.stats[stat_refit_nodes]);
+
+    // Verify strict containment on root and brute-force ray oracle match across a 12x12 camera grid.
+    const root_box: bvh.Bounds3 = qbvh8NodeWorldBounds(loadQbvh8Node(0));
+    for (deformed) |tri| {
+        for ([_]Vec{ tri.v0, tri.v1, tri.v2 }) |v| {
+            try expect(root_box.lower[0] <= v[0] + 1.0e-5 and root_box.upper[0] >= v[0] - 1.0e-5);
+            try expect(root_box.lower[1] <= v[1] + 1.0e-5 and root_box.upper[1] >= v[1] - 1.0e-5);
+            try expect(root_box.lower[2] <= v[2] + 1.0e-5 and root_box.upper[2] >= v[2] - 1.0e-5);
+        }
+    }
+
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 1.1, 4.0),
+        .target = vec(-0.2, 1.1, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const w: u32 = 12;
+    const h: u32 = 12;
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+    const cam_params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = top_left[0],
+        .viewport_top_left_y = top_left[1],
+        .viewport_top_left_z = top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = w,
+        .height = h,
+    };
+    var py: u32 = 0;
+    while (py < h) : (py += 1) {
+        var px: u32 = 0;
+        while (px < w) : (px += 1) {
+            const ray: bvh.TraceRay = .{
+                .origin = ray_cam.origin,
+                .dir = pixelRayDirection(cam_params, px, py),
+                .t_near = 1.0e-4,
+                .t_far = 1.0e5,
+            };
+            const hit8: GpuHit = traceQbvh8Gpu(
+                .closest,
+                .robust_pluecker,
+                .none,
+                0,
+                _u32(mesh_tree.nodes.len),
+                false,
+                0xFF,
+                ray,
+            );
+            const ref_hit: ?bvh.Hit = bvh.traceBruteForce(.closest, .robust_pluecker, .none, deformed, ray);
+            try expectEqual(ref_hit != null, hit8.hit);
+            if (ref_hit) |ref| {
+                try expectApproxEqAbs(ref.t, hit8.t, 1.0e-4);
+            }
+        }
+    }
+
+    // 2. Two-level 146-instance Garden TLAS GPU QBVH8 refit via native `refitQbvh8LevelPushed`.
+    const plinth: []bvh.Triangle = try bvh.buildGroundPlatformMesh(gpa, 14.0, 0);
+    defer gpa.free(plinth);
+    const torus: []bvh.Triangle = try bvh.buildTorusMesh(gpa, 0.72, 0.24, 16, 10, 1);
+    defer gpa.free(torus);
+    const crystal: []bvh.Triangle = try bvh.buildCrystalSpireMesh(gpa, 2);
+    defer gpa.free(crystal);
+    const meshes = [_][]const bvh.Triangle{ plinth, torus, crystal };
+
+    var blases: [3]bvh.Qbvh8 = .{
+        try bvh.buildQbvh8(gpa, plinth, .{}),
+        try bvh.buildQbvh8(gpa, torus, .{}),
+        try bvh.buildQbvh8(gpa, crystal, .{}),
+    };
+    defer for (&blases) |*bl| bl.deinit(gpa);
+
+    const instances: []bvh.Instance = try bvh.buildInstancedGardenInstances(gpa, 0.0);
+    defer gpa.free(instances);
+    var tlas: bvh.TlasQbvh8 = try bvh.buildTlasQbvh8(gpa, &blases, instances, .{});
+    defer tlas.deinit(gpa);
+    var tlas_sched: bvh.RefitSchedule = try bvh.buildQbvh8RefitSchedule(gpa, tlas.nodes);
+    defer tlas_sched.deinit(gpa);
+    try expect(tlas_sched.level_count <= 4);
+
+    var blas_roots: [3]u32 = undefined;
+    bvh.packTwoLevelQbvh8Gpu(
+        &tlas,
+        &blases,
+        &g.B.nodes,
+        &g.B.prims,
+        &g.B.prim_meta,
+        &g.B.instances,
+        &blas_roots,
+    );
+    const layout: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelQbvh8Layout(&tlas, &blases);
+    const tlas_table_off: u32 = _u32(layout.total_nodes) * bvh.qbvh8_node_words;
+    @memcpy(g.B.nodes[tlas_table_off .. tlas_table_off + tlas_sched.order.len], tlas_sched.order);
+
+    // Advance animation phase -> upload ONLY updated `GpuInstance` transforms (0 B TLAS nodes!).
+    bvh.updateInstancedGardenTransforms(instances, 0.92);
+    bvh.packTlasInstancesUpdateQbvh8Gpu(&tlas, instances, &blas_roots, &g.B.instances);
+
+    @memset(&g.B.stats, 0);
+    lvl = 0;
+    while (lvl < tlas_sched.level_count) : (lvl += 1) {
+        const count: u32 = tlas_sched.level_counts[lvl];
+        g.pushed_values = .{
+            .refit_table_offset = tlas_table_off,
+            .refit_level_start = tlas_sched.level_starts[lvl],
+            .refit_level_count = count,
+            .tlas_enabled = 1,
+        };
+        var tid: u32 = 0;
+        while (tid < count) : (tid += 1) {
+            refitQbvh8LevelPushed(tid);
+        }
+    }
+    try expectEqual(_u32(tlas.nodes.len), g.B.stats[stat_refit_nodes]);
+
+    // Verify rays against GPU-refit QBVH8 TLAS match world-space brute-force oracle!
+    const garden_cam: Camera3D = .{
+        .position = vec(8.0, 5.2, 8.0),
+        .target = vec(0.0, 1.1, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const gw: u32 = 14;
+    const gh: u32 = 14;
+    const gray_cam: RayCamera = garden_cam.rayBasis(_f32(gw), _f32(gh));
+    const g_top_left: Vec = gray_cam.px00 + gray_cam.pdv * splat(_f32(gh - 1));
+    const g_step_down: Vec = -gray_cam.pdv;
+    const g_params: Params = .{
+        .cam_origin_x = gray_cam.origin[0],
+        .cam_origin_y = gray_cam.origin[1],
+        .cam_origin_z = gray_cam.origin[2],
+        .viewport_top_left_x = g_top_left[0],
+        .viewport_top_left_y = g_top_left[1],
+        .viewport_top_left_z = g_top_left[2],
+        .pixel_step_right_x = gray_cam.pdu[0],
+        .pixel_step_right_y = gray_cam.pdu[1],
+        .pixel_step_right_z = gray_cam.pdu[2],
+        .pixel_step_down_x = g_step_down[0],
+        .pixel_step_down_y = g_step_down[1],
+        .pixel_step_down_z = g_step_down[2],
+        .width = gw,
+        .height = gh,
+    };
+    var garden_hits: u32 = 0;
+    py = 0;
+    while (py < gh) : (py += 1) {
+        var px: u32 = 0;
+        while (px < gw) : (px += 1) {
+            const ray: bvh.TraceRay = .{
+                .origin = gray_cam.origin,
+                .dir = pixelRayDirection(g_params, px, py),
+                .t_near = 1.0e-4,
+                .t_far = 1.0e5,
+            };
+            const hit8: GpuHit = traceQbvh8Gpu(
+                .closest,
+                .robust_pluecker,
+                .none,
+                0,
+                _u32(layout.total_nodes),
+                true,
+                0xFF,
+                ray,
+            );
+            const ref_hit: ?bvh.Hit = bvh.traceInstancedBruteForce(
+                .closest,
+                .robust_pluecker,
+                .none,
+                &meshes,
+                instances,
+                ray,
+                0xFF,
+            );
+            try expectEqual(ref_hit != null, hit8.hit);
+            if (ref_hit) |ref| {
+                garden_hits += 1;
+                try expectApproxEqAbs(ref.t, hit8.t, 1.0e-3);
+            }
+        }
+    }
+    try expect(garden_hits > 60);
+}
+
+test "rt_kernels: smooth octahedral vertex normals vary continuously across UV sphere" {
+    const gpa: Allocator = testing_allocator;
+    var sphere_tris: ArrayList(bvh.Triangle) = .empty;
+    defer sphere_tris.deinit(gpa);
+    const center: Vec = vec(0.0, 0.0, 0.0);
+    // Coarse 12x8 sphere makes flat vs smooth normal differences large and unmistakable.
+    try bvh.appendUvSphere(gpa, &sphere_tris, center, 1.0, 12, 8, 0);
+
+    var qbvh: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, sphere_tris.items, .{});
+    defer qbvh.deinit(gpa);
+    qbvh.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    // Shoot two closely spaced rays hitting two distinct points on the front face of the sphere.
+    const ray_a: bvh.TraceRay = .{
+        .origin = vec(-0.08, 0.06, 3.0),
+        .dir = vec(0.0, 0.0, -1.0),
+        .t_near = 1.0e-4,
+        .t_far = 10.0,
+    };
+    const ray_b: bvh.TraceRay = .{
+        .origin = vec(0.08, 0.06, 3.0),
+        .dir = vec(0.0, 0.0, -1.0),
+        .t_near = 1.0e-4,
+        .t_far = 10.0,
+    };
+    const hit_a: GpuHit = traceQbvh8Gpu(.closest, .robust_pluecker, .none, 0, _u32(qbvh.nodes.len), false, 0xFF, ray_a);
+    const hit_b: GpuHit = traceQbvh8Gpu(.closest, .robust_pluecker, .none, 0, _u32(qbvh.nodes.len), false, 0xFF, ray_b);
+    try expect(hit_a.hit and hit_b.hit);
+
+    g.P = .{ .use_smooth_normals = 1 };
+    const smooth_a: HitNormals = resolveHitNormals(hit_a, ray_a.dir);
+    const smooth_b: HitNormals = resolveHitNormals(hit_b, ray_b.dir);
+    const pos_a: Vec = ray_a.origin + ray_a.dir * splat(hit_a.t);
+    const pos_b: Vec = ray_b.origin + ray_b.dir * splat(hit_b.t);
+    const exact_a: Vec = normalize3(pos_a - center);
+    const exact_b: Vec = normalize3(pos_b - center);
+    try expect(dot3(smooth_a.shade_n, exact_a) > 0.995);
+    try expect(dot3(smooth_b.shade_n, exact_b) > 0.995);
+    try expect(smooth_a.shade_n[0] < -0.05 and smooth_b.shade_n[0] > 0.05);
+
+    // With smooth normals disabled, shading normal falls back to flat geometric normal.
+    g.P = .{ .use_smooth_normals = 0 };
+    const flat_a: HitNormals = resolveHitNormals(hit_a, ray_a.dir);
+    try expect(dot3(flat_a.shade_n, flat_a.geom_ff) > 0.99999);
+}
+
+test "rt_kernels: SVGF A-Trous denoiser reduces noise while preserving sharp shadow and albedo edges" {
+    const w: u32 = 16;
+    const h: u32 = 16;
+    const total: u32 = w * h;
+
+    // Synthesize a sharp vertical lighting step at x = 8 with checkerboard +/- 0.09 noise on a diffuse plane.
+    g.P = .{
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .exposure = 1.0,
+        .debug_view = debug_shaded,
+        .enable_denoise = 0,
+    };
+    var y: u32 = 0;
+    while (y < h) : (y += 1) {
+        var x: u32 = 0;
+        while (x < w) : (x += 1) {
+            const base: f32 = if (x < 8) 0.25 else 0.95;
+            const noise: f32 = if (((x + y) & 1) == 0) 0.09 else -0.09;
+            const val: f32 = base + noise;
+            const px_idx: u32 = y * w + x;
+            g.B.accum[px_idx] = vec4(val, val, val, 1.0);
+            writePrimaryGbuffer(px_idx, 1, vec(0.0, 0.0, 1.0), 3.0, vec(0.8, 0.8, 0.8), material_diffuse);
+        }
+    }
+
+    var raw_pixels: [total]u32 = undefined;
+    runDenoiseAndTonemapCpu(g.P);
+    @memcpy(&raw_pixels, g.B.display[0..total]);
+
+    var den_params: Params = g.P;
+    den_params.enable_denoise = 1;
+    runDenoiseAndTonemapCpu(den_params);
+
+    // Interior left-half ripple (x in 2..6, y in 2..14): SVGF denoised ripple must drop >4x.
+    var raw_diff_sum: f32 = 0.0;
+    var den_diff_sum: f32 = 0.0;
+    var iy: u32 = 2;
+    while (iy < 14) : (iy += 1) {
+        var ix: u32 = 2;
+        while (ix < 5) : (ix += 1) {
+            const r0: f32 = _f32(raw_pixels[iy * w + ix] & 0xFF);
+            const r1: f32 = _f32(raw_pixels[iy * w + ix + 1] & 0xFF);
+            raw_diff_sum += @abs(r1 - r0);
+            const d0: f32 = _f32(g.B.display[iy * w + ix] & 0xFF);
+            const d1: f32 = _f32(g.B.display[iy * w + ix + 1] & 0xFF);
+            den_diff_sum += @abs(d1 - d0);
+        }
+    }
+    try expect(raw_diff_sum > 100.0);
+    try expect(den_diff_sum < raw_diff_sum * 0.25);
+
+    // Contrast right across x = 7 vs x = 8 at y = 8 (noiseless ACES+sRGB step is 81/255):
+    // must retain >80% contrast (> 65/255) while slashing flat-region noise >4x.
+    const left_edge_r: f32 = _f32(g.B.display[8 * w + 7] & 0xFF);
+    const right_edge_r: f32 = _f32(g.B.display[8 * w + 8] & 0xFF);
+    try expect((right_edge_r - left_edge_r) > 65.0);
+}
+
+test "rt_kernels: while something moves, a pixel keeps older samples of the surface it saw, and of no other" {
+    const Seen = struct { normal: Vec, distance: f32, kind: u32 };
+    const wall: Seen = .{ .normal = vec(0.0, 0.0, 1.0), .distance = 3.0, .kind = material_diffuse };
+    const sky: Seen = .{ .normal = vec(0.0, 1.0, 0.0), .distance = 1.0e5, .kind = rk.gbuf_sky_tag };
+    const turned: Seen = .{ .normal = vec(0.5, 0.0, 0.8660254), .distance = 3.0, .kind = material_diffuse };
+    const Case = struct { before: Seen, now: Seen, samples: f32 = 40.0, kept: f32 };
+    const cases = [_]Case{
+        .{ .before = wall, .now = wall, .kept = 12.0 }, // stands still: as many as are allowed
+        .{ .before = wall, .now = wall, .samples = 5.0, .kept = 5.0 }, // or as many as there are
+        .{ .before = sky, .now = sky, .kept = 12.0 },
+        // The same thing 2 cm nearer, then turned by 30 degrees: a few.
+        .{ .before = wall, .now = .{ .normal = wall.normal, .distance = 2.98, .kind = wall.kind }, .kept = 3.0 },
+        .{ .before = wall, .now = turned, .kept = 3.0 },
+        // Something else, farther or nearer by a lot, turned away, or of another kind: none.
+        .{ .before = wall, .now = .{ .normal = wall.normal, .distance = 2.0, .kind = wall.kind }, .kept = 0.0 },
+        .{ .before = wall, .now = .{ .normal = vec(1.0, 0.0, 0.0), .distance = 3.0, .kind = wall.kind }, .kept = 0.0 },
+        .{ .before = wall, .now = .{ .normal = wall.normal, .distance = 3.0, .kind = material_metal }, .kept = 0.0 },
+        .{ .before = wall, .now = sky, .kept = 0.0 },
+        .{ .before = sky, .now = wall, .kept = 0.0 },
+    };
+    g.P = .{ .width = 16, .height = 16, .tile_width = 16, .tile_height = 16, .history_limit = 12 };
+    for (cases, 0..) |case, pixel| {
+        const index: u32 = _u32(pixel);
+        const is_sky: bool = case.before.kind == rk.gbuf_sky_tag;
+        writePrimaryGbuffer(
+            index,
+            if (is_sky) 0 else 1,
+            case.before.normal,
+            case.before.distance,
+            vec(0.7, 0.7, 0.7),
+            case.before.kind,
+        );
+        // The light of one sample is (0.5, 0.25, 0.125): what is kept must be so many of them.
+        const one_sample: Vec = vec4(0.5, 0.25, 0.125, 1.0);
+        g.B.accum[index] = one_sample * splat(case.samples);
+        rk.keepHistory(index, case.now.normal, case.now.distance, case.now.kind);
+        const left: [4]f32 = g.B.accum[index];
+        const wanted: [4]f32 = one_sample * splat(case.kept);
+        for (left, wanted) |channel, wanted_channel| {
+            try expectApproxEqAbs(wanted_channel, channel, 1.0e-4);
+        }
+    }
+}
+
+test "rt_kernels: SVGF prefilter rejects isolated and paired fireflies while preserving emitter and mirror" {
+    const w: u32 = 16;
+    const h: u32 = 16;
+    g.P = .{
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .exposure = 1.0,
+        .debug_view = debug_shaded,
+        .enable_denoise = 1,
+    };
+
+    // Uniform 0.35 avg HDR diffuse wall across the frame (sum = 5.6 over 16 spp).
+    var y: u32 = 0;
+    while (y < h) : (y += 1) {
+        var x: u32 = 0;
+        while (x < w) : (x += 1) {
+            const idx: u32 = y * w + x;
+            g.B.accum[idx] = vec4(5.6, 5.6, 5.6, 16.0);
+            writePrimaryGbuffer(idx, 1, vec(0.0, 0.0, 1.0), 3.0, vec(0.78, 0.77, 0.74), material_diffuse);
+        }
+    }
+
+    // 1. Inject an isolated white firefly at (4, 4) (16x brighter than surrounding diffuse wall).
+    g.B.accum[4 * w + 4] = vec4(120.0, 120.0, 120.0, 16.0);
+    // 2. Inject an adjacent 2-pixel firefly pair at (10, 4) and (11, 4).
+    g.B.accum[4 * w + 10] = vec4(120.0, 120.0, 120.0, 16.0);
+    g.B.accum[4 * w + 11] = vec4(120.0, 120.0, 120.0, 16.0);
+    // 3. Place an actual emissive lamp patch at (4..6, 11..13): must NOT be clamped!
+    var ly: u32 = 11;
+    while (ly < 13) : (ly += 1) {
+        var lx: u32 = 4;
+        while (lx < 6) : (lx += 1) {
+            const idx: u32 = ly * w + lx;
+            g.B.accum[idx] = vec4(224.0, 200.0, 166.0, 16.0);
+            writePrimaryGbuffer(idx, 1, vec(0.0, -1.0, 0.0), 2.5, vec(1.0, 1.0, 1.0), material_emissive);
+        }
+    }
+    // 4. Place a 3x3 metallic patch at (10..13, 10..13) with a 2x2 specular reflection highlight.
+    var my: u32 = 10;
+    while (my < 13) : (my += 1) {
+        var mx: u32 = 10;
+        while (mx < 13) : (mx += 1) {
+            const idx: u32 = my * w + mx;
+            const is_hi: bool = mx >= 11 and my >= 11;
+            const v: f32 = if (is_hi) 32.0 else 4.0;
+            g.B.accum[idx] = vec4(v, v, v, 16.0);
+            writePrimaryGbuffer(idx, 1, vec(0.0, 0.0, 1.0), 2.0, vec(0.92, 0.94, 0.96), material_metal);
+        }
+    }
+
+    runDenoiseAndTonemapCpu(g.P);
+
+    const clean_r: i32 = @intCast(g.B.display[4 * w + 2] & 0xFF);
+    const iso_r: i32 = @intCast(g.B.display[4 * w + 4] & 0xFF);
+    const pair_a_r: i32 = @intCast(g.B.display[4 * w + 10] & 0xFF);
+    const pair_b_r: i32 = @intCast(g.B.display[4 * w + 11] & 0xFF);
+    const lamp_r: u32 = g.B.display[11 * w + 4] & 0xFF;
+    const metal_hi_r: u32 = g.B.display[11 * w + 11] & 0xFF;
+    const metal_lo_r: u32 = g.B.display[10 * w + 10] & 0xFF;
+
+    // Both the isolated firefly and the adjacent pair must vanish into the diffuse wall (< 18/255 diff).
+    try expect(@abs(iso_r - clean_r) < 18);
+    try expect(@abs(pair_a_r - clean_r) < 18);
+    try expect(@abs(pair_b_r - clean_r) < 18);
+    // Emissive lamp stays bright (>= 250/255) and metal highlight retains crisp contrast over its base.
+    try expect(lamp_r >= 250);
+    try expect(metal_hi_r > metal_lo_r + 60);
+}
+
+test "rt_kernels: Veach MIS, R2 QMC, and Heitz GGX VNDF rough metal conserve energy" {
+    // 1. Veach power-heuristic partition of unity: w(a, b) + w(b, a) == 1.0 across PDF ratios.
+    const pdf_pairs = [_][2]f32{
+        .{ 0.1, 0.9 },
+        .{ 1.0, 1.0 },
+        .{ 0.02, 5.4 },
+        .{ 12.0, 0.3 },
+    };
+    for (pdf_pairs) |pair| {
+        const sum_w: f32 = misPowerWeight(pair[0], pair[1]) + misPowerWeight(pair[1], pair[0]);
+        try expectApproxEqAbs(@as(f32, 1.0), sum_w, 1.0e-6);
+    }
+
+    // 2. Cranley-Patterson R2 QMC samples stay strictly in [0, 1)^2 with good 2D spread.
+    var sum_u: f32 = 0.0;
+    var sum_v: f32 = 0.0;
+    var si: u32 = 1;
+    while (si <= 64) : (si += 1) {
+        const uv: Vec = r2Sample(13, 29, si, 0x243F_6A88);
+        try expect(uv[0] >= 0.0 and uv[0] < 1.0);
+        try expect(uv[1] >= 0.0 and uv[1] < 1.0);
+        sum_u += uv[0];
+        sum_v += uv[1];
+    }
+    try expectApproxEqAbs(@as(f32, 0.5), sum_u / 64.0, 0.08);
+    try expectApproxEqAbs(@as(f32, 0.5), sum_v / 64.0, 0.08);
+
+    // 3. Heitz GGX VNDF rough metal inside a unit white furnace never creates energy (<= 1.02)
+    //    and stays physically bright (>= 0.72) with zero NaN guards across roughness 0.15 and 0.45.
+    const gpa: Allocator = testing_allocator;
+    var sphere_tris: ArrayList(bvh.Triangle) = .empty;
+    defer sphere_tris.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &sphere_tris, vec(0.0, 0.0, 0.0), 0.75, 24, 14, 0);
+
+    var qbvh: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, sphere_tris.items, .{});
+    defer qbvh.deinit(gpa);
+    qbvh.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    const w: u32 = 8;
+    const h: u32 = 8;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 0.0, 2.2),
+        .target = vec(0.0, 0.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+
+    const rough_levels = [_]f32{ 0.15, 0.45 };
+    for (rough_levels) |r_val| {
+        const mat: Material = .{
+            .albedo = vec(1.0, 1.0, 1.0),
+            .kind = material_metal,
+            .roughness = r_val,
+        };
+        const packed_mat: [material_vec4s]Vec = mat.pack();
+        @memcpy(g.B.materials[0..material_vec4s], &packed_mat);
+        @memset(&g.B.stats, 0);
+
+        const params: Params = .{
+            .cam_origin_x = ray_cam.origin[0],
+            .cam_origin_y = ray_cam.origin[1],
+            .cam_origin_z = ray_cam.origin[2],
+            .viewport_top_left_x = viewport_top_left[0],
+            .viewport_top_left_y = viewport_top_left[1],
+            .viewport_top_left_z = viewport_top_left[2],
+            .pixel_step_right_x = ray_cam.pdu[0],
+            .pixel_step_right_y = ray_cam.pdu[1],
+            .pixel_step_right_z = ray_cam.pdu[2],
+            .pixel_step_down_x = step_down[0],
+            .pixel_step_down_y = step_down[1],
+            .pixel_step_down_z = step_down[2],
+            .width = w,
+            .height = h,
+            .tile_width = w,
+            .tile_height = h,
+            .sample_count = 1,
+            .samples_per_frame = 16,
+            .max_bounces = 8,
+            .node_count = _u32(qbvh.nodes.len),
+            .light_kind = light_furnace,
+            .enable_shadows = 0,
+            .integrator_mode = integrator_path_trace,
+            .firefly_clamp = 0.0,
+            .clear_accum = 1,
+        };
+        runWavefrontTileCpu(.qbvh8, params, false);
+
+        const center: Vec = g.B.accum[(h / 2) * w + (w / 2)];
+        const avg_r: f32 = center[0] / center[3];
+        try expect(avg_r >= 0.72 and avg_r <= 1.02);
+        try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+        try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
+    }
+}
+
+test "rt_kernels: bilinear 2D texture atlas, Principled PBR white-furnace, and Beer-Lambert glass" {
+    const gpa: Allocator = testing_allocator;
+
+    // 1. Write a 2x2 red/green/blue/white tile at (10, 12) surrounded by sentinel cyan (zero bleed check).
+    g.P = .{
+        .tex_atlas_base = tex_atlas_base,
+        .tex_atlas_width = tex_atlas_width,
+    };
+    const x0: u32 = 10;
+    const y0: u32 = 12;
+    const rect: Vec = vec4(_f32(x0), _f32(y0), 2.0, 2.0);
+    g.B.prim_meta[tex_atlas_base + (y0 + 0) * tex_atlas_width + (x0 + 0)] = 0xFF00_00FF; // red
+    g.B.prim_meta[tex_atlas_base + (y0 + 0) * tex_atlas_width + (x0 + 1)] = 0xFF00_FF00; // green
+    g.B.prim_meta[tex_atlas_base + (y0 + 1) * tex_atlas_width + (x0 + 0)] = 0xFFFF_0000; // blue
+    g.B.prim_meta[tex_atlas_base + (y0 + 1) * tex_atlas_width + (x0 + 1)] = 0xFFFF_FFFF; // white
+    g.B.prim_meta[tex_atlas_base + (y0 + 0) * tex_atlas_width + (x0 + 2)] = 0xFFFF_FF00; // neighbor guard
+
+    const mid: Vec = sampleAtlasBilinear(rect, vec(0.5, 0.5, 0.0), false);
+    try expectApproxEqAbs(@as(f32, 0.5), mid[0], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.5), mid[1], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.5), mid[2], 1.0e-2);
+    // Corner at u = 0.01 clamps strictly inside pixel (0, 0) = pure red (zero neighbor bleed).
+    const corner: Vec = sampleAtlasBilinear(rect, vec(0.01, 0.01, 0.0), false);
+    try expectApproxEqAbs(@as(f32, 1.0), corner[0], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.0), corner[1], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.0), corner[2], 1.0e-2);
+
+    // 2. Material.volumetricGlass Beer-Lambert absorption: thicker optical path absorbs more blue/green.
+    var sphere_tris: ArrayList(bvh.Triangle) = .empty;
+    defer sphere_tris.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &sphere_tris, vec(0.0, 0.0, 0.0), 0.75, 16, 12, 0);
+    var qbvh: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, sphere_tris.items, .{ .quality = .medium });
+    defer qbvh.deinit(gpa);
+    qbvh.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    const w: u32 = 8;
+    const h: u32 = 8;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 0.0, 2.2),
+        .target = vec(0.0, 0.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+
+    // 2a. Principled coated dielectric white-furnace conservation (`albedo = 1, metallic = 0.25, roughness = 0.35`).
+    const principled_mat: Material = .{
+        .albedo = vec(1.0, 1.0, 1.0),
+        .kind = material_principled,
+        .roughness = 0.35,
+        .metallic = 0.25,
+    };
+    const packed_p: [material_vec4s]Vec = principled_mat.pack();
+    @memcpy(g.B.materials[0..material_vec4s], &packed_p);
+    @memset(&g.B.stats, 0);
+
+    const params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = viewport_top_left[0],
+        .viewport_top_left_y = viewport_top_left[1],
+        .viewport_top_left_z = viewport_top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .sample_count = 1,
+        .samples_per_frame = 24,
+        .max_bounces = 8,
+        .node_count = _u32(qbvh.nodes.len),
+        .light_kind = light_furnace,
+        .enable_shadows = 0,
+        .integrator_mode = integrator_path_trace,
+        .firefly_clamp = 0.0,
+        .clear_accum = 1,
+    };
+    runWavefrontTileCpu(.qbvh8, params, false);
+    const p_center: Vec = g.B.accum[(h / 2) * w + (w / 2)];
+    const p_avg: f32 = p_center[0] / p_center[3];
+    try expect(p_avg >= 0.72 and p_avg <= 1.04);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+
+    // 2b. Amber Beer-Lambert glass sphere in unit furnace: red transmits far stronger than blue.
+    const amber_glass: Material = .volumetricGlass(vec(0.92, 0.64, 0.06), 0.5, 1.5, 0.0);
+    const packed_g: [material_vec4s]Vec = amber_glass.pack();
+    @memcpy(g.B.materials[0..material_vec4s], &packed_g);
+    @memset(&g.B.stats, 0);
+    runWavefrontTileCpu(.qbvh8, params, false);
+    const g_center: Vec = g.B.accum[(h / 2) * w + (w / 2)];
+    const g_r: f32 = g_center[0] / g_center[3];
+    const g_b: f32 = g_center[2] / g_center[3];
+    try expect(g_r > 0.55);
+    try expect(g_r > g_b * 3.0);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+}

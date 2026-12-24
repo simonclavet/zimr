@@ -15441,6 +15441,127 @@ test "stage C1: indirect draws, viewport, color_write_mask=none, subtractive & d
     try opened.expectNoNewValidationErrors();
 }
 
+/// The bytes of the buffer a pipe holds field `field` in, as the host made it.
+fn fieldBytesOnHost(pipe: *const z.Compute(robotgpu_probe), comptime field: ProbeField) u64 {
+    const buffer: wgpu.BufferHandle = pipe.fieldBuffer(field).?;
+    return vulkan_host.bufferSize(@backingInt(buffer));
+}
+
+/// SIZED PIPES' CHECK (`Compute.initGpuSized`, `resize`): a pipe whose buffers are far shorter than the arrays its
+/// module declares, one of them made longer and shorter while the pipe runs, its words read back at each step:
+///
+///     sized      pushed_words   1,000 words                       zeros, then write_pushed: 11 to the last word
+///                               65,536, the most its module has   zeros, then write_pushed: 22 to the last word
+///                               300                               zeros, then write_pushed: 33 to the last word
+///     sized      values         what was uploaded at first, which busy_work still reads through its new bind group
+///     declared   a pipe of the same module made AFTER it, by `initGpu`: as long as its arrays, its buffers its own
+///     sized      resized a thousand times more: the host holds no more than before
+///
+/// A length of none, or past the module's array, is refused and changes nothing. That the memory follows the lengths is
+/// read from the host (`vulkan_host.bufferSize`), not from what the pipe says of itself.
+fn checkSizedPipe(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+) !void {
+    const ProbeCompute: type = z.Compute(robotgpu_probe);
+    const entries: [robotgpu_probe.kernels.len]ProbeCompute.KernelWgsl =
+        spirvEntries(robotgpu_probe, robotgpu_probe_spirv);
+    const longest: u32 = robotgpu_probe.table_capacity;
+    var lengths: ProbeCompute.FieldLengths = .{
+        .values = 500,
+        .sums = 500,
+        .maths_inputs = 64,
+        .maths_outputs = 64,
+        .spatial_inputs = 64,
+        .spatial_outputs = 64,
+        .dispatch_tally = 2,
+        .pushed_words = 1000,
+    };
+    var sized: ProbeCompute = try .initGpuSized(gpa, device, queue, &entries, lengths);
+    defer sized.deinit();
+    const uploaded: []f32 = try gpa.alloc(f32, sized.lengthOf(.values));
+    defer gpa.free(uploaded);
+    for (uploaded, 0..) |*value, index| {
+        value.* = _f32(index) * 0.25;
+    }
+    sized.upload(.values, uploaded);
+
+    // Refused, with a field that comes before it already changed in the asking: neither changes.
+    var refused: ProbeCompute.FieldLengths = lengths;
+    refused.values = 600;
+    refused.pushed_words = 0;
+    try testing.expectError(error.FieldEmpty, sized.resize(refused));
+    refused.pushed_words = longest + 1;
+    try testing.expectError(error.FieldTooLong, sized.resize(refused));
+    try expectEqual(@as(usize, 500), sized.lengthOf(.values));
+    try expectEqual(@as(usize, 1000), sized.lengthOf(.pushed_words));
+
+    const words: []u32 = try gpa.alloc(u32, longest);
+    defer gpa.free(words);
+    const word_counts = [3]u32{ 1000, longest, 300 };
+    const written = [3]u32{ 11, 22, 33 };
+    for (word_counts, written) |word_count, value| {
+        // The first is the length it has already: nothing is made again.
+        lengths.pushed_words = word_count;
+        try sized.resize(lengths);
+        try expectEqual(@as(usize, word_count), sized.lengthOf(.pushed_words));
+        try expectEqual(@as(u64, word_count) * @sizeOf(u32), fieldBytesOnHost(&sized, .pushed_words));
+        const held: []u32 = words[0..word_count];
+        sized.readRange(.pushed_words, 0, held);
+        try expect(std.mem.allEqual(u32, held, 0));
+        sized.params = .{ .value_count = 0, .subgroup_size = 1, .pushed_region_size = word_count };
+        sized.runPushed("write_pushed", word_count, .{ .region_start = 0, .value = value });
+        sized.readRange(.pushed_words, 0, held);
+        try expect(std.mem.allEqual(u32, held, value));
+    }
+
+    // The fields that kept their lengths, read and written by a kernel after the resizes. No round of work: the sums
+    // are the values.
+    const value_count: u32 = @intCast(uploaded.len);
+    sized.params = .{ .value_count = value_count, .subgroup_size = 1 };
+    sized.runPushed("busy_work", value_count, .{ .region_start = 0, .value = 0, .iterations = 0 });
+    const sums: []f32 = try gpa.alloc(f32, uploaded.len);
+    defer gpa.free(sums);
+    sized.readRange(.sums, 0, sums);
+    try testing.expectEqualSlices(f32, uploaded, sums);
+
+    // A pipe with declared sizes, made after the sized one: the sizes belong to a pipe, never to its module.
+    var declared: ProbeCompute = try .initGpu(gpa, device, queue, &entries);
+    defer declared.deinit();
+    try expectEqual(@as(usize, longest), declared.lengthOf(.pushed_words));
+    try expectEqual(@as(u64, longest) * @sizeOf(u32), fieldBytesOnHost(&declared, .pushed_words));
+    declared.readRange(.pushed_words, 0, words);
+    try expect(std.mem.allEqual(u32, words, 0));
+    declared.params = .{ .value_count = 0, .subgroup_size = 1, .pushed_region_size = longest };
+    declared.runPushed("write_pushed", longest, .{ .region_start = 0, .value = 44 });
+    declared.readRange(.pushed_words, 0, words);
+    try expect(std.mem.allEqual(u32, words, 44));
+    const sized_words: []u32 = words[0..sized.lengthOf(.pushed_words)];
+    sized.readRange(.pushed_words, 0, sized_words);
+    try expect(std.mem.allEqual(u32, sized_words, 33));
+
+    // Resized over and over, the pipe keeps nothing of what it had: a bind group a round, were it kept, would fill two
+    // more of the host's descriptor pages (`churn_rounds`). One more may come while freed groups wait for the GPU.
+    const pages_before: usize = vulkan_host.statistics().descriptor_pages;
+    for (0..churn_rounds) |round| {
+        lengths.pushed_words = if (round % 2 == 0) 400 else 300;
+        try sized.resize(lengths);
+        // The host destroys what the GPU is done with when it submits.
+        const encoder: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(device);
+        wgpu.queueSubmit(queue, wgpu.finishCommandEncoder(encoder));
+    }
+    try expect(vulkan_host.statistics().descriptor_pages <= pages_before + 1);
+}
+
+test "a pipe sized at run time holds what it is given, through a longer and a shorter field" {
+    const timer: TestTimer = .start("a pipe sized at run time");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    try checkSizedPipe(testing.allocator, opened.device, opened.queue);
+    try opened.expectNoNewValidationErrors();
+}
+
 test "the validation layer reported no error over the whole run" {
     // No call of any test made the layer complain - judged at the host's shutdown, since an object never destroyed is
     // reported only when the device is. Declared next to last: every device test before it has run, and the coverage
