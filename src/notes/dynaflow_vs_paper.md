@@ -11,6 +11,18 @@ and dynaflow_plan.md's decisions D1 to D13; robotgpu_plan.md v9 holds what is de
 VERDICTS: JUSTIFIED (the project's goal, or measured), DECIDED (chosen on purpose, the paper's way kept as an ablation,
 no evidence against it yet), SUSPECT (tonight's readings point at it), WRONG (a mistake of ours).
 
+WHAT CAME OF IT, by Dec 24. The table below is as it was written on Dec 20, for the fourteenth night's recipe; the plan
+in force is `robotgpu_plan.md` v10, and what is still open is in its 4.26 i.
+  * B2, the filter: tried off on Dec 21 (N15-0): mixed, not the filter's cost. It stays.
+  * B4, rounds of 1.1 s: Dec 18's short runs (read Dec 24) have rounds of 16 decisions worse and of 64 no better, in
+    twice the time. They stay.
+  * B5, every chunk learns: STILL OPEN, never tried the paper's way. A cheap middle way, the last three chunks left out
+    of the lesson, is 4.26 i, B5.
+  * B6 and B7, the value at every step: BUILT on Dec 20 (`policy_lambda`), never run: 4.26 i, B8.
+  * B8, the flow times: since Dec 23 four chunks in five are drawn near 1, each with a time of its own. He makes no
+    motion himself any more, the imaginer does (4.24): the question is now how he saves himself (4.26 b).
+  * C2 and C3, both WRONG: mended on Dec 20, one standing pose for all and the clips pooled.
+
 ## A. The platform
 
 | # | the paper | ours | verdict |

@@ -60,7 +60,7 @@ it 15 s later. Nothing resumed after the boot. And from 09:58 on Dec 10 the GPU 
 | C05 32 regression steps | finished 2.1 h | better in 16 of 26 bins, 35% more time a round |
 | C06 PODS step doubled (0.16) | finished 2.1 h | better in 13 of 31 bins at the same cost a round |
 | C07 windows of 64 | 20 min, cut by the sleep | unread |
-| C08-C13 (half noise, choice-space labels, SEED 2, half step, windows of 16, no stiffness) | never started | the seed-2 control is missing, so every + and - above reads counting errors alone |
+| C08-C13 (half noise, choice-space labels, SEED 2, half step, windows of 16, no stiffness) | never started that night | the seed-2 control is missing, so every + and - above reads counting errors alone. All but seed 2, and C07 again, ran short on Dec 18 (`day18_ablations`): read Dec 24, `robotgpu_plan.md` 4.26 i, B7 |
 | G01 KL states (the tenth night again) | finished 7.3 h | slip raw 0.79 cm a frame (shown 0.25), novelty 1.89; from lying frames 20 of 24 rise but slowly (median 13.9 s, the takes 4.1 s); from simulated falls the rollouts start 65 cm from the body (snap 62 m/s); `flow_page.zflow` kept |
 | G02 the foundation on the minute | finished 6.2 h | flat at 1.6-2.0 s judged for 3,000 iterations, then 3.2, 6.2, 39.6 s; 2 of 4 clips at 6 h, 34% back at 1 m/s - an order slower than G00's recipe, which differs from it in about ten features |
 | G03 the mean flow, 480,000 updates | cut at 375,000 | slip 0.74-0.92 cm a frame and jitter 0.13-0.18 FLAT from about 25,000 updates (the phase's first 50 minutes) to the end |
