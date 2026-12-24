@@ -7,7 +7,7 @@
 //!   - `AssetStore` (in `cubyz.zig`) owns the immutable `ItemRegistry` and `RecipeBook`.
 //!   - `ServerWorld` (in `world_sim.zig`) owns the live `InventoryStore`, `ItemDropPool`, and `BlockEntityStore`.
 //!   - `game_ui.zig` reads and mutates player inventories for the hotbar, backpack, and crafting workbench.
-//!   - `entities_fx.zig` and `physics.zig` spawn/collect world item drops and inspect held items.
+//!   - `physics.zig` lets dug blocks tumble and puts them into the pack; `entities_fx.zig` draws what is in hand.
 //!
 //! One notable port improvement: upstream `Inventory.zig` relied on an OS `VirtualAlloc`/`mmap` list
 //! reserving gigabytes of virtual address space, which does not exist on WebAssembly. Here
@@ -626,8 +626,8 @@ pub const Inventory = struct {
     }
 
     /// Dry-run version of `insertStack`: returns how many items from `incoming` would NOT fit.
-    /// Called by `RecipeBook.craftOnce` (to verify output fits after consuming inputs) and by drop
-    /// magnet logic in `entities_fx.zig` and `physics.zig` so drops don't orbit a full player forever.
+    /// Called by `RecipeBook.craftOnce` (to verify output fits after consuming inputs) and by the pull on
+    /// dug blocks (`physics.zig`), so that they don't orbit a full player forever.
     pub fn simulateInsertRemaining(
         self: *const Inventory,
         registry: *const ItemRegistry,
@@ -637,7 +637,7 @@ pub const Inventory = struct {
     }
 
     /// Insert `incoming` into matching partial stacks first, then empty slots; returns whatever did not fit.
-    /// Called when picking up world drops (`entities_fx.zig`, `physics.zig`), crafting (`RecipeBook`),
+    /// Called when picking up dug blocks (`physics.zig`), crafting (`RecipeBook`),
     /// running `/give` (`world_sim.zig`), and populating the starter hotbar (`game_ui.zig`).
     pub fn insertStack(
         self: *Inventory,
