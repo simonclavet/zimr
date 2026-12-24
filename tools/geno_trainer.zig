@@ -5180,8 +5180,12 @@ const FrameLatentNetworks = struct {
         return networks.kinematic_flow.readLoss(gpa, pipe);
     }
 
-    fn flowRateAt(networks: FrameLatentNetworks, update: u32) f32 {
-        return networks.kinematic_flow.settings.rateAt(update);
+    fn lastFlowRate(networks: FrameLatentNetworks) f32 {
+        return networks.kinematic_flow.lastRate();
+    }
+
+    fn goOnFrom(networks: *FrameLatentNetworks, update: u32) void {
+        networks.kinematic_flow.goOnFrom(update);
     }
 
     fn flowSteps(networks: FrameLatentNetworks) u32 {
@@ -5552,8 +5556,12 @@ const ChunkCodeNetworks = struct {
         return networks.code_flow.readLoss(gpa, pipe);
     }
 
-    fn flowRateAt(networks: ChunkCodeNetworks, update: u32) f32 {
-        return networks.code_flow.settings.rateAt(update);
+    fn lastFlowRate(networks: ChunkCodeNetworks) f32 {
+        return networks.code_flow.lastRate();
+    }
+
+    fn goOnFrom(networks: *ChunkCodeNetworks, update: u32) void {
+        networks.code_flow.goOnFrom(update);
     }
 
     fn flowSteps(networks: ChunkCodeNetworks) u32 {
@@ -5930,10 +5938,19 @@ const FlowNetworks = union(z.character_flow_kit.FlowSpace) {
         };
     }
 
-    fn flowRateAt(networks: *const FlowNetworks, update: u32) f32 {
+    /// The learning rate the flow's last update was taken at, as the flow itself counts (`lastRate`).
+    fn lastFlowRate(networks: *const FlowNetworks) f32 {
         return switch (networks.*) {
-            inline else => |*space| space.flowRateAt(update),
+            inline else => |*space| space.lastFlowRate(),
         };
+    }
+
+    /// The flow goes on where an earlier start ended, `update` updates into its schedule (E9): its rate and its draws
+    /// from there. After `uploadFlow`, which begins a schedule from nothing.
+    fn goOnFrom(networks: *FlowNetworks, update: u32) void {
+        switch (networks.*) {
+            inline else => |*space| space.goOnFrom(update),
+        }
     }
 
     fn flowSteps(networks: *const FlowNetworks) u32 {
@@ -6588,7 +6605,7 @@ fn trainFlowUpdates(
             continue;
         }
         const loss: f32 = try networks.readFlowLoss(gpa, pipe);
-        const rate: f32 = networks.flowRateAt(update);
+        const rate: f32 = networks.lastFlowRate();
         const now_ms: f64 = wgpu.nowMs();
         const elapsed_ms: f64 = now_ms - phase_started_ms;
         try log_file.addLine(gpa, io, update, elapsed_ms, loss, rate);
@@ -9267,6 +9284,8 @@ fn runFlowPhase(
     defer gpa.free(flow_goals);
     try networks.uploadFlow(gpa, pipe, flow_goals);
     networks.setFlowSteps(updates);
+    // Where an earlier start left its schedule, or 0 (E9).
+    networks.goOnFrom(first_update);
     // The file's flow in place of the untrained one.
     if (starts_from_a_file) {
         try networks.readFlowFile(gpa, io, pipe, start_bytes, start_path);

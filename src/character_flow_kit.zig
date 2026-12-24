@@ -2518,8 +2518,12 @@ pub fn KinematicFlow(comptime M: type) type {
         /// In params: the root mean square of the last batch's errors, for the log, and the statistic's room.
         loss_at: u32,
         loss_partials: kit_mlp.StatisticPartials,
-        /// Updates taken so far.
+        /// Updates taken since the optimiser's moments were set to zero (`upload`): Adam's own count.
         updates: u32 = 0,
+        /// THE UPDATES AN EARLIER START TOOK (`goOnFrom`; robotgpu_plan.md E9): the schedule and the draws count them,
+        /// the optimiser does not - its moments began at zero with this start, and its bias correction counts the
+        /// steps since.
+        updates_before: u32 = 0,
 
         /// The goal's numbers in a row (`character_flow.FlowGoal`: the rise goal's, then the state asked), as the
         /// kernels lay them (`flow_goal_width`).
@@ -2755,6 +2759,7 @@ pub fn KinematicFlow(comptime M: type) type {
             }
             pipe.uploadAt(.acts, kinematic_flow.timescaled_previous_rows_at, table);
             kinematic_flow.updates = 0;
+            kinematic_flow.updates_before = 0;
         }
 
         /// WHAT SAMPLING READS BESIDE THE WEIGHTS, onto `pipe`: every number's spread - the source's scale and the
@@ -2894,6 +2899,22 @@ pub fn KinematicFlow(comptime M: type) type {
             pipe.params.flow_path_scaling = @intFromBool(settings.path_scaling);
         }
 
+        /// THE FLOW GOES ON WHERE AN EARLIER START ENDED, `update` updates into its schedule: called after `upload`,
+        /// which begins a schedule from nothing.
+        pub fn goOnFrom(kinematic_flow: *Self, update: u32) void {
+            kinematic_flow.updates_before = update;
+        }
+
+        /// THE UPDATE THE SCHEDULE STANDS AT, from 1: an earlier start's and this one's together.
+        pub fn scheduleUpdate(kinematic_flow: Self) u32 {
+            return kinematic_flow.updates_before + kinematic_flow.updates;
+        }
+
+        /// The learning rate the last update was taken at - the flow's own word, for the log.
+        pub fn lastRate(kinematic_flow: Self) f32 {
+            return kinematic_flow.settings.rateAt(kinematic_flow.scheduleUpdate());
+        }
+
         /// THE UPDATE ITSELF, recorded onto `pipe` in the caller's recording (`trainStep`, `trainStepTimescaled`):
         /// the training rows under the update's own seed from `frame_rows` (`flow_reference_rows` - each a chunk with
         /// its first frame's rise goal, or none for the settings' share of them), the network's forward pass, the
@@ -2909,7 +2930,7 @@ pub fn KinematicFlow(comptime M: type) type {
             const settings: KinematicFlowSettings = kinematic_flow.settings;
             const rows: u32 = settings.batch_rows;
             kinematic_flow.updates += 1;
-            const update: u32 = kinematic_flow.updates;
+            const update: u32 = kinematic_flow.scheduleUpdate();
             const network: kit_mlp.KitSkipNetwork = kinematic_flow.network;
             const frame_width: u32 = kinematic_flow.frame_width;
             const input_width: u32 = inputWidth(frame_width, settings.chunk_frames);
@@ -2953,7 +2974,7 @@ pub fn KinematicFlow(comptime M: type) type {
                 .learning_rate = settings.rateAt(update),
                 .weight_decay = settings.weight_decay,
             };
-            optimizer.step(M, pipe, adam_settings, update);
+            optimizer.step(M, pipe, adam_settings, kinematic_flow.updates);
         }
 
         /// THE LAST UPDATE's LOSS, for the log: the root of the mean square of its errors over its rows and its chunks'
@@ -4266,8 +4287,28 @@ pub fn ChunkCodeFlow(comptime M: type) type {
         /// without one.
         noises_at: u32 = 0,
         noise_rows: u32 = 0,
-        /// Updates taken so far.
+        /// Updates taken since the optimiser's moments were set to zero (`upload`): Adam's own count.
         updates: u32 = 0,
+        /// THE UPDATES AN EARLIER START TOOK (`goOnFrom`; robotgpu_plan.md E9): the schedule and the draws count them,
+        /// the optimiser does not - its moments began at zero with this start, and its bias correction counts the
+        /// steps since.
+        updates_before: u32 = 0,
+
+        /// THE FLOW GOES ON WHERE AN EARLIER START ENDED, `update` updates into its schedule: called after `upload`,
+        /// which begins a schedule from nothing.
+        pub fn goOnFrom(code_flow: *Self, update: u32) void {
+            code_flow.updates_before = update;
+        }
+
+        /// THE UPDATE THE SCHEDULE STANDS AT, from 1: an earlier start's and this one's together.
+        pub fn scheduleUpdate(code_flow: Self) u32 {
+            return code_flow.updates_before + code_flow.updates;
+        }
+
+        /// The learning rate the last update was taken at - the flow's own word, for the log.
+        pub fn lastRate(code_flow: Self) f32 {
+            return code_flow.settings.rateAt(code_flow.scheduleUpdate());
+        }
 
         /// The goal's numbers in a row (`KinematicFlowSettings.goalWidth`), as the kernels lay them
         /// (`zn_mlp.flowGoalWidth`).
@@ -4508,6 +4549,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             pipe.uploadAt(.acts, code_flow.goals_at, goals);
             code_flow.uploadSampling(pipe, spreads, lowest, highest);
             code_flow.updates = 0;
+            code_flow.updates_before = 0;
         }
 
         /// WHAT SAMPLING READS BESIDE THE WEIGHTS, onto `pipe`: every code number's spread - the source's scale and
@@ -4761,7 +4803,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             assertf(batch_windows.len == rows, @src(), "{d} windows for a batch of {d}", .{ batch_windows.len, rows });
             pipe.uploadAt(.acts, code_flow.windows_at, TimescaledWindow.floatsOf(batch_windows));
             code_flow.updates += 1;
-            const update: u32 = code_flow.updates;
+            const update: u32 = code_flow.scheduleUpdate();
             const network: kit_mlp.KitSkipNetwork = code_flow.network;
             const code_width: u32 = code_flow.code_width;
             const pose_width: u32 = code_flow.pose_width;
@@ -4820,7 +4862,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                 .learning_rate = settings.rateAt(update),
                 .weight_decay = settings.weight_decay,
             };
-            optimizer.step(M, pipe, adam_settings, update);
+            optimizer.step(M, pipe, adam_settings, code_flow.updates);
             if (code_flow.averaged) |averaged| {
                 pipe.params = .{
                     .count = network.parameter_count,

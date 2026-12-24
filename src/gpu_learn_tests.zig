@@ -9153,6 +9153,15 @@ test "gpu learn: the chunk code's goal gain - gains drawn, free rows, the guided
     }
 }
 
+/// HOW FAR THE WEIGHT THAT MOVED THE MOST DID, between two readings of a network's parameters.
+fn farthestMove(before: []const f32, after: []const f32) f32 {
+    var farthest: f32 = 0;
+    for (before, after) |weight_before, weight_after| {
+        farthest = @max(farthest, @abs(weight_after - weight_before));
+    }
+    return farthest;
+}
+
 test "gpu learn: a flow that a stick steers - what a player asks is in every goal, dropped with it, moves a sample" {
     // A flow over chunk codes whose goals hold nine numbers more (`KinematicFlowSettings.goal_input_numbers`), on two
     // seconds of the walk, on the twin - every frame's goal the state it holds, then nine numbers of its own:
@@ -9160,6 +9169,7 @@ test "gpu learn: a flow that a stick steers - what a player asks is in every goa
     //      them), the time in the column after it.
     //   2. A mean flow's free rows, its gain a column: no goal, no jump, no gain; every other number the row's.
     //   3. Rollouts guided toward their goals: each first chunk the host's; and asked another input, another chunk.
+    //   4. The flow going on where an earlier start ended, three of its four updates taken: the fourth's rate.
     const gpa: Allocator = testing_allocator;
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -9332,6 +9342,17 @@ test "gpu learn: a flow that a stick steers - what a player asks is in every goa
     }
     try expect(moved > 1.0e-3);
     try expectEqual(@as(f32, 0), second_moved);
+    // 4  The fourth of four updates, a quarter of the rate. Adam's first step moves a weight by the rate, whatever its
+    //    gradient's size: from the first update the farthest is the whole rate, four times this; and had Adam counted
+    //    the earlier start's three updates, whose moments are gone, 0.58 of this.
+    try code_flow.upload(gpa, &pipe, goals, spreads, code_statistics.lowest, code_statistics.highest);
+    code_flow.goOnFrom(3);
+    try code_flow.readWeights(gpa, &pipe, host_params);
+    const weights_before: []const f32 = try arena.dupe(f32, host_params);
+    code_flow.trainStep(&pipe, &autoencoder, flow_windows);
+    try code_flow.readWeights(gpa, &pipe, host_params);
+    const fourth_rate: f32 = 0.25 * flow_settings.learning_rate;
+    try expectApproxEqRel(fourth_rate, farthestMove(weights_before, host_params), 0.05);
 }
 
 test "gpu learn: the imaginer on the processor draws the chunks the kit's host pass draws, from its file" {
@@ -11091,6 +11112,16 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
         try expect(zm.isFinite(hips[0]) and zm.isFinite(hips[2]));
         try expect(hips[1] > 0 and hips[1] < 2);
     }
+    // THE FLOW GOING ON WHERE AN EARLIER START ENDED, 45 of its 60 updates taken: the 46th's rate, a quarter of the
+    // peak, which Adam's first step moves the farthest weight by (as the chunk code's flow, in the stick's test).
+    try kinematic_flow.upload(gpa, &pipe, normalised, goals, statistics_spreads, lowest, highest);
+    kinematic_flow.goOnFrom(45);
+    try kinematic_flow.readWeights(gpa, &pipe, host_params);
+    const weights_before: []const f32 = try arena.dupe(f32, host_params);
+    kinematic_flow.trainStep(&pipe, batch_first_rows, table_scratch);
+    try kinematic_flow.readWeights(gpa, &pipe, host_params);
+    const quarter_rate: f32 = 0.25 * settings.learning_rate;
+    try expectApproxEqRel(quarter_rate, farthestMove(weights_before, host_params), 0.05);
 }
 
 test "gpu learn: a flow file's shape - its counts in the file's order, each the setting it is named for (B694)" {
