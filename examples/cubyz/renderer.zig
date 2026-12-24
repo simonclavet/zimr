@@ -84,7 +84,6 @@ const _f64 = zm._f64;
 const _i32 = zm._i32;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
-const cosRad = zm.cosRad;
 const cross = zm.cross;
 const dot3 = zm.dot3;
 const length3 = zm.length3;
@@ -94,7 +93,6 @@ const mulMat = zm.mulMat;
 const normalize3 = zm.normalize3;
 const orthographicRh = zm.orthographicRh;
 const perspectiveFovRh = zm.perspectiveFovRh;
-const pi = zm.pi;
 const sinRad = zm.sinRad;
 const splat = zm.splat;
 const tanRad = zm.tanRad;
@@ -1528,12 +1526,9 @@ fn mixF32(a: f32, b: f32, t: f32) f32 {
 /// `[0, 1]` (`0.25 = sunrise, 0.50 = noon, 0.75 = sunset, 0.0 = midnight`).
 /// Called every frame by `WorldRenderer.renderWorld`.
 pub fn evaluateAtmosphere(day_phase: f32) AtmospherePalette {
-    // day_phase in [0, 1]: 0.25 = sunrise, 0.50 = noon, 0.75 = sunset, 0.0 = midnight.
-    const sun_angle_rad: f32 = (day_phase - 0.25) * 2.0 * pi;
-    const sun_z: f32 = sinRad(sun_angle_rad);
-    const sun_x: f32 = cosRad(sun_angle_rad) * 0.85;
-    const sun_y: f32 = 0.38;
-    const sun_dir: Vec = normalize3(vec(sun_x, sun_y, sun_z));
+    const toward_sun: Vec3 = backcountry.towardSun(day_phase);
+    const sun_z: f32 = toward_sun[2];
+    const sun_dir: Vec = normalize3(vec(toward_sun[0], toward_sun[1], sun_z));
 
     const day_factor: f32 = clamp01((sun_z + 0.14) / 0.52);
     const sunset_factor: f32 = clamp01(1.0 - @abs(sun_z - 0.06) / 0.28);
@@ -1835,9 +1830,8 @@ const largest_casting_voxel: u31 = 4;
 /// light-camera XY multiples of `sun_shadow_extent_m / sun_shadow_resolution` eliminates shadow
 /// edge crawling as the hiker walks across terrain.
 pub fn computeTexelSnappedLightVp(eye_pos: Vec, raw_light_dir: Vec) Mat {
-    // Clamp light elevation slightly above horizon so dawn/dusk shadows remain well-conditioned.
-    const clamped_z: f32 = @max(raw_light_dir[2], 0.16);
-    const light_dir: Vec = normalize3(vec(raw_light_dir[0], raw_light_dir[1], clamped_z));
+    const held_z: f32 = @max(raw_light_dir[2], land_draws.lowest_light_z);
+    const light_dir: Vec = normalize3(vec(raw_light_dir[0], raw_light_dir[1], held_z));
     const up_ref: Vec = if (@abs(light_dir[2]) > 0.94) vec(0.0, 1.0, 0.0) else vec(0.0, 0.0, 1.0);
     const light_right: Vec = normalize3(cross(up_ref, light_dir));
     const light_up: Vec = normalize3(cross(light_dir, light_right));

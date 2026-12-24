@@ -425,6 +425,14 @@ pub fn evaluateBackcountryClock(world_time_ticks: u64) BackcountryClock {
     };
 }
 
+/// A vector that points at the sun at `render_day_phase`, of any length: it rises at 0.25, is highest at 0.5 and sets
+/// at 0.75. The moon stands opposite.
+/// Called by `renderer.evaluateAtmosphere`.
+pub fn towardSun(render_day_phase: f32) Vec3 {
+    const angle_rad: f32 = (render_day_phase - 0.25) * 2.0 * pi;
+    return .{ cosRad(angle_rad) * 0.85, 0.38, sinRad(angle_rad) };
+}
+
 /// Quiet diegetic status cues replacing HUD progress bars (D5).
 pub const SurvivalCue = enum(u8) {
     none = 0,

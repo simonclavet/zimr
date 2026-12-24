@@ -10628,15 +10628,14 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
     if (!eql(i32, &amp;old.floating_origin, &amp;wished.floating_origin)) {
         return true;
     }
-    const turned_rad: f32 = distance(old.toward_light, wished.toward_light);
-    if (turned_rad &gt; other_light_rad) {
+    if (distance(old.toward_light, wished.toward_light) &gt; other_light_rad) {
         return true;
     }
     if (frames_since &lt; frames_between_shadows) {
         return false;
     }
-    return turned_rad &gt; shadow_turn_rad or distance(old.eye, wished.eye) &gt; shadow_step_m or
-        old.land_change != wished.land_change;
+    return tipStep(old.toward_light, wished.toward_light) &gt; shadow_tip_step or
+        distance(old.eye, wished.eye) &gt; shadow_step_m or old.land_change != wished.land_change;
 }</code></pre>
 </details>
 
@@ -10824,6 +10823,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>Directions</code></td><td>One yes or no for each direction, in the same order.</td></tr>
 <tr><td><code>Run</code></td><td>Faces that lie one after the other.</td></tr>
 <tr><td><code>most_runs</code></td><td>Between two runs lies a direction that is left out, so there are never more.</td></tr>
+<tr><td><code>lowest_light_z</code></td><td>The sun and the moon go down to the horizon, but their shadows would then have no end.</td></tr>
 <tr><td><code>directionEnds</code></td><td>Finds where each direction ends.</td></tr>
 <tr><td><code>seenFrom</code></td><td>The directions that somebody at <code>eye</code> can see in the box from <code>low</code> to <code>high</code>, all in meters.</td></tr>
 <tr><td><code>litFrom</code></td><td>The directions that a light shines on.</td></tr>
@@ -11042,6 +11042,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>CompassNeedleState</code></td><td>Spring-damped magnetic needle tracking world North (<code>+Y</code>) relative to camera yaw.</td></tr>
 <tr><td><code>BackcountryClock</code></td><td>Evaluated asymmetric 20-minute day/night cycle (<code>15 min</code> day + <code>5 min</code> night on 24,000 ticks).</td></tr>
 <tr><td><code>evaluateBackcountryClock</code></td><td>Map monotonic <code>world_time_ticks</code> (at 20 TPS -&gt; <code>24,000</code> ticks = exact <code>20.0</code> real minutes) into our asymmetric 15-minute day / 5-minute night cycle while keeping <code>/time set &lt;ticks&gt;</code> intact.</td></tr>
+<tr><td><code>towardSun</code></td><td>A vector that points at the sun at <code>render_day_phase</code>, of any length: it rises at 0.25, is highest at 0.5 and sets at 0.75.</td></tr>
 <tr><td><code>SurvivalCue</code></td><td>Quiet diegetic status cues replacing HUD progress bars (D5).</td></tr>
 <tr><td><code>DeathCause</code></td><td>Cause shown on the quiet death summary overlay before waking at the last camp.</td></tr>
 <tr><td><code>PlayerVitals</code></td><td>Two invisible survival meters (Hunger + 2-minute Night Cold) with zero HUD progress bars.</td></tr>
