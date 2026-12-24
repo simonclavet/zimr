@@ -50,6 +50,9 @@ pub const streaming = @import("streaming.zig");
 pub const column_kernel = @import("column_kernel.zig");
 pub const land = @import("land.zig");
 pub const trailhead = @import("trailhead.zig");
+pub const saved_player = @import("saved_player.zig");
+pub const save_queue = @import("save_queue.zig");
+pub const world_list = @import("world_list.zig");
 pub const eye_adaptation = @import("eye_adaptation.zig");
 pub const felling = @import("felling.zig");
 pub const texture_levels = @import("texture_levels.zig");
@@ -64,11 +67,8 @@ const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const Io = std.Io;
 const File = Io.File;
-const endsWith = std.mem.endsWith;
 const eql = std.mem.eql;
 const parseInt = std.fmt.parseInt;
-const splitScalar = std.mem.splitScalar;
-const startsWith = std.mem.startsWith;
 const trim = std.mem.trim;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -820,6 +820,29 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// No frame puts more columns of land into the world, so that none takes long.
     const most_columns_settled_per_frame: usize = 2;
 
+    /// A file with more bytes is no save.
+    const largest_save: usize = 16 * 1024 * 1024;
+    /// Where a desktop keeps the list of its saves.
+    const save_list_key: []const u8 = "worlds";
+    /// Where a device keeps the name of the world that was saved last.
+    const last_world_key: []const u8 = "last_world";
+    /// After so many seconds of play the game saves the open world by itself. The first time comes soon, so that a
+    /// device that keeps nothing is found out while there is little to lose.
+    const first_keep_after_s: f32 = 15.0;
+    const keep_every_s: f32 = 60.0;
+
+    /// Who wants the open world packed: the player, to have it kept here or to have the file, or nobody but the game.
+    const SaveReason = enum { to_keep, as_a_file, by_itself };
+
+    /// A world of the list that waits for the browser to find what was saved of it.
+    const WorldOpening = struct {
+        world_index: usize,
+        /// The search for the save. It begins once the browser has put away what was saved last.
+        search: ?z.web.storage.Handle = null,
+        /// Whether friends may join the world as soon as it is open.
+        is_hosted: bool = false,
+    };
+
     /// One in-flight `zimr.jobs` worker slot owned by `AppState.chunk_jobs` and driven by
     /// `streamLand` to generate and mesh a column of land off the main thread.
     const ChunkJobSlot = struct {
@@ -1305,11 +1328,24 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         /// Whether the crosshair's prompt offered something to pick up, last frame: the thumbs' TAKE shows then.
         has_take_prompt: bool = false,
         chunk_jobs: [max_inflight_chunk_jobs]ChunkJobSlot = @splat(.{}),
+        /// Why no land came in the last frame.
+        land_failure: ?anyerror = null,
         worker_result_buf: []u8 = &.{},
         worker_jobs_completed: u64 = 0,
-        opfs_write_handle: z.web.storage.Handle = 0,
+        /// The worlds on their way into the browser's storage, and what the browser is doing for them right now.
+        saves: save_queue.SaveQueue,
+        save_request: ?z.web.storage.Handle = null,
+        /// This device keeps no worlds, and the player has been told. A run without a window keeps none by itself.
+        keeps_nothing: bool = z.host.kind == .headless,
+        /// The open world has not gone on since it was last saved.
+        is_kept: bool = true,
+        /// In how many seconds of play the game saves it by itself.
+        keep_in_s: f32 = 0.0,
         opfs_list_handle: z.web.storage.Handle = 0,
+        opening: ?WorldOpening = null,
         last_archive_bytes: ?[]u8 = null,
+        /// Whether that is the world as it is now. It is until the world goes on.
+        is_archive_current: bool = false,
         remote: RemoteServerLink = RemoteServerLink.initOffline(),
         p2p: P2pCoopLink,
         ws_recv_buf: []u8 = &.{},
@@ -1333,6 +1369,237 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         e_interact_consumed: bool = false,
     };
 
+    fn complain(app_state: *AppState, words: []const u8) void {
+        var room: [128]u8 = undefined;
+        const message: []const u8 = bufPrint(&room, "#ff8474{s}##", .{words}) catch words;
+        app_state.ui_state.pushToast(message, .{ .r = 228, .g = 76, .b = 72, .a = 255 });
+    }
+
+    /// Puts the player, as they are now, among the files of the save.
+    fn writePlayer(app_state: *AppState, active: *ServerSession) !void {
+        const phys_world: *const physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        if (active.world.players.items.len == 0) {
+            return;
+        }
+        const player: *const world_sim.PlayerRecord = &active.world.players.items[0];
+        const pack: *const items.Inventory = active.world.inventories.get(player.inventory_id) orelse return;
+        const file: []u8 = try saved_player.encode(app_state.allocator, .{
+            .gamemode = player.gamemode,
+            .position = phys_world.worldPositionF64(),
+            .look_yaw = phys_world.yaw_rad,
+            .look_pitch = phys_world.pitch_rad,
+            .is_flying = phys_world.flying,
+            .slot_in_hand = @intCast(app_state.ui_state.selected_hotbar_slot),
+        }, pack, &active.assets.items_reg, &active.world.block_entities);
+        defer app_state.allocator.free(file);
+        try active.vfs.writeFile(saved_player.file_name, file);
+    }
+
+    /// Tells the player whether this device has kept the world. Of what the game does by itself it says only, and once,
+    /// that nothing is kept here.
+    fn tellWhetherSaved(app_state: *AppState, is_kept: bool, is_quiet: bool) void {
+        if (!is_kept) {
+            if (!is_quiet or !app_state.keeps_nothing) {
+                complain(app_state, "The world could not be saved here. Export it as a file.");
+            }
+        } else if (!is_quiet) {
+            const where: []const u8 = if (comptime z.host.kind == .web) "in this browser" else "on this computer";
+            var room: [64]u8 = undefined;
+            const message: []const u8 = bufPrint(&room, "#78e09aSaved {s}.##", .{where}) catch "Saved.";
+            app_state.ui_state.pushToast(message, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
+        }
+        app_state.keeps_nothing = !is_kept;
+    }
+
+    /// Writes down which world was saved last, for "Continue" when the game starts again.
+    fn noteLastWorld(app_state: *AppState, row: usize) void {
+        const world: *const world_list.WorldSummary = app_state.ui_state.worlds.at(row) orelse return;
+        z.saveValue(last_world_key, world.nameSlice());
+    }
+
+    /// Lets "Continue" offer the world that was saved last.
+    fn selectLastWorld(app_state: *AppState) void {
+        var room: [world_list.longest_name]u8 = undefined;
+        const name: []const u8 = z.loadValue(last_world_key, &room) orelse return;
+        const ui_state: *game_ui.UiState = &app_state.ui_state;
+        ui_state.selected_world_index = ui_state.worlds.find(name) orelse ui_state.selected_world_index;
+    }
+
+    /// Tells the player that somebody else has saved a world under the name of this one, which goes on under another.
+    fn tellOfNewName(app_state: *AppState, row: usize) void {
+        const world: *const world_list.WorldSummary = app_state.ui_state.worlds.at(row) orelse return;
+        var room: [128]u8 = undefined;
+        const message: []const u8 = bufPrint(&room, "#ffd264Here it is now called {s}.##", .{world.nameSlice()}) catch
+            "Here it has a new name.";
+        const reason: []const u8 = "#ffd264This world was saved in another window too.##";
+        app_state.ui_state.pushToast(reason, .{ .r = 236, .g = 190, .b = 76, .a = 255 });
+        app_state.ui_state.pushToast(message, .{ .r = 236, .g = 190, .b = 76, .a = 255 });
+    }
+
+    /// Writes down which worlds have a save here, for a desktop cannot list what it keeps.
+    fn keepSaveList(app_state: *AppState) void {
+        var room: [world_list.longest_listing]u8 = undefined;
+        z.saveValue(save_list_key, app_state.ui_state.worlds.savedPaths(&room));
+    }
+
+    /// Keeps the save of world `row` of the list among the files of this program.
+    fn keepOnDesktop(
+        app_state: *AppState,
+        row: usize,
+        archive: []const u8,
+        is_quiet: bool,
+    ) void {
+        const worlds: *world_list.WorldList = &app_state.ui_state.worlds;
+        const world: *world_list.WorldSummary = worlds.at(row) orelse return;
+        const room: []u8 = app_state.allocator.alloc(u8, largest_save) catch {
+            tellWhetherSaved(app_state, false, is_quiet);
+            return;
+        };
+        defer app_state.allocator.free(room);
+        var path_room: [world_list.longest_path]u8 = undefined;
+        var path: []const u8 = world_list.savePath(world.nameSlice(), &path_room);
+        while (z.loadValue(path, room)) |found| {
+            if (world.knowsSave(found)) {
+                break;
+            }
+            worlds.makeWay(row);
+            tellOfNewName(app_state, row);
+            path = world_list.savePath(world.nameSlice(), &path_room);
+        }
+        z.saveValue(path, archive);
+        // Nobody says whether that went well, so it is read again.
+        const is_kept: bool = eql(u8, z.loadValue(path, room) orelse "", archive);
+        if (is_kept) {
+            world.noteSave(archive);
+            keepSaveList(app_state);
+            noteLastWorld(app_state, row);
+        }
+        tellWhetherSaved(app_state, is_kept, is_quiet);
+    }
+
+    /// Goes on with the saves that are on their way into the browser's storage. Called once a frame.
+    fn stepSaves(app_state: *AppState) void {
+        const request: z.web.storage.Handle = app_state.save_request orelse {
+            var path_room: [world_list.longest_path]u8 = undefined;
+            const order: save_queue.Order = app_state.saves.nextOrder(&path_room) orelse return;
+            app_state.save_request = switch (order.what) {
+                .read => z.web.storage.readFile(order.path),
+                .write => z.web.storage.writeFile(order.path, order.save),
+                .remove => z.web.storage.deleteFile(order.path),
+            };
+            return;
+        };
+        const status: z.web.storage.Status = z.web.storage.poll(request);
+        if (status == .pending) {
+            return;
+        }
+        app_state.save_request = null;
+        // What was read, or no bytes.
+        const answer: ?[]u8 = z.web.storage.takeAlloc(app_state.allocator, request) catch null;
+        defer app_state.allocator.free(answer orelse &.{});
+        const outcome: save_queue.Outcome = switch (status) {
+            .ready => if (answer == null) .failed else .done,
+            .not_found => .nothing_there,
+            .pending, .err => .failed,
+        };
+        const worlds: *world_list.WorldList = &app_state.ui_state.worlds;
+        const news: save_queue.News = app_state.saves.takeOutcome(worlds, outcome, answer orelse "") orelse return;
+        switch (news.what) {
+            .kept => {
+                noteLastWorld(app_state, news.row);
+                tellWhetherSaved(app_state, true, news.is_quiet);
+            },
+            .not_kept => tellWhetherSaved(app_state, false, news.is_quiet),
+            .renamed => tellOfNewName(app_state, news.row),
+        }
+    }
+
+    /// Packs the world, as it is now, into one `.cubyzsave` archive, and hands it out as a file, or keeps it on this
+    /// device, where "Play" opens it again: a browser in its own storage, which takes a moment (`stepSaves`), a desktop
+    /// among the files of the program. Called by `updateFrame` on `.save_world` or `.export_world`, and by
+    /// `keepByItself`.
+    fn saveOrExportActiveWorld(app_state: *AppState, reason: SaveReason) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const ui_state: *game_ui.UiState = &app_state.ui_state;
+        if (ui_state.worlds.at(ui_state.active_world_index) == null) {
+            // Somebody else's world. What is kept of it here gets a row of its own.
+            var room: [world_list.longest_name]u8 = undefined;
+            const free_name: []const u8 = ui_state.worlds.freeName("Friend's World", &room);
+            ui_state.active_world_index = ui_state.worlds.add(.fromName(free_name, active.world.world_seed, .survival));
+        }
+        const listed: ?*const world_list.WorldSummary = ui_state.worlds.at(ui_state.active_world_index);
+        if (listed == null and reason != .as_a_file) {
+            complain(app_state, "The list of worlds is full. Delete one first.");
+            return;
+        }
+        const world_name: []const u8 = if (listed) |world| world.nameSlice() else "Friend's World";
+
+        if (app_state.bc.encodeBackcountryBin(app_state.allocator)) |bc_bytes| {
+            defer app_state.allocator.free(bc_bytes);
+            active.vfs.writeFile("backcountry.bin", bc_bytes) catch |err| {
+                std.log.warn("cubyz backcountry.bin write failed: {s}", .{@errorName(err)});
+            };
+        } else |err| {
+            std.log.warn("cubyz backcountry.bin encode failed: {s}", .{@errorName(err)});
+        }
+        writePlayer(app_state, active) catch |err| {
+            std.log.warn("cubyz player not saved: {s}", .{@errorName(err)});
+        };
+
+        const archive: []u8 = world_sim.exportWorldArchive(
+            app_state.allocator,
+            &active.world,
+            &active.vfs,
+            world_name,
+        ) catch {
+            complain(app_state, "The world could not be packed.");
+            return;
+        };
+        if (app_state.last_archive_bytes) |old_archive| {
+            app_state.allocator.free(old_archive);
+        }
+        app_state.last_archive_bytes = archive;
+        app_state.regions_saved_total += 1;
+
+        var path_room: [world_list.longest_path]u8 = undefined;
+        const path: []const u8 = world_list.savePath(world_name, &path_room);
+        const file_name: []const u8 = path[world_list.folder.len..];
+        if (reason != .by_itself) {
+            z.userfile.offerDownload(archive, file_name);
+            app_state.is_archive_current = true;
+        }
+        if (reason == .as_a_file) {
+            var room: [128]u8 = undefined;
+            const message: []const u8 = bufPrint(&room, "#78e09a{s} is ready:## press again", .{file_name}) catch
+                "Ready: press again";
+            ui_state.pushToast(message, .{ .r = 236, .g = 190, .b = 76, .a = 255 });
+            return;
+        }
+        app_state.is_kept = true;
+        app_state.keep_in_s = keep_every_s;
+        const is_quiet: bool = reason == .by_itself;
+        if (comptime z.host.kind == .web) {
+            app_state.saves.keep(world_name, archive, is_quiet) catch tellWhetherSaved(app_state, false, is_quiet);
+        } else {
+            keepOnDesktop(app_state, ui_state.active_world_index orelse return, archive, is_quiet);
+        }
+    }
+
+    /// Whether the game keeps the open world without being asked. Not somebody else's, as long as the player has not
+    /// saved it, and not where nothing is kept.
+    fn keepsByItself(app_state: *AppState) bool {
+        const ui_state: *game_ui.UiState = &app_state.ui_state;
+        return ui_state.worlds.at(ui_state.active_world_index) != null and !app_state.keeps_nothing;
+    }
+
+    /// Keeps the open world as it is now, if it has gone on: every minute of play, and when the player leaves it.
+    fn keepByItself(app_state: *AppState) void {
+        if (app_state.session != null and !app_state.is_kept and keepsByItself(app_state)) {
+            app_state.keep_in_s = keep_every_s;
+            saveOrExportActiveWorld(app_state, .by_itself);
+        }
+    }
+
     /// Cancel and join every in-flight background chunk worker job so tearing down a world never
     /// leaves orphaned workers writing into freed state. Called by `tearDownActiveWorld`.
     fn cancelChunkJobs(app_state: *AppState) void {
@@ -1344,10 +1611,20 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
     }
 
+    fn forgetOpening(app_state: *AppState) void {
+        if (app_state.opening) |opening| {
+            z.web.storage.release(opening.search orelse 0);
+        }
+        app_state.opening = null;
+    }
+
     /// Release the currently loaded world, its CPU meshes, GPU chunk slots, physics world, FX, and
     /// background chunk jobs while leaving the window, UI, and audio intact. Called before loading a
-    /// different world, importing a `.cubyzsave`, returning to the title screen, or quitting.
+    /// different world, importing a `.cubyzsave`, returning to the title screen, or quitting. The world is kept first.
     fn tearDownActiveWorld(app_state: *AppState) void {
+        keepByItself(app_state);
+        forgetOpening(app_state);
+        app_state.is_archive_current = false;
         cancelChunkJobs(app_state);
         app_state.falls.clear();
         app_state.fx.clear();
@@ -1382,10 +1659,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         tearDownActiveWorld(app_state);
         app_state.land.deinit();
         app_state.falls.deinit();
-        if (app_state.opfs_write_handle != 0) {
-            z.web.storage.release(app_state.opfs_write_handle);
-            app_state.opfs_write_handle = 0;
-        }
+        app_state.saves.deinit();
+        z.web.storage.release(app_state.save_request orelse 0);
         if (app_state.opfs_list_handle != 0) {
             z.web.storage.release(app_state.opfs_list_handle);
             app_state.opfs_list_handle = 0;
@@ -1499,10 +1774,35 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
     }
 
-    /// Wire a freshly initialized `ServerSession` into `AppState`: adds the player with starter gear, finds the place
-    /// where the player starts (`joins_at`, in meters, where others are in the world already, else the trailhead),
-    /// attaches `VoxelPhysicsWorld`, builds the land right around the player with its meshes and its deadfall,
-    /// populates peaceful wildlife, uploads initial faces, and enters `.in_game`.
+    /// Puts the player where the world was saved, with the pack and the signs of then. Null where nothing of a player
+    /// was saved.
+    fn restorePlayer(
+        allocator: Allocator,
+        session: *ServerSession,
+        player: *world_sim.PlayerRecord,
+    ) ?saved_player.SavedPlayer {
+        const file: []u8 = session.vfs.readFileAlloc(allocator, saved_player.file_name) catch return null;
+        defer allocator.free(file);
+        const pack: *items.Inventory = session.world.inventories.get(player.inventory_id) orelse return null;
+        const saved: saved_player.SavedPlayer = saved_player.decode(
+            file,
+            &session.assets.items_reg,
+            pack,
+            &session.world.block_entities,
+        ) catch |err| {
+            std.log.warn("cubyz player not restored: {s}", .{@errorName(err)});
+            return null;
+        };
+        player.gamemode = saved.gamemode;
+        player.position = saved.position;
+        return saved;
+    }
+
+    /// Wire a freshly initialized `ServerSession` into `AppState`: adds the player, finds the place where the player
+    /// starts (`joins_at`, in meters, where others are in the world already; else where the world was saved, with the
+    /// pack of then; else the trailhead, with starter gear), attaches `VoxelPhysicsWorld`, builds the land right
+    /// around the player with its meshes and its deadfall, populates peaceful wildlife, uploads initial faces, and
+    /// enters `.in_game`.
     fn launchSessionWithWorld(
         frame: *z.Frame,
         app_state: *AppState,
@@ -1520,7 +1820,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             return;
         };
         player.gamemode = gamemode;
-        if (new_session.world.inventories.get(player.inventory_id)) |inventory| {
+        // `addPlayer` has put the player at the trailhead.
+        const saved: ?saved_player.SavedPlayer = restorePlayer(app_state.allocator, &new_session, player);
+        if (saved) |before| {
+            app_state.ui_state.selected_hotbar_slot = @min(before.slot_in_hand, 8);
+        } else if (new_session.world.inventories.get(player.inventory_id)) |inventory| {
             game_ui.populateStarterInventory(inventory, &new_session.assets.items_reg);
         }
 
@@ -1529,10 +1833,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             return;
         };
 
-        // `addPlayer` has put the player at the trailhead.
-        const start: trailhead.Start = trailhead.findStart(&new_session.world.terrain_generator);
         const spawn_pos: [3]f64 = joins_at orelse player.position;
-        const look_yaw: f32 = if (joins_at == null) start.look_yaw else 0.0;
+        const look_yaw: f32 = if (saved) |before|
+            before.look_yaw
+        else if (joins_at == null)
+            trailhead.findStart(&new_session.world.terrain_generator).look_yaw
+        else
+            0.0;
         player.position = spawn_pos;
 
         app_state.session = new_session;
@@ -1548,9 +1855,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             phys_world.bindQueryPointers(&active.world);
             phys_world.pitch_rad = -0.22;
             if (joins_at == null) {
-                // Straight ahead, so that the peak across the water is in sight too.
-                phys_world.pitch_rad = 0.0;
+                // At the start straight ahead, so that the peak across the water is in sight too.
+                phys_world.pitch_rad = if (saved) |before| before.look_pitch else 0.0;
                 phys_world.yaw_rad = look_yaw;
+                phys_world.flying = if (saved) |before| before.is_flying else false;
             }
             if (active.vfs.readFileAlloc(app_state.allocator, "backcountry.bin") catch null) |bc_bytes| {
                 defer app_state.allocator.free(bc_bytes);
@@ -1587,11 +1895,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.sim_accum_sec = 0.0;
         app_state.phys_accum_sec = 0.0;
         app_state.ui_state.active_world_index = world_index;
-        if (world_index) |selected_world_index| {
-            if (selected_world_index < app_state.ui_state.world_count) {
-                const generated_count: u64 = active.world.total_chunks_generated;
-                app_state.ui_state.worlds[selected_world_index].chunks_generated = generated_count;
-            }
+        app_state.is_kept = true;
+        app_state.keep_in_s = first_keep_after_s;
+        if (app_state.ui_state.worlds.at(world_index)) |world| {
+            // Of a world whose save was found, only the name was known until now.
+            world.seed = active.world.world_seed;
+            world.gamemode = active.world.players.items[0].gamemode;
+            world.is_only_a_name = false;
         }
         app_state.ui_state.screen = .in_game;
 
@@ -1625,128 +1935,148 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         try app_state.land.tidy(&active.world, &active.vfs, mesh_storage);
     }
 
-    /// Tear down any active session and launch local catalog entry `world_index` with its saved
-    /// seed and gamemode. Called by `updateFrame` when the player clicks Play on a world (and
-    /// automatically on frame 10 during headless GPU smoke runs).
+    fn complainOfSave(app_state: *AppState, err: anyerror) void {
+        complain(app_state, switch (err) {
+            error.ArchiveTooOld => "This world comes from an older game, with other land.",
+            error.ArchiveTooNew => "This world comes from a newer game than this one.",
+            else => "This save is damaged and cannot be read.",
+        });
+    }
+
+    /// Opens the world that `save` holds, in place of the one that is open, as world `world_index` of the list. Where
+    /// that is null, the save comes from a file, and gets a row of its own if there is room.
+    fn openSave(
+        frame: *z.Frame,
+        app_state: *AppState,
+        save: []const u8,
+        world_index: ?usize,
+    ) !void {
+        var vfs: world_sim.VirtualFs = .initMemory(app_state.allocator);
+        errdefer vfs.deinit();
+        const info: world_sim.WorldArchiveInfo = try world_sim.importWorldArchive(app_state.allocator, &vfs, save);
+        var session: ServerSession = try .init(app_state.allocator, null, .{ .world_seed = info.world_seed });
+        session.vfs.deinit();
+        session.vfs = vfs;
+        session.world.world_time_ticks = info.world_time_ticks;
+
+        const ui_state: *game_ui.UiState = &app_state.ui_state;
+        var row: ?usize = world_index;
+        if (row == null) {
+            var room: [world_list.longest_name]u8 = undefined;
+            const name: []const u8 = ui_state.worlds.freeName(info.nameSlice(), &room);
+            row = ui_state.worlds.add(.fromName(name, info.world_seed, .survival));
+            ui_state.selected_world_index = row orelse ui_state.selected_world_index;
+        }
+        tearDownActiveWorld(app_state);
+        const listed: ?*const world_list.WorldSummary = ui_state.worlds.at(row);
+        const name: []const u8 = if (listed) |world| world.nameSlice() else info.nameSlice();
+        const gamemode: world_sim.Gamemode = if (listed) |world| world.gamemode else .survival;
+        launchSessionWithWorld(frame, app_state, session, name, row, gamemode, null);
+    }
+
+    /// Begins world `world_index` of the list from its seed, in place of the world that is open.
+    fn beginWorld(
+        frame: *z.Frame,
+        app_state: *AppState,
+        world_index: usize,
+    ) void {
+        const world: *const world_list.WorldSummary = app_state.ui_state.worlds.at(world_index) orelse return;
+        tearDownActiveWorld(app_state);
+        if (ServerSession.init(app_state.allocator, null, .{ .world_seed = world.seed })) |session| {
+            launchSessionWithWorld(frame, app_state, session, world.nameSlice(), world_index, world.gamemode, null);
+        } else |_| {
+            complain(app_state, "There is no room for a world.");
+        }
+    }
+
+    /// Begins a new world beside `world_index` of the list: one with its seed, but a name of its own.
+    fn beginBeside(
+        frame: *z.Frame,
+        app_state: *AppState,
+        world_index: usize,
+    ) void {
+        const worlds: *world_list.WorldList = &app_state.ui_state.worlds;
+        const older: *const world_list.WorldSummary = worlds.at(world_index) orelse return;
+        var room: [world_list.longest_name]u8 = undefined;
+        const name: []const u8 = worlds.freeName(older.nameSlice(), &room);
+        const row: usize = worlds.add(.fromName(name, older.seed, older.gamemode)) orelse return;
+        app_state.ui_state.selected_world_index = row;
+        beginWorld(frame, app_state, row);
+    }
+
+    /// Opens world `world_index` of the list from its save, or begins it if it never was saved. What cannot be read
+    /// stays as it is, and the world stays closed: begun anew, it would be saved over what is there.
+    fn openOrBegin(
+        frame: *z.Frame,
+        app_state: *AppState,
+        world_index: usize,
+        found: ?[]const u8,
+    ) void {
+        const world: *world_list.WorldSummary = app_state.ui_state.worlds.at(world_index) orelse return;
+        const save: []const u8 = found orelse {
+            if (world.is_saved) {
+                complain(app_state, "The save of this world does not open.");
+            } else {
+                beginWorld(frame, app_state, world_index);
+            }
+            return;
+        };
+        world.is_saved = true;
+        if (openSave(frame, app_state, save, world_index)) |_| {
+            world.noteSave(save);
+        } else |err| {
+            complainOfSave(app_state, err);
+            // That one never opens again.
+            if (err == error.ArchiveTooOld) {
+                beginBeside(frame, app_state, world_index);
+            }
+        }
+    }
+
+    /// Opens world `world_index` of the list as it was saved, or from its seed if it never was. Called by
+    /// `updateFrame` when the player clicks Play on a world (and automatically on frame 10 during headless GPU smoke
+    /// runs). A browser takes a moment to find the save, so there `openAsSaved` goes on with it.
     fn launchSelectedWorld(
         frame: *z.Frame,
         app_state: *AppState,
         world_index: usize,
     ) void {
-        if (world_index >= app_state.ui_state.world_count) {
-            return;
+        const world: *const world_list.WorldSummary = app_state.ui_state.worlds.at(world_index) orelse return;
+        if (comptime z.host.kind == .web) {
+            forgetOpening(app_state);
+            app_state.opening = .{ .world_index = world_index };
+        } else {
+            var path_room: [world_list.longest_path]u8 = undefined;
+            const path: []const u8 = world_list.savePath(world.nameSlice(), &path_room);
+            const room: []u8 = app_state.allocator.alloc(u8, largest_save) catch return;
+            defer app_state.allocator.free(room);
+            openOrBegin(frame, app_state, world_index, z.loadValue(path, room));
         }
-        tearDownActiveWorld(app_state);
-        const summary: *game_ui.WorldSummary = &app_state.ui_state.worlds[world_index];
-        const new_session: ServerSession = ServerSession.init(app_state.allocator, null, .{
-            .world_name = summary.nameSlice(),
-            .world_seed = summary.seed,
-            .save_dir = null,
-            .spawn_radius_chunks = 2,
-        }) catch {
-            app_state.ui_state.pushToast("#ff8474Failed to initialize world session##", .{
-                .r = 228,
-                .g = 76,
-                .b = 72,
-                .a = 255,
-            });
-            return;
-        };
-        launchSessionWithWorld(
-            frame,
-            app_state,
-            new_session,
-            summary.nameSlice(),
-            world_index,
-            summary.gamemode,
-            null,
-        );
     }
 
     /// Human-readable label for the active persistence backend (`"OPFS"`, `"IndexedDB"`,
-    /// `"web-pending"`, or `"memory"`), displayed in save toasts and the F3 debug HUD.
+    /// `"web-pending"`, or `"files"`), displayed in the F3 debug HUD.
     fn storageBackendLabel() []const u8 {
         return switch (z.web.storage.backend()) {
             .opfs => "OPFS",
             .indexed_db => "IndexedDB",
-            .unavailable => if (comptime z.host.kind == .web) "web-pending" else "memory",
+            .unavailable => if (comptime z.host.kind == .web) "web-pending" else "files",
         };
     }
 
-    /// Flush dirty chunks into a portable `.cubyzsave` archive, trigger a browser/desktop file
-    /// download via `z.userfile.offerDownload`, and on the web also persist the archive to browser
-    /// OPFS/IndexedDB asynchronously. Called by `updateFrame` on `.save_world` or `.export_world`.
-    fn saveOrExportActiveWorld(app_state: *AppState, announce_export: bool) void {
-        const active: *ServerSession = &(app_state.session orelse return);
-        var world_name: []const u8 = "cubyz_world";
-        if (app_state.ui_state.active_world_index) |world_index| {
-            if (world_index < app_state.ui_state.world_count) {
-                world_name = app_state.ui_state.worlds[world_index].nameSlice();
-            }
-        }
-
-        if (app_state.bc.encodeBackcountryBin(app_state.allocator)) |bc_bytes| {
-            defer app_state.allocator.free(bc_bytes);
-            active.vfs.writeFile("backcountry.bin", bc_bytes) catch |err| {
-                std.log.warn("cubyz backcountry.bin write failed: {s}", .{@errorName(err)});
-            };
-        } else |err| {
-            std.log.warn("cubyz backcountry.bin encode failed: {s}", .{@errorName(err)});
-        }
-
-        const archive: []u8 = world_sim.exportWorldArchive(
-            app_state.allocator,
-            &active.world,
-            &active.vfs,
-            world_name,
-        ) catch {
-            app_state.ui_state.pushToast("#ff8474Failed to build .cubyzsave archive##", .{
-                .r = 228,
-                .g = 76,
-                .b = 72,
-                .a = 255,
-            });
-            return;
-        };
-
-        if (app_state.last_archive_bytes) |old_archive| {
-            app_state.allocator.free(old_archive);
-        }
-        app_state.last_archive_bytes = archive;
-        app_state.regions_saved_total += 1;
-        if (app_state.ui_state.active_world_index) |world_index| {
-            if (world_index < app_state.ui_state.world_count) {
-                app_state.ui_state.worlds[world_index].regions_saved += 1;
-            }
-        }
-
-        var file_name_buf: [96]u8 = undefined;
-        const file_name: []const u8 = bufPrint(&file_name_buf, "{s}.cubyzsave", .{world_name}) catch "world.cubyzsave";
-        z.userfile.offerDownload(archive, file_name);
-
-        // Persist asynchronously to browser OPFS / IndexedDB when running on WebAssembly.
+    /// Takes the save of a world away, once the world has left the list.
+    fn deleteSave(app_state: *AppState, world_name: []const u8) void {
+        // The rows have moved.
+        forgetOpening(app_state);
         if (comptime z.host.kind == .web) {
-            if (app_state.opfs_write_handle != 0) {
-                z.web.storage.release(app_state.opfs_write_handle);
-            }
-            var path_buf: [112]u8 = undefined;
-            const path: []const u8 = bufPrint(&path_buf, "worlds/{s}", .{file_name}) catch "worlds/world.cubyzsave";
-            app_state.opfs_write_handle = z.web.storage.writeFile(path, archive);
+            app_state.saves.remove(world_name) catch |err| {
+                std.log.warn("cubyz save not deleted: {s}", .{@errorName(err)});
+            };
+        } else {
+            var path_room: [world_list.longest_path]u8 = undefined;
+            z.removeValue(world_list.savePath(world_name, &path_room));
+            keepSaveList(app_state);
         }
-
-        var msg_buf: [128]u8 = undefined;
-        const toast_msg: []const u8 = if (announce_export)
-            (bufPrint(&msg_buf, "#78e09aReady to download {s}## ({d} B)", .{
-                file_name,
-                archive.len,
-            }) catch "Export ready")
-        else
-            (bufPrint(&msg_buf, "#ffd264Saved {s}## ({d} B, {s})", .{
-                world_name,
-                archive.len,
-                storageBackendLabel(),
-            }) catch "World saved");
-        app_state.ui_state.pushToast(toast_msg, .{ .r = 236, .g = 190, .b = 76, .a = 255 });
     }
 
     /// Join the four lines typed into the Sign Editor modal (` | ` separated) and store a 3D wooden
@@ -1788,135 +2118,33 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// Called once per frame by `updateFrame`; if a valid save archive arrives, it tears down the
     /// current world and boots straight into the restored session.
     fn pollOpfsAndUserfileImports(frame: *z.Frame, app_state: *AppState) void {
-        if (app_state.opfs_write_handle != 0) {
-            const status: z.web.storage.Status = z.web.storage.poll(app_state.opfs_write_handle);
-            if (status != .pending) {
-                z.web.storage.release(app_state.opfs_write_handle);
-                app_state.opfs_write_handle = 0;
-                if (status == .ready) {
-                    var msg_buf: [96]u8 = undefined;
-                    const toast_msg: []const u8 = bufPrint(&msg_buf, "#78e09aPersisted to browser {s}##", .{
-                        storageBackendLabel(),
-                    }) catch "Saved to browser storage";
-                    app_state.ui_state.pushToast(toast_msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
-                }
+        stepSaves(app_state);
+        if (app_state.opfs_list_handle != 0 and z.web.storage.poll(app_state.opfs_list_handle) != .pending) {
+            const answer: ?[]u8 = z.web.storage.takeAlloc(app_state.allocator, app_state.opfs_list_handle) catch null;
+            app_state.opfs_list_handle = 0;
+            if (z.web.storage.backend() == .unavailable and !app_state.keeps_nothing) {
+                app_state.keeps_nothing = true;
+                complain(app_state, "This browser keeps no worlds. Export yours as a file.");
             }
-        }
-        if (app_state.opfs_list_handle != 0) {
-            const status: z.web.storage.Status = z.web.storage.poll(app_state.opfs_list_handle);
-            if (status != .pending) {
-                if (z.web.storage.takeAlloc(app_state.allocator, app_state.opfs_list_handle) catch null) |listing| {
-                    defer app_state.allocator.free(listing);
-                    var added_count: usize = 0;
-                    var line_it = splitScalar(u8, listing, '\n');
-                    while (line_it.next()) |raw_line| {
-                        var entry: []const u8 = trim(u8, raw_line, " \t\r\n");
-                        if (entry.len == 0) {
-                            continue;
-                        }
-                        if (startsWith(u8, entry, "worlds/")) {
-                            entry = entry["worlds/".len..];
-                        }
-                        if (!endsWith(u8, entry, ".cubyzsave")) {
-                            continue;
-                        }
-                        const world_stem: []const u8 = entry[0 .. entry.len - ".cubyzsave".len];
-                        if (world_stem.len == 0) {
-                            continue;
-                        }
-                        var already_listed: bool = false;
-                        for (app_state.ui_state.worlds[0..app_state.ui_state.world_count]) |existing| {
-                            if (eql(u8, existing.nameSlice(), world_stem)) {
-                                already_listed = true;
-                                break;
-                            }
-                        }
-                        if (!already_listed and app_state.ui_state.world_count < app_state.ui_state.worlds.len) {
-                            var seed_hash: u64 = 0x5A17_C0B12;
-                            for (world_stem) |ch| {
-                                seed_hash = (seed_hash *% 1099511628211) ^ ch;
-                            }
-                            app_state.ui_state.worlds[app_state.ui_state.world_count] = game_ui.WorldSummary.fromName(
-                                world_stem,
-                                seed_hash,
-                                .survival,
-                            );
-                            app_state.ui_state.worlds[app_state.ui_state.world_count].regions_saved = 1;
-                            app_state.ui_state.world_count += 1;
-                            added_count += 1;
-                        }
-                    }
-                    if (listing.len > 0) {
-                        var opfs_msg_buf: [112]u8 = undefined;
-                        const opfs_msg: []const u8 = if (added_count > 0)
-                            (bufPrint(&opfs_msg_buf, "#7cd6ffFound {d} browser OPFS world(s)##", .{added_count}) catch
-                                "#7cd6ffBrowser OPFS saves detected##")
-                        else
-                            "#7cd6ffBrowser OPFS saves detected##";
-                        app_state.ui_state.pushToast(opfs_msg, .{
-                            .r = 96,
-                            .g = 186,
-                            .b = 248,
-                            .a = 255,
-                        });
-                    }
-                }
-                app_state.opfs_list_handle = 0;
+            if (answer) |listing| {
+                defer app_state.allocator.free(listing);
+                app_state.ui_state.worlds.takeIn(listing);
+                selectLastWorld(app_state);
             }
         }
 
         // Poll dragged-and-dropped or picked `.cubyzsave` files via `z.userfile`.
         if (z.userfile.pendingCount() > 0) {
             const file_size: u32 = z.userfile.nextSize();
-            if (file_size > 0 and file_size <= 16 * 1024 * 1024) {
-                if (app_state.allocator.alloc(u8, file_size)) |file_buf| {
-                    defer app_state.allocator.free(file_buf);
-                    const read_len: u32 = z.userfile.readNext(file_buf);
-                    if (read_len > 0) {
-                        var complaint: []const u8 = "#ff8474Invalid .cubyzsave archive##";
-                        var vfs: world_sim.VirtualFs = .initMemory(app_state.allocator);
-                        if (world_sim.importWorldArchive(app_state.allocator, &vfs, file_buf[0..read_len])) |info| {
-                            tearDownActiveWorld(app_state);
-                            if (ServerSession.init(app_state.allocator, null, .{
-                                .world_name = info.nameSlice(),
-                                .world_seed = info.world_seed,
-                                .save_dir = null,
-                                .spawn_radius_chunks = 2,
-                            })) |restored_in| {
-                                var restored: ServerSession = restored_in;
-                                restored.vfs.deinit();
-                                restored.vfs = vfs;
-                                restored.world.world_time_ticks = info.world_time_ticks;
-                                launchSessionWithWorld(
-                                    frame,
-                                    app_state,
-                                    restored,
-                                    info.nameSlice(),
-                                    null,
-                                    .survival,
-                                    null,
-                                );
-                                return;
-                            } else |_| {}
-                        } else |err| {
-                            if (err == error.UnsupportedArchiveVersion) {
-                                complaint = "#ff8474This world comes from an older game, with other land.##";
-                            }
-                        }
-                        vfs.deinit();
-                        app_state.ui_state.pushToast(complaint, .{
-                            .r = 228,
-                            .g = 76,
-                            .b = 72,
-                            .a = 255,
-                        });
-                    }
-                } else |_| {
-                    z.userfile.discardNext();
-                }
-            } else {
+            const file: []u8 = app_state.allocator.alloc(u8, if (file_size > largest_save) 0 else file_size) catch &.{};
+            defer app_state.allocator.free(file);
+            const read_length: u32 = z.userfile.readNext(file);
+            if (read_length == 0) {
                 z.userfile.discardNext();
             }
+            openSave(frame, app_state, file[0..read_length], null) catch |err| {
+                complainOfSave(app_state, err);
+            };
         }
     }
 
@@ -2163,11 +2391,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     }
 
     /// One-click Host World (16-player `.star` P2P on Native + WebGPU): launches the selected
-    /// world if none is open, generates a shareable room code (`"brave-otter-42"`), heap-allocates
-    /// `z.net.Session` off the WASM stack, and connects to the signaling relay as `.host`.
+    /// world if none is open (in a browser `openAsSaved` calls again once it is), generates a
+    /// shareable room code (`"brave-otter-42"`), heap-allocates `z.net.Session` off the WASM stack,
+    /// and connects to the signaling relay as `.host`.
     fn startHostP2pWorld(frame: *z.Frame, app_state: *AppState) void {
         if (app_state.session == null) {
             launchSelectedWorld(frame, app_state, app_state.ui_state.selected_world_index);
+            if (app_state.opening) |*opening| {
+                opening.is_hosted = true;
+            }
             if (app_state.session == null) {
                 return;
             }
@@ -2217,6 +2449,39 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .{code},
         ) catch "Hosting Co-op world";
         app_state.ui_state.pushToast(toast_msg, .{ .r = 96, .g = 216, .b = 136, .a = 255 });
+    }
+
+    /// Goes on with `launchSelectedWorld` in a browser. Called once a frame by `updateFrame`.
+    fn openAsSaved(frame: *z.Frame, app_state: *AppState) void {
+        const opening: WorldOpening = app_state.opening orelse return;
+        const search: z.web.storage.Handle = opening.search orelse {
+            const worlds: *world_list.WorldList = &app_state.ui_state.worlds;
+            const world: *const world_list.WorldSummary = worlds.at(opening.world_index) orelse return;
+            // Before that, it would find what was there before the last save.
+            if (app_state.saves.isEmpty()) {
+                var path_room: [world_list.longest_path]u8 = undefined;
+                const path: []const u8 = world_list.savePath(world.nameSlice(), &path_room);
+                app_state.opening.?.search = z.web.storage.readFile(path);
+            }
+            return;
+        };
+        const outcome: z.web.storage.Status = z.web.storage.poll(search);
+        if (outcome == .pending) {
+            return;
+        }
+        app_state.opening = null;
+        const found: ?[]u8 = z.web.storage.takeAlloc(app_state.allocator, search) catch null;
+        defer if (found) |save| app_state.allocator.free(save);
+        // A browser that keeps nothing at all has nothing to lose either.
+        const is_withheld: bool = found == null and outcome != .not_found and z.web.storage.backend() != .unavailable;
+        if (is_withheld) {
+            complain(app_state, "The save of this world does not open.");
+            return;
+        }
+        openOrBegin(frame, app_state, opening.world_index, found);
+        if (opening.is_hosted and app_state.session != null) {
+            startHostP2pWorld(frame, app_state);
+        }
     }
 
     /// Join a friend's hosted world directly by shareable join code (explicit `.guest` intent with
@@ -2500,12 +2765,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// `backcountry.bin` snapshot) and enqueue modified chunks for paced `2 chunks/tick/guest` sync.
     fn sendP2pWelcomeToGuest(app_state: *AppState, guest: *P2pGuestSlot) void {
         const active: *ServerSession = &(app_state.session orelse return);
-        var world_name: []const u8 = "Outfirst Trails";
-        if (app_state.ui_state.active_world_index) |wi| {
-            if (wi < app_state.ui_state.world_count) {
-                world_name = app_state.ui_state.worlds[wi].nameSlice();
-            }
-        }
+        const listed: ?*const world_list.WorldSummary =
+            app_state.ui_state.worlds.at(app_state.ui_state.active_world_index);
+        const world_name: []const u8 = if (listed) |world| world.nameSlice() else "Outfirst Trails";
         const spawn_pos: [3]f64 = if (app_state.phys_world) |*pw|
             pw.worldPositionF64()
         else
@@ -4130,9 +4392,16 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
 
         stepFalls(app_state, delta_seconds);
-        streamLand(app_state, active, mesh_storage, phys_world) catch |err| {
-            std.log.warn("cubyz streaming failed: {s}", .{@errorName(err)});
-        };
+        if (streamLand(app_state, active, mesh_storage, phys_world)) |_| {
+            app_state.land_failure = null;
+        } else |err| {
+            // It comes back with each frame, and a page shows each line that is logged over the game.
+            const is_new: bool = app_state.land_failure == null or app_state.land_failure.? != err;
+            app_state.land_failure = err;
+            if (is_new) {
+                std.log.warn("cubyz streaming failed: {s}", .{@errorName(err)});
+            }
+        }
         app_state.world_renderer.syncMeshes(frame.gpu.queue, mesh_storage) catch |err| {
             std.log.warn("cubyz mesh sync failed: {s}", .{@errorName(err)});
         };
@@ -4144,7 +4413,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// atlas, compiles the animated menu background shader, allocates `WorldRenderer` (with GPU
     /// compute frustum culling if supported, falling back cleanly to the CPU twin otherwise),
     /// synthesizes the procedural sound bank, allocates reusable worker and WebSocket buffers, and
-    /// kicks off the async browser OPFS save scan on the web.
+    /// takes in which worlds have a save here: a browser goes looking for them, and answers later.
     fn initState(allocator: Allocator, frame: *z.Frame, app_state: *AppState) !void {
         const font: z.Font = try z.loadFont(frame, allocator, atkinson_mono_ttf, 16);
         errdefer z.unloadFont(allocator, font);
@@ -4197,9 +4466,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .p2p = P2pCoopLink.initSolo(allocator),
             .land = land.Land.init(allocator),
             .falls = felling.Falls.init(allocator),
+            .saves = save_queue.SaveQueue.init(allocator),
         };
         if (comptime z.host.kind == .web) {
-            app_state.opfs_list_handle = z.web.storage.listFiles("worlds/");
+            app_state.opfs_list_handle = z.web.storage.listFiles(world_list.folder);
+            // A page takes the files that are dropped on it only once it has a button for them. The worlds screen puts
+            // it in its place.
+            z.userfile.setPickerRect(0.0, 0.0, 0.0, 0.0, ".cubyzsave");
+        } else {
+            var room: [world_list.longest_listing]u8 = undefined;
+            app_state.ui_state.worlds.takeIn(z.loadValue(save_list_key, &room) orelse "");
+            selectLastWorld(app_state);
         }
         app_state.world_renderer.attachGpuCullPipe(frame) catch |err| {
             std.log.warn("cubyz gpu cull pipe falling back to CPU twin: {s}", .{@errorName(err)});
@@ -4248,14 +4525,20 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.voxel_audio.syncMusicVolume(app_state.ui_state.settings);
         placeTouchControls(frame, app_state);
 
+        openAsSaved(frame, app_state);
         pollOpfsAndUserfileImports(frame, app_state);
         pollRemoteServerLink(frame, app_state, delta_seconds);
         pollP2pCoop(frame, app_state, delta_seconds);
 
         if (comptime z.host.kind == .headless) {
             if (app_state.frame_counter == 10 and app_state.session == null) {
-                launchSelectedWorld(frame, app_state, 0);
+                launchSelectedWorld(frame, app_state, app_state.ui_state.selected_world_index);
             }
+        }
+
+        // Not while a tree falls: what is in the air is in no save.
+        if (app_state.keep_in_s <= 0.0 and app_state.falls.list.items.len == 0) {
+            keepByItself(app_state);
         }
 
         var ambient_targets: wilderness_audio.AmbientMixTargets = .{ .wind_level = 0.25 };
@@ -4265,6 +4548,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.ui_state.screen == .sign_editor or
                 app_state.ui_state.screen == .frame_costs;
             if (world_is_running) {
+                app_state.is_archive_current = false;
+                app_state.is_kept = false;
+                app_state.keep_in_s -= delta_seconds;
                 const cycle_mult: f32 = clamp(app_state.ui_state.settings.day_cycle_speed, 0.0, 5.0);
                 app_state.sim_accum_sec += delta_seconds * @max(cycle_mult, 0.0);
                 const tick_step: f32 = 0.05;
@@ -4404,7 +4690,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .worker_jobs_active = activeChunkJobCount(app_state),
             .worker_jobs_completed = app_state.worker_jobs_completed,
             .storage_backend = storageBackendLabel(),
-            .archive_bytes_ready = if (app_state.last_archive_bytes) |buf| buf.len else 0,
+            .is_file_ready = app_state.is_archive_current,
+            .is_kept_on_leaving = keepsByItself(app_state),
             .remote_connected = app_state.remote.phase == .connected,
             .remote_connecting = app_state.remote.phase != .disconnected and app_state.remote.phase != .connected,
             .remote_status = app_state.remote.statusSlice(),
@@ -4507,9 +4794,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         switch (action) {
             .none => {},
-            .launch_world => |req| launchSelectedWorld(frame, app_state, req.world_index),
-            .save_world => saveOrExportActiveWorld(app_state, false),
-            .export_world => saveOrExportActiveWorld(app_state, true),
+            .launch_world => |req| if (req.is_new) {
+                beginWorld(frame, app_state, req.world_index);
+            } else {
+                launchSelectedWorld(frame, app_state, req.world_index);
+            },
+            .delete_save => |world| deleteSave(app_state, world.nameSlice()),
+            .save_world => saveOrExportActiveWorld(app_state, .to_keep),
+            .export_world => saveOrExportActiveWorld(app_state, .as_a_file),
             .save_sign => saveSignFromEditor(app_state),
             .respawn_at_camp => {
                 app_state.bc.vitals.respawnAtCamp();
@@ -4617,6 +4909,9 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(land_draws);
     refAllDecls(shadow_map);
     refAllDecls(trailhead);
+    refAllDecls(saved_player);
+    refAllDecls(world_list);
+    refAllDecls(save_queue);
     refAllDecls(eye_adaptation);
     refAllDecls(felling);
     refAllDecls(wilderness_audio);

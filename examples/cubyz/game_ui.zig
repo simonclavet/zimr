@@ -26,6 +26,8 @@ const backcountry = @import("backcountry.zig");
 const chat_log = @import("chat_log.zig");
 const frame_costs = @import("frame_costs.zig");
 const touch_controls = @import("touch_controls.zig");
+const world_list = @import("world_list.zig");
+const WorldSummary = world_list.WorldSummary;
 
 const Allocator = std.mem.Allocator;
 const Color = zm.Color;
@@ -64,35 +66,6 @@ pub const MenuScreen = enum {
     dead,
 };
 
-/// Saved world summary row shown on the Singleplayer Worlds screen.
-/// Stored inline inside `UiState.worlds` so creating or deleting local worlds allocates nothing.
-pub const WorldSummary = struct {
-    name_buf: [48]u8 = @splat(0),
-    name_len: usize = 0,
-    seed: u64 = 0x5A17_C0B12,
-    gamemode: world_sim.Gamemode = .survival,
-    chunks_generated: u64 = 0,
-    regions_saved: usize = 0,
-
-    /// Build a `WorldSummary` by copying `name` into its inline fixed buffer (truncated if over 48 bytes).
-    pub fn fromName(
-        name: []const u8,
-        seed: u64,
-        gamemode: world_sim.Gamemode,
-    ) WorldSummary {
-        var out: WorldSummary = .{ .seed = seed, .gamemode = gamemode };
-        const n: usize = @min(name.len, out.name_buf.len);
-        @memcpy(out.name_buf[0..n], name[0..n]);
-        out.name_len = n;
-        return out;
-    }
-
-    /// Return the live world display name slice stored in `name_buf`.
-    pub fn nameSlice(self: *const WorldSummary) []const u8 {
-        return self.name_buf[0..self.name_len];
-    }
-};
-
 /// Player-configurable graphics, audio, and control settings edited in `drawSettingsScreen` and
 /// read every frame by `ClientApp` (`cubyz.zig`) and `WorldRenderer` (`renderer.zig`).
 pub const ClientSettings = struct {
@@ -129,7 +102,11 @@ pub const UiAction = union(enum) {
     none: void,
     launch_world: struct {
         world_index: usize,
+        /// Made a moment ago, so nothing of it is saved.
+        is_new: bool = false,
     },
+    /// This world has left the list, and its save goes, too.
+    delete_save: WorldSummary,
     save_world: void,
     export_world: void,
     save_sign: void,
@@ -197,7 +174,10 @@ pub const LiveWorldView = struct {
     worker_jobs_active: u32 = 0,
     worker_jobs_completed: u64 = 0,
     storage_backend: []const u8 = "memory",
-    archive_bytes_ready: usize = 0,
+    /// Whether the world, as it is now, is ready to be handed to the player as a file.
+    is_file_ready: bool = false,
+    /// Whether nothing is lost when the player goes back to the title.
+    is_kept_on_leaving: bool = false,
     remote_connected: bool = false,
     remote_connecting: bool = false,
     remote_status: []const u8 = "Offline",
@@ -518,6 +498,9 @@ fn sameLineIfRoom(ui: Ui, next_width: f32) void {
     }
 }
 
+/// The world for whoever has no other.
+const first_world: WorldSummary = .fromName("Emerald Valley", 0x5A17_C0B12, .survival);
+
 /// Explicit, zero-global UI state owned by `ClientApp` in `cubyz.zig`.
 /// Everything lives in inline fixed arrays (worlds, chat log, sign text, toasts, text inputs), so
 /// `UiState` never allocates or leaks heap memory.
@@ -527,11 +510,11 @@ pub const UiState = struct {
     settings: ClientSettings = .{},
     settings_tab: usize = 0,
 
-    // World catalog (up to 16 local worlds in memory/VFS).
-    worlds: [16]WorldSummary = undefined,
-    world_count: usize = 0,
+    worlds: world_list.WorldList = .{},
     selected_world_index: usize = 0,
     active_world_index: ?usize = null,
+    /// For how many more seconds a second press of "Delete" deletes the selected world.
+    delete_question_s: f32 = 0.0,
     new_world_name_buf: [48]u8 = @splat(0),
     new_world_name_len: usize = 0,
     new_world_seed_buf: [24]u8 = @splat(0),
@@ -625,6 +608,7 @@ pub const UiState = struct {
             self.day_phase = @mod(self.day_phase + clamped_dt * 0.008 * self.settings.day_cycle_speed, 1.0);
         }
         self.chat.tick(clamped_dt);
+        self.delete_question_s = @max(self.delete_question_s - clamped_dt, 0.0);
         for (&self.toasts) |*slot| {
             if (!slot.active) {
                 continue;
@@ -654,9 +638,8 @@ pub const UiState = struct {
     /// defaults, and the welcome chat hint. Called once during `ClientApp.initState` in `cubyz.zig`.
     pub fn initDefault() UiState {
         var state: UiState = .{};
-        state.worlds[0] = WorldSummary.fromName("Emerald Valley", 0x5A17_C0B12, .survival);
-        state.worlds[1] = WorldSummary.fromName("Creative Citadel", 424242, .creative);
-        state.world_count = 2;
+        _ = state.worlds.add(first_world);
+        _ = state.worlds.add(.fromName("Creative Citadel", 424242, .creative));
 
         copyIntoBuf(&state.new_world_name_buf, &state.new_world_name_len, "New Frontier");
         copyIntoBuf(&state.new_world_seed_buf, &state.new_world_seed_len, "20261221");
@@ -1095,7 +1078,15 @@ fn drawTitleScreen(
         if (ui.button("Play Singleplayer", .{ .size = .{ button_width, 42 } })) {
             state.screen = .worlds;
         }
-        if (ui.button("Quick Launch Trailhead", .{ .size = .{ button_width, 40 } })) {
+        // A phone's button has room for so many letters.
+        var launch_room: [40]u8 = undefined;
+        var launch_label: []const u8 = "Quick Launch Trailhead";
+        if (state.worlds.at(state.selected_world_index)) |world| {
+            if (world.is_saved) {
+                launch_label = bufPrint(&launch_room, "Continue {s}", .{world.nameSlice()}) catch "Continue";
+            }
+        }
+        if (ui.button(launch_label, .{ .size = .{ button_width, 40 } })) {
             action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
         }
         if (ui.button("Co-op P2P / Join by Code", .{ .size = .{ button_width, 40 } })) {
@@ -1149,32 +1140,23 @@ fn drawWorldsScreen(
         ui.richText("#ffd264**Select a World** ##or create a new procedural seed:");
         ui.separator();
 
-        var world_index: usize = 0;
-        while (world_index < state.world_count) : (world_index += 1) {
-            // Two worlds may share a name: the row's number tells their buttons apart.
-            ui.pushIdInt(@intCast(world_index));
-            defer ui.popId();
-            const world_summary: *const WorldSummary = &state.worlds[world_index];
-            const is_selected: bool = world_index == state.selected_world_index;
+        for (state.worlds.all(), 0..) |*world, world_index| {
+            const name: []const u8 = world.nameSlice();
+            const mark: []const u8 = if (world_index == state.selected_world_index) ">" else " ";
+            const mode: []const u8 = if (world.gamemode == .creative) "Creative" else "Survival";
+            const saved: []const u8 = if (world.is_saved) ", saved" else "";
             var row_buf: [128]u8 = undefined;
-            const gamemode_label: []const u8 = if (world_summary.gamemode == .creative) "Creative" else "Survival";
-            const mark: []const u8 = if (is_selected) ">" else " ";
-            // The seed does not fit across a phone held upright.
-            const row_label: []const u8 = if (Ui.isNarrow(screen_width))
-                bufPrint(&row_buf, "{s} {s}  [{s}]", .{
-                    mark,
-                    world_summary.nameSlice(),
-                    gamemode_label,
-                }) catch world_summary.nameSlice()
+            const row_label: []const u8 = (if (world.is_only_a_name)
+                bufPrint(&row_buf, "{s} {s}  [saved]", .{ mark, name })
+            else if (Ui.isNarrow(screen_width))
+                // The seed does not fit across a phone held upright.
+                bufPrint(&row_buf, "{s} {s}  [{s}{s}]", .{ mark, name, mode, saved })
             else
-                bufPrint(&row_buf, "{s} {s}  [seed={d} | {s}]", .{
-                    mark,
-                    world_summary.nameSlice(),
-                    world_summary.seed,
-                    gamemode_label,
-                }) catch world_summary.nameSlice();
+                bufPrint(&row_buf, "{s} {s}  [seed={d} | {s}{s}]", .{ mark, name, world.seed, mode, saved })) catch
+                name;
             if (ui.button(row_label, .{ .size = .{ panel_width - 34.0, 34 } })) {
                 state.selected_world_index = world_index;
+                state.delete_question_s = 0.0;
             }
         }
 
@@ -1192,40 +1174,45 @@ fn drawWorldsScreen(
         }
         sameLineIfRoom(ui, 180.0);
         if (ui.button("Create & Launch", .{ .size = .{ 180, 32 } })) {
-            if (state.world_count < state.worlds.len) {
-                const raw_name: []const u8 = state.new_world_name_buf[0..state.new_world_name_len];
-                const final_name: []const u8 = if (raw_name.len > 0) raw_name else "Untitled World";
-                const seed_text: []const u8 = state.new_world_seed_buf[0..state.new_world_seed_len];
-                const seed: u64 = parseInt(u64, seed_text, 10) catch 0x5A17_C0B12;
-                state.worlds[state.world_count] = WorldSummary.fromName(final_name, seed, state.new_world_gamemode);
-                state.selected_world_index = state.world_count;
-                state.world_count += 1;
-                action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
+            const typed_name: []const u8 = state.new_world_name_buf[0..state.new_world_name_len];
+            const wanted: []const u8 = if (typed_name.len > 0) typed_name else "Untitled World";
+            var name_room: [world_list.longest_name]u8 = undefined;
+            const name: []const u8 = state.worlds.freeName(wanted, &name_room);
+            const seed_text: []const u8 = state.new_world_seed_buf[0..state.new_world_seed_len];
+            const seed: u64 = parseInt(u64, seed_text, 10) catch 0x5A17_C0B12;
+            if (state.worlds.add(.fromName(name, seed, state.new_world_gamemode))) |row| {
+                state.selected_world_index = row;
+                action = .{ .launch_world = .{ .world_index = row, .is_new = true } };
+            } else {
+                const complaint: []const u8 = "#ff8474The list is full. Delete a world first.##";
+                state.pushToast(complaint, .{ .r = 228, .g = 76, .b = 72, .a = 255 });
             }
         }
 
         ui.separator();
         if (ui.button("Play Selected", .{ .size = .{ 150, 36 } })) {
-            if (state.selected_world_index < state.world_count) {
-                action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
-            }
+            action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
         }
         sameLineIfRoom(ui, 170.0);
         const import_origin: Vec2 = ui.getCursorScreenPos();
         _ = ui.button("Import .cubyzsave", .{ .size = .{ 170, 36 } });
         z.userfile.setPickerRect(import_origin[0], import_origin[1], 170.0, 36.0, ".cubyzsave");
-        sameLineIfRoom(ui, 96.0);
-        if (ui.button("Delete", .{ .size = .{ 96, 36 } })) {
-            if (state.world_count > 1 and state.selected_world_index < state.world_count) {
-                var shift_index: usize = state.selected_world_index + 1;
-                while (shift_index < state.world_count) : (shift_index += 1) {
-                    state.worlds[shift_index - 1] = state.worlds[shift_index];
+        sameLineIfRoom(ui, 110.0);
+        // What is deleted does not come back, so it takes a second press within a few seconds.
+        const is_asking: bool = state.delete_question_s > 0.0;
+        const is_pressed: bool =
+            ui.button(if (is_asking) "Really?" else "Delete", .{ .size = .{ 110, 36 } });
+        if (is_pressed) {
+            state.delete_question_s = if (is_asking) 0.0 else 3.0;
+            const deleted: ?*WorldSummary = if (is_asking) state.worlds.at(state.selected_world_index) else null;
+            if (deleted) |world| {
+                action = .{ .delete_save = world.* };
+                state.worlds.remove(state.selected_world_index);
+                if (state.worlds.count == 0) {
+                    _ = state.worlds.add(first_world);
                 }
-                state.world_count -= 1;
-                if (state.selected_world_index >= state.world_count) {
-                    state.selected_world_index = state.world_count - 1;
-                }
-                state.pushToast("#ff9070World removed from local list##", .{ .r = 228, .g = 92, .b = 76, .a = 255 });
+                state.selected_world_index = @min(state.selected_world_index, state.worlds.count - 1);
+                state.pushToast("#ff9070World deleted##", .{ .r = 228, .g = 92, .b = 76, .a = 255 });
             }
         }
         sameLineIfRoom(ui, 84.0);
@@ -1656,7 +1643,8 @@ const touch_small_column: f32 = 64.0;
 /// The day and the place on a touch screen: two lines, and one more for each other thing there is to say.
 fn touchBannerSize(state: *const UiState, view: LiveWorldView, canvas_w: f32) Vec2 {
     var line_count: f32 = 2.0;
-    if (view.p2p_active or !view.thumbs.?.isLearned()) {
+    const has_a_hint: bool = if (view.thumbs) |thumbs| !thumbs.isLearned() else false;
+    if (view.p2p_active or has_a_hint) {
         line_count += 1.0;
     }
     if (state.show_f3_debug) {
@@ -1820,8 +1808,8 @@ fn drawInGameHud(
         });
     if (banner) |hud_layer| {
         defer hud_layer.close();
-        const world_name: []const u8 = if (state.active_world_index) |world_index|
-            (if (world_index < state.world_count) state.worlds[world_index].nameSlice() else "Trailhead")
+        const world_name: []const u8 = if (state.worlds.at(state.active_world_index)) |world|
+            world.nameSlice()
         else
             "Backcountry";
         var title_buf: [144]u8 = undefined;
@@ -2218,21 +2206,27 @@ fn drawPauseModal(
                 action = .host_p2p_world;
             }
         }
-        if (ui.button("Save World (OPFS / .region)", .{ .size = .{ button_width, 36 } })) {
+        if (ui.button("Save World", .{ .size = .{ button_width, 36 } })) {
             action = .save_world;
         }
         const save_origin: Vec2 = ui.getCursorScreenPos();
-        if (ui.button("Export .cubyzsave Archive", .{ .size = .{ button_width, 36 } })) {
+        // A browser hands a file out only for a press on a file that is there, so it is made with a press of its own.
+        const for_the_file: []const u8 =
+            if (comptime z.host.kind == .web) "Download the File" else "Choose a Place for the File";
+        const label: []const u8 = if (view.is_file_ready) for_the_file else "Export as a File";
+        if (ui.button(label, .{ .size = .{ button_width, 36 } })) {
             action = .export_world;
         }
-        if (view.archive_bytes_ready > 0) {
+        if (view.is_file_ready) {
             z.userfile.setSaveRect(save_origin[0], save_origin[1], button_width, 36.0);
         }
         if (ui.button("Settings", .{ .size = .{ button_width, 36 } })) {
             state.return_screen = .pause;
             state.screen = .settings;
         }
-        if (ui.button("Return to Title Screen", .{ .size = .{ button_width, 36 } })) {
+        const way_out: []const u8 =
+            if (view.is_kept_on_leaving) "Save and Return to Title" else "Return to Title Screen";
+        if (ui.button(way_out, .{ .size = .{ button_width, 36 } })) {
             action = .return_to_title;
         }
     }
@@ -2681,7 +2675,8 @@ fn drawF9PhysicsInspector(
 }
 
 /// Collect all currently active toasts into a stack slice and hand them to `ui.toastStack` at the
-/// bottom-right corner. Called at the very end of `renderUiFrame` so toasts float above modals.
+/// bottom-right corner, or on a phone at the top. Called at the very end of `renderUiFrame` so toasts float above
+/// modals.
 fn drawLiveToasts(ui: Ui, state: *const UiState, view: LiveWorldView) void {
     var active_entries: [6]ToastEntry = undefined;
     var active_count: usize = 0;
@@ -2700,7 +2695,9 @@ fn drawLiveToasts(ui: Ui, state: *const UiState, view: LiveWorldView) void {
     if (active_count == 0) {
         return;
     }
-    if (view.thumbs == null) {
+    const canvas_w: f32 = _f32(@max(ui.ctx.canvas_w, 1));
+    // An upright phone is known by its width before the first touch.
+    if (view.thumbs == null and !Ui.isNarrow(canvas_w)) {
         ui.toastStack(active_entries[0..active_count], .bottom_right, .{ 18, 18 });
         return;
     }
@@ -2708,7 +2705,7 @@ fn drawLiveToasts(ui: Ui, state: *const UiState, view: LiveWorldView) void {
     // enough for the longest message across an upright phone.
     ui.pushStyle("font_size", 12.0);
     defer ui.popStyle();
-    const toast_y: f32 = touchToastY(state, view, _f32(@max(ui.ctx.canvas_w, 1)));
+    const toast_y: f32 = touchToastY(state, view, canvas_w);
     ui.toastStack(active_entries[0..active_count], .top_center, .{ 0, toast_y });
 }
 
@@ -2733,7 +2730,7 @@ pub fn renderUiFrame(
     if (state.screen != .worlds) {
         z.userfile.hidePicker();
     }
-    if (state.screen != .pause or view.archive_bytes_ready == 0) {
+    if (state.screen != .pause or !view.is_file_ready) {
         z.userfile.hideSave();
     }
 

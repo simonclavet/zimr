@@ -31,7 +31,9 @@ const trailhead = @import("trailhead.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const Crc32 = std.hash.Crc32;
 const bufPrint = std.fmt.bufPrint;
+const endsWith = std.mem.endsWith;
 const eql = std.mem.eql;
 const parseInt = std.fmt.parseInt;
 const readInt = std.mem.readInt;
@@ -1410,8 +1412,12 @@ pub const WorldArchiveInfo = struct {
 };
 
 pub const world_archive_magic: [4]u8 = .{ 'C', 'Y', 'Z', 'S' };
-/// What the numbers in an archive mean. 2: blocks a third of a meter high. 3: land with lakes and thin trunks.
-pub const world_archive_version: u32 = 3;
+/// What the numbers in an archive mean. 2: blocks a third of a meter high. 3: land with lakes and thin trunks. 4: a
+/// checksum of all the rest at the end.
+pub const world_archive_version: u32 = 4;
+/// The oldest that still opens: the land in it is today's.
+const oldest_archive_version: u32 = 3;
+const first_version_with_checksum: u32 = 4;
 
 /// Tiny little-endian integer appender used by `exportWorldArchive`.
 fn appendLeInt(
@@ -1454,8 +1460,8 @@ fn isSafeArchiveRelativePath(relative_path: []const u8) bool {
 
 /// Flush modified chunks into `virtual_fs`, then bundle the world metadata plus every `.region`
 /// blob into a single DEFLATE-compressed `.cubyzsave` byte slice.
-/// Called by `ClientApp.saveOrExportActiveWorld` (`cubyz.zig`) when the player saves to browser
-/// OPFS/IndexedDB or triggers a `.cubyzsave` file download.
+/// Called by `ClientApp.saveOrExportActiveWorld` (`cubyz.zig`) when the player saves the world on this
+/// device, or asks for it as a file.
 pub fn exportWorldArchive(
     allocator: Allocator,
     world: *ServerWorld,
@@ -1526,30 +1532,55 @@ pub fn exportWorldArchive(
         },
     }
     writeInt(u32, uncompressed_archive.items[count_offset..][0..4], file_count, .little);
+    const checksum: u32 = Crc32.hash(uncompressed_archive.items);
+    try appendLeInt(allocator, &uncompressed_archive, u32, checksum);
     return voxel.deflateBytes(allocator, uncompressed_archive.items);
+}
+
+/// Reads each chunk of a region once, so that the land never meets one that cannot be read.
+fn checkRegion(allocator: Allocator, encoded: []const u8) !void {
+    var region: RegionFile = try .decode(allocator, .{ .world_x = 0, .world_y = 0, .world_z = 0 }, encoded);
+    defer region.deinit(allocator);
+    for (region.chunk_blobs) |blob| {
+        if (blob.len > 0) {
+            var grid: voxel.PaletteVoxelGrid = try .deserializeCompressed(allocator, blob);
+            grid.deinit(allocator);
+        }
+    }
 }
 
 /// Inflate and verify a `.cubyzsave` archive, write every validated `.region` blob into
 /// `virtual_fs`, and return the restored world header (`name`, `seed`, `time`, `region_file_count`).
-/// Called by `ClientApp.pollOpfsAndUserfileImports` (`cubyz.zig`) when a player drags and drops
-/// a saved world file onto the window or loads one from disk.
+/// Called by `ClientApp.openSave` (`cubyz.zig`) when a saved world opens again, and when a player
+/// drags a save onto the window or picks one.
 pub fn importWorldArchive(
     allocator: Allocator,
     virtual_fs: *VirtualFs,
     archive_bytes: []const u8,
 ) !WorldArchiveInfo {
-    const uncompressed_archive: []u8 = try voxel.inflateBytes(allocator, archive_bytes);
-    defer allocator.free(uncompressed_archive);
+    const unpacked: []u8 = try voxel.inflateBytes(allocator, archive_bytes);
+    defer allocator.free(unpacked);
 
+    if (unpacked.len < 8 or !eql(u8, unpacked[0..4], &world_archive_magic)) {
+        return error.InvalidArchive;
+    }
+    const version: u32 = readInt(u32, unpacked[4..8], .little);
+    if (version < oldest_archive_version) {
+        return error.ArchiveTooOld;
+    }
+    if (version > world_archive_version) {
+        return error.ArchiveTooNew;
+    }
+    var uncompressed_archive: []const u8 = unpacked;
+    if (version >= first_version_with_checksum) {
+        const checksum_at: usize = unpacked.len - 4;
+        uncompressed_archive = unpacked[0..checksum_at];
+        if (readInt(u32, unpacked[checksum_at..][0..4], .little) != Crc32.hash(uncompressed_archive)) {
+            return error.InvalidArchive;
+        }
+    }
     if (uncompressed_archive.len < 26) {
         return error.InvalidArchive;
-    }
-    if (!eql(u8, uncompressed_archive[0..4], &world_archive_magic)) {
-        return error.InvalidArchive;
-    }
-    const version: u32 = readInt(u32, uncompressed_archive[4..8], .little);
-    if (version != world_archive_version) {
-        return error.UnsupportedArchiveVersion;
     }
 
     var info: WorldArchiveInfo = .{
@@ -1589,8 +1620,15 @@ pub fn importWorldArchive(
         if (data_len > uncompressed_archive.len - cursor) {
             return error.InvalidArchive;
         }
-        try virtual_fs.writeFile(relative_path, uncompressed_archive[cursor .. cursor + data_len]);
+        const data: []const u8 = uncompressed_archive[cursor .. cursor + data_len];
         cursor += data_len;
+        if (endsWith(u8, relative_path, ".region")) {
+            try checkRegion(allocator, data);
+        }
+        try virtual_fs.writeFile(relative_path, data);
+    }
+    if (cursor != uncompressed_archive.len) {
+        return error.InvalidArchive;
     }
 
     info.region_file_count = file_count;
@@ -1856,12 +1894,17 @@ test "a world from the time of other land or larger blocks is refused, not read 
     const plain: []u8 = try voxel.inflateBytes(testing_allocator, archive);
     defer testing_allocator.free(plain);
     try expectEqual(world_archive_version, readInt(u32, plain[4..8], .little));
-    writeInt(u32, plain[4..8], world_archive_version - 1, .little);
-    const older: []u8 = try voxel.deflateBytes(testing_allocator, plain);
-    defer testing_allocator.free(older);
     var empty_vfs: VirtualFs = .initMemory(testing_allocator);
     defer empty_vfs.deinit();
-    try expectError(error.UnsupportedArchiveVersion, importWorldArchive(testing_allocator, &empty_vfs, older));
+    writeInt(u32, plain[4..8], oldest_archive_version - 1, .little);
+    const older: []u8 = try voxel.deflateBytes(testing_allocator, plain);
+    defer testing_allocator.free(older);
+    try expectError(error.ArchiveTooOld, importWorldArchive(testing_allocator, &empty_vfs, older));
+    // One that a later game has made must not be taken for an old one, which a new world may replace.
+    writeInt(u32, plain[4..8], world_archive_version + 1, .little);
+    const newer: []u8 = try voxel.deflateBytes(testing_allocator, plain);
+    defer testing_allocator.free(newer);
+    try expectError(error.ArchiveTooNew, importWorldArchive(testing_allocator, &empty_vfs, newer));
     try expectEqual(0, empty_vfs.memory.files.count());
 
     const region_pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 896 };
@@ -1872,6 +1915,79 @@ test "a world from the time of other land or larger blocks is refused, not read 
     decoded.deinit(testing_allocator);
     writeInt(u32, encoded[0..4], region_format_version - 1, .little);
     try expectError(error.CorruptRegionFile, RegionFile.decode(testing_allocator, region_pos, encoded));
+}
+
+test "a damaged save is refused as a whole, and one without a checksum never stops the land" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    var world: ServerWorld = .init(testing_allocator, 5, &block_reg, &item_reg);
+    defer world.deinit();
+    try world.setBlock(&vfs, 1, 1, 100, .fromType(block_reg.built_ins.stone));
+    try world.setBlock(&vfs, 40, 1, 100, .fromType(block_reg.built_ins.torch));
+    const archive: []u8 = try exportWorldArchive(testing_allocator, &world, &vfs, "Storm");
+    defer testing_allocator.free(archive);
+    const plain: []u8 = try voxel.inflateBytes(testing_allocator, archive);
+    defer testing_allocator.free(plain);
+
+    // One wrong bit in what is packed. In the few bits behind the end of the stream it does no harm.
+    var refused_count: usize = 0;
+    var tried_count: usize = 0;
+    var place: usize = 0;
+    while (place < archive.len) : (place += 7) {
+        archive[place] ^= 0x10;
+        defer archive[place] ^= 0x10;
+        var into: VirtualFs = .initMemory(testing_allocator);
+        defer into.deinit();
+        tried_count += 1;
+        if (importWorldArchive(testing_allocator, &into, archive)) |_| {
+            const again: []u8 = try voxel.inflateBytes(testing_allocator, archive);
+            defer testing_allocator.free(again);
+            try expect(eql(u8, plain, again));
+        } else |_| {
+            try expectEqual(0, into.memory.files.count());
+            refused_count += 1;
+        }
+    }
+    try expect(tried_count > 50 and refused_count + 1 >= tried_count);
+
+    // The archives of December 24 hold no checksum. A wrong bit may pass there, but then all the land can be read.
+    const bare: []u8 = plain[0 .. plain.len - 4];
+    writeInt(u32, bare[4..8], oldest_archive_version, .little);
+    var opened_count: usize = 0;
+    place = 8;
+    while (place < bare.len) : (place += 11) {
+        bare[place] ^= 0x10;
+        defer bare[place] ^= 0x10;
+        const bent: []u8 = try voxel.deflateBytes(testing_allocator, bare);
+        defer testing_allocator.free(bent);
+        var into: VirtualFs = .initMemory(testing_allocator);
+        defer into.deinit();
+        const info: WorldArchiveInfo = importWorldArchive(testing_allocator, &into, bent) catch continue;
+        opened_count += 1;
+        var opened: ServerWorld = .init(testing_allocator, info.world_seed, &block_reg, &item_reg);
+        defer opened.deinit();
+        for ([_]i32{ 0, 32 }) |world_x| {
+            try opened.restoreSavedChunks(&into, .{ .world_x = world_x, .world_y = 0, .world_z = 0 });
+        }
+    }
+    try expect(opened_count > 0);
+    const whole: []u8 = try voxel.deflateBytes(testing_allocator, bare);
+    defer testing_allocator.free(whole);
+    var into: VirtualFs = .initMemory(testing_allocator);
+    defer into.deinit();
+    const info: WorldArchiveInfo = try importWorldArchive(testing_allocator, &into, whole);
+    try expectEqualStrings("Storm", info.nameSlice());
+    // One that says it holds fewer files than there are would lose the rest without a word.
+    const count_at: usize = 26 + "Storm".len;
+    try expectEqual(info.region_file_count, readInt(u32, bare[count_at..][0..4], .little));
+    writeInt(u32, bare[count_at..][0..4], info.region_file_count - 1, .little);
+    const fewer: []u8 = try voxel.deflateBytes(testing_allocator, bare);
+    defer testing_allocator.free(fewer);
+    try expectError(error.InvalidArchive, importWorldArchive(testing_allocator, &into, fewer));
 }
 
 /// How many blocks of `block_type` there are in `box`.

@@ -1,6 +1,6 @@
 # Outfirst Trails — Master Engineering & Game Design Plan
 
-**Status:** v12 (Dec 24) — B1–B5, most of **B6**, the small cubes (B6.15) and the first half of **B10, the clearing**, are **shipped** (last: the keys, D13). **Today: B11, the valley** — a body that fits the woods, slim trunks, woods one can walk in, and a start beside a lake, a forest, a clearing and a mountain. Next: B10.6, then the backlog of §8.
+**Status:** v12 (Dec 24) — B1–B5, most of **B6**, the small cubes (B6.15) and the first half of **B10, the clearing**, are **shipped** (last: **B11, the valley** — a body that fits the woods, slim trunks, woods one can walk in, and a start beside a lake, a forest, a clearing and a mountain). **Built: B8.7**, worlds that come back. Next: B8.8, B10.6, then the backlog of §8.
 **Reading order:** §1–§6 are the locked design (unchanged since v9 but for D8 and D9, which came on Dec 23, and D10 to D13, which came on Dec 24); §7 is the shipped roadmap; §8 the backlog; §9 decided/parked; §10 the journal; §11 the open decisions.
 **Game Title:** **Outfirst Trails**
 **Target Location:** `examples/cubyz/` inside `simonclavet/zimr` (keeps the `cubyz` build/test step names and 100% of existing Cubyz features intact; window & web page titles become *"Outfirst Trails (zimr)"*).
@@ -752,7 +752,7 @@ Simon, Dec 23: *"thick trees and bushes in which we carve trails"* and *"clearin
     - *First* Bob3 counts for each ring how many rectangles it saves, leaves apart from the rest. *Then* it is built, if the phone's line says that the rectangles are the brake: as slow at half the resolution, with the processor idle.
   - *Next, by what the line says:* GPU: four corners a face instead of six (an index buffer), full detail nearer to the player, the screen's pass left closed between the offscreen ones (engine). Processor: a profile of `updateFrame` first.
 
-### Milestone B11 — The Valley (P0, Dec 24: the plan of the day) — BUILT
+### Milestone B11 — The Valley (P0, Dec 24: the plan of the day) — SHIPPED `9a80052d`
 
 Simon's words are in §1. A day's work, in this order; each item has its own check, and the pictures decide.
 
@@ -807,10 +807,16 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
 - **B8.4 Particles:** per-axis collision, break debris with sub-tile UVs from the atlas, per-material gravity.
 - **B8.5 Gamepad:** zimr has no gamepad input. The game side lives in `examples/cubyz/`; the platform input in `src/` goes through the engine backlog (leader's OK).
 - **B8.6 Thumb controls — DONE.** `touch_controls.zig`: the left thumb walks (past the ring: runs), the right one looks, round buttons for the rest, a slot is taken in hand by a tap and turned by a second one. The panels, the chat, the prompt and the toasts fit a phone held either way, and the settings have the resolution and the frame's numbers. The layout is plain data, tested on seven screens held both ways: nothing a thumb needs lies over anything else.
-- **B8.7 A saved world comes back (P0, found Dec 24).**
-  - *Problem:* "Play" makes a world anew from its seed and never reads what "Save World" put into the browser, so a camp is lost with the page. A world that is only found in the browser even gets a wrong seed, a hash of its name. The file itself holds the land, the fires, the wood, flags, cairns and traps, but not where the player was, what is in the pack, nor whether the world is a creative one. "Delete" leaves the file where it is, and a browser that fails to save says nothing. On a desktop "Save World" keeps nothing at all, though it says so: only "Export" writes a file.
-  - *Approach:* the player goes into the file: place, look, game mode, pack. "Play" and "Quick Launch" read the file first and begin a world from its seed only where there is none; an older file says so, and a new world begins. "Delete" takes the file away, and a new world never gets the name of another. A desktop says that only "Export" keeps a world. Later: the desktop keeps them too (the engine's `z.saveValue` can), and a world saves itself, on the way to the title and every few minutes.
-  - *Check:* dig, fill the pack, walk off, save, close the page, open it: the hole, the pack, the place and the look are there.
+- **B8.7 A saved world comes back (P0, found Dec 24) — BUILT.**
+  - *What was wrong:* "Play" made a world anew from its seed and never read what "Save World" had put into the browser, so a camp was lost with the page. A save held the land, the fires, the wood, flags, cairns and traps, but not the player, the pack, the signs, nor whether the world is a creative one. A world found in the browser got a wrong seed; two worlds of one name wrote over each other; "Delete" left the file; a browser that failed to save said nothing; a desktop said "Saved" and kept nothing; a file with one wrong bit opened, with a hole in its land.
+  - *What it is now:* the player is in the save (`saved_player.zig`: place, look, mode, slot in hand, pack, signs), and a checksum of all of it is at its end. "Play" reads the save first, and "Continue" on the title offers the world that was saved last. A desktop keeps its worlds too. What cannot be read stays as it is, with a message that says why. An older game's world stays too, and a new one begins beside it.
+  - *The game saves by itself:* after 15 seconds, then every minute of play, and on the way to the title. Two windows with one world would destroy each other's work, so `save_queue.zig` looks first: what somebody else has saved under that name stays, and the world of this window goes on as "Emerald Valley 2".
+  - *Measured* on a much played world (300 chunks changed, 217 KB): 45 ms for the first save, 5 ms for each later one; in the small build that browsers get, 116 and 14 ms.
+  - *Not yet:* what lies about loose (B8.8); what a guest has done in a friend's world; the last minute, when a phone closes a page in the background (E9).
+- **B8.8 What lies about comes back too (P1).**
+  - *Problem:* blocks that were dug and not picked up, stones, crates and food on the ground are in no save. They lie among the bodies of the physics (`DynamicBodyEntry`). The server's `ItemDropPool` (`items.zig`), meant for them, was never filled by anything: use it or take it out.
+  - *Approach:* one more file in the save: for each what it is, where it lies and how it is turned, in the order of their distance from the player, a few hundred at most. They are put down when their land is there, as the wood is (`syncFirewoodStasis`).
+  - *Check:* dig three blocks and leave them, move a stone, save, open: all four lie where they were, and none falls through the ground.
 
 ### Milestone B9 — Look Variety, Still Zero External Assets (P2)
 
@@ -833,6 +839,10 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
 | E6 | Lazy asset dependency + `-Dskip-pack` | faster inner loop |
 | E7 | Lint symbol bans that encode cost; assertion density | cost rules checked, not remembered |
 | E8 | Comptime backend-contract check | Vulkan/WebGPU backends cannot silently diverge |
+| E9 | An app hears that its page goes into the background | a phone may close a hidden page at any time, and with it all that was not saved |
+| E10 | `web.storage` makes the changes to a file in the order in which they were asked for | of two writes at once the older may end last; `save_queue.zig` keeps the order for this game alone |
+| E11 | A ray that runs exactly along the seam between two blocks meets one of them (`rayVsVoxelGrid`) | somebody at a whole meter who looks exactly along an axis sees no ground to dig: of the two blocks only one is asked, and rounding puts the ray just outside of it (computed: on each of 256 whole meters) |
+| E12 | The voxel collider says when a query holds more than its 256 boxes | the rest is left out, x first, without a word (read by Bob3, not measured): a log of 3 m that lies askew in a thicket or on a steep slope might sink in at one end |
 
 *Source:* the Aether engine (MPL-2.0; ideas only). zimr is already ahead of it on WebGPU/Vulkan compute, web multiplayer with encryption, the Zig-only toolchain, single-file pages, Android, headless GPU tests and the linter.
 
@@ -899,6 +909,17 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   swum, dug, frozen to death at night and begun again. Of 26 planted faults a test finds 24. It does not find trunks
   that stay two cubes wide up to the top, nor three times the bushes, in which one still walks. The page that Simon has
   (13) is byte for byte the build that passed.
+- **Dec 24, evening: B8.7, saved worlds.** The valley was pushed at 15:01 on Simon's word and is in main. Then the saves,
+  which nobody had ever loaded. *Learned:* (1) every test of the archive passed, and no world came back: each half was
+  tested against itself, and nothing tried the way of a player, who saves, closes the page and opens it. (2) One wrong
+  bit in a good save showed what the game does with a damaged one: it opened it, and logged the same line with each
+  frame over half the page. (3) A game that saves by itself can take worlds away too: an old window, an older game's
+  file. Each of them now stays beside the new world, never under it. *On the way:* of 51 blocks dug along one line of
+  sight, none reached the pack: they fell to the bottom of their hole, and the pull toward the player was weaker than
+  their weight. My first repair went into another kind of dropped things, which had a test of its own, and which no code
+  of the game ever made; a look at the page showed the blocks still lying there. That kind is out now. What a stroke dug
+  tumbles for half a second and then flies to the hand, through whatever is in its way: all 51 arrive. (4) Before a
+  repair, see that the game runs through the code; after it, look at the game.
 
 ---
 
@@ -911,4 +932,4 @@ B1–B5 and what §8 marks as shipped are done. Nothing else in §8 starts befor
 3. **B6.5:** on which browser and GPU was the edge vanishing seen, so the web capture reproduces it?
    **B6.9:** the second page's table from the phone says whether the kernel or the driver is at fault.
 4. **B8.1:** OK to port ClassiCube's BSD-3 animation curves with attribution?
-5. **Engine backlog:** which of E1–E8 to propose to the leader, and when.
+5. **Engine backlog:** which of E1–E12 to propose to the leader, and when.
