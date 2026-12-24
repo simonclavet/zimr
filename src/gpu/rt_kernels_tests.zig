@@ -11,6 +11,7 @@ const rk = @import("rt_kernels.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const Random = std.Random;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
@@ -256,7 +257,7 @@ test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p an
     try expectEqual(@as(u32, 4_800_000 + 4_194_304), desktop.prim_meta);
     try expectEqual(@as(u32, 32_768), desktop.instances);
     try expectEqual(@as(u32, 921_600 + 1_048_576 + 921_600), desktop.accum);
-    try expectEqual(@as(u32, 921_600 + 1_048_576 + 2_764_800), desktop.display);
+    try expectEqual(@as(u32, 921_600 + 1_048_576 + 3_686_400), desktop.display);
     try expectEqual(@as(u32, 1_970_176), desktop.denoise_pong_base);
     try expectEqual(@as(u32, 1_970_176), desktop.gbuf_base);
     try expectEqual(@as(u32, 4_800_000), desktop.tex_atlas_base);
@@ -278,9 +279,9 @@ test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p an
     try expectEqual(@as(u32, 9_000), phone.prims);
     try expectEqual(@as(u32, 8_000 + 20_480), phone.prim_meta);
     try expectEqual(@as(u32, 115_200 + 921_600 + 115_200), phone.accum);
-    try expectEqual(@as(u32, 115_200 + 921_600 + 345_600), phone.display);
+    try expectEqual(@as(u32, 115_200 + 921_600 + 460_800), phone.display);
     // Bytes: 4 a word (nodes, prims, prim_meta, display, 16 counters), 16 a Vec (1 instance, 256 materials, accum).
-    const phone_words: u64 = 12_345 + 9_000 + 28_480 + 1_382_400 + 16;
+    const phone_words: u64 = 12_345 + 9_000 + 28_480 + 1_497_600 + 16;
     const phone_vecs: u64 = 4 + 1_792 + 1_152_000;
     try expectEqual(phone_words * 4 + phone_vecs * 16, phone.byteCount());
 
@@ -1874,44 +1875,84 @@ fn largestByteDifference(before: []const u32, after: []const u32) u32 {
     return largest;
 }
 
+/// What a pixel's samples may meet on one side of an edge, in the tests of the edges.
+const EdgeSide = struct {
+    light: Vec,
+    paint: Vec = vec(0.78, 0.77, 0.74),
+    normal: Vec = vec(0.0, -1.0, 0.0),
+    distance: f32 = 3.0,
+    kind: u32 = material_diffuse,
+    /// Whether a sample brings anything from nothing to twice the light, as a path does, or the same each time.
+    is_noisy: bool = true,
+};
+
 test "rt_kernels: where two surfaces meet, the denoised picture keeps the colours in between" {
     const w: u32 = 24;
     const h: u32 = 24;
-    const Side = struct { color: Vec, paint: Vec, normal: Vec, kind: u32 = material_diffuse };
-    const ceiling: Side = .{
-        .color = vec(0.234, 0.231, 0.222),
-        .paint = vec(0.78, 0.77, 0.74),
-        .normal = vec(0.0, -1.0, 0.0),
-    };
-    const red_wall: Side = .{
-        .color = vec(0.36, 0.07, 0.06),
+    const ceiling: EdgeSide = .{ .light = vec(0.234, 0.231, 0.222) };
+    const red_wall: EdgeSide = .{
+        .light = vec(0.36, 0.07, 0.06),
         .paint = vec(0.72, 0.14, 0.12),
         .normal = vec(1.0, 0.0, 0.0),
     };
-    const lamp: Side = .{
-        .color = vec(6.0, 6.0, 6.0),
+    const lamp: EdgeSide = .{
+        .light = vec(6.0, 6.0, 6.0),
         .paint = vec(1.0, 1.0, 1.0),
-        .normal = vec(0.0, -1.0, 0.0),
         .kind = material_emissive,
+        .is_noisy = false,
     };
-    const sample_count: f32 = 50.0;
+    const sky: EdgeSide = .{ .light = vec(0.015, 0.018, 0.024), .kind = rk.gbuf_sky_tag, .is_noisy = false };
+    const nearer_shelf: EdgeSide = .{ .light = vec(0.05, 0.05, 0.05), .distance = 2.0 };
     var params: Params = .{ .width = w, .height = h, .tile_width = w, .tile_height = h, .enable_denoise = 1 };
 
-    // Two sides after 50 samples, without any noise. Their edge crosses one row of pixels in six columns, and in the
-    // other cases one column in six rows: flat enough that some pixels have the other side only below them, or only to
-    // their right. A pixel has the mean of all that lies in it, taken at 16 x 16 points, and the G-buffer what lies at
-    // its middle.
-    const pairs = [_][2]Side{ .{ ceiling, red_wall }, .{ red_wall, ceiling }, .{ lamp, ceiling } };
-    for (0..2 * pairs.len) |case| {
-        const is_steep: bool = case >= pairs.len;
-        const near: Side = pairs[case % pairs.len][0]; // the upper side, or the left one
-        const far: Side = pairs[case % pairs.len][1];
-        errdefer std.log.err("two sides, case {d}", .{case});
+    // Two sides that differ by their normals, by their kinds, or only by how far they are. Their edge crosses one row
+    // of pixels in six columns, and in the other cases one column in six rows: flat enough that some pixels have the
+    // other side only below them, or only to their right.
+    const Pair = struct { near: EdgeSide, far: EdgeSide };
+    const pairs = [_]Pair{
+        .{ .near = ceiling, .far = red_wall },
+        .{ .near = red_wall, .far = ceiling },
+        .{ .near = lamp, .far = ceiling },
+        .{ .near = sky, .far = ceiling },
+        .{ .near = ceiling, .far = sky },
+        .{ .near = ceiling, .far = nearer_shelf },
+    };
+    // How far the picture may be off, of 255. One sample of 42 more or less on the bright side is a lot in the dark.
+    const Look = struct { samples: u32, allowed_miss: u32 };
+    const looks = [_]Look{ .{ .samples = 42, .allowed_miss = 24 }, .{ .samples = 1000, .allowed_miss = 10 } };
+    var random_numbers: Random.DefaultPrng = .init(7);
+    const random: Random = random_numbers.random();
+    for (0..2 * pairs.len * looks.len) |case| {
+        const look: Look = looks[case / (2 * pairs.len)];
+        const pair: Pair = pairs[case % pairs.len];
+        const is_steep: bool = (case / pairs.len) % 2 == 1;
+        errdefer std.log.err("two sides, case {d}, {d} samples", .{ case, look.samples });
+        params.history_limit = 0;
         g.P = params;
         var wanted: [w * h]u32 = undefined;
         for (&wanted, 0..) |*wanted_pixel, index| {
             const along: f32 = _f32(if (is_steep) index / w else index % w);
             const across: f32 = _f32(if (is_steep) index % w else index / w);
+
+            // The first sample goes through the middle and tells the G-buffer what is there, the others anywhere.
+            var sum: Vec = splat(0.0);
+            for (1..look.samples + 1) |sample| {
+                const point: Vec = r2Sample(_u32(index), 0, _u32(sample), 11);
+                const point_along: f32 = along + (if (sample == 1) 0.5 else point[0]);
+                const point_across: f32 = across + (if (sample == 1) 0.5 else point[1]);
+                const met: EdgeSide = if (point_across < 8.0 + point_along / 6.0) pair.near else pair.far;
+                const brightness: f32 = if (met.is_noisy) 2.0 * random.float(f32) else 1.0;
+                sum = sum + met.light * splat(brightness);
+                if (sample == 1) {
+                    const hit_flag: u32 = if (met.kind == rk.gbuf_sky_tag) 0 else 1;
+                    writePrimaryGbuffer(_u32(index), hit_flag, met.normal, met.distance, met.paint, met.kind);
+                } else {
+                    rk.countFirstHit(_u32(index), met.normal, met.distance, met.kind);
+                }
+            }
+            g.B.accum[index] = vec4(sum[0], sum[1], sum[2], _f32(look.samples));
+
+            // Each side as it is shown, and as much of it as lies in the pixel, taken at 16 x 16 points.
             var share_near: f32 = 0.0;
             for (0..256) |point| {
                 const point_along: f32 = along + (_f32(point % 16) + 0.5) / 16.0;
@@ -1920,29 +1961,100 @@ test "rt_kernels: where two surfaces meet, the denoised picture keeps the colour
                     share_near += 1.0 / 256.0;
                 }
             }
-            const mean: Vec = lerp(far.color, near.color, share_near);
-            const sum: Vec = mean * splat(sample_count);
-            g.B.accum[index] = vec4(sum[0], sum[1], sum[2], sample_count);
-            const middle: Side = if (across + 0.5 < 8.0 + (along + 0.5) / 6.0) near else far;
-            writePrimaryGbuffer(_u32(index), 1, middle.normal, 3.0, middle.paint, middle.kind);
-            // Each side as it is shown, and as much of it as lies in the pixel.
-            const shown: Vec = lerp(acesFilmic(far.color), acesFilmic(near.color), share_near);
-            wanted_pixel.* = packRgba8(shown);
+            wanted_pixel.* = packRgba8(lerp(acesFilmic(pair.far.light), acesFilmic(pair.near.light), share_near));
         }
 
-        params.history_limit = 0;
         runDenoiseAndTonemapCpu(params);
         const largest_miss: u32 = largestByteDifference(&wanted, g.B.display[0 .. w * h]);
         errdefer std.log.err("the largest miss is {d} of 255", .{largest_miss});
-        try expect(largest_miss <= 14);
+        try expect(largest_miss <= look.allowed_miss);
+    }
+}
 
-        // While something moves, the rays go through the pixels' middles and a mean says nothing of the edge: the
-        // staircase stays. This also says what the denoiser alone makes of these pixels.
-        params.history_limit = 8;
-        runDenoiseAndTonemapCpu(params);
-        const largest_step: u32 = largestByteDifference(&wanted, g.B.display[0 .. w * h]);
-        errdefer std.log.err("the largest step is {d} of 255", .{largest_step});
-        try expect(largest_step > 30);
+test "rt_kernels: a pixel counts how many of its samples met another surface than its middle" {
+    // A card in the light, turned in its plane: its four edges cross the pixels at as many slopes.
+    const gpa: Allocator = testing_allocator;
+    const corners = [_]Vec{
+        vec(-0.55, -0.31, 0.0),
+        vec(0.42, -0.58, 0.0),
+        vec(0.61, 0.29, 0.0),
+        vec(-0.37, 0.52, 0.0),
+    };
+    const card = [_]bvh.Triangle{
+        .{ .v0 = corners[0], .v1 = corners[1], .v2 = corners[2], .prim_id = 0 },
+        .{ .v0 = corners[0], .v1 = corners[2], .v2 = corners[3], .prim_id = 1 },
+    };
+    var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, &card, .{});
+    defer tree.deinit(gpa);
+    tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    const paint: Material = .{ .albedo = vec(0.5, 0.5, 0.5) };
+    const packed_paint: [material_vec4s]Vec = paint.pack();
+    @memcpy(g.B.materials[0..material_vec4s], &packed_paint);
+    const position: Vec = vec(0.0, 0.0, 2.2);
+    var view: Params = furnaceView(position, vec(0.0, 0.0, 0.0), tree.nodes.len);
+    view.samples_per_frame = 64;
+    view.max_bounces = 1;
+    runWavefrontTileCpu(.qbvh8, view, false);
+
+    const top_left: Vec = vec(view.viewport_top_left_x, view.viewport_top_left_y, view.viewport_top_left_z);
+    const step_right: Vec = vec(view.pixel_step_right_x, view.pixel_step_right_y, view.pixel_step_right_z);
+    const step_down: Vec = vec(view.pixel_step_down_x, view.pixel_step_down_y, view.pixel_step_down_z);
+    var edge_pixels: u32 = 0;
+    for (0..view.width * view.height) |index| {
+        // How much of the pixel the card fills, at 32 x 32 points: where each ray crosses the card's plane, and whether
+        // that place is to the left of all four edges.
+        var points_on_card: u32 = 0;
+        var is_card_at_middle: bool = false;
+        for (0..32 * 32 + 1) |point| {
+            const is_middle: bool = point == 32 * 32;
+            const across: f32 = if (is_middle) 0.0 else (_f32(point % 32) + 0.5) / 32.0 - 0.5;
+            const down: f32 = if (is_middle) 0.0 else (_f32(point / 32) + 0.5) / 32.0 - 0.5;
+            const x: f32 = _f32(index % view.width) + across;
+            const y: f32 = _f32(index / view.width) + down;
+            const towards: Vec = top_left + step_right * splat(x) + step_down * splat(y) - position;
+            const place: Vec = position + towards * splat(-position[2] / towards[2]);
+            var is_on_card: bool = true;
+            for (corners, 0..) |corner, number| {
+                const edge: Vec = corners[(number + 1) % corners.len] - corner;
+                const from_corner: Vec = place - corner;
+                is_on_card = is_on_card and edge[0] * from_corner[1] - edge[1] * from_corner[0] > 0.0;
+            }
+            if (is_middle) {
+                is_card_at_middle = is_on_card;
+            } else if (is_on_card) {
+                points_on_card += 1;
+            }
+        }
+        const card_share: f32 = _f32(points_on_card) / (32.0 * 32.0);
+        const other_share: f32 = if (is_card_at_middle) 1.0 - card_share else card_share;
+
+        const counted: u32 = g.B.display[view.gbuf_base + _u32(index) * rk.gbuf_u32_stride + 3];
+        errdefer std.log.err("pixel {d}: {d} of {d} counted, {d} wanted", .{
+            index,
+            counted & 0xFFFF,
+            counted >> 16,
+            other_share,
+        });
+        try expectEqual(@as(u32, 63), counted >> 16); // all but the first, which went through the middle
+        try expectApproxEqAbs(other_share, _f32(counted & 0xFFFF) / 63.0, 0.06);
+        edge_pixels += if (other_share > 0.1) 1 else 0;
+    }
+    try expect(edge_pixels > 12);
+
+    // A count that is full stays as it is: one more would run over into the other half of its word.
+    const first_count: u32 = view.gbuf_base + 3;
+    g.B.display[first_count] = 0xFFFF_FFFF;
+    rk.countFirstHit(0, vec(0.0, 0.0, 1.0), 2.0, material_metal);
+    try expectEqual(@as(u32, 0xFFFF_FFFF), g.B.display[first_count]);
+
+    // While something moves, each picture's rays go through the middles, and what was counted before is of no use.
+    view.history_limit = 8;
+    view.clear_accum = 0;
+    view.sample_count = 65;
+    view.samples_per_frame = 1;
+    runWavefrontTileCpu(.qbvh8, view, false);
+    for (0..view.width * view.height) |index| {
+        try expectEqual(@as(u32, 0), g.B.display[view.gbuf_base + index * rk.gbuf_u32_stride + 3]);
     }
 }
 

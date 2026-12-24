@@ -122,11 +122,13 @@ pub const wf_bounce_mask: u32 = 0xFF;
 /// Where a path keeps how many of its hits counted as bounces: all but those on glass (`Params.glass_passes`).
 pub const wf_counted_shift: u5 = 16;
 
-/// Per-pixel persistent G-buffer stride (`3 u32` words/pixel in `Buffers.display[P.gbuf_base + px * 3]`):
+/// Per-pixel persistent G-buffer stride (`4 u32` words/pixel in `Buffers.display[P.gbuf_base + px * 4]`):
 ///   - `0`: packed octahedral world shading normal (`zm.encodeOctahedralNormal`, `0` on sky miss)
 ///   - `1`: primary hit distance (`zm.floatToOrderedU32(t)`, `0xFFFF_FFFF` on sky miss)
 ///   - `2`: packed linear albedo RGB8 (`bits 0..23`) + material class tag (`bits 24..31`: `0..3` or `255 = sky`)
-pub const gbuf_u32_stride: u32 = 3;
+///   - `3`: how many samples went through other points of the pixel than its middle (`bits 16..31`), and how many of
+///     those met another surface there (`bits 0..15`): `countFirstHit`
+pub const gbuf_u32_stride: u32 = 4;
 pub const gbuf_sky_tag: u32 = 255;
 
 /// Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64)
@@ -200,7 +202,7 @@ pub const RenderBudget = struct {
 ///                 denoise_pong_base   the denoiser's second plane, a `Vec` a pixel
 ///     display     0                   the picture, a word a pixel
 ///                 wf_u32_base         a tile's paths, 8 words a pixel
-///                 gbuf_base           the G-buffer, 3 words a pixel
+///                 gbuf_base           the G-buffer, 4 words a pixel
 ///     prim_meta   0                   the triangles' words, 8 each
 ///                 tex_atlas_base      the texture atlas, a word a texel
 ///
@@ -403,7 +405,7 @@ pub const Buffers = struct {
     materials: [declared_layout.materials]Vec,
     /// Linear HDR pixel accumulator, then the shared Wavefront float state / `denoise_ping`, then `denoise_pong`.
     accum: [declared_layout.accum]Vec,
-    /// Tonemapped packed RGBA8 framebuffer, then the Wavefront integer state, then the persistent 3-word G-buffer.
+    /// Tonemapped packed RGBA8 framebuffer, then the Wavefront integer state, then the persistent 4-word G-buffer.
     display: [declared_layout.display]u32,
     /// Atomic diagnostic counters (indexed by `stat_*` constants above).
     stats: [declared_layout.stats]u32,
@@ -505,7 +507,7 @@ pub const Params = extern struct {
     wf_vec_base: u32 = declared_layout.wf_vec_base,
     /// Base `u32` offset in `Buffers.display` for Wavefront integer scratch.
     wf_u32_base: u32 = declared_layout.wf_u32_base,
-    /// Base `u32` offset in `Buffers.display` for persistent 3-word per-pixel G-buffer.
+    /// Base `u32` offset in `Buffers.display` for persistent 4-word per-pixel G-buffer.
     gbuf_base: u32 = declared_layout.gbuf_base,
 
     /// Base `Vec` offset in `Buffers.accum` for `denoise_pong`.
@@ -1984,7 +1986,8 @@ inline fn unpackGbufferAlbedo(packed_word: u32) Vec {
 }
 
 /// Write persistent primary-hit G-buffer features (`oct_normal`, `ordered_depth`, `albedo|tag`)
-/// into `b_display[P.gbuf_base + pixel_index * 3]` for the G-buffer SVGF wavelet denoiser.
+/// into `b_display[P.gbuf_base + pixel_index * 4]` for the G-buffer SVGF wavelet denoiser, and start
+/// the count of the samples beside it (`countFirstHit`) at none.
 pub fn writePrimaryGbuffer(
     pixel_index: u32,
     hit_flag: u32,
@@ -2003,6 +2006,43 @@ pub fn writePrimaryGbuffer(
         b_display[g_base + 1] = floatToOrderedU32(hit_t);
         b_display[g_base + 2] = packAlbedoAndTag(albedo, mat_kind);
     }
+    b_display[g_base + 3] = 0;
+}
+
+/// Whether a ray that met `normal`, `hit_t` and `kind` first met the surface that lies at the middle of a pixel, the
+/// ray's own or one beside it.
+inline fn isSurfaceOf(
+    pixel_index: u32,
+    normal: Vec,
+    hit_t: f32,
+    kind: u32,
+) bool {
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const have_same_kind: bool = kind == (b_display[g_base + 2] >> 24);
+    // The sky and a lamp look the same wherever they are met.
+    const is_alike_everywhere: bool = kind == gbuf_sky_tag or kind == material_emissive;
+    const face_one_way: bool = dot3(normal, decodeOctahedralNormal(b_display[g_base + 0])) > 0.85;
+    const are_as_far: bool = @abs(hit_t - orderedU32ToFloat(b_display[g_base + 1])) < 0.02 * hit_t;
+    return have_same_kind and (is_alike_everywhere or (face_one_way and are_as_far));
+}
+
+/// COUNTS A SAMPLE THAT WENT THROUGH ANOTHER POINT OF ITS PIXEL than the middle, and whether it met another surface
+/// there than the middle's. The share of those is how much of the pixel the other surface fills (`joinSurfaces`). The
+/// light has no part in it, and so its noise has none.
+pub fn countFirstHit(
+    pixel_index: u32,
+    normal: Vec,
+    hit_t: f32,
+    kind: u32,
+) void {
+    const count_word: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride + 3;
+    const counted: u32 = b_display[count_word];
+    const is_full: bool = (counted >> 16) == 0xFFFF; // the share is known by then
+    if (is_full) {
+        return;
+    }
+    const other: u32 = if (isSurfaceOf(pixel_index, normal, hit_t, kind)) 0 else 1;
+    b_display[count_word] = counted + 0x0001_0000 + other;
 }
 
 /// True in the pictures that write the G-buffer: the first one, and each one while something moves. Their rays go
@@ -2272,6 +2312,8 @@ pub fn wfShadeBounce(id: u32) void {
                 keepHistory(pixel_index, vec(0.0, 1.0, 0.0), 1.0e5, gbuf_sky_tag);
             }
             writePrimaryGbuffer(pixel_index, 0, vec(0.0, 1.0, 0.0), 1.0e5, vec(0.0, 0.0, 0.0), gbuf_sky_tag);
+        } else if (bounce == 0) {
+            countFirstHit(pixel_index, vec(0.0, 1.0, 0.0), 1.0e5, gbuf_sky_tag);
         }
         var miss_contrib: Vec = throughput * evalPathMissSky(ray_dir, sun_dir, prev_was_specular);
         if (bounce > 0 and P.firefly_clamp > 0.0) {
@@ -2378,6 +2420,8 @@ pub fn wfShadeBounce(id: u32) void {
             keepHistory(pixel_index, hit_n.shade_n, hit.t, gbuf_kind);
         }
         writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, eff_albedo, gbuf_kind);
+    } else if (bounce == 0) {
+        countFirstHit(pixel_index, hit_n.shade_n, hit.t, gbuf_kind);
     }
     const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
 
@@ -3233,53 +3277,61 @@ pub fn wfDenoiseAtrous(id: u32) void {
     b_accum[dst_base + pixel_index] = vec4(out_rgb[0], out_rgb[1], out_rgb[2], out_var);
 }
 
-/// The light a pixel sends, as the denoiser leaves it. A matte surface is cleaned without its paint, which is put back
-/// here.
-inline fn denoisedLight(pixel_index: u32) Vec {
+/// The light of a pixel, as the denoiser leaves it: without its paint where the surface is matte (`paintToPutBack`).
+inline fn cleanedLight(pixel_index: u32) Vec {
     const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
     const cleaned: Vec = b_accum[src_base + pixel_index];
+    return vec(cleaned[0], cleaned[1], cleaned[2]);
+}
+
+/// What the denoiser divided a pixel's light by.
+inline fn paintToPutBack(pixel_index: u32) Vec {
     const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
     const is_matte: bool = (albedo_word >> 24) == material_diffuse;
-    const paint: Vec = if (is_matte) max(unpackGbufferAlbedo(albedo_word), splat(0.04)) else splat(1.0);
-    return vec(cleaned[0], cleaned[1], cleaned[2]) * paint;
+    return if (is_matte) max(unpackGbufferAlbedo(albedo_word), splat(0.04)) else splat(1.0);
 }
 
 /// Whether the middles of two pixels lie on one surface.
 inline fn areOnOneSurface(pixel_index: u32, other_index: u32) bool {
     const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
-    const other_base: u32 = P.gbuf_base + other_index * gbuf_u32_stride;
-    const kind: u32 = b_display[g_base + 2] >> 24;
-    const have_same_kind: bool = kind == (b_display[other_base + 2] >> 24);
-    // The sky and a lamp look the same wherever they are met.
-    const is_alike_everywhere: bool = kind == gbuf_sky_tag or kind == material_emissive;
     const normal: Vec = decodeOctahedralNormal(b_display[g_base + 0]);
-    const other_normal: Vec = decodeOctahedralNormal(b_display[other_base + 0]);
     const hit_t: f32 = orderedU32ToFloat(b_display[g_base + 1]);
-    const other_hit_t: f32 = orderedU32ToFloat(b_display[other_base + 1]);
-    const face_one_way: bool = dot3(normal, other_normal) > 0.85;
-    const are_as_far: bool = @abs(hit_t - other_hit_t) < 0.02 * hit_t;
-    return have_same_kind and (is_alike_everywhere or (face_one_way and are_as_far));
+    return isSurfaceOf(other_index, normal, hit_t, b_display[g_base + 2] >> 24);
 }
 
-/// With so few samples `joinSurfaces` does nothing yet; with twice as many it believes them by half.
-const fewest_joining_samples: f32 = 4.0;
+/// The share of an edge's pixel is believed by half after so many samples, and more with each one that follows: an edge
+/// must not jump with the first few.
+const half_trusted_samples: f32 = 4.0;
+
+/// How much of a pixel other surfaces fill than the one at its middle, from 0 to 1, as `countFirstHit` counted it.
+inline fn otherShare(pixel_index: u32) f32 {
+    const counted: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 3];
+    return _f32(counted & 0xFFFF) / (_f32(counted >> 16) + half_trusted_samples);
+}
 
 /// WHERE TWO SURFACES MEET, the denoiser leaves a staircase. It holds each pixel for the surface at its middle, and
-/// takes what its other samples met beside it for noise: hardly anything of that is left. Here it comes back. The
-/// cleaned pixels on its four sides tell what the other surface looks like, and the mean of its own samples how much
-/// of the pixel that surface fills: as far as the mean lies on the way from this side's colour to the other's.
+/// takes what its other samples met beside it for noise. Here the colours in between come back: as much of the other
+/// surface as the pixel's samples met of it (`otherShare`), in the colour that the pixels on the four sides show.
 ///
-/// The two are mixed as they are shown, after the tone curve, or the rim of a lamp would stay a staircase of white.
+/// The light of both sides is taken from the pixel near by that has the least of anything else in it: the fewer samples
+/// there are, the more of the mixture the denoiser takes out of a pixel at the edge, and nobody knows how much. The
+/// paint is each pixel's own. The two sides are mixed as they are shown, after the tone curve, or the rim of a lamp
+/// would stay a staircase of white.
+///
+/// Metal and glass are shown as they are. The denoiser hardly touches them, so their rims are mixed already.
 /// Returns the linear colour the screen shows, from 0 to 1.
 inline fn joinSurfaces(pixel_index: u32, pixel_x: u32, pixel_y: u32) Vec {
-    const own: Vec = denoisedLight(pixel_index);
-    const sum: Vec = b_accum[pixel_index];
-    const sample_count: f32 = @max(sum[3], 1.0);
-    // While something moves, all rays go through the middles of the pixels and tell nothing of the rest.
-    const have_rays_spread: bool = P.history_limit == 0 and sample_count > fewest_joining_samples;
+    const paint: Vec = paintToPutBack(pixel_index);
+    const own_shown: Vec = acesFilmic(cleanedLight(pixel_index) * paint * splat(P.exposure));
+    const kind: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2] >> 24;
+    const share: f32 = otherShare(pixel_index);
+    const is_mixed_already: bool = kind == material_metal or kind == material_dielectric;
+    if (share == 0.0 or is_mixed_already) {
+        return own_shown;
+    }
 
-    var brightest: Vec = own;
-    var other_sum: Vec = splat(0.0);
+    var purest_index: u32 = pixel_index;
+    var least_share: f32 = share;
     var other_shown_sum: Vec = splat(0.0);
     var other_count: f32 = 0.0;
     var side: u32 = 0;
@@ -3290,7 +3342,7 @@ inline fn joinSurfaces(pixel_index: u32, pixel_x: u32, pixel_y: u32) Vec {
         const beside_x: u32 = pixel_x + step_x; // one too many, and so is the next
         const beside_y: u32 = pixel_y + step_y;
         const is_inside: bool = beside_x >= 1 and beside_x <= P.width and beside_y >= 1 and beside_y <= P.height;
-        if (!have_rays_spread or !is_inside) {
+        if (!is_inside) {
             continue;
         }
         const beside_index: u32 = (beside_y - 1) * P.width + beside_x - 1;
@@ -3298,29 +3350,38 @@ inline fn joinSurfaces(pixel_index: u32, pixel_x: u32, pixel_y: u32) Vec {
         if (!is_drawn) {
             continue;
         }
-        const beside: Vec = denoisedLight(beside_index);
+        const beside_share: f32 = otherShare(beside_index);
         if (areOnOneSurface(pixel_index, beside_index)) {
-            brightest = if (luminance3(beside) > luminance3(brightest)) beside else brightest;
-        } else {
-            other_sum = other_sum + beside;
-            other_shown_sum = other_shown_sum + acesFilmic(beside * splat(P.exposure));
-            other_count += 1.0;
+            if (beside_share < least_share) {
+                least_share = beside_share;
+                purest_index = beside_index;
+            }
+            continue;
         }
+
+        // The pixel on the other surface may lie at its rim, too. The next one beyond it then shows the light better.
+        var other_index: u32 = beside_index;
+        const beyond_x: u32 = beside_x + step_x; // two too many, and so is the next
+        const beyond_y: u32 = beside_y + step_y;
+        const is_beyond_inside: bool =
+            beyond_x >= 2 and beyond_x <= P.width + 1 and beyond_y >= 2 and beyond_y <= P.height + 1;
+        if (is_beyond_inside and beside_share > 0.0) {
+            const beyond_index: u32 = (beyond_y - 2) * P.width + beyond_x - 2;
+            const is_beyond_drawn: bool = b_accum[beyond_index][3] > 0.0;
+            const is_purer: bool = is_beyond_drawn and otherShare(beyond_index) < beside_share;
+            if (is_purer and areOnOneSurface(beside_index, beyond_index)) {
+                other_index = beyond_index;
+            }
+        }
+        const other_light: Vec = cleanedLight(other_index) * paintToPutBack(beside_index);
+        other_shown_sum = other_shown_sum + acesFilmic(other_light * splat(P.exposure));
+        other_count += 1.0;
     }
-    const has_other: bool = other_count > 0.0;
-
-    // The denoiser leaves a lamp's pixels as they are. At its rim they hold what lies beside the lamp, too, and only
-    // the brightest of its pixels around shows the lamp's own light.
-    const is_lamp: bool = (b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2] >> 24) == material_emissive;
-    const this_side: Vec = if (is_lamp and has_other) brightest else own;
-
-    const one_of_them: Vec = splat(1.0 / @max(other_count, 1.0));
-    const way: Vec = other_sum * one_of_them - this_side;
-    const mean: Vec = sum * splat(1.0 / sample_count);
-    const reached: f32 = clamp01(dot3(mean - this_side, way) / @max(dot3(way, way), 1.0e-6));
-    const trust: f32 = 1.0 - fewest_joining_samples / @max(sample_count, fewest_joining_samples);
-    const covered: f32 = if (has_other) reached * trust else 0.0;
-    return lerp(acesFilmic(this_side * splat(P.exposure)), other_shown_sum * one_of_them, covered);
+    if (other_count == 0.0) {
+        return own_shown;
+    }
+    const this_shown: Vec = acesFilmic(cleanedLight(purest_index) * paint * splat(P.exposure));
+    return lerp(this_shown, other_shown_sum * splat(1.0 / other_count), share);
 }
 
 /// Final display pass: what the denoiser left, joined where two surfaces meet (`joinSurfaces`; with
