@@ -3086,13 +3086,15 @@ const RunStream = struct {
         });
     }
 
-    /// The stream as the learner asks it in the middle of a round, for those who stray and go on.
+    /// The stream as the learner asks it in the middle of a round, for those who stray and go on - after every
+    /// decision, so that it watches them for a fall there too.
     fn answerer(run_stream: *const RunStream) dynaflow_learner.Answerer {
         return .{ .context = run_stream.stream, .answerFn = answerStrayed };
     }
 
     fn answerStrayed(context: *anyopaque, fleet: *track.Fleet) void {
         const stream: *robot_stream.Stream = @ptrCast(@alignCast(context));
+        stream.watchFalls(fleet);
         stream.answerStrayed(fleet);
     }
 
@@ -3114,6 +3116,11 @@ const RunStream = struct {
             _f32(counts.lost_by_other) / turns,
             falls.buffered(),
         });
+        var fall_counts_buffer: [400]u8 = undefined;
+        var fall_counts: Io.Writer = .fixed(&fall_counts_buffer);
+        // lint:off catch-suppression: a line cut short says what fits
+        counts.writeFallCounts(&fall_counts) catch {};
+        say(io, "geno_trainer: of those on their feet - {s}", .{fall_counts.buffered()});
     }
 };
 

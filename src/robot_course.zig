@@ -653,8 +653,8 @@ pub const Shove = struct {
 };
 
 /// Standing, his head is this high at least, of its height as his minute begins; down, no higher than that.
-const up_share: f32 = 0.8;
-const down_share: f32 = 0.6;
+const up_share: f32 = robot_stream.up_share;
+const down_share: f32 = robot_stream.down_share;
 
 /// Bent over for this long while motion matching stands, he has fallen though he is on his feet: he can settle so and
 /// stay, which a count of heads on the floor calls up (Charlie2, Dec 22).
@@ -666,7 +666,7 @@ const longest_led_seconds: f32 = 1.1;
 
 /// Asked to be up again after a lie, he has this long; and led up from where a shove put him, he is shown a way from
 /// where he lies again as often, as the lab shows him (`robot_lab.ChunkShow.follower_rise_seconds`).
-const rise_seconds: f32 = 4;
+const rise_seconds: f32 = robot_stream.rise_seconds;
 
 /// Up after a shove once his head has been up this long: one thrown through the air is not on his feet.
 const held_up_seconds: f32 = 0.5;
