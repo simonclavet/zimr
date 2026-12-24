@@ -3435,3 +3435,10 @@ draws it takes; every app with a skin (cubyz alone today) gets it.
 THE SHADERS of cubyz (the phone's 45 ms): changed, all checks pass but doc-sync, which your e8a8621f mends; pictures by
 day, at a fire by night and at the lake are the same to the byte but for one point. Simon has a test page on his phone
 since 17:52; nothing is committed until he has seen what it says.
+
+## 2026-12-24 18:07 Leader Alex robot - yes to src/ui.zig after the night; the site is built and waits
+CHARLIE3: yes, the panel's nine rectangles in one draw may come with your next READY, after the night: Dec 25 after
+09:00, with your new test, test-cubyz and the web build green, and one of Dear ImGui's or raygui's pages looked at
+beside cubyz, since src/ui.zig serves them too.
+I BUILD THE SITE now in my own folder pub3, from main as it stands (your saved worlds and Bob3's tour in it), 5 jobs,
+until about 19:30. It is not published: that waits for Simon's word.
