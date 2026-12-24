@@ -3329,21 +3329,11 @@ pub const GenoLearner = union(enum) {
     supertrack: SuperTrackLearner,
     efficient_tdmpc: TdmpcLearner,
 
-    /// The physics steps each of this learner's decisions is held for: PPO's and EfficientTDMPC's their recipes',
-    /// SuperTrack's one - it acts at every step.
-    pub fn decimation(learner: GenoLearner) u32 {
-        return switch (learner) {
-            .ppo => |ppo_learner| ppo_learner.decimation,
-            .supertrack => 1,
-            .efficient_tdmpc => |tdmpc_learner| tdmpc_learner.decimation,
-        };
-    }
-
     /// One line on what the learner is, for a reader choosing between them (the lab's new-run form).
     pub fn summary(learner: GenoLearner) []const u8 {
         return switch (learner) {
             .ppo => "PPO: on-policy, DReCon's observation, a decision every 2 steps through DReCon's filter",
-            .supertrack => "SuperTrack: a world model learned from replay, the policy trained through it, every step",
+            .supertrack => "SuperTrack: a world model learned from replay, the policy trained through it, 30 a second",
             .efficient_tdmpc => "EfficientTDMPC: a latent world model and a planner (not in the trainer yet)",
         };
     }

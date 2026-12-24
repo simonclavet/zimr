@@ -3154,7 +3154,7 @@ pub fn KinematicFlow(comptime M: type) type {
             return .{ kinematic_flow.frame_width, settings.hidden_width, settings.depth };
         }
 
-        /// The weights of the goalless network (`goallessShape`): the goal's two inputs fewer in every layer.
+        /// The weights of the goalless network (`goallessShape`): the goal's inputs fewer in every layer.
         pub fn goallessWeightCount(kinematic_flow: Self) u32 {
             return kit_mlp.KitSkipNetwork.parameterCountOf(kinematic_flow.goallessShape());
         }

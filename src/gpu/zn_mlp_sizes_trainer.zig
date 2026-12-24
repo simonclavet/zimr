@@ -45,7 +45,7 @@ pub const dacts_len: u32 = 3 << 24;
 /// 680 wide (theirs 2048), the flow as wide as the policy, the critic's heads 170 (EfficientTDMPC's 512) - with the
 /// critic's target copies and the skip head: the first run needs 6.0 million, the seventh night's runs 5.3. And the
 /// kinematic flow at the Control Operators reference's size, its skip network 10 x 1,024 in the autoencoder's latent
-/// of 256, in chunks of six frames: the network reads [the chunk | z_prev | goal | t], 1,795 numbers, at every layer
+/// of 256, in chunks of six frames: the network reads [the chunk | z_prev | goal | t], 1,798 numbers, at every layer
 /// and writes the chunk's 1,536 - 32.2 million parameters, the autoencoder 0.6 million more. Trained before the
 /// learner lays its networks out, it fits alone; kept beside the tracker for the live get-ups (`lab.LiveGetUps`), its
 /// 32.8 million follow the learner's on the same pipe - 38.8 million. Five times 2^23 holds both.

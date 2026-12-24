@@ -4106,7 +4106,7 @@ pub fn LatentKit(comptime M: type) type {
         ///                       each hung from its own root, the integrated one and the recorded one (the gather put
         ///                       a window of records' roots in the second block) - at the judge's scales: how well
         ///                       the model predicts in the measure the characters are judged by, where its loss
-        ///                       weighs every feature by the normaliser's spreads
+        ///                       weighs every feature by how much it changes in a step
         ///     its tilt, twice   the world's up as each predicted state's root sees it, from the predicted `up`
         ///                       feature and from the integrated root's rotation, each against the recorded `up`
         ///                       (`zn_mlp.lat_world_tilt`) - which of the two predicts the character's lean better

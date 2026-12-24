@@ -5838,9 +5838,9 @@ fn latRawFeature(state_at: u32, column: u32) f32 {
 ///
 /// with (P, R) the root's pose, and p, axes, v and w the body's features taken out of the normaliser's units. The root
 /// body is the pose itself - its rotation R, its position P - but for P's height, which is the root's HEIGHT FEATURE: a
-/// root moved by integrating its velocities drifts in height (1 cm/s over 20 decisions is 20 cm, near the 0.25 m at
-/// which SuperMimic ends an episode), while the world model predicts the height afresh at every step. Every other body
-/// hangs from that root, so a wrong height lifts or sinks the whole character together.
+/// root moved by integrating its velocities drifts in height (10 cm/s over 20 decisions of 1/30 s is 7 cm, of the
+/// 0.25 m at which SuperMimic ends an episode), while the world model predicts the height afresh at every step. Every
+/// other body hangs from that root, so a wrong height lifts or sinks the whole character together.
 ///
 /// A reference's bodies are read the same way, from its goal's features and its recorded root, whose height and height
 /// feature agree. Imagination knows no shapes: a body's lowest point is unknown (`robot.no_shape_height`), and

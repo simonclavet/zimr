@@ -1694,8 +1694,9 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
         },
         .@"--gradient-probe" = .{
             .description = "measure the simulator's exact action gradient on the run folder's SuperTrack policy, on " ++
-                "the CPU (nablamimic_plan.md, N2): windows of 1, 8, 20 and 64 decisions, their norms and tails; " ++
-                "nothing trained, no device; gradient_probe.csv and .txt written beside the run",
+                "the CPU, and beside it its world model's, on the device, where the folder holds the networks " ++
+                "(nablamimic_plan.md, N2): windows of 1, 8, 20 and 64 decisions, their norms and tails; nothing " ++
+                "trained; gradient_probe.csv and .txt written beside the run",
         },
         .@"--report" = .{
             .description = "read every run folder in this folder - a night's runs - and write their report, " ++

@@ -6507,9 +6507,9 @@ pub fn positionStepBackward(
 ///
 /// *** WHY THE TARGET'S VELOCITY. `position_error` already points at where the target will BE at the end of the step,
 /// so the body's own motion is all that needs predicting; the damper acts on the velocity RELATIVE to the target's.
-/// Critically damped at 20 Hz, a spring damped toward zero instead keeps about 1.5% of a joint's velocity after one
-/// 1/60 s step, so every fast limb following a clip is braked all the time, and a body launched in stride is stopped
-/// in a frame. With `target_velocity` zero it is that spring (`stableSpringAccel`).
+/// Critically damped at 20 Hz, a spring damped toward zero instead keeps a tenth of a joint's velocity after one
+/// 1/60 s step (1 / (1 + w dt)^2, w dt = 2.1), so every fast limb following a clip is braked all the time, and a body
+/// launched in stride is stopped in two frames. With `target_velocity` zero it is that spring (`stableSpringAccel`).
 pub fn stableSpringAccelToward(
     position_error: f32,
     velocity: f32,
@@ -11744,13 +11744,13 @@ fn requireBodies(comptime Bodies: type) void {
     }
 }
 
-/// How far the simulated character is from the reference, in the eight ways that matter.
+/// How far the simulated character is from the reference, in the ways that matter.
 ///
 /// Split deliberately into POSE and PLACE. The pose terms are measured in the root's own frame, so
 /// they answer "is the body making the right shape, moving the right way?" without caring where it
 /// is. The root terms answer the rest: "and is it in the right place, facing the right way?" A
 /// character that made perfect shapes while drifting across the room would score full marks on the
-/// first four and fail the last two, which is exactly the distinction a tracking reward needs.
+/// pose terms and fail the root's, which is exactly the distinction a tracking reward needs.
 pub const TrackingError = struct {
     /// Mean over bodies of the distance between them, in the root's frame (metres).
     pose_position: f32,
@@ -14745,8 +14745,9 @@ pub const PlanningOptions = struct {
     teach_window: u32 = 256,
     /// WHETHER EVERY LOOKAHEAD RUNS ITS BASELINE, right after the warm start: a plan of zeros - around the policy, the
     /// policy itself; as whole actions, THE SERVO, every joint on the reference and every limb at the servo law's own
-    /// stiffness (stiffness 0, `limbSpringFrequency`). Each plan's advantage is measured against it, and no plan worse
-    /// than it is chosen: the baseline is among the candidates. Off, there is none: every plan teaches.
+    /// stiffness (stiffness 0, `limbSpringFrequency`). Each plan's advantage is measured against it, and a plan that
+    /// does not beat it teaches nothing (robotgpu_host's `Planning.judgePlans`). Off, there is none: every plan
+    /// teaches.
     baseline_candidate: bool = true,
 };
 
