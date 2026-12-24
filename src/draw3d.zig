@@ -8114,8 +8114,9 @@ pub const draw_points = struct {
     const ComputeImageUniforms = extern struct {
         width: u32,
         height: u32,
+        is_smooth: u32,
         pad0: u32 = 0,
-        pad1: u32 = 0,
+        area: [4]f32,
     };
 
     const ComputeImageSchema = struct {
@@ -8203,13 +8204,24 @@ pub const draw_points = struct {
             self.resources.deinit();
         }
 
-        /// Draw the compute image fullscreen into the active 2D pass, then
+        pub const DrawOptions = struct {
+            /// The part of the window the picture covers, in shares of the window's width and height: its left, its
+            /// top, its width and its height. Around it the picture's outermost pixels are repeated to the window's
+            /// edges.
+            area: [4]f32 = .{ 0.0, 0.0, 1.0, 1.0 },
+            /// Whether colours run smoothly from the middle of one pixel to the next. Otherwise each pixel is a plain
+            /// rectangle.
+            is_smooth: bool = false,
+        };
+
+        /// Draw the first `width * height` pixels as one image into the active 2D pass, then
         /// restore the 2D pipeline so UI/text overlays keep drawing.
         pub fn draw(
             self: *DrawComputeImage,
             gl: *WgpuGl,
             width: u32,
             height: u32,
+            options: DrawOptions,
         ) void {
             if (width == 0 or height == 0) {
                 return;
@@ -8217,6 +8229,8 @@ pub const draw_points = struct {
             self.resources.writeUbo(.{
                 .width = width,
                 .height = height,
+                .is_smooth = if (options.is_smooth) 1 else 0,
+                .area = options.area,
             });
             const ps: *gpu_iface.PassState = gl.pass;
             gpu_iface.WgpuBackend.flushBatch(ps);

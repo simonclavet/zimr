@@ -70,14 +70,12 @@ pub const max_width: u32 = if (is_web_tier) 960 else 1280;
 pub const max_height: u32 = if (is_web_tier) 540 else 720;
 pub const max_pixels: u32 = max_width * max_height;
 
-/// Maximum pixels per Wavefront tile dispatch (`256x256` on web, `512x256` on desktop).
+/// Maximum pixels per Wavefront tile dispatch, whatever the tile's shape.
 /// Stored in the tails of `Buffers.accum` (pure `Vec` floats, zero bitcasts) and
 /// `Buffers.display` (pure `u32` integers, 100% FTZ/NaN-safe) so the entire Wavefront
 /// Path Tracer + SVGF Wavelet Denoiser stays strictly <= 8 GPU storage buffers on every
 /// WebGPU and Vulkan device.
 pub const wf_max_tile_pixels: u32 = if (is_web_tier) 65_536 else 131_072;
-pub const wf_tile_max_w: u32 = if (is_web_tier) 256 else 512;
-pub const wf_tile_max_h: u32 = 256;
 
 /// `Vec` slots per Wavefront tile pixel in `Buffers.accum[P.wf_vec_base + tid * 8]`:
 ///   - `0`: active ray origin `(x, y, z, t_near)`
@@ -121,12 +119,17 @@ pub const wf_flag_prev_specular: u32 = 1 << 1;
 pub const wf_flag_has_shadow: u32 = 1 << 2;
 pub const wf_bounce_shift: u5 = 8;
 pub const wf_bounce_mask: u32 = 0xFF;
+/// Where a path keeps how many of its hits counted as bounces: all but the glass it looks through
+/// (`Params.glass_passes`).
+pub const wf_counted_shift: u5 = 16;
 
-/// Per-pixel persistent G-buffer stride (`3 u32` words/pixel in `Buffers.display[P.gbuf_base + px * 3]`):
+/// Per-pixel persistent G-buffer stride (`4 u32` words/pixel in `Buffers.display[P.gbuf_base + px * 4]`):
 ///   - `0`: packed octahedral world shading normal (`zm.encodeOctahedralNormal`, `0` on sky miss)
 ///   - `1`: primary hit distance (`zm.floatToOrderedU32(t)`, `0xFFFF_FFFF` on sky miss)
 ///   - `2`: packed linear albedo RGB8 (`bits 0..23`) + material class tag (`bits 24..31`: `0..3` or `255 = sky`)
-pub const gbuf_u32_stride: u32 = 3;
+///   - `3`: how many samples went through other points of the pixel than its middle (`bits 16..31`), and how many of
+///     those met another surface there (`bits 0..15`): `countFirstHit`
+pub const gbuf_u32_stride: u32 = 4;
 pub const gbuf_sky_tag: u32 = 255;
 
 /// Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64)
@@ -150,10 +153,10 @@ pub const material_vec4s: u32 = 7;
 pub const stats_word_count: u32 = 16;
 
 /// WHAT THE BUFFERS MUST HOLD, said when the program runs (`raytracer.initPipe`, `raytracer.resizePipe`): a picture of
-/// some size, and so much of a scene, none unless said.
+/// so many pixels, and so much of a scene, none unless said.
 pub const RenderBudget = struct {
-    width: u32,
-    height: u32,
+    /// The most pixels a picture may have. Its shape is free, and may change from one picture to the next.
+    pixels: u32,
     /// The words of the tree's nodes, and of the order its refit goes in (`bvtree.RefitSchedule`), one a node.
     node_words: u32 = 0,
     /// The triangles as the tree stores them: a mesh once, however many instances repeat it, and a triangle the tree
@@ -165,8 +168,7 @@ pub const RenderBudget = struct {
 
     /// The most any pipe may ask for.
     pub const largest: RenderBudget = .{
-        .width = 3840,
-        .height = 2160,
+        .pixels = 3840 * 2160,
         .node_words = 4_000_000 * 2 * bvh.bvh2_node_words,
         .triangles = 4_000_000,
         .instances = 65_536,
@@ -175,19 +177,16 @@ pub const RenderBudget = struct {
 
     /// What the CPU twin's arrays hold, in the program's own memory.
     pub const twin: RenderBudget = .{
-        .width = max_width,
-        .height = max_height,
+        .pixels = max_pixels,
         .node_words = max_node_words,
         .triangles = max_tris,
         .instances = max_instances,
         .atlas_rows = tex_atlas_height,
     };
 
-    /// Whether no part of it asks for more than `most` does. A picture is judged by its area: a phone's stands upright.
+    /// Whether no part of it asks for more than `most` does.
     pub fn fits(self: RenderBudget, most: RenderBudget) bool {
-        const pixels: u64 = @as(u64, self.width) * self.height;
-        const most_pixels: u64 = @as(u64, most.width) * most.height;
-        return pixels <= most_pixels and
+        return self.pixels <= most.pixels and
             self.node_words <= most.node_words and
             self.triangles <= most.triangles and
             self.instances <= most.instances and
@@ -204,7 +203,7 @@ pub const RenderBudget = struct {
 ///                 denoise_pong_base   the denoiser's second plane, a `Vec` a pixel
 ///     display     0                   the picture, a word a pixel
 ///                 wf_u32_base         a tile's paths, 8 words a pixel
-///                 gbuf_base           the G-buffer, 3 words a pixel
+///                 gbuf_base           the G-buffer, 4 words a pixel
 ///     prim_meta   0                   the triangles' words, 8 each
 ///                 tex_atlas_base      the texture atlas, a word a texel
 ///
@@ -226,7 +225,7 @@ pub const GpuArenaLayout = struct {
     tex_atlas_base: u32,
 
     pub fn compute(budget: RenderBudget) GpuArenaLayout {
-        const pixels: u32 = budget.width * budget.height;
+        const pixels: u32 = budget.pixels;
         const tile_pixels: u32 = @min(pixels, wf_max_tile_pixels);
         // One place for two planes that never live together: the tile's rays, and the whole picture's first plane.
         const rays_or_plane: u32 = @max(tile_pixels * wf_vec_stride, pixels);
@@ -381,7 +380,7 @@ pub const Material = struct {
 /// (saving WASM heap on mobile browsers and RAM on native desktop).
 pub const config = k.Config{
     .max = max_pixels,
-    .dispatch_max = RenderBudget.largest.width * RenderBudget.largest.height,
+    .dispatch_max = RenderBudget.largest.pixels,
     .workgroup = 64,
     .large_dispatch = true,
     .readback = .ranges,
@@ -407,7 +406,7 @@ pub const Buffers = struct {
     materials: [declared_layout.materials]Vec,
     /// Linear HDR pixel accumulator, then the shared Wavefront float state / `denoise_ping`, then `denoise_pong`.
     accum: [declared_layout.accum]Vec,
-    /// Tonemapped packed RGBA8 framebuffer, then the Wavefront integer state, then the persistent 3-word G-buffer.
+    /// Tonemapped packed RGBA8 framebuffer, then the Wavefront integer state, then the persistent 4-word G-buffer.
     display: [declared_layout.display]u32,
     /// Atomic diagnostic counters (indexed by `stat_*` constants above).
     stats: [declared_layout.stats]u32,
@@ -509,7 +508,7 @@ pub const Params = extern struct {
     wf_vec_base: u32 = declared_layout.wf_vec_base,
     /// Base `u32` offset in `Buffers.display` for Wavefront integer scratch.
     wf_u32_base: u32 = declared_layout.wf_u32_base,
-    /// Base `u32` offset in `Buffers.display` for persistent 3-word per-pixel G-buffer.
+    /// Base `u32` offset in `Buffers.display` for persistent 4-word per-pixel G-buffer.
     gbuf_base: u32 = declared_layout.gbuf_base,
 
     /// Base `Vec` offset in `Buffers.accum` for `denoise_pong`.
@@ -526,8 +525,12 @@ pub const Params = extern struct {
     tex_atlas_base: u32 = declared_layout.tex_atlas_base,
     /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
     tex_atlas_width: u32 = tex_atlas_width,
-    _pad_atlas_0: u32 = 0,
-    _pad_atlas_1: u32 = 0,
+    /// How many passes follow the first `max_bounces` ones, for paths that look through glass: as long as a path has
+    /// met nothing else, a hit on glass does not count as a bounce, so what lies behind it is lit as well as what lies
+    /// before it. Every other path ends as it did.
+    glass_passes: u32 = 0,
+    /// The number of the material the ceiling lamp is made of (`light_indoor_point`): the light it gives.
+    lamp_material: u32 = 3,
 
     /// Tells the kernels where the parts of the buffers begin.
     pub fn setLayout(self: *Params, layout: GpuArenaLayout) void {
@@ -1985,7 +1988,8 @@ inline fn unpackGbufferAlbedo(packed_word: u32) Vec {
 }
 
 /// Write persistent primary-hit G-buffer features (`oct_normal`, `ordered_depth`, `albedo|tag`)
-/// into `b_display[P.gbuf_base + pixel_index * 3]` for the G-buffer SVGF wavelet denoiser.
+/// into `b_display[P.gbuf_base + pixel_index * 4]` for the G-buffer SVGF wavelet denoiser, and start
+/// the count of the samples beside it (`countFirstHit`) at none.
 pub fn writePrimaryGbuffer(
     pixel_index: u32,
     hit_flag: u32,
@@ -2004,6 +2008,43 @@ pub fn writePrimaryGbuffer(
         b_display[g_base + 1] = floatToOrderedU32(hit_t);
         b_display[g_base + 2] = packAlbedoAndTag(albedo, mat_kind);
     }
+    b_display[g_base + 3] = 0;
+}
+
+/// Whether a ray that met `normal`, `hit_t` and `kind` first met the surface that lies at the middle of a pixel, the
+/// ray's own or one beside it.
+inline fn isSurfaceOf(
+    pixel_index: u32,
+    normal: Vec,
+    hit_t: f32,
+    kind: u32,
+) bool {
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const have_same_kind: bool = kind == (b_display[g_base + 2] >> 24);
+    // The sky and a lamp look the same wherever they are met.
+    const is_alike_everywhere: bool = kind == gbuf_sky_tag or kind == material_emissive;
+    const face_one_way: bool = dot3(normal, decodeOctahedralNormal(b_display[g_base + 0])) > 0.85;
+    const are_as_far: bool = @abs(hit_t - orderedU32ToFloat(b_display[g_base + 1])) < 0.02 * hit_t;
+    return have_same_kind and (is_alike_everywhere or (face_one_way and are_as_far));
+}
+
+/// COUNTS A SAMPLE THAT WENT THROUGH ANOTHER POINT OF ITS PIXEL than the middle, and whether it met another surface
+/// there than the middle's. The share of those is how much of the pixel the other surface fills (`joinSurfaces`). The
+/// light has no part in it, and so its noise has none.
+pub fn countFirstHit(
+    pixel_index: u32,
+    normal: Vec,
+    hit_t: f32,
+    kind: u32,
+) void {
+    const count_word: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride + 3;
+    const counted: u32 = b_display[count_word];
+    const is_full: bool = (counted >> 16) == 0xFFFF; // the share is known by then
+    if (is_full) {
+        return;
+    }
+    const other: u32 = if (isSurfaceOf(pixel_index, normal, hit_t, kind)) 0 else 1;
+    b_display[count_word] = counted + 0x0001_0000 + other;
 }
 
 /// True in the pictures that write the G-buffer: the first one, and each one while something moves. Their rays go
@@ -2273,6 +2314,8 @@ pub fn wfShadeBounce(id: u32) void {
                 keepHistory(pixel_index, vec(0.0, 1.0, 0.0), 1.0e5, gbuf_sky_tag);
             }
             writePrimaryGbuffer(pixel_index, 0, vec(0.0, 1.0, 0.0), 1.0e5, vec(0.0, 0.0, 0.0), gbuf_sky_tag);
+        } else if (bounce == 0) {
+            countFirstHit(pixel_index, vec(0.0, 1.0, 0.0), 1.0e5, gbuf_sky_tag);
         }
         var miss_contrib: Vec = throughput * evalPathMissSky(ray_dir, sun_dir, prev_was_specular);
         if (bounce > 0 and P.firefly_clamp > 0.0) {
@@ -2379,6 +2422,8 @@ pub fn wfShadeBounce(id: u32) void {
             keepHistory(pixel_index, hit_n.shade_n, hit.t, gbuf_kind);
         }
         writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, eff_albedo, gbuf_kind);
+    } else if (bounce == 0) {
+        countFirstHit(pixel_index, hit_n.shade_n, hit.t, gbuf_kind);
     }
     const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
 
@@ -2469,7 +2514,7 @@ pub fn wfShadeBounce(id: u32) void {
                             const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
                             const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
                             const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
-                            const lamp_mat: Material = loadMaterial(3);
+                            const lamp_mat: Material = loadMaterial(P.lamp_material);
                             nee_contrib = throughput * brdf_cos * lamp_mat.emission * splat(mis_w / pdf_nee);
                             shadow_ray_dir = l_dir;
                             shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
@@ -2515,9 +2560,15 @@ pub fn wfShadeBounce(id: u32) void {
             }
 
             const h_sample: Vec = sampleGgxVndfWorld(wo, hit_n.shade_n, alpha, &rng);
-            const wi: Vec = normalize3(reflect3(ray_dir, h_sample));
+            var wi: Vec = normalize3(reflect3(ray_dir, h_sample));
             const n_dot_l: f32 = dot3(wi, hit_n.shade_n);
-            if (dot3(wi, hit_n.geom_ff) > 0.0 and n_dot_l > 1.0e-4) {
+            if (n_dot_l > 1.0e-4) {
+                // The smooth normal leans away from its flat triangle, so what is reflected at a ball's rim may lie
+                // under the triangle. It is lifted above it, as a perfect mirror's is, or the rim has black dots.
+                const facet_dot: f32 = dot3(wi, hit_n.geom_ff);
+                if (facet_dot < 0.01) {
+                    wi = normalize3(wi + hit_n.geom_ff * splat(0.01 - facet_dot));
+                }
                 const n_dot_h: f32 = @max(dot3(hit_n.shade_n, h_sample), 1.0e-4);
                 const v_dot_h: f32 = @max(dot3(wo, h_sample), 1.0e-4);
                 const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
@@ -2619,7 +2670,7 @@ pub fn wfShadeBounce(id: u32) void {
                     const pdf_bsdf: f32 = n_dot_l * inv_pi;
                     const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                     const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
-                    const lamp_mat: Material = loadMaterial(3);
+                    const lamp_mat: Material = loadMaterial(P.lamp_material);
                     nee_contrib = throughput * diff_albedo * lamp_mat.emission *
                         splat(inv_pi * area * geom_term * mis_w);
                     shadow_ray_dir = l_dir;
@@ -2672,6 +2723,16 @@ pub fn wfShadeBounce(id: u32) void {
         prev_was_specular = false;
     }
 
+    // The path has had its bounces. Glass that it looks through is free, as long as there are passes left. Glass that
+    // it meets after anything else is not: such paths would go on all over the picture, a few in every row of pixels
+    // that a graphics card runs together, and bring next to nothing.
+    const counted: u32 = (flags >> wf_counted_shift) & wf_bounce_mask;
+    const is_looked_through: bool = active_kind == material_dielectric and counted == 0;
+    const next_counted: u32 = if (is_looked_through) counted else counted + 1;
+    if (next_counted >= @max(P.max_bounces, 1)) {
+        alive = false;
+    }
+
     // Unbiased Russian Roulette termination after bounce 3.
     if (alive and bounce >= 3 and P.light_kind != light_furnace) {
         const max_comp: f32 = @max(throughput[0], @max(throughput[1], throughput[2]));
@@ -2722,7 +2783,8 @@ pub fn wfShadeBounce(id: u32) void {
     const next_flags: u32 = (if (alive) wf_flag_alive else 0) |
         (if (prev_was_specular) wf_flag_prev_specular else 0) |
         (if (has_shadow) wf_flag_has_shadow else 0) |
-        (next_bounce << wf_bounce_shift);
+        (next_bounce << wf_bounce_shift) |
+        (next_counted << wf_counted_shift);
     b_display[u_base + wf_u32_flags] = next_flags;
 }
 
@@ -3220,10 +3282,117 @@ pub fn wfDenoiseAtrous(id: u32) void {
     b_accum[dst_base + pixel_index] = vec4(out_rgb[0], out_rgb[1], out_rgb[2], out_var);
 }
 
-/// Final display pass: either reads SVGF-filtered HDR irradiance from `denoise_ping`/`pong`
-/// and re-modulates diffuse albedo from the G-buffer (`P.enable_denoise != 0` in shaded mode),
-/// or divides raw `b_accum[pixel].xyz` by per-pixel `.w`, then applies exposure + ACES filmic
-/// tonemapping and IEC 61966-2-1 sRGB RGBA8 packing into `b_display[pixel]`.
+/// The light of a pixel, as the denoiser leaves it: without its paint where the surface is matte (`paintToPutBack`).
+inline fn cleanedLight(pixel_index: u32) Vec {
+    const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
+    const cleaned: Vec = b_accum[src_base + pixel_index];
+    return vec(cleaned[0], cleaned[1], cleaned[2]);
+}
+
+/// What the denoiser divided a pixel's light by.
+inline fn paintToPutBack(pixel_index: u32) Vec {
+    const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
+    const is_matte: bool = (albedo_word >> 24) == material_diffuse;
+    return if (is_matte) max(unpackGbufferAlbedo(albedo_word), splat(0.04)) else splat(1.0);
+}
+
+/// Whether the middles of two pixels lie on one surface.
+inline fn areOnOneSurface(pixel_index: u32, other_index: u32) bool {
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const normal: Vec = decodeOctahedralNormal(b_display[g_base + 0]);
+    const hit_t: f32 = orderedU32ToFloat(b_display[g_base + 1]);
+    return isSurfaceOf(other_index, normal, hit_t, b_display[g_base + 2] >> 24);
+}
+
+/// The share of an edge's pixel is believed by half after so many samples, and more with each one that follows: an edge
+/// must not jump with the first few.
+const half_trusted_samples: f32 = 4.0;
+
+/// How much of a pixel other surfaces fill than the one at its middle, from 0 to 1, as `countFirstHit` counted it.
+inline fn otherShare(pixel_index: u32) f32 {
+    const counted: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 3];
+    return _f32(counted & 0xFFFF) / (_f32(counted >> 16) + half_trusted_samples);
+}
+
+/// WHERE TWO SURFACES MEET, the denoiser leaves a staircase. It holds each pixel for the surface at its middle, and
+/// takes what its other samples met beside it for noise. Here the colours in between come back: as much of the other
+/// surface as the pixel's samples met of it (`otherShare`), in the colour that the pixels on the four sides show.
+///
+/// The light of both sides is taken from the pixel near by that has the least of anything else in it: the fewer samples
+/// there are, the more of the mixture the denoiser takes out of a pixel at the edge, and nobody knows how much. The
+/// paint is each pixel's own. The two sides are mixed as they are shown, after the tone curve, or the rim of a lamp
+/// would stay a staircase of white.
+///
+/// Metal and glass are shown as they are. The denoiser hardly touches them, so their rims are mixed already.
+/// Returns the linear colour the screen shows, from 0 to 1.
+inline fn joinSurfaces(pixel_index: u32, pixel_x: u32, pixel_y: u32) Vec {
+    const paint: Vec = paintToPutBack(pixel_index);
+    const own_shown: Vec = acesFilmic(cleanedLight(pixel_index) * paint * splat(P.exposure));
+    const kind: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2] >> 24;
+    const share: f32 = otherShare(pixel_index);
+    const is_mixed_already: bool = kind == material_metal or kind == material_dielectric;
+    if (share == 0.0 or is_mixed_already) {
+        return own_shown;
+    }
+
+    var purest_index: u32 = pixel_index;
+    var least_share: f32 = share;
+    var other_shown_sum: Vec = splat(0.0);
+    var other_count: f32 = 0.0;
+    var side: u32 = 0;
+    while (side < 4) : (side += 1) {
+        // Left, right, above, below: beyond a straight edge lies the middle of one of these at least.
+        const step_x: u32 = if (side < 2) side * 2 else 1;
+        const step_y: u32 = if (side < 2) 1 else (side - 2) * 2;
+        const beside_x: u32 = pixel_x + step_x; // one too many, and so is the next
+        const beside_y: u32 = pixel_y + step_y;
+        const is_inside: bool = beside_x >= 1 and beside_x <= P.width and beside_y >= 1 and beside_y <= P.height;
+        if (!is_inside) {
+            continue;
+        }
+        const beside_index: u32 = (beside_y - 1) * P.width + beside_x - 1;
+        const is_drawn: bool = b_accum[beside_index][3] > 0.0;
+        if (!is_drawn) {
+            continue;
+        }
+        const beside_share: f32 = otherShare(beside_index);
+        if (areOnOneSurface(pixel_index, beside_index)) {
+            if (beside_share < least_share) {
+                least_share = beside_share;
+                purest_index = beside_index;
+            }
+            continue;
+        }
+
+        // The pixel on the other surface may lie at its rim, too. The next one beyond it then shows the light better.
+        var other_index: u32 = beside_index;
+        const beyond_x: u32 = beside_x + step_x; // two too many, and so is the next
+        const beyond_y: u32 = beside_y + step_y;
+        const is_beyond_inside: bool =
+            beyond_x >= 2 and beyond_x <= P.width + 1 and beyond_y >= 2 and beyond_y <= P.height + 1;
+        if (is_beyond_inside and beside_share > 0.0) {
+            const beyond_index: u32 = (beyond_y - 2) * P.width + beyond_x - 2;
+            const is_beyond_drawn: bool = b_accum[beyond_index][3] > 0.0;
+            const is_purer: bool = is_beyond_drawn and otherShare(beyond_index) < beside_share;
+            if (is_purer and areOnOneSurface(beside_index, beyond_index)) {
+                other_index = beyond_index;
+            }
+        }
+        const other_light: Vec = cleanedLight(other_index) * paintToPutBack(beside_index);
+        other_shown_sum = other_shown_sum + acesFilmic(other_light * splat(P.exposure));
+        other_count += 1.0;
+    }
+    if (other_count == 0.0) {
+        return own_shown;
+    }
+    const this_shown: Vec = acesFilmic(cleanedLight(purest_index) * paint * splat(P.exposure));
+    return lerp(this_shown, other_shown_sum * splat(1.0 / other_count), share);
+}
+
+/// Final display pass: what the denoiser left, joined where two surfaces meet (`joinSurfaces`; with
+/// `P.enable_denoise != 0`, in shaded mode), or raw `b_accum[pixel].xyz` divided by per-pixel `.w`,
+/// each through exposure + ACES filmic tonemapping, then IEC 61966-2-1 sRGB RGBA8 packing into
+/// `b_display[pixel]`.
 pub fn tonemapDisplay(id: u32) void {
     const tile_pixel_count: u32 = P.tile_width * P.tile_height;
     if (id >= tile_pixel_count) {
@@ -3240,30 +3409,21 @@ pub fn tonemapDisplay(id: u32) void {
     }
 
     const pixel_index: u32 = pixel_y * P.width + pixel_x;
-    var hdr_radiance: Vec = vec(0.0, 0.0, 0.0);
+    var shown: Vec = vec(0.0, 0.0, 0.0);
     if (P.enable_denoise != 0 and P.debug_view == debug_shaded) {
-        const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
-        const filtered: Vec = b_accum[src_base + pixel_index];
-        hdr_radiance = vec(filtered[0], filtered[1], filtered[2]);
-        const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
-        if ((albedo_word >> 24) == material_diffuse) {
-            const safe_albedo: Vec = max(unpackGbufferAlbedo(albedo_word), splat(0.04));
-            hdr_radiance = hdr_radiance * safe_albedo;
-        }
+        shown = joinSurfaces(pixel_index, pixel_x, pixel_y);
     } else {
         const accum_sum: Vec = b_accum[pixel_index];
         const pixel_samples: f32 = @max(accum_sum[3], 1.0);
         const inv_samples: f32 = 1.0 / pixel_samples;
-        hdr_radiance = vec(
+        const mean: Vec = vec(
             accum_sum[0] * inv_samples,
             accum_sum[1] * inv_samples,
             accum_sum[2] * inv_samples,
         );
+        shown = acesFilmic(mean * splat(P.exposure));
     }
-
-    const exposed_hdr: Vec = hdr_radiance * splat(P.exposure);
-    const tonemapped_ldr: Vec = acesFilmic(exposed_hdr);
-    b_display[pixel_index] = packRgba8(tonemapped_ldr);
+    b_display[pixel_index] = packRgba8(shown);
 }
 
 /// Parallel GPU scene bounding-box reduction over `b_prims[0 .. P.prim_count)`

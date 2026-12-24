@@ -1,6 +1,6 @@
 # `zimr` Ray Tracer v3 — 60 fps Game Engine & 10-Second Studio Renderer Plan
 
-**Status:** FINAL, and under way since Dec 23. Simon agreed to the seven decisions (section 5) as one list and gave his go: "All good. Begin". The order of the work heads section 4; the journal (section 7) says where it stands.  
+**Status:** FINAL, and under way since Dec 23. Simon agreed to the seven decisions (section 5) as one list and gave the go: "All good. Begin". An eighth, D8, is open since Dec 24. The order of the work heads section 4; the journal (section 7) says where it stands.  
 **Date:** 2026-12-22  
 **Baseline:** `zimr` at commit `73cbabd` (`BVTree` + Wavefront Path Tracer + SVGF + Textured Principled PBR + Volumetric Beer-Lambert Glass, Stages P0–P10 complete).
 
@@ -17,8 +17,8 @@ We are evolving `zimr`'s ray-tracing stack from a showcase example into a **scal
 | **Samples** | **1 spp / frame** + Temporal SVGF (`16–24` effective samples) + ReSTIR DI (`~32–200` effective light samples/px) | **64–512+ adaptive spp** (variance-guided: focuses rays on caustics, penumbras, and glossy interiors) |
 | **Lighting** | Many dynamic lights (torches, headlights, muzzle flashes, emissive panels, HDRI sky) via **ReSTIR DI** (D3); the light that has bounced from **cells kept in the world** (D7) | Full unbiased **MIS NEE** across **HDR `.hdr` IBL (2D CDF)** + **Emissive Mesh CDF** + analytical lights |
 | **Materials** | Principled PBR, **normal maps**, **alpha-masked foliage**, clearcoat, metallic, volumetric glass | Exact same BSDF + textures (zero material discrepancy between 60 fps gameplay and 10 s photo mode!) |
-| **Motion** | Smooth camera orbit + moving/deforming game entities with **zero reset-to-noise flicker** (screen-space motion vectors + history clamping + GPU TLAS refit) | Optional camera/object **motion blur** + thin-lens DoF + pure-Zig PNG export |
-| **Game Integration** | First-class **`RtWorld` + `RtRenderer`** API in `src/raytracer.zig` + shared CPU `BVTree` raycast/occlusion/overlap queries | Press one key (Photo Mode) inside any game to freeze gameplay and converge a 10-second studio still! |
+| **Motion** | Smooth camera orbit + moving/deforming game entities with **zero reset-to-noise flicker** (screen-space motion vectors + history clamping + the tree over the entities built anew each frame) | Optional camera/object **motion blur** + thin-lens DoF + pure-Zig PNG export |
+| **Game Integration** | First-class **`RtWorld`** (`src/raytracer_world.zig`) **+ `RtRenderer`** (`src/raytracer.zig`) API + shared CPU `BVTree` raycast/occlusion/overlap queries | Press one key (Photo Mode) inside any game to freeze gameplay and converge a 10-second studio still! |
 
 ### Architectural Invariants (Non-Negotiable)
 1. **Zero external dependencies:** 100% pure Zig + `zimr` (including `.hdr` Radiance RGBE codec, Sobol/blue-noise tables, ReSTIR DI, Temporal SVGF, parallel CPU builder).
@@ -73,7 +73,7 @@ Before designing, we audited the exact capabilities and bottlenecks in the repos
 
    - The scenes with glass, at their 10 bounces: the lamp 37 ms, the bunny 41, the dragon 49.
    - **The rays are nearly all of it:** 79 to 95 % of a frame from two bounces on. The denoiser and the tone curve take 0.7 to 1.2 ms, the shading 0.5 to 2.7, the rest half a millisecond.
-   - **For the 60 fps:** the frame this plan aims at sends the eye's ray, two shadow rays (D3) and 1.2 to 1.7 rays for the bounced light (D7). At these prices it takes 9 to 10 ms in Cornell, 17 to 20 for the helmet, 22 to 26 for the grid and 31 to 36 in the garden; a frame has 16.7. **So the rays must become about twice as fast, or the picture smaller** (960 × 540 has 56 % of the pixels).
+   - **For the 60 fps:** the frame this plan aims at sends the eye's ray, two shadow rays (D3) and 1.2 to 1.7 rays for the bounced light (D7). At these prices it takes 9 to 10 ms in Cornell, 17 to 20 for the helmet, 22 to 26 for the grid and 31 to 36 in the garden; a frame has 16.7. **So the rays must become about twice as fast, or the picture smaller** (960 × 540 has 56 % of the pixels). The choices: D8, open.
    - Six bounces, which is D7's (a), take 17 to 44 ms more than one: never at 60 fps, so D7's (b) has no rival there.
    - The narrow tree (BVH2) makes the helmet's frame 39 % longer. The triangle's test matters little: Moeller's 6 % shorter, Woop's 4 % longer than Pluecker's. A tree built with more care gains nothing (3 % longer), with less care costs 16 %.
    - The card's own speed moves by some 10 % from one run to the next: Cornell with six bounces took 21.5 to 23.7 ms.
@@ -96,7 +96,8 @@ Before designing, we audited the exact capabilities and bottlenecks in the repos
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────────┐
 │  src/raytracer.zig   — High-Level Engine Facade (Game & Studio)            │
-│  • `RtWorld`: flat handle pools (Mesh/BLAS, Material+Atlas, Entity+PrevXfm,│
+│  • `RtWorld` (`raytracer_world.zig`):                                      │
+│               flat handle pools (Mesh/BLAS, Material+Atlas, Entity+PrevXfm,│
 │               Analytical+Emissive Lights, HDRI EnvMap + 2D Alias/CDF)      │
 │  • `RtRenderer`: owns dynamic `Pipe` + `GpuArenaLayout` + history ping-pong│
 │                  Profiles: `.game_60fps`, `.interactive`, `.studio_10s`    │
@@ -166,17 +167,21 @@ How the GPU is timed: on Windows a pipe can time each of its kernels (`enableTim
 1. **Buffer sizes chosen at run time, in `src/compute_host.zig`:** as D2 (section 5) says, its first check first. *Done Dec 23.*
    - The CPU twin's tests keep the compact lengths declared today.
 2. **Centralized `GpuArenaLayout` in `src/gpu/rt_kernels.zig` & `src/raytracer.zig`:**
-   - Single pure struct computing exact element offsets for `b_prim_meta`, `b_instances`, `b_materials`, `b_accum`, `b_display` from a `RenderBudget` (`.mobile_rt`, `.game_60fps`, `.studio_10s`, `.custom`).
-3. **Game-Ready `RtWorld` (`src/raytracer.zig`):**
-   - Flat handle pools (`MeshHandle`, `MaterialHandle`, `EntityHandle`, `LightHandle`):
-     - `addMesh(tris) -> MeshHandle`: builds `QBVH8` + `BVH2` BLAS once.
-     - `addMaterial(mat) / packTexture(rgba, w, h) -> MaterialHandle`: incremental shelf-packer in the 2D atlas.
-     - `spawnEntity(mesh, transform, mat_override) -> EntityHandle`: creates TLAS instance + stores `prev_transform` automatically!
-     - `setEntityTransform(h, mat)`: updates current transform & marks dirty (zero heap allocations!).
-     - `addPointLight / addSpotLight / addRectLight` + automatic extraction of emissive mesh triangles into the `LightTable`.
-     - `setEnvironmentHdr(rgbe_bytes)`: decodes `.hdr` + builds 2D marginal/conditional alias table (it comes with Stage 2, items 1 and 2).
-     - `syncGpu(renderer)`: uploads ONLY dirty instances/lights/materials and dispatches GPU bottom-up TLAS refit (or incremental rebuild when entities spawn/despawn).
-   - **Shared Gameplay Queries (`world.raycast`, `world.occluded`, `world.sphereOverlap`):** executes directly against the exact same `BVTree` TLAS+BLAS on CPU for bullets, AI sightlines, camera collision, and mouse picking!
+   - Single pure struct computing exact element offsets for `b_prim_meta`, `b_instances`, `b_materials`, `b_accum`, `b_display` from a `RenderBudget`. *Done Dec 23, with D2.* The names once foreseen for a budget (`.mobile_rt`, `.game_60fps`, `.studio_10s`, `.custom`) are not needed: the picture's part comes from `RenderEnvelope.pixels()`, the scene's part from the world itself (`RtWorld.budget`, item 3).
+3. **Game-Ready `RtWorld`, in a file of its own, `src/raytracer_world.zig`** (*in the repository since Dec 24; the lights come with Stage 2*):
+   - **What it offers.** Handles for four kinds of things: meshes, materials, blocks of the texture atlas, and entities. A handle that outlived its thing stops the program with a message.
+     - `addTextures(texels)`: a block of whole rows of the atlas, as a loaded file brings it. `addMaterial(material, textures)`, and `setMaterial` for a lamp that flickers.
+     - `addMesh(triangles, materials, config)`: builds its `QBVH8` once. A triangle names its material by its place in the list given.
+     - `spawnEntity(mesh, transform, options)`, with a material in place of the mesh's own, and a mask; `setEntityTransform(entity, transform)`, which allocates nothing. Where each stood in the last picture is kept for Stage 3's motion vectors.
+     - `remove...` for each of the four; what is still used cannot be removed.
+     - `refresh()`, once a frame when all have moved.
+     - `raycast`, `occluded`, `sphereOverlap`: bullets, sightlines, explosions, the mouse. They ask the trees the picture is traced with, so what is hit is what is seen.
+     - Lights (`addPointLight`, `addSpotLight`, `addRectLight`, a mesh's glowing triangles) and `setEnvironmentHdr` come with Stage 2, items 5, 1 and 2.
+   - **No GPU in it.** What the GPU lacks comes out as a list of writes into the kernels' buffers (`takeWrites`), and one function in `raytracer.zig` makes them (`sendWorld`), after giving the pipe longer buffers if the world outgrew them. So all of it is tested on the processor, the writes too: a test makes them into the kernels' own arrays and lets the kernels' own walk go through those.
+   - **What has its place keeps it.** Every mesh has a run of the nodes and a run of the triangles, every block of textures its rows, and the small tree over the entities is one more run of the nodes. Adding or removing one mesh touches no other. When the nodes' buffer, the triangles' or the atlas's is full, it is made twice as long, and only then is everything sent again; more entities alone send the small tree and where they stand, as every move does.
+   - **The small tree is built anew on the processor whenever something came, moved or went.** This plan had it refitted on the GPU. Three reasons against that: NVIDIA tells games to rebuild it ([2019](https://developer.nvidia.com/blog/rtx-best-practices/), [2022](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/)), since a refit saves little and leaves a worse tree the further things have moved; the queries need it on the processor anyway; and it is one way instead of two, for what moves and for what comes and goes. Timed on Dec 24, on one thread, with everything moving: built anew it takes 0.08 ms for 100 entities, 0.84 for 1,000 and 8.2 for 8,000; refitted 0.03, 0.27 and 2.6. After one second of motion a ray visits 1.5 to 1.7 times as many nodes in the refitted one. So it is built anew up to a thousand or two; a game in which more move refits it between two builds. The showcase keeps its refits, on both sides, to compare them.
+   - **Weighed and left out:** a copy of the GPU's buffers on the processor (simpler, but half as much memory again for every triangle); the two-wide form of the trees (the showcase has it); a packer for single small textures; meshes that deform; trees built on several threads. Each can come when something needs it.
+   - **Its first user** is Stage 2's scene of rooms and torches (step 3 of the order above). The showcase's scenes stay as they are, for they compare the two forms of the trees.
 4. **Compact Asset Cleanup:**
    - Bake `bunny.obj` (`3.0 MB` ASCII) into compact binary `bunny_rt.glb` (~`900 KB`) in `assets/assets.zon` so standalone HTML drops by `~2.8 MB` before adding `.hdr` studio probes.
 
@@ -218,7 +223,7 @@ How the GPU is timed: on Windows a pipe can time each of its kernels (`enableTim
      - `w0`: `oct_normal` (world shading normal: the smooth one, and the normal map's once Stage 2 brings it)
      - `w1`: `ordered_depth` (ray hit distance `t`)
      - `w2`: `albedo_rgb8 | (mat_kind << 24)`
-     - `w3`: `(entity_id & 0xFFFF) | (roughness_u8 << 16) | (flags << 24)`
+     - `w3`: `(entity_id & 0xFFFF) | (roughness_u8 << 16) | (flags << 24)`. *Dec 24: the fourth word is taken, by the count that joins the edges of the still picture (`countFirstHit`), so this one will be a fifth.*
    - Two full-screen slots (`gbuf_a`, `gbuf_b`) swapped via `Params` each frame (**zero copy**).
 2. **Exact Camera + Dynamic-Entity Motion Vectors (`wfTemporalReproject`):**
    - For each primary hit point `P_world`:
@@ -234,6 +239,11 @@ How the GPU is timed: on Windows a pipe can time each of its kernels (`enableTim
 4. **Adaptive Half-Res / Checkerboard GI Toggle (Mobile & Low-End 60 fps Boost):**
    - Optional `half_res_gi` mode traces primary G-buffer at full resolution (razor-sharp edges & textures!) and traces indirect bounce + shadow at half resolution with bilateral G-buffer upsampling in `wfDenoisePrefilter`—doubling or quadrupling interactive fps on phones and integrated GPUs!
    - With D7's cells only one bounce ray a pixel is left to halve: measured again before this is built.
+5. **Smooth edges while things move** *(new, Dec 24: PROPOSED, NOT AGREED; to be asked once the still picture's edges are repaired and Simon has seen them):*
+   - While anything moves, every ray goes through the middle of its pixel, so that two pictures can be compared. An edge then has no colours in between to find, and no step of this plan gives it any.
+   - **(a) The finished picture remembers. Recommended.** The rays of each picture are shifted together within the pixel; after the denoiser, the picture is blended with the last ones along item 2's motion vectors, held within the colours of the pixel's neighbours. One more pass and one picture kept. Text and thin things stay a little soft while they move. The same pass would win D8's smaller picture (its choice (c)) some of its sharpness back.
+   - (b) A few more eye rays at the pixels on an edge. Exact, and nothing is remembered; some 20 to 40 % more eye rays, guessed.
+   - (c) The finished picture's edges smoothed by their looks alone, as FXAA does. The cheapest; it also softens what is no edge, and slow edges crawl.
 
 ---
 
@@ -296,7 +306,7 @@ How the GPU is timed: on Windows a pipe can time each of its kernels (`enableTim
 
 ## 5. The Seven Design Decisions (Alternatives, Measures, Answers)
 
-Asked one at a time, before any code, answered by Simon, and agreed by him as one list on Dec 23.
+Asked one at a time, before any code, answered by Simon, and agreed as one list on Dec 23. An eighth came out of the first measures and is open: D8, at the end.
 
 ### D1 — 60 fps Real-Time Rendering Strategy — **DECIDED: (c)** *(Simon, Dec 23)*
 * **(a) Full Path-Traced Wavefront + Temporal SVGF + ReSTIR DI (with optional half-res bounce GI)**
@@ -327,7 +337,7 @@ Asked one at a time, before any code, answered by Simon, and agreed by him as on
 3. A sized pipe keeps its bind group layouts until it is released, where the others destroy each once its pipeline is made: every later bind group must match the layout its pipeline was made with. They state no smallest size.
 4. Windows (section 2, item 1): compiled for the GPU, `rt_kernels.zig` declares the longest lengths any budget may ask for (3840 × 2160, 4 million triangles), says so in `longest_lengths`, and the host refuses more. A length in a type takes no memory.
 5. `config.dispatch_max`, which was there already, lets one dispatch cover 3840 × 2160 pixels; `config.max` stays what the processor's twin holds.
-6. `RenderBudget` names a picture and a scene, `GpuArenaLayout.compute` turns them into the lengths and the places of the parts, and `Params.setLayout` tells the kernels: Stage 1's item 2, but for its named budgets, which come with the renderer that uses them.
+6. `RenderBudget` names a picture and a scene, `GpuArenaLayout.compute` turns them into the lengths and the places of the parts, and `Params.setLayout` tells the kernels: Stage 1's item 2. The names once foreseen for a budget are not needed: the world says how much of a scene it has.
 7. The example gives its pipe the size of each scene and each picture. `z.DrawComputeImage` takes the display buffer when it is made, so it is made again with it - at the start of the next frame, because a button is handled when the frame has already drawn the old one.
 8. Each device's own limits were readable on the web too (`wgpu.deviceCapabilities`), which this plan denied; a field past them is refused.
 
@@ -335,7 +345,7 @@ Asked one at a time, before any code, answered by Simon, and agreed by him as on
 - Under the validation layer on the Radeon, a pipe with 1,000 words where its module declares 65,536, then all of them, then 300: it reads zeros after each change, then what a kernel wrote, to the last word; the other fields keep their contents; after 1,300 changes the host holds no more than before. Seven faults planted in the change each turn it red.
 - The raytracer's example, built before and after: 13 pictures of 13 the same to the last bit, over six scenes, two sizes and both trees, no validation error. Its buffers now take 36.9 MiB for the Cornell box at 800 × 450, 62.6 at 1280 × 720 and 67.8 for the helmet there, instead of 154.2 for everything; a phone's 176 × 368, 13.2 instead of 55.5 (computed).
 - On the processor: the kernels draw the same picture in the shortest buffers as in the longest, everything around spoiled first, and touch nothing past the end. Of 16 faults planted in the layout, 15 were caught; the last, a 1080p picture's planes too short, has its check now.
-- Not seen yet: a phone, and a picture larger than 1280 × 720, which the processor's twin cannot hold: it comes with the still (Stage 5).
+- Seen on Simon's phone the same evening, with the toys. Not seen yet: a picture larger than 1280 × 720, which the processor's twin cannot hold: it comes with the still (Stage 5).
 
 ### D3 — How a scene with many lights is lit at 60 fps — **DECIDED: (a)** *(Simon, Dec 23; (c) and the measures were new)*
 All three need the `LightTable` of Stage 2, item 5: today a kernel samples one light, the lamp, the sun or the studio's key light, chosen by `light_kind`.
@@ -425,6 +435,7 @@ Today it is one file of 5,227 lines: about 3,480 of kernels and 1,750 of tests, 
 - Should the ring have to shrink to 27 m: 71 to 86 steps, 65,000 to 109,000 faces.
 - cubyz's own count of the light is to go in 45 steps a third as large (Charlie3), so that a torch keeps its 15 m.
 - Not in these numbers: the trees, which are to stand in the coarser rings too.
+- **Counted again that evening in Charlie3's own six rings**, trees included, instead of cubes cut finer near the eye alone: 11 to 34 steps a sun ray, 6 to 18 million a 720p frame, a third of what this table led one to expect outdoors (57 to 64 million); 7 to 22 million on a touch screen, where the land has been drawn with at most 1.1 million pixels since that night (computed). 99,000 to 111,000 faces in the nearest ring. `cubyz_light_plan.md`, section 2, has the places.
 
 **What (c) takes**, written up as a plan of its own and agreed with Charlie3 before any code; each step kept only if it is worth its time:
 1. In `src/gpu/`: the world as one bit a block, cubes of any width, and the ray that walks it past empty groups of two sizes, with its tests on the processor. It counts in whole blocks, as cubyz's table of chunks will; only a ray's two ends are in metres. Then the first measure: the GPU's time for one sun ray a pixel in place of the shadow map, on the RTX, on the Radeon and on Simon's phone. If the phone cannot, it keeps the map near the eye and sends the ray only past it.
@@ -483,6 +494,64 @@ D3 settles the light that comes straight from a lamp. This is the light that has
 
 Known elsewhere (SHaRC's guide read, the two papers seen in summary; no code taken): NVIDIA's SHaRC keeps light in hashed cells read at every hit but the first; it has the rule of item 5 too, and a special mode for lights that change fast ([its guide](https://github.com/NVIDIA-RTX/SHARC/blob/main/docs/Integration.md)). AMD's GI-1.0 puts such cells behind probes on the screen ([paper](https://arxiv.org/abs/2310.19855)). Binder, Fricke and Keller shift each look-up at random, so that one read stands for a blend of the cells around ([paper](https://arxiv.org/abs/1902.05942)).
 
+### D8 — How the rays get fast enough for 60 fps — **OPEN** *(new, Dec 24; the count below has run, so it can be asked. Nothing of it is built, and no step is timed.)*
+
+**What has to be won.** The rays of the frame this plan aims at (1 from the eye, 2 to lights, 1.2 to 1.7 for the bounced light), at the prices measured on the RTX (section 2, item 9). A frame has 16.7 ms, and about 2 go to the rest.
+
+| ms | Cornell | Helmet | Grid | Garden |
+|---|---:|---:|---:|---:|
+| At 1280 × 720 | 7 to 9 | 15 to 18 | 20 to 24 | 29 to 34 |
+| (c), at 960 × 540 | 4 to 5 | 8 to 10 | 11 to 14 | 16 to 19 |
+| (d), without the eye's rays | 6 to 7 | 11 to 14 | 15 to 19 | 20 to 25 |
+
+**Why a ray costs so much** (read in `traceQbvh8Gpu` and in the shader the card gets from it):
+1. A node's eight boxes are tested one after the other, and each is first rebuilt in the world. Counted by hand, a node takes some 700 operations; tested in the node's own grid it would take some 200.
+2. A turn of the loop does one thing: a node, a leaf or a copy. The card runs 32 threads in step, so a turn costs everything that any of the 32 does.
+3. Every child a ray meets is sorted by its distance and stacked with it.
+4. The 32 threads get 32 pixels of one row, whose rays part sooner than those of 8 × 4 pixels.
+5. A thread whose ray is done waits for the slowest of its 32, and a pixel whose path has ended waits through every later bounce.
+
+A sign that there is room, not a measure of ours: published walks of trees like ours, without ray units, send 0.66 to 1.2 billion first bounces a second on a card of 2016, in scenes of 80,000 to 283,000 triangles. Ours sends 0.09 to 0.36 billion on the RTX 5060, in scenes of up to 48,000.
+
+* **(a) Our own walk rebuilt step by step, for every platform *(RECOMMENDED)***
+  1. The box test in the node's own grid, and its words read four at a time.
+  2. 8 × 8 pixels for a group of 64 threads, instead of 64 in a row.
+  3. A child gets its place when the tree is built, so that the ray's direction alone gives the order: no sorting, one entry on the stack for all that is left of a node, and a node's triangles tested in the same turn.
+  4. A thread that is done takes the next ray, and the paths still alive are gathered before each bounce.
+  5. A walk without the second level, for a scene of one mesh.
+  * Each step is timed on the RTX and kept only if it beats the one before.
+  * *Pros:* the page, the phone and Windows gain alike; one walk, checked as today against brute force and against the processor.
+  * *Cons:* what it brings is not known. Steps 1, 3 and 5 rewrite the heart of the kernels, and step 3 the builder's last pass.
+* **(b) The card's own ray units, on Windows and Linux; the page keeps our walk**
+  * *Pros:* likely the fastest by far. A path tracer of others draws a frame of Sponza in 1.7 ms with them on a card of NVIDIA's 30 series; the post does not say how large the picture is or how many bounces it has. Ours takes 23 to 59 ms with six. Zig already names both types it needs (`acceleration_structure` and `ray_query`, in its `lang.zig`).
+  * *Cons:* nothing for the page and the phone. WebGPU has no such rays: two proposals are open since October. The driver builds trees of its own, so the scene is kept twice over, with new extensions and a new sort of binding in the host. Its hits are not the processor's to the bit, so today's strictest tests cannot check them.
+* **(c) A smaller picture, enlarged**
+  * *Pros:* 960 × 540 costs 56 % at once, with nothing changed in the walk; the phone does it by itself already. With Stage 3's memory a still view can win its sharpness back over a few frames.
+  * *Cons:* softer while anything moves. The garden misses 60 fps all the same.
+* **(d) The first hit drawn as triangles** (D1's seam, used by ourselves)
+  * *Pros:* saves the eye's rays, a fifth to a third of the whole.
+  * *Cons:* not enough alone; glass seen first still needs its rays; two ways to meet a surface, which must agree at every edge.
+
+**Recommended:** (a), with (c) standing by as on the phone. (b) is asked again once (a) has been timed, for Windows alone. (d) stays the option it is. Its place in the order of the work, if chosen: right after Stage 1 and before the lights, whose own times are then taken with the new walk.
+
+**The count** (Dec 24, on the processor). A program wrote down what each ray of the four scenes does, turn by turn, let 32 of them do it in step, and priced it. That is [Aila and Laine's method](https://research.nvidia.com/publication/2009-08_understanding-efficiency-ray-traversal-gpus). It meets what the library meets, and counts the same nodes and triangles, for all of the 74,119 rays checked.
+
+It was to be believed only if one price an operation explained the sixteen measured times to 15 % on average and 30 % at worst. **It does not:** it is off by 24 % on average and by 53 % at worst, and by 20 and 52 % with prices fitted to those very times. Rays that look for the nearest hit take 1.2 to 1.7 times what it reckons, shadow rays between two thirds of it and a little more. So this table says in which order to try, and what may be hoped for, not what will come out:
+
+| ms at 1280 × 720, reckoned: 1 ray from the eye, 2 to lights, 1.5 bounced | Cornell | Helmet | Grid | Garden |
+|---|---:|---:|---:|---:|
+| today's walk | 6.5 | 12.3 | 17.3 | 28.4 |
+| + the box test in the node's own grid | 3.7 | 6.5 | 9.0 | 14.7 |
+| + pixels in blocks of 8 × 4 for 32 threads | 3.6 | 5.9 | 8.1 | 12.5 |
+| + children in a fixed order, triangles in the same turn | 3.4 | 5.3 | 6.6 | 10.1 |
+| + the living rays gathered before each bounce | 3.4 | 5.4 | 6.7 | 10.1 |
+| + a thread that is done takes the next ray | 3.0 | 4.8 | 7.0 | 11.5 |
+| + rays of one direction together | 2.9 | 4.7 | 7.0 | 11.4 |
+
+What it says all the same: the first step is the largest by far, and the smallest change. The later ones bring less each, and one of them, threads that take the next ray, would cost the grid and the garden something. So (a) begins with the box test alone, timed on the RTX before anything else is written; if it brings nowhere near half, the reading above is wrong, and (b) and (c) are looked at again.
+
+Known elsewhere (the three papers read, the rest in summary; no code taken): the walk of (a) step 3 and the published speeds are [Ylitie, Karras and Laine's](https://research.nvidia.com/publication/2017-07_efficient-incoherent-ray-traversal-gpus-through-compressed-wide-bvhs); that a card's arithmetic decides the speed more than its memory is [Aila, Laine and Karras's](https://research.nvidia.com/publication/2009-08_understanding-efficiency-ray-traversal-gpus) addendum of 2012. The frame of Sponza: [a post on NVIDIA's forum](https://forums.developer.nvidia.com/t/ray-tracing-performance-in-optix-vs-vulkan-dxr/260558). WebGPU's proposals: [the trees](https://github.com/gpuweb/gpuweb/pull/11054) and [the rays](https://github.com/gpuweb/gpuweb/pull/11056), the second accepted as a proposal by the shading language's committee on Oct 27, neither one merged on Dec 22.
+
 ---
 
 ## 6. Verification & Quality Gates (Every Stage)
@@ -519,8 +588,66 @@ Every stage ships only after passing **all** of these, for what is built by then
 - D4's move done: the kernels' file goes from 5,227 lines to 3,464, `rt_kernels_tests.zig` holds the 15 tests and the two functions that run the kernels on the processor, 1,752 lines moved as they were. The compiled shader is the same but for its line numbers; 35 tests of 35 pass; two faults planted in the kernels turn 5 tests and 1 test red.
 - Today's picture timed on the RTX, kernel by kernel, in one run of 72 seconds with Alex's leave (section 2, item 9). The example has three new keys for it: T, the kernels' times; H, 1280 × 720 in place of 800 × 450; [ and ], the bounces. Checked against the wall clock: 61 s of GPU time by its own clock in 72 s of run, the loading of seven scenes included.
 - What the times say, and the plan had not foreseen: the rays are nearly all of a frame, and the 60 fps at 720p need them about twice as fast. No step of the plan makes them faster: to be put to Simon.
-- D2's first check done, and with it Stage 1's items 1 and 2: the buffers take the size of the picture and the scene, and change while the program runs (section 5, D2, which says what it took and what was seen). It lands in main after the night's run, `src/compute_host.zig` being the trainer's too.
-- Asked by Simon while the work ran, and done before the rest of Stage 1: "A damaged helmet and a glass bunny and maybe others, inside a cornell box that i can interact with, in physics like in the fps demo, would be great". Key X opens it: the helmet, the bunny, two balls, a ring and two blocks, to grab, carry and throw (`toy_box.zig`, `convex_pieces.zig`; the scene of two levels, which the garden had in the example's own file, is now `two_level_scene.zig`, and both are made of it). His word when he tried it on his phone: "Beautiful". The tutorial's section 10.5 explains it.
+- D2's first check done, and with it Stage 1's items 1 and 2: the buffers take the size of the picture and the scene, and change while the program runs (section 5, D2, which says what it took and what was seen). `src/compute_host.zig` being the trainer's too, its two checks ran before it landed: in main since the evening of Dec 23.
+- Asked by Simon while the work ran, and done before the rest of Stage 1: "A damaged helmet and a glass bunny and maybe others, inside a cornell box that i can interact with, in physics like in the fps demo, would be great". Key X opens it: the helmet, the bunny, two balls, a ring and two blocks, to grab, carry and throw (`toy_box.zig`, `convex_pieces.zig`; the scene of two levels, which the garden had in the example's own file, is now `two_level_scene.zig`, and both are made of it). Simon, after trying it on the phone: "Beautiful". The tutorial's section 10.5 explains it.
 - Its costs on the processor: 1.5 microseconds a picture to refit and pack what the toys moved, 608 bytes to upload; 0.05 ms a step of 1/120 s with everything stirred, natively, and 0.11 ms as 32-bit web code run in node. Cutting the helmet and the bunny into convex pieces and letting all come to rest takes 0.23 s when the scene opens, 0.53 s in node. NOT measured: the GPU's time, and any of it on the phone.
 - With it came a small first form of Stage 3. While something moves and the camera stands still, each pixel keeps its older samples if it still sees the surface it saw (`rk.keepHistory`, `Params.history_limit`), so the walls stay clean while a toy flies. It follows no motion: what moved keeps 3 samples, and the first turn of the camera still starts the whole picture over. Stage 3 replaces it.
-- Two faults met on the way. The physics engine let a body joined from several shapes fall through a plane: it had no routine for that pair (`collidePlane`, with its test). And a swept body near a plane stops the engine with a crash: found, not yet repaired, and not used here.
+- Two faults met on the way. The physics engine let a body joined from several shapes fall through a plane: it had no routine for that pair (`collidePlane`, with its test). And a swept body near a plane stops the engine with a crash: found, not repaired that day, and not used here (what else was wrong with it, and the repair: Dec 24, below).
+- **The phone's picture of the toys, built that evening** (committed on Dec 24). Simon's screenshot of the phone lying down showed two pixels in three beside the room, and the bar over the lamp. What it took:
+  1. `src/raytracer_view.zig`, plain geometry with its tests: a picture has a PLACE on the window, made of the window, the VIEW the camera looks through (what the bar and the open drawer leave free, `examples/zimr_raytracer_v2/panels.zig`) and the AREA it covers: in the two rooms the part of the window where the room is seen, elsewhere and with depth of field all of it. The kernels are as they were: the rays' corner and their two steps come from it (`RayGrid`).
+  2. Pixels are counted, not measured in width and height (`RenderBudget.pixels`), so the picture's shape follows the room while the camera turns, in the same buffers. `TileGrid` cuts it into the fewest equal tiles.
+  3. On a phone a picture is traced to its end as it was begun, in two tiles, and shown once it is whole. Before, each move of a finger began it again, and only its first tile was drawn anew. If pictures come slower than 22 a second, a dozen in a row, it gets fewer pixels: 86,000, then 62,000, then 43,500 (`PixelSteps`).
+  4. `DrawComputeImage.draw` takes the part of the window to draw on, and whether to smooth between pixels (key S, on by default). The bar shows pictures a second.
+  - For a window of 915 × 345 points: 86,000 pixels on the room, where some 20,000 of 67,840 were. Eight tests, and 53 faults planted in the geometry, each caught; three runs on the Radeon, one the size of a phone lying and one upright, without a validation error; the page in the stand-in browser at both sizes. NOT measured: a real phone, so neither its pictures a second nor which of the three sizes it keeps.
+- **Seen on those pictures, for later:**
+  1. Edges stay staircases however many samples there are: where the red wall meets the ceiling no pixel has a colour in between (why: Dec 24, below). A phone's pixels are enlarged two and a half times, so it shows there most.
+  2. Glass that moves is dark, with black dots: what ends inside glass brings back nothing (after how many passes, and the repair: Dec 24, below). D7's cells would have a light to give there.
+  3. Cornell's times on the RTX (section 2, item 9) are no longer comparable: every pixel now lies on the room.
+- **Landed:** the seven commits of the day (the tests' move, the times, the buffers' sizes, the plane, the toys) are in main since 21:29 and on the site since 22:00: Alex merged them for that night's publish, on Simon's word in Alex's session. bob3's READY had named the first three only; Alex says that taking all seven was Alex's own mistake. Asked in bob3's own session what of the raytracer may go in, Simon chose "Not tonight"; the answer came at 23:17, after the publish. Whether the toys stay on the site was Simon's to say: "All good" (Dec 24), they stay.
+- **`cubyz_light_plan.md`, draft 2** (that night, with nothing but files: the laptop was training). The game had become a thick forest, so the light under the trees is proposed before the sun's far shadows: it goes by the points it is kept in and not by the pixels, about a tenth of the work (computed). The sun's map is drawn only when something changes by now, so the ray no longer pays for itself by saving that pass; what it brings is shadows that creep, where the map's jump. Before any code: pictures and counts on the processor, then Simon's decisions L1 to L6.
+- **`cubyz_light_plan.md`, draft 3** (around midnight, files only). Charlie3 answered from the game's code, and the order changed: first two steps without a single ray, since they help the phone too. The light leaves the rectangles and becomes a word for each face of a cube (A), and the mountains' shadow becomes a height, found in one pass over the land (B); Charlie3 says yes to both. Rays keep what only they can do: the light under the trees, the fires' shadows and their light thrown back, the near sun on strong GPUs. L1 to L5 are left to decide. The two programs that count and draw for it are written and wait for the laptop.
+- **Why the rays are slow** (Dec 24, in the night, files only: the laptop was training). Three papers, our walk and the shader the card gets from it, read side by side. It gave an open decision, D8, with four choices and one of them recommended; it is asked once a small program has counted what the rays of the four timed scenes do. That program is written and waits for the laptop.
+- **Why edges stay staircases and moving glass is dark** (Dec 24, in the night, files only). Both causes are read in the kernels and summed by hand. They fit the pictures; no run has confirmed them.
+  1. *The edges.* After the first picture the rays spread over the pixel, so on an edge a pixel's mean holds both surfaces. The G-buffer knows only the one at the pixel's middle, and the denoiser takes what the other one gave for noise: where it fills half a pixel, 2 to 3 % of the colour in between are left after 30 to 50 samples, and most of it only after 256. **Repair, written with its test:** the last pass finds the other surface among the four neighbours, and by the pixel's own mean how much of the pixel it fills (`joinSurfaces`, called by `tonemapDisplay`). No new memory, and nothing changes in what is summed. Not repaired by it: paint edges and fine textures on one surface.
+  2. *The glass.* A picture gives every path the same number of passes: in the toys 10, on a phone 5, and 4 while the camera turns. A path still inside glass after the last one has brought nothing, and its sample is black. The ball takes two passes to cross and a third for the wall behind it; the bunny has four faces and more on the way. What moves keeps 3 older samples at most, so each black one shows. **Repair, written with its test:** a hit on glass costs a path no bounce, and the picture gets a few passes more, in which only paths that met glass are still alive (`Params.glass_passes`: 6, on a phone 4, both guesses). With 0 the picture should be today's to the bit. Left as it is: a shadow ray stops at glass, whose shadow is a solid's.
+  3. *Black dots on the mirror ball's rim* (found in the morning). The ball, a metal of roughness 0.03, is shaded as rough metal is. At its rim the smooth normal leans away from the flat triangle, and a reflection that dipped under the triangle ended the path, black. **Repair, written with its test:** the reflection is lifted just above the triangle, as a perfect mirror's is already.
+  - All three lie beside the repository, never compiled: they change files that hold the phone's picture, which is not committed. To confirm them once the laptop is free: their tests, with 19 faults planted; a small program that counts the black samples after each pass, with today's kernels and with the repaired ones; pictures of both on the Radeon; the time of the added passes on the RTX, with Alex's leave.
+  - To repair with the glass: after a switch of quality and back, `switchEnvelope` gives a glass scene 3 or 6 bounces, where `loadScene` had given it 5 or 10.
+- **Fast bodies and joined solids in the physics** (Dec 24, in the night, files only): the crash met with the toys, read to its end in `src/zimrphysics.zig`. More was wrong than the crash. All of it is read in the code, and no run has confirmed it.
+  1. *A solid joined from others* finds no contact with triangles or heights and falls through them; the code named this gap itself. **Repair, written with its test:** each part meets them on its own, as it did on blocks already.
+  2. *A fast body* (`.linear_cast`) is swept along its step so that it goes through nothing, but the step's sweep knows convex solids only. A plane stops the program, and so does a solid that is turned or off its middle. Triangles, heights, joined solids and blocks count as one point each, so the body goes through them. And a body that touches anything stands still for as long as it is fast. **Repair, written with its tests:** the step sweeps as the physics' queries do, against every kind of shape, each part of a joined body on its own. What a body only touches, or moves away from, does not hold it. It is stopped up to 2.5 cm deep, a little deeper than solids rest in each other, so that the seams of a floor are out of its way: [Jolt](https://github.com/jrouwe/JoltPhysics/blob/master/Jolt/Physics/PhysicsSystem.cpp), which this engine is ported from, has nearly the same rule.
+  - Nothing in zimr meets the second fault today: the one page that asks for the sweep, `zimrphysics_demo`, never gets fast enough for it (computed). Not repaired: two fast bodies whose ways cross can miss each other; wheels swept as solids, which nobody uses, have the same faults; and a sweep over blocks looks at 256 of them at most and drops the rest without a word (for Charlie3, whose cubes are small).
+  - To confirm them: their tests, 23 faults planted, and today's engine seen to fail each new test. Then a commit each.
+- **`RtWorld`, Stage 1's item 3** (Dec 24, in the night, files only): its shape is written into the item; its code and its tests, some 2,070 lines, lie beside the repository, never compiled. The tests keep plain lists beside the world and take every right answer from asking each triangle by itself; the writes for the GPU are made into the kernels' own arrays on the processor and asked through the kernels' own walk. 58 faults are ready to be planted, one a run. A small program times the small tree, built anew against refitted. Two faults were found while reading what the world builds on; both only show when memory runs out, and neither was tried yet:
+  1. Three builders in `src/bvtree.zig` (`buildQbvh8`, in both of its ways, and `buildTlasQbvh8`) free their nodes twice if the last allocation fails. The two-wide ones do not.
+  2. A table that finds memory for some of its arrays and not for all takes itself for grown, and what comes next is written past the end of the others: `SlotMap.grow` and `Entities.grow` in `src/entities.zig`, and in the 2D physics the bodies and the contacts (`growBodies`, `ContactPool.grow` in `src/zimrphysics2d.zig`).
+  - Each has its repair and its tests, for a commit of its own.
+- **Everything that waits for the laptop** has a copy in `scratch/bob3/`, which git ignores, with a README that says what to run, in which order, and what it must show: the three repairs of the raytracer, the two of the physics, the count for D8, the counts and pictures of cubyz's light, the game world, and one leak: `Resources.set` (`src/shader_runtime_wgpu.zig`), which puts another texture into a shader's bindings, never freed the bindings it replaced.
+- **The lights, Stage 2's item 5: thought through, no line of it written** (Dec 24, in the morning). What the item left open, and how it is settled:
+  1. The pick is a kernel of its own from the start (`wfPickLight`, between the shading and the shadow rays), where the item had it inside `wfShadeBounce`. It runs only in a scene that has a table, so the showcase's pictures stay the same to the bit, the shading stays short, and Stage 4's first step is there already.
+  2. The table is an alias table, made on the processor when a light came, went, moved or changed. A material says whether its triangles are in it, and such a lamp shines from its front only.
+  3. A ray that lands on a lamp by chance and a ray sent to it share the light by their chances, so nothing counts twice. The lamp's area cancels out of that: the hit needs its material and the lights' summed power, no search in the table.
+  4. Left for later: the sun as one more light of the table, a lamp with a picture on it, rectangles as a kind of their own (two glowing triangles do).
+- **The laptop is free since 09:30 on Dec 24**, for 45 minutes on the processor first: the checks that waited begin, in the README's order.
+- **Dec 24, Simon: "Yes"** to committing the phone's picture, then each repair and the game world as soon as its tests pass, to bringing main into `zimr_bob`, and to pushing that branch. What had been written in the night with nothing but files was compiled, tested, repaired where the tests or a card said so, and committed, one thing a commit:
+  1. *The physics.* Joined solids (0e2d8b3e) and fast bodies (6d75aa5c). All 23 planted faults are caught, after three tests had been made stricter.
+  2. *The glass, in three tries.* Glass that a path looks through costs it no bounce any more, and a few passes follow for it. The first try (ea376f3c) made every hit on glass free, and in the belief that only their glass had needed them it took bounces from the toys: 3 on a phone where the menu had given them 5, and 6 on a computer in place of 10. No test looked at anything but the glass. The pictures at a phone's size did, laid side by side: the ceiling, which has its light from the walls and the floor alone, was a fifth darker. With 5 bounces the light was right again, but a picture took a fifth longer, where the count had said 2 % more rays: paths that come to glass by way of a wall are scattered over the whole picture, and after the fifth pass 3 pixels in 100 kept 43 % of all rows of 32 pixels busy. So now glass is free only as long as a path has met nothing else, and it is 7 % of the rows. The light is counted on the processor, as a share of what 24 passes bring; the time is a whole picture's at a phone's size on the Radeon, all in one run, with the old setting first and last (6.38 and 6.44 ms):
+
+     | the toys' room | bunny | glass ball | walls and floor | ceiling | a picture |
+     |---|---:|---:|---:|---:|---:|
+     | a phone before: 5 passes, glass counted | 73 % | 88 % | 96 % | 93 % | 6.4 ms |
+     | 5 + 4, every hit on glass free | 93 % | 97 % | 98 % | 95 % | 7.6 ms |
+     | 3 + 4, only what is looked through | 77 % | 87 % | 89 % | 78 % | 5.3 ms |
+     | **a phone now: 5 + 4, only what is looked through** | 91 % | 96 % | 96 % | 93 % | 7.2 ms |
+     | a computer before: 10 passes, glass counted | 96 % | 99 % | 100 % | 99 % | 8.3 ms |
+     | **a computer now: 6 + 6, only what is looked through** | 95 % | 97 % | 98 % | 96 % | 8.0 ms |
+
+     NOT measured: a real phone.
+  3. *The mirror ball's rim* (295bb411): one sample in sixteen was lost there.
+  4. *The edges, in two tries.* The night's repair (5e8ba831) read from the light how much of a pixel the other surface fills. On paper and in its test, which had no noise, it was right; on the first pictures of 42 samples the edges looked dotted, because the noise of the light went into the share. Now the samples that meet the other surface are counted, in a fourth word of the G-buffer (`countFirstHit`). Its test has noise now, and the night's version fails it.
+  5. *Memory that runs out*: the trees' builders (b89fa110), the tables that grow (9a97f82d).
+  6. *The ceiling lamp's material may have any number* (54ec20bd). Found by the game world's first run on a real card: the room had no light from its lamp, while all tests on the processor passed. The kernels took material 3 for the lamp, which is where the example puts it; in the world another model had come first.
+  7. *The game world* (417c6726), with `sendWorld` in `src/raytracer.zig`. All 58 planted faults are caught, after two tests had been made stricter. The toys' room drawn through it on the Radeon is the example's own picture, pixel for pixel, at rest, in the hand, thrown and landed, while every buffer grew in the middle of the run.
+  8. *The leak* (c6afc5b5): two bind groups and two layouts fewer are left over in the page's own count.
+- **What this day taught:** a repair that is only computed is a guess with good arguments. Four flaws got through every test: the dotted edges, the room without its lamp, the darker ceiling, and passes that looked free and were not. Three were seen in pictures from a real card and one in its clock. Such a picture is looked at whole, beside the one before: ceilings and corners too, not only what was meant to change.
+- **Still open after it:** paint edges and fine textures on ONE surface stay as the pixel's middle has them. The denoiser divides the light by the paint at the middle of the pixel; divided by the mean of the paint that all of its samples met, both would come out smooth. That takes two words more a pixel, and is best tried with Stage 3, which changes the same words. `wfShadeBounce` is at 133.1 KB of WGSL, above the wish of 125 (invariant 4): the ceiling lamp's own code, two copies of it, goes when the table of lights comes. `Params` has no free word left: whoever needs one adds a row of four.

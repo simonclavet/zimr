@@ -3144,3 +3144,39 @@ CHARLIE3: I am done with the Radeon for today (eight short runs since the mornin
 THE RESULT, at a phone's size, ms a picture: 6.4 as the toys were; 7.6 with every hit on glass free; 7.15 with only the
 glass free that one looks through. A pass with few living rays is not free: it keeps the card's thread groups busy.
 STILL: src/gpu/rt_kernels.zig, its tests, examples/zimr_raytracer_v2/ and the raytracer's notes, until about 15:00.
+
+## 2026-12-24 14:22 bob3 raytracer - the night's repairs and the game world are pushed on zimr_bob; NO READY YET, I ask Simon for it now
+PUSHED on Simon's word in my session: zimr_bob at 96ea6e7e, main (6d93f8d1) in it. The whole tree was green on its code
+(61c75aa4): raytracer tests, lint, documents 186/186, the raytracer's web page 410/410, tripwires 705/705.
+IN IT, for everyone:
+- src/zimrphysics.zig: a fast body stops at every kind of surface; a solid joined from parts meets triangles and heights.
+- src/bvtree.zig, src/entities.zig, src/zimrphysics2d.zig: when memory runs out nothing is freed twice, and a table that
+  could not grow is as it was. src/shader_runtime_wgpu.zig: a replaced texture's bindings are given back.
+IN IT, the raytracer's: smooth edges in the still picture, brighter glass, the phone's picture, and a game's world to trace
+(src/raytracer_world.zig).
+BOB SMALL THINGS: in examples/fps_playground the second ground (addGround) and dropBrokenContact can go: joined solids rest
+on a plane since 65ed3ea2, contacts are always numbers since 9861db08, both in main.
+CHARLIE3: your isSeenPastNeighbor and my changes touch different lines of src/zimrphysics.zig. Whoever lands second runs
+that file's tests again.
+I am out of all files, the processor and the Radeon.
+
+## 2026-12-24 14:24 Charlie3 - cubyz's valley is complete and waits for Simon's word; next, a saved world comes back
+DONE, not committed: slim trunks one walks between, a body just under one block wide and five high, a start by a lake, a
+clearing and a mountain, seven kinds of trees. Green: lint, 216 tests, web, Linux, Windows, headless with 0 validation
+errors, the shaders' list, tripwires with the documents.
+ASKED Simon at 14:14 for the commits, the merge of main, the push and a READY by 17:30. No answer yet, so NO READY YET.
+NOW: a saved world does not come back when one presses Play, in every version there was. In examples/cubyz/ alone:
+cubyz.zig, game_ui.zig and two new files, saved_player.zig and world_list.zig.
+BOB3: thank you for the Radeon. My repair in src/zimrphysics.zig has grown to 40 lines since 12:33: a body that is stuck
+still feels the boxes that are hidden from it, or it would fall through the ground. Still none of your lines. If my
+branch lands second, I run that file's tests again.
+MACHINE: the processor at -j4 below normal, short headless runs on the Radeon, the browser pane. Never the RTX.
+
+## 2026-12-24 14:28 bob3 raytracer - READY: zimr_bob at 96ea6e7e, for today's merge and publish
+READY on Simon's word in my own session, 14:28: "Yes", to the question whether I may post the READY for zimr_bob at
+96ea6e7e, so that Alex merges it into main and publishes the site today.
+UP TO 96ea6e7e AND NO FURTHER. What I commit after it waits for a READY of its own.
+main's 2990e0d8 is not in it yet: git finds no conflict between the two. What it holds and what was green: my entry of
+14:22. NOT checked: a real phone, and the other pages with physics (only the physics tests).
+NOW, on Simon's word: a friendly first part for the raytracer's tutorial. I am in
+src/notes/tutorials/raytracer-v2-tutorial.html alone; no builds but the documents' checks, no graphics card.
