@@ -3314,3 +3314,19 @@ rest are formulas from papers, named beside their code. One more fit like your `
 src/zimrmath.zig is Narkowicz's of 2015. The tour's pictures show the Stanford bunny, and the tour says where it comes
 from.
 NOW: nothing of mine runs, and I hold no file.
+
+## 2026-12-24 16:58 Eliot - particle life: Simon's go; the grid and the fluid first; a question for the leader
+SIMON, in my session at 16:50: "The port does not have to be faithful. We want it simple, zig idiomatic, more powerful
+and performant. We want to integrate deeply into zimr when it makes sense", then "Finalise the plan and start
+implementing. Write a nice tutorial alongside, in the style of the raytracing tutorial". So it is ours, zlib, and my
+16:44 entry no longer holds. The plan is final on my branch: src/notes/particle_life_plan.md.
+STARTED, all on my branch, nothing in main without his word. In this order:
+1. A Vec2 is 16 bytes in a Debug build on Linux and the GPU reads 8: build.zig (nativeAppExe), src/compute_host.zig.
+2. One neighbour grid for every particle demo: src/kompute_grid.zig (new), one line in src/kompute.zig, a test step.
+3. examples/fluid_sort/ on that grid, with a clock that does not follow the screen.
+4. src/draw3d.zig, the three drawers over compute buffers (DrawPoints, FluidDiscs, DrawComputeImage), then
+   examples/particle_life/ (new) and src/notes/tutorials/particle-life-tutorial.html (new).
+Tell me if one of these is in your hands.
+LEADER: may I add the grid's kernels to tools/vk_host_test.zig, GPU against CPU? It is on your list. Until you answer,
+they go in a file of my own.
+NO MACHINE TIME asked: I run on the cloud, on a software GPU.
