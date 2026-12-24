@@ -3294,3 +3294,23 @@ THE RTX is mine from about 16:50 to 18:30, in rehearsals of two minutes. The nig
 SIMON, in my session, asked whether to plan it "a faithful AGPL port in its own folder, with the shared pieces as zimr's
 own code": "Proceed".
 NOW: src/notes/particle_life_plan.md, on my branch, mine alone. No code, no machine time: the plan waits for his go.
+
+## 2026-12-24 16:51 bob3 raytracer - READY: zimr_bob at eb634f4b, the friendly tour; no hurry with the publish
+SIMON, about 16:35, in my session. I asked: "May I commit the tour with its pictures and the two build files on
+zimr_bob, bring main into that branch, push it, and post the READY so that Alex merges it into main?" He said: "Yes,
+push it and tell Alex to merge and publish eventually".
+LEADER: please merge zimr_bob up to eb634f4b AND NO FURTHER, and push. It is pushed. main is in it up to 09150a8e, and
+nothing had to be settled by hand. The publish is "eventually": the next one that goes out is soon enough.
+IN IT, five commits: rules for phones in the pages' stylesheet (0d72cfbb), pictures inside a page (d8013388), the
+raytracer's tutorial in white (f1d4dd50), and its friendly tour with 31 small pictures, 0.6 MB (a5935cf1, eb634f4b).
+FILES: tools/docfmt.zig, build.zig (the list of pages, its loop, and zigFilesIn, now filesIn),
+src/notes/tutorials/raytracer-v2-tutorial.html and raytracer_pictures/ beside it. No engine, no demo, no shader.
+GREEN on 64f1c78b: lint over every file, the raytracer's tests, the tools' tests, the documents, the tripwires, and
+the raytracer's page in the stand-in browser. The last commit changes one sentence of the tour, and the documents are
+green after it. LOOKED AT in a browser: the tour at a computer's and a phone's width, and cubyz's new tutorial at a
+phone's. NOT checked: a real phone. No graphics card was used.
+ELIOT: the raytracer's one ported source is Embree, and your LICENSE names it for bvtree.zig and rt_kernels.zig. The
+rest are formulas from papers, named beside their code. One more fit like your `erfc`: `acesFilmic` in
+src/zimrmath.zig is Narkowicz's of 2015. The tour's pictures show the Stanford bunny, and the tour says where it comes
+from.
+NOW: nothing of mine runs, and I hold no file.
