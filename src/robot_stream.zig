@@ -1667,6 +1667,9 @@ pub const Stream = struct {
                 .{ .positions = data.joint_positions, .velocities = data.joint_velocities }
             else
                 null;
+            if (is_answered) {
+                fleet.noteReferenceOnBody(character);
+            }
             was_alone.* = is_alone;
             stream.turned.answered += @intFromBool(is_answered);
         }
@@ -1691,9 +1694,10 @@ pub const Stream = struct {
         }
         stream.playSlots(stream.bodies, fleet.frame);
         @memset(stream.bodies, null);
-        for (fleet.went_on, fleet.clip_of) |went_on, clip_index| {
+        for (fleet.went_on, fleet.clip_of, 0..) |went_on, clip_index, character| {
             if (went_on) {
                 fleet.refreshClipRoots(clip_index);
+                fleet.noteReferenceOnBody(character);
             }
         }
         stream.turned.answered_midway += answered;
@@ -2827,7 +2831,8 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
     // written, and he too begins on his body. IN THE FOURTH, told everything, they stray as they did, the third by a
     // hand's breadth, and followers are answered: the first and the last begin on their bodies. IN THE FIFTH each is
     // a hand's breadth from his, the second's pose 20 cm apart from it and the third's 17: from 18 on a leader begins
-    // again for his pose, and the second alone begins on his body.
+    // again for his pose, and the second alone begins on his body. WHOEVER DOES is nowhere from his motion then, and it
+    // slides with no push of his any more; the others are as far from theirs as they were.
     // THEN EVERY EPISODE THAT HAS JUST BEGUN is begun again on a body fallen limp - here the get-up take's lying frame:
     // he lies where he stood, and his slot is a way up from there, whose first frames keep him down.
     const gpa: Allocator = testing_allocator;
@@ -2911,10 +2916,15 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
         }
         try expectEqual(present + shape.round_frames, fleet.frame[0]);
         losses += fleet.slotLosses().len;
-        for (stream.clips, 0..) |clip, character| {
+        var were_apart: [characters]f32 = undefined;
+        for (stream.clips, &were_apart, 0..) |clip, *was_apart, character| {
             @memcpy(ahead[character * width ..][0..width], clip.pose(present + shape.round_frames));
+            was_apart.* = fleet.poseApart(character);
         }
         stream.turnOver(fleet, &told_nothing, &.{});
+        if (pushes) {
+            try expect(!fleet.slideWithPush(2, 0.35, 0.1));
+        }
         for (stream.clips, fleet.data, fleet.frame, 0..) |clip, body, frame, character| {
             try expectEqual(_u32(present), frame);
             const is_answered: bool = switch (round) {
@@ -2926,6 +2936,8 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
             const its_ahead: []const f32 = ahead[character * width ..][0..width];
             const wanted: []const f32 = if (is_answered) body.joint_positions else its_ahead;
             try expectEqualSlices(f32, wanted, clip.pose(present));
+            const wanted_apart: f32 = if (is_answered) 0 else were_apart[character];
+            try expectEqual(wanted_apart, fleet.poseApart(character));
         }
         told_nothing = @splat(false);
     }

@@ -1776,6 +1776,15 @@ pub fn Learner(comptime M: type) type {
             return self.given[character * width ..][0..width];
         }
 
+        /// CHARACTER `character`'s EPISODE BEGINS: its first choice has none before it, and is blended into the action
+        /// before the fleet began it with (`Fleet.actionBefore`): zero for a tracker, the start pose's command for a
+        /// fleet commanded by pose - a command of zero is the middle of every joint's range, a pose no start is in -
+        /// and zero again for one commanded from the body's own pose, where zero holds the pose.
+        fn beginEpisode(self: *Self, character: usize) void {
+            @memcpy(self.givenOf(character), self.fleet.actionBefore(character));
+            self.terms.forget(character);
+        }
+
         /// The clock a round's phases are timed on, in milliseconds (`RoundTimes`): the fleet's threads' own, or 0
         /// without one.
         fn clockMs(self: *const Self) f64 {
@@ -2271,6 +2280,13 @@ pub fn Learner(comptime M: type) type {
             self.self_taught_chunks = 0;
             self.failed_self_teaching = 0;
             self.rehearsed_chunks = 0;
+            // Whose episode has begun since the last window: a stream's, on a fallen body (`Fleet.startOnSlotBody`).
+            for (fleet.steps, 0..) |steps, character| {
+                const has_just_begun: bool = steps == 0;
+                if (has_just_begun) {
+                    self.beginEpisode(character);
+                }
+            }
             self.window.begin();
             self.terms.beginWindow();
             // The lambda-return's values (D30a): taken at every decision's start where asked and the critic is no
@@ -2382,12 +2398,7 @@ pub fn Learner(comptime M: type) type {
                         ends.ended += 1;
                         ends.lost += @intFromBool(fleet.failures[character]);
                         ends.fell += @intFromBool(fleet.fallen[character]);
-                        // The episode begun again from the action before the fleet began it with
-                        // (`Fleet.actionBefore`): zero for a tracker, the start pose's command for a fleet commanded
-                        // by pose - a command of zero is the middle of every joint's range, a pose no start is in -
-                        // and zero again for one commanded from the body's own pose, where zero holds the pose.
-                        @memcpy(self.givenOf(character), fleet.actionBefore(character));
-                        self.terms.forget(character);
+                        self.beginEpisode(character);
                     }
                     const chunk_over: bool = self.terms.places[character] == self.layout.decisions;
                     self.needs_chunk[character] = done or chunk_over;

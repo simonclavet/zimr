@@ -2088,6 +2088,38 @@ test "robot_dynaflow_learner: who is off his reference draws his chunk from the 
     try expect(Drawn.belowTracking(own) > any_distance.saving_chunks / 2);
 }
 
+test "robot_dynaflow_learner: an episode begun between two rounds begins from its own command, and pays no rate" {
+    // Two characters commanded by pose. After a round the first is begun anew elsewhere on the dance, as a stream
+    // begins an episode on a fallen body: in the next round its first choice is blended into the command of the pose it
+    // was put in, and has none before it. The second goes on from the last it gave.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *Learner =
+        try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, DanceLearning.options);
+    defer own.deinit();
+    const first: learner.RoundMeasures = try own.learnRound();
+    try expectEqual(0, first.ended);
+    fleet.startAt(0, 0, 300);
+    const of_its_pose: []const f32 = try arena.dupe(f32, fleet.actionBefore(0));
+    const last_given: []const f32 = try arena.dupe(f32, fleet.actionBefore(1));
+    var most_apart: f32 = 0;
+    for (of_its_pose, own.given[0..of_its_pose.len]) |wanted, was| {
+        most_apart = @max(most_apart, @abs(wanted - was));
+    }
+    try expect(most_apart > 0.01);
+    _ = try own.learnRound();
+    const records: []const track.DecisionRecord = own.window.records;
+    try expectEqualSlices(f32, of_its_pose, records[own.window.rowOf(0, 0)].given_before);
+    try expectEqualSlices(f32, last_given, records[own.window.rowOf(0, 1)].given_before);
+    try expectEqualSlices(bool, &.{ false, true }, own.terms.has_window_before);
+}
+
 test "robot_dynaflow_learner: a chunk's own exploration - its first choice alone, one draw held, root H (12.6)" {
     // One choice of six numbers, each at its own spread, on one character's stream, at decision 7 - place 2 of a
     // chunk of three begun at decision 5. Each draw is counted by its decision and its number, so the expected numbers

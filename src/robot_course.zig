@@ -2221,6 +2221,8 @@ const Seat = struct {
                 const now: usize = fleet.frame[0];
                 try seat.leader.?.beginFrom(&fleet.data[0], now, inputs);
                 fleet.refreshClipRootsBetween(0, now - 1, now + 1);
+                fleet.noteReferenceOnBody(0);
+                seat.pose_apart = 0;
                 seat.led_for = 0;
                 reading.answers += @intFromBool(!seat.watched.has_fallen);
             } else if (gives_way) {

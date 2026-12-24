@@ -15435,6 +15435,7 @@ pub const ChunkShow = struct {
         );
         writeLeaderFrames(following, now_frame + 1);
         show.standInSlot();
+        show.fleet.noteReferenceOnBody(character);
         show.decisions_led = 0;
     }
 
@@ -20614,8 +20615,9 @@ test "robot_lab: a follower handed its motion saves itself where its pose is off
     // It stands in its place, and how far its pose is from its leader's is set before each decision. TEN CENTIMETRES,
     // and it is handed its leader's motion. THIRTEEN, once: it draws a chunk from noise at once, every site told, plays
     // that chunk out, back in its leader's pose as it is, and is handed the motion again. TWENTY: its leader begins
-    // again from it, but only after a third of a second (ten decisions). One THAT WAS NOT HANDED ITS MOTION plays from
-    // noise as it is, and saves itself from nothing.
+    // again from it, but only after a third of a second (ten decisions); it has nothing to save itself from as that one
+    // begins, and until then it does. One THAT WAS NOT HANDED ITS MOTION plays from noise as it is, and saves itself
+    // from nothing.
     const made: *FollowingGeno = try .init(testing_allocator);
     defer made.deinit(testing_allocator);
     var arena_state: ArenaAllocator = .init(testing_allocator);
@@ -20663,6 +20665,8 @@ test "robot_lab: a follower handed its motion saves itself where its pose is off
         Standing.decide(&show, standing, 0.2);
         const times_wanted: usize = if (decisions_led == 10) 2 else 1;
         try expectEqual(times_wanted, take_leader.times_begun_again);
+        const has_just_begun_again: bool = decisions_led == 0 or decisions_led == 10;
+        try expectEqual(!has_just_begun_again, show.is_saving_itself);
     }
 
     var other_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .holds_still = true };
