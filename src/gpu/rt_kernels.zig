@@ -3214,10 +3214,100 @@ pub fn wfDenoiseAtrous(id: u32) void {
     b_accum[dst_base + pixel_index] = vec4(out_rgb[0], out_rgb[1], out_rgb[2], out_var);
 }
 
-/// Final display pass: either reads SVGF-filtered HDR irradiance from `denoise_ping`/`pong`
-/// and re-modulates diffuse albedo from the G-buffer (`P.enable_denoise != 0` in shaded mode),
-/// or divides raw `b_accum[pixel].xyz` by per-pixel `.w`, then applies exposure + ACES filmic
-/// tonemapping and IEC 61966-2-1 sRGB RGBA8 packing into `b_display[pixel]`.
+/// The light a pixel sends, as the denoiser leaves it. A matte surface is cleaned without its paint, which is put back
+/// here.
+inline fn denoisedLight(pixel_index: u32) Vec {
+    const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
+    const cleaned: Vec = b_accum[src_base + pixel_index];
+    const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
+    const is_matte: bool = (albedo_word >> 24) == material_diffuse;
+    const paint: Vec = if (is_matte) max(unpackGbufferAlbedo(albedo_word), splat(0.04)) else splat(1.0);
+    return vec(cleaned[0], cleaned[1], cleaned[2]) * paint;
+}
+
+/// Whether the middles of two pixels lie on one surface.
+inline fn areOnOneSurface(pixel_index: u32, other_index: u32) bool {
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const other_base: u32 = P.gbuf_base + other_index * gbuf_u32_stride;
+    const kind: u32 = b_display[g_base + 2] >> 24;
+    const have_same_kind: bool = kind == (b_display[other_base + 2] >> 24);
+    // The sky and a lamp look the same wherever they are met.
+    const is_alike_everywhere: bool = kind == gbuf_sky_tag or kind == material_emissive;
+    const normal: Vec = decodeOctahedralNormal(b_display[g_base + 0]);
+    const other_normal: Vec = decodeOctahedralNormal(b_display[other_base + 0]);
+    const hit_t: f32 = orderedU32ToFloat(b_display[g_base + 1]);
+    const other_hit_t: f32 = orderedU32ToFloat(b_display[other_base + 1]);
+    const face_one_way: bool = dot3(normal, other_normal) > 0.85;
+    const are_as_far: bool = @abs(hit_t - other_hit_t) < 0.02 * hit_t;
+    return have_same_kind and (is_alike_everywhere or (face_one_way and are_as_far));
+}
+
+/// With so few samples `joinSurfaces` does nothing yet; with twice as many it believes them by half.
+const fewest_joining_samples: f32 = 4.0;
+
+/// WHERE TWO SURFACES MEET, the denoiser leaves a staircase. It holds each pixel for the surface at its middle, and
+/// takes what its other samples met beside it for noise: hardly anything of that is left. Here it comes back. The
+/// cleaned pixels on its four sides tell what the other surface looks like, and the mean of its own samples how much
+/// of the pixel that surface fills: as far as the mean lies on the way from this side's colour to the other's.
+///
+/// The two are mixed as they are shown, after the tone curve, or the rim of a lamp would stay a staircase of white.
+/// Returns the linear colour the screen shows, from 0 to 1.
+inline fn joinSurfaces(pixel_index: u32, pixel_x: u32, pixel_y: u32) Vec {
+    const own: Vec = denoisedLight(pixel_index);
+    const sum: Vec = b_accum[pixel_index];
+    const sample_count: f32 = @max(sum[3], 1.0);
+    // While something moves, all rays go through the middles of the pixels and tell nothing of the rest.
+    const have_rays_spread: bool = P.history_limit == 0 and sample_count > fewest_joining_samples;
+
+    var brightest: Vec = own;
+    var other_sum: Vec = splat(0.0);
+    var other_shown_sum: Vec = splat(0.0);
+    var other_count: f32 = 0.0;
+    var side: u32 = 0;
+    while (side < 4) : (side += 1) {
+        // Left, right, above, below: beyond a straight edge lies the middle of one of these at least.
+        const step_x: u32 = if (side < 2) side * 2 else 1;
+        const step_y: u32 = if (side < 2) 1 else (side - 2) * 2;
+        const beside_x: u32 = pixel_x + step_x; // one too many, and so is the next
+        const beside_y: u32 = pixel_y + step_y;
+        const is_inside: bool = beside_x >= 1 and beside_x <= P.width and beside_y >= 1 and beside_y <= P.height;
+        if (!have_rays_spread or !is_inside) {
+            continue;
+        }
+        const beside_index: u32 = (beside_y - 1) * P.width + beside_x - 1;
+        const is_drawn: bool = b_accum[beside_index][3] > 0.0;
+        if (!is_drawn) {
+            continue;
+        }
+        const beside: Vec = denoisedLight(beside_index);
+        if (areOnOneSurface(pixel_index, beside_index)) {
+            brightest = if (luminance3(beside) > luminance3(brightest)) beside else brightest;
+        } else {
+            other_sum = other_sum + beside;
+            other_shown_sum = other_shown_sum + acesFilmic(beside * splat(P.exposure));
+            other_count += 1.0;
+        }
+    }
+    const has_other: bool = other_count > 0.0;
+
+    // The denoiser leaves a lamp's pixels as they are. At its rim they hold what lies beside the lamp, too, and only
+    // the brightest of its pixels around shows the lamp's own light.
+    const is_lamp: bool = (b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2] >> 24) == material_emissive;
+    const this_side: Vec = if (is_lamp and has_other) brightest else own;
+
+    const one_of_them: Vec = splat(1.0 / @max(other_count, 1.0));
+    const way: Vec = other_sum * one_of_them - this_side;
+    const mean: Vec = sum * splat(1.0 / sample_count);
+    const reached: f32 = clamp01(dot3(mean - this_side, way) / @max(dot3(way, way), 1.0e-6));
+    const trust: f32 = 1.0 - fewest_joining_samples / @max(sample_count, fewest_joining_samples);
+    const covered: f32 = if (has_other) reached * trust else 0.0;
+    return lerp(acesFilmic(this_side * splat(P.exposure)), other_shown_sum * one_of_them, covered);
+}
+
+/// Final display pass: what the denoiser left, joined where two surfaces meet (`joinSurfaces`; with
+/// `P.enable_denoise != 0`, in shaded mode), or raw `b_accum[pixel].xyz` divided by per-pixel `.w`,
+/// each through exposure + ACES filmic tonemapping, then IEC 61966-2-1 sRGB RGBA8 packing into
+/// `b_display[pixel]`.
 pub fn tonemapDisplay(id: u32) void {
     const tile_pixel_count: u32 = P.tile_width * P.tile_height;
     if (id >= tile_pixel_count) {
@@ -3234,30 +3324,21 @@ pub fn tonemapDisplay(id: u32) void {
     }
 
     const pixel_index: u32 = pixel_y * P.width + pixel_x;
-    var hdr_radiance: Vec = vec(0.0, 0.0, 0.0);
+    var shown: Vec = vec(0.0, 0.0, 0.0);
     if (P.enable_denoise != 0 and P.debug_view == debug_shaded) {
-        const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
-        const filtered: Vec = b_accum[src_base + pixel_index];
-        hdr_radiance = vec(filtered[0], filtered[1], filtered[2]);
-        const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
-        if ((albedo_word >> 24) == material_diffuse) {
-            const safe_albedo: Vec = max(unpackGbufferAlbedo(albedo_word), splat(0.04));
-            hdr_radiance = hdr_radiance * safe_albedo;
-        }
+        shown = joinSurfaces(pixel_index, pixel_x, pixel_y);
     } else {
         const accum_sum: Vec = b_accum[pixel_index];
         const pixel_samples: f32 = @max(accum_sum[3], 1.0);
         const inv_samples: f32 = 1.0 / pixel_samples;
-        hdr_radiance = vec(
+        const mean: Vec = vec(
             accum_sum[0] * inv_samples,
             accum_sum[1] * inv_samples,
             accum_sum[2] * inv_samples,
         );
+        shown = acesFilmic(mean * splat(P.exposure));
     }
-
-    const exposed_hdr: Vec = hdr_radiance * splat(P.exposure);
-    const tonemapped_ldr: Vec = acesFilmic(exposed_hdr);
-    b_display[pixel_index] = packRgba8(tonemapped_ldr);
+    b_display[pixel_index] = packRgba8(shown);
 }
 
 /// Parallel GPU scene bounding-box reduction over `b_prims[0 .. P.prim_count)`

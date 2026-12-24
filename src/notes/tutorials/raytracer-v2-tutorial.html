@@ -667,10 +667,10 @@ pub fn renderTestPattern(id: u32) void {
 
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn tonemapDisplay(">
   <summary><code>tonemapDisplay</code> &mdash; HDR average + ACES filmic + RGBA8 pack kernel</summary>
-  <pre><code class="zig">/// Final display pass: either reads SVGF-filtered HDR irradiance from `denoise_ping`/`pong`
-/// and re-modulates diffuse albedo from the G-buffer (`P.enable_denoise != 0` in shaded mode),
-/// or divides raw `b_accum[pixel].xyz` by per-pixel `.w`, then applies exposure + ACES filmic
-/// tonemapping and IEC 61966-2-1 sRGB RGBA8 packing into `b_display[pixel]`.
+  <pre><code class="zig">/// Final display pass: what the denoiser left, joined where two surfaces meet (`joinSurfaces`; with
+/// `P.enable_denoise != 0`, in shaded mode), or raw `b_accum[pixel].xyz` divided by per-pixel `.w`,
+/// each through exposure + ACES filmic tonemapping, then IEC 61966-2-1 sRGB RGBA8 packing into
+/// `b_display[pixel]`.
 pub fn tonemapDisplay(id: u32) void {
     const tile_pixel_count: u32 = P.tile_width * P.tile_height;
     if (id &gt;= tile_pixel_count) {
@@ -687,30 +687,21 @@ pub fn tonemapDisplay(id: u32) void {
     }
 
     const pixel_index: u32 = pixel_y * P.width + pixel_x;
-    var hdr_radiance: Vec = vec(0.0, 0.0, 0.0);
+    var shown: Vec = vec(0.0, 0.0, 0.0);
     if (P.enable_denoise != 0 and P.debug_view == debug_shaded) {
-        const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
-        const filtered: Vec = b_accum[src_base + pixel_index];
-        hdr_radiance = vec(filtered[0], filtered[1], filtered[2]);
-        const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
-        if ((albedo_word &gt;&gt; 24) == material_diffuse) {
-            const safe_albedo: Vec = max(unpackGbufferAlbedo(albedo_word), splat(0.04));
-            hdr_radiance = hdr_radiance * safe_albedo;
-        }
+        shown = joinSurfaces(pixel_index, pixel_x, pixel_y);
     } else {
         const accum_sum: Vec = b_accum[pixel_index];
         const pixel_samples: f32 = @max(accum_sum[3], 1.0);
         const inv_samples: f32 = 1.0 / pixel_samples;
-        hdr_radiance = vec(
+        const mean: Vec = vec(
             accum_sum[0] * inv_samples,
             accum_sum[1] * inv_samples,
             accum_sum[2] * inv_samples,
         );
+        shown = acesFilmic(mean * splat(P.exposure));
     }
-
-    const exposed_hdr: Vec = hdr_radiance * splat(P.exposure);
-    const tonemapped_ldr: Vec = acesFilmic(exposed_hdr);
-    b_display[pixel_index] = packRgba8(tonemapped_ldr);
+    b_display[pixel_index] = packRgba8(shown);
 }</code></pre>
 </details>
 
@@ -7869,8 +7860,68 @@ pub fn resolveHitNormals(hit: GpuHit, ray_dir: Vec) HitNormals {
   <li><b>Sample-1 locked persistent G-buffer &amp; zero-cost scratch aliasing:</b> on sample 1 (<code>P.sample_count &le; 1</code> or <code>P.clear_accum != 0</code>), <code>wfInitRays</code> shoots a tiny uniform sub-pixel offset (<code>0.00137, &minus;0.00193</code>) instead of per-pixel jitter and <code>wfShadeBounce</code> writes three compact <code>u32</code> G-buffer words into the tail of <code>Buffers.display[P.gbuf_base + px * 3]</code>: octahedral shading normal, order-preserving hit depth (<code>floatToOrderedU32</code>), and linear RGB8 albedo packed alongside the 8-bit material class tag. Locking the G-buffer on sample 1 guarantees straight silhouette edges never shimmer between foreground and background as subsequent R2 QMC anti-aliasing samples accumulate. Meanwhile, because Wavefront float scratch is completely dead once <code>wfAccumulate</code> finishes, <code>denoise_ping</code> aliases <code>P.wf_vec_base</code>: the two share one place, as long as the longer of them (<code>GpuArenaLayout.compute</code>), pairing with a single <code>denoise_pong</code> tail inside <code>Buffers.accum</code>.</li>
   <li><b>Stage 1 &mdash; Same-surface 3&times;3 top-3 firefly rejection &amp; albedo demodulation (<code>wfDenoisePrefilter</code>):</b> for each pixel, scans its 3&times;3 neighborhood and keeps only <em>same-surface</em> neighbors matching material class, normal (<code>dot &ge; 0.85</code>), and relative depth (<code>&le; 12%</code>), tracking the top-3 neighbor luminances <code>max1 &ge; max2 &ge; max3</code>. Because diffuse lighting never produces genuine 1&ndash;2 pixel brightness spikes, hue-preserving clamping above <code>1.25 &middot; max3 + 0.035</code> eliminates <b>both isolated single-pixel and adjacent 2-pixel firefly pairs</b> while leaving shadow edges, bright emissive lamps, and metallic/glass highlights completely intact. Diffuse pixels then divide out their G-buffer albedo (<code>max(albedo, 0.04)</code>) so the wavelet passes filter smooth lighting irradiance across albedo seams without bleeding colors, and store local spatial variance in <code>.w</code>.</li>
   <li><b>Stage 2 &mdash; Multi-scale SVGF &Agrave;-Trous wavelet passes (<code>wfDenoiseAtrous</code>, Schied et al. HPG 2017):</b> dispatches three lightweight 3&times;3 passes at strides <code>step = 1, 2, 4</code> (reaching an effective <b>15&times;15</b> diffuse footprint with only 27 taps instead of 225!), stopping cleanly across every geometric and shading boundary via material-class match, <code>(n &middot; n<sub>q</sub>)<sup>64</sup></code> normal stopping (six squarings, zero <code>pow</code>), exponential relative depth stopping, and display-scale Reinhard RGB color stopping with per-stride and per-spp tapering. Metallic and dielectric pixels filter only at <code>step = 1</code> with a tight color sigma and pass through unchanged at <code>step = 2, 4</code>, keeping chrome reflections and glass refractions razor-sharp.</li>
-  <li><b>Stage 3 &mdash; Lean albedo re-modulation &amp; tonemapping (<code>tonemapDisplay</code>):</b> reads the final filtered irradiance from <code>denoise_pong</code>, multiplies diffuse pixels back by their full-resolution G-buffer albedo, and applies exposure, ACES filmic tonemapping, and IEC 61966-2-1 sRGB packing in just <b>13.5 KB</b> of WGSL. Toggling <code>Denoise[D]</code> or adjusting <code>Exposure</code> re-runs <code>dispatchDenoiseAndTonemap</code> immediately without discarding <code>b_accum</code>.</li>
+  <li><b>Stage 3 &mdash; The paint put back, edges joined, and the tone curve (<code>tonemapDisplay</code>):</b> reads the final filtered irradiance from <code>denoise_pong</code>, multiplies diffuse pixels back by their full-resolution G-buffer albedo (<code>denoisedLight</code>), mixes the two sides of an edge where one crosses the pixel (<code>joinSurfaces</code>, below), and applies exposure, ACES filmic tonemapping, and IEC 61966-2-1 sRGB packing, in <b>31 KB</b> of WGSL. Toggling <code>Denoise[D]</code> or adjusting <code>Exposure</code> re-runs <code>dispatchDenoiseAndTonemap</code> immediately without discarding <code>b_accum</code>.</li>
 </ul>
+
+<p><b>Where two surfaces meet.</b> The G-buffer holds each pixel for the one surface at its middle. That keeps the denoiser from smearing one surface over another, but it also makes a pixel on an edge choose a side: what its other samples met on the far side counts as noise, and is cleaned away. The still picture then has silky walls, and staircases where they meet.</p>
+
+<p>Nothing is lost, though: the mean of the pixel&rsquo;s own samples is still in <code>b_accum</code>. It lies on the straight way from this side&rsquo;s colour to the other&rsquo;s, and how far along is how much of the pixel the other surface fills. This side&rsquo;s colour is the cleaned pixel itself; the other&rsquo;s is the mean of those of its four neighbors that lie on another surface. So <code>joinSurfaces</code> sees how far the mean has gone, and mixes the two cleaned colours by that share, which carries hardly any of the noise.</p>
+
+<p>Three things to watch. The mix comes <em>after</em> the tone curve: a lamp is many times as bright as the ceiling around it, and a tenth of a lamp, mixed in as light, would already show nearly white, so its rim would stay a staircase. A lamp&rsquo;s own pixels are not cleaned at all, so at its rim the brightest of the lamp&rsquo;s pixels around stands for the lamp. And it takes more than four samples: the mean of a few says little, and while something moves all rays go through the middles of the pixels and say nothing of their edges. Then the staircase stays.</p>
+
+<figure style="margin: 1.2em 0; text-align: center;">
+<svg viewBox="0 0 744 170" width="100%" style="max-width: 760px; background: #0f172a; border-radius: 8px;" shape-rendering="crispEdges" role="img" aria-label="The same edge twice, in large pixels: a staircase on the left, and with the colours in between on the right">
+  <rect x="24" y="20" width="336" height="14" fill="#a09f9c"/>
+  <rect x="24" y="34" width="336" height="14" fill="#a09f9c"/>
+  <rect x="24" y="48" width="42" height="14" fill="#bc4d45"/>
+  <rect x="66" y="48" width="294" height="14" fill="#a09f9c"/>
+  <rect x="24" y="62" width="126" height="14" fill="#bc4d45"/>
+  <rect x="150" y="62" width="210" height="14" fill="#a09f9c"/>
+  <rect x="24" y="76" width="210" height="14" fill="#bc4d45"/>
+  <rect x="234" y="76" width="126" height="14" fill="#a09f9c"/>
+  <rect x="24" y="90" width="294" height="14" fill="#bc4d45"/>
+  <rect x="318" y="90" width="42" height="14" fill="#a09f9c"/>
+  <rect x="24" y="104" width="336" height="14" fill="#bc4d45"/>
+  <rect x="24" y="118" width="336" height="14" fill="#bc4d45"/>
+  <rect x="384" y="20" width="336" height="14" fill="#a09f9c"/>
+  <rect x="384" y="34" width="336" height="14" fill="#a09f9c"/>
+  <rect x="384" y="48" width="14" height="14" fill="#ba5750"/>
+  <rect x="398" y="48" width="14" height="14" fill="#b66862"/>
+  <rect x="412" y="48" width="14" height="14" fill="#b27571"/>
+  <rect x="426" y="48" width="14" height="14" fill="#ac8783"/>
+  <rect x="440" y="48" width="14" height="14" fill="#a7918e"/>
+  <rect x="454" y="48" width="14" height="14" fill="#a29b98"/>
+  <rect x="468" y="48" width="252" height="14" fill="#a09f9c"/>
+  <rect x="384" y="62" width="84" height="14" fill="#bc4d45"/>
+  <rect x="468" y="62" width="14" height="14" fill="#ba5750"/>
+  <rect x="482" y="62" width="14" height="14" fill="#b66862"/>
+  <rect x="496" y="62" width="14" height="14" fill="#b27571"/>
+  <rect x="510" y="62" width="14" height="14" fill="#ac8783"/>
+  <rect x="524" y="62" width="14" height="14" fill="#a7918e"/>
+  <rect x="538" y="62" width="14" height="14" fill="#a29b98"/>
+  <rect x="552" y="62" width="168" height="14" fill="#a09f9c"/>
+  <rect x="384" y="76" width="168" height="14" fill="#bc4d45"/>
+  <rect x="552" y="76" width="14" height="14" fill="#ba5750"/>
+  <rect x="566" y="76" width="14" height="14" fill="#b66862"/>
+  <rect x="580" y="76" width="14" height="14" fill="#b27571"/>
+  <rect x="594" y="76" width="14" height="14" fill="#ac8783"/>
+  <rect x="608" y="76" width="14" height="14" fill="#a7918e"/>
+  <rect x="622" y="76" width="14" height="14" fill="#a29b98"/>
+  <rect x="636" y="76" width="84" height="14" fill="#a09f9c"/>
+  <rect x="384" y="90" width="252" height="14" fill="#bc4d45"/>
+  <rect x="636" y="90" width="14" height="14" fill="#ba5750"/>
+  <rect x="650" y="90" width="14" height="14" fill="#b66862"/>
+  <rect x="664" y="90" width="14" height="14" fill="#b27571"/>
+  <rect x="678" y="90" width="14" height="14" fill="#ac8783"/>
+  <rect x="692" y="90" width="14" height="14" fill="#a7918e"/>
+  <rect x="706" y="90" width="14" height="14" fill="#a29b98"/>
+  <rect x="384" y="104" width="336" height="14" fill="#bc4d45"/>
+  <rect x="384" y="118" width="336" height="14" fill="#bc4d45"/>
+  <text x="192" y="156" fill="#cbd5e1" font-family="sans-serif" font-size="12.5" text-anchor="middle">the denoiser alone</text>
+  <text x="552" y="156" fill="#cbd5e1" font-family="sans-serif" font-size="12.5" text-anchor="middle">joined where the two surfaces meet</text>
+</svg>
+<figcaption style="font-size: 0.9em; color: #64748b; margin-top: 0.4em;">Figure 12: The edge of the ceiling and the red wall after 50 samples, pixel by pixel.</figcaption>
+</figure>
 
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn sampleUnitDisk(">
   <summary><code>sampleUnitDisk</code> &mdash; zero-trig uniform unit-disk aperture sampler for thin-lens DoF &amp; GGX VNDF</summary>
@@ -8175,12 +8226,94 @@ pub fn wfDenoiseAtrous(id: u32) void {
 }</code></pre>
 </details>
 
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn joinSurfaces(">
+  <summary><code>joinSurfaces</code> &mdash; the colours in between, back where two surfaces meet</summary>
+  <pre><code class="zig">/// WHERE TWO SURFACES MEET, the denoiser leaves a staircase. It holds each pixel for the surface at its middle, and
+/// takes what its other samples met beside it for noise: hardly anything of that is left. Here it comes back. The
+/// cleaned pixels on its four sides tell what the other surface looks like, and the mean of its own samples how much
+/// of the pixel that surface fills: as far as the mean lies on the way from this side's colour to the other's.
+///
+/// The two are mixed as they are shown, after the tone curve, or the rim of a lamp would stay a staircase of white.
+/// Returns the linear colour the screen shows, from 0 to 1.
+inline fn joinSurfaces(pixel_index: u32, pixel_x: u32, pixel_y: u32) Vec {
+    const own: Vec = denoisedLight(pixel_index);
+    const sum: Vec = b_accum[pixel_index];
+    const sample_count: f32 = @max(sum[3], 1.0);
+    // While something moves, all rays go through the middles of the pixels and tell nothing of the rest.
+    const have_rays_spread: bool = P.history_limit == 0 and sample_count &gt; fewest_joining_samples;
+
+    var brightest: Vec = own;
+    var other_sum: Vec = splat(0.0);
+    var other_shown_sum: Vec = splat(0.0);
+    var other_count: f32 = 0.0;
+    var side: u32 = 0;
+    while (side &lt; 4) : (side += 1) {
+        // Left, right, above, below: beyond a straight edge lies the middle of one of these at least.
+        const step_x: u32 = if (side &lt; 2) side * 2 else 1;
+        const step_y: u32 = if (side &lt; 2) 1 else (side - 2) * 2;
+        const beside_x: u32 = pixel_x + step_x; // one too many, and so is the next
+        const beside_y: u32 = pixel_y + step_y;
+        const is_inside: bool = beside_x &gt;= 1 and beside_x &lt;= P.width and beside_y &gt;= 1 and beside_y &lt;= P.height;
+        if (!have_rays_spread or !is_inside) {
+            continue;
+        }
+        const beside_index: u32 = (beside_y - 1) * P.width + beside_x - 1;
+        const is_drawn: bool = b_accum[beside_index][3] &gt; 0.0;
+        if (!is_drawn) {
+            continue;
+        }
+        const beside: Vec = denoisedLight(beside_index);
+        if (areOnOneSurface(pixel_index, beside_index)) {
+            brightest = if (luminance3(beside) &gt; luminance3(brightest)) beside else brightest;
+        } else {
+            other_sum = other_sum + beside;
+            other_shown_sum = other_shown_sum + acesFilmic(beside * splat(P.exposure));
+            other_count += 1.0;
+        }
+    }
+    const has_other: bool = other_count &gt; 0.0;
+
+    // The denoiser leaves a lamp's pixels as they are. At its rim they hold what lies beside the lamp, too, and only
+    // the brightest of its pixels around shows the lamp's own light.
+    const is_lamp: bool = (b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2] &gt;&gt; 24) == material_emissive;
+    const this_side: Vec = if (is_lamp and has_other) brightest else own;
+
+    const one_of_them: Vec = splat(1.0 / @max(other_count, 1.0));
+    const way: Vec = other_sum * one_of_them - this_side;
+    const mean: Vec = sum * splat(1.0 / sample_count);
+    const reached: f32 = clamp01(dot3(mean - this_side, way) / @max(dot3(way, way), 1.0e-6));
+    const trust: f32 = 1.0 - fewest_joining_samples / @max(sample_count, fewest_joining_samples);
+    const covered: f32 = if (has_other) reached * trust else 0.0;
+    return lerp(acesFilmic(this_side * splat(P.exposure)), other_shown_sum * one_of_them, covered);
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn areOnOneSurface(">
+  <summary><code>areOnOneSurface</code> &mdash; whether the middles of two pixels lie on one surface</summary>
+  <pre><code class="zig">/// Whether the middles of two pixels lie on one surface.
+inline fn areOnOneSurface(pixel_index: u32, other_index: u32) bool {
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const other_base: u32 = P.gbuf_base + other_index * gbuf_u32_stride;
+    const kind: u32 = b_display[g_base + 2] &gt;&gt; 24;
+    const have_same_kind: bool = kind == (b_display[other_base + 2] &gt;&gt; 24);
+    // The sky and a lamp look the same wherever they are met.
+    const is_alike_everywhere: bool = kind == gbuf_sky_tag or kind == material_emissive;
+    const normal: Vec = decodeOctahedralNormal(b_display[g_base + 0]);
+    const other_normal: Vec = decodeOctahedralNormal(b_display[other_base + 0]);
+    const hit_t: f32 = orderedU32ToFloat(b_display[g_base + 1]);
+    const other_hit_t: f32 = orderedU32ToFloat(b_display[other_base + 1]);
+    const face_one_way: bool = dot3(normal, other_normal) &gt; 0.85;
+    const are_as_far: bool = @abs(hit_t - other_hit_t) &lt; 0.02 * hit_t;
+    return have_same_kind and (is_alike_everywhere or (face_one_way and are_as_far));
+}</code></pre>
+</details>
+
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn tonemapDisplay(">
-  <summary><code>tonemapDisplay</code> &mdash; albedo re-modulation, exposure, ACES filmic curve &amp; IEC sRGB packing</summary>
-  <pre><code class="zig">/// Final display pass: either reads SVGF-filtered HDR irradiance from `denoise_ping`/`pong`
-/// and re-modulates diffuse albedo from the G-buffer (`P.enable_denoise != 0` in shaded mode),
-/// or divides raw `b_accum[pixel].xyz` by per-pixel `.w`, then applies exposure + ACES filmic
-/// tonemapping and IEC 61966-2-1 sRGB RGBA8 packing into `b_display[pixel]`.
+  <summary><code>tonemapDisplay</code> &mdash; the cleaned picture with its edges joined, or the plain mean; exposure, ACES filmic curve &amp; IEC sRGB packing</summary>
+  <pre><code class="zig">/// Final display pass: what the denoiser left, joined where two surfaces meet (`joinSurfaces`; with
+/// `P.enable_denoise != 0`, in shaded mode), or raw `b_accum[pixel].xyz` divided by per-pixel `.w`,
+/// each through exposure + ACES filmic tonemapping, then IEC 61966-2-1 sRGB RGBA8 packing into
+/// `b_display[pixel]`.
 pub fn tonemapDisplay(id: u32) void {
     const tile_pixel_count: u32 = P.tile_width * P.tile_height;
     if (id &gt;= tile_pixel_count) {
@@ -8197,30 +8330,21 @@ pub fn tonemapDisplay(id: u32) void {
     }
 
     const pixel_index: u32 = pixel_y * P.width + pixel_x;
-    var hdr_radiance: Vec = vec(0.0, 0.0, 0.0);
+    var shown: Vec = vec(0.0, 0.0, 0.0);
     if (P.enable_denoise != 0 and P.debug_view == debug_shaded) {
-        const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
-        const filtered: Vec = b_accum[src_base + pixel_index];
-        hdr_radiance = vec(filtered[0], filtered[1], filtered[2]);
-        const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
-        if ((albedo_word &gt;&gt; 24) == material_diffuse) {
-            const safe_albedo: Vec = max(unpackGbufferAlbedo(albedo_word), splat(0.04));
-            hdr_radiance = hdr_radiance * safe_albedo;
-        }
+        shown = joinSurfaces(pixel_index, pixel_x, pixel_y);
     } else {
         const accum_sum: Vec = b_accum[pixel_index];
         const pixel_samples: f32 = @max(accum_sum[3], 1.0);
         const inv_samples: f32 = 1.0 / pixel_samples;
-        hdr_radiance = vec(
+        const mean: Vec = vec(
             accum_sum[0] * inv_samples,
             accum_sum[1] * inv_samples,
             accum_sum[2] * inv_samples,
         );
+        shown = acesFilmic(mean * splat(P.exposure));
     }
-
-    const exposed_hdr: Vec = hdr_radiance * splat(P.exposure);
-    const tonemapped_ldr: Vec = acesFilmic(exposed_hdr);
-    b_display[pixel_index] = packRgba8(tonemapped_ldr);
+    b_display[pixel_index] = packRgba8(shown);
 }</code></pre>
 </details>
 
@@ -9695,7 +9819,7 @@ pub fn keepHistory(
 <tr><td><code>wfAccumulate</code></td><td>Wavefront Stage 5: sanitize each tile pixel's completed sample radiance (NaN/Inf guard + optional firefly clamp) and accumulate it into <code>b_accum[pixel_index]</code> with per-pixel <code>.w</code>.</td></tr>
 <tr><td><code>wfDenoisePrefilter</code></td><td>Denoiser Stage 1: G-buffer-guided 3x3 same-surface outlier/firefly suppressor + local spatial variance estimator + diffuse albedo demodulation.</td></tr>
 <tr><td><code>wfDenoiseAtrous</code></td><td>Denoiser Stage 2: multi-scale SVGF A-Trous 3x3 wavelet pass (Schied et al.</td></tr>
-<tr><td><code>tonemapDisplay</code></td><td>Final display pass: either reads SVGF-filtered HDR irradiance from <code>denoise_ping</code>/<code>pong</code> and re-modulates diffuse albedo from the G-buffer (<code>P.enable_denoise != 0</code> in shaded mode), or divides raw <code>b_accum[pixel].xyz</code> by per-pixel <code>.w</code>, then applies exposure + ACES filmic tonemapping and IEC 61966-2-1 sRGB RGBA8 packing into <code>b_display[pixel]</code>.</td></tr>
+<tr><td><code>tonemapDisplay</code></td><td>Final display pass: what the denoiser left, joined where two surfaces meet (<code>joinSurfaces</code>; with <code>P.enable_denoise != 0</code>, in shaded mode), or raw <code>b_accum[pixel].xyz</code> divided by per-pixel <code>.w</code>, each through exposure + ACES filmic tonemapping, then IEC 61966-2-1 sRGB RGBA8 packing into <code>b_display[pixel]</code>.</td></tr>
 <tr><td><code>computeBoundsAtomic</code></td><td>Parallel GPU scene bounding-box reduction over <code>b_prims[0 ..</code></td></tr>
 <tr><td><code>refitBvh2Level</code></td><td>Portable WebGPU + Vulkan level-parallel GPU bottom-up <code>BVH2</code> refit kernel.</td></tr>
 <tr><td><code>refitBvh2LevelPushed</code></td><td>Native Vulkan push-constant (<code>Pipe.runPushed</code>) fast path for bottom-up <code>BVH2</code> refit.</td></tr>

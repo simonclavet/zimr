@@ -29,6 +29,7 @@ const vec = zm.vec;
 const vec4 = zm.vec4;
 const _f32 = zm._f32;
 const _u32 = zm._u32;
+const lerp = zm.lerp;
 
 const bvh = rk.bvh;
 const tex_atlas_width = rk.tex_atlas_width;
@@ -1725,6 +1726,91 @@ test "rt_kernels: SVGF A-Trous denoiser reduces noise while preserving sharp sha
     const left_edge_r: f32 = _f32(g.B.display[8 * w + 7] & 0xFF);
     const right_edge_r: f32 = _f32(g.B.display[8 * w + 8] & 0xFF);
     try expect((right_edge_r - left_edge_r) > 65.0);
+}
+
+/// The largest difference between two pictures in any channel of any pixel, of 255.
+fn largestByteDifference(before: []const u32, after: []const u32) u32 {
+    var largest: u32 = 0;
+    for (before, after) |old, new| {
+        for ([_]u5{ 0, 8, 16 }) |shift| {
+            const old_byte: i32 = @intCast((old >> shift) & 0xFF);
+            const new_byte: i32 = @intCast((new >> shift) & 0xFF);
+            largest = @max(largest, @abs(old_byte - new_byte));
+        }
+    }
+    return largest;
+}
+
+test "rt_kernels: where two surfaces meet, the denoised picture keeps the colours in between" {
+    const w: u32 = 24;
+    const h: u32 = 24;
+    const Side = struct { color: Vec, paint: Vec, normal: Vec, kind: u32 = material_diffuse };
+    const ceiling: Side = .{
+        .color = vec(0.234, 0.231, 0.222),
+        .paint = vec(0.78, 0.77, 0.74),
+        .normal = vec(0.0, -1.0, 0.0),
+    };
+    const red_wall: Side = .{
+        .color = vec(0.36, 0.07, 0.06),
+        .paint = vec(0.72, 0.14, 0.12),
+        .normal = vec(1.0, 0.0, 0.0),
+    };
+    const lamp: Side = .{
+        .color = vec(6.0, 6.0, 6.0),
+        .paint = vec(1.0, 1.0, 1.0),
+        .normal = vec(0.0, -1.0, 0.0),
+        .kind = material_emissive,
+    };
+    const sample_count: f32 = 50.0;
+    var params: Params = .{ .width = w, .height = h, .tile_width = w, .tile_height = h, .enable_denoise = 1 };
+
+    // Two sides after 50 samples, without any noise. Their edge crosses one row of pixels in six columns, and in the
+    // other cases one column in six rows: flat enough that some pixels have the other side only below them, or only to
+    // their right. A pixel has the mean of all that lies in it, taken at 16 x 16 points, and the G-buffer what lies at
+    // its middle.
+    const pairs = [_][2]Side{ .{ ceiling, red_wall }, .{ red_wall, ceiling }, .{ lamp, ceiling } };
+    for (0..2 * pairs.len) |case| {
+        const is_steep: bool = case >= pairs.len;
+        const near: Side = pairs[case % pairs.len][0]; // the upper side, or the left one
+        const far: Side = pairs[case % pairs.len][1];
+        errdefer std.log.err("two sides, case {d}", .{case});
+        g.P = params;
+        var wanted: [w * h]u32 = undefined;
+        for (&wanted, 0..) |*wanted_pixel, index| {
+            const along: f32 = _f32(if (is_steep) index / w else index % w);
+            const across: f32 = _f32(if (is_steep) index % w else index / w);
+            var share_near: f32 = 0.0;
+            for (0..256) |point| {
+                const point_along: f32 = along + (_f32(point % 16) + 0.5) / 16.0;
+                const point_across: f32 = across + (_f32(point / 16) + 0.5) / 16.0;
+                if (point_across < 8.0 + point_along / 6.0) {
+                    share_near += 1.0 / 256.0;
+                }
+            }
+            const mean: Vec = lerp(far.color, near.color, share_near);
+            const sum: Vec = mean * splat(sample_count);
+            g.B.accum[index] = vec4(sum[0], sum[1], sum[2], sample_count);
+            const middle: Side = if (across + 0.5 < 8.0 + (along + 0.5) / 6.0) near else far;
+            writePrimaryGbuffer(_u32(index), 1, middle.normal, 3.0, middle.paint, middle.kind);
+            // Each side as it is shown, and as much of it as lies in the pixel.
+            const shown: Vec = lerp(acesFilmic(far.color), acesFilmic(near.color), share_near);
+            wanted_pixel.* = packRgba8(shown);
+        }
+
+        params.history_limit = 0;
+        runDenoiseAndTonemapCpu(params);
+        const largest_miss: u32 = largestByteDifference(&wanted, g.B.display[0 .. w * h]);
+        errdefer std.log.err("the largest miss is {d} of 255", .{largest_miss});
+        try expect(largest_miss <= 14);
+
+        // While something moves, the rays go through the pixels' middles and a mean says nothing of the edge: the
+        // staircase stays. This also says what the denoiser alone makes of these pixels.
+        params.history_limit = 8;
+        runDenoiseAndTonemapCpu(params);
+        const largest_step: u32 = largestByteDifference(&wanted, g.B.display[0 .. w * h]);
+        errdefer std.log.err("the largest step is {d} of 255", .{largest_step});
+        try expect(largest_step > 30);
+    }
 }
 
 test "rt_kernels: while something moves, a pixel keeps older samples of the surface it saw, and of no other" {
