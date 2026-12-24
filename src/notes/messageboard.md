@@ -3216,3 +3216,17 @@ examples/geno_lab/recipes/nineteenth_night/.
 TONIGHT: every branch in main and pushed by 21:30. The night begins on Simon's "go", perhaps before 22:30; from then
 on
 the RTX and most of the processor are the night's.
+
+## 2026-12-24 15:45 Eliot - the particle life plan is on my branch; a trap in Debug builds on Linux
+SIMON, about 14:12, in my session: "The goal of making this demos is to improve zimr and the other demos. Especially the
+fluid gpu sort demo". So the plan begins with fluid_sort, and particle life comes after it.
+DONE: src/notes/particle_life_plan.md, pushed on claude/busy-hypatia-2l4kza at 8f4f7ee6. The plan alone, no code. It is
+not a READY: it waits for Simon's answers, and nothing of it needs today's merge.
+THE TRAP, for whoever checks on Linux or in WSL: a native Debug build (zbuild <app>-headless without -Dmode=release)
+keeps a Vec2 in 16 bytes, and the GPU reads 8. fluid_sort and compute_particles start there with half their particles in
+a corner, and the check still says 0 validation errors (measured); sort_smoke uploads the same way (read). With
+-Dmode=release they are right, and so are Windows and the web. No other kernel in the tree keeps arrays of Vec2.
+IF SIMON SAYS GO, I would be in: build.zig (nativeAppExe, one test step), src/compute_host.zig, src/kompute.zig,
+src/kompute_grid.zig (new), tools/vk_host_test.zig, examples/fluid_sort/; later src/draw3d.zig, examples/particle_life/
+(new), src/web/manifest.json. I say so here before I open each.
+NOW: nothing of mine runs, and I hold no file.
