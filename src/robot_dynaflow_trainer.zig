@@ -141,6 +141,10 @@ pub const Recipe = struct {
     /// THE ROUND's LAST CHUNKS LEFT OUT OF THE LESSON (robotgpu_plan.md v10's D31; `learner.Options.untaught_chunks`):
     /// how many, fewer than a round holds. They have seen too little of what they caused. 0: every chunk is taught.
     untaught_chunks: u32 = 0,
+    /// HIS LEADER's OWN POSE UNDER HIS CHOICE WHILE HE FOLLOWS (robotgpu_plan.md v10's 4.26; `learner.Options.lean`,
+    /// `dynaflow.Lean.while_following`): he adds to it, as a tracker does, and has no pose to learn to make. Where he
+    /// makes the motion up himself nothing changes. Commanded by pose (`command = .pose`).
+    leans_on_leader: bool = false,
     /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a;
     /// `learner.Options.policy_lambda`): below 1, the critic's value and its gradient at every decision of a piece,
     /// the far tracking weighted down by (discount lambda)^k - the paper's form - each decision's gradient its own
@@ -249,6 +253,15 @@ pub const Recipe = struct {
         }
         if (recipe.cuts_at_new_input and !recipe.draws.input_draw.enabled) {
             return "learner.supertrack.dynaflow.cuts_at_new_input: with the input told (draws.input_draw)";
+        }
+        if (recipe.leans_on_leader and recipe.command != .pose) {
+            return "learner.supertrack.dynaflow.leans_on_leader: commanded by pose (command = .pose) - a tracker's " ++
+                "offsets have their leader's pose under them already";
+        }
+        const some_aim_elsewhere: bool = recipe.shortcut.share > 0 or recipe.self_teaching.share > 0;
+        if (recipe.leans_on_leader and some_aim_elsewhere) {
+            return "learner.supertrack.dynaflow.leans_on_leader: with no chunk aimed at a target of its own " ++
+                "(shortcut.share and self_teaching.share 0)";
         }
         const saves_himself_apart: f32 = recipe.draws.saves_himself_apart_metres;
         if (!(saves_himself_apart > 0)) {
@@ -528,6 +541,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .push_absorb_seconds = recipe.push_absorb_seconds,
         .cuts_at_new_input = recipe.cuts_at_new_input,
         .untaught_chunks = recipe.untaught_chunks,
+        .lean = if (recipe.leans_on_leader) .while_following else .{},
         .exploration = shared.sigma,
         .chunk_exploration = recipe.chunk_exploration,
         .filter = shared.filter,
@@ -1318,8 +1332,11 @@ pub const Meaning = struct {
     pub const rule_block: []const u8 = "dynaflow_rule";
     pub const boxes_block: []const u8 = "dynaflow_boxes";
     pub const input_block: []const u8 = "dynaflow_input";
-    /// The rule's layout: the first number of its block's shape (the second, how many times ahead it holds).
+    /// The rule's layout: the first number of its block's shape (the second, how many times ahead it holds). A policy
+    /// that leans on its leader's pose (`dynaflow.Lean`) has the lean's two flow times after the named numbers, and a
+    /// layout of its own: a build from before there was a lean refuses it, where it would have played it without one.
     const rule_version: u32 = 1;
+    const leaning_rule_version: u32 = 2;
     /// The rule's first numbers, in the block's order; the times ahead follow them.
     const rule_names: [5][]const u8 = .{
         "whether the root is a target",
@@ -1327,6 +1344,11 @@ pub const Meaning = struct {
         "the decision filter's share for the joints",
         "the decision filter's share for the stiffnesses",
         "the action's scale",
+    };
+    /// The lean's numbers, after those, in the file of a policy that leans.
+    const lean_names: [2][]const u8 = .{
+        "the flow time up to which nothing of his leader's pose is under his choice",
+        "the flow time from which all of his leader's pose is under his choice",
     };
     /// A box's numbers: whether the joint has one (1 or 0), then its center, its low corner and its high one - zeros
     /// for a joint without.
@@ -1344,6 +1366,16 @@ pub const Meaning = struct {
     };
     /// The input block's shape: its layout's version, and how many numbers it holds.
     const input_shape: [2]u32 = .{ 1, input_numbers.len };
+
+    /// What the rule's number `index` is, the lean's two among them where the policy leans.
+    fn ruleName(index: usize, leans: bool) []const u8 {
+        if (index < rule_names.len) {
+            return rule_names[index];
+        }
+        const lean_index: usize = index - rule_names.len;
+        const is_the_leans: bool = leans and lean_index < lean_names.len;
+        return if (is_the_leans) lean_names[lean_index] else "the condition's times ahead";
+    }
 
     /// Whether a file's bytes say what its rows mean.
     pub fn isSaidBy(bytes: []const u8) !bool {
@@ -1614,10 +1646,12 @@ pub const Player = struct {
         // The rule: its named numbers, then the condition's times ahead.
         var rule_shape: [2]u32 = undefined;
         try NetworkFile.readShape(bytes, Meaning.rule_block, &rule_shape);
-        if (rule_shape[0] != Meaning.rule_version) {
+        const leans: bool = rule_shape[0] == Meaning.leaning_rule_version;
+        if (!leans and rule_shape[0] != Meaning.rule_version) {
             return error.PlayerRefused;
         }
-        const named_count: usize = Meaning.rule_names.len;
+        const lean_count: usize = if (leans) Meaning.lean_names.len else 0;
+        const named_count: usize = Meaning.rule_names.len + lean_count;
         const rule_numbers: []f32 = try gpa.alloc(f32, named_count + rule_shape[1]);
         defer gpa.free(rule_numbers);
         try NetworkFile.readBlock(bytes, Meaning.rule_block, &rule_shape, rule_numbers);
@@ -1638,6 +1672,15 @@ pub const Player = struct {
         for (times_ahead, times_ahead_numbers) |*ahead, number| {
             ahead.* = @trunc(number);
         }
+        // His leader's pose under his choices, where the file's rule has the lean's two numbers.
+        var played_layout: dynaflow.ChunkLayout = layout;
+        if (leans) {
+            const lean_at: usize = Meaning.rule_names.len;
+            played_layout.lean = .{ .from = rule_numbers[lean_at], .whole_from = rule_numbers[lean_at + 1] };
+        }
+        if (!played_layout.lean.isUsable()) {
+            return error.PlayerRefused;
+        }
         // What it is told after its sites: a width no condition has is refused, and so is an input read otherwise.
         const told: dynaflow.AfterSites = dynaflow.afterSitesOf(layout.condition_width, times_ahead) orelse {
             return error.PlayerRefused;
@@ -1657,7 +1700,7 @@ pub const Player = struct {
                 .root_target = rule_numbers[0] == 1,
                 .decision_steps = @trunc(rule_numbers[1]),
             },
-            .layout = layout,
+            .layout = played_layout,
             .command = @fromBackingInt(@intCast(command_number)),
             .shares = .{ .offsets = rule_numbers[2], .stiffnesses = rule_numbers[3] },
             .action_scale = rule_numbers[4],
@@ -2048,9 +2091,13 @@ pub fn Run(comptime M: type) type {
                 options.stiffness_filter,
                 chunk_learner.fleet.options.action_scale,
             };
-            const numbers: []f32 = try gpa.alloc(f32, named.len + options.times_ahead.len);
+            const lean_numbers: [Meaning.lean_names.len]f32 = .{ options.lean.from, options.lean.whole_from };
+            const told_lean: []const f32 = if (options.lean.isOn()) &lean_numbers else &.{};
+            const times_at: usize = named.len + told_lean.len;
+            const numbers: []f32 = try gpa.alloc(f32, times_at + options.times_ahead.len);
             @memcpy(numbers[0..named.len], &named);
-            for (numbers[named.len..], options.times_ahead) |*number, ahead| {
+            @memcpy(numbers[named.len..times_at], told_lean);
+            for (numbers[times_at..], options.times_ahead) |*number, ahead| {
                 number.* = _f32(ahead);
             }
             return numbers;
@@ -2058,8 +2105,9 @@ pub fn Run(comptime M: type) type {
 
         /// The rule block's shape: its layout's version, and how many times ahead the condition looks.
         fn ruleShape(self: *const Self) [2]u32 {
-            const times_ahead: usize = self.chunk_learner.options.times_ahead.len;
-            const shape: [2]u32 = .{ Meaning.rule_version, @intCast(times_ahead) };
+            const options: *const learner.Options = &self.chunk_learner.options;
+            const version: u32 = if (options.lean.isOn()) Meaning.leaning_rule_version else Meaning.rule_version;
+            const shape: [2]u32 = .{ version, @intCast(options.times_ahead.len) };
             return shape;
         }
 
@@ -2103,15 +2151,15 @@ pub fn Run(comptime M: type) type {
             defer gpa.free(file_rule);
             const rule_shape: [2]u32 = self.ruleShape();
             NetworkFile.readBlock(bytes, Meaning.rule_block, &rule_shape, file_rule) catch |err| switch (err) {
-                error.BlockShapeDiffers => return "the rule's layout, or how many times ahead its condition looks",
+                error.BlockShapeDiffers => return "the rule's layout: whether he leans on his leader's pose " ++
+                    "(leans_on_leader), or how many times ahead his condition looks",
                 else => return err,
             };
             for (own_rule, file_rule, 0..) |own, stored, index| {
                 if (own == stored) {
                     continue;
                 }
-                const is_named: bool = index < Meaning.rule_names.len;
-                return if (is_named) Meaning.rule_names[index] else "the condition's times ahead";
+                return Meaning.ruleName(index, chunk_learner.options.lean.isOn());
             }
             const input_agrees: bool = !self.readsInput() or try Meaning.readsThisInput(bytes);
             if (!input_agrees) {

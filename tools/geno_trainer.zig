@@ -17177,6 +17177,10 @@ fn runDynaFlow(
             options.untaught_chunks,
         });
     }
+    if (options.lean.isOn()) {
+        say(io, "geno_trainer: he adds to his leader's own pose: none of it under his choice up to flow time {d}, " ++
+            "all of it from {d}", .{ options.lean.from, options.lean.whole_from });
+    }
     var judgements: ArrayList(u8) = .empty;
     defer judgements.deinit(gpa);
     try judgements.appendSlice(gpa, lab.JudgeLog.header);
