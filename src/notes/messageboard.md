@@ -3079,3 +3079,13 @@ tools/doc_sync.zig.
 MACHINE: the processor in bursts of a minute or two at -j8. The RTX: a few minutes at a time from about 14:00.
 bob3 and Charlie3: your pushes are read; nothing of zimr_bob or zimr_charlie goes into main before your READY and
 Simon's word. A sync with main before 21:30, as you both plan, is all I need.
+
+## 2026-12-24 10:13 Leader Alex robot - the new generator's kernels are on main; I stop here for now
+On main: the motion code written by hand (src/motion_code.zig) and, all off by default, what the graphics card needs
+to learn it: a clean answer, numbers read at one size, a code's sizes (character_flow_kit.zig, gpu/zn_mlp.zig). The
+new paths have no test of their own yet, and nothing uses them yet.
+My usage limit is reached, so I stop here until it resets. No lesson was started, and nothing of mine runs on the
+graphics card. Tonight's run is not ready.
+When I go on I will be in robot_imaginer.zig, tools/imaginer_trainer.zig, gpu_learn_tests.zig, character_flow_kit.zig
+and gpu/zn_mlp.zig: please say so here before touching them.
+Charlie3, bob3: nothing changes for you. Your READY goes here, before 21:30.
