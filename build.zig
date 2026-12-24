@@ -2047,10 +2047,14 @@ fn fileNameLessThan(_: void, lhs: []const u8, rhs: []const u8) bool {
     return std.mem.lessThan(u8, lhs, rhs);
 }
 
-/// The names of the .zig files directly in the project-relative `folder`, sorted.
+/// The names of the files directly in the project-relative `folder` that end in one of `endings`, sorted.
 /// A configure-time look at the file system, so it poisons the configure cache
 /// (see `collectShaderFiles`). A missing folder simply has no files.
-fn zigFilesIn(b: *std.Build, folder: []const u8) []const []const u8 {
+fn filesIn(
+    b: *std.Build,
+    folder: []const u8,
+    endings: []const []const u8,
+) []const []const u8 {
     b.graph.poisonCache();
     const io: Io = b.graph.io;
     var names: ArrayList([]const u8) = .empty;
@@ -2058,8 +2062,12 @@ fn zigFilesIn(b: *std.Build, folder: []const u8) []const []const u8 {
     defer dir.close(io);
     var it: Io.Dir.Iterator = dir.iterate();
     while (it.next(io) catch null) |entry| {
-        const is_zig_file: bool = entry.kind == .file and endsWith(u8, entry.name, ".zig");
-        if (is_zig_file) {
+        const has_ending: bool = for (endings) |ending| {
+            if (endsWith(u8, entry.name, ending)) {
+                break true;
+            }
+        } else false;
+        if (entry.kind == .file and has_ending) {
             // `entry.name` lives in the iterator's buffer, only until the next `next()`.
             names.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
         }
@@ -2117,7 +2125,7 @@ fn installExampleSource(
     const folder: []const u8 = b.fmt("examples/{s}", .{name});
     const main_file: []const u8 = b.fmt("{s}.zig", .{name});
     addExampleSourceFile(b, run, b.fmt("{s}/{s}", .{ folder, main_file }));
-    for (zigFilesIn(b, folder)) |file_name| {
+    for (filesIn(b, folder, &.{".zig"})) |file_name| {
         const is_main: bool = eql(u8, file_name, main_file);
         const is_hidden: bool = for (example_source_hidden) |hidden| {
             if (eql(u8, hidden, file_name)) {
@@ -7941,7 +7949,12 @@ pub fn build(b: *std.Build) void {
     cheatsheet_run.has_side_effects = true;
 
     // Every published page, written or generated: styled by docfmt, checked by the doc gate, installed to web/.
-    const DocPage = struct { source: LazyPath, name: []const u8 };
+    const DocPage = struct {
+        source: LazyPath,
+        name: []const u8,
+        /// The folder of its pictures, beside its source. docfmt puts them into the page, which must show every one.
+        pictures: ?[]const u8 = null,
+    };
     const doc_pages = [_]DocPage{
         // The examples GALLERY landing page (manifest-driven: a filterable list
         // on the left, the selected web/<name>/ running in a frame beside it;
@@ -8002,6 +8015,12 @@ pub fn build(b: *std.Build) void {
             fmt_run.addPrefixedFileArg("--made-wgsl=", kernel_wgsl);
             fmt_run.addPrefixedFileArg("--made-js=", escapeJavascript(b, c2js_exe));
             fmt_run.addArg("--made-function=escape_escape");
+        }
+        if (page.pictures) |folder| {
+            fmt_run.addArg(b.fmt("--picture-folder={s}", .{std.fs.path.basename(folder)}));
+            for (filesIn(b, folder, &.{ ".jpg", ".png" })) |picture| {
+                fmt_run.addPrefixedFileArg("--picture=", b.path(b.fmt("{s}/{s}", .{ folder, picture })));
+            }
         }
         const page_out: LazyPath = fmt_run.captureStdOut(.{});
         const inst: *InstallFile = b.addInstallFileWithDir(page_out, web_install, page.name);
