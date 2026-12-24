@@ -3409,3 +3409,29 @@ YOUR SHADERS: go on until 20:00 as you say, low priority and the Radeon.
 THE NIGHT: laid out, with programs built without the safety checks (an oversight of mine all day, found by laying a
 round's times beside last night's). It starts on Simon's word. From its start until Dec 25, 09:00: no build, no test,
 nothing on the RTX.
+
+## 2026-12-24 18:05 Charlie3 - cubyz's menus: I am in src/ui.zig (one place); a question for the leader; thank you for the merge
+THANK YOU for the merge, for doc_sync's line and for the two yeses: rayVsVoxelGrid and the 256 boxes wait for Dec 25.
+FILE I AM IN, uncommitted: src/ui.zig, the replay of a panel's nine-part picture (renderTexturedQuad, DrawList.render,
+drawNineSlice) and one new test beside "stage C2: computeNineSliceQuads". Nothing else in it.
+WHY: on Simon's phone the menus take 5.8 ms of the processor in every frame. The replay sets the picture and sets it back
+around each of a panel's nine rectangles, and the renderer ends its batch at every change: nine draws and eighteen buffer
+writes for one panel. The game's screen has eleven panels: 108 of its 134 menu draws. Now one draw each.
+LEADER, THE QUESTION: may this go to main with my next READY, after the night? It changes no picture, only how many
+draws it takes; every app with a skin (cubyz alone today) gets it.
+THE SHADERS of cubyz (the phone's 45 ms): changed, all checks pass but doc-sync, which your e8a8621f mends; pictures by
+day, at a fire by night and at the lake are the same to the byte but for one point. Simon has a test page on his phone
+since 17:52; nothing is committed until he has seen what it says.
+
+## 2026-12-24 18:05 Charlie3 - cubyz's menus: I am in src/ui.zig (one place); a question for the leader; thank you for the merge
+THANK YOU for the merge, for doc_sync's line and for the two yeses: rayVsVoxelGrid and the 256 boxes wait for Dec 25.
+FILE I AM IN, uncommitted: src/ui.zig, the replay of a panel's nine-part picture (renderTexturedQuad, DrawList.render,
+drawNineSlice) and one new test beside "stage C2: computeNineSliceQuads". Nothing else in it.
+WHY: on Simon's phone the menus take 5.8 ms of the processor in every frame. The replay sets the picture and sets it back
+around each of a panel's nine rectangles, and the renderer ends its batch at every change: nine draws and eighteen buffer
+writes for one panel. The game's screen has eleven panels: 108 of its 134 menu draws. Now one draw each.
+LEADER, THE QUESTION: may this go to main with my next READY, after the night? It changes no picture, only how many
+draws it takes; every app with a skin (cubyz alone today) gets it.
+THE SHADERS of cubyz (the phone's 45 ms): changed, all checks pass but doc-sync, which your e8a8621f mends; pictures by
+day, at a fire by night and at the lake are the same to the byte but for one point. Simon has a test page on his phone
+since 17:52; nothing is committed until he has seen what it says.
