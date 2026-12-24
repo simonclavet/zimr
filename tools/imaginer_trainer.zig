@@ -58,10 +58,12 @@ const FlowCounts = [flow_kit.CodeFlowShape.count]u32;
 const GenoMotions = robot_stream.GenoMotions;
 const Imaginer = imaginer.Imaginer;
 const Kept = imaginer.Kept;
+const Liveliness = imaginer.Liveliness;
 const Pipe = z.Compute(zn_mlp);
 const TimescaledWindow = flow_kit.TimescaledWindow;
 const WatchedCourse = robot_course.WatchedCourse;
 
+const pow = zm.pow;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _u32 = zm._u32;
@@ -82,9 +84,17 @@ const Settings = struct {
     /// Of those, the share that begins at the very frame he was answered at, which is how he begins a chunk at play. 0:
     /// as often as each of the frames after it - one window in eight (Dec 23).
     answers_first_share: f32 = 0,
+    /// Of the windows of a dance, the share that is told how lively they are; at play he is told too, always
+    /// (`robot_imaginer.Liveliness`). 0: nobody ever is.
+    liveliness_told_share: f32 = 0,
     /// A chunk is 16 frames, 0.53 s: about a step.
     chunk_code: flow_kit.ChunkCodeSettings = .{ .chunk_frames = 16 },
-    flow: flow_kit.KinematicFlowSettings = .{ .goal_input_numbers = 9, .goal_drop_share = 0.15 },
+    /// HOW MUCH THE BONES DIFFER IN THE CODE's LOSS: each one's weight there, the share of a body's mesh that it moves
+    /// (`character_flow.writePoseWeights`), to this power. 1: the reference's weights, under which a hand counts a
+    /// hundredth of the hips; 0: every bone alike.
+    bone_weight_power: f32 = 1,
+    /// Its `goal_input_numbers` are the goal's own (`robot_imaginer.goal_input_numbers`), whatever a recipe says.
+    flow: flow_kit.KinematicFlowSettings = .{ .goal_drop_share = 0.15 },
     /// A quarter of the windows begin off the motion and come back to it, so that it can go on from a body.
     funnel: flow_kit.FunnelSettings = .{ .share = 0.25, .most_steps = 15 },
     autoencoder_minutes: f32 = 15,
@@ -286,7 +296,9 @@ const Networks = struct {
             .rollouts = settings.measure.characters,
             .frames = 1 + chunk_code.chunk_frames,
         };
-        const flow: ChunkCodeFlow = .init(&layout, autoencoder, settings.flow, rollouts);
+        var flow_settings: flow_kit.KinematicFlowSettings = settings.flow;
+        flow_settings.goal_input_numbers = imaginer.goal_input_numbers;
+        const flow: ChunkCodeFlow = .init(&layout, autoencoder, flow_settings, rollouts);
         layout.checkFitsKit(zn_mlp) catch |err| {
             say(io, "refused: {t}: {d} million floats of activations of {d}, {d} of parameters of {d}", .{
                 err,
@@ -441,7 +453,7 @@ fn holdAgainstDevice(
     }
     // [frame][row][number], the starts first.
     const drawn: []f32 = try arena.alloc(f32, networks.flow.rolloutFramesFloats());
-    const asked: flow_kit.RolloutGoals = .{ .starts = goals, .input_numbers = z.character_input.number_count };
+    const asked: flow_kit.RolloutGoals = .{ .starts = goals, .input_numbers = imaginer.goal_input_numbers };
     try networks.flow.sampleRollouts(gpa, pipe, &networks.autoencoder, starts, asked, noise, drawn);
     var room: Imaginer.Room = try .init(gpa, &taught, row_count);
     defer room.deinit();
@@ -529,6 +541,31 @@ fn answerItself(
     return answers;
 }
 
+fn mean(numbers: []const f32) f32 {
+    var sum: f32 = 0;
+    for (numbers) |number| {
+        sum += number;
+    }
+    return sum / _f32(numbers.len);
+}
+
+/// THE BONES' WEIGHTS IN THE CODE's LOSS EVENED OUT (`Settings.bone_weight_power`): each to the power `power`, and
+/// together as heavy as they were, so that they count beside the root's numbers what they did.
+fn evenBoneWeights(layout: character_flow.PoseLayout, power: f32, weights: []f32) void {
+    for ([_]character_flow.PoseKind{ .rotations, .angular_velocities }) |kind| {
+        const range: character_flow.PoseRange = layout.rangeOf(kind);
+        const of_bones: []f32 = weights[range.first..][0..range.count];
+        const heaviness: f32 = mean(of_bones);
+        for (of_bones) |*weight| {
+            weight.* = pow(weight.*, power);
+        }
+        const evened_heaviness: f32 = mean(of_bones);
+        for (of_bones) |*weight| {
+            weight.* *= heaviness / evened_heaviness;
+        }
+    }
+}
+
 /// THE IMAGINER TAUGHT, and kept in `folder` (`kept_file`) before anything more is asked of the device, which has
 /// worked for hours by then: a fault in the check after it loses nothing.
 fn teach(
@@ -580,6 +617,22 @@ fn teach(
         break :table made;
     };
     defer table.deinit();
+    const liveliness: ?Liveliness.Ranks = liveliness: {
+        if (settings.liveliness_told_share == 0) {
+            break :liveliness null;
+        }
+        const ranks: Liveliness.Ranks = try table.tellHowLively(settings.liveliness_told_share, 1) orelse {
+            say(io, "refused: liveliness_told_share: nobody dances", .{});
+            return error.NobodyDances;
+        };
+        say(io, "told how lively he dances: hands and feet at {d:.2} m/s beside the hips in the stillest tenth of " ++
+            "the dances' chunks, {d:.2} in half of them, {d:.2} in the wildest tenth", .{
+            Liveliness.atRank(ranks, 0.1),
+            Liveliness.atRank(ranks, 0.5),
+            Liveliness.atRank(ranks, 0.9),
+        });
+        break :liveliness ranks;
+    };
     const examples: character_flow.FlowExamples = table.examples;
     var networks: Networks = try .init(arena, io, settings, examples.frame_count, examples.width);
     const autoencoder: *ChunkAutoencoder = &networks.autoencoder;
@@ -587,6 +640,7 @@ fn teach(
     const pose_weights: []f32 = try arena.alloc(f32, examples.width);
     const layout: character_flow.PoseLayout = table.statistics.layout;
     try character_flow.writePoseWeights(layout, table.skeleton.names, pose_weights);
+    evenBoneWeights(layout, settings.bone_weight_power, pose_weights);
     try autoencoder.upload(gpa, pipe, examples.normalised, table.statistics, pose_weights);
     var funnel: flow_kit.Funnel =
         try .init(gpa, settings.funnel, examples, layout, pose_weights);
@@ -660,6 +714,7 @@ fn teach(
             .numbers = weights[autoencoder_start..autoencoder_end],
         },
         .flow = .{ .shape = &flow_shape, .numbers = weights[flow_start..flow_end] },
+        .liveliness = liveliness,
     };
     const kept_bytes: []u8 = try kept.encode(gpa);
     defer gpa.free(kept_bytes);
@@ -808,9 +863,10 @@ const Asked = enum {
     /// Asked to go slower than this, in m/s, he is asked to stand.
     const least_speed: f32 = 0.3;
 
-    /// Read off a goal of the table's: its last numbers are the player's (`character_input.numbersInto`).
+    /// Read off a goal of the table's: after the kinematic flow's own numbers, the player's
+    /// (`character_input.numbersInto`).
     fn ofGoal(goal: []const f32) Asked {
-        const numbers: []const f32 = goal[goal.len - z.character_input.number_count ..];
+        const numbers: []const f32 = goal[character_flow.FlowGoal.width..][0..z.character_input.number_count];
         const actions: []const f32 = numbers[4..];
         if (actions[@backingInt(Action.dance)] == 1) {
             return .to_dance;
@@ -856,14 +912,6 @@ fn turningSpeed(
     return gone / (_f32(joint_count * steps * frames_between) * imaginer.frame_seconds);
 }
 
-fn mean(numbers: []const f32) f32 {
-    var sum: f32 = 0;
-    for (numbers) |number| {
-        sum += number;
-    }
-    return sum / _f32(numbers.len);
-}
-
 /// The number that `share` of `numbers` are under. They are left sorted.
 fn ofShare(numbers: []f32, share: f32) f32 {
     std.mem.sortUnstable(f32, numbers, {}, std.sort.asc(f32));
@@ -907,6 +955,10 @@ fn measureWhatIsLeft(
         break :table try imaginer.Table.init(gpa, &reader, tracks, &.{}, chunk_frames);
     };
     defer table.deinit();
+    // As at play: who can be told how lively he dances is told, here what motion matching's chunk is.
+    if (taught.kept.liveliness != null) {
+        _ = try table.tellHowLively(1, 1);
+    }
     const examples: character_flow.FlowExamples = table.examples;
     const width: usize = examples.width;
     var windows: flow_kit.ExampleWindows =

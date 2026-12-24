@@ -9355,7 +9355,7 @@ test "gpu learn: the imaginer on the processor draws the chunks the kit's host p
         .hidden_width = 32,
         .depth = 3,
         .batch_rows = 4,
-        .goal_input_numbers = 9,
+        .goal_input_numbers = robot_imaginer.goal_input_numbers,
     };
     var layout: kit_mlp.KitLayout = .{};
     const autoencoder: ChunkAutoencoder = try .init(arena, &layout, 16, pose_width, code_settings);
