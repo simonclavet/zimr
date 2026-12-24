@@ -2011,6 +2011,83 @@ test "robot_dynaflow_learner: the objective by regime - each row the kernels' wh
     });
 }
 
+test "robot_dynaflow_learner: who is off his reference draws his chunk from the whole range, as he plays it" {
+    // Two characters on Geno's dance, every chunk's flow time tracking's (0.95 and up), six chunks a round. FAR OFF, a
+    // kilometre, nobody saves himself, and every chunk is tracking's. As that round ends the two poses are apart from
+    // their references' by different amounts, and he is to save himself from HALFWAY between them on: the farther one's
+    // next chunk draws from the whole range, the nearer one's is tracking's. ANY DISTANCE AT ALL, and every chunk is
+    // drawn so, but those that begin an episode: a pose just put on its reference is not apart from it.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    fleet.options.measures_quality = true;
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var options: learner.Options = DanceLearning.options;
+    options.window_chunks = 6;
+    options.draws = .{
+        .time_draw = .{ .tracking_share = .{ .share = 1 } },
+        .time_per_chunk = true,
+        .saves_himself_apart_metres = 1000,
+    };
+    const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    const Drawn = struct {
+        /// How many of the round's chunks were drawn below tracking's regime.
+        fn belowTracking(round_of: *const Learner) u32 {
+            var count: u32 = 0;
+            for (round_of.chunk_times[0..round_of.chunk_count]) |flow_time| {
+                count += @intFromBool(flow_time < dynaflow.tracking_regime_from);
+            }
+            return count;
+        }
+    };
+    const far_off: learner.RoundMeasures = try own.learnRound();
+    try expectEqual(0, far_off.saving_chunks);
+    try expectEqual(0, Drawn.belowTracking(own));
+
+    const apart = [2]f32{ fleet.poseApart(0), fleet.poseApart(1) };
+    report.print("\n  the two poses {d:.4} and {d:.4} m from their references'", .{ apart[0], apart[1] });
+    const farther: u32 = @intFromBool(apart[1] > apart[0]);
+    try expect(@min(apart[0], apart[1]) > 0 and apart[0] != apart[1]);
+    own.options.draws.saves_himself_apart_metres = 0.5 * (apart[0] + apart[1]);
+    const halfway: learner.RoundMeasures = try own.learnRound();
+    var first_times: [2]f32 = @splat(-1);
+    for (own.chunk_characters[0..own.chunk_count], own.chunk_times[0..own.chunk_count]) |character, flow_time| {
+        const is_first: bool = first_times[character] < 0;
+        if (is_first) {
+            first_times[character] = flow_time;
+        }
+    }
+    report.print("\n  their next chunks' flow times {d:.4} and {d:.4}; {d} of {d} chunks saved in", .{
+        first_times[0],
+        first_times[1],
+        halfway.saving_chunks,
+        halfway.chunks,
+    });
+    try expect(first_times[farther] < dynaflow.tracking_regime_from);
+    try expect(first_times[1 - farther] >= dynaflow.tracking_regime_from);
+    try expect(halfway.saving_chunks >= 1);
+
+    fleet.startAt(0, 0, 120);
+    fleet.startAt(1, 0, 300);
+    own.options.draws.saves_himself_apart_metres = 1.0e-6;
+    const any_distance: learner.RoundMeasures = try own.learnRound();
+    const begun: u32 = 2 + any_distance.ended;
+    report.print("\n  at any distance {d} of {d} chunks saved in, {d} of them drawn below tracking's; {d} ended", .{
+        any_distance.saving_chunks,
+        any_distance.chunks,
+        Drawn.belowTracking(own),
+        any_distance.ended,
+    });
+    try expectEqual(any_distance.chunks - begun, any_distance.saving_chunks);
+    try expect(Drawn.belowTracking(own) > any_distance.saving_chunks / 2);
+}
+
 test "robot_dynaflow_learner: a chunk's own exploration - its first choice alone, one draw held, root H (12.6)" {
     // One choice of six numbers, each at its own spread, on one character's stream, at decision 7 - place 2 of a
     // chunk of three begun at decision 5. Each draw is counted by its decision and its number, so the expected numbers
@@ -5220,12 +5297,16 @@ test "robot_dynaflow_trainer: a run's own policy file makes the player its playe
         const inputs: []CharacterInput = try dynaflow.inputsOfClip(arena, learning.fleet, clip, .dance);
         var shared: dynaflow_trainer.Shared = small_shared;
         shared.input_book = .{ .clips = &.{clip}, .inputs = &.{inputs} };
+        shared.seed = 7;
         const recipe: dynaflow_trainer.Recipe = .{
             .enabled = true,
             .command = .pose,
             .judge_start_time = 0.75,
             .judge_steps = 3,
             .judge_replan = true,
+            .judge_noise_share = 0.6,
+            .play_steps = 1,
+            .rehearsal = .{ .share = 0.4, .one_step_share = 0.5, .one_step_noise = 0.3 },
             .draws = .{
                 .order_draw = .{ .enabled = told == .order },
                 .input_draw = .{ .enabled = told == .input },
@@ -5277,6 +5358,41 @@ test "robot_dynaflow_trainer: a run's own policy file makes the player its playe
         }) |name| {
             try expectEqualDeep(@field(exported, name), @field(own, name));
         }
+        // Judged from its file as its run judges it, by the course, which itself tells each character what he is
+        // asked: on the same fleets, and playing the same way, each number that no file holds among them.
+        const base: track.Fleet.Options = .{
+            .task = robot_geno.tracking_task,
+            .body_names = learning.fleet.options.body_names,
+        };
+        const judged: robot_course.Judged = try .ofPlayer(run.model, &own, recipe, 7, base);
+        for (run.judge_options.rotation_boxes.?, judged.options.rotation_boxes.?) |trained_box, read_box| {
+            const trained: rbt.RotationBox = trained_box orelse {
+                try expect(read_box == null);
+                continue;
+            };
+            // A corner's fourth number is no part of it, and in no file.
+            const read: rbt.RotationBox = read_box.?;
+            try expectEqual(trained.center, read.center);
+            inline for (0..3) |axis| {
+                try expectEqual(trained.low[axis], read.low[axis]);
+                try expectEqual(trained.high[axis], read.high[axis]);
+            }
+        }
+        var fleets: track.Fleet.Options = judged.options;
+        fleets.rotation_boxes = run.judge_options.rotation_boxes;
+        try expectEqualDeep(run.judge_options, fleets);
+        var followed: learner.ActorSettings = dynaflow_trainer.actorSettings(recipe, run.chunk_learner.options);
+        var alone: learner.ActorSettings = run.playedSettings(recipe.play_steps);
+        for ([_]*learner.ActorSettings{ &followed, &alone }) |settings| {
+            settings.inputs = .none;
+            settings.orders = .none;
+        }
+        try expectEqualDeep(followed, judged.following);
+        try expectEqualDeep(alone, judged.alone);
+        try expectEqual(@as(f32, 0.6), judged.following.noise_share);
+        try expectEqual(@as(f32, 0.3), judged.alone.noise_share);
+        alone.site_mask = dynaflow.every_site;
+        try expectEqualDeep(alone, judged.from_noise);
         // Handed most of its motion by its recipe's draws, it is said to be only where it reads the input: one told an
         // order tracks behind a leader anyway.
         var handed_recipe: dynaflow_trainer.Recipe = recipe;
@@ -6756,6 +6872,8 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
         .from_noise = .{ .times_ahead = options.times_ahead, .sampler = .{ .start_time = 0 } },
         .alone = .{ .times_ahead = options.times_ahead, .site_mask = dynaflow.no_site },
         .imaginer = &imaginer,
+        // By his place alone, to begin with: each other rule by itself, below.
+        .together = .{ .begins_again_apart_metres = inf(f32), .saves_himself_apart_metres = inf(f32) },
     };
     var threaded: Io.Threaded = .init(testing_allocator, .{});
     defer threaded.deinit();
@@ -6768,6 +6886,9 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
         try expectEqual(@as(u32, count), by_one.characters);
         try expect(by_one.fell > 0);
         try expect(by_one.seconds_watched > 0.5 and by_one.seconds_watched < 12.1);
+        // How he goes is read of him and of motion matching, whoever leads him.
+        try expect(by_one.gait.seconds_on_toes > 0 and by_one.matched_gait.seconds_on_toes > 0);
+        try expect(by_one.matched_gait.metres_slid != by_one.gait.metres_slid);
         // Shoved, he reads otherwise.
         const shove: robot_course.Shove = .{ .at_seconds = 0.1, .up_again_seconds = 0.1 };
         const shoved: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, shove, four, null);
@@ -6849,10 +6970,39 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
 
     // NEARER, WHERE THE JUDGEMENT ASKS SO: a leader who begins again a fifth of a metre off does it more often.
     var nearer: robot_course.Judged = judged;
-    nearer.begins_again_metres = 0.2;
+    nearer.together.begins_again_metres = 0.2;
     const seldom: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, .answered, null, four, null);
     const often: robot_course.Reading = try robot_course.judge(gpa, nearer, &minutes, .answered, null, four, null);
     try expect(often.answers > seldom.answers);
+
+    // OR WHERE HIS POSE HAS LEFT ITS, at whatever place: once a third of a second is over, for one whose pose is never
+    // quite the same. And there he may save himself instead: he does from his second decision on, and falls otherwise.
+    var apart: robot_course.Judged = judged;
+    apart.together.begins_again_apart_metres = 1.0e-4;
+    const at_every_chance: robot_course.Reading =
+        try robot_course.judge(gpa, apart, &minutes, .answered, null, four, null);
+    try expect(at_every_chance.answers > 2 * seldom.answers);
+    try expectEqual(@as(f64, 0), seldom.seconds_saving_himself);
+    var careful: robot_course.Judged = judged;
+    careful.together.saves_himself_apart_metres = 1.0e-4;
+    const saved: robot_course.Reading = try robot_course.judge(gpa, careful, &minutes, .answered, null, four, null);
+    try expect(saved.seconds_saving_himself > 0.8 * saved.seconds_watched);
+    try expect(!std.meta.eql(saved.bodies_apart, seldom.bodies_apart));
+    const from_noise_anyway: robot_course.Reading =
+        try robot_course.judge(gpa, careful, &minutes, .from_noise, null, four, null);
+    try expectEqual(@as(f64, 0), from_noise_anyway.seconds_saving_himself);
+
+    // A LEADER WHO GIVES WAY TO HIM is nearer him all along: one that goes over to him at once is never half a metre
+    // off, and begins again for nobody. (Measured: 8 and 9 cm of the 17 and 15, the falling body's own way a decision.)
+    var gives_way: robot_course.Judged = judged;
+    gives_way.together.gives_way_seconds = 0.02;
+    for ([_]robot_course.Way{ .answered, .imagined }) |way| {
+        const kept_place: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, four, null);
+        const gave_way: robot_course.Reading = try robot_course.judge(gpa, gives_way, &minutes, way, null, four, null);
+        try expect(kept_place.answers > 0);
+        try expectEqual(@as(u32, 0), gave_way.answers);
+        try expect(gave_way.root_apart.median() < 0.7 * kept_place.root_apart.median());
+    }
 
     // SHOVED TO THE FLOOR HE IS LED UP, by a leader who would never begin again for having lost him: from where he lies
     // once he does, and four seconds later once more - nobody taught him to stand. Six seconds and a half of the dance.
@@ -6872,7 +7022,7 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
         .inputs = &long_inputs,
     };
     var never_lost: robot_course.Judged = judged;
-    never_lost.begins_again_metres = 100;
+    never_lost.together.begins_again_metres = 100;
     var to_the_floor: robot_course.Shove = .to_the_floor;
     to_the_floor.at_seconds = 0.1;
     to_the_floor.up_again_seconds = 60;

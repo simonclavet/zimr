@@ -2025,6 +2025,10 @@ pub fn answerImaginer(
             const velocities: []f32 = answers.velocitiesOf(answer);
             rbt.differentiatePos(stage.model, velocities, clip.pose(last - 1), now, robot_stream.frame_seconds);
             const body: []f32 = answers.poseAt(answer, Answers.own_past);
+            // One mover answers them all, and what the body before was doing is not what this one does: between lying
+            // and standing (`matched_character.Settings.down_share`), who is asked to dance bends, and anybody else is
+            // on his way up or down.
+            mover.matched.body_is_down = input.action != .dance;
             mover.answerBody(stage, &room, now, velocities, input, pose_before, body);
             for (Answers.own_past + 1..answers.frame_count) |frame| {
                 for (0..frames_apart) |_| {

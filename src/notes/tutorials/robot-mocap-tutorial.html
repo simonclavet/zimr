@@ -27,7 +27,9 @@ along it, keeping the robot on its feet, and learning to do all of that with neu
 trained on the GPU. This document covers the code as it exists in <code>src/robot_dance.zig</code>,
 <code>src/robot_gym.zig</code>, <code>src/robot_supertrack.zig</code>, <code>src/robot_maximal.zig</code>,
 <code>src/gpu/zn_mlp.zig</code> and <code>src/compute_host.zig</code>, on top of the simulator described in
-<a href="robots.html">robots.html</a> and the numerics in <a href="zimrnum-tutorial.html">zimrnum-tutorial.html</a>.</p>
+<a href="robots.html">robots.html</a> and the numerics in <a href="zimrnum-tutorial.html">zimrnum-tutorial.html</a>.
+What comes after it - a body that does not perform one recording but does what a player asks, moment by moment - is
+<a href="steered-character-tutorial.html">A character you steer</a>.</p>
 
 <nav>
 <strong>Contents</strong><!--doc-folds:toc-->
@@ -20174,6 +20176,14 @@ pub const Fleet = struct {
             .blend = self.blends[env],
         };
         return clock;
+    }
+
+    /// HOW FAR CHARACTER `env`'s POSE WAS FROM ITS REFERENCE's as its last decision ended, both hips put together: the
+    /// root mean square over the bodies, in metres (`QualityStep.body_position_error`; `Options.measures_quality`).
+    /// None where its episode has just begun.
+    pub fn poseApart(self: *const Fleet, env: usize) f32 {
+        const has_just_begun: bool = self.steps[env] == 0;
+        return if (has_just_begun) 0 else @sqrt(self.quality[env].body_position_error);
     }
 
     /// THE CLIP CHARACTER `env`'s HOME PLAYS, or arrives at through a blend: the one it left for a way (`beginWay`),
@@ -41552,6 +41562,7 @@ so it always lists what exists — a new public function appears here the moment
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>State</code></td><td>Every body's world pose and velocity: the whole state a tracker cares about.</td></tr>
+<tr><td><code>bodyIndexByName</code></td><td>A body's index by name.</td></tr>
 <tr><td><code>contactExemptMask</code></td><td>Which bodies are exempt from <code>unexpected_contact</code>: <code>exempt</code> names resolved against <code>body_names</code> (indexed like the model's bodies).</td></tr>
 <tr><td><code>headBody</code></td><td>The robot's head (<code>Task.head_body</code>) as a body index, or null when the task names none.</td></tr>
 <tr><td><code>contactFeet</code></td><td>The contact term's feet (<code>Task.contact_feet</code>) as body indices, the left's then the right's, or null when the task names none.</td></tr>

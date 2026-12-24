@@ -79,6 +79,9 @@ const Settings = struct {
     answers: []const u8 = "",
     own_answers: OwnAnswers = .{},
     answers_share: f32 = 0.25,
+    /// Of those, the share that begins at the very frame he was answered at, which is how he begins a chunk at play. 0:
+    /// as often as each of the frames after it - one window in eight (Dec 23).
+    answers_first_share: f32 = 0,
     /// A chunk is 16 frames, 0.53 s: about a step.
     chunk_code: flow_kit.ChunkCodeSettings = .{ .chunk_frames = 16 },
     flow: flow_kit.KinematicFlowSettings = .{ .goal_input_numbers = 9, .goal_drop_share = 0.15 },
@@ -112,6 +115,7 @@ const most_kept_bytes: usize = 1 << 30;
 const Args = struct {
     @"--run": []const u8 = "",
     @"--measure": bool = false,
+    @"--leaders": []const u8 = "",
     @"--threads": u32 = 14,
 };
 
@@ -122,6 +126,10 @@ const args_cli: cli.Config(Args) = .{
     .args = .{
         .@"--run" = .{ .description = "the run's folder: imaginer.zon is read there, or written with defaults" },
         .@"--measure" = .{ .description = "teach nothing: measure the imaginer.znet kept there" },
+        .@"--leaders" = .{
+            .description = "teach nothing: play the sticks by motion matching alone, with each of these settings " ++
+                "- a list of matched_character.Settings, in zon - and say how it goes",
+        },
         .@"--threads" = .{ .description = "how many threads the motion matching characters play on" },
     },
 };
@@ -304,6 +312,7 @@ const Lesson = struct {
     funnel: *const flow_kit.Funnel,
     /// The table's rows from `first_answer_row` on are drawn at this share of every batch; 0: as the others.
     answers_share: f32,
+    answers_first_share: f32,
     first_answer_row: usize,
 
     const Which = enum { autoencoder, flow };
@@ -337,6 +346,15 @@ const Lesson = struct {
         defer windows.deinit(gpa);
         if (lesson.answers_share > 0) {
             windows.poolLastRows(_u32(lesson.first_answer_row), lesson.answers_share);
+        }
+        const begins_where_answered: bool = lesson.answers_share > 0 and lesson.answers_first_share > 0;
+        if (begins_where_answered) {
+            try windows.drawPoolStarts(gpa, lesson.answers_first_share);
+            say(lesson.io, "{d:.0}% of the windows begin where he was answered, {d} such windows of {d} answers'", .{
+                100 * lesson.answers_share * lesson.answers_first_share,
+                windows.pool_starts.len,
+                windows.eligible.len - windows.pool_first,
+            });
         }
         const batch: []TimescaledWindow = try gpa.alloc(TimescaledWindow, batch_rows);
         defer gpa.free(batch);
@@ -511,7 +529,8 @@ fn answerItself(
     return answers;
 }
 
-/// THE IMAGINER TAUGHT: its file's bytes, the caller's, from `gpa`.
+/// THE IMAGINER TAUGHT, and kept in `folder` (`kept_file`) before anything more is asked of the device, which has
+/// worked for hours by then: a fault in the check after it loses nothing.
 fn teach(
     gpa: Allocator,
     io: Io,
@@ -521,7 +540,7 @@ fn teach(
     folder: []const u8,
     settings: Settings,
     threads: u32,
-) ![]u8 {
+) !void {
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -587,6 +606,7 @@ fn teach(
         .examples = examples,
         .funnel = &funnel,
         .answers_share = if (table.body_count > 0) settings.answers_share else 0,
+        .answers_first_share = settings.answers_first_share,
         .first_answer_row = table.first_answer_row,
     };
     try lesson.teach(.autoencoder, settings.autoencoder_minutes);
@@ -642,9 +662,11 @@ fn teach(
         .flow = .{ .shape = &flow_shape, .numbers = weights[flow_start..flow_end] },
     };
     const kept_bytes: []u8 = try kept.encode(gpa);
-    errdefer gpa.free(kept_bytes);
+    defer gpa.free(kept_bytes);
+    const kept_path: []const u8 = try join(arena, &.{ folder, kept_file });
+    try writeWhole(gpa, io, kept_path, kept_bytes);
+    say(io, "kept: {s}, {d} MB", .{ kept_path, kept_bytes.len / 1_000_000 });
     try holdAgainstDevice(gpa, io, pipe, &networks, table, kept_bytes);
-    return kept_bytes;
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -670,6 +692,7 @@ fn measure(
     var taught: Imaginer = try .init(gpa, kept_bytes, settings.measure.played);
     defer taught.deinit();
     const model: *const rbt.Model = &stage.imported.model;
+    const gait_bodies: robot_course.GaitBodies = try .find(model, stage.imported.names);
     var trials: ArrayList(WatchedCourse.Trial) = .empty;
     for (std.enums.values(robot_course.Stick)) |stick| {
         const stick_ms: f64 = wgpu.nowMs();
@@ -693,10 +716,15 @@ fn measure(
             .is_shoved = false,
             .characters = try WatchedCourse.charactersOf(arena, &recording, model.body_count, minutes.clips.len),
         });
-        say(io, "{s} played by motion matching in {d:.1} s, by the imaginer in {d:.1}", .{
+        var gait: Io.Writer.Allocating = .init(trial_arena.allocator());
+        const reading: robot_course.Reading =
+            try .ofMinutes(gpa, gait_bodies, &imagined, &minutes, imaginer.frames_apart);
+        try reading.writeGait(&gait.writer);
+        say(io, "{s} played by motion matching in {d:.1} s, by the imaginer in {d:.1}{s}", .{
             stick.text(),
             (matched_ms - stick_ms) / 1000,
             (imagined_ms - matched_ms) / 1000,
+            gait.written(),
         });
     }
     const watched: WatchedCourse = .{
@@ -708,6 +736,65 @@ fn measure(
     const path: []const u8 = try join(arena, &.{ folder, motions_file });
     try writeWhole(arena, io, path, json);
     say(io, "measured in {d:.0} s: {s}, {d} MB", .{ (wgpu.nowMs() - started_ms) / 1000, path, json.len / 1_000_000 });
+}
+
+/// HOW MOTION MATCHING ITSELF GOES with each of the settings listed in `zon`, behind every stick: its steps, how much
+/// of what is asked it does in the first second and after it, its toes, its dance, and how much of it no body could do.
+/// Nothing else is played: a few seconds on the processor for each of them.
+fn measureLeaders(
+    gpa: Allocator,
+    io: Io,
+    stage: *const Stage,
+    settings: Settings,
+    zon: []const u8,
+    threads: robot_course.Threads,
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    const leaders: []const z.matched_character.Settings =
+        std.zon.parse.fromSlice([]const z.matched_character.Settings, .{
+            .gpa = gpa,
+            .arena = arena,
+            .source = try arena.dupeSentinel(u8, zon, 0),
+            .diagnostics = &diagnostics,
+        }) catch |err| switch (err) {
+            error.ParseZon => {
+                say(io, "refused: {f}", .{diagnostics.fmt("--leaders")});
+                return;
+            },
+            error.OutOfMemory => return err,
+        };
+    const gait_bodies: robot_course.GaitBodies = try .find(&stage.imported.model, stage.imported.names);
+    for (leaders, 0..) |leader, number| {
+        for (std.enums.values(robot_course.Stick)) |stick| {
+            var minutes: robot_course.Minutes = try .init(gpa, &stage.motions, stick, .{
+                .characters = settings.measure.characters,
+                .character = leader,
+                .threads = threads.count,
+                .io = threads.io,
+            });
+            defer minutes.deinit();
+            const reading: robot_course.Reading =
+                try .ofMinutes(gpa, gait_bodies, &minutes, &minutes, imaginer.frames_apart);
+            const gait: robot_course.Gait = reading.gait;
+            say(io, "leader {d} {t}: step {d:.2} m, lift {d:.1} cm; {d:.0} % of the way asked in the first second, " ++
+                "{d:.0} % after; toes slide {d:.1} cm/s; still in {d:.0} % of the dance; no body could in " ++
+                "{d:.1} %, nine of ten push under {d:.0} cm outside", .{
+                number,
+                stick,
+                gait.step_lengths.median(),
+                100 * gait.step_lifts.median(),
+                100 * gait.at_first.share(),
+                100 * gait.going.share(),
+                100 * gait.slideSpeed(),
+                100 * gait.stillShare(),
+                100 * gait.impossibleShare(),
+                100 * gait.pushes_outside.ofShare(0.9),
+            });
+        }
+    }
 }
 
 /// WHAT A WINDOW OF MOTION WAS ASKED.
@@ -931,6 +1018,12 @@ pub fn main(init: std.process.Init) !u8 {
 
     const kept_path: []const u8 = try join(arena, &.{ folder, kept_file });
     const thread_count: u32 = arguments.@"--threads";
+    const threads: robot_course.Threads = .{ .count = thread_count, .io = io };
+    const is_for_the_leaders: bool = arguments.@"--leaders".len > 0;
+    if (is_for_the_leaders) {
+        try measureLeaders(gpa, io, &stage, settings, arguments.@"--leaders", threads);
+        return 0;
+    }
     if (!arguments.@"--measure") {
         try vulkan_host.startHeadlessWithScreen(64, 64);
         defer _ = vulkan_host.shutdown();
@@ -941,17 +1034,12 @@ pub fn main(init: std.process.Init) !u8 {
         var reader: imaginer.Reader = try .init(gpa, &stage.motions);
         defer reader.deinit();
         const motions: *const GenoMotions = &stage.motions;
-        const taught_bytes: []const u8 =
-            try teach(gpa, io, &pipe, motions, &reader, folder, settings, thread_count);
-        defer gpa.free(taught_bytes);
-        try writeWhole(gpa, io, kept_path, taught_bytes);
-        say(io, "kept: {s}, {d} MB", .{ kept_path, taught_bytes.len / 1_000_000 });
+        try teach(gpa, io, &pipe, motions, &reader, folder, settings, thread_count);
     }
     const kept_bytes: []const u8 = try readWhole(arena, io, kept_path, most_kept_bytes) orelse {
         say(io, "refused: no {s}", .{kept_path});
         return 1;
     };
-    const threads: robot_course.Threads = .{ .count = thread_count, .io = io };
     try measureWhatIsLeft(gpa, io, &stage, settings, kept_bytes, threads);
     try measure(gpa, io, &stage, settings, kept_bytes, folder, threads);
     return 0;

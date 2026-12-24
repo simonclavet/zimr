@@ -195,7 +195,7 @@ pub const State = struct {
 
 /// A body's index by name. The empty name never matches (it is the world's, and every anonymous body's). One
 /// search for every per-robot name a task carries (`contact_exempt`, `head_body`, `contact_feet`).
-fn bodyIndexByName(body_names: []const []const u8, wanted: []const u8) ?usize {
+pub fn bodyIndexByName(body_names: []const []const u8, wanted: []const u8) ?usize {
     for (body_names, 0..) |name, b| {
         if (name.len > 0 and eql(u8, name, wanted)) {
             return b;
@@ -6970,6 +6970,14 @@ pub const Fleet = struct {
             .blend = self.blends[env],
         };
         return clock;
+    }
+
+    /// HOW FAR CHARACTER `env`'s POSE WAS FROM ITS REFERENCE's as its last decision ended, both hips put together: the
+    /// root mean square over the bodies, in metres (`QualityStep.body_position_error`; `Options.measures_quality`).
+    /// None where its episode has just begun.
+    pub fn poseApart(self: *const Fleet, env: usize) f32 {
+        const has_just_begun: bool = self.steps[env] == 0;
+        return if (has_just_begun) 0 else @sqrt(self.quality[env].body_position_error);
     }
 
     /// THE CLIP CHARACTER `env`'s HOME PLAYS, or arrives at through a blend: the one it left for a way (`beginWay`),

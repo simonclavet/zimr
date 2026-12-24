@@ -7966,6 +7966,11 @@ pub fn build(b: *std.Build) void {
         .{ .source = b.path("src/notes/tutorials/zimrnum-tutorial.html"), .name = "zimrnum-tutorial.html" },
         // Robot motion capture: capture -> retarget -> servo -> balance -> learned tracking.
         .{ .source = b.path("src/notes/tutorials/robot-mocap-tutorial.html"), .name = "robot-mocap-tutorial.html" },
+        // A character you steer: the stick, a leader who shows the motion, and a policy that follows him in physics.
+        .{
+            .source = b.path("src/notes/tutorials/steered-character-tutorial.html"),
+            .name = "steered-character-tutorial.html",
+        },
         // Graphics backends: how one engine reaches WebGPU, Vulkan and Metal.
         .{ .source = b.path("src/notes/tutorials/backends-tutorial.html"), .name = "backends-tutorial.html" },
         // Native bootstrap: every step a Windows program takes from its first instruction to the app's update().
@@ -10466,6 +10471,7 @@ pub fn build(b: *std.Build) void {
     // keeps only that page's section numbers, the links to them and its contents.
     const doc_folds_pages = [_][]const u8{
         "src/notes/tutorials/robot-mocap-tutorial.html",
+        "src/notes/tutorials/steered-character-tutorial.html",
         "src/notes/tutorials/robots.html",
         "src/notes/tutorials/backends-tutorial.html",
         "src/notes/tutorials/gpu-compute-tutorial.html",
@@ -12141,6 +12147,7 @@ pub fn build(b: *std.Build) void {
             "src/robot_track_env.zig",
             "src/robot_ppo_track_tests.zig",
             "src/robot_mocap_tutorial.zig",
+            "src/steered_character_tutorial.zig",
             // SuperTrack alone (a supervised world model + a policy through it) on the cartpole.
         };
         const robot_tests_members: []const []const u8 = robotTestsMembers(b);

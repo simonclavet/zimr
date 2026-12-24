@@ -29,7 +29,7 @@ pushes (up to 4 m/s as they are borne, over four hours) and the fallen bodies ar
 | he rehearsed playing alone, from noise, and learned its middle | no rehearsal |
 | motion matching led everybody | the imaginer leads half |
 | a minute and a half of one dance | nine minutes of five |
-| who strayed half a metre went on beside a motion he had lost | his leader begins again from his body, as at play |
+| who strayed half a metre went on beside a motion he had lost | his leader begins again from his body, as at play (0.3 m off as a round ends; at play, half a metre) |
 
 ## The bars, set before the run
 
@@ -58,6 +58,21 @@ last night's network, 48 minutes further on this recipe's idea (`n42_follower`).
 | | motion matching | 22 | 30 | 30 |
 | shoved at 3 m/s while running: on his feet, or up again in 6 s, of 32 | both | not read | 29 and 32 | 31 |
 
+## What the judge's lines do not say (read through on Dec 23, 21:10)
+
+- `course.csv` has two pairs of rows `standing,answered` and `standing,imagined` in each judgement. The 12th and 13th
+  are the shove to the floor, at 6 m/s; the 17th and 18th are the long stand of the bars. Both `running` rows are
+  shoved, at 3 m/s. The console's lines say so, the file does not.
+- Should the queue start a run again after a fault, `course.csv` begins again with it. The console's lines are all kept:
+  `grep "led by"`.
+- On the course, "in the first second" and the median step are not what they say: a stick that turns a little at every
+  tenth of a second counts as newly asked, and the dance's small steps are counted with the walk's. Read the gentle and
+  the wild stick.
+- "His steps are short" is said of every dance: there, read "hardly moving".
+- "Moves as no body could" is measured on the feet's toes, and a simulated body, too, has 10 to 19 % of it. It compares
+  two of a kind, nothing more.
+- A median step of 2.00 m is 2 m or more.
+
 ## Read
 
 (After the night.) In this order:
@@ -72,3 +87,58 @@ last night's network, 48 minutes further on this recipe's idea (`n42_follower`).
 5. The page's player file: `geno_trainer_n18 --judge-saved --policy=<the best>.znet --player=<file>`, WITH THE NIGHT'S OWN
    TRAINER, which stays beside its queue: a pose command is a place in the joints' boxes, measured on the stream it was
    trained on.
+
+## Changed in the evening (Dec 23, 20:00), before the run
+
+The second recipe: `saves_himself_apart_metres = 0.12`, `answers_apart_metres = 0.18`; both judged `from_noise` besides.
+(The first had the two rules too until 21:10. From nothing a pose 12 cm off is the common case, and three chunks of
+four would have been made from noise in the run where he learns to follow: it is the afternoon's again, whose policy is
+known.)
+The judge plays by the same two rules (`robot_stream.Together`), and motion matching's stand is held since this
+afternoon. Behind both leaders the policy of n42 now falls about every five and seven minutes over all the sticks but
+the shoved stand: it meets most of the bars above already. Read the night beside those numbers, not only the bars.
+
+## Three imaginers beside him (Dec 23, 21:00)
+
+Simon, 20:46: "Maybe we need big chunks and enough variety and precision so that we get actual generation of clean
+walking with real big steps." The follower's chunk is the paper's, a tenth of a second; it is the imaginer who draws the
+steps. So three are taught tonight, one after the other, on what the follower leaves free of the card
+(`imaginers_eighteenth.bat`, `imaginers/`; robotgpu_plan.md 4.25 m). The first of today still leads him.
+
+Their trainer is the one repaired at 21:25, after its code was read through (`imaginer_trainer_n18.exe`):
+
+- one window in six begins exactly where he was answered, as each of his chunks does at play; it was one in twenty
+  (`answers_first_share`);
+- a half-risen body is answered as one on its way up, whatever the body before it was doing;
+- his file is written before the last check on the card.
+
+| | what it is to show | about |
+| --- | --- | --- |
+| `01_precise` | 16 frames in a code twice as fine, taught six times as long, five dances | 23:05 to 02:20 |
+| `02_long` | 32 frames, two steps drawn at once | 02:20 to 05:45 |
+| `03_small` | the first, half as wide, for the web page | 05:45 to 08:10 |
+
+THEIR BARS, set before: alone, beside motion matching on the same sticks (the last lines of each `console.txt`). In
+brackets, the one that leads tonight.
+
+| what | the bar |
+| --- | --- |
+| a step, gentle and wild stick | 0.95 of motion matching's (0.95 and 0.91) |
+| the way asked, once a second has passed | 0.95 of motion matching's (0.95 and 0.90) |
+| turned about, the way asked | 78 % (71; motion matching 82) |
+| toes sliding, gentle and wild stick | 1.2 times motion matching's (1.4 and 1.8) |
+| five dances: hardly moving | under 5 % (2 % on one dance; today's second, on five: 49 %) |
+
+In the morning, first the follower's judgements, a column each (from `zig-out/windows/ninth`):
+
+    python -I n19_morning_night/night_table.py night18_imagined/02_steered/course.csv
+
+then the imaginers', side by side (`play_table.py` there, over `night18_imaginers/*/console.txt`); then tonight's
+follower behind each of them,
+judged on the processor. `n19_morning_night/<imaginer>/run.zon` is `02_steered.zon` with that imaginer in the place of
+`../imaginer.znet`; from `zig-out/windows/ninth`:
+
+    geno_trainer_n18.exe --run=n19_morning_night/01_precise --judge-course --course-ways=answered,imagined
+        --policy=night18_imagined/02_steered/chunk_policy.znet --course-motions=01_precise.json
+
+Tried at 22:01 on the trial's files: each of the three leads, a judgement of four characters in 3 to 6 seconds.

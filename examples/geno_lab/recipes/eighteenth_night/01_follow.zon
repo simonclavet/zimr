@@ -2,6 +2,12 @@
 // about fifty minutes. It is the night's recipe, `02_steered.zon`, which says what is new in it - but half a metre off
 // his motion he is put back on it (`deviation_end`): one who can hardly walk learns little from the second before he
 // falls. The second run begins on the policy this one leaves.
+//
+// AND WITHOUT THE EVENING'S TWO RULES, `saves_himself_apart_metres` and `answers_apart_metres` (Dec 23, 21:10). From
+// nothing, a pose 12 cm off is where he nearly always is: 578 chunks of 746 in the dry run. Three of four would have
+// been made from noise, in the run where he is to learn to follow what he is handed. So this run is the afternoon's,
+// whose policy is known (`n43_from_nothing/01_follow`), but for pushes that grow over four hours; the rules begin in
+// the second.
 .{
     .task = .{
         .motion = .one_minute,
@@ -10,7 +16,7 @@
             .imaginer = "../imaginer.znet",
             // Half the characters led by the imaginer, half by motion matching: he is judged behind both.
             .imagined_share = 0.5,
-            .course_ways = "answered,imagined",
+            .course_ways = "answered,imagined,from_noise",
             // Whoever follows and has strayed gets his leader back before the next round, as at play.
             .answers_followers = true,
             .player = .{ .dance_share = 0.08, .long_stand_share = 0.3 },
