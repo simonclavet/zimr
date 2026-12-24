@@ -1187,6 +1187,32 @@ test "rt_kernels: a hit on glass costs a path none of its bounces, and no other 
     }
 }
 
+test "rt_kernels: a polished ball that keeps none of the light is as bright as the light around it, to its rim" {
+    const gpa: Allocator = testing_allocator;
+    var ball: ArrayList(bvh.Triangle) = .empty;
+    defer ball.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &ball, vec(0.0, 0.0, 0.0), 0.75, 24, 14, 0);
+    var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, ball.items, .{});
+    defer tree.deinit(gpa);
+    tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    // The chrome of the Cornell box, but white: its smooth normals lean up to ten degrees away from its triangles.
+    const polished: Material = .{ .albedo = vec(1.0, 1.0, 1.0), .kind = material_metal, .roughness = 0.03 };
+    const packed_paint: [material_vec4s]Vec = polished.pack();
+    @memcpy(g.B.materials[0..material_vec4s], &packed_paint);
+    var view: Params = furnaceView(vec(0.0, 0.0, 2.2), vec(0.0, 0.0, 0.0), tree.nodes.len);
+    view.max_bounces = 2;
+    runWavefrontTileCpu(.qbvh8, view, false);
+
+    // One sample of a pixel's 16 that brings nothing back would leave it at 0.94.
+    var darkest: f32 = 1.0;
+    for (g.B.accum[0 .. view.width * view.height]) |samples| {
+        darkest = @min(darkest, samples[1] / samples[3]);
+    }
+    errdefer std.log.err("the darkest pixel has a light of {d}", .{darkest});
+    try expect(darkest > 0.98);
+}
+
 test "rt_kernels: wavefront path tracer BVH2 == QBVH8 parity on Cornell Showcase (GI, metal, glass)" {
     const gpa: Allocator = testing_allocator;
     const tris: []bvh.Triangle = try bvh.buildCornellShowcaseMesh(gpa);

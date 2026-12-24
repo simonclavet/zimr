@@ -2513,9 +2513,15 @@ pub fn wfShadeBounce(id: u32) void {
             }
 
             const h_sample: Vec = sampleGgxVndfWorld(wo, hit_n.shade_n, alpha, &rng);
-            const wi: Vec = normalize3(reflect3(ray_dir, h_sample));
+            var wi: Vec = normalize3(reflect3(ray_dir, h_sample));
             const n_dot_l: f32 = dot3(wi, hit_n.shade_n);
-            if (dot3(wi, hit_n.geom_ff) > 0.0 and n_dot_l > 1.0e-4) {
+            if (n_dot_l > 1.0e-4) {
+                // The smooth normal leans away from its flat triangle, so what is reflected at a ball's rim may lie
+                // under the triangle. It is lifted above it, as a perfect mirror's is, or the rim has black dots.
+                const facet_dot: f32 = dot3(wi, hit_n.geom_ff);
+                if (facet_dot < 0.01) {
+                    wi = normalize3(wi + hit_n.geom_ff * splat(0.01 - facet_dot));
+                }
                 const n_dot_h: f32 = @max(dot3(hit_n.shade_n, h_sample), 1.0e-4);
                 const v_dot_h: f32 = @max(dot3(wo, h_sample), 1.0e-4);
                 const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
