@@ -1228,7 +1228,7 @@ test "rt_kernels: wavefront path tracer BVH2 == QBVH8 parity on Cornell Showcase
         .{ .albedo = vec(0.14, 0.62, 0.18) }, // 2: green wall
         .{ .kind = material_emissive, .emission = vec(14.0, 12.6, 10.4) }, // 3: area light
         .{ .albedo = vec(0.82, 0.80, 0.76) }, // 4: tall matte block
-        .{ .albedo = vec(0.76, 0.78, 0.82) }, // 5: short matte block
+        .{ .albedo = vec(0.76, 0.78, 0.82), .kind = material_metal, .roughness = 0.4 }, // 5: short block
         .{ .albedo = vec(0.98, 0.99, 1.00), .kind = material_dielectric, .ior = 1.5, .roughness = 0.0 },
         .{ .albedo = vec(0.92, 0.94, 0.96), .kind = material_metal, .roughness = 0.03 },
     };
@@ -1318,6 +1318,24 @@ test "rt_kernels: wavefront path tracer BVH2 == QBVH8 parity on Cornell Showcase
         try expectEqual(@as(f32, 4.0), g.B.accum[i][3]);
         try expectEqual(bvh2_pixels[i], g.B.display[i]);
     }
+
+    // The lamp's material may have any number: with the red wall's in its place, the picture is still the same.
+    const other_number: u32 = showcase_mats.len;
+    const lamp: [material_vec4s]Vec = showcase_mats[3].pack();
+    const wall: [material_vec4s]Vec = showcase_mats[1].pack();
+    @memcpy(g.B.materials[other_number * material_vec4s ..][0..material_vec4s], &lamp);
+    @memcpy(g.B.materials[3 * material_vec4s ..][0..material_vec4s], &wall);
+    for (qbvh_tree.prims) |*triangle| {
+        if (triangle.material_id == 3) {
+            triangle.material_id = other_number;
+        }
+    }
+    qbvh_tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    p8_pass1.lamp_material = other_number;
+    p8_pass2.lamp_material = other_number;
+    runWavefrontTileCpu(.qbvh8, p8_pass1, false);
+    runWavefrontTileCpu(.qbvh8, p8_pass2, true);
+    try expectEqualSlices(u32, &bvh2_pixels, g.B.display[0..total_pixels]);
 }
 
 test "rt_kernels: computeBoundsAtomic matches CPU Bounds3 bit-for-bit via atomicMin/atomicMax" {

@@ -542,7 +542,8 @@ pub const Params = extern struct {
     /// How many passes follow the first `max_bounces` ones, for paths that met glass: a hit on glass does not count as
     /// a bounce, so what lies behind it is lit as well as what lies before it. Every other path ends as it did.
     glass_passes: u32 = 0,
-    _pad_atlas_1: u32 = 0,
+    /// The number of the material the ceiling lamp is made of (`light_indoor_point`): the light it gives.
+    lamp_material: u32 = 3,
 
     /// Tells the kernels where the parts of the buffers begin.
     pub fn setLayout(self: *Params, layout: GpuArenaLayout) void {
@@ -2929,7 +2930,7 @@ pub fn buildQbvh8(
         try collapseMortonToQbvh8Node(gpa, m_nodes, m_items, tris, 0, 0, &amp;raw_nodes, &amp;out_prims);
 
         const laid_out_nodes: []Qbvh8Node = try layoutLargeNodesQbvh8(gpa, raw_nodes.items, hot_budget);
-        raw_nodes.deinit(gpa);
+        raw_nodes.clearAndFree(gpa); // not `deinit`: the `errdefer` above may still come, and must find an empty list
         errdefer gpa.free(laid_out_nodes);
         const prims_slice: []Triangle = try out_prims.toOwnedSlice(gpa);
         const root_geom: Bounds3 = m_nodes[0].bounds;
@@ -2973,7 +2974,7 @@ pub fn buildQbvh8(
     try builder.buildNode(0, refs, root_geom, root_cent, 0, extra_budget);
 
     const laid_out_nodes: []Qbvh8Node = try layoutLargeNodesQbvh8(gpa, builder.nodes.items, hot_budget);
-    builder.nodes.deinit(gpa);
+    builder.nodes.clearAndFree(gpa); // not `deinit`: the `errdefer` above may still come, and must find an empty list
     errdefer gpa.free(laid_out_nodes);
 
     const prims_slice: []Triangle = try builder.ordered_prims.toOwnedSlice(gpa);
@@ -5892,7 +5893,7 @@ pub fn wfShadeBounce(id: u32) void {
                             const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
                             const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
                             const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
-                            const lamp_mat: Material = loadMaterial(3);
+                            const lamp_mat: Material = loadMaterial(P.lamp_material);
                             nee_contrib = throughput * brdf_cos * lamp_mat.emission * splat(mis_w / pdf_nee);
                             shadow_ray_dir = l_dir;
                             shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
@@ -6048,7 +6049,7 @@ pub fn wfShadeBounce(id: u32) void {
                     const pdf_bsdf: f32 = n_dot_l * inv_pi;
                     const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                     const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
-                    const lamp_mat: Material = loadMaterial(3);
+                    const lamp_mat: Material = loadMaterial(P.lamp_material);
                     nee_contrib = throughput * diff_albedo * lamp_mat.emission *
                         splat(inv_pi * area * geom_term * mis_w);
                     shadow_ray_dir = l_dir;
@@ -9869,11 +9870,14 @@ pub fn keepHistory(
 <tr><td><code>bvtree</code></td><td>—</td></tr>
 <tr><td><code>rk</code></td><td>—</td></tr>
 <tr><td><code>view</code></td><td>Where a picture lies on the window, its rays and its tiles.</td></tr>
+<tr><td><code>rt_world</code></td><td>A game's world: its meshes, materials and entities, and what a ray meets among them.</td></tr>
 <tr><td><code>Pipe</code></td><td>Compute pipe driving <code>src/gpu/rt_kernels.zig</code> on GPU (WebGPU or Vulkan) or CPU twin.</td></tr>
 <tr><td><code>Material</code></td><td>Plain material descriptor matching <code>rk.Material</code> (7 <code>Vec</code>s in GPU <code>materials</code> buffer).</td></tr>
+<tr><td><code>RtWorld</code></td><td>—</td></tr>
 <tr><td><code>kernel_specs</code></td><td>Comptime-built shader table (<code>@embedFile(name ++ "_wgsl")</code>) for every active entry of <code>rt_kernels</code>: 15 portable Wavefront + SVGF denoiser + utility WGSL entries on WebGPU, plus native-only <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> SPIR-V on desktop.</td></tr>
 <tr><td><code>initPipe</code></td><td>THE PATH TRACER'S PIPE ON A GPU, its buffers as long as <code>budget</code> asks (<code>Compute.initGpuSized</code>), its kernels compiled when they are first needed (<code>prepareWavefrontKernels</code>).</td></tr>
 <tr><td><code>resizePipe</code></td><td>GIVES THE PIPE THE BUFFERS <code>budget</code> ASKS FOR; nothing compiles again.</td></tr>
+<tr><td><code>sendWorld</code></td><td>GIVES THE PIPE WHAT IT LACKS OF A GAME WORLD, for a picture of at most <code>pixels</code> pixels: only what has changed, or everything when the world has outgrown a buffer.</td></tr>
 <tr><td><code>usesNativePushRefit</code></td><td>True on desktop Vulkan builds where <code>dispatchGpuBvh2Refit</code> / <code>dispatchGpuQbvh8Refit</code> stream all bottom-up tree levels inside ONE <code>Pipe.beginBatch()</code> ..</td></tr>
 <tr><td><code>RenderEnvelope</code></td><td>Three target rendering workflows sharing the exact same Wavefront compute pipeline: - <code>.realtime</code>: interactive 60 fps progressive path tracing (auto-tiled Wavefront dispatch) - <code>.offline_video</code>: ~1 s/frame TDR-safe tile-chunked render (32 spp, 6 bounces) - <code>.hero_still</code>: high-spp TDR-safe tile-chunked still (256 spp, 8 bounces + auto PNG)</td></tr>
 <tr><td><code>Telemetry</code></td><td>Decoded frame telemetry from <code>Buffers.stats</code> (all 16 atomic <code>u32</code> words), including <code>k.atomicMax</code> worst-case single-ray traversal peaks and <code>k.atomicMin</code>/<code>Max</code> scene bounds from <code>computeBoundsAtomic</code>.</td></tr>

@@ -525,7 +525,8 @@ pub const Params = extern struct {
     /// How many passes follow the first `max_bounces` ones, for paths that met glass: a hit on glass does not count as
     /// a bounce, so what lies behind it is lit as well as what lies before it. Every other path ends as it did.
     glass_passes: u32 = 0,
-    _pad_atlas_1: u32 = 0,
+    /// The number of the material the ceiling lamp is made of (`light_indoor_point`): the light it gives.
+    lamp_material: u32 = 3,
 
     /// Tells the kernels where the parts of the buffers begin.
     pub fn setLayout(self: *Params, layout: GpuArenaLayout) void {
@@ -2467,7 +2468,7 @@ pub fn wfShadeBounce(id: u32) void {
                             const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
                             const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
                             const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
-                            const lamp_mat: Material = loadMaterial(3);
+                            const lamp_mat: Material = loadMaterial(P.lamp_material);
                             nee_contrib = throughput * brdf_cos * lamp_mat.emission * splat(mis_w / pdf_nee);
                             shadow_ray_dir = l_dir;
                             shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
@@ -2623,7 +2624,7 @@ pub fn wfShadeBounce(id: u32) void {
                     const pdf_bsdf: f32 = n_dot_l * inv_pi;
                     const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                     const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
-                    const lamp_mat: Material = loadMaterial(3);
+                    const lamp_mat: Material = loadMaterial(P.lamp_material);
                     nee_contrib = throughput * diff_albedo * lamp_mat.emission *
                         splat(inv_pi * area * geom_term * mis_w);
                     shadow_ray_dir = l_dir;
