@@ -1227,10 +1227,38 @@ fn measureWhatHeKnows(
     }
 }
 
+/// How fast he goes over the frames that are played of `chunk`, normalised, in m/s: the mean length of the velocities
+/// of `kind`, three numbers each - his own over the floor, or his two toes' in the world.
+fn goingSpeed(
+    taught: *const Imaginer,
+    chunk: []const f32,
+    kind: character_flow.PoseKind,
+) f32 {
+    const statistics: character_flow.PoseStatistics = taught.kept.statistics;
+    const width: usize = statistics.layout.width();
+    const velocities: character_flow.PoseRange = statistics.layout.rangeOf(kind);
+    const velocity_count: usize = velocities.count / 3;
+    const played_frames: usize = taught.settings.played_frames;
+    var gone: f32 = 0;
+    for (0..played_frames) |frame| {
+        for (0..velocity_count) |velocity| {
+            var squares: f32 = 0;
+            for (0..3) |axis| {
+                const at: usize = velocities.first + 3 * velocity + axis;
+                const number: f32 = statistics.scales[at] * chunk[frame * width + at] + statistics.offsets[at];
+                squares += number * number;
+            }
+            gone += @sqrt(squares);
+        }
+    }
+    return gone / _f32(@max(played_frames * velocity_count, 1));
+}
+
 /// WHAT IS LEFT OF A MOTION, chunk by chunk, each from motion matching's own frame: how fast his joints turn in what
-/// motion matching did there, in the same chunk read back from its code, and in the one the flow draws. A motion that
-/// dies in the second is lost by the code; one that dies in the third alone is lost by the flow, which then draws the
-/// mean of what he might do. Neither says how he does chunk after chunk: `motions.json` does.
+/// motion matching did there, in the same chunk read back from its code, and in the one the flow draws; and how fast he
+/// and his toes go. A motion that dies in the second is lost by the code; one that dies in the third alone is lost by
+/// the flow, which then draws the mean of what he might do. Neither says how he does chunk after chunk: `motions.json`
+/// does.
 fn measureWhatIsLeft(
     gpa: Allocator,
     io: Io,
@@ -1301,10 +1329,12 @@ fn measureWhatIsLeft(
         // [motion matching's, read back, drawn], each window's; and over four frames.
         var speeds: [3]ArrayList(f32) = @splat(.empty);
         var slow_speeds: [3]ArrayList(f32) = @splat(.empty);
+        var ways: [3]ArrayList(f32) = @splat(.empty);
+        var toes: [3]ArrayList(f32) = @splat(.empty);
         for (0..batches) |_| {
             drawn.draw(&table, taught.kept.statistics, pairs.items, random);
             encoder.encode(drawn.windows, encoder_room, codes);
-            for (&speeds, &slow_speeds, 0..) |*of_all, *slow_of_all, whose| {
+            for (&speeds, &slow_speeds, &ways, &toes, 0..) |*of_all, *slow_of_all, *way_of_all, *toes_of_all, whose| {
                 const chunk_width: usize = if (whose == 0) window_width else taught.chunkNumbers();
                 const chunks: []const f32 = switch (whose) {
                     0 => drawn.windows,
@@ -1318,6 +1348,8 @@ fn measureWhatIsLeft(
                     const chunk: []const f32 = chunks[row * chunk_width ..][first_number..chunk_width];
                     try of_all.append(arena, turningSpeed(&taught, start, chunk, 1));
                     try slow_of_all.append(arena, turningSpeed(&taught, start, chunk, 4));
+                    try way_of_all.append(arena, goingSpeed(&taught, chunk, .root_velocity));
+                    try toes_of_all.append(arena, goingSpeed(&taught, chunk, .toe_velocities));
                 }
             }
         }
@@ -1326,13 +1358,18 @@ fn measureWhatIsLeft(
             100 * _f32(pairs.items.len) / _f32(windows.eligible.len),
         });
         const whose_names = [3][]const u8{ "motion matching's", "read back from their codes", "as the flow draws" };
-        for (whose_names, &speeds, &slow_speeds) |name, of_all, slow_of_all| {
-            say(io, "    {s}: {d:.2} (a tenth under {d:.2}, a tenth over {d:.2}); over four frames {d:.2}", .{
+        for (whose_names, &speeds, &slow_speeds, &ways, &toes) |name, of_all, slow_of_all, way_of_all, toes_of_all| {
+            say(io, "    {s}: {d:.2} (a tenth under {d:.2}, a tenth over {d:.2}); over four frames {d:.2}; " ++
+                "he goes {d:.2} m/s (a tenth over {d:.2}), his toes {d:.2} ({d:.2})", .{
                 name,
                 mean(of_all.items),
                 ofShare(of_all.items, 0.1),
                 ofShare(of_all.items, 0.9),
                 mean(slow_of_all.items),
+                mean(way_of_all.items),
+                ofShare(way_of_all.items, 0.9),
+                mean(toes_of_all.items),
+                ofShare(toes_of_all.items, 0.9),
             });
         }
     }
