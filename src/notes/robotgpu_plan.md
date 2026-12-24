@@ -1561,7 +1561,7 @@ THE WHOLE
   g  SIMON'S TO DECIDE: whether there is a night on Dec 24, and its hours; whether 01_leaning is worth its 50 minutes (I
      would); whether he wants today's best follower in the lab as it is, or the means of saved ones tried too (A6).
 
-4.28 CHRISTMAS EVE's NIGHT: THE MOTION WRITTEN BY HAND (Dec 24, 08:45; a plan, nothing of it built). Simon, 08:43: "I
+4.28 CHRISTMAS EVE's NIGHT: THE MOTION WRITTEN BY HAND (Dec 24, 08:45; built by 15:30, see k and l). Simon, 08:43: "I
   like your ideas. I would also like to try without any autoencoder in the next night. I want to also try different
   clever ways to encode animations. That would actively pump back energy in the motion: say, average world or local
   speed of the bones as an output of the network, so we can simply scale up the energy. The flow would then not be
@@ -1667,7 +1667,8 @@ THE WHOLE
         and drawn from there. At worst a real dance                                     at play, later
      9  eight chunks drawn, the one played whose energy is nearest to what was said      only if 1 fails
      10 the leader exaggerated by as much as the follower loses                         once he dances
-  g  THE NIGHT, 22:30 to 9:00. The follower goes from nothing as 4.27 b has it. Beside him, on the second seat, five
+  g  THE NIGHT, 22:30 to 9:00, AS IT WAS PLANNED IN THE MORNING; as it will run: l.
+     The follower goes from nothing as 4.27 b has it. Beside him, on the second seat, five
      imaginers without an autoencoder, each from nothing and each unlike the first in one choice:
      01_by_hand     22:30   100 min    b to e as they stand
      02_long        00:10   100 min    01, chunks of 32 frames (1.07 s), twice the cosines, 15 frames played: a whole
@@ -1721,6 +1722,126 @@ THE WHOLE
      arm brought to more speed may go through the body: at most 1.6 times, and the joints' ranges hold. The energies
      may be said wrong: they are measured beside what was then played. And the physics may not follow a livelier
      dance: he is judged behind it before he is led by it.
+  k  WHAT WAS BUILT, AND WHAT IT SHOWED (Dec 24, by 15:30; on main).
+     THE CODE is b's table as it stands: 736 cosines and 14 sizes (`src/motion_code.zig`). Takes written in it and read
+     back, the feet and the hands reached by the limbs: a walk 1.5 mm off, a run 4.0, a dance 5.6 at 0.99 of its speed,
+     a fall and its way up 2.2. A foot that stands slides 3.7 cm in a stay; motion matching's 3.2, 01_precise's 11.4.
+     THE FIRST LESSON OF A QUARTER OF AN HOUR (12:45), against 01_precise's three hours and motion matching: the dance
+     0.95 m/s (0.33; 1.02), hardly moving 0 % of it (24; 0); the gentle step 1.30 m (1.20; 1.34), his way 95 % (86; 95).
+     His toes slid as before, 61 cm/s (59; 31). So what kept him from dancing was the learned code and the pushes; a
+     network that names the clean motion and says its size does not go to the average.
+     THE FLOOR (8e3fc7b1). The code says how a toe goes over the floor, not how high the floor is: he sank or floated by
+     centimetres, and the leg that stood was too long or too short. Each toe's standing height is measured from the
+     takes; a toe that is said to be down comes to it, none goes under it. His toes: 45 cm/s for 61. Moments that no
+     body could do, in a dance: 20 % for 26 (matching 9).
+     THE SEAM (2990e0d8). A chunk began in his pose, not at his speed: his hands changed speed by 21 m/s2 there, by 13
+     in any other frame, three times a second. The difference is taken up over a few frames, as by a spring: 16.
+     THE CARD ROUNDS A LAYER'S PRODUCTS TO 8 BITS (bfloat16): the codes written by one were 7 mm off. They have a kernel
+     of their own now, summing in 32 bits (`code_cosines`).
+     MORE TIME DID NOT MAKE HIM BETTER. The whole lesson, 100 minutes and 104,512 updates, seven times the quarter
+     hour's: he walks the same, and dances more on one spot: his hips 0.33 m/s for 0.48 (matching 0.54), his feet going
+     30 cm or more 0.58 times a second for 1.20 (1.44). Yet he knows more (`measureWhatHeKnows`): of what motion
+     matching does next in a dance he leaves 43 % unexplained at his first look, for 55; and as little of players he
+     never met as of his lesson's, so nothing is learned by heart. And from motion matching's own frames every chunk he
+     draws is whole: he goes 0.72 m/s for 0.72, his toes 0.98 for 1.01. IT IS LOST CHUNK AFTER CHUNK, in the places that
+     he comes to by himself, where nobody showed him what to do.
+     ANSWERED WHERE HE COMES TO (`own_answers`): a lesson of ten minutes, three windows in ten from 12,288 answers that
+     motion matching gave him there. He obeys sooner: in turns 14 % of his way in the first second for 1 (matching 7),
+     on the course 35 for 23 (30), wild 42 for 39 (45). His hips in the dance 0.40; his toes worse, 50 cm/s for 42.
+     HIS BODY BEHIND HIM, in physics, judged on the processor: n42, who never saw him. The dance 0.92 as lively as
+     motion matching and hardly moving in 1 % of it (behind 01_precise 0.42 and 33 %); the gentle way 73 and 95 % (66
+     and 86). In 162 minutes 42 falls behind the quarter hour's, 51 behind the whole lesson's, 33 behind 01_precise.
+     TOLD TO BE LIVELY HE TRAVELS AGAIN, without a new lesson: the long lesson's file, its dances asked for at 0.95 of
+     how lively motion matching's are (0 the calmest, 1 the liveliest) instead of anywhere between: his hips 0.50 m/s
+     for 0.33, his feet going 30 cm or more 1.13 times a second for 0.58; by the measure of 4.29 c 0.15 for 0.18.
+     AND FEET THAT GO A LITTLE FARTHER DRAG LESS. Everything he does made a fifth larger than he says (`strength` 1.2):
+     his toes slide 32 cm/s for 42 on the gentle stick (the bar: 37), 34 for 64 in a run. A step as long as he said, but
+     a little beside its way, does not get as far; the foot comes down short and is dragged after the body. His hands
+     want none of it (the dance 1.31 m/s for matching's 1.02), so his toes have a number of their own now (`of_toes`).
+     TRIED AT PLAY AND LEFT OUT. His body moved so that the standing leg reaches its foot: toes 40 cm/s for 45, but 35 %
+     of a dance's moments no body could do, for 20. Eight looks for four: nothing. Two looks a step, the second from
+     halfway: his way 81 % for 79 in the first second, the rest the same. Pushed away from what he does when nothing is
+     asked (1.4): his way better by 3 to 5 points, his toes worse by 5 cm/s. One noise for all his chunks: 4.29 f.
+     FOR LATER: a code that goes on from his own speed by its form (that speed, and waves that begin at none); how high
+     each toe is, said outright; the body's middle held over the foot that stands.
+  l  THE NIGHT AS IT WILL RUN takes the place of g and of 4.27 b; its recipes, its rule and its bars are in
+     examples/geno_lab/recipes/nineteenth_night/. What changed, and why:
+     THE FOLLOWER GOES DEC 23's WAY FIELD FOR FIELD, and what is new comes last. The noon's second run, which was to say
+     whether last night's own draws had made him worse, never ran: so nobody knows, and the only way that ever gave 0.15
+     is gone whole: 02_broad until 06:40, then its two steps of 720 rounds, each judged. After them 05_both_leaders: the
+     new imaginer leads half of them, and he practises saving himself as he plays it. If that makes him worse, the
+     policy before it is the night's.
+     THE RATE DOES NOT FALL: the noon's first run was at 0.40 after ten minutes, its bar 0.22.
+     THE IMAGINERS beside him, each from nothing and 100 minutes. The first is the afternoon's with one thing more, the
+     one that k points at: HE IS CORRECTED WHERE HE COMES TO, BY HIMSELF AS HE THEN IS. After a quarter of an hour and
+     every twenty minutes after it he plays; motion matching says from where he then stands what it would do; and those
+     answers take the place of the last ones in his lesson. Then 02_long, chunks of a second; 03_from_bodies, a quarter
+     of the lesson from bodies as physics left them; 04_small, for the page; 05_sharper. A lesson of twice the time is
+     out: the afternoon has answered it. 04_one_size of g is out: it was not proven by day.
+     WHO LEADS THE LAST PIECE is chosen by a script at 07:30, by 4.29 c's measure: the night's first or the afternoon's.
+
+4.29 HIS OWN MOTION, CLEANED: FMP (Dec 24, 15:50). Simon, 15:17, of https://arxiv.org/html/2611.38630v1: "study deeply
+  this paper. How hard would it be to use some of these ideas. Is there a way to combine this with what we are doing? If
+  you think it could make sense, Add to the plan the ideas that could work." Cheng, Zargarbashi, Huang, Yoon and Coros
+  (ETH Zurich), "FMP: Flow-Matching Motion Prior for Humanoid Control", November 28.
+  a  WHAT IT IS. A small flow (0.7 million weights) learns windows of 0.2 s of human motion, told the task: in tennis,
+     where the ball is to be hit and in how long. It is frozen. Then a robot learns by trial and reward, in physics. At
+     every decision the last 0.2 s of what it DID are mixed with noise, to between 0.4 and 0.8 of the way to clean, and
+     the flow cleans them again in four looks, told the task. What comes out is the natural motion nearest to what the
+     robot does that also fits the task; the reward is how near the robot was to it. No clip is chosen, and none has to
+     be in step with it. Little noise keeps what it does, much noise follows the task.
+     Tennis, where the task's own reward speaks for a tenth of a second around the hit: 0.81 of the balls met; without
+     the flow 0.08; with a flow that is not told the task 0.07. The robot plays it, untrained on itself.
+     THEIR OWN LIMITS: how much noise is found by hand, task by task. And who is asked for what he does already may
+     learn one way only: some of their players answer everything with a forehand. In plain walking it is as good as the
+     score-matching prior before it (5.4 and 5.8), no better; what it has more is that it says, frame by frame, what
+     it wants.
+  b  HOW NEAR WE ARE. Three of its four parts stand here under other names:
+        their frozen flow, told the task     our imaginer: a flow over chunks of half a second, told the stick
+        noise on a motion, and cleaned       "he saves himself" (Dec 23): far from his leader, he draws his chunk from
+                                             his leader's with noise on it, in five looks
+        a reference made of what he does     the leader who begins again from his body
+     NOT HERE: his own last moments cleaned, as what he is asked; a lesson without any leader; and a measure of how
+     natural he moves. They learn by trial, 4,096 robots at once; ours walks the error back through the physics, and
+     that wants just what theirs gives, a motion to be near to: it can stand where the leader's frame stands.
+  c  TONIGHT: THE MEASURE. Their count of how natural a motion is (the Frechet distance): windows of a third of a second
+     of him, and of motion matching behind the same stick, are two clouds; how far their middles and their spreads lie
+     apart, over how much motion matching's own varies. 0 is the same motion, 1 a statue in his mean pose. (They divide
+     by what two halves of the takes are apart: that fails where all characters do the same, as in a straight run.) It
+     sees both of our old faults, the average (too small a cloud) and the tremble. The generators we have:
+                                      01_precise    quarter hour    whole lesson    own answers, 10 minutes
+        the dance                        0.65           0.15            0.18            0.24
+        gentle, wild and turns, mean     0.022          0.046           0.032           0.033
+     So the new ones dance four times nearer to him, and 01_precise, with its learned code, still walks nearer. A third
+     of what lies between is the middle, a mean pose that is a little off: to be found. And the whole lesson did teach
+     him to walk nearer than the quarter hour, which no count of mine had shown.
+     A minute on the processor, and nobody has to look: so a script can choose at night which imaginer leads.
+     HOW HARD: done, as a script. Into the judge itself: a morning's work, later.
+  d  THE NEXT ONE TO BUILD, for the follower: FAR FROM HIS LEADER HE IS ASKED FOR HIS OWN MOTION, CLEANED. Shoved, he
+     strays; today his leader begins again on his body, and he is asked to do as that leader does from there, frame by
+     frame. A step to the left that would have saved him costs him the same as a fall to the right. Instead: where his
+     body was more than 12 cm from his leader in a chunk, what it did is written as a code (`MotionCode.write`), mixed
+     with noise to half the way, and cleaned by the imaginer in two looks, told what the stick asks; that is what the
+     chunk is held against. The imaginer needs nothing new: he knows chunks that begin at a given frame, told the wish.
+     WHAT IT MAY GIVE: Simon's wish of Dec 19, to stumble as people do and to stay up when pushed a little.
+     HOW HARD: what a chunk is held against is known only after the chunk was played, and today it is there before. The
+     learner has to hold its terms back until then; the walk back through the physics stays as it is. Half a day with
+     its tests, then two runs of an hour, with and without, from one policy. Not tonight: nothing goes into the
+     follower's lesson that was not proven by day.
+     THE BARS: shoved while he runs and while he stands: at least 2 more of 32 that never fall, or 0.8 times the falls
+     over all; the ways and the steps as before; the dance not under 0.9 of what it was.
+     WHAT MAY GO WRONG is their own warning. So only where he is far from his leader, and never less noise than half.
+  e  LATER, for a game: A TASK WITHOUT A CLIP. A wish that a number can say - the hand at the branch, the branch at the
+     fire's place - beside "move as the flow finds natural". Their robot carries a box 0.83 of the times, told where the
+     box is; 0.55 not told. It wants takes in which somebody bends down, lifts and carries: LAFAN1 has none that show
+     what is carried. Which takes, is Simon's to say, when the time comes.
+  f  TRIED THIS AFTERNOON AND LEFT OUT: ONE NOISE FOR ALL HIS CHUNKS. They keep one noise for a whole episode; our
+     imaginer throws his dice anew with every chunk, and I thought that this kept his dance on one spot, one throw to
+     the left and the next to the right. Kept by 0.7, by 0.9 and whole, on the long lesson's file: his hips 0.33, 0.31
+     and 0.34 m/s for 0.33, his steps the same. The dice are not what decides.
+  g  NOT TAKEN. Their network (ours knows more of the wish and the frame before); learning by trial; and, kept for when
+     the page is the question, the next chunk drawn from what is left of the last: it would halve the looks on a phone,
+     and hold him to a plan where the stick changes.
 
 ## 5. The day
 
@@ -2156,3 +2277,11 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   ended by 09:28 (4.26 c); the beat struck out; the day hour by hour in 4.28 i; the building begun.
   A SLIP OF MINE: to keep the queue from going on I took the recipe of its next run away; it began that run all the
   same, as a default training, for two minutes. A queue is ended first, then its run.
+- Dec 24, 09:28 to 15:45: "AGREE ON ALL. PROCEED. YOU CAN ALSO MERGE WORK FROM OTHERS AND PUBLISH LATER TODAY" (Simon,
+  12:25). The motion written by hand built and taught: 15 minutes at 12:45, the whole lesson 13:08 to 14:49, ten minutes
+  with his own answers at 15:06 (4.28 k). He dances, in physics too. More time did not make him better, and why is
+  measured: every chunk from motion matching's own frames is whole, and what is lost is lost in the places he comes to
+  by himself. zimr_bob merged up to 96ea6e7e and zimr_charlie up to c44ef88d; the site built from b829677c. At 15:17
+  Simon sent the paper of 4.29: its measure is taken for tonight, its reference for the follower after the night.
+  TWO IDEAS OF MINE WERE WRONG, each found so in a few minutes: that he had learned his hours by heart, and that his
+  dice kept his dance on one spot.
