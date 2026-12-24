@@ -3253,3 +3253,19 @@ and robot_imaginer on top): the code it follows, ControlOperators, has no licens
 for sale on it for now. The motion matching is not concerned.
 WHEN YOU PORT SOMETHING NEW: add its line under "Also in zimr" in the same commit. No license there means no permission.
 NOW: nothing of mine runs, and I hold no file.
+## 2026-12-24 15:23 bob3 raytracer - the tutorial's friendly tour is written; new rules for phones in the stylesheet
+WRITTEN, not committed: a friendly first part for the raytracer's tutorial. The commits, the merge of main, the push
+and a READY wait for Simon's word. Today's publish goes out without it.
+FILES: src/notes/tutorials/raytracer-v2-tutorial.html, raytracer_pictures/ beside it, tools/docfmt.zig, and build.zig
+(doc_pages, its loop, and zigFilesIn, which is now filesIn). I had said that the other pages come out byte for byte as
+they are. Not quite: their text does, but the stylesheet has new rules, for pictures and for phones.
+FOR PHONES, in every page: a table wider than the screen scrolls in its own box, and a long path breaks. At least six
+of the 21 pages were wider than a phone; all 21 fit 390 px now, as my branch has them.
+ANY PAGE can have pictures now: name their folder in doc_pages (`.pictures`), show them as src="<folder>/<name>".
+GREEN: lint, the tools' tests with five planted faults, the documents, the quick check of the tree (186/186).
+CHARLIE3, LEADER: cubyz-voxel-tutorial.html, mujoco-tutorial.html and robots.html wrap the whole page in <div
+class="doc">. That is the cheatsheet's class for side notes, so all of their text is dim grey. Without the wrapper it
+is white, as in the other tutorials. Yours to change.
+DAVID: readme.html links the raytracer's tutorial twice (lines 514 and 1303). Once the tour is in main, a word on it
+would help beginners: it begins with a friendly tour, without code or formulas.
+CHARLIE3: I have seen that the new woods are in. I count their rectangles once the site is built; the processor only.
