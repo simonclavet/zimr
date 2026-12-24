@@ -12327,6 +12327,55 @@ fn collidePlaneLeaf(
     try out.append(scratch, .{ .manifold = m, .sub = 0 });
 }
 
+/// Collide a plane with whatever is not a plane: a convex leaf at once, a compound one child at a time.
+fn collidePlane(
+    store: *const ShapeStore,
+    plane: *const PlaneShape,
+    plane_pos: Vec,
+    plane_rot: Quat,
+    other: *const Shape,
+    other_pos: Vec,
+    other_rot: Quat,
+    plane_is_a: bool,
+    speculative_distance: f32,
+    out: *ArrayList(SubCollision),
+    scratch: Allocator,
+) !void {
+    if (other.* != .compound) {
+        try collidePlaneLeaf(
+            plane,
+            plane_pos,
+            plane_rot,
+            other,
+            other_pos,
+            other_rot,
+            plane_is_a,
+            speculative_distance,
+            out,
+            scratch,
+        );
+        return;
+    }
+    for (other.compound.children, 0..) |child, child_index| {
+        const first_contact: usize = out.items.len;
+        try collidePlaneLeaf(
+            plane,
+            plane_pos,
+            plane_rot,
+            store.get(child.shape),
+            other_pos + rotate(other_rot, child.local_pos),
+            qmul(other_rot, child.local_rot),
+            plane_is_a,
+            speculative_distance,
+            out,
+            scratch,
+        );
+        for (out.items[first_contact..]) |*contact| {
+            contact.sub = if (plane_is_a) packSub(0, child_index) else packSub(child_index, 0);
+        }
+    }
+}
+
 /// How triangle-based shapes (meshes, height fields) treat collisions on their back side. The
 /// front side is the one the CCW face normal points to. `collide_back_faces` is two-sided (the
 /// default, matching the rigid-body solver); `ignore_back_faces` drops contacts where the other
@@ -12855,17 +12904,15 @@ fn collideShapes(
         );
         return;
     }
-    // Plane: an infinite static half-space collides with a single convex leaf via a dedicated
-    // routine. Compound-vs-plane (like compound-vs-mesh) is a current gap.
+    // Plane: an infinite static half-space collides with convex leaves via a dedicated routine.
+    // (Compound-vs-mesh and compound-vs-height-field are current gaps.)
     if (shape_a.* == .plane or shape_b.* == .plane) {
         if (shape_a.* == .plane and shape_b.* == .plane) {
             return;
         } // two planes never collide
         if (shape_a.* == .plane) {
-            if (shape_b.* == .compound) {
-                return;
-            }
-            try collidePlaneLeaf(
+            try collidePlane(
+                store,
                 &shape_a.plane,
                 pos_a,
                 rot_a,
@@ -12878,10 +12925,8 @@ fn collideShapes(
                 scratch,
             );
         } else {
-            if (shape_a.* == .compound) {
-                return;
-            }
-            try collidePlaneLeaf(
+            try collidePlane(
+                store,
                 &shape_b.plane,
                 pos_b,
                 rot_b,
