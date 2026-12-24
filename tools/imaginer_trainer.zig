@@ -529,7 +529,8 @@ fn answerItself(
     return answers;
 }
 
-/// THE IMAGINER TAUGHT: its file's bytes, the caller's, from `gpa`.
+/// THE IMAGINER TAUGHT, and kept in `folder` (`kept_file`) before anything more is asked of the device, which has
+/// worked for hours by then: a fault in the check after it loses nothing.
 fn teach(
     gpa: Allocator,
     io: Io,
@@ -539,7 +540,7 @@ fn teach(
     folder: []const u8,
     settings: Settings,
     threads: u32,
-) ![]u8 {
+) !void {
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -661,9 +662,11 @@ fn teach(
         .flow = .{ .shape = &flow_shape, .numbers = weights[flow_start..flow_end] },
     };
     const kept_bytes: []u8 = try kept.encode(gpa);
-    errdefer gpa.free(kept_bytes);
+    defer gpa.free(kept_bytes);
+    const kept_path: []const u8 = try join(arena, &.{ folder, kept_file });
+    try writeWhole(gpa, io, kept_path, kept_bytes);
+    say(io, "kept: {s}, {d} MB", .{ kept_path, kept_bytes.len / 1_000_000 });
     try holdAgainstDevice(gpa, io, pipe, &networks, table, kept_bytes);
-    return kept_bytes;
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -1031,11 +1034,7 @@ pub fn main(init: std.process.Init) !u8 {
         var reader: imaginer.Reader = try .init(gpa, &stage.motions);
         defer reader.deinit();
         const motions: *const GenoMotions = &stage.motions;
-        const taught_bytes: []const u8 =
-            try teach(gpa, io, &pipe, motions, &reader, folder, settings, thread_count);
-        defer gpa.free(taught_bytes);
-        try writeWhole(gpa, io, kept_path, taught_bytes);
-        say(io, "kept: {s}, {d} MB", .{ kept_path, taught_bytes.len / 1_000_000 });
+        try teach(gpa, io, &pipe, motions, &reader, folder, settings, thread_count);
     }
     const kept_bytes: []const u8 = try readWhole(arena, io, kept_path, most_kept_bytes) orelse {
         say(io, "refused: no {s}", .{kept_path});
