@@ -8,6 +8,7 @@
 //!     RowBook       how often each motion is fallen in: what the player asks for more of
 //!     Stream        a mover, a player and a SLOT for each character of a fleet: a clip of a round's frames, written
 //!                   again before every round
+//!     Together      how a follower and his leader keep together at play: the judge's rules and the lab's
 //!
 //! THE STREAM. A fleet's character tracks the clip in his slot. Between two rounds each slot's last frames, those the
 //! policy has already been shown, become its first ones, and the rest are played anew - or, for a character who is
@@ -53,6 +54,7 @@ const conjugate = zm.conjugate;
 const rotateAboutYUp = zm.rotateAboutYUp;
 const wrapAngleRad = zm.wrapAngleRad;
 const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
+const inf = zm.inf;
 const length3 = zm.length3;
 const clamp = zm.clamp;
 const radFromDeg = zm.radFromDeg;
@@ -1938,6 +1940,72 @@ pub const Recipe = struct {
 };
 
 // ------------------------------------------------------------------------------------------------------------------
+// A FOLLOWER AND HIS LEADER, AT PLAY
+// ------------------------------------------------------------------------------------------------------------------
+
+/// A FOLLOWER HAS LOST HIS PLACE this far from it, over the floor, in metres: where a training episode ends
+/// (`track.Task.drift_end`), and so farther than he has ever been shown.
+pub const strayed_metres: f32 = 0.5;
+
+/// HOW A FOLLOWER AND A LEADER WHO ANSWERS HIM KEEP TOGETHER, decision after decision: the judge's course
+/// (`robot_course`) and the lab (`robot_lab.ChunkShow`) go by the same rules. His pose is apart from its by how far his
+/// bodies are from its, both hips put together (their root mean square), in metres: that comes before most falls (Dec
+/// 23), and says so when his place no longer can.
+pub const Together = struct {
+    /// It begins again from him once he is farther than this from it, over the floor, in metres,
+    begins_again_metres: f32 = strayed_metres,
+    /// or once his pose is this far apart from its,
+    begins_again_apart_metres: f32 = 0.18,
+    /// or once it has led him for so long, in seconds.
+    begins_again_seconds: f32 = inf(f32),
+    /// AND BEFORE THAT IT GIVES WAY TO HIM: its place goes over to his at this time constant, in seconds, so that he
+    /// follows its poses and its speed and never leans after a place he has fallen behind. 0: it keeps its place.
+    gives_way_seconds: f32 = 0,
+    /// HE SAVES HIMSELF once his pose is this far apart from its: his chunks are drawn from noise, its sites given,
+    /// where otherwise its own motion is handed to him. From noise he hardly falls, and steps a sixth shorter. Saving
+    /// himself so for a twentieth of the time he fell half as often in four hours and a half (46 times for 82), his
+    /// steps as long as before (Dec 23). That is for a policy that has learned to play from noise with every site given
+    /// (`dynaflow.WindowDraw.saves_himself_apart_metres`); one that had not gained little.
+    saves_himself_apart_metres: f32 = 0.12,
+
+    /// Begun again it stands on his body, and closes what gap there is within a second: his pose is not held against it
+    /// for so long.
+    const least_led_seconds: f32 = 1.0 / 3.0;
+
+    /// Whether it begins again from him, who is `metres_away` from it over the floor and his pose `apart_metres` from
+    /// its, `seconds_led` after it last did.
+    pub fn beginsAgain(
+        together: Together,
+        metres_away: f32,
+        apart_metres: f32,
+        seconds_led: f32,
+    ) bool {
+        const has_strayed: bool = metres_away > together.begins_again_metres;
+        const is_apart: bool = apart_metres > together.begins_again_apart_metres;
+        const has_come_apart: bool = is_apart and seconds_led >= least_led_seconds;
+        const is_due: bool = seconds_led >= together.begins_again_seconds;
+        return has_strayed or has_come_apart or is_due;
+    }
+
+    /// The share of the way from its place to his that it goes in one decision of `seconds`.
+    pub fn givenShare(together: Together, seconds: f32) f32 {
+        return if (together.gives_way_seconds > 0) 1 - @exp(-seconds / together.gives_way_seconds) else 0;
+    }
+
+    /// Whether he saves himself in his next decision, his pose `apart_metres` from its: at once where it has left it,
+    /// and on until a chunk of his ends (`is_chunk_over`) with his pose back on it.
+    pub fn savesHimself(
+        together: Together,
+        was_saving_himself: bool,
+        apart_metres: f32,
+        is_chunk_over: bool,
+    ) bool {
+        const is_apart: bool = apart_metres > together.saves_himself_apart_metres;
+        return is_apart or (was_saving_himself and !is_chunk_over);
+    }
+};
+
+// ------------------------------------------------------------------------------------------------------------------
 // TESTS
 // ------------------------------------------------------------------------------------------------------------------
 
@@ -2027,6 +2095,30 @@ fn fastestTurn(
         fastest = @max(fastest, @abs(speed));
     }
     return fastest;
+}
+
+test "robot_stream: a leader begins again from who has strayed, come apart, or been led long enough, by itself each" {
+    const by_place: Together = .{ .begins_again_apart_metres = inf(f32) };
+    try expect(!by_place.beginsAgain(0.49, 3, 100));
+    try expect(by_place.beginsAgain(0.51, 0, 0));
+    const by_pose: Together = .{ .begins_again_apart_metres = 0.18 };
+    try expect(!by_pose.beginsAgain(0, 0.17, 100));
+    try expect(by_pose.beginsAgain(0, 0.19, 0.4));
+    // Just begun on his body it is not held to his pose.
+    try expect(!by_pose.beginsAgain(0, 0.19, 0.3));
+    const by_time: Together = .{ .begins_again_seconds = 1.1 };
+    try expect(!by_time.beginsAgain(0, 0, 1.05));
+    try expect(by_time.beginsAgain(0, 0, 1.11));
+}
+
+test "robot_stream: he saves himself at once, and is handed the motion again only where a chunk ends with him on it" {
+    const together: Together = .{ .saves_himself_apart_metres = 0.12 };
+    try expect(!together.savesHimself(false, 0.11, false));
+    try expect(!together.savesHimself(false, 0.11, true));
+    try expect(together.savesHimself(false, 0.13, false));
+    try expect(together.savesHimself(true, 0.11, false));
+    try expect(!together.savesHimself(true, 0.11, true));
+    try expect(together.savesHimself(true, 0.13, true));
 }
 
 test "robot_stream: a slot's last frames are the next round's first, and he goes on from them" {

@@ -5220,12 +5220,16 @@ test "robot_dynaflow_trainer: a run's own policy file makes the player its playe
         const inputs: []CharacterInput = try dynaflow.inputsOfClip(arena, learning.fleet, clip, .dance);
         var shared: dynaflow_trainer.Shared = small_shared;
         shared.input_book = .{ .clips = &.{clip}, .inputs = &.{inputs} };
+        shared.seed = 7;
         const recipe: dynaflow_trainer.Recipe = .{
             .enabled = true,
             .command = .pose,
             .judge_start_time = 0.75,
             .judge_steps = 3,
             .judge_replan = true,
+            .judge_noise_share = 0.6,
+            .play_steps = 1,
+            .rehearsal = .{ .share = 0.4, .one_step_share = 0.5, .one_step_noise = 0.3 },
             .draws = .{
                 .order_draw = .{ .enabled = told == .order },
                 .input_draw = .{ .enabled = told == .input },
@@ -5277,6 +5281,41 @@ test "robot_dynaflow_trainer: a run's own policy file makes the player its playe
         }) |name| {
             try expectEqualDeep(@field(exported, name), @field(own, name));
         }
+        // Judged from its file as its run judges it, by the course, which itself tells each character what he is
+        // asked: on the same fleets, and playing the same way, each number that no file holds among them.
+        const base: track.Fleet.Options = .{
+            .task = robot_geno.tracking_task,
+            .body_names = learning.fleet.options.body_names,
+        };
+        const judged: robot_course.Judged = try .ofPlayer(run.model, &own, recipe, 7, base);
+        for (run.judge_options.rotation_boxes.?, judged.options.rotation_boxes.?) |trained_box, read_box| {
+            const trained: rbt.RotationBox = trained_box orelse {
+                try expect(read_box == null);
+                continue;
+            };
+            // A corner's fourth number is no part of it, and in no file.
+            const read: rbt.RotationBox = read_box.?;
+            try expectEqual(trained.center, read.center);
+            inline for (0..3) |axis| {
+                try expectEqual(trained.low[axis], read.low[axis]);
+                try expectEqual(trained.high[axis], read.high[axis]);
+            }
+        }
+        var fleets: track.Fleet.Options = judged.options;
+        fleets.rotation_boxes = run.judge_options.rotation_boxes;
+        try expectEqualDeep(run.judge_options, fleets);
+        var followed: learner.ActorSettings = dynaflow_trainer.actorSettings(recipe, run.chunk_learner.options);
+        var alone: learner.ActorSettings = run.playedSettings(recipe.play_steps);
+        for ([_]*learner.ActorSettings{ &followed, &alone }) |settings| {
+            settings.inputs = .none;
+            settings.orders = .none;
+        }
+        try expectEqualDeep(followed, judged.following);
+        try expectEqualDeep(alone, judged.alone);
+        try expectEqual(@as(f32, 0.6), judged.following.noise_share);
+        try expectEqual(@as(f32, 0.3), judged.alone.noise_share);
+        alone.site_mask = dynaflow.every_site;
+        try expectEqualDeep(alone, judged.from_noise);
         // Handed most of its motion by its recipe's draws, it is said to be only where it reads the input: one told an
         // order tracks behind a leader anyway.
         var handed_recipe: dynaflow_trainer.Recipe = recipe;
@@ -6756,6 +6795,8 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
         .from_noise = .{ .times_ahead = options.times_ahead, .sampler = .{ .start_time = 0 } },
         .alone = .{ .times_ahead = options.times_ahead, .site_mask = dynaflow.no_site },
         .imaginer = &imaginer,
+        // By his place alone, to begin with: each other rule by itself, below.
+        .together = .{ .begins_again_apart_metres = inf(f32), .saves_himself_apart_metres = inf(f32) },
     };
     var threaded: Io.Threaded = .init(testing_allocator, .{});
     defer threaded.deinit();
@@ -6768,6 +6809,9 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
         try expectEqual(@as(u32, count), by_one.characters);
         try expect(by_one.fell > 0);
         try expect(by_one.seconds_watched > 0.5 and by_one.seconds_watched < 12.1);
+        // How he goes is read of him and of motion matching, whoever leads him.
+        try expect(by_one.gait.seconds_on_toes > 0 and by_one.matched_gait.seconds_on_toes > 0);
+        try expect(by_one.matched_gait.metres_slid != by_one.gait.metres_slid);
         // Shoved, he reads otherwise.
         const shove: robot_course.Shove = .{ .at_seconds = 0.1, .up_again_seconds = 0.1 };
         const shoved: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, shove, four, null);
@@ -6849,10 +6893,39 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
 
     // NEARER, WHERE THE JUDGEMENT ASKS SO: a leader who begins again a fifth of a metre off does it more often.
     var nearer: robot_course.Judged = judged;
-    nearer.begins_again_metres = 0.2;
+    nearer.together.begins_again_metres = 0.2;
     const seldom: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, .answered, null, four, null);
     const often: robot_course.Reading = try robot_course.judge(gpa, nearer, &minutes, .answered, null, four, null);
     try expect(often.answers > seldom.answers);
+
+    // OR WHERE HIS POSE HAS LEFT ITS, at whatever place: once a third of a second is over, for one whose pose is never
+    // quite the same. And there he may save himself instead: he does from his second decision on, and falls otherwise.
+    var apart: robot_course.Judged = judged;
+    apart.together.begins_again_apart_metres = 1.0e-4;
+    const at_every_chance: robot_course.Reading =
+        try robot_course.judge(gpa, apart, &minutes, .answered, null, four, null);
+    try expect(at_every_chance.answers > 2 * seldom.answers);
+    try expectEqual(@as(f64, 0), seldom.seconds_saving_himself);
+    var careful: robot_course.Judged = judged;
+    careful.together.saves_himself_apart_metres = 1.0e-4;
+    const saved: robot_course.Reading = try robot_course.judge(gpa, careful, &minutes, .answered, null, four, null);
+    try expect(saved.seconds_saving_himself > 0.8 * saved.seconds_watched);
+    try expect(!std.meta.eql(saved.bodies_apart, seldom.bodies_apart));
+    const from_noise_anyway: robot_course.Reading =
+        try robot_course.judge(gpa, careful, &minutes, .from_noise, null, four, null);
+    try expectEqual(@as(f64, 0), from_noise_anyway.seconds_saving_himself);
+
+    // A LEADER WHO GIVES WAY TO HIM is nearer him all along: one that goes over to him at once is never half a metre
+    // off, and begins again for nobody. (Measured: 8 and 9 cm of the 17 and 15, the falling body's own way a decision.)
+    var gives_way: robot_course.Judged = judged;
+    gives_way.together.gives_way_seconds = 0.02;
+    for ([_]robot_course.Way{ .answered, .imagined }) |way| {
+        const kept_place: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, four, null);
+        const gave_way: robot_course.Reading = try robot_course.judge(gpa, gives_way, &minutes, way, null, four, null);
+        try expect(kept_place.answers > 0);
+        try expectEqual(@as(u32, 0), gave_way.answers);
+        try expect(gave_way.root_apart.median() < 0.7 * kept_place.root_apart.median());
+    }
 
     // SHOVED TO THE FLOOR HE IS LED UP, by a leader who would never begin again for having lost him: from where he lies
     // once he does, and four seconds later once more - nobody taught him to stand. Six seconds and a half of the dance.
@@ -6872,7 +6945,7 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
         .inputs = &long_inputs,
     };
     var never_lost: robot_course.Judged = judged;
-    never_lost.begins_again_metres = 100;
+    never_lost.together.begins_again_metres = 100;
     var to_the_floor: robot_course.Shove = .to_the_floor;
     to_the_floor.at_seconds = 0.1;
     to_the_floor.up_again_seconds = 60;

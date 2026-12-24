@@ -577,6 +577,25 @@ pub fn generationSettingsOf(tracking: learner.ActorSettings, site_mask: dynaflow
     return settings;
 }
 
+/// HOW A RUN OF `recipe` JUDGES ITS POLICY AS A PLAYER's (`Run.playedSettings`), `tracking` how it tracks: from noise
+/// in `steps` Euler steps, no site given - in one step from as much of the noise as it rehearsed one from
+/// (`learner.Rehearsal.one_step_noise`), where it rehearsed.
+pub fn playedSettingsOf(
+    recipe: Recipe,
+    tracking: learner.ActorSettings,
+    steps: u32,
+) learner.ActorSettings {
+    var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
+    settings.sampler.steps = steps;
+    settings.sampler.tells_jump = false;
+    const rehearsal: learner.Rehearsal = recipe.rehearsal;
+    const rehearsed_one: bool = rehearsal.share > 0 and rehearsal.one_step_share > 0;
+    if (steps == 1 and rehearsed_one) {
+        settings.noise_share = rehearsal.one_step_noise;
+    }
+    return settings;
+}
+
 /// How long generation is watched from a clip's first frame, at most.
 pub const generation_seconds: f32 = 10;
 
@@ -1691,6 +1710,19 @@ pub const Player = struct {
         return settings;
     }
 
+    /// HOW ITS OWN RUN's JUDGE TRACKS, to the bit (`actorSettings`): the run's `recipe` and `seed` say what the file
+    /// does not, how much of the noise it starts from and which noise. What it is told is its caller's to give.
+    pub fn judgeSettings(
+        player: *const Player,
+        recipe: Recipe,
+        seed: u32,
+    ) learner.ActorSettings {
+        var settings: learner.ActorSettings = player.trackingSettings();
+        settings.noise_share = recipe.judge_noise_share;
+        settings.seed = seed;
+        return settings;
+    }
+
     /// HOW THE JUDGE GENERATES (`generationSettingsOf`): from noise, under the sites of `site_mask`.
     pub fn generationSettings(player: *const Player, site_mask: dynaflow.SiteMask) learner.ActorSettings {
         return generationSettingsOf(player.trackingSettings(), site_mask);
@@ -2470,20 +2502,11 @@ pub fn Run(comptime M: type) type {
             return judged;
         }
 
-        /// HOW THE POLICY IS JUDGED AS A PLAYER's (`judgeGenerationRollouts`, `playGetUps`, `judgeSteering`): from
-        /// noise in `steps` Euler steps, no site given - in one step from as much of the noise as it rehearsed one
-        /// from (`learner.Rehearsal.one_step_noise`), where it rehearsed.
+        /// HOW THE POLICY IS JUDGED AS A PLAYER's (`judgeGenerationRollouts`, `playGetUps`, `judgeSteering`;
+        /// `playedSettingsOf`).
         pub fn playedSettings(self: *const Self, steps: u32) learner.ActorSettings {
             const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
-            var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
-            settings.sampler.steps = steps;
-            settings.sampler.tells_jump = false;
-            const rehearsal: learner.Rehearsal = self.recipe.rehearsal;
-            const rehearsed_one: bool = rehearsal.share > 0 and rehearsal.one_step_share > 0;
-            if (steps == 1 and rehearsed_one) {
-                settings.noise_share = rehearsal.one_step_noise;
-            }
-            return settings;
+            return playedSettingsOf(self.recipe, tracking, steps);
         }
 
         /// `count` CHARACTERS ORDERED `style` and no path - a button's order - where the run's policy reads orders;
