@@ -69,6 +69,56 @@ pub const kernel_specs: [rk.kernels.len]Pipe.KernelWgsl = blk: {
     break :blk out;
 };
 
+/// The lengths `layout` gives the pipe's fields.
+fn fieldLengths(layout: rk.GpuArenaLayout) Pipe.FieldLengths {
+    return .{
+        .nodes = layout.nodes,
+        .prims = layout.prims,
+        .prim_meta = layout.prim_meta,
+        .instances = layout.instances,
+        .materials = layout.materials,
+        .accum = layout.accum,
+        .display = layout.display,
+        .stats = layout.stats,
+    };
+}
+
+/// THE PATH TRACER'S PIPE ON A GPU, its buffers as long as `budget` asks (`Compute.initGpuSized`), its kernels compiled
+/// when they are first needed (`prepareWavefrontKernels`). Every `Params` given to it must say where things lie in
+/// them: `params.setLayout(.compute(budget))`.
+pub fn initPipe(
+    gpa: Allocator,
+    dev: z.wgpu.DeviceHandle,
+    queue: z.wgpu.QueueHandle,
+    budget: rk.RenderBudget,
+) !Pipe {
+    if (!budget.fits(.largest)) {
+        return error.BudgetTooLarge;
+    }
+    return .initGpuSized(gpa, dev, queue, &kernel_specs, fieldLengths(.compute(budget)));
+}
+
+/// GIVES THE PIPE THE BUFFERS `budget` ASKS FOR; nothing compiles again. The picture and the scene never share a
+/// buffer: another picture size leaves the scene where it is, and another scene leaves the picture. What does change is
+/// empty afterwards - a scene to upload again, a picture to start over - and an image that showed the display buffer
+/// must be made again (`Compute.resize`). A budget refused leaves the pipe as it was.
+pub fn resizePipe(pipe: *Pipe, budget: rk.RenderBudget) !void {
+    if (!budget.fits(.largest)) {
+        return error.BudgetTooLarge;
+    }
+    try pipe.resize(fieldLengths(.compute(budget)));
+}
+
+/// Stops a dispatch over a whole picture whose planes would not fit the pipe's buffers: `params` was not given the
+/// layout of the budget the pipe was last sized with (`rk.Params.setLayout`).
+fn assertPictureFits(pipe: *const Pipe, params: *const rk.Params) void {
+    const pixels: u32 = params.width * params.height;
+    assert(pixels <= params.wf_vec_base and pixels <= params.wf_u32_base, @src());
+    assert(params.wf_vec_base + pixels <= params.denoise_pong_base, @src());
+    assert(params.denoise_pong_base + pixels <= pipe.lengthOf(.accum), @src());
+    assert(params.gbuf_base + pixels * rk.gbuf_u32_stride <= pipe.lengthOf(.display), @src());
+}
+
 /// True on desktop Vulkan builds where `dispatchGpuBvh2Refit` / `dispatchGpuQbvh8Refit`
 /// stream all bottom-up tree levels inside ONE `Pipe.beginBatch()` .. `Pipe.endBatch()`
 /// using 16-byte Vulkan push constants (`Pipe.runPushed`); false on WebGPU.
@@ -367,7 +417,7 @@ pub fn dispatchGpuQbvh8Refit(
     dispatchGpuRefitKernel("refitQbvh8LevelPushed", "refitQbvh8Level", pipe, schedule, table_offset, tlas_enabled);
 }
 
-/// Asynchronously prepare the active GPU refit kernel for `format` (`initGpuLazy`),
+/// Asynchronously prepare the active GPU refit kernel for `format` (`initPipe`),
 /// returning `true` once its pipeline is ready to dispatch without blocking the frame.
 pub fn prepareGpuRefit(pipe: *Pipe, format: bvtree.NodeFormat) bool {
     if (comptime !z.host.is_browser) {
@@ -464,11 +514,7 @@ inline fn runWavefrontShadow(
 /// when `enable_denoise != 0` in shaded mode, or a direct `tonemapDisplay` pass otherwise.
 pub fn dispatchDenoiseAndTonemap(pipe: *Pipe, base_params: rk.Params) void {
     var p: rk.Params = base_params;
-    p.wf_vec_base = rk.max_pixels;
-    p.wf_u32_base = rk.max_pixels;
-    p.gbuf_base = rk.default_gbuf_base;
-    p.denoise_pong_base = rk.default_denoise_pong_base;
-
+    assertPictureFits(pipe, &p);
     if (p.enable_denoise != 0 and p.debug_view == rk.debug_shaded) {
         const frame_w: u32 = p.width;
         const frame_h: u32 = p.height;
@@ -521,12 +567,11 @@ pub fn dispatchWavefrontSample(
         return;
     }
     assert(tile_pixels <= rk.wf_max_tile_pixels, @src());
-
-    var params: rk.Params = base_params;
-    params.wf_vec_base = rk.max_pixels;
-    params.wf_u32_base = rk.max_pixels;
-    params.gbuf_base = rk.default_gbuf_base;
-    params.denoise_pong_base = rk.default_denoise_pong_base;
+    const params: rk.Params = base_params;
+    assertPictureFits(pipe, &params);
+    // The tile's own planes end before what the frames keep: the G-buffer, and the denoiser's second plane.
+    assert(params.wf_vec_base + tile_pixels * rk.wf_vec_stride <= params.denoise_pong_base, @src());
+    assert(params.wf_u32_base + tile_pixels * rk.wf_u32_stride <= params.gbuf_base, @src());
     const use_svgf: bool = params.enable_denoise != 0 and params.debug_view == rk.debug_shaded;
 
     pipe.beginBatch(params);
@@ -677,7 +722,7 @@ pub const PngExporter = struct {
             self.pending = null;
         }
         const pixel_count: u32 = width * height;
-        if (pixel_count == 0 or pixel_count > rk.max_pixels) {
+        if (pixel_count == 0 or pixel_count > pipe.lengthOf(.display)) {
             return;
         }
         const req: Pipe.RangeRequest(.display) = try pipe.requestRange(gpa, .display, 0, pixel_count);

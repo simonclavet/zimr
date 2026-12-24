@@ -25,7 +25,7 @@
 <li><a href="#part1">From a Classroom Ray Tracer to a GPU Compute Pipeline</a>
   <ol>
   <li><a href="#pipeline-diagram">One Zig Source, Three Targets, Zero-Copy Display</a></li>
-  <li><a href="#buffer-budget">The 8-Storage-Buffer Budget &amp; Web/Native Tiers</a></li>
+  <li><a href="#buffer-budget">The 8-Storage-Buffer Budget &amp; Its Sizes</a></li>
   <li><a href="#camera-tonemap">Primary Rays, HDR Accumulation, and ACES Tonemapping</a></li>
   <li><a href="#zero-copy-display">Zero-Copy Fullscreen Display</a></li>
   </ol></li>
@@ -163,11 +163,11 @@
 
 <p>Zig compiles one GPU kernel module to <b>SPIR-V</b> first. For the native Vulkan target, a pass called <code>spv_vulkan.legalize</code> rewrites the SPIR-V into the dialect Vulkan drivers expect &mdash; decorating compute entry points, normalizing storage-buffer bindings, and applying target-specific legalizations (such as capping workgroup sizes). For the web target, <code>spv2wgsl</code> translates the exact same SPIR-V into <b>WGSL</b> so the kernel runs in any WebGPU-capable browser. The third target &mdash; the <b>CPU twin</b> &mdash; compiles the exact same Zig source straight into native host code and acts as a live reference oracle: run the same pixel strip through both CPU and GPU and assert bit-identical output.</p>
 
-<h3 id="buffer-budget">1.2 The 8-Storage-Buffer Budget &amp; Web/Native Tiers</h3>
+<h3 id="buffer-budget">1.2 The 8-Storage-Buffer Budget &amp; Its Sizes</h3>
 
 <p>WebGPU&rsquo;s baseline specification guarantees <code>maxStorageBuffersPerShaderStage = 8</code> on every conforming device, including phones and mobile browsers. Because <code>zimr</code>&rsquo;s Vulkan compute backend binds each field of <code>Buffers</code> as its own storage buffer, the struct&rsquo;s field count <em>is</em> the binding count &mdash; two logical arrays cannot share one binding. Fitting the entire ray tracer into exactly 8 fields is therefore a hard portability contract that lets one pipeline run unmodified from mobile browsers to desktop Vulkan.</p>
 
-<p>At <code>comptime</code>, <code>is_web_tier</code> inspects the build target (<code>builtin.target.cpu.arch.isWasm()</code>): browsers allocate a lean <b>55.5 MiB</b> working set (140k triangles + 1024&times;1024 RGBA8 atlas + Wavefront/SVGF scratch), while native desktop builds scale up to <b>154.2 MiB</b> (600k triangles + 2048&times;2048 atlas; largest single buffer 44.1 MiB, well under the 128 MiB storage-binding ceiling) with identical kernel code:</p>
+<p>How long each buffer is, the program says when it runs. A <code>RenderBudget</code> names the picture&rsquo;s size and the scene&rsquo;s: the tree&rsquo;s nodes, the triangles, the instances, the rows of texture. <code>GpuArenaLayout.compute</code> turns it into a length for each field, and into the places where the parts of a shared field begin; <code>Params</code> carries those places to the kernels, so <b>one compiled shader serves every size</b>. <code>raytracer.initPipe</code> makes the buffers, and <code>raytracer.resizePipe</code> gives the pipe others when the picture or the scene changes, with nothing compiled again. A phone then pays for a phone&rsquo;s picture. Here is the Cornell box, 3,716 triangles and no texture, at two sizes:</p>
 
 <table>
   <tr>
@@ -175,40 +175,40 @@
     <th>Field</th>
     <th>Element Type</th>
     <th>Purpose</th>
-    <th>WebGPU Tier<br>(960&times;540, 140k tris)</th>
-    <th>Native Tier<br>(1280&times;720, 600k tris)</th>
+    <th>A phone<br>(176&times;368)</th>
+    <th>A desktop<br>(1280&times;720)</th>
   </tr>
   <tr>
     <td>1</td>
     <td><code>nodes</code></td>
     <td><code>u32</code></td>
-    <td>Packed <code>BVH2</code> (8 words) or <code>QBVH8</code> (24 words) TLAS + BLAS nodes + GPU refit schedule</td>
-    <td>8.54 MiB</td>
-    <td>36.62 MiB</td>
+    <td>Packed <code>BVH2</code> (8 words) or <code>QBVH8</code> (24 words) TLAS + BLAS nodes, room for the larger of the two trees, then the GPU refit&rsquo;s order</td>
+    <td>132 KiB</td>
+    <td>132 KiB</td>
   </tr>
   <tr>
     <td>2</td>
     <td><code>prims</code></td>
     <td><code>u32</code> (9&times;<code>f32</code>)</td>
     <td>Raw triangle vertices <code>(v0, v1, v2)</code> for watertight intersection</td>
-    <td>4.81 MiB</td>
-    <td>20.60 MiB</td>
+    <td>131 KiB</td>
+    <td>131 KiB</td>
   </tr>
   <tr>
     <td>3</td>
     <td><code>prim_meta</code></td>
     <td><code>u32</code> (8 words + atlas)</td>
-    <td>Per-hit IDs, 3 octahedral normals, 3 Q4.11 UVs, plus tail-packed RGBA8 2D texture atlas (1024&sup2; / 2048&sup2;)</td>
-    <td>8.27 MiB</td>
-    <td>34.31 MiB</td>
+    <td>Per-hit IDs, 3 octahedral normals, 3 Q4.11 UVs, then the RGBA8 2D texture atlas: 8 KiB a row natively, 4 KiB on the web</td>
+    <td>116 KiB</td>
+    <td>116 KiB</td>
   </tr>
   <tr>
     <td>4</td>
     <td><code>instances</code></td>
     <td><code>Vec</code> (4&times;<code>vec4</code>)</td>
     <td>64-byte two-level TLAS records (<code>world_to_obj</code>, BLAS root, mask)</td>
-    <td>128 KiB</td>
-    <td>512 KiB</td>
+    <td>64 B</td>
+    <td>64 B</td>
   </tr>
   <tr>
     <td>5</td>
@@ -223,7 +223,7 @@
     <td><code>accum</code></td>
     <td><code>Vec</code> (<code>vec4</code>)</td>
     <td>HDR pixel accumulator + Wavefront float state (aliased with <code>denoise_ping</code>) + <code>denoise_pong</code></td>
-    <td>23.82 MiB</td>
+    <td>9.88 MiB</td>
     <td>44.12 MiB</td>
   </tr>
   <tr>
@@ -231,7 +231,7 @@
     <td><code>display</code></td>
     <td><code>u32</code></td>
     <td>Tonemapped RGBA8 framebuffer + Wavefront integer state + persistent 3-word SVGF G-buffer</td>
-    <td>9.91 MiB</td>
+    <td>2.96 MiB</td>
     <td>18.06 MiB</td>
   </tr>
   <tr>
@@ -244,10 +244,159 @@
   </tr>
   <tr>
     <td colspan="4"><b>Total GPU storage across all 8 bindings</b></td>
-    <td><b>55.51 MiB</b></td>
-    <td><b>154.25 MiB</b></td>
+    <td><b>13.2 MiB</b></td>
+    <td><b>62.6 MiB</b></td>
   </tr>
 </table>
+
+<p>Three limits bound a budget. A browser is only sure to bind 128 MiB as one buffer: the largest of a 1920&times;1080 picture is <code>accum</code>, with 94.9 MiB. A native kernel knows how long its arrays are, and an index past the end is undefined whatever buffer is bound; so the types compiled for a GPU declare the most any budget may ask for (<code>RenderBudget.largest</code>), which takes no memory. And the CPU twin&rsquo;s arrays are real memory of a fixed length (<code>RenderBudget.twin</code>: 1280&times;720 and 600,000 triangles natively, 960&times;540 and 140,000 in a browser), so the showcase, which checks itself against the twin, never asks for more than those hold.</p>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub const RenderBudget =">
+  <summary><code>RenderBudget</code> &mdash; what the buffers must hold</summary>
+  <pre><code class="zig">/// WHAT THE BUFFERS MUST HOLD, said when the program runs (`raytracer.initPipe`, `raytracer.resizePipe`): a picture of
+/// some size, and so much of a scene, none unless said.
+pub const RenderBudget = struct {
+    width: u32,
+    height: u32,
+    /// The words of the tree's nodes, and of the order its refit goes in (`bvtree.RefitSchedule`), one a node.
+    node_words: u32 = 0,
+    /// The triangles as the tree stores them: a mesh once, however many instances repeat it, and a triangle the tree
+    /// split into pieces once a piece.
+    triangles: u32 = 0,
+    instances: u32 = 0,
+    /// The texture atlas's rows, `tex_atlas_width` texels each.
+    atlas_rows: u32 = 0,
+
+    /// The most any pipe may ask for.
+    pub const largest: RenderBudget = .{
+        .width = 3840,
+        .height = 2160,
+        .node_words = 4_000_000 * 2 * bvh.bvh2_node_words,
+        .triangles = 4_000_000,
+        .instances = 65_536,
+        .atlas_rows = 8192,
+    };
+
+    /// What the CPU twin's arrays hold, in the program's own memory.
+    pub const twin: RenderBudget = .{
+        .width = max_width,
+        .height = max_height,
+        .node_words = max_node_words,
+        .triangles = max_tris,
+        .instances = max_instances,
+        .atlas_rows = tex_atlas_height,
+    };
+
+    /// Whether no part of it asks for more than `most` does. A picture is judged by its area: a phone's stands upright.
+    pub fn fits(self: RenderBudget, most: RenderBudget) bool {
+        const pixels: u64 = @as(u64, self.width) * self.height;
+        const most_pixels: u64 = @as(u64, most.width) * most.height;
+        return pixels &lt;= most_pixels and
+            self.node_words &lt;= most.node_words and
+            self.triangles &lt;= most.triangles and
+            self.instances &lt;= most.instances and
+            self.atlas_rows &lt;= most.atlas_rows;
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub const GpuArenaLayout =">
+  <summary><code>GpuArenaLayout</code> &mdash; how long each buffer is, and what lies where in it</summary>
+  <pre><code class="zig">/// WHERE EVERYTHING LIES IN THE BUFFERS, for one budget: how many elements each field of `Buffers` needs, and where the
+/// parts it is made of begin. The kernels are told the begins (`Params.setLayout`) and never take them from a constant,
+/// so one compiled shader serves every budget.
+///
+///     accum       0                   the picture's sum, a `Vec` a pixel
+///                 wf_vec_base         a tile's rays and hits, 8 a pixel; once summed, the denoiser's first plane
+///                 denoise_pong_base   the denoiser's second plane, a `Vec` a pixel
+///     display     0                   the picture, a word a pixel
+///                 wf_u32_base         a tile's paths, 8 words a pixel
+///                 gbuf_base           the G-buffer, 3 words a pixel
+///     prim_meta   0                   the triangles' words, 8 each
+///                 tex_atlas_base      the texture atlas, a word a texel
+///
+/// The materials and the counters are always as many: some 28 KB.
+pub const GpuArenaLayout = struct {
+    nodes: u32,
+    prims: u32,
+    prim_meta: u32,
+    instances: u32,
+    materials: u32,
+    accum: u32,
+    display: u32,
+    stats: u32,
+
+    wf_vec_base: u32,
+    wf_u32_base: u32,
+    gbuf_base: u32,
+    denoise_pong_base: u32,
+    tex_atlas_base: u32,
+
+    pub fn compute(budget: RenderBudget) GpuArenaLayout {
+        const pixels: u32 = budget.width * budget.height;
+        const tile_pixels: u32 = @min(pixels, wf_max_tile_pixels);
+        // One place for two planes that never live together: the tile's rays, and the whole picture's first plane.
+        const rays_or_plane: u32 = @max(tile_pixels * wf_vec_stride, pixels);
+        const paths_words: u32 = tile_pixels * wf_u32_stride;
+        const triangle_words: u32 = budget.triangles * bvh.tri_meta_words;
+        return .{
+            // No field is empty: an empty scene keeps room for one triangle, one instance and one node.
+            .nodes = @max(budget.node_words, bvh.qbvh8_node_words),
+            .prims = @max(budget.triangles, 1) * bvh.tri_vertex_words,
+            .prim_meta = @max(triangle_words, bvh.tri_meta_words) + budget.atlas_rows * tex_atlas_width,
+            .instances = @max(budget.instances, 1) * bvh.instance_vec4s,
+            .materials = max_materials * material_vec4s,
+            .accum = pixels + rays_or_plane + pixels,
+            .display = pixels + paths_words + pixels * gbuf_u32_stride,
+            .stats = stats_word_count,
+            .wf_vec_base = pixels,
+            .wf_u32_base = pixels,
+            .gbuf_base = pixels + paths_words,
+            .denoise_pong_base = pixels + rays_or_plane,
+            .tex_atlas_base = @max(triangle_words, bvh.tri_meta_words),
+        };
+    }
+
+    /// The memory the buffers take, in bytes.
+    pub fn byteCount(self: GpuArenaLayout) u64 {
+        const words: u64 = @as(u64, self.nodes) + self.prims + self.prim_meta + self.display + self.stats;
+        const vecs: u64 = @as(u64, self.instances) + self.materials + self.accum;
+        return words * @sizeOf(u32) + vecs * @sizeOf(Vec);
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/raytracer.zig" data-decl="pub fn initPipe(">
+  <summary><code>raytracer.initPipe</code> &mdash; the pipe, made for a budget</summary>
+  <pre><code class="zig">/// THE PATH TRACER'S PIPE ON A GPU, its buffers as long as `budget` asks (`Compute.initGpuSized`), its kernels compiled
+/// when they are first needed (`prepareWavefrontKernels`). Every `Params` given to it must say where things lie in
+/// them: `params.setLayout(.compute(budget))`.
+pub fn initPipe(
+    gpa: Allocator,
+    dev: z.wgpu.DeviceHandle,
+    queue: z.wgpu.QueueHandle,
+    budget: rk.RenderBudget,
+) !Pipe {
+    if (!budget.fits(.largest)) {
+        return error.BudgetTooLarge;
+    }
+    return .initGpuSized(gpa, dev, queue, &amp;kernel_specs, fieldLengths(.compute(budget)));
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/raytracer.zig" data-decl="pub fn resizePipe(">
+  <summary><code>raytracer.resizePipe</code> &mdash; another picture, another scene</summary>
+  <pre><code class="zig">/// GIVES THE PIPE THE BUFFERS `budget` ASKS FOR; nothing compiles again. The picture and the scene never share a
+/// buffer: another picture size leaves the scene where it is, and another scene leaves the picture. What does change is
+/// empty afterwards - a scene to upload again, a picture to start over - and an image that showed the display buffer
+/// must be made again (`Compute.resize`). A budget refused leaves the pipe as it was.
+pub fn resizePipe(pipe: *Pipe, budget: rk.RenderBudget) !void {
+    if (!budget.fits(.largest)) {
+        return error.BudgetTooLarge;
+    }
+    try pipe.resize(fieldLengths(.compute(budget)));
+}</code></pre>
+</details>
 
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub const Buffers =">
   <summary><code>Buffers</code> &mdash; the permanent 8-buffer GPU layout</summary>
@@ -256,26 +405,24 @@
 /// (`maxStorageBuffersPerShaderStage = 8`) both bind cleanly.
 /// Plain struct (not `extern`): Zig forbids `@Vector` fields in `extern` structs
 /// on CPU targets, and kompute binds each field as its own GPU storage buffer.
+/// `GpuArenaLayout` draws what lies where in the three fields that hold several things.
 pub const Buffers = struct {
-    /// Packed BVH2 (8 words/node) or QBVH8 (24 words/node) nodes (TLAS + BLAS).
-    nodes: [max_node_words]u32,
+    /// Packed BVH2 (8 words/node) or QBVH8 (24 words/node) nodes (TLAS + BLAS), then their refit's order.
+    nodes: [declared_layout.nodes]u32,
     /// Raw triangle vertices `(v0, v1, v2)` as 9 `f32` words per triangle.
-    prims: [max_tri_words]u32,
-    /// Per-triangle metadata (`[0..max_meta_words)`, 8 words/tri: IDs, smooth normals, Q4.11 UVs)
-    /// plus packed RGBA8 2D texture atlas (`[tex_atlas_base .. +tex_atlas_pixels)`).
-    prim_meta: [max_meta_words + tex_atlas_pixels]u32,
+    prims: [declared_layout.prims]u32,
+    /// Per-triangle metadata (8 words/tri: IDs, smooth normals, Q4.11 UVs), then the packed RGBA8 2D texture atlas.
+    prim_meta: [declared_layout.prim_meta]u32,
     /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance).
-    instances: [max_instance_vec4s]Vec,
+    instances: [declared_layout.instances]Vec,
     /// Material table (7 `Vec` per material: PBR factors, Beer-Lambert sigma_a, and 3 atlas rects).
-    materials: [max_material_vec4s]Vec,
-    /// Linear HDR pixel accumulator (`[0..max_pixels)`), shared Wavefront float state /
-    /// `denoise_ping` (`[P.wf_vec_base .. +wf_vec_pool)`), and `denoise_pong` (`[P.denoise_pong_base .. +max_pixels)`).
-    accum: [max_pixels + wf_vec_pool + max_pixels]Vec,
-    /// Tonemapped packed RGBA8 framebuffer (`[0..max_pixels)`), Wavefront integer state
-    /// (`[P.wf_u32_base .. +wf_u32_pool)`), and persistent 3-word G-buffer (`[P.gbuf_base .. +max_pixels*3)`).
-    display: [max_pixels + wf_u32_pool + max_pixels * gbuf_u32_stride]u32,
+    materials: [declared_layout.materials]Vec,
+    /// Linear HDR pixel accumulator, then the shared Wavefront float state / `denoise_ping`, then `denoise_pong`.
+    accum: [declared_layout.accum]Vec,
+    /// Tonemapped packed RGBA8 framebuffer, then the Wavefront integer state, then the persistent 3-word G-buffer.
+    display: [declared_layout.display]u32,
     /// Atomic diagnostic counters (indexed by `stat_*` constants above).
-    stats: [stats_word_count]u32,
+    stats: [declared_layout.stats]u32,
 };</code></pre>
 </details>
 
@@ -372,15 +519,16 @@ pub const Params = extern struct {
     /// `63` = 1-in-64 pixels on interactive GPU frames for 64x less L2 atomic contention while
     /// keeping avg node/tri ratios accurate and still reporting overflow/NaN guards on every pixel).
     stats_stride_mask: u32 = 0,
-    /// Base `Vec` offset in `Buffers.accum` for Wavefront float scratch &amp; `denoise_ping` (`= max_pixels`).
-    wf_vec_base: u32 = max_pixels,
-    /// Base `u32` offset in `Buffers.display` for Wavefront integer scratch (`= max_pixels`).
-    wf_u32_base: u32 = max_pixels,
+    /// Where the parts of the buffers begin (`setLayout`); as they stand here, in the CPU twin's arrays.
+    /// Base `Vec` offset in `Buffers.accum` for Wavefront float scratch &amp; `denoise_ping`.
+    wf_vec_base: u32 = declared_layout.wf_vec_base,
+    /// Base `u32` offset in `Buffers.display` for Wavefront integer scratch.
+    wf_u32_base: u32 = declared_layout.wf_u32_base,
     /// Base `u32` offset in `Buffers.display` for persistent 3-word per-pixel G-buffer.
-    gbuf_base: u32 = default_gbuf_base,
+    gbuf_base: u32 = declared_layout.gbuf_base,
 
-    /// Base `Vec` offset in `Buffers.accum` for `denoise_pong` (`= max_pixels + wf_vec_pool`).
-    denoise_pong_base: u32 = default_denoise_pong_base,
+    /// Base `Vec` offset in `Buffers.accum` for `denoise_pong`.
+    denoise_pong_base: u32 = declared_layout.denoise_pong_base,
     /// Current A-Trous wavelet filter stride (`1`, `2`, or `4`).
     denoise_step: u32 = 1,
     /// `0` = read `denoise_ping` / write `denoise_pong`; `1` = read `denoise_pong` / write `denoise_ping`.
@@ -388,13 +536,20 @@ pub const Params = extern struct {
     _pad_denoise_0: u32 = 0,
 
     /// Base `u32` offset in `Buffers.prim_meta` for the packed RGBA8 2D texture atlas.
-    /// Passed via `Params` (like `wf_vec_base`/`gbuf_base`) because SPIR-V shaders compile
-    /// independently of wasm32 vs native host buffer capacities.
-    tex_atlas_base: u32 = tex_atlas_base,
+    tex_atlas_base: u32 = declared_layout.tex_atlas_base,
     /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
     tex_atlas_width: u32 = tex_atlas_width,
     _pad_atlas_0: u32 = 0,
     _pad_atlas_1: u32 = 0,
+
+    /// Tells the kernels where the parts of the buffers begin.
+    pub fn setLayout(self: *Params, layout: GpuArenaLayout) void {
+        self.wf_vec_base = layout.wf_vec_base;
+        self.wf_u32_base = layout.wf_u32_base;
+        self.gbuf_base = layout.gbuf_base;
+        self.denoise_pong_base = layout.denoise_pong_base;
+        self.tex_atlas_base = layout.tex_atlas_base;
+    }
 };</code></pre>
 </details>
 
@@ -641,6 +796,7 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
         false,
         false,
         32.0,
+        .compute(.{ .width = probe_w, .height = probe_h }),
     );
     cpu.run("renderTestPattern", probe_pixels);
     cpu.run("tonemapDisplay", probe_pixels);
@@ -6059,12 +6215,11 @@ pub fn dispatchWavefrontSample(
         return;
     }
     assert(tile_pixels &lt;= rk.wf_max_tile_pixels, @src());
-
-    var params: rk.Params = base_params;
-    params.wf_vec_base = rk.max_pixels;
-    params.wf_u32_base = rk.max_pixels;
-    params.gbuf_base = rk.default_gbuf_base;
-    params.denoise_pong_base = rk.default_denoise_pong_base;
+    const params: rk.Params = base_params;
+    assertPictureFits(pipe, &amp;params);
+    // The tile's own planes end before what the frames keep: the G-buffer, and the denoiser's second plane.
+    assert(params.wf_vec_base + tile_pixels * rk.wf_vec_stride &lt;= params.denoise_pong_base, @src());
+    assert(params.wf_u32_base + tile_pixels * rk.wf_u32_stride &lt;= params.gbuf_base, @src());
     const use_svgf: bool = params.enable_denoise != 0 and params.debug_view == rk.debug_shaded;
 
     pipe.beginBatch(params);
@@ -7699,7 +7854,7 @@ pub fn resolveHitNormals(hit: GpuHit, ray_dir: Vec) HitNormals {
 
 <ul>
   <li><b>Zero-trig thin-lens Depth of Field (<code>DoF[B]</code>):</b> when <code>P.dof_aperture &gt; 0</code>, <code>wfInitRays</code> draws a uniform 2D lens point via bounded rejection in <code>[&minus;1, 1]&sup2;</code> (<code>sampleUnitDisk</code>, expected 1.27 iterations, zero <code>sin</code>/<code>cos</code>), offsets the ray origin along the camera&rsquo;s existing basis vectors <code>normalize(pixel_step_right)</code> and <code>normalize(pixel_step_down)</code>, and aims through <code>focal_point = cam_origin + primary_dir &middot; dof_focus_dist</code>.</li>
-  <li><b>Sample-1 locked persistent G-buffer &amp; zero-cost scratch aliasing:</b> on sample 1 (<code>P.sample_count &le; 1</code> or <code>P.clear_accum != 0</code>), <code>wfInitRays</code> shoots a tiny uniform sub-pixel offset (<code>0.00137, &minus;0.00193</code>) instead of per-pixel jitter and <code>wfShadeBounce</code> writes three compact <code>u32</code> G-buffer words into the tail of <code>Buffers.display[P.gbuf_base + px * 3]</code>: octahedral shading normal, order-preserving hit depth (<code>floatToOrderedU32</code>), and linear RGB8 albedo packed alongside the 8-bit material class tag. Locking the G-buffer on sample 1 guarantees straight silhouette edges never shimmer between foreground and background as subsequent R2 QMC anti-aliasing samples accumulate. Meanwhile, because Wavefront float scratch (<code>wf_vec_pool &ge; max_pixels</code>) is completely dead once <code>wfAccumulate</code> finishes, <code>denoise_ping</code> aliases <code>P.wf_vec_base</code> for <b>zero extra bytes</b>, pairing with a single <code>denoise_pong</code> tail inside <code>Buffers.accum</code>.</li>
+  <li><b>Sample-1 locked persistent G-buffer &amp; zero-cost scratch aliasing:</b> on sample 1 (<code>P.sample_count &le; 1</code> or <code>P.clear_accum != 0</code>), <code>wfInitRays</code> shoots a tiny uniform sub-pixel offset (<code>0.00137, &minus;0.00193</code>) instead of per-pixel jitter and <code>wfShadeBounce</code> writes three compact <code>u32</code> G-buffer words into the tail of <code>Buffers.display[P.gbuf_base + px * 3]</code>: octahedral shading normal, order-preserving hit depth (<code>floatToOrderedU32</code>), and linear RGB8 albedo packed alongside the 8-bit material class tag. Locking the G-buffer on sample 1 guarantees straight silhouette edges never shimmer between foreground and background as subsequent R2 QMC anti-aliasing samples accumulate. Meanwhile, because Wavefront float scratch is completely dead once <code>wfAccumulate</code> finishes, <code>denoise_ping</code> aliases <code>P.wf_vec_base</code>: the two share one place, as long as the longer of them (<code>GpuArenaLayout.compute</code>), pairing with a single <code>denoise_pong</code> tail inside <code>Buffers.accum</code>.</li>
   <li><b>Stage 1 &mdash; Same-surface 3&times;3 top-3 firefly rejection &amp; albedo demodulation (<code>wfDenoisePrefilter</code>):</b> for each pixel, scans its 3&times;3 neighborhood and keeps only <em>same-surface</em> neighbors matching material class, normal (<code>dot &ge; 0.85</code>), and relative depth (<code>&le; 12%</code>), tracking the top-3 neighbor luminances <code>max1 &ge; max2 &ge; max3</code>. Because diffuse lighting never produces genuine 1&ndash;2 pixel brightness spikes, hue-preserving clamping above <code>1.25 &middot; max3 + 0.035</code> eliminates <b>both isolated single-pixel and adjacent 2-pixel firefly pairs</b> while leaving shadow edges, bright emissive lamps, and metallic/glass highlights completely intact. Diffuse pixels then divide out their G-buffer albedo (<code>max(albedo, 0.04)</code>) so the wavelet passes filter smooth lighting irradiance across albedo seams without bleeding colors, and store local spatial variance in <code>.w</code>.</li>
   <li><b>Stage 2 &mdash; Multi-scale SVGF &Agrave;-Trous wavelet passes (<code>wfDenoiseAtrous</code>, Schied et al. HPG 2017):</b> dispatches three lightweight 3&times;3 passes at strides <code>step = 1, 2, 4</code> (reaching an effective <b>15&times;15</b> diffuse footprint with only 27 taps instead of 225!), stopping cleanly across every geometric and shading boundary via material-class match, <code>(n &middot; n<sub>q</sub>)<sup>64</sup></code> normal stopping (six squarings, zero <code>pow</code>), exponential relative depth stopping, and display-scale Reinhard RGB color stopping with per-stride and per-spp tapering. Metallic and dielectric pixels filter only at <code>step = 1</code> with a tight color sigma and pass through unchanged at <code>step = 2, 4</code>, keeping chrome reflections and glass refractions razor-sharp.</li>
   <li><b>Stage 3 &mdash; Lean albedo re-modulation &amp; tonemapping (<code>tonemapDisplay</code>):</b> reads the final filtered irradiance from <code>denoise_pong</code>, multiplies diffuse pixels back by their full-resolution G-buffer albedo, and applies exposure, ACES filmic tonemapping, and IEC 61966-2-1 sRGB packing in just <b>13.5 KB</b> of WGSL. Toggling <code>Denoise[D]</code> or adjusting <code>Exposure</code> re-runs <code>dispatchDenoiseAndTonemap</code> immediately without discarding <code>b_accum</code>.</li>
@@ -8064,11 +8219,7 @@ pub fn tonemapDisplay(id: u32) void {
 /// when `enable_denoise != 0` in shaded mode, or a direct `tonemapDisplay` pass otherwise.
 pub fn dispatchDenoiseAndTonemap(pipe: *Pipe, base_params: rk.Params) void {
     var p: rk.Params = base_params;
-    p.wf_vec_base = rk.max_pixels;
-    p.wf_u32_base = rk.max_pixels;
-    p.gbuf_base = rk.default_gbuf_base;
-    p.denoise_pong_base = rk.default_denoise_pong_base;
-
+    assertPictureFits(pipe, &amp;p);
     if (p.enable_denoise != 0 and p.debug_view == rk.debug_shaded) {
         const frame_w: u32 = p.width;
         const frame_h: u32 = p.height;
@@ -8111,7 +8262,7 @@ pub fn dispatchDenoiseAndTonemap(pipe: *Pipe, base_params: rk.Params) void {
 <p>Mobile GPUs (Adreno, Mali, Xclipse) run the exact same WebGPU specification as desktop GPUs, yet enforce three much tighter operational budgets: lower shader-compiler peak memory, stricter GPU Timeout Detection and Recovery (TDR) watchdogs (often 1&ndash;2 seconds per submission), and smaller unified memory pools. Designing for those limits from the start makes a path tracer feel effortless on a phone while keeping desktop performance untouched:</p>
 
 <ol>
-  <li><b>Sequential lazy asynchronous pipeline compilation (<code>initGpuLazy</code> + <code>prepareWavefrontKernels</code>):</b> instead of compiling all 15 compute shaders synchronously inside <code>init()</code>, the host initializes the pipe lazily and prepares <b>one compact stage at a time</b> off the main thread via <code>GPUDevice.createComputePipelineAsync</code> &mdash; <code>tonemapDisplay</code> (13.5 KB), <code>wfInitRays</code> (21.5 KB), <code>wfTraceQbvh8</code> (89.7 KB), <code>wfShadeBounce</code> (93.9 KB), <code>wfShadowQbvh8</code> (73.2 KB), <code>wfAccumulate</code> (10.3 KB), <code>wfDenoisePrefilter</code> (30.4 KB), and <code>wfDenoiseAtrous</code> (28.1 KB). Unused kernels (<code>BVH2</code> stages, <code>wfShadeDebug</code>, GPU refit shaders, and <code>renderTestPattern</code>) are never compiled unless activated, keeping startup shader compilation to <b>360.7 KB across 8 compact stages</b> (peak single shader <b>93.9 KB</b> vs. 692 KB megakernel) while the page stays live at 60 fps.</li>
+  <li><b>Sequential lazy asynchronous pipeline compilation (<code>raytracer.initPipe</code> + <code>prepareWavefrontKernels</code>):</b> instead of compiling all 15 compute shaders synchronously inside <code>init()</code>, the host initializes the pipe lazily and prepares <b>one compact stage at a time</b> off the main thread via <code>GPUDevice.createComputePipelineAsync</code> &mdash; <code>tonemapDisplay</code> (13.5 KB), <code>wfInitRays</code> (21.5 KB), <code>wfTraceQbvh8</code> (89.7 KB), <code>wfShadeBounce</code> (93.9 KB), <code>wfShadowQbvh8</code> (73.2 KB), <code>wfAccumulate</code> (10.3 KB), <code>wfDenoisePrefilter</code> (30.4 KB), and <code>wfDenoiseAtrous</code> (28.1 KB). Unused kernels (<code>BVH2</code> stages, <code>wfShadeDebug</code>, GPU refit shaders, and <code>renderTestPattern</code>) are never compiled unless activated, keeping startup shader compilation to <b>360.7 KB across 8 compact stages</b> (peak single shader <b>93.9 KB</b> vs. 692 KB megakernel) while the page stays live at 60 fps.</li>
   <li><b>Wavefront single-pass command batching &amp; 1-in-flight pacing:</b> storing per-tile Wavefront float state and <code>denoise_ping</code>/<code>pong</code> in the tail of <code>b_accum</code> and pure-integer state + 3-word G-buffer in the tail of <code>b_display</code> keeps the entire renderer strictly inside <b>8 storage buffers</b> with zero <code>f32&harr;u32</code> bitcasts and zero outer loops wrapping BVH traversal. On the host, <code>dispatchWavefrontSample</code> wraps all Wavefront stages across all bounces inside a single <code>pipe.beginBatch(params)</code> / <code>pipe.endBatch()</code> compute pass, while reusing the 64-byte <code>.stats</code> async <code>RangeRequest</code> as a 1-in-flight completion fence.</li>
   <li><b>Orientation-aware resolution, per-pass SVGF sweeps, &amp; scrollable controls:</b> on compact screens (both portrait and landscape phones), <code>aspectMatchedResolution</code> sizes the framebuffer dynamically to the live viewport aspect ratio (~65k pixels, recomputed on every rotation or resize with zero stretching), defaults to 3 bounces (2 while actively touch-orbiting), and sweeps <b>208&times;208 tiles</b>. During the initial sweep after a camera move (<code>sample_count == 0</code>), each tile paints immediately for responsive touch orbiting; on every completed full-frame SPP thereafter, <code>dispatchDenoiseAndTonemap</code> refreshes the entire screen atomically with zero tile seams and zero stale-pose cross-tile ghosting.</li>
   <li><b>Branchless 6-<code>Vec</code> slabs, on-demand Woop setup, &amp; strided register-local telemetry:</b> <code>GpuSlabRay</code> keeps traversal initialization 100% branchless and omits <code>WoopPrecalc</code> from loop-carried state (freeing 6 scalar registers per thread and running <code>WoopPrecalc.init</code> strictly inside <code>intersectTriangleDynamic</code>&rsquo;s <code>.robust_woop</code> arm); <code>intersectSlabDynamic</code> evaluates a single-hop branchless <code>vec4&lt;f32&gt;</code> SIMD slab returning plain <code>f32</code>; and each pixel accumulates telemetry in local scalar registers (<code>PixelStats</code>) flushed once on exit via <code>flushPixelStats</code> with <b>zero <code>workgroupBarrier()</code> calls</b>, <b>zero workgroup shared memory</b>, unconditional <code>stack_overflows</code> tracking across 100% of pixels, and <code>P.stats_stride_mask</code> strided sampling (64&times; fewer global L2 atomics on mobile while keeping exact unbiased <code>avgNodeSteps</code>/<code>avgTriTests</code> ratios).</li>
@@ -8158,7 +8309,7 @@ inline fn flushPixelStats(stats: PixelStats, pixel_x: u32, pixel_y: u32) void {
 
 <details class="src-fold" data-src="src/raytracer.zig" data-decl="pub fn prepareGpuRefit(">
   <summary><code>prepareGpuRefit</code> &mdash; lazy asynchronous preparation of the active GPU refit kernel</summary>
-  <pre><code class="zig">/// Asynchronously prepare the active GPU refit kernel for `format` (`initGpuLazy`),
+  <pre><code class="zig">/// Asynchronously prepare the active GPU refit kernel for `format` (`initPipe`),
 /// returning `true` once its pipeline is ready to dispatch without blocking the frame.
 pub fn prepareGpuRefit(pipe: *Pipe, format: bvtree.NodeFormat) bool {
     if (comptime !z.host.is_browser) {
@@ -8207,8 +8358,8 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 
 <ul>
   <li><b>Power-of-two 8-word triangle metadata:</b> growing <code>tri_meta_words</code> from 5 to 8 words makes per-hit metadata addressing a single bit shift while appending three 32-bit vertex UV words (<code>uv0_q16</code>, <code>uv1_q16</code>, <code>uv2_q16</code>) flagged by bit 30 (<code>tri_meta_uv_bit</code>). Each UV pair stores signed <b>Q4.11 fixed-point</b> coordinates (<code>1 / 2048</code> texel precision over <code>[-16, +16)</code>) decoded with pure unsigned integer arithmetic &mdash; zero float/int bitcasts across CPU, Vulkan, and WebGPU. Before packing, each triangle shifts its three UVs by the integer floor of its minimum corner so large tiled coordinates preserve full 11-bit fractional precision.</li>
-  <li><b>Tail-packed RGBA8 2D texture atlas:</b> immediately after <code>max_meta_words</code>, <code>b_prim_meta</code> reserves a flat RGBA8 pixel array (<code>1024&times;1024</code> on WebGPU, <code>2048&times;2048</code> on native desktop). On the CPU, <code>AtlasPacker</code> decodes embedded glTF PNG and JPEG images using <code>zimr</code>&rsquo;s pure-Zig codecs, downsamples oversized maps by powers of two until every texture fits, shelf-packs each tile into a pixel rectangle <code>(x0, y0, w, h)</code>, and uploads only the occupied rows.</li>
-  <li><b>Dynamic atlas layout in <code>Params</code>:</b> because the SPIR-V compute shaders compile independently of the host&rsquo;s WebGPU vs. native buffer capacities, <code>P.tex_atlas_base</code> and <code>P.tex_atlas_width</code> ride in the uniform buffer alongside <code>P.wf_vec_base</code> and <code>P.gbuf_base</code>. One compiled shader binary reads the exact right atlas offset and row stride on every platform.</li>
+  <li><b>Tail-packed RGBA8 2D texture atlas:</b> immediately after the triangles&rsquo; words, <code>b_prim_meta</code> holds a flat RGBA8 pixel array, 1024 texels wide on WebGPU and 2048 on native desktop, with as many rows as the scene&rsquo;s textures fill. On the CPU, <code>AtlasPacker</code> decodes embedded glTF PNG and JPEG images using <code>zimr</code>&rsquo;s pure-Zig codecs, downsamples oversized maps by powers of two until every texture fits, shelf-packs each tile into a pixel rectangle <code>(x0, y0, w, h)</code>, and uploads only the occupied rows.</li>
+  <li><b>Dynamic atlas layout in <code>Params</code>:</b> because the buffers&rsquo; lengths are chosen while the program runs, <code>P.tex_atlas_base</code> and <code>P.tex_atlas_width</code> ride in the uniform buffer alongside <code>P.wf_vec_base</code> and <code>P.gbuf_base</code>. One compiled shader binary reads the exact right atlas offset and row stride on every platform.</li>
   <li><b>Border-clamped bilinear filtering:</b> <code>sampleAtlasBilinear</code> wraps <code>(u, v)</code> into <code>[0, 1)</code>, maps onto the tile&rsquo;s interior texel centers <code>[0, w &minus; 1] &times; [0, h &minus; 1]</code>, clamps all four taps strictly inside the tile rectangle so neighboring textures can never bleed across seams, and converts sRGB color maps to linear light via an exact piece-wise IEC transfer function (leaving linear metallic-roughness maps untouched).</li>
 </ul>
 
@@ -9012,25 +9163,20 @@ pub fn volumetricGlass(
 <tr><td><code>wf_bounce_mask</code></td><td>—</td></tr>
 <tr><td><code>gbuf_u32_stride</code></td><td>Per-pixel persistent G-buffer stride (<code>3 u32</code> words/pixel in <code>Buffers.display[P.gbuf_base + px * 3]</code>): - <code>0</code>: packed octahedral world shading normal (<code>zm.encodeOctahedralNormal</code>, <code>0</code> on sky miss) - <code>1</code>: primary hit distance (<code>zm.floatToOrderedU32(t)</code>, <code>0xFFFF_FFFF</code> on sky miss) - <code>2</code>: packed linear albedo RGB8 (<code>bits 0..23</code>) + material class tag (<code>bits 24..31</code>: <code>0..3</code> or <code>255 = sky</code>)</td></tr>
 <tr><td><code>gbuf_sky_tag</code></td><td>—</td></tr>
-<tr><td><code>wf_vec_pool</code></td><td>Shared Wavefront float scratch (<code>wf_vec_pool &gt;= max_pixels</code> so it cleanly aliases <code>denoise_ping</code> once <code>wfAccumulate</code> completes) and persistent <code>denoise_pong</code> / G-buffer tail offsets.</td></tr>
-<tr><td><code>wf_u32_pool</code></td><td>—</td></tr>
-<tr><td><code>default_denoise_pong_base</code></td><td>—</td></tr>
-<tr><td><code>default_gbuf_base</code></td><td>—</td></tr>
 <tr><td><code>gpu_stack_capacity</code></td><td>Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64) cuts mobile private-memory/register pressure by 25% while covering multi-million triangle <code>BVH2</code> and two-level <code>QBVH8</code> trees with zero overflows.</td></tr>
-<tr><td><code>max_tris</code></td><td>Primary geometry capacity per target tier (stays well under the 128 MB WebGPU / lavapipe per-buffer ceiling).</td></tr>
+<tr><td><code>max_tris</code></td><td>The largest scene the CPU twin's arrays hold (<code>RenderBudget.twin</code>).</td></tr>
 <tr><td><code>max_node_words</code></td><td>Worst-case BVH2 holds <code>2 * max_tris</code> nodes (8 words/node); the same budget holds <code>max_tris * 2 / 3</code> QBVH8 nodes (24 words/node) - generous for both.</td></tr>
-<tr><td><code>max_tri_words</code></td><td>—</td></tr>
-<tr><td><code>max_meta_words</code></td><td>—</td></tr>
-<tr><td><code>tex_atlas_width</code></td><td>Packed RGBA8 2D texture atlas appended right after <code>b_prim_meta[0..max_meta_words)</code> so textured PBR scenes keep the strict &lt;= 8 GPU storage buffer budget on every device.</td></tr>
+<tr><td><code>tex_atlas_width</code></td><td>Packed RGBA8 2D texture atlas, appended to <code>b_prim_meta</code> right after the triangles' words so textured PBR scenes keep the strict &lt;= 8 GPU storage buffer budget on every device.</td></tr>
 <tr><td><code>tex_atlas_height</code></td><td>—</td></tr>
 <tr><td><code>tex_atlas_pixels</code></td><td>—</td></tr>
-<tr><td><code>tex_atlas_base</code></td><td>—</td></tr>
 <tr><td><code>max_instances</code></td><td>—</td></tr>
-<tr><td><code>max_instance_vec4s</code></td><td>—</td></tr>
 <tr><td><code>max_materials</code></td><td>—</td></tr>
 <tr><td><code>material_vec4s</code></td><td>—</td></tr>
-<tr><td><code>max_material_vec4s</code></td><td>—</td></tr>
 <tr><td><code>stats_word_count</code></td><td>—</td></tr>
+<tr><td><code>RenderBudget</code></td><td>WHAT THE BUFFERS MUST HOLD, said when the program runs (<code>raytracer.initPipe</code>, <code>raytracer.resizePipe</code>): a picture of some size, and so much of a scene, none unless said.</td></tr>
+<tr><td><code>GpuArenaLayout</code></td><td>WHERE EVERYTHING LIES IN THE BUFFERS, for one budget: how many elements each field of <code>Buffers</code> needs, and where the parts it is made of begin.</td></tr>
+<tr><td><code>longest_lengths</code></td><td>The most elements a pipe sized at run time may give each field (<code>compute_host.initGpuSized</code>).</td></tr>
+<tr><td><code>declared_layout</code></td><td>The lengths <code>Buffers</code> declares: on the CPU what the twin holds; for a GPU the longest any pipe may have, since a length in a type takes no memory there - a pipe's buffers are as long as it was made with.</td></tr>
 <tr><td><code>max_valid_radiance</code></td><td>Upper bound for finite HDR radiance samples before the NaN/Inf guard triggers.</td></tr>
 <tr><td><code>stat_rays</code></td><td>Indices into <code>Buffers.stats</code> (16 atomic <code>u32</code> words: telemetry + peak max + atomic scene bounds).</td></tr>
 <tr><td><code>stat_node_steps</code></td><td>—</td></tr>
@@ -9073,6 +9219,10 @@ pub fn volumetricGlass(
 <tr><td><code>PushConstants</code></td><td>Native Vulkan per-dispatch push constants (<code>Pipe.runPushed</code>), used by <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> to stream all bottom-up tree levels inside a single command batch with zero per-level uniform uploads.</td></tr>
 <tr><td><code>g</code></td><td>—</td></tr>
 <tr><td><code>GpuHit</code></td><td>Result of a GPU BVH traversal query (single-level or two-level TLAS/BLAS), carrying hit geometry, instance identity, and per-ray traversal counters.</td></tr>
+<tr><td><code>loadBvh2Node</code></td><td>Decode one 32-byte <code>Bvh2Node</code> from <code>b_nodes</code> at node index <code>node_idx</code>.</td></tr>
+<tr><td><code>loadQbvh8Node</code></td><td>Decode one 96-byte <code>Qbvh8Node</code> from <code>b_nodes</code> at node index <code>node_idx</code>.</td></tr>
+<tr><td><code>qbvh8NodeWorldBounds</code></td><td>Compute the conservative union AABB enclosing all non-empty child slots of <code>node</code>.</td></tr>
+<tr><td><code>sampleAtlasBilinear</code></td><td>Bilinearly sample a packed RGBA8 tile <code>rect = (x0, y0, w, h)</code> from <code>b_prim_meta[tex_atlas_base..]</code> at wrapped texture coordinate <code>uv</code>.</td></tr>
 <tr><td><code>acesFilmic</code></td><td>Narkowicz (2015) ACES filmic tonemapping curve via <code>zm.acesFilmic</code>, clamping negative inputs cleanly to <code>[0, 1]</code> without harsh highlight clipping.</td></tr>
 <tr><td><code>linearToSrgbChannel</code></td><td>Exact IEC 61966-2-1 linear-to-sRGB transfer function for one <code>[0, 1]</code> channel.</td></tr>
 <tr><td><code>packRgba8</code></td><td>Encode a <code>[0, 1]</code> linear RGB color using exact IEC 61966-2-1 sRGB and pack it into a little-endian RGBA8 <code>u32</code> (R bits 0..7, G 8..15, B 16..23, A = 255).</td></tr>
@@ -9083,6 +9233,9 @@ pub fn volumetricGlass(
 <tr><td><code>traceBvh2Gpu</code></td><td>Iterative, zero-recursion, zero-<code>break</code>/zero-<code>continue</code> GPU <code>BVH2</code> traversal supporting both single-level meshes (<code>tlas_enabled == false</code>) and two-level TLAS + shared BLAS instancing (<code>tlas_enabled == true</code>), comptime-specialized on <code>query_kind</code> (<code>.closest</code> vs <code>.occluded</code>) with warp-uniform runtime <code>mode</code> and <code>cull</code> so <code>wfTraceBvh2</code> and <code>wfShadowBvh2</code> each stay lean and optimal.</td></tr>
 <tr><td><code>traceQbvh8Gpu</code></td><td>Iterative, zero-recursion, zero-<code>break</code>/zero-<code>continue</code> GPU <code>QBVH8</code> traversal supporting both single-level meshes (<code>tlas_enabled == false</code>) and two-level TLAS + shared BLAS instancing (<code>tlas_enabled == true</code>), comptime-specialized on <code>query_kind</code> (<code>.closest</code> vs <code>.occluded</code>) with warp-uniform runtime <code>mode</code> and <code>cull</code> so <code>wfTraceQbvh8</code> and <code>wfShadowQbvh8</code> each stay compact and optimal.</td></tr>
 <tr><td><code>renderTestPattern</code></td><td>Diagnostic kernel: trace one primary ray per pixel in the active tile and accumulate analytic sky + floor checkerboard radiance into <code>b_accum</code>.</td></tr>
+<tr><td><code>HitNormals</code></td><td>Geometric and shading normal pair resolved at a triangle hit.</td></tr>
+<tr><td><code>resolveHitNormals</code></td><td>Resolve face-forward geometric normal and optional smooth octahedral vertex normal at <code>hit</code> for incoming direction <code>ray_dir</code>.</td></tr>
+<tr><td><code>writePrimaryGbuffer</code></td><td>Write persistent primary-hit G-buffer features (<code>oct_normal</code>, <code>ordered_depth</code>, <code>albedo|tag</code>) into <code>b_display[P.gbuf_base + pixel_index * 3]</code> for the G-buffer SVGF wavelet denoiser.</td></tr>
 <tr><td><code>wfInitRays</code></td><td>Wavefront Stage 1: generate one primary camera ray per active tile pixel (R2 QMC jittered + optional thin-lens Depth of Field in Path GI mode, unjittered in Direct/Debug modes) and initialize per-pixel Wavefront path state in the tails of <code>b_accum</code> and <code>b_display</code>.</td></tr>
 <tr><td><code>wfTraceBvh2</code></td><td>Wavefront closest-hit traversal kernel for 32-byte binary <code>BVH2</code> trees.</td></tr>
 <tr><td><code>wfTraceQbvh8</code></td><td>Wavefront closest-hit traversal kernel for 96-byte 8-wide quantized <code>QBVH8</code> trees.</td></tr>
@@ -9112,6 +9265,8 @@ pub fn volumetricGlass(
 <tr><td><code>Pipe</code></td><td>Compute pipe driving <code>src/gpu/rt_kernels.zig</code> on GPU (WebGPU or Vulkan) or CPU twin.</td></tr>
 <tr><td><code>Material</code></td><td>Plain material descriptor matching <code>rk.Material</code> (7 <code>Vec</code>s in GPU <code>materials</code> buffer).</td></tr>
 <tr><td><code>kernel_specs</code></td><td>Comptime-built shader table (<code>@embedFile(name ++ "_wgsl")</code>) for every active entry of <code>rt_kernels</code>: 15 portable Wavefront + SVGF denoiser + utility WGSL entries on WebGPU, plus native-only <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> SPIR-V on desktop.</td></tr>
+<tr><td><code>initPipe</code></td><td>THE PATH TRACER'S PIPE ON A GPU, its buffers as long as <code>budget</code> asks (<code>Compute.initGpuSized</code>), its kernels compiled when they are first needed (<code>prepareWavefrontKernels</code>).</td></tr>
+<tr><td><code>resizePipe</code></td><td>GIVES THE PIPE THE BUFFERS <code>budget</code> ASKS FOR; nothing compiles again.</td></tr>
 <tr><td><code>usesNativePushRefit</code></td><td>True on desktop Vulkan builds where <code>dispatchGpuBvh2Refit</code> / <code>dispatchGpuQbvh8Refit</code> stream all bottom-up tree levels inside ONE <code>Pipe.beginBatch()</code> ..</td></tr>
 <tr><td><code>RenderEnvelope</code></td><td>Three target rendering workflows sharing the exact same Wavefront compute pipeline: - <code>.realtime</code>: interactive 60 fps progressive path tracing (auto-tiled Wavefront dispatch) - <code>.offline_video</code>: ~1 s/frame TDR-safe tile-chunked render (32 spp, 6 bounces) - <code>.hero_still</code>: high-spp TDR-safe tile-chunked still (256 spp, 8 bounces + auto PNG)</td></tr>
 <tr><td><code>Telemetry</code></td><td>Decoded frame telemetry from <code>Buffers.stats</code> (all 16 atomic <code>u32</code> words), including <code>k.atomicMax</code> worst-case single-ray traversal peaks and <code>k.atomicMin</code>/<code>Max</code> scene bounds from <code>computeBoundsAtomic</code>.</td></tr>
@@ -9123,7 +9278,7 @@ pub fn volumetricGlass(
 <tr><td><code>dispatchBoundsAtomic</code></td><td>Dispatch parallel GPU scene AABB reduction over <code>prim_count</code> uploaded triangles.</td></tr>
 <tr><td><code>dispatchGpuBvh2Refit</code></td><td>Two-branch GPU parallel bottom-up <code>BVH2</code> refit over every level of <code>schedule</code> (<code>table_offset</code> is the word offset inside <code>Buffers.nodes</code> where <code>schedule.order</code> was uploaded).</td></tr>
 <tr><td><code>dispatchGpuQbvh8Refit</code></td><td>Two-branch GPU parallel bottom-up 8-wide quantized <code>QBVH8</code> refit over every level of <code>schedule</code> (typically only 3-4 levels instead of 10-12 for <code>BVH2</code>), re-quantizing all 8 child slot AABBs conservatively on GPU with zero CPU node upload.</td></tr>
-<tr><td><code>prepareGpuRefit</code></td><td>Asynchronously prepare the active GPU refit kernel for <code>format</code> (<code>initGpuLazy</code>), returning <code>true</code> once its pipeline is ready to dispatch without blocking the frame.</td></tr>
+<tr><td><code>prepareGpuRefit</code></td><td>Asynchronously prepare the active GPU refit kernel for <code>format</code> (<code>initPipe</code>), returning <code>true</code> once its pipeline is ready to dispatch without blocking the frame.</td></tr>
 <tr><td><code>prepareWavefrontKernels</code></td><td>Lazily prepare the Wavefront pipeline stages required by the active render mode, compiling at most ONE WebGPU compute pipeline per frame so browser UIs stay responsive.</td></tr>
 <tr><td><code>dispatchDenoiseAndTonemap</code></td><td>Run the full-frame G-buffer-guided SVGF denoiser (<code>wfDenoisePrefilter</code> -&gt; 3x <code>wfDenoiseAtrous</code> at strides <code>1, 2, 4</code> -&gt; albedo re-modulating <code>tonemapDisplay</code>) when <code>enable_denoise != 0</code> in shaded mode, or a direct <code>tonemapDisplay</code> pass otherwise.</td></tr>
 <tr><td><code>dispatchWavefrontSample</code></td><td>Execute ONE complete Wavefront Path Tracing (or Direct/Debug) sample over a single tile (<code>tile_width * tile_height &lt;= rk.wf_max_tile_pixels</code>) inside ONE command batch (<code>Pipe.beginBatch</code> ..</td></tr>
@@ -9141,7 +9296,7 @@ pub fn volumetricGlass(
 <tr><td><code>RenderEnvelope</code></td><td>—</td></tr>
 <tr><td><code>SceneId</code></td><td>Selectable showcase scenes: procedural GI/BVTree benchmarks, curated real-world textured PBR / volumetric-glass Khronos &amp; Stanford models, and user-dropped files.</td></tr>
 <tr><td><code>extractExternalMeshTriangles</code></td><td>Extract raw triangles from an arbitrary <code>.obj</code>, <code>.glb</code> (glTF binary), or <code>.stl</code> buffer via <code>raytracer.loadExternalTriangles</code> (<code>z.loadTrianglesFromBytes</code>).</td></tr>
-<tr><td><code>buildParams</code></td><td>Build the compute <code>Params</code> for the current camera pose, scene, tile, and controls.</td></tr>
+<tr><td><code>buildParams</code></td><td>Build the compute <code>Params</code> for the current camera pose, scene, tile, and controls, over buffers laid out as <code>layout</code> says.</td></tr>
 <tr><td><code>runCpuSelfCheck</code></td><td>Run <code>renderTestPattern</code> + <code>tonemapDisplay</code> on the CPU twin over an 8x8 probe to verify sky-on-top orientation, opaque alpha, zero NaN guards, and counters.</td></tr>
 <tr><td><code>app</code></td><td>Descriptor-only app: runs standalone (web / native / headless) and inside the launcher.</td></tr>
 </table>

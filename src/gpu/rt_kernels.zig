@@ -129,45 +129,141 @@ pub const wf_bounce_mask: u32 = 0xFF;
 pub const gbuf_u32_stride: u32 = 3;
 pub const gbuf_sky_tag: u32 = 255;
 
-/// Shared Wavefront float scratch (`wf_vec_pool >= max_pixels` so it cleanly aliases `denoise_ping`
-/// once `wfAccumulate` completes) and persistent `denoise_pong` / G-buffer tail offsets.
-pub const wf_vec_pool: u32 = wf_max_tile_pixels * wf_vec_stride;
-pub const wf_u32_pool: u32 = wf_max_tile_pixels * wf_u32_stride;
-pub const default_denoise_pong_base: u32 = max_pixels + wf_vec_pool;
-pub const default_gbuf_base: u32 = max_pixels + wf_u32_pool;
-
-comptime {
-    if (wf_vec_pool < max_pixels) {
-        @compileError("wf_vec_pool must be >= max_pixels so denoise_ping safely aliases Wavefront scratch");
-    }
-}
-
 /// Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64)
 /// cuts mobile private-memory/register pressure by 25% while covering multi-million
 /// triangle `BVH2` and two-level `QBVH8` trees with zero overflows.
 pub const gpu_stack_capacity: usize = 48;
 
-/// Primary geometry capacity per target tier (stays well under the 128 MB
-/// WebGPU / lavapipe per-buffer ceiling). All word counts derive directly from
-/// `src/bvtree.zig` stride constants so CPU packing and GPU loading cannot drift.
+/// The largest scene the CPU twin's arrays hold (`RenderBudget.twin`).
 pub const max_tris: u32 = if (is_web_tier) 140_000 else 600_000;
 /// Worst-case BVH2 holds `2 * max_tris` nodes (8 words/node); the same budget
 /// holds `max_tris * 2 / 3` QBVH8 nodes (24 words/node) - generous for both.
 pub const max_node_words: u32 = max_tris * 2 * bvh.bvh2_node_words;
-pub const max_tri_words: u32 = max_tris * bvh.tri_vertex_words;
-pub const max_meta_words: u32 = max_tris * bvh.tri_meta_words;
-/// Packed RGBA8 2D texture atlas appended right after `b_prim_meta[0..max_meta_words)`
+/// Packed RGBA8 2D texture atlas, appended to `b_prim_meta` right after the triangles' words
 /// so textured PBR scenes keep the strict <= 8 GPU storage buffer budget on every device.
 pub const tex_atlas_width: u32 = if (is_web_tier) 1024 else 2048;
 pub const tex_atlas_height: u32 = if (is_web_tier) 1024 else 2048;
 pub const tex_atlas_pixels: u32 = tex_atlas_width * tex_atlas_height;
-pub const tex_atlas_base: u32 = max_meta_words;
 pub const max_instances: u32 = if (is_web_tier) 2048 else 8192;
-pub const max_instance_vec4s: u32 = max_instances * bvh.instance_vec4s;
 pub const max_materials: u32 = 256;
 pub const material_vec4s: u32 = 7;
-pub const max_material_vec4s: u32 = max_materials * material_vec4s;
 pub const stats_word_count: u32 = 16;
+
+/// WHAT THE BUFFERS MUST HOLD, said when the program runs (`raytracer.initPipe`, `raytracer.resizePipe`): a picture of
+/// some size, and so much of a scene, none unless said.
+pub const RenderBudget = struct {
+    width: u32,
+    height: u32,
+    /// The words of the tree's nodes, and of the order its refit goes in (`bvtree.RefitSchedule`), one a node.
+    node_words: u32 = 0,
+    /// The triangles as the tree stores them: a mesh once, however many instances repeat it, and a triangle the tree
+    /// split into pieces once a piece.
+    triangles: u32 = 0,
+    instances: u32 = 0,
+    /// The texture atlas's rows, `tex_atlas_width` texels each.
+    atlas_rows: u32 = 0,
+
+    /// The most any pipe may ask for.
+    pub const largest: RenderBudget = .{
+        .width = 3840,
+        .height = 2160,
+        .node_words = 4_000_000 * 2 * bvh.bvh2_node_words,
+        .triangles = 4_000_000,
+        .instances = 65_536,
+        .atlas_rows = 8192,
+    };
+
+    /// What the CPU twin's arrays hold, in the program's own memory.
+    pub const twin: RenderBudget = .{
+        .width = max_width,
+        .height = max_height,
+        .node_words = max_node_words,
+        .triangles = max_tris,
+        .instances = max_instances,
+        .atlas_rows = tex_atlas_height,
+    };
+
+    /// Whether no part of it asks for more than `most` does. A picture is judged by its area: a phone's stands upright.
+    pub fn fits(self: RenderBudget, most: RenderBudget) bool {
+        const pixels: u64 = @as(u64, self.width) * self.height;
+        const most_pixels: u64 = @as(u64, most.width) * most.height;
+        return pixels <= most_pixels and
+            self.node_words <= most.node_words and
+            self.triangles <= most.triangles and
+            self.instances <= most.instances and
+            self.atlas_rows <= most.atlas_rows;
+    }
+};
+
+/// WHERE EVERYTHING LIES IN THE BUFFERS, for one budget: how many elements each field of `Buffers` needs, and where the
+/// parts it is made of begin. The kernels are told the begins (`Params.setLayout`) and never take them from a constant,
+/// so one compiled shader serves every budget.
+///
+///     accum       0                   the picture's sum, a `Vec` a pixel
+///                 wf_vec_base         a tile's rays and hits, 8 a pixel; once summed, the denoiser's first plane
+///                 denoise_pong_base   the denoiser's second plane, a `Vec` a pixel
+///     display     0                   the picture, a word a pixel
+///                 wf_u32_base         a tile's paths, 8 words a pixel
+///                 gbuf_base           the G-buffer, 3 words a pixel
+///     prim_meta   0                   the triangles' words, 8 each
+///                 tex_atlas_base      the texture atlas, a word a texel
+///
+/// The materials and the counters are always as many: some 28 KB.
+pub const GpuArenaLayout = struct {
+    nodes: u32,
+    prims: u32,
+    prim_meta: u32,
+    instances: u32,
+    materials: u32,
+    accum: u32,
+    display: u32,
+    stats: u32,
+
+    wf_vec_base: u32,
+    wf_u32_base: u32,
+    gbuf_base: u32,
+    denoise_pong_base: u32,
+    tex_atlas_base: u32,
+
+    pub fn compute(budget: RenderBudget) GpuArenaLayout {
+        const pixels: u32 = budget.width * budget.height;
+        const tile_pixels: u32 = @min(pixels, wf_max_tile_pixels);
+        // One place for two planes that never live together: the tile's rays, and the whole picture's first plane.
+        const rays_or_plane: u32 = @max(tile_pixels * wf_vec_stride, pixels);
+        const paths_words: u32 = tile_pixels * wf_u32_stride;
+        const triangle_words: u32 = budget.triangles * bvh.tri_meta_words;
+        return .{
+            // No field is empty: an empty scene keeps room for one triangle, one instance and one node.
+            .nodes = @max(budget.node_words, bvh.qbvh8_node_words),
+            .prims = @max(budget.triangles, 1) * bvh.tri_vertex_words,
+            .prim_meta = @max(triangle_words, bvh.tri_meta_words) + budget.atlas_rows * tex_atlas_width,
+            .instances = @max(budget.instances, 1) * bvh.instance_vec4s,
+            .materials = max_materials * material_vec4s,
+            .accum = pixels + rays_or_plane + pixels,
+            .display = pixels + paths_words + pixels * gbuf_u32_stride,
+            .stats = stats_word_count,
+            .wf_vec_base = pixels,
+            .wf_u32_base = pixels,
+            .gbuf_base = pixels + paths_words,
+            .denoise_pong_base = pixels + rays_or_plane,
+            .tex_atlas_base = @max(triangle_words, bvh.tri_meta_words),
+        };
+    }
+
+    /// The memory the buffers take, in bytes.
+    pub fn byteCount(self: GpuArenaLayout) u64 {
+        const words: u64 = @as(u64, self.nodes) + self.prims + self.prim_meta + self.display + self.stats;
+        const vecs: u64 = @as(u64, self.instances) + self.materials + self.accum;
+        return words * @sizeOf(u32) + vecs * @sizeOf(Vec);
+    }
+};
+
+/// The most elements a pipe sized at run time may give each field (`compute_host.initGpuSized`).
+pub const longest_lengths: GpuArenaLayout = .compute(.largest);
+
+/// The lengths `Buffers` declares: on the CPU what the twin holds; for a GPU the longest any pipe may have, since a
+/// length in a type takes no memory there - a pipe's buffers are as long as it was made with.
+pub const declared_layout: GpuArenaLayout = if (k.is_gpu) longest_lengths else .compute(.twin);
 
 /// Upper bound for finite HDR radiance samples before the NaN/Inf guard triggers.
 pub const max_valid_radiance: f32 = 1.0e6;
@@ -285,6 +381,7 @@ pub const Material = struct {
 /// (saving WASM heap on mobile browsers and RAM on native desktop).
 pub const config = k.Config{
     .max = max_pixels,
+    .dispatch_max = RenderBudget.largest.width * RenderBudget.largest.height,
     .workgroup = 64,
     .large_dispatch = true,
     .readback = .ranges,
@@ -296,26 +393,24 @@ pub const config = k.Config{
 /// (`maxStorageBuffersPerShaderStage = 8`) both bind cleanly.
 /// Plain struct (not `extern`): Zig forbids `@Vector` fields in `extern` structs
 /// on CPU targets, and kompute binds each field as its own GPU storage buffer.
+/// `GpuArenaLayout` draws what lies where in the three fields that hold several things.
 pub const Buffers = struct {
-    /// Packed BVH2 (8 words/node) or QBVH8 (24 words/node) nodes (TLAS + BLAS).
-    nodes: [max_node_words]u32,
+    /// Packed BVH2 (8 words/node) or QBVH8 (24 words/node) nodes (TLAS + BLAS), then their refit's order.
+    nodes: [declared_layout.nodes]u32,
     /// Raw triangle vertices `(v0, v1, v2)` as 9 `f32` words per triangle.
-    prims: [max_tri_words]u32,
-    /// Per-triangle metadata (`[0..max_meta_words)`, 8 words/tri: IDs, smooth normals, Q4.11 UVs)
-    /// plus packed RGBA8 2D texture atlas (`[tex_atlas_base .. +tex_atlas_pixels)`).
-    prim_meta: [max_meta_words + tex_atlas_pixels]u32,
+    prims: [declared_layout.prims]u32,
+    /// Per-triangle metadata (8 words/tri: IDs, smooth normals, Q4.11 UVs), then the packed RGBA8 2D texture atlas.
+    prim_meta: [declared_layout.prim_meta]u32,
     /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance).
-    instances: [max_instance_vec4s]Vec,
+    instances: [declared_layout.instances]Vec,
     /// Material table (7 `Vec` per material: PBR factors, Beer-Lambert sigma_a, and 3 atlas rects).
-    materials: [max_material_vec4s]Vec,
-    /// Linear HDR pixel accumulator (`[0..max_pixels)`), shared Wavefront float state /
-    /// `denoise_ping` (`[P.wf_vec_base .. +wf_vec_pool)`), and `denoise_pong` (`[P.denoise_pong_base .. +max_pixels)`).
-    accum: [max_pixels + wf_vec_pool + max_pixels]Vec,
-    /// Tonemapped packed RGBA8 framebuffer (`[0..max_pixels)`), Wavefront integer state
-    /// (`[P.wf_u32_base .. +wf_u32_pool)`), and persistent 3-word G-buffer (`[P.gbuf_base .. +max_pixels*3)`).
-    display: [max_pixels + wf_u32_pool + max_pixels * gbuf_u32_stride]u32,
+    materials: [declared_layout.materials]Vec,
+    /// Linear HDR pixel accumulator, then the shared Wavefront float state / `denoise_ping`, then `denoise_pong`.
+    accum: [declared_layout.accum]Vec,
+    /// Tonemapped packed RGBA8 framebuffer, then the Wavefront integer state, then the persistent 3-word G-buffer.
+    display: [declared_layout.display]u32,
     /// Atomic diagnostic counters (indexed by `stat_*` constants above).
-    stats: [stats_word_count]u32,
+    stats: [declared_layout.stats]u32,
 };
 
 /// Scalar-only uniform block (`@sizeOf(Params) % 16 == 0`, checked at comptime).
@@ -409,15 +504,16 @@ pub const Params = extern struct {
     /// `63` = 1-in-64 pixels on interactive GPU frames for 64x less L2 atomic contention while
     /// keeping avg node/tri ratios accurate and still reporting overflow/NaN guards on every pixel).
     stats_stride_mask: u32 = 0,
-    /// Base `Vec` offset in `Buffers.accum` for Wavefront float scratch & `denoise_ping` (`= max_pixels`).
-    wf_vec_base: u32 = max_pixels,
-    /// Base `u32` offset in `Buffers.display` for Wavefront integer scratch (`= max_pixels`).
-    wf_u32_base: u32 = max_pixels,
+    /// Where the parts of the buffers begin (`setLayout`); as they stand here, in the CPU twin's arrays.
+    /// Base `Vec` offset in `Buffers.accum` for Wavefront float scratch & `denoise_ping`.
+    wf_vec_base: u32 = declared_layout.wf_vec_base,
+    /// Base `u32` offset in `Buffers.display` for Wavefront integer scratch.
+    wf_u32_base: u32 = declared_layout.wf_u32_base,
     /// Base `u32` offset in `Buffers.display` for persistent 3-word per-pixel G-buffer.
-    gbuf_base: u32 = default_gbuf_base,
+    gbuf_base: u32 = declared_layout.gbuf_base,
 
-    /// Base `Vec` offset in `Buffers.accum` for `denoise_pong` (`= max_pixels + wf_vec_pool`).
-    denoise_pong_base: u32 = default_denoise_pong_base,
+    /// Base `Vec` offset in `Buffers.accum` for `denoise_pong`.
+    denoise_pong_base: u32 = declared_layout.denoise_pong_base,
     /// Current A-Trous wavelet filter stride (`1`, `2`, or `4`).
     denoise_step: u32 = 1,
     /// `0` = read `denoise_ping` / write `denoise_pong`; `1` = read `denoise_pong` / write `denoise_ping`.
@@ -425,13 +521,20 @@ pub const Params = extern struct {
     _pad_denoise_0: u32 = 0,
 
     /// Base `u32` offset in `Buffers.prim_meta` for the packed RGBA8 2D texture atlas.
-    /// Passed via `Params` (like `wf_vec_base`/`gbuf_base`) because SPIR-V shaders compile
-    /// independently of wasm32 vs native host buffer capacities.
-    tex_atlas_base: u32 = tex_atlas_base,
+    tex_atlas_base: u32 = declared_layout.tex_atlas_base,
     /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
     tex_atlas_width: u32 = tex_atlas_width,
     _pad_atlas_0: u32 = 0,
     _pad_atlas_1: u32 = 0,
+
+    /// Tells the kernels where the parts of the buffers begin.
+    pub fn setLayout(self: *Params, layout: GpuArenaLayout) void {
+        self.wf_vec_base = layout.wf_vec_base;
+        self.wf_u32_base = layout.wf_u32_base;
+        self.gbuf_base = layout.gbuf_base;
+        self.denoise_pong_base = layout.denoise_pong_base;
+        self.tex_atlas_base = layout.tex_atlas_base;
+    }
 };
 
 /// Native Vulkan per-dispatch push constants (`Pipe.runPushed`), used by

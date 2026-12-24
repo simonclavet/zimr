@@ -14,6 +14,7 @@ const ArrayList = std.ArrayList;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
+const expectEqualSlices = std.testing.expectEqualSlices;
 const testing_allocator = std.testing.allocator;
 
 const Camera3D = zm.Camera3D;
@@ -30,11 +31,8 @@ const _f32 = zm._f32;
 const _u32 = zm._u32;
 
 const bvh = rk.bvh;
-const max_pixels = rk.max_pixels;
-const default_denoise_pong_base = rk.default_denoise_pong_base;
-const default_gbuf_base = rk.default_gbuf_base;
 const tex_atlas_width = rk.tex_atlas_width;
-const tex_atlas_base = rk.tex_atlas_base;
+const tex_atlas_base = rk.declared_layout.tex_atlas_base;
 const material_vec4s = rk.material_vec4s;
 const stat_rays = rk.stat_rays;
 const stat_shadow_rays = rk.stat_shadow_rays;
@@ -63,6 +61,8 @@ const integrator_path_trace = rk.integrator_path_trace;
 const integrator_direct = rk.integrator_direct;
 const Material = rk.Material;
 const Params = rk.Params;
+const RenderBudget = rk.RenderBudget;
+const GpuArenaLayout = rk.GpuArenaLayout;
 const g = rk.g;
 const GpuHit = rk.GpuHit;
 const loadBvh2Node = rk.loadBvh2Node;
@@ -102,11 +102,6 @@ const refitQbvh8LevelPushed = rk.refitQbvh8LevelPushed;
 /// when `enable_denoise != 0` in shaded view, or direct `tonemapDisplay` otherwise.
 fn runDenoiseAndTonemapCpu(base_params: Params) void {
     var p: Params = base_params;
-    p.wf_vec_base = max_pixels;
-    p.wf_u32_base = max_pixels;
-    p.gbuf_base = default_gbuf_base;
-    p.denoise_pong_base = default_denoise_pong_base;
-
     if (p.enable_denoise != 0 and p.debug_view == debug_shaded) {
         p.tile_x = 0;
         p.tile_y = 0;
@@ -166,10 +161,6 @@ fn runWavefrontTileCpu(
         var step_params: Params = base_params;
         step_params.sample_count = base_sample + s_idx;
         step_params.clear_accum = if (s_idx == 0) base_params.clear_accum else 0;
-        step_params.wf_vec_base = max_pixels;
-        step_params.wf_u32_base = max_pixels;
-        step_params.gbuf_base = default_gbuf_base;
-        step_params.denoise_pong_base = default_denoise_pong_base;
         g.P = step_params;
 
         var tid: u32 = 0;
@@ -254,6 +245,179 @@ test "rt_kernels: Params alignment, IEC sRGB transfer curve, and ACES safety" {
     const mapped: Vec = acesFilmic(vec(1.0, 0.5, -2.0));
     try expect(mapped[0] > mapped[1] and mapped[1] > mapped[2]);
     try expect(mapped[0] <= 1.0 and mapped[2] == 0.0);
+}
+
+test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p and a phone" {
+    // 1280 x 720, 600,000 triangles, 2048 x 2048 texels: the lengths the arrays had when they were constants.
+    const desktop: GpuArenaLayout = .compute(.twin);
+    try expectEqual(@as(u32, 9_600_000), desktop.nodes);
+    try expectEqual(@as(u32, 5_400_000), desktop.prims);
+    try expectEqual(@as(u32, 4_800_000 + 4_194_304), desktop.prim_meta);
+    try expectEqual(@as(u32, 32_768), desktop.instances);
+    try expectEqual(@as(u32, 921_600 + 1_048_576 + 921_600), desktop.accum);
+    try expectEqual(@as(u32, 921_600 + 1_048_576 + 2_764_800), desktop.display);
+    try expectEqual(@as(u32, 1_970_176), desktop.denoise_pong_base);
+    try expectEqual(@as(u32, 1_970_176), desktop.gbuf_base);
+    try expectEqual(@as(u32, 4_800_000), desktop.tex_atlas_base);
+
+    // 1920 x 1080: one plane is longer than a tile's rays, so the place the two share is as long as the plane.
+    const full_hd: GpuArenaLayout = .compute(.{ .width = 1920, .height = 1080 });
+    try expectEqual(@as(u32, 3 * 2_073_600), full_hd.accum);
+    try expectEqual(@as(u32, 2 * 2_073_600), full_hd.denoise_pong_base);
+
+    // 240 x 480 is less than a tile holds: the tile's planes are as long as the picture needs. With 1,000 triangles and
+    // 10 rows of textures.
+    const phone: GpuArenaLayout = .compute(.{
+        .width = 240,
+        .height = 480,
+        .node_words = 12_345,
+        .triangles = 1_000,
+        .atlas_rows = 10,
+    });
+    try expectEqual(@as(u32, 12_345), phone.nodes);
+    try expectEqual(@as(u32, 9_000), phone.prims);
+    try expectEqual(@as(u32, 8_000 + 20_480), phone.prim_meta);
+    try expectEqual(@as(u32, 115_200 + 921_600 + 115_200), phone.accum);
+    try expectEqual(@as(u32, 115_200 + 921_600 + 345_600), phone.display);
+    // Bytes: 4 a word (nodes, prims, prim_meta, display, 16 counters), 16 a Vec (1 instance, 256 materials, accum).
+    const phone_words: u64 = 12_345 + 9_000 + 28_480 + 1_382_400 + 16;
+    const phone_vecs: u64 = 4 + 1_792 + 1_152_000;
+    try expectEqual(phone_words * 4 + phone_vecs * 16, phone.byteCount());
+
+    // An empty scene still binds: no field is empty.
+    const empty: GpuArenaLayout = .compute(.{ .width = 8, .height = 8 });
+    try expect(empty.nodes > 0 and empty.prims > 0 and empty.prim_meta > 0 and empty.instances > 0);
+}
+
+test "rt_kernels: RenderBudget.fits judges a picture by its area, and each part of a scene by itself" {
+    const twin: RenderBudget = .twin;
+    try expect(twin.fits(.largest));
+    try expect(!RenderBudget.largest.fits(twin));
+    const upright: RenderBudget = .{ .width = 720, .height = 1280 };
+    try expect(upright.fits(twin));
+    const taller: RenderBudget = .{ .width = 720, .height = 1281 };
+    try expect(!taller.fits(twin));
+    // Its area passes 32 bits.
+    const endless: RenderBudget = .{ .width = 0xFFFF_FFFF, .height = 0xFFFF_FFFF };
+    try expect(!endless.fits(.largest));
+    inline for (.{ "node_words", "triangles", "instances", "atlas_rows" }) |part| {
+        var heavier: RenderBudget = twin;
+        @field(heavier, part) += 1;
+        try expect(!heavier.fits(twin));
+    }
+}
+
+test "rt_kernels: buffers as short as the picture and the scene draw what the long ones draw" {
+    // The Cornell box at 16 x 16, its white walls textured, denoised: every plane of the buffers is in use. Drawn over
+    // buffers laid out for the twin's largest picture, then over ones for this picture and this scene alone.
+    //
+    // Everything is spoiled first, so a kernel that reads past the short buffers finds what no scene holds, and one
+    // that writes there leaves its trace.
+    const gpa: Allocator = testing_allocator;
+    const tris: []bvh.Triangle = try bvh.buildCornellShowcaseMesh(gpa);
+    defer gpa.free(tris);
+    var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, tris, .{});
+    defer tree.deinit(gpa);
+
+    const side: u32 = 16;
+    const pixels: u32 = side * side;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 1.0, 3.55),
+        .target = vec(0.0, 1.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(side), _f32(side));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(side - 1));
+    const step_down: Vec = -ray_cam.pdv;
+    var params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = viewport_top_left[0],
+        .viewport_top_left_y = viewport_top_left[1],
+        .viewport_top_left_z = viewport_top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = side,
+        .height = side,
+        .tile_width = side,
+        .tile_height = side,
+        .sample_count = 1,
+        .samples_per_frame = 2,
+        .max_bounces = 4,
+        .node_count = _u32(tree.nodes.len),
+        .light_kind = light_indoor_point,
+        .enable_shadows = 1,
+        .integrator_mode = integrator_path_trace,
+        .robust_mode = 1,
+        .enable_denoise = 1,
+        .clear_accum = 1,
+    };
+
+    const atlas_rows: u32 = 3;
+    const layouts = [2]GpuArenaLayout{
+        .compute(.twin),
+        .compute(.{
+            .width = side,
+            .height = side,
+            .node_words = _u32(tree.nodes.len * bvh.qbvh8_node_words),
+            .triangles = _u32(tree.prims.len),
+            .atlas_rows = atlas_rows,
+        }),
+    };
+    const spoiled_word: u32 = 0x7FC0_0000;
+    const spoiled_vec: Vec = splat(3.0e33);
+    var shown: [2][pixels]u32 = undefined;
+    var summed: [2][pixels]Vec = undefined;
+    for (layouts, &shown, &summed) |layout, *display, *accum| {
+        inline for (.{ "nodes", "prims", "prim_meta", "display" }) |field| {
+            @memset(&@field(g.B, field), spoiled_word);
+        }
+        inline for (.{ "instances", "materials", "accum" }) |field| {
+            @memset(&@field(g.B, field), spoiled_vec);
+        }
+        @memset(&g.B.stats, 0);
+
+        tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+        // Its texture is one colour, in the atlas's last row.
+        const texel: Vec = vec4(0.0, _f32(atlas_rows - 1), 1.0, 1.0);
+        g.B.prim_meta[layout.tex_atlas_base + (atlas_rows - 1) * tex_atlas_width] = 0xFF40_C0E0;
+        for (0..8) |slot| {
+            const material: Material = switch (slot) {
+                0 => .{ .albedo = vec(0.9, 0.9, 0.9), .base_color_rect = texel },
+                3 => .{ .kind = material_emissive, .emission = vec(14.0, 12.6, 10.4) },
+                7 => .{ .albedo = vec(0.92, 0.94, 0.96), .kind = material_metal, .roughness = 0.03 },
+                else => .{ .albedo = vec(0.6, 0.3, 0.2) },
+            };
+            const words: [material_vec4s]Vec = material.pack();
+            @memcpy(g.B.materials[slot * material_vec4s ..][0..material_vec4s], &words);
+        }
+
+        params.setLayout(layout);
+        runWavefrontTileCpu(.qbvh8, params, true);
+        try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+        @memcpy(display, g.B.display[0..pixels]);
+        @memcpy(accum, g.B.accum[0..pixels]);
+
+        try expect(std.mem.allEqual(u32, g.B.nodes[layout.nodes..], spoiled_word));
+        try expect(std.mem.allEqual(u32, g.B.prims[layout.prims..], spoiled_word));
+        try expect(std.mem.allEqual(u32, g.B.prim_meta[layout.prim_meta..], spoiled_word));
+        try expect(std.mem.allEqual(u32, g.B.display[layout.display..], spoiled_word));
+        for (g.B.accum[layout.accum..]) |untouched| {
+            try expect(untouched[0] == spoiled_vec[0] and untouched[3] == spoiled_vec[3]);
+        }
+    }
+    try expectEqualSlices(u32, &shown[0], &shown[1]);
+    for (summed[0], summed[1]) |long, short| {
+        try expectEqual(long, short);
+    }
+    // The texture is seen: its blue is a quarter of its red, where a plain wall's are alike.
+    const wall: Vec = summed[1][2 * side + side / 2];
+    try expect(wall[2] < wall[0] * 0.8);
 }
 
 test "rt_kernels: top row points up (+Y sky) and bottom row points down (-Y ground)" {
@@ -1523,10 +1687,6 @@ test "rt_kernels: SVGF A-Trous denoiser reduces noise while preserving sharp sha
         .exposure = 1.0,
         .debug_view = debug_shaded,
         .enable_denoise = 0,
-        .wf_vec_base = max_pixels,
-        .wf_u32_base = max_pixels,
-        .gbuf_base = default_gbuf_base,
-        .denoise_pong_base = default_denoise_pong_base,
     };
     var y: u32 = 0;
     while (y < h) : (y += 1) {
@@ -1585,10 +1745,6 @@ test "rt_kernels: SVGF prefilter rejects isolated and paired fireflies while pre
         .exposure = 1.0,
         .debug_view = debug_shaded,
         .enable_denoise = 1,
-        .wf_vec_base = max_pixels,
-        .wf_u32_base = max_pixels,
-        .gbuf_base = default_gbuf_base,
-        .denoise_pong_base = default_denoise_pong_base,
     };
 
     // Uniform 0.35 avg HDR diffuse wall across the frame (sum = 5.6 over 16 spp).

@@ -109,7 +109,7 @@ Before designing, we audited the exact capabilities and bottlenecks in the repos
 ┌───────────▼──────────┐ ┌──────────▼─────────────┐ ┌──────────▼─────────────┐
 │ src/bvtree.zig       │ │ src/gpu/rt_kernels.zig │ │ src/compute_host.zig   │
 │ • Pure CPU geometry  │ │ • Single-source Zig    │ │ • `initGpuSized()`     │
-│ • Parallel SAH build │ │   -> SPIR-V/WGSL/CPU   │ │ • `resizeField()`      │
+│ • Parallel SAH build │ │   -> SPIR-V/WGSL/CPU   │ │ • `resize()`           │
 │ • Open-Merge TLAS    │ │ • Strictly <= 8 bufs   │ │ • Lazy async compile   │
 │ • Motion-blur bounds │ │ • Loop-free Wavefront  │ │ • Range readbacks      │
 │ • Game CPU queries:  │ │ • Dynamic layout via   │ │                        │
@@ -146,7 +146,7 @@ Instead of hardcoded compile-time offsets, `GpuArenaLayout.compute(spec)` calcul
 
 **The order of the work (D6: (b), the 60 fps first).** The stages keep their numbers, but are done in this order:
 1. **cubyz's light** (D5), by a plan of its own, agreed with Charlie3 before any code. It needs none of the stages, but for its photo on the web, which needs Stage 1's buffer sizes. While it waits, for Charlie3 or for a try on the phone, step 2 goes on.
-2. **Stage 1.** The tests move first (D4; *done Dec 23*). Then the GPU's time for today's picture at 720p, kernel by kernel, on which the 60 fps rest (*done Dec 23: section 2, item 9*). Then D2's first check, and the rest.
+2. **Stage 1.** The tests move first (D4; *done Dec 23*). Then the GPU's time for today's picture at 720p, kernel by kernel, on which the 60 fps rest (*done Dec 23: section 2, item 9*). Then D2's first check (*done Dec 23: D2*), and the rest.
 3. **Stage 2's lights alone** (item 5), with a scene to see them in: rooms and torches, as in the measures of D3 and D7. The showcase has none: in each of its scenes one light is sampled. Then the GPU's time for one and for two shadow rays a pixel, before anything is built on them.
 4. **D7's cells** (Stage 4, item 4).
 5. **Stage 3**: the motion vectors, and the denoiser that remembers.
@@ -163,7 +163,7 @@ How the GPU is timed: on Windows a pipe can time each of its kernels (`enableTim
 **First, before any of it (D4):** the kernels' tests, and the two functions that run the kernels on the processor for them, move out of `src/gpu/rt_kernels.zig` into `src/gpu/rt_kernels_tests.zig`, in a commit that only moves lines.
 **Then** the GPU's time for today's picture at 720p, kernel by kernel, as the order above says.
 
-1. **Buffer sizes chosen at run time, in `src/compute_host.zig`:** as D2 (section 5) says, its first check first.
+1. **Buffer sizes chosen at run time, in `src/compute_host.zig`:** as D2 (section 5) says, its first check first. *Done Dec 23.*
    - The CPU twin's tests keep the compact lengths declared today.
 2. **Centralized `GpuArenaLayout` in `src/gpu/rt_kernels.zig` & `src/raytracer.zig`:**
    - Single pure struct computing exact element offsets for `b_prim_meta`, `b_instances`, `b_materials`, `b_accum`, `b_display` from a `RenderBudget` (`.mobile_rt`, `.game_60fps`, `.studio_10s`, `.custom`).
@@ -321,16 +321,21 @@ Asked one at a time, before any code, answered by Simon, and agreed by him as on
   * *Pros:* (a)'s memory with a smaller change: no resize, no layouts kept.
   * *Cons:* a new resolution or a bigger scene makes the whole pipe again and compiles its kernels again: one kernel of 100 KB took about 0.4 s on an Adreno 7xx (v2 plan, P8.6).
 
-**What (a) takes, read in the code on Dec 23:**
-1. A constructor that takes a length for each field, kept on the pipe. `upload`, `uploadAt`, `readRange`, `requestRange`, `readLatest`, `deviceField` and `lendField` check against it instead of the declared length. The constructors that exist keep the declared lengths, so no other app changes. Only a pipe that reads back by ranges may be sized: a mirror is a whole `Buffers`.
-2. `resizeField`: refused while the field is lent or borrowed, or a batch is open; makes the new buffer, destroys the old one, makes again the bind groups that hold it. It keeps no contents: the caller uploads or clears.
-3. A pipe destroys each bind group layout once the pipeline is made (`src/compute_host.zig:928`, `:1470`, `:2142`), and the layout carries the declared size as its minimum (`:1363`). A sized pipe keeps its layouts, with a minimum of 0, because every later bind group must match the layout its pipeline was made with.
-4. Windows (section 2, item 1): compiled for the GPU, `rt_kernels.zig` declares the largest lengths we will ever allow, and the host refuses more. A length in a type takes no memory.
-5. `config.max` is also the most invocations one dispatch may have (`:2495`): 921,600 on Windows, where 1080p needs 2,073,600. `dispatch_max` sets it apart.
-6. `z.DrawComputeImage` takes the display buffer when it is made, so it is given the new one after `display` is resized.
-7. The device's limit is `wgpu.computeCapabilities().max_storage_binding_bytes` on Windows. On the web that call returns zeros: 128 MiB is what every device has, and the bridge already asks for the adapter's own maximum (`src/bridge.zig:7777`), which nothing reads back yet.
+**What (a) took, built on Dec 23:**
+1. `initGpuSized` takes a length for each field, kept on the pipe. `upload`, `uploadAt`, `readRange`, `requestRange`, `readLatest`, `deviceField` and `lendField` check against it (`lengthOf`) instead of the declared length. The constructors that existed keep the declared lengths, so no other app changes. Only a pipe that reads back by ranges may be sized: a mirror is a whole `Buffers`.
+2. `resize` takes every field's length in one call. A field that keeps its length keeps its buffer and its contents; another gets a new buffer, zeros in it, for the caller to fill. All the new buffers and bind groups are made before any is put in place, so a length refused leaves the pipe as it was. Not while a buffer is lent, nor inside a batch.
+3. A sized pipe keeps its bind group layouts until it is released, where the others destroy each once its pipeline is made: every later bind group must match the layout its pipeline was made with. They state no smallest size.
+4. Windows (section 2, item 1): compiled for the GPU, `rt_kernels.zig` declares the longest lengths any budget may ask for (3840 × 2160, 4 million triangles), says so in `longest_lengths`, and the host refuses more. A length in a type takes no memory.
+5. `config.dispatch_max`, which was there already, lets one dispatch cover 3840 × 2160 pixels; `config.max` stays what the processor's twin holds.
+6. `RenderBudget` names a picture and a scene, `GpuArenaLayout.compute` turns them into the lengths and the places of the parts, and `Params.setLayout` tells the kernels: Stage 1's item 2, but for its named budgets, which come with the renderer that uses them.
+7. The example gives its pipe the size of each scene and each picture. `z.DrawComputeImage` takes the display buffer when it is made, so it is made again with it - at the start of the next frame, because a button is handled when the frame has already drawn the old one.
+8. Each device's own limits were readable on the web too (`wgpu.deviceCapabilities`), which this plan denied; a field past them is refused.
 
-**First check, before anything is built on it:** headless, with the validation layer: a pipe whose buffers are a tenth of the declared lengths draws the same picture as today's, then again after a resize.
+**First check, done Dec 23:**
+- Under the validation layer on the Radeon, a pipe with 1,000 words where its module declares 65,536, then all of them, then 300: it reads zeros after each change, then what a kernel wrote, to the last word; the other fields keep their contents; after 1,300 changes the host holds no more than before. Seven faults planted in the change each turn it red.
+- The raytracer's example, built before and after: 13 pictures of 13 the same to the last bit, over six scenes, two sizes and both trees, no validation error. Its buffers now take 36.9 MiB for the Cornell box at 800 × 450, 62.6 at 1280 × 720 and 67.8 for the helmet there, instead of 154.2 for everything; a phone's 176 × 368, 13.2 instead of 55.5 (computed).
+- On the processor: the kernels draw the same picture in the shortest buffers as in the longest, everything around spoiled first, and touch nothing past the end. Of 16 faults planted in the layout, 15 were caught; the last, a 1080p picture's planes too short, has its check now.
+- Not seen yet: a phone, and a picture larger than 1280 × 720, which the processor's twin cannot hold: it comes with the still (Stage 5).
 
 ### D3 — How a scene with many lights is lit at 60 fps — **DECIDED: (a)** *(Simon, Dec 23; (c) and the measures were new)*
 All three need the `LightTable` of Stage 2, item 5: today a kernel samples one light, the lamp, the sun or the studio's key light, chosen by `light_kind`.
@@ -514,3 +519,4 @@ Every stage ships only after passing **all** of these, for what is built by then
 - D4's move done: the kernels' file goes from 5,227 lines to 3,464, `rt_kernels_tests.zig` holds the 15 tests and the two functions that run the kernels on the processor, 1,752 lines moved as they were. The compiled shader is the same but for its line numbers; 35 tests of 35 pass; two faults planted in the kernels turn 5 tests and 1 test red.
 - Today's picture timed on the RTX, kernel by kernel, in one run of 72 seconds with Alex's leave (section 2, item 9). The example has three new keys for it: T, the kernels' times; H, 1280 × 720 in place of 800 × 450; [ and ], the bounces. Checked against the wall clock: 61 s of GPU time by its own clock in 72 s of run, the loading of seven scenes included.
 - What the times say, and the plan had not foreseen: the rays are nearly all of a frame, and the 60 fps at 720p need them about twice as fast. No step of the plan makes them faster: to be put to Simon.
+- D2's first check done, and with it Stage 1's items 1 and 2: the buffers take the size of the picture and the scene, and change while the program runs (section 5, D2, which says what it took and what was seen). It lands in main after the night's run, `src/compute_host.zig` being the trainer's too.

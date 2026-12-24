@@ -6,6 +6,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const bufPrint = std.fmt.bufPrint;
+const panic = std.debug.panic;
 const log = std.log;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const ArrayList = std.ArrayList;
@@ -35,7 +36,6 @@ const barn_lamp_glb: []const u8 = rt_assets.barn_lamp_rt.bytes();
 const bunny_obj: []const u8 = rt_assets.bunny.bytes();
 
 const Pipe = rt.Pipe;
-const kernel_specs = rt.kernel_specs;
 pub const RenderEnvelope = rt.RenderEnvelope;
 
 const cpu_preview_max_w: u32 = 240;
@@ -231,6 +231,8 @@ const State = struct {
     font: z.Font,
     ui_host: z.UiHost,
     pipe: Pipe,
+    /// What the pipe's buffers are made for: the picture's size (`followPictureSize`) and the scene's (`buildScene`).
+    budget: rk.RenderBudget,
     draw_image: z.DrawComputeImage,
     cam: z.OrbitCamera = .init(vec(0.0, 1.0, 0.0), 3.55),
 
@@ -283,9 +285,10 @@ const State = struct {
     use_gpu_refit: bool = true,
     anim_phase: f32 = 0.0,
 
-    render_w: u32 = if (rk.is_web_tier) 640 else 800,
-    render_h: u32 = if (rk.is_web_tier) 360 else 450,
-    /// The realtime picture at the largest size the buffers hold (key `H`): 1280 x 720, on the web 960 x 540.
+    /// The picture's size, as last asked for: the buffers follow at the next frame (`followPictureSize`).
+    render_w: u32,
+    render_h: u32,
+    /// The realtime picture at the largest size the processor's twin holds (key `H`): 1280 x 720, on the web 960 x 540.
     is_full_size: bool = false,
     use_gpu: bool = true,
     robust_mode: bvh.RobustMode = .robust_pluecker,
@@ -535,11 +538,77 @@ fn uploadBothBackends(
     uploadBothBackendsAt(pipe, field, 0, data);
 }
 
-fn clearDisplayBuffer(s: *State, width: u32, height: u32) void {
-    const pixel_count: usize = @min(@as(usize, width) * @as(usize, height), rk.max_pixels);
-    if (pixel_count == 0) {
-        return;
+/// Upload a packed tree's nodes and, right behind them, the order its refit goes in, to BOTH backends.
+fn uploadNodes(
+    s: *State,
+    node_words: []const u32,
+    refit_order: []const u32,
+) void {
+    uploadBothBackends(&s.pipe, .nodes, node_words);
+    if (refit_order.len > 0) {
+        uploadBothBackendsAt(&s.pipe, .nodes, node_words.len, refit_order);
+        s.refit_table_offset = _u32(node_words.len);
     }
+}
+
+fn sceneLabel(scene: SceneId) [:0]const u8 {
+    return switch (scene) {
+        .cornell_box => "Cornell",
+        .damaged_helmet => "Helmet 15k",
+        .barn_lamp => "Lamp 10k",
+        .stanford_bunny => "Bunny 69k",
+        .amber_dragon => "Dragon 135k",
+        .crack_stress_grid => "Grid 2k",
+        .diagonal_slats => "Slats 1.6k",
+        .instanced_garden => "Garden 48k",
+        .sky_diagnostic => "Sky / Floor",
+        .custom_mesh => "Custom Mesh",
+    };
+}
+
+/// Gives the pipe the buffers `budget` asks for. The processor's twin draws the same scenes at the same sizes, in
+/// arrays of a fixed length: what they hold is the most this example asks for.
+fn resizeBuffers(s: *State, budget: rk.RenderBudget) !void {
+    if (!budget.fits(.twin)) {
+        return error.SceneTooLarge;
+    }
+    try rt.resizePipe(&s.pipe, budget);
+    s.budget = budget;
+    const layout: rk.GpuArenaLayout = .compute(budget);
+    log.info("zimr_raytracer_v2: {s} at {d}x{d}, {d} triangles: {d:.1} MiB of GPU buffers", .{
+        sceneLabel(s.scene),
+        budget.width,
+        budget.height,
+        budget.triangles,
+        _f64(layout.byteCount()) / (1024.0 * 1024.0),
+    });
+}
+
+/// Gives the buffers the size of a scene of one mesh, before it is uploaded: room for either of its trees, since a key
+/// switches between them, each with the order its refit goes in, and for `atlas_rows` rows of textures.
+fn resizeForMesh(
+    s: *State,
+    bvh2_tree: *const bvh.Bvh2,
+    bvh2_order: []const u32,
+    qbvh8_tree: *const bvh.Qbvh8,
+    qbvh8_order: []const u32,
+    atlas_rows: u32,
+) !void {
+    try resizeBuffers(s, .{
+        .width = s.budget.width,
+        .height = s.budget.height,
+        .node_words = _u32(@max(
+            bvh2_tree.nodes.len * bvh.bvh2_node_words + bvh2_order.len,
+            qbvh8_tree.nodes.len * bvh.qbvh8_node_words + qbvh8_order.len,
+        )),
+        .triangles = _u32(@max(bvh2_tree.prims.len, qbvh8_tree.prims.len)),
+        .atlas_rows = atlas_rows,
+    });
+}
+
+/// Paints the display buffer over with the panel's dark blue, until the first rays arrive.
+fn clearDisplayBuffer(s: *State) void {
+    const pixel_count: usize = @as(usize, s.budget.width) * s.budget.height;
     if (s.gpa.alloc(u32, pixel_count)) |blank| {
         defer s.gpa.free(blank);
         @memset(blank, 0xFF22_1C18);
@@ -589,12 +658,7 @@ fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
                     inst_vec4s,
                     &s.blas2_roots,
                 );
-                uploadBothBackends(&s.pipe, .nodes, node_words);
-                const sched_len: usize = s.bvh2_refit_schedule.order.len;
-                if (sched_len > 0 and node_words.len + sched_len <= rk.max_node_words) {
-                    uploadBothBackendsAt(&s.pipe, .nodes, node_words.len, s.bvh2_refit_schedule.order);
-                    s.refit_table_offset = _u32(node_words.len);
-                }
+                uploadNodes(s, node_words, s.bvh2_refit_schedule.order);
                 uploadBothBackends(&s.pipe, .prims, prim_words);
                 uploadBothBackends(&s.pipe, .prim_meta, meta_words);
                 uploadBothBackends(&s.pipe, .instances, inst_vec4s);
@@ -621,12 +685,7 @@ fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
                     inst_vec4s,
                     &s.blas8_roots,
                 );
-                uploadBothBackends(&s.pipe, .nodes, node_words);
-                const sched_len: usize = s.qbvh8_refit_schedule.order.len;
-                if (sched_len > 0 and node_words.len + sched_len <= rk.max_node_words) {
-                    uploadBothBackendsAt(&s.pipe, .nodes, node_words.len, s.qbvh8_refit_schedule.order);
-                    s.refit_table_offset = _u32(node_words.len);
-                }
+                uploadNodes(s, node_words, s.qbvh8_refit_schedule.order);
                 uploadBothBackends(&s.pipe, .prims, prim_words);
                 uploadBothBackends(&s.pipe, .prim_meta, meta_words);
                 uploadBothBackends(&s.pipe, .instances, inst_vec4s);
@@ -646,12 +705,7 @@ fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
             const meta_words: []u32 = try s.gpa.alloc(u32, tree.prims.len * bvh.tri_meta_words);
             defer s.gpa.free(meta_words);
             tree.packGpuBuffers(node_words, prim_words, meta_words);
-            uploadBothBackends(&s.pipe, .nodes, node_words);
-            const sched_len: usize = s.bvh2_refit_schedule.order.len;
-            if (sched_len > 0 and node_words.len + sched_len <= rk.max_node_words) {
-                uploadBothBackendsAt(&s.pipe, .nodes, node_words.len, s.bvh2_refit_schedule.order);
-                s.refit_table_offset = _u32(node_words.len);
-            }
+            uploadNodes(s, node_words, s.bvh2_refit_schedule.order);
             uploadBothBackends(&s.pipe, .prims, prim_words);
             uploadBothBackends(&s.pipe, .prim_meta, meta_words);
             s.uploaded_node_count = _u32(tree.nodes.len);
@@ -665,12 +719,7 @@ fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
             const meta_words: []u32 = try s.gpa.alloc(u32, tree.prims.len * bvh.tri_meta_words);
             defer s.gpa.free(meta_words);
             tree.packGpuBuffers(node_words, prim_words, meta_words);
-            uploadBothBackends(&s.pipe, .nodes, node_words);
-            const sched_len: usize = s.qbvh8_refit_schedule.order.len;
-            if (sched_len > 0 and node_words.len + sched_len <= rk.max_node_words) {
-                uploadBothBackendsAt(&s.pipe, .nodes, node_words.len, s.qbvh8_refit_schedule.order);
-                s.refit_table_offset = _u32(node_words.len);
-            }
+            uploadNodes(s, node_words, s.qbvh8_refit_schedule.order);
             uploadBothBackends(&s.pipe, .prims, prim_words);
             uploadBothBackends(&s.pipe, .prim_meta, meta_words);
             s.uploaded_node_count = _u32(tree.nodes.len);
@@ -860,47 +909,16 @@ fn uploadImportedMaterialsAndAtlas(
         @memcpy(mat_vecs[slot * rk.material_vec4s .. (slot + 1) * rk.material_vec4s], &packed_m);
     }
     uploadBothBackends(&s.pipe, .materials, mat_vecs);
-
-    if (loaded.atlas_pixels.len > 0 and loaded.atlas_pixels.len <= rk.tex_atlas_pixels) {
-        uploadBothBackendsAt(&s.pipe, .prim_meta, rk.tex_atlas_base, loaded.atlas_pixels);
-    }
+    const layout: rk.GpuArenaLayout = .compute(s.budget);
+    uploadBothBackendsAt(&s.pipe, .prim_meta, layout.tex_atlas_base, loaded.atlas_pixels);
 }
 
-/// Build the chosen procedural scene, construct both its `BVH2` and `QBVH8` trees
-/// at the active `build_quality` (`LOW`, `MEDIUM`, or `HIGH`), and upload the active tree.
-fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
-    freeSceneTrees(s);
-    if (s.parity_probe) |*probe| {
-        probe.request.discard();
-        s.parity_probe = null;
-    }
-
-    s.scene = scene;
-    if (reset_camera) {
-        const is_compact: bool = s.mobile_rt_mode or z.ui_real.Ui.isNarrow(s.viewport_w) or s.viewport_h < 480.0;
-        const is_upright: bool = s.viewport_h > s.viewport_w;
-        s.cam = cameraForViewport(scene, is_compact, is_upright);
-        s.heatmap_scale = defaultHeatmapScaleForScene(scene);
-        s.anim_phase = 0.0;
-        if (s.envelope == .realtime) {
-            const is_glass_scene: bool = scene == .barn_lamp or scene == .stanford_bunny or scene == .amber_dragon;
-            s.max_bounces = if (s.mobile_rt_mode)
-                (if (is_glass_scene) 5 else mobile_default_bounces)
-            else
-                (if (is_glass_scene) 10 else s.envelope.defaultBounces());
-        }
-    }
-    s.uploaded_node_count = 0;
-    s.bvh2_stats = .{};
-    s.qbvh8_stats = .{};
-    s.parity_checked = false;
-    s.parity_ok = false;
-    s.parity_max_diff = 0;
-    s.last_pose = null;
-    s.last_trace_key = null;
-
+/// Builds the chosen scene and both its trees, `BVH2` and `QBVH8`, at the active `build_quality` (`LOW`, `MEDIUM` or
+/// `HIGH`); gives the buffers its size and uploads its materials and textures. The trees go into `s` last, once nothing
+/// can fail any more: until then an error frees them here, and from then on `freeSceneTrees` does.
+fn buildScene(s: *State, scene: SceneId) !void {
     if (scene == .sky_diagnostic) {
-        return;
+        return resizeBuffers(s, .{ .width = s.budget.width, .height = s.budget.height });
     }
 
     const cfg: bvh.BuildConfig = .{ .quality = s.build_quality };
@@ -978,7 +996,6 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
             const base: usize = mat_idx * rk.material_vec4s;
             @memcpy(mat_table[base .. base + rk.material_vec4s], &packed_mat);
         }
-        uploadBothBackends(&s.pipe, .materials, &mat_table);
 
         var eff_tris: u32 = 0;
         for (instances) |inst| {
@@ -1010,6 +1027,18 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
         var qbvh8_sched: bvh.RefitSchedule = try bvh.buildQbvh8RefitSchedule(s.gpa, tlas8.nodes);
         errdefer qbvh8_sched.deinit(s.gpa);
 
+        try resizeBuffers(s, .{
+            .width = s.budget.width,
+            .height = s.budget.height,
+            .node_words = _u32(@max(
+                lay2.total_nodes * bvh.bvh2_node_words + bvh2_sched.order.len,
+                lay8.total_nodes * bvh.qbvh8_node_words + qbvh8_sched.order.len,
+            )),
+            .triangles = _u32(@max(lay2.total_prims, lay8.total_prims)),
+            .instances = _u32(@max(lay2.instance_count, lay8.instance_count)),
+        });
+        uploadBothBackends(&s.pipe, .materials, &mat_table);
+
         s.blas2_trees = blas2;
         s.blas8_trees = blas8;
         s.tlas2_tree = tlas2;
@@ -1022,8 +1051,6 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
         s.qbvh8_refit_schedule = qbvh8_sched;
         s.effective_tri_count = eff_tris;
         s.stored_tri_count = stored_tris;
-
-        try uploadActiveTree(s, true);
         return;
     }
 
@@ -1137,12 +1164,21 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
                 s.custom_mat_preset,
             else => null,
         };
-        try uploadImportedMaterialsAndAtlas(s, loaded, override_preset);
 
         var bvh2_sched_imp: bvh.RefitSchedule = try bvh.buildRefitSchedule(s.gpa, bvh2_tree.nodes);
         errdefer bvh2_sched_imp.deinit(s.gpa);
         var qbvh8_sched_imp: bvh.RefitSchedule = try bvh.buildQbvh8RefitSchedule(s.gpa, qbvh8_tree.nodes);
         errdefer qbvh8_sched_imp.deinit(s.gpa);
+
+        try resizeForMesh(
+            s,
+            &bvh2_tree,
+            bvh2_sched_imp.order,
+            &qbvh8_tree,
+            qbvh8_sched_imp.order,
+            loaded.atlas_used_rows,
+        );
+        try uploadImportedMaterialsAndAtlas(s, loaded, override_preset);
 
         s.bvh2_stats = bvh2_tree.stats;
         s.qbvh8_stats = qbvh8_tree.stats;
@@ -1150,7 +1186,6 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
         s.qbvh8_tree = qbvh8_tree;
         s.bvh2_refit_schedule = bvh2_sched_imp;
         s.qbvh8_refit_schedule = qbvh8_sched_imp;
-        try uploadActiveTree(s, true);
         return;
     } else if (scene == .crack_stress_grid) {
         var grid: bvh.DisplacedGrid = try bvh.buildDisplacedGridMesh(s.gpa, 32, 32, vec(0.0, 0.0, 0.0), 2.8);
@@ -1197,6 +1232,7 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
             @memcpy(mat_table[base .. base + rk.material_vec4s], &packed_mat);
         }
     }
+    errdefer bvh2_tree.deinit(s.gpa);
     errdefer qbvh8_tree.deinit(s.gpa);
 
     var bvh2_sched: bvh.RefitSchedule = try bvh.buildRefitSchedule(s.gpa, bvh2_tree.nodes);
@@ -1204,6 +1240,7 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
     var qbvh8_sched: bvh.RefitSchedule = try bvh.buildQbvh8RefitSchedule(s.gpa, qbvh8_tree.nodes);
     errdefer qbvh8_sched.deinit(s.gpa);
 
+    try resizeForMesh(s, &bvh2_tree, bvh2_sched.order, &qbvh8_tree, qbvh8_sched.order, 0);
     uploadBothBackends(&s.pipe, .materials, &mat_table);
     s.bvh2_stats = bvh2_tree.stats;
     s.qbvh8_stats = qbvh8_tree.stats;
@@ -1211,7 +1248,41 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
     s.qbvh8_tree = qbvh8_tree;
     s.bvh2_refit_schedule = bvh2_sched;
     s.qbvh8_refit_schedule = qbvh8_sched;
+}
 
+/// Shows `scene`: builds it (`buildScene`) and uploads the active one of its two trees.
+fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
+    freeSceneTrees(s);
+    if (s.parity_probe) |*probe| {
+        probe.request.discard();
+        s.parity_probe = null;
+    }
+
+    s.scene = scene;
+    if (reset_camera) {
+        const is_compact: bool = s.mobile_rt_mode or z.ui_real.Ui.isNarrow(s.viewport_w) or s.viewport_h < 480.0;
+        const is_upright: bool = s.viewport_h > s.viewport_w;
+        s.cam = cameraForViewport(scene, is_compact, is_upright);
+        s.heatmap_scale = defaultHeatmapScaleForScene(scene);
+        s.anim_phase = 0.0;
+        if (s.envelope == .realtime) {
+            const is_glass_scene: bool = scene == .barn_lamp or scene == .stanford_bunny or scene == .amber_dragon;
+            s.max_bounces = if (s.mobile_rt_mode)
+                (if (is_glass_scene) 5 else mobile_default_bounces)
+            else
+                (if (is_glass_scene) 10 else s.envelope.defaultBounces());
+        }
+    }
+    s.uploaded_node_count = 0;
+    s.bvh2_stats = .{};
+    s.qbvh8_stats = .{};
+    s.parity_checked = false;
+    s.parity_ok = false;
+    s.parity_max_diff = 0;
+    s.last_pose = null;
+    s.last_trace_key = null;
+
+    try buildScene(s, scene);
     try uploadActiveTree(s, true);
 }
 
@@ -1419,7 +1490,8 @@ fn pollPngExport(s: *State) void {
     }
 }
 
-/// Build the compute `Params` for the current camera pose, scene, tile, and controls.
+/// Build the compute `Params` for the current camera pose, scene, tile, and controls, over buffers laid out as `layout`
+/// says.
 pub fn buildParams(
     cam: z.OrbitCamera,
     width: u32,
@@ -1446,6 +1518,7 @@ pub fn buildParams(
     enable_denoise: bool,
     enable_dof: bool,
     heatmap_scale: f32,
+    layout: rk.GpuArenaLayout,
 ) rk.Params {
     const light_kind: u32 = switch (scene) {
         .cornell_box => rk.light_indoor_point,
@@ -1486,11 +1559,8 @@ pub fn buildParams(
         .enable_denoise = if (enable_denoise and scene != .sky_diagnostic) 1 else 0,
         .dof_aperture = if (enable_dof) 0.065 else 0.0,
         .dof_focus_dist = cam.distance,
-        .gbuf_base = rk.default_gbuf_base,
-        .denoise_pong_base = rk.default_denoise_pong_base,
-        .tex_atlas_base = rk.tex_atlas_base,
-        .tex_atlas_width = rk.tex_atlas_width,
     };
+    params.setLayout(layout);
     rt.fillCameraParams(&params, cam, orbit_opts.fovy_deg, width, height);
     return params;
 }
@@ -1531,6 +1601,7 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
         false,
         false,
         32.0,
+        .compute(.{ .width = probe_w, .height = probe_h }),
     );
     cpu.run("renderTestPattern", probe_pixels);
     cpu.run("tonemapDisplay", probe_pixels);
@@ -1594,21 +1665,6 @@ fn evaluateGpuCpuParity(pipe: *Pipe, probe: ParityProbe, gpu_accum: []const Vec)
     return rt.evaluatePixelDiff(&gpu_rgba, &cpu_rgba);
 }
 
-fn sceneLabel(scene: SceneId) [:0]const u8 {
-    return switch (scene) {
-        .cornell_box => "Cornell",
-        .damaged_helmet => "Helmet 15k",
-        .barn_lamp => "Lamp 10k",
-        .stanford_bunny => "Bunny 69k",
-        .amber_dragon => "Dragon 135k",
-        .crack_stress_grid => "Grid 2k",
-        .diagonal_slats => "Slats 1.6k",
-        .instanced_garden => "Garden 48k",
-        .sky_diagnostic => "Sky / Floor",
-        .custom_mesh => "Custom Mesh",
-    };
-}
-
 fn deinit(gpa: Allocator, s: *State) void {
     if (s.stats_request) |*req| {
         req.discard();
@@ -1630,7 +1686,30 @@ fn deinit(gpa: Allocator, s: *State) void {
     z.unloadFont(gpa, s.font);
 }
 
-fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
+/// The image that shows the picture in the display buffer of `pipe`, which was made for `budget`.
+fn makeDrawImage(
+    gpa: Allocator,
+    f: *z.Frame,
+    pipe: *const Pipe,
+    budget: rk.RenderBudget,
+) !z.DrawComputeImage {
+    const layout: rk.GpuArenaLayout = .compute(budget);
+    const depth_format: z.wgpu.TextureFormat = f.gpu.depth_format orelse .undefined_;
+    const image: z.DrawComputeImage = try .init(
+        f.gpu,
+        gpa,
+        f.gpu.device,
+        f.gpu.queue,
+        f.gpu.backbuffer_format,
+        depth_format,
+        .{ .handle = pipe.fieldBuffer(.display).?, .size = @as(u64, layout.display) * @sizeOf(u32) },
+    );
+    return image;
+}
+
+/// What the example holds before it shows a scene: its font and panel, the pipe with the buffers of the realtime
+/// picture, and the image that shows it.
+fn makeState(gpa: Allocator, f: *z.Frame) !State {
     const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 20);
     errdefer z.unloadFont(gpa, font);
 
@@ -1642,36 +1721,29 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     // Defer shader compilation until each kernel is actually needed (`prepareKernel`),
     // compiling one pipeline at a time asynchronously on browsers so phones start smoothly.
-    var pipe: Pipe = try .initGpuLazy(
-        gpa,
-        f.gpu.device,
-        f.gpu.queue,
-        &kernel_specs,
-    );
+    const picture: [2]u32 = RenderEnvelope.realtime.resolution();
+    const budget: rk.RenderBudget = .{ .width = picture[0], .height = picture[1] };
+    var pipe: Pipe = try rt.initPipe(gpa, f.gpu.device, f.gpu.queue, budget);
     errdefer pipe.deinit();
-
-    const display_bytes: u64 = @sizeOf(@FieldType(rk.Buffers, "display"));
-    const depth_format: z.wgpu.TextureFormat = f.gpu.depth_format orelse .undefined_;
-    const draw_image: z.DrawComputeImage = try .init(
-        f.gpu,
-        gpa,
-        f.gpu.device,
-        f.gpu.queue,
-        f.gpu.backbuffer_format,
-        depth_format,
-        .{ .handle = pipe.fieldBuffer(.display).?, .size = display_bytes },
-    );
-
-    s.* = .{
+    const draw_image: z.DrawComputeImage = try makeDrawImage(gpa, f, &pipe, budget);
+    return .{
         .gpa = gpa,
         .font = font,
         .ui_host = ui_host,
         .pipe = pipe,
+        .budget = budget,
         .draw_image = draw_image,
+        .render_w = budget.width,
+        .render_h = budget.height,
         .cpu_self_check_ok = cpu_ok,
     };
+}
+
+fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
+    s.* = try makeState(gpa, f);
+    errdefer deinit(gpa, s);
     try loadScene(s, .cornell_box, true);
-    clearDisplayBuffer(s, s.render_w, s.render_h);
+    clearDisplayBuffer(s);
 }
 
 fn switchScene(f: *z.Frame, s: *State, scene: SceneId) void {
@@ -1728,15 +1800,36 @@ fn syncCpuTreesToCurrentAnim(s: *State) void {
     }
 }
 
-/// Gives the picture the size the active envelope asks for (`resolutionForEnvelope`) and starts it over.
+/// Asks for a picture of the size the active envelope wants (`resolutionForEnvelope`) and starts it over.
 fn applyResolution(s: *State) void {
     const res: [2]u32 = resolutionForEnvelope(s, s.envelope);
-    const res_changed: bool = res[0] != s.render_w or res[1] != s.render_h;
     s.render_w = res[0];
     s.render_h = res[1];
-    if (res_changed) {
-        clearDisplayBuffer(s, s.render_w, s.render_h);
+    resetAccumulation(s);
+}
+
+/// GIVES THE BUFFERS THE PICTURE'S SIZE, when another was asked for since they were made. Once a frame, before anything
+/// is drawn: the display buffer it replaces is destroyed, and a frame that had drawn it already could no longer be sent
+/// to the GPU. The buttons are handled after the picture is drawn, so they only ask (`applyResolution`).
+fn followPictureSize(f: *z.Frame, s: *State) void {
+    if (s.render_w == s.budget.width and s.render_h == s.budget.height) {
+        return;
     }
+    var budget: rk.RenderBudget = s.budget;
+    budget.width = s.render_w;
+    budget.height = s.render_h;
+    resizeBuffers(s, budget) catch |err| {
+        log.err("zimr_raytracer_v2: no picture of {d}x{d}: {s}", .{ s.render_w, s.render_h, @errorName(err) });
+        s.render_w = s.budget.width;
+        s.render_h = s.budget.height;
+        return;
+    };
+    const draw_image: z.DrawComputeImage = makeDrawImage(s.gpa, f, &s.pipe, budget) catch |err| {
+        panic("zimr_raytracer_v2: no image to show the picture in: {s}", .{@errorName(err)});
+    };
+    s.draw_image.deinit();
+    s.draw_image = draw_image;
+    clearDisplayBuffer(s);
     resetAccumulation(s);
 }
 
@@ -2542,7 +2635,6 @@ fn update(f: *z.Frame, s: *State) void {
             probe.request.discard();
             s.parity_probe = null;
         }
-        clearDisplayBuffer(s, s.render_w, s.render_h);
         resetAccumulation(s);
     }
 
@@ -2558,6 +2650,7 @@ fn update(f: *z.Frame, s: *State) void {
     pollDragonFetch(f, s);
     pollUploadedMeshes(s);
     pollPngExport(s);
+    followPictureSize(f, s);
 
     const active_w: u32 = if (s.use_gpu) s.render_w else @min(s.render_w, cpu_preview_max_w);
     const active_h: u32 = if (s.use_gpu) s.render_h else @min(s.render_h, cpu_preview_max_h);
@@ -2697,6 +2790,7 @@ fn update(f: *z.Frame, s: *State) void {
                 s.enable_denoise,
                 s.enable_dof,
                 s.heatmap_scale,
+                .compute(s.budget),
             );
             params.stats_stride_mask = gpu_stats_stride;
             dispatchActiveFrame(&s.pipe, s.scene, params, s.node_format, is_path_mode);
@@ -2775,6 +2869,7 @@ fn update(f: *z.Frame, s: *State) void {
                 false,
                 s.enable_dof,
                 s.heatmap_scale,
+                .compute(s.budget),
             );
             tile_params.stats_stride_mask = gpu_stats_stride;
             const paint_raw_tile: bool = !need_denoise or is_first_pass;
@@ -2848,6 +2943,7 @@ fn update(f: *z.Frame, s: *State) void {
                     false,
                     s.enable_dof,
                     s.heatmap_scale,
+                    .compute(s.budget),
                 );
                 tile_params.stats_stride_mask = gpu_stats_stride;
                 const paint_raw_tile: bool = !need_denoise or is_first_pass;
@@ -2899,6 +2995,7 @@ fn update(f: *z.Frame, s: *State) void {
                     s.enable_denoise,
                     s.enable_dof,
                     s.heatmap_scale,
+                    .compute(s.budget),
                 );
                 rt.dispatchDenoiseAndTonemap(&s.pipe, refresh_params);
             }
@@ -2934,6 +3031,7 @@ fn update(f: *z.Frame, s: *State) void {
                 s.enable_denoise,
                 s.enable_dof,
                 s.heatmap_scale,
+                .compute(s.budget),
             );
             rt.dispatchDenoiseAndTonemap(&s.pipe, tone_params);
         }
