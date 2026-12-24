@@ -293,6 +293,24 @@ shader examples/mandelbrot_fs
   interface @group(2) @binding(0) var<uniform> u: {vec2<f32>, f32, f32, vec2<f32>, f32, f32}
   output f51fc91e990a7a8d634017c620501444 56d5e55061efce65e7c0b3ae1160e4f0
 
+shader examples/particle_life/shaders/life_light_fs
+  interface @fragment entry
+  interface entry in @location(0) color: vec4<f32>
+  interface entry in @location(1) corner: vec2<f32>
+  interface entry out @location(0) final_color: vec4<f32>
+  output 47954511d0e94a95476b3eb7df853d73 2fe66028ca3cafc412b4792ad4d3d773
+
+shader examples/particle_life/shaders/life_light_vs
+  interface @vertex entry
+  interface entry in @builtin(instance_index) instance_index: u32
+  interface entry in @builtin(vertex_index) vertex_index: u32
+  interface entry out @builtin(position) position: vec4<f32>
+  interface entry out @location(0) color: vec4<f32>
+  interface entry out @location(1) corner: vec2<f32>
+  interface @group(0) @binding(0) var<uniform> u: {vec2<f32>, vec2<f32>, vec2<f32>, vec2<f32>, array<vec4<f32>, 8>}
+  interface @group(0) @binding(1) var<storage, read> bodies: {array<vec4<f32>>}
+  output 2f73c57d566543eca2dab2ed026c937d 3fac28cb9203e6885d5f23a390e0a3dd
+
 shader examples/pipeline_basic_fs
   interface @fragment entry
   interface entry in @location(0) frag_color: vec4<f32>

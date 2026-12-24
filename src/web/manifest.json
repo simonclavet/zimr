@@ -129,6 +129,14 @@
       "functions": []
     },
     {
+      "name": "particle_life",
+      "module": "compute",
+      "stars": 4,
+      "title": "zimr - particle life",
+      "description": "six kinds of particles, each drawn to some and fleeing others: worms, cells and hunters come by themselves, 65,536 particles entirely on the GPU, and a brush to stir them",
+      "functions": []
+    },
+    {
       "name": "zimr_raytracer_v2",
       "module": "compute",
       "stars": 3,

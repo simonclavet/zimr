@@ -3153,6 +3153,7 @@ const host_test_kernels = [_]HostTestKernel{
     .{ .import_name = "zn_mlp", .source = "src/gpu/zn_mlp.zig", .entry = "dense_fwd", .wants_robot = true },
     .{ .import_name = "sort_min", .source = "examples/sort_smoke/sort_min.zig", .entry = "clearGrid" },
     .{ .import_name = "fluid", .source = "examples/fluid_sort/sort_kernels.zig", .entry = "accelerate" },
+    .{ .import_name = "life", .source = "examples/particle_life/life_kernels.zig", .entry = "live" },
     .{
         .import_name = "zn_binary",
         .source = "src/gpu/zn_binary.zig",
@@ -4596,6 +4597,13 @@ fn configureGltfTextured(ctx: AppContext, mod: *Module) void {
     mod.addAnonymousImport("quad_glb_data.zig", .{
         .root_source_file = ctx.b.path("examples/quad_glb_data.zig"),
     });
+}
+
+/// Particle life's own shaders, in `examples/particle_life/shaders/`.
+fn configureParticleLife(ctx: AppContext, mod: *Module) void {
+    const shader_dir: LazyPath = ctx.b.path("examples/particle_life/shaders");
+    ctx.addShaderDepFrom(mod, "life_light_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "life_light_fs", shader_dir);
 }
 
 /// Cubyz GUI client app: wires its custom shaders under `examples/cubyz/shaders/` and turns on
@@ -9590,6 +9598,17 @@ pub fn build(b: *std.Build) void {
                 },
             }},
         },
+        // Particle life: a few kinds of particles, how much each goes after each, and the creatures that come of it, on
+        // the same grid.
+        .{
+            .name = "particle_life",
+            .title = "zimr - particle life",
+            .compute_kernels = &.{.{
+                .basename = "life_kernels",
+                .entries = &.{ "countCells", "sumCells", "placeInCells", "gather", "live" },
+            }},
+            .configure = configureParticleLife,
+        },
         // Pure-Zig Embree-class GPU compute ray tracer (plan: src/notes/zimr_raytracer_v2_plan.md).
         .{
             .name = "zimr_raytracer_v2",
@@ -11137,31 +11156,38 @@ pub fn build(b: *std.Build) void {
         flow_test_step.dependOn(&flow_test_run.step);
     }
 
-    // test-fluid-sort: the fluid's kernels as plain Zig, each against a look at everybody - only zm and kompute.
-    {
-        const fluid_kompute_mod: *Module = b.createModule(.{
+    // The particle demos' kernels as plain Zig, each against a look at everybody - only zm and kompute.
+    for ([_]struct { step: []const u8, root: []const u8, says: []const u8 }{
+        .{
+            .step = "test-fluid-sort",
+            .root = "examples/fluid_sort/sort_kernels_tests.zig",
+            .says = "fluid_sort's kernels against a look at everybody",
+        },
+        .{
+            .step = "test-particle-life",
+            .root = "examples/particle_life/life_kernels_tests.zig",
+            .says = "particle_life's kernels against a look at everybody, and its rules",
+        },
+    }) |demo| {
+        const kompute_test_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/kompute.zig"),
             .target = native_target,
             .optimize = .Debug,
         });
-        fluid_kompute_mod.addImport("zm", zimrmath_mod);
-        const fluid_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("examples/fluid_sort/sort_kernels_tests.zig"),
+        kompute_test_mod.addImport("zm", zimrmath_mod);
+        const demo_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path(demo.root),
             .target = native_target,
             .optimize = .Debug,
         });
-        fluid_test_mod.addImport("zm", zimrmath_mod);
-        fluid_test_mod.addImport("kompute", fluid_kompute_mod);
-        const fluid_test: *Compile = b.addTest(.{ .root_module = fluid_test_mod });
+        demo_test_mod.addImport("zm", zimrmath_mod);
+        demo_test_mod.addImport("kompute", kompute_test_mod);
+        const demo_test: *Compile = b.addTest(.{ .root_module = demo_test_mod });
         if (test_filter) |f| {
-            fluid_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+            demo_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
         }
-        const fluid_test_step: *Step = steps.check(
-            "test-fluid-sort",
-            "fluid_sort's kernels against a look at everybody",
-            .{ .tier = .quick_tests },
-        );
-        fluid_test_step.dependOn(&b.addRunArtifact(fluid_test).step);
+        const demo_test_step: *Step = steps.check(demo.step, demo.says, .{ .tier = .quick_tests });
+        demo_test_step.dependOn(&b.addRunArtifact(demo_test).step);
     }
 
     // test-raytracer-v2: fast host tests of src/gpu/rt_kernels.zig, which are in a file of their own beside it

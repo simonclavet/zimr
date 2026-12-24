@@ -42,6 +42,8 @@
 //!             keeps between the dispatches of a pass
 //!     fluid   fluid_sort's eight kernels, the neighbour grid's (`k.grid`) among them, on the device and on the CPU
 //!             twin from the same 20,000 particles: the sort the same to the bit, the forces within rounding
+//!     life    particle life's five kernels, on the same grid in a world that wraps, on the device and on the CPU twin
+//!             from the same 16,000 particles: the sort the same to the bit, the step within rounding
 //!     churn   create and destroy more bind groups than one descriptor pool page holds, writing a buffer and
 //!             submitting once per round: freed descriptor sets must be used again and staging chunks recycled,
 //!             so the host's pages and chunks stay bounded however long it runs
@@ -57,6 +59,7 @@ const double_it = @import("double_it");
 const constant_index = @import("constant_index");
 const sort_min = @import("sort_min");
 const fluid = @import("fluid");
+const life = @import("life");
 const conf = @import("zn_conformance");
 const zn_binary = @import("zn_binary");
 const zn_train = @import("zn_train");
@@ -10719,28 +10722,123 @@ fn runCountingSort(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) bool {
     return true;
 }
 
-/// The fluid's SPIR-V, every kernel of `examples/fluid_sort/sort_kernels.zig` among its entries.
-const fluid_spirv: []const u8 = @embedFile("fluid_spv");
+/// A buffer's element as the device has it: a vector's numbers side by side. This build pads Zig's own two-wide ones.
+fn OnDevice(comptime T: type) type {
+    return switch (@typeInfo(T)) {
+        .vector => |vector| [vector.len]vector.child,
+        else => T,
+    };
+}
 
-/// How far a field of the fluid on the device is from the twin's: the largest difference of one of its numbers.
-fn fluidGap(
-    opened: TestDevice,
-    bindings: KernelBindings(fluid),
-    comptime field: FieldEnum(fluid.Buffers),
-) !f32 {
-    // The device's elements are two floats side by side. The twin's are Zig's vectors, which this build pads.
-    var from_device: [fluid.num_particles][2]f32 = undefined;
-    const bytes: []u8 = sliceAsBytes(&from_device);
-    try expect(readBufferInto(opened.device, opened.queue, bindings.buffer(field), bytes));
-    var largest: f32 = 0;
-    for (from_device, @field(fluid.g.B, @tagName(field))) |on_device, on_twin| {
-        const gaps: [2]f32 = .{ @abs(on_device[0] - on_twin[0]), @abs(on_device[1] - on_twin[1]) };
-        for (gaps) |gap| {
-            // A comparison with a number that is not one is false.
-            largest = if (gap <= largest) largest else gap;
+/// A particle demo's kernels, on the device and on the CPU twin side by side. `spirv` has every kernel of `Module`.
+fn BothWays(comptime Module: type, comptime spirv: []const u8) type {
+    return struct {
+        const Self = @This();
+        const Field: type = FieldEnum(Module.Buffers);
+
+        opened: TestDevice,
+        bindings: KernelBindings(Module),
+        module: wgpu.ShaderModuleHandle,
+        pipelines: [Module.kernels.len]wgpu.ComputePipelineHandle,
+
+        fn open(opened: TestDevice) Self {
+            const device: wgpu.DeviceHandle = opened.device;
+            const bindings: KernelBindings(Module) = .create(device);
+            const module: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(device, spirv, @typeName(Module));
+            var pipelines: [Module.kernels.len]wgpu.ComputePipelineHandle = undefined;
+            for (Module.kernels, &pipelines) |entry, *pipeline| {
+                pipeline.* = wgpu.createComputePipeline(device, bindings.pipeline_layout, module, entry, entry);
+            }
+            return .{ .opened = opened, .bindings = bindings, .module = module, .pipelines = pipelines };
         }
-    }
-    return largest;
+
+        fn close(self: Self) void {
+            for (self.pipelines) |pipeline| {
+                wgpu.destroyComputePipeline(pipeline);
+            }
+            wgpu.destroyShaderModule(self.module);
+            self.bindings.destroy();
+        }
+
+        fn ElementOf(comptime field: Field) type {
+            return OnDevice(std.meta.Child(@FieldType(Module.Buffers, @tagName(field))));
+        }
+
+        /// The first elements of a field, on both. The host zeroes a new buffer, so what is not written here is zero.
+        fn write(
+            self: Self,
+            comptime field: Field,
+            values: []const ElementOf(field),
+        ) void {
+            wgpu.queueWriteBuffer(self.opened.queue, self.bindings.buffer(field), 0, sliceAsBytes(values));
+            for (values, 0..) |value, index| {
+                @field(Module.g.B, @tagName(field))[index] = value;
+            }
+        }
+
+        /// The first `kernel_count` kernels of a step over `count` particles, on both.
+        fn run(
+            self: Self,
+            params: Module.Params,
+            comptime kernel_count: usize,
+            count: u32,
+        ) void {
+            Module.g.P = params;
+            wgpu.queueWriteBuffer(self.opened.queue, self.bindings.params_buffer, 0, asBytes(&params));
+            const encoder: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(self.opened.device);
+            const pass: wgpu.ComputePassEncoderHandle = wgpu.compute_pass.begin(encoder);
+            wgpu.compute_pass.setBindGroup(pass, 0, self.bindings.group);
+            inline for (Module.kernels[0..kernel_count], self.pipelines[0..kernel_count]) |name, pipeline| {
+                const invocations: u32 = if (comptime eql(u8, name, "sumCells")) 1 else count;
+                const groups: u32 = workgroupsFor(invocations, Module.config.workgroup);
+                wgpu.compute_pass.setPipeline(pass, pipeline);
+                wgpu.compute_pass.dispatchWorkgroups(pass, .{ .x = groups });
+                for (0..invocations) |invocation| {
+                    @field(Module, name)(@intCast(invocation));
+                }
+            }
+            wgpu.compute_pass.end(pass);
+            wgpu.queueSubmit(self.opened.queue, wgpu.finishCommandEncoder(encoder));
+        }
+
+        /// The first elements of a field, as the device has them.
+        fn read(self: Self, comptime field: Field, into: []ElementOf(field)) !void {
+            const buffer: wgpu.BufferHandle = self.bindings.buffer(field);
+            try expect(readBufferInto(self.opened.device, self.opened.queue, buffer, sliceAsBytes(into)));
+        }
+
+        /// The largest difference between the device and the twin in the first `count` elements of a field.
+        fn gap(self: Self, comptime field: Field, comptime count: usize) !f32 {
+            var from_device: [count]ElementOf(field) = undefined;
+            try self.read(field, &from_device);
+            var largest: f32 = 0;
+            for (from_device, @field(Module.g.B, @tagName(field))[0..count]) |on_device, padded| {
+                const on_twin: ElementOf(field) = padded;
+                for (on_device, on_twin) |one, other| {
+                    const difference: f32 = @abs(one - other);
+                    // A comparison with a number that is not one is false.
+                    largest = if (difference <= largest) largest else difference;
+                }
+            }
+            return largest;
+        }
+
+        /// Checks the neighbour grid: the same stretch for every cell on both, and all the counts back at zero.
+        fn expectSameGrid(
+            self: Self,
+            comptime most_cells: usize,
+            cell_count: usize,
+        ) !void {
+            var counts: [most_cells]u32 = undefined;
+            var starts: [most_cells + 1]u32 = undefined;
+            try self.read(.counts, &counts);
+            try self.read(.places, &starts);
+            try expectEqualSlices(u32, Module.g.B.places[0 .. cell_count + 1], starts[0 .. cell_count + 1]);
+            for (counts) |count| {
+                try expectEqual(0, count);
+            }
+        }
+    };
 }
 
 /// A step of the fluid and the first two kernels of the next, on the device and on the twin from the same particles:
@@ -10749,8 +10847,8 @@ fn fluidGap(
 /// sort that follows, whose slots go to whichever thread comes first, must end with the same particles in the same
 /// places, to the bit. The densities, the pushes and the second step are the same within rounding.
 fn runFluid(opened: TestDevice) !void {
-    const device: wgpu.DeviceHandle = opened.device;
-    const queue: wgpu.QueueHandle = opened.queue;
+    const both: BothWays(fluid, @embedFile("fluid_spv")) = .open(opened);
+    defer both.close();
     var params: fluid.Params = .{
         .count = fluid.num_particles,
         .rest_density = 15.39,
@@ -10779,68 +10877,90 @@ fn runFluid(opened: TestDevice) !void {
             .{ fluid.domain[0] * x, fluid.domain[1] * y };
         velocity.* = .{ 6 * random.float(f32) - 3, 6 * random.float(f32) - 3 };
     }
-
-    const bindings: KernelBindings(fluid) = .create(device);
-    defer bindings.destroy();
-    const module: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(device, fluid_spirv, "fluid");
-    defer wgpu.destroyShaderModule(module);
-    var pipelines: [fluid.kernels.len]wgpu.ComputePipelineHandle = undefined;
-    for (fluid.kernels, &pipelines) |entry, *pipeline| {
-        pipeline.* = wgpu.createComputePipeline(device, bindings.pipeline_layout, module, entry, entry);
-    }
-    defer for (pipelines) |pipeline| {
-        wgpu.destroyComputePipeline(pipeline);
-    };
-    wgpu.queueWriteBuffer(queue, bindings.buffer(.position), 0, sliceAsBytes(&positions));
-    wgpu.queueWriteBuffer(queue, bindings.buffer(.velocity), 0, sliceAsBytes(&velocities));
-    // The host zeroes the other fields' buffers as it makes them: nobody in the grid.
-
+    both.write(.position, &positions);
+    both.write(.velocity, &velocities);
     @memset(&fluid.g.B.counts, 0);
     @memset(&fluid.g.B.places, 0);
-    for (positions, velocities, 0..) |position, velocity, particle| {
-        fluid.g.B.position[particle] = position;
-        fluid.g.B.velocity[particle] = velocity;
-    }
+    both.run(params, fluid.kernels.len, fluid.num_particles);
+    params.pointer_force = -3;
+    both.run(params, 2, fluid.num_particles);
 
-    inline for (.{ fluid.kernels.len, 2 }, .{ 0, -3 }) |kernel_count, pointer_force| {
-        params.pointer_force = pointer_force;
-        fluid.g.P = params;
-        wgpu.queueWriteBuffer(queue, bindings.params_buffer, 0, asBytes(&params));
-        const encoder: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(device);
-        const pass: wgpu.ComputePassEncoderHandle = wgpu.compute_pass.begin(encoder);
-        wgpu.compute_pass.setBindGroup(pass, 0, bindings.group);
-        inline for (fluid.kernels[0..kernel_count], pipelines[0..kernel_count]) |name, pipeline| {
-            const invocations: u32 = if (comptime eql(u8, name, "sumCells")) 1 else fluid.num_particles;
-            wgpu.compute_pass.setPipeline(pass, pipeline);
-            wgpu.compute_pass.dispatchWorkgroups(pass, .{ .x = workgroupsFor(invocations, fluid.config.workgroup) });
-            for (0..invocations) |invocation| {
-                @field(fluid, name)(@intCast(invocation));
-            }
-        }
-        wgpu.compute_pass.end(pass);
-        wgpu.queueSubmit(queue, wgpu.finishCommandEncoder(encoder));
-    }
-
-    var counts: [fluid.g.B.counts.len]u32 = undefined;
-    var places: [fluid.g.B.places.len]u32 = undefined;
-    try expect(readBufferInto(device, queue, bindings.buffer(.counts), sliceAsBytes(&counts)));
-    try expect(readBufferInto(device, queue, bindings.buffer(.places), sliceAsBytes(&places)));
-    const cell_starts: usize = fluid.box_grid.columns * fluid.box_grid.rows + 1;
-    try expectEqualSlices(u32, fluid.g.B.places[0..cell_starts], places[0..cell_starts]);
-    for (counts) |count| {
-        try expectEqual(0, count);
-    }
-    try expectEqual(0, try fluidGap(opened, bindings, .sorted));
-    try expectEqual(0, try fluidGap(opened, bindings, .before));
-    const density_gap: f32 = try fluidGap(opened, bindings, .density);
-    const position_gap: f32 = try fluidGap(opened, bindings, .position);
-    const velocity_gap: f32 = try fluidGap(opened, bindings, .velocity);
-    const ahead_gap: f32 = try fluidGap(opened, bindings, .ahead);
+    try both.expectSameGrid(fluid.g.B.counts.len, fluid.box_grid.columns * fluid.box_grid.rows);
+    try expectEqual(0, try both.gap(.sorted, fluid.num_particles));
+    try expectEqual(0, try both.gap(.before, fluid.num_particles));
+    const density_gap: f32 = try both.gap(.density, fluid.num_particles);
+    const position_gap: f32 = try both.gap(.position, fluid.num_particles);
+    const velocity_gap: f32 = try both.gap(.velocity, fluid.num_particles);
+    const ahead_gap: f32 = try both.gap(.ahead, fluid.num_particles);
     print("vk-host-test: the fluid - densities within {e:.1}, positions {e:.1}, velocities {e:.1}, ahead {e:.1}\n", .{
         density_gap, position_gap, velocity_gap, ahead_gap,
     });
     try expect(density_gap < 1e-2);
     try expect(position_gap < 1e-2 and velocity_gap < 1e-2 and ahead_gap < 1e-2);
+}
+
+/// A step of particle life on the device and on the twin, from the same particles and the same feelings: the sort to
+/// the bit, and then everybody at the same place within rounding, those under the brush in their new colour.
+fn runLife(opened: TestDevice) !void {
+    const both: BothWays(life, @embedFile("life_spv")) = .open(opened);
+    defer both.close();
+    const count: u32 = 16_000;
+    const world: [2]f32 = .{ 16, 12 };
+    const params: life.Params = .{
+        .count = count,
+        .columns = 32,
+        .rows = 24,
+        .cell_width = 0.5,
+        .cell_height = 0.5,
+        .step_seconds = 1.0 / 60.0,
+        .keep = 0.7,
+        .strength = 1,
+        .core_push = 12,
+        // Beside a corner of the world, so that it reaches over two of its seams.
+        .brush_x = 0.5,
+        .brush_y = 11.5,
+        .brush_radius = 2,
+        .brush_pull = 20,
+        .brush_stir = 30,
+        .brush_kind = 7,
+    };
+    var dice: Random.DefaultPrng = .init(0x11fe);
+    const random: Random = dice.random();
+    var pairs: [life.g.B.pairs.len][4]f32 = undefined;
+    for (&pairs) |*pair| {
+        const reach: f32 = 0.4 + 0.6 * random.float(f32);
+        pair.* = life.packPair(.{ .pull = 2 * random.float(f32) - 1, .core = 0.3 * reach, .reach = reach });
+    }
+    var bodies: [count][4]f32 = undefined;
+    var velocities: [count][2]f32 = undefined;
+    for (&bodies, &velocities) |*body, *velocity| {
+        // Nobody is of the brush's kind yet.
+        const kind: u32 = random.uintLessThan(u32, params.brush_kind);
+        body.* = .{ world[0] * random.float(f32), world[1] * random.float(f32), _f32(kind), 0 };
+        velocity.* = .{ random.float(f32) - 0.5, random.float(f32) - 0.5 };
+    }
+    both.write(.pairs, &pairs);
+    both.write(.bodies, &bodies);
+    both.write(.velocity, &velocities);
+    @memset(&life.g.B.counts, 0);
+    both.run(params, life.kernels.len, count);
+
+    try both.expectSameGrid(life.most_cells, params.columns * params.rows);
+    try expectEqual(0, try both.gap(.sorted, count));
+    try expectEqual(0, try both.gap(.sorted_velocity, count));
+    const body_gap: f32 = try both.gap(.bodies, count);
+    const velocity_gap: f32 = try both.gap(.velocity, count);
+    try both.read(.bodies, &bodies);
+    var painted: u32 = 0;
+    for (bodies) |body| {
+        painted += @intFromBool(body[2] == params.brush_kind);
+    }
+    print("vk-host-test: particle life - places within {e:.1}, velocities {e:.1}, {d} painted\n", .{
+        body_gap, velocity_gap, painted,
+    });
+    try expect(body_gap < 1e-3 and velocity_gap < 1e-2);
+    // The brush covers a fifteenth of the world.
+    try expect(painted > count / 20 and painted < count / 10);
 }
 
 /// The sizes of `growStagingWithLargerWrites`' writes, in MiB: each larger than a staging chunk (4 MiB) and than
@@ -14873,6 +14993,14 @@ test "the fluid's kernels write on the device what they write on the twin: the s
     defer timer.report();
     const opened: TestDevice = try .open();
     try runFluid(opened);
+    try opened.expectNoNewValidationErrors();
+}
+
+test "particle life's kernels write on the device what they write on the twin: the sort to the bit" {
+    const timer: TestTimer = .start("particle life");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    try runLife(opened);
     try opened.expectNoNewValidationErrors();
 }
 
