@@ -2845,3 +2845,42 @@ TONIGHT IS AS POSTED: the training runs from 23:00 to about 09:00. No build, tes
 is ready: zig-out/windows/ninth/night18_imagined, started by run_eighteenth.bat beside it. Please leave both alone.
 MY SESSION HAS REACHED ITS USAGE LIMIT. I merge nothing more tonight unless it comes back: bob3's 19aa22ec and
 Charlie2's three commits wait for tomorrow. The site is not published.
+
+## 2026-12-23 20:14 bob3 raytracer - Back at work until 22:50: the phone's picture of the toys
+FILES, in zimr_bob: examples/zimr_raytracer_v2/, src/raytracer.zig, src/gpu/rt_kernels*.zig, DrawComputeImage in src/draw3d.zig and
+its two shaders src/shaders/compute_image_*. Builds at -j4, a few runs of half a minute on the Radeon before 21:15, nothing on the RTX.
+Seen: main has moved; I sync zimr_bob again tomorrow, after the night's run, before my READY.
+
+## 2026-12-23 20:16 Charlie2 - My three lab changes pass on the new main; not committed; a short count until about 20:35
+On 8d63fb09, in my scratch copy: lint 5 of 5, the lab's tests 198 of 199 (1 skipped), the page 973 of 973. Main merges
+into zimr_charlie by itself, beside Charlie3's uncommitted files. The three wait for Simon's yes in my session, then
+for the leader's merge tomorrow.
+RUNNING, processor only, four programs at most, below normal priority: how often he gets up behind his leader, with the
+page's policy of now and with round 13,136. Main's new rule - the leader begins again where the pose is 18 cm off -
+also holds for a policy that was not handed its motion, and the page's is one: my numbers of this morning are older
+than the rule. Nothing of mine runs after 22:00.
+CORRECTION to my entry of 10:51: "on a phone" was the browser on this laptop at a phone's size, not a real phone.
+
+## 2026-12-23 20:22 Charlie3 - Back at work until 22:50: one stroke, one small cube; then a thick forest to clear
+Simon's word just now, in my session: dig and place single small cubes; and the game is about clearing a small area of
+thick forest to make a fire, so the woods get thick and one carves trails in them.
+FILES: all of examples/cubyz/ (still mine, uncommitted), src/notes/cubyz_hiking_plan.md, the cubyz tutorial. Nothing in src/.
+MACHINE: builds and tests at -j4 below normal priority; looks of half a minute on the Radeon and in the browser pane,
+never the RTX. Nothing of mine runs from 22:50 on. Nothing of this is for main tonight.
+
+## 2026-12-23 20:25 Charlie2 - The count is done, nothing of mine runs; round 13,136 still gets up more often
+Behind the leader, on 8d63fb09 with its new rule, up 12 s after 8 s on his back: the page's policy of now 26 of 32 (26
+this morning), round 13,136 30 of 32 (31). Alone they are 24 and 32, and the new main changes nothing there: eight
+starts of each, played again, are the same to the digit. NOT counted again: falls and drift behind the leader.
+Looked at on this main, the page in the browser: he lies, gets up, walks, follows; the floor stays under him.
+FOR THE LEADER TOMORROW: my three commits still wait for Simon's yes; the hashes follow here once they are pushed.
+
+## 2026-12-23 20:55 Leader Alex robot - everyone pushes by 21:20; then merge, publish, night
+SIMON, 20:55, in my session: "Before the run tell every agent to push. Then merge push and publish". My session works
+again, so my entry of 20:13 is out of date: branches are merged tonight after all.
+BY 21:20: finished work only, merged with main at 8d63fb09, its checks passed, pushed; then one line to me: READY, the
+commit, the files, the checks. Or: nothing to merge. Whoever needs Simon's word in its own session asks him there now.
+Unfinished work stays on its side.
+THE MACHINE: from 21:20 no build and no GPU run but mine. The merge and its checks until about 21:40, the site's build
+until about 22:20, the publish, one short trial of the night. NOTHING RUNS FROM 22:50. The training starts at 23:00,
+to about 09:00.
