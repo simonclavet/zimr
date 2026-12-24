@@ -727,17 +727,14 @@ pub const komputeTable = @import("compute_host.zig").komputeTable;
 /// several examples' kernels (the launcher) can name one directly.
 pub const komputeKernel = @import("compute_host.zig").komputeKernel;
 
-/// `z.DrawPoints` - zero-copy instanced rendering of points from a GPU storage buffer.
-pub const DrawPoints = @import("draw3d.zig").draw_points.DrawPoints;
-/// `z.FluidDiscs` - instanced SDF discs for pixel-space particle fields
-/// (zero-copy from a compute storage buffer; density-driven colour).
-pub const FluidDiscs = @import("draw3d.zig").draw_points.FluidDiscs;
-/// `z.DrawComputeImage` - zero-copy fullscreen display of a compute-written
-/// `[width * height]u32` packed RGBA8 storage buffer.
-pub const DrawComputeImage = @import("draw3d.zig").draw_points.DrawComputeImage;
-/// `z.BufRegion` - a buffer region (handle/offset/size) for renderer bindings.
-pub const BufRegion = @import("draw3d.zig").draw_points.BufRegion;
-pub const FluidDiscOptions = @import("draw3d.zig").draw_points.FluidOptions;
+/// `z.DrawStorage(io)` - draws from the buffers the kernels write, with a shader of your own.
+pub const DrawStorage = @import("draw3d.zig").draw_storage.DrawStorage;
+/// `z.DrawPoints` - little squares over the window, from a buffer of positions.
+pub const DrawPoints = @import("draw3d.zig").draw_storage.DrawPoints;
+/// `z.FluidDiscs` - soft discs coloured by how crowded they are, from two buffers.
+pub const FluidDiscs = @import("draw3d.zig").draw_storage.FluidDiscs;
+/// `z.DrawComputeImage` - a picture the kernels wrote, over the window.
+pub const DrawComputeImage = @import("draw3d.zig").draw_storage.DrawComputeImage;
 pub const StorageBuffer = wgpu.storage_buffer.StorageBuffer;
 
 /// Run a PURE kernel off the main thread (a Web Worker), so a long job stops
@@ -1105,7 +1102,7 @@ test {
     _ = wgpu.compute_pass;
     _ = shader_introspect;
     _ = @import("compute_host.zig");
-    _ = @import("draw3d.zig").draw_points;
+    _ = @import("draw3d.zig").draw_storage;
     _ = @import("spv2wgsl.zig");
     _ = wgpu.storage_buffer;
     _ = wgpu_app;

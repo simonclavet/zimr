@@ -2275,7 +2275,7 @@ the reach, and a particle looks only in its own cell and in two cells each way, 
 wherever that particle happens to sit in memory. The fluid instead moves the particles themselves into the order of
 the cells, every step, so that each cell's particles occupy one contiguous run of the arrays. The reordering is a
 <em>counting sort</em>. It is no part of the fluid: any kernel file of particles can have it, from
-<code>k.grid</code> (<code>src/kompute_grid.zig</code>). With six particles in three cells:</p>
+<code>k.grid</code> (<code>src/kompute.zig</code>). With six particles in three cells:</p>
 
 <pre class="sketch"><code>   the particles' cells:     p0: 2   p1: 0   p2: 1   p3: 0   p4: 2   p5: 2
 
@@ -2290,22 +2290,22 @@ the cells, every step, so that each cell's particles occupy one contiguous run o
 
 <p>Counting is an atomic add, so thousands of particles can count into the same cell at once and none is lost:</p>
 
-<pre data-src="src/kompute_grid.zig" data-decl="pub fn countCells(particle: u32) void {"><code class="zig">/// For every particle: one more in its cell.
+<pre data-src="src/kompute.zig" data-decl="pub fn countCells(particle: u32) void {"><code class="zig">/// For every particle: one more in its cell.
 pub fn countCells(particle: u32) void {
     const layout: Layout = M.gridOf();
     if (particle &gt;= layout.particle_count) {
         return;
     }
-    _ = k.atomicAdd(b_counts, cellOf(M.gridPosition(particle), layout), 1);
+    _ = atomicAdd(b_counts, cellOf(M.gridPosition(particle), layout), 1);
 }</code></pre>
 
 <p>The sum turns the counts into each cell's first slot. It is one running total over about 4,400 cells, so one
 invocation does it. It reads sixteen counts at a time: a thread waits long for memory, and waits no longer for sixteen
 numbers than for one.</p>
 
-<pre data-src="src/kompute_grid.zig" data-decl="pub fn sumCells(id: u32) void {"><code class="zig">/// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the last.
-/// One thread does it, and a GPU's thread waits long for what it reads: it asks for several counts at a time,
-/// and waits once for all of them.
+<pre data-src="src/kompute.zig" data-decl="pub fn sumCells(id: u32) void {"><code class="zig">/// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the
+/// last. One thread does it, and a GPU's thread waits long for what it reads: it asks for several counts at
+/// a time, and waits once for all of them.
 pub fn sumCells(id: u32) void {
     if (id != 0) {
         return;
@@ -2330,15 +2330,16 @@ pub fn sumCells(id: u32) void {
 <p>Each particle then takes a free slot in its cell, counting back down with an atomic subtraction. When all have a
 slot, the counts are all zero, so no kernel has to clear them:</p>
 
-<pre data-src="src/kompute_grid.zig" data-decl="pub fn placeInCells(particle: u32) void {"><code class="zig">/// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to zero, so
-/// nothing is left to clear before the next step. Who comes before whom is chance here; `move` settles it.
+<pre data-src="src/kompute.zig" data-decl="pub fn placeInCells(particle: u32) void {"><code class="zig">/// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to zero,
+/// so nothing is left to clear before the next step. Who comes before whom is chance here; `move` settles
+/// it.
 pub fn placeInCells(particle: u32) void {
     const layout: Layout = M.gridOf();
     if (particle &gt;= layout.particle_count) {
         return;
     }
     const cell: u32 = cellOf(M.gridPosition(particle), layout);
-    const left: u32 = k.atomicSub(b_counts, cell, 1);
+    const left: u32 = atomicSub(b_counts, cell, 1);
     b_places[slots_at + b_places[cell] + left - 1] = particle;
 }</code></pre>
 
@@ -2346,8 +2347,8 @@ pub fn placeInCells(particle: u32) void {
 left so, two runs of one program would drift apart. So <code>move</code> gives each particle its rank among the numbers
 of its cell, and <code>gather</code>, the fluid's own kernel, writes the sorted copy in that order:</p>
 
-<pre data-src="src/kompute_grid.zig" data-decl="pub fn move(slot: u32, layout: Layout) Move {"><code class="zig">/// The particle placed in `slot`, and the slot it goes to so that the order is the same on every run: behind
-/// the particles of its cell with a smaller number.
+<pre data-src="src/kompute.zig" data-decl="pub fn move(slot: u32, layout: Layout) Move {"><code class="zig">/// The particle placed in `slot`, and the slot it goes to so that the order is the same on every run:
+/// behind the particles of its cell with a smaller number.
 pub fn move(slot: u32, layout: Layout) Move {
     const from: u32 = b_places[slots_at + slot];
     const cell: u32 = cellOf(M.gridPosition(from), layout);

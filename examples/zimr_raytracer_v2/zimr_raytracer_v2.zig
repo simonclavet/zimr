@@ -1734,27 +1734,6 @@ fn deinit(gpa: Allocator, s: *State) void {
     z.unloadFont(gpa, s.font);
 }
 
-/// The image that shows the picture in the display buffer of `pipe`, which was made for `budget`.
-fn makeDrawImage(
-    gpa: Allocator,
-    f: *z.Frame,
-    pipe: *const Pipe,
-    budget: rk.RenderBudget,
-) !z.DrawComputeImage {
-    const layout: rk.GpuArenaLayout = .compute(budget);
-    const depth_format: z.wgpu.TextureFormat = f.gpu.depth_format orelse .undefined_;
-    const image: z.DrawComputeImage = try .init(
-        f.gpu,
-        gpa,
-        f.gpu.device,
-        f.gpu.queue,
-        f.gpu.backbuffer_format,
-        depth_format,
-        .{ .handle = pipe.fieldBuffer(.display).?, .size = @as(u64, layout.display) * @sizeOf(u32) },
-    );
-    return image;
-}
-
 /// What the example holds before it shows a scene: its font and panel, the pipe with the buffers of the realtime
 /// picture, and the image that shows it.
 fn makeState(gpa: Allocator, f: *z.Frame) !State {
@@ -1772,7 +1751,7 @@ fn makeState(gpa: Allocator, f: *z.Frame) !State {
     const budget: rk.RenderBudget = .{ .pixels = RenderEnvelope.realtime.pixels() };
     var pipe: Pipe = try rt.initPipe(gpa, f.gpu.device, f.gpu.queue, budget);
     errdefer pipe.deinit();
-    const draw_image: z.DrawComputeImage = try makeDrawImage(gpa, f, &pipe, budget);
+    const draw_image: z.DrawComputeImage = try .init(gpa, f.gpu, pipe.deviceField(.display));
     return .{
         .gpa = gpa,
         .font = font,
@@ -1860,7 +1839,8 @@ fn followPixelCount(f: *z.Frame, s: *State) void {
         s.most_pixels = s.budget.pixels;
         return;
     };
-    const draw_image: z.DrawComputeImage = makeDrawImage(s.gpa, f, &s.pipe, budget) catch |err| {
+    const pixels: z.DeviceField = s.pipe.deviceField(.display);
+    const draw_image: z.DrawComputeImage = z.DrawComputeImage.init(s.gpa, f.gpu, pixels) catch |err| {
         panic("zimr_raytracer_v2: no image to show the picture in: {s}", .{@errorName(err)});
     };
     s.draw_image.deinit();

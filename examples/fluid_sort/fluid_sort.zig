@@ -12,6 +12,7 @@ const Ui = z.ui_real.Ui;
 const zm = @import("zm");
 const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
+const Camera2D = zm.Camera2D;
 const clamp = zm.clamp;
 const length = zm.length;
 const splat2 = zm.splat2;
@@ -155,19 +156,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     pipe.element_count = fk.num_particles;
     var twin: Pipe = .initCpu();
     twin.element_count = fk.num_particles;
-    const bytes: u64 = fk.num_particles * @sizeOf(Vec2);
-    const discs: z.FluidDiscs = try .init(
-        f.gpu,
-        gpa,
-        f.gpu.device,
-        f.gpu.queue,
-        f.gpu.backbuffer_format,
-        f.gpu.depth_format orelse .undefined_,
-        .{ .handle = pipe.fieldBuffer(.position).?, .size = bytes },
-        .{ .handle = pipe.fieldBuffer(.density).?, .size = bytes },
-        fk.domain[0],
-        fk.domain[1],
-    );
+    const discs: z.FluidDiscs = try .init(gpa, f.gpu, pipe.deviceField(.position), pipe.deviceField(.density));
     const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 24);
     s.* = .{
         .font = font,
@@ -192,15 +181,16 @@ fn step(pipe: *Pipe, count: u32) void {
     pipe.run("pressure", count);
 }
 
+/// The whole box, in the middle of the window.
+fn viewOf(f: *const z.Frame) Camera2D {
+    return .fitting(fk.domain, .{ f.window.widthf(), f.window.heightf() });
+}
+
 /// Where the pointer is, in the box's own pixels, and how hard it pushes; below zero, it pulls.
 const Pointer = struct { position: Vec2, force: f32 };
 
 fn pointerOf(f: *z.Frame, s: *const State, is_on_panel: bool) Pointer {
-    const position: Vec2 = s.discs.simFromLogical(
-        f.window.widthf(),
-        f.window.heightf(),
-        z.getMousePosition(f.input),
-    );
+    const position: Vec2 = viewOf(f).screenToWorld(z.getMousePosition(f.input));
     if (is_on_panel or !z.isMouseButtonDown(f.input, .left)) {
         return .{ .position = position, .force = 0 };
     }
@@ -423,15 +413,12 @@ fn update(f: *z.Frame, s: *State) void {
     }
 
     z.clearViewport(f, .{ .r = 1, .g = 3, .b = 8, .a = 255 });
-    const width: f32 = f.window.widthf();
-    const height: f32 = f.window.heightf();
-    s.discs.draw(f.gl, s.knobs.count, width, height, .{ .radius_px = 8, .density_scale = 1.0 / 24.0 });
-    // The discs had a pass of their own: what comes over them needs a new one.
-    z.reopenOverlayPass(f.gl);
-    const scale: Vec2, const offset: Vec2 = s.discs.fitScaleOffset(width, height);
-    const box: Vec2 = fk.domain * scale;
+    const view: Camera2D = viewOf(f);
+    const window: Vec2 = .{ f.window.widthf(), f.window.heightf() };
+    s.discs.draw(f.gl, view, window, s.knobs.count, .{ .radius = 8 });
+    const box: Vec2 = fk.domain * splat2(view.zoom);
     f.gl.rect(
-        .{ .x = offset[0], .y = offset[1], .width = box[0], .height = box[1] },
+        .{ .x = view.offset[0], .y = view.offset[1], .width = box[0], .height = box[1] },
         .{ .color = .{ .r = 90, .g = 200, .b = 90, .a = 255 }, .outline = 2 },
     );
     showInterface(f, u, s);

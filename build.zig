@@ -12131,9 +12131,9 @@ pub fn build(b: *std.Build) void {
             // shader-free.
             "src/gpu.zig",
             "src/compute_host.zig",
-            // `kompute_grid.zig` - the neighbour grid of the particle demos, against a look at everybody. Its closure
-            // is `kompute` and `zm`.
-            "src/kompute_grid.zig",
+            // `kompute.zig` - the kernels' language: its atomics, and the particle demos' neighbour grid against a look
+            // at everybody. Its closure is `zm`.
+            "src/kompute.zig",
             // `fixed_clock.zig` - how many steps of a simulation a displayed frame owes. Its closure is `zm`.
             "src/fixed_clock.zig",
             // `sound.zig` - the mixer, its renderer, the instrument and the worklet's entry points. Its closure is

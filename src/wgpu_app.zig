@@ -2726,11 +2726,12 @@ pub const OrbitCamera = struct {
 };
 
 /// Close the current render pass and reopen a fresh one over the same surface
-/// (colour LOADED, not cleared). Use after a custom render pass (e.g.
-/// `FluidDiscs.draw`) that leaves pass/pipeline state the 2D batch can't
-/// recover from on some drivers - the reopened pass restores the 2D renderer's
-/// pipeline + bind groups + batch, so subsequent 2D drawing (and UI) composes
-/// correctly ON TOP of whatever the custom pass rendered.
+/// (colour LOADED, not cleared). Use after a custom render pass that leaves
+/// pass/pipeline state the 2D batch can't recover from on some drivers - the
+/// reopened pass restores the 2D renderer's pipeline + bind groups + batch, so
+/// subsequent 2D drawing (and UI) composes correctly ON TOP of whatever the
+/// custom pass rendered. A `DrawStorage` gives the pass back as it was: it needs
+/// no new one, which a phone's GPU pays for.
 pub fn reopenOverlayPass(gl: *WgpuGl) void {
     reopen2DPass(appOf(gl));
 }

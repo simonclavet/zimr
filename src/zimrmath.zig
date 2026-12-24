@@ -13067,6 +13067,13 @@ pub const Camera2D = struct {
     /// physics sim) drawn to a Y-down screen - reflects the Y axis about `target`.
     flip_y: bool = false,
 
+    /// The view that shows a whole world, which goes from (0, 0) to `world`: as large as the window has room for, in
+    /// the window's middle.
+    pub fn fitting(world: Vec2, window: Vec2) Camera2D {
+        const zoom: f32 = @min(window[0] / world[0], window[1] / world[1]);
+        return .{ .offset = (window - world * splat2(zoom)) * splat2(0.5), .zoom = zoom };
+    }
+
     /// World->screen matrix: T(offset) * S(zoom) * R(rotation) * T(-target).
     pub fn matrix(cam: Camera2D) Mat {
         const to_origin: Mat = translation(-cam.target[0], -cam.target[1], 0);
@@ -13092,6 +13099,17 @@ pub const Camera2D = struct {
         return .{ p[0], p[1] };
     }
 };
+
+test "zm.Camera2D fitting: the whole world in the window's middle, touching two of its sides" {
+    // Four times wider than high, in a window twice as wide as high: it touches the left and the right side.
+    const cam: Camera2D = .fitting(.{ 8, 2 }, .{ 400, 200 });
+    const corner: Vec2 = cam.worldToScreen(.{ 0, 0 });
+    const opposite: Vec2 = cam.worldToScreen(.{ 8, 2 });
+    try expectApproxEqAbs(@as(f32, 0), corner[0], 1.0e-3);
+    try expectApproxEqAbs(@as(f32, 50), corner[1], 1.0e-3);
+    try expectApproxEqAbs(@as(f32, 400), opposite[0], 1.0e-3);
+    try expectApproxEqAbs(@as(f32, 150), opposite[1], 1.0e-3);
+}
 
 test "zm.Camera2D flip_y" {
     // Y-up world drawn to a Y-down screen: +X -> +screenX, +Y -> -screenY,

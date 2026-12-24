@@ -120,7 +120,7 @@ test {
     refAllDecls(@import("net_core.zig"));
     refAllDecls(@import("native_input.zig"));
     refAllDecls(@import("draw3d.zig"));
-    refAllDecls(@import("draw3d.zig").draw_points);
+    refAllDecls(@import("draw3d.zig").draw_storage);
     refAllDecls(@import("easings.zig"));
     refAllDecls(@import("fixed_clock.zig"));
     refAllDecls(@import("entities.zig"));
@@ -131,7 +131,6 @@ test {
     refAllDecls(@import("image.zig"));
     refAllDecls(@import("canvas.zig").Canvas);
     refAllDecls(@import("kompute.zig"));
-    refAllDecls(@import("kompute_grid.zig"));
     refAllDecls(@import("draw3d.zig").pbr3d);
     refAllDecls(@import("zimrphysics.zig"));
     refAllDecls(@import("wgpu.zig").render_pass);
