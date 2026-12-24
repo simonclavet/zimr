@@ -130,6 +130,13 @@ pub const quat_identity: Quat = .{ 0.0, 0.0, 0.0, 1.0 };
 /// How far from the eye the hands take, light and lay hold of things, in metres.
 pub const hands_reach: f32 = 3.4;
 
+/// How far from the eye a stroke reaches, in meters.
+pub const stroke_reach: f32 = 6.5;
+
+/// The `mask` of a body that touches all others, and of one that touches none.
+const touches_all: u32 = 0xFFFF_FFFF;
+const touches_nothing: u32 = 0;
+
 /// How far beside the line of sight a small thing still counts as aimed at by a thumb, in metres (`pickForThumb`).
 pub const thumb_aim_radius: f32 = 0.10;
 
@@ -1278,7 +1285,8 @@ pub const VoxelPhysicsWorld = struct {
             const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
             // The middle of a body of several parts may lie between them.
             const has_parts: bool = entry.owned_shape != null;
-            if (!body.in_broadphase or body.asleep or body.motion_type == .static or has_parts) {
+            const flies: bool = body.mask == touches_nothing;
+            if (!body.in_broadphase or body.asleep or body.motion_type == .static or has_parts or flies) {
                 continue;
             }
             const middle_z_m: f64 = _f64(self.floating_origin[2]) + _f64(body.com_pos[2]);
@@ -1961,9 +1969,9 @@ pub const VoxelPhysicsWorld = struct {
         return affected_body_count;
     }
 
-    /// Magnetically pull tumbling `.item_drop` rigid bodies toward the player once they are at least
-    /// `0.55 s` old (long enough to bounce visibly off a broken block) and scoop them into
-    /// `player_inventory`, leaving any remainder in the world if every matching stack is full.
+    /// Puts dug blocks into `player_inventory`. For half a second each tumbles about where it was dug. Then it flies to
+    /// the player, through whatever is in its way, so that nothing stays behind in a deep hole or a crooked one. What
+    /// lies farther away than strokes reach, and what finds no room in the pack, stays in the world as any other body.
     ///
     /// Called once per gameplay frame by `ClientApp.stepPlayerAndWorldInteractions` (`cubyz.zig`)
     /// right after `WorldFxState.step`, returning the number of pickups so audio can chime.
@@ -1971,52 +1979,47 @@ pub const VoxelPhysicsWorld = struct {
         self: *VoxelPhysicsWorld,
         items_registry: *const items.ItemRegistry,
         player_inventory: ?*items.Inventory,
-        delta_seconds: f32,
     ) u32 {
+        const tumbles_s: f32 = 0.55;
+        const taken_at_m: f32 = 1.15;
+        // It may have rolled away a little.
+        const comes_from_m: f32 = stroke_reach + 1.0;
+        const eye_local: Vec3 = self.eyePositionLocal();
+        const eye: Vec = vec(eye_local[0], eye_local[1], eye_local[2]);
+        const inventory: *items.Inventory = player_inventory orelse return 0;
         var collected_count: u32 = 0;
         var entry_index: usize = self.dynamic_bodies.items.len;
         while (entry_index > 0) {
             entry_index -= 1;
             const entry: *DynamicBodyEntry = &self.dynamic_bodies.items[entry_index];
-            if (entry.kind != .item_drop or entry.age_sec < 0.55) {
+            if (entry.kind != .item_drop) {
                 continue;
             }
-            const body_index: phys.BodyIndex = entry.handle.index();
-            const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
-            if (!body.in_broadphase) {
+            const body: *phys.Body = &self.phys_world.bodies.data[entry.handle.index()];
+            const stack: items.ItemStack = .fromBaseItem(entry.item_id, entry.stack_count);
+            const comes: bool = body.in_broadphase and
+                entry.age_sec >= tumbles_s and
+                length3(eye - body.com_pos) < comes_from_m and
+                inventory.simulateInsertRemaining(items_registry, stack) < entry.stack_count;
+            body.mask = if (comes) touches_nothing else touches_all;
+            if (!comes) {
                 continue;
             }
-
-            const drop_stack: items.ItemStack = .fromBaseItem(entry.item_id, entry.stack_count);
-            if (player_inventory) |inventory| {
-                const remaining_if_inserted: u16 = inventory.simulateInsertRemaining(items_registry, drop_stack);
-                if (remaining_if_inserted >= entry.stack_count) {
-                    continue;
-                }
-            }
-
             const to_player: Vec = self.player.position - body.com_pos;
             const distance_m: f32 = length3(to_player);
-            if (distance_m < 1.15) {
-                if (player_inventory) |inventory| {
-                    const leftover: u16 = inventory.insertStack(items_registry, drop_stack);
-                    if (leftover == 0) {
-                        self.removeDynamicBodyAt(entry_index);
-                        collected_count += 1;
-                    } else if (leftover < entry.stack_count) {
-                        entry.stack_count = leftover;
-                        collected_count += 1;
-                    }
-                } else {
+            if (distance_m < taken_at_m) {
+                collected_count += 1;
+                entry.stack_count = inventory.insertStack(items_registry, stack);
+                if (entry.stack_count == 0) {
                     self.removeDynamicBodyAt(entry_index);
-                    collected_count += 1;
                 }
-            } else if (distance_m < 2.65 and distance_m > 0.01) {
-                const pull_impulse: Vec = (to_player / splat(distance_m)) * splat(16.0 * delta_seconds);
-                self.phys_world.addImpulse(self.allocator, body_index, pull_impulse) catch |err| {
-                    std.log.warn("cubyz drop magnetic pull failed: {s}", .{@errorName(err)});
-                };
+                continue;
             }
+            const speed: f32 = @min(2.0 + 20.0 * (entry.age_sec - tumbles_s), 12.0);
+            const flight: Vec = to_player * splat(speed / distance_m);
+            self.phys_world.setLinearVelocity(self.allocator, entry.handle, flight) catch |err| {
+                std.log.warn("cubyz: a dug block cannot fly: {s}", .{@errorName(err)});
+            };
         }
         return collected_count;
     }
@@ -3805,6 +3808,65 @@ test "a crate waits in its place while its land is away, and falls on once it is
     }
     const landed: [3]f64 = physics_world.findDynamicBodyPose(crate).?.world_pos;
     try expect(@abs(landed[2] - (_f64(test_floor_top_m) + 0.42)) < 0.03);
+}
+
+test "what a stroke dug comes to the hand from wherever the stroke reaches" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    var world: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+    defer world.deinit();
+    try fillMeters(&world, &vfs, .{ 0, 0, 1 }, .{ 31, 31, test_floor_top_m - 1 }, blocks.built_ins.dirt);
+    const digger: *world_sim.PlayerRecord = try world.addPlayer("Digger");
+    const pack: *items.Inventory = world.inventories.get(digger.inventory_id).?;
+    const dirt: items.ItemId = items_reg.built_ins.dirt;
+
+    // Straight down until the digger stands in the hole, along a slope into the depth, and far away across the ground,
+    // where a crate stands in the way. The last time there is no room in the pack.
+    for ([_]f32{ -1.45, -0.75, -0.25, -0.75 }, 0..) |look_pitch, which| {
+        const place_m: f64 = 4.1 + 6.0 * _f64(which);
+        var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, .{ place_m, place_m, standing_z_m });
+        defer phys_world.deinit();
+        phys_world.pitch_rad = look_pitch;
+        const has_room: bool = which < 3;
+        if (!has_room) {
+            @memset(pack.slots, .fromBaseItem(items_reg.built_ins.river_stone, 1));
+        }
+        const crate_m: [3]f64 = .{ place_m, place_m + 2.5, _f64(test_floor_top_m) + 0.42 };
+        const crate: ?u32 =
+            if (which == 2) try phys_world.spawnCrateOrBoulder(crate_m, @splat(0.0), false, dirt) else null;
+        const had: u32 = pack.countBaseItem(dirt);
+        var dug: u32 = 0;
+        var taken: u32 = 0;
+        var farthest_m: f32 = 0.0;
+        for (0..16 * 12 + 150) |tick| {
+            const strikes: bool = tick % 12 == 0 and tick < 16 * 12;
+            if (if (strikes) phys_world.pickTargetBlock(&world, stroke_reach) else null) |target| {
+                try world.setBlock(&vfs, target.hit_block[0], target.hit_block[1], target.hit_block[2], .air);
+                const from_m: [3]f64 = voxel.middleOf(target.hit_block);
+                _ = try phys_world.spawnTumblingDrop(from_m, .{ 0.0, 0.0, 3.0 }, blocks.built_ins.dirt, dirt, 1);
+                farthest_m = @max(farthest_m, target.distance);
+                dug += 1;
+            }
+            try phys_world.stepSimulation(&world, .{}, 1.0 / 60.0);
+            taken += phys_world.stepDynamicDropsCollection(&items_reg, pack);
+        }
+        try expect(farthest_m > 2.0);
+        try expectEqual(if (has_room) dug else 0, taken);
+        try expectEqual(had + taken, pack.countBaseItem(dirt));
+        if (crate) |id| {
+            const stands_at: [3]f64 = phys_world.findDynamicBodyPose(id).?.world_pos;
+            for (crate_m, stands_at) |before, now| {
+                try expectApproxEqAbs(before, now, 0.01);
+            }
+            try expect(phys_world.removeDynamicBodyById(id));
+        }
+        try expectEqual(dug - taken, phys_world.dynamic_bodies.items.len);
+    }
 }
 
 test "who is caught in the ground comes out of it, by the shorter way" {

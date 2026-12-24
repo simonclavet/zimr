@@ -1,4 +1,4 @@
-//! Cubyz 3D Entities, Dropped Items, Break Particles, 3D Signs & Held Viewmodel
+//! Cubyz 3D Entities, Break Particles, 3D Signs & Held Viewmodel
 //! (examples/cubyz/entities_fx.zig)
 //!
 //! Think of this file as the home for everything that moves, bobs, tumbles, or swings on top of
@@ -7,8 +7,6 @@
 //! draws in one batch through `entity_box_vs.zig` / `entity_box_fs.zig`:
 //!   - `WorldMob`: articulated voxel meadow creatures (foxes, deer, wandering explorers) that
 //!     patrol dry terrain with smooth stride animations;
-//!   - `DroppedItemFx`: spinning, bobbing miniature textured block drops spawned on block breaks,
-//!     settling onto ground and magnetically flying into the player's inventory;
 //!   - `VoxelParticle`: short-lived gravity + bounce shards bursting out when blocks break or place;
 //!   - 3D wooden signposts materialized straight out of `world_sim.ServerWorld.block_entities`;
 //!   - First-person held item / forged procedural pickaxe emitted in camera space for `renderer.zig`'s
@@ -39,7 +37,6 @@ const cosRad = zm.cosRad;
 const lerp = zm.lerp;
 const pi = zm.pi;
 const sinRad = zm.sinRad;
-const sqrt = zm.sqrt;
 const _u32 = zm._u32;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -60,7 +57,7 @@ pub const HeldItemVisualState = struct {
 
 /// GPU-ready 64-byte oriented box descriptor matching `entity_box_vs.zig` (`4 x vec4<f32>`).
 ///
-/// Built both here (for mobs, drops, particles, signs, and held tools), in `physics.zig` (for
+/// Built both here (for mobs, particles, signs, and held tools), in `physics.zig` (for dug blocks,
 /// rigid-body crates, arches, boats, and minecarts), and in `backcountry.zig` (for firewood,
 /// flames, cooking food, trail flags, cairns, and smoke), then uploaded to the GPU each frame by
 /// `WorldRenderer.renderWorld` (`renderer.zig`). Using a full unit quaternion `(x, y, z, w)`
@@ -114,7 +111,7 @@ pub const OrientedBoxInstance = extern struct {
     }
 
     /// Build an instance from a Z-up yaw followed by a local-X pitch (`q = q_yaw * q_pitch`).
-    /// Handy for spinning item drops, tumbling particles, wooden signs, and held-item pieces that
+    /// Handy for tumbling particles, wooden signs, and held-item pieces that
     /// are naturally animated with Euler angles rather than full rigid-body quaternions.
     pub fn fromYawPitch(
         center: [3]f32,
@@ -177,18 +174,6 @@ pub const WorldMob = struct {
     stride_phase: f32,
     wander_timer: f32,
     seed: u32,
-};
-
-/// One spinning, bobbing miniature textured block drop resting in the world until the player walks
-/// close enough to magnetically scoop it into their inventory.
-pub const DroppedItemFx = struct {
-    world_pos: [3]f64,
-    vel: [3]f32,
-    item_id: u16,
-    block_type: u16,
-    count: u16,
-    age_sec: f32 = 0.0,
-    spin_phase: f32 = 0.0,
 };
 
 /// One short-lived tumbling voxel shard emitted in a burst when breaking or placing a block.
@@ -302,7 +287,7 @@ fn findGroundSurfaceNearZ(
     return voxel.heightOf(ground + 1);
 }
 
-/// Whether the block at a place, in meters, carries what lies on it: `WorldFxState.step` settles drops and shards.
+/// Whether the block at a place, in meters, carries what lies on it: `WorldFxState.step` settles shards.
 fn isSolidAt(world: *const world_sim.ServerWorld, place_m: [3]f64) bool {
     const at: [3]i32 = voxel.blockAt(place_m);
     const block: voxel.Block = world.getLoadedBlock(at[0], at[1], at[2]) orelse return false;
@@ -366,8 +351,7 @@ fn topOfBlockAt(place_z: f64) f64 {
 
 /// Map a broken world `block_type` to the collectible item ID it drops (ores yield coal or metal
 /// ingots, grass drops dirt, stone drops cobblestone, ferns and reeds their fibers, and everything else matches its
-/// placeable item spec). Called by `spawnDroppedBlock` here and by
-/// `ClientApp.stepPlayerAndWorldInteractions` (`cubyz.zig`) when breaking blocks in Survival mode.
+/// placeable item spec). Called by `ClientApp.strikeBlock` (`cubyz.zig`).
 pub fn findItemIdForBlock(
     block_registry: *const voxel.BlockRegistry,
     item_registry: *const items.ItemRegistry,
@@ -1038,8 +1022,7 @@ pub fn trailJacketColor(peer_id: u32) [3]f32 {
 }
 
 /// Explicit, zero-global owner of all client-side animated visuals: roaming meadow wildlife,
-/// 16 remote co-op hiker avatars, spinning collectible drops, block-break particle bursts, and
-/// first-person held-item motion.
+/// 16 remote co-op hiker avatars, block-break particle bursts, and first-person held-item motion.
 ///
 /// Owned by `ClientApp` (`cubyz.zig`), stepped once per frame during gameplay, and flushed into
 /// the shared `OrientedBoxInstance` upload buffers inside `WorldRenderer.renderWorld`.
@@ -1047,13 +1030,11 @@ pub const WorldFxState = struct {
     allocator: Allocator,
     rng_state: u32 = 0xC0B7_2026,
     mobs: ArrayList(WorldMob) = .empty,
-    drops: ArrayList(DroppedItemFx) = .empty,
     particles: ArrayList(VoxelParticle) = .empty,
     remote_hikers: [max_remote_hikers]RemoteHikerAvatar = @splat(.{}),
     swing_progress: f32 = 0.0,
     walk_bob_phase: f32 = 0.0,
     walk_bob_blend: f32 = 0.0,
-    collected_count_total: u64 = 0,
 
     /// Create an empty FX container seeded from `seed` (never zero, since xorshift32 stalls at 0).
     /// Called once during `ClientApp.initState` in `cubyz.zig`.
@@ -1065,10 +1046,9 @@ pub const WorldFxState = struct {
         };
     }
 
-    /// Free all dynamic mob, drop, and particle arrays when shutting down `ClientApp`.
+    /// Free the mob and particle arrays when shutting down `ClientApp`.
     pub fn deinit(self: *WorldFxState) void {
         self.mobs.deinit(self.allocator);
-        self.drops.deinit(self.allocator);
         self.particles.deinit(self.allocator);
     }
 
@@ -1077,11 +1057,10 @@ pub const WorldFxState = struct {
         self.remote_hikers = @splat(.{});
     }
 
-    /// Empty all live mobs, drops, remote hikers, and particles while keeping capacity for reuse.
+    /// Empty all live mobs, remote hikers, and particles while keeping capacity for reuse.
     /// Called by `populateSpawnScene` when launching a new world and when returning to the title screen.
     pub fn clear(self: *WorldFxState) void {
         self.mobs.clearRetainingCapacity();
-        self.drops.clearRetainingCapacity();
         self.particles.clearRetainingCapacity();
         self.clearRemoteHikers();
         self.swing_progress = 0.0;
@@ -1445,36 +1424,7 @@ pub const WorldFxState = struct {
         }
     }
 
-    /// Spawn a lightweight kinematic spinning block drop in the middle of `block`.
-    /// Useful when you want classic bobbing drops without a full `zimrphysics` rigid body; caps
-    /// the live list at 96 entries.
-    pub fn spawnDroppedBlock(
-        self: *WorldFxState,
-        block_registry: *const voxel.BlockRegistry,
-        item_registry: *const items.ItemRegistry,
-        block: [3]i32,
-        block_type: u16,
-    ) Allocator.Error!void {
-        if (self.drops.items.len >= 96) {
-            _ = self.drops.swapRemove(0);
-        }
-        const matched_item_id: u16 = findItemIdForBlock(block_registry, item_registry, block_type);
-        try self.drops.append(self.allocator, .{
-            .world_pos = voxel.middleOf(block),
-            .vel = .{
-                nextRandSigned(&self.rng_state) * 1.4,
-                nextRandSigned(&self.rng_state) * 1.4,
-                3.2,
-            },
-            .item_id = matched_item_id,
-            .block_type = block_type,
-            .count = 1,
-            .age_sec = 0.0,
-            .spin_phase = nextRandF32(&self.rng_state) * 2.0 * pi,
-        });
-    }
-
-    /// Advance all creatures, kinematic drops, shard particles, and viewmodel swing/bob animation.
+    /// Advance all creatures, shard particles, and viewmodel swing/bob animation.
     ///
     /// Called once per frame during active gameplay by `ClientApp.stepPlayerAndWorldInteractions`
     /// (`cubyz.zig`). Clamps `delta_seconds` to `0.05 s` so alt-tabbing or browser tab switches
@@ -1482,15 +1432,11 @@ pub const WorldFxState = struct {
     pub fn step(
         self: *WorldFxState,
         world: *const world_sim.ServerWorld,
-        item_registry: *const items.ItemRegistry,
-        player_world_pos: [3]f64,
         player_horiz_speed: f32,
         player_grounded: bool,
-        player_inventory: ?*items.Inventory,
         delta_seconds: f32,
     ) void {
         const clamped_dt: f32 = if (delta_seconds < 0.0) 0.0 else @min(delta_seconds, 0.05);
-        const ground_slide_damping: f32 = clamp01(1.0 - clamped_dt * 12.0);
 
         // 1. First-person walk bob & swing progress.
         const is_moving_on_ground: bool = player_grounded and player_horiz_speed > 0.25;
@@ -1561,59 +1507,7 @@ pub const WorldFxState = struct {
             }
         }
 
-        // 3. Step spinning 3D dropped items (gravity, ground settle, magnetic pickup into inventory).
-        var drop_index: usize = 0;
-        while (drop_index < self.drops.items.len) {
-            var drop: *DroppedItemFx = &self.drops.items[drop_index];
-            drop.age_sec += clamped_dt;
-            drop.spin_phase += clamped_dt * 2.1;
-
-            drop.vel[2] -= 16.0 * clamped_dt;
-            drop.world_pos[0] += _f64(drop.vel[0] * clamped_dt);
-            drop.world_pos[1] += _f64(drop.vel[1] * clamped_dt);
-            drop.world_pos[2] += _f64(drop.vel[2] * clamped_dt);
-
-            const under_drop: [3]f64 = .{ drop.world_pos[0], drop.world_pos[1], drop.world_pos[2] - 0.36 };
-            if (isSolidAt(world, under_drop) and drop.vel[2] <= 0.0) {
-                drop.world_pos[2] = topOfBlockAt(under_drop[2]) + 0.36;
-                drop.vel[2] = 0.0;
-                drop.vel[0] *= ground_slide_damping;
-                drop.vel[1] *= ground_slide_damping;
-            }
-
-            // Magnetic pickup into player inventory once drop is older than 0.45 s and inventory has room.
-            const delta_player_x: f32 = @floatCast(player_world_pos[0] - drop.world_pos[0]);
-            const delta_player_y: f32 = @floatCast(player_world_pos[1] - drop.world_pos[1]);
-            const delta_player_z: f32 = @floatCast((player_world_pos[2] + 0.9) - drop.world_pos[2]);
-            const player_dist: f32 = sqrt(
-                delta_player_x * delta_player_x + delta_player_y * delta_player_y + delta_player_z * delta_player_z,
-            );
-            if (drop.age_sec > 0.45 and player_dist < 2.2) {
-                if (player_inventory) |inventory| {
-                    const drop_stack: items.ItemStack = .fromBaseItem(drop.item_id, drop.count);
-                    const can_accept_any: bool =
-                        inventory.simulateInsertRemaining(item_registry, drop_stack) < drop.count;
-                    if (can_accept_any) {
-                        const pull_weight: f32 = clamp01(clamped_dt * 8.0);
-                        drop.world_pos[0] += _f64(delta_player_x * pull_weight);
-                        drop.world_pos[1] += _f64(delta_player_y * pull_weight);
-                        drop.world_pos[2] += _f64(delta_player_z * pull_weight);
-                        if (player_dist < 0.72) {
-                            const leftover: u16 = inventory.insertStack(item_registry, drop_stack);
-                            self.collected_count_total += drop.count - leftover;
-                            if (leftover == 0) {
-                                _ = self.drops.swapRemove(drop_index);
-                                continue;
-                            }
-                            drop.count = leftover;
-                        }
-                    }
-                }
-            }
-            drop_index += 1;
-        }
-
-        // 4. Step block-break voxel shard particles (gravity, ground bounce, shrink/expire).
+        // 3. Step block-break voxel shard particles (gravity, ground bounce, shrink/expire).
         var particle_index: usize = 0;
         while (particle_index < self.particles.items.len) {
             var particle: *VoxelParticle = &self.particles.items[particle_index];
@@ -1643,11 +1537,11 @@ pub const WorldFxState = struct {
             particle_index += 1;
         }
 
-        // 5. Smoothly interpolate remote 16-player co-op hiker avatars.
+        // 4. Smoothly interpolate remote 16-player co-op hiker avatars.
         self.stepRemoteHikers(clamped_dt);
     }
 
-    /// Pack all world-space animated visuals (mobs, spinning drops, break shards, and 3D wooden
+    /// Pack all world-space animated visuals (mobs, break shards, and 3D wooden
     /// signposts from `world.block_entities`) into `out_boxes` in floating-origin local coordinates.
     ///
     /// Called every frame by `WorldRenderer.renderWorld` (`renderer.zig`) right before appending
@@ -1666,28 +1560,7 @@ pub const WorldFxState = struct {
             appendMobBoxes(mob, floating_origin, out_boxes, &box_count);
         }
 
-        // 2. Spinning, bobbing 3D textured dropped items.
-        for (self.drops.items) |drop| {
-            if (box_count >= out_boxes.len) {
-                break;
-            }
-            const visual: BoxVisual = boxVisualForBlock(world.block_registry, drop.block_type);
-            const bob_offset_z: f32 = sinRad(drop.age_sec * 3.0 + drop.spin_phase) * 0.07;
-            const local_x: f32 = @floatCast(drop.world_pos[0] - _f64(floating_origin[0]));
-            const local_y: f32 = @floatCast(drop.world_pos[1] - _f64(floating_origin[1]));
-            const local_z: f32 = @floatCast(drop.world_pos[2] - _f64(floating_origin[2]));
-            out_boxes[box_count] = OrientedBoxInstance.fromYawPitch(
-                .{ local_x, local_y, local_z + bob_offset_z },
-                .{ 0.16, 0.16, 0.16 },
-                drop.spin_phase,
-                0.24,
-                visual.tint,
-                visual.layer,
-            );
-            box_count += 1;
-        }
-
-        // 3. Tumbling miniature textured voxel break particles.
+        // 2. Tumbling miniature textured voxel break particles.
         for (self.particles.items) |particle| {
             if (box_count >= out_boxes.len) {
                 break;
@@ -1708,7 +1581,7 @@ pub const WorldFxState = struct {
             box_count += 1;
         }
 
-        // 4. 3D wooden signposts from `ServerWorld.block_entities`.
+        // 3. 3D wooden signposts from `ServerWorld.block_entities`.
         const plank_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.oak_planks));
         const bark_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.oak_bark));
         var entity_iter: std.hash_map.Auto([3]i32, items.BlockEntityData).Iterator =
@@ -2357,7 +2230,7 @@ pub const WorldFxState = struct {
 // Unit Tests
 // ============================================================================
 
-test "WorldFxState spawns particles, updates mobs/drops, collects magnetic drops, and emits held tool boxes" {
+test "WorldFxState spawns particles, updates mobs, and emits held tool boxes" {
     var block_reg: voxel.BlockRegistry = .init(testing_allocator);
     defer block_reg.deinit();
     try block_reg.registerBuiltInBlocks();
@@ -2384,15 +2257,11 @@ test "WorldFxState spawns particles, updates mobs/drops, collects magnetic drops
     const start_m: [3]f64 = .{ 10.5, 16.5, findGroundSurfaceZ(&world, 10.5, 16.5, 0.0) };
     try world.block_entities.putSign(.{ 6, 9, 60 }, "Welcome to Cubyz");
 
-    const player: *world_sim.PlayerRecord = try world.addPlayer("Tester");
-    const inv: *items.Inventory = world.inventories.get(player.inventory_id).?;
-
     var fx: WorldFxState = .init(testing_allocator, 99);
     defer fx.deinit();
 
     try fx.populateSpawnScene(&world, start_m, 0.0);
     try expectEqual(@as(usize, 5), fx.mobs.items.len);
-    try expectEqual(@as(usize, 0), fx.drops.items.len);
     // All stand on the ground, not over it or in it, and none stands in a tree or in the water.
     for (fx.mobs.items) |mob| {
         const place: [3]f64 = mob.world_pos;
@@ -2410,23 +2279,11 @@ test "WorldFxState spawns particles, updates mobs/drops, collects magnetic drops
     fx.triggerSwing();
     var step_i: usize = 0;
     while (step_i < 20) : (step_i += 1) {
-        fx.step(&world, &item_reg, .{ 100.0, 100.0, 30.0 }, 3.5, true, inv, 0.05);
+        fx.step(&world, 3.5, true, 0.05);
     }
     try expect(fx.particles.items.len < 12);
 
-    // Dig a block up and move the player directly onto what it drops -> magnetic pickup inserts into inventory.
-    const dug: [3]i32 = voxel.blockAt(.{ start_m[0], start_m[1], start_m[2] + 0.5 });
-    try fx.spawnDroppedBlock(&block_reg, &item_reg, dug, block_reg.built_ins.stone);
-    const target_pos: [3]f64 = fx.drops.items[0].world_pos;
-    const before_drops: usize = fx.drops.items.len;
-    step_i = 0;
-    while (step_i < 20) : (step_i += 1) {
-        fx.step(&world, &item_reg, target_pos, 0.0, true, inv, 0.05);
-    }
-    try expect(fx.drops.items.len < before_drops);
-    try expect(fx.collected_count_total >= 1);
-
-    // Emit world boxes (mobs + drops + 3D sign) onto a heap buffer (keeping WASM stack lean).
+    // Emit world boxes (mobs + 3D sign) onto a heap buffer (keeping WASM stack lean).
     const world_boxes: []OrientedBoxInstance = try testing_allocator.alloc(OrientedBoxInstance, max_world_boxes);
     defer testing_allocator.free(world_boxes);
     const world_count: u32 = fx.buildWorldBoxInstances(&world, .{ 0, 0, 0 }, world_boxes);

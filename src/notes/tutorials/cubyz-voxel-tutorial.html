@@ -7396,7 +7396,7 @@ pub fn stepSimulation(
 
 <h3 id="entities-viewmodel">6.2 Zero-VBO 3D Entities, Joint-Pivoted Mobs, Drops, Particles &amp; Depth-Sliced Viewmodels</h3>
 
-<p>Rather than pulling in a C glTF loader and uploading dozens of separate vertex buffers for creatures, dropped items, particles, signposts, and held tools, our core entity module <code>examples/cubyz/entities_fx.zig</code> unifies every dynamic 3D visual into a single flat array of 64-byte <code>OrientedBoxInstance</code> records (<code>4 &times; [4]f32</code> with full 3D unit-quaternion orientation, matching WGSL <code>vec4&lt;f32&gt;</code> alignment verbatim). <code>entity_box_vs.zig</code> expands each instance into 36 vertices purely from <code>vertex_index</code> &mdash; zero vertex buffers, zero index buffers, one storage buffer bind, and one instanced draw call for every fox, deer, explorer, wooden signpost, rigid-body vehicle, tumbling crate, spinning drop, and shattering block shard in the world.</p>
+<p>Rather than pulling in a C glTF loader and uploading dozens of separate vertex buffers for creatures, dropped items, particles, signposts, and held tools, our core entity module <code>examples/cubyz/entities_fx.zig</code> unifies every dynamic 3D visual into a single flat array of 64-byte <code>OrientedBoxInstance</code> records (<code>4 &times; [4]f32</code> with full 3D unit-quaternion orientation, matching WGSL <code>vec4&lt;f32&gt;</code> alignment verbatim). <code>entity_box_vs.zig</code> expands each instance into 36 vertices purely from <code>vertex_index</code> &mdash; zero vertex buffers, zero index buffers, one storage buffer bind, and one instanced draw call for every fox, deer, explorer, wooden signpost, rigid-body vehicle, tumbling crate, dug block, and shattering block shard in the world.</p>
 
 <p>Two lessons from visually inspecting our first headless renders directly shaped the code:</p>
 <ul>
@@ -7408,7 +7408,7 @@ pub fn stepSimulation(
   <summary><code>OrientedBoxInstance</code> &mdash; 64-byte zero-VBO full-quaternion GPU box descriptor shared by mobs, rigid bodies, drops, particles, signs &amp; held tools</summary>
   <pre><code class="zig">/// GPU-ready 64-byte oriented box descriptor matching `entity_box_vs.zig` (`4 x vec4&lt;f32&gt;`).
 ///
-/// Built both here (for mobs, drops, particles, signs, and held tools), in `physics.zig` (for
+/// Built both here (for mobs, particles, signs, and held tools), in `physics.zig` (for dug blocks,
 /// rigid-body crates, arches, boats, and minecarts), and in `backcountry.zig` (for firewood,
 /// flames, cooking food, trail flags, cairns, and smoke), then uploaded to the GPU each frame by
 /// `WorldRenderer.renderWorld` (`renderer.zig`). Using a full unit quaternion `(x, y, z, w)`
@@ -7462,7 +7462,7 @@ pub const OrientedBoxInstance = extern struct {
     }
 
     /// Build an instance from a Z-up yaw followed by a local-X pitch (`q = q_yaw * q_pitch`).
-    /// Handy for spinning item drops, tumbling particles, wooden signs, and held-item pieces that
+    /// Handy for tumbling particles, wooden signs, and held-item pieces that
     /// are naturally animated with Euler angles rather than full rigid-body quaternions.
     pub fn fromYawPitch(
         center: [3]f32,
@@ -11389,6 +11389,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>drop_half_extent</code></td><td>Half the side of a dug block that lies about, in meters: it has to find room in the hole that one block leaves.</td></tr>
 <tr><td><code>quat_identity</code></td><td>Unit identity quaternion <code>(x, y, z, w) = (0, 0, 0, 1)</code>.</td></tr>
 <tr><td><code>hands_reach</code></td><td>How far from the eye the hands take, light and lay hold of things, in metres.</td></tr>
+<tr><td><code>stroke_reach</code></td><td>How far from the eye a stroke reaches, in meters.</td></tr>
 <tr><td><code>thumb_aim_radius</code></td><td>How far beside the line of sight a small thing still counts as aimed at by a thumb, in metres (<code>pickForThumb</code>).</td></tr>
 <tr><td><code>verticalFov</code></td><td>How much the eye sees from top to bottom, in radians, for a field of view given in degrees on a screen of <code>aspect</code>, its width over its height.</td></tr>
 <tr><td><code>PlayerInput</code></td><td>Per-frame player movement intent assembled by <code>ClientApp.stepPlayerAndWorldInteractions</code> (<code>cubyz.zig</code>) from keyboard state (or built directly in unit tests) and passed to <code>stepSimulation</code>.</td></tr>
@@ -11415,7 +11416,6 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>BoxVisual</code></td><td>Resolved tint RGB and texture array layer for rendering a block type as a textured 3D box.</td></tr>
 <tr><td><code>MobKind</code></td><td>Species archetypes for the peaceful articulated voxel wildlife and explorers roaming spawn.</td></tr>
 <tr><td><code>WorldMob</code></td><td>One articulated 3D voxel creature strolling across the terrain.</td></tr>
-<tr><td><code>DroppedItemFx</code></td><td>One spinning, bobbing miniature textured block drop resting in the world until the player walks close enough to magnetically scoop it into their inventory.</td></tr>
 <tr><td><code>VoxelParticle</code></td><td>One short-lived tumbling voxel shard emitted in a burst when breaking or placing a block.</td></tr>
 <tr><td><code>boxVisualForFace</code></td><td>The tint and the layer of the picture that <code>block_type</code> has on this side, for drawing it as a box: a trunk has bark around and rings on top.</td></tr>
 <tr><td><code>boxVisualForBlock</code></td><td>Resolve the albedo tint RGB and texture-array layer for drawing <code>block_type</code> as a 3D box.</td></tr>
@@ -11427,7 +11427,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>max_remote_hikers</code></td><td>Maximum concurrent remote co-op hikers rendered in 16-player star P2P sessions.</td></tr>
 <tr><td><code>RemoteHikerAvatar</code></td><td>Live smoothed state for one remote co-op hiker synced over Channel 0 P2P snapshots.</td></tr>
 <tr><td><code>trailJacketColor</code></td><td>Deterministic 16-color backcountry shell-jacket palette so each co-op hiker is immediately recognizable around a campfire or across an alpine ridge with zero extra UI clutter.</td></tr>
-<tr><td><code>WorldFxState</code></td><td>Explicit, zero-global owner of all client-side animated visuals: roaming meadow wildlife, 16 remote co-op hiker avatars, spinning collectible drops, block-break particle bursts, and first-person held-item motion.</td></tr>
+<tr><td><code>WorldFxState</code></td><td>Explicit, zero-global owner of all client-side animated visuals: roaming meadow wildlife, 16 remote co-op hiker avatars, block-break particle bursts, and first-person held-item motion.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/backcountry.zig</code></strong></p>

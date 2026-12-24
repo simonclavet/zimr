@@ -3,7 +3,7 @@
 //! This single entry point wears two hats controlled by `cubyz_opts.enable_client`:
 //!   - `cubyz` (native Vulkan + WebGPU/WASM): compiles `ClientApp`, wiring together the 3D HDR
 //!     renderer (`renderer.zig`), game menus & HUD (`game_ui.zig`), `zimrphysics` player & rigid-body
-//!     sandbox (`physics.zig`), animated creatures/drops/particles (`entities_fx.zig`), procedural
+//!     sandbox (`physics.zig`), animated creatures and particles (`entities_fx.zig`), procedural
 //!     audio (`VoxelAudio`), off-thread `zimr.jobs` chunk workers (`kernels.zig`), OPFS/archive saves,
 //!     and live encrypted WebSocket cross-play (`RemoteServerLink`);
 //!   - `cubyz-server` (dedicated headless binary): skips `ClientApp` completely so the server builds
@@ -3551,31 +3551,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
         app_state.voxel_audio.was_grounded = grounded;
 
-        const drops_before: usize = app_state.fx.drops.items.len;
-        app_state.fx.step(
-            &active.world,
-            &active.assets.items_reg,
-            world_pos,
-            horiz_speed,
-            grounded,
-            player_inventory,
-            delta_seconds,
-        );
-        const phys_collected: u32 = phys_world.stepDynamicDropsCollection(
-            &active.assets.items_reg,
-            player_inventory,
-            delta_seconds,
-        );
-        if (app_state.fx.drops.items.len < drops_before or phys_collected > 0) {
+        app_state.fx.step(&active.world, horiz_speed, grounded, delta_seconds);
+        if (phys_world.stepDynamicDropsCollection(&active.assets.items_reg, player_inventory) > 0) {
             app_state.voxel_audio.playSfx(app_state.voxel_audio.pickup_sfx, app_state.ui_state.settings, 1.15);
         }
 
         if (playing) {
-            app_state.target_block = phys_world.pickTargetBlock(&active.world, 6.5);
+            app_state.target_block = phys_world.pickTargetBlock(&active.world, physics.stroke_reach);
             app_state.target_entity = if (app_state.touch.is_in_use)
-                phys_world.pickForThumb(6.5, app_state.target_block)
+                phys_world.pickForThumb(physics.stroke_reach, app_state.target_block)
             else
-                phys_world.pickDynamicEntity(6.5);
+                phys_world.pickDynamicEntity(physics.stroke_reach);
         }
 
         const is_creative: bool = active.world.players.items.len > 0 and
