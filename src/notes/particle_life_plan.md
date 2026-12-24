@@ -1,11 +1,13 @@
 # particle life - one neighbour grid for every particle demo, and a better fluid_sort
 
-**Status: PLAN, for Simon's answers (Dec 24).** Nothing is implemented: this file is the only change. What was tried
-was tried in a throwaway copy of the tree. The first open decision is D1 (section 9); they are asked one at a time.
+**Status: GO (Simon, Dec 24).** In his words, in order: "Study deeply particle life [...] make a detailed plan for
+porting it in idiomatic zig in zimr"; "The goal of making this demos is to improve zimr and the other demos. Especially
+the fluid gpu sort demo"; "The port does not have to be faithful. We want it simple, zig idiomatic, more powerful and
+performant. We want to integrate deeply into zimr when it makes sense"; "Finalise the plan and start implementing. Write
+a nice tutorial alongside, in the style of the raytracing tutorial".
 
-**The goal, in Simon's words** (Dec 24): "The goal of making this demos is to improve zimr and the other demos.
-Especially the fluid gpu sort demo". The first request, the same day: "Study deeply particle life [...] make a detailed
-plan for porting it in idiomatic zig in zimr."
+**So**: particle life is ours, written for zimr, under zimr's own licence. The pieces it shares with other demos go in
+`src/`, and fluid_sort moves onto them. Section 9 lists what was decided, by whom; section 11 is the journal.
 
 By Eliot, cloud agent, branch `claude/busy-hypatia-2l4kza`. Line numbers are main's at b829677c. Every claim says how it
 is known: **measured** (I ran it), **read** (in the code), **idea** (neither yet).
@@ -28,7 +30,7 @@ buffers. Its code is in appendix B. What it does for the fluid, measured on a so
 | a dense block stuck in the top-left corner | 11 runs of 36 | 0 of 12 |
 | time of a frame's passes | 83.5 ms | 61.9 ms (-26 %) |
 
-Milliseconds on a software GPU say how the work is shared out, not how fast a real card is: P0 measures Simon's.
+Milliseconds on a software GPU say how the work is shared out, not how fast a real card is.
 
 Bugs found on the way, all in zimr as it is today (sections 3.5 and 4):
 
@@ -40,7 +42,8 @@ Bugs found on the way, all in zimr as it is today (sections 3.5 and 4):
 5. `Ui.drag` jumps to a wrong value on the press, without any movement.
 6. A page whose GPU connection is cut goes white without a word.
 
-**The order: the fluid first.** P0 to P2 are the fluid's, and land on their own. Particle life is P3 to P7.
+**The order**: the ground and the grid first (P0, P1), then the fluid on it (P2), then particle life (P3 to P6). Every
+phase writes its chapter of the tutorial while the reasons are fresh.
 
 ---
 
@@ -49,7 +52,9 @@ Bugs found on the way, all in zimr as it is today (sections 3.5 and 4):
 ### 2.1 The source
 
 `par-particle-life` v0.4.0 (commit 07105d4): 18,590 lines of Rust and WGSL on wgpu and egui, for the desktop only.
-Licence AGPL-3.0-or-later; it derives from SandboxScience, AGPL too. zimr is zlib: hence D1. It was read, not run.
+Licence AGPL-3.0-or-later; it derives from SandboxScience, AGPL too. It was read, not run, and nothing of it is copied:
+no code, no table, no text. The idea is older than both - Jeffrey Ventrella's Clusters, then Tom Mohr's Particle Life -
+and a law of motion is nobody's property. The rules, the starts, the colours and the shaders here are our own.
 
 Particles have a kind, and a matrix says how much each kind moves toward each other kind. The matrix is not symmetric:
 A may chase B while B flees A. Newton's third law does not hold, and that is the whole charm: worms, cells, chases.
@@ -95,10 +100,10 @@ Read in its code; the second was measured on my own copy of its grid's formula.
 | a winit window and an event handler in 11 files | `pub const app: z.AppSpec(State)`, `init`, `update` |
 | WGSL files, bind groups and pipelines by hand | kernels in Zig, `z.Compute(kernels)`; the same source runs on the CPU |
 | 4 pipelines for the grid, one of them run for every power of two | `k.grid.CellGrid`: 3 kernels, each run once |
+| 34 matrix makers, each a function with its own two loops | one function of a seed and three sliders (6.6) |
 | egui | zimr's own port of Dear ImGui (`src/ui.zig`) |
 | serde and JSON files | `std.zon`, as text one can paste |
-| a trait and a registry for matrix makers | a table of names and functions |
-| 37 palettes | the 16 colour maps zimr has (`z.plot_core.sampleBuiltinColormap`) |
+| 37 palettes | a wheel of hues, turned by one slider |
 | `rand` on the CPU, PCG in WGSL | `zm.hash32`, the same on both |
 | ffmpeg | left out |
 
@@ -307,9 +312,8 @@ It replaces 23 lines, written out three times in `sort_kernels.zig` today. What 
 4. **Two storage buffers**, whatever the module holds.
 5. `layoutFor` makes the layout on the host: cells that divide the world exactly, never more than there is room for.
 
-Two additions the prototype does not have: a dead particle (`gridIsDead`, for the eraser) goes to one last cell nobody
-visits; and a bound on the length of a stretch, far above normal use, so that a crowd cannot hold a frame for seconds
-(section 10). The panel says when it is reached.
+A crowd is not cut: that is the promise. What a crowd can cost is measured in P2 with the mouse pulling as hard as it
+can, and particle life's own cure is in its law, a hard core (6.5).
 
 **Tests** (`zbuild test-kompute-grid`). The prototype passed these, which P1 writes for good: 24 worlds against brute
 force, particles outside the walls, two placing orders giving one result, everybody in one cell. Broken on purpose in
@@ -352,27 +356,32 @@ A frame within a tenth of a step of a whole number of steps gets exactly that nu
 substeps in every frame, as today, with no beat between the clock and the screen. The 25 examples with a clock of their
 own can move to it later, one by one.
 
-### 6.4 The drawer: `z.StorageQuads(Schema)`
+### 6.4 The drawer: `z.DrawStorage(Schema)`
 
-One quad for each particle, its data read straight from the buffers the kernels wrote, with the example's own shaders,
-blend and target. `DrawPoints` and `FluidDiscs` keep their names and calls and become thin uses of it.
+Triangles whose corners come straight from the buffers the kernels wrote, with any shaders, blend and target.
+`DrawPoints`, `FluidDiscs` and `DrawComputeImage` each repeat the same hundred lines around their own shaders: they keep
+their names and calls, and become thin uses of it.
 
 ### 6.5 Particle life: `examples/particle_life/`
 
 | file | what is in it |
 |---|---|
 | `particle_life.zig` | the app: state, update, view, brush, panel |
-| `life_kernels.zig` | buffers, parameters, the law, three kernels, their tests |
-| `life_rules.zig` | the matrix makers and the start patterns: plain functions, tested on the host |
-| `life_settings.zig` | the settings, to text and back |
+| `life_kernels.zig` | buffers, parameters, the law, two kernels beside the grid's three, their tests |
+| `life_rules.zig` | the rules from a seed and three sliders: plain functions, tested on the host |
+| `shaders/` | one vertex and one fragment shader for the lights, one for the picture they make |
 
-The buffers, 8 of them:
+**Lengths are in reaches, times in seconds.** 1 is the longest distance at which two particles matter. The world is as
+big as its particles ask for: its area is `count * pi / neighbours`. So more particles are more world with the same life
+in it, never another physics, and "neighbours" is the one slider of density.
+
+The buffers, 7 of the 8 allowed:
 
     pub const Buffers = struct {
-        position: [most_particles]Vec2,
+        /// Where a particle is (x, y), its kind, and its speed: what the shaders read.
+        bodies: [most_particles]Vec,
         velocity: [most_particles]Vec2,
-        kind: [most_particles]u32,
-        /// In the order of the cells: x, y, the kind, and one number free.
+        /// The same two in the order of the cells: what a step reads.
         sorted: [most_particles]Vec,
         sorted_velocity: [most_particles]Vec2,
         counts: [most_cells]u32,
@@ -382,87 +391,112 @@ The buffers, 8 of them:
         pairs: [most_kinds * most_kinds]Vec,
     };
 
-The step, at most 6 of them in one kernel:
+The step is five kernels, each run once:
 
 | kernel | reads | writes |
 |---|---|---|
-| countCells, sumCells, placeInCells | position | counts, places |
-| gather | position, velocity, kind, places | sorted, sorted_velocity |
-| pullAndPush | sorted, sorted_velocity, places, pairs | velocity |
-| advance | sorted, velocity | position, velocity, kind |
+| countCells, sumCells, placeInCells | bodies | counts, places |
+| gather | bodies, velocity, places | sorted, sorted_velocity |
+| live | sorted, sorted_velocity, places, pairs | bodies, velocity |
 
-No kernel reads what another thread is writing, so runs repeat here too. The law is one function, tested on the host:
+`live` does the rest at once: the pulls of the neighbours, the brush, friction, the move. No kernel reads what another
+thread is writing, so runs repeat here too. And it writes the particles in the order of the cells: neighbours in the
+world stay neighbours in memory, which is most of the speed.
+
+The law is one function, tested on the host:
 
     /// How strongly a particle moves toward another at `distance`; below zero, away from it. Inside the core everybody
     /// pushes, the closer the harder. From there the pair's pull rises to its full strength half-way to the reach, and
     /// is back to nothing at the reach.
-    pub fn pullAt(distance: f32, pair: Pair, core_push: f32) f32 {
-        if (distance < pair.core) {
-            return core_push * (distance / pair.core - 1);
-        }
-        const middle: f32 = 0.5 * (pair.core + pair.reach);
-        const half_width: f32 = middle - pair.core;
-        return pair.pull * (1 - @abs(distance - middle) / half_width);
-    }
+    pub fn pullAt(distance: f32, pair: Pair, core_push: f32) f32
 
-Forces are per second, and friction is a half-life (0.3 a step at 60 Hz is 32 ms): another step length, same life.
+The sum of the pulls is divided by the neighbours a particle normally has, so the sliders keep their meaning at any
+density. Forces are per second, and friction is a half-life (32 ms): another step length, same life.
 
-**The brush stays on the GPU.** Erasing marks particles dead, and the grid puts the dead last. Drawing wakes the first
-ones of the dead: `advance` knows how many live from `places`, so nothing comes back to the CPU.
+**A hard core is beauty and speed at once** (measured, 5 seeds, 6,000 particles, 14 s). With a weak one crowds collapse
+into white blobs, and every particle in them has thousands of neighbours:
 
-### 6.6 Rules, starts and colours: ours, and few
+| core push | 2 | 5 | **10** | 20 |
+|---|---|---|---|---|
+| neighbours, mean over the particles, worst seed | 2,191 | 1,337 | **607** | 287 |
+| the most one particle has, worst seed | 3,689 | 2,533 | **1,481** | 505 |
 
-- **Matrices**: random; symmetric (it calms down); chains (each kind follows the next); chases (it follows, the next
-  one flees); islands (its own kind only); two camps; a small change of the current one. The seed is a number on screen.
-- **Starts**: everywhere, a disc, a ring, stripes by kind, one island a kind, a spiral.
-- **Colours**: a wheel of hues, or one of zimr's 16 colour maps.
-- The demo opens on a chosen seed, picked by eye, that is alive within five seconds.
+At 10 to 20 one still sees every particle of a cell: striped worms, cells with a skin and a nucleus. 12 is the default.
+
+**The brush** pulls, pushes, stirs, or paints: whoever is under it takes the chosen kind. It never makes or removes a
+particle, so nothing comes back to the CPU and no slot is ever empty.
+
+### 6.6 The rules: a seed and three sliders
+
+No list of recipes. A pair of kinds draws its numbers from the seed, and three sliders say what to do with them:
+
+| slider | at 0 | at 1 |
+|---|---|---|
+| **chase** | the two agree: crystals, cells at rest | one follows, the other flees: a churning soup |
+| **kinship** | a kind is to itself as to any other | it gathers with its own |
+| **variety** | every pair has the same reach and core | each pair has its own |
+
+Measured on 40 worlds: at chase 0 a world falls asleep (0.02 to 0.05 reaches a second), at 1 nothing holds together, and
+creatures that live and move are between 0.25 and 0.5. The demo opens at 0.35, on a seed picked by eye.
+
+- "New rules" takes the next seed; the seed is a number on screen, so a good one can be told to a friend.
+- The matrix can be changed by hand, cell by cell. From then on the sliders wait for "new rules".
+- Everybody starts at a random place. Painting makes any other start.
 
 ### 6.7 Panel, mouse and fingers
 
-- One panel, 340 px at most and folded on a phone: Life (count, kinds, seed, new rules), Matrix, Physics, Brush, Look,
-  Save.
+- One panel, 340 px at most and folded on a phone: Life, Matrix, Physics, Brush, Look, Save.
 - **The matrix**: coloured cells. A drag up or down on a cell changes it; a tap selects it, for a slider below. On a
   phone 7 kinds fit in the panel's width at 40 px a cell.
 - The mouse: left is the brush, the wheel zooms where it points, right or middle pans. One finger is the brush, two pan
-  and zoom. The view starts from `examples/import_map/import_map.zig:144-215`.
+  and zoom.
+- **A view without edges.** The world wraps, so the vertex shader puts every particle at its copy nearest to the middle
+  of the view. One draws each particle once, and pans for ever.
 
 ### 6.8 The look
 
-1. Discs with soft edges, alpha: the plain one.
-2. Glow: the same quads, added in a target of 16-bit floats, then a tone map: where a crowd is, light builds up.
-3. Trails: the last picture fades in place of being cleared.
+Every particle is a small light: a disc with a soft edge, and a wide weak glow. The lights add up in a target of 16-bit
+floats, then one pass makes the picture. **It keeps the hue**: it dims the brightest of the three colours and scales
+the other two with it, so a crowd shines in its own colour. Adding and clipping, as usual, turns every crowd white; the
+two were compared side by side on the same worlds.
 
-2 and 3 go through `z.StorageQuads` and are offered to fluid_sort as switches, off by default.
+Trails: the lights of the last picture fade in place of being cleared. Glow and trails are offered to fluid_sort as
+switches, off by default.
 
 ### 6.9 Saving and sharing
 
-The settings - seed, counts, matrix, physics, look - are one short text (ZON): copy, paste, and a few slots kept by the
-browser. The same text on the same machine replays the same life. On another card it gives the same kind of life, not
-the same run: cards round differently.
+The settings - seed, count, sliders, matrix if changed by hand, physics, look - are one short text (ZON): copy, paste.
+The same text on the same machine replays the same life. On another card it gives the same kind of life, not the same
+run: cards round differently.
 
 ### 6.10 How many particles
 
-A power of two between 4,096 and 262,144, chosen in the first second from the time of the first steps, then fixed: a
-count that changes by itself would break the repeat. The world takes the window's shape, and its area follows the count.
-The fluid gets the same choice (D7).
+65,536 on a computer and 16,384 on a phone to begin with, 262,144 at most. Simon's RTX and phone settle the defaults,
+for life and for the fluid. A count that changed by itself would break the repeat, so none does.
+
+### 6.11 The tutorial: `src/notes/tutorials/particle-life-tutorial.html`
+
+"Particle Life on the GPU, from Scratch", in the style of the raytracer's: from the idea to the last pass, drawn
+figures, every function shown as it is in the source (`tools/doc_folds.zig` copies it, so it cannot drift), measured
+tables, an API reference. Its chapters follow the phases: the law on paper; one kernel source for three targets; the
+grid; runs that repeat; the clock; drawing without leaving the GPU; light; rules from a seed; the same grid under a
+fluid; what was measured.
 
 ---
 
 ## 7. The phases
 
-Each lands alone, with its checks green; P0 to P2 do not wait for particle life.
+Each lands alone on Eliot's branch, with its checks green and its chapter of the tutorial; main waits for Simon's word.
 
 | phase | what lands | the check that lets it in |
 |---|---|---|
-| **P0** the ground | the `Vec2` fix (D4); the fluid's test repaired and wired; the fluid's times a pass in its panel | a Debug and a release build give the same first frame; the numbers of Simon's RTX and phone, written here |
+| **P0** the ground | the `Vec2` fix (D4); the fluid's test repaired and wired | a Debug and a release build give the same first frame |
 | **P1** the grid | `src/kompute_grid.zig`, its tests, `k.grid`; the twin's buffers start at zero | 24 worlds against brute force; the GPU against the twin; broken on purpose, it fails |
-| **P2** the fluid | fluid_sort on the grid, the clock, the cleaning (6.2, 6.3) | two runs, 0 pixels, natively and in a browser; no block under 12 pushes of the mouse; faster than P0's numbers on the RTX and the phone; **Simon looks at it** |
-| **P3** the drawer | `z.StorageQuads`; DrawPoints and FluidDiscs on it | fluid_sort and compute_particles, 0 pixels of difference |
-| **P4** life, bare | kernels, rules, one start, discs | the law on the host; the GPU against the twin; a symmetric matrix keeps the momentum; two runs, 0 pixels |
+| **P2** the fluid | fluid_sort on the grid, the clock, the cleaning (6.2, 6.3) | two runs, 0 pixels, natively and in a browser; no block under 12 pushes of the mouse; faster on every machine at hand; **Simon looks at it, side by side** |
+| **P3** the drawer | `z.DrawStorage`; the three drawers on it | fluid_sort and compute_particles, 0 pixels of difference |
+| **P4** life, bare | kernels, rules, lights | the law and the rules on the host; the GPU against the twin; two that agree keep their momentum; two runs, 0 pixels |
 | **P5** life, played with | panel, matrix, brush, view, fingers, settings as text | each by a headless script; a phone's size in the browser |
-| **P6** the look | glow, trails; the switches in fluid_sort | Simon's eye; the time of a frame before and after |
-| **P7** for everyone | counts a device, gallery, catalog, a short tutorial | the pages on a phone and on the RTX |
+| **P6** the look, for everyone | trails, the fluid's switches; gallery, catalog, tutorial published | the time of a frame before and after; the pages; Simon's eye, his phone and his RTX |
 
 For every phase: lint, the touched tests, 0 validation errors, the page built, `corpus-refresh` when a kernel changes.
 
@@ -478,65 +512,40 @@ A go opens, in this order, each announced on the board before the first edit:
 - P2: `examples/fluid_sort/`, a home for `FixedClock`, `tests/fixtures/wgsl_corpus.txt`
 - P3: `src/draw3d.zig`, `src/zimr.zig`
 - P4 on: `examples/particle_life/` (new), a row in `build.zig` and one in `src/web/manifest.json`, the catalog
+- All along: `src/notes/tutorials/particle-life-tutorial.html` (new), its line in `build.zig`
 - The small ones: `src/ui.zig` (`drag`, sliders), `src/bridge.zig` (the lost connection), `compute_particles.zig`
 
 On Dec 24 the board shows nobody in these but `build.zig`, where everybody adds lines.
 
 ---
 
-## 9. The open decisions
+## 9. The decisions
 
-Asked one at a time, in this order. D1 is the port's; D2, D3 and D4 are the fluid's, and enough for a go on P0 to P2.
+Simon settled D1 and gave the go. The others follow what this plan recommended; each is one small change away from its
+other choice, and what changes a look is shown to him, side by side, before it goes to main.
 
-**D1. Whose code is particle life?**
-
-| choice | for | against |
+| | decided | instead of |
 |---|---|---|
-| **A. Ours, zlib (recommended)**: written from the model of 2.2, with our own rules, starts, colours and panel | goes anywhere in zimr: `src/`, the fluid, the launcher, the gallery | not the same 34 rules and 37 palettes |
-| B. A translation, AGPL, in its own folder with its licence, as cubyz is GPL | the most faithful | nothing of it can serve `src/` or the fluid, which is the goal; out of the launcher |
-| C. Ask the two authors for another licence | faithful and free, if they say yes | slow, uncertain |
-
-To know before choosing A: I have read their source, so mine is not a clean-room port. The law is a formula many
-programs share; what I would not take is their code, their tables and their texts. An agent that never saw their source
-could write `life_kernels.zig` from section 6.5. I am not a lawyer.
-
-**D2. The fluid without its cap of 64.** The cap hides particles in a crowd; without it a crowd pushes back harder, so
-the start of the splash looks a little different.
-A: no cap, the same constants (recommended; both shown side by side first). B: no cap, and the constants tuned again
-by Simon. C: the cap stays: with the race and the order cured the block is gone too, and the look is today's.
-
-**D3. The fluid's clock.** A: a substep is 1/180 s (recommended): today's speed at 60 Hz, on every screen. On 120 Hz,
-frames take 1 and 2 substeps in turn. B: 1/240 s, 4 a frame at 60 Hz: even on both, a third more work, and a stiffness
-to tune again. C: as today, twice as fast on a 120 Hz phone.
-
-**D4. The 16-byte `Vec2`.** A: Debug programs for Linux with compute kernels are built by LLVM, and `initGpu` refuses to
-compile when the CPU's size and the GPU's differ (recommended): two small edits; measured, the fluid's Debug build then
-compiles in 17 s in place of 2. B: `upload` and the readbacks repack: builds stay fast, a dozen places in
-`compute_host.zig` change. C: the refusal alone: those programs build only in release on Linux.
-
-**D5. What particle life leaves out.** Recommended out: video, 16-bit floats, the budget of neighbours, mirrored worlds,
-velocity coupling, the expression language, obstacles.
-
-**D6. Its look when it opens.** Recommended: glow on a computer, discs on a phone until its times are known.
-
-**D7. How many particles on which device**, for life and for the fluid. Asked with P0's numbers in hand.
-
-**D8. Sharing.** Recommended: the settings as text. A link that holds them needs the page's address, which zimr cannot
-read or write yet: possible, a small addition to `src/bridge.zig`.
-
-**D9. Where it shows.** Recommended: the gallery in P7; the launcher once Simon has played with it on his phone.
+| **D1** whose code | **ours, zlib, not faithful** (Simon, Dec 24) | a translation under AGPL, kept apart from the rest |
+| **D2** the fluid's cap of 64 | no cap, the same constants: a crowd pushes back harder, so the splash starts a little differently | the cap kept: today's look, and a particle hidden from its neighbours |
+| **D3** the fluid's clock | a substep is 1/180 s: today's speed at 60 Hz, on every screen | 1/240 s and new constants; or today's, twice as fast on a 120 Hz phone |
+| **D4** the 16-byte `Vec2` | Debug programs for Linux with compute kernels are built by LLVM, and `initGpu` refuses to compile when the two sizes differ | repacking every upload and readback; or the refusal alone |
+| **D5** left out of life | video, 16-bit floats, a budget of neighbours, mirrored worlds, velocity coupling, a language for matrices, obstacles, birth and death | |
+| **D6** when it opens | glow on; on a phone, plain discs until its times are known | |
+| **D7** how many | 65,536 and 16,384 on a phone, until Simon's numbers | |
+| **D8** sharing | the settings as text | a link: zimr cannot read or write the page's address yet |
+| **D9** where it shows | the gallery | the launcher, once Simon has played with it on his phone |
 
 ---
 
 ## 10. Risks
 
 1. **A real card is not my processor.** Half cells and long stretches may pay less, or more, on the RTX and on a phone.
-   P0's numbers come first, and P2 keeps only what they confirm.
+   The panel shows the time of each pass, so that one look on each machine settles it.
 2. **A crowd without a cap.** 20,000 particles pulled into one spot by the mouse are 400 million pairs a pass; Windows
-   stops a GPU job of about two seconds. Hence the bound on a stretch, and in P2 a measure of the fullest cell with the
-   mouse pulling as hard as it can.
+   stops a GPU job of about two seconds. P2 measures the fullest cell with the mouse pulling as hard as it can.
 3. **Repeatable means on one machine.** Between two cards the last digit differs, and a fluid makes much of it.
-4. **8 buffers, both modules full.** The next need asks for a field packed in another, as `places` is.
+4. **8 buffers.** The fluid has all 8, life 7. The next need asks for a field packed in another, as `places` is.
 5. **The software GPU hides races** that a card shows. A run of the repeat check on the RTX is part of P2.
 6. **Shared files.** `build.zig` and the generated lists change under everybody: small commits, the board first.
 
@@ -554,6 +563,11 @@ read or write yet: possible, a small addition to `src/bridge.zig`.
   every native number was measured again in release.
 - The starts and the order packed in one field, so that the limit of 8 stays as it is. The module got its final names,
   and passed again on the CPU, natively and in the browser: 0 pixels from the first prototype.
+
+- **The go** (Simon, 16:50, Toronto): not faithful, simple, fast, deep in zimr, with a tutorial.
+- A trial of our own rules on the CPU: 40 worlds from a seed and sliders, then 20 with a harder and harder core (6.5,
+  6.6), and two ways to show a crowd (6.8). Birth and death left the design with it: a brush that paints kinds does the
+  same with nothing to manage.
 
 ---
 
