@@ -5362,13 +5362,13 @@ pub fn sampleUnitSphere(rng_state: *u32) Vec {
 <b>White-Furnace Energy Conservation Test:</b> How do you prove a path tracer neither creates energy out of thin air nor silently loses light? Place a closed sphere with pure white <code>albedo = (1, 1, 1)</code> inside a uniform <code>(1, 1, 1)</code> sky dome (<code>light_furnace</code>) with zero direct lights. By conservation of energy, the sphere must disappear seamlessly into the background at exact radiance <code>(1.0, 1.0, 1.0)</code> (and single-scattering rough microfacet metals must stay strictly <code>&le; 1.0</code>). Our unit test suite verifies Lambertian diffuse, mirror metal, rough GGX VNDF metal (<code>0.15</code> and <code>0.45</code>), and dielectric glass (<code>ior = 1.5</code>) against this furnace test on every build with <code>0</code> NaN guards and <code>0</code> overflows.
 </div>
 
-<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn r2Sample(">
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub inline fn r2Sample(">
   <summary><code>r2Sample</code> &mdash; Cranley&ndash;Patterson rotated 2D R2 low-discrepancy QMC sampler</summary>
   <pre><code class="zig">/// Cranley-Patterson rotated 2D R2 low-discrepancy quasi-random sample in `[0, 1)^2`
 /// (Martin Roberts 2018, plastic constant `phi2 = 1.324717957244746`).
 /// Distributes subpixel AA and bounce-0 area-light samples uniformly across progressive
 /// frames with zero lookup tables and zero trigonometric calls.
-inline fn r2Sample(
+pub inline fn r2Sample(
     pixel_x: u32,
     pixel_y: u32,
     sample_index: u32,
@@ -5386,11 +5386,11 @@ inline fn r2Sample(
 }</code></pre>
 </details>
 
-<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn misPowerWeight(">
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub inline fn misPowerWeight(">
   <summary><code>misPowerWeight</code> &mdash; Veach (1995) power-heuristic (&beta; = 2) Multiple Importance Sampling weight</summary>
   <pre><code class="zig">/// Veach (1995) power-heuristic (`beta = 2`) Multiple Importance Sampling weight:
 /// `w(pdf_a, pdf_b) = pdf_a^2 / (pdf_a^2 + pdf_b^2)`, guaranteeing `w(a,b) + w(b,a) == 1`.
-inline fn misPowerWeight(pdf_a: f32, pdf_b: f32) f32 {
+pub inline fn misPowerWeight(pdf_a: f32, pdf_b: f32) f32 {
     const a2: f32 = pdf_a * pdf_a;
     const b2: f32 = pdf_b * pdf_b;
     const denom: f32 = a2 + b2;
@@ -7645,7 +7645,7 @@ pub inline fn decodeOctahedralNormal(packed_oct: u32) Vec {
 }</code></pre>
 </details>
 
-<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="fn resolveHitNormals(">
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn resolveHitNormals(">
   <summary><code>resolveHitNormals</code> &mdash; barycentric octahedral decoding, instance normal transform &amp; horizon guard</summary>
   <pre><code class="zig">/// Resolve face-forward geometric normal and optional smooth octahedral vertex normal
 /// at `hit` for incoming direction `ray_dir`. When `P.use_smooth_normals != 0` and
@@ -7653,7 +7653,7 @@ pub inline fn decodeOctahedralNormal(packed_oct: u32) Vec {
 /// `(n0, n1, n2)` from `b_prim_meta[meta_base + 2..4]`, interpolates with barycentrics
 /// `(1 - u - v, u, v)`, transforms into world space for instanced hits, and guards
 /// grazing silhouettes against horizon inversion.
-fn resolveHitNormals(hit: GpuHit, ray_dir: Vec) HitNormals {
+pub fn resolveHitNormals(hit: GpuHit, ray_dir: Vec) HitNormals {
     const unit_geom: Vec = normalize3(hit.geom_normal);
     const front_face: bool = dot3(unit_geom, ray_dir) &lt; 0.0;
     const geom_ff: Vec = if (front_face) unit_geom else -unit_geom;
@@ -8240,12 +8240,12 @@ pub inline fn unpackUvQ16(packed_uv: u32) Vec {
 }</code></pre>
 </details>
 
-<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="fn sampleAtlasBilinear(">
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn sampleAtlasBilinear(">
   <summary><code>sampleAtlasBilinear</code> &mdash; border-clamped bilinear sampling from the tail of <code>b_prim_meta</code></summary>
   <pre><code class="zig">/// Bilinearly sample a packed RGBA8 tile `rect = (x0, y0, w, h)` from `b_prim_meta[tex_atlas_base..]`
 /// at wrapped texture coordinate `uv`. Clamps bilinear taps strictly inside `[0, w-1] x [0, h-1]`
 /// so adjacent atlas tiles never bleed across borders.
-fn sampleAtlasBilinear(rect: Vec, uv: Vec, is_srgb: bool) Vec {
+pub fn sampleAtlasBilinear(rect: Vec, uv: Vec, is_srgb: bool) Vec {
     const x0_u: u32 = @trunc(@max(rect[0], 0.0));
     const y0_u: u32 = @trunc(@max(rect[1], 0.0));
     const w_f: f32 = @max(rect[2], 1.0);

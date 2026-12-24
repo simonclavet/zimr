@@ -11086,7 +11086,8 @@ pub fn build(b: *std.Build) void {
         flow_test_step.dependOn(&flow_test_run.step);
     }
 
-    // test-raytracer-v2: fast host tests of promoted src/gpu/rt_kernels.zig + src/bvtree.zig (BVTree builders,
+    // test-raytracer-v2: fast host tests of src/gpu/rt_kernels.zig, which are in a file of their own beside it
+    // (rt_kernels_tests.zig, which no GPU build compiles), and of src/bvtree.zig (BVTree builders,
     // watertightness oracles, path tracer, GPU bounds reduction & refit) - only zm, bvtree, and kompute.
     {
         const rt_kompute_mod: *Module = b.createModule(.{
@@ -11102,7 +11103,7 @@ pub fn build(b: *std.Build) void {
         });
         rt_bvtree_mod.addImport("zm", zimrmath_mod);
         const rt_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
+            .root_source_file = b.path("src/gpu/rt_kernels_tests.zig"),
             .target = native_target,
             .optimize = .Debug,
         });
