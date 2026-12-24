@@ -58,6 +58,21 @@ last night's network, 48 minutes further on this recipe's idea (`n42_follower`).
 | | motion matching | 22 | 30 | 30 |
 | shoved at 3 m/s while running: on his feet, or up again in 6 s, of 32 | both | not read | 29 and 32 | 31 |
 
+## What the judge's lines do not say (read through on Dec 23, 21:10)
+
+- `course.csv` has two pairs of rows `standing,answered` and `standing,imagined` in each judgement. The 12th and 13th
+  are the shove to the floor, at 6 m/s; the 17th and 18th are the long stand of the bars. Both `running` rows are
+  shoved, at 3 m/s. The console's lines say so, the file does not.
+- Should the queue start a run again after a fault, `course.csv` begins again with it. The console's lines are all kept:
+  `grep "led by"`.
+- On the course, "in the first second" and the median step are not what they say: a stick that turns a little at every
+  tenth of a second counts as newly asked, and the dance's small steps are counted with the walk's. Read the gentle and
+  the wild stick.
+- "His steps are short" is said of every dance: there, read "hardly moving".
+- "Moves as no body could" is measured on the feet's toes, and a simulated body, too, has 10 to 19 % of it. It compares
+  two of a kind, nothing more.
+- A median step of 2.00 m is 2 m or more.
+
 ## Read
 
 (After the night.) In this order:
