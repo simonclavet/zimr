@@ -45,6 +45,7 @@ const ArrayList = std.ArrayList;
 const sortSlice = std.mem.sort;
 const LegJoints = motion_matching.LegJoints;
 const LimbEnds = character_flow.LimbEnds;
+const PoseKind = character_flow.PoseKind;
 const PoseLayout = character_flow.PoseLayout;
 const PoseRange = character_flow.PoseRange;
 const PoseStatistics = character_flow.PoseStatistics;
@@ -800,6 +801,8 @@ pub const Player = struct {
     /// [frame][side], in the world.
     toes: [][2]Vec,
     hands: [][2]Vec,
+    /// The places of the frame before the one he is at (`easeIn`): a pose vector.
+    one_before: []f32,
 
     pub const Settings = struct {
         /// How many of a chunk's frames are played: fewer than it has, for a frame's speed is read from the next one's.
@@ -809,6 +812,16 @@ pub const Player = struct {
         /// Whether the feet and the hands are reached for. Neither is, and no size is looked at, where a code is only
         /// to be read as `MotionCode.writeDecoder`'s layer reads it.
         reaches: bool = true,
+        /// Into a chunk at the speed he had (`easeIn`): of what lies between his last step and the chunk's first, the
+        /// share that is taken up in it, and in how many frames the rest of it goes. A share of 0: none is.
+        taken_up: f32 = 0.55,
+        taken_up_over: f32 = 1.5,
+
+        /// How far off the chunk he is, `frame` frames into it, in steps as large as the difference.
+        fn off(settings: Settings, frame: usize) f32 {
+            const frames: f32 = _f32(frame);
+            return settings.taken_up * frames * @exp(-(frames - 1) / settings.taken_up_over);
+        }
     };
 
     pub fn init(
@@ -842,6 +855,7 @@ pub const Player = struct {
         const global_rotations: []Quat = try arena.alloc(Quat, bone_count);
         const toes: [][2]Vec = try arena.alloc([2]Vec, frame_count);
         const hands: [][2]Vec = try arena.alloc([2]Vec, frame_count);
+        const one_before: []f32 = try arena.alloc(f32, statistics.layout.width());
         return .{
             .arena = arena_state,
             .code = code,
@@ -856,6 +870,7 @@ pub const Player = struct {
             .global_rotations = global_rotations,
             .toes = toes,
             .hands = hands,
+            .one_before = one_before,
         };
     }
 
@@ -898,6 +913,7 @@ pub const Player = struct {
         statistics.denormalise(start, player.frameOf(0));
         player.addCosines();
         if (is_whole) {
+            player.easeIn();
             player.placePoses();
             player.readFrames();
         }
@@ -933,6 +949,77 @@ pub const Player = struct {
             };
             for (1..frame_count) |frame| {
                 player.frames[frame * pose_width + row.column] += units * over_the_chunk[frame - 1];
+            }
+        }
+    }
+
+    /// INTO THE CHUNK AT THE SPEED HE HAD. A chunk is drawn from the pose he is in, and nothing makes its first step go
+    /// on as fast as his last: his hands changed their speed by 21 m/s2 as a chunk of a dance began, and by 13 in any
+    /// other frame of it (Dec 24). What lies between the two steps is taken up as by a spring: the first steps go by a
+    /// part of it as he did, and a few frames later he is where the chunk was drawn.
+    ///
+    /// His last step is read from the speeds of the frame he is at: the joints', the hips' and, by the joints, the
+    /// hands'. The simulation bone's and the toes' numbers are speeds themselves.
+    fn easeIn(player: *Player) void {
+        const settings: Settings = player.settings;
+        if (settings.taken_up == 0) {
+            return;
+        }
+        const layout: PoseLayout = player.statistics.layout;
+        const bone_count: usize = layout.bone_count;
+        const seconds: Vec = splat(player.statistics.frame_seconds);
+        const start: []const f32 = player.frameOf(0);
+        const first: []const f32 = player.frameOf(1);
+
+        // The frame before the one he is at, as far as its places go.
+        const rotations: usize = layout.rangeOf(.rotations).first;
+        const angular_velocities: usize = layout.rangeOf(.angular_velocities).first;
+        const hips_position: usize = layout.rangeOf(.hips_position).first;
+        const hips_velocity: usize = layout.rangeOf(.hips_velocity).first;
+        const hand_places: usize = layout.rangeOf(.hand_places).first;
+        const one_before: []f32 = player.one_before;
+        const positions: []Vec = player.local_positions[0..bone_count];
+        const turns: []Quat = player.local_rotations[0..bone_count];
+        @memcpy(positions, player.statistics.reference_positions);
+        positions[0] = splat(0);
+        positions[1] = loadVec(start, hips_position) - seconds * loadVec(start, hips_velocity);
+        storeVec(one_before, hips_position, positions[1]);
+        turns[0] = quat_identity;
+        for (turns[1..], 0..) |*turn, bone| {
+            const now: Quat = fromTwoAxis(start[rotations + 6 * bone ..][0..6].*);
+            const back: Vec = -seconds * loadVec(start, angular_velocities + 3 * bone);
+            turn.* = normalizeQuat(qmul(character_flow.rotationOfScaledAngleAxis(back), now));
+            one_before[rotations + 6 * bone ..][0..6].* = twoAxis(turn.*);
+        }
+        character_flow.forwardKinematics(
+            player.body.parents,
+            positions,
+            turns,
+            player.global_positions,
+            player.global_rotations,
+        );
+        for (player.body.limbs.arms, 0..) |arm, side| {
+            storeVec(one_before, hand_places + 3 * side, player.global_positions[arm.hand]);
+        }
+
+        const pose_width: usize = layout.width();
+        for ([_]PoseKind{ .rotations, .hips_position, .hand_places }) |kind| {
+            const range: PoseRange = layout.rangeOf(kind);
+            for (range.first..range.first + range.count) |column| {
+                const between: f32 = (start[column] - one_before[column]) - (first[column] - start[column]);
+                for (1..settings.played_frames + 2) |frame| {
+                    player.frames[frame * pose_width + column] += between * settings.off(frame);
+                }
+            }
+        }
+        for ([_]PoseKind{ .root_velocity, .root_angular_velocity, .toe_velocities }) |kind| {
+            const range: PoseRange = layout.rangeOf(kind);
+            for (range.first..range.first + range.count) |column| {
+                const between: f32 = start[column] - first[column];
+                for (1..settings.played_frames + 2) |frame| {
+                    const over_the_frame: f32 = settings.off(frame) - settings.off(frame - 1);
+                    player.frames[frame * pose_width + column] += between * over_the_frame;
+                }
             }
         }
     }
@@ -1138,6 +1225,48 @@ const TestMotion = struct {
     /// The code of its chunks, 16 frames each.
     fn code(motion: TestMotion, gpa: Allocator) !MotionCode {
         return MotionCode.init(gpa, motion.statistics, motion.prepared.skeleton, motion.body.limbs, .{});
+    }
+
+    /// How much each number of a code varies over the take: the caller's to free.
+    fn spreadsOf(motion: TestMotion, gpa: Allocator, code_of_chunks: MotionCode) ![]f32 {
+        const spreads: []f32 = try gpa.alloc(f32, code_of_chunks.width());
+        errdefer gpa.free(spreads);
+        const numbers: []f32 = try gpa.alloc(f32, code_of_chunks.width());
+        defer gpa.free(numbers);
+        @memset(spreads, 0);
+        var chunk_count: usize = 0;
+        var first: usize = 0;
+        while (first + code_of_chunks.chunk_frames < motion.prepared.frame_count) : (first += 13) {
+            code_of_chunks.write(motion.statistics, motion.window(first, code_of_chunks.chunk_frames + 1), numbers);
+            for (spreads, numbers) |*spread, number| {
+                spread.* += number * number;
+            }
+            chunk_count += 1;
+        }
+        for (spreads) |*spread| {
+            spread.* = @sqrt(spread.* / _f32(chunk_count));
+        }
+        return spreads;
+    }
+
+    /// A chunk's numbers put off, each by a share `off_by` of how much it varies, as a flow does; the feet's contacts
+    /// and the sizes stay as they are.
+    fn putOff(
+        motion: TestMotion,
+        code_of_chunks: MotionCode,
+        spreads: []const f32,
+        off_by: f32,
+        random: Random,
+        numbers: []f32,
+    ) void {
+        const row_count: usize = code_of_chunks.rows.len;
+        const contacts: PoseRange = motion.statistics.layout.rangeOf(.contacts);
+        for (numbers[0..row_count], code_of_chunks.rows, spreads[0..row_count]) |*number, row, spread| {
+            const is_a_contact: bool = row.column >= contacts.first and row.column < contacts.first + contacts.count;
+            if (!is_a_contact) {
+                number.* += off_by * spread * random.floatNorm(f32);
+            }
+        }
     }
 
     /// `count` frames from `first`.
@@ -1487,6 +1616,101 @@ test "motion_code: a toe that is down comes to stand on the floor, none goes und
     try expect(fall.body.onHisFeet(fall.statistics, lowest_hips) == 0);
 }
 
+test "motion_code: a chunk begins at the speed he had, and ends where it was drawn" {
+    // Chunks of a dance and of a run, each number of their codes put off by a third of how much it varies, played as
+    // they are and eased into. By the frame of the chunk, how much the hands and the toes change their speed in the
+    // dance, and the hips in the run, in the world: at the first frame from the take's own last step.
+    const gpa: Allocator = testing_allocator;
+    const Trial = struct { name: []const u8, capture: assets.Asset, watches_the_ends: bool };
+    const trials = [_]Trial{
+        .{ .name = "a dance's hands and toes", .capture = assets.dance1, .watches_the_ends = true },
+        .{ .name = "a run's hips", .capture = assets.run, .watches_the_ends = false },
+    };
+    var checks: report.Checks = .{};
+    for (trials) |trial| {
+        var motion: TestMotion = try .init(gpa, trial.capture);
+        defer motion.deinit(gpa);
+        var code: MotionCode = try motion.code(gpa);
+        defer code.deinit();
+        var plain: Player = try .init(gpa, &code, &motion.statistics, motion.body, .{ .taken_up = 0 });
+        defer plain.deinit();
+        var eased: Player = try .init(gpa, &code, &motion.statistics, motion.body, .{});
+        defer eased.deinit();
+        const pose_width: usize = motion.statistics.layout.width();
+        const played_count: usize = eased.settings.played_frames;
+        var arena_state: ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        const numbers: []f32 = try arena.alloc(f32, code.width());
+        const played: []f32 = try arena.alloc(f32, played_count * pose_width);
+        const spreads: []const f32 = try motion.spreadsOf(arena, code);
+        const ends: LimbEnds = motion.body.limbs.ends();
+        const hands_and_toes: [4]usize = ends.toes ++ ends.hands;
+        const watched: []const usize = if (trial.watches_the_ends) &hands_and_toes else &.{1};
+        var generator: Random.DefaultPrng = .init(24);
+        const random: Random = generator.random();
+        var changes: [2][9]f64 = @splat(@splat(0));
+        var apart_at_the_end: f64 = 0;
+        var chunk_count: usize = 0;
+        var first: usize = 1;
+        while (first + code.chunk_frames < motion.prepared.frame_count) : (first += 11) {
+            const window: []const f32 = motion.window(first, code.chunk_frames + 1);
+            code.write(motion.statistics, window, numbers);
+            motion.putOff(code, spreads, 0.33, random, numbers);
+            var places: [2]TestPlaces = undefined;
+            for ([_]*Player{ &plain, &eased }, &places) |player, *its_places| {
+                player.play(window[0..pose_width], numbers, played);
+                its_places.* = try .read(arena, motion, player, first);
+            }
+            const bone_count: usize = places[0].bone_count;
+            const before: TestPlaces = try .read(arena, motion, &plain, first - 1);
+            const start: Quat = TestMotion.placeOf(motion.prepared, first).rotation;
+            const from_the_one_before: Quat =
+                qmul(conjugate(start), TestMotion.placeOf(motion.prepared, first - 1).rotation);
+            for (watched) |bone| {
+                const last_step: Vec = before.in_the_take[bone_count + bone] - before.in_the_take[bone];
+                for (&changes, places) |*its_changes, its_places| {
+                    var step_before: Vec = rotate(from_the_one_before, last_step);
+                    for (its_changes, 0..) |*change, frame| {
+                        const at: usize = frame * bone_count + bone;
+                        const step: Vec = its_places.played[at + bone_count] - its_places.played[at];
+                        change.* += length3(step - step_before);
+                        step_before = step;
+                    }
+                }
+                const at_the_end: usize = played_count * bone_count + bone;
+                apart_at_the_end += length3(places[1].played[at_the_end] - places[0].played[at_the_end]);
+            }
+            chunk_count += 1;
+        }
+        // In metres a second a second, 30 frames a second.
+        const change_count: f64 = @floatFromInt(watched.len * chunk_count);
+        report.print("\n  {s}, changes of speed by the chunk's frame, m/s2:", .{trial.name});
+        for (&changes, [_][]const u8{ "as drawn", "eased" }) |*its_changes, name| {
+            report.print("\n    {s:<9}", .{name});
+            for (its_changes) |*change| {
+                change.* *= 900 / change_count;
+                report.print(" {d:.1}", .{change.*});
+            }
+        }
+        const off_at_the_end: f64 = apart_at_the_end / change_count;
+        report.print("\n    {d:.1} mm apart at the end, {d} chunks\n", .{ 1000 * off_at_the_end, chunk_count });
+        // As drawn, the first frame is the worst of all. Eased, it is not, and no other becomes as bad.
+        const worst_as_drawn: f64 = std.mem.max(f64, &changes[0]);
+        const worst_eased: f64 = std.mem.max(f64, &changes[1]);
+        checks.holds(worst_as_drawn == changes[0][0], "{s}: its first frame is not the worst\n", .{trial.name});
+        const begins_as_he_went: bool = changes[1][0] < 0.7 * worst_as_drawn and worst_eased < 0.9 * worst_as_drawn;
+        checks.holds(begins_as_he_went, "{s}: {d:.1} m/s2 at first and {d:.1} at worst, as drawn {d:.1}\n", .{
+            trial.name,
+            changes[1][0],
+            worst_eased,
+            worst_as_drawn,
+        });
+        checks.holds(off_at_the_end < 0.003, "{s}: {d:.1} mm off at the end\n", .{ trial.name, 1000 * off_at_the_end });
+    }
+    try checks.finish();
+}
+
 test "motion_code: a foot said to be down stays, and no knee nor elbow turns over, however badly he is drawn" {
     // Chunks of a run, each number of their codes put off by a share of how much it varies: a tenth, as a fair flow
     // does, and a fifth, as a poor one. The feet's contacts are said well. Read back:
@@ -1512,22 +1736,8 @@ test "motion_code: a foot said to be down stays, and no knee nor elbow turns ove
     const numbers: []f32 = try gpa.alloc(f32, width);
     defer gpa.free(numbers);
 
-    // How much each number of a code varies over the run.
-    const spreads: []f32 = try gpa.alloc(f32, width);
+    const spreads: []f32 = try motion.spreadsOf(gpa, code);
     defer gpa.free(spreads);
-    @memset(spreads, 0);
-    var chunk_count: usize = 0;
-    var first: usize = 0;
-    while (first + code.chunk_frames < motion.prepared.frame_count) : (first += 13) {
-        code.write(motion.statistics, motion.window(first, code.chunk_frames + 1), numbers);
-        for (spreads, numbers) |*spread, number| {
-            spread.* += number * number;
-        }
-        chunk_count += 1;
-    }
-    for (spreads) |*spread| {
-        spread.* = @sqrt(spread.* / _f32(chunk_count));
-    }
 
     var generator: Random.DefaultPrng = .init(2);
     const random: Random = generator.random();
@@ -1543,16 +1753,11 @@ test "motion_code: a foot said to be down stays, and no knee nor elbow turns ove
         var elbows: usize = 0;
         var knees_over: usize = 0;
         var elbows_over: usize = 0;
-        first = 0;
+        var first: usize = 0;
         while (first + code.chunk_frames < motion.prepared.frame_count) : (first += 7) {
             const window: []const f32 = motion.window(first, code.chunk_frames + 1);
             code.write(motion.statistics, window, numbers);
-            for (numbers[0..code.rows.len], code.rows, spreads[0..code.rows.len]) |*number, row, spread| {
-                const is_a_contact: bool = row.column >= contacts and row.column < contacts + 2;
-                if (!is_a_contact) {
-                    number.* += off_by * spread * random.floatNorm(f32);
-                }
-            }
+            motion.putOff(code, spreads, off_by, random, numbers);
             drawn.play(window[0..pose_width], numbers, played);
             reaching.play(window[0..pose_width], numbers, played);
             for (1..played_count + 1) |frame| {
