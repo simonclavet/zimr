@@ -120,6 +120,9 @@ const Settings = struct {
         imaginer: []const u8 = "",
         count: usize = 12_288,
         characters: usize = 128,
+        /// Every so many minutes of the flow's lesson HE HIMSELF, as he then is, is answered as many times, and those
+        /// answers take the place of the last (`Renewal`). 0: never.
+        renewed_every_minutes: f32 = 0,
     };
 
     /// HIS OWN FRAMES AS STARTS (`character_flow_kit.RebuiltStarts`): `share` of the flow's windows begin on one of
@@ -365,6 +368,143 @@ fn leaveDances(goals: []const f32, batch: []TimescaledWindow) void {
     }
 }
 
+/// Motion matching's answers from where `he` comes to by himself, the `time`-th that a run asks for: by players whom
+/// the tracks do not follow, others every time, asking the same.
+fn answersTo(
+    gpa: Allocator,
+    io: Io,
+    motions: *const GenoMotions,
+    he: *const Imaginer,
+    settings: Settings,
+    threads: u32,
+    time: u32,
+) !imaginer.Answers {
+    const asked: Settings.OwnAnswers = settings.own_answers;
+    var player: robot_stream.PlayerSettings = settings.player;
+    player.seed +%= 2000 * (1 + time);
+    const options: robot_stream.Stream.Options = .{
+        .characters = asked.characters,
+        .player = player,
+        .threads = threads,
+        .io = io,
+    };
+    return imaginer.answerImaginer(gpa, motions, he, options, settings.chunkFrames(), asked.count);
+}
+
+/// WHAT IS KEPT OF HIM beside his networks' weights, which are read from the device as they are when he is written: at
+/// the end of his lesson, and in the middle of it to play (`Renewal`).
+const Keeper = struct {
+    pipe: *Pipe,
+    networks: *const Networks,
+    statistics: character_flow.PoseStatistics,
+    pose_weights: []const f32,
+    codes: flow_kit.LatentStatistics,
+    by_hand: ?ByHand,
+    chunk_frames: u32,
+    liveliness: ?Liveliness.Ranks,
+
+    /// His file's bytes: the caller's to free.
+    fn encode(keeper: Keeper, gpa: Allocator) ![]u8 {
+        const autoencoder: *const ChunkAutoencoder = &keeper.networks.autoencoder;
+        const flow: *const ChunkCodeFlow = &keeper.networks.flow;
+        const codes: flow_kit.LatentStatistics = keeper.codes;
+        // Both networks' weights, each at its place of one array that reaches past both.
+        const autoencoder_start: u32 = autoencoder.encoder.paramsStart();
+        const autoencoder_end: u32 = autoencoder.decoder.paramsEnd();
+        const flow_start: u32 = flow.network.params_start;
+        const flow_end: u32 = flow_start + flow.network.parameter_count;
+        const weights: []f32 = try gpa.alloc(f32, @max(autoencoder_end, flow_end));
+        defer gpa.free(weights);
+        try autoencoder.readWeights(gpa, keeper.pipe, weights);
+        try flow.readWeights(gpa, keeper.pipe, weights);
+        const flow_shape: FlowCounts = flow.weightShape().counts();
+        const kept: Kept = .{
+            .statistics = keeper.statistics,
+            .pose_weights = keeper.pose_weights,
+            .codes = .{
+                .offsets = codes.offsets,
+                .scales = codes.scales,
+                .spreads = codes.spreads,
+                .lowest = codes.lowest,
+                .highest = codes.highest,
+            },
+            .code = if (keeper.by_hand) |written| .{ .written = .{
+                .chunk_frames = keeper.chunk_frames,
+                .rows = written.code.rows,
+                .sizes = written.code.sizes,
+                .body = written.body,
+            } } else .{ .learned = .{
+                .shape = &autoencoder.weightShape(),
+                .numbers = weights[autoencoder_start..autoencoder_end],
+            } },
+            .flow = .{ .shape = &flow_shape, .numbers = weights[flow_start..flow_end] },
+            .liveliness = keeper.liveliness,
+        };
+        return kept.encode(gpa);
+    }
+};
+
+/// HE IS CORRECTED WHERE HE HIMSELF COMES TO, IN THE MIDDLE OF HIS LESSON (`OwnAnswers.renewed_every_minutes`). From
+/// motion matching's own frames every chunk he draws is whole; what he loses he loses chunk after chunk, in places that
+/// nobody showed him what to do in, and as he learns those places change (plan 4.28 k). So he is kept and plays as he
+/// now is, motion matching says from where he then stands what it would do, and that is learned instead of the last.
+/// The device waits meanwhile: a minute or two.
+const Renewal = struct {
+    gpa: Allocator,
+    io: Io,
+    motions: *const GenoMotions,
+    reader: *const imaginer.Reader,
+    folder: []const u8,
+    settings: Settings,
+    threads: u32,
+    table: *imaginer.Table,
+    keeper: Keeper,
+
+    /// `renewals` were made, `taught_ms` of the lesson are over and `left_ms` are to come: none is made that he has not
+    /// half as long to learn from.
+    fn isDue(
+        renewal: Renewal,
+        renewals: u32,
+        taught_ms: f64,
+        left_ms: f64,
+    ) bool {
+        const every_ms: f64 = 60_000 * _f64(renewal.settings.own_answers.renewed_every_minutes);
+        return taught_ms >= every_ms * _f64(renewals + 1) and left_ms >= 0.5 * every_ms;
+    }
+
+    /// The `time`-th, from 1.
+    fn answer(renewal: Renewal, time: u32) !void {
+        const gpa: Allocator = renewal.gpa;
+        const settings: Settings = renewal.settings;
+        const keeper: Keeper = renewal.keeper;
+        const started_ms: f64 = wgpu.nowMs();
+        const kept_bytes: []const u8 = try keeper.encode(gpa);
+        defer gpa.free(kept_bytes);
+        // Kept as he is, too: a lesson that is broken off leaves him.
+        const kept_path: []const u8 = try join(gpa, &.{ renewal.folder, kept_file });
+        defer gpa.free(kept_path);
+        try writeWhole(gpa, renewal.io, kept_path, kept_bytes);
+        var he: Imaginer = try .init(gpa, kept_bytes, settings.measure.played);
+        defer he.deinit();
+        var answers: imaginer.Answers =
+            try answersTo(gpa, renewal.io, renewal.motions, &he, settings, renewal.threads, time);
+        defer answers.deinit();
+
+        const table: *imaginer.Table = renewal.table;
+        const first_row: usize = table.last_set_row;
+        try table.answerAnew(renewal.reader, &answers, settings.chunkFrames());
+        var generator: Random.DefaultPrng = .init(1 + time);
+        table.tellRows(first_row, settings.liveliness_told_share, generator.random());
+        const frames: []const f32 = table.examples.normalised[first_row * table.examples.width ..];
+        keeper.networks.autoencoder.uploadFrames(keeper.pipe, first_row, frames);
+        keeper.networks.flow.uploadGoals(keeper.pipe, first_row, table.goals[first_row * imaginer.goal_width ..]);
+        say(renewal.io, "answered anew where he now comes to: {d} times, in {d:.0} s", .{
+            answers.count,
+            (wgpu.nowMs() - started_ms) / 1000,
+        });
+    }
+};
+
 /// ONE NETWORK TAUGHT AFTER THE OTHER, each for the minutes it is given: batches of windows drawn from the table, some
 /// pushed off the motion (`Funnel`), the rate falling to nothing at the end.
 const Lesson = struct {
@@ -382,6 +522,8 @@ const Lesson = struct {
     answers_share: f32,
     answers_first_share: f32,
     first_answer_row: usize,
+    /// The flow's lesson alone: null, his answers stay what they were.
+    renewal: ?Renewal = null,
 
     const Which = enum { autoencoder, flow };
 
@@ -431,6 +573,9 @@ const Lesson = struct {
         const budget_ms: f64 = 60_000 * _f64(minutes);
         const started_ms: f64 = wgpu.nowMs();
         var next_line_ms: f64 = started_ms;
+        // How often he was answered anew, and for how long he was not taught meanwhile.
+        var renewals: u32 = 0;
+        var answering_ms: f64 = 0;
         var update: u32 = 0;
         while (update < planned.*) {
             windows.drawTimescaled(random, 0, batch);
@@ -463,7 +608,7 @@ const Lesson = struct {
                 },
             };
             const now_ms: f64 = wgpu.nowMs();
-            const update_ms: f64 = (now_ms - started_ms) / _f64(update);
+            const update_ms: f64 = (now_ms - started_ms - answering_ms) / _f64(update);
             const left_ms: f64 = @max(budget_ms - (now_ms - started_ms), 0);
             const more: u32 = @trunc(@min(left_ms / update_ms, 1.0e8));
             planned.* = update + more;
@@ -477,6 +622,12 @@ const Lesson = struct {
                     update_ms,
                     loss,
                 });
+            }
+            const renewal: Renewal = lesson.renewal orelse continue;
+            if (renewal.isDue(renewals, now_ms - started_ms, left_ms)) {
+                renewals += 1;
+                try renewal.answer(renewals);
+                answering_ms += wgpu.nowMs() - now_ms;
             }
         }
     }
@@ -558,6 +709,16 @@ fn holdAgainstDevice(
         codes_apart = @max(codes_apart, @abs(own - devices));
     }
     say(io, "and writes the codes that it writes, to {e:.1}", .{codes_apart});
+    // And its table is this one: what is asked in the last rows, which he may have been answered anew in.
+    const rows_read: usize = @min(table.examples.frame_count, 1000);
+    const first_row: usize = table.examples.frame_count - rows_read;
+    const devices_goals: []f32 = try arena.alloc(f32, rows_read * goal_width);
+    try networks.flow.readGoals(gpa, pipe, first_row, devices_goals);
+    var goals_apart: f32 = 0;
+    for (devices_goals, table.goals[first_row * goal_width ..]) |devices, own| {
+        goals_apart = @max(goals_apart, @abs(devices - own));
+    }
+    say(io, "and has the table's goals in its last {d} rows, to {e:.1}", .{ rows_read, goals_apart });
 }
 
 /// What motion matching answered a policy's bodies with, of the file the settings name; null where they name none.
@@ -595,6 +756,11 @@ fn answerItself(
 ) !?imaginer.Answers {
     const asked: Settings.OwnAnswers = settings.own_answers;
     if (asked.imaginer.len == 0) {
+        const are_to_be_renewed: bool = asked.renewed_every_minutes > 0;
+        if (are_to_be_renewed) {
+            say(io, "refused: own_answers: renewed ones take the place of the first, and no imaginer is named", .{});
+            return error.NoAnswers;
+        }
         return null;
     }
     const started_ms: f64 = wgpu.nowMs();
@@ -608,18 +774,7 @@ fn answerItself(
     };
     var before: Imaginer = try .init(gpa, bytes, settings.measure.played);
     defer before.deinit();
-    // Players the tracks do not follow, asking the same.
-    var player: robot_stream.PlayerSettings = settings.player;
-    player.seed +%= 2000;
-    const options: robot_stream.Stream.Options = .{
-        .characters = asked.characters,
-        .player = player,
-        .threads = threads,
-        .io = io,
-    };
-    const chunk_frames: usize = settings.chunk_code.chunk_frames;
-    const answers: imaginer.Answers =
-        try imaginer.answerImaginer(gpa, motions, &before, options, chunk_frames, asked.count);
+    const answers: imaginer.Answers = try answersTo(gpa, io, motions, &before, settings, threads, 0);
     say(io, "{d} of motion matching's answers from where he comes to by himself, in {d:.0} s: {s}", .{
         answers.count,
         (wgpu.nowMs() - started_ms) / 1000,
@@ -845,41 +1000,33 @@ fn teach(
             chunk_rows.len,
         });
     }
-    try flow_lesson.teach(.flow, settings.flow_minutes);
-
-    // Kept: both networks' weights, each at its place of one array that reaches past both.
-    const autoencoder_start: u32 = autoencoder.encoder.paramsStart();
-    const autoencoder_end: u32 = autoencoder.decoder.paramsEnd();
-    const flow_start: u32 = flow.network.params_start;
-    const flow_end: u32 = flow_start + flow.network.parameter_count;
-    const weights: []f32 = try gpa.alloc(f32, @max(autoencoder_end, flow_end));
-    defer gpa.free(weights);
-    try autoencoder.readWeights(gpa, pipe, weights);
-    try flow.readWeights(gpa, pipe, weights);
-    const flow_shape: FlowCounts = flow.weightShape().counts();
-    const kept: Kept = .{
+    const keeper: Keeper = .{
+        .pipe = pipe,
+        .networks = &networks,
         .statistics = table.statistics,
         .pose_weights = pose_weights,
-        .codes = .{
-            .offsets = codes.offsets,
-            .scales = codes.scales,
-            .spreads = codes.spreads,
-            .lowest = codes.lowest,
-            .highest = codes.highest,
-        },
-        .code = if (by_hand) |written| .{ .written = .{
-            .chunk_frames = chunk_frames,
-            .rows = written.code.rows,
-            .sizes = written.code.sizes,
-            .body = written.body,
-        } } else .{ .learned = .{
-            .shape = &autoencoder.weightShape(),
-            .numbers = weights[autoencoder_start..autoencoder_end],
-        } },
-        .flow = .{ .shape = &flow_shape, .numbers = weights[flow_start..flow_end] },
+        .codes = codes,
+        .by_hand = by_hand,
+        .chunk_frames = chunk_frames,
         .liveliness = liveliness,
     };
-    const kept_bytes: []u8 = try kept.encode(gpa);
+    const is_answered_anew: bool = settings.own_answers.renewed_every_minutes > 0;
+    if (is_answered_anew) {
+        flow_lesson.renewal = .{
+            .gpa = gpa,
+            .io = io,
+            .motions = motions,
+            .reader = reader,
+            .folder = folder,
+            .settings = settings,
+            .threads = threads,
+            .table = &table,
+            .keeper = keeper,
+        };
+    }
+    try flow_lesson.teach(.flow, settings.flow_minutes);
+
+    const kept_bytes: []u8 = try keeper.encode(gpa);
     defer gpa.free(kept_bytes);
     const kept_path: []const u8 = try join(arena, &.{ folder, kept_file });
     try writeWhole(gpa, io, kept_path, kept_bytes);
@@ -1075,10 +1222,191 @@ fn turningSpeed(
     return gone / (_f32(joint_count * steps * frames_between) * imaginer.frame_seconds);
 }
 
+/// Windows of a table drawn at random, each as the imaginer reads it: the frame before a chunk and the chunk's frames,
+/// normalised by his own hours; that first frame again; what was asked; and noise. [row][number], all of them.
+const DrawnWindows = struct {
+    windows: []f32,
+    starts: []f32,
+    goals: []f32,
+    noise: []f32,
+    raw: []f32,
+
+    fn init(
+        arena: Allocator,
+        row_count: usize,
+        encoder: *const imaginer.Encoder,
+        pose_width: usize,
+    ) !DrawnWindows {
+        return .{
+            .windows = try arena.alloc(f32, row_count * encoder.window_width),
+            .starts = try arena.alloc(f32, row_count * pose_width),
+            .goals = try arena.alloc(f32, row_count * imaginer.goal_width),
+            .noise = try arena.alloc(f32, row_count * encoder.code_width),
+            .raw = try arena.alloc(f32, pose_width),
+        };
+    }
+
+    /// Among those that begin with `pairs` (`ExampleWindows.eligible`).
+    fn draw(
+        drawn: DrawnWindows,
+        table: *const imaginer.Table,
+        his: character_flow.PoseStatistics,
+        pairs: []const u32,
+        random: Random,
+    ) void {
+        const examples: character_flow.FlowExamples = table.examples;
+        const width: usize = examples.width;
+        const goal_width: usize = imaginer.goal_width;
+        const row_count: usize = drawn.starts.len / width;
+        const window_width: usize = drawn.windows.len / row_count;
+        for (0..row_count) |row| {
+            const pair: u32 = pairs[random.uintLessThan(usize, pairs.len)];
+            const first: usize = examples.previous_rows[pair];
+            const window: []f32 = drawn.windows[row * window_width ..][0..window_width];
+            for (0..window_width / width) |frame| {
+                // This table's own numbers, as the imaginer's: each was normalised by hours of its own.
+                table.statistics.denormalise(examples.rowOf(first + frame), drawn.raw);
+                his.normalise(drawn.raw, window[frame * width ..][0..width]);
+            }
+            @memcpy(drawn.starts[row * width ..][0..width], window[0..width]);
+            const goal: []const f32 = table.goals[(first + 1) * goal_width ..][0..goal_width];
+            @memcpy(drawn.goals[row * goal_width ..][0..goal_width], goal);
+        }
+        for (drawn.noise) |*number| {
+            number.* = random.floatNorm(f32);
+        }
+    }
+};
+
+/// HOW WELL HE KNOWS A MOTION: how much of what motion matching does next he leaves unexplained at the flow times of
+/// his looks (`Imaginer.unexplained`) - for the players of his lesson, and for others he never met, asked the same
+/// kind of things. Where he knows the first much better than the others he has learned them by heart: then more motion
+/// would help him, and more time would not.
+fn measureWhatHeKnows(
+    gpa: Allocator,
+    io: Io,
+    stage: *const Stage,
+    settings: Settings,
+    kept_bytes: []const u8,
+    threads: robot_course.Threads,
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var taught: Imaginer = try .init(gpa, kept_bytes, settings.measure.played);
+    defer taught.deinit();
+    var encoder: imaginer.Encoder = try .init(gpa, kept_bytes);
+    defer encoder.deinit();
+    var reader: imaginer.Reader = try .init(gpa, &stage.motions);
+    defer reader.deinit();
+    const his: character_flow.PoseStatistics = taught.kept.statistics;
+    reader.has_limbs = his.layout.has_limbs;
+    const times = [_]f32{ 0, 0.25, 0.5, 0.75 };
+    const rows_together: usize = 64;
+    const batches: usize = 16;
+    const drawn: DrawnWindows = try .init(arena, rows_together, &encoder, his.layout.width());
+    const codes: []f32 = try arena.alloc(f32, drawn.noise.len);
+    const encoder_room: []f32 = try arena.alloc(f32, encoder.roomNumbers(rows_together));
+    var room: Imaginer.Room = try .init(gpa, &taught, rows_together);
+    defer room.deinit();
+    const Players = struct { name: []const u8, seeds_on: u32 };
+    const both = [_]Players{
+        .{ .name = "players of his lesson", .seeds_on = 0 },
+        .{ .name = "players he never met", .seeds_on = 1000 },
+    };
+    for (both) |players| {
+        var player: robot_stream.PlayerSettings = settings.player;
+        player.seed +%= players.seeds_on;
+        var table: imaginer.Table = table: {
+            var tracks: imaginer.Tracks = try .play(gpa, &stage.motions, .{
+                .characters = settings.characters,
+                .player = player,
+                .threads = threads.count,
+                .io = threads.io,
+            }, settings.seconds);
+            defer tracks.deinit();
+            break :table try imaginer.Table.init(gpa, &reader, tracks, &.{}, encoder.chunk_frames);
+        };
+        defer table.deinit();
+        if (taught.kept.liveliness != null) {
+            _ = try table.tellHowLively(1, 1);
+        }
+        const examples: character_flow.FlowExamples = table.examples;
+        var windows: flow_kit.ExampleWindows =
+            try .init(gpa, examples.previous_rows, examples.next_rows, _u32(encoder.chunk_frames));
+        defer windows.deinit(gpa);
+        for ([_]bool{ true, false }) |of_dances| {
+            var pairs: ArrayList(u32) = .empty;
+            defer pairs.deinit(gpa);
+            for (windows.eligible) |pair| {
+                const row: usize = examples.previous_rows[pair];
+                const goal: []const f32 = table.goals[(row + 1) * imaginer.goal_width ..][0..imaginer.goal_width];
+                const is_asked_to_dance: bool = Asked.ofGoal(goal) == .to_dance;
+                if (is_asked_to_dance == of_dances) {
+                    try pairs.append(gpa, pair);
+                }
+            }
+            if (pairs.items.len == 0) {
+                continue;
+            }
+            // The same draws for both, so that what differs is the motion.
+            var generator: Random.DefaultPrng = .init(2);
+            const random: Random = generator.random();
+            var left: [times.len]f32 = @splat(0);
+            for (0..batches) |_| {
+                drawn.draw(&table, his, pairs.items, random);
+                encoder.encode(drawn.windows, encoder_room, codes);
+                for (&left, times) |*of_time, time| {
+                    const of_batch: f32 =
+                        taught.unexplained(&room, drawn.starts, drawn.goals, codes, drawn.noise, time);
+                    of_time.* += of_batch / _f32(batches);
+                }
+            }
+            say(io, "{s}, {s}: he leaves {d:.1}, {d:.1}, {d:.1} and {d:.1} % of what they do next unexplained, at " ++
+                "the flow times 0, 0.25, 0.5 and 0.75", .{
+                players.name,
+                if (of_dances) "who dance" else "who do not",
+                100 * left[0],
+                100 * left[1],
+                100 * left[2],
+                100 * left[3],
+            });
+        }
+    }
+}
+
+/// How fast he goes over the frames that are played of `chunk`, normalised, in m/s: the mean length of the velocities
+/// of `kind`, three numbers each - his own over the floor, or his two toes' in the world.
+fn goingSpeed(
+    taught: *const Imaginer,
+    chunk: []const f32,
+    kind: character_flow.PoseKind,
+) f32 {
+    const statistics: character_flow.PoseStatistics = taught.kept.statistics;
+    const width: usize = statistics.layout.width();
+    const velocities: character_flow.PoseRange = statistics.layout.rangeOf(kind);
+    const velocity_count: usize = velocities.count / 3;
+    const played_frames: usize = taught.settings.played_frames;
+    var gone: f32 = 0;
+    for (0..played_frames) |frame| {
+        for (0..velocity_count) |velocity| {
+            var squares: f32 = 0;
+            for (0..3) |axis| {
+                const at: usize = velocities.first + 3 * velocity + axis;
+                const number: f32 = statistics.scales[at] * chunk[frame * width + at] + statistics.offsets[at];
+                squares += number * number;
+            }
+            gone += @sqrt(squares);
+        }
+    }
+    return gone / _f32(@max(played_frames * velocity_count, 1));
+}
+
 /// WHAT IS LEFT OF A MOTION, chunk by chunk, each from motion matching's own frame: how fast his joints turn in what
-/// motion matching did there, in the same chunk read back from its code, and in the one the flow draws. A motion that
-/// dies in the second is lost by the code; one that dies in the third alone is lost by the flow, which then draws the
-/// mean of what he might do. Neither says how he does chunk after chunk: `motions.json` does.
+/// motion matching did there, in the same chunk read back from its code, and in the one the flow draws; and how fast he
+/// and his toes go. A motion that dies in the second is lost by the code; one that dies in the third alone is lost by
+/// the flow, which then draws the mean of what he might do. Neither says how he does chunk after chunk: `motions.json`
+/// does.
 fn measureWhatIsLeft(
     gpa: Allocator,
     io: Io,
@@ -1124,15 +1452,11 @@ fn measureWhatIsLeft(
 
     const rows_together: usize = 64;
     const batches: usize = 16;
-    const code_width: usize = encoder.code_width;
     const goal_width: usize = imaginer.goal_width;
     const window_width: usize = encoder.window_width;
-    const window_rows: []f32 = try arena.alloc(f32, rows_together * window_width);
-    const raw: []f32 = try arena.alloc(f32, width);
-    const starts: []f32 = try arena.alloc(f32, rows_together * width);
-    const goals: []f32 = try arena.alloc(f32, rows_together * goal_width);
-    const noise: []f32 = try arena.alloc(f32, rows_together * code_width);
-    const codes: []f32 = try arena.alloc(f32, rows_together * code_width);
+    const drawn: DrawnWindows = try .init(arena, rows_together, &encoder, width);
+    const starts: []const f32 = drawn.starts;
+    const codes: []f32 = try arena.alloc(f32, drawn.noise.len);
     const encoder_room: []f32 = try arena.alloc(f32, encoder.roomNumbers(rows_together));
     var room: Imaginer.Room = try .init(gpa, &taught, rows_together);
     defer room.deinit();
@@ -1153,30 +1477,17 @@ fn measureWhatIsLeft(
         // [motion matching's, read back, drawn], each window's; and over four frames.
         var speeds: [3]ArrayList(f32) = @splat(.empty);
         var slow_speeds: [3]ArrayList(f32) = @splat(.empty);
+        var ways: [3]ArrayList(f32) = @splat(.empty);
+        var toes: [3]ArrayList(f32) = @splat(.empty);
         for (0..batches) |_| {
-            for (0..rows_together) |row| {
-                const pair: u32 = pairs.items[random.uintLessThan(usize, pairs.items.len)];
-                const first: usize = examples.previous_rows[pair];
-                const window: []f32 = window_rows[row * window_width ..][0..window_width];
-                for (0..chunk_frames + 1) |frame| {
-                    // This table's own numbers, as the imaginer's: each was normalised by hours of its own.
-                    table.statistics.denormalise(examples.rowOf(first + frame), raw);
-                    taught.kept.statistics.normalise(raw, window[frame * width ..][0..width]);
-                }
-                @memcpy(starts[row * width ..][0..width], window[0..width]);
-                const goal: []const f32 = table.goals[(first + 1) * goal_width ..][0..goal_width];
-                @memcpy(goals[row * goal_width ..][0..goal_width], goal);
-                for (noise[row * code_width ..][0..code_width]) |*number| {
-                    number.* = random.floatNorm(f32);
-                }
-            }
-            encoder.encode(window_rows, encoder_room, codes);
-            for (&speeds, &slow_speeds, 0..) |*of_all, *slow_of_all, whose| {
+            drawn.draw(&table, taught.kept.statistics, pairs.items, random);
+            encoder.encode(drawn.windows, encoder_room, codes);
+            for (&speeds, &slow_speeds, &ways, &toes, 0..) |*of_all, *slow_of_all, *way_of_all, *toes_of_all, whose| {
                 const chunk_width: usize = if (whose == 0) window_width else taught.chunkNumbers();
                 const chunks: []const f32 = switch (whose) {
-                    0 => window_rows,
+                    0 => drawn.windows,
                     1 => taught.decodeChunks(&room, starts, codes),
-                    else => taught.drawChunks(&room, starts, goals, noise),
+                    else => taught.drawChunks(&room, starts, drawn.goals, drawn.noise),
                 };
                 // A window holds the frame before it too.
                 const first_number: usize = if (whose == 0) width else 0;
@@ -1185,6 +1496,8 @@ fn measureWhatIsLeft(
                     const chunk: []const f32 = chunks[row * chunk_width ..][first_number..chunk_width];
                     try of_all.append(arena, turningSpeed(&taught, start, chunk, 1));
                     try slow_of_all.append(arena, turningSpeed(&taught, start, chunk, 4));
+                    try way_of_all.append(arena, goingSpeed(&taught, chunk, .root_velocity));
+                    try toes_of_all.append(arena, goingSpeed(&taught, chunk, .toe_velocities));
                 }
             }
         }
@@ -1193,13 +1506,18 @@ fn measureWhatIsLeft(
             100 * _f32(pairs.items.len) / _f32(windows.eligible.len),
         });
         const whose_names = [3][]const u8{ "motion matching's", "read back from their codes", "as the flow draws" };
-        for (whose_names, &speeds, &slow_speeds) |name, of_all, slow_of_all| {
-            say(io, "    {s}: {d:.2} (a tenth under {d:.2}, a tenth over {d:.2}); over four frames {d:.2}", .{
+        for (whose_names, &speeds, &slow_speeds, &ways, &toes) |name, of_all, slow_of_all, way_of_all, toes_of_all| {
+            say(io, "    {s}: {d:.2} (a tenth under {d:.2}, a tenth over {d:.2}); over four frames {d:.2}; " ++
+                "he goes {d:.2} m/s (a tenth over {d:.2}), his toes {d:.2} ({d:.2})", .{
                 name,
                 mean(of_all.items),
                 ofShare(of_all.items, 0.1),
                 ofShare(of_all.items, 0.9),
                 mean(slow_of_all.items),
+                mean(way_of_all.items),
+                ofShare(way_of_all.items, 0.9),
+                mean(toes_of_all.items),
+                ofShare(toes_of_all.items, 0.9),
             });
         }
     }
@@ -1250,6 +1568,7 @@ pub fn main(init: std.process.Init) !u8 {
         say(io, "refused: no {s}", .{kept_path});
         return 1;
     };
+    try measureWhatHeKnows(gpa, io, &stage, settings, kept_bytes, threads);
     try measureWhatIsLeft(gpa, io, &stage, settings, kept_bytes, threads);
     try measure(gpa, io, &stage, settings, kept_bytes, folder, threads);
     return 0;

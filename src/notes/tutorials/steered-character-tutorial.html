@@ -48,7 +48,7 @@ how a body learns to follow one recording in <a href="robot-mocap-tutorial.html"
 <li><a href="#average">Why not one network that does it all?</a></li>
 <li><a href="#imaginer">A leader who imagines</a>
   <ol>
-  <li><a href="#chunkcode">Half a second as 128 numbers</a></li>
+  <li><a href="#chunkcode">Half a second as 750 numbers</a></li>
   <li><a href="#drawing">Drawing a chunk</a></li>
   <li><a href="#taught">What he learns from</a></li>
   </ol></li>
@@ -619,12 +619,216 @@ middle again. A leader who knows the next half second takes both problems away.<
 <p>Motion matching needs its captures at hand, and can only play what is in them. The second leader has watched it play
 for hours and draws motion of his own.</p>
 
-<h3 id="chunkcode">5.1 Half a second as 128 numbers<a class="anchor" href="#chunkcode">#</a></h3>
+<h3 id="chunkcode">5.1 Half a second as 750 numbers<a class="anchor" href="#chunkcode">#</a></h3>
 
 <p>He makes sixteen poses at once, 0.53 s, which is about a step. That is thousands of numbers, and most combinations of
-them are no motion at all. So a first network learns to squeeze a chunk into 128 numbers, its <em>code</em>, and to
-unfold a code into the chunk again. What matters: codes that lie close together are motions that look alike, and a point
-anywhere among the codes is a motion.</p>
+them are no motion at all. So he does not draw poses. He draws a <em>code</em>: fewer numbers, from which the poses are
+made. Two kinds of code were tried. With the first he walked and could not dance. With the second he does both.</p>
+
+<p><strong>A learned code.</strong> One network squeezes a chunk into 128 numbers, a second one unfolds it again. Such a
+pair is never exact. It gave a dance back at 0.86 of its speed. That sounds like little. But the next chunk goes on from
+where the last one ended, a bit slower each time, and after a second or two he hardly moved.</p>
+
+<p><strong>A code written by a formula</strong>, the one in use. Take any number of a pose, the turn of an elbow for
+instance. Over half a second it goes up and down along a curve. That curve is written as a sum of cosines: one that
+swings slowly, one twice as fast, and so on. Sound and pictures are stored the same way. Movement is smooth, so four
+cosines are enough for a joint, and eight for what has to be exact: the hips, the hands and the toes. What is written is
+how a number <em>changes</em> from frame to frame, so a chunk always begins in the pose he is in. A dance written this
+way and read back is 6 mm off, and keeps 0.99 of its speed. Nothing in it is learned.</p>
+
+<figure>
+<svg viewBox="0 0 720 164" width="100%" role="img" aria-label="Three curves of a hand's height over half a second. Two motions swing equally far, at different moments. Their average swings less than half as far. Made as large as the size that was said, it swings as far as they do.">
+  <path d="M20 84 H196" stroke="currentColor" stroke-opacity="0.3" fill="none"/>
+  <text x="108" y="20" text-anchor="middle" fill="currentColor" font-weight="bold">two motions</text>
+  <text x="108" y="152" text-anchor="middle" fill="currentColor" font-size="11">each as likely as the other</text>
+  <path d="M20 84.0 L26 76.2 L31 68.7 L36 61.8 L42 55.7 L48 50.7 L53 47.0 L58 44.8 L64 44.0 L70 44.8 L75 47.0 L80 50.7
+    L86 55.7 L92 61.8 L97 68.7 L102 76.2 L108 84.0 L114 91.8 L119 99.3 L124 106.2 L130 112.3 L136 117.3
+    L141 121.0 L146 123.2 L152 124.0 L158 123.2 L163 121.0 L168 117.3 L174 112.3 L180 106.2 L185 99.3 L190 91.8
+    L196 84.0"
+    fill="none" stroke="currentColor" stroke-width="2"/>
+  <path d="M20 51.7 L26 56.9 L31 63.1 L36 70.2 L42 77.8 L48 85.6 L53 93.4 L58 100.8 L64 107.5 L70 113.4 L75 118.1
+    L80 121.5 L86 123.5 L92 124.0 L97 122.9 L102 120.3 L108 116.3 L114 111.1 L119 104.9 L124 97.8 L130 90.2
+    L136 82.4 L141 74.6 L146 67.2 L152 60.5 L158 54.6 L163 49.9 L168 46.5 L174 44.5 L180 44.0 L185 45.1
+    L190 47.7 L196 51.7"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="5 3"/>
+  <path d="M272 84 H448" stroke="currentColor" stroke-opacity="0.3" fill="none"/>
+  <text x="360" y="20" text-anchor="middle" fill="currentColor" font-weight="bold">their average</text>
+  <text x="360" y="152" text-anchor="middle" fill="currentColor" font-size="11">0.45 as large</text>
+  <path d="M272 67.8 L278 66.5 L283 65.9 L288 66.0 L294 66.7 L300 68.2 L305 70.2 L310 72.8 L316 75.8 L322 79.1
+    L327 82.6 L332 86.1 L338 89.6 L344 92.9 L349 95.8 L354 98.3 L360 100.2 L366 101.5 L371 102.1 L376 102.0
+    L382 101.3 L388 99.8 L393 97.8 L398 95.2 L404 92.2 L410 88.9 L415 85.4 L420 81.9 L426 78.4 L432 75.1
+    L437 72.2 L442 69.7 L448 67.8"
+    fill="none" stroke-width="2.5" style="stroke:var(--tok-type, currentColor)"/>
+  <path d="M524 84 H700" stroke="currentColor" stroke-opacity="0.3" fill="none"/>
+  <text x="612" y="20" text-anchor="middle" fill="currentColor" font-weight="bold">as large as it was said</text>
+  <text x="612" y="152" text-anchor="middle" fill="currentColor" font-size="11">its cosines made larger, all alike</text>
+  <path d="M524 48.4 L530 45.5 L535 44.1 L540 44.3 L546 46.0 L552 49.1 L557 53.6 L562 59.3 L568 65.9 L574 73.2
+    L579 80.9 L584 88.7 L590 96.4 L596 103.6 L601 110.0 L606 115.4 L612 119.6 L618 122.5 L623 123.9 L628 123.7
+    L634 122.0 L640 118.9 L645 114.4 L650 108.7 L656 102.1 L662 94.8 L667 87.1 L672 79.3 L678 71.6 L684 64.4
+    L689 58.0 L694 52.6 L700 48.4"
+    fill="none" stroke-width="2.5" style="stroke:var(--tok-type, currentColor)"/>
+</svg>
+<figcaption>The height of a hand over half a second. Whoever answers with the average of two motions moves less than either.
+The size, said apart, gives it back.</figcaption>
+</figure>
+
+<p><strong>How much he moves is said apart from which way.</strong> A network that is not sure answers with an average.
+Think of two dancers in the same pose. One throws an arm up, the other throws it down. The average of the two is an arm
+that stays where it is, and so every doubt makes him slower. But how <em>much</em> the two arms move is the same, and
+the average of two equal sizes is that size. So the code has fourteen numbers more: how much each part of him moves. The
+network says them with the rest. Then the cosines of each part are made larger or smaller, all alike, until they are as
+large as was said:</p>
+
+<details class="src-fold" data-src="src/motion_code.zig" data-decl="pub fn giveBack("><summary><code>giveBack</code></summary><pre><code class="zig">/// EACH PART OF HIM BROUGHT TO HOW MUCH IT WAS SAID TO MOVE: a code's `numbers`, the cosines of each size's rows times
+///
+///     (said + still) / (own + still)            own: how much they move as drawn, said: the size drawn beside them
+///
+/// So a motion that the flow has averaged half away comes back whole, and one it drew right is left as it is.
+pub fn giveBack(
+    code: MotionCode,
+    energy: Energy,
+    frame_seconds: f32,
+    numbers: []f32,
+) void {
+    const still: f32 = size_weight * Energy.still_speed * frame_seconds * @sqrt(_f32(code.chunk_frames));
+    var times: [64]f32 = undefined;
+    for (code.sizes, 0..) |size, place| {
+        const own: f32 = MotionCode.sizeOf(numbers, size);
+        const said: f32 = energy.strength * @max(numbers[code.rows.len + place], 0);
+        times[place] = clamp((said + still) / (own + still), energy.least, energy.most);
+    }
+    for (numbers[0..code.rows.len], code.rows) |*number, row| {
+        const has_a_size: bool = row.size != Row.no_size;
+        if (has_a_size) {
+            number.* *= times[row.size];
+        }
+    }
+}</code></pre>
+</details>
+
+<p><strong>His feet and hands are said in the world.</strong> A foot hangs at the end of a chain of joints. A small
+error in each of them is centimetres at the toes, and a foot that should stand slides. So the code also says how each
+toe goes over the floor, where each hand is beside the body, and whether a foot is down. The legs and the arms then bend
+until they reach. A toe that is down stays where it is, at the height where toes stand. None goes under the floor.</p>
+
+<p>A toe that swings has a rule too, and it took a day to find. At first each toe was pulled a little to where the drawn
+pose has it, so that foot and body stay together. But a drawn pose is still a bit of an average, and an average's knees
+hardly bend. So his feet were pulled down and brushed over the floor. Now the pull goes sideways only. How high a foot
+goes is what was said for the foot:</p>
+
+<details class="src-fold" data-src="src/motion_code.zig" data-decl="fn nextToe("><summary><code>nextToe</code></summary><pre><code class="zig">/// WHERE A TOE IS NEXT, from where it was. Down, it stays. In the air it takes the `step` that was drawn for it, and on
+/// the way comes nearer to where the drawn pose has it over the floor, by no more than a share of that step. Left more
+/// than a hand's breadth behind by the body, it is let go.
+///
+/// AND THE FLOOR IS WHERE IT IS, whatever was drawn: a toe that is down near it comes to stand on it, to within a
+/// centimetre, and none goes under. Only a chunk's changes are drawn, and without a floor their errors add up: after a
+/// quarter of an hour's lesson his toes stood anywhere from 2 to 9 cm over it, and the takes' at 3 to 5 (Dec 24).
+fn nextToe(
+    was_at: Vec,
+    drawn_at: Vec,
+    step: Vec,
+    is_down: bool,
+    footing: Footing,
+) Vec {
+    const catches_up_by: f32 = 0.3;
+    const most_behind: f32 = 0.08;
+    const near_the_floor: f32 = 0.1;
+    const stands_within: f32 = 0.01;
+    const comes_down_by: f32 = 0.4;
+    const gone_to: Vec = if (is_down) was_at else was_at + step;
+    const comes_to_stand: bool = is_down and was_at[1] &lt; footing.stands_at + near_the_floor;
+    var behind: Vec = drawn_at - gone_to;
+    // HOW HIGH a foot goes is the toe's own. The pose that it is drawn in is an average's, whose knees bend too little:
+    // pulled to it, a foot that swings goes over the floor and does not leave it.
+    behind[1] *= 1 - footing.counts;
+    const gap: f32 = length3(behind);
+    const caught_up: f32 = if (is_down) 0 else @min(gap, catches_up_by * length3(step));
+    const share: f32 = if (gap &gt; 1.0e-6) @max(caught_up, gap - most_behind) / gap else 0;
+    var next: Vec = gone_to + splat(share) * behind;
+    if (comes_to_stand) {
+        const too_high: f32 = @max(next[1] - (footing.stands_at + stands_within), 0);
+        next[1] -= footing.counts * comes_down_by * too_high;
+    }
+    next[1] = @max(next[1], footing.counts * (footing.stands_at - stands_within));
+    return next;
+}</code></pre>
+</details>
+
+<p><strong>He goes on at the speed he had.</strong> A new chunk begins in his pose, but nothing makes its first step as
+fast as his last one. His hands jumped a little, three times a second. Now the difference between the two steps is taken
+up over a few frames, as by a spring:</p>
+
+<details class="src-fold" data-src="src/motion_code.zig" data-in="pub const Player = struct {" data-decl="    fn easeIn("><summary><code>Player.easeIn</code></summary><pre><code class="zig">/// INTO THE CHUNK AT THE SPEED HE HAD. A chunk is drawn from the pose he is in, and nothing makes its first step go
+/// on as fast as his last: his hands changed their speed by 21 m/s2 as a chunk of a dance began, and by 13 in any
+/// other frame of it (Dec 24). What lies between the two steps is taken up as by a spring: the first steps go by a
+/// part of it as he did, and a few frames later he is where the chunk was drawn.
+///
+/// His last step is read from the speeds of the frame he is at: the joints', the hips' and, by the joints, the
+/// hands'. The simulation bone's and the toes' numbers are speeds themselves.
+fn easeIn(player: *Player) void {
+    const settings: Settings = player.settings;
+    if (settings.taken_up == 0) {
+        return;
+    }
+    const layout: PoseLayout = player.statistics.layout;
+    const bone_count: usize = layout.bone_count;
+    const seconds: Vec = splat(player.statistics.frame_seconds);
+    const start: []const f32 = player.frameOf(0);
+    const first: []const f32 = player.frameOf(1);
+
+    // The frame before the one he is at, as far as its places go.
+    const rotations: usize = layout.rangeOf(.rotations).first;
+    const angular_velocities: usize = layout.rangeOf(.angular_velocities).first;
+    const hips_position: usize = layout.rangeOf(.hips_position).first;
+    const hips_velocity: usize = layout.rangeOf(.hips_velocity).first;
+    const hand_places: usize = layout.rangeOf(.hand_places).first;
+    const one_before: []f32 = player.one_before;
+    const positions: []Vec = player.local_positions[0..bone_count];
+    const turns: []Quat = player.local_rotations[0..bone_count];
+    @memcpy(positions, player.statistics.reference_positions);
+    positions[0] = splat(0);
+    positions[1] = loadVec(start, hips_position) - seconds * loadVec(start, hips_velocity);
+    storeVec(one_before, hips_position, positions[1]);
+    turns[0] = quat_identity;
+    for (turns[1..], 0..) |*turn, bone| {
+        const now: Quat = fromTwoAxis(start[rotations + 6 * bone ..][0..6].*);
+        const back: Vec = -seconds * loadVec(start, angular_velocities + 3 * bone);
+        turn.* = normalizeQuat(qmul(character_flow.rotationOfScaledAngleAxis(back), now));
+        one_before[rotations + 6 * bone ..][0..6].* = twoAxis(turn.*);
+    }
+    character_flow.forwardKinematics(
+        player.body.parents,
+        positions,
+        turns,
+        player.global_positions,
+        player.global_rotations,
+    );
+    for (player.body.limbs.arms, 0..) |arm, side| {
+        storeVec(one_before, hand_places + 3 * side, player.global_positions[arm.hand]);
+    }
+
+    const pose_width: usize = layout.width();
+    for ([_]PoseKind{ .rotations, .hips_position, .hand_places }) |kind| {
+        const range: PoseRange = layout.rangeOf(kind);
+        for (range.first..range.first + range.count) |column| {
+            const between: f32 = (start[column] - one_before[column]) - (first[column] - start[column]);
+            for (1..settings.played_frames + 2) |frame| {
+                player.frames[frame * pose_width + column] += between * settings.off(frame);
+            }
+        }
+    }
+    for ([_]PoseKind{ .root_velocity, .root_angular_velocity, .toe_velocities }) |kind| {
+        const range: PoseRange = layout.rangeOf(kind);
+        for (range.first..range.first + range.count) |column| {
+            const between: f32 = start[column] - first[column];
+            for (1..settings.played_frames + 2) |frame| {
+                const over_the_frame: f32 = settings.off(frame) - settings.off(frame - 1);
+                player.frames[frame * pose_width + column] += between * over_the_frame;
+            }
+        }
+    }
+}</code></pre>
+</details>
 
 <h3 id="drawing">5.2 Drawing a chunk<a class="anchor" href="#drawing">#</a></h3>
 
@@ -633,13 +837,13 @@ anywhere among the codes is a motion.</p>
   <defs><marker id="arrow-draw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
   <rect x="8" y="24" width="100" height="56" rx="6" fill="none" stroke="currentColor" stroke-dasharray="5 3"/>
   <text x="58" y="48" text-anchor="middle" fill="currentColor" font-weight="bold">noise</text>
-  <text x="58" y="67" text-anchor="middle" fill="currentColor" font-size="11">128 numbers</text>
+  <text x="58" y="67" text-anchor="middle" fill="currentColor" font-size="11">750 numbers</text>
   <rect x="160" y="24" width="140" height="56" rx="6" fill="currentColor" fill-opacity="0.06" style="stroke:var(--tok-type, currentColor)"/>
   <text x="230" y="48" text-anchor="middle" font-weight="bold" style="fill:var(--tok-type, currentColor)">the flow</text>
   <text x="230" y="67" text-anchor="middle" fill="currentColor" font-size="11">four looks</text>
   <rect x="352" y="24" width="100" height="56" rx="6" fill="none" stroke="currentColor"/>
   <text x="402" y="48" text-anchor="middle" fill="currentColor" font-weight="bold">a code</text>
-  <text x="402" y="67" text-anchor="middle" fill="currentColor" font-size="11">128 numbers</text>
+  <text x="402" y="67" text-anchor="middle" fill="currentColor" font-size="11">750 numbers</text>
   <rect x="504" y="24" width="208" height="56" rx="6" fill="none" stroke="currentColor"/>
   <text x="608" y="48" text-anchor="middle" fill="currentColor" font-weight="bold">sixteen poses</text>
   <text x="608" y="67" text-anchor="middle" fill="currentColor" font-size="11">nine played, then a new chunk</text>
@@ -654,8 +858,13 @@ anywhere among the codes is a motion.</p>
 <figcaption>One chunk. Another noise gives another motion, and both are what was asked.</figcaption>
 </figure>
 
-<p>The flow works on codes, not on poses. It begins at 128 random numbers and looks four times; at each look it reads
-where the point is, the pose he is in and the nine numbers of <a href="#stick">§2</a>, and says which way to go.</p>
+<p>The flow works on codes, not on poses. It begins at 750 random numbers and looks four times. At each look it reads
+where the point is, the pose he is in and the numbers of <a href="#stick">§2</a>, and says which finished code it
+takes this for. The point goes a part of the way there, and he looks again. The last look goes all the way.</p>
+
+<p>That he names the finished code matters. He could also say which way to go, and that would be the same thing written
+differently. But with as many numbers as here, a network that has to name a direction must also name the noise it began
+with, and there is no pattern in noise to learn.</p>
 
 <details class="src-fold" data-src="src/robot_imaginer.zig" data-in="pub const Imaginer = struct {" data-decl="    pub fn drawChunks("><summary><code>Imaginer.drawChunks</code></summary><pre><code class="zig">/// A CHUNK FOR EACH OF MANY ROWS: `starts` the frames they go on from, `goals` what is asked of them, `noise` what
 /// each is drawn from, [row][number]. From its noise, spread as the codes are, a code is carried to where codes lie
@@ -677,11 +886,7 @@ pub fn drawChunks(
         noise.len == row_count * code_width;
     assertf(fits, @src(), "{d} rows in a room for {d}", .{ row_count, room.most_rows });
     // A row of the flow's: the code on its way, the frame, what is asked, the time.
-    const input_width: usize = imaginer.flow.shape.input_width;
-    for (0..row_count) |row| {
-        const input: []f32 = room.inputs[row * input_width ..][0..input_width];
-        @memcpy(input[code_width..][0..pose_width], starts[row * pose_width ..][0..pose_width]);
-    }
+    imaginer.putStarts(room, starts);
     imaginer.putGoals(room, row_count, goals);
     const points: []f32 = room.points[0 .. row_count * code_width];
     for (points, noise, 0..) |*point, unit, place| {
@@ -720,20 +925,25 @@ somewhere.</p>
 
 <h3 id="taught">5.3 What he learns from<a class="anchor" href="#taught">#</a></h3>
 
-<p>Three hundred and twenty motion matching characters play for 50 s each, asked all kinds of things by a player made of
-code. That makes four and a half hours of motion, with what was asked written beside every frame. Learning takes 50
-minutes on a laptop's card.</p>
+<p>Four hundred motion matching characters play for 50 s each, asked all kinds of things by a player made of code. That
+makes five and a half hours of motion, with what was asked written beside every frame. Learning takes 100 minutes on a
+laptop's card.</p>
 
-<p>One thing is still wrong with him: he walks well, and he does not really dance. Every chunk begins where the last one
-ended. Asked to dance, he begins as lively as the dancers do, slows down a little within the chunk, and draws the next
-one from there. After a second his hands go at a quarter of the speed they should, and they stay that slow. When he
-walks, the stick says how fast to go, and that holds him up. In a dance nothing does, and a slow moment looks to him
-like the beginning of a pause.</p>
+<p>Playing by himself he makes small errors, and soon he is in a pose that no character of the lesson was ever in. So he
+is taught the way back. Half of the windows in which somebody walks or stands begin a little off the motion, and what
+follows comes back to it. No window of a dance is touched. With more of these pushes he danced worse: he had learned to
+come back from his own gestures too.</p>
 
-<p>Half of the cure is there. He is left to play by himself, and now and then motion matching is asked what <em>it</em>
-would do from the pose he has come to. He is taught that answer too. An imaginer taught this way no longer freezes in the
-middle of a dance. He still does not dance fast enough: asked to go on from a slow pose, motion matching finds a slow
-place in the dances. This is what is kept of its answers:</p>
+<p>A dance can be calm or wild, and a calm moment of a wild dance looks like the beginning of a pause. So he is also
+told how lively he is to dance. At play that number wanders up and down as it does in the captures.</p>
+
+<p>That teaches him the way back from a small push. It does not teach him about his own mistakes, because nobody knows
+beforehand which ones he will make. So the lesson stops every twenty minutes and he plays, as he is by then. From the
+places where he ends up motion matching is asked what <em>it</em> would do, and for the next twenty minutes that is a
+part of his lesson. As he gets better he ends up in other places, and is asked about those.</p>
+
+<p>A body in physics ends up in poses that nobody ever danced or walked through: fallen, or half pushed over. Motion
+matching can be asked from there in the same way. This is what is kept of its answers:</p>
 
 <details class="src-fold" data-src="src/robot_imaginer.zig" data-decl="pub const Answers = struct {"><summary><code>Answers</code></summary><pre><code class="zig">/// WHAT MOTION MATCHING DID FROM THE BODIES A TRAINING LEFT, kept for an imaginer to learn (`Table`). Behind a policy
 /// he begins again from its body whenever it strays - fallen, pushed, lying as physics left it - and no track of
@@ -1783,6 +1993,21 @@ pub const Lack = enum {
 
 <h3 id="numbers">8.3 Where he stands<a class="anchor" href="#numbers">#</a></h3>
 
+<p>First the leaders alone, with no body to carry their motion. The two imaginers are of December 24, 2026:</p>
+
+<table>
+<tr><th></th><th>motion matching</th><th>imaginer, learned code</th><th>imaginer, code by a formula</th></tr>
+<tr><td>Gentle stick: his step</td><td>1.34 m</td><td>1.20 m</td><td>1.29 m</td></tr>
+<tr><td>Gentle stick: how much of the way asked for he goes, after the first second</td><td>95 %</td><td>86 %</td><td>93 %</td></tr>
+<tr><td>Gentle stick: how fast his toes go near the floor</td><td>31 cm/s</td><td>59 cm/s</td><td>16 cm/s</td></tr>
+<tr><td>A dance: how fast his hands and feet go beside his hips</td><td>1.02 m/s</td><td>0.33 m/s</td><td>0.86 m/s</td></tr>
+<tr><td>A dance: how much of it he hardly moves</td><td>2 %</td><td>24 %</td><td>1 %</td></tr>
+<tr><td>A dance: how far a foot goes in one step</td><td>39 cm</td><td>10 cm</td><td>17 cm</td></tr>
+</table>
+
+
+<p>Then the follower.</p>
+
 <p>On December 23, 2026, a network of one night and one morning, 32 characters for every player:</p>
 
 <table>
@@ -1897,8 +2122,10 @@ judged by day while the card does something else, or nothing.</p>
 <ul>
 <li><strong>The impossible moments.</strong> A leader who leans before he turns would ask for less of it. An imaginer
 taught on the follower's own motion, which a body has really done, would ask for none.</li>
-<li><strong>The imaginer's dance.</strong> It goes on, and it is too slow. Taught one dance, he moves his hands at half of
-the speed they should have; taught five, at a quarter (<a href="#taught">§5.3</a>).</li>
+<li><strong>The imaginer's dance stays on one spot.</strong> His hands and feet are nearly as lively as they should be, but his
+feet go 17 cm in a step where the captured dancers' go 39. From a pose out of the captures he draws a good half second.
+What he loses he loses later, in poses that he came to by himself. He is taught what to do there now
+(<a href="#taught">§5.3</a>).</li>
 <li><strong>A stand he makes up himself drifts.</strong> Handed the leader's stand he keeps his place. Making it up he
 goes several centimetres a second.</li>
 <li><strong>Hard pushes.</strong> Shoved at 3 m/s he goes down, and gets up. Better would be a step or two, and

@@ -5,13 +5,13 @@
 
 /// No CPU twin: the networks run on the device alone.
 pub const cpu_twin: bool = false;
-/// 7 x 2^26 floats, 1.88 GB: the table of every frame - nine hours of 329 numbers a frame are 319 million, and a code
-/// for each of their windows - and a batch's windows, its passes and the rollouts.
+/// 7 x 2^26 floats, 1.88 GB: the table of every frame - a million of them, 347 numbers each, answers included - and a
+/// code of 750 numbers for each of 133,333 windows, 100 million; then a batch's windows, its passes and the rollouts.
 pub const acts_len: u32 = 7 << 26;
 /// 2^10 floats: no replay of records.
 pub const ring_len: u32 = 1 << 10;
 /// 3 x 2^24 floats, 201 MB: a gradient for every activation a batch's passes hold.
 pub const dacts_len: u32 = 3 << 24;
-/// 5 x 2^23 floats, 168 MB for each parameter buffer: for chunks of 16 frames the autoencoder is 13.8 million weights
-/// and the flow 14.5.
-pub const params_len: u32 = 5 << 23;
+/// 13 x 2^22 floats, 218 MB for each parameter buffer: for chunks of 32 frames the code written by hand, a weight for
+/// every number of a chunk and of its code, and the flow over it are 52 million; for chunks of 16 they are 28.
+pub const params_len: u32 = 13 << 22;

@@ -1,0 +1,104 @@
+// THE NINETEENTH NIGHT'S LONG RUN (robotgpu_plan.md 4.27) - EVERYTHING HE MAY BE ASKED FOR, to the hour that
+// run_nineteenth.bat gives it: a third of the windows at tracking's flow times and two thirds over the whole range,
+// half of the chunks told no site at all, and near half of the characters rehearsing what they will do alone. It is
+// what the seventeenth night drew, field for field, and the best policy there is came from there. New in it: five
+// dances, where there was one.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .stream = .{
+            .folder = "../../lafan_stream_dances",
+            // Led by motion matching alone, and judged behind it, following and from noise.
+            .course_ways = "answered,from_noise",
+            .player = .{},
+            // A fifth of the episodes begun on a fallen body, half of them on one another episode left; never more than
+            // a quarter of the characters at once.
+            .body_starts = .{ .share = 0.2, .left_share = 0.5, .most_at_once = 0.25 },
+            .limp_falls = 256,
+            .measured_rounds = 3,
+            .course_characters = 32,
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true },
+            .dynaflow = .{
+                .enabled = true,
+                .command = .pose,
+                .leans_on_leader = false,
+                // The reference takes each push too, absorbed over a third of a second.
+                .push_absorb_seconds = 0.35,
+                // Nobody is put back for having strayed: only a fall ends an episode, or its ten seconds.
+                .deviation_end = 100,
+                .start_from = "../../night19_first/01_follow/chunk_policy.znet",
+                .rehearsal = .{ .share = 0.45, .one_step_share = 0.67 },
+                .play_steps = 5,
+                .rise_steps = 5,
+                // A reference lost on his feet is no failure of a push.
+                .brake_counts_falls = true,
+                .judge_generation = true,
+                .generation_rollouts = 32,
+                .getup_rollouts = 32,
+                .getup_fall_rollouts = 32,
+                .steering_rollouts = 16,
+                .floor_terms = true,
+                .objective = .by_regime,
+                .chunk_exploration = .first_decision,
+                .draws = .{
+                    // A third of the windows tracking's flow times, two thirds the whole range.
+                    .time_draw = .{ .tracking_share = .{ .share = 0.35 } },
+                    .mask_draw = .{ .none_given = 0.5, .every_given = 0.15 },
+                    .input_draw = .{ .enabled = true, .path_behind = 0.5 },
+                },
+            },
+            .teacher = .{},
+            .phases = .{},
+            // Half N4a's exploration (21's; 31's rule).
+            .sigma = 0.05,
+            .policy_average_decay = 0.995,
+            .characters = 256,
+            .physics = .cpu_fleet,
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // The fall's leash from the standing frames: lying down is part of the motion.
+            .metres_from = .standing_frames,
+            .collect = 32,
+            .rows = 1024,
+            .policy_hidden = 1024,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            .pushes = .{
+                .rate_per_second = 0.2,
+                .speed_min = 0.5,
+                .speed_max = 4,
+                .full_hours = 4,
+                // Watched as long as a shove takes to put a body down, not the brake's own 2 s (`brake_counts_falls`).
+                .brake = .{ .come_back_bar = 0.6, .watch_seconds = 1.2 },
+            },
+            // A slot is written again every round: nothing starts, blends or weighs by a clip's frame.
+            .blends = .{},
+            .curriculum = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{
+        .stop_after_training_rounds = 0,
+        .stop_after_hours = 12.0,
+        .save_minutes = 2,
+        .checkpoint_every_iterations = 1440,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 2880 },
+        // The recovery probe, while tracking: a nudge, a push that needs a step, then two harder.
+        .probe = .{},
+    },
+}

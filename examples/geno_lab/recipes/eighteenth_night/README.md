@@ -109,7 +109,7 @@ stand:
   against 1.34, 86 % of the way asked against 95. In a dance his hands and feet go at 0.34 m/s beside his hips, motion
   matching's at 0.78, and he hardly moves for a quarter of it. `01_pulled_back`, the noon's, was slower still: 0.27.
 - **Why the dance dies** (robotgpu_plan.md 4.28): seven eighths of the speed is lost by the autoencoder, which gives
-  back 0.84 of how fast the joints turn; each chunk goes on from the last one's frame, so what is lost adds up; and the
+  back 0.86 of how fast the joints turn; each chunk goes on from the last one's frame, so what is lost adds up; and the
   mean of two motions that go different ways is slow. The nineteenth night's code of a motion is written by hand, says
   how much movement there is in it, and is given it back at play.
 
