@@ -444,7 +444,7 @@ test "the picture shows the world's blocks, below zero and across chunks" {
                 const lets_all_through: bool = eql(u8, id, "cubyz:air") or eql(u8, id, "cubyz:water") or
                     eql(u8, id, "cubyz:glass") or eql(u8, id, "cubyz:torch");
                 const lets_some_through: bool = endsWith(u8, id, "_leaves") or eql(u8, id, "cubyz:berry_bush") or
-                    eql(u8, id, "cubyz:oak_fence");
+                    eql(u8, id, "cubyz:fern") or eql(u8, id, "cubyz:reed") or eql(u8, id, "cubyz:oak_fence");
                 sum += if (lets_all_through) 0 else if (lets_some_through) 1 else 5;
             }
             sums_seen[sum] += 1;

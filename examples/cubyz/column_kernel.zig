@@ -273,9 +273,17 @@ fn columnAt(place_m: [2]i32, voxel_size: u16) voxel.ChunkPosition {
 }
 
 const test_seed: u64 = 0x5A17_C0B12;
-/// Woods, a mountain with caves, cliffs, the trailhead's pond, and a shore thirty kilometers out.
+/// Woods of pines, high land with caves, two of its cliffs, woods of spruces, the shore of the lake at the trailhead,
+/// the peak behind it, and a shore thirty kilometers out.
 const test_places_m = [_][2]i32{
-    .{ -680, -152 }, .{ -479, 519 }, .{ -500, 560 }, .{ -320, 288 }, .{ 200, 848 }, .{ -30_011, 29_987 },
+    .{ -680, -152 },
+    .{ -479, 519 },
+    .{ -500, 560 },
+    .{ -320, 288 },
+    .{ 200, 848 },
+    .{ -435, -372 },
+    .{ -644, -497 },
+    .{ -30_011, 29_987 },
 };
 
 test "untouched land has the same blocks and faces from the workers as from the main thread" {

@@ -733,11 +733,7 @@ fn hashUnitF32(seed_in: u64) f32 {
 
 /// Check whether `block_type` is one of the natural tree trunks (or fence post) that can hold flags.
 pub fn isFlagHostBlock(blocks: *const voxel.BlockRegistry, block_type: u16) bool {
-    const bb: voxel.BuiltInBlocks = blocks.built_ins;
-    return block_type == bb.oak_log or
-        block_type == bb.spruce_log or
-        block_type == bb.birch_log or
-        block_type == bb.oak_fence;
+    return blocks.built_ins.isTrunk(block_type) or block_type == blocks.built_ins.oak_fence;
 }
 
 /// The trunk that `block` belongs to, at its height. A fence post is one block wide, whatever stands beside it.
@@ -747,8 +743,8 @@ fn trunkAround(world: *const world_sim.ServerWorld, block: [3]i32) voxel.BlockBo
     if (middle.typ == world.block_registry.built_ins.oak_fence) {
         return trunk;
     }
-    // No trunk is wider than three blocks, so none of its blocks is more than two steps aside from another. From block
-    // to block, since a second trunk may stand close by.
+    // A trunk is two blocks wide at most. Of a pole of three, as somebody may build one, no block is more than two
+    // steps aside from another. From block to block, since a second trunk may stand close by.
     const reach: usize = 2;
     const side: usize = 2 * reach + 1;
     var is_found: [side][side]bool = @splat(@splat(false));
@@ -1463,7 +1459,7 @@ pub const BackcountryState = struct {
                 continue;
             }
             const col: terrain.ColumnSample = world.terrain_generator.sampleColumn(wx, wy);
-            if (col.biome.kind == .ocean or col.surface_height <= world.terrain_generator.sea_level_z) {
+            if (col.isWet()) {
                 continue;
             }
             // Only scatter in loaded LOD-0 terrain where surface block is dry ground.
@@ -1473,6 +1469,7 @@ pub const BackcountryState = struct {
                 continue;
             }
             const is_forest_floor: bool = surface_blk.typ == bb.grass or
+                surface_blk.typ == bb.flower_meadow or
                 surface_blk.typ == bb.dirt or
                 surface_blk.typ == bb.snow;
             const is_creek_edge: bool = surface_blk.typ == bb.river_pebbles or surface_blk.typ == bb.sand;
@@ -1483,10 +1480,14 @@ pub const BackcountryState = struct {
 
             if (is_forest_floor) {
                 const roll: u32 = @truncate((h0 >> 16) % 100);
-                // Dense forest/taiga spawns abundant kindling twigs + occasional thick fallen logs.
-                const has_trees: bool = col.biome.kind == .forest or col.biome.kind == .snow_tundra or
-                    col.biome.kind == .plains;
-                if (!has_trees and roll >= 25) {
+                // Under trees lie twigs, branches and some thick logs. Few twigs lie out in the open.
+                const woods: f32 = world.terrain_generator.woodsAt(
+                    &col,
+                    @floatCast(floor_m[0]),
+                    @floatCast(floor_m[1]),
+                );
+                const is_under_trees: bool = hashUnitF32(h0 ^ 0x7E4E) < 1.6 * woods;
+                if (!is_under_trees and roll >= 25) {
                     continue;
                 }
                 const size: FirewoodSize = if (roll < 56)
@@ -2388,7 +2389,9 @@ pub const BackcountryState = struct {
         const bb: voxel.BuiltInBlocks = world.block_registry.built_ins;
         const ground: voxel.Block = world.getLoadedBlock(base_block[0], base_block[1], base_block[2]) orelse
             return false;
-        if (ground.typ != bb.grass and ground.typ != bb.dirt and ground.typ != bb.snow) {
+        if (ground.typ != bb.grass and ground.typ != bb.flower_meadow and
+            ground.typ != bb.dirt and ground.typ != bb.snow)
+        {
             return false;
         }
         const trap_pos: [3]i32 = .{ base_block[0], base_block[1], base_block[2] + 1 };
@@ -2397,34 +2400,46 @@ pub const BackcountryState = struct {
             return false;
         }
 
-        // Compute cached 7x7 woodland habitat score (trees + berry undergrowth = rich rabbit run!), from places a meter
-        // apart: a trunk is as wide, and so met once.
-        var trees: u32 = 0;
-        var bushes: u32 = 0;
+        // Rabbits like trees, something to hide under, and grass, within three meters and a half of the trap.
+        const reach: i32 = 10;
+        const side: usize = 2 * reach + 1;
+        var is_trunk: [side][side]bool = @splat(@splat(false));
+        var trunk_count: u32 = 0;
+        var cover_count: u32 = 0;
         var grass_count: u32 = 0;
-        for (0..7 * 7) |which| {
-            const x: i32 = trap_pos[0] + (_i32(which / 7) - 3) * voxel.blocks_per_m;
-            const y: i32 = trap_pos[1] + (_i32(which % 7) - 3) * voxel.blocks_per_m;
-            // What stands or lies there, from a meter above the trap down to the ground, a meter below it at most.
+        for (0..side * side) |which| {
+            const column_x: usize = which / side;
+            const column_y: usize = which % side;
+            // From a meter above the trap down to the ground, a meter below it at most.
+            var is_covered: bool = false;
             var z: i32 = trap_pos[2] + voxel.blocks_per_m;
             while (z >= trap_pos[2] - voxel.blocks_per_m) : (z -= 1) {
-                const found: voxel.Block = world.getLoadedBlock(x, y, z) orelse continue;
-                if (found.isAir()) {
+                const found: voxel.Block = world.getLoadedBlock(
+                    trap_pos[0] + _i32(column_x) - reach,
+                    trap_pos[1] + _i32(column_y) - reach,
+                    z,
+                ) orelse continue;
+                if (found.isAir() or bb.isGrowth(found.typ)) {
+                    is_covered = is_covered or !found.isAir();
                     continue;
                 }
-                if (found.typ == bb.spruce_log or found.typ == bb.birch_log or found.typ == bb.oak_log) {
-                    trees += 1;
-                } else if (found.typ == bb.berry_bush) {
-                    bushes += 1;
-                } else if (found.typ == bb.grass or found.typ == bb.dirt) {
-                    grass_count += 1;
-                }
+                is_trunk[column_x][column_y] = bb.isTrunk(found.typ);
+                const is_grassy: bool = found.typ == bb.grass or
+                    found.typ == bb.flower_meadow or
+                    found.typ == bb.dirt;
+                grass_count += @intFromBool(is_grassy);
                 break;
             }
+            cover_count += @intFromBool(is_covered);
+            // However thick a trunk is, only one of its blocks has no other to the west or to the south.
+            const has_more_west: bool = column_x > 0 and is_trunk[column_x - 1][column_y];
+            const has_more_south: bool = column_y > 0 and is_trunk[column_x][column_y - 1];
+            trunk_count += @intFromBool(is_trunk[column_x][column_y] and !has_more_west and !has_more_south);
         }
+        const cover_m2: f32 = _f32(cover_count) * voxel.block_m * voxel.block_m;
+        const grass_m2: f32 = _f32(grass_count) * voxel.block_m * voxel.block_m;
         const score: f32 = clamp(
-            0.30 + _f32(@min(trees, 4)) * 0.14 + _f32(@min(bushes, 2)) * 0.14 +
-                _f32(@min(grass_count, 20)) * 0.008,
+            0.30 + _f32(@min(trunk_count, 4)) * 0.14 + @min(cover_m2, 2.0) * 0.14 + @min(grass_m2, 20.0) * 0.008,
             0.18,
             1.0,
         );
@@ -4624,13 +4639,14 @@ test "B4.1 lazy unloaded-chunk trap evaluation, nomadic depletion, and multi-day
     defer world.deinit();
     defer vfs.deinit();
 
-    // Plant a 5x5 m grassy woodland clearing + spruce trunks + berry bush for high rabbit habitat score.
+    // Plant a 5x5 m grassy woodland clearing + a thick and a thin spruce trunk + a square meter of berry bush for a
+    // high rabbit habitat score.
     const grass: voxel.Block = .{ .typ = block_reg.built_ins.grass, .data = 0 };
     const spruce: voxel.Block = .{ .typ = block_reg.built_ins.spruce_log, .data = 0 };
     const bush: voxel.Block = .{ .typ = block_reg.built_ins.berry_bush, .data = 0 };
     try world.setBlocks(&vfs, .{ .low = .{ 12, 12, 32 }, .high = .{ 26, 26, 32 } }, grass);
-    try world.setBlocks(&vfs, .{ .low = .{ 21, 18, 33 }, .high = .{ 23, 20, 38 } }, spruce);
-    try world.setBlocks(&vfs, .{ .low = .{ 18, 24, 33 }, .high = .{ 20, 26, 38 } }, spruce);
+    try world.setBlocks(&vfs, .{ .low = .{ 22, 18, 33 }, .high = .{ 23, 19, 38 } }, spruce);
+    try world.setBlocks(&vfs, .{ .low = .{ 19, 24, 33 }, .high = .{ 19, 24, 38 } }, spruce);
     try world.setBlocks(&vfs, .{ .low = .{ 15, 18, 33 }, .high = .{ 17, 20, 35 } }, bush);
 
     var bc: BackcountryState = .init(testing_allocator, 4242);
@@ -4640,7 +4656,7 @@ test "B4.1 lazy unloaded-chunk trap evaluation, nomadic depletion, and multi-day
     try expect(bc.placeRabbitSnare(&world, .{ 19, 19, 32 }, .{ 0, 0, 1 }, 0.0, 0.0, 0));
     try expectEqual(@as(usize, 1), bc.traps.items.len);
     try expectEqual(.{ 19, 19, 33 }, bc.traps.items[0].world_pos);
-    // Two trunks, one bush, and more grass than counts.
+    // Two trunks, one square meter to hide under, and more grass than counts.
     try expect(@abs(bc.traps.items[0].habitat_score - (0.30 + 2.0 * 0.14 + 0.14 + 0.16)) < 1.0e-5);
     // There is no room for a second one so close, but a meter farther there is.
     try expect(!bc.placeRabbitSnare(&world, .{ 19, 17, 32 }, .{ 0, 0, 1 }, 0.0, 0.0, 0));
@@ -4946,21 +4962,24 @@ test "every stick of the forest floor is strewn once, and stays away once it was
     var item_reg: items.ItemRegistry = .init(gpa);
     defer item_reg.deinit();
     try item_reg.registerBuiltInItems(&block_reg);
-    var world: world_sim.ServerWorld = .init(gpa, 12345, &block_reg, &item_reg);
+    const seed: u64 = 0x5A17_C0B12;
+    var world: world_sim.ServerWorld = .init(gpa, seed, &block_reg, &item_reg);
     defer world.deinit();
     var vfs: world_sim.VirtualFs = .initMemory(gpa);
     defer vfs.deinit();
-    var phys_world: physics.VoxelPhysicsWorld = try .init(gpa, &world, .{ 16.0, 16.0, 40.0 });
+    // One cell of the forest floor in thick woods, three by three columns.
+    const cell: [2]i32 = .{ -21, -4 };
+    const middle_m: [3]f64 = .{ _f64(cell[0] * 32 + 16), _f64(cell[1] * 32 + 16), 40.0 };
+    var phys_world: physics.VoxelPhysicsWorld = try .init(gpa, &world, middle_m);
     defer phys_world.deinit();
-    var bc: BackcountryState = .init(gpa, 12345);
+    var bc: BackcountryState = .init(gpa, seed);
     defer bc.deinit();
 
-    // One cell of the forest floor, three by three columns.
     var columns: [9]voxel.ChunkPosition = undefined;
     for (&columns, 0..) |*column, which| {
         column.* = .{
-            .world_x = _i32(which / 3) * voxel.chunk_size,
-            .world_y = _i32(which % 3) * voxel.chunk_size,
+            .world_x = cell[0] * scatter_cell_width + _i32(which / 3) * voxel.chunk_size,
+            .world_y = cell[1] * scatter_cell_width + _i32(which % 3) * voxel.chunk_size,
             .world_z = 0,
         };
         _ = try world.getOrGenerateChunk(&vfs, column.*);
@@ -4975,7 +4994,7 @@ test "every stick of the forest floor is strewn once, and stays away once it was
     try expect(strewn >= 3);
     var sites: u64 = 0;
     for (bc.firewoods.items) |wood| {
-        try expectEqual(.{ 0, 0 }, wood.scatter_chunk);
+        try expectEqual(cell, wood.scatter_chunk);
         const site: u64 = @as(u64, 1) << @intCast(wood.scatter_bit);
         try expectEqual(@as(u64, 0), sites & site);
         sites |= site;
@@ -5021,9 +5040,9 @@ test "every stick of the forest floor is strewn once, and stays away once it was
     // The same in a game that starts from what this one has saved.
     const saved: []u8 = try bc.encodeBackcountryBin(gpa);
     defer gpa.free(saved);
-    var later_phys: physics.VoxelPhysicsWorld = try .init(gpa, &world, .{ 16.0, 16.0, 40.0 });
+    var later_phys: physics.VoxelPhysicsWorld = try .init(gpa, &world, middle_m);
     defer later_phys.deinit();
-    var later: BackcountryState = .init(gpa, 12345);
+    var later: BackcountryState = .init(gpa, seed);
     defer later.deinit();
     try later.decodeBackcountryBin(saved, &later_phys, &item_reg);
     for (columns) |column| {
@@ -5190,12 +5209,36 @@ test "a co-op hiker is drawn facing the way their own player walks" {
         const torso: Vec = boxes[0].center_pad;
         const to_backpack: Vec = seenByPlayer(&player, @as(Vec, boxes[1].center_pad) - torso);
         const to_right_arm: Vec = seenByPlayer(&player, @as(Vec, boxes[6].center_pad) - torso);
-        try expectVecApproxEqAbs(vec(0.0, -0.22, to_backpack[2]), to_backpack, 1.0e-4);
-        try expectVecApproxEqAbs(vec(0.34, 0.0, to_right_arm[2]), to_right_arm, 1.0e-4);
+        const slim: [3]f32 = entities_fx.person_scale;
+        try expectVecApproxEqAbs(vec(0.0, -0.22 * slim[1], to_backpack[2]), to_backpack, 1.0e-4);
+        try expectVecApproxEqAbs(vec(0.34 * slim[0], 0.0, to_right_arm[2]), to_right_arm, 1.0e-4);
         // The boxes themselves turn too: the torso's own +Y points ahead.
         const torso_ahead: Vec = seenByPlayer(&player, rotate(boxes[0].quat, vec(0.0, 1.0, 0.0)));
         try expectVecApproxEqAbs(vec(0.0, 1.0, 0.0), torso_ahead, 1.0e-4);
     }
+}
+
+test "a co-op hiker stands on the ground, as tall as a player, and is half a meter wide" {
+    const feet_m: f32 = 11.0;
+    const middle_m: [3]f64 = .{ 4.0, 4.0, _f64(feet_m + entities_fx.player_middle_m) };
+    var fx: entities_fx.WorldFxState = .init(testing_allocator, 99);
+    defer fx.deinit();
+    fx.upsertRemoteHiker(7, middle_m, 0.0, 0.0, 0.0, 0, 0, "Tester");
+    var boxes: [12]entities_fx.OrientedBoxInstance = undefined;
+    var box_count: usize = 0;
+    fx.emitTier1RemoteHikers(.{ 0, 0, 0 }, &boxes, &box_count);
+    var low_m: f32 = boxes[0].center_pad[2];
+    var high_m: f32 = low_m;
+    var aside_m: f32 = 0.0;
+    for (boxes[0..box_count]) |box| {
+        low_m = @min(low_m, box.center_pad[2] - box.half_pad[2]);
+        high_m = @max(high_m, box.center_pad[2] + box.half_pad[2]);
+        aside_m = @max(aside_m, @abs(box.center_pad[0] - 4.0) + box.half_pad[0]);
+    }
+    const player_height_m: f32 = 2.0 * (physics.player_stand_half_height + physics.player_radius);
+    try expect(@abs(low_m - feet_m) < 0.015);
+    try expect(@abs(high_m - feet_m - player_height_m) < 0.015);
+    try expect(aside_m > 0.2 and aside_m < 0.25);
 }
 
 /// The middle of the face of `box` that its local axis `axis` (0 x, 1 y, 2 z) leaves through, on the side of `sign`.

@@ -38,6 +38,7 @@ const fire_occupancy = @import("fire_occupancy.zig");
 const frame_costs = @import("frame_costs.zig");
 const land_draws = @import("land_draws.zig");
 const texture_levels = @import("texture_levels.zig");
+const growth_tone = @import("shaders/growth_tone.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
 const chunk_fs_io = @import("cubyz_chunk_opaque_fs_io");
@@ -94,6 +95,8 @@ const mulMat = zm.mulMat;
 const normalize3 = zm.normalize3;
 const orthographicRh = zm.orthographicRh;
 const perspectiveFovRh = zm.perspectiveFovRh;
+const pi = zm.pi;
+const roundi = zm.roundi;
 const sinRad = zm.sinRad;
 const splat = zm.splat;
 const tanRad = zm.tanRad;
@@ -258,7 +261,7 @@ pub const GpuFaceArena = struct {
     }
 };
 
-/// The blocks' pictures: 28 layers of 16x16 RGBA8 pixel art, painted by code and uploaded once at startup, each with
+/// The blocks' pictures: 36 layers of 16x16 RGBA8 pixel art, painted by code and uploaded once at startup, each with
 /// its smaller copies for far faces (`texture_levels.zig`). Bound as `Sampler2DArray` in the ground's and the boxes'
 /// fragment shaders, so faces pick their material with a plain integer `layer` and no picture bleeds into another.
 pub const BlockTextureArray = struct {
@@ -312,6 +315,30 @@ pub const BlockTextureArray = struct {
         out_pixels[byte_index + 3] = alpha;
     }
 
+    /// The colors of grass and of an oak's leaves, for a picture that gives only how light each texel is.
+    const grass_green: [3]f32 = .{ 0.56, 0.88, 0.40 };
+    const oak_green: [3]f32 = .{ 0.42, 0.78, 0.34 };
+
+    /// One texel of a picture in shades of one color.
+    fn setShade(
+        out_pixels: []u8,
+        pixel_x: u32,
+        pixel_y: u32,
+        luma: i32,
+        color: [3]f32,
+    ) void {
+        const light: f32 = _f32(luma);
+        setRgba(
+            out_pixels,
+            pixel_x,
+            pixel_y,
+            roundi(i32, light * color[0]),
+            roundi(i32, light * color[1]),
+            roundi(i32, light * color[2]),
+            255,
+        );
+    }
+
     /// Paint one 16x16 procedural block texture layer (stone, grass overhang, wood rings, ore flecks,
     /// glass glints, etc.). Called once per layer by `synthesizeAllLayers`.
     fn synthesizeLayer(layer: meshing.BlockTextureLayer, out_pixels: []u8) void {
@@ -343,16 +370,13 @@ pub const BlockTextureArray = struct {
                         );
                     },
                     .grass_top => {
-                        // Neutral light-gray texture tinted vibrantly by `FaceTintKind.grass` in FS.
                         const blade: i32 = if ((hash & 7) == 0) 18 else 0;
-                        const luma: i32 = 212 + noise + blade;
-                        setRgba(out_pixels, pixel_x, pixel_y, luma, luma, luma, 255);
+                        setShade(out_pixels, pixel_x, pixel_y, 212 + noise + blade, grass_green);
                     },
                     .grass_side => {
                         const overhang: u32 = 3 + (hashPixel(pixel_x, 0, 777) & 3);
                         if (pixel_y < overhang) {
-                            const grass_val: i32 = 104 + noise;
-                            setRgba(out_pixels, pixel_x, pixel_y, grass_val - 22, grass_val + 56, grass_val - 46, 255);
+                            setShade(out_pixels, pixel_x, pixel_y, 196 + noise, grass_green);
                         } else if (pixel_y == overhang) {
                             setRgba(
                                 out_pixels,
@@ -448,8 +472,7 @@ pub const BlockTextureArray = struct {
                     },
                     .oak_leaves => {
                         const leaf_cluster: i32 = if (((pixel_x ^ pixel_y) & 3) == 0) 26 else -18;
-                        const luma: i32 = 196 + noise + leaf_cluster;
-                        setRgba(out_pixels, pixel_x, pixel_y, luma, luma, luma, 255);
+                        setShade(out_pixels, pixel_x, pixel_y, 196 + noise + leaf_cluster, oak_green);
                     },
                     .oak_planks => {
                         const is_seam: bool = (pixel_y & 3) == 0 or
@@ -716,6 +739,143 @@ pub const BlockTextureArray = struct {
                                 44 + fine_noise,
                                 255,
                             );
+                        }
+                    },
+                    .pine_bark => {
+                        // Long plates of different reds, and furrows between them that step aside by a texel now and
+                        // then.
+                        const aside: u32 = hashPixel(0, pixel_y >> 2, 211) & 1;
+                        const across: u32 = (pixel_x + aside) & 15;
+                        const plate: u32 = if (across < 5) 0 else if (across < 9) 1 else if (across < 13) 2 else 3;
+                        const is_furrow: bool = across == 0 or across == 5 or across == 9 or across == 13;
+                        const piece: u32 = ((pixel_y + 5 * plate) >> 3) & 1;
+                        const plate_tone: i32 = _i32(hashPixel(plate, piece, 223) & 15) - 7;
+                        const grain: i32 = _i32(hashPixel(pixel_x, pixel_y >> 1, 227) & 15) - 7;
+                        const luma: i32 = if (is_furrow) (grain >> 1) - 44 else plate_tone + grain;
+                        setRgba(out_pixels, pixel_x, pixel_y, 152 + luma, 98 + luma, 68 + ((luma * 3) >> 2), 255);
+                    },
+                    .pine_needles => {
+                        // Bunches of long needles that all point the same way.
+                        const is_needle: bool = ((pixel_x + 2 * pixel_y) & 7) < 3;
+                        const tuft: i32 = if (is_needle) 26 else if ((hash & 7) == 0) -26 else -6;
+                        setRgba(
+                            out_pixels,
+                            pixel_x,
+                            pixel_y,
+                            58 + fine_noise + (tuft >> 1),
+                            106 + fine_noise + tuft,
+                            68 + fine_noise + (tuft >> 1),
+                            255,
+                        );
+                    },
+                    .maple_leaves => {
+                        // Leaves of two texels a side: most are red, some orange, some already dark.
+                        const leaf: u32 = hashPixel(pixel_x >> 1, pixel_y >> 1, 307) & 7;
+                        const color: [3]i32 = if (leaf < 2)
+                            .{ 226, 128, 44 }
+                        else if (leaf == 2)
+                            .{ 146, 44, 32 }
+                        else
+                            .{ 198, 74, 36 };
+                        setRgba(
+                            out_pixels,
+                            pixel_x,
+                            pixel_y,
+                            color[0] + fine_noise,
+                            color[1] + fine_noise,
+                            color[2] + (fine_noise >> 1),
+                            255,
+                        );
+                    },
+                    .dead_wood => {
+                        // Bare wood that has gone gray, with long cracks along the grain.
+                        const is_crack: bool = (hashPixel(pixel_x, pixel_y >> 3, 419) & 7) == 0;
+                        const grain: i32 = _i32(hashPixel(pixel_x, pixel_y >> 2, 431) & 15) - 7;
+                        const crack: i32 = if (is_crack) -58 else 0;
+                        const luma: i32 = grain + (fine_noise >> 1) + crack;
+                        setRgba(out_pixels, pixel_x, pixel_y, 172 + luma, 165 + luma, 152 + luma, 255);
+                    },
+                    .mossy_stone => {
+                        // Patches of moss that run together. The waves close at the picture's edges.
+                        const x_rad: f32 = _f32(pixel_x) * (2.0 * pi / 16.0);
+                        const y_rad: f32 = _f32(pixel_y) * (2.0 * pi / 16.0);
+                        const waves: f32 = sinRad(x_rad + 2.0 * y_rad + 1.0) + sinRad(2.0 * x_rad - y_rad + 4.0) +
+                            0.7 * sinRad(3.0 * x_rad + 2.0) * sinRad(3.0 * y_rad);
+                        const cover: f32 = waves + _f32(fine_noise) / 14.0;
+                        if (cover > 0.2) {
+                            const rim: i32 = if (cover < 0.45) -16 else 7;
+                            const luma: i32 = noise + rim;
+                            setRgba(out_pixels, pixel_x, pixel_y, 84 + luma, 116 + luma, 50 + fine_noise, 255);
+                        } else {
+                            const luma: i32 = 126 + noise;
+                            setRgba(out_pixels, pixel_x, pixel_y, luma, luma + 3, luma + 2, 255);
+                        }
+                    },
+                    .flower_meadow => {
+                        // Grass, and in some of its squares of four texels a blossom of two by two.
+                        const flower: u32 = hashPixel(pixel_x >> 2, pixel_y >> 2, 601);
+                        const from_x: u32 = (pixel_x & 3) -% ((flower >> 8) & 1);
+                        const from_y: u32 = (pixel_y & 3) -% ((flower >> 9) & 1);
+                        const is_blossom: bool = (flower & 7) < 3 and from_x < 2 and from_y < 2;
+                        const color: [3]i32 = switch ((flower >> 4) & 3) {
+                            0 => .{ 246, 208, 62 },
+                            1 => .{ 238, 236, 226 },
+                            2 => .{ 176, 104, 206 },
+                            else => .{ 232, 96, 110 },
+                        };
+                        if (is_blossom) {
+                            setRgba(out_pixels, pixel_x, pixel_y, color[0], color[1], color[2], 255);
+                        } else {
+                            const blade: i32 = if ((hash & 7) == 0) 18 else 0;
+                            setShade(out_pixels, pixel_x, pixel_y, 206 + noise + blade, grass_green);
+                        }
+                    },
+                    .fern => {
+                        // Two fronds side by side: a stalk each, and leaves that slope away from it on both sides.
+                        const from_stalk: u32 = @abs(_i32(pixel_x & 7) - 4);
+                        const is_stalk: bool = from_stalk == 0;
+                        const is_gap: bool = (pixel_y + from_stalk) % 4 >= 2;
+                        const leaf: i32 = if (is_stalk) 6 else if (is_gap) -44 else 22;
+                        const luma: i32 = fine_noise + leaf;
+                        setRgba(out_pixels, pixel_x, pixel_y, 74 + luma, 132 + luma, 46 + (luma >> 1), 255);
+                    },
+                    .reed => {
+                        // Blades side by side, some of them dry, and dark between them.
+                        const blade: u32 = hashPixel(pixel_x, 0, 709);
+                        const luma: i32 = _i32((blade >> 8) & 31) - 15 + (fine_noise >> 1);
+                        const half: i32 = luma >> 1;
+                        if ((blade & 7) < 3) {
+                            setRgba(out_pixels, pixel_x, pixel_y, 44 + half, 66 + half, 34 + (half >> 1), 255);
+                        } else if (((blade >> 5) & 3) == 0) {
+                            setRgba(out_pixels, pixel_x, pixel_y, 164 + luma, 158 + luma, 86 + half, 255);
+                        } else {
+                            setRgba(out_pixels, pixel_x, pixel_y, 104 + luma, 142 + luma, 62 + half, 255);
+                        }
+                    },
+                    .reed_tips => {
+                        // The same from above.
+                        if ((hash & 7) < 3) {
+                            setRgba(
+                                out_pixels,
+                                pixel_x,
+                                pixel_y,
+                                42 + fine_noise,
+                                64 + fine_noise,
+                                32 + fine_noise,
+                                255,
+                            );
+                        } else if ((hash & 7) == 7) {
+                            setRgba(
+                                out_pixels,
+                                pixel_x,
+                                pixel_y,
+                                170 + fine_noise,
+                                160 + fine_noise,
+                                90 + fine_noise,
+                                255,
+                            );
+                        } else {
+                            setRgba(out_pixels, pixel_x, pixel_y, 108 + noise, 146 + noise, 64 + fine_noise, 255);
                         }
                     },
                 }
@@ -1403,18 +1563,16 @@ pub const BlockIconBaker = struct {
         @memset(pixels, 0);
 
         const neutral_tint: [3]f32 = .{ 1.0, 1.0, 1.0 };
-        const grass_tint: [3]f32 = .{ 0.56, 0.88, 0.40 };
-        const foliage_tint: [3]f32 = .{ 0.44, 0.80, 0.36 };
         const water_tint: [3]f32 = .{ 0.24, 0.62, 0.96 };
 
         bakeIsometricCube(pixels, layers, .stone, .stone, .stone, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .dirt, .dirt, .dirt, neutral_tint, neutral_tint);
-        bakeIsometricCube(pixels, layers, .grass, .grass_top, .grass_side, grass_tint, neutral_tint);
+        bakeIsometricCube(pixels, layers, .grass, .grass_top, .grass_side, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .sand, .sand, .sand, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .snow, .snow, .snow, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .water, .water, .water, water_tint, water_tint);
         bakeIsometricCube(pixels, layers, .oak_log, .oak_rings, .oak_bark, neutral_tint, neutral_tint);
-        bakeIsometricCube(pixels, layers, .oak_leaves, .oak_leaves, .oak_leaves, foliage_tint, foliage_tint);
+        bakeIsometricCube(pixels, layers, .oak_leaves, .oak_leaves, .oak_leaves, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .oak_planks, .oak_planks, .oak_planks, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .cobblestone, .cobblestone, .cobblestone, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .glass, .glass, .glass, neutral_tint, neutral_tint);
@@ -1432,6 +1590,8 @@ pub const BlockIconBaker = struct {
         bakeStickIcon(pixels, .stick);
         bakeIsometricCube(pixels, layers, .spruce_log, .spruce_rings, .spruce_bark, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .birch_log, .oak_rings, .birch_bark, neutral_tint, neutral_tint);
+        bakeIsometricCube(pixels, layers, .pine_log, .spruce_rings, .pine_bark, neutral_tint, neutral_tint);
+        bakeIsometricCube(pixels, layers, .dead_log, .oak_rings, .dead_wood, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .scree_gravel, .scree_gravel, .scree_gravel, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .river_pebbles, .river_pebbles, .river_pebbles, neutral_tint, neutral_tint);
         bakeBerriesIcon(pixels, .wild_berries);
@@ -3523,6 +3683,7 @@ pub const WorldRenderer = struct {
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
             .view_axis = view_axis,
         });
+        const tone_turn_m: i32 = @trunc(growth_tone.turn_m);
         self.chunk_fs_res.writeUbo(.{
             .sun_dir = active_sun_dir,
             .sun_color = active_sun_color,
@@ -3536,6 +3697,12 @@ pub const WorldRenderer = struct {
             .shadow_meta = shadow_meta,
             .sun_shadow_params = sun_shadow_params,
             .sun_light_vp = self.shadow_light_vp,
+            .origin_in_turn = vec4(
+                _f32(@mod(floating_origin[0], tone_turn_m)),
+                _f32(@mod(floating_origin[1], tone_turn_m)),
+                0.0,
+                0.0,
+            ),
         });
 
         const use_dual_source: bool = self.caps.flags.dual_source_blend and

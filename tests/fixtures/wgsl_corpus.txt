@@ -87,7 +87,8 @@ shader examples/cubyz/shaders/chunk_opaque_fs
   interface @group(1) @binding(3) var sun_shadow_sampler: sampler
   interface @group(1) @binding(4) var fire_occ: texture_2d<f32>
   interface @group(1) @binding(5) var fire_occ_sampler: sampler
-  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, vec4<f32>, array<vec4<f32>, 4>}
+  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, vec4<f32>, array<vec4<f32>, 4>, vec4<f32>}
+  output 0e51b44b8bcaae1217ec545f95b86886 cf935b13c8ae35353ed8b74662aac0e2
   output 7f5da85c964ae73894c1d3ab6efb3803 8b2ad10f023ed1cd85977976cde54eaf
   output 6c0653088ba117e0f15638b81911b0a7 44dde05d79034962fccaba179959cd24
 
@@ -103,6 +104,7 @@ shader examples/cubyz/shaders/chunk_opaque_vs
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>}
   interface @group(0) @binding(1) var<storage, read> faces: {array<u32>}
   interface @group(0) @binding(2) var<storage, read> chunks: {array<vec4<f32>>}
+  output a86f0c073a34cd235b8ea3651ddac2d9 ce839f00b4c8f2e4f30765ba1b51b2ff
   output 290ae36912fad77b3cbf860276070980 beb716c124fc5302a69bf44c760b2afe
   output 5be7618fb4363f7810409ce0d9e84f8d 9aedadebb836dab565c55151acf8b03c
 

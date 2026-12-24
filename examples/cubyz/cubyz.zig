@@ -479,10 +479,8 @@ pub fn runReleaseBenchmarks(
     }
 
     const terrain_gen: terrain.TerrainGenerator = .init(0x5A17_C0B12, &assets.blocks);
-    const land_xy: [2]i32 = trailhead.findStart(&terrain_gen);
-    const land_surface_z: i32 = terrain_gen.sampleColumn(land_xy[0], land_xy[1]).surface_height;
-    const land_chunk: voxel.ChunkPosition =
-        .fromWorldPos(.{ land_xy[0], land_xy[1], land_surface_z }, .lod_1);
+    const land_block: [3]i32 = trailhead.findStart(&terrain_gen).feet;
+    const land_chunk: voxel.ChunkPosition = .fromWorldPos(land_block, .lod_1);
 
     const gen_start_ts: Io.Timestamp = Io.Clock.now(.awake, io);
     for (&chunks, 0..) |*chunk, which| {
@@ -540,8 +538,8 @@ pub fn runReleaseBenchmarks(
         const steps: [3]i32 = .{ _i32(which % 3) - 1, _i32((which / 3) % 4) - 1, _i32(which / 12) - 1 };
         _ = try session.world.getOrGenerateChunk(&session.vfs, land_chunk.beside(steps));
     }
-    const land_m: [3]f64 = voxel.middleOf(.{ land_xy[0], land_xy[1], land_surface_z });
-    const spawn_z: f64 = voxel.heightOf(land_surface_z + 1) + 2.0;
+    const land_m: [3]f64 = voxel.floorOf(land_block);
+    const spawn_z: f64 = land_m[2] + 2.0;
     const spawn_m: [3]f64 = .{ land_m[0], land_m[1], spawn_z };
     var sandbox_phys: physics.VoxelPhysicsWorld = try .init(allocator, &session.world, spawn_m);
     defer sandbox_phys.deinit();
@@ -627,9 +625,9 @@ pub fn runReleaseBenchmarks(
             "  physics_stack_100b:    {d} us / {d} steps ({d} us/step, peak {d} contacts, 60 Hz budget = 16667 us)\n" ++
             "  net_mldsa44_smoke:     {d} us ({d} encrypted bytes, stream_ok={} reload_ok={})\n",
         .{
-            land_xy[0],
-            land_xy[1],
-            land_surface_z,
+            land_block[0],
+            land_block[1],
+            land_block[2],
             gen_us,
             gen_us / chunk_count,
             comp_us,
@@ -1503,8 +1501,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
     /// Wire a freshly initialized `ServerSession` into `AppState`: adds the player with starter gear, finds the place
     /// where the player starts (`joins_at`, in meters, where others are in the world already, else the trailhead),
-    /// makes a new world's trailhead ready, attaches `VoxelPhysicsWorld`, builds the land right around the player with
-    /// its meshes and its deadfall, populates peaceful wildlife, uploads initial faces, and enters `.in_game`.
+    /// attaches `VoxelPhysicsWorld`, builds the land right around the player with its meshes and its deadfall,
+    /// populates peaceful wildlife, uploads initial faces, and enters `.in_game`.
     fn launchSessionWithWorld(
         frame: *z.Frame,
         app_state: *AppState,
@@ -1512,7 +1510,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         world_name: []const u8,
         world_index: ?usize,
         gamemode: world_sim.Gamemode,
-        is_new_world: bool,
         joins_at: ?[3]f64,
     ) void {
         var new_session: ServerSession = new_session_in;
@@ -1527,25 +1524,16 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             game_ui.populateStarterInventory(inventory, &new_session.assets.items_reg);
         }
 
-        const start: [2]i32 = trailhead.findStart(&new_session.world.terrain_generator);
-        if (is_new_world) {
-            // The land is built around what it does, so each mesh is made once.
-            _ = trailhead.makeReady(&new_session.world, &new_session.vfs, start) catch |err| {
-                std.log.warn("cubyz trailhead failed: {s}", .{@errorName(err)});
-            };
-        }
-
         const mesh_storage_in: meshing.MeshStorage = meshing.MeshStorage.init(app_state.allocator) catch {
             new_session.deinit();
             return;
         };
 
-        const generator: *const terrain.TerrainGenerator = &new_session.world.terrain_generator;
-        const surface_z: i32 = generator.sampleColumn(start[0], start[1]).surface_height;
-        const floor_z: i32 = @max(surface_z, generator.sea_level_z) + 1;
-        const start_m: [3]f64 = voxel.middleOf(.{ start[0], start[1], floor_z });
-        const spawn_pos: [3]f64 = joins_at orelse .{ start_m[0], start_m[1], voxel.heightOf(floor_z) + 2.0 };
-        player.position = .{ @floatCast(spawn_pos[0]), @floatCast(spawn_pos[1]), @floatCast(spawn_pos[2]) };
+        // `addPlayer` has put the player at the trailhead.
+        const start: trailhead.Start = trailhead.findStart(&new_session.world.terrain_generator);
+        const spawn_pos: [3]f64 = joins_at orelse player.position;
+        const look_yaw: f32 = if (joins_at == null) start.look_yaw else 0.0;
+        player.position = spawn_pos;
 
         app_state.session = new_session;
         app_state.mesh_storage = mesh_storage_in;
@@ -1560,7 +1548,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             phys_world.bindQueryPointers(&active.world);
             phys_world.pitch_rad = -0.22;
             if (joins_at == null) {
-                phys_world.yaw_rad = trailhead.findFirstLook(generator, start);
+                // Straight ahead, so that the peak across the water is in sight too.
+                phys_world.pitch_rad = 0.0;
+                phys_world.yaw_rad = look_yaw;
             }
             if (active.vfs.readFileAlloc(app_state.allocator, "backcountry.bin") catch null) |bc_bytes| {
                 defer app_state.allocator.free(bc_bytes);
@@ -1584,7 +1574,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
             phys_world.refreshTelemetry(0.0);
         }
-        app_state.fx.populateSpawnScene(&active.world, &active.assets.items_reg, spawn_pos) catch |err| {
+        app_state.fx.populateSpawnScene(&active.world, spawn_pos, look_yaw) catch |err| {
             std.log.warn("cubyz populateSpawnScene failed: {s}", .{@errorName(err)});
         };
         app_state.world_renderer.syncMeshes(frame.gpu.queue, mesh_storage) catch |err| {
@@ -1669,7 +1659,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             summary.nameSlice(),
             world_index,
             summary.gamemode,
-            true,
             null,
         );
     }
@@ -1905,14 +1894,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     info.nameSlice(),
                                     null,
                                     .survival,
-                                    false,
                                     null,
                                 );
                                 return;
                             } else |_| {}
                         } else |err| {
                             if (err == error.UnsupportedArchiveVersion) {
-                                complaint = "#ff8474This world comes from an older game, with larger cubes.##";
+                                complaint = "#ff8474This world comes from an older game, with other land.##";
                             }
                         }
                         vfs.deinit();
@@ -2063,7 +2051,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             "Remote Server",
                             null,
                             .survival,
-                            false,
                             null,
                         );
                         // Request origin chunk from authoritative server right away.
@@ -2335,10 +2322,16 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.voxel_audio.playWildernessSfx(.branch_snap, app_state.ui_state.settings, 0.55);
             }
         }
-        return app_state.land.apply(&active.world, &active.vfs, mesh_storage, edit) catch |err| {
+        const changed: u32 = app_state.land.apply(&active.world, &active.vfs, mesh_storage, edit) catch |err| {
             std.log.warn("cubyz edit failed: {s}", .{@errorName(err)});
             return 0;
         };
+        if (app_state.phys_world) |*phys_world| {
+            phys_world.wakeBodiesAt(edit.box) catch |err| {
+                std.log.warn("cubyz bodies sleep on beside an edit: {s}", .{@errorName(err)});
+            };
+        }
+        return changed;
     }
 
     /// Puts a chunk that the server or the host has sent in the place of the one here.
@@ -2752,7 +2745,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         w.world_name,
                                         null,
                                         .survival,
-                                        false,
                                         w.spawn_pos,
                                     );
                                     if (app_state.phys_world) |*pw| {
@@ -3099,8 +3091,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             fall.has_left_wood = true;
             var pieces: [felling.most_pieces]felling.Piece = undefined;
             for (fall.breakUp(&pieces)) |piece| {
-                // Fresh wood is damp, the thicker the more: it takes a good fire, or some patience.
-                const moisture: f32 = switch (piece.size) {
+                // Fresh wood is damp, the thicker the more: it takes a good fire, or some patience. A dead tree is dry.
+                const moisture: f32 = if (fall.is_dead) dry_moisture else switch (piece.size) {
                     .twig => 0.12,
                     .branch => 0.20,
                     .log => 0.30,
@@ -3529,15 +3521,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             if (under.typ == bb.snow) {
                 break :blk .step_snow;
             }
-            if (under.typ == bb.oak_log or
-                under.typ == bb.spruce_log or
-                under.typ == bb.birch_log or
-                under.typ == bb.oak_planks or
-                under.typ == bb.oak_fence)
-            {
+            if (bb.isTrunk(under.typ) or under.typ == bb.oak_planks or under.typ == bb.oak_fence) {
                 break :blk .step_wood;
             }
             if (under.typ == bb.stone or
+                under.typ == bb.mossy_stone or
                 under.typ == bb.cobblestone or
                 under.typ == bb.scree_gravel or
                 under.typ == bb.river_pebbles or

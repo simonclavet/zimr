@@ -750,12 +750,21 @@ pub const BuiltInBlocks = struct {
     scree_gravel: u16 = 0,
     river_pebbles: u16 = 0,
     berry_bush: u16 = 0,
+    pine_log: u16 = 0,
+    pine_leaves: u16 = 0,
+    maple_leaves: u16 = 0,
+    dead_log: u16 = 0,
+    mossy_stone: u16 = 0,
+    flower_meadow: u16 = 0,
+    fern: u16 = 0,
+    reed: u16 = 0,
 
     /// Whether the land itself is made of such blocks, as nobody built it.
     pub fn isGround(self: *const BuiltInBlocks, block_type: u16) bool {
         const kinds_of_ground = [_]u16{
-            self.grass,    self.dirt,     self.stone,    self.sand,         self.snow,
-            self.coal_ore, self.iron_ore, self.gold_ore, self.scree_gravel, self.river_pebbles,
+            self.grass,       self.dirt,          self.stone,    self.sand,         self.snow,
+            self.coal_ore,    self.iron_ore,      self.gold_ore, self.scree_gravel, self.river_pebbles,
+            self.mossy_stone, self.flower_meadow,
         };
         return for (kinds_of_ground) |kind| {
             if (kind == block_type) {
@@ -764,23 +773,30 @@ pub const BuiltInBlocks = struct {
         } else false;
     }
 
-    /// Whether a block is what a blade clears away: leaves and bushes, not the wood they grow on.
+    /// Whether a block is what a blade clears away: leaves, bushes, ferns and reeds, not the wood they grow on.
     pub fn isGrowth(self: *const BuiltInBlocks, block_type: u16) bool {
-        return self.isLeaves(block_type) or block_type == self.berry_bush;
+        return self.isLeaves(block_type) or
+            block_type == self.berry_bush or
+            block_type == self.fern or
+            block_type == self.reed;
     }
 
     /// Whether a block is the wood of a trunk, in a tree or in what somebody built of it.
     pub fn isTrunk(self: *const BuiltInBlocks, block_type: u16) bool {
         return block_type == self.oak_log or
             block_type == self.spruce_log or
-            block_type == self.birch_log;
+            block_type == self.birch_log or
+            block_type == self.pine_log or
+            block_type == self.dead_log;
     }
 
     /// Whether a block is the leaves of a tree: they carry nobody that walks on the ground.
     pub fn isLeaves(self: *const BuiltInBlocks, block_type: u16) bool {
         return block_type == self.oak_leaves or
             block_type == self.spruce_leaves or
-            block_type == self.birch_leaves;
+            block_type == self.birch_leaves or
+            block_type == self.pine_leaves or
+            block_type == self.maple_leaves;
     }
 };
 
@@ -1063,6 +1079,70 @@ pub const BlockRegistry = struct {
             .degradable = true,
             .absorbed_light = 0x080808,
             .preview_color_rgba = .{ 58, 118, 52, 240 },
+        });
+        self.built_ins.pine_log = try self.registerBlock(.{
+            .id = "cubyz:pine_log",
+            .rotation_kind = .log,
+            .block_health = 11.0,
+            .preview_color_rgba = .{ 168, 104, 66, 255 },
+        });
+        self.built_ins.pine_leaves = try self.registerBlock(.{
+            .id = "cubyz:pine_leaves",
+            .rotation_kind = .decayable,
+            .block_health = 2.0,
+            .transparent = true,
+            .degradable = true,
+            .absorbed_light = 0x0C0C0C,
+            .preview_color_rgba = .{ 62, 112, 70, 240 },
+        });
+        self.built_ins.maple_leaves = try self.registerBlock(.{
+            .id = "cubyz:maple_leaves",
+            .rotation_kind = .decayable,
+            .block_health = 2.0,
+            .transparent = true,
+            .degradable = true,
+            .absorbed_light = 0x101010,
+            .preview_color_rgba = .{ 196, 84, 38, 235 },
+        });
+        self.built_ins.dead_log = try self.registerBlock(.{
+            .id = "cubyz:dead_log",
+            .rotation_kind = .log,
+            .block_health = 7.0,
+            .preview_color_rgba = .{ 158, 150, 138, 255 },
+        });
+        self.built_ins.mossy_stone = try self.registerBlock(.{
+            .id = "cubyz:mossy_stone",
+            .rotation_kind = .stairs,
+            .block_health = 16.0,
+            .block_resistance = 1.0,
+            .preview_color_rgba = .{ 96, 118, 84, 255 },
+        });
+        self.built_ins.flower_meadow = try self.registerBlock(.{
+            .id = "cubyz:flower_meadow",
+            .rotation_kind = .stairs,
+            .block_health = 6.5,
+            .preview_color_rgba = .{ 128, 164, 88, 255 },
+        });
+        // What grows no higher than the knees, and reeds: whoever walks there walks through.
+        self.built_ins.fern = try self.registerBlock(.{
+            .id = "cubyz:fern",
+            .rotation_kind = .decayable,
+            .block_health = 0.6,
+            .transparent = true,
+            .collides = false,
+            .degradable = true,
+            .absorbed_light = 0x080808,
+            .preview_color_rgba = .{ 74, 138, 56, 240 },
+        });
+        self.built_ins.reed = try self.registerBlock(.{
+            .id = "cubyz:reed",
+            .rotation_kind = .decayable,
+            .block_health = 0.8,
+            .transparent = true,
+            .collides = false,
+            .degradable = true,
+            .absorbed_light = 0x080808,
+            .preview_color_rgba = .{ 164, 160, 84, 240 },
         });
 
         try self.registerOre(.{

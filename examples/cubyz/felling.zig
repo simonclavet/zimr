@@ -19,9 +19,9 @@ const entities_fx = @import("entities_fx.zig");
 const flora = @import("flora.zig");
 const items = @import("items.zig");
 const terrain = @import("terrain.zig");
-const trailhead = @import("trailhead.zig");
 const voxel = @import("voxel.zig");
 const world_sim = @import("world_sim.zig");
+const growth_tone = @import("shaders/growth_tone.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -55,8 +55,6 @@ const farthest_lean_rad: f32 = 2.4;
 /// How long a tree lies there whole, and how long its blocks then take to shrink away, in seconds.
 const lies_s: f32 = 0.6;
 const fades_s: f32 = 0.7;
-/// The stump's edge, around which the tree turns, is this far from the middle of the trunk.
-const stump_radius_m: f32 = 0.4;
 
 /// The most logs, and the most branches and twigs together, that one tree breaks up into.
 const most_logs: usize = 6;
@@ -162,7 +160,9 @@ pub const Fall = struct {
     resting_lean_rad: f32,
     /// Its blocks that can be seen. The list of falls frees them.
     cubes: []const Cube,
+    /// What its crown is made of. A dead tree has none: for it this is its wood, which is dry.
     leaves: u16,
+    is_dead: bool = false,
     /// It was felled here: this player's game opens the growth under it and brings its wood into the world.
     is_ours: bool = false,
     lean_rad: f32 = first_lean_rad,
@@ -336,13 +336,18 @@ pub const Falls = struct {
             return false;
         }
 
+        // The tree turns around the edge of its stump. Of a trunk two blocks wide, the cut is the block in the corner.
+        const tree: flora.Plant = world.terrain_generator.treeAt(cut) orelse return false;
+        const is_thick: bool = flora.isThickAt(tree, (_f32(cut[2] - tree.foot[2]) + 0.5) * voxel.block_m);
+        const half_width_m: f32 = if (is_thick) voxel.block_m else 0.5 * voxel.block_m;
+        const to_middle_m: f32 = half_width_m - 0.5 * voxel.block_m;
         const yaw_rad: f32 = edit.fallYaw();
         const toward: [2]f32 = .{ @sin(yaw_rad), @cos(yaw_rad) };
-        const stump: [3]f64 = voxel.floorOf(cut);
+        const corner: [3]f64 = voxel.floorOf(cut);
         const hinge: [3]f64 = .{
-            stump[0] + _f64(toward[0] * stump_radius_m),
-            stump[1] + _f64(toward[1] * stump_radius_m),
-            stump[2],
+            corner[0] + _f64(to_middle_m + toward[0] * half_width_m),
+            corner[1] + _f64(to_middle_m + toward[1] * half_width_m),
+            corner[2],
         };
         var filled: Filled = .{ .cut = cut };
         for (blocks.items) |block| {
@@ -354,7 +359,7 @@ pub const Falls = struct {
         var highest: i32 = cut[2];
         var highest_wood: i32 = cut[2];
         var lowest_leaves: i32 = cut[2] + _i32(Filled.height);
-        var leaves: u16 = built_ins.oak_leaves;
+        var leaves: u16 = blocks.items[0].typ;
         for (blocks.items) |block| {
             highest = @max(highest, block.at[2]);
             if (built_ins.isTrunk(block.typ)) {
@@ -369,6 +374,11 @@ pub const Falls = struct {
             const middle: [3]f64 = voxel.middleOf(block.at);
             const visual: entities_fx.BoxVisual =
                 entities_fx.boxVisualForFace(world.block_registry, block.typ, .pos_x);
+            // As green as it stood there, and darker inside the crown.
+            const tone: Vec3 = if (built_ins.isLeaves(block.typ)) growth_tone.toneAt(.{
+                @floatCast(@mod(middle[0], growth_tone.turn_m)),
+                @floatCast(@mod(middle[1], growth_tone.turn_m)),
+            }) else @splat(1.0);
             const shade: f32 = 1.0 - 0.45 * filled.closenessAt(block.at);
             try cubes.append(self.allocator, .{
                 .from_hinge = .{
@@ -376,7 +386,7 @@ pub const Falls = struct {
                     @floatCast(middle[1] - hinge[1]),
                     @floatCast(middle[2] - hinge[2]),
                 },
-                .tint = .{ visual.tint[0] * shade, visual.tint[1] * shade, visual.tint[2] * shade },
+                .tint = .{ tone[0] * shade, tone[1] * shade, tone[2] * shade },
                 .layer = visual.layer,
             });
         }
@@ -394,6 +404,7 @@ pub const Falls = struct {
             .resting_lean_rad = restingLean(world, hinge, toward, trunk_m),
             .cubes = drawn,
             .leaves = leaves,
+            .is_dead = tree.kind == .dead_tree,
         });
         return true;
     }
@@ -473,7 +484,7 @@ pub fn wayDown(world: *const world_sim.ServerWorld, cut: [3]i32, from: [3]f64) f
         for (ways, &free_m) |way, *free| {
             const ahead_m: f32 = east_m * @sin(way) + north_m * @cos(way);
             const aside_m: f32 = @abs(east_m * @cos(way) - north_m * @sin(way));
-            if (ahead_m > 0.0 and aside_m < 0.9) {
+            if (ahead_m > 0.0 and aside_m < 0.6) {
                 free.* = @min(free.*, ahead_m);
             }
         }
@@ -500,6 +511,10 @@ const Woods = struct {
     /// The square meter where the search for the next tree goes on.
     next_cell: i32 = 0,
 
+    /// Where this world's trails start, in meters: in the woods around it grow trees of all kinds, young and old.
+    const middle_m: [2]i32 = .{ -419, -361 };
+    const side_m: i32 = 128;
+
     fn init(self: *Woods) !void {
         self.* = .{
             .blocks = try .initDefault(testing_allocator),
@@ -518,15 +533,16 @@ const Woods = struct {
         self.blocks.deinit();
     }
 
-    /// The next tree around the start, with its land brought in.
-    fn next(self: *Woods) !flora.Plant {
-        const start: [2]i32 = trailhead.findStart(&self.world.terrain_generator);
-        const side: i32 = 64;
-        while (self.next_cell < side * side) {
-            const x_m: i32 = @divFloor(start[0], voxel.blocks_per_m) - side / 2 + @rem(self.next_cell, side);
-            const y_m: i32 = @divFloor(start[1], voxel.blocks_per_m) - side / 2 + @divFloor(self.next_cell, side);
+    /// The next tree there, of `kind` or of any, with its land brought in.
+    fn next(self: *Woods, kind: ?flora.Kind) !flora.Plant {
+        while (self.next_cell < side_m * side_m) {
+            const x_m: i32 = middle_m[0] - side_m / 2 + @rem(self.next_cell, side_m);
+            const y_m: i32 = middle_m[1] - side_m / 2 + @divFloor(self.next_cell, side_m);
             self.next_cell += 1;
             const tree: flora.Plant = self.world.terrain_generator.plantAt(x_m, y_m, false) orelse continue;
+            if (kind != null and kind != tree.kind) {
+                continue;
+            }
             // The next one is to stand somewhere else.
             self.next_cell += 97;
             const foot: [3]i32 = tree.foot;
@@ -614,7 +630,7 @@ const Woods = struct {
     fn cutThrough(self: *Woods, tree: flora.Plant, layer: i32) ![3]i32 {
         var buffer: [9][3]i32 = undefined;
         const wood: []const [3]i32 = self.trunkBlocks(tree, layer, &buffer);
-        try expect(wood.len >= 5);
+        try expect(wood.len == 1 or wood.len == 4);
         for (wood, 1..) |at, taken| {
             const stroke: world_sim.Edit = self.world.strokeAt(at).?;
             try expectEqual(1, try self.world.apply(&self.vfs, stroke));
@@ -630,54 +646,65 @@ test "a tree stands by the last block of its trunk, and all of it comes down wit
     try woods.init();
     defer woods.deinit();
     var most_kept: u32 = 0;
-    var cut_at_foot: u32 = 0;
-    for (0..20) |which| {
-        const tree: flora.Plant = try woods.next();
-        // Every other one right at the ground, where nothing is left of the trunk.
-        const layer: i32 = tree.foot[2] + (if (which % 2 == 0) 0 else _i32(which % 5));
-        if (woods.isHeldBeside(tree, layer)) {
+    var tried: i32 = 0;
+    var thick_count: u32 = 0;
+    for (std.enums.values(flora.Kind)) |kind| {
+        if (!kind.isTree()) {
             continue;
         }
-        cut_at_foot += @intFromBool(layer == tree.foot[2]);
-        const cut: [3]i32 = try woods.cutThrough(tree, layer);
-        try expectEqual([3]i32{ tree.foot[0], tree.foot[1], layer }, cut);
-
-        // All that this tree has over the cut goes, but for the leaves that a tree beside it has as well. The stump
-        // stays, and so does every other block.
-        const fell: world_sim.Edit = .fell(cut, woods.blocks.built_ins.oak_log, 1.0);
-        const box: voxel.BlockBox = woods.world.reachOf(fell);
-        const before: []const u16 = try woods.typesIn(box);
-        defer testing_allocator.free(before);
-        const gone: u32 = try woods.world.apply(&woods.vfs, fell);
-        const after: []const u16 = try woods.typesIn(box);
-        defer testing_allocator.free(after);
-        const built_ins: *const voxel.BuiltInBlocks = &woods.blocks.built_ins;
-        var gone_wood: u32 = 0;
-        var gone_leaves: u32 = 0;
-        var kept_leaves: u32 = 0;
-        for (before, after, 0..) |was, is, place| {
-            const at: [3]i32 = woods.placeIn(box, place);
-            const part: flora.Part = if (at[2] >= layer) terrain.partAt(tree, at) else .nothing;
-            if (part == .nothing or was == 0) {
-                try expectEqual(was, is);
-            } else if (part == .wood) {
-                try expectEqual(0, is);
-                gone_wood += 1;
-            } else if (is == 0) {
-                try expect(built_ins.isLeaves(was));
-                gone_leaves += 1;
-            } else {
-                try expectEqual(was, is);
-                kept_leaves += @intFromBool(built_ins.isLeaves(is));
+        woods.next_cell = 0;
+        var felled: u32 = 0;
+        while (felled < 4) : (tried += 1) {
+            const tree: flora.Plant = try woods.next(kind);
+            // Every other one right at the ground, where nothing is left of the trunk.
+            const layer: i32 = tree.foot[2] + (if (@mod(tried, 2) == 0) 0 else @mod(tried, 5));
+            if (woods.isHeldBeside(tree, layer)) {
+                continue;
             }
+            felled += 1;
+            thick_count += @intFromBool(tree.is_thick);
+            const cut: [3]i32 = try woods.cutThrough(tree, layer);
+            try expectEqual([3]i32{ tree.foot[0], tree.foot[1], layer }, cut);
+
+            // All that this tree has over the cut goes, but for the leaves that a tree beside it has as well. The stump
+            // stays, and so does every other block.
+            const fell: world_sim.Edit = .fell(cut, woods.blocks.built_ins.oak_log, 1.0);
+            const box: voxel.BlockBox = woods.world.reachOf(fell);
+            const before: []const u16 = try woods.typesIn(box);
+            defer testing_allocator.free(before);
+            const gone: u32 = try woods.world.apply(&woods.vfs, fell);
+            const after: []const u16 = try woods.typesIn(box);
+            defer testing_allocator.free(after);
+            const built_ins: *const voxel.BuiltInBlocks = &woods.blocks.built_ins;
+            var gone_wood: u32 = 0;
+            var gone_leaves: u32 = 0;
+            var kept_leaves: u32 = 0;
+            for (before, after, 0..) |was, is, place| {
+                const at: [3]i32 = woods.placeIn(box, place);
+                const part: flora.Part = if (at[2] >= layer) terrain.partAt(tree, at) else .nothing;
+                if (part == .nothing or was == 0) {
+                    try expectEqual(was, is);
+                } else if (part == .wood) {
+                    try expectEqual(0, is);
+                    gone_wood += 1;
+                } else if (is == 0) {
+                    try expect(built_ins.isLeaves(was));
+                    gone_leaves += 1;
+                } else {
+                    try expectEqual(was, is);
+                    kept_leaves += @intFromBool(built_ins.isLeaves(is));
+                }
+            }
+            try expectEqual(gone, gone_wood + gone_leaves);
+            try expect(gone_wood >= 12);
+            try expect(if (kind == .dead_tree) gone_leaves == 0 else gone_leaves >= 250);
+            most_kept = @max(most_kept, kept_leaves);
+            // A stump is no tree: another stroke lets nothing fall.
+            try expectEqual(0, try woods.world.apply(&woods.vfs, fell));
         }
-        try expectEqual(gone, gone_wood + gone_leaves);
-        try expect(gone_wood >= 25 and gone_leaves >= 150);
-        most_kept = @max(most_kept, kept_leaves);
-        // A stump is no tree: another stroke lets nothing fall.
-        try expectEqual(0, try woods.world.apply(&woods.vfs, fell));
     }
-    try expect(cut_at_foot >= 3);
+    // Thin trunks and thick ones, of the seven kinds.
+    try expect(thick_count >= 8 and thick_count <= 20);
     // Among so many, some crowns meet.
     try expect(most_kept > 20);
 }
@@ -687,21 +714,27 @@ test "a trunk cut slantwise falls as well, and what somebody built of wood stays
     try woods.init();
     defer woods.deinit();
     const wood: u16 = woods.blocks.built_ins.oak_log;
-    const tree: flora.Plant = try woods.next();
-    // West of the axis one layer higher than under and east of it: no layer is empty.
+    var tree: flora.Plant = try woods.next(null);
+    while (!flora.isThickAt(tree, 2.0) or woods.isHeldBeside(tree, tree.foot[2] + 3)) {
+        tree = try woods.next(null);
+    }
+    // The western half of the trunk goes one layer higher than the eastern one: no layer is empty.
     const layer: i32 = tree.foot[2] + 3;
     var last: ?[3]i32 = null;
+    var struck_count: u32 = 0;
     for ([_]i32{ layer, layer + 1 }) |up| {
         var buffer: [9][3]i32 = undefined;
         for (woods.trunkBlocks(tree, up, &buffer)) |at| {
-            const is_west: bool = at[0] < tree.foot[0];
-            if (is_west == (up == layer + 1)) {
+            const is_western: bool = at[0] == tree.foot[0];
+            if (is_western == (up == layer + 1)) {
                 try expectEqual(null, if (last) |struck| woods.world.looseTreeAt(struck) else null);
                 _ = try woods.world.apply(&woods.vfs, woods.world.strokeAt(at).?);
                 last = at;
+                struck_count += 1;
             }
         }
     }
+    try expectEqual(4, struck_count);
     try expect(woods.world.looseTreeAt(last.?) != null);
 
     // Four blocks of wood in the air over the start, as somebody left them who took the lower ones away.
@@ -720,12 +753,43 @@ test "a tree falls alike on a server that has none of its land loaded yet" {
     var far: Woods = undefined;
     try far.init();
     defer far.deinit();
-    const tree: flora.Plant = try near.next();
+    const tree: flora.Plant = try near.next(.oak);
     const cut: [3]i32 = .{ tree.foot[0], tree.foot[1], tree.foot[2] + 3 };
     const fell: world_sim.Edit = .fell(cut, near.blocks.built_ins.oak_log, 0.0);
     const gone: u32 = try near.world.apply(&near.vfs, fell);
     try expect(gone > 150);
     try expectEqual(gone, try far.world.apply(&far.vfs, fell));
+}
+
+test "a tree turns around the edge of its own stump, and a dead one is dry" {
+    var woods: Woods = undefined;
+    try woods.init();
+    defer woods.deinit();
+    var falls: Falls = .init(testing_allocator);
+    defer falls.deinit();
+    var is_met: [2]bool = .{ false, false };
+    while (!is_met[0] or !is_met[1]) {
+        const tree: flora.Plant = try woods.next(null);
+        const cut: [3]i32 = .{ tree.foot[0], tree.foot[1], tree.foot[2] + 1 };
+        var buffer: [9][3]i32 = undefined;
+        const wood: []const [3]i32 = woods.trunkBlocks(tree, cut[2], &buffer);
+        is_met[@intFromBool(wood.len == 4)] = true;
+        // It falls to the north: over the middle of the trunk's northern side.
+        try expect(try falls.begin(&woods.world, .fell(cut, woods.typeAt(cut), 0.0)));
+        const hinge: [3]f64 = falls.list.items[falls.list.items.len - 1].hinge;
+        const far_corner: [3]f64 = voxel.floorOf(wood[wood.len - 1]);
+        try expectApproxEqAbs(0.5 * (voxel.floorOf(cut)[0] + far_corner[0]), hinge[0], 0.01);
+        try expectApproxEqAbs(far_corner[1] + 0.5 * voxel.block_m, hinge[1], 0.01);
+        try expectApproxEqAbs(voxel.heightOf(cut[2]), hinge[2], 0.01);
+    }
+    woods.next_cell = 0;
+    const dead: flora.Plant = try woods.next(.dead_tree);
+    try expect(try falls.begin(&woods.world, .fell(dead.foot, woods.typeAt(dead.foot), 0.0)));
+    const fall: *const Fall = &falls.list.items[falls.list.items.len - 1];
+    try expect(fall.is_dead and !falls.list.items[0].is_dead);
+    try expectEqual(woods.blocks.built_ins.dead_log, fall.leaves);
+    var pieces: [most_pieces]Piece = undefined;
+    try expect(fall.breakUp(&pieces).len >= 3);
 }
 
 /// A floor of stone high up in the air, along +y from (0, 0), whose top is at 300 m.
@@ -826,7 +890,7 @@ test "a tree falls away from whoever felled it, where the other trunks leave roo
     var free: u32 = 0;
     const tries: usize = 24;
     for (0..tries) |which| {
-        const tree: flora.Plant = try woods.next();
+        const tree: flora.Plant = try woods.next(null);
         const layer: i32 = tree.foot[2] + 3;
         const stump: [3]f64 = voxel.floorOf(.{ tree.foot[0], tree.foot[1], layer });
         const from_rad: f32 = _f32(which) * 2.0 * pi / _f32(tries);
@@ -861,7 +925,7 @@ test "a tree that falls is drawn from its own blocks, first where they stood, th
     var woods: Woods = undefined;
     try woods.init();
     defer woods.deinit();
-    const tree: flora.Plant = try woods.next();
+    const tree: flora.Plant = try woods.next(.oak);
     const cut: [3]i32 = .{ tree.foot[0], tree.foot[1], tree.foot[2] + 3 };
     const fell: world_sim.Edit = .fell(cut, woods.blocks.built_ins.oak_log, 0.7);
     var falls: Falls = .init(testing_allocator);

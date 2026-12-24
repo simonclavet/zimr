@@ -202,6 +202,8 @@ pub const BuiltInItems = struct {
     stick: ItemId = 0,
     spruce_log: ItemId = 0,
     birch_log: ItemId = 0,
+    pine_log: ItemId = 0,
+    dead_log: ItemId = 0,
     scree_gravel: ItemId = 0,
     river_pebbles: ItemId = 0,
     wild_berries: ItemId = 0,
@@ -437,6 +439,18 @@ pub const ItemRegistry = struct {
             .display_name = "Birch Log",
             .placed_block_type = blocks.built_ins.birch_log,
             .material = .{ .mass_damage = 1.9, .hardness_damage = 1.5, .durability = 60, .swing_speed = 1.25 },
+        });
+        self.built_ins.pine_log = try self.registerItem(.{
+            .id = "cubyz:pine_log",
+            .display_name = "Pine Log",
+            .placed_block_type = blocks.built_ins.pine_log,
+            .material = .{ .mass_damage = 1.8, .hardness_damage = 1.4, .durability = 56, .swing_speed = 1.25 },
+        });
+        self.built_ins.dead_log = try self.registerItem(.{
+            .id = "cubyz:dead_log",
+            .display_name = "Dead Log",
+            .placed_block_type = blocks.built_ins.dead_log,
+            .material = .{ .mass_damage = 1.4, .hardness_damage = 1.2, .durability = 32, .swing_speed = 1.4 },
         });
         self.built_ins.scree_gravel = try self.registerItem(.{
             .id = "cubyz:scree_gravel",
@@ -798,6 +812,10 @@ pub const RecipeBook = struct {
             &.{.{ .item_id = built_in_items.birch_log, .count = 1 }},
             .fromBaseItem(built_in_items.oak_planks, 4),
         );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.pine_log, .count = 1 }},
+            .fromBaseItem(built_in_items.oak_planks, 4),
+        );
         // Backcountry firecraft & wayfinding recipes.
         try self.addRecipe(
             &.{.{ .item_id = built_in_items.birch_log, .count = 1 }},
@@ -809,6 +827,14 @@ pub const RecipeBook = struct {
         );
         try self.addRecipe(
             &.{.{ .item_id = built_in_items.oak_log, .count = 1 }},
+            .fromBaseItem(built_in_items.firewood_branch, 3),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.pine_log, .count = 1 }},
+            .fromBaseItem(built_in_items.firewood_branch, 3),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.dead_log, .count = 1 }},
             .fromBaseItem(built_in_items.firewood_branch, 3),
         );
         try self.addRecipe(

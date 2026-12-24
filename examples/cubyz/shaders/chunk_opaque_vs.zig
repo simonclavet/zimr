@@ -19,8 +19,8 @@ const closed_seams = @import("closed_seams.zig");
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
 
-/// How much deeper than its place the skirt of a coarse face is drawn: 32 steps of a 24-bit depth buffer.
-const skirt_depth: f32 = 32.0 / 16_777_216.0;
+/// How much deeper than its place the skirt of a coarse face is drawn: 16 steps of a 24-bit depth buffer.
+const skirt_depth: f32 = 16.0 / 16_777_216.0;
 /// `turned_picture_flag` of `meshing.zig`.
 const turned_picture_flag: u32 = 4;
 

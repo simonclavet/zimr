@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const zm = @import("zm");
+const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _i32 = zm._i32;
@@ -24,8 +25,21 @@ const ceili = zm.ceili;
 const clamp01 = zm.clamp01;
 const floori = zm.floori;
 const _usize = zm._usize;
+const smoothStep = zm.smoothStep;
 const splat3 = zm.splat3;
 const flora = @import("flora.zig");
+const landmarks = @import("landmarks.zig");
+const noise = @import("noise.zig");
+const ChunkNoiseLattice3D = noise.ChunkNoiseLattice3D;
+const ColumnMap = noise.ColumnMap;
+const SpatialRng = noise.SpatialRng;
+const fillColumnMap = noise.fillColumnMap;
+const lerpF32 = noise.lerpF32;
+const map_side = noise.map_side;
+const metersAt = noise.metersAt;
+const sampleFbm2D = noise.sampleFbm2D;
+const sampleRidged2D = noise.sampleRidged2D;
+const sampleSmoothNoise2D = noise.sampleSmoothNoise2D;
 const voxel = @import("voxel.zig");
 
 const Allocator = std.mem.Allocator;
@@ -42,465 +56,6 @@ fn inBlocks(comptime count: comptime_int) comptime_int {
 /// The same for a number that is not known before the program runs.
 fn inBlocksAt(count: i32) i32 {
     return count * voxel.blocks_per_m;
-}
-
-/// Where the least corner of a block lies along one axis, in meters. All noise is measured in meters.
-fn metersAt(block: i32) f32 {
-    return _f32(block) * voxel.block_m;
-}
-
-/// Deterministic 48-bit LCG seeded from world coordinates via SplitMix64 avalanche mixing.
-/// Used by `hashGrid2D`/`hashGrid3D` for value-noise lattice corners and by `TerrainGenerator.plantAt`
-/// to decide where plants grow and what form each has. Zero global state.
-pub const SpatialRng = struct {
-    state: u64,
-
-    const multiplier: u64 = 0x5DEECE66D;
-    const addend: u64 = 0xB;
-    const state_mask: u64 = (@as(u64, 1) << 48) - 1;
-
-    /// Seed an independent RNG stream from `(world_seed, world_x, world_y)`.
-    /// Called for 2D noise lattice corners and per-column tree placement rolls.
-    pub fn fromSeed2D(world_seed: u64, world_x: i32, world_y: i32) SpatialRng {
-        const unsigned_x: u64 = @as(u32, @bitCast(world_x));
-        const unsigned_y: u64 = @as(u32, @bitCast(world_y));
-        var hash_state: u64 = world_seed ^
-            (unsigned_x *% 0x9E3779B97F4A7C15) ^
-            (unsigned_y *% 0xBF58476D1CE4E5B9);
-        hash_state = (hash_state ^ (hash_state >> 30)) *% 0xBF58476D1CE4E5B9;
-        hash_state = (hash_state ^ (hash_state >> 27)) *% 0x94D049BB133111EB;
-        hash_state = hash_state ^ (hash_state >> 31);
-        return .{ .state = (hash_state ^ multiplier) & state_mask };
-    }
-
-    /// Seed an independent RNG stream from 3D grid coordinates `(world_seed, x, y, z)`.
-    /// Called by `hashGrid3D` for 3D cave and ore vein value-noise corners.
-    pub fn fromSeed3D(
-        world_seed: u64,
-        world_x: i32,
-        world_y: i32,
-        world_z: i32,
-    ) SpatialRng {
-        const unsigned_x: u64 = @as(u32, @bitCast(world_x));
-        const unsigned_y: u64 = @as(u32, @bitCast(world_y));
-        const unsigned_z: u64 = @as(u32, @bitCast(world_z));
-        var hash_state: u64 = world_seed ^
-            (unsigned_x *% 0x9E3779B97F4A7C15) ^
-            (unsigned_y *% 0xBF58476D1CE4E5B9) ^
-            (unsigned_z *% 0x94D049BB133111EB);
-        hash_state = (hash_state ^ (hash_state >> 30)) *% 0xBF58476D1CE4E5B9;
-        hash_state = (hash_state ^ (hash_state >> 27)) *% 0x94D049BB133111EB;
-        hash_state = hash_state ^ (hash_state >> 31);
-        return .{ .state = (hash_state ^ multiplier) & state_mask };
-    }
-
-    /// Advance the 48-bit LCG one step and return its top `bit_count` bits (higher bits have better period).
-    pub fn nextBits(self: *SpatialRng, bit_count: u6) u32 {
-        self.state = (self.state *% multiplier +% addend) & state_mask;
-        const shift: u6 = 48 - bit_count;
-        return @intCast(self.state >> shift);
-    }
-
-    /// Uniform float in `[0.0, 1.0)`.
-    pub fn nextFloat01(self: *SpatialRng) f32 {
-        const random_bits_24: u32 = self.nextBits(24);
-        return _f32(random_bits_24) * (1.0 / 16777216.0);
-    }
-
-    /// Uniform float in `[-1.0, 1.0)`.
-    pub fn nextFloatSigned(self: *SpatialRng) f32 {
-        return self.nextFloat01() * 2.0 - 1.0;
-    }
-
-    /// Uniform integer in `[0, upper_bound)`, used for randomizing tree trunk height.
-    pub fn nextIntBounded(self: *SpatialRng, upper_bound: u32) u32 {
-        if (upper_bound <= 1) {
-            return 0;
-        }
-        return self.nextBits(31) % upper_bound;
-    }
-};
-
-/// Perlin's C2-continuous quintic ease curve (`6t^5 - 15t^4 + 10t^3`) so noise derivatives vanish
-/// smoothly at lattice edges and hills never show grid-aligned creases.
-fn fadeQuintic(fraction: f32) f32 {
-    return fraction * fraction * fraction * (fraction * (fraction * 6.0 - 15.0) + 10.0);
-}
-
-/// Plain linear interpolation used across 2D and 3D lattice blending.
-fn lerpF32(start_value: f32, end_value: f32, weight: f32) f32 {
-    return start_value + (end_value - start_value) * weight;
-}
-
-/// Evaluate one 2D value-noise lattice corner in `[0.0, 1.0)`.
-fn hashGrid2D(seed: u64, grid_x: i32, grid_y: i32) f32 {
-    var rng: SpatialRng = .fromSeed2D(seed, grid_x, grid_y);
-    return rng.nextFloat01();
-}
-
-/// Evaluate one 3D value-noise lattice corner in `[0.0, 1.0)`.
-fn hashGrid3D(seed: u64, grid_x: i32, grid_y: i32, grid_z: i32) f32 {
-    var rng: SpatialRng = .fromSeed3D(seed, grid_x, grid_y, grid_z);
-    return rng.nextFloat01();
-}
-
-/// Stack-resident 2D value-noise corner cache covering one chunk's XY footprint.
-/// Because climate and hill wavelengths (16..960 m) are much wider than a chunk of 11 m, a whole chunk usually spans
-/// only 2x2 to 4x4 unique lattice corners. Hashing them once upfront skips ~90,000 redundant hashes per chunk while
-/// staying bit-for-bit identical to `sampleSmoothNoise2D`.
-/// Returns `null` from `init` on very coarse LODs where the chunk spans more than `max_dim` cells,
-/// letting callers fall back seamlessly to direct point evaluation.
-const ChunkNoiseLattice2D = struct {
-    const max_dim: usize = 16;
-    origin_x: i32,
-    origin_y: i32,
-    wavelength: f32,
-    corners: [max_dim][max_dim]f32,
-
-    /// Pre-hash all 2D lattice corners needed for `[min_world_x..max_world_x] x [min_world_y..max_world_y]`.
-    fn init(
-        seed: u64,
-        min_world_x: f32,
-        max_world_x: f32,
-        min_world_y: f32,
-        max_world_y: f32,
-        wavelength: f32,
-    ) ?ChunkNoiseLattice2D {
-        const origin_x: i32 = @floor(min_world_x / wavelength);
-        const origin_y: i32 = @floor(min_world_y / wavelength);
-        const max_cell_x: i32 = @floor(max_world_x / wavelength);
-        const max_cell_y: i32 = @floor(max_world_y / wavelength);
-        const end_x: i32 = max_cell_x + 1;
-        const end_y: i32 = max_cell_y + 1;
-        const span_x: usize = @intCast(end_x - origin_x + 1);
-        const span_y: usize = @intCast(end_y - origin_y + 1);
-        if (span_x > max_dim or span_y > max_dim) {
-            return null;
-        }
-        var lattice: ChunkNoiseLattice2D = .{
-            .origin_x = origin_x,
-            .origin_y = origin_y,
-            .wavelength = wavelength,
-            .corners = undefined,
-        };
-        var lattice_x: usize = 0;
-        while (lattice_x < span_x) : (lattice_x += 1) {
-            var lattice_y: usize = 0;
-            while (lattice_y < span_y) : (lattice_y += 1) {
-                lattice.corners[lattice_x][lattice_y] = hashGrid2D(
-                    seed,
-                    origin_x + _i32(lattice_x),
-                    origin_y + _i32(lattice_y),
-                );
-            }
-        }
-        return lattice;
-    }
-
-    /// Bilinear quintic lookup from the pre-hashed 2D corners. Called inside `fillColumnMap` for each of a chunk's
-    /// columns.
-    fn sample(self: *const ChunkNoiseLattice2D, world_x_f32: f32, world_y_f32: f32) f32 {
-        const scaled_x: f32 = world_x_f32 / self.wavelength;
-        const scaled_y: f32 = world_y_f32 / self.wavelength;
-        const cell_x: i32 = @floor(scaled_x);
-        const cell_y: i32 = @floor(scaled_y);
-        const fade_x: f32 = fadeQuintic(scaled_x - _f32(cell_x));
-        const fade_y: f32 = fadeQuintic(scaled_y - _f32(cell_y));
-
-        const local_x: usize = @intCast(cell_x - self.origin_x);
-        const local_y: usize = @intCast(cell_y - self.origin_y);
-        const corner_00: f32 = self.corners[local_x][local_y];
-        const corner_10: f32 = self.corners[local_x + 1][local_y];
-        const corner_01: f32 = self.corners[local_x][local_y + 1];
-        const corner_11: f32 = self.corners[local_x + 1][local_y + 1];
-
-        const interp_y0: f32 = lerpF32(corner_00, corner_10, fade_x);
-        const interp_y1: f32 = lerpF32(corner_01, corner_11, fade_x);
-        return lerpF32(interp_y0, interp_y1, fade_y);
-    }
-};
-
-/// Smooth 3D value noise over a box of voxels, for the caves and the ore veins (`InsideNoise`), with its lattice
-/// corners hashed once. Two small tricks make it fast:
-///   1. `max_corner_value`: trilinear interpolation is a convex combination, so if the maximum
-///      corner in the box is below an ore's threshold (e.g. `0.90` for gold), that ore cannot
-///      appear anywhere in the box and we skip sampling it altogether.
-///   2. `ColumnZSlice`: `sliceForColumn` does the XY bilinear blend once per `(x, y)` column, so
-///      each voxel along Z only needs a single 1D lerp instead of 7.
-const ChunkNoiseLattice3D = struct {
-    const max_dim: usize = 8;
-    origin_x: i32,
-    origin_y: i32,
-    origin_z: i32,
-    span_z: usize,
-    z_scale: f32,
-    wavelength: f32,
-    inv_wavelength: f32,
-    max_corner_value: f32,
-    corners: [max_dim][max_dim][max_dim]f32,
-
-    /// Pre-blended bilinear XY values at each Z lattice plane for a single `(world_x, world_y)` column.
-    const ColumnZSlice = struct {
-        origin_z: i32,
-        z_scale_over_wavelength: f32,
-        z_plane_values: [max_dim]f32,
-
-        /// Final 1D quintic Z blend for one voxel inside the column. Called in the innermost Z loop.
-        fn sampleZ(self: *const ColumnZSlice, world_z_f32: f32) f32 {
-            const scaled_z: f32 = world_z_f32 * self.z_scale_over_wavelength;
-            const cell_z: i32 = @floor(scaled_z);
-            const fade_z: f32 = fadeQuintic(scaled_z - _f32(cell_z));
-            const local_z: usize = @intCast(cell_z - self.origin_z);
-            return lerpF32(self.z_plane_values[local_z], self.z_plane_values[local_z + 1], fade_z);
-        }
-    };
-
-    /// Pre-hash the lattice corners around a box in meters, which has to fit into `max_dim` of them along each axis.
-    fn init(
-        seed: u64,
-        low_m: [3]f32,
-        high_m: [3]f32,
-        z_scale: f32,
-        wavelength: f32,
-    ) ChunkNoiseLattice3D {
-        // The very products of `sliceForColumn` and `sampleZ`, so that no rounding puts a voxel beyond the last corner.
-        const inv_wavelength: f32 = 1.0 / wavelength;
-        const z_scale_over_wavelength: f32 = z_scale * inv_wavelength;
-        const origin_x: i32 = @floor(low_m[0] * inv_wavelength);
-        const origin_y: i32 = @floor(low_m[1] * inv_wavelength);
-        const origin_z: i32 = @floor(low_m[2] * z_scale_over_wavelength);
-        const max_cell_x: i32 = @floor(high_m[0] * inv_wavelength);
-        const max_cell_y: i32 = @floor(high_m[1] * inv_wavelength);
-        const max_cell_z: i32 = @floor(high_m[2] * z_scale_over_wavelength);
-        const span_x: usize = @intCast(max_cell_x - origin_x + 2);
-        const span_y: usize = @intCast(max_cell_y - origin_y + 2);
-        const span_z: usize = @intCast(max_cell_z - origin_z + 2);
-        zm.assert(span_x <= max_dim and span_y <= max_dim and span_z <= max_dim, @src());
-        var lattice: ChunkNoiseLattice3D = .{
-            .origin_x = origin_x,
-            .origin_y = origin_y,
-            .origin_z = origin_z,
-            .span_z = span_z,
-            .z_scale = z_scale,
-            .wavelength = wavelength,
-            .inv_wavelength = inv_wavelength,
-            .max_corner_value = 0.0,
-            .corners = undefined,
-        };
-        var lattice_x: usize = 0;
-        while (lattice_x < span_x) : (lattice_x += 1) {
-            var lattice_y: usize = 0;
-            while (lattice_y < span_y) : (lattice_y += 1) {
-                var lattice_z: usize = 0;
-                while (lattice_z < span_z) : (lattice_z += 1) {
-                    const value: f32 = hashGrid3D(
-                        seed,
-                        origin_x + _i32(lattice_x),
-                        origin_y + _i32(lattice_y),
-                        origin_z + _i32(lattice_z),
-                    );
-                    lattice.corners[lattice_x][lattice_y][lattice_z] = value;
-                    lattice.max_corner_value = @max(lattice.max_corner_value, value);
-                }
-            }
-        }
-        return lattice;
-    }
-
-    /// Collapse the X and Y interpolation for one vertical column so the Z loop only does 1 lerp/voxel.
-    fn sliceForColumn(
-        self: *const ChunkNoiseLattice3D,
-        world_x_f32: f32,
-        world_y_f32: f32,
-    ) ColumnZSlice {
-        const scaled_x: f32 = world_x_f32 * self.inv_wavelength;
-        const scaled_y: f32 = world_y_f32 * self.inv_wavelength;
-        const cell_x: i32 = @floor(scaled_x);
-        const cell_y: i32 = @floor(scaled_y);
-        const fade_x: f32 = fadeQuintic(scaled_x - _f32(cell_x));
-        const fade_y: f32 = fadeQuintic(scaled_y - _f32(cell_y));
-        const local_x: usize = @intCast(cell_x - self.origin_x);
-        const local_y: usize = @intCast(cell_y - self.origin_y);
-
-        var slice: ColumnZSlice = .{
-            .origin_z = self.origin_z,
-            .z_scale_over_wavelength = self.z_scale * self.inv_wavelength,
-            .z_plane_values = undefined,
-        };
-        var lattice_z: usize = 0;
-        while (lattice_z < self.span_z) : (lattice_z += 1) {
-            const corner_00: f32 = self.corners[local_x][local_y][lattice_z];
-            const corner_10: f32 = self.corners[local_x + 1][local_y][lattice_z];
-            const corner_01: f32 = self.corners[local_x][local_y + 1][lattice_z];
-            const corner_11: f32 = self.corners[local_x + 1][local_y + 1][lattice_z];
-            const interp_x_0: f32 = lerpF32(corner_00, corner_10, fade_x);
-            const interp_x_1: f32 = lerpF32(corner_01, corner_11, fade_x);
-            slice.z_plane_values[lattice_z] = lerpF32(interp_x_0, interp_x_1, fade_y);
-        }
-        return slice;
-    }
-};
-
-/// Single-point smooth 2D value noise in `[0.0, 1.0]` with quintic interpolation.
-/// Called by `sampleFbm2D`/`sampleRidged2D` for single-column probes (spawn search, HUD biome name)
-/// and as the fallback when a very coarse LOD chunk exceeds `ChunkNoiseLattice2D.max_dim`.
-pub fn sampleSmoothNoise2D(
-    seed: u64,
-    world_x_f32: f32,
-    world_y_f32: f32,
-    wavelength: f32,
-) f32 {
-    const scaled_x: f32 = world_x_f32 / wavelength;
-    const scaled_y: f32 = world_y_f32 / wavelength;
-    const cell_x: i32 = @floor(scaled_x);
-    const cell_y: i32 = @floor(scaled_y);
-    const fade_x: f32 = fadeQuintic(scaled_x - _f32(cell_x));
-    const fade_y: f32 = fadeQuintic(scaled_y - _f32(cell_y));
-
-    const corner_00: f32 = hashGrid2D(seed, cell_x, cell_y);
-    const corner_10: f32 = hashGrid2D(seed, cell_x + 1, cell_y);
-    const corner_01: f32 = hashGrid2D(seed, cell_x, cell_y + 1);
-    const corner_11: f32 = hashGrid2D(seed, cell_x + 1, cell_y + 1);
-
-    const interp_y0: f32 = lerpF32(corner_00, corner_10, fade_x);
-    const interp_y1: f32 = lerpF32(corner_01, corner_11, fade_x);
-    return lerpF32(interp_y0, interp_y1, fade_y);
-}
-
-/// How many columns of voxels the maps of a chunk hold along each side: its own 32 and two more at both ends, so that
-/// the slopes are known just beyond its walls too.
-const map_side: usize = voxel.chunk_size + 4;
-/// One value for each of these columns: the chunk's own column (x, y) at [x + 2][y + 2].
-const ColumnMap = [map_side][map_side]f32;
-
-const WaveShape = enum {
-    /// Hills and hollows, as `sampleFbm2D` gives them.
-    round,
-    /// Sharp ridges, as `sampleRidged2D` gives them.
-    ridged,
-};
-
-/// What tells the octaves of one noise apart.
-const round_octave_multiplier: u64 = 0x517CC1B727220A95;
-const ridged_octave_multiplier: u64 = 0x94D049BB133111EB;
-
-/// Fills `out_values` with the noise at the least corner of every column in and around the chunk at `chunk_pos`: bit
-/// for bit what `sampleFbm2D` or `sampleRidged2D` give there, with the lattice corners hashed once for all of them.
-/// Called up to eight times by `ColumnPlan.init`.
-fn fillColumnMap(
-    comptime shape: WaveShape,
-    comptime octave_count: u8,
-    seed: u64,
-    base_wavelength: f32,
-    chunk_pos: voxel.ChunkPosition,
-    out_values: *ColumnMap,
-) void {
-    const step: i32 = chunk_pos.voxel_size;
-    const first_x: i32 = chunk_pos.world_x - 2 * step;
-    const first_y: i32 = chunk_pos.world_y - 2 * step;
-    const last_x: i32 = first_x + (_i32(map_side) - 1) * step;
-    const last_y: i32 = first_y + (_i32(map_side) - 1) * step;
-    const octave_multiplier: u64 = if (shape == .round) round_octave_multiplier else ridged_octave_multiplier;
-
-    var lattices: [octave_count]?ChunkNoiseLattice2D = undefined;
-    var wavelengths: [octave_count]f32 = undefined;
-    var octave_seeds: [octave_count]u64 = undefined;
-    var wavelength: f32 = base_wavelength;
-    var weight_sum: f32 = 0.0;
-    var amplitude: f32 = 1.0;
-    for (0..octave_count) |octave| {
-        octave_seeds[octave] = seed ^ (@as(u64, octave) *% octave_multiplier);
-        wavelengths[octave] = wavelength;
-        lattices[octave] = ChunkNoiseLattice2D.init(
-            octave_seeds[octave],
-            metersAt(first_x),
-            metersAt(last_x),
-            metersAt(first_y),
-            metersAt(last_y),
-            wavelength,
-        );
-        weight_sum += amplitude;
-        amplitude *= 0.5;
-        wavelength *= 0.5;
-    }
-
-    for (out_values, 0..) |*row, map_x| {
-        const x_m: f32 = metersAt(first_x + _i32(map_x) * step);
-        for (row, 0..) |*out_value, map_y| {
-            const y_m: f32 = metersAt(first_y + _i32(map_y) * step);
-            var total: f32 = 0.0;
-            var weight: f32 = 1.0;
-            for (0..octave_count) |octave| {
-                const wave: f32 = if (lattices[octave]) |*lattice|
-                    lattice.sample(x_m, y_m)
-                else
-                    sampleSmoothNoise2D(octave_seeds[octave], x_m, y_m, wavelengths[octave]);
-                if (shape == .round) {
-                    total += wave * weight;
-                } else {
-                    const ridge: f32 = 1.0 - @abs(wave * 2.0 - 1.0);
-                    total += (ridge * ridge) * weight;
-                }
-                weight *= 0.5;
-            }
-            out_value.* = total / weight_sum;
-        }
-    }
-}
-
-/// Single-point multi-octave fractal Brownian motion in `[0.0, 1.0]`.
-/// Called by `sampleClimate` and `sampleColumn` for point queries (HUD biome display, spawn finder).
-pub fn sampleFbm2D(
-    seed: u64,
-    world_x_f32: f32,
-    world_y_f32: f32,
-    base_wavelength: f32,
-    octave_count: u8,
-) f32 {
-    var total: f32 = 0.0;
-    var weight_sum: f32 = 0.0;
-    var amplitude: f32 = 1.0;
-    var wavelength: f32 = base_wavelength;
-
-    var octave: u8 = 0;
-    while (octave < octave_count) : (octave += 1) {
-        const octave_seed: u64 = seed ^ (@as(u64, octave) *% round_octave_multiplier);
-        total += sampleSmoothNoise2D(octave_seed, world_x_f32, world_y_f32, wavelength) * amplitude;
-        weight_sum += amplitude;
-        amplitude *= 0.5;
-        wavelength *= 0.5;
-    }
-    if (weight_sum <= 0.0) {
-        return 0.5;
-    }
-    return total / weight_sum;
-}
-
-/// Single-point ridged multifractal noise in `[0.0, 1.0]` for sharp alpine ridgelines.
-/// Called by `sampleClimate` to drive mountain amplitude and alpine peak classification.
-pub fn sampleRidged2D(
-    seed: u64,
-    world_x_f32: f32,
-    world_y_f32: f32,
-    base_wavelength: f32,
-    octave_count: u8,
-) f32 {
-    var total: f32 = 0.0;
-    var weight_sum: f32 = 0.0;
-    var amplitude: f32 = 1.0;
-    var wavelength: f32 = base_wavelength;
-
-    var octave: u8 = 0;
-    while (octave < octave_count) : (octave += 1) {
-        const octave_seed: u64 = seed ^ (@as(u64, octave) *% ridged_octave_multiplier);
-        const raw_sample: f32 = sampleSmoothNoise2D(octave_seed, world_x_f32, world_y_f32, wavelength);
-        const ridge: f32 = 1.0 - @abs(raw_sample * 2.0 - 1.0);
-        total += (ridge * ridge) * amplitude;
-        weight_sum += amplitude;
-        amplitude *= 0.5;
-        wavelength *= 0.5;
-    }
-    return if (weight_sum > 0.0) total / weight_sum else 0.0;
 }
 
 /// Five continuous climate axes evaluated per `(x, y)` column to pick a biome smoothly.
@@ -523,18 +78,64 @@ pub const BiomeKind = enum(u8) {
     alpine_peaks = 6,
 };
 
-/// Surface shaping and block-cover rules for one `BiomeKind`: heights in meters, the subsoil in blocks.
+/// What covers the land of one `BiomeKind`.
 pub const BiomeParameters = struct {
     kind: BiomeKind,
-    base_height: f32,
-    hill_amplitude: f32,
-    mountain_amplitude: f32,
-    roughness_amplitude: f32,
     top_block_type: u16,
     subsoil_block_type: u16,
+    /// In blocks.
     subsoil_depth: i32,
     /// How likely a tree is to sprout in a square meter outside of thick woods (`TerrainGenerator.woodsAt`).
     tree_chance: f32,
+};
+
+/// How a country rises and falls: its height without any noise, and how far each noise moves it, in meters.
+const LandShape = struct {
+    base_m: f32,
+    hills_m: f32,
+    mountains_m: f32,
+    bumps_m: f32,
+
+    /// This shape where `share` is 0, the other one where it is 1.
+    fn toward(self: LandShape, other: LandShape, share: f32) LandShape {
+        return .{
+            .base_m = lerpF32(self.base_m, other.base_m, share),
+            .hills_m = lerpF32(self.hills_m, other.hills_m, share),
+            .mountains_m = lerpF32(self.mountains_m, other.mountains_m, share),
+            .bumps_m = lerpF32(self.bumps_m, other.bumps_m, share),
+        };
+    }
+};
+const ocean_shape: LandShape = .{ .base_m = -9.0, .hills_m = 8.0, .mountains_m = 4.0, .bumps_m = 2.0 };
+const beach_shape: LandShape = .{ .base_m = 0.9, .hills_m = 3.0, .mountains_m = 2.0, .bumps_m = 1.5 };
+const plains_shape: LandShape = .{ .base_m = 4.5, .hills_m = 10.0, .mountains_m = 12.0, .bumps_m = 2.5 };
+const forest_shape: LandShape = .{ .base_m = 7.2, .hills_m = 16.0, .mountains_m = 22.0, .bumps_m = 3.5 };
+const desert_shape: LandShape = .{ .base_m = 5.4, .hills_m = 14.0, .mountains_m = 12.0, .bumps_m = 2.5 };
+const tundra_shape: LandShape = .{ .base_m = 6.3, .hills_m = 12.0, .mountains_m = 18.0, .bumps_m = 3.0 };
+const alpine_shape: LandShape = .{ .base_m = 21.6, .hills_m = 22.0, .mountains_m = 76.0, .bumps_m = 6.0 };
+
+/// How the land is shaped where the climate is `climate`. One country passes into the next over a few dozen meters, so
+/// no wall stands along their border.
+fn shapeOf(climate: ClimateSample) LandShape {
+    const is_wooded: f32 = smoothStep(0.42, 0.58, climate.vegetation);
+    const is_dry: f32 = smoothStep(0.61, 0.69, climate.temperature) * (1.0 - smoothStep(0.41, 0.49, climate.humidity));
+    const is_cold: f32 = 1.0 - smoothStep(0.29, 0.37, climate.temperature);
+    const inland: LandShape = plains_shape
+        .toward(forest_shape, is_wooded)
+        .toward(desert_shape, is_dry)
+        .toward(tundra_shape, is_cold)
+        .toward(alpine_shape, smoothStep(0.48, 0.86, climate.mountainness));
+    const land: LandShape = beach_shape.toward(inland, smoothStep(0.40, 0.48, climate.continentality));
+    return ocean_shape.toward(land, smoothStep(0.33, 0.39, climate.continentality));
+}
+
+/// The noises at one column of blocks, each from 0 to 1. A level that is too coarse for one of them leaves it out.
+const ColumnNoise = struct {
+    hill: f32,
+    rough: f32 = 0.5,
+    stream: f32 = 0.0,
+    outline: f32 = 0.5,
+    ridge: f32 = 0.36,
 };
 
 /// Result of evaluating a single `(world_x, world_y)` column of blocks via `TerrainGenerator.sampleColumn`.
@@ -545,12 +146,85 @@ pub const ColumnSample = struct {
     surface_height: i32,
     water_level_z: i32 = 0,
     is_stream: bool = false,
+    /// What a lake or a mountain near by makes of the column (`landmarks.zig`).
+    imprint: landmarks.Imprint = .{},
+
+    /// Whether water stands over the ground.
+    pub fn isWet(self: *const ColumnSample) bool {
+        return self.is_stream or self.surface_height <= self.water_level_z;
+    }
 };
 
-/// Whether the trees of a place are spruces: in cold lands and on high ground.
-fn isSpruceLand(biome: BiomeKind, temperature: f32, surface_z: i32) bool {
-    return biome == .snow_tundra or biome == .alpine_peaks or surface_z >= inBlocks(26) or temperature < 0.46;
+/// Whether the trees of a place keep their needles: in cold lands and on high ground.
+fn isNeedleLand(biome: BiomeKind, temperature: f32, surface_m: f32) bool {
+    return biome == .snow_tundra or biome == .alpine_peaks or surface_m >= 26.0 or temperature < 0.46;
 }
+
+/// How large the trees of one kind grow.
+const TreeSizes = struct {
+    /// The trunks of the lowest and of the highest of them, in meters.
+    lowest_m: f32,
+    highest_m: f32,
+    /// How far up they have no branches: so many meters, and this share of the trunk. One walks under all of them.
+    bare_m: f32,
+    bare_share: f32,
+    /// Trunks longer than this are two blocks wide.
+    thick_from_m: f32,
+
+    fn of(kind: flora.Kind) TreeSizes {
+        return switch (kind) {
+            .spruce => .{
+                .lowest_m = 7.5,
+                .highest_m = 14.0,
+                .bare_m = 1.7,
+                .bare_share = 0.11,
+                .thick_from_m = 11.2,
+            },
+            .pine => .{
+                .lowest_m = 9.0,
+                .highest_m = 14.4,
+                .bare_m = 0.0,
+                .bare_share = 0.58,
+                .thick_from_m = 11.0,
+            },
+            .birch => .{
+                .lowest_m = 7.0,
+                .highest_m = 10.6,
+                .bare_m = 0.0,
+                .bare_share = 0.38,
+                .thick_from_m = 10.0,
+            },
+            .oak => .{
+                .lowest_m = 6.5,
+                .highest_m = 10.5,
+                .bare_m = 1.5,
+                .bare_share = 0.18,
+                .thick_from_m = 8.2,
+            },
+            .maple => .{
+                .lowest_m = 6.0,
+                .highest_m = 9.0,
+                .bare_m = 1.5,
+                .bare_share = 0.17,
+                .thick_from_m = 8.0,
+            },
+            .willow => .{
+                .lowest_m = 4.0,
+                .highest_m = 5.2,
+                .bare_m = 0.9,
+                .bare_share = 0.20,
+                .thick_from_m = 0.0,
+            },
+            .dead_tree, .bush, .thicket, .young_spruce, .fallen_log, .boulder => .{
+                .lowest_m = 4.0,
+                .highest_m = 9.0,
+                .bare_m = 0.0,
+                .bare_share = 0.0,
+                .thick_from_m = 7.0,
+            },
+        };
+    }
+};
 
 /// What there is in a voxel of untouched land: a place in `TerrainGenerator.palette`.
 pub const TerrainSlot = enum(u8) {
@@ -578,23 +252,55 @@ pub const TerrainSlot = enum(u8) {
     oak_log_along_y = 21,
     spruce_log_along_x = 22,
     spruce_log_along_y = 23,
+    pine_log = 24,
+    pine_leaves = 25,
+    maple_leaves = 26,
+    dead_log = 27,
+    mossy_stone = 28,
+    flower_meadow = 29,
+    fern = 30,
+    reed = 31,
+    birch_log_along_x = 32,
+    birch_log_along_y = 33,
+    pine_log_along_x = 34,
+    pine_log_along_y = 35,
+
+    /// Whether every plant may take its place.
+    fn isFree(slot: TerrainSlot) bool {
+        return slot == .air or slot == .fern or slot == .reed;
+    }
+
+    /// Whether only wood may take its place.
+    fn isLeaves(slot: TerrainSlot) bool {
+        return switch (slot) {
+            .oak_leaves, .spruce_leaves, .birch_leaves, .pine_leaves, .maple_leaves, .berry_bush => true,
+            else => false,
+        };
+    }
 };
 
-pub const terrain_palette_len: usize = 24;
+pub const terrain_palette_len: usize = 36;
 
 /// The coarsest voxels that trees are built from, in blocks: 2.7 m. Farther away the ground of the woods is dark.
 const coarsest_trees: u31 = 8;
 /// The coarsest voxels that bushes and fallen logs are built from.
 const coarsest_undergrowth: u31 = 2;
-/// How likely a tree is to sprout in a square meter of the thickest woods. About half of them give way to one that
-/// stands closer than two meters: one tree to ten square meters is left, and the crowns touch.
-const thickest_trees: f32 = 0.2;
-/// How likely a thicket or a young spruce is in a square meter of the woods where they grow thickest. There nobody gets
-/// through without cutting a way.
+/// How likely a tree is to sprout in a square meter of the thickest woods while they are young. A third of them give
+/// way to one that stands closer than two meters: one tree to thirteen square meters is left, and the crowns touch. In
+/// old woods the trees are taller, and half as many.
+const thickest_trees: f32 = 0.13;
+/// How likely a thicket or a young spruce is in a square meter of the woods: in the middle of a clump, where nobody
+/// gets through without cutting a way, and between the clumps, where one walks.
 const thickest_undergrowth: f32 = 0.30;
+const scattered_undergrowth: f32 = 0.010;
 /// How likely a fallen log is in a square meter of forest, and a bush with berries there and in the meadows.
 const log_chance: f32 = 0.0030;
-const bush_chance: f32 = 0.0107;
+const bush_chance: f32 = 0.0070;
+/// How likely a boulder is where they lie thickest.
+const boulder_chance: f32 = 0.0140;
+/// How likely ferns are to cover a third of a meter of ground where they grow in the woods, and flowers in a meadow.
+const fern_chance: f32 = 0.42;
+const flower_chance: f32 = 0.25;
 /// Tells the numbers that place plants from those of every noise.
 const plant_seed: u64 = 0x733E_733E;
 
@@ -695,31 +401,54 @@ pub fn topOfTrunk(tree: flora.Plant) [3]i32 {
     return .{ tree.foot[0], tree.foot[1], tree.foot[2] + count - 1 };
 }
 
-/// Writes the parts of `plant` that lie in `box` to its voxels `out_slots`. Wood takes the place of leaves, and neither
-/// takes the place of anything else: where two plants meet, every box comes to the same blocks.
+/// What the wood of a plant is made of.
+fn woodOf(plant: flora.Plant) TerrainSlot {
+    const along_x: bool = plant.lies_along_x;
+    return switch (plant.kind) {
+        .spruce => .spruce_log,
+        .pine => .pine_log,
+        .birch => .birch_log,
+        .dead_tree => .dead_log,
+        .oak, .maple, .willow, .bush, .thicket, .young_spruce => .oak_log,
+        .boulder => if (plant.is_mossy) .mossy_stone else .stone,
+        .fallen_log => switch (plant.among) {
+            .spruce => if (along_x) .spruce_log_along_x else .spruce_log_along_y,
+            .pine => if (along_x) .pine_log_along_x else .pine_log_along_y,
+            .birch => if (along_x) .birch_log_along_x else .birch_log_along_y,
+            else => if (along_x) .oak_log_along_x else .oak_log_along_y,
+        },
+    };
+}
+
+/// What the leaves of a plant are.
+fn leavesOf(plant: flora.Plant) TerrainSlot {
+    return switch (plant.kind) {
+        .spruce, .young_spruce => .spruce_leaves,
+        .pine => .pine_leaves,
+        // A willow's leaves are as light as those of a birch.
+        .birch, .willow => .birch_leaves,
+        .maple => .maple_leaves,
+        .bush => .berry_bush,
+        .thicket => switch (plant.among) {
+            .birch, .willow => .birch_leaves,
+            .maple => .maple_leaves,
+            else => .oak_leaves,
+        },
+        .oak, .dead_tree, .fallen_log, .boulder => .oak_leaves,
+    };
+}
+
+/// Writes the parts of `plant` that lie in `box` to its voxels `out_slots`. Wood takes the place of leaves, both take
+/// that of ferns and reeds, and neither that of anything else: where two plants meet, every box comes to the same
+/// blocks.
 fn stampPlant(
     plant: flora.Plant,
     voxel_size: u31,
     box: VoxelRange,
     out_slots: []TerrainSlot,
 ) void {
-    const is_cold: bool = plant.foot[2] > inBlocks(24);
-    const wood: TerrainSlot = switch (plant.kind) {
-        .spruce => .spruce_log,
-        .birch => .birch_log,
-        .oak, .bush, .thicket, .young_spruce => .oak_log,
-        .fallen_log => if (is_cold)
-            (if (plant.lies_along_x) .spruce_log_along_x else .spruce_log_along_y)
-        else
-            (if (plant.lies_along_x) .oak_log_along_x else .oak_log_along_y),
-    };
-    const leaves: TerrainSlot = switch (plant.kind) {
-        .spruce, .young_spruce => .spruce_leaves,
-        .birch => .birch_leaves,
-        .oak, .fallen_log => .oak_leaves,
-        .thicket => if (plant.is_among_birches) .birch_leaves else .oak_leaves,
-        .bush => .berry_bush,
-    };
+    const wood: TerrainSlot = woodOf(plant);
+    const leaves: TerrainSlot = leavesOf(plant);
     const voxel_m: f32 = metersAt(voxel_size);
     const range: VoxelRange = voxelsAround(plant, voxel_size).within(box);
     const size_y: usize = @intCast(box.past[1] - box.first[1]);
@@ -735,18 +464,15 @@ fn stampPlant(
             var z: i32 = range.first[2];
             while (z < range.past[2]) : (z += 1) {
                 const slot: *TerrainSlot = &out_slots[column_start + _usize(z - box.first[2])];
-                const is_leaves: bool = switch (slot.*) {
-                    .oak_leaves, .spruce_leaves, .birch_leaves, .berry_bush => true,
-                    else => false,
-                };
-                if (slot.* != .air and !is_leaves) {
+                const is_free: bool = slot.isFree();
+                if (!is_free and !slot.isLeaves()) {
                     continue;
                 }
                 const middle: Vec3 = .{ x_m, y_m, middleFromFoot(plant.foot[2], z, voxel_size, true) };
                 switch (flora.partAt(plant, middle, voxel_m)) {
                     .nothing => {},
                     .wood => slot.* = wood,
-                    .leaves => if (!is_leaves) {
+                    .leaves => if (is_free) {
                         slot.* = leaves;
                     },
                 }
@@ -776,19 +502,19 @@ const InsideNoise = struct {
             low_m[axis] = metersAt(box.first[axis] * step);
             high_m[axis] = metersAt((box.past[axis] - 1) * step);
         }
-        var noise: InsideNoise = .{
+        var inside: InsideNoise = .{
             .sea_level_z = sea_level_z,
             .bedrock_z = bedrock_z,
             .caves = undefined,
             .ore_veins = undefined,
         };
-        for (cave_seeds, &noise.caves) |seed, *lattice| {
+        for (cave_seeds, &inside.caves) |seed, *lattice| {
             lattice.* = ChunkNoiseLattice3D.init(world_seed ^ seed, low_m, high_m, cave_z_scale, cave_wavelength_m);
         }
-        for (ores, &noise.ore_veins) |ore, *lattice| {
+        for (ores, &inside.ore_veins) |ore, *lattice| {
             lattice.* = ChunkNoiseLattice3D.init(world_seed ^ ore.seed, low_m, high_m, 1.0, ore.wavelength_m);
         }
-        return noise;
+        return inside;
     }
 
     /// Carves the caves out of one column of voxels and lays the ores into its stone. `column_slots` holds it from
@@ -841,13 +567,13 @@ const GroundColumn = struct {
     surface_z: i32,
     /// The highest block of the water over it, where that is above the ground.
     water_z: i32,
-    /// The highest block of the crowns over it, at the levels that are too coarse for single trees. The ground's own
-    /// height where no woods stand.
-    crowns_z: i32,
+    /// What stands on it, and the highest block of that: ferns and reeds at the finest levels, and the roof of the
+    /// woods at those that are too coarse for single trees. The ground's own height where nothing does.
+    cover_z: i32,
+    cover: TerrainSlot,
     subsoil_depth: i32,
     top: TerrainSlot,
     subsoil: TerrainSlot,
-    crowns: TerrainSlot,
     /// Shelter from the rain in a steep slope: a slot three meters high under a roof of two.
     has_overhang: bool,
 };
@@ -865,6 +591,24 @@ pub const TerrainGenerator = struct {
     max_terrain_height_z: i32 = inBlocks(192),
     min_terrain_height_z: i32 = -inBlocks(64),
     blocks: voxel.BuiltInBlocks,
+
+    /// Finds the landmark near a column, and remembers it for the columns that follow.
+    const LandmarkFinder = struct {
+        generator: *const TerrainGenerator,
+        cell: ?[2]i32 = null,
+        landmark: ?landmarks.Landmark = null,
+
+        /// The only landmark that may reach `place`, in meters.
+        fn near(self: *LandmarkFinder, place: Vec2) ?*const landmarks.Landmark {
+            const cell: [2]i32 = landmarks.cellOf(place);
+            const is_same: bool = if (self.cell) |old| old[0] == cell[0] and old[1] == cell[1] else false;
+            if (!is_same) {
+                self.cell = cell;
+                self.landmark = self.generator.landmarkIn(cell[0], cell[1]);
+            }
+            return if (self.landmark) |*landmark| landmark else null;
+        }
+    };
 
     /// Bind a generator to `world_seed` and snapshot the built-in block IDs from `registry`.
     pub fn init(world_seed: u64, registry: *const voxel.BlockRegistry) TerrainGenerator {
@@ -892,17 +636,13 @@ pub const TerrainGenerator = struct {
         };
     }
 
-    /// Map a `ClimateSample` onto one of the 7 biomes and its terrain-shaping amplitudes.
+    /// Map a `ClimateSample` onto one of the 7 biomes and what covers it.
     /// Called both per-column in `sampleColumn` and for every column of a `ColumnPlan`.
     pub fn classifyBiome(self: *const TerrainGenerator, climate: ClimateSample) BiomeParameters {
         const is_ocean: bool = climate.continentality < 0.36;
         if (is_ocean) {
             return .{
                 .kind = .ocean,
-                .base_height = -20.0,
-                .hill_amplitude = 8.0,
-                .mountain_amplitude = 4.0,
-                .roughness_amplitude = 2.0,
                 .top_block_type = self.blocks.sand,
                 .subsoil_block_type = self.blocks.sand,
                 .subsoil_depth = inBlocks(3),
@@ -913,10 +653,6 @@ pub const TerrainGenerator = struct {
         if (is_beach) {
             return .{
                 .kind = .beach,
-                .base_height = 2.0,
-                .hill_amplitude = 3.0,
-                .mountain_amplitude = 2.0,
-                .roughness_amplitude = 1.5,
                 .top_block_type = self.blocks.sand,
                 .subsoil_block_type = self.blocks.sand,
                 .subsoil_depth = inBlocks(4),
@@ -927,10 +663,6 @@ pub const TerrainGenerator = struct {
         if (is_alpine) {
             return .{
                 .kind = .alpine_peaks,
-                .base_height = 48.0,
-                .hill_amplitude = 22.0,
-                .mountain_amplitude = 76.0,
-                .roughness_amplitude = 6.0,
                 .top_block_type = self.blocks.snow,
                 .subsoil_block_type = self.blocks.stone,
                 .subsoil_depth = inBlocks(2),
@@ -941,10 +673,6 @@ pub const TerrainGenerator = struct {
         if (is_cold) {
             return .{
                 .kind = .snow_tundra,
-                .base_height = 14.0,
-                .hill_amplitude = 12.0,
-                .mountain_amplitude = 18.0,
-                .roughness_amplitude = 3.0,
                 .top_block_type = self.blocks.snow,
                 .subsoil_block_type = self.blocks.dirt,
                 .subsoil_depth = inBlocks(3),
@@ -955,10 +683,6 @@ pub const TerrainGenerator = struct {
         if (is_desert) {
             return .{
                 .kind = .desert,
-                .base_height = 12.0,
-                .hill_amplitude = 14.0,
-                .mountain_amplitude = 12.0,
-                .roughness_amplitude = 2.5,
                 .top_block_type = self.blocks.sand,
                 .subsoil_block_type = self.blocks.sand,
                 .subsoil_depth = inBlocks(5),
@@ -969,10 +693,6 @@ pub const TerrainGenerator = struct {
         if (is_forest) {
             return .{
                 .kind = .forest,
-                .base_height = 16.0,
-                .hill_amplitude = 16.0,
-                .mountain_amplitude = 22.0,
-                .roughness_amplitude = 3.5,
                 .top_block_type = self.blocks.grass,
                 .subsoil_block_type = self.blocks.dirt,
                 .subsoil_depth = inBlocks(4),
@@ -981,10 +701,6 @@ pub const TerrainGenerator = struct {
         }
         return .{
             .kind = .plains,
-            .base_height = 10.0,
-            .hill_amplitude = 10.0,
-            .mountain_amplitude = 12.0,
-            .roughness_amplitude = 2.5,
             .top_block_type = self.blocks.grass,
             .subsoil_block_type = self.blocks.dirt,
             .subsoil_depth = inBlocks(4),
@@ -992,64 +708,112 @@ pub const TerrainGenerator = struct {
         };
     }
 
-    /// Shared column-shaping math called by both `sampleColumn` and `ColumnPlan` so
-    /// single-point queries (spawn search, HUD) and full chunk builds agree bit-for-bit on surface
-    /// heights and meandering mountain streams.
-    const ColumnHeightResult = struct {
-        surface_height: i32,
-        water_level_z: i32,
-        is_stream: bool,
-    };
+    /// The climate in the valley of a landmark: green and wooded wherever it lies, with no other mountains in it, and
+    /// as cold or warm as the country around. `valley` is `landmarks.Imprint`'s.
+    fn climateInValley(climate: ClimateSample, valley: f32) ClimateSample {
+        var changed: ClimateSample = climate;
+        changed.continentality = lerpF32(climate.continentality, @max(climate.continentality, 0.56), valley);
+        changed.humidity = lerpF32(climate.humidity, @max(climate.humidity, 0.60), valley);
+        changed.vegetation = lerpF32(climate.vegetation, @max(climate.vegetation, 0.60), valley);
+        changed.mountainness = lerpF32(climate.mountainness, @min(climate.mountainness, 0.45), valley);
+        return changed;
+    }
 
-    fn computeColumnHeight(
-        self: *const TerrainGenerator,
-        climate: ClimateSample,
-        biome: BiomeParameters,
-        hill_noise: f32,
-        rough_noise: f32,
-        stream_noise: f32,
-        include_rough: bool,
-        include_streams: bool,
-    ) ColumnHeightResult {
-        const hill_wave: f32 = hill_noise * 2.0 - 1.0;
-        const rough_wave: f32 = if (include_rough) rough_noise * 2.0 - 1.0 else 0.0;
-
+    /// How high the land lies where its hills are neither high nor low, in meters.
+    fn meanHeight(climate: ClimateSample, shape: LandShape) f32 {
         // Smooth continental rise so coastlines transition naturally across sea level.
-        const continent_lift: f32 = (climate.continentality - 0.38) * 65.0;
-        const mountain_lift: f32 = (climate.mountainness * climate.mountainness) * biome.mountain_amplitude;
-        const raw_height_m: f32 = biome.base_height * 0.45 +
-            continent_lift +
-            hill_wave * biome.hill_amplitude +
-            mountain_lift +
-            rough_wave * biome.roughness_amplitude;
-        const base_surface: i32 = @floor(raw_height_m * voxel.blocks_per_m);
+        const continent_lift_m: f32 = (climate.continentality - 0.38) * 65.0;
+        return shape.base_m + continent_lift_m + climate.mountainness * climate.mountainness * shape.mountains_m;
+    }
+
+    /// The landmark of a cell of the world (`landmarks.zig`), or null where there is none. Its water lies as high as
+    /// the land around it on average.
+    pub fn landmarkIn(
+        self: *const TerrainGenerator,
+        cell_x: i32,
+        cell_y: i32,
+    ) ?landmarks.Landmark {
+        var landmark: landmarks.Landmark = landmarks.inCell(self.world_seed, cell_x, cell_y) orelse return null;
+        const lake_x: i32 = @floor(landmark.lake[0] * voxel.blocks_per_m);
+        const lake_y: i32 = @floor(landmark.lake[1] * voxel.blocks_per_m);
+        const climate: ClimateSample = climateInValley(self.sampleClimate(lake_x, lake_y), 1.0);
+        landmark.water_z = landmarks.waterLevelIn(meanHeight(climate, shapeOf(climate)));
+        return landmark;
+    }
+
+    /// Works out one column of blocks from its climate and its noises. `sampleColumn` and `ColumnPlan` both ask here,
+    /// so a single question (where to start, what grows here) and a whole chunk agree on every block.
+    fn columnFrom(
+        self: *const TerrainGenerator,
+        natural_climate: ClimateSample,
+        noises: ColumnNoise,
+        landmark: ?*const landmarks.Landmark,
+        world_x: i32,
+        world_y: i32,
+        include_streams: bool,
+    ) ColumnSample {
+        const place: Vec2 = .{ metersAt(world_x), metersAt(world_y) };
+        const waves: landmarks.Waves = .{
+            .hill = noises.hill * 2.0 - 1.0,
+            .rough = noises.rough * 2.0 - 1.0,
+            .outline = noises.outline * 2.0 - 1.0,
+            .ridge = noises.ridge,
+        };
+        const imprint: landmarks.Imprint = if (landmark) |found| found.imprintAt(place, waves) else .{};
+        const climate: ClimateSample = if (imprint.valley > 0.0)
+            climateInValley(natural_climate, imprint.valley)
+        else
+            natural_climate;
+        const shape: LandShape = shapeOf(climate);
+        const natural_m: f32 = meanHeight(climate, shape) + waves.hill * shape.hills_m + waves.rough * shape.bumps_m;
+        const ground_m: f32 = if (landmark) |found|
+            found.groundAt(place, imprint, waves, natural_m)
+        else
+            natural_m;
+        const ground_z: i32 = @floor(ground_m * voxel.blocks_per_m);
+
+        // The border between two countries is no line: here and there a few blocks of one lie in the other.
+        var rng: SpatialRng = .fromSeed2D(self.world_seed ^ 0x9A17_0B0E, world_x, world_y);
+        var at_border: ClimateSample = climate;
+        at_border.temperature += 0.012 * rng.nextFloatSigned();
+        at_border.continentality += 0.006 * rng.nextFloatSigned();
+        var column: ColumnSample = .{
+            .climate = climate,
+            .biome = self.classifyBiome(at_border),
+            .surface_height = ground_z,
+            .water_level_z = self.sea_level_z,
+            .imprint = imprint,
+        };
+        if (imprint.from_shore_m <= 0.0) {
+            if (landmark) |found| {
+                column.water_level_z = found.water_z;
+            }
+            return column;
+        }
 
         // Carve meandering mountain streams across inland valleys and mid-mountain benches: a rim of pebbles one block
         // below the banks, and water between, up to a meter deep in the middle. The water steps down with the ground,
-        // in terraces and natural cascades.
+        // in terraces and natural cascades. None runs up the mountain of a landmark or through its clearing.
+        const is_kept_dry: bool = imprint.way_up > 0.04 or imprint.openness > 0.0;
         if (include_streams and
+            !is_kept_dry and
             climate.continentality >= 0.42 and
-            base_surface >= self.sea_level_z + inBlocks(2) and
-            base_surface <= inBlocks(66))
+            ground_z >= self.sea_level_z + inBlocks(2) and
+            ground_z <= inBlocks(66))
         {
             const half_width: f32 = 0.048;
-            const stream_ridge: f32 = @abs(stream_noise * 2.0 - 1.0);
+            const stream_ridge: f32 = @abs(noises.stream * 2.0 - 1.0);
             if (stream_ridge < half_width) {
                 const toward_middle: f32 = 1.0 - stream_ridge / half_width;
                 const water_depth: i32 = @floor(@min(toward_middle * 4.0, 3.0));
-                return .{
-                    .surface_height = base_surface - 1 - water_depth,
-                    .water_level_z = base_surface - 1,
-                    .is_stream = true,
-                };
+                // Where a stream meets a lake, the two are level.
+                const lake_z: i32 = if (imprint.from_shore_m < 10.0) landmark.?.water_z else ground_z - 1;
+                column.water_level_z = @max(ground_z - 1, lake_z);
+                column.surface_height = column.water_level_z - water_depth;
+                column.is_stream = true;
             }
         }
-
-        return .{
-            .surface_height = base_surface,
-            .water_level_z = self.sea_level_z,
-            .is_stream = false,
-        };
+        return column;
     }
 
     /// Evaluate climate, biome, and exact surface Z for one `(world_x, world_y)` column of blocks without
@@ -1061,31 +825,33 @@ pub const TerrainGenerator = struct {
         world_x: i32,
         world_y: i32,
     ) ColumnSample {
-        const climate: ClimateSample = self.sampleClimate(world_x, world_y);
-        const biome: BiomeParameters = self.classifyBiome(climate);
-
         const x_m: f32 = metersAt(world_x);
         const y_m: f32 = metersAt(world_y);
-        const hill_noise: f32 = sampleFbm2D(self.world_seed ^ 0x6060_6060, x_m, y_m, 128.0, 3);
-        const rough_noise: f32 = sampleFbm2D(self.world_seed ^ 0x7070_7070, x_m, y_m, 32.0, 2);
-        const stream_noise: f32 = sampleFbm2D(self.world_seed ^ 0x8822_4466, x_m, y_m, 220.0, 3);
-        const height_info: ColumnHeightResult = self.computeColumnHeight(
-            climate,
-            biome,
-            hill_noise,
-            rough_noise,
-            stream_noise,
-            true,
-            true,
-        );
-
-        return .{
-            .climate = climate,
-            .biome = biome,
-            .surface_height = height_info.surface_height,
-            .water_level_z = height_info.water_level_z,
-            .is_stream = height_info.is_stream,
+        const seed: u64 = self.world_seed;
+        var finder: LandmarkFinder = .{ .generator = self };
+        const landmark: ?*const landmarks.Landmark = finder.near(.{ x_m, y_m });
+        var noises: ColumnNoise = .{
+            .hill = sampleFbm2D(seed ^ 0x6060_6060, x_m, y_m, 128.0, 3),
+            .rough = sampleFbm2D(seed ^ 0x7070_7070, x_m, y_m, 32.0, 2),
+            .stream = sampleFbm2D(seed ^ 0x8822_4466, x_m, y_m, 220.0, 3),
         };
+        if (landmark != null) {
+            noises.outline = sampleFbm2D(
+                seed ^ landmarks.outline_seed,
+                x_m,
+                y_m,
+                landmarks.outline_wavelength_m,
+                landmarks.outline_octaves,
+            );
+            noises.ridge = sampleRidged2D(
+                seed ^ landmarks.ridge_seed,
+                x_m,
+                y_m,
+                landmarks.ridge_wavelength_m,
+                landmarks.ridge_octaves,
+            );
+        }
+        return self.columnFrom(self.sampleClimate(world_x, world_y), noises, landmark, world_x, world_y, true);
     }
 
     /// Map a biome's surface or subsoil block type into our compact `TerrainSlot` index.
@@ -1132,69 +898,213 @@ pub const TerrainGenerator = struct {
             .{ .typ = self.blocks.oak_log, .data = @backingInt(voxel.Neighbor.pos_y) },
             .{ .typ = self.blocks.spruce_log, .data = @backingInt(voxel.Neighbor.pos_x) },
             .{ .typ = self.blocks.spruce_log, .data = @backingInt(voxel.Neighbor.pos_y) },
+            voxel.Block.fromType(self.blocks.pine_log),
+            voxel.Block.fromType(self.blocks.pine_leaves),
+            voxel.Block.fromType(self.blocks.maple_leaves),
+            voxel.Block.fromType(self.blocks.dead_log),
+            voxel.Block.fromType(self.blocks.mossy_stone),
+            voxel.Block.fromType(self.blocks.flower_meadow),
+            voxel.Block.fromType(self.blocks.fern),
+            voxel.Block.fromType(self.blocks.reed),
+            .{ .typ = self.blocks.birch_log, .data = @backingInt(voxel.Neighbor.pos_x) },
+            .{ .typ = self.blocks.birch_log, .data = @backingInt(voxel.Neighbor.pos_y) },
+            .{ .typ = self.blocks.pine_log, .data = @backingInt(voxel.Neighbor.pos_x) },
+            .{ .typ = self.blocks.pine_log, .data = @backingInt(voxel.Neighbor.pos_y) },
         };
+    }
+
+    /// Above this height the snow stays all year, in meters: the colder the country, the lower.
+    fn snowLine(climate: ClimateSample) f32 {
+        return 66.0 + 110.0 * (climate.temperature - 0.33);
+    }
+
+    /// No tree stands above this height, in meters.
+    fn treeLine(climate: ClimateSample) f32 {
+        return @min(snowLine(climate) - 14.0, 74.0);
+    }
+
+    /// From 0 to 1: how well trees grow at the height of a column.
+    fn belowTreeLine(column: *const ColumnSample) f32 {
+        return clamp01((treeLine(column.climate) - metersAt(column.surface_height)) / 16.0);
+    }
+
+    /// What lies on a mountain about the tree line and higher: rock and scree in patches, most of them where the snow
+    /// begins, and null between them.
+    fn bareRock(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        x_m: f32,
+        y_m: f32,
+    ) ?TerrainSlot {
+        const height_m: f32 = metersAt(column.surface_height);
+        const over_m: f32 = height_m - treeLine(column.climate) + 12.0;
+        if (over_m <= 0.0) {
+            return null;
+        }
+        const in_snow: f32 = clamp01((height_m - snowLine(column.climate)) / 18.0);
+        const share: f32 = 0.60 * clamp01(over_m / 24.0) - 0.26 * in_snow;
+        // Turned against the axes, along which the blocks lie and the hills run.
+        const along_m: f32 = 0.8 * x_m + 0.6 * y_m;
+        const across_m: f32 = 0.8 * y_m - 0.6 * x_m;
+        const patch: f32 = sampleFbm2D(self.world_seed ^ 0x20C4_BA2E, along_m, across_m, 21.0, 2);
+        if (patch < share) {
+            return if (patch < share - 0.10) .stone else .scree_gravel;
+        }
+        return null;
     }
 
     /// What lies on top of a column of ground whose height is known, and under that. `slope` is how much the ground
     /// rises or falls over the two voxels around it, along x and y together.
     fn coverGround(
         self: *const TerrainGenerator,
-        height: ColumnHeightResult,
-        climate: ClimateSample,
-        biome: *const BiomeParameters,
+        column: *const ColumnSample,
         slope: i32,
         world_x: i32,
         world_y: i32,
         voxel_size: u31,
     ) GroundColumn {
-        const surface_z: i32 = height.surface_height;
-        const top: TerrainSlot = if (height.is_stream)
+        const surface_z: i32 = column.surface_height;
+        const x_m: f32 = metersAt(world_x);
+        const y_m: f32 = metersAt(world_y);
+        const biome: *const BiomeParameters = &column.biome;
+        const from_shore_m: f32 = column.imprint.from_shore_m;
+        const step: i32 = voxel_size;
+        const is_high: bool = surface_z >= inBlocks(24);
+        const is_wall: bool = is_high and slope >= 5 * step;
+        const is_loose: bool = surface_z >= inBlocks(22) and slope >= 4 * step;
+
+        var rng: SpatialRng = .fromSeed2D(self.world_seed ^ 0x5C0F_FE21, world_x, world_y);
+        const grain: f32 = rng.nextFloatSigned();
+        const has_snow: bool = metersAt(surface_z) > snowLine(column.climate) + 3.0 * grain;
+        // A strip of sand and pebbles runs along the shore of a lake, here wider, there not at all.
+        const patches: f32 = if (from_shore_m < 8.0)
+            sampleSmoothNoise2D(self.world_seed ^ 0x57A2_D001, x_m, y_m, 19.0)
+        else
+            0.0;
+        const is_strand: bool = from_shore_m > 0.0 and from_shore_m < 7.0 * patches - 2.2 + 0.5 * grain;
+
+        const top: TerrainSlot = if (column.is_stream)
             .river_pebbles
+        else if (from_shore_m <= 0.0 and surface_z <= column.water_level_z)
+            (if (patches + 0.1 * grain > 0.5) .river_pebbles else .sand)
         else if (surface_z < self.sea_level_z)
             .sand
-        else if (surface_z >= inBlocks(24) and slope >= 7 * @as(i32, voxel_size))
+        else if (is_wall)
             .stone
-        else if (surface_z >= inBlocks(22) and slope >= 4 * @as(i32, voxel_size))
+        else if (is_loose)
             .scree_gravel
+        else if (is_strand)
+            (if (patches + 0.1 * grain > 0.62) .river_pebbles else .sand)
+        else if (self.bareRock(column, x_m, y_m)) |rock|
+            rock
+        else if (has_snow)
+            .snow
+        else if (voxel_size == 1 and self.isFlowery(column, x_m, y_m, rng.nextFloat01()))
+            .flower_meadow
         else
             self.slotForBlockType(biome.top_block_type);
-        const subsoil: TerrainSlot = if (height.is_stream)
-            .river_pebbles
-        else if (top == .scree_gravel)
-            .scree_gravel
-        else
-            self.slotForBlockType(biome.subsoil_block_type);
+        const subsoil: TerrainSlot = switch (top) {
+            .river_pebbles, .scree_gravel, .stone => top,
+            else => self.slotForBlockType(biome.subsoil_block_type),
+        };
         const has_overhang: bool = voxel_size == 1 and
-            !height.is_stream and
+            !column.is_stream and
+            from_shore_m > 6.0 and
             slope >= 6 and
             surface_z >= inBlocks(10) and
             surface_z <= inBlocks(84) and
-            sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, metersAt(world_x), metersAt(world_y), 44.0) > 0.77;
+            sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, x_m, y_m, 44.0) > 0.77;
 
-        // Too far away for single trees, the woods are one roof of crowns, as high and as uneven as the trees near by.
-        var crowns_z: i32 = surface_z;
-        const is_dry: bool = !height.is_stream and surface_z > height.water_level_z;
-        if (voxel_size > coarsest_trees and is_dry and biome.tree_chance > 0.0) {
-            const x_m: f32 = metersAt(world_x);
-            const y_m: f32 = metersAt(world_y);
-            const woods: f32 = self.woodsOver(biome.kind, climate.vegetation, surface_z, x_m, y_m);
-            var rng: SpatialRng = .fromSeed2D(self.world_seed ^ plant_seed, world_x, world_y);
-            const height_m: f32 = 4.0 + 5.0 * rng.nextFloat01();
-            // A voxel is drawn if its lower side is under this height: half a voxel evens out what that takes away.
-            if (woods * woods > rng.nextFloat01()) {
-                crowns_z += floori(i32, height_m * voxel.blocks_per_m) + voxel_size / 2;
-            }
-        }
-        return .{
+        var ground: GroundColumn = .{
             .surface_z = surface_z,
-            .water_z = height.water_level_z,
-            .crowns_z = crowns_z,
+            .water_z = column.water_level_z,
+            .cover_z = surface_z,
+            .cover = .air,
             .subsoil_depth = biome.subsoil_depth,
             .top = top,
             .subsoil = subsoil,
-            .crowns = if (isSpruceLand(biome.kind, climate.temperature, surface_z)) .spruce_leaves else .oak_leaves,
             .has_overhang = has_overhang,
         };
+        if (voxel_size > coarsest_trees) {
+            self.coverWithCrowns(column, x_m, y_m, voxel_size, &rng, &ground);
+        } else if (voxel_size == 1) {
+            self.coverWithLowGrowth(column, x_m, y_m, &rng, &ground);
+        }
+        return ground;
+    }
+
+    /// Too far away for single trees, the woods are one roof of crowns, as high, as uneven and as mixed as the trees
+    /// near by.
+    fn coverWithCrowns(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        x_m: f32,
+        y_m: f32,
+        voxel_size: u31,
+        rng: *SpatialRng,
+        out_ground: *GroundColumn,
+    ) void {
+        if (column.isWet() or column.biome.tree_chance <= 0.0) {
+            return;
+        }
+        const woods: f32 = self.woodsAt(column, x_m, y_m);
+        if (woods * woods <= rng.nextFloat01()) {
+            return;
+        }
+        const crown: flora.Plant = .{
+            .kind = self.treeKindAt(column, x_m, y_m, 0.05 + 0.9 * rng.nextFloat01()),
+            .foot = .{ 0, 0, 0 },
+            .length_m = 0.0,
+            .form = 0.0,
+        };
+        // A voxel is drawn if its lower side is under this height: half a voxel evens out what that takes away.
+        const height_m: f32 = 7.5 + 3.0 * self.ageAt(x_m, y_m) + 3.0 * rng.nextFloat01();
+        out_ground.cover = leavesOf(crown);
+        out_ground.cover_z += floori(i32, height_m * voxel.blocks_per_m) + voxel_size / 2;
+    }
+
+    /// Ferns grow in patches in the shade of the woods, and reeds along the shores of the lakes.
+    fn coverWithLowGrowth(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        x_m: f32,
+        y_m: f32,
+        rng: *SpatialRng,
+        out_ground: *GroundColumn,
+    ) void {
+        const imprint: landmarks.Imprint = column.imprint;
+        if (imprint.from_shore_m > -1.5 and imprint.from_shore_m < 0.7 and imprint.openness <= 0.0) {
+            const reeds: f32 = sampleSmoothNoise2D(self.world_seed ^ 0x2EED_0001, x_m, y_m, 12.0);
+            if (reeds > 0.5 and rng.nextFloat01() < 0.5) {
+                out_ground.cover = .reed;
+                const foot_z: i32 = @max(column.surface_height, column.water_level_z);
+                out_ground.cover_z = foot_z + 2 + _i32(rng.nextIntBounded(4));
+            }
+            return;
+        }
+        if (out_ground.top != .grass or column.isWet()) {
+            return;
+        }
+        const ferns: f32 = sampleSmoothNoise2D(self.world_seed ^ 0xFE2A_0001, x_m, y_m, 6.5);
+        if (ferns > 0.62 and rng.nextFloat01() < fern_chance * self.woodsAt(column, x_m, y_m)) {
+            out_ground.cover = .fern;
+            out_ground.cover_z = column.surface_height + 1;
+        }
+    }
+
+    /// Whether flowers grow between the grass at a place: here and there in the open. `roll` is a number from 0 to 1.
+    fn isFlowery(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        x_m: f32,
+        y_m: f32,
+        roll: f32,
+    ) bool {
+        if (roll >= flower_chance or column.biome.top_block_type != self.blocks.grass) {
+            return false;
+        }
+        const patch: f32 = sampleFbm2D(self.world_seed ^ 0xF10E_E201, x_m, y_m, 17.0, 2);
+        return roll < flower_chance * clamp01((patch - 0.46) / 0.24) and self.woodsAt(column, x_m, y_m) < 0.35;
     }
 
     /// Packs a chunk's voxels, in the order of `voxel.LocalBlockPos`, into `out_chunk`.
@@ -1241,35 +1151,70 @@ pub const TerrainGenerator = struct {
         x_m: f32,
         y_m: f32,
     ) f32 {
-        return self.woodsOver(column.biome.kind, column.climate.vegetation, column.surface_height, x_m, y_m);
-    }
-
-    fn woodsOver(
-        self: *const TerrainGenerator,
-        biome: BiomeKind,
-        vegetation: f32,
-        surface_z: i32,
-        x_m: f32,
-        y_m: f32,
-    ) f32 {
-        const thickest: f32 = switch (biome) {
+        const thickest: f32 = switch (column.biome.kind) {
             .forest, .plains => 1.0,
             .snow_tundra => 0.75,
-            .alpine_peaks => 0.45,
+            .alpine_peaks => 0.60,
             .ocean, .beach, .desert => return 0.0,
         };
-        const from_edge: f32 = clamp01((vegetation - 0.31) / 0.05);
-        const below_tree_line: f32 = clamp01((62.0 - metersAt(surface_z)) / 16.0);
+        const from_edge: f32 = clamp01((column.climate.vegetation - 0.31) / 0.05);
         const glade: f32 = sampleSmoothNoise2D(self.world_seed ^ 0x61AD_E001, x_m, y_m, 46.0);
-        const outside_glade: f32 = clamp01((0.78 - glade) / 0.08);
-        return thickest * from_edge * below_tree_line * outside_glade;
+        // No glade opens beside a lake: the clearing there is enough.
+        const outside_glade: f32 = @max(clamp01((0.78 - glade) / 0.08), column.imprint.valley);
+        return thickest * from_edge * belowTreeLine(column) * outside_glade * (1.0 - column.imprint.openness);
     }
 
-    /// How likely a thicket or a young spruce is in a square meter around here, were it in the thickest woods: they
-    /// grow in patches, with ways between them.
+    /// How old the woods are around a place, from 0 to 1. Old trees are tall and stand far apart.
+    fn ageAt(self: *const TerrainGenerator, x_m: f32, y_m: f32) f32 {
+        return smoothStep(0.30, 0.70, sampleSmoothNoise2D(self.world_seed ^ 0xA6E0_0F01, x_m, y_m, 84.0));
+    }
+
+    /// Which kind of tree grows at a place. Every kind has groves of its own, and a few trees stray into those of
+    /// another. `stray` is a number from 0 to 1 that each tree has for itself.
+    fn treeKindAt(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        x_m: f32,
+        y_m: f32,
+        stray: f32,
+    ) flora.Kind {
+        if (stray < 0.025) {
+            return .dead_tree;
+        }
+        const off_middle: f32 = stray - 0.5;
+        const grove: f32 = sampleSmoothNoise2D(self.world_seed ^ 0xB12C_4001, x_m, y_m, 64.0) + 0.16 * off_middle;
+        const has_needles: bool = isNeedleLand(
+            column.biome.kind,
+            column.climate.temperature + 0.03 * off_middle,
+            metersAt(column.surface_height) + 7.0 * off_middle,
+        );
+        if (has_needles) {
+            if (stray > 0.965) {
+                return .birch;
+            }
+            return if (grove > 0.62) .pine else .spruce;
+        }
+        if (column.imprint.from_shore_m < 9.0 and stray > 0.35) {
+            return .willow;
+        }
+        if (stray > 0.95) {
+            return .spruce;
+        }
+        if (grove > 0.58) {
+            return .birch;
+        }
+        if (grove < 0.36) {
+            return .pine;
+        }
+        const is_red: bool = sampleSmoothNoise2D(self.world_seed ^ 0x3A91_E001, x_m, y_m, 26.0) > 0.60;
+        return if (is_red) .maple else .oak;
+    }
+
+    /// How likely a thicket or a young spruce is in a square meter around here, were it in the thickest woods. They
+    /// grow in clumps a few meters wide, and one walks around those.
     fn undergrowthChance(self: *const TerrainGenerator, x_m: f32, y_m: f32) f32 {
-        const patch: f32 = sampleSmoothNoise2D(self.world_seed ^ 0x7B1C_4E75, x_m, y_m, 17.0);
-        return thickest_undergrowth * clamp01((patch - 0.34) / 0.22);
+        const clump: f32 = sampleSmoothNoise2D(self.world_seed ^ 0x7B1C_4E75, x_m, y_m, 9.0);
+        return lerpF32(scattered_undergrowth, thickest_undergrowth, clamp01((clump - 0.66) / 0.10));
     }
 
     /// Whether the ground around this column rises or falls by four meters or more over two, along x and y together.
@@ -1279,6 +1224,33 @@ pub const TerrainGenerator = struct {
         const along_y: i32 = self.sampleColumn(world_x, world_y + inBlocks(1)).surface_height -
             self.sampleColumn(world_x, world_y - inBlocks(1)).surface_height;
         return @abs(along_x) + @abs(along_y) >= inBlocks(4);
+    }
+
+    /// What may grow low in a square meter, as far as its roll from 0 to 1 tells: the highest rolls are for what stands
+    /// alone, the lowest for the clumps.
+    fn lowKindFor(
+        self: *const TerrainGenerator,
+        x_m: f32,
+        y_m: f32,
+        roll: f32,
+    ) ?flora.Kind {
+        const from_top: f32 = 1.0 - roll;
+        if (from_top <= bush_chance) {
+            return .bush;
+        }
+        const from_bushes: f32 = from_top - bush_chance;
+        if (from_bushes <= log_chance) {
+            return .fallen_log;
+        }
+        const from_logs: f32 = from_bushes - log_chance;
+        if (from_logs <= boulder_chance) {
+            // Most boulders lie in groups.
+            const rocks: f32 = sampleSmoothNoise2D(self.world_seed ^ 0xB0D1_DE21, x_m, y_m, 23.0);
+            const share: f32 = lerpF32(0.08, 1.0, clamp01((rocks - 0.64) / 0.12));
+            return if (from_logs <= boulder_chance * share) .boulder else null;
+        }
+        const is_in_clump: bool = roll < thickest_undergrowth and roll < self.undergrowthChance(x_m, y_m);
+        return if (is_in_clump) .thicket else null;
     }
 
     /// What grows in the square meter (`cell_x`, `cell_y`), if anything does. Without `undergrowth` only trees count.
@@ -1292,8 +1264,6 @@ pub const TerrainGenerator = struct {
         var rng: SpatialRng = .fromSeed2D(self.world_seed ^ plant_seed, cell_x, cell_y);
         const tree_roll: f32 = rng.nextFloat01();
         const low_roll: f32 = rng.nextFloat01();
-        const size: f32 = rng.nextFloat01();
-        const form: f32 = rng.nextFloat01();
         const world_x: i32 = cell_x * voxel.blocks_per_m + voxel.blocks_per_m / 2;
         const world_y: i32 = cell_y * voxel.blocks_per_m + voxel.blocks_per_m / 2;
         const x_m: f32 = metersAt(world_x);
@@ -1301,20 +1271,16 @@ pub const TerrainGenerator = struct {
 
         // Most square meters are settled here, before their climate is worked out.
         const may_be_tree: bool = tree_roll < thickest_trees and !self.isCrowdedOut(cell_x, cell_y, tree_roll);
-        const may_be_bush: bool = undergrowth and low_roll >= 1.0 - bush_chance;
-        const may_be_log: bool = undergrowth and !may_be_bush and low_roll >= 1.0 - bush_chance - log_chance;
-        const low_chance: f32 = if (undergrowth and low_roll < thickest_undergrowth)
-            self.undergrowthChance(x_m, y_m)
-        else
-            0.0;
-        if (!may_be_tree and !may_be_bush and !may_be_log and low_roll >= low_chance) {
+        const low_kind: ?flora.Kind = if (undergrowth) self.lowKindFor(x_m, y_m, low_roll) else null;
+        if (!may_be_tree and low_kind == null) {
             return null;
         }
 
         const column: ColumnSample = self.sampleColumn(world_x, world_y);
         const surface_z: i32 = column.surface_height;
-        const is_wet: bool = column.is_stream or surface_z <= column.water_level_z;
-        if (is_wet or column.biome.tree_chance <= 0.0) {
+        // Nothing grows in the water, nor on the first step out of a lake.
+        const is_strand: bool = column.imprint.from_shore_m > 0.0 and column.imprint.from_shore_m < 1.6;
+        if (column.isWet() or is_strand or column.biome.tree_chance <= 0.0) {
             return null;
         }
         // Steep slopes of scree stay bare and open.
@@ -1323,66 +1289,144 @@ pub const TerrainGenerator = struct {
         }
         const foot: [3]i32 = .{ world_x, world_y, surface_z + 1 };
         const woods: f32 = self.woodsAt(&column, x_m, y_m);
-        const is_spruce_land: bool = isSpruceLand(column.biome.kind, column.climate.temperature, surface_z);
-        const is_among_birches: bool = !is_spruce_land and
-            sampleSmoothNoise2D(self.world_seed ^ 0xB12C_4001, x_m, y_m, 72.0) > 0.54;
-
-        const tree_chance: f32 = lerpF32(column.biome.tree_chance, thickest_trees, woods * woods);
-        if (may_be_tree and tree_roll < tree_chance) {
-            // Few trees are much higher than the rest.
-            const height: f32 = size * size;
-            if (is_spruce_land) {
-                return .{ .kind = .spruce, .foot = foot, .length_m = 6.5 + 5.0 * height, .form = form };
+        if (may_be_tree) {
+            if (self.treeIn(&column, foot, woods, tree_roll, &rng)) |tree| {
+                return tree;
             }
-            if (is_among_birches) {
-                return .{ .kind = .birch, .foot = foot, .length_m = 6.0 + 3.0 * size, .form = form };
-            }
-            return .{ .kind = .oak, .foot = foot, .length_m = 4.5 + 3.5 * height, .form = form };
         }
+        const is_low_chosen: bool = switch (low_kind orelse return null) {
+            .thicket => low_roll < self.undergrowthChance(x_m, y_m) * woods,
+            .bush => surface_z < inBlocks(36) and (column.biome.kind == .forest or column.biome.kind == .plains),
+            .fallen_log => column.biome.kind == .forest and
+                column.imprint.openness <= 0.0 and
+                belowTreeLine(&column) > 0.2,
+            .boulder => column.imprint.openness <= 0.0,
+            else => false,
+        };
+        return if (is_low_chosen) self.lowPlantIn(&column, foot, woods, low_kind.?, &rng) else null;
+    }
 
-        const is_forest: bool = column.biome.kind == .forest;
-        if (may_be_log and is_forest) {
-            const lies_along_x: bool = rng.nextBits(1) == 0;
-            const length_m: f32 = 3.0 + size;
-            const to_far_end: i32 = @floor((length_m - 1.0) * voxel.blocks_per_m);
-            const far_end: ColumnSample = self.sampleColumn(
-                world_x + (if (lies_along_x) to_far_end else 0),
-                world_y + (if (lies_along_x) 0 else to_far_end),
-            );
-            const rise: i32 = far_end.surface_height - surface_z;
-            const is_far_end_wet: bool = far_end.is_stream or far_end.surface_height <= far_end.water_level_z;
-            if (is_far_end_wet or @abs(rise) > inBlocks(1)) {
-                return null;
-            }
-            return .{
-                .kind = .fallen_log,
+    /// The tree whose roll came to `roll`, if the woods are thick enough for it there.
+    fn treeIn(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        foot: [3]i32,
+        woods: f32,
+        roll: f32,
+        rng: *SpatialRng,
+    ) ?flora.Plant {
+        const x_m: f32 = metersAt(foot[0]);
+        const y_m: f32 = metersAt(foot[1]);
+        const age: f32 = self.ageAt(x_m, y_m);
+        const scattered: f32 = column.biome.tree_chance * belowTreeLine(column) * (1.0 - column.imprint.openness);
+        const chance: f32 = lerpF32(scattered, thickest_trees * lerpF32(1.0, 0.5, age), woods * woods);
+        if (roll >= chance) {
+            return null;
+        }
+        const size: f32 = rng.nextFloat01();
+        const form: f32 = rng.nextFloat01();
+        const kind: flora.Kind = self.treeKindAt(column, x_m, y_m, rng.nextFloat01());
+        const sizes: TreeSizes = .of(kind);
+        const tallness: f32 = clamp01(0.10 + 0.62 * age + 0.5 * (size - 0.5));
+        const length_m: f32 = lerpF32(sizes.lowest_m, sizes.highest_m, tallness);
+        const bare_m: f32 = sizes.bare_m + sizes.bare_share * length_m;
+        // The branches of one tree in ten hang in the way.
+        const hangs_low: bool = rng.nextFloat01() < 0.1;
+        return .{
+            .kind = kind,
+            .foot = foot,
+            .length_m = length_m,
+            .form = form,
+            .bare_m = if (hangs_low) 0.35 * bare_m else bare_m,
+            .is_thick = length_m > sizes.thick_from_m,
+        };
+    }
+
+    /// A plant without a trunk that stands: a bush, a boulder, a fallen log, or for `.thicket` a thicket or a young
+    /// spruce. Null where the ground does not take a log.
+    fn lowPlantIn(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        foot: [3]i32,
+        woods: f32,
+        low_kind: flora.Kind,
+        rng: *SpatialRng,
+    ) ?flora.Plant {
+        const size: f32 = rng.nextFloat01();
+        const form: f32 = rng.nextFloat01();
+        const x_m: f32 = metersAt(foot[0]);
+        const y_m: f32 = metersAt(foot[1]);
+        const among: flora.Kind = self.treeKindAt(column, x_m, y_m, 0.5);
+        switch (low_kind) {
+            .bush => return .{ .kind = .bush, .foot = foot, .length_m = 0.0, .form = form },
+            .boulder => return .{
+                .kind = .boulder,
                 .foot = foot,
-                .length_m = length_m,
+                // Most of them are small.
+                .length_m = 0.45 + 1.0 * size * size,
                 .form = form,
-                .lies_along_x = lies_along_x,
-                .rise_m = metersAt(rise),
-            };
+                .is_mossy = woods > 0.45,
+            },
+            .fallen_log => {
+                const lies_along_x: bool = rng.nextBits(1) == 0;
+                const length_m: f32 = 3.0 + size;
+                return self.logOn(foot, length_m, lies_along_x, form, among);
+            },
+            else => {
+                // Under spruces grow young ones, and here and there one stands among other trees too.
+                const is_young_spruce: bool = form > (if (among == .spruce) @as(f32, 0.30) else 0.88);
+                return .{
+                    .kind = if (is_young_spruce) .young_spruce else .thicket,
+                    .foot = foot,
+                    .length_m = if (is_young_spruce) 1.4 + 2.0 * size else 1.2 + 1.1 * size,
+                    .form = form,
+                    .among = among,
+                };
+            },
         }
+    }
 
-        const is_bush_land: bool = (is_forest or column.biome.kind == .plains) and surface_z < inBlocks(36);
-        if (may_be_bush and is_bush_land) {
-            return .{ .kind = .bush, .foot = foot, .length_m = 0.0, .form = form };
+    /// The log that lies with one end on `foot`, or null where the ground falls or rises too much along it or is wet.
+    fn logOn(
+        self: *const TerrainGenerator,
+        foot: [3]i32,
+        length_m: f32,
+        lies_along_x: bool,
+        form: f32,
+        among: flora.Kind,
+    ) ?flora.Plant {
+        const to_far_end: i32 = @floor((length_m - 1.0) * voxel.blocks_per_m);
+        const far_end: ColumnSample = self.sampleColumn(
+            foot[0] + (if (lies_along_x) to_far_end else 0),
+            foot[1] + (if (lies_along_x) 0 else to_far_end),
+        );
+        const rise: i32 = far_end.surface_height + 1 - foot[2];
+        if (far_end.isWet() or @abs(rise) > inBlocks(1)) {
+            return null;
         }
-        if (low_roll < low_chance * woods) {
-            // Under spruces grow young ones, and here and there one stands among oaks and birches too.
-            const is_young_spruce: bool = form > (if (is_spruce_land) @as(f32, 0.30) else 0.88);
-            if (is_young_spruce) {
-                return .{ .kind = .young_spruce, .foot = foot, .length_m = 1.4 + 2.0 * size, .form = form };
-            }
-            return .{
-                .kind = .thicket,
-                .foot = foot,
-                .length_m = 1.2 + 1.1 * size,
-                .form = form,
-                .is_among_birches = is_among_birches,
-            };
+        return .{
+            .kind = .fallen_log,
+            .foot = foot,
+            .length_m = length_m,
+            .form = form,
+            .is_thick = form > 0.5,
+            .lies_along_x = lies_along_x,
+            .rise_m = metersAt(rise),
+            .among = among,
+        };
+    }
+
+    /// The log to sit on in a landmark's clearing, of a tree that grows near by.
+    pub fn logInClearing(self: *const TerrainGenerator, landmark: *const landmarks.Landmark) ?flora.Plant {
+        if (!landmark.hasLake()) {
+            return null;
         }
-        return null;
+        const x: i32 = @floor(landmark.seat[0] * voxel.blocks_per_m);
+        const y: i32 = @floor(landmark.seat[1] * voxel.blocks_per_m);
+        const column: ColumnSample = self.sampleColumn(x, y);
+        const foot: [3]i32 = .{ x, y, column.surface_height + 1 };
+        const among: flora.Kind = self.treeKindAt(&column, landmark.seat[0], landmark.seat[1], 0.5);
+        return self.logOn(foot, landmarks.seat_length_m, landmark.seat_along_x, 1.0, among);
     }
 
     /// The tree in whose trunk `block` grew, whether it still stands or not; null for any other place.
@@ -1421,7 +1465,7 @@ pub const TerrainGenerator = struct {
     }
 
     /// Collects the plants that reach into a column or into the voxels just beyond its walls, in an order that is the
-    /// same for every column.
+    /// same for every column. The log of a clearing comes last.
     fn gatherPlants(
         self: *const TerrainGenerator,
         allocator: Allocator,
@@ -1449,16 +1493,32 @@ pub const TerrainGenerator = struct {
             var cell_y: i32 = first_y;
             while (cell_y <= last_y) : (cell_y += 1) {
                 const plant: flora.Plant = self.plantAt(cell_x, cell_y, undergrowth) orelse continue;
-                const range: VoxelRange = voxelsAround(plant, column_pos.voxel_size);
-                const is_near: bool = range.first[0] < past_voxel_x and
-                    range.past[0] > first_voxel_x and
-                    range.first[1] < past_voxel_y and
-                    range.past[1] > first_voxel_y;
-                if (is_near) {
+                if (reachesInto(plant, column_pos)) {
                     try out_plants.append(allocator, plant);
                 }
             }
         }
+        if (undergrowth) {
+            // A landmark lies far inside its cell, and a column this fine is narrow: no other cell's comes near it.
+            const cell: [2]i32 = landmarks.cellOf(.{ metersAt(column_pos.world_x), metersAt(column_pos.world_y) });
+            const landmark: landmarks.Landmark = self.landmarkIn(cell[0], cell[1]) orelse return;
+            const log: flora.Plant = self.logInClearing(&landmark) orelse return;
+            if (reachesInto(log, column_pos)) {
+                try out_plants.append(allocator, log);
+            }
+        }
+    }
+
+    /// Whether a plant may have a part in a column or in the voxels just beyond its walls.
+    fn reachesInto(plant: flora.Plant, column_pos: voxel.ChunkPosition) bool {
+        const step: i32 = column_pos.voxel_size;
+        const first_x: i32 = @divExact(column_pos.world_x, step) - 1;
+        const first_y: i32 = @divExact(column_pos.world_y, step) - 1;
+        const range: VoxelRange = voxelsAround(plant, column_pos.voxel_size);
+        return range.first[0] < first_x + voxel.chunk_size + 2 and
+            range.past[0] > first_x and
+            range.first[1] < first_y + voxel.chunk_size + 2 and
+            range.past[1] > first_y;
     }
 };
 
@@ -1544,27 +1604,60 @@ pub const ColumnPlan = struct {
             fillColumnMap(.round, 3, seed ^ 0x8822_4466, 220.0, self.pos, &stream_map);
         }
 
-        var heights: [map_side][map_side]TerrainGenerator.ColumnHeightResult = undefined;
-        var climates: [map_side][map_side]ClimateSample = undefined;
-        var biomes: [map_side][map_side]BiomeParameters = undefined;
+        // Only a chunk near a landmark asks for the noises that shape it.
+        var finder: TerrainGenerator.LandmarkFinder = .{ .generator = generator };
+        const last: i32 = (_i32(map_side) - 3) * step;
+        var is_near_landmark: bool = false;
+        for (0..4) |corner| {
+            const corner_x: i32 = self.pos.world_x + (if (corner % 2 == 0) -2 * step else last);
+            const corner_y: i32 = self.pos.world_y + (if (corner / 2 == 0) -2 * step else last);
+            is_near_landmark = is_near_landmark or finder.near(.{ metersAt(corner_x), metersAt(corner_y) }) != null;
+        }
+        var outline_map: ColumnMap = @splat(@splat(0.5));
+        var ridge_map: ColumnMap = @splat(@splat(0.36));
+        if (is_near_landmark) {
+            fillColumnMap(
+                .round,
+                landmarks.outline_octaves,
+                seed ^ landmarks.outline_seed,
+                landmarks.outline_wavelength_m,
+                self.pos,
+                &outline_map,
+            );
+            fillColumnMap(
+                .ridged,
+                landmarks.ridge_octaves,
+                seed ^ landmarks.ridge_seed,
+                landmarks.ridge_wavelength_m,
+                self.pos,
+                &ridge_map,
+            );
+        }
+
+        var columns: [map_side][map_side]ColumnSample = undefined;
         for (0..map_side) |map_x| {
+            const world_x: i32 = self.pos.world_x + (_i32(map_x) - 2) * step;
             for (0..map_side) |map_y| {
-                const climate: ClimateSample = .{
-                    .temperature = temp_map[map_x][map_y],
-                    .continentality = cont_map[map_x][map_y],
-                    .humidity = humid_map[map_x][map_y],
-                    .vegetation = veg_map[map_x][map_y],
-                    .mountainness = mtn_map[map_x][map_y],
-                };
-                climates[map_x][map_y] = climate;
-                biomes[map_x][map_y] = generator.classifyBiome(climate);
-                heights[map_x][map_y] = generator.computeColumnHeight(
-                    climate,
-                    biomes[map_x][map_y],
-                    hill_map[map_x][map_y],
-                    if (include_rough) rough_map[map_x][map_y] else 0.5,
-                    if (include_streams) stream_map[map_x][map_y] else 0.5,
-                    include_rough,
+                const world_y: i32 = self.pos.world_y + (_i32(map_y) - 2) * step;
+                const landmark: ?*const landmarks.Landmark = finder.near(.{ metersAt(world_x), metersAt(world_y) });
+                columns[map_x][map_y] = generator.columnFrom(
+                    .{
+                        .temperature = temp_map[map_x][map_y],
+                        .continentality = cont_map[map_x][map_y],
+                        .humidity = humid_map[map_x][map_y],
+                        .vegetation = veg_map[map_x][map_y],
+                        .mountainness = mtn_map[map_x][map_y],
+                    },
+                    .{
+                        .hill = hill_map[map_x][map_y],
+                        .rough = if (include_rough) rough_map[map_x][map_y] else 0.5,
+                        .stream = if (include_streams) stream_map[map_x][map_y] else 0.0,
+                        .outline = if (landmark != null) outline_map[map_x][map_y] else 0.5,
+                        .ridge = if (landmark != null) ridge_map[map_x][map_y] else 0.36,
+                    },
+                    landmark,
+                    world_x,
+                    world_y,
                     include_streams,
                 );
             }
@@ -1572,29 +1665,22 @@ pub const ColumnPlan = struct {
 
         for (0..side) |x| {
             for (0..side) |y| {
-                const height: TerrainGenerator.ColumnHeightResult = heights[x + 1][y + 1];
-                const surface_z: i32 = height.surface_height;
+                const sample: *const ColumnSample = &columns[x + 1][y + 1];
+                const surface_z: i32 = sample.surface_height;
                 // How much the ground rises or falls over the two voxels around this one, along x and y together.
-                const slope_x: i32 = heights[x + 2][y + 1].surface_height - heights[x][y + 1].surface_height;
-                const slope_y: i32 = heights[x + 1][y + 2].surface_height - heights[x + 1][y].surface_height;
+                const slope_x: i32 = columns[x + 2][y + 1].surface_height - columns[x][y + 1].surface_height;
+                const slope_y: i32 = columns[x + 1][y + 2].surface_height - columns[x + 1][y].surface_height;
                 const slope: i32 = _i32(@abs(slope_x)) + _i32(@abs(slope_y));
                 const world_x: i32 = self.pos.world_x + (_i32(x) - 1) * step;
                 const world_y: i32 = self.pos.world_y + (_i32(y) - 1) * step;
-                const column: GroundColumn = generator.coverGround(
-                    height,
-                    climates[x + 1][y + 1],
-                    &biomes[x + 1][y + 1],
-                    slope,
-                    world_x,
-                    world_y,
-                    self.pos.voxel_size,
-                );
+                const column: GroundColumn =
+                    generator.coverGround(sample, slope, world_x, world_y, self.pos.voxel_size);
                 self.ground[x][y] = column;
                 self.highest_ground = @max(self.highest_ground, surface_z);
                 self.span.low = @min(self.span.low, surface_z);
                 const is_own_column: bool = x > 0 and x < side - 1 and y > 0 and y < side - 1;
                 if (is_own_column) {
-                    self.span.high = @max(self.span.high, @max(column.crowns_z, column.water_z));
+                    self.span.high = @max(self.span.high, column.cover_z, column.water_z);
                     if (column.has_overhang) {
                         self.span.low = @min(self.span.low, surface_z - overhang_floor - 1);
                     }
@@ -1632,7 +1718,7 @@ pub const ColumnPlan = struct {
             const x_m: f32 = metersAt((box.first[0] + _i32(x)) * step);
             for (0..size_y) |y| {
                 const ground: *const GroundColumn = &self.ground[first_x + x][first_y + y];
-                const highest_z: i32 = @max(ground.crowns_z, ground.water_z);
+                const highest_z: i32 = @max(ground.cover_z, ground.water_z);
                 if (bottom_z > highest_z) {
                     continue;
                 }
@@ -1641,7 +1727,7 @@ pub const ColumnPlan = struct {
                 for (out_slots[column_start..][0..filled], 0..) |*slot, up| {
                     const world_z: i32 = bottom_z + _i32(up) * step;
                     slot.* = if (world_z > ground.surface_z)
-                        (if (world_z <= ground.water_z) .water else ground.crowns)
+                        (if (world_z <= ground.water_z) .water else ground.cover)
                     else if (world_z + step > ground.surface_z)
                         ground.top
                     else if (world_z >= ground.surface_z - ground.subsoil_depth)
@@ -1654,10 +1740,10 @@ pub const ColumnPlan = struct {
 
                 // Neither stone nor caves lie above this height.
                 const inside_top_z: i32 = ground.surface_z - @min(ground.subsoil_depth, cave_cover) - 1;
-                if (inside) |*noise| {
+                if (inside) |*known| {
                     if (bottom_z <= inside_top_z) {
                         const worked: usize = @min(_usize(@divFloor(inside_top_z - bottom_z, step)) + 1, size_z);
-                        noise.workColumn(
+                        known.workColumn(
                             x_m,
                             metersAt((box.first[1] + _i32(y)) * step),
                             ground.surface_z,
@@ -1767,28 +1853,35 @@ test "TerrainGenerator: pure determinism across runs and uniform sky early-out" 
 }
 
 fn isPlantBlock(gen: *const TerrainGenerator, typ: u16) bool {
-    const blocks: voxel.BuiltInBlocks = gen.blocks;
-    const plant_types: [7]u16 = .{
-        blocks.oak_log,
-        blocks.oak_leaves,
-        blocks.spruce_log,
-        blocks.spruce_leaves,
-        blocks.birch_log,
-        blocks.birch_leaves,
-        blocks.berry_bush,
-    };
-    for (plant_types) |plant_type| {
-        if (typ == plant_type) {
-            return true;
+    return gen.blocks.isTrunk(typ) or gen.blocks.isGrowth(typ);
+}
+
+/// Every plant whose foot stands on the columns from `first` up to but not including `past`, or `reach_m` meters
+/// outside.
+fn plantsAround(
+    gen: *const TerrainGenerator,
+    first: [3]i32,
+    past: [3]i32,
+    reach_m: i32,
+    out_plants: *ArrayList(flora.Plant),
+) !void {
+    var cell_x: i32 = @divFloor(first[0], voxel.blocks_per_m) - reach_m;
+    while ((cell_x - reach_m) * voxel.blocks_per_m < past[0]) : (cell_x += 1) {
+        var cell_y: i32 = @divFloor(first[1], voxel.blocks_per_m) - reach_m;
+        while ((cell_y - reach_m) * voxel.blocks_per_m < past[1]) : (cell_y += 1) {
+            if (gen.plantAt(cell_x, cell_y, true)) |plant| {
+                try out_plants.append(testing_allocator, plant);
+            }
         }
     }
-    return false;
 }
 
 /// The chunks of one level over a square of columns, as high as their ground span asks for: what the tests below look
 /// at. Blocks outside it read as air.
 const TestLand = struct {
     chunks: ArrayList(voxel.Chunk) = .empty,
+    /// The boulders on it: their blocks are those of the ground.
+    boulders: ArrayList(flora.Plant) = .empty,
     first: [3]i32,
     past: [3]i32,
     voxel_size: u31,
@@ -1841,6 +1934,16 @@ const TestLand = struct {
                 try land.chunks.append(testing_allocator, chunk);
             }
         }
+        if (voxel_size <= coarsest_undergrowth) {
+            var plants: ArrayList(flora.Plant) = .empty;
+            defer plants.deinit(testing_allocator);
+            try plantsAround(gen, land.first, land.past, 3, &plants);
+            for (plants.items) |plant| {
+                if (plant.kind == .boulder) {
+                    try land.boulders.append(testing_allocator, plant);
+                }
+            }
+        }
         return land;
     }
 
@@ -1849,6 +1952,17 @@ const TestLand = struct {
             chunk.deinit(testing_allocator);
         }
         self.chunks.deinit(testing_allocator);
+        self.boulders.deinit(testing_allocator);
+    }
+
+    /// Whether a boulder may lie on a column of blocks.
+    fn mayHoldBoulder(self: *const TestLand, world_x: i32, world_y: i32) bool {
+        const reach: f32 = (flora.widest_growth_m + 0.5) * voxel.blocks_per_m + _f32(self.voxel_size);
+        return for (self.boulders.items) |boulder| {
+            if (@max(_f32(@abs(boulder.foot[0] - world_x)), _f32(@abs(boulder.foot[1] - world_y))) < reach) {
+                break true;
+            }
+        } else false;
     }
 
     /// The voxel that holds a block.
@@ -2079,6 +2193,9 @@ test "every level draws the sea at one height, and no ground above the ground it
         for (0..4 * voxel.chunk_size * voxel.chunk_size) |column| {
             const world_x: i32 = meadow.first[0] + _i32(column / (2 * voxel.chunk_size)) * step;
             const world_y: i32 = meadow.first[1] + _i32(column % (2 * voxel.chunk_size)) * step;
+            if (meadow.mayHoldBoulder(world_x, world_y)) {
+                continue;
+            }
             const real: ColumnSample = gen.sampleColumn(world_x, world_y);
             const real_top: i32 = @max(real.surface_height, real.water_level_z) + 1;
             const drawn_top: i32 = meadow.drawnTop(&gen, world_x, world_y);
@@ -2091,8 +2208,11 @@ test "a chunk knows its columns bit for bit as a single look at the ground does,
     var registry: voxel.BlockRegistry = try .initDefault(testing_allocator);
     defer registry.deinit();
     const gen: TerrainGenerator = .init(0x5A17_C0B12, &registry);
-    // Around the trailhead, across the world's zero, and thirty kilometers out, where a sixth digit is a block.
-    const places_m: [4][2]i32 = .{ .{ -320, 288 }, .{ -5, -5 }, .{ -479, 519 }, .{ 30_011, -29_987 } };
+    // The shore of a lake and the mountain beside it, across the world's zero, and thirty kilometers out, where a sixth
+    // digit is a block.
+    const places_m = [_][2]i32{
+        .{ -320, 288 }, .{ -5, -5 }, .{ -435, -372 }, .{ -644, -497 }, .{ 30_011, -29_987 },
+    };
     for (places_m) |place_m| {
         var land: TestLand = try .init(
             &gen,
@@ -2105,6 +2225,9 @@ test "a chunk knows its columns bit for bit as a single look at the ground does,
         for (0..voxel.chunk_size * voxel.chunk_size) |column| {
             const world_x: i32 = land.first[0] + _i32(column / voxel.chunk_size);
             const world_y: i32 = land.first[1] + _i32(column % voxel.chunk_size);
+            if (land.mayHoldBoulder(world_x, world_y)) {
+                continue;
+            }
             const real: ColumnSample = gen.sampleColumn(world_x, world_y);
             const real_top: i32 = @max(real.surface_height, real.water_level_z) + 1;
             try expectEqual(real_top, land.drawnTop(&gen, world_x, world_y));
@@ -2118,23 +2241,15 @@ fn plantsOf(
     land: *const TestLand,
     out_plants: *ArrayList(flora.Plant),
 ) !void {
-    var cell_x: i32 = @divFloor(land.first[0], voxel.blocks_per_m);
-    while (cell_x * voxel.blocks_per_m < land.past[0]) : (cell_x += 1) {
-        var cell_y: i32 = @divFloor(land.first[1], voxel.blocks_per_m);
-        while (cell_y * voxel.blocks_per_m < land.past[1]) : (cell_y += 1) {
-            if (gen.plantAt(cell_x, cell_y, true)) |plant| {
-                try out_plants.append(testing_allocator, plant);
-            }
-        }
-    }
+    try plantsAround(gen, land.first, land.past, 0, out_plants);
 }
 
 test "plants stand whole across the walls between chunks" {
     var registry: voxel.BlockRegistry = try .initDefault(testing_allocator);
     defer registry.deinit();
     const gen: TerrainGenerator = .init(0x5A17_C0B12, &registry);
-    // Deep woods southwest of the trailhead, six chunks across.
-    var land: TestLand = try .init(&gen, inBlocks(-680), inBlocks(-152), 6, 1);
+    // The south shore of a lake, six chunks across: there every kind of them grows.
+    var land: TestLand = try .init(&gen, inBlocks(-440), inBlocks(-500), 6, 1);
     defer land.deinit();
     var plants: ArrayList(flora.Plant) = .empty;
     defer plants.deinit(testing_allocator);
@@ -2185,19 +2300,22 @@ test "plants stand whole across the walls between chunks" {
                     switch (flora.partAt(plant, middle, voxel.block_m)) {
                         .nothing => {},
                         .leaves => try expect(typ != 0),
-                        .wood => try expect(is_ground or
-                            typ == gen.blocks.oak_log or
-                            typ == gen.blocks.birch_log or
-                            typ == gen.blocks.spruce_log),
+                        // The rock of a boulder counts as ground.
+                        .wood => try expect(is_ground or gen.blocks.isTrunk(typ)),
                     }
                 }
             }
         }
     }
-    try expect(found[@backingInt(flora.Kind.spruce)] >= 40);
-    try expect(found[@backingInt(flora.Kind.bush)] >= 10);
-    try expect(found[@backingInt(flora.Kind.thicket)] >= 80);
-    try expect(found[@backingInt(flora.Kind.young_spruce)] >= 60);
+    for (std.enums.values(flora.Kind), found) |kind, count| {
+        const least: u32 = switch (kind) {
+            .pine, .thicket => 50,
+            .birch, .oak, .maple, .bush, .young_spruce, .boulder => 8,
+            .spruce, .willow, .fallen_log => 4,
+            .dead_tree => 1,
+        };
+        try expect(count >= least);
+    }
     // Some of them stand on the corner of four chunks.
     try expect(across_walls >= 4);
 }
@@ -2206,7 +2324,7 @@ test "the grain of a fallen log runs along it" {
     var registry: voxel.BlockRegistry = try .initDefault(testing_allocator);
     defer registry.deinit();
     const gen: TerrainGenerator = .init(0x5A17_C0B12, &registry);
-    var land: TestLand = try .init(&gen, inBlocks(-680), inBlocks(-152), 6, 1);
+    var land: TestLand = try .init(&gen, inBlocks(-400), inBlocks(-420), 6, 1);
     defer land.deinit();
     var plants: ArrayList(flora.Plant) = .empty;
     defer plants.deinit(testing_allocator);
@@ -2224,7 +2342,7 @@ test "the grain of a fallen log runs along it" {
         const wood: voxel.Block = for (0..4) |up| {
             const found: voxel.Block =
                 land.voxelAt(.{ plant.foot[0], plant.foot[1], plant.foot[2] + _i32(up) });
-            if (found.typ == gen.blocks.oak_log or found.typ == gen.blocks.spruce_log) {
+            if (gen.blocks.isTrunk(found.typ)) {
                 break found;
             }
         } else continue;
@@ -2233,6 +2351,44 @@ test "the grain of a fallen log runs along it" {
     }
     try expect(@min(along[0], along[1]) >= 2);
 }
+
+/// The plants on a square of land and a few meters around it, by the square meter each stands on.
+const PlantGrid = struct {
+    /// The farthest one of them reaches.
+    const reach_m: i32 = 4;
+    first_m: [2]i32,
+    side_m: i32,
+    plants: []?flora.Plant,
+
+    fn init(gen: *const TerrainGenerator, land: *const TestLand) !PlantGrid {
+        const first_m: [2]i32 = .{
+            @divFloor(land.first[0], voxel.blocks_per_m) - reach_m,
+            @divFloor(land.first[1], voxel.blocks_per_m) - reach_m,
+        };
+        const side_m: i32 = @divFloor(land.past[0], voxel.blocks_per_m) + reach_m + 1 - first_m[0];
+        const plants: []?flora.Plant = try testing_allocator.alloc(?flora.Plant, @intCast(side_m * side_m));
+        for (plants, 0..) |*plant, which| {
+            const from_first: i32 = _i32(which);
+            plant.* = gen.plantAt(
+                first_m[0] + @divFloor(from_first, side_m),
+                first_m[1] + @rem(from_first, side_m),
+                true,
+            );
+        }
+        return .{ .first_m = first_m, .side_m = side_m, .plants = plants };
+    }
+
+    fn deinit(self: *PlantGrid) void {
+        testing_allocator.free(self.plants);
+    }
+
+    fn at(self: *const PlantGrid, x_m: i32, y_m: i32) ?flora.Plant {
+        const x: i32 = x_m - self.first_m[0];
+        const y: i32 = y_m - self.first_m[1];
+        const is_inside: bool = @min(x, y) >= 0 and @max(x, y) < self.side_m;
+        return if (is_inside) self.plants[@intCast(x * self.side_m + y)] else null;
+    }
+};
 
 test "a wood is the same wood at every level that has trees" {
     var registry: voxel.BlockRegistry = try .initDefault(testing_allocator);
@@ -2250,57 +2406,288 @@ test "a wood is the same wood at every level that has trees" {
             voxel_size,
         );
         defer land.deinit();
-        var plants: ArrayList(flora.Plant) = .empty;
-        defer plants.deinit(testing_allocator);
-        try plantsOf(&gen, &land, &plants);
+        var grid: PlantGrid = try .init(&gen, &land);
+        defer grid.deinit();
 
         const step: i32 = voxel_size;
         const half: f32 = _f32(step) * 0.5;
-        var tree_voxels: u32 = 0;
-        // Where the middles of the trees' voxels are drawn, in blocks from the foot of the tree next to each.
+        const voxel_m: f32 = metersAt(step);
+        // The leaves of the trees alone: a bare trunk is not drawn in the coarsest cubes (`flora.zig`), and what grows
+        // under the trees only in the fine ones.
+        var crown_voxels: u32 = 0;
+        // Where the middles of the crowns' voxels are drawn, in blocks from the foot of the tree next to each.
         var from_foot_sum: Vec3 = .{ 0.0, 0.0, 0.0 };
         for (land.chunks.items) |*chunk| {
             for (0..voxel.chunk_volume) |index| {
                 const local: [3]i32 = .{ _i32(index >> 10), _i32((index >> 5) & 31), _i32(index & 31) };
                 const block: voxel.Block = chunk.getBlock(@intCast(local[0]), @intCast(local[1]), @intCast(local[2]));
-                const is_lying_log: bool = block.data != 0;
-                const is_tree: bool = isPlantBlock(&gen, block.typ) and block.typ != gen.blocks.berry_bush;
-                if (!is_tree or is_lying_log) {
+                if (!gen.blocks.isLeaves(block.typ)) {
                     continue;
                 }
-                tree_voxels += 1;
+                const middle: Vec3 = .{
+                    _f32(chunk.pos.world_x + local[0] * step) + half - 0.5,
+                    _f32(chunk.pos.world_y + local[1] * step) + half - 0.5,
+                    // Every coarse voxel is drawn a voxel lower but for one block.
+                    _f32(chunk.pos.world_z + (local[2] - 1) * step + 1) + half,
+                };
+                const x_m: i32 = @divFloor(chunk.pos.world_x + local[0] * step, voxel.blocks_per_m);
+                const y_m: i32 = @divFloor(chunk.pos.world_y + local[1] * step, voxel.blocks_per_m);
                 var nearest: Vec3 = .{ 1000.0, 1000.0, 0.0 };
-                for (plants.items) |plant| {
-                    const from_foot: Vec3 = .{
-                        _f32(chunk.pos.world_x + local[0] * step - plant.foot[0]) + half - 0.5,
-                        _f32(chunk.pos.world_y + local[1] * step - plant.foot[1]) + half - 0.5,
-                        _f32(chunk.pos.world_z + (local[2] - 1) * step + 1 - plant.foot[2]) + half,
-                    };
+                var is_low_growth: bool = false;
+                const side: i32 = 2 * PlantGrid.reach_m + 1;
+                for (0..@intCast(side * side)) |around| {
+                    const plant: flora.Plant = grid.at(
+                        x_m - PlantGrid.reach_m + @divFloor(_i32(around), side),
+                        y_m - PlantGrid.reach_m + @rem(_i32(around), side),
+                    ) orelse continue;
+                    const foot: Vec3 = .{ _f32(plant.foot[0]), _f32(plant.foot[1]), _f32(plant.foot[2]) };
+                    const from_foot: Vec3 = middle - foot;
+                    if (!plant.kind.isTree()) {
+                        const is_its_own: bool = voxel_size <= coarsest_undergrowth and
+                            flora.partAt(plant, from_foot * splat3(voxel.block_m), voxel_m) != .nothing;
+                        is_low_growth = is_low_growth or is_its_own;
+                        continue;
+                    }
                     const is_nearer: bool = from_foot[0] * from_foot[0] + from_foot[1] * from_foot[1] <
                         nearest[0] * nearest[0] + nearest[1] * nearest[1];
-                    if (plant.kind.isTree() and is_nearer) {
+                    if (is_nearer) {
                         nearest = from_foot;
                     }
                 }
-                from_foot_sum += nearest;
+                if (!is_low_growth) {
+                    crown_voxels += 1;
+                    from_foot_sum += nearest;
+                }
             }
         }
-        const middle_m: Vec3 = from_foot_sum * splat3(voxel.block_m / _f32(tree_voxels));
-        const voxel_m: f32 = metersAt(step);
-        const trees_m3: f32 = _f32(tree_voxels) * voxel_m * voxel_m * voxel_m;
+        const middle_m: Vec3 = from_foot_sum * splat3(voxel.block_m / _f32(crown_voxels));
+        const crowns_m3: f32 = _f32(crown_voxels) * voxel_m * voxel_m * voxel_m;
         if (voxel_size == 1) {
-            real_m3 = trees_m3;
+            real_m3 = crowns_m3;
             real_middle_m = middle_m[2];
-            try expect(real_m3 > 2000.0 and real_middle_m > 3.0);
+            try expect(real_m3 > 4000.0 and real_middle_m > 4.0);
         }
-        // In the coarsest cubes every bare trunk is as wide as one cube (`flora.zig`), and full of leaves.
+        // In the coarsest cubes a pine is a row of single ones: as wide as its needles, but with corners.
         const is_coarsest: bool = voxel_size == coarsest_trees;
-        const most: f32 = if (is_coarsest) 2.1 else 1.15;
-        const farthest_aside_m: f32 = if (is_coarsest) 0.3 else 0.1;
-        const farthest_down_m: f32 = if (is_coarsest) 1.0 else 0.32;
-        try expect(trees_m3 > real_m3 * 0.85 and trees_m3 < real_m3 * most);
-        try expect(@max(@abs(middle_m[0]), @abs(middle_m[1])) < farthest_aside_m);
-        try expect(@abs(middle_m[2] - real_middle_m) < farthest_down_m);
+        const most: f32 = if (is_coarsest) 1.6 else 1.1;
+        const farthest_up_m: f32 = if (is_coarsest) 0.7 else 0.2;
+        try expect(crowns_m3 > real_m3 * 0.88 and crowns_m3 < real_m3 * most);
+        try expect(@max(@abs(middle_m[0]), @abs(middle_m[1])) < 0.1);
+        try expect(@abs(middle_m[2] - real_middle_m) < farthest_up_m);
+    }
+}
+
+test "one walks through the woods: the ground is free, nearly all of it can be reached, and few turns are needed" {
+    var registry: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer registry.deinit();
+    const gen: TerrainGenerator = .init(0x5A17_C0B12, &registry);
+    // A body fills one column of blocks and is five of them high, and climbs one at a time (`physics.zig`).
+    const body_height: i32 = 5;
+    const highest_step: i32 = 1;
+    // 64 m to every side: a gentle wood of pines, the steep one below the mountain, one of spruces, and the land around
+    // the start, with the lake in it.
+    const side: usize = 6 * voxel.chunk_size;
+    for ([_][2]i32{ .{ -680, -152 }, .{ -720, -420 }, .{ 200, 848 }, .{ -451, -392 } }) |place_m| {
+        var land: TestLand = try .init(&gen, inBlocksAt(place_m[0]), inBlocksAt(place_m[1]), 6, 1);
+        defer land.deinit();
+        const high: usize = @intCast(land.past[2] - land.first[2]);
+        // Whether each block lets a body through, by columns, and room above the highest one.
+        const is_open: []bool = try testing_allocator.alloc(bool, side * side * (high + 8));
+        defer testing_allocator.free(is_open);
+        @memset(is_open, true);
+        for (land.chunks.items) |*chunk| {
+            for (0..voxel.chunk_volume) |index| {
+                const block: voxel.Block =
+                    chunk.getBlock(@intCast(index >> 10), @intCast((index >> 5) & 31), @intCast(index & 31));
+                const x: usize = @intCast(chunk.pos.world_x - land.first[0] + _i32(index >> 10));
+                const y: usize = @intCast(chunk.pos.world_y - land.first[1] + _i32((index >> 5) & 31));
+                const z: usize = @intCast(chunk.pos.world_z - land.first[2] + _i32(index & 31));
+                const is_block_open: bool = block.isAir() or !registry.blockSpec(block.typ).collides;
+                is_open[(x * side + y) * (high + 8) + z] = is_block_open;
+            }
+        }
+        const Walk = struct {
+            fn hasRoom(open: []const bool, layers: usize, column: usize, feet: i32) bool {
+                return for (0..body_height) |up| {
+                    if (!open[column * layers + _usize(feet) + up]) {
+                        break false;
+                    }
+                } else true;
+            }
+        };
+        const layers: usize = high + 8;
+
+        // How high the feet are on every column, and whether that is on the ground and not on what lies there.
+        const feet: []i32 = try testing_allocator.alloc(i32, side * side);
+        defer testing_allocator.free(feet);
+        const is_free: []bool = try testing_allocator.alloc(bool, side * side);
+        defer testing_allocator.free(is_free);
+        var dry_count: u32 = 0;
+        var free_count: u32 = 0;
+        for (feet, is_free, 0..) |*foot, *free, column| {
+            const ground: ColumnSample = gen.sampleColumn(
+                land.first[0] + _i32(column / side),
+                land.first[1] + _i32(column % side),
+            );
+            foot.* = ground.surface_height + 1 - land.first[2];
+            free.* = !ground.isWet() and Walk.hasRoom(is_open, layers, column, foot.*);
+            dry_count += @intFromBool(!ground.isWet());
+            free_count += @intFromBool(free.*);
+            // Nobody walks through the water: a wall stands there.
+            while (ground.isWet() or !Walk.hasRoom(is_open, layers, column, foot.*)) {
+                foot.* += 1;
+                if (foot.* + body_height >= layers) {
+                    break;
+                }
+            }
+        }
+
+        // Outward from the first free column by the middle.
+        const is_reached: []bool = try testing_allocator.alloc(bool, side * side);
+        defer testing_allocator.free(is_reached);
+        @memset(is_reached, false);
+        var queue: ArrayList(u32) = .empty;
+        defer queue.deinit(testing_allocator);
+        var first: usize = side * side / 2 + side / 2;
+        while (!is_free[first]) {
+            first += 1;
+        }
+        is_reached[first] = true;
+        try queue.append(testing_allocator, @intCast(first));
+        const ways = [4][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
+        var reached_count: u32 = 0;
+        // Blocks walked straight ahead until something is in the way, from every reached column.
+        var straight: u64 = 0;
+        var next_in_queue: usize = 0;
+        while (next_in_queue < queue.items.len) : (next_in_queue += 1) {
+            const from: usize = queue.items[next_in_queue];
+            reached_count += @intFromBool(is_free[from]);
+            for (ways) |way| {
+                var column: usize = from;
+                while (true) : (straight += 1) {
+                    const x: i32 = _i32(column / side) + way[0];
+                    const y: i32 = _i32(column % side) + way[1];
+                    if (@min(x, y) < 0 or @max(x, y) >= side) {
+                        break;
+                    }
+                    const next: usize = @intCast(x * _i32(side) + y);
+                    const higher: i32 = @max(feet[column], feet[next]);
+                    const can_go: bool = feet[next] <= feet[column] + highest_step and
+                        Walk.hasRoom(is_open, layers, column, higher) and
+                        Walk.hasRoom(is_open, layers, next, higher);
+                    if (!can_go) {
+                        break;
+                    }
+                    if (!is_reached[next]) {
+                        is_reached[next] = true;
+                        try queue.append(testing_allocator, @intCast(next));
+                    }
+                    column = next;
+                }
+            }
+        }
+        const free_share: f32 = _f32(free_count) / _f32(dry_count);
+        const reached_share: f32 = _f32(reached_count) / _f32(free_count);
+        const straight_m: f32 = _f32(straight) / _f32(queue.items.len * ways.len) * voxel.block_m;
+        try expect(free_share > 0.70);
+        try expect(reached_share > 0.95);
+        try expect(straight_m > 5.0);
+    }
+}
+
+test "under nine trees in ten somebody finds room to stand" {
+    var registry: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer registry.deinit();
+    const gen: TerrainGenerator = .init(0x5A17_C0B12, &registry);
+    const body_height: i32 = 5;
+    const reach: i32 = 14;
+    const side: i32 = 2 * reach + 1;
+    var tree_count: u32 = 0;
+    var roomy_count: u32 = 0;
+    // The same pieces of land, 64 m wide, as in the walk above.
+    for ([_][2]i32{ .{ -680, -152 }, .{ -720, -420 }, .{ 200, 848 }, .{ -451, -392 } }) |place_m| {
+        for (0..64 * 64) |cell| {
+            const x_m: i32 = place_m[0] - 32 + _i32(cell % 64);
+            const y_m: i32 = place_m[1] - 32 + _i32(cell / 64);
+            const tree: flora.Plant = gen.plantAt(x_m, y_m, false) orelse continue;
+            tree_count += 1;
+            const has_room: bool = for (0..@intCast(side * side * body_height)) |which| {
+                const block: [3]i32 = .{
+                    tree.foot[0] - reach + @rem(_i32(which), side),
+                    tree.foot[1] - reach + @rem(@divFloor(_i32(which), side), side),
+                    tree.foot[2] + @divFloor(_i32(which), side * side),
+                };
+                if (partAt(tree, block) == .leaves) {
+                    break false;
+                }
+            } else true;
+            roomy_count += @intFromBool(has_room);
+        }
+    }
+    try expect(tree_count > 400);
+    try expect(10 * roomy_count >= 9 * tree_count);
+}
+
+test "a lake stays in its bed, and one wades out of it all around by steps of one block" {
+    var registry: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer registry.deinit();
+    for ([_]u64{ 0x5A17_C0B12, 7 }) |seed| {
+        const gen: TerrainGenerator = .init(seed, &registry);
+        const mark: landmarks.Landmark = for (0..81) |which| {
+            const found: landmarks.Landmark =
+                gen.landmarkIn(_i32(which % 9) - 4, _i32(which / 9) - 4) orelse continue;
+            if (found.hasLake()) {
+                break found;
+            }
+        } else unreachable;
+        // Whatever hollow the noises make beside it, no ground there is lower than its water.
+        const hollow: landmarks.Waves = .{ .hill = -1.0, .rough = -1.0, .outline = -1.0 };
+        for (1..20) |meters| {
+            const by_the_lake: landmarks.Imprint = .{ .valley = 1.0, .from_shore_m = _f32(meters) };
+            const ground_m: f32 = mark.groundAt(mark.clearing, by_the_lake, hollow, -50.0);
+            try expect(ground_m * voxel.blocks_per_m >= _f32(mark.water_z));
+        }
+
+        const reach_m: f32 = 1.25 * mark.lake_radius_m + 4.0;
+        const across: usize = @floor(2.0 * reach_m * voxel.blocks_per_m);
+        const low: [2]i32 = .{
+            @floor((mark.lake[0] - reach_m) * voxel.blocks_per_m),
+            @floor((mark.lake[1] - reach_m) * voxel.blocks_per_m),
+        };
+        var shores: u32 = 0;
+        var steep_shores: u32 = 0;
+        // Along lines a meter apart, from west to east and from south to north.
+        for (0..2) |axis| {
+            for (0..across / 3) |line| {
+                var last: ?ColumnSample = null;
+                for (0..across) |along| {
+                    var place: [2]i32 = low;
+                    place[axis] += _i32(along);
+                    place[1 - axis] += _i32(3 * line);
+                    const column: ColumnSample = gen.sampleColumn(place[0], place[1]);
+                    defer last = column;
+                    const beside: ColumnSample = last orelse continue;
+                    const is_lake: bool = column.imprint.from_shore_m <= 0.0 and column.isWet();
+                    const was_lake: bool = beside.imprint.from_shore_m <= 0.0 and beside.isWet();
+                    if (is_lake == was_lake) {
+                        continue;
+                    }
+                    const bed: ColumnSample = if (is_lake) column else beside;
+                    const bank: ColumnSample = if (is_lake) beside else column;
+                    try expectEqual(mark.water_z, bed.water_level_z);
+                    if (bank.is_stream) {
+                        // The two run into each other.
+                        try expectEqual(mark.water_z, bank.water_level_z);
+                        continue;
+                    }
+                    try expect(bank.surface_height >= mark.water_z);
+                    shores += 1;
+                    steep_shores += @intFromBool(bank.surface_height > bed.surface_height + 1);
+                }
+            }
+        }
+        try expect(shores > 100);
+        try expect(20 * steep_shores < shores);
     }
 }
 

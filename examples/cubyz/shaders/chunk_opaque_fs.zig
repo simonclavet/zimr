@@ -1,7 +1,8 @@
 //! examples/cubyz/shaders/chunk_opaque_fs.zig - opaque voxel chunk fragment shader (pure Zig).
 //!
 //! Combines:
-//!   - 28-layer 16x16 procedural block `Sampler2DArray` with biome tinting,
+//!   - the blocks' 16x16 pictures, a `Sampler2DArray`, and a green that changes from place to place
+//!     (`growth_tone.zig`),
 //!   - Texel-snapped 1024x1024 directional sun/moon shadow map (4-tap top-level uniform PCF),
 //!   - 8-light clustered flickering campfire/match dynamic lighting with grazing bark wrap,
 //!   - the shadows of the nearest fire, walked cell by cell through a picture of the blocks around it, so that
@@ -22,6 +23,7 @@ const vec4 = zm.vec4;
 const crisp_texels = @import("crisp_texels.zig");
 const distance_fog = @import("distance_fog.zig");
 const fire_shadow = @import("fire_shadow.zig");
+const growth_tone = @import("growth_tone.zig");
 const shadow_map = @import("shadow_map.zig");
 const shader_io = @import("chunk_opaque_fs_io.zig");
 const shader_externs = @import("chunk_opaque_fs_externs");
@@ -80,16 +82,17 @@ pub fn shaderMain(io_in: Io) Out {
     const sd11: f32 = io_in.sun_shadow(vec2(clamp01(su + half_t), clamp01(sv + half_t)))[0];
 
     // ------------------------------------------------------------------------
-    // Albedo & biome tinting
+    // The picture's color, and the tone that what grows has at this place. No water comes here.
     // ------------------------------------------------------------------------
     var albedo: Vec3 = vec3(tex_col[0], tex_col[1], tex_col[2]);
-    const tint_kind: f32 = uv_lt[3];
-    if (tint_kind > 0.5 and tint_kind < 1.5) {
-        albedo = vec3(albedo[0] * 0.56, albedo[1] * 0.88, albedo[2] * 0.40);
-    } else if (tint_kind >= 1.5 and tint_kind < 2.5) {
-        albedo = vec3(albedo[0] * 0.42, albedo[1] * 0.78, albedo[2] * 0.34);
-    } else if (tint_kind >= 2.5) {
-        albedo = vec3(albedo[0] * 0.24, albedo[1] * 0.58, albedo[2] * 0.92);
+    const grows: bool = uv_lt[3] > 0.5;
+    if (grows) {
+        const place: Vec2 = vec2(
+            world_pos[0] + io_in.u.origin_in_turn[0],
+            world_pos[1] + io_in.u.origin_in_turn[1],
+        );
+        const tone: Vec3 = growth_tone.toneAt(place);
+        albedo = vec3(albedo[0] * tone[0], albedo[1] * tone[1], albedo[2] * tone[2]);
     }
 
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);

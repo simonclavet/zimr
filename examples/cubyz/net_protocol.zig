@@ -43,8 +43,9 @@ const indexOf = std.mem.indexOf;
 const fromInt = std.enums.fromInt;
 const testing_allocator = std.testing.allocator;
 
-/// 2: the blocks are a third of a metre, and a `.block_update` carries a whole `world_sim.Edit`.
-pub const protocol_version: u32 = 2;
+/// 2: the blocks are a third of a metre, and a `.block_update` carries a whole `world_sim.Edit`. 3: the land, which
+/// each side makes by itself, has lakes and thin trunks.
+pub const protocol_version: u32 = 3;
 pub const max_packet_payload_bytes: usize = 512 * 1024;
 pub const max_player_name_bytes: usize = 48;
 

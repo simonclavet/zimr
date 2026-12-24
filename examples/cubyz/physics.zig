@@ -59,6 +59,7 @@ const quatFromAxisAngle = zm.quatFromAxisAngle;
 const rotate = zm.rotate;
 const slerp = zm.slerp;
 const splat = zm.splat;
+const splat3 = zm.splat3;
 const sqrt = zm.sqrt;
 const tanRad = zm.tanRad;
 const vec = zm.vec;
@@ -68,16 +69,28 @@ const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 
-/// The player's capsule, 1.76 m tall and 0.60 m wide, beside blocks a third of a meter high (`voxel.blocks_per_m`),
-/// gravity, and how far from the floating origin the player may go before it moves along. All of it in meters.
-pub const player_radius: f32 = 0.30;
-pub const player_stand_half_height: f32 = 0.58; // total height = 2*(0.58 + 0.30) = 1.76 m
-pub const player_eye_offset_z: f32 = 0.72; // relative to capsule center (~1.60 m above feet)
+/// The player's capsule, and how far from the floating origin the player may go before it moves along. All in meters.
+/// The body is just under five blocks tall and one block wide (`voxel.block_m`): 1.62 m and 0.28 m, and the skin of
+/// `character_padding` that it keeps from all it touches adds 0.04 m to both. So it walks between two trunks that
+/// stand one block apart, and under branches that begin five blocks up.
+pub const player_radius: f32 = 0.14;
+pub const player_stand_half_height: f32 = 0.67; // total height = 2*(0.67 + 0.14) = 1.62 m
+pub const player_eye_offset_z: f32 = 0.69; // relative to capsule center (1.50 m above feet)
+/// The air that stays between the body and all it touches, in meters: what `CharacterVirtual` starts with.
+const player_skin_m: f32 = 0.02;
+comptime {
+    const middle_m: f32 = player_stand_half_height + player_radius + player_skin_m;
+    if (@abs(entities_fx.player_middle_m - middle_m) > 1.0e-6) {
+        @compileError("entities_fx.player_middle_m does not fit the player's capsule any more");
+    }
+}
 /// The world's picture begins this far before the eye: the camera shows nothing nearer (`WorldRenderer.renderWorld`).
-pub const camera_near_m: f32 = 0.1;
+/// The eye comes as near to a trunk as `player_radius`, and the corners of a wide view lie three times as far from it
+/// as the middle: at 0.1 m they cut the trunk open.
+pub const camera_near_m: f32 = 0.05;
 /// How much of the body must be under water for the water to carry all of it. The head and the shoulders stay out, and
-/// the eye half a metre above the surface. When it took the whole body, the eye floated 6 cm above the water, nearer
-/// than `camera_near_m`: the surface was missing from the lower half of the view, or from all of it.
+/// the eye half a metre above the surface. When it took the whole body, the eye floated so low that the camera cut the
+/// surface away: it was missing from the lower half of the view, or from all of it.
 const floating_fraction: f32 = 0.75;
 pub const player_crouch_eye_drop: f32 = 0.28;
 /// How high a step the legs take without a jump: one block, and not two.
@@ -330,32 +343,44 @@ pub const EyeSpring = struct {
     /// How far above its place the eye is, in meters: below it, and so negative, after a step up.
     offset_z: f32 = 0.0,
     velocity_z: f32 = 0.0,
+    /// The part of `offset_z` that the spring has not felt yet: most of a step that was taken just now.
+    unfelt_z: f32 = 0.0,
 
     /// How fast the eye comes back to its place, in radians a second: of a single step nine tenths are done after half
     /// a second, and in a walk up a slope of small steps three centimeters of each are still felt.
     const rate: f32 = 8.0;
-    /// This far from its place it comes back twice as fast, and much faster beyond: a run up a steep hill leaves the
-    /// eye half a meter behind, and not more. One step alone stays far under it.
-    const far_m: f32 = 0.6;
+    /// This far from its place it comes back twice as fast, and faster still beyond: a run up a steep hill leaves the
+    /// eye three quarters of a meter behind, and not more. One step alone stays under it.
+    const far_m: f32 = 0.4;
+    /// A step reaches the spring bit by bit, over about so many seconds. Without this the spring, stiff as it is in a
+    /// run down a steep hill, would jerk at the eye with every step.
+    const feels_for_s: f32 = 0.02;
 
     /// Keeps a step of the body from the eye, for now.
     pub fn absorb(self: *EyeSpring, step_delta_z: f32) void {
         self.offset_z -= step_delta_z;
+        self.unfelt_z -= step_delta_z;
+    }
+
+    /// Puts the eye `offset_z` above its place and lets it rest there.
+    pub fn holdAt(self: *EyeSpring, offset_z: f32) void {
+        self.* = .{ .offset_z = offset_z };
     }
 
     /// Lets the eye come back for `delta_seconds`.
     pub fn update(self: *EyeSpring, delta_seconds: f32) void {
-        const away: f32 = self.offset_z / far_m;
-        const stiffened: f32 = rate * (1.0 + away * away * away * away);
+        self.unfelt_z *= exp(-delta_seconds / feels_for_s);
+        const felt_z: f32 = self.offset_z - self.unfelt_z;
+        const away: f32 = felt_z / far_m;
+        const stiffened: f32 = rate * (1.0 + away * away);
         // How a critically damped spring moves, exact for any length of time.
-        const pull: f32 = self.velocity_z + stiffened * self.offset_z;
+        const pull: f32 = self.velocity_z + stiffened * felt_z;
         const fade: f32 = exp(-stiffened * delta_seconds);
-        self.offset_z = (self.offset_z + pull * delta_seconds) * fade;
+        self.offset_z = (felt_z + pull * delta_seconds) * fade + self.unfelt_z;
         self.velocity_z = (self.velocity_z - stiffened * pull * delta_seconds) * fade;
         const is_settled: bool = @abs(self.offset_z) < 1.0e-4 and @abs(self.velocity_z) < 1.0e-4;
         if (is_settled) {
-            self.offset_z = 0.0;
-            self.velocity_z = 0.0;
+            self.* = .{};
         }
     }
 };
@@ -368,18 +393,16 @@ const VoxelQueryContext = struct {
     floating_origin: [3]i32,
 };
 
-/// True for opaque/solid blocks whose collision volume is the block's whole cube (meaning they
-/// completely seal any face they share with an adjacent solid cube).
-fn isFullSolidCubeSpec(spec: voxel.BlockSpec) bool {
-    return spec.collides and !spec.is_fluid and spec.rotation_kind != .stairs and spec.rotation_kind != .fence;
-}
-
-/// Convenience wrapper around `isFullSolidCubeSpec` used while building 6-bit active face masks.
+/// Whether the feet, the hands and every other body meet the whole cube of `block`. Such a block seals each side that
+/// it shares with another one: nothing catches on the seams of a floor or a wall made of them. The ground can be
+/// carved (`.stairs`), and is whole as long as nobody has.
 fn isFullSolidCubeBlock(block_registry: *const voxel.BlockRegistry, block: voxel.Block) bool {
     if (block.isAir()) {
         return false;
     }
-    return isFullSolidCubeSpec(block_registry.blockSpec(block.typ));
+    const spec: voxel.BlockSpec = block_registry.blockSpec(block.typ);
+    const is_carved: bool = spec.rotation_kind == .stairs and @as(u8, @truncate(block.data)) != 0;
+    return spec.collides and !spec.is_fluid and spec.rotation_kind != .fence and !is_carved;
 }
 
 /// Quick fluid lookup called by `stepBoatBuoyancy` to probe each submerged hull corner.
@@ -391,6 +414,21 @@ fn isBlockFluidAt(
 ) bool {
     const block: voxel.Block = world.getLoadedBlock(world_x, world_y, world_z) orelse return false;
     return !block.isAir() and world.block_registry.blockSpec(block.typ).is_fluid;
+}
+
+/// Whether a body bumps into the block there. Land that is not loaded counts as solid.
+fn isBlockSolidAt(
+    world: *const world_sim.ServerWorld,
+    world_x: i32,
+    world_y: i32,
+    world_z: i32,
+) bool {
+    const block: voxel.Block = world.getLoadedBlock(world_x, world_y, world_z) orelse return true;
+    if (block.isAir()) {
+        return false;
+    }
+    const spec: voxel.BlockSpec = world.block_registry.blockSpec(block.typ);
+    return spec.collides and !spec.is_fluid;
 }
 
 /// Tiny 1-entry chunk cache used on the cross-chunk path of `queryVoxelGridAabb`.
@@ -453,10 +491,9 @@ fn emitVoxelColliderCell(
     const phys_friction: f32 = clamp(spec.friction * 0.035, 0.04, 1.8);
     const phys_restitution: f32 = clamp(spec.bounciness, 0.0, 0.95);
 
-    // Full cube fast path (99% of terrain voxels); sub-voxel blocks (stairs, fences)
-    // emit their exact greedy-merged boxes with all faces active.
-    const is_full_cube: bool = spec.rotation_kind != .stairs and spec.rotation_kind != .fence;
-    if (is_full_cube) {
+    // Full cube fast path (99% of terrain voxels); carved blocks and fences emit their exact greedy-merged boxes with
+    // all faces active.
+    if (isFullSolidCubeBlock(block_registry, block)) {
         if (io_count.* >= out_boxes.len) {
             return;
         }
@@ -562,8 +599,9 @@ fn queryVoxelGridAabb(
                 return 0;
             }
             const uniform_spec: voxel.BlockSpec = block_registry.blockSpec(uniform_block.typ);
+            const has_no_body: bool = !uniform_spec.collides or uniform_spec.is_fluid;
             // Uniform solid full-cube chunk has all 6 neighbors identical -> zero exposed faces.
-            if (!uniform_spec.collides or uniform_spec.is_fluid or isFullSolidCubeSpec(uniform_spec)) {
+            if (has_no_body or isFullSolidCubeBlock(block_registry, uniform_block)) {
                 return 0;
             }
         }
@@ -1137,6 +1175,30 @@ pub const VoxelPhysicsWorld = struct {
         }
     }
 
+    /// Wakes every loose body that lies in the blocks of `box` or beside them: what held it up may be gone, or a block
+    /// may be where it lies. Called by `ClientApp.applyEdit` (`cubyz.zig`) after each change of the land.
+    pub fn wakeBodiesAt(self: *VoxelPhysicsWorld, box: voxel.BlockBox) !void {
+        const beside_m: Vec3 = splat3(0.1);
+        const low: Vec3 = voxel.localCornerOf(self.floating_origin, box.low) - beside_m;
+        const high: Vec3 = voxel.localCornerOf(self.floating_origin, .{
+            box.high[0] + 1,
+            box.high[1] + 1,
+            box.high[2] + 1,
+        }) + beside_m;
+        for (self.dynamic_bodies.items) |entry| {
+            const body_index: phys.BodyIndex = entry.handle.index();
+            const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
+            if (!body.in_broadphase or !body.asleep) {
+                continue;
+            }
+            const body_low: Vec3 = .{ body.bounds.min[0], body.bounds.min[1], body.bounds.min[2] };
+            const body_high: Vec3 = .{ body.bounds.max[0], body.bounds.max[1], body.bounds.max[2] };
+            if (@reduce(.And, body_high > low) and @reduce(.And, body_low < high)) {
+                try self.phys_world.wakeBody(self.allocator, body_index);
+            }
+        }
+    }
+
     /// Whether the land around a place, in meters, is there in full detail. A body would fall through where it is yet
     /// to come, or has gone already.
     pub fn isLandThere(self: *const VoxelPhysicsWorld, place_m: [3]f64) bool {
@@ -1173,6 +1235,61 @@ pub const VoxelPhysicsWorld = struct {
                 const motion: phys.MotionType = if (is_land_there) .dynamic else .static;
                 try self.phys_world.setMotionType(self.allocator, body_index, motion, true);
             }
+        }
+    }
+
+    /// The height that brings a body to the open which is caught in the ground: its middle, at `middle_m`, lies in a
+    /// whole cube, where no side is open that could push it out. It comes out on top, or underneath where that is
+    /// nearer, as under the roof of a cave. Null for a body that is in the open already.
+    fn heightInTheOpen(
+        self: *const VoxelPhysicsWorld,
+        middle_m: [3]f64,
+        half_height_m: f32,
+    ) ?f64 {
+        const world: *const world_sim.ServerWorld = self.query_ctx.world;
+        const caught: [3]i32 = voxel.blockAt(middle_m);
+        const around: voxel.Block = world.getLoadedBlock(caught[0], caught[1], caught[2]) orelse return null;
+        if (!isFullSolidCubeBlock(world.block_registry, around)) {
+            return null;
+        }
+        // Higher than any mountain.
+        const most_blocks: i32 = 1024;
+        var aside: i32 = 1;
+        while (aside < most_blocks) : (aside += 1) {
+            const above: ?voxel.Block = world.getLoadedBlock(caught[0], caught[1], caught[2] + aside);
+            if (above == null or !isFullSolidCubeBlock(world.block_registry, above.?)) {
+                return voxel.heightOf(caught[2] + aside) + half_height_m;
+            }
+            // Under the world there is nothing, and no way back.
+            const below: voxel.Block =
+                world.getLoadedBlock(caught[0], caught[1], caught[2] - aside) orelse continue;
+            if (!isFullSolidCubeBlock(world.block_registry, below)) {
+                return voxel.heightOf(caught[2] - aside + 1) - half_height_m;
+            }
+        }
+        return null;
+    }
+
+    /// Brings every loose body back to the open that is caught in the ground, as a stone is when somebody sets a block
+    /// down where it lies.
+    fn freeCaughtBodies(self: *VoxelPhysicsWorld) !void {
+        for (self.dynamic_bodies.items) |entry| {
+            const body_index: phys.BodyIndex = entry.handle.index();
+            const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
+            // The middle of a body of several parts may lie between them.
+            const has_parts: bool = entry.owned_shape != null;
+            if (!body.in_broadphase or body.asleep or body.motion_type == .static or has_parts) {
+                continue;
+            }
+            const middle_z_m: f64 = _f64(self.floating_origin[2]) + _f64(body.com_pos[2]);
+            const free_z_m: f64 = self.heightInTheOpen(.{
+                _f64(self.floating_origin[0]) + _f64(body.com_pos[0]),
+                _f64(self.floating_origin[1]) + _f64(body.com_pos[1]),
+                middle_z_m,
+            }, @min(entry.half_extent[0], entry.half_extent[1], entry.half_extent[2])) orelse continue;
+            const place: Vec = body.com_pos + vec(0.0, 0.0, @floatCast(free_z_m - middle_z_m));
+            self.phys_world.motion[body_index].lin_vel = splat(0.0);
+            try self.phys_world.setTransform(self.allocator, body_index, place, body.rot);
         }
     }
 
@@ -1922,6 +2039,51 @@ pub const VoxelPhysicsWorld = struct {
         return _f32(wet_sample_count) * 0.25;
     }
 
+    /// How far the feet have to rise, in meters, for somebody in the water to get onto the bank right where they want
+    /// to go, along (`toward_x`, `toward_y`), a unit vector: at most `highest_bank` blocks over the water, with room
+    /// for the body on it. 0 where there is none, where it takes no more than a step, and for who is not in the water.
+    fn riseToBank(
+        self: *const VoxelPhysicsWorld,
+        world: *const world_sim.ServerWorld,
+        toward_x: f32,
+        toward_y: f32,
+    ) f32 {
+        const highest_bank: i32 = 2;
+        const body_blocks: i32 = @ceil(2.0 * (player_stand_half_height + player_radius) * blocks_per_m);
+        const feet_m: f32 = self.player.position[2] - player_stand_half_height - player_radius;
+        const feet: [3]i32 =
+            voxel.blockAtLocal(self.floating_origin, .{ self.player.position[0], self.player.position[1], feet_m });
+        // The water's surface where the body is, from the head down to where the feet leave it on the way up.
+        var surface: i32 = feet[2] + body_blocks;
+        while (!isBlockFluidAt(world, feet[0], feet[1], surface)) : (surface -= 1) {
+            const is_dry_ground: bool = surface < feet[2] and isBlockSolidAt(world, feet[0], feet[1], surface);
+            if (is_dry_ground or surface < feet[2] - highest_bank - 1) {
+                return 0.0;
+            }
+        }
+        const reach_m: f32 = player_radius + 0.12;
+        const ahead: [3]i32 = voxel.blockAtLocal(self.floating_origin, .{
+            self.player.position[0] + toward_x * reach_m,
+            self.player.position[1] + toward_y * reach_m,
+            feet_m,
+        });
+        var top: i32 = surface + highest_bank;
+        while (!isBlockSolidAt(world, ahead[0], ahead[1], top)) : (top -= 1) {
+            if (top <= feet[2]) {
+                return 0.0;
+            }
+        }
+        var over: i32 = 1;
+        while (over <= body_blocks) : (over += 1) {
+            if (isBlockSolidAt(world, ahead[0], ahead[1], top + over)) {
+                return 0.0;
+            }
+        }
+        const top_m: f32 = voxel.localCornerOf(self.floating_origin, .{ ahead[0], ahead[1], top + 1 })[2];
+        const rise_m: f32 = @max(top_m - feet_m, 0.0);
+        return if (self.player.isSupported() and rise_m <= player_step_height) 0.0 else rise_m;
+    }
+
     /// Shift `floating_origin` by whole steps of `origin_step_m` whenever the player strays farther than
     /// `floating_origin_threshold` from local `(0, 0, 0)`, moving every `zimrphysics` body and the
     /// player capsule by the exact opposite delta.
@@ -1979,8 +2141,7 @@ pub const VoxelPhysicsWorld = struct {
             self.eye_spring.offset_z + head_room_m,
             .{ .mask = collision_layer_voxel },
         ) orelse return;
-        self.eye_spring.offset_z = @max(hit.distance - head_room_m, 0.0);
-        self.eye_spring.velocity_z = 0.0;
+        self.eye_spring.holdAt(@max(hit.distance - head_room_m, 0.0));
     }
 
     /// Snapshot live body, sleeping, contact, union-find island, joint, path, and player-surface
@@ -2106,6 +2267,14 @@ pub const VoxelPhysicsWorld = struct {
             self.player.linear_velocity = vec(0.0, 0.0, 0.0);
         }
 
+        // Whoever is caught in the ground, by a `/tp` or by a block that somebody else has set down, comes out of it.
+        const middle_m: [3]f64 = self.worldPositionF64();
+        const half_height_m: f32 = player_stand_half_height + player_radius + player_skin_m;
+        if (self.heightInTheOpen(middle_m, half_height_m)) |free_z_m| {
+            self.player.position[2] += @floatCast(free_z_m - middle_m[2]);
+            self.player.linear_velocity = vec(0.0, 0.0, 0.0);
+        }
+
         const target_crouch: f32 = if (input.crouch_held and !self.flying) 1.0 else 0.0;
         self.crouch_blend += (target_crouch - self.crouch_blend) * clamp(delta_seconds * 14.0, 0.0, 1.0);
 
@@ -2126,6 +2295,12 @@ pub const VoxelPhysicsWorld = struct {
         const was_grounded: bool = self.player.ground_state == .on_ground;
         const was_supported: bool = self.player.isSupported();
         const jumps: bool = self.canJump() and (input.jump_pressed or input.jump_held);
+        const wants_out: bool = wish_length > 0.1 and !input.crouch_held and !self.flying;
+        const bank_rise_m: f32 = if (wants_out)
+            self.riseToBank(world, wish_x / @min(wish_length, 1.0), wish_y / @min(wish_length, 1.0))
+        else
+            0.0;
+        const climbs_out: bool = bank_rise_m > 0.0;
 
         if (self.flying) {
             const fly_speed: f32 = if (input.sprint_held) 28.0 else 13.0;
@@ -2193,6 +2368,12 @@ pub const VoxelPhysicsWorld = struct {
                     vel_z += gravity_z * delta_seconds;
                 }
             }
+            if (climbs_out) {
+                // Up along the bank, slower at the end, and a hand's width over its edge.
+                const most_speed: f32 = 3.6;
+                const climb_speed: f32 = @min(most_speed, sqrt(-2.0 * gravity_z * (bank_rise_m + 0.1)));
+                vel_z = @max(vel_z, climb_speed);
+            }
 
             // Crouch ledge-guard: when grounded and crouching, cancel axis or diagonal steps off drops.
             if (was_grounded and input.crouch_held and (vel_x != 0.0 or vel_y != 0.0)) {
@@ -2215,7 +2396,7 @@ pub const VoxelPhysicsWorld = struct {
 
             const pre_step_vel_z: f32 = vel_z;
             self.player.linear_velocity = vec(vel_x, vel_y, vel_z);
-            const stick_down_z: f32 = if (self.in_water) 0.0 else -player_step_height;
+            const stick_down_z: f32 = if (self.in_water or climbs_out) 0.0 else -player_step_height;
             const ext_settings: phys.ExtendedUpdateSettings = .{
                 .stick_to_floor_step_down = vec(0.0, 0.0, stick_down_z),
                 .walk_stairs_step_up = vec(0.0, 0.0, player_step_height),
@@ -2240,7 +2421,7 @@ pub const VoxelPhysicsWorld = struct {
             // The feet take the blocks one by one, up and down; the eye glides after them. In a jump and in a fall it
             // goes with the body, but for what an edge lifts the feet over it.
             const rise: f32 = self.player.position[2] - prev_z;
-            const is_on_foot: bool = !jumps and (was_supported or self.player.isSupported());
+            const is_on_foot: bool = !jumps and !climbs_out and (was_supported or self.player.isSupported());
             self.eye_spring.absorb(if (is_on_foot) rise else @max(rise - vel_z * delta_seconds, 0.0));
         }
         if (self.player.ground_state == .on_ground) {
@@ -2267,6 +2448,7 @@ pub const VoxelPhysicsWorld = struct {
         self.eye_spring.update(delta_seconds);
         self.keepEyeUnderCeiling();
         try self.holdBodiesWithoutLand();
+        try self.freeCaughtBodies();
         try phys.step(&self.phys_world, delta_seconds);
         _ = self.maybeRebaseOrigin();
     }
@@ -2983,6 +3165,10 @@ fn walkAndWatch(
     return error.NeverArrived;
 }
 
+/// How high the middle of somebody is who stands on the floor of the test world: half a body over it, and the skin
+/// under the feet.
+const standing_z_m: f64 = _f64(test_floor_top_m) + player_stand_half_height + player_radius + player_skin_m;
+
 test "slopes of one-block steps are walked up and down like slopes, and a ledge of two blocks is not" {
     const gpa: Allocator = testing_allocator;
     var blocks: voxel.BlockRegistry = try .initDefault(gpa);
@@ -3016,10 +3202,10 @@ test "slopes of one-block steps are walked up and down like slopes, and a ledge 
 
     const Slope = struct { lane: f64, end_y: f64, is_running: bool, hardest_jerk: f64 };
     for ([_]Slope{
-        .{ .lane = 0, .end_y = 20.0, .is_running = false, .hardest_jerk = 0.6 },
+        .{ .lane = 0, .end_y = 20.0, .is_running = false, .hardest_jerk = 0.7 },
         .{ .lane = 0, .end_y = 20.0, .is_running = true, .hardest_jerk = 1.2 },
-        .{ .lane = 1, .end_y = 12.0, .is_running = false, .hardest_jerk = 2.5 },
-        .{ .lane = 1, .end_y = 12.0, .is_running = true, .hardest_jerk = 8.0 },
+        .{ .lane = 1, .end_y = 12.0, .is_running = false, .hardest_jerk = 2.0 },
+        .{ .lane = 1, .end_y = 12.0, .is_running = true, .hardest_jerk = 4.5 },
     }) |slope| {
         const flat_speed: f64 = if (slope.is_running) 8.8 else 5.4;
         const middle_x: f64 = (slope.lane + 0.5) * 3.0;
@@ -3028,19 +3214,19 @@ test "slopes of one-block steps are walked up and down like slopes, and a ledge 
         phys_world.bindQueryPointers(&world);
 
         const up: Walk = try walkAndWatch(&phys_world, &world, slope.is_running, 7.0, slope.end_y);
-        try expectApproxEqAbs(_f64(test_floor_top_m) + 4.9, phys_world.worldPositionF64()[2], 0.03);
+        try expectApproxEqAbs(standing_z_m + 4.0, phys_world.worldPositionF64()[2], 0.03);
         try expect(up.average_speed > 0.88 * flat_speed);
         try expect(up.slowest > 0.6 * flat_speed);
         _ = try walkAndWatch(&phys_world, &world, slope.is_running, slope.end_y, slope.end_y + 3.0);
         const down: Walk = try walkAndWatch(&phys_world, &world, slope.is_running, slope.end_y, 7.0);
-        try expectApproxEqAbs(_f64(test_floor_top_m) + 0.9, phys_world.worldPositionF64()[2], 0.03);
-        try expect(down.average_speed > 0.97 * flat_speed);
+        try expectApproxEqAbs(standing_z_m, phys_world.worldPositionF64()[2], 0.03);
+        try expect(down.average_speed > 0.99 * flat_speed);
 
-        // The feet go up or down by a block in two or three ticks, at up to 16 m/s.
+        // The feet go up or down by a block in one or two ticks, at up to 20 m/s.
         for ([_]Walk{ up, down }) |walk| {
             try expect(walk.could_always_jump);
             try expect(walk.hardest_jerk < slope.hardest_jerk);
-            try expect(walk.farthest_eye < 0.75);
+            try expect(walk.farthest_eye < 0.8);
         }
     }
 
@@ -3049,7 +3235,7 @@ test "slopes of one-block steps are walked up and down like slopes, and a ledge 
         defer phys_world.deinit();
         phys_world.bindQueryPointers(&world);
         try expectError(error.NeverArrived, walkAndWatch(&phys_world, &world, is_running, 7.0, 8.5));
-        try expectApproxEqAbs(_f64(test_floor_top_m) + 0.9, phys_world.worldPositionF64()[2], 0.03);
+        try expectApproxEqAbs(standing_z_m, phys_world.worldPositionF64()[2], 0.03);
     }
 }
 
@@ -3090,7 +3276,7 @@ test "who crouches goes over one-block steps, and stops before a ledge of two bl
         }
         const place: [3]f64 = phys_world.worldPositionF64();
         try expectApproxEqAbs(28.0, place[1], 0.25);
-        try expectApproxEqAbs(_f64(test_floor_top_m) + 0.667 + 0.9, place[2], 0.08);
+        try expectApproxEqAbs(standing_z_m + 0.667, place[2], 0.08);
     }
 }
 
@@ -3105,7 +3291,8 @@ test "on the way down a low stair the eye stays out of the ceiling" {
     var world: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
     defer world.deinit();
 
-    // Three steps down, one behind the other, and two blocks past the last of them a ceiling, 2 m over the floor.
+    // Three steps down, one behind the other, and two blocks past the last of them the lowest ceiling that anybody can
+    // stand under, five blocks over the floor.
     const floor_top: i32 = test_floor_top_m * blocks_per_m;
     const last_edge: i32 = 12 * blocks_per_m;
     const stone: voxel.Block = .fromType(blocks.built_ins.stone);
@@ -3117,26 +3304,145 @@ test "on the way down a low stair the eye stays out of the ceiling" {
         }, stone);
     }
     try world.setBlocks(&vfs, .{
-        .low = .{ 0, last_edge + 2, floor_top + 6 },
-        .high = .{ 8, last_edge + 20, floor_top + 8 },
+        .low = .{ 0, last_edge + 2, floor_top + 5 },
+        .high = .{ 8, last_edge + 20, floor_top + 7 },
     }, stone);
     var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, .{ 1.5, 3.0, _f64(test_floor_top_m) + 2.0 });
     defer phys_world.deinit();
     phys_world.bindQueryPointers(&world);
     const ceiling_from: f64 = _f64(last_edge + 2) / blocks_per_m;
+    var offset_before: f32 = 0.0;
     var offset_there: f32 = 0.0;
     for (0..180) |_| {
         try phys_world.stepSimulation(&world, .{ .move_forward = 1.0, .sprint_held = true }, 1.0 / 60.0);
         const eye: [3]f64 = phys_world.eyePositionWorldF64();
-        const just_above: [3]i32 = voxel.blockAt(.{ eye[0], eye[1], eye[2] + 0.12 });
+        const just_above: [3]i32 = voxel.blockAt(.{ eye[0], eye[1], eye[2] + 0.11 });
         try expect(world.getLoadedBlock(just_above[0], just_above[1], just_above[2]).?.isAir());
-        if (eye[1] >= ceiling_from and offset_there == 0.0) {
+        if (eye[1] < ceiling_from) {
+            offset_before = phys_world.eye_spring.offset_z;
+        } else if (offset_there == 0.0) {
             offset_there = phys_world.eye_spring.offset_z;
         }
     }
     try expect(phys_world.worldPositionF64()[1] > ceiling_from + 5.0);
-    // It still glides under there, as high as there is room.
-    try expect(offset_there > 0.15 and offset_there < 0.25);
+    // Before the ceiling it is still far above its place, and under it as high as there is room.
+    try expect(offset_before > 0.3);
+    try expect(offset_there > 0.02 and offset_there < 0.03);
+}
+
+test "over the seams of a floor, and along those of a wall, the body goes evenly" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    const built_ins: *const voxel.BuiltInBlocks = &blocks.built_ins;
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    var world: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+    defer world.deinit();
+
+    // Each row of blocks across the way is made of something else, and so is the wall, which begins at 6 m.
+    const floor_top: i32 = test_floor_top_m * blocks_per_m;
+    const kinds = [_]u16{
+        built_ins.stone,
+        built_ins.dirt,
+        built_ins.grass,
+        built_ins.sand,
+        built_ins.snow,
+        built_ins.oak_log,
+    };
+    for (0..60 * blocks_per_m) |row| {
+        const y: i32 = _i32(row) - 20 * blocks_per_m;
+        const kind: voxel.Block = .fromType(kinds[row % kinds.len]);
+        try world.setBlocks(&vfs, .{
+            .low = .{ -20 * blocks_per_m, y, floor_top - 1 },
+            .high = .{ 6 * blocks_per_m - 1, y, floor_top - 1 },
+        }, kind);
+        try world.setBlocks(&vfs, .{
+            .low = .{ 6 * blocks_per_m, y, floor_top },
+            .high = .{ 6 * blocks_per_m, y, floor_top + 6 },
+        }, kind);
+    }
+
+    const Way = struct { from_x: f64, yaw: f32 };
+    for ([_]Way{
+        .{ .from_x = -9.93, .yaw = 0.0 },
+        .{ .from_x = -9.93, .yaw = 0.3 },
+        .{ .from_x = -16.0, .yaw = 0.785 },
+        // Along the wall, leaning on it.
+        .{ .from_x = 5.7, .yaw = 0.5 },
+    }) |way| {
+        for ([_]bool{ false, true }) |is_running| {
+            const start: [3]f64 = .{ way.from_x, -14.9, _f64(test_floor_top_m) + 1.0 };
+            var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, start);
+            defer phys_world.deinit();
+            phys_world.bindQueryPointers(&world);
+            phys_world.yaw_rad = way.yaw;
+            const speed: f64 = (if (is_running) @as(f64, 8.8) else 5.4) * _f64(cosRad(way.yaw));
+            var last_y: f64 = 0.0;
+            for (0..180) |tick| {
+                const input: PlayerInput = .{ .move_forward = 1.0, .sprint_held = is_running };
+                try phys_world.stepSimulation(&world, input, 1.0 / 60.0);
+                const place: [3]f64 = phys_world.worldPositionF64();
+                // It has fallen half a foot and come up to speed.
+                if (tick > 90) {
+                    try expectApproxEqAbs(speed, (place[1] - last_y) * 60.0, 0.01 * speed);
+                    try expectApproxEqAbs(standing_z_m, place[2], 1.0e-3);
+                }
+                last_y = place[1];
+            }
+        }
+    }
+}
+
+test "a gap one block wide and five high lets a body through, and one of four does not" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    var world: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+    defer world.deinit();
+
+    // A wall across the way, three blocks thick and eight high, and two gaps in it, eight meters apart.
+    const floor_top: i32 = test_floor_top_m * blocks_per_m;
+    const wall_y: i32 = 8 * blocks_per_m;
+    const Gap = struct { x: i32, height: i32 };
+    const low_gap: Gap = .{ .x = -4 * blocks_per_m, .height = 4 };
+    const high_gap: Gap = .{ .x = 4 * blocks_per_m, .height = 5 };
+    try world.setBlocks(&vfs, .{
+        .low = .{ -12 * blocks_per_m, wall_y, floor_top },
+        .high = .{ 12 * blocks_per_m, wall_y + 2, floor_top + 7 },
+    }, .fromType(blocks.built_ins.oak_log));
+    for ([_]Gap{ low_gap, high_gap }) |gap| {
+        try world.setBlocks(&vfs, .{
+            .low = .{ gap.x, wall_y, floor_top },
+            .high = .{ gap.x, wall_y + 2, floor_top + gap.height - 1 },
+        }, .air);
+    }
+
+    for ([_]Gap{ low_gap, high_gap }) |gap| {
+        const middle_x: f64 = (_f64(gap.x) + 0.5) / blocks_per_m;
+        // Straight at it, and up to 12 cm beside: the round front of the body finds its way in.
+        for ([_]f64{ -0.12, 0.0, 0.07 }) |beside| {
+            for ([_]bool{ false, true }) |is_running| {
+                const start: [3]f64 = .{ middle_x + beside, 4.0, _f64(test_floor_top_m) + 1.0 };
+                var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, start);
+                defer phys_world.deinit();
+                phys_world.bindQueryPointers(&world);
+                const walk: anyerror!Walk = walkAndWatch(&phys_world, &world, is_running, 7.0, 10.0);
+                if (gap.height == high_gap.height) {
+                    _ = try walk;
+                } else {
+                    try expectError(error.NeverArrived, walk);
+                    try expect(phys_world.worldPositionF64()[1] < 8.0);
+                }
+            }
+        }
+    }
 }
 
 test "VoxelPhysicsWorld lands player solidly on procedural terrain, walks, jumps, and picks ground" {
@@ -3233,6 +3539,52 @@ test "a swimmer floats with the eye clear of the water, dives, and comes up agai
                 try phys_world.stepSimulation(&sw, .{ .crouch_held = true }, 1.0 / 60.0);
             }
             try expect(phys_world.eyePositionWorldF64()[2] - surface_z < -0.5);
+        }
+    }
+}
+
+test "who is in the water gets out over a bank of up to two blocks, from any depth, and not over one of four" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    const past_floor: i32 = test_floor_top_m * blocks_per_m;
+    for ([_]i32{ 0, 1, 2, 4 }) |bank| {
+        for ([_]i32{ 1, 2, 3, 5, 9 }) |depth| {
+            var vfs: world_sim.VirtualFs = .initMemory(gpa);
+            defer vfs.deinit();
+            var sw: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+            defer sw.deinit();
+            // A pool of 3 by 6 m whose surface lies `bank` blocks under the ground around it.
+            try fillMeters(&sw, &vfs, .{ 4, 1, 5 }, .{ 15, 14, test_floor_top_m - 2 }, blocks.built_ins.dirt);
+            var pool: voxel.BlockBox =
+                .{ .low = .{ 24, 15, past_floor - bank - depth }, .high = .{ 33, 32, past_floor - 1 } };
+            try sw.setBlocks(&vfs, pool, .air);
+            pool.high[2] = past_floor - bank - 1;
+            try sw.setBlocks(&vfs, pool, .fromType(blocks.built_ins.water));
+
+            const surface_m: f64 = voxel.heightOf(past_floor - bank);
+            var phys_world: VoxelPhysicsWorld = try .init(gpa, &sw, .{ 9.67, 8.0, surface_m + 0.4 });
+            defer phys_world.deinit();
+            for (0..120) |_| {
+                try phys_world.stepSimulation(&sw, .{}, 1.0 / 60.0);
+            }
+            var highest_m: f64 = 0.0;
+            for (0..150) |_| {
+                try phys_world.stepSimulation(&sw, .{ .move_forward = 1.0 }, 1.0 / 60.0);
+                highest_m = @max(highest_m, phys_world.worldPositionF64()[2]);
+            }
+            const place: [3]f64 = phys_world.worldPositionF64();
+            if (bank == 4) {
+                try expect(place[1] < 11.0);
+                try expect(phys_world.in_water);
+            } else {
+                // On the dry ground, and over the edge without a leap.
+                try expect(place[1] > 12.0);
+                try expectApproxEqAbs(standing_z_m, place[2], 0.03);
+                try expect(highest_m < standing_z_m + 0.35);
+            }
         }
     }
 }
@@ -3453,6 +3805,116 @@ test "a crate waits in its place while its land is away, and falls on once it is
     }
     const landed: [3]f64 = physics_world.findDynamicBodyPose(crate).?.world_pos;
     try expect(@abs(landed[2] - (_f64(test_floor_top_m) + 0.42)) < 0.03);
+}
+
+test "who is caught in the ground comes out of it, by the shorter way" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    var world: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+    defer world.deinit();
+    // The floor is seven meters thick here, with a cave in it, two meters high and three meters down.
+    const floor_m: i32 = test_floor_top_m;
+    try fillMeters(&world, &vfs, .{ 0, 0, floor_m - 7 }, .{ 15, 15, floor_m - 1 }, blocks.built_ins.dirt);
+    try fillMeters(&world, &vfs, .{ 8, 0, floor_m - 5 }, .{ 15, 15, floor_m - 4 }, blocks.built_ins.air);
+
+    // In the middle of a block and where four of them meet.
+    for ([_]f64{ 3.5, 3.0 }) |aside| {
+        for ([_]f64{ 0.04, 0.2, 0.33, 0.5, 0.9, 1.3, 1.7, 2.5, 4.0 }) |depth_m| {
+            var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, .{ aside, aside, standing_z_m - depth_m });
+            defer phys_world.deinit();
+            for (0..30) |_| {
+                try phys_world.stepSimulation(&world, .{}, 1.0 / 60.0);
+            }
+            try expectApproxEqAbs(standing_z_m, phys_world.worldPositionF64()[2], 0.01);
+        }
+    }
+    // A meter over the cave's roof, and two under the grass.
+    var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, .{ 11.5, 5.5, _f64(floor_m) - 2.2 });
+    defer phys_world.deinit();
+    for (0..60) |_| {
+        try phys_world.stepSimulation(&world, .{}, 1.0 / 60.0);
+    }
+    try expectApproxEqAbs(standing_z_m - 5.0, phys_world.worldPositionF64()[2], 0.01);
+}
+
+test "the ground alone pushes a crate up that is sunk in it to its middle" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var world: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+    defer world.deinit();
+    const floor_m: f64 = _f64(test_floor_top_m);
+    // In the middle of a block and where four of them meet.
+    for ([_]f64{ 8.5, 8.0 }) |aside| {
+        for ([_]f64{ -0.3, 0.05, 0.15, 0.25 }) |depth_m| {
+            var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, .{ 2.5, 2.5, standing_z_m });
+            defer phys_world.deinit();
+            // Not one of `dynamic_bodies`, so `freeCaughtBodies` does not help it.
+            const crate: phys.BodyHandle = try phys_world.phys_world.createBody(.{
+                .shape = phys_world.crate_box_shape,
+                .position = phys_world.worldToLocal(.{ aside, aside, floor_m - depth_m }),
+                .motion_type = .dynamic,
+                .override_mass = 18.0,
+                .friction = 0.58,
+                .category = collision_layer_dynamic,
+            });
+            for (0..180) |_| {
+                try phys_world.stepSimulation(&world, .{}, 1.0 / 60.0);
+            }
+            const place: Vec = phys_world.phys_world.bodies.data[crate.index()].com_pos;
+            const middle_m: f64 = _f64(phys_world.floating_origin[2]) + _f64(place[2]);
+            try expectApproxEqAbs(floor_m + 0.42, middle_m, 0.03);
+        }
+    }
+}
+
+test "a stone comes to lie on a block that is set down where it lay, and falls when that one is dug up" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    var world: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+    defer world.deinit();
+    var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, .{ 2.5, 2.5, standing_z_m });
+    defer phys_world.deinit();
+    const floor_m: f64 = _f64(test_floor_top_m);
+    const at_m: [3]f64 = .{ 8.5, 8.5, floor_m + 0.1 };
+    const stone: u32 = try phys_world.spawnHearthStoneBody(at_m, quat_identity, .{ 0.0, 0.0, 0.0 }, 0);
+    for (0..180) |_| {
+        try phys_world.stepSimulation(&world, .{}, 1.0 / 60.0);
+    }
+    // It sleeps by now.
+    const lying: DynamicBodyPose = phys_world.findDynamicBodyPose(stone).?;
+    try expect(lying.asleep);
+    try expect(lying.world_pos[2] < floor_m + 0.12);
+
+    const box: voxel.BlockBox = .around(voxel.blockAt(lying.world_pos), 0);
+    try world.setBlocks(&vfs, box, .fromType(blocks.built_ins.dirt));
+    try phys_world.wakeBodiesAt(box);
+    for (0..180) |_| {
+        try phys_world.stepSimulation(&world, .{}, 1.0 / 60.0);
+    }
+    const lifted: DynamicBodyPose = phys_world.findDynamicBodyPose(stone).?;
+    try expect(lifted.asleep);
+    try expectApproxEqAbs(lying.world_pos[2] + voxel.block_m, lifted.world_pos[2], 0.03);
+
+    try world.setBlocks(&vfs, box, .air);
+    try phys_world.wakeBodiesAt(box);
+    for (0..180) |_| {
+        try phys_world.stepSimulation(&world, .{}, 1.0 / 60.0);
+    }
+    const fallen: DynamicBodyPose = phys_world.findDynamicBodyPose(stone).?;
+    try expectApproxEqAbs(lying.world_pos[2], fallen.world_pos[2], 0.03);
 }
 
 test "100-body rigid-body stacking stability on voxel_grid without tunneling or NaN" {

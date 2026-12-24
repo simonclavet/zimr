@@ -27,6 +27,7 @@ const flora = @import("flora.zig");
 const voxel = @import("voxel.zig");
 const items = @import("items.zig");
 const terrain = @import("terrain.zig");
+const trailhead = @import("trailhead.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -49,7 +50,8 @@ pub const region_shift: u5 = 2;
 pub const region_size: usize = 1 << region_shift;
 pub const region_volume: usize = 1 << (3 * @as(usize, region_shift));
 /// What the numbers in a file mean, raised when an older file would be read wrongly. 1: blocks a third of a meter high.
-pub const region_format_version: u32 = 1;
+/// 2: land with lakes and thin trunks, into which the chunks of an older file would not fit.
+pub const region_format_version: u32 = 2;
 pub const region_header_bytes: usize = 8 + region_volume * @sizeOf(u32);
 
 /// Minimal virtual filesystem passed into `ServerWorld` persistence calls.
@@ -540,10 +542,9 @@ pub const ServerWorld = struct {
         @memcpy(record.name_buf[0..clamped_len], player_name[0..clamped_len]);
         record.name_len = @intCast(clamped_len);
 
-        // Two meters above the ground, or the sea, at the world's corner.
-        const spawn_column: terrain.ColumnSample = self.terrain_generator.sampleColumn(0, 0);
-        const surface: i32 = @max(spawn_column.surface_height, self.terrain_generator.sea_level_z);
-        record.position = .{ 0.5, 0.5, voxel.heightOf(surface + 1) + 2.0 };
+        // Two meters above the ground where every trail starts.
+        const feet_m: [3]f64 = voxel.floorOf(trailhead.findStart(&self.terrain_generator).feet);
+        record.position = .{ feet_m[0], feet_m[1], feet_m[2] + 2.0 };
 
         try self.players.append(self.allocator, record);
         self.next_player_id += 1;
@@ -742,8 +743,7 @@ pub const ServerWorld = struct {
     }
 
     /// Place or break a block at `(world_x, world_y, world_z)`.
-    /// Called for each block that an edit meets (`apply`), and by `setBlocks` and `trailhead.makeReady`. Beyond writing
-    /// the voxel, this also:
+    /// Called for each block that an edit meets (`apply`), and by `setBlocks`. Beyond writing the voxel, this also:
     ///   1. Clears any orphaned block entity (like a sign) if the block type changed.
     ///   2. Immediately computes neighbor-dependent rotation bits (like fence rails) on the new block.
     ///   3. Schedules a next-tick update only for adjacent blocks that actually care about neighbors.
@@ -910,7 +910,7 @@ pub const ServerWorld = struct {
         const lowest: i32 = terrain.blocksAround(tree).low[2];
         const top: i32 = terrain.topOfTrunk(tree)[2];
 
-        // A trunk is three blocks wide at most, and none is as tall as this.
+        // A trunk is two blocks wide at most, its foot in the corner, and none is as tall as this.
         const most_layers: usize = 48;
         const Wood = enum { none, loose, held };
         var trunk: [most_layers][9]Wood = @splat(@splat(.none));
@@ -1410,8 +1410,8 @@ pub const WorldArchiveInfo = struct {
 };
 
 pub const world_archive_magic: [4]u8 = .{ 'C', 'Y', 'Z', 'S' };
-/// What the numbers in an archive mean. 2: blocks a third of a meter high.
-pub const world_archive_version: u32 = 2;
+/// What the numbers in an archive mean. 2: blocks a third of a meter high. 3: land with lakes and thin trunks.
+pub const world_archive_version: u32 = 3;
 
 /// Tiny little-endian integer appender used by `exportWorldArchive`.
 fn appendLeInt(
@@ -1840,7 +1840,7 @@ test "the ground of a column is known once one of its chunks was made" {
     }
 }
 
-test "a world from the time of the large blocks is refused, not read wrongly" {
+test "a world from the time of other land or larger blocks is refused, not read wrongly" {
     var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
     defer block_reg.deinit();
     var item_reg: items.ItemRegistry = .init(testing_allocator);
@@ -1856,7 +1856,7 @@ test "a world from the time of the large blocks is refused, not read wrongly" {
     const plain: []u8 = try voxel.inflateBytes(testing_allocator, archive);
     defer testing_allocator.free(plain);
     try expectEqual(world_archive_version, readInt(u32, plain[4..8], .little));
-    writeInt(u32, plain[4..8], 1, .little);
+    writeInt(u32, plain[4..8], world_archive_version - 1, .little);
     const older: []u8 = try voxel.deflateBytes(testing_allocator, plain);
     defer testing_allocator.free(older);
     var empty_vfs: VirtualFs = .initMemory(testing_allocator);

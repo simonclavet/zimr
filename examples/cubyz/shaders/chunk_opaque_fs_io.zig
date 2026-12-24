@@ -52,4 +52,6 @@ pub const Ubo = struct {
     sun_shadow_params: Vec,
     /// Texel-snapped orthographic light-space view-projection matrix (floating-origin-local -> NDC).
     sun_light_vp: Mat,
+    /// xy = where the floating origin lies in the world, in meters, less whole turns of `growth_tone.turn_m`.
+    origin_in_turn: Vec,
 };
