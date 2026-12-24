@@ -138,6 +138,13 @@ pub const Recipe = struct {
     /// `learner.Options.cuts_at_new_input`): no choice answers for what is asked after it, which it cannot know. With
     /// the input told (`draws.input_draw`) alone.
     cuts_at_new_input: bool = false,
+    /// THE ROUND's LAST CHUNKS LEFT OUT OF THE LESSON (robotgpu_plan.md v10's D31; `learner.Options.untaught_chunks`):
+    /// how many, fewer than a round holds. They have seen too little of what they caused. 0: every chunk is taught.
+    untaught_chunks: u32 = 0,
+    /// HIS LEADER's OWN POSE UNDER HIS CHOICE WHILE HE FOLLOWS (robotgpu_plan.md v10's 4.26; `learner.Options.lean`,
+    /// `dynaflow.Lean.while_following`): he adds to it, as a tracker does, and has no pose to learn to make. Where he
+    /// makes the motion up himself nothing changes. Commanded by pose (`command = .pose`).
+    leans_on_leader: bool = false,
     /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a;
     /// `learner.Options.policy_lambda`): below 1, the critic's value and its gradient at every decision of a piece,
     /// the far tracking weighted down by (discount lambda)^k - the paper's form - each decision's gradient its own
@@ -207,6 +214,9 @@ pub const Recipe = struct {
     /// on a stream, which plays a motion from anywhere (`robot_lab.GenoRun.problem`). MEASURED, AND NOT WHAT TO TRAIN
     /// WITH: a `deviation_end` out of reach is.
     going_on: learner.GoingOn = .{},
+    /// HOW THE LEARNING RATE FALLS over the run's hours (`learner.RateFall`): written
+    /// `.policy_rate_fall = .{ .to_hours = 10 }`, a night's, to a tenth of `policy_rate`. It does not by default.
+    policy_rate_fall: learner.RateFall = .{},
     /// THE EULER STEPS HE IS JUDGED IN AS HIS USER PLAYS HIM: five, the paper's - or one, the noise looked at once,
     /// where a motion's middle is what is asked for. `play_steps` on his feet - steered (`steering_rollouts`), and
     /// shoved while he dances (`generation_rollouts`' pushed ones); `rise_steps` getting up (`getup_rollouts`,
@@ -243,6 +253,15 @@ pub const Recipe = struct {
         }
         if (recipe.cuts_at_new_input and !recipe.draws.input_draw.enabled) {
             return "learner.supertrack.dynaflow.cuts_at_new_input: with the input told (draws.input_draw)";
+        }
+        if (recipe.leans_on_leader and recipe.command != .pose) {
+            return "learner.supertrack.dynaflow.leans_on_leader: commanded by pose (command = .pose) - a tracker's " ++
+                "offsets have their leader's pose under them already";
+        }
+        const some_aim_elsewhere: bool = recipe.shortcut.share > 0 or recipe.self_teaching.share > 0;
+        if (recipe.leans_on_leader and some_aim_elsewhere) {
+            return "learner.supertrack.dynaflow.leans_on_leader: with no chunk aimed at a target of its own " ++
+                "(shortcut.share and self_teaching.share 0)";
         }
         const saves_himself_apart: f32 = recipe.draws.saves_himself_apart_metres;
         if (!(saves_himself_apart > 0)) {
@@ -325,6 +344,21 @@ pub const Recipe = struct {
         }
         if (rehearsal.steps < 1 or recipe.play_steps < 1 or recipe.rise_steps < 1) {
             return "learner.supertrack.dynaflow: rehearsal.steps, play_steps and rise_steps, 1 or more";
+        }
+        if (rehearsal.following_steps < 1) {
+            return "learner.supertrack.dynaflow.rehearsal.following_steps: 1 or more";
+        }
+        if (rehearsal.saving_steps > 0 and saves_himself_apart == inf(f32)) {
+            return "learner.supertrack.dynaflow.rehearsal.saving_steps: with a distance from which he saves himself " ++
+                "(draws.saves_himself_apart_metres)";
+        }
+        const rate_fall: learner.RateFall = recipe.policy_rate_fall;
+        const falls_in_order: bool = rate_fall.to_hours == 0 or rate_fall.to_hours > rate_fall.from_hours;
+        const rate_fall_usable: bool = rate_fall.from_hours >= 0 and rate_fall.to_hours >= 0 and falls_in_order and
+            rate_fall.to_share > 0 and rate_fall.to_share <= 1;
+        if (!rate_fall_usable) {
+            return "learner.supertrack.dynaflow.policy_rate_fall: from_hours, 0 or more; to_hours after it (0: the " ++
+                "rate does not fall); and to_share, above 0 and at most 1";
         }
         if (rehearsal.one_step_noise < 0 or rehearsal.one_step_noise > 2) {
             return "learner.supertrack.dynaflow.rehearsal.one_step_noise: from 0 to 2 (1: the whole noise)";
@@ -461,7 +495,7 @@ pub const Shared = struct {
 };
 
 /// How many chunks a round's window holds: the recipe's, or as many as cover `collect` decisions.
-fn windowChunks(recipe: Recipe, collect: u32) u32 {
+pub fn windowChunks(recipe: Recipe, collect: u32) u32 {
     const chunk_decisions: u32 = @max(recipe.chunk_decisions, 1);
     const chunks_for_collect: u32 = (collect + chunk_decisions - 1) / chunk_decisions;
     const window_chunks: u32 = if (recipe.window_chunks > 0) recipe.window_chunks else chunks_for_collect;
@@ -498,6 +532,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .self_teaching = recipe.self_teaching,
         .rehearsal = recipe.rehearsal,
         .going_on = recipe.going_on,
+        .rate_fall = recipe.policy_rate_fall,
         .deviation_terminates = recipe.deviation_terminates,
         .policy_lambda = recipe.policy_lambda,
         .times_ahead = recipe.times_ahead,
@@ -505,6 +540,8 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .input_book = shared.input_book,
         .push_absorb_seconds = recipe.push_absorb_seconds,
         .cuts_at_new_input = recipe.cuts_at_new_input,
+        .untaught_chunks = recipe.untaught_chunks,
+        .lean = if (recipe.leans_on_leader) .while_following else .{},
         .exploration = shared.sigma,
         .chunk_exploration = recipe.chunk_exploration,
         .filter = shared.filter,
@@ -1295,8 +1332,11 @@ pub const Meaning = struct {
     pub const rule_block: []const u8 = "dynaflow_rule";
     pub const boxes_block: []const u8 = "dynaflow_boxes";
     pub const input_block: []const u8 = "dynaflow_input";
-    /// The rule's layout: the first number of its block's shape (the second, how many times ahead it holds).
+    /// The rule's layout: the first number of its block's shape (the second, how many times ahead it holds). A policy
+    /// that leans on its leader's pose (`dynaflow.Lean`) has the lean's two flow times after the named numbers, and a
+    /// layout of its own: a build from before there was a lean refuses it, where it would have played it without one.
     const rule_version: u32 = 1;
+    const leaning_rule_version: u32 = 2;
     /// The rule's first numbers, in the block's order; the times ahead follow them.
     const rule_names: [5][]const u8 = .{
         "whether the root is a target",
@@ -1304,6 +1344,11 @@ pub const Meaning = struct {
         "the decision filter's share for the joints",
         "the decision filter's share for the stiffnesses",
         "the action's scale",
+    };
+    /// The lean's numbers, after those, in the file of a policy that leans.
+    const lean_names: [2][]const u8 = .{
+        "the flow time up to which nothing of his leader's pose is under his choice",
+        "the flow time from which all of his leader's pose is under his choice",
     };
     /// A box's numbers: whether the joint has one (1 or 0), then its center, its low corner and its high one - zeros
     /// for a joint without.
@@ -1321,6 +1366,16 @@ pub const Meaning = struct {
     };
     /// The input block's shape: its layout's version, and how many numbers it holds.
     const input_shape: [2]u32 = .{ 1, input_numbers.len };
+
+    /// What the rule's number `index` is, the lean's two among them where the policy leans.
+    fn ruleName(index: usize, leans: bool) []const u8 {
+        if (index < rule_names.len) {
+            return rule_names[index];
+        }
+        const lean_index: usize = index - rule_names.len;
+        const is_the_leans: bool = leans and lean_index < lean_names.len;
+        return if (is_the_leans) lean_names[lean_index] else "the condition's times ahead";
+    }
 
     /// Whether a file's bytes say what its rows mean.
     pub fn isSaidBy(bytes: []const u8) !bool {
@@ -1432,6 +1487,45 @@ pub const Progress = struct {
             .average_is_warm = warm == 1,
         };
         return progress;
+    }
+};
+
+/// HOW FAR A RUN's PUSHES HAVE OPENED (`robot.PushTop`), kept beside its progress (`Progress`) in a block of its own -
+/// a file written before it was kept (Dec 24) still reads: the share of their range that is open, and the training
+/// hours they began at, below zero while they wait for their take-off.
+pub const KeptPushes = struct {
+    share: f32,
+    began_hours: ?f32,
+
+    pub const block_name: []const u8 = "dynaflow_pushes";
+    /// The block's shape: its layout's version, and how many numbers it holds.
+    pub const shape: [2]u32 = .{ 1, 2 };
+
+    fn of(top: rbt.PushTop) KeptPushes {
+        return .{ .share = top.share, .began_hours = top.began_hours };
+    }
+
+    fn numbers(kept: KeptPushes) [2]f32 {
+        return .{ kept.share, kept.began_hours orelse -1 };
+    }
+
+    /// What a file keeps of them (`encodePolicy`'s bytes): null where it keeps nothing; `error.ProgressNotWhole` where
+    /// its numbers are not a share and an hour.
+    fn read(bytes: []const u8) !?KeptPushes {
+        const has_pushes: bool = try NetworkFile.hasBlock(bytes, block_name);
+        if (!has_pushes) {
+            return null;
+        }
+        var block: [2]f32 = undefined;
+        try NetworkFile.readBlock(bytes, block_name, &shape, &block);
+        const share: f32 = block[0];
+        const began_hours: f32 = block[1];
+        const are_theirs: bool = robot_critic.allFinite(&block) and share >= 0 and share <= 1;
+        if (!are_theirs) {
+            return error.ProgressNotWhole;
+        }
+        const waits_for_take_off: bool = began_hours < 0;
+        return .{ .share = share, .began_hours = if (waits_for_take_off) null else began_hours };
     }
 };
 
@@ -1591,10 +1685,12 @@ pub const Player = struct {
         // The rule: its named numbers, then the condition's times ahead.
         var rule_shape: [2]u32 = undefined;
         try NetworkFile.readShape(bytes, Meaning.rule_block, &rule_shape);
-        if (rule_shape[0] != Meaning.rule_version) {
+        const leans: bool = rule_shape[0] == Meaning.leaning_rule_version;
+        if (!leans and rule_shape[0] != Meaning.rule_version) {
             return error.PlayerRefused;
         }
-        const named_count: usize = Meaning.rule_names.len;
+        const lean_count: usize = if (leans) Meaning.lean_names.len else 0;
+        const named_count: usize = Meaning.rule_names.len + lean_count;
         const rule_numbers: []f32 = try gpa.alloc(f32, named_count + rule_shape[1]);
         defer gpa.free(rule_numbers);
         try NetworkFile.readBlock(bytes, Meaning.rule_block, &rule_shape, rule_numbers);
@@ -1615,6 +1711,15 @@ pub const Player = struct {
         for (times_ahead, times_ahead_numbers) |*ahead, number| {
             ahead.* = @trunc(number);
         }
+        // His leader's pose under his choices, where the file's rule has the lean's two numbers.
+        var played_layout: dynaflow.ChunkLayout = layout;
+        if (leans) {
+            const lean_at: usize = Meaning.rule_names.len;
+            played_layout.lean = .{ .from = rule_numbers[lean_at], .whole_from = rule_numbers[lean_at + 1] };
+        }
+        if (!played_layout.lean.isUsable()) {
+            return error.PlayerRefused;
+        }
         // What it is told after its sites: a width no condition has is refused, and so is an input read otherwise.
         const told: dynaflow.AfterSites = dynaflow.afterSitesOf(layout.condition_width, times_ahead) orelse {
             return error.PlayerRefused;
@@ -1634,7 +1739,7 @@ pub const Player = struct {
                 .root_target = rule_numbers[0] == 1,
                 .decision_steps = @trunc(rule_numbers[1]),
             },
-            .layout = layout,
+            .layout = played_layout,
             .command = @fromBackingInt(@intCast(command_number)),
             .shares = .{ .offsets = rule_numbers[2], .stiffnesses = rule_numbers[3] },
             .action_scale = rule_numbers[4],
@@ -1930,6 +2035,8 @@ pub fn Run(comptime M: type) type {
             const progress_numbers: [Progress.number_count]f32 = progress.numbers() orelse {
                 return error.ProgressPastAnF32;
             };
+            const kept_pushes: KeptPushes = .of(chunk_learner.fleet.push_top);
+            const push_numbers: [2]f32 = kept_pushes.numbers();
             const normalizer: latent.Normalizer = chunk_learner.rule.normalizer;
             const normalizer_shape: [1]u32 = .{@intCast(normalizer.mean.len)};
             const rule_numbers: []f32 = try self.ruleNumbers(gpa);
@@ -1945,12 +2052,13 @@ pub fn Run(comptime M: type) type {
             else
                 null;
             defer if (kept_critic) |kept| gpa.free(kept.numbers);
-            var blocks: [9]NetworkFile.Block = undefined;
+            var blocks: [10]NetworkFile.Block = undefined;
             var written: ArrayList(NetworkFile.Block) = .initBuffer(&blocks);
             written.appendSliceAssumeCapacity(&.{
                 policy_blocks[0],
                 policy_blocks[1],
                 .{ .name = Progress.block_name, .shape = &Progress.shape, .numbers = &progress_numbers },
+                .{ .name = KeptPushes.block_name, .shape = &KeptPushes.shape, .numbers = &push_numbers },
                 .{ .name = Meaning.mean_block, .shape = &normalizer_shape, .numbers = normalizer.mean },
                 .{ .name = Meaning.spread_block, .shape = &normalizer_shape, .numbers = normalizer.spread },
                 .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule_numbers },
@@ -2025,9 +2133,13 @@ pub fn Run(comptime M: type) type {
                 options.stiffness_filter,
                 chunk_learner.fleet.options.action_scale,
             };
-            const numbers: []f32 = try gpa.alloc(f32, named.len + options.times_ahead.len);
+            const lean_numbers: [Meaning.lean_names.len]f32 = .{ options.lean.from, options.lean.whole_from };
+            const told_lean: []const f32 = if (options.lean.isOn()) &lean_numbers else &.{};
+            const times_at: usize = named.len + told_lean.len;
+            const numbers: []f32 = try gpa.alloc(f32, times_at + options.times_ahead.len);
             @memcpy(numbers[0..named.len], &named);
-            for (numbers[named.len..], options.times_ahead) |*number, ahead| {
+            @memcpy(numbers[named.len..times_at], told_lean);
+            for (numbers[times_at..], options.times_ahead) |*number, ahead| {
                 number.* = _f32(ahead);
             }
             return numbers;
@@ -2035,8 +2147,9 @@ pub fn Run(comptime M: type) type {
 
         /// The rule block's shape: its layout's version, and how many times ahead the condition looks.
         fn ruleShape(self: *const Self) [2]u32 {
-            const times_ahead: usize = self.chunk_learner.options.times_ahead.len;
-            const shape: [2]u32 = .{ Meaning.rule_version, @intCast(times_ahead) };
+            const options: *const learner.Options = &self.chunk_learner.options;
+            const version: u32 = if (options.lean.isOn()) Meaning.leaning_rule_version else Meaning.rule_version;
+            const shape: [2]u32 = .{ version, @intCast(options.times_ahead.len) };
             return shape;
         }
 
@@ -2080,15 +2193,15 @@ pub fn Run(comptime M: type) type {
             defer gpa.free(file_rule);
             const rule_shape: [2]u32 = self.ruleShape();
             NetworkFile.readBlock(bytes, Meaning.rule_block, &rule_shape, file_rule) catch |err| switch (err) {
-                error.BlockShapeDiffers => return "the rule's layout, or how many times ahead its condition looks",
+                error.BlockShapeDiffers => return "the rule's layout: whether he leans on his leader's pose " ++
+                    "(leans_on_leader), or how many times ahead his condition looks",
                 else => return err,
             };
             for (own_rule, file_rule, 0..) |own, stored, index| {
                 if (own == stored) {
                     continue;
                 }
-                const is_named: bool = index < Meaning.rule_names.len;
-                return if (is_named) Meaning.rule_names[index] else "the condition's times ahead";
+                return Meaning.ruleName(index, chunk_learner.options.lean.isOn());
             }
             const input_agrees: bool = !self.readsInput() or try Meaning.readsThisInput(bytes);
             if (!input_agrees) {
@@ -2128,8 +2241,9 @@ pub fn Run(comptime M: type) type {
         /// THE RUN CARRIED ON FROM ITS OWN FILE (`encodePolicy`'s bytes, as the run's folder holds them): the policy -
         /// trained weights and average - the file's (`readPolicy`), the rounds and decisions counted on from the
         /// file's, the average's warm-up from its updates, and the learner's window counter put at the rounds - the
-        /// counter of every draw, so the next window draws what an uninterrupted run's would. Returns where the run
-        /// stood; NULL FOR A FILE WITHOUT PROGRESS - another run's start file, or one written before a run could be
+        /// counter of every draw, so the next window draws what an uninterrupted run's would - and the fleet's pushes
+        /// opened as far as they were, where the file says it (`KeptPushes`). Returns where the run stood;
+        /// NULL FOR A FILE WITHOUT PROGRESS - another run's start file, or one written before a run could be
         /// carried on - the run left as it was. Everything is read and checked before anything is written: a refused
         /// file leaves the run as it was too.
         ///
@@ -2139,11 +2253,13 @@ pub fn Run(comptime M: type) type {
         ///
         /// NOT CARRIED: the optimisers' moments (the kit's step count starts at zero: Adam's bias correction begins
         /// again, Muon's momentum empty; the critic's Adam starts again too, and its shuffles' stream); the fleet's
-        /// episodes (every character where the caller's fleet has it - on its reference, in a fresh process). Memory:
-        /// `gpa` holds the file's numbers while they are checked.
+        /// episodes (every character where the caller's fleet has it - on its reference, in a fresh process); what a
+        /// stream has counted as fallen in (`robot_stream.RowBook`, which forgets half of it in three minutes).
+        /// Memory: `gpa` holds the file's numbers while they are checked.
         pub fn carryOn(self: *Self, gpa: Allocator, bytes: []const u8) !?Progress {
             const chunk_learner: *Learner = self.chunk_learner;
             const progress: Progress = try Progress.read(bytes) orelse return null;
+            const kept_pushes: ?KeptPushes = try KeptPushes.read(bytes);
             const kept_critic: ?KeptCritic = if (chunk_learner.critic) |window_critic|
                 try KeptCritic.read(gpa, bytes, window_critic.critic)
             else
@@ -2154,6 +2270,9 @@ pub fn Run(comptime M: type) type {
                 if (kept_critic) |*kept| {
                     kept.setInto(window_critic.critic);
                 }
+            }
+            if (kept_pushes) |pushes| {
+                chunk_learner.fleet.push_top = .resumedAt(pushes.share, pushes.began_hours);
             }
             chunk_learner.policy.average_is_warm = progress.average_is_warm;
             chunk_learner.policy.carried_updates = progress.updates;

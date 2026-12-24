@@ -667,10 +667,10 @@ pub fn KitRollout(comptime M: type) type {
 /// the encoder, the dynamics heads, the reward head and the value heads, one after another, with the target value
 /// heads placed after them all.
 ///
-/// ---- NOT YET HERE ----
+/// ---- DROPOUT ----
 ///
-/// BMPC drops out 1% of a value head's first hidden layer during training (`Config.value_dropout`); the kit has no
-/// dropout yet, so this world model matches the CPU agent's with that dropout off.
+/// BMPC drops out 1% of a value head's first hidden layer while it trains (`Config.value_dropout`). Here it is off
+/// unless asked for (`LossOptions.value_dropout`), its masks drawn anew for each update (`writeValueDropoutMasks`).
 pub fn KitWorldModel(comptime M: type) type {
     return struct {
         const Self = @This();

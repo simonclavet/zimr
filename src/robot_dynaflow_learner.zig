@@ -67,6 +67,9 @@ const assertUnreachable = zm.assertUnreachable;
 const isFinite = zm.isFinite;
 const nan = zm.nan;
 const clamp01 = zm.clamp01;
+const cosRad = zm.cosRad;
+const lerp = zm.lerp;
+const pi = zm.pi;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const sqrt = zm.sqrt;
@@ -539,6 +542,8 @@ pub const ChunkSampler = struct {
     row: []f32,
     chunk: []f32,
     times: []f32,
+    /// What is under the last look's chunk, where the layout leans (`leanOnLeader`).
+    lean: []f32,
     /// THE BODIES IN THE WORLD after each decision of the last roll - a look-ahead's or `rollScored`'s - the body
     /// count a decision: where the roll's blocks put them (robotgpu_plan.md v9's F2b). And the shortcut's first
     /// half's, kept while its second half rolls (`shortcutTarget`).
@@ -585,6 +590,7 @@ pub const ChunkSampler = struct {
             .row = try arena.alloc(f32, layout.inputWidth()),
             .chunk = try arena.alloc(f32, layout.outputWidth()),
             .times = try arena.alloc(f32, layout.decisions),
+            .lean = try arena.alloc(f32, layout.outputWidth()),
             .rolled_positions = try arena.alloc(Vec, layout.decisions * m.body_count),
             .first_half_positions = try arena.alloc(Vec, layout.decisions * m.body_count),
         };
@@ -604,6 +610,27 @@ pub const ChunkSampler = struct {
         const start: f32 = sampler.settings.start_time;
         const share: f32 = _f32(step) / _f32(sampler.settings.steps);
         return start + (1 - start) * share;
+    }
+
+    /// HIS LEADER's POSE PUT UNDER THE CHUNK just answered at flow time `time`, as much of it as the layout leans him
+    /// on it there (`dynaflow.Lean`): what is rolled, scored and played is the two together.
+    fn leanOnLeader(
+        sampler: *Self,
+        fleet: *const track.Fleet,
+        character: usize,
+        time: f32,
+    ) void {
+        const layout: dynaflow.ChunkLayout = sampler.layout;
+        const weight: f32 = layout.lean.weightAt(time);
+        if (weight == 0) {
+            return;
+        }
+        const filter: f32 = sampler.settings.shares.offsets;
+        const scratch: dynaflow.BlockScratch = sampler.scratch;
+        dynaflow.leanInto(fleet, character, sampler.rule, layout, filter, weight, scratch, sampler.lean);
+        for (sampler.chunk, sampler.lean) |*choice, under| {
+            choice.* += under;
+        }
     }
 
     /// THE CHUNK FOR CHARACTER `character` of `fleet` (this type's head), from `noise` - X_0,
@@ -652,6 +679,7 @@ pub const ChunkSampler = struct {
                 sampler.row,
             );
             forward.act(weights, sampler.row, sampler.chunk);
+            sampler.leanOnLeader(fleet, character, time_from);
             if (step + 1 == steps) {
                 break;
             }
@@ -1031,18 +1059,35 @@ pub const Rehearsal = struct {
     /// disturbs (Dec 21, the day test's policy in one step: 4 of 32 on their feet after 20 s at the whole of it, 28 at
     /// a quarter). Not 0: characters who stand alike would all move alike.
     one_step_noise: f32 = 0.25,
-    /// Of those who rehearse, the share that follows: told where to be, in one step always.
+    /// Of those who rehearse, the share that follows, told where to be: in `following_steps`.
     following_share: f32 = 0,
+    following_steps: u32 = 1,
+    /// WHOEVER HAS TO SAVE HIMSELF REHEARSES IT (`dynaflow.WindowDraw.savesHimself`): his chunk is made in so many
+    /// steps, whatever his window drew, as a player's is whose pose is that far from his leader's. 0: it is an ordinary
+    /// row, at a flow time drawn from the whole range.
+    /// WHY. An ordinary row lies between the noise and his reference's own chunk; a player's lies between the noise and
+    /// his own last guess, and he had not read one like it in the hours where most fell (Dec 24, robotgpu_plan.md
+    /// 4.26 b).
+    saving_steps: u32 = 0,
+
+    /// Whether anybody rehearses at all.
+    pub fn isAsked(rehearsal: Rehearsal) bool {
+        return rehearsal.share > 0 or rehearsal.saving_steps > 0;
+    }
 
     /// In how many Euler steps character `character`'s chunks are played in window `window` - 0: it does not rehearse
     /// - on the rehearsal's stream `rng`.
     pub fn stepsOf(rehearsal: Rehearsal, rng: zn.Rng, window: u32, character: u32) u32 {
         const window_rng: zn.Rng = rng.split(window);
         const rehearses: bool = window_rng.split(0).unitFloat(f32, character) < rehearsal.share;
-        const is_drawn_in_one: bool = window_rng.split(1).unitFloat(f32, character) < rehearsal.one_step_share;
-        const in_one_step: bool = is_drawn_in_one or rehearsal.isFollowing(rng, window, character);
-        const steps: u32 = if (in_one_step) 1 else rehearsal.steps;
-        return if (rehearses) steps else 0;
+        if (!rehearses) {
+            return 0;
+        }
+        if (rehearsal.isFollowing(rng, window, character)) {
+            return rehearsal.following_steps;
+        }
+        const in_one_step: bool = window_rng.split(1).unitFloat(f32, character) < rehearsal.one_step_share;
+        return if (in_one_step) 1 else rehearsal.steps;
     }
 
     /// Whether character `character` follows in window `window`, if it rehearses at all.
@@ -1098,6 +1143,26 @@ pub const GoingOn = struct {
     }
 };
 
+/// THE POLICY's LEARNING RATE LOWERED AS THE TRAINING GOES ON, along half a cosine: whole until `from_hours` of it,
+/// `to_share` of itself from `to_hours`. At one rate to its end a run swings about a level it does not leave, one
+/// judgement good and the next one bad (the nights of Dec 22 and 23); nablaMimic takes its own to a tenth.
+pub const RateFall = struct {
+    from_hours: f32 = 0,
+    /// 0: it does not fall.
+    to_hours: f32 = 0,
+    to_share: f32 = 0.1,
+
+    /// What is left of the rate `hours` into the training, from 1 to `to_share`.
+    pub fn at(fall: RateFall, hours: f32) f32 {
+        const is_off: bool = fall.to_hours == 0;
+        if (is_off) {
+            return 1;
+        }
+        const gone: f32 = clamp01((hours - fall.from_hours) / (fall.to_hours - fall.from_hours));
+        return lerp(1.0, fall.to_share, 0.5 * (1 - cosRad(pi * gone)));
+    }
+};
+
 /// WHOEVER WRITES THE CHARACTERS' REFERENCES (`robot_stream.Stream`), asked in the middle of a window: a motion that
 /// begins on his own body, at this moment, for every character of `fleet` that has just strayed and goes on
 /// (`track.Fleet.went_on`).
@@ -1136,6 +1201,8 @@ pub const Options = struct {
     /// GOING ON (`GoingOn`): the characters who are not put back on their reference when they stray. Off by default;
     /// where it is on, somebody writes them another (`Learner.answerer`).
     going_on: GoingOn = .{},
+    /// How the policy's rate (`policy.rate`) falls over the training's hours (`track.Fleet.training_hours`).
+    rate_fall: RateFall = .{},
     /// THE DEVIATION END AS A TERMINATION (robotgpu_plan.md v9's F1): an episode the fleet ended at its deviation end
     /// (`track.Task.drift_end`: lost, not fallen) is valued 0 past its end, in the walk and the critic's targets
     /// (`gradient.Window.keepDeviationEnds`). Off: valued as an episode cut short, the window's constant of being
@@ -1193,6 +1260,15 @@ pub const Options = struct {
     /// and learns to be ready for it: most of what is asked after a stand is to go ahead, and asked to stand he leaned
     /// ahead and walked on. With the input told (`draws.input_draw`) alone. Off by default.
     cuts_at_new_input: bool = false,
+    /// THE ROUND's LAST CHUNKS LEFT OUT OF THE LESSON (robotgpu_plan.md v10's D31): how many. A choice answers for what
+    /// comes after it in its round, and the last chunk of 11 has a tenth of a second of that, where a body is lost four
+    /// tenths before it is down: the paper teaches only the first of its four chunks, which saw them all. These are
+    /// played like the others, and what comes of them teaches those before them. 0: every chunk is taught.
+    untaught_chunks: u32 = 0,
+    /// HIS LEADER's OWN POSE UNDER HIS CHOICE (robotgpu_plan.md v10's 4.26; `dynaflow.Lean`), by the flow time of the
+    /// chunk: `.while_following` or, by default, never. Commanded by pose alone, and with no chunk aimed at a target of
+    /// its own (`shortcut`, `self_teaching`).
+    lean: dynaflow.Lean = .{},
     /// The seed of every draw (`zn.Rng`).
     seed: u32 = 2612,
 };
@@ -1382,6 +1458,9 @@ pub fn Learner(comptime M: type) type {
         parts_rows: []dynaflow.TermParts,
         rows: []f32,
         outputs: []f32,
+        /// What is under each chunk's choices (`Options.lean`): `outputs` and `labels` hold it, and what the network
+        /// answers and is taught does not.
+        leans: []f32,
         labels: []f32,
         /// A chunk's making: its noise, its flow times, its condition and the masks it is made under; a decision's
         /// choice; the regression's batch.
@@ -1476,6 +1555,21 @@ pub fn Learner(comptime M: type) type {
             const draws: dynaflow.WindowDraw = options.draws;
             const some_save_themselves: bool = draws.saves_himself_apart_metres < inf(f32);
             const sees_them_apart: bool = fleet.options.measures_quality and draws.time_per_chunk;
+            const teaches_some: bool = options.untaught_chunks < options.window_chunks;
+            assertf(teaches_some, @src(), "a round of {d} chunks, the last {d} of them taught nothing", .{
+                options.window_chunks,
+                options.untaught_chunks,
+            });
+            const some_aim_elsewhere: bool = options.shortcut.share > 0 or options.self_teaching.share > 0;
+            const may_lean: bool = fleet.options.command == .pose and !some_aim_elsewhere;
+            const lean_usable: bool = options.lean.isUsable() and (may_lean or !options.lean.isOn());
+            assertf(lean_usable, @src(), "a policy leaning on its leader's pose from flow time {d}, whole from {d}: " ++
+                "commanded by {s}, chunks aimed elsewhere: {}", .{
+                options.lean.from,
+                options.lean.whole_from,
+                @tagName(fleet.options.command),
+                some_aim_elsewhere,
+            });
             assertf(!some_save_themselves or sees_them_apart, @src(), "characters save themselves {d} m apart, on a " ++
                 "fleet whose quality is measured: {}, a flow time a chunk: {}", .{
                 draws.saves_himself_apart_metres,
@@ -1499,6 +1593,7 @@ pub fn Learner(comptime M: type) type {
                 .feature_count = feature_count,
                 .condition_width = dynaflow.toldConditionWidth(options.times_ahead, told),
                 .action_width = fleet.action_width,
+                .lean = options.lean,
             };
             const width: usize = layout.action_width;
             // The window keeps the critic's condition at each decision - N4a's: today's goal, then the state - and
@@ -1622,7 +1717,7 @@ pub fn Learner(comptime M: type) type {
             const rehearsal_usable: bool = rehearsal.share >= 0 and rehearsal.share <= 1 and
                 rehearsal.one_step_share >= 0 and rehearsal.one_step_share <= 1 and rehearsal.steps >= 1 and
                 rehearsal.following_share >= 0 and rehearsal.following_share <= 1 and
-                rehearsal.one_step_noise >= 0;
+                rehearsal.following_steps >= 1 and rehearsal.one_step_noise >= 0;
             assertf(rehearsal_usable, @src(), "a rehearsal of share {d}, {d} of it in one step from {d} of the " ++
                 "noise, the others in {d}", .{
                 rehearsal.share,
@@ -1630,7 +1725,7 @@ pub fn Learner(comptime M: type) type {
                 rehearsal.one_step_noise,
                 rehearsal.steps,
             });
-            const rehearser_count: usize = if (rehearsal.share > 0) row_scratches.len else 0;
+            const rehearser_count: usize = if (rehearsal.isAsked()) row_scratches.len else 0;
             const rehearser_arenas: []ArenaAllocator = try arena.alloc(ArenaAllocator, rehearser_count);
             for (rehearser_arenas) |*rehearser_arena| {
                 rehearser_arena.* = ArenaAllocator.init(gpa);
@@ -1702,6 +1797,7 @@ pub fn Learner(comptime M: type) type {
                 .parts_rows = try arena.alloc(dynaflow.TermParts, most_chunks),
                 .rows = try arena.alloc(f32, most_chunks * layout.inputWidth()),
                 .outputs = try arena.alloc(f32, most_chunks * layout.outputWidth()),
+                .leans = try arena.alloc(f32, most_chunks * layout.outputWidth()),
                 .labels = try arena.alloc(f32, most_chunks * layout.outputWidth()),
                 .noise = row_scratches[0].noise,
                 .times = row_scratches[0].times,
@@ -1776,6 +1872,15 @@ pub fn Learner(comptime M: type) type {
             return self.given[character * width ..][0..width];
         }
 
+        /// CHARACTER `character`'s EPISODE BEGINS: its first choice has none before it, and is blended into the action
+        /// before the fleet began it with (`Fleet.actionBefore`): zero for a tracker, the start pose's command for a
+        /// fleet commanded by pose - a command of zero is the middle of every joint's range, a pose no start is in -
+        /// and zero again for one commanded from the body's own pose, where zero holds the pose.
+        fn beginEpisode(self: *Self, character: usize) void {
+            @memcpy(self.givenOf(character), self.fleet.actionBefore(character));
+            self.terms.forget(character);
+        }
+
         /// The clock a round's phases are timed on, in milliseconds (`RoundTimes`): the fleet's threads' own, or 0
         /// without one.
         fn clockMs(self: *const Self) f64 {
@@ -1801,6 +1906,7 @@ pub fn Learner(comptime M: type) type {
                 self.fitCritic(window_critic, end_values);
             }
             const regression_started: f64 = self.clockMs();
+            self.policy.network.spec.rate = self.policyRate();
             self.makeLabels();
             self.makeDrawOrder();
             var first_loss: f32 = 0;
@@ -1863,6 +1969,11 @@ pub fn Learner(comptime M: type) type {
                 .saving_chunks = saving_chunks,
             };
             return measures;
+        }
+
+        /// The policy's learning rate in the round about to be regressed (`Options.rate_fall`).
+        pub fn policyRate(self: *const Self) f32 {
+            return self.options.policy.rate * self.options.rate_fall.at(self.fleet.training_hours);
         }
 
         /// WHAT CHUNK `chunk` OF THE WINDOW IS SCORED AGAINST (`ChunkAim`). One with a target of its own is never the
@@ -2271,6 +2382,13 @@ pub fn Learner(comptime M: type) type {
             self.self_taught_chunks = 0;
             self.failed_self_teaching = 0;
             self.rehearsed_chunks = 0;
+            // Whose episode has begun since the last window: a stream's, on a fallen body (`Fleet.startOnSlotBody`).
+            for (fleet.steps, 0..) |steps, character| {
+                const has_just_begun: bool = steps == 0;
+                if (has_just_begun) {
+                    self.beginEpisode(character);
+                }
+            }
             self.window.begin();
             self.terms.beginWindow();
             // The lambda-return's values (D30a): taken at every decision's start where asked and the critic is no
@@ -2382,12 +2500,7 @@ pub fn Learner(comptime M: type) type {
                         ends.ended += 1;
                         ends.lost += @intFromBool(fleet.failures[character]);
                         ends.fell += @intFromBool(fleet.fallen[character]);
-                        // The episode begun again from the action before the fleet began it with
-                        // (`Fleet.actionBefore`): zero for a tracker, the start pose's command for a fleet commanded
-                        // by pose - a command of zero is the middle of every joint's range, a pose no start is in -
-                        // and zero again for one commanded from the body's own pose, where zero holds the pose.
-                        @memcpy(self.givenOf(character), fleet.actionBefore(character));
-                        self.terms.forget(character);
+                        self.beginEpisode(character);
                     }
                     const chunk_over: bool = self.terms.places[character] == self.layout.decisions;
                     self.needs_chunk[character] = done or chunk_over;
@@ -2490,11 +2603,13 @@ pub fn Learner(comptime M: type) type {
             while (queue.take()) |taken| {
                 const from: usize = first + taken.first;
                 const to: usize = first + taken.end;
-                row_scratch.forward.act(
-                    self.policy.mirror,
-                    self.rows[from * input_width .. to * input_width],
-                    self.outputs[from * output_width .. to * output_width],
-                );
+                const choices: []f32 = self.outputs[from * output_width .. to * output_width];
+                row_scratch.forward.act(self.policy.mirror, self.rows[from * input_width .. to * input_width], choices);
+                if (self.layout.lean.isOn()) {
+                    for (choices, self.leans[from * output_width .. to * output_width]) |*choice, under| {
+                        choice.* += under;
+                    }
+                }
             }
         }
 
@@ -2505,7 +2620,8 @@ pub fn Learner(comptime M: type) type {
         /// point and time, told the jump, and its terms aimed at X1* in X_1's place (`jumpTarget`,
         /// `dynaflow.ChunkTerms.aimAtOwnTarget`). One that self-teaches (`SelfTeaching`): its terms aimed at the
         /// policy's own best generation, in X_1's place before the row reads it (`selfTaughtTarget`). One that
-        /// rehearses (`Rehearsal`): the row a player's last look reads (`rehearsedRow`) - at one step, the noise alone.
+        /// rehearses (`Rehearsal`), all through its window or because it has to save itself: the row a player's last
+        /// look reads (`rehearsedRow`) - at one step, the noise alone.
         fn beginChunk(
             self: *Self,
             character: usize,
@@ -2521,7 +2637,13 @@ pub fn Learner(comptime M: type) type {
             const chunk_index: u32 = self.chunks_begun[character];
             dynaflow.WindowDraw.noiseInto(window_rng, window_number, drawn, chunk_index, row_scratch.noise);
             self.chunks_begun[character] += 1;
-            const played_steps: u32 = self.rehearsing[character];
+            const draws: dynaflow.WindowDraw = self.options.draws;
+            const saves_himself: bool = draws.savesHimself(fleet.poseApart(character));
+            row_scratch.saving_chunks += @intFromBool(saves_himself);
+            const has_own_aim: bool = self.jumping[character] or self.teaching[character];
+            const rehearses_saving: bool = saves_himself and !has_own_aim and self.options.rehearsal.saving_steps > 0;
+            const played_steps: u32 =
+                if (rehearses_saving) self.options.rehearsal.saving_steps else self.rehearsing[character];
             const rehearses: bool = played_steps > 0;
             const looks_once: bool = played_steps == 1;
             if (looks_once) {
@@ -2576,9 +2698,6 @@ pub fn Learner(comptime M: type) type {
             const input_width: usize = self.layout.inputWidth();
             const row: []f32 = self.rows[chunk * input_width ..][0..input_width];
             // The window's one flow time, or the chunk's own (`WindowDraw.time_per_chunk`) - or, jumping, its jump's.
-            const draws: dynaflow.WindowDraw = self.options.draws;
-            const saves_himself: bool = draws.savesHimself(fleet.poseApart(character));
-            row_scratch.saving_chunks += @intFromBool(saves_himself);
             var flow_time: f32 = if (draws.time_per_chunk)
                 draws.chunkFlowTime(window_rng, window_number, drawn, chunk_index, saves_himself)
             else
@@ -2610,6 +2729,14 @@ pub fn Learner(comptime M: type) type {
             self.chunk_times[chunk] = flow_time;
             self.chunk_jumps[chunk] = jump;
             self.chunk_own_target[chunk] = own_target;
+            const lean: dynaflow.Lean = self.layout.lean;
+            if (lean.isOn()) {
+                const output_width: usize = self.layout.outputWidth();
+                const under: []f32 = self.leans[chunk * output_width ..][0..output_width];
+                const weight: f32 = lean.weightAt(flow_time);
+                const filter: f32 = self.options.filter;
+                dynaflow.leanInto(fleet, character, self.rule, self.layout, filter, weight, block_scratch, under);
+            }
             // By regime (D20): a chunk in the tracking regime is scored by N4a's kernels - one with a target of its
             // own never: X1* or the policy's own best, which only the chunk's terms read.
             const in_tracking_regime: bool = flow_time >= dynaflow.tracking_regime_from and !own_target;
@@ -2789,12 +2916,18 @@ pub fn Learner(comptime M: type) type {
             return true;
         }
 
-        /// THE REGRESSION's DRAWS (`Shortcut.weight`): every chunk of the window once, in order, a jumping one
-        /// `weight` times - without a jumping chunk, every chunk once and the draws as they were.
+        /// THE REGRESSION's DRAWS: every chunk of the window once, in order - a jumping one `Shortcut.weight` times,
+        /// and one begun in the round's last chunks not at all (`Options.untaught_chunks`).
         fn makeDrawOrder(self: *Self) void {
             const weight: u32 = self.options.shortcut.weight;
+            const taught_chunks: u32 = self.options.window_chunks - self.options.untaught_chunks;
+            const taught_decisions: u32 = taught_chunks * self.options.chunk_decisions;
             var count: u32 = 0;
             for (0..self.chunk_count) |chunk| {
+                const is_taught: bool = self.chunk_firsts[chunk] < taught_decisions;
+                if (!is_taught) {
+                    continue;
+                }
                 const copies: u32 = if (self.chunk_jumps[chunk] > 0) weight else 1;
                 for (0..copies) |_| {
                     self.draw_order[count] = @intCast(chunk);
@@ -2835,10 +2968,14 @@ pub fn Learner(comptime M: type) type {
                     self.batch_inputs[batch_row * input_width ..][0..input_width],
                     self.rows[chunk * input_width ..][0..input_width],
                 );
-                @memcpy(
-                    self.batch_targets[batch_row * output_width ..][0..output_width],
-                    self.labels[chunk * output_width ..][0..output_width],
-                );
+                const targets: []f32 = self.batch_targets[batch_row * output_width ..][0..output_width];
+                @memcpy(targets, self.labels[chunk * output_width ..][0..output_width]);
+                // What the network answers has nothing under it.
+                if (self.layout.lean.isOn()) {
+                    for (targets, self.leans[chunk * output_width ..][0..output_width]) |*number, under| {
+                        number.* -= under;
+                    }
+                }
             }
             // The round says its first step's loss and its last's: the steps between run on, nothing read back.
             const reads_loss: bool = step == 0 or last;

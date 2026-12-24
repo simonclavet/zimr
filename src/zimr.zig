@@ -528,6 +528,8 @@ pub const character_flow_kit = @import("character_flow_kit.zig");
 /// flomo's motion matching, native to zimr (`src/notes/motion_matching_plan.md`): a dropped take read with its roles,
 /// prepared as the motion database prepares it, and the database itself.
 pub const motion_matching = @import("motion_matching.zig");
+/// Half a second of motion as a few hundred numbers written by hand - what a flow draws - and played back.
+pub const motion_code = @import("motion_code.zig");
 /// What gameplay asks of a steered character, whatever moves him - where to go, the way to face, lie down, dance - and
 /// the numbers a policy reads of it.
 pub const character_input = @import("character_input.zig");

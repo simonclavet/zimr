@@ -1,0 +1,17 @@
+// TO NOON, BESIDE THE FOLLOWER: AN IMAGINER PULLED BACK HARDER (Dec 24; robotgpu_plan.md 4.26). Asked to dance, every
+// imaginer so far falls within a second to the slowest corner of the dances and stays there: his hands move at a
+// quarter of motion matching's speed, his feet at under a half, though his walk keeps nine tenths. Each chunk ends a
+// sixth slower than it begins, and the next goes on from there. A pushed window teaches the opposite: from a frame
+// leaned toward another, slowed by it, the motion goes on at its own full speed. Half of the windows are pushed here,
+// up to what the takes move in a second, where it was a quarter of them and half a second. No answers from strayed
+// bodies: do they make the feet slide? 32 minutes for the code, 46 for the flow.
+.{
+    .takes = "../../lafan_stream_dances",
+    .characters = 400,
+    .seconds = 50,
+    .player = .{ .dance_share = 0.12, .long_stand_share = 0.3 },
+    .funnel = .{ .share = 0.5, .most_steps = 30 },
+    .chunk_code = .{ .chunk_frames = 16, .code_width = 256 },
+    .autoencoder_minutes = 32,
+    .flow_minutes = 46,
+}

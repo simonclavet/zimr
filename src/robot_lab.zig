@@ -3329,21 +3329,11 @@ pub const GenoLearner = union(enum) {
     supertrack: SuperTrackLearner,
     efficient_tdmpc: TdmpcLearner,
 
-    /// The physics steps each of this learner's decisions is held for: PPO's and EfficientTDMPC's their recipes',
-    /// SuperTrack's one - it acts at every step.
-    pub fn decimation(learner: GenoLearner) u32 {
-        return switch (learner) {
-            .ppo => |ppo_learner| ppo_learner.decimation,
-            .supertrack => 1,
-            .efficient_tdmpc => |tdmpc_learner| tdmpc_learner.decimation,
-        };
-    }
-
     /// One line on what the learner is, for a reader choosing between them (the lab's new-run form).
     pub fn summary(learner: GenoLearner) []const u8 {
         return switch (learner) {
             .ppo => "PPO: on-policy, DReCon's observation, a decision every 2 steps through DReCon's filter",
-            .supertrack => "SuperTrack: a world model learned from replay, the policy trained through it, every step",
+            .supertrack => "SuperTrack: a world model learned from replay, the policy trained through it, 30 a second",
             .efficient_tdmpc => "EfficientTDMPC: a latent world model and a planner (not in the trainer yet)",
         };
     }
@@ -3657,6 +3647,20 @@ pub const GenoRun = struct {
                 }
                 if (dynaflow_recipe.problem()) |why| {
                     return why;
+                }
+                const round_chunks: u32 = dynaflow_trainer.windowChunks(dynaflow_recipe, settings.collect);
+                if (dynaflow_recipe.untaught_chunks >= round_chunks) {
+                    return "learner.supertrack.dynaflow.untaught_chunks: fewer than a round holds (window_chunks, " ++
+                        "or as many as make its collect decisions)";
+                }
+                // The schedules of the learner it takes the place of: DynaFlow+'s reads none of them.
+                const as_written: SuperTrackLearner = .{};
+                const has_their_schedule: bool = settings.rate_decay_updates != as_written.rate_decay_updates or
+                    settings.rate_floor_share != as_written.rate_floor_share or
+                    !std.meta.eql(settings.policy_rate_boost, as_written.policy_rate_boost);
+                if (has_their_schedule) {
+                    return "learner.supertrack: rate_decay_updates, rate_floor_share and policy_rate_boost do " ++
+                        "nothing under DynaFlow+, whose rate falls by dynaflow.policy_rate_fall";
                 }
                 // The lambda-return reads the critic's values at every decision (D30a).
                 if (dynaflow_recipe.policy_lambda < 1 and !teaching.critic) {
@@ -5183,6 +5187,20 @@ test "GenoRunTask.stream: the seventeenth night's two recipes, as written and dr
     half_imagined.task.stream.imagined_share = 0.5;
     half_imagined.task.stream.imaginer = "../imaginer.znet";
     try expectEqual(no_problem, half_imagined.problem());
+    // A round of 11 chunks: ten may be left out of its lesson, and not all. And the schedules of the learner that
+    // DynaFlow+ takes the place of, which it does not read.
+    var untaught: GenoRun = night;
+    untaught.learner.supertrack.dynaflow.untaught_chunks = 10;
+    try expectEqual(no_problem, untaught.problem());
+    untaught.learner.supertrack.dynaflow.untaught_chunks = 11;
+    try expect(startsWith(u8, untaught.problem().?, "learner.supertrack.dynaflow.untaught_chunks: fewer than"));
+    var scheduled: [3]GenoRun = @splat(night);
+    scheduled[0].learner.supertrack.rate_decay_updates = 100_000;
+    scheduled[1].learner.supertrack.rate_floor_share = 0.02;
+    scheduled[2].learner.supertrack.policy_rate_boost.multiplier = 4;
+    for (scheduled) |run| {
+        try expect(startsWith(u8, run.problem().?, "learner.supertrack: rate_decay_updates, rate_floor_share and"));
+    }
     var on_clips: GenoRun = try embeddedNightRun("seventh_night_01_everything", arena);
     try expectEqual(no_problem, on_clips.problem());
     on_clips.learner.supertrack.dynaflow.going_on = .{ .share = 0.7 };
@@ -15435,6 +15453,7 @@ pub const ChunkShow = struct {
         );
         writeLeaderFrames(following, now_frame + 1);
         show.standInSlot();
+        show.fleet.noteReferenceOnBody(character);
         show.decisions_led = 0;
     }
 
@@ -20614,8 +20633,9 @@ test "robot_lab: a follower handed its motion saves itself where its pose is off
     // It stands in its place, and how far its pose is from its leader's is set before each decision. TEN CENTIMETRES,
     // and it is handed its leader's motion. THIRTEEN, once: it draws a chunk from noise at once, every site told, plays
     // that chunk out, back in its leader's pose as it is, and is handed the motion again. TWENTY: its leader begins
-    // again from it, but only after a third of a second (ten decisions). One THAT WAS NOT HANDED ITS MOTION plays from
-    // noise as it is, and saves itself from nothing.
+    // again from it, but only after a third of a second (ten decisions); it has nothing to save itself from as that one
+    // begins, and until then it does. One THAT WAS NOT HANDED ITS MOTION plays from noise as it is, and saves itself
+    // from nothing.
     const made: *FollowingGeno = try .init(testing_allocator);
     defer made.deinit(testing_allocator);
     var arena_state: ArenaAllocator = .init(testing_allocator);
@@ -20663,6 +20683,8 @@ test "robot_lab: a follower handed its motion saves itself where its pose is off
         Standing.decide(&show, standing, 0.2);
         const times_wanted: usize = if (decisions_led == 10) 2 else 1;
         try expectEqual(times_wanted, take_leader.times_begun_again);
+        const has_just_begun_again: bool = decisions_led == 0 or decisions_led == 10;
+        try expectEqual(!has_just_begun_again, show.is_saving_itself);
     }
 
     var other_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .holds_still = true };

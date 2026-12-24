@@ -10,6 +10,9 @@
 //!                              +--> THE FLOW draws a chunk, `chunk_frames` of them; he plays the first few, then it
 //!     the frame he is at ------+    draws again from the last one played, on what is asked by then
 //!
+//! What the flow draws is a CODE of the chunk (`Kept.Code`): an autoencoder's, taught first, or one written by hand,
+//! which nobody teaches (`motion_code.MotionCode`): the chunk's cosines, and how much movement there is in them.
+//!
 //! It is taught by the motion matching character (`robot_stream`), who does what the training's players ask of him:
 //! `Tracks` are hours of him, `Table` the same as the flow's frames, and beside each frame what was asked.
 //!
@@ -34,6 +37,7 @@ const geno = @import("robot_geno.zig");
 const kit_host = @import("kit_host.zig");
 const kit_mlp = @import("kit_mlp.zig");
 const matched_character = @import("matched_character.zig");
+const motion_code = @import("motion_code.zig");
 const motion_matching = @import("motion_matching.zig");
 const robot_stream = @import("robot_stream.zig");
 
@@ -46,11 +50,15 @@ const BodyState = robot_stream.BodyState;
 const CharacterInput = character_input.CharacterInput;
 const CodeFlowShape = character_flow_kit.CodeFlowShape;
 const Doing = matched_character.Doing;
+const FlowAnswers = character_flow_kit.FlowAnswers;
 const FlowExamples = character_flow.FlowExamples;
 const FlowGoal = character_flow.FlowGoal;
 const GenoMotions = robot_stream.GenoMotions;
 const HostNetwork = kit_host.HostNetwork;
 const HostSkipNetwork = kit_host.HostSkipNetwork;
+const Body = motion_code.Body;
+const Limbs = motion_code.Limbs;
+const MotionCode = motion_code.MotionCode;
 const NetworkFile = kit_mlp.NetworkFile;
 const PoseFrame = character_flow.PoseFrame;
 const PoseStatistics = character_flow.PoseStatistics;
@@ -83,19 +91,33 @@ const hypot = zm.hypot;
 const acosRad = zm.acosRad;
 const splat = zm.splat;
 const clamp = zm.clamp;
+const clamp01 = zm.clamp01;
+const lerp = zm.lerp;
+const golden_ratio = zm.golden_ratio;
 const restSpringRate = zm.restSpringRate;
 const restSpringShare = zm.restSpringShare;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const _f32 = zm._f32;
+const _i32 = zm._i32;
+const _f64 = zm._f64;
 const _u32 = zm._u32;
 
 /// THE FLOW's FRAMES COME 30 A SECOND, one a decision of the policy's: every second frame of the stream's.
 pub const frames_apart: usize = 2;
 pub const frame_seconds: f32 = _f32(frames_apart) * robot_stream.frame_seconds;
 
-/// The numbers of a frame's goal: the kinematic flow's own, which nothing asks here, then the player's.
-pub const goal_width: usize = FlowGoal.width + character_input.number_count;
+/// The numbers that say how lively he dances (`Liveliness`): how lively, and 1 where it is told.
+const liveliness_numbers: usize = 2;
+const untold_liveliness: [liveliness_numbers]f32 = .{ 0, 0 };
+const untold_goal_width: usize = FlowGoal.width + character_input.number_count;
+
+/// The numbers of a frame's goal: the kinematic flow's own, which nothing asks here, the player's, then how lively he
+/// dances (`Liveliness`): how lively, and 1 where it is told. An imaginer taught before Dec 24 reads all but those two.
+pub const goal_width: usize = untold_goal_width + liveliness_numbers;
+
+/// Of those, how many the kinematic flow has not (`KinematicFlowSettings.goal_input_numbers`).
+pub const goal_input_numbers: usize = goal_width - FlowGoal.width;
 
 /// How a track is read as the flow's frames: the reference's windows (`character_flow.Preparation`), as long in seconds
 /// at half its rate; and the way he faces untilted, for he lies down.
@@ -132,6 +154,9 @@ pub const Reader = struct {
     stage: *const GenoMotions,
     /// Him at rest, as a capture whose joints are the takes' in their order: what his coordinates are read through.
     rest: codecs.bvh.Data,
+    /// Whether a frame also says where his toes and hands are (`character_flow.addLimbs`), as a code written by hand
+    /// wants it.
+    has_limbs: bool = false,
 
     pub fn init(gpa: Allocator, stage: *const GenoMotions) !Reader {
         const skeleton: character_flow.Skeleton = takesSkeleton(stage);
@@ -159,6 +184,11 @@ pub const Reader = struct {
         return takesSkeleton(reader.stage).jointCount() + 1;
     }
 
+    /// His legs and arms, as joints of a prepared take's skeleton.
+    pub fn limbsOf(reader: *const Reader, prepared: character_flow.Skeleton) error{NoHands}!Limbs {
+        return Limbs.ofRoles(prepared, reader.stage.motions.database.takes.items[0].roles);
+    }
+
     /// Coordinates one frame after another, `frame_seconds` apart, prepared as the flow's frames. The caller's, from
     /// `gpa`.
     pub fn prepare(
@@ -177,7 +207,13 @@ pub const Reader = struct {
             frame_seconds,
         );
         defer take.deinit(gpa);
-        return character_flow.prepareTake(gpa, take, preparation);
+        var prepared: PreparedTake = try character_flow.prepareTake(gpa, take, preparation);
+        errdefer prepared.deinit(gpa);
+        if (reader.has_limbs) {
+            const limbs: Limbs = try reader.limbsOf(prepared.skeleton);
+            try character_flow.addLimbs(&prepared, gpa, limbs.ends());
+        }
+        return prepared;
     }
 
     /// A BODY AS THE FRAME THE FLOW GOES ON FROM: his joints at `positions` moving at `velocities`, normalised into
@@ -256,12 +292,119 @@ pub fn writeHalfway(
 }
 
 /// WHAT IS ASKED, AS THE FLOW READS IT, seen from a simulation bone turned `facing`: nothing in the kinematic flow's
-/// own numbers, then the player's (`character_input.numbersInto`).
-pub fn writeGoal(input: CharacterInput, facing: Quat, out_goal: *[goal_width]f32) void {
+/// own numbers, the player's (`character_input.numbersInto`), then how lively he is to dance, in m/s - null: he is not
+/// told (`Liveliness`).
+pub fn writeGoal(
+    input: CharacterInput,
+    facing: Quat,
+    liveliness: ?f32,
+    out_goal: *[goal_width]f32,
+) void {
     out_goal[0..FlowGoal.width].* = FlowGoal.none;
     const forward: Vec = rotate(facing, vec(0, 0, 1));
-    character_input.numbersInto(input, forward, out_goal[FlowGoal.width..]);
+    character_input.numbersInto(input, forward, out_goal[FlowGoal.width..untold_goal_width]);
+    out_goal[untold_goal_width..].* = if (liveliness) |lively| .{ lively, 1 } else untold_liveliness;
 }
+
+/// HOW LIVELY HE DANCES, told to the flow beside what the player asks: how fast his hands and feet go beside his hips,
+/// in m/s, the mean over the chunk to come.
+///
+/// WHY. A dance is anything from a sway to a leap, and nobody says which. Left to himself he reads it off the frame a
+/// chunk begins on, and dances on as lively as that; but a chunk read back from its code has lost a little of its
+/// speed, so that each began slower than the last. After some seconds 97 of his chunks in a hundred were as slow as
+/// the slowest fifth of the takes' (Dec 24). Told how lively to be, he can be so from wherever he is.
+///
+/// A RANK is how lively among the takes' own dances, a number anybody can give: 0 their stillest chunk, 1 their
+/// wildest, 0.5 the one that half of them are under (`Ranks`). Where nobody gives one, his wanders from chunk to chunk
+/// as the takes' does (`wandered`).
+pub const Liveliness = struct {
+    /// How lively the dances' chunks are at the ranks 0, 1/32, 2/32 and so on to 1.
+    pub const Ranks = [rank_count]f32;
+    const rank_count: usize = 33;
+
+    /// The joints whose speed it is.
+    const limb_ends = [_][]const u8{ "LeftHand", "RightHand", "LeftFoot", "RightFoot" };
+
+    /// HOW FAR A RANK WANDERS IN A CHUNK: this, times a number drawn from N(0, 1). How lively a chunk of nine frames of
+    /// the takes' is goes with how lively the last one was, their correlation 0.82 (Dec 24): so does a rank that takes
+    /// such steps and turns back at 0 and at 1 (0.81).
+    const wander_step: f32 = 0.2;
+
+    /// `rank` a chunk later, `unit` drawn from N(0, 1).
+    fn wandered(rank: f32, unit: f32) f32 {
+        const gone: f32 = @abs(rank + wander_step * unit);
+        return clamp01(1 - @abs(1 - gone));
+    }
+
+    /// How lively `rank` is, in m/s.
+    pub fn atRank(ranks: Ranks, rank: f32) f32 {
+        const place: f32 = clamp01(rank) * _f32(ranks.len - 1);
+        const whole: usize = @trunc(place);
+        const under: usize = @min(whole, ranks.len - 2);
+        return lerp(ranks[under], ranks[under + 1], place - _f32(under));
+    }
+
+    /// The ranks among `of_chunks`, how lively each of them is; they are left sorted.
+    fn ranksAmong(of_chunks: []f32) Ranks {
+        std.mem.sortUnstable(f32, of_chunks, {}, std.sort.asc(f32));
+        var ranks: Ranks = undefined;
+        for (&ranks, 0..) |*lively, rank| {
+            lively.* = of_chunks[rank * (of_chunks.len - 1) / (ranks.len - 1)];
+        }
+        return ranks;
+    }
+
+    /// HOW LIVELY THE CHUNK IS THAT BEGINS WITH EACH FRAME of a prepared take, into `out_of_frames`: the mean over the
+    /// chunk's frames, as many of them as the take has, of how fast `limb_ends` came there from the frame before.
+    fn ofTake(
+        gpa: Allocator,
+        prepared: PreparedTake,
+        chunk_frames: usize,
+        out_of_frames: []f32,
+    ) !void {
+        const skeleton: character_flow.Skeleton = prepared.skeleton;
+        // A prepared take's first bone is the simulation bone, its second the hips.
+        const hips: usize = 1;
+        var limb_joints: [limb_ends.len]usize = undefined;
+        for (&limb_joints, limb_ends) |*joint, name| {
+            joint.* = skeleton.jointNamed(name) orelse return error.NoSuchJoint;
+        }
+        const bone_count: usize = skeleton.jointCount();
+        const positions: []Vec = try gpa.alloc(Vec, bone_count);
+        defer gpa.free(positions);
+        const rotations: []Quat = try gpa.alloc(Quat, bone_count);
+        defer gpa.free(rotations);
+        const speeds: []f32 = try gpa.alloc(f32, prepared.frame_count);
+        defer gpa.free(speeds);
+        var before: [limb_ends.len]Vec = @splat(splat(0));
+        for (speeds, 0..) |*speed, frame| {
+            const first: usize = prepared.at(frame, 0);
+            character_flow.forwardKinematics(
+                skeleton.parents,
+                prepared.local_positions[first..][0..bone_count],
+                prepared.local_rotations[first..][0..bone_count],
+                positions,
+                rotations,
+            );
+            var gone: f32 = 0;
+            for (limb_joints, &before) |joint, *place_before| {
+                const place: Vec = positions[joint] - positions[hips];
+                gone += distance(place, place_before.*);
+                place_before.* = place;
+            }
+            const has_one_before: bool = frame > 0;
+            speed.* = if (has_one_before) gone / (_f32(limb_ends.len) * prepared.frame_seconds) else 0;
+        }
+        for (out_of_frames, 0..) |*lively, first| {
+            const of_chunk: []const f32 = speeds[first..@min(first + chunk_frames, speeds.len)];
+            var sum: f32 = 0;
+            for (of_chunk) |speed| {
+                sum += speed;
+            }
+            lively.* = sum / _f32(of_chunk.len);
+        }
+    }
+};
 
 // ------------------------------------------------------------------------------------------------------------------
 // WHAT THE FLOW LEARNS FROM
@@ -644,8 +787,10 @@ pub const Table = struct {
     skeleton: character_flow.Skeleton,
     statistics: PoseStatistics,
     examples: FlowExamples,
-    /// [row][number], `goal_width` a row of the examples.
+    /// [row][number], `goal_width` a row of the examples. Nobody is told how lively he dances (`tellHowLively`).
     goals: []f32,
+    /// [row]: how lively the chunk that begins with that frame is (`Liveliness.ofTake`).
+    liveliness: []f32,
     /// The first row of an answer's, and how many of them are where he was answered: the row count and 0 without any.
     first_answer_row: usize,
     body_count: usize,
@@ -696,6 +841,15 @@ pub const Table = struct {
             one.* = try reader.prepare(gpa, source.coordinates, track_preparation);
             prepared_count += 1;
         }
+        // [source][frame]
+        var arena_state: ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        const lively: [][]f32 = try arena.alloc([]f32, prepared.len);
+        for (lively, prepared) |*of_frames, one| {
+            of_frames.* = try arena.alloc(f32, one.frame_count);
+            try Liveliness.ofTake(gpa, one, chunk_frames, of_frames.*);
+        }
         var ranges: ArrayList(TakeRange) = .empty;
         defer ranges.deinit(gpa);
         for (prepared, sources.items) |*one, source| {
@@ -707,6 +861,8 @@ pub const Table = struct {
         errdefer examples.deinit(gpa);
         const goals: []f32 = try gpa.alloc(f32, examples.frame_count * goal_width);
         errdefer gpa.free(goals);
+        const liveliness: []f32 = try gpa.alloc(f32, examples.frame_count);
+        errdefer gpa.free(liveliness);
         var row: usize = 0;
         var first_answer_row: usize = 0;
         var body_count: usize = 0;
@@ -714,7 +870,9 @@ pub const Table = struct {
         defer place.deinit(gpa);
         for (ranges.items) |range| {
             const bytes_before: usize = @intFromPtr(range.prepared) - @intFromPtr(prepared.ptr);
-            const source: Source = sources.items[bytes_before / @sizeOf(PreparedTake)];
+            const source_index: usize = bytes_before / @sizeOf(PreparedTake);
+            const source: Source = sources.items[source_index];
+            @memcpy(liveliness[row..][0..range.count], lively[source_index][range.first..][0..range.count]);
             const is_a_tracks: bool = source.answers == null;
             first_answer_row = if (is_a_tracks) row + range.count else first_answer_row;
             const inputs: []const CharacterInput = source.inputs;
@@ -722,7 +880,7 @@ pub const Table = struct {
                 // The goal of a range's first frame is nobody's: no chunk begins with it.
                 const seen_from: usize = range.prepared.at(frame -| 1, 0);
                 const facing: Quat = range.prepared.local_rotations[seen_from];
-                writeGoal(inputs[frame], facing, goals[row * goal_width ..][0..goal_width]);
+                writeGoal(inputs[frame], facing, null, goals[row * goal_width ..][0..goal_width]);
                 row += 1;
             }
             const first_row: usize = row - range.count;
@@ -734,7 +892,7 @@ pub const Table = struct {
                 const first_numbers: []f32 = rows[0..examples.width];
                 before = try set.readStart(gpa, reader, statistics, source.answer, first_numbers, &place);
                 const next_goal: *[goal_width]f32 = goals[(first_row + 1) * goal_width ..][0..goal_width];
-                writeGoal(inputs[range.first + 1], before.rotation, next_goal);
+                writeGoal(inputs[range.first + 1], before.rotation, null, next_goal);
                 body_count += 1;
             }
             for (1..range.count) |step| {
@@ -750,9 +908,40 @@ pub const Table = struct {
             .statistics = statistics,
             .examples = examples,
             .goals = goals,
+            .liveliness = liveliness,
             .first_answer_row = first_answer_row,
             .body_count = body_count,
         };
+    }
+
+    /// WHO DANCES IS TOLD HOW LIVELY (`Liveliness`), at `share` of the rows where that is asked, each drawn by itself:
+    /// the chunk that begins there is as lively as his goal then says. The ranks among the tracks' own, by which he is
+    /// told at play; null where nobody dances.
+    pub fn tellHowLively(table: *Table, share: f32, seed: u64) !?Liveliness.Ranks {
+        const gpa: Allocator = table.gpa;
+        var of_dances: ArrayList(f32) = .empty;
+        defer of_dances.deinit(gpa);
+        var generator: Random.DefaultPrng = .init(seed);
+        const random: Random = generator.random();
+        for (table.liveliness, 0..) |lively, row| {
+            const goal: *[goal_width]f32 = table.goals[row * goal_width ..][0..goal_width];
+            if (!isToDance(goal)) {
+                continue;
+            }
+            const is_a_tracks: bool = row < table.first_answer_row;
+            if (is_a_tracks) {
+                try of_dances.append(gpa, lively);
+            }
+            const is_told: bool = random.float(f32) < share;
+            goal[untold_goal_width..].* = if (is_told) .{ lively, 1 } else untold_liveliness;
+        }
+        return if (of_dances.items.len > 0) Liveliness.ranksAmong(of_dances.items) else null;
+    }
+
+    /// Of a goal: its action is to dance (`character_input.numbersInto`).
+    pub fn isToDance(goal: *const [goal_width]f32) bool {
+        const first_action: usize = untold_goal_width - std.enums.values(CharacterInput.Action).len;
+        return goal[first_action + @backingInt(CharacterInput.Action.dance)] == 1;
     }
 
     fn rootPlaceOf(prepared: PreparedTake, frame: usize) RootPlace {
@@ -763,6 +952,7 @@ pub const Table = struct {
     pub fn deinit(table: *Table) void {
         const gpa: Allocator = table.gpa;
         gpa.free(table.goals);
+        gpa.free(table.liveliness);
         table.examples.deinit(gpa);
         table.statistics.deinit(gpa);
         table.skeleton.deinit(gpa);
@@ -855,17 +1045,174 @@ const AutoencoderShape = struct {
     }
 };
 
-/// WHAT AN IMAGINER IS: its two networks' weights, and the numbers its frames and its codes are normalised by. As a
-/// file (`kit_mlp.NetworkFile`), a block each.
+/// A CODE WRITTEN BY HAND AS A FILE HOLDS IT: what each of its numbers is (`motion_code.MotionCode`), and the body it
+/// is played on.
+pub const WrittenCode = struct {
+    chunk_frames: u32,
+    rows: []const motion_code.Row,
+    sizes: []const motion_code.Size,
+    body: Body,
+
+    const rows_block: []const u8 = "motion_code";
+    const sizes_block: []const u8 = "motion_code_sizes";
+    const parents_block: []const u8 = "skeleton_parents";
+    const limbs_block: []const u8 = "skeleton_limbs";
+    const row_numbers: usize = 5;
+    /// Of a side: the leg's five joints and its knee's axis, the arm's four joints, and how high the toe stands.
+    const limb_numbers: usize = 13;
+
+    /// Its blocks, in `arena`.
+    fn blocks(written: WrittenCode, arena: Allocator) ![4]NetworkFile.Block {
+        const rows: []f32 = try arena.alloc(f32, written.rows.len * row_numbers);
+        for (written.rows, 0..) |row, place| {
+            rows[place * row_numbers ..][0..row_numbers].* = .{
+                _f32(row.column),
+                _f32(row.cosine),
+                _f32(@backingInt(row.reading)),
+                row.metres,
+                _f32(row.size),
+            };
+        }
+        const sizes: []f32 = try arena.alloc(f32, written.sizes.len * 2);
+        for (written.sizes, 0..) |size, place| {
+            sizes[2 * place ..][0..2].* = .{ _f32(size.first), _f32(size.count) };
+        }
+        const body: Body = written.body;
+        const parents: []f32 = try arena.alloc(f32, body.parents.len);
+        for (parents, body.parents) |*number, parent| {
+            number.* = _f32(parent);
+        }
+        const limbs: []f32 = try arena.alloc(f32, 2 * limb_numbers);
+        for (body.limbs.legs, body.limbs.arms, body.toes_stand_at, 0..) |leg, arm, toe_stands_at, side| {
+            limbs[side * limb_numbers ..][0..limb_numbers].* = .{
+                _f32(leg.hips),  _f32(leg.thigh),  _f32(leg.shin),   _f32(leg.foot),
+                _f32(leg.toe),   leg.knee_axis[0], leg.knee_axis[1], leg.knee_axis[2],
+                _f32(arm.blade), _f32(arm.upper),  _f32(arm.lower),  _f32(arm.hand),
+                toe_stands_at,
+            };
+        }
+        const rows_shape: []const u32 = try arena.dupe(u32, &.{ @intCast(written.rows.len), written.chunk_frames });
+        const sizes_shape: []const u32 = try arena.dupe(u32, &.{ @intCast(written.sizes.len), 2 });
+        const parents_shape: []const u32 = try arena.dupe(u32, &.{@intCast(body.parents.len)});
+        const limbs_shape: []const u32 = try arena.dupe(u32, &.{ 2, limb_numbers });
+        return .{
+            .{ .name = rows_block, .shape = rows_shape, .numbers = rows },
+            .{ .name = sizes_block, .shape = sizes_shape, .numbers = sizes },
+            .{ .name = parents_block, .shape = parents_shape, .numbers = parents },
+            .{ .name = limbs_block, .shape = limbs_shape, .numbers = limbs },
+        };
+    }
+
+    /// Read back, all of it in `arena`.
+    fn read(arena: Allocator, bytes: []const u8) !WrittenCode {
+        const row_block: FileBlock = try .read(arena, bytes, rows_block, 2);
+        const size_block: FileBlock = try .read(arena, bytes, sizes_block, 2);
+        const parent_block: FileBlock = try .read(arena, bytes, parents_block, 1);
+        const limb_block: FileBlock = try .read(arena, bytes, limbs_block, 2);
+        const row_count: usize = row_block.shape[0];
+        const is_whole: bool = row_block.numbers.len == row_count * row_numbers and
+            size_block.numbers.len == 2 * size_block.shape[0] and limb_block.numbers.len == 2 * limb_numbers;
+        if (!is_whole) {
+            return error.NotAnImaginer;
+        }
+        const rows: []motion_code.Row = try arena.alloc(motion_code.Row, row_count);
+        for (rows, 0..) |*row, place| {
+            const numbers: []const f32 = row_block.numbers[place * row_numbers ..][0..row_numbers];
+            row.* = .{
+                .column = @trunc(numbers[0]),
+                .cosine = @trunc(numbers[1]),
+                .reading = if (numbers[2] == 0) .change else .value,
+                .metres = numbers[3],
+                .size = @trunc(numbers[4]),
+            };
+        }
+        const sizes: []motion_code.Size = try arena.alloc(motion_code.Size, size_block.shape[0]);
+        for (sizes, 0..) |*size, place| {
+            const numbers: []const f32 = size_block.rowOf(place);
+            size.* = .{ .first = @trunc(numbers[0]), .count = @trunc(numbers[1]) };
+        }
+        const parents: []i32 = try arena.alloc(i32, parent_block.numbers.len);
+        for (parents, parent_block.numbers) |*parent, number| {
+            parent.* = @trunc(number);
+        }
+        var body: Body = .{ .parents = parents, .limbs = undefined, .toes_stand_at = undefined };
+        for (&body.limbs.legs, &body.limbs.arms, &body.toes_stand_at, 0..) |*leg, *arm, *toe_stands_at, side| {
+            const numbers: []const f32 = limb_block.rowOf(side);
+            leg.* = .{
+                .hips = @trunc(numbers[0]),
+                .thigh = @trunc(numbers[1]),
+                .shin = @trunc(numbers[2]),
+                .foot = @trunc(numbers[3]),
+                .toe = @trunc(numbers[4]),
+                .knee_axis = vec(numbers[5], numbers[6], numbers[7]),
+            };
+            arm.* = .{
+                .blade = @trunc(numbers[8]),
+                .upper = @trunc(numbers[9]),
+                .lower = @trunc(numbers[10]),
+                .hand = @trunc(numbers[11]),
+            };
+            toe_stands_at.* = numbers[12];
+        }
+        return .{ .chunk_frames = row_block.shape[1], .rows = rows, .sizes = sizes, .body = body };
+    }
+
+    /// Whether its numbers are all of a frame laid out so, and of this chunk; its body's bones all there, each after
+    /// its parent.
+    fn fits(written: WrittenCode, layout: character_flow.PoseLayout) bool {
+        const bone_count: usize = layout.bone_count;
+        for (written.rows) |row| {
+            const has_its_size: bool = row.size == motion_code.Row.no_size or row.size < written.sizes.len;
+            if (row.column >= layout.width() or row.cosine >= written.chunk_frames or !has_its_size) {
+                return false;
+            }
+        }
+        for (written.body.parents, 0..) |parent, bone| {
+            if (parent >= _i32(bone)) {
+                return false;
+            }
+        }
+        for (written.body.limbs.legs, written.body.limbs.arms) |leg, arm| {
+            const joints = [_]usize{
+                leg.hips,  leg.thigh, leg.shin,  leg.foot, leg.toe,
+                arm.blade, arm.upper, arm.lower, arm.hand,
+            };
+            if (std.mem.max(usize, &joints) >= bone_count) {
+                return false;
+            }
+        }
+        for (written.sizes) |size| {
+            if (size.first + size.count > written.rows.len) {
+                return false;
+            }
+        }
+        return written.body.parents.len == bone_count and written.chunk_frames >= 2;
+    }
+
+    /// All of it copied into `arena`.
+    fn copy(written: WrittenCode, arena: Allocator) !WrittenCode {
+        const rows: []const motion_code.Row = try arena.dupe(motion_code.Row, written.rows);
+        const sizes: []const motion_code.Size = try arena.dupe(motion_code.Size, written.sizes);
+        var body: Body = written.body;
+        body.parents = try arena.dupe(i32, written.body.parents);
+        return .{ .chunk_frames = written.chunk_frames, .rows = rows, .sizes = sizes, .body = body };
+    }
+};
+
+/// WHAT AN IMAGINER IS: its networks' weights, and the numbers its frames and its codes are normalised by. As a file
+/// (`kit_mlp.NetworkFile`), a block each.
 pub const Kept = struct {
     /// Of the frames, with the weight of each of their numbers (`character_flow.writePoseWeights`).
     statistics: PoseStatistics,
     pose_weights: []const f32,
     /// Of the codes (`character_flow_kit.LatentStatistics`).
     codes: CodeNumbers,
-    /// Laid out as `ChunkAutoencoder.weightShape` and `ChunkCodeFlow.weightShape` say.
-    autoencoder: FileBlock,
+    /// What turns a motion into a code and back: an autoencoder, or nobody's lesson.
+    code: Code,
+    /// Laid out as `ChunkCodeFlow.weightShape` says.
     flow: FileBlock,
+    /// How lively the dances he learned are; null: he was never told how lively to dance, and is not at play.
+    liveliness: ?Liveliness.Ranks = null,
 
     pub const CodeNumbers = struct {
         offsets: []const f32,
@@ -875,14 +1222,48 @@ pub const Kept = struct {
         highest: []const f32,
     };
 
+    pub const Code = union(enum) {
+        /// The autoencoder's weights, laid out as `ChunkAutoencoder.weightShape` says.
+        learned: FileBlock,
+        written: WrittenCode,
+
+        fn width(code: Code) usize {
+            return switch (code) {
+                .learned => |weights| AutoencoderShape.ofCounts(weights.shape).code_width,
+                .written => |written| written.rows.len + written.sizes.len,
+            };
+        }
+
+        fn chunkFrames(code: Code) usize {
+            return switch (code) {
+                .learned => |weights| AutoencoderShape.ofCounts(weights.shape).chunk_frames,
+                .written => |written| written.chunk_frames,
+            };
+        }
+
+        /// How many of a chunk's frames can be played: of one written by hand all but the last, for a frame's speed is
+        /// read from the next one's (`motion_code.Player`).
+        fn mostPlayedFrames(code: Code) usize {
+            return switch (code) {
+                .learned => code.chunkFrames(),
+                .written => code.chunkFrames() - 1,
+            };
+        }
+    };
+
     const frame_block: []const u8 = "frame_numbers";
     const rest_block: []const u8 = "frame_rest_positions";
     const code_block: []const u8 = "code_numbers";
     const autoencoder_block: []const u8 = "chunk_autoencoder";
     const flow_block: []const u8 = "code_flow";
+    const liveliness_block: []const u8 = "dance_liveliness";
+    const liveliness_shape = [1]u32{Liveliness.rank_count};
 
     /// The file's bytes, the caller's, from `gpa`.
     pub fn encode(kept: Kept, gpa: Allocator) ![]u8 {
+        var arena_state: ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
         const statistics: PoseStatistics = kept.statistics;
         const codes: CodeNumbers = kept.codes;
         const frame_rows = [6][]const f32{
@@ -890,33 +1271,48 @@ pub const Kept = struct {
             statistics.lowest,  statistics.highest, kept.pose_weights,
         };
         const code_rows = [5][]const f32{ codes.offsets, codes.scales, codes.spreads, codes.lowest, codes.highest };
-        const frame_numbers: []f32 = try concat(gpa, f32, &frame_rows);
-        defer gpa.free(frame_numbers);
-        const code_numbers: []f32 = try concat(gpa, f32, &code_rows);
-        defer gpa.free(code_numbers);
+        const frame_numbers: []f32 = try concat(arena, f32, &frame_rows);
+        const code_numbers: []f32 = try concat(arena, f32, &code_rows);
         const bone_count: usize = statistics.reference_positions.len;
-        const rest_positions: []f32 = try gpa.alloc(f32, 3 * bone_count);
-        defer gpa.free(rest_positions);
+        const rest_positions: []f32 = try arena.alloc(f32, 3 * bone_count);
         for (statistics.reference_positions, 0..) |position, bone| {
             rest_positions[3 * bone ..][0..3].* = .{ position[0], position[1], position[2] };
         }
         const frame_shape = [2]u32{ frame_rows.len, @intCast(statistics.offsets.len) };
         const code_shape = [2]u32{ code_rows.len, @intCast(codes.offsets.len) };
         const rest_shape = [2]u32{ @intCast(bone_count), 3 };
-        const blocks = [_]NetworkFile.Block{
+        var blocks: ArrayList(NetworkFile.Block) = .empty;
+        try blocks.appendSlice(arena, &.{
             .{ .name = frame_block, .shape = &frame_shape, .numbers = frame_numbers },
             .{ .name = rest_block, .shape = &rest_shape, .numbers = rest_positions },
             .{ .name = code_block, .shape = &code_shape, .numbers = code_numbers },
-            .{ .name = autoencoder_block, .shape = kept.autoencoder.shape, .numbers = kept.autoencoder.numbers },
-            .{ .name = flow_block, .shape = kept.flow.shape, .numbers = kept.flow.numbers },
-        };
-        return NetworkFile.encode(gpa, &blocks);
+        });
+        switch (kept.code) {
+            .learned => |weights| {
+                const of_the_code: NetworkFile.Block =
+                    .{ .name = autoencoder_block, .shape = weights.shape, .numbers = weights.numbers };
+                try blocks.append(arena, of_the_code);
+            },
+            .written => |written| {
+                const of_the_code: [4]NetworkFile.Block = try written.blocks(arena);
+                try blocks.appendSlice(arena, &of_the_code);
+            },
+        }
+        try blocks.append(arena, .{ .name = flow_block, .shape = kept.flow.shape, .numbers = kept.flow.numbers });
+        if (kept.liveliness) |*ranks| {
+            try blocks.append(arena, .{ .name = liveliness_block, .shape = &liveliness_shape, .numbers = ranks });
+        }
+        return NetworkFile.encode(gpa, blocks.items);
     }
 
     /// All of it copied into `arena`, but the networks' weights.
     fn withoutWeights(kept: Kept, arena: Allocator) !Kept {
         const statistics: PoseStatistics = kept.statistics;
         const codes: CodeNumbers = kept.codes;
+        const code: Code = switch (kept.code) {
+            .learned => |weights| .{ .learned = .{ .shape = try arena.dupe(u32, weights.shape), .numbers = &.{} } },
+            .written => |written| .{ .written = try written.copy(arena) },
+        };
         return .{
             .statistics = .{
                 .layout = statistics.layout,
@@ -936,8 +1332,9 @@ pub const Kept = struct {
                 .lowest = try arena.dupe(f32, codes.lowest),
                 .highest = try arena.dupe(f32, codes.highest),
             },
-            .autoencoder = .{ .shape = try arena.dupe(u32, kept.autoencoder.shape), .numbers = &.{} },
+            .code = code,
             .flow = .{ .shape = try arena.dupe(u32, kept.flow.shape), .numbers = &.{} },
+            .liveliness = kept.liveliness,
         };
     }
 
@@ -945,14 +1342,22 @@ pub const Kept = struct {
     pub fn decode(arena: Allocator, bytes: []const u8) !Kept {
         const rest: FileBlock = try .read(arena, bytes, rest_block, 2);
         const bone_count: usize = rest.shape[0];
-        const layout: character_flow.PoseLayout = .{ .bone_count = bone_count };
+        const is_written: bool = try NetworkFile.hasBlock(bytes, WrittenCode.rows_block);
+        const layout: character_flow.PoseLayout = .{ .bone_count = bone_count, .has_limbs = is_written };
         const frames: FileBlock = try .read(arena, bytes, frame_block, 2);
         const codes: FileBlock = try .read(arena, bytes, code_block, 2);
-        const autoencoder: FileBlock = try .read(arena, bytes, autoencoder_block, AutoencoderShape.count);
+        const code: Code = if (is_written)
+            .{ .written = try WrittenCode.read(arena, bytes) }
+        else
+            .{ .learned = try FileBlock.read(arena, bytes, autoencoder_block, AutoencoderShape.count) };
         const flow: FileBlock = try .read(arena, bytes, flow_block, CodeFlowShape.count);
         const is_an_imaginer: bool = rest.shape[1] == 3 and frames.shape[0] == 6 and codes.shape[0] == 5 and
             frames.shape[1] == layout.width();
-        if (!is_an_imaginer) {
+        const is_of_these_bones: bool = switch (code) {
+            .learned => true,
+            .written => |written| written.fits(layout),
+        };
+        if (!is_an_imaginer or !is_of_these_bones) {
             return error.NotAnImaginer;
         }
         const reference_positions: []Vec = try arena.alloc(Vec, bone_count);
@@ -960,6 +1365,15 @@ pub const Kept = struct {
             const numbers: []const f32 = rest.rowOf(bone);
             position.* = vec(numbers[0], numbers[1], numbers[2]);
         }
+        const liveliness: ?Liveliness.Ranks = liveliness: {
+            const is_told: bool = try NetworkFile.hasBlock(bytes, liveliness_block);
+            if (!is_told) {
+                break :liveliness null;
+            }
+            var ranks: Liveliness.Ranks = undefined;
+            try NetworkFile.readBlock(bytes, liveliness_block, &liveliness_shape, &ranks);
+            break :liveliness ranks;
+        };
         return .{
             .statistics = .{
                 .layout = layout,
@@ -979,8 +1393,9 @@ pub const Kept = struct {
                 .lowest = codes.rowOf(3),
                 .highest = codes.rowOf(4),
             },
-            .autoencoder = autoencoder,
+            .code = code,
             .flow = flow,
+            .liveliness = liveliness,
         };
     }
 };
@@ -1011,6 +1426,8 @@ pub const Crowd = struct {
     places: []PoseFrame,
     played: []usize,
     asked: []CharacterInput,
+    /// [character]: how lively he dances, a rank among the takes' dances (`Liveliness`).
+    dance_ranks: []f32,
     /// [character][number]: the frame each is at, normalised.
     now: []f32,
     /// [character][played frame][number]: the chunk each plays, normalised, its first frame the one after `now`'s.
@@ -1042,6 +1459,10 @@ pub const Crowd = struct {
         code_width: usize,
         /// How many frames of a chunk he plays before the next is drawn.
         played_frames: usize,
+        /// The dances his imaginer learned, by which everyone is told how lively to dance; null: nobody is.
+        liveliness: ?Liveliness.Ranks = null,
+        /// Everyone's rank among them, always; null: each his own, which wanders.
+        dance_rank: ?f32 = null,
         seed: u64 = 1,
     };
 
@@ -1053,6 +1474,7 @@ pub const Crowd = struct {
     ) !Crowd {
         var reader: Reader = try .init(gpa, stage);
         errdefer reader.deinit();
+        reader.has_limbs = statistics.layout.has_limbs;
         var arena_state: ArenaAllocator = .init(gpa);
         errdefer arena_state.deinit();
         const arena: Allocator = arena_state.allocator();
@@ -1067,6 +1489,13 @@ pub const Crowd = struct {
         @memset(played, settings.played_frames);
         const asked: []CharacterInput = try arena.alloc(CharacterInput, count);
         @memset(asked, .{});
+        // From the first each dances his own way: the golden ratio's multiples, less their whole parts, lie evenly
+        // however many there are.
+        const dance_ranks: []f32 = try arena.alloc(f32, count);
+        for (dance_ranks, 0..) |*rank, character| {
+            const multiple: f32 = golden_ratio * (_f32(character) + 0.5);
+            rank.* = multiple - @floor(multiple);
+        }
         const now: []f32 = try arena.alloc(f32, count * width);
         const chunks: []f32 = try arena.alloc(f32, count * settings.played_frames * width);
         const rows: ArrayList(u32) = try .initCapacity(arena, count);
@@ -1090,6 +1519,7 @@ pub const Crowd = struct {
             .places = places,
             .played = played,
             .asked = asked,
+            .dance_ranks = dance_ranks,
             .now = now,
             .chunks = chunks,
             .rows = rows,
@@ -1221,7 +1651,7 @@ pub const Crowd = struct {
         for (inputs, 0..) |asked, character| {
             const input: CharacterInput = asked orelse continue;
             const has_played_his: bool = crowd.played[character] >= crowd.settings.played_frames;
-            const goes_on: bool = !has_played_his and !input.asksAnew(crowd.asked[character]);
+            const goes_on: bool = !has_played_his and !input.asksMuchElse(crowd.asked[character]);
             if (goes_on) {
                 continue;
             }
@@ -1231,11 +1661,21 @@ pub const Crowd = struct {
             crowd.played[character] = 0;
             @memcpy(crowd.starts[row * width ..][0..width], crowd.nowOf(character));
             const facing: Quat = crowd.places[character].local_rotations[0];
-            writeGoal(input, facing, crowd.goals[row * goal_width ..][0..goal_width]);
+            const liveliness: ?f32 = if (input.action == .dance) crowd.nextLiveliness(character) else null;
+            writeGoal(input, facing, liveliness, crowd.goals[row * goal_width ..][0..goal_width]);
             for (crowd.noise[row * code_width ..][0..code_width]) |*number| {
                 number.* = random.floatNorm(f32);
             }
         }
+    }
+
+    /// How lively his next chunk of a dance is to be, in m/s; null where nobody is told.
+    fn nextLiveliness(crowd: *Crowd, character: usize) ?f32 {
+        const ranks: Liveliness.Ranks = crowd.settings.liveliness orelse return null;
+        const rank: *f32 = &crowd.dance_ranks[character];
+        const unit: f32 = crowd.generator.random().floatNorm(f32);
+        rank.* = crowd.settings.dance_rank orelse Liveliness.wandered(rank.*, unit);
+        return Liveliness.atRank(ranks, rank.*);
     }
 
     /// He plays the next frame of his chunk, and is there. His coordinates into `out_coordinates`.
@@ -1269,28 +1709,57 @@ pub const Crowd = struct {
 /// (`kit_host`). It draws as `ChunkCodeFlow.sampleRollouts` does, and decodes no more of a chunk than is played.
 pub const Imaginer = struct {
     gpa: Allocator,
-    /// What the file holds but the networks' weights, which are kept laid out again: `kept.autoencoder.numbers` and
-    /// `kept.flow.numbers` are empty.
+    /// What the file holds but the networks' weights, which are kept laid out again: their numbers in `kept` are
+    /// empty.
     arena: ArenaAllocator,
     kept: Kept,
     settings: Settings,
     flow: HostSkipNetwork,
-    decoder: HostNetwork,
+    /// What the flow's network says of a code, and whether it reads each of its numbers at one size.
+    answers: FlowAnswers,
+    unit_inputs: bool,
+    decoder: Decoder,
+
+    /// WHAT TURNS A CODE INTO FRAMES: an autoencoder's half, or the code itself where it is written by hand, which
+    /// each room's own player plays.
+    pub const Decoder = union(enum) {
+        learned: HostNetwork,
+        written: MotionCode,
+
+        fn deinit(decoder: *Decoder, gpa: Allocator) void {
+            switch (decoder.*) {
+                .learned => |*network| network.deinit(gpa),
+                .written => |*code| code.deinit(),
+            }
+            decoder.* = undefined;
+        }
+    };
 
     pub const Settings = struct {
         /// How many frames of a chunk are played before the next is drawn: 0.3 s.
         played_frames: usize = 9,
-        /// How many looks the flow takes at a chunk.
+        /// HOW MANY LOOKS THE FLOW TAKES AT A CHUNK, and whether in pairs (`drawChunks`). A step that goes as the look
+        /// at its start says falls short: of what nothing decides, four of them keep 0.72 of the size it should have.
+        /// In pairs the second look is from halfway, and the step goes as it says: two such steps keep 0.98.
         euler_steps: usize = 4,
+        looks_in_pairs: bool = false,
+        /// HOW MANY TIMES WHAT IS ASKED COUNTS (`countGoals`): above 1 he does more of it than he learned to, and what
+        /// he does is less varied. 1: once, and each look is taken once in place of twice.
+        goal_guidance: f32 = 1,
+        /// How lively he dances, a rank among the dances he learned (`Liveliness`); null: up and down, as they go.
+        dance_rank: ?f32 = null,
+        /// Of a code written by hand (`motion_code.Player`): how movement is brought to the size that the flow says -
+        /// null: it is played as it was drawn -, and whether the feet and the hands are reached for.
+        energy: ?motion_code.Energy = .{},
+        reaches: bool = true,
     };
 
     pub fn init(gpa: Allocator, file_bytes: []const u8, settings: Settings) !Imaginer {
         var read_arena: ArenaAllocator = .init(gpa);
         defer read_arena.deinit();
         const read: Kept = try .decode(read_arena.allocator(), file_bytes);
-        const autoencoder: AutoencoderShape = .ofCounts(read.autoencoder.shape);
-        const code_width: usize = autoencoder.code_width;
-        const pose_width: usize = autoencoder.pose_width;
+        const code_width: usize = read.codes.offsets.len;
+        const pose_width: usize = read.statistics.layout.width();
         const flow_counts: []const u32 = read.flow.shape;
         const flow_shape: CodeFlowShape = .{
             .code_width = flow_counts[0],
@@ -1302,30 +1771,32 @@ pub const Imaginer = struct {
             .shortcut_levels = flow_counts[6],
             .mean_flow = flow_counts[7],
             .goal_gain_column = flow_counts[8],
+            .answers = flow_counts[9],
+            .unit_inputs = flow_counts[10],
+        };
+        const answers: FlowAnswers = std.enums.fromInt(FlowAnswers, flow_shape.answers) orelse {
+            return error.NotAnImaginer;
         };
         const is_plain: bool = flow_shape.path_scaling == 1 and flow_shape.shortcut_levels == 0 and
             flow_shape.mean_flow == 0 and flow_shape.goal_gain_column == 0;
-        const goes_together: bool = flow_shape.goal_width == goal_width and flow_shape.code_width == code_width and
-            flow_shape.pose_width == pose_width and settings.played_frames <= autoencoder.chunk_frames;
+        const can_be_told: bool = flow_shape.goal_width == goal_width;
+        const is_never_told: bool = flow_shape.goal_width == untold_goal_width and read.liveliness == null;
+        const goes_together: bool = (can_be_told or is_never_told) and flow_shape.code_width == code_width and
+            read.code.width() == code_width and flow_shape.pose_width == pose_width and
+            settings.played_frames <= read.code.mostPlayedFrames();
         const network_shape: kit_mlp.KitSkipNetwork.Shape = .{
             .input_width = flow_shape.code_width + flow_shape.pose_width + flow_shape.goal_width + 1,
             .hidden_width = flow_shape.hidden_width,
             .depth = flow_shape.depth,
             .output_width = flow_shape.code_width,
         };
-        const widths: []const usize = try autoencoder.decoderWidths(read_arena.allocator());
-        const decoder_weights: usize = AutoencoderShape.weightCount(widths);
-        const autoencoder_numbers: []const f32 = read.autoencoder.numbers;
-        const has_its_weights: bool = autoencoder_numbers.len > decoder_weights and
-            read.flow.numbers.len == kit_mlp.KitSkipNetwork.parameterCountOf(network_shape);
+        const has_its_weights: bool = read.flow.numbers.len == kit_mlp.KitSkipNetwork.parameterCountOf(network_shape);
         if (!is_plain or !goes_together or !has_its_weights) {
             return error.NotAnImaginer;
         }
         var flow: HostSkipNetwork = try .init(gpa, network_shape, read.flow.numbers);
         errdefer flow.deinit(gpa);
-        const decoder_numbers: []const f32 = autoencoder_numbers[autoencoder_numbers.len - decoder_weights ..];
-        const played_numbers: usize = settings.played_frames * pose_width;
-        var decoder: HostNetwork = try .init(gpa, widths, decoder_numbers, played_numbers);
+        var decoder: Decoder = try makeDecoder(gpa, read_arena.allocator(), read, settings.played_frames);
         errdefer decoder.deinit(gpa);
         var arena: ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
@@ -1335,13 +1806,56 @@ pub const Imaginer = struct {
             .arena = arena,
             .settings = settings,
             .flow = flow,
+            .answers = answers,
+            .unit_inputs = flow_shape.unit_inputs != 0,
             .decoder = decoder,
         };
+    }
+
+    /// What turns the codes of what was `read` into frames: the last of the autoencoder's weights, or the code itself.
+    fn makeDecoder(
+        gpa: Allocator,
+        arena: Allocator,
+        read: Kept,
+        played_frames: usize,
+    ) !Decoder {
+        const weights: FileBlock = switch (read.code) {
+            .learned => |weights| weights,
+            .written => |written| {
+                const code: MotionCode = try .ofRows(gpa, written.chunk_frames, written.rows, written.sizes);
+                return .{ .written = code };
+            },
+        };
+        const shape: AutoencoderShape = .ofCounts(weights.shape);
+        const pose_width: usize = read.statistics.layout.width();
+        const widths: []const usize = try shape.decoderWidths(arena);
+        const its_weights: usize = AutoencoderShape.weightCount(widths);
+        const has_its_weights: bool = shape.pose_width == pose_width and weights.numbers.len > its_weights;
+        if (!has_its_weights) {
+            return error.NotAnImaginer;
+        }
+        const numbers: []const f32 = weights.numbers[weights.numbers.len - its_weights ..];
+        return .{ .learned = try HostNetwork.init(gpa, widths, numbers, played_frames * pose_width) };
+    }
+
+    /// How many numbers the played frames of a chunk are.
+    pub fn chunkNumbers(imaginer: *const Imaginer) usize {
+        return imaginer.settings.played_frames * imaginer.kept.statistics.layout.width();
     }
 
     /// ONE NOBODY TAUGHT, for tests: networks of zeros, whose chunks hold the frame they begin on. He goes on as he
     /// went, stiff. Its frames are read as ten seconds of two characters are.
     pub fn initUntaught(gpa: Allocator, stage: *const GenoMotions) !Imaginer {
+        return initUnlearned(gpa, stage, goal_width, 0);
+    }
+
+    /// As `initUntaught`, reading so many of a goal's numbers, its weights drawn from N(0, 1) times `weight_spread`.
+    fn initUnlearned(
+        gpa: Allocator,
+        stage: *const GenoMotions,
+        asked_width: u32,
+        weight_spread: f32,
+    ) !Imaginer {
         var arena_state: ArenaAllocator = .init(gpa);
         defer arena_state.deinit();
         const arena: Allocator = arena_state.allocator();
@@ -1354,7 +1868,6 @@ pub const Imaginer = struct {
         const pose_width: u32 = @intCast(table.statistics.layout.width());
         const code_width: u32 = 4;
         const hidden_width: u32 = 8;
-        const asked_width: u32 = goal_width;
         const encoder_numbers: usize = (17 * pose_width + 1) * hidden_width + (hidden_width + 1) * code_width;
         const decoder_numbers: usize =
             (pose_width + code_width + 1) * hidden_width + (hidden_width + 1) * 16 * pose_width;
@@ -1364,7 +1877,12 @@ pub const Imaginer = struct {
             .depth = 2,
             .output_width = code_width,
         });
-        const zeros: []f32 = try arena.alloc(f32, encoder_numbers + decoder_numbers + flow_numbers);
+        const weights: []f32 = try arena.alloc(f32, encoder_numbers + decoder_numbers + flow_numbers);
+        var generator: Random.DefaultPrng = .init(1);
+        for (weights) |*weight| {
+            weight.* = weight_spread * generator.random().floatNorm(f32);
+        }
+        const zeros: []f32 = try arena.alloc(f32, code_width);
         @memset(zeros, 0);
         const ones: []f32 = try arena.alloc(f32, pose_width);
         @memset(ones, 1);
@@ -1372,19 +1890,19 @@ pub const Imaginer = struct {
             .statistics = table.statistics,
             .pose_weights = ones,
             .codes = .{
-                .offsets = zeros[0..code_width],
+                .offsets = zeros,
                 .scales = ones[0..code_width],
                 .spreads = ones[0..code_width],
-                .lowest = zeros[0..code_width],
+                .lowest = zeros,
                 .highest = ones[0..code_width],
             },
-            .autoencoder = .{
+            .code = .{ .learned = .{
                 .shape = &.{ pose_width, 16, code_width, 1, hidden_width },
-                .numbers = zeros[0 .. encoder_numbers + decoder_numbers],
-            },
+                .numbers = weights[0 .. encoder_numbers + decoder_numbers],
+            } },
             .flow = .{
-                .shape = &.{ code_width, pose_width, asked_width, hidden_width, 2, 1, 0, 0, 0 },
-                .numbers = zeros[0..flow_numbers],
+                .shape = &.{ code_width, pose_width, asked_width, hidden_width, 2, 1, 0, 0, 0, 0, 0 },
+                .numbers = weights[encoder_numbers + decoder_numbers ..],
             },
         };
         return Imaginer.init(gpa, try kept.encode(arena), .{});
@@ -1409,6 +1927,8 @@ pub const Imaginer = struct {
             .characters = characters,
             .code_width = imaginer.kept.codes.offsets.len,
             .played_frames = imaginer.settings.played_frames,
+            .liveliness = imaginer.kept.liveliness,
+            .dance_rank = imaginer.settings.dance_rank,
             .seed = seed,
         });
     }
@@ -1417,15 +1937,19 @@ pub const Imaginer = struct {
     pub const Room = struct {
         arena: ArenaAllocator,
         most_rows: usize,
-        /// [row][number], packed: the flow's inputs, the codes on their way, the flow's velocities; the decoder's
-        /// inputs and the chunks it writes.
+        /// [row][number], packed: the flow's inputs, the codes on their way and halfway along a step, the flow's
+        /// velocities - and those with nothing asked (`countGoals`); a learned decoder's inputs, and the chunks.
         inputs: []f32,
         points: []f32,
+        halfway: []f32,
         velocities: []f32,
+        free_velocities: []f32,
         decoder_inputs: []f32,
         chunks: []f32,
         flow: HostSkipNetwork.Room,
         decoder: []f32,
+        /// Of a code written by hand: who plays it.
+        player: ?motion_code.Player,
 
         pub fn init(gpa: Allocator, imaginer: *const Imaginer, most_rows: usize) !Room {
             var arena_state: ArenaAllocator = .init(gpa);
@@ -1434,25 +1958,50 @@ pub const Imaginer = struct {
             const shape: kit_mlp.KitSkipNetwork.Shape = imaginer.flow.shape;
             const inputs: []f32 = try arena.alloc(f32, most_rows * shape.input_width);
             const points: []f32 = try arena.alloc(f32, most_rows * shape.output_width);
+            const halfway: []f32 = try arena.alloc(f32, most_rows * shape.output_width);
             const velocities: []f32 = try arena.alloc(f32, most_rows * shape.output_width);
-            const decoder_inputs: []f32 = try arena.alloc(f32, most_rows * imaginer.decoder.input_width);
-            const chunks: []f32 = try arena.alloc(f32, most_rows * imaginer.decoder.output_width);
+            const free_velocities: []f32 = try arena.alloc(f32, most_rows * shape.output_width);
+            const chunks: []f32 = try arena.alloc(f32, most_rows * imaginer.chunkNumbers());
             const flow: HostSkipNetwork.Room = try .init(arena, shape, most_rows);
-            const decoder: []f32 = try arena.alloc(f32, imaginer.decoder.roomNumbers(most_rows));
+            var decoder_inputs: []f32 = &.{};
+            var decoder: []f32 = &.{};
+            var player: ?motion_code.Player = null;
+            switch (imaginer.decoder) {
+                .learned => |network| {
+                    decoder_inputs = try arena.alloc(f32, most_rows * network.input_width);
+                    decoder = try arena.alloc(f32, network.roomNumbers(most_rows));
+                },
+                .written => |*code| {
+                    const written: WrittenCode = imaginer.kept.code.written;
+                    const played: motion_code.Player.Settings = .{
+                        .played_frames = imaginer.settings.played_frames,
+                        .energy = imaginer.settings.energy,
+                        .reaches = imaginer.settings.reaches,
+                    };
+                    const statistics: *const PoseStatistics = &imaginer.kept.statistics;
+                    player = try motion_code.Player.init(gpa, code, statistics, written.body, played);
+                },
+            }
             return .{
                 .arena = arena_state,
                 .most_rows = most_rows,
                 .inputs = inputs,
                 .points = points,
+                .halfway = halfway,
                 .velocities = velocities,
+                .free_velocities = free_velocities,
                 .decoder_inputs = decoder_inputs,
                 .chunks = chunks,
                 .flow = flow,
                 .decoder = decoder,
+                .player = player,
             };
         }
 
         pub fn deinit(room: *Room) void {
+            if (room.player) |*player| {
+                player.deinit();
+            }
             room.arena.deinit();
             room.* = undefined;
         }
@@ -1490,7 +2039,7 @@ pub const Imaginer = struct {
             crowd.goals[first_row * goal_width .. end_row * goal_width],
             crowd.noise[first_row * code_width .. end_row * code_width],
         );
-        const chunk_numbers: usize = imaginer.decoder.output_width;
+        const chunk_numbers: usize = imaginer.chunkNumbers();
         for (crowd.rows.items[first_row..end_row], 0..) |character, row| {
             @memcpy(crowd.chunkOf(character), chunks[row * chunk_numbers ..][0..chunk_numbers]);
         }
@@ -1498,8 +2047,8 @@ pub const Imaginer = struct {
 
     /// A CHUNK FOR EACH OF MANY ROWS: `starts` the frames they go on from, `goals` what is asked of them, `noise` what
     /// each is drawn from, [row][number]. From its noise, spread as the codes are, a code is carried to where codes lie
-    /// by the flow's velocities, in `euler_steps` steps of time; decoded, it is what changes from the start to each of
-    /// the chunk's frames (`ChunkCodeFlow.sampleChunkHost`). The played frames, [row][frame][number], in `room`.
+    /// by the flow's velocities (`look`), in steps of time as the settings say; decoded, it is the chunk's frames
+    /// (`ChunkCodeFlow.sampleChunkHost`). The played ones, [row][frame][number], in `room`.
     pub fn drawChunks(
         imaginer: *const Imaginer,
         room: *Room,
@@ -1517,33 +2066,31 @@ pub const Imaginer = struct {
         assertf(fits, @src(), "{d} rows in a room for {d}", .{ row_count, room.most_rows });
         // A row of the flow's: the code on its way, the frame, what is asked, the time.
         const input_width: usize = imaginer.flow.shape.input_width;
-        const goal_at: usize = code_width + pose_width;
-        const time_at: usize = goal_at + goal_width;
         for (0..row_count) |row| {
             const input: []f32 = room.inputs[row * input_width ..][0..input_width];
-            @memcpy(input[code_width..goal_at], starts[row * pose_width ..][0..pose_width]);
-            @memcpy(input[goal_at..time_at], goals[row * goal_width ..][0..goal_width]);
+            @memcpy(input[code_width..][0..pose_width], starts[row * pose_width ..][0..pose_width]);
         }
+        imaginer.putGoals(room, row_count, goals);
         const points: []f32 = room.points[0 .. row_count * code_width];
         for (points, noise, 0..) |*point, unit, place| {
             point.* = codes.spreads[place % code_width] * unit;
         }
-        const steps: usize = imaginer.settings.euler_steps;
+        const velocities: []const f32 = room.velocities[0..points.len];
+        const in_pairs: bool = imaginer.settings.looks_in_pairs;
+        const steps: usize = if (in_pairs) imaginer.settings.euler_steps / 2 else imaginer.settings.euler_steps;
         const step_share: f32 = 1 / _f32(steps);
         for (0..steps) |step| {
             const time: f32 = _f32(step) * step_share;
-            // Halfway between noise and code a point is smaller than at either end: read as large at every time.
-            const path_scale: f32 = 1 / @sqrt(time * time + (1 - time) * (1 - time));
-            for (0..row_count) |row| {
-                const input: []f32 = room.inputs[row * input_width ..][0..input_width];
-                input[time_at] = time;
-                for (input[0..code_width], points[row * code_width ..][0..code_width]) |*read, point| {
-                    read.* = path_scale * point;
+            imaginer.look(room, row_count, goals, points, time);
+            if (in_pairs) {
+                const halfway: []f32 = room.halfway[0..points.len];
+                for (halfway, points, velocities) |*there, point, velocity| {
+                    there.* = point + 0.5 * step_share * velocity;
                 }
+                imaginer.look(room, row_count, goals, halfway, time + 0.5 * step_share);
             }
-            imaginer.flow.forward(row_count, room.inputs, room.flow, room.velocities);
-            for (points, room.velocities[0..points.len], 0..) |*point, velocity, place| {
-                point.* += step_share * codes.spreads[place % code_width] * velocity;
+            for (points, velocities) |*point, velocity| {
+                point.* += step_share * velocity;
             }
         }
         for (points, 0..) |*point, place| {
@@ -1552,6 +2099,81 @@ pub const Imaginer = struct {
             point.* = held * codes.scales[number] + codes.offsets[number];
         }
         return imaginer.decodeChunks(room, starts, points);
+    }
+
+    /// THE FLOW's VELOCITIES at `points`, the codes on their way at `time`, into `room.velocities`: what the network
+    /// says there (`FlowAnswers`), what is asked counted as often as the settings say.
+    fn look(
+        imaginer: *const Imaginer,
+        room: *Room,
+        row_count: usize,
+        goals: []const f32,
+        points: []const f32,
+        time: f32,
+    ) void {
+        const spreads: []const f32 = imaginer.kept.codes.spreads;
+        const code_width: usize = spreads.len;
+        const input_width: usize = imaginer.flow.shape.input_width;
+        // Halfway between noise and code a point is smaller than at either end: read as large at every time.
+        const path_scale: f32 = 1 / @sqrt(time * time + (1 - time) * (1 - time));
+        for (0..row_count) |row| {
+            const input: []f32 = room.inputs[row * input_width ..][0..input_width];
+            input[input_width - 1] = time;
+            const of_row: []const f32 = points[row * code_width ..][0..code_width];
+            for (input[0..code_width], of_row, spreads) |*read, point, spread| {
+                read.* = path_scale * point * character_flow_kit.inputScaleHost(imaginer.unit_inputs, spread);
+            }
+        }
+        const velocities: []f32 = room.velocities[0..points.len];
+        imaginer.flow.forward(row_count, room.inputs, room.flow, velocities);
+        const counts_once: bool = imaginer.settings.goal_guidance == 1;
+        if (!counts_once) {
+            imaginer.countGoals(room, row_count, goals);
+        }
+        for (velocities, points, 0..) |*velocity, point, place| {
+            const answer: f32 = spreads[place % code_width] * velocity.*;
+            velocity.* = imaginer.answers.velocityAt(answer, point, time);
+        }
+    }
+
+    /// What is asked of each row, into the flow's inputs: of a goal, as many numbers as this imaginer reads. Null:
+    /// nothing is, every number 0, as where a goal was left out while he learned
+    /// (`KinematicFlowSettings.goal_drop_share`).
+    fn putGoals(
+        imaginer: *const Imaginer,
+        room: *Room,
+        row_count: usize,
+        goals: ?[]const f32,
+    ) void {
+        const input_width: usize = imaginer.flow.shape.input_width;
+        const goal_at: usize = imaginer.flow.shape.output_width + imaginer.kept.statistics.layout.width();
+        const time_at: usize = input_width - 1;
+        for (0..row_count) |row| {
+            const read: []f32 = room.inputs[row * input_width ..][goal_at..time_at];
+            if (goals) |asked| {
+                @memcpy(read, asked[row * goal_width ..][0..read.len]);
+            } else {
+                @memset(read, 0);
+            }
+        }
+    }
+
+    /// WHAT IS ASKED COUNTED `Settings.goal_guidance` TIMES (classifier-free guidance): the look `room.velocities` was
+    /// taken at is taken again with nothing asked, and what the asking changed is counted so many times.
+    fn countGoals(
+        imaginer: *const Imaginer,
+        room: *Room,
+        row_count: usize,
+        goals: []const f32,
+    ) void {
+        const count: usize = row_count * imaginer.flow.shape.output_width;
+        const free_velocities: []f32 = room.free_velocities[0..count];
+        imaginer.putGoals(room, row_count, null);
+        imaginer.flow.forward(row_count, room.inputs, room.flow, free_velocities);
+        imaginer.putGoals(room, row_count, goals);
+        for (room.velocities[0..count], free_velocities) |*velocity, free| {
+            velocity.* = free + imaginer.settings.goal_guidance * (velocity.* - free);
+        }
     }
 
     /// The chunks that codes say, as the encoder writes them, each after its frame of `starts`: the played frames,
@@ -1564,17 +2186,29 @@ pub const Imaginer = struct {
     ) []const f32 {
         const statistics: PoseStatistics = imaginer.kept.statistics;
         const pose_width: usize = statistics.layout.width();
+        const code_width: usize = imaginer.kept.codes.offsets.len;
         const row_count: usize = starts.len / pose_width;
-        const decoder_width: usize = imaginer.decoder.input_width;
-        const code_width: usize = decoder_width - pose_width;
+        const chunk_numbers: usize = imaginer.chunkNumbers();
+        const chunks: []f32 = room.chunks[0 .. row_count * chunk_numbers];
+        const decoder: HostNetwork = switch (imaginer.decoder) {
+            .learned => |network| network,
+            .written => {
+                const player: *motion_code.Player = &room.player.?;
+                for (0..row_count) |row| {
+                    const start: []const f32 = starts[row * pose_width ..][0..pose_width];
+                    const code: []const f32 = codes[row * code_width ..][0..code_width];
+                    player.play(start, code, chunks[row * chunk_numbers ..][0..chunk_numbers]);
+                }
+                return chunks;
+            },
+        };
+        const decoder_width: usize = pose_width + code_width;
         for (0..row_count) |row| {
             const input: []f32 = room.decoder_inputs[row * decoder_width ..][0..decoder_width];
             @memcpy(input[0..pose_width], starts[row * pose_width ..][0..pose_width]);
             @memcpy(input[pose_width..], codes[row * code_width ..][0..code_width]);
         }
-        const chunk_numbers: usize = imaginer.decoder.output_width;
-        const chunks: []f32 = room.chunks[0 .. row_count * chunk_numbers];
-        imaginer.decoder.forward(row_count, room.decoder_inputs, room.decoder, chunks);
+        decoder.forward(row_count, room.decoder_inputs, room.decoder, chunks);
         for (0..row_count) |row| {
             const start: []const f32 = starts[row * pose_width ..][0..pose_width];
             const chunk: []f32 = chunks[row * chunk_numbers ..][0..chunk_numbers];
@@ -1595,39 +2229,92 @@ pub const Imaginer = struct {
 /// what a code keeps of a motion.
 pub const Encoder = struct {
     gpa: Allocator,
-    network: HostNetwork,
+    writer: Writer,
     chunk_frames: usize,
+    window_width: usize,
+    code_width: usize,
+
+    const Writer = union(enum) {
+        learned: HostNetwork,
+        written: ByHand,
+    };
+
+    /// A code written by hand, and what the frames it is written of are normalised by, in `arena`.
+    const ByHand = struct {
+        arena: ArenaAllocator,
+        code: MotionCode,
+        statistics: PoseStatistics,
+    };
 
     pub fn init(gpa: Allocator, file_bytes: []const u8) !Encoder {
         var arena_state: ArenaAllocator = .init(gpa);
         defer arena_state.deinit();
         const arena: Allocator = arena_state.allocator();
         const kept: Kept = try .decode(arena, file_bytes);
-        const shape: AutoencoderShape = .ofCounts(kept.autoencoder.shape);
-        const widths: []const usize = try shape.encoderWidths(arena);
-        const encoder_weights: []const f32 = kept.autoencoder.numbers[0..AutoencoderShape.weightCount(widths)];
+        const chunk_frames: usize = kept.code.chunkFrames();
+        const code_width: usize = kept.code.width();
+        const writer: Writer = switch (kept.code) {
+            .learned => |weights| learned: {
+                const shape: AutoencoderShape = .ofCounts(weights.shape);
+                const widths: []const usize = try shape.encoderWidths(arena);
+                const encoder_weights: []const f32 = weights.numbers[0..AutoencoderShape.weightCount(widths)];
+                break :learned .{ .learned = try HostNetwork.init(gpa, widths, encoder_weights, code_width) };
+            },
+            .written => |written| by_hand: {
+                var own_arena: ArenaAllocator = .init(gpa);
+                errdefer own_arena.deinit();
+                const own: Kept = try kept.withoutWeights(own_arena.allocator());
+                const code: MotionCode = try .ofRows(gpa, chunk_frames, written.rows, written.sizes);
+                break :by_hand .{ .written = .{ .arena = own_arena, .code = code, .statistics = own.statistics } };
+            },
+        };
         return .{
             .gpa = gpa,
-            .network = try HostNetwork.init(gpa, widths, encoder_weights, shape.code_width),
-            .chunk_frames = shape.chunk_frames,
+            .writer = writer,
+            .chunk_frames = chunk_frames,
+            .window_width = (chunk_frames + 1) * kept.statistics.layout.width(),
+            .code_width = code_width,
         };
     }
 
     pub fn deinit(encoder: *Encoder) void {
-        encoder.network.deinit(encoder.gpa);
+        switch (encoder.writer) {
+            .learned => |*network| network.deinit(encoder.gpa),
+            .written => |*by_hand| {
+                by_hand.code.deinit();
+                by_hand.arena.deinit();
+            },
+        }
         encoder.* = undefined;
     }
 
+    /// How many numbers `encode` works in, for so many rows.
+    pub fn roomNumbers(encoder: *const Encoder, row_count: usize) usize {
+        return switch (encoder.writer) {
+            .learned => |network| network.roomNumbers(row_count),
+            .written => 0,
+        };
+    }
+
     /// The codes of windows, [row][number]: each the frame before a chunk and the chunk's frames, normalised.
-    /// `room` holds `network.roomNumbers(row_count)` numbers.
+    /// `room` holds `roomNumbers(row_count)` numbers.
     pub fn encode(
         encoder: *const Encoder,
         windows: []const f32,
         room: []f32,
         out_codes: []f32,
     ) void {
-        const row_count: usize = windows.len / encoder.network.input_width;
-        encoder.network.forward(row_count, windows, room, out_codes);
+        const width: usize = encoder.window_width;
+        const row_count: usize = windows.len / width;
+        switch (encoder.writer) {
+            .learned => |network| network.forward(row_count, windows, room, out_codes),
+            .written => |by_hand| {
+                for (0..row_count) |row| {
+                    const out_code: []f32 = out_codes[row * encoder.code_width ..][0..encoder.code_width];
+                    by_hand.code.write(by_hand.statistics, windows[row * width ..][0..width], out_code);
+                }
+            },
+        }
     }
 };
 
@@ -2028,7 +2715,7 @@ pub fn answerImaginer(
             // One mover answers them all, and what the body before was doing is not what this one does: between lying
             // and standing (`matched_character.Settings.down_share`), who is asked to dance bends, and anybody else is
             // on his way up or down.
-            mover.matched.body_is_down = input.action != .dance;
+            mover.matched.doing = if (input.action == .dance) .dancing else .lying;
             mover.answerBody(stage, &room, now, velocities, input, pose_before, body);
             for (Answers.own_past + 1..answers.frame_count) |frame| {
                 for (0..frames_apart) |_| {
@@ -2052,6 +2739,7 @@ pub fn answerImaginer(
 // ------------------------------------------------------------------------------------------------------------------
 
 const report = @import("test_report.zig");
+const robot_track = @import("robot_track.zig");
 
 test "robot_imaginer: the way he faces is motion matching's, on his feet and lying" {
     // Three characters who lie down and get up; nothing smoothed. The hips' turn in the world does not depend on the
@@ -2118,9 +2806,16 @@ test "robot_imaginer: what is kept in a file is read back, and another file is r
             .lowest = codes[12..16],
             .highest = codes[16..20],
         },
-        .autoencoder = .{ .shape = &.{ 21, 16, 4, 2, 9 }, .numbers = codes[20..27] },
-        .flow = .{ .shape = &.{ 4, 21, 14, 9, 3, 1, 0, 0, 0 }, .numbers = codes[27..38] },
+        .code = .{ .learned = .{ .shape = &.{ 21, 16, 4, 2, 9 }, .numbers = codes[20..27] } },
+        .flow = .{ .shape = &.{ 4, 21, 14, 9, 3, 1, 0, 0, 0, 0, 0 }, .numbers = codes[27..38] },
+        .liveliness = numbers[0..33].*,
     };
+    // With how lively his dances are, and without.
+    var untold: Kept = kept;
+    untold.liveliness = null;
+    const untold_bytes: []u8 = try untold.encode(gpa);
+    defer gpa.free(untold_bytes);
+    try expectEqualDeep(untold, try Kept.decode(arena, untold_bytes));
     const bytes: []u8 = try kept.encode(gpa);
     defer gpa.free(bytes);
     try expectEqualDeep(kept, try Kept.decode(arena, bytes));
@@ -2153,11 +2848,32 @@ fn farthestBody(
     return farthest;
 }
 
+/// Where his hands and feet are beside his hips at `pose`, by the physics' kinematics.
+fn limbPlaces(
+    gpa: Allocator,
+    made: *const robot_stream.TestStage,
+    pose: []const f32,
+) ![4]Vec {
+    var data: rbt.Data = try .init(gpa, made.stage.model);
+    defer data.deinit();
+    @memcpy(data.joint_positions, pose);
+    rbt.kinematics(made.stage.model, &data);
+    const wanted = [5][]const u8{ "Hips", "LeftHand", "RightHand", "LeftFoot", "RightFoot" };
+    var places: [5]Vec = undefined;
+    for (&places, wanted) |*place, name| {
+        const body: usize = robot_track.bodyIndexByName(made.imported.names, name) orelse return error.NoSuchBody;
+        place.* = data.body_positions[body];
+    }
+    const hips: Vec = places[0];
+    return .{ places[1] - hips, places[2] - hips, places[3] - hips, places[4] - hips };
+}
+
 test "robot_imaginer: a track read as the flow's frames and written back is the track, and its goals what was asked" {
     // Two characters, ten seconds each, as the training's players ask.
     //   1. A frame written back from where he is (`placeOf`) is the pose it was read from.
     //   2. A chunk of the table's own frames played by a crowd from the frame before it follows the track.
-    //   3. Every window asks one thing, and its goal is what the track was asked, seen from the frame before.
+    //   3. How lively that chunk is said to be is how fast his hands and feet go beside his hips, on the physics' body.
+    //   4. Every window asks one thing, and its goal is what the track was asked, seen from the frame before.
     const gpa: Allocator = testing_allocator;
     const made: *robot_stream.TestStage = try .init(gpa);
     defer made.deinit(gpa);
@@ -2212,6 +2928,19 @@ test "robot_imaginer: a track read as the flow's frames and written back is the 
     }
     report.print("  half a second played from the table's frames, no body strays {d:.1} mm\n", .{farthest * 1000});
     try expect(farthest < 0.002);
+    const track: []const f32 = tracks.coordinatesOf(0);
+    var gone: f32 = 0;
+    for (first_frame + 1..first_frame + 1 + chunk_frames) |frame| {
+        const before: [4]Vec = try limbPlaces(gpa, made, track[(frame - 1) * width ..][0..width]);
+        const after: [4]Vec = try limbPlaces(gpa, made, track[frame * width ..][0..width]);
+        for (before, after) |from, to| {
+            gone += distance(from, to);
+        }
+    }
+    const speed_there: f32 = gone / (4 * _f32(chunk_frames) * frame_seconds);
+    report.print("  its hands and feet go at {d:.3} m/s beside the hips\n", .{speed_there});
+    try expect(speed_there > 0.1);
+    try expectApproxEqAbs(speed_there, table.liveliness[first_row + 1], 0.002 * speed_there);
 
     // Two frames that follow one another in a window are asked one thing, seen from where he faced before each.
     var followed: usize = 0;
@@ -2236,6 +2965,144 @@ test "robot_imaginer: a track read as the flow's frames and written back is the 
     }
     report.print("  {d} frames follow one in their window, {d} of them seen from another way\n", .{ followed, turned });
     try expect(followed > 300 and turned > 50);
+}
+
+test "robot_imaginer: who dances is told how lively, and at play it wanders among the dances he learned" {
+    // Four who dance about half of the time, 20 s each.
+    //   1. The table: half of the dance's rows are told, and told what they are; the others, and no dance, nothing.
+    //   2. The ranks rise, and half of the dances' chunks are under the middle one.
+    //   3. Play: a crowd's goals say one of them where he dances and nothing where he walks; held to a rank, that one.
+    //   4. A rank that wanders stays between 0 and 1, is as often in one half as in the other, and goes with what it
+    //      was a chunk before as the takes' does.
+    const gpa: Allocator = testing_allocator;
+    const made: *robot_stream.TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    const dancers: Stream.Options = .{ .characters = 4, .player = .{ .floor_share = 0, .dance_share = 0.5 } };
+    var tracks: Tracks = try .play(gpa, stage, dancers, 20);
+    defer tracks.deinit();
+    var reader: Reader = try .init(gpa, stage);
+    defer reader.deinit();
+    var table: Table = try .init(gpa, &reader, tracks, &.{}, 16);
+    defer table.deinit();
+    for (0..table.examples.frame_count) |row| {
+        try expectEqual(untold_liveliness, table.goals[(row + 1) * goal_width - liveliness_numbers ..][0..2].*);
+    }
+    const ranks: Liveliness.Ranks = (try table.tellHowLively(0.5, 1)).?;
+    var dance_rows: usize = 0;
+    var told: usize = 0;
+    var under_the_middle: usize = 0;
+    for (table.liveliness, 0..) |lively, row| {
+        const goal: []const f32 = table.goals[row * goal_width ..][0..goal_width];
+        const dances: bool = goal[FlowGoal.width + 4 + @backingInt(CharacterInput.Action.dance)] == 1;
+        const is_told: bool = goal[goal_width - 1] == 1;
+        try expect(dances or !is_told);
+        try expectEqual(if (is_told) lively else 0, goal[goal_width - 2]);
+        dance_rows += @intFromBool(dances);
+        told += @intFromBool(is_told);
+        under_the_middle += @intFromBool(dances and lively < ranks[16]);
+    }
+    report.print("\n  {d} rows of dances, {d} told; ranks 0, 0.5 and 1: {d:.2}, {d:.2} and {d:.2} m/s\n", .{
+        dance_rows,
+        told,
+        ranks[0],
+        ranks[16],
+        ranks[32],
+    });
+    try expect(dance_rows > 500 and dance_rows + 500 < table.examples.frame_count);
+    try expectApproxEqAbs(@as(f32, 0.5), _f32(told) / _f32(dance_rows), 0.07);
+    try expectApproxEqAbs(@as(f32, 0.5), _f32(under_the_middle) / _f32(dance_rows), 0.01);
+    try expect(std.sort.isSorted(f32, &ranks, {}, std.sort.asc(f32)) and ranks[0] < ranks[32]);
+
+    var asked: Crowd.Settings = .{ .characters = 2, .code_width = 4, .played_frames = 9, .liveliness = ranks };
+    for ([_]?f32{ null, 0.5 }) |dance_rank| {
+        asked.dance_rank = dance_rank;
+        var crowd: Crowd = try .init(gpa, stage, &table.statistics, asked);
+        defer crowd.deinit();
+        @memset(crowd.now, 0);
+        const rank_before: f32 = crowd.dance_ranks[0];
+        crowd.gather(&.{ .{ .action = .dance }, .{ .velocity = vec(0, 0, 1) } });
+        const his: [2]f32 = crowd.goals[goal_width - 2 ..][0..2].*;
+        try expect(his[0] > ranks[0] and his[0] < ranks[32] and his[1] == 1);
+        try expect((his[0] == ranks[16]) == (dance_rank != null));
+        try expect(crowd.dance_ranks[0] != rank_before);
+        try expectEqual(untold_liveliness, crowd.goals[2 * goal_width - 2 ..][0..2].*);
+    }
+
+    var generator: Random.DefaultPrng = .init(1);
+    const steps: usize = 200_000;
+    var rank: f32 = 0.5;
+    var sum: f64 = 0;
+    var squares: f64 = 0;
+    var products: f64 = 0;
+    for (0..steps) |_| {
+        const next: f32 = Liveliness.wandered(rank, generator.random().floatNorm(f32));
+        try expect(next >= 0 and next <= 1);
+        sum += next;
+        squares += next * next;
+        products += rank * next;
+        rank = next;
+    }
+    const count: f64 = _f64(steps);
+    const middle: f64 = sum / count;
+    const goes_with: f64 = (products / count - middle * middle) / (squares / count - middle * middle);
+    report.print("  a wandering rank is {d:.3} on average, and goes {d:.3} with the last\n", .{ middle, goes_with });
+    try expectApproxEqAbs(@as(f64, 0.5), middle, 0.01);
+    try expectApproxEqAbs(@as(f64, 0.82), goes_with, 0.02);
+}
+
+test "robot_imaginer: what is asked counts as often as he is guided to, and an imaginer of before reads less of it" {
+    // Three rows drawn in one look by networks of weights drawn at random.
+    //   1. Guided three times over, the look's velocities are those with nothing asked and three times what asking
+    //      changes.
+    //   2. The last two numbers of a goal, how lively he dances, change what one draws who reads them, and nothing of
+    //      what one draws whose flow was laid out before there were any.
+    const gpa: Allocator = testing_allocator;
+    const made: *robot_stream.TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const row_count: usize = 3;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    for ([_]u32{ goal_width, untold_goal_width }) |asked_width| {
+        var imaginer: Imaginer = try .initUnlearned(gpa, &made.stage, asked_width, 0.3);
+        defer imaginer.deinit();
+        imaginer.settings.euler_steps = 1;
+        var room: Imaginer.Room = try .init(gpa, &imaginer, row_count);
+        defer room.deinit();
+        const pose_width: usize = imaginer.kept.statistics.layout.width();
+        const code_width: usize = imaginer.kept.codes.offsets.len;
+        var generator: Random.DefaultPrng = .init(7);
+        const drawn: []f32 = try arena.alloc(f32, row_count * (pose_width + goal_width + code_width));
+        for (drawn) |*number| {
+            number.* = generator.random().floatNorm(f32);
+        }
+        const starts: []const f32 = drawn[0 .. row_count * pose_width];
+        const goals: []f32 = drawn[starts.len..][0 .. row_count * goal_width];
+        const noise: []const f32 = drawn[starts.len + goals.len ..];
+        const nothing: []f32 = try arena.alloc(f32, goals.len);
+        @memset(nothing, 0);
+        const velocity_count: usize = row_count * code_width;
+        _ = imaginer.drawChunks(&room, starts, nothing, noise);
+        const free: []const f32 = try arena.dupe(f32, room.velocities[0..velocity_count]);
+        _ = imaginer.drawChunks(&room, starts, goals, noise);
+        const asked: []const f32 = try arena.dupe(f32, room.velocities[0..velocity_count]);
+        imaginer.settings.goal_guidance = 3;
+        _ = imaginer.drawChunks(&room, starts, goals, noise);
+        var most_changed: f32 = 0;
+        for (free, asked, room.velocities[0..velocity_count]) |unasked, once, guided| {
+            try expectApproxEqAbs(unasked + 3 * (once - unasked), guided, 1.0e-5);
+            most_changed = @max(most_changed, @abs(once - unasked));
+        }
+        try expect(most_changed > 0.01);
+        imaginer.settings.goal_guidance = 1;
+        for (0..row_count) |row| {
+            goals[(row + 1) * goal_width - 1] += 1;
+        }
+        _ = imaginer.drawChunks(&room, starts, goals, noise);
+        const reads_them: bool = asked_width == goal_width;
+        try expectEqual(reads_them, !eql(f32, asked, room.velocities[0..velocity_count]));
+    }
 }
 
 /// The frame of a track where he goes the fastest, `edge_frames` from its ends: his root's x and y are his first two
@@ -2319,6 +3186,15 @@ test "robot_imaginer: a body is read as the frame its track has there, and he go
             try expectEqualSlices(f32, crowd.nowOf(1), crowd.starts[0..examples.width]);
             crowd.asked[1] = .{};
             crowd.played[1] = played;
+            // Under a stick that trembles he goes on; what small pushes add up to is another wish.
+            const trembles: CharacterInput = .{ .velocity = ahead.velocity * splat(1.1) };
+            const pushed_on: CharacterInput = .{ .velocity = ahead.velocity * splat(1.2) };
+            crowd.gather(&.{ trembles, .{} });
+            try expectEqual(@as(usize, 0), crowd.rows.items.len);
+            crowd.gather(&.{ pushed_on, .{} });
+            try expectEqualSlices(u32, &.{0}, crowd.rows.items);
+            crowd.asked[0] = ahead;
+            crowd.played[0] = played;
         }
         for (0..2) |character| {
             crowd.step(character, written);
@@ -2475,6 +3351,186 @@ test "robot_imaginer: an imaginer of zeros goes on as he went, two of the stream
         crowd.playTwoFrames(1, now, halfway, next);
     }
     try expect(distance(standing, crowd.places[1].local_positions[0]) < 1.0e-3);
+}
+
+/// How far two rows of numbers are from each other, over all of them.
+fn meanApart(one: []const f32, other: []const f32) f32 {
+    var sum: f32 = 0;
+    for (one, other) |here, there| {
+        sum += @abs(here - there);
+    }
+    return sum / _f32(one.len);
+}
+
+test "robot_imaginer: a code written by hand goes through his file, his flow and his player, and a take comes back" {
+    // A network of zeros answers nothing, whatever it reads. Where its answer is the code itself, nothing is the middle
+    // of the codes: here the code of one chunk of motion matching's, the one that moves the most.
+    //   1. Three characters, each drawn from noise of his own, are all given that chunk: they are where the take is,
+    //      to a small part of how far it went.
+    //   2. Answered as a velocity, nothing moves the noise, and they are not.
+    //   3. The encoder made from the file writes the chunk as the code does.
+    //   4. One of a crowd plays the chunk again and again, and travels as fast as the take did.
+    const gpa: Allocator = testing_allocator;
+    const made: *robot_stream.TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const travels: robot_stream.PlayerSettings = .{ .floor_share = 0, .dance_share = 0 };
+    var tracks: Tracks = try .play(gpa, stage, .{ .characters = 2, .player = travels }, 10);
+    defer tracks.deinit();
+    var reader: Reader = try .init(gpa, stage);
+    defer reader.deinit();
+    reader.has_limbs = true;
+    const chunk_frames: u32 = 16;
+    var table: Table = try .init(gpa, &reader, tracks, &.{}, chunk_frames);
+    defer table.deinit();
+    const statistics: PoseStatistics = table.statistics;
+    const examples: FlowExamples = table.examples;
+    const pose_width: u32 = @intCast(examples.width);
+    const limbs: Limbs = try reader.limbsOf(table.skeleton);
+    var code: MotionCode = try .init(gpa, statistics, table.skeleton, limbs, .{ .chunk_frames = chunk_frames });
+    defer code.deinit();
+    const body: Body = try .init(gpa, statistics, table.skeleton.parents, limbs, examples.normalised);
+
+    const played: Imaginer.Settings = .{};
+    var windows: character_flow_kit.ExampleWindows =
+        try .init(gpa, examples.previous_rows, examples.next_rows, chunk_frames);
+    defer windows.deinit(gpa);
+    var window: []const f32 = &.{};
+    var farthest: f32 = 0;
+    for (windows.eligible) |pair| {
+        const first_row: usize = examples.previous_rows[pair];
+        const its_window: []const f32 = examples.normalised[first_row * pose_width ..][0 .. 17 * pose_width];
+        const last: []const f32 = its_window[played.played_frames * pose_width ..][0..pose_width];
+        const moved: f32 = meanApart(its_window[0..pose_width], last);
+        window = if (moved > farthest) its_window else window;
+        farthest = @max(farthest, moved);
+    }
+    const start: []const f32 = window[0..pose_width];
+    const take: []const f32 = window[pose_width..][0 .. played.played_frames * pose_width];
+
+    const code_width: u32 = @intCast(code.width());
+    const numbers: []f32 = try arena.alloc(f32, 4 * code_width);
+    const middle: []f32 = numbers[0..code_width];
+    code.write(statistics, window, middle);
+    const ones: []f32 = numbers[code_width..][0..code_width];
+    @memset(ones, 1);
+    const lowest: []f32 = numbers[2 * code_width ..][0..code_width];
+    @memset(lowest, -10);
+    const highest: []f32 = numbers[3 * code_width ..];
+    @memset(highest, 10);
+    const hidden_width: u32 = 8;
+    const asked_width: u32 = goal_width;
+    const zeros: []f32 = try arena.alloc(f32, kit_mlp.KitSkipNetwork.parameterCountOf(.{
+        .input_width = code_width + pose_width + asked_width + 1,
+        .hidden_width = hidden_width,
+        .depth = 2,
+        .output_width = code_width,
+    }));
+    @memset(zeros, 0);
+    const row_count: usize = 3;
+    var generator: Random.DefaultPrng = .init(3);
+    const noise: []f32 = try arena.alloc(f32, row_count * code_width);
+    for (noise) |*number| {
+        number.* = generator.random().floatNorm(f32);
+    }
+    const goals: []f32 = try arena.alloc(f32, row_count * goal_width);
+    @memset(goals, 0);
+    const starts: []f32 = try arena.alloc(f32, row_count * pose_width);
+    for (0..row_count) |row| {
+        @memcpy(starts[row * pose_width ..][0..pose_width], start);
+    }
+    var stayed: f32 = 0;
+    for (0..played.played_frames) |frame| {
+        stayed += meanApart(start, take[frame * pose_width ..][0..pose_width]) / _f32(played.played_frames);
+    }
+
+    for ([_]FlowAnswers{ .clean, .velocity }) |answers| {
+        const as_kept: u32 = @backingInt(answers);
+        const kept: Kept = .{
+            .statistics = statistics,
+            .pose_weights = start,
+            .codes = .{
+                .offsets = middle,
+                .scales = ones,
+                .spreads = ones,
+                .lowest = lowest,
+                .highest = highest,
+            },
+            .code = .{ .written = .{
+                .chunk_frames = chunk_frames,
+                .rows = code.rows,
+                .sizes = code.sizes,
+                .body = body,
+            } },
+            .flow = .{
+                .shape = &.{ code_width, pose_width, asked_width, hidden_width, 2, 1, 0, 0, 0, as_kept, 1 },
+                .numbers = zeros,
+            },
+        };
+        const bytes: []const u8 = try kept.encode(arena);
+        try expectEqualDeep(kept.code, (try Kept.decode(arena, bytes)).code);
+        var imaginer: Imaginer = try .init(gpa, bytes, played);
+        defer imaginer.deinit();
+        var room: Imaginer.Room = try .init(gpa, &imaginer, row_count);
+        defer room.deinit();
+        const chunks: []const f32 = imaginer.drawChunks(&room, starts, goals, noise);
+        for (0..row_count) |row| {
+            const apart: f32 = meanApart(chunks[row * take.len ..][0..take.len], take);
+            report.print("\n  {t}: {d:.3} from the take, who stayed {d:.3}\n", .{ answers, apart, stayed });
+            const is_the_take: bool = apart < 0.2 * stayed;
+            try expectEqual(answers == .clean, is_the_take);
+        }
+        if (answers == .velocity) {
+            continue;
+        }
+
+        var encoder: Encoder = try .init(gpa, bytes);
+        defer encoder.deinit();
+        const written: []f32 = try arena.alloc(f32, code_width);
+        encoder.encode(window, &.{}, written);
+        try expectEqualSlices(f32, middle, written);
+
+        // Each row is played by its own code: the take's, and one of zeros, by which he goes nowhere.
+        const two_codes: []f32 = try arena.alloc(f32, 2 * code_width);
+        @memcpy(two_codes[0..code_width], middle);
+        @memset(two_codes[code_width..], 0);
+        const two: []const f32 = imaginer.decodeChunks(&room, starts[0 .. 2 * pose_width], two_codes);
+        try expect(meanApart(two[0..take.len], take) < 0.2 * stayed);
+        try expect(meanApart(two[take.len..], take) > 0.5 * stayed);
+
+        var crowd: Crowd = try imaginer.makeCrowd(gpa, stage, 1, 1);
+        defer crowd.deinit();
+        const track: []const f32 = tracks.coordinatesOf(0);
+        const track_width: usize = tracks.coordinate_count;
+        const pose: []const f32 = track[fastestFrame(track, track_width) * track_width ..][0..track_width];
+        try crowd.putOnMotion(0, pose, pose);
+        const his: []f32 = try arena.alloc(f32, 3 * track_width);
+        const inputs = [1]?CharacterInput{.{}};
+        // Along his way, which may be a circle.
+        var gone: f32 = 0;
+        const frame_count: usize = 60;
+        for (0..frame_count) |_| {
+            imaginer.goOn(&room, &crowd, &inputs);
+            const before: Vec = crowd.places[0].local_positions[0];
+            const now: []f32 = his[0..track_width];
+            const halfway: []f32 = his[track_width..][0..track_width];
+            crowd.playTwoFrames(0, now, halfway, his[2 * track_width ..]);
+            gone += distance(crowd.places[0].local_positions[0], before);
+        }
+        const his_speed: f32 = gone / (_f32(frame_count) * frame_seconds);
+        const frame: []f32 = try arena.alloc(f32, pose_width);
+        var takes_speed: f32 = 0;
+        for (0..played.played_frames) |played_frame| {
+            statistics.denormalise(take[played_frame * pose_width ..][0..pose_width], frame);
+            const root: []const f32 = frame[statistics.layout.rangeOf(.root_velocity).first..][0..3];
+            takes_speed += length3(vec(root[0], root[1], root[2])) / _f32(played.played_frames);
+        }
+        report.print("  he goes at {d:.2} m/s, the take went at {d:.2}\n", .{ his_speed, takes_speed });
+        try expect(takes_speed > 0.5 and @abs(his_speed - takes_speed) < 0.1 * takes_speed);
+    }
 }
 
 test "robot_imaginer: steered a frame at a time he plays what a crowd of one does two at a time, also from a body" {

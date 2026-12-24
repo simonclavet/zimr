@@ -6298,8 +6298,7 @@ test "robot_geno: R6b, R6c, R7 - the model: assembled in the bind pose, standing
     // to 3 mm from frame to frame (the knees' and elbows' own translations move), and no rigid robot can copy
     // a bone that changes length. So: (1) against the capture's kinematics recomputed with the ROBOT's rigid
     // bone lengths, the copy must be exact; (2) against the capture as recorded, what remains is its stretch, and
-    // the symmetry's evening of each pair of bones - the left forearm 0.5% longer than recorded, the right 0.5%
-    // shorter.
+    // the symmetry's evening of each pair of bones - the left forearm 2% shorter than recorded, the right 2% longer.
     var worst_rigid: f32 = 0.0;
     var worst_recorded: f32 = 0.0;
     var worst_turn: f32 = 0.0;

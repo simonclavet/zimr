@@ -1,5 +1,14 @@
 # DynaFlow+ in zimr - one policy that tracks and generates, trained through Geno's own physics - plan v2 (Dec 17)
 
+AS OF DEC 24: this is the design as decided on Dec 17; the work, its journal and its open items are in
+`robotgpu_plan.md` (v10; 4.26 i). What has changed since, where the text below says otherwise:
+  * G1 passed on Dec 19. The twelfth night was read with Simon on Dec 18.
+  * The network is two layers of 1,024 (D9 had 680). A round is 11 chunks, 1.1 s (D4 had 4).
+  * The critic (DF5, D8) is built. At a round's end alone it lost, on the fourteenth night; at every decision
+    (`policy_lambda`) it has never run.
+  * Never run: the first chunk alone learning (D6, 4.5 b), the gradient straight into the network (D7).
+  * Since Dec 23 he follows a motion that THE IMAGINER writes, and makes his own only to save himself.
+
 STATUS: FINAL, UNDER WAY (Simon, Dec 17: "Final. But you can tweak the plan as you go as you see fit, and maybe add
 brainstorm ideas as you go. Review as you go, write understandable code. Make sure the whole system fits together
 nicely. Proceed. Make me understand what you are doing as you go."). The work follows 12.3's phases; the journal

@@ -67,7 +67,7 @@ how a body learns to follow one recording in <a href="robot-mocap-tutorial.html"
   </ol></li>
 <li><a href="#judge">Is he any good?</a>
   <ol>
-  <li><a href="#sticks">A player who cannot be argued with</a></li>
+  <li><a href="#sticks">The same players for everybody</a></li>
   <li><a href="#gait">Counting falls is not enough</a></li>
   <li><a href="#numbers">Where he stands</a></li>
   </ol></li>
@@ -145,6 +145,8 @@ it follows.</p>
 <tr><td>frame</td><td>1/60 of a second: what a leader makes at a time</td></tr>
 <tr><td>decision</td><td>1/30 of a second: how often the motors are told something new</td></tr>
 <tr><td>chunk</td><td>several of them at once: three decisions for the follower, sixteen poses for the imaginer</td></tr>
+<tr><td>look</td><td>one pass through a network; it may look several times before it answers
+(<a href="#drawing">§5.2</a>)</td></tr>
 <tr><td>flow time</td><td>from 0 to 1: how much of the answer a network is shown (<a href="#regimes">§6.2</a>)</td></tr>
 <tr><td>policy</td><td>the follower's network, as it is called in the code</td></tr>
 </table>
@@ -196,7 +198,18 @@ pub const CharacterInput = struct {
     /// The same thing asked twice may differ by the rounding of the turn that placed it (`robot_dynaflow`'s
     /// `placedInput`): a millimetre a second, or a thousandth of a radian, asks for nothing new.
     pub fn asksAnew(self: CharacterInput, before: CharacterInput) bool {
-        const least_change: f32 = 1.0e-3;
+        return self.asksElseBy(before, 1.0e-3);
+    }
+
+    /// WHETHER IT ASKS FOR SO MUCH ELSE THAN `before` that what was begun for that is not worth going on with. A thumb
+    /// never holds a stick quite still, and a camera that turns turns what its keys ask: each asks anew at every frame.
+    pub fn asksMuchElse(self: CharacterInput, before: CharacterInput) bool {
+        return self.asksElseBy(before, 0.2);
+    }
+
+    /// Another action; or a velocity, or a way to face, farther than `least_change` from `before`'s - in m/s, and, near
+    /// enough, in radians.
+    fn asksElseBy(self: CharacterInput, before: CharacterInput, least_change: f32) bool {
         const asks_another_action: bool = self.action != before.action;
         const asks_another_velocity: bool = distance(self.velocity, before.velocity) &gt; least_change;
         const aim_now: ?Vec = if (self.aim_direction) |aim| alongGround(aim) else null;
@@ -334,7 +347,21 @@ down and ways up, a dance is played from the frame that fits him best, and the c
 five things:</p>
 
 <details class="src-fold" open data-src="src/matched_character.zig" data-decl="pub const Doing = enum"><summary><code>Doing</code></summary><pre><code class="zig">/// WHAT HE IS DOING.
-pub const Doing = enum { travelling, going_down, lying, getting_up, dancing };</code></pre>
+pub const Doing = enum {
+    travelling,
+    going_down,
+    lying,
+    getting_up,
+    dancing,
+
+    /// Whether he lies, or is on his way down or up.
+    pub fn isOnTheFloor(doing: Doing) bool {
+        return switch (doing) {
+            .going_down, .lying, .getting_up =&gt; true,
+            .travelling, .dancing =&gt; false,
+        };
+    }
+};</code></pre>
 </details>
 
 <p>One step of his: decide what he does next, then let the controller play it.</p>
@@ -364,9 +391,9 @@ pub fn step(
 
 <h3 id="steering">3.3 Steering him<a class="anchor" href="#steering">#</a></h3>
 
-<p>The captures hold the speeds the actors went at, and no others. To go exactly as asked he is moved a little by hand:
-the <em>steering</em> takes a share of the way between what the capture does and what the stick asks. At 0 he is left
-to the captures. At 1 he goes as asked, and his steps are stretched to match.</p>
+<p>The captures hold the speeds the actors went at, and no others. To go exactly as asked he is helped a little: the
+<em>steering</em> closes a share of the gap between what the capture does and what the stick asks. At 0 he is left to
+the captures. At 1 he goes as asked, and his steps are stretched to match.</p>
 
 <details class="src-fold" data-src="src/motion_matching.zig" data-decl="pub const SteeringSettings = struct {"><summary><code>SteeringSettings</code></summary><pre><code class="zig">/// HOW MUCH A CONTROLLER STEERS its character to what it is asked (idea 8 of `motion_matching_better_plan.md`). What a
 /// search finds goes about where the stick asks, not quite there; the steering makes up for a share of what is missing,
@@ -435,9 +462,9 @@ it look right</em> but <em>could anybody do it</em>.</p>
 
 <h3 id="impossible">3.5 Motion that nobody could do<a class="anchor" href="#impossible">#</a></h3>
 
-<p>That second question can be answered with a little physics. The floor's push holds the body up and speeds it up. If
-we know how the centre of the body's mass moves, we know where on the floor that push must come from. If the place lies
-under a foot, fine. If it lies half a metre away from both feet, no body could have moved like that.</p>
+<p>That second question can be answered with a little physics. Only the floor's push holds a body up, speeds it up and
+slows it down. So the way the centre of its mass moves tells us where on the floor that push must have come from. If the
+place lies under a foot, fine. If it lies half a metre away from both feet, no body could have moved like that.</p>
 
 <details class="src-fold" data-src="src/robot_course.zig" data-in="const GaitReader = struct {" data-decl="    fn pushOutside("><summary><code>GaitReader.pushOutside</code></summary><pre><code class="zig">/// HOW FAR OUTSIDE OF ITS FEET ON THE FLOOR ITS MOTION WOULD HAVE TO PUSH IT, in metres, at the middle of the last
 /// moments; null while it flies, or while neither foot is down.
@@ -582,10 +609,10 @@ beginning it does not know which step this will be, and pushes towards the middl
 side, and is pushed all the way there. Each draw ends at one good step, a different one each time, and never between
 them.</p>
 
-<p>Our follower is a flow too, so why did it shuffle? Because of what a flow is asked for matters as much as that it is
-one. It drew a tenth of a second at a time, each with a noise of its own, and a step lasts four tenths: nothing made it
-go on with the step it had begun. And on his feet he was played with a single look from little noise, which stays longer
-upright, and is the middle again. A leader who is right about the next half second takes both problems away.</p>
+<p>Our follower is a flow too, so why did it shuffle? For two reasons. It drew a tenth of a second at a time, each from a
+noise of its own, and a step lasts four tenths: nothing made it go on with the step it had begun. And it was played with
+a single look from little noise, because the body stayed up longer that way; but the answer to a single look is the
+middle again. A leader who knows the next half second takes both problems away.</p>
 
 <h2 id="imaginer">5. A leader who imagines<a class="anchor" href="#imaginer">#</a></h2>
 
@@ -632,8 +659,8 @@ where the point is, the pose he is in and the nine numbers of <a href="#stick">�
 
 <details class="src-fold" data-src="src/robot_imaginer.zig" data-in="pub const Imaginer = struct {" data-decl="    pub fn drawChunks("><summary><code>Imaginer.drawChunks</code></summary><pre><code class="zig">/// A CHUNK FOR EACH OF MANY ROWS: `starts` the frames they go on from, `goals` what is asked of them, `noise` what
 /// each is drawn from, [row][number]. From its noise, spread as the codes are, a code is carried to where codes lie
-/// by the flow's velocities, in `euler_steps` steps of time; decoded, it is what changes from the start to each of
-/// the chunk's frames (`ChunkCodeFlow.sampleChunkHost`). The played frames, [row][frame][number], in `room`.
+/// by the flow's velocities (`look`), in steps of time as the settings say; decoded, it is the chunk's frames
+/// (`ChunkCodeFlow.sampleChunkHost`). The played ones, [row][frame][number], in `room`.
 pub fn drawChunks(
     imaginer: *const Imaginer,
     room: *Room,
@@ -651,33 +678,31 @@ pub fn drawChunks(
     assertf(fits, @src(), "{d} rows in a room for {d}", .{ row_count, room.most_rows });
     // A row of the flow's: the code on its way, the frame, what is asked, the time.
     const input_width: usize = imaginer.flow.shape.input_width;
-    const goal_at: usize = code_width + pose_width;
-    const time_at: usize = goal_at + goal_width;
     for (0..row_count) |row| {
         const input: []f32 = room.inputs[row * input_width ..][0..input_width];
-        @memcpy(input[code_width..goal_at], starts[row * pose_width ..][0..pose_width]);
-        @memcpy(input[goal_at..time_at], goals[row * goal_width ..][0..goal_width]);
+        @memcpy(input[code_width..][0..pose_width], starts[row * pose_width ..][0..pose_width]);
     }
+    imaginer.putGoals(room, row_count, goals);
     const points: []f32 = room.points[0 .. row_count * code_width];
     for (points, noise, 0..) |*point, unit, place| {
         point.* = codes.spreads[place % code_width] * unit;
     }
-    const steps: usize = imaginer.settings.euler_steps;
+    const velocities: []const f32 = room.velocities[0..points.len];
+    const in_pairs: bool = imaginer.settings.looks_in_pairs;
+    const steps: usize = if (in_pairs) imaginer.settings.euler_steps / 2 else imaginer.settings.euler_steps;
     const step_share: f32 = 1 / _f32(steps);
     for (0..steps) |step| {
         const time: f32 = _f32(step) * step_share;
-        // Halfway between noise and code a point is smaller than at either end: read as large at every time.
-        const path_scale: f32 = 1 / @sqrt(time * time + (1 - time) * (1 - time));
-        for (0..row_count) |row| {
-            const input: []f32 = room.inputs[row * input_width ..][0..input_width];
-            input[time_at] = time;
-            for (input[0..code_width], points[row * code_width ..][0..code_width]) |*read, point| {
-                read.* = path_scale * point;
+        imaginer.look(room, row_count, goals, points, time);
+        if (in_pairs) {
+            const halfway: []f32 = room.halfway[0..points.len];
+            for (halfway, points, velocities) |*there, point, velocity| {
+                there.* = point + 0.5 * step_share * velocity;
             }
+            imaginer.look(room, row_count, goals, halfway, time + 0.5 * step_share);
         }
-        imaginer.flow.forward(row_count, room.inputs, room.flow, room.velocities);
-        for (points, room.velocities[0..points.len], 0..) |*point, velocity, place| {
-            point.* += step_share * codes.spreads[place % code_width] * velocity;
+        for (points, velocities) |*point, velocity| {
+            point.* += step_share * velocity;
         }
     }
     for (points, 0..) |*point, place| {
@@ -699,11 +724,16 @@ somewhere.</p>
 code. That makes four and a half hours of motion, with what was asked written beside every frame. Learning takes 50
 minutes on a laptop's card.</p>
 
-<p>One thing is still wrong with him. Every chunk begins where the last one ended, mistakes included, so he sometimes
-comes to a pose that no recording holds. Asked what to do from there, he does a little less, and from there a little
-less again: a dance dies within a few seconds. What should cure it is to ask motion matching what <em>it</em> would do
-from those very poses, and to teach him that too. The code for it is there; an imaginer taught that way to the end is
-not yet:</p>
+<p>One thing is still wrong with him: he walks well, and he does not really dance. Every chunk begins where the last one
+ended. Asked to dance, he begins as lively as the dancers do, slows down a little within the chunk, and draws the next
+one from there. After a second his hands go at a quarter of the speed they should, and they stay that slow. When he
+walks, the stick says how fast to go, and that holds him up. In a dance nothing does, and a slow moment looks to him
+like the beginning of a pause.</p>
+
+<p>Half of the cure is there. He is left to play by himself, and now and then motion matching is asked what <em>it</em>
+would do from the pose he has come to. He is taught that answer too. An imaginer taught this way no longer freezes in the
+middle of a dance. He still does not dance fast enough: asked to go on from a slow pose, motion matching finds a slow
+place in the dances. This is what is kept of its answers:</p>
 
 <details class="src-fold" data-src="src/robot_imaginer.zig" data-decl="pub const Answers = struct {"><summary><code>Answers</code></summary><pre><code class="zig">/// WHAT MOTION MATCHING DID FROM THE BODIES A TRAINING LEFT, kept for an imaginer to learn (`Table`). Behind a policy
 /// he begins again from its body whenever it strays - fallen, pushed, lying as physics left it - and no track of
@@ -1074,6 +1104,8 @@ pub const ChunkLayout = struct {
     condition_width: usize,
     /// A decision's choice (`track.actionWidth`); the action before has as many.
     action_width: usize,
+    /// How much of his leader's own pose is under the choices, by the flow time: no part of the row.
+    lean: Lean = .{},
 
     /// X_t's numbers, and X_1's: H blocks.
     pub fn chunkWidth(layout: ChunkLayout) usize {
@@ -1157,7 +1189,8 @@ it says which small change would have made the miss smaller. The targets are mov
 taught to give the moved ones. A round takes about two seconds on a laptop's card, so a night is some 17,000 of them.
 <a href="robot-mocap-tutorial.html#gradteacher">Robot motion capture</a> explains the walk backwards.</p>
 
-<p>There is no reward for style and no prize for staying up. There is a leader, and the distance to him.</p>
+<p>Nothing is said about style. There is a leader, and the distance to him. Falling costs dear without a rule against it:
+who has fallen earns nothing for the rest of the way.</p>
 
 <h3 id="stream">6.4 A leader for every body<a class="anchor" href="#stream">#</a></h3>
 
@@ -1169,7 +1202,7 @@ made between two rounds. That is the <em>stream</em>, and three things in it mat
 <li><strong>Half of the leaders are imaginers</strong>, the others motion matching, so that the follower can follow
 either.</li>
 <li><strong>What he falls in, he gets more of.</strong> Every motion has a row in a book of falls, and the player asks
-more often for those that fell him:
+more often for the ones he falls in:
 <details class="src-fold" data-src="src/robot_stream.zig" data-decl="pub const RowBook = struct {"><summary><code>RowBook</code></summary><pre><code class="zig">/// HOW OFTEN EACH ROW IS FALLEN IN, and how much of it is asked for: half of a group's draws even, half as its rows'
 /// falls a second are, and none more than `most_share` times its even share. What was seen fades, so that a row
 /// learned is asked for less.
@@ -1410,8 +1443,8 @@ told where hands, feet, hips and head should be. He is no longer told how.</p></
 }</code></pre>
 
 <p>He is never asked to stop in the middle of a chunk of his own: a way back that changes every thirtieth of a second is
-no way back. Watched for some four and a half hours, the same network fell 82 times before the leader looked at his pose
-and he saved himself, and 46 times since, and his steps are as long as they were.</p>
+no way back. One network was watched for some four and a half hours without the pose's part in these two rules, and for
+as long with it: 82 falls without, 46 with, and steps of the same length.</p>
 
 <h3 id="trained">7.3 Trained the way he plays<a class="anchor" href="#trained">#</a></h3>
 
@@ -1437,7 +1470,7 @@ pub fn chunkFlowTime(
 
 <h2 id="judge">8. Is he any good?<a class="anchor" href="#judge">#</a></h2>
 
-<h3 id="sticks">8.1 A player who cannot be argued with<a class="anchor" href="#sticks">#</a></h3>
+<h3 id="sticks">8.1 The same players for everybody<a class="anchor" href="#sticks">#</a></h3>
 
 <p>To compare two networks, both must be asked the same things. So the judge has eight players made of code, and each
 asks a crowd of characters exactly the same every time:</p>
@@ -1452,7 +1485,7 @@ pub const Stick = enum {
     wild,
     /// A second of standing, then straight on at a run: what a shove is judged in.
     running,
-    /// A second of standing, then the dance.
+    /// A second of standing, then a dance: each character a piece of the dances of his own (`Minutes.playFromQueue`).
     dancing,
     /// Twenty seconds of standing, once the stick is let go of: after two seconds of walking, or, every other
     /// character, never touched. What the lab asks before anything else, and longer than any other stick does.
@@ -1595,10 +1628,11 @@ sets it beside the leader, asked the same at the same moment:</p>
 <details class="src-fold" open data-src="src/robot_course.zig" data-decl="pub const Gait = struct {"><summary><code>Gait</code></summary><pre><code class="zig">/// HOW A FIGURE GOES, which a count of those who stay up cannot see: one who shuffles, or only stands, seldom falls.
 /// Read from where its bodies are and nothing else (`GaitReader`), so that whatever plays it is read alike.
 pub const Gait = struct {
-    /// ITS STEPS, asked to go somewhere or to dance: how far a foot goes over the floor in one swing, and how high it
-    /// is lifted of it.
+    /// ITS STEPS, asked to go somewhere: how far a foot goes over the floor in one swing, and how high it is lifted of
+    /// it. And how far as it dances, which is less.
     step_lengths: Spread = .{},
     step_lifts: Spread = .{},
+    dance_step_lengths: Spread = .{},
     /// ITS SPEED the way it is asked to go: in the first second after it was asked, and from then on.
     at_first: Going = .{},
     going: Going = .{},
@@ -1643,7 +1677,14 @@ pub const Gait = struct {
     }
 
     fn add(gait: *Gait, other: Gait) void {
-        inline for (.{ "step_lengths", "step_lifts", "at_first", "going", "pushes_outside" }) |name| {
+        inline for (.{
+            "step_lengths",
+            "step_lifts",
+            "dance_step_lengths",
+            "at_first",
+            "going",
+            "pushes_outside",
+        }) |name| {
             @field(gait, name).add(@field(other, name));
         }
         inline for (.{ "metres_slid", "seconds_on_toes", "danced_moments", "still_moments" }) |name| {
@@ -1843,7 +1884,7 @@ geno_trainer --run=&lt;folder&gt;                           reads run.zon there
 geno_trainer --queue=&lt;folder of runs&gt; --hours=10      one after another, until the time is up</code></pre>
 <p>The recipes of a night are in <code>examples/geno_lab/recipes</code>. A night has two parts. First he learns to
 follow at all, and is put back beside his leader whenever he strays. Then nobody puts him back any more, and he learns
-to catch himself. The other way round is worse: who cannot follow yet learns nothing from lying on the floor.</p>
+to catch himself. The other order is worse: somebody who cannot follow yet learns nothing from lying on the floor.</p>
 
 <h3 id="rjudge">10.4 Judge one, without the graphics card<a class="anchor" href="#rjudge">#</a></h3>
 <pre class="sketch"><code>geno_trainer --run=&lt;folder&gt; --judge-course --policy=&lt;file&gt; --course-ways=answered,imagined
@@ -1856,7 +1897,8 @@ judged by day while the card does something else, or nothing.</p>
 <ul>
 <li><strong>The impossible moments.</strong> A leader who leans before he turns would ask for less of it. An imaginer
 taught on the follower's own motion, which a body has really done, would ask for none.</li>
-<li><strong>The imaginer's dance.</strong> He knows one, and dances it about half as lively as motion matching does.</li>
+<li><strong>The imaginer's dance.</strong> It goes on, and it is too slow. Taught one dance, he moves his hands at half of
+the speed they should have; taught five, at a quarter (<a href="#taught">§5.3</a>).</li>
 <li><strong>A stand he makes up himself drifts.</strong> Handed the leader's stand he keeps his place. Making it up he
 goes several centimetres a second.</li>
 <li><strong>Hard pushes.</strong> Shoved at 3 m/s he goes down, and gets up. Better would be a step or two, and
@@ -1915,16 +1957,19 @@ made from the source by <code>zig build doc-folds</code>.</p>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>frames_apart</code></td><td>THE FLOW's FRAMES COME 30 A SECOND, one a decision of the policy's: every second frame of the stream's.</td></tr>
 <tr><td><code>frame_seconds</code></td><td>—</td></tr>
-<tr><td><code>goal_width</code></td><td>The numbers of a frame's goal: the kinematic flow's own, which nothing asks here, then the player's.</td></tr>
+<tr><td><code>goal_width</code></td><td>The numbers of a frame's goal: the kinematic flow's own, which nothing asks here, the player's, then how lively he dances (<code>Liveliness</code>): how lively, and 1 where it is told.</td></tr>
+<tr><td><code>goal_input_numbers</code></td><td>Of those, how many the kinematic flow has not (<code>KinematicFlowSettings.goal_input_numbers</code>).</td></tr>
 <tr><td><code>track_preparation</code></td><td>How a track is read as the flow's frames: the reference's windows (<code>character_flow.Preparation</code>), as long in seconds at half its rate; and the way he faces untilted, for he lies down.</td></tr>
 <tr><td><code>Reader</code></td><td>GENO's COORDINATES READ AS THE FLOW's FRAMES, AND WRITTEN BACK.</td></tr>
 <tr><td><code>writeHalfway</code></td><td>THE POSE HALFWAY between <code>before</code> and <code>after</code>, two of the flow's frames: the one the physics has between them.</td></tr>
-<tr><td><code>writeGoal</code></td><td>WHAT IS ASKED, AS THE FLOW READS IT, seen from a simulation bone turned <code>facing</code>: nothing in the kinematic flow's own numbers, then the player's (<code>character_input.numbersInto</code>).</td></tr>
+<tr><td><code>writeGoal</code></td><td>WHAT IS ASKED, AS THE FLOW READS IT, seen from a simulation bone turned <code>facing</code>: nothing in the kinematic flow's own numbers, the player's (<code>character_input.numbersInto</code>), then how lively he is to dance, in m/s - null: he is not told (<code>Liveliness</code>).</td></tr>
+<tr><td><code>Liveliness</code></td><td>HOW LIVELY HE DANCES, told to the flow beside what the player asks: how fast his hands and feet go beside his hips, in m/s, the mean over the chunk to come.</td></tr>
 <tr><td><code>Tracks</code></td><td>HOURS OF THE MOTION MATCHING CHARACTER, as the training's players ask: a track a character, every second frame of what he did and what was asked as it was made.</td></tr>
 <tr><td><code>FileBlock</code></td><td>NUMBERS OF A FILE (<code>kit_mlp.NetworkFile</code>), and the counts they are laid out for.</td></tr>
 <tr><td><code>Answers</code></td><td>WHAT MOTION MATCHING DID FROM THE BODIES A TRAINING LEFT, kept for an imaginer to learn (<code>Table</code>).</td></tr>
 <tr><td><code>Table</code></td><td>THE TRACKS AS THE FLOW LEARNS FROM THEM: every frame as its pose vector, normalised, and beside it its goal - what was asked as it was made, seen from the frame before (<code>writeGoal</code>), which is where the flow stands when it draws it.</td></tr>
-<tr><td><code>Kept</code></td><td>WHAT AN IMAGINER IS: its two networks' weights, and the numbers its frames and its codes are normalised by.</td></tr>
+<tr><td><code>WrittenCode</code></td><td>A CODE WRITTEN BY HAND AS A FILE HOLDS IT: what each of its numbers is (<code>motion_code.MotionCode</code>), and the body it is played on.</td></tr>
+<tr><td><code>Kept</code></td><td>WHAT AN IMAGINER IS: its networks' weights, and the numbers its frames and its codes are normalised by.</td></tr>
 <tr><td><code>Crowd</code></td><td>CHARACTERS IMAGINED SIDE BY SIDE, each asked something of his own.</td></tr>
 <tr><td><code>Imaginer</code></td><td>AN IMAGINER ON THE PROCESSOR, read from its file: its flow and its decoder laid out for many rows together (<code>kit_host</code>).</td></tr>
 <tr><td><code>Encoder</code></td><td>AN IMAGINER's ENCODER ON THE PROCESSOR: a chunk of frames as its code.</td></tr>
@@ -2006,7 +2051,10 @@ made from the source by <code>zig build doc-folds</code>.</p>
 <tr><td><code>inputsOfClip</code></td><td>THE INPUTS A PLAIN CLIP ANSWERS, one a frame, for a take that no player made: at each frame the velocity of its root along the ground, averaged over <code>asked_velocity_seconds</code> about the frame, the way its root heads there whatever its tilt (<code>track.untiltedHeadingRad</code>), and <code>action</code>.</td></tr>
 <tr><td><code>InputDraw</code></td><td>WHETHER A RUN's POLICY READS THE INPUT, and in how many of its windows a character is told the path behind it as well: the rest of the time it learns to do without.</td></tr>
 <tr><td><code>time_feature_width</code></td><td>The numbers one flow time is read as (<code>zn.flowTimeFeatures</code>): three frequencies, a sine and a cosine each - the toy's width (zimrrl's DynaFlow <code>time_feature_width</code>).</td></tr>
+<tr><td><code>tracking_regime_from</code></td><td>THE FLOW TIME FROM WHICH A DECISION IS TRACKING's (4.11): where <code>zn.FlowTimeDraw</code>'s tracking share begins, and below the judge's t0 (0.99).</td></tr>
+<tr><td><code>Lean</code></td><td>HIS LEADER's OWN POSE UNDER THE POLICY's CHOICE (robotgpu_plan.md v10's 4.26): how much of it, by the flow time.</td></tr>
 <tr><td><code>ChunkLayout</code></td><td>WHERE EACH PART OF THE CHUNK POLICY's ROW LIES (5.3).</td></tr>
+<tr><td><code>leanInto</code></td><td>WHAT IS UNDER THE CHOICES OF A CHUNK, character <code>character</code>'s, commanded by pose: <code>weight</code> of his leader's own pose (<code>Lean.weightAt</code>), decision by decision into <code>out_lean</code> (<code>ChunkLayout.outputWidth</code>), added to what the policy answers.</td></tr>
 <tr><td><code>targetChunk</code></td><td>X_1 WHOLE (5.1) for character <code>character</code>: its blocks, block j the reference j decisions on (<code>targetBlock</code>), every block's root seen from <code>viewer</code> - the character's root at the chunk's first decision - into <code>out_chunk</code>, a whole number of blocks.</td></tr>
 <tr><td><code>flowPointInto</code></td><td>THE FLOW's POINT X_t (5.1) of one chunk, into <code>out_point</code>: block j between the noise and X_1 at its decision's flow time <code>times[j]</code> - number by number <code>zn.flowPathPoint</code>, (1 - t) X_0 + t X_1: the noise itself at t = 0, the clean chunk at t = 1.</td></tr>
 <tr><td><code>flowTimesInto</code></td><td>THE FLOW TIMES AS THE POLICY READS THEM (F1, F2), into <code>out</code> (<code>time_feature_width</code> x (H + 1)): each decision's flow time in <code>times</code>, then the step size <code>jump</code>, each read as <code>zn.flowTimeFeatures</code> reads a time (the toy's <code>fillFlowTimes</code>).</td></tr>
@@ -2015,7 +2063,6 @@ made from the source by <code>zig build doc-folds</code>.</p>
 <tr><td><code>chunkRowAtPointInto</code></td><td>THE ROW AT A POINT X_t GIVEN (5.8): <code>chunkRowInto</code>'s row with <code>point</code> in X_t's place - a point the sampler's Euler steps have moved off the line between the noise and X_1 - read at flow times <code>times</code> and step size <code>jump</code>.</td></tr>
 <tr><td><code>WindowDraw</code></td><td>WHAT A WINDOW DRAWS FOR EACH CHARACTER (5.4): one flow time for the whole window - the paper's shared t, every decision of its chunks at it - one condition mask (<code>MaskDraw</code>), and a fresh noise X_0 for each of its chunks.</td></tr>
 <tr><td><code>ChunkTerms</code></td><td>THE CHUNK's TERMS, AS THE FLEET's STEP MEASURES THEM (5.5, DF4).</td></tr>
-<tr><td><code>tracking_regime_from</code></td><td>THE FLOW TIME FROM WHICH A DECISION IS TRACKING's (4.11): where <code>zn.FlowTimeDraw</code>'s tracking share begins, and below the judge's t0 (0.99).</td></tr>
 <tr><td><code>TermsRead</code></td><td>A WINDOW's TERMS, READ APART (5.5; section 9's "the squared error under survival").</td></tr>
 <tr><td><code>PartsRead</code></td><td>l's PARTS OVER SOME DECISIONS (<code>TermParts</code>), summed in f64: what the round's lines say of the chunks that aim at the reference, and of those aimed at their own targets (robotgpu_plan.md v9's F2b) - each part's mean, and so its share of their l.</td></tr>
 <tr><td><code>PoseErrors</code></td><td>THE PAPER's POSE ERRORS AT ONE MOMENT (5.9), in mm: the mean over some bodies of the distance between each simulated body and the reference's - RELATIVE, each body taken from its own root (MPJPE over every body, MPKPE over the condition's sites), and in the WORLD, the root's drift and all (G-MPJPE, G-MPKPE).</td></tr>
@@ -2028,6 +2075,9 @@ made from the source by <code>zig build doc-folds</code>.</p>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>BodyState</code></td><td>—</td></tr>
 <tr><td><code>frame_seconds</code></td><td>The mover's frames come 60 a second, as the takes' and the physics' do.</td></tr>
+<tr><td><code>up_share</code></td><td>Up, a man's head is this high at least, as a share of a stander's; down, no higher than that.</td></tr>
+<tr><td><code>down_share</code></td><td>—</td></tr>
+<tr><td><code>rise_seconds</code></td><td>Asked to be up again after a lie, he has this long.</td></tr>
 <tr><td><code>GenoMotions</code></td><td>WHAT THE CHARACTER CAN DO, ON GENO: read once, then only read by every mover, on any thread.</td></tr>
 <tr><td><code>take_list_name</code></td><td>The list of a folder's takes (<code>readTakeFolder</code>).</td></tr>
 <tr><td><code>readTakeFolder</code></td><td>THE TAKES OF A FOLDER ON DISK, read whole: those its list names, <code>motions.zon</code> (<code>matched_character.MotionTake</code>), each from <code>&lt;name&gt;.bvh</code> beside it.</td></tr>
@@ -2042,6 +2092,7 @@ made from the source by <code>zig build doc-folds</code>.</p>
 <tr><td><code>PlayerSettings</code></td><td>HOW A PLAYER SHARES HIS TIME (4.6), and what he asks for.</td></tr>
 <tr><td><code>Player</code></td><td>WHO ASKS IN TRAINING.</td></tr>
 <tr><td><code>SlotShape</code></td><td>THE SHAPE OF A SLOT.</td></tr>
+<tr><td><code>FallCount</code></td><td>WHAT BECAME OF THOSE ON THEIR FEET (<code>Footing</code>), in so many seconds of it: how many went down, and how many lost their reference first, their episode ended there.</td></tr>
 <tr><td><code>Stream</code></td><td>THE STREAM (this file's head).</td></tr>
 <tr><td><code>Recipe</code></td><td>THE STREAM IN A TRAINING RUN's RECIPE (<code>run.zon</code>'s <code>task.stream</code>).</td></tr>
 <tr><td><code>strayed_metres</code></td><td>A FOLLOWER HAS LOST HIS PLACE this far from it, over the floor, in metres: where a training episode ends (<code>track.Task.drift_end</code>), and so farther than he has ever been shown.</td></tr>
@@ -2057,6 +2108,7 @@ made from the source by <code>zig build doc-folds</code>.</p>
 <tr><td><code>Minutes</code></td><td>WHAT A STICK ASKS, PLAYED: a motion matching character each, from standing, as a clip on Geno and the inputs that played it, a frame each.</td></tr>
 <tr><td><code>Judged</code></td><td>WHO IS JUDGED: a chunk policy, how it follows - every site given, in the tracking regime or from noise - and how it plays alone, none given; on fleets made with <code>options</code>, its judge's (<code>robot_dynaflow_trainer.Run.judge_options</code>).</td></tr>
 <tr><td><code>Way</code></td><td>WHO LEADS, AND HOW HE FOLLOWS.</td></tr>
+<tr><td><code>firstUnknown</code></td><td>THE FIRST OF <code>names</code>, commas between them, THAT IS NONE OF <code>Named</code>'s, a <code>Way</code> or a <code>Stick</code>; null where each is one, or no name is given.</td></tr>
 <tr><td><code>Shove</code></td><td>A SHOVE to every character at once, <code>at_seconds</code> into the minute: <code>speed</code> of it added to all of him, one way after another round the circle from <code>way_rad</code>.</td></tr>
 <tr><td><code>GaitBodies</code></td><td>THE BODIES A GAIT IS READ FROM, by their places in <code>model</code>.</td></tr>
 <tr><td><code>Gait</code></td><td>HOW A FIGURE GOES, which a count of those who stay up cannot see: one who shuffles, or only stands, seldom falls.</td></tr>

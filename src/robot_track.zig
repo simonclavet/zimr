@@ -4327,6 +4327,15 @@ pub const Fleet = struct {
         self.countStart(env, .fallen);
     }
 
+    /// CHARACTER `env`'s REFERENCE HAS BEGUN AGAIN ON HIS OWN BODY, moving as he moves: whoever wrote it so (a stream's
+    /// turn, a leader who answers him) says it here before his next decision. He is nowhere from it, though his last
+    /// decision ended far from the one before (`poseApart`), and what is left of a push is in it already: it slides no
+    /// further (`slideWithPush`).
+    pub fn noteReferenceOnBody(self: *Fleet, env: usize) void {
+        self.quality[env].body_position_error = 0;
+        self.push_slid[env] = 1;
+    }
+
     /// THE LAST BODIES THAT EPISODES LEFT (`keepLeftBody`), in no order: the `index`th of them, `leftBodyCount` in all.
     pub fn leftBody(self: *const Fleet, index: usize) BodyState {
         const left: LeftBody = self.left_bodies[index];
@@ -6974,7 +6983,7 @@ pub const Fleet = struct {
 
     /// HOW FAR CHARACTER `env`'s POSE WAS FROM ITS REFERENCE's as its last decision ended, both hips put together: the
     /// root mean square over the bodies, in metres (`QualityStep.body_position_error`; `Options.measures_quality`).
-    /// None where its episode has just begun.
+    /// None where its episode has just begun, or its reference on its body (`noteReferenceOnBody`).
     pub fn poseApart(self: *const Fleet, env: usize) f32 {
         const has_just_begun: bool = self.steps[env] == 0;
         return if (has_just_begun) 0 else @sqrt(self.quality[env].body_position_error);
