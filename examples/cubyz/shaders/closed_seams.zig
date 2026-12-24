@@ -20,9 +20,10 @@ pub const overlap_px: f32 = 1.0 / 64.0;
 /// farther out on the screen. Only the upper edge of a side stays: the top face reaches over it, and the dark bank of a
 /// pond would stand out of the water there, a dot here and a dot there along the shore.
 ///
-/// `offset` leads to the corner from the least corner of the face's first block, in blocks; `normal` and `view_axis`
-/// are those of `crisp_texels.texelsPerPixel`, and a `view_axis` of w = 0 leaves the corner where it is. A pixel far
-/// ahead spans many metres of flat ground, and the reach ends at a twentieth of the distance.
+/// `offset` leads to the corner from the least corner of the face's first voxel, in voxels; `corner` and `eye` are in
+/// metres. `normal` and `view_axis` are those of `crisp_texels.texelsPerPixel`, and a `view_axis` of w = 0 leaves the
+/// corner where it is. A pixel far ahead spans many metres of flat ground, and the reach ends at a twentieth of the
+/// distance.
 pub fn cornerBeyondEdges(
     corner: Vec3,
     offset: Vec3,
@@ -34,8 +35,8 @@ pub fn cornerBeyondEdges(
     const depth: f32 = eye_ray[0] * view_axis[0] + eye_ray[1] * view_axis[1] + eye_ray[2] * view_axis[2];
     const farthest: f32 = @max(depth, 0.0) * 0.05;
     const texels: Vec2 = crisp_texels.texelsPerPixel(normal, eye_ray, view_axis);
-    const first_reach: f32 = clamp(texels[0] * overlap_px / crisp_texels.texels_per_block, 0.0, farthest);
-    const second_reach: f32 = clamp(texels[1] * overlap_px / crisp_texels.texels_per_block, 0.0, farthest);
+    const first_reach: f32 = clamp(texels[0] * overlap_px / crisp_texels.texels_per_m, 0.0, farthest);
+    const second_reach: f32 = clamp(texels[1] * overlap_px / crisp_texels.texels_per_m, 0.0, farthest);
 
     // The face's two axes, x or y first and y or z second, and at which end of each the corner lies.
     const looks_x: f32 = @abs(normal[0]);

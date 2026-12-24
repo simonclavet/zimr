@@ -62,14 +62,9 @@ pub fn shaderMain(io_in: Io) Out {
         oz = cv;
     }
 
-    const origin_pad: Vec = io_in.u.box_origin_pad;
-    const pad: f32 = origin_pad[3];
-    const span: f32 = 1.0 + pad * 2.0;
-    const world_pos: Vec3 = vec3(
-        origin_pad[0] - pad + ox * span,
-        origin_pad[1] - pad + oy * span,
-        origin_pad[2] - pad + oz * span,
-    );
+    const low: Vec = io_in.u.box_low;
+    const size: Vec = io_in.u.box_size;
+    const world_pos: Vec3 = vec3(low[0] + ox * size[0], low[1] + oy * size[1], low[2] + oz * size[2]);
 
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);
     out.uv = vec2(cu, cv);

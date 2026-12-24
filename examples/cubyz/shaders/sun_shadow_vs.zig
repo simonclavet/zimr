@@ -12,6 +12,7 @@ const vec3 = zm.vec3;
 const vec4 = zm.vec4;
 const shader_io = @import("sun_shadow_vs_io.zig");
 const shader_externs = @import("sun_shadow_vs_externs");
+const block_size = @import("block_size.zig");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
@@ -82,12 +83,7 @@ pub fn shaderMain(io_in: Io) Out {
         oz = cv;
     }
 
-    const scale: f32 = chunk_desc[3];
-    const world_x: f32 = chunk_desc[0] + (lx + ox) * scale;
-    const world_y: f32 = chunk_desc[1] + (ly + oy) * scale;
-    const world_z: f32 = chunk_desc[2] + (lz + oz) * scale;
-    const world_pos: Vec3 = vec3(world_x, world_y, world_z);
-
+    const world_pos: Vec3 = block_size.placeInMeters(chunk_desc, vec3(lx + ox, ly + oy, lz + oz));
     const clip_pos: Vec = mulMatPoint(io_in.u.light_vp, world_pos);
     // What stands between the light and the map's box casts into the box too: it is drawn flat on the box's near side
     // instead of being cut off there. Its written depth stays the true one, in front of everything in the box.

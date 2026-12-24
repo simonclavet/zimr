@@ -43,7 +43,8 @@ const indexOf = std.mem.indexOf;
 const fromInt = std.enums.fromInt;
 const testing_allocator = std.testing.allocator;
 
-pub const protocol_version: u32 = 1;
+/// 2: the blocks are a third of a metre, and a `.block_update` carries a whole `world_sim.Edit`.
+pub const protocol_version: u32 = 2;
 pub const max_packet_payload_bytes: usize = 512 * 1024;
 pub const max_player_name_bytes: usize = 48;
 
@@ -473,6 +474,11 @@ pub const BinaryReader = struct {
         if (!valid_voxel_size) {
             return error.InvalidEnumTag;
         }
+        // What is worked out beside a chunk has to stay within the numbers there are.
+        const farthest: i32 = world_sim.Edit.farthest;
+        if (@max(@abs(world_x), @abs(world_y), @abs(world_z)) > farthest) {
+            return error.InvalidEnumTag;
+        }
         const voxel_size_i32: i32 = @intCast(raw_voxel_size);
         const chunk_span_mask: i32 = voxel.chunk_size * voxel_size_i32 - 1;
         const is_chunk_aligned: bool =
@@ -485,6 +491,36 @@ pub const BinaryReader = struct {
         return .{ .world_x = world_x, .world_y = world_y, .world_z = world_z, .voxel_size = @intCast(raw_voxel_size) };
     }
 };
+
+/// Writes `edit` as it goes over the network, to a server and between players alike.
+fn writeEdit(
+    writer: *BinaryWriter,
+    allocator: Allocator,
+    edit: world_sim.Edit,
+) Allocator.Error!void {
+    try writer.writeU8(allocator, @backingInt(edit.kind));
+    for (edit.box.low ++ edit.box.high) |place| {
+        try writer.writeLeInt(allocator, i32, place);
+    }
+    try writer.writeLeInt(allocator, u16, edit.block.typ);
+    try writer.writeLeInt(allocator, u16, edit.block.data);
+}
+
+/// Reads what `writeEdit` wrote. Whether a player can have done it is for `ServerWorld.apply` to say.
+fn readEdit(reader: *BinaryReader) BinaryReader.ReadError!world_sim.Edit {
+    const kind: world_sim.Edit.Kind = try reader.readEnum(world_sim.Edit.Kind);
+    var places: [6]i32 = undefined;
+    for (&places) |*place| {
+        place.* = try reader.readLeInt(i32);
+    }
+    const typ: u16 = try reader.readLeInt(u16);
+    const data: u16 = try reader.readLeInt(u16);
+    return .{
+        .kind = kind,
+        .box = .{ .low = places[0..3].*, .high = places[3..6].* },
+        .block = .{ .typ = typ, .data = data },
+    };
+}
 
 /// Linear state machine tracking where a peer is in the handshake lifecycle.
 pub const HandshakeState = enum(u8) {
@@ -517,13 +553,6 @@ pub const WelcomeInfo = struct {
 pub const ChunkDataPacket = struct {
     pos: voxel.ChunkPosition,
     compressed_voxels: []const u8,
-};
-
-/// Decoded `.block_update` packet (sent both client -> server as an edit request and server -> client
-/// as an authoritative confirmation).
-pub const BlockUpdatePacket = struct {
-    world_pos: [3]i32,
-    block: voxel.Block,
 };
 
 /// Zero-copy view into a decrypted `.chat_message` payload (`sender_id == 0` means server reply).
@@ -566,7 +595,6 @@ pub const AuthenticatedSession = struct {
         EmptyPacket,
         UnknownProtocolId,
         CryptoError,
-        InvalidBlockType,
         InvalidPlayerPosition,
         InvalidUtf8Message,
         UnexpectedFrameKind,
@@ -840,21 +868,18 @@ pub const AuthenticatedSession = struct {
         return self.sealPacket(allocator, .chunk_request, &payload_buf);
     }
 
-    /// Build an encrypted `.block_update` frame for one world block edit.
-    /// Sent client -> server by `ClientApp.stepPlayerAndWorldInteractions` on break/place, and
-    /// echoed back server -> client by `handleServerGameplayFrame` with the authoritative block.
+    /// Build an encrypted `.block_update` frame for one edit of the blocks.
+    /// Sent client -> server by `ClientApp.sendEdit` on break/place, and echoed back server -> client by
+    /// `handleServerGameplayFrame` once it is done there.
     pub fn buildBlockUpdateFrame(
         self: *AuthenticatedSession,
         allocator: Allocator,
-        world_pos: [3]i32,
-        block: voxel.Block,
+        edit: world_sim.Edit,
     ) ProtocolError![]u8 {
-        var payload_buf: [16]u8 = undefined;
-        writeInt(i32, payload_buf[0..4], world_pos[0], .little);
-        writeInt(i32, payload_buf[4..8], world_pos[1], .little);
-        writeInt(i32, payload_buf[8..12], world_pos[2], .little);
-        writeInt(u32, payload_buf[12..16], @bitCast(block), .little);
-        return self.sealPacket(allocator, .block_update, &payload_buf);
+        var writer: BinaryWriter = .{};
+        defer writer.deinit(allocator);
+        try writeEdit(&writer, allocator, edit);
+        return self.sealPacket(allocator, .block_update, writer.bytes.items);
     }
 
     /// Build an encrypted `.chat_message` frame (also carries `/` slash commands to the server).
@@ -903,13 +928,9 @@ pub const AuthenticatedSession = struct {
     }
 
     /// Decode a `.block_update` payload (used on both client and server sides).
-    pub fn decodeBlockUpdatePayload(payload: []const u8) BinaryReader.ReadError!BlockUpdatePacket {
+    pub fn decodeBlockUpdatePayload(payload: []const u8) BinaryReader.ReadError!world_sim.Edit {
         var reader: BinaryReader = .init(payload);
-        const world_x: i32 = try reader.readLeInt(i32);
-        const world_y: i32 = try reader.readLeInt(i32);
-        const world_z: i32 = try reader.readLeInt(i32);
-        const raw_block: u32 = try reader.readLeInt(u32);
-        return .{ .world_pos = .{ world_x, world_y, world_z }, .block = @bitCast(raw_block) };
+        return readEdit(&reader);
     }
 
     /// Decode a `.chat_message` payload (capped at 4 KiB per message).
@@ -923,7 +944,7 @@ pub const AuthenticatedSession = struct {
 
 /// Authoritative server-side packet router called by `serveWebSocketPeer` (live server) and
 /// `runHeadlessSmoke` (`cubyz.zig`) for every encrypted client frame after authentication.
-/// Validates untrusted fields (chunk alignment, block type bounds, finite player coords, valid UTF-8)
+/// Validates untrusted fields (chunk alignment, edits, finite player coords, valid UTF-8)
 /// before touching `world`, then appends zero or more encrypted reply frames into `out_replies`
 /// (caller owns and frees every slice).
 pub fn handleServerGameplayFrame(
@@ -956,28 +977,10 @@ pub fn handleServerGameplayFrame(
             try out_replies.append(allocator, reply_frame);
         },
         .block_update => {
-            const block_update: BlockUpdatePacket = try AuthenticatedSession.decodeBlockUpdatePayload(packet.payload);
-            const valid_block_type: bool = block_update.block.typ < world.block_registry.specs.items.len;
-            if (!valid_block_type) {
-                return error.InvalidBlockType;
-            }
-            try world.setBlock(
-                vfs,
-                block_update.world_pos[0],
-                block_update.world_pos[1],
-                block_update.world_pos[2],
-                block_update.block,
-            );
-            const confirmed_block: voxel.Block = world.getLoadedBlock(
-                block_update.world_pos[0],
-                block_update.world_pos[1],
-                block_update.world_pos[2],
-            ) orelse block_update.block;
-            const reply_frame: []u8 = try session.buildBlockUpdateFrame(
-                allocator,
-                block_update.world_pos,
-                confirmed_block,
-            );
+            const edit: world_sim.Edit = try AuthenticatedSession.decodeBlockUpdatePayload(packet.payload);
+            _ = try world.apply(vfs, edit);
+            // The same edit back says that it is done. Where it was done already, it changes nothing more.
+            const reply_frame: []u8 = try session.buildBlockUpdateFrame(allocator, edit);
             try out_replies.append(allocator, reply_frame);
         },
         .player_state => {
@@ -1246,20 +1249,37 @@ test "encrypted MLDSA44 handshake, chunk streaming, block edit, and slash comman
     const server_chunk: *voxel.Chunk = try world.getOrGenerateChunk(&vfs, req_pos);
     try expectEqual(server_chunk.getBlock(7, 11, 5), client_grid.getBlock(voxel.LocalBlockPos.init(7, 11, 5)));
 
-    // 4. Client edits a block and runs `/stats` over the same encrypted session.
-    const placed_block: voxel.Block = .{ .typ = blocks.built_ins.oak_planks, .data = 0 };
-    const edit_frame: []u8 = try client_session.buildBlockUpdateFrame(allocator, .{ 4, 5, 20 }, placed_block);
-    defer allocator.free(edit_frame);
-    const edit_reply_idx: usize = replies.items.len;
-    try handleServerGameplayFrame(allocator, &server_session, &world, &vfs, edit_frame, &replies);
-    try expectEqual(placed_block, world.getLoadedBlock(4, 5, 20).?);
-    const edit_confirm_pkt: DecodedPacket = try client_session.openPacket(allocator, replies.items[edit_reply_idx]);
-    defer edit_confirm_pkt.deinit(allocator);
-    try expectEqual(ProtocolId.block_update, edit_confirm_pkt.protocol_id);
-    const confirmed_edit: BlockUpdatePacket = try AuthenticatedSession.decodeBlockUpdatePayload(
-        edit_confirm_pkt.payload,
+    // 4. The client digs a hole, puts planks into it, and runs `/stats` over the same encrypted session. What it asks
+    // for comes back as it was sent, and is done on the server.
+    const planks: voxel.Block = .fromType(blocks.built_ins.oak_planks);
+    const hole: voxel.BlockBox = .{ .low = .{ 4, 5, 18 }, .high = .{ 6, 7, 20 } };
+    const at_corner: voxel.Block = world.getLoadedBlock(6, 7, 20).?;
+    const edits = [_]world_sim.Edit{
+        .{ .kind = .take, .box = hole, .block = at_corner },
+        .{ .kind = .put, .box = hole, .block = planks },
+    };
+    for (edits) |edit| {
+        const edit_frame: []u8 = try client_session.buildBlockUpdateFrame(allocator, edit);
+        defer allocator.free(edit_frame);
+        const edit_reply_idx: usize = replies.items.len;
+        try handleServerGameplayFrame(allocator, &server_session, &world, &vfs, edit_frame, &replies);
+        const confirmation: DecodedPacket = try client_session.openPacket(allocator, replies.items[edit_reply_idx]);
+        defer confirmation.deinit(allocator);
+        try expectEqual(ProtocolId.block_update, confirmation.protocol_id);
+        try expectEqual(edit, try AuthenticatedSession.decodeBlockUpdatePayload(confirmation.payload));
+    }
+    try expectEqual(planks, world.getLoadedBlock(6, 7, 20).?);
+    // An edit that nobody can have made ends the session, not the server.
+    var forged: world_sim.Edit = edits[1];
+    forged.block.typ = 60_000;
+    const forged_frame: []u8 = try client_session.buildBlockUpdateFrame(allocator, forged);
+    defer allocator.free(forged_frame);
+    const reply_count: usize = replies.items.len;
+    try expectError(
+        error.InvalidEdit,
+        handleServerGameplayFrame(allocator, &server_session, &world, &vfs, forged_frame, &replies),
     );
-    try expectEqual(placed_block, confirmed_edit.block);
+    try expectEqual(reply_count, replies.items.len);
 
     const cmd_frame: []u8 = try client_session.buildChatFrame(allocator, welcome.player_id, "/stats");
     defer allocator.free(cmd_frame);
@@ -1457,8 +1477,11 @@ test "WebSocketServer + native_websocket cross-play: X25519 + MLDSA44 handshake,
     const cdata: ChunkDataPacket = try AuthenticatedSession.decodeChunkDataPayload(chunk_pkt.payload);
     try expect(cdata.pos.eqlPos(req_pos));
 
-    const placed: voxel.Block = .{ .typ = blocks.built_ins.torch, .data = 0 };
-    const edit_frame: []u8 = try client_session.buildBlockUpdateFrame(allocator, .{ 2, 3, 24 }, placed);
+    const edit_frame: []u8 = try client_session.buildBlockUpdateFrame(allocator, .{
+        .kind = .put,
+        .box = .{ .low = .{ 2, 3, 24 }, .high = .{ 2, 3, 24 } },
+        .block = .fromType(blocks.built_ins.torch),
+    });
     defer allocator.free(edit_frame);
     net_core.native_websocket.sendBinary(ws_handle, edit_frame);
 
@@ -1505,16 +1528,18 @@ pub const p2p_max_reassembled_bytes: usize = p2p_max_frag_payload_bytes * p2p_ma
 pub const p2p_max_hikers: usize = 16;
 pub const p2p_max_snapshot_bodies: usize = 48;
 
-/// Packet tags carried over `z.net.Session` Channel 0 (unreliable 15 Hz) and Channel 1 (reliable).
+/// Packet tags carried over `z.net.Session` Channel 0 (unreliable 15 Hz) and Channel 1 (reliable). A game from the time
+/// of the blocks of a metre had them from 0x10 on: it knows none of these, so it finds no host here rather than a world
+/// that it would read wrongly.
 pub const P2pPacketKind = enum(u8) {
-    guest_pose = 0x10,
-    host_world_snapshot = 0x11,
-    welcome_state = 0x20,
-    block_edit = 0x21,
-    chunk_sync = 0x22,
-    backcountry_sync = 0x23,
-    backcountry_action = 0x24,
-    chat = 0x25,
+    guest_pose = 0x30,
+    host_world_snapshot = 0x31,
+    welcome_state = 0x40,
+    block_edit = 0x41,
+    chunk_sync = 0x42,
+    backcountry_sync = 0x43,
+    backcountry_action = 0x44,
+    chat = 0x45,
 };
 
 /// Compact player pose flags packed into one byte inside `P2pGuestPose` and `P2pHikerPose`.
@@ -1817,6 +1842,8 @@ pub const P2pBackcountryAction = struct {
     block_b: [3]i32 = .{ 0, 0, 0 },
     pos_f64: [3]f64 = .{ 0.0, 0.0, 0.0 },
     vec_f32: [3]f32 = .{ 0.0, 0.0, 0.0 },
+    /// How something is turned that comes into the world, as a unit quaternion.
+    turn_f32: [4]f32 = .{ 0.0, 0.0, 0.0, 1.0 },
 
     pub fn encode(self: *const P2pBackcountryAction, allocator: Allocator) Allocator.Error![]u8 {
         var w: BinaryWriter = .{};
@@ -1836,6 +1863,9 @@ pub const P2pBackcountryAction = struct {
         }
         inline for (0..3) |i| {
             try w.writeF32(allocator, self.vec_f32[i]);
+        }
+        inline for (0..4) |i| {
+            try w.writeF32(allocator, self.turn_f32[i]);
         }
         return w.bytes.toOwnedSlice(allocator);
     }
@@ -1862,44 +1892,36 @@ pub const P2pBackcountryAction = struct {
         inline for (0..3) |i| {
             out.vec_f32[i] = try r.readF32();
         }
+        // Anything but a turn, which has length one, would tear the physics apart.
+        var length_squared: f32 = 0.0;
+        for (&out.turn_f32) |*part| {
+            part.* = try r.readF32();
+            length_squared += part.* * part.*;
+        }
+        const is_turn: bool = length_squared > 0.99 and length_squared < 1.01;
+        if (!is_turn) {
+            return error.InvalidEnumTag;
+        }
         return out;
     }
 };
 
-/// Encode a Channel 1 P2P block-edit packet (`world_pos`, `voxel.Block`).
-pub fn encodeP2pBlockEdit(
-    allocator: Allocator,
-    world_pos: [3]i32,
-    block: voxel.Block,
-) Allocator.Error![]u8 {
+/// Encode a Channel 1 P2P packet with one edit of the blocks.
+pub fn encodeP2pBlockEdit(allocator: Allocator, edit: world_sim.Edit) Allocator.Error![]u8 {
     var w: BinaryWriter = .{};
     errdefer w.deinit(allocator);
     try w.writeU8(allocator, @backingInt(P2pPacketKind.block_edit));
-    try w.writeLeInt(allocator, i32, world_pos[0]);
-    try w.writeLeInt(allocator, i32, world_pos[1]);
-    try w.writeLeInt(allocator, i32, world_pos[2]);
-    try w.writeLeInt(allocator, u16, block.typ);
-    try w.writeLeInt(allocator, u16, block.data);
+    try writeEdit(&w, allocator, edit);
     return w.bytes.toOwnedSlice(allocator);
 }
 
-pub fn decodeP2pBlockEdit(bytes: []const u8) BinaryReader.ReadError!BlockUpdatePacket {
+pub fn decodeP2pBlockEdit(bytes: []const u8) BinaryReader.ReadError!world_sim.Edit {
     var r: BinaryReader = .init(bytes);
     const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
     if (tag != .block_edit) {
         return error.InvalidEnumTag;
     }
-    return .{
-        .world_pos = .{
-            try r.readLeInt(i32),
-            try r.readLeInt(i32),
-            try r.readLeInt(i32),
-        },
-        .block = .{
-            .typ = try r.readLeInt(u16),
-            .data = try r.readLeInt(u16),
-        },
-    };
+    return readEdit(&r);
 }
 
 /// Encode a Channel 1 P2P compressed chunk sync packet.
@@ -2238,4 +2260,56 @@ test "B5.2 coalesced 16-player Channel 0 snapshot and WelcomeState fit wire budg
     try expectEqual(@as(u64, 0x5A17_C0B12), decoded_w.world_seed);
     try expectEqualStrings("CascadeRidge", decoded_w.world_name);
     try expectEqualStrings("OFTB-payload", decoded_w.backcountry_bin);
+}
+
+test "wood that somebody drops lies the same way in the worlds of the others, and a turn that is none is refused" {
+    const drop: P2pBackcountryAction = .{
+        .kind = .drop_wood,
+        .arg_u8 = 2,
+        .arg_u32 = 300,
+        .pos_f64 = .{ -404.5, 403.25, 17.75 },
+        .vec_f32 = .{ 0.5, -0.25, 1.5 },
+        .turn_f32 = .{ 0.5, -0.5, 0.5, 0.5 },
+    };
+    const packet: []u8 = try drop.encode(testing_allocator);
+    defer testing_allocator.free(packet);
+    try expectEqual(drop, try P2pBackcountryAction.decode(packet));
+    var twice: P2pBackcountryAction = drop;
+    twice.turn_f32 = .{ 1.0, -1.0, 1.0, 1.0 };
+    const bent: []u8 = try twice.encode(testing_allocator);
+    defer testing_allocator.free(bent);
+    try expectError(error.InvalidEnumTag, P2pBackcountryAction.decode(bent));
+}
+
+test "an edit goes from player to player as it is, and a chunk from beyond the end of the world is refused" {
+    const edit: world_sim.Edit = .{
+        .kind = .put,
+        .box = .{ .low = .{ -2_000_001, 70, -384 }, .high = .{ -1_999_999, 72, -382 } },
+        .block = .{ .typ = 17, .data = 0x8003 },
+    };
+    const packet: []u8 = try encodeP2pBlockEdit(testing_allocator, edit);
+    defer testing_allocator.free(packet);
+    try expectEqual(edit, try decodeP2pBlockEdit(packet));
+    try expectError(error.UnexpectedEof, decodeP2pBlockEdit(packet[0 .. packet.len - 1]));
+    packet[1] = 7;
+    try expectError(error.InvalidEnumTag, decodeP2pBlockEdit(packet));
+
+    // A tree that falls takes the same way in every world.
+    const fell: world_sim.Edit = .fell(.{ -1210, 1271, 55 }, 13, 4.2);
+    const fell_packet: []u8 = try encodeP2pBlockEdit(testing_allocator, fell);
+    defer testing_allocator.free(fell_packet);
+    const arrived: world_sim.Edit = try decodeP2pBlockEdit(fell_packet);
+    try expectEqual(fell, arrived);
+    try expect(@abs(arrived.fallYaw() - 4.2) < 0.001);
+
+    const far_out: [2]voxel.ChunkPosition = .{
+        .{ .world_x = -world_sim.Edit.farthest, .world_y = 0, .world_z = 0 },
+        .{ .world_x = 0, .world_y = 0, .world_z = world_sim.Edit.farthest + voxel.chunk_size },
+    };
+    const chunk: []u8 = try encodeP2pChunkSync(testing_allocator, far_out[0], "voxels");
+    defer testing_allocator.free(chunk);
+    try expectEqual(far_out[0], (try decodeP2pChunkSync(chunk)).pos);
+    const beyond: []u8 = try encodeP2pChunkSync(testing_allocator, far_out[1], "voxels");
+    defer testing_allocator.free(beyond);
+    try expectError(error.InvalidEnumTag, decodeP2pChunkSync(beyond));
 }

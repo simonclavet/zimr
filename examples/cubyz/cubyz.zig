@@ -23,8 +23,10 @@ const zm = @import("zm");
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _i32 = zm._i32;
+const Quat = zm.Quat;
 const clamp = zm.clamp;
 const floori = zm.floori;
+const roundi = zm.roundi;
 const dot = zm.dot;
 const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
 
@@ -42,8 +44,18 @@ pub const touch_controls = @import("touch_controls.zig");
 pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
 pub const fire_occupancy = @import("fire_occupancy.zig");
+pub const flora = @import("flora.zig");
+pub const streaming = @import("streaming.zig");
+pub const column_kernel = @import("column_kernel.zig");
+pub const land = @import("land.zig");
+pub const trailhead = @import("trailhead.zig");
+pub const eye_adaptation = @import("eye_adaptation.zig");
+pub const felling = @import("felling.zig");
 pub const texture_levels = @import("texture_levels.zig");
+const block_size = @import("shaders/block_size.zig");
 const closed_seams = @import("shaders/closed_seams.zig");
+const land_draws = @import("land_draws.zig");
+const shadow_map = @import("shaders/shadow_map.zig");
 const crisp_texels = @import("shaders/crisp_texels.zig");
 const distance_fog = @import("shaders/distance_fog.zig");
 
@@ -314,27 +326,35 @@ pub fn runHeadlessSmoke(
         client_grid.getBlock(voxel.LocalBlockPos.init(3, 9, 12)),
     );
 
-    // Step 1d: Place oak planks via an encrypted block_update packet and consume the server echo.
+    // Step 1d: Clear a place and lay oak planks there via encrypted block_update packets, and consume the server's
+    // echoes.
     const marker_pos: [3]i32 = .{ 6, 7, 24 };
+    const marker_box: voxel.BlockBox = .{ .low = marker_pos, .high = marker_pos };
     const marker_block: voxel.Block = .{ .typ = session.assets.blocks.built_ins.oak_planks, .data = 0 };
-    const edit_frame: []u8 = try client_conn.buildBlockUpdateFrame(allocator, marker_pos, marker_block);
-    defer allocator.free(edit_frame);
-    const edit_reply_idx: usize = replies.items.len;
-    try net_protocol.handleServerGameplayFrame(
-        allocator,
-        &server_conn,
-        &session.world,
-        &session.vfs,
-        edit_frame,
-        &replies,
-    );
-    const edit_confirm_pkt: net_protocol.DecodedPacket = try client_conn.openPacket(
-        allocator,
-        replies.items[edit_reply_idx],
-    );
-    defer edit_confirm_pkt.deinit(allocator);
-    if (edit_confirm_pkt.protocol_id != .block_update) {
-        return error.SmokeUnexpectedReply;
+    const edits = [_]world_sim.Edit{
+        .{ .kind = .take, .box = marker_box, .block = client_grid.getBlock(voxel.LocalBlockPos.init(6, 7, 24)) },
+        .{ .kind = .put, .box = marker_box, .block = marker_block },
+    };
+    for (edits) |edit| {
+        const edit_frame: []u8 = try client_conn.buildBlockUpdateFrame(allocator, edit);
+        defer allocator.free(edit_frame);
+        const edit_reply_idx: usize = replies.items.len;
+        try net_protocol.handleServerGameplayFrame(
+            allocator,
+            &server_conn,
+            &session.world,
+            &session.vfs,
+            edit_frame,
+            &replies,
+        );
+        const edit_confirm_pkt: net_protocol.DecodedPacket = try client_conn.openPacket(
+            allocator,
+            replies.items[edit_reply_idx],
+        );
+        defer edit_confirm_pkt.deinit(allocator);
+        if (edit_confirm_pkt.protocol_id != .block_update) {
+            return error.SmokeUnexpectedReply;
+        }
     }
 
     // Step 1e: Execute `/stats` slash command over the encrypted chat channel.
@@ -435,7 +455,7 @@ pub fn parseServerArgs(args: []const [:0]const u8) !GameSettings {
 
 /// Reproducible ReleaseSafe microbenchmark suite invoked via `cubyz-server --bench` (called from
 /// `runServerCli`). Times all 6 core subsystems on dry forested terrain: terrain generation (64 chunks),
-/// palette optimization + DEFLATE compression, RGB BFS lighting + AO face meshing, the 13-body
+/// palette optimization + DEFLATE compression, sun and torch light + AO face meshing, the 13-body
 /// `zimrphysics` spawn sandbox, 100-body crate stacking, and the full MLDSA44 network smoke roundtrip.
 pub fn runReleaseBenchmarks(
     allocator: Allocator,
@@ -458,98 +478,38 @@ pub fn runReleaseBenchmarks(
     }
 
     const terrain_gen: terrain.TerrainGenerator = .init(0x5A17_C0B12, &assets.blocks);
-    var land_xy: [2]i32 = .{ 0, 0 };
-    var ring: i32 = 0;
-    find_land: while (ring <= 28) : (ring += 1) {
-        var ring_y: i32 = -ring;
-        while (ring_y <= ring) : (ring_y += 1) {
-            var ring_x: i32 = -ring;
-            while (ring_x <= ring) : (ring_x += 1) {
-                const on_ring: bool = @abs(ring_x) == ring or @abs(ring_y) == ring;
-                if (!on_ring) {
-                    continue;
-                }
-                const sample: terrain.ColumnSample = terrain_gen.sampleColumn(ring_x * 16, ring_y * 16);
-                const is_land: bool = (sample.biome.kind == .forest or sample.biome.kind == .plains) and
-                    sample.surface_height >= terrain_gen.sea_level_z + 6;
-                if (is_land) {
-                    land_xy = .{ ring_x * 16, ring_y * 16 };
-                    break :find_land;
-                }
-            }
-        }
-    }
-    const base_chunk_x: i32 = @divFloor(land_xy[0], voxel.chunk_size) - 4;
-    const base_chunk_y: i32 = @divFloor(land_xy[1], voxel.chunk_size) - 2;
+    const land_xy: [2]i32 = trailhead.findStart(&terrain_gen);
     const land_surface_z: i32 = terrain_gen.sampleColumn(land_xy[0], land_xy[1]).surface_height;
-    const base_chunk_z: i32 = @divFloor(land_surface_z, voxel.chunk_size) - 1;
+    const land_chunk: voxel.ChunkPosition =
+        .fromWorldPos(.{ land_xy[0], land_xy[1], land_surface_z }, .lod_1);
 
     const gen_start_ts: Io.Timestamp = Io.Clock.now(.awake, io);
-    var offset_z: i32 = 0;
-    while (offset_z < 2) : (offset_z += 1) {
-        var offset_y: i32 = 0;
-        while (offset_y < 4) : (offset_y += 1) {
-            var offset_x: i32 = 0;
-            while (offset_x < 8) : (offset_x += 1) {
-                const chunk_pos: voxel.ChunkPosition = .{
-                    .world_x = (base_chunk_x + offset_x) * voxel.chunk_size,
-                    .world_y = (base_chunk_y + offset_y) * voxel.chunk_size,
-                    .world_z = (base_chunk_z + offset_z) * voxel.chunk_size,
-                    .voxel_size = 1,
-                };
-                chunks[initialized_count] = try voxel.Chunk.init(allocator, chunk_pos);
-                try terrain_gen.generateChunkPure(allocator, &chunks[initialized_count]);
-                initialized_count += 1;
-            }
-        }
+    for (&chunks, 0..) |*chunk, which| {
+        const steps: [3]i32 = .{ _i32(which % 8) - 4, _i32((which / 8) % 4) - 2, _i32(which / 32) - 1 };
+        chunk.* = try voxel.Chunk.init(allocator, land_chunk.beside(steps));
+        initialized_count += 1;
+        _ = try terrain.generateChunk(&terrain_gen, allocator, chunk);
     }
     const gen_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - gen_start_ts.nanoseconds, 0) / 1000);
 
     // 2. Palette optimization + pure-Zig DEFLATE chunk serialization across all 64 chunks.
-    var total_raw_bytes: usize = 0;
+    var blobs: [chunk_count][]u8 = @splat(&.{});
+    defer {
+        for (blobs) |blob| {
+            allocator.free(blob);
+        }
+    }
     var total_deflate_bytes: usize = 0;
+    const total_raw_bytes: usize = chunk_count * voxel.chunk_volume * @sizeOf(voxel.Block);
     const comp_start_ts: Io.Timestamp = Io.Clock.now(.awake, io);
-    for (&chunks) |*chunk| {
+    for (&chunks, &blobs) |*chunk, *blob| {
         try chunk.voxels.optimizePalette(allocator);
-        total_raw_bytes += voxel.chunk_volume * @sizeOf(voxel.Block);
-        const compressed_blob: []u8 = try chunk.voxels.serializeCompressed(allocator);
-        total_deflate_bytes += compressed_blob.len;
-        allocator.free(compressed_blob);
+        blob.* = try chunk.voxels.serializeCompressed(allocator);
+        total_deflate_bytes += blob.len;
     }
     const comp_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - comp_start_ts.nanoseconds, 0) / 1000);
 
-    // 3. Sky+torch RGB BFS lighting + 4-corner smooth AO face meshing across all 64 chunks.
-    var light_grid: meshing.ChunkLightGrid = try .init(allocator);
-    defer light_grid.deinit(allocator);
-    var bfs_queue: ArrayList(u15) = .empty;
-    defer bfs_queue.deinit(allocator);
-    var opaque_faces: ArrayList(meshing.FaceData) = .empty;
-    defer opaque_faces.deinit(allocator);
-    var transparent_faces: ArrayList(meshing.FaceData) = .empty;
-    defer transparent_faces.deinit(allocator);
-
-    var total_opaque_faces: usize = 0;
-    var total_transparent_faces: usize = 0;
-    const mesh_start_ts: Io.Timestamp = Io.Clock.now(.awake, io);
-    for (&chunks) |*chunk| {
-        opaque_faces.clearRetainingCapacity();
-        transparent_faces.clearRetainingCapacity();
-        try light_grid.solveForChunk(allocator, chunk, .{}, &assets.blocks, &bfs_queue);
-        _ = try meshing.meshChunkPure(
-            allocator,
-            chunk,
-            .{},
-            &assets.blocks,
-            &light_grid,
-            &opaque_faces,
-            &transparent_faces,
-        );
-        total_opaque_faces += opaque_faces.items.len;
-        total_transparent_faces += transparent_faces.items.len;
-    }
-    const mesh_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - mesh_start_ts.nanoseconds, 0) / 1000);
-
-    // 4. `zimrphysics` 60 Hz spawn sandbox (CharacterVirtual + 13 rigid bodies: boat, minecart, arch, ragdoll).
+    // 3. Sun and torch light + 4-corner smooth AO face meshing across all 64 chunks, each among its neighbors.
     var session: ServerSession = try .init(allocator, null, .{
         .world_name = "bench_world",
         .world_seed = 0x5A17_C0B12,
@@ -557,33 +517,35 @@ pub fn runReleaseBenchmarks(
         .spawn_radius_chunks = 1,
     });
     defer session.deinit();
-    const spawn_chunk_x: i32 = @divFloor(land_xy[0], voxel.chunk_size);
-    const spawn_chunk_y: i32 = @divFloor(land_xy[1], voxel.chunk_size);
-    const spawn_chunk_z: i32 = @divFloor(land_surface_z, voxel.chunk_size);
-    var delta_cz: i32 = -1;
-    while (delta_cz <= 1) : (delta_cz += 1) {
-        var delta_cy: i32 = -1;
-        while (delta_cy <= 1) : (delta_cy += 1) {
-            var delta_cx: i32 = -1;
-            while (delta_cx <= 1) : (delta_cx += 1) {
-                _ = try session.world.getOrGenerateChunk(&session.vfs, .{
-                    .world_x = (spawn_chunk_x + delta_cx) * voxel.chunk_size,
-                    .world_y = (spawn_chunk_y + delta_cy) * voxel.chunk_size,
-                    .world_z = (spawn_chunk_z + delta_cz) * voxel.chunk_size,
-                    .voxel_size = 1,
-                });
-            }
-        }
+    for (&chunks, &blobs) |*chunk, blob| {
+        _ = try session.world.insertCompressedChunk(chunk.pos, blob, true);
     }
-    const spawn_z: f64 = _f64(@max(land_surface_z + 3, session.world.terrain_generator.sea_level_z + 3));
-    var sandbox_phys: physics.VoxelPhysicsWorld = try .init(allocator, &session.world, .{
-        _f64(land_xy[0]) + 0.5,
-        _f64(land_xy[1]) + 0.5,
-        spawn_z,
-    });
+    var mesh_storage: meshing.MeshStorage = try .init(allocator);
+    defer mesh_storage.deinit();
+    const mesh_start_ts: Io.Timestamp = Io.Clock.now(.awake, io);
+    _ = try mesh_storage.syncMissingChunks(&session.world);
+    const mesh_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - mesh_start_ts.nanoseconds, 0) / 1000);
+    var total_opaque_faces: usize = 0;
+    var total_transparent_faces: usize = 0;
+    var mesh_iter: meshing.MeshStorage.EntryMap.ValueIterator = mesh_storage.entries.valueIterator();
+    while (mesh_iter.next()) |mesh| {
+        total_opaque_faces += mesh.*.opaque_faces.items.len;
+        total_transparent_faces += mesh.*.transparent_faces.items.len;
+    }
+
+    // 4. `zimrphysics` 60 Hz spawn sandbox (CharacterVirtual + 13 rigid bodies: boat, minecart, arch, ragdoll), on the
+    //    chunks from 10 m behind the player to 20 m ahead.
+    for (0..36) |which| {
+        const steps: [3]i32 = .{ _i32(which % 3) - 1, _i32((which / 3) % 4) - 1, _i32(which / 12) - 1 };
+        _ = try session.world.getOrGenerateChunk(&session.vfs, land_chunk.beside(steps));
+    }
+    const land_m: [3]f64 = voxel.middleOf(.{ land_xy[0], land_xy[1], land_surface_z });
+    const spawn_z: f64 = voxel.heightOf(land_surface_z + 1) + 2.0;
+    const spawn_m: [3]f64 = .{ land_m[0], land_m[1], spawn_z };
+    var sandbox_phys: physics.VoxelPhysicsWorld = try .init(allocator, &session.world, spawn_m);
     defer sandbox_phys.deinit();
     sandbox_phys.bindQueryPointers(&session.world);
-    try sandbox_phys.populateSpawnSandbox(&session.world, &session.assets.items_reg, land_xy, land_surface_z);
+    try sandbox_phys.populateSpawnSandbox(&session.world, &session.assets.items_reg, spawn_m);
 
     const sandbox_steps: u64 = 180;
     var sandbox_peak_contacts: usize = 0;
@@ -601,8 +563,8 @@ pub fn runReleaseBenchmarks(
 
     // 5. `zimrphysics` 100-body stacked rigid-body stress test on `Shape.voxel_grid` over dry land.
     var stack_phys: physics.VoxelPhysicsWorld = try .init(allocator, &session.world, .{
-        _f64(land_xy[0]) - 8.0,
-        _f64(land_xy[1]) - 8.0,
+        land_m[0] - 8.0,
+        land_m[1] - 8.0,
         spawn_z,
     });
     defer stack_phys.deinit();
@@ -613,8 +575,8 @@ pub fn runReleaseBenchmarks(
         while (grid_y < 5) : (grid_y += 1) {
             var grid_x: usize = 0;
             while (grid_x < 5) : (grid_x += 1) {
-                const body_world_x: f64 = _f64(land_xy[0]) + _f64(grid_x) * 1.15;
-                const body_world_y: f64 = _f64(land_xy[1]) + _f64(grid_y) * 1.15;
+                const body_world_x: f64 = land_m[0] + _f64(grid_x) * 1.15;
+                const body_world_y: f64 = land_m[1] + _f64(grid_y) * 1.15;
                 const body_world_z: f64 = spawn_z + 1.0 + _f64(stack_layer) * 0.92;
                 _ = try stack_phys.phys_world.createBody(.{
                     .shape = stack_phys.crate_box_shape,
@@ -656,7 +618,7 @@ pub fn runReleaseBenchmarks(
         0;
 
     try out.print(
-        "cubyz-bench (ReleaseSafe, 0 C deps, 0 globals, land_xy=({d},{d}) z={d}):\n" ++
+        "cubyz-bench (ReleaseSafe, 0 C deps, 0 globals, on the block ({d}, {d}, {d})):\n" ++
             "  terrain_gen_64_chunks: {d} us total ({d} us/chunk)\n" ++
             "  palette_deflate_64:    {d} us total ({d} us/chunk, {d} B -> {d} B, {d}.{d}x ratio)\n" ++
             "  light_and_mesh_64:     {d} us total ({d} us/chunk, {d} opaque + {d} trans faces)\n" ++
@@ -825,231 +787,6 @@ pub fn main(init: std.process.Init) !void {
     try out.flush();
 }
 
-/// Return true when every finer child chunk overlapping `coarse_pos`'s active vertical terrain
-/// range (`[min_z, max_z)`) is already resident in `world.loaded_chunks`.
-/// Called by `updateCoarseLodVisibility` to hide covered coarse LOD chunks (zero Z-fighting). It reads
-/// a missing child as one that has not landed yet, so the streamer has to ask for every chunk of
-/// every ring (`findNextMissingChunk`).
-fn isCoarseChunkCoveredByFiner(
-    world: *const world_sim.ServerWorld,
-    coarse_pos: voxel.ChunkPosition,
-    geom_min_z_world: i32,
-    geom_max_z_world: i32,
-) bool {
-    if (coarse_pos.voxel_size <= 1) {
-        return false;
-    }
-    const child_vs: u31 = coarse_pos.voxel_size >> 1;
-    const child_span: i32 = @as(i32, voxel.chunk_size) * @as(i32, child_vs);
-    const terrain_top_z: i32 = world.terrain_generator.max_terrain_height_z + 16;
-    const terrain_bot_z: i32 = world.terrain_generator.bedrock_z;
-
-    var checked_any: bool = false;
-    var dz: i32 = 0;
-    while (dz < 2) : (dz += 1) {
-        const child_z: i32 = coarse_pos.world_z + dz * child_span;
-        const child_top_z: i32 = child_z + child_span;
-        if (child_z > terrain_top_z or child_top_z <= terrain_bot_z) {
-            continue;
-        }
-        if (child_top_z <= geom_min_z_world or child_z >= geom_max_z_world) {
-            continue;
-        }
-        var dy: i32 = 0;
-        while (dy < 2) : (dy += 1) {
-            var dx: i32 = 0;
-            while (dx < 2) : (dx += 1) {
-                const child_pos: voxel.ChunkPosition = .{
-                    .world_x = coarse_pos.world_x + dx * child_span,
-                    .world_y = coarse_pos.world_y + dy * child_span,
-                    .world_z = child_z,
-                    .voxel_size = child_vs,
-                };
-                checked_any = true;
-                if (!world.loaded_chunks.contains(child_pos)) {
-                    return false;
-                }
-            }
-        }
-    }
-    return checked_any;
-}
-
-/// Refresh `hidden_by_finer_lod` on every chunk in `mesh_storage` whenever a chunk lands or
-/// evicts so every world column is drawn by exactly one LOD level (zero Z-fighting and zero
-/// double-terrain steps):
-///   1. Hide any coarse chunk (`voxel_size > 1`) whose terrain Z-range is completely covered
-///      by loaded finer child chunks at `voxel_size / 2`.
-///   2. Hide any finer chunk (`voxel_size < 16`) that still has a visible, non-empty coarser
-///      ancestor so partially-loaded child sets swap in atomically once the last child lands.
-fn updateCoarseLodVisibility(
-    world: *const world_sim.ServerWorld,
-    mesh_storage: *meshing.MeshStorage,
-) void {
-    // Pass 1: coarse coverage check (reset finer chunks to visible before Pass 2).
-    var iter: meshing.MeshStorage.EntryMap.Iterator = mesh_storage.entries.iterator();
-    while (iter.next()) |entry| {
-        const pos: voxel.ChunkPosition = entry.key_ptr.*;
-        const mesh: *meshing.ChunkMeshEntry = entry.value_ptr.*;
-        const covered: bool = if (pos.voxel_size > 1) blk: {
-            const span_i32: i32 = @as(i32, voxel.chunk_size) * @as(i32, pos.voxel_size);
-            const min_z: i32 = if (mesh.bounds.has_geometry)
-                pos.world_z + floori(i32, mesh.bounds.min_local[2])
-            else
-                pos.world_z;
-            const max_z: i32 = if (mesh.bounds.has_geometry)
-                pos.world_z + floori(i32, mesh.bounds.max_local[2]) + 1
-            else
-                pos.world_z + span_i32;
-            break :blk isCoarseChunkCoveredByFiner(world, pos, min_z, max_z);
-        } else false;
-        if (mesh.hidden_by_finer_lod != covered) {
-            mesh.hidden_by_finer_lod = covered;
-            mesh_storage.next_revision += 1;
-        }
-    }
-
-    // Pass 2: hide any finer chunk whose coarser ancestor is still being drawn.
-    var fine_iter: meshing.MeshStorage.EntryMap.Iterator = mesh_storage.entries.iterator();
-    while (fine_iter.next()) |entry| {
-        const pos: voxel.ChunkPosition = entry.key_ptr.*;
-        if (pos.voxel_size >= 16) {
-            continue;
-        }
-        const mesh: *meshing.ChunkMeshEntry = entry.value_ptr.*;
-        if (mesh.hidden_by_finer_lod) {
-            continue;
-        }
-        var hidden_by_ancestor: bool = false;
-        var parent_vs: u31 = pos.voxel_size << 1;
-        while (parent_vs <= 16) : (parent_vs <<= 1) {
-            const parent_span: i32 = @as(i32, voxel.chunk_size) * @as(i32, parent_vs);
-            const parent_pos: voxel.ChunkPosition = .{
-                .world_x = @divFloor(pos.world_x, parent_span) * parent_span,
-                .world_y = @divFloor(pos.world_y, parent_span) * parent_span,
-                .world_z = @divFloor(pos.world_z, parent_span) * parent_span,
-                .voxel_size = parent_vs,
-            };
-            if (mesh_storage.entries.get(parent_pos)) |parent_mesh| {
-                if (!parent_mesh.hidden_by_finer_lod and parent_mesh.bounds.has_geometry) {
-                    hidden_by_ancestor = true;
-                    break;
-                }
-            }
-        }
-        if (hidden_by_ancestor) {
-            mesh.hidden_by_finer_lod = true;
-            mesh_storage.next_revision += 1;
-        }
-    }
-}
-
-/// One concentric LOD streaming shell (`voxel_size` in `{1, 2, 4, 8, 16}`).
-const LodRingSpec = struct {
-    voxel_size: u31,
-    radius_xy: i32,
-    z_min: i32,
-    z_max: i32,
-    z_relative_to_player: bool,
-};
-
-/// Voxel size of the outermost ring: its chunks are 512 m wide.
-const outermost_voxel_size: u31 = 16;
-
-/// Where the view ends, as a share of the outermost ring's radius. The rest of it is a head start for the
-/// streamer: 51 m or more, almost two seconds of flight at full speed, for the next row of chunks to land.
-const view_share_of_loaded_radius: f32 = 0.95;
-
-/// How many chunks of the outermost ring the view is deep: 2 at the usual render distance of 8.
-fn outermostChunksInView(render_distance_chunks: f32) f32 {
-    return clamp(render_distance_chunks, 4.0, 16.0) / 4.0;
-}
-
-/// How far the player sees, in meters: `renderWorld` completes the distance fog here and draws nothing beyond.
-/// `buildLodRingSpecs` always loads more ground than that, so the last loaded chunk is never seen to end.
-fn viewDistanceM(render_distance_chunks: f32) f32 {
-    const outermost_chunk_m: f32 = _f32(voxel.chunk_size * outermost_voxel_size);
-    return outermostChunksInView(render_distance_chunks) * outermost_chunk_m * view_share_of_loaded_radius;
-}
-
-/// Build the 5 concentric LOD streaming rings scaled cleanly from `settings.render_distance`.
-/// Covers full 1 m detail near the player out to 1.0..2.0 km alpine skyline silhouettes at LOD 4.
-fn buildLodRingSpecs(render_distance_chunks: f32) [5]LodRingSpec {
-    const rd: i32 = @trunc(clamp(render_distance_chunks, 4.0, 16.0));
-    const raw_lod0: i32 = @divFloor(rd, 3);
-    const lod0_rad: i32 = if (raw_lod0 < 2) 2 else if (raw_lod0 > 4) 4 else raw_lod0;
-    const coarse_rad: i32 = if (rd >= 11) 3 else 2;
-    const whole_chunks_in_view: i32 = @ceil(outermostChunksInView(render_distance_chunks));
-    const outermost_rad: i32 = @max(coarse_rad, whole_chunks_in_view);
-    return .{
-        .{ .voxel_size = 1, .radius_xy = lod0_rad, .z_min = -1, .z_max = 1, .z_relative_to_player = true },
-        .{ .voxel_size = 2, .radius_xy = coarse_rad, .z_min = -1, .z_max = 1, .z_relative_to_player = true },
-        .{ .voxel_size = 4, .radius_xy = coarse_rad, .z_min = 0, .z_max = 1, .z_relative_to_player = false },
-        .{ .voxel_size = 8, .radius_xy = coarse_rad, .z_min = 0, .z_max = 0, .z_relative_to_player = false },
-        .{
-            .voxel_size = outermost_voxel_size,
-            .radius_xy = outermost_rad,
-            .z_min = 0,
-            .z_max = 0,
-            .z_relative_to_player = false,
-        },
-    };
-}
-
-/// The next chunk the streamer has to load: neither loaded nor `in_flight`, finest ring first and
-/// nearest shell first. Null once every ring is whole.
-///
-/// A coarse chunk is wanted even when all of its finer chunks are loaded. Left out, it would count as
-/// "not landed yet" in `isCoarseChunkCoveredByFiner` for ever: its own coarser ancestors would stay
-/// drawn, and `updateCoarseLodVisibility` hides everything finer under a drawn ancestor, down to the
-/// ground the player stands on. Loaded, it is also there the moment the finer ones are evicted.
-/// Called by `ClientApp.pumpChunkWorkers` for each free worker slot.
-fn findNextMissingChunk(
-    world: *const world_sim.ServerWorld,
-    rings: *const [5]LodRingSpec,
-    player_block: [3]i32,
-    in_flight: []const voxel.ChunkPosition,
-) ?voxel.ChunkPosition {
-    for (rings.*) |ring| {
-        const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, ring.voxel_size);
-        const center_cx: i32 = @divFloor(player_block[0], span);
-        const center_cy: i32 = @divFloor(player_block[1], span);
-        const center_cz: i32 = if (ring.z_relative_to_player) @divFloor(player_block[2], span) else 0;
-
-        var shell: i32 = 0;
-        while (shell <= ring.radius_xy) : (shell += 1) {
-            var offset_z: i32 = ring.z_min;
-            while (offset_z <= ring.z_max) : (offset_z += 1) {
-                var offset_y: i32 = -shell;
-                while (offset_y <= shell) : (offset_y += 1) {
-                    var offset_x: i32 = -shell;
-                    while (offset_x <= shell) : (offset_x += 1) {
-                        const belongs_to_an_inner_shell: bool = @abs(offset_x) != shell and @abs(offset_y) != shell;
-                        if (belongs_to_an_inner_shell) {
-                            continue;
-                        }
-                        const chunk_pos: voxel.ChunkPosition = .{
-                            .world_x = (center_cx + offset_x) * span,
-                            .world_y = (center_cy + offset_y) * span,
-                            .world_z = (center_cz + offset_z) * span,
-                            .voxel_size = ring.voxel_size,
-                        };
-                        const is_in_flight: bool = for (in_flight) |busy_pos| {
-                            if (busy_pos.eqlPos(chunk_pos)) {
-                                break true;
-                            }
-                        } else false;
-                        if (!is_in_flight and !world.loaded_chunks.contains(chunk_pos)) {
-                            return chunk_pos;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return null;
-}
-
 // ============================================================================
 // Graphical Client App (compiled into `cubyz`, omitted from `cubyz-server`)
 // ============================================================================
@@ -1072,18 +809,23 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     const Vec3 = zm.Vec3;
     const _u32 = zm._u32;
     const floori = zm.floori;
+    const length = zm.length;
     const splat2 = zm.splat2;
+    const splat3 = zm.splat3;
     const sqrt = zm.sqrt;
     const vec = zm.vec;
 
     /// Cap on concurrent background chunk-gen + meshing jobs so Web Workers stay responsive.
     const max_inflight_chunk_jobs: usize = 8;
 
+    /// No frame puts more columns of land into the world, so that none takes long.
+    const most_columns_settled_per_frame: usize = 2;
+
     /// One in-flight `zimr.jobs` worker slot owned by `AppState.chunk_jobs` and driven by
-    /// `pumpChunkWorkers` to generate and mesh chunks off the main thread.
+    /// `streamLand` to generate and mesh a column of land off the main thread.
     const ChunkJobSlot = struct {
         active: bool = false,
-        pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 },
+        wish: streaming.Wish = .{ .column = .{ .world_x = 0, .world_y = 0, .world_z = 0 } },
         job: z.jobs.Job = .{},
     };
 
@@ -1372,9 +1114,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         peer_id: u32 = 0,
         welcomed: bool = false,
         pose: net_protocol.P2pGuestPose = .{},
-        chunk_queue: [12]voxel.ChunkPosition = @splat(.{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 }),
-        chunk_queue_head: usize = 0,
-        chunk_queue_count: usize = 0,
+        /// The changed chunks that this guest has yet to be told of.
+        chunks_to_send: ArrayList(voxel.ChunkPosition) = .empty,
+
+        fn clear(self: *P2pGuestSlot, allocator: Allocator) void {
+            self.chunks_to_send.deinit(allocator);
+            self.* = .{};
+        }
     };
 
     /// Heap-backed 16-player `.star` P2P co-op runtime over `z.net.Session` (Native + WebGPU).
@@ -1457,10 +1203,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             return null;
         }
 
-        fn removeGuest(self: *P2pCoopLink, peer_id: u32) void {
+        fn removeGuest(self: *P2pCoopLink, allocator: Allocator, peer_id: u32) void {
             for (&self.guests) |*g| {
                 if (g.active and g.peer_id == peer_id) {
-                    g.* = .{};
+                    g.clear(allocator);
                 }
             }
             self.reassembler.resetPeer(peer_id);
@@ -1509,7 +1255,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 self.session = null;
             }
             for (&self.guests) |*g| {
-                g.* = .{};
+                g.clear(allocator);
             }
             self.role = .none;
             self.authoritative_host_id = 0;
@@ -1549,6 +1295,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         target_block: ?physics.BlockRayTarget = null,
         target_entity: ?physics.EntityRayHit = null,
         touch: touch_controls.TouchControls = .{},
+        /// The buttons that strike and that set down, which go on doing so while they are held.
+        striking: touch_controls.Repeater = .{},
+        building: touch_controls.Repeater = .{},
+        /// What was dug last: a hand with a tool in it sets that down again.
+        dug_last: items.ItemId = 0,
+        /// How much of the sky the eye is used to: the shade of the woods becomes brighter after a moment.
+        eye: eye_adaptation.EyeAdaptation = .{},
+        falls: felling.Falls,
         /// Whether the crosshair's prompt offered something to pick up, last frame: the thumbs' TAKE shows then.
         has_take_prompt: bool = false,
         chunk_jobs: [max_inflight_chunk_jobs]ChunkJobSlot = @splat(.{}),
@@ -1562,13 +1316,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         ws_recv_buf: []u8 = &.{},
         sim_accum_sec: f32 = 0.0,
         phys_accum_sec: f32 = 0.0,
-        evict_accum_sec: f32 = 0.0,
-        stream_cursor: usize = 0,
+        land: land.Land,
         regions_saved_total: usize = 0,
         last_net_handshake_ok: bool = false,
         last_net_encrypted_bytes: u64 = 0,
         smoothed_fps: f32 = 60.0,
         smoothed_frame_ms: f32 = 16.67,
+        /// How long `updateFrame` works, of that time.
+        smoothed_cpu_ms: f32 = 0.0,
         frame_counter: u32 = 0,
         e_interact_consumed: bool = false,
     };
@@ -1589,6 +1344,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// different world, importing a `.cubyzsave`, returning to the title screen, or quitting.
     fn tearDownActiveWorld(app_state: *AppState) void {
         cancelChunkJobs(app_state);
+        app_state.falls.clear();
         app_state.fx.clear();
         app_state.bc.resetForWorld(0, .{ 0.0, 0.0, 0.0 });
         if (app_state.phys_world) |*phys_world| {
@@ -1604,6 +1360,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             active.deinit();
             app_state.session = null;
         }
+        app_state.land.deinit();
+        app_state.land = land.Land.init(app_state.allocator);
         app_state.target_block = null;
         app_state.target_entity = null;
         app_state.sim_accum_sec = 0.0;
@@ -1617,6 +1375,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.p2p.deinit(allocator);
         app_state.remote.disconnect(allocator);
         tearDownActiveWorld(app_state);
+        app_state.land.deinit();
+        app_state.falls.deinit();
         if (app_state.opfs_write_handle != 0) {
             z.web.storage.release(app_state.opfs_write_handle);
             app_state.opfs_write_handle = 0;
@@ -1647,156 +1407,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         z.unloadFont(allocator, app_state.font);
     }
 
-    /// Spiral outward from `(0, 0)` in 16-block rings looking for a scenic dry forest or plains
-    /// clearing well above sea level (falling back to any dry land, then `(0, 0)`).
-    /// Called by `launchSessionWithWorld` so new worlds drop you on a sunny overlook instead of the
-    /// middle of an ocean.
-    fn findDrySpawnLocation(terrain_gen: *const terrain.TerrainGenerator) [2]i32 {
-        var fallback_dry: ?[2]i32 = null;
-        var ring: i32 = 0;
-        while (ring <= 28) : (ring += 1) {
-            const step_blocks: i32 = 16;
-            var ring_y: i32 = -ring;
-            while (ring_y <= ring) : (ring_y += 1) {
-                var ring_x: i32 = -ring;
-                while (ring_x <= ring) : (ring_x += 1) {
-                    const on_ring: bool = @abs(ring_x) == ring or @abs(ring_y) == ring;
-                    if (!on_ring) {
-                        continue;
-                    }
-                    const world_x: i32 = ring_x * step_blocks;
-                    const world_y: i32 = ring_y * step_blocks;
-                    const sample: terrain.ColumnSample = terrain_gen.sampleColumn(world_x, world_y);
-                    const is_scenic_land: bool = !sample.is_stream and
-                        (sample.biome.kind == .forest or sample.biome.kind == .plains) and
-                        sample.surface_height >= terrain_gen.sea_level_z + 6;
-                    if (is_scenic_land) {
-                        return .{ world_x, world_y };
-                    }
-                    const is_dry_land: bool = !sample.is_stream and
-                        sample.biome.kind != .ocean and
-                        sample.surface_height >= terrain_gen.sea_level_z + 4;
-                    if (fallback_dry == null and is_dry_land) {
-                        fallback_dry = .{ world_x, world_y };
-                    }
-                }
-            }
-        }
-        return fallback_dry orelse .{ 0, 0 };
-    }
-
-    /// Synchronously generate the immediate `(2*radius_xy + 1) x (2*radius_xy + 1) x 3` chunk ring
-    /// around spawn so the player lands on solid ground on frame 1 while outer LOD rings stream in
-    /// off the main thread via `pumpChunkWorkers`. Called by `launchSessionWithWorld`.
-    fn generateSpawnRing(
-        active: *ServerSession,
-        center_cx: i32,
-        center_cy: i32,
-        center_cz: i32,
-        radius_xy: i32,
-    ) void {
-        var offset_z: i32 = -1;
-        while (offset_z <= 1) : (offset_z += 1) {
-            var offset_y: i32 = -radius_xy;
-            while (offset_y <= radius_xy) : (offset_y += 1) {
-                var offset_x: i32 = -radius_xy;
-                while (offset_x <= radius_xy) : (offset_x += 1) {
-                    _ = active.world.getOrGenerateChunk(&active.vfs, .{
-                        .world_x = (center_cx + offset_x) * voxel.chunk_size,
-                        .world_y = (center_cy + offset_y) * voxel.chunk_size,
-                        .world_z = (center_cz + offset_z) * voxel.chunk_size,
-                        .voxel_size = 1,
-                    }) catch |err| {
-                        std.log.warn("cubyz spawn chunk gen failed: {s}", .{@errorName(err)});
-                    };
-                }
-            }
-        }
-    }
-
-    /// Shape a 100% untouched natural alpine spring pool lined with river pebbles and a fallen
-    /// spruce log just ahead of spawn (zero pre-built human structures). Called on fresh worlds.
-    fn carveNaturalSpawnSpring(
-        active: *ServerSession,
-        spawn_xy: [2]i32,
-        spawn_z: i32,
-    ) void {
-        const built_ins: voxel.BuiltInBlocks = active.assets.blocks.built_ins;
-        const putBlock = struct {
-            fn put(
-                sess: *ServerSession,
-                world_x: i32,
-                world_y: i32,
-                world_z: i32,
-                block_type: u16,
-            ) void {
-                const placed_block: voxel.Block = .{ .typ = block_type, .data = 0 };
-                sess.world.setBlock(&sess.vfs, world_x, world_y, world_z, placed_block) catch |err| {
-                    std.log.warn("cubyz natural spring setBlock failed: {s}", .{@errorName(err)});
-                };
-            }
-        }.put;
-
-        // 1. Natural pebble-rimmed alpine spring basin (crystal shallow water + smooth river pebbles).
-        const pond_center_x: i32 = spawn_xy[0] - 2;
-        const pond_center_y: i32 = spawn_xy[1] + 9;
-        const pond_surface_z: i32 = @floor(
-            entities_fx.findGroundSurfaceZ(&active.world, pond_center_x, pond_center_y, spawn_z),
-        );
-        const pond_top_z: i32 = pond_surface_z - 1;
-        var pond_dy: i32 = -3;
-        while (pond_dy <= 3) : (pond_dy += 1) {
-            var pond_dx: i32 = -3;
-            while (pond_dx <= 3) : (pond_dx += 1) {
-                const dist_sq: i32 = pond_dx * pond_dx + pond_dy * pond_dy;
-                if (dist_sq > 10) {
-                    continue;
-                }
-                const world_x: i32 = pond_center_x + pond_dx;
-                const world_y: i32 = pond_center_y + pond_dy;
-                if (dist_sq >= 7) {
-                    putBlock(active, world_x, world_y, pond_top_z, built_ins.river_pebbles);
-                    putBlock(active, world_x, world_y, pond_top_z + 1, built_ins.air);
-                    putBlock(active, world_x, world_y, pond_top_z + 2, built_ins.air);
-                } else {
-                    const bed_block: u16 = if (dist_sq <= 2) built_ins.sand else built_ins.river_pebbles;
-                    putBlock(active, world_x, world_y, pond_top_z - 2, bed_block);
-                    putBlock(active, world_x, world_y, pond_top_z - 1, built_ins.water);
-                    putBlock(active, world_x, world_y, pond_top_z, built_ins.water);
-                    putBlock(active, world_x, world_y, pond_top_z + 1, built_ins.air);
-                    putBlock(active, world_x, world_y, pond_top_z + 2, built_ins.air);
-                    putBlock(active, world_x, world_y, pond_top_z + 3, built_ins.air);
-                }
-            }
-        }
-
-        // 2. Natural fallen timber log resting on the grassy bank beside the spring.
-        const log_base_x: i32 = spawn_xy[0] + 3;
-        const log_base_y: i32 = spawn_xy[1] + 6;
-        var seg: i32 = 0;
-        while (seg < 4) : (seg += 1) {
-            const lx: i32 = log_base_x + seg;
-            const lz: i32 = @floor(entities_fx.findGroundSurfaceZ(&active.world, lx, log_base_y, spawn_z));
-            putBlock(active, lx, log_base_y, lz, built_ins.spruce_log);
-        }
-    }
-
-    /// Write the chunks that background worker slots are generating and meshing into `out_positions`,
-    /// and return the part written. Called by `pumpChunkWorkers`, so no chunk is ever submitted twice.
-    fn collectChunksInFlight(
-        app_state: *const AppState,
-        out_positions: *[max_inflight_chunk_jobs]voxel.ChunkPosition,
-    ) []const voxel.ChunkPosition {
-        var busy_count: usize = 0;
-        for (app_state.chunk_jobs) |slot| {
-            if (slot.active) {
-                out_positions[busy_count] = slot.pos;
-                busy_count += 1;
-            }
-        }
-        return out_positions[0..busy_count];
-    }
-
     /// Count how many of the `max_inflight_chunk_jobs` background worker slots are busy right now.
     /// Read once per frame by `updateFrame` to feed the F3 runtime telemetry line.
     fn activeChunkJobCount(app_state: *const AppState) u32 {
@@ -1809,198 +1419,85 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return active_count;
     }
 
-    /// Evict chunks that have drifted beyond one chunk of hysteresis past their LOD ring's radius
-    /// around the player, flushing modified LOD-0 chunks to `.region` storage first and freeing
-    /// CPU + GPU memory.
-    fn evictDistantChunks(
-        active: *ServerSession,
-        mesh_storage: *meshing.MeshStorage,
-        player_world_pos: [3]f64,
-        rings: *const [5]LodRingSpec,
-    ) usize {
-        const px: i32 = @floor(player_world_pos[0]);
-        const py: i32 = @floor(player_world_pos[1]);
-        const pz: i32 = @floor(player_world_pos[2]);
-
-        var to_evict: [64]voxel.ChunkPosition = undefined;
-        var evict_count: usize = 0;
-
-        var key_iter: world_sim.ServerWorld.ChunkMap.KeyIterator = active.world.loaded_chunks.keyIterator();
-        while (key_iter.next()) |pos_ptr| {
-            const pos: voxel.ChunkPosition = pos_ptr.*;
-            var ring_opt: ?LodRingSpec = null;
-            for (rings.*) |r| {
-                if (r.voxel_size == pos.voxel_size) {
-                    ring_opt = r;
-                    break;
-                }
-            }
-            const ring: LodRingSpec = ring_opt orelse continue;
-            const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, pos.voxel_size);
-            const evict_xy: i32 = (ring.radius_xy + 1) * span + @divFloor(span, 2);
-            const center_x: i32 = pos.world_x + @divFloor(span, 2);
-            const center_y: i32 = pos.world_y + @divFloor(span, 2);
-            const dist_x: i32 = @intCast(@abs(center_x - px));
-            const dist_y: i32 = @intCast(@abs(center_y - py));
-            var out_of_range: bool = dist_x > evict_xy or dist_y > evict_xy;
-            if (!out_of_range and ring.z_relative_to_player) {
-                const center_z: i32 = pos.world_z + @divFloor(span, 2);
-                const dist_z: i32 = @intCast(@abs(center_z - pz));
-                const evict_z: i32 = (@max(_i32(@abs(ring.z_max)), 1) + 1) * span + @divFloor(span, 2);
-                if (dist_z > evict_z) {
-                    out_of_range = true;
-                }
-            }
-            if (out_of_range) {
-                to_evict[evict_count] = pos;
-                evict_count += 1;
-                if (evict_count >= to_evict.len) {
-                    break;
-                }
-            }
-        }
-
-        var evicted: usize = 0;
-        var idx: usize = 0;
-        while (idx < evict_count) : (idx += 1) {
-            const pos: voxel.ChunkPosition = to_evict[idx];
-            const removed_world: bool = active.world.evictChunk(&active.vfs, pos) catch false;
-            const removed_mesh: bool = mesh_storage.removeChunk(pos);
-            if (removed_world or removed_mesh) {
-                evicted += 1;
-            }
-        }
-        if (evicted > 0) {
-            updateCoarseLodVisibility(&active.world, mesh_storage);
-        }
-        return evicted;
-    }
-
-    /// Drive off-main-thread 5-LOD concentric chunk streaming via `zimr.jobs` (`kernels.zig`).
+    /// Brings the land around the player and lets go of what lies behind. Called every gameplay frame by
+    /// `stepPlayerAndWorldInteractions`, after the player's edits and before the meshes go to the GPU.
     ///
-    /// Called every gameplay frame by `stepPlayerAndWorldInteractions`. First it polls completed
-    /// worker jobs into `app_state.worker_result_buf`, installs compressed grids + greedy meshes,
-    /// stitches same-LOD neighbor borders, and updates coarse-LOD visibility masks. Then it submits
-    /// missing chunks ring-by-ring from LOD 0 (full detail) out to LOD 4 (2 km horizon).
-    fn pumpChunkWorkers(
+    /// Workers (`zimr.jobs`, `kernels.zig`) build the columns, the most urgent first. `Land` (`land.zig`) says which
+    /// those are, puts what comes back into the world, and chooses the meshes that are drawn.
+    fn streamLand(
         app_state: *AppState,
         active: *ServerSession,
         mesh_storage: *meshing.MeshStorage,
         phys_world: *physics.VoxelPhysicsWorld,
-        render_distance_chunks: f32,
-        dt_seconds: f32,
-    ) void {
-        const rings: [5]LodRingSpec = buildLodRingSpecs(render_distance_chunks);
-        var landed_any: bool = false;
-
-        // 1. Collect landed worker jobs (zero allocations on landing frame).
+    ) !void {
+        const keeper: *land.Land = &app_state.land;
+        var settled: usize = 0;
         for (&app_state.chunk_jobs) |*slot| {
-            if (!slot.active) {
+            if (!slot.active or settled == most_columns_settled_per_frame) {
                 continue;
             }
-            const landed_or_null: ?[]const u8 = slot.job.pollInto(app_state.worker_result_buf) catch {
+            const built_or_null: ?[]const u8 = slot.job.pollInto(app_state.worker_result_buf) catch |err| {
+                std.log.warn("cubyz column job failed: {s}", .{@errorName(err)});
+                keeper.columns.giveUp(slot.wish);
                 slot.job.deinit();
                 slot.active = false;
                 continue;
             };
-            const landed_bytes: []const u8 = landed_or_null orelse continue;
-            if (kernels.decodeGenMeshOutput(landed_bytes)) |decoded| {
-                const inserted_ok: bool = if (active.world.insertCompressedChunk(
-                    slot.pos,
-                    decoded.compressed_chunk,
-                    false,
-                )) |_| true else |err| blk: {
-                    std.log.warn("cubyz worker insert chunk failed: {s}", .{@errorName(err)});
-                    break :blk false;
-                };
-                if (inserted_ok) {
-                    _ = mesh_storage.installPrebuiltMesh(
-                        slot.pos,
-                        decoded.bounds,
-                        decoded.opaque_faces,
-                        decoded.transparent_faces,
-                    ) catch |err| {
-                        std.log.warn("cubyz worker install mesh failed: {s}", .{@errorName(err)});
-                    };
-                    if (slot.pos.voxel_size == 1) {
-                        app_state.bc.populateChunkScatter(
-                            &active.world,
-                            phys_world,
-                            &active.assets.items_reg,
-                            @divFloor(slot.pos.world_x, voxel.chunk_size),
-                            @divFloor(slot.pos.world_y, voxel.chunk_size),
-                        );
-                    }
-                    // Remesh already-loaded face-adjacent chunks at the same LOD to seal borders
-                    // and propagate our cross-chunk light halo.
-                    const chunk_span: i32 = @as(i32, voxel.chunk_size) * @as(i32, slot.pos.voxel_size);
-                    for (voxel.Neighbor.all) |direction| {
-                        const step_delta: [3]i32 = direction.delta();
-                        const neighbor_pos: voxel.ChunkPosition = .{
-                            .world_x = slot.pos.world_x + step_delta[0] * chunk_span,
-                            .world_y = slot.pos.world_y + step_delta[1] * chunk_span,
-                            .world_z = slot.pos.world_z + step_delta[2] * chunk_span,
-                            .voxel_size = slot.pos.voxel_size,
-                        };
-                        if (active.world.loaded_chunks.contains(neighbor_pos)) {
-                            _ = mesh_storage.rebuildChunk(&active.world, neighbor_pos) catch |err| {
-                                std.log.warn("cubyz neighbor border remesh failed: {s}", .{@errorName(err)});
-                            };
-                        }
-                    }
-                    app_state.worker_jobs_completed += 1;
-                    landed_any = true;
-                }
-            } else |err| {
-                std.log.warn("cubyz worker decode output failed: {s}", .{@errorName(err)});
+            const built: []const u8 = built_or_null orelse continue;
+            defer {
+                slot.job.deinit();
+                slot.active = false;
             }
-            slot.job.deinit();
-            slot.active = false;
+            settled += 1;
+            app_state.worker_jobs_completed += 1;
+            if (try keeper.settle(&active.world, &active.vfs, mesh_storage, slot.wish, built)) {
+                scatterOn(app_state, active, phys_world, slot.wish);
+            }
         }
 
-        if (landed_any) {
-            updateCoarseLodVisibility(&active.world, mesh_storage);
-        }
+        const view_m: f32 = streaming.viewDistanceM(app_state.ui_state.settings.render_distance);
+        try keeper.columns.follow(voxel.blockAt(phys_world.worldPositionF64()), view_m);
+        try keeper.tidy(&active.world, &active.vfs, mesh_storage);
 
-        const world_pos: [3]f64 = phys_world.worldPositionF64();
-        app_state.evict_accum_sec += dt_seconds;
-        if (app_state.evict_accum_sec >= 0.5) {
-            app_state.evict_accum_sec = 0.0;
-            _ = evictDistantChunks(active, mesh_storage, world_pos, &rings);
-        }
-
-        // 2. Give each free worker slot the next missing chunk (LOD 0 -> LOD 4, nearest radius first).
-        const player_block: [3]i32 = .{ @floor(world_pos[0]), @floor(world_pos[1]), @floor(world_pos[2]) };
-        var in_flight_buf: [max_inflight_chunk_jobs]voxel.ChunkPosition = undefined;
         for (&app_state.chunk_jobs) |*slot| {
             if (slot.active) {
                 continue;
             }
-            const in_flight: []const voxel.ChunkPosition = collectChunksInFlight(app_state, &in_flight_buf);
-            const chunk_pos: voxel.ChunkPosition =
-                findNextMissingChunk(&active.world, &rings, player_block, in_flight) orelse return;
-            const job_header: kernels.ChunkGenMeshHeader = .{
-                .world_seed = active.world.world_seed,
-                .world_x = chunk_pos.world_x,
-                .world_y = chunk_pos.world_y,
-                .world_z = chunk_pos.world_z,
-                .voxel_size = @intCast(chunk_pos.voxel_size),
-            };
+            const wish: streaming.Wish = (try keeper.columns.nextWish()) orelse return;
             const job: z.jobs.Job = kernels.registry.submit(
                 app_state.allocator,
-                kernels.generateAndMeshChunk,
-                job_header,
+                column_kernel.buildColumn,
+                land.headerOf(active.world.world_seed, wish),
                 &.{},
-            ) catch return;
-            slot.* = .{ .active = true, .pos = chunk_pos, .job = job };
+            ) catch |err| {
+                keeper.columns.giveUp(wish);
+                return err;
+            };
+            slot.* = .{ .active = true, .wish = wish, .job = job };
         }
     }
 
-    /// Wire a freshly initialized `ServerSession` into `AppState`: adds the player with starter
-    /// gear, finds a dry scenic spawn spot, generates the immediate 3x3x3 chunk ring, shapes a
-    /// natural pebble mountain spring (zero human structures), builds initial meshes, attaches
-    /// `VoxelPhysicsWorld`, populates peaceful wildlife and forest-floor deadfall, uploads initial
-    /// faces, and enters `.in_game`.
+    /// Strews twigs, branches, and stones over a column of full detail that has just come.
+    fn scatterOn(
+        app_state: *AppState,
+        active: *const ServerSession,
+        phys_world: *physics.VoxelPhysicsWorld,
+        wish: streaming.Wish,
+    ) void {
+        if (wish.column.voxel_size == 1 and !wish.isUnderGround()) {
+            app_state.bc.populateChunkScatter(
+                &active.world,
+                phys_world,
+                &active.assets.items_reg,
+                wish.column,
+            );
+        }
+    }
+
+    /// Wire a freshly initialized `ServerSession` into `AppState`: adds the player with starter gear, finds the place
+    /// where the player starts (`joins_at`, in meters, where others are in the world already, else the trailhead),
+    /// makes a new world's trailhead ready, attaches `VoxelPhysicsWorld`, builds the land right around the player with
+    /// its meshes and its deadfall, populates peaceful wildlife, uploads initial faces, and enters `.in_game`.
     fn launchSessionWithWorld(
         frame: *z.Frame,
         app_state: *AppState,
@@ -2008,7 +1505,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         world_name: []const u8,
         world_index: ?usize,
         gamemode: world_sim.Gamemode,
-        build_showcase: bool,
+        is_new_world: bool,
+        joins_at: ?[3]f64,
     ) void {
         var new_session: ServerSession = new_session_in;
         const player_name: []const u8 = app_state.ui_state.player_name_buf[0..app_state.ui_state.player_name_len];
@@ -2022,91 +1520,79 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             game_ui.populateStarterInventory(inventory, &new_session.assets.items_reg);
         }
 
-        const dry_xy: [2]i32 = findDrySpawnLocation(&new_session.world.terrain_generator);
-        const surface_z: i32 = new_session.world.terrain_generator.sampleColumn(dry_xy[0], dry_xy[1]).surface_height;
-        const spawn_cx: i32 = @divFloor(dry_xy[0], voxel.chunk_size);
-        const spawn_cy: i32 = @divFloor(dry_xy[1], voxel.chunk_size);
-        const spawn_cz: i32 = @divFloor(surface_z, voxel.chunk_size);
-        generateSpawnRing(&new_session, spawn_cx, spawn_cy, spawn_cz, 1);
-        if (build_showcase) {
-            carveNaturalSpawnSpring(&new_session, dry_xy, surface_z);
+        const start: [2]i32 = trailhead.findStart(&new_session.world.terrain_generator);
+        if (is_new_world) {
+            // The land is built around what it does, so each mesh is made once.
+            _ = trailhead.makeReady(&new_session.world, &new_session.vfs, start) catch |err| {
+                std.log.warn("cubyz trailhead failed: {s}", .{@errorName(err)});
+            };
         }
 
-        var mesh_storage: meshing.MeshStorage = meshing.MeshStorage.init(app_state.allocator) catch {
+        const mesh_storage_in: meshing.MeshStorage = meshing.MeshStorage.init(app_state.allocator) catch {
             new_session.deinit();
             return;
         };
-        _ = mesh_storage.syncMissingChunks(&new_session.world) catch 0;
 
-        const spawn_z: f64 = _f64(@max(surface_z + 3, new_session.world.terrain_generator.sea_level_z + 3));
-        const spawn_pos: [3]f64 = .{ _f64(dry_xy[0]) + 0.5, _f64(dry_xy[1]) + 0.5, spawn_z };
+        const generator: *const terrain.TerrainGenerator = &new_session.world.terrain_generator;
+        const surface_z: i32 = generator.sampleColumn(start[0], start[1]).surface_height;
+        const floor_z: i32 = @max(surface_z, generator.sea_level_z) + 1;
+        const start_m: [3]f64 = voxel.middleOf(.{ start[0], start[1], floor_z });
+        const spawn_pos: [3]f64 = joins_at orelse .{ start_m[0], start_m[1], voxel.heightOf(floor_z) + 2.0 };
         player.position = .{ @floatCast(spawn_pos[0]), @floatCast(spawn_pos[1]), @floatCast(spawn_pos[2]) };
 
         app_state.session = new_session;
-        app_state.mesh_storage = mesh_storage;
-        const active_world: *const world_sim.ServerWorld = &app_state.session.?.world;
-        app_state.phys_world = physics.VoxelPhysicsWorld.init(app_state.allocator, active_world, spawn_pos) catch null;
-        app_state.bc.resetForWorld(active_world.world_seed, spawn_pos);
+        app_state.mesh_storage = mesh_storage_in;
+        const active: *ServerSession = &app_state.session.?;
+        const mesh_storage: *meshing.MeshStorage = &app_state.mesh_storage.?;
+        app_state.phys_world = physics.VoxelPhysicsWorld.init(app_state.allocator, &active.world, spawn_pos) catch null;
+        app_state.bc.resetForWorld(active.world.world_seed, spawn_pos);
+        buildLandAround(app_state, active, mesh_storage, spawn_pos) catch |err| {
+            std.log.warn("cubyz first land failed: {s}", .{@errorName(err)});
+        };
         if (app_state.phys_world) |*phys_world| {
-            phys_world.bindQueryPointers(active_world);
+            phys_world.bindQueryPointers(&active.world);
             phys_world.pitch_rad = -0.22;
-            var restored_backcountry: bool = false;
-            if (app_state.session.?.vfs.readFileAlloc(app_state.allocator, "backcountry.bin") catch null) |bc_bytes| {
+            if (joins_at == null) {
+                phys_world.yaw_rad = trailhead.findFirstLook(generator, start);
+            }
+            if (active.vfs.readFileAlloc(app_state.allocator, "backcountry.bin") catch null) |bc_bytes| {
                 defer app_state.allocator.free(bc_bytes);
                 if (app_state.bc.decodeBackcountryBin(
                     bc_bytes,
                     phys_world,
-                    &app_state.session.?.assets.items_reg,
+                    &active.assets.items_reg,
                 )) |_| {
                     app_state.bc.stepTraps(
-                        backcountry.worldTimeSec(active_world.world_time_ticks),
+                        backcountry.worldTimeSec(active.world.world_time_ticks),
                         &.{spawn_pos},
                     );
-                    restored_backcountry = true;
                 } else |err| {
                     std.log.warn("cubyz backcountry.bin decode failed, regenerating scatter: {s}", .{@errorName(err)});
                 }
             }
-            if (!restored_backcountry) {
-                // Scatter natural fallen twigs, branches, logs, and creek stones across spawn ring.
-                var sy: i32 = spawn_cy - 1;
-                while (sy <= spawn_cy + 1) : (sy += 1) {
-                    var sx: i32 = spawn_cx - 1;
-                    while (sx <= spawn_cx + 1) : (sx += 1) {
-                        app_state.bc.populateChunkScatter(
-                            active_world,
-                            phys_world,
-                            &app_state.session.?.assets.items_reg,
-                            sx,
-                            sy,
-                        );
-                    }
-                }
+            // Natural fallen twigs, branches, logs, and creek stones on the land that is there, where none were yet.
+            var column_iter: world_sim.ServerWorld.GroundMap.KeyIterator = active.world.grounds.keyIterator();
+            while (column_iter.next()) |column| {
+                scatterOn(app_state, active, phys_world, .{ .column = column.* });
             }
             phys_world.refreshTelemetry(0.0);
         }
-        app_state.fx.populateSpawnScene(
-            active_world,
-            &app_state.session.?.assets.items_reg,
-            dry_xy,
-            surface_z,
-        ) catch |err| {
+        app_state.fx.populateSpawnScene(&active.world, &active.assets.items_reg, spawn_pos) catch |err| {
             std.log.warn("cubyz populateSpawnScene failed: {s}", .{@errorName(err)});
         };
-        app_state.world_renderer.syncMeshes(frame.gpu.queue, &app_state.mesh_storage.?) catch |err| {
+        app_state.world_renderer.syncMeshes(frame.gpu.queue, mesh_storage) catch |err| {
             std.log.warn("cubyz initial mesh sync failed: {s}", .{@errorName(err)});
         };
         const initial_clock: backcountry.BackcountryClock =
-            backcountry.evaluateBackcountryClock(active_world.world_time_ticks);
+            backcountry.evaluateBackcountryClock(active.world.world_time_ticks);
         app_state.ui_state.day_phase = initial_clock.render_day_phase;
 
         app_state.sim_accum_sec = 0.0;
         app_state.phys_accum_sec = 0.0;
-        app_state.evict_accum_sec = 0.0;
         app_state.ui_state.active_world_index = world_index;
         if (world_index) |selected_world_index| {
             if (selected_world_index < app_state.ui_state.world_count) {
-                const generated_count: u64 = app_state.session.?.world.total_chunks_generated;
+                const generated_count: u64 = active.world.total_chunks_generated;
                 app_state.ui_state.worlds[selected_world_index].chunks_generated = generated_count;
             }
         }
@@ -2116,9 +1602,30 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const toast_msg: []const u8 = bufPrint(
             &msg_buf,
             "#78e09aEntered {s}## ({d} chunks meshed)",
-            .{ world_name, app_state.mesh_storage.?.entries.count() },
+            .{ world_name, mesh_storage.entries.count() },
         ) catch "World loaded";
         app_state.ui_state.pushToast(toast_msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
+    }
+
+    /// Builds the land right around a place, in meters, here and now, so that a world does not open on an empty sky.
+    fn buildLandAround(
+        app_state: *AppState,
+        active: *ServerSession,
+        mesh_storage: *meshing.MeshStorage,
+        place_m: [3]f64,
+    ) !void {
+        const place: [3]i32 = voxel.blockAt(place_m);
+        const view_m: f32 = streaming.viewDistanceM(app_state.ui_state.settings.render_distance);
+        try app_state.land.columns.follow(place, view_m);
+        try app_state.land.buildAtOnce(
+            &active.world,
+            &active.vfs,
+            mesh_storage,
+            place[0],
+            place[1],
+            app_state.worker_result_buf,
+        );
+        try app_state.land.tidy(&active.world, &active.vfs, mesh_storage);
     }
 
     /// Tear down any active session and launch local catalog entry `world_index` with its saved
@@ -2148,7 +1655,16 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             });
             return;
         };
-        launchSessionWithWorld(frame, app_state, new_session, summary.nameSlice(), world_index, summary.gamemode, true);
+        launchSessionWithWorld(
+            frame,
+            app_state,
+            new_session,
+            summary.nameSlice(),
+            world_index,
+            summary.gamemode,
+            true,
+            null,
+        );
     }
 
     /// Human-readable label for the active persistence backend (`"OPFS"`, `"IndexedDB"`,
@@ -2262,10 +1778,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const final_text: []const u8 = if (written > 0) sign_text_buf[0..written] else "Cubyz Sign";
         const sign_pos: [3]i32 = if (app_state.target_block) |target|
             target.place_block
-        else if (app_state.phys_world) |*phys_world| blk: {
-            const world_pos: [3]f64 = phys_world.worldPositionF64();
-            break :blk .{ @floor(world_pos[0]), @floor(world_pos[1]), @floor(world_pos[2]) };
-        } else .{ 0, 0, 0 };
+        else if (app_state.phys_world) |*phys_world|
+            voxel.blockAt(phys_world.worldPositionF64())
+        else
+            .{ 0, 0, 0 };
         active.world.block_entities.putSign(sign_pos, final_text) catch |err| {
             std.log.warn("cubyz saveSignFromEditor putSign failed: {s}", .{@errorName(err)});
         };
@@ -2361,6 +1877,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     defer app_state.allocator.free(file_buf);
                     const read_len: u32 = z.userfile.readNext(file_buf);
                     if (read_len > 0) {
+                        var complaint: []const u8 = "#ff8474Invalid .cubyzsave archive##";
                         var vfs: world_sim.VirtualFs = .initMemory(app_state.allocator);
                         if (world_sim.importWorldArchive(app_state.allocator, &vfs, file_buf[0..read_len])) |info| {
                             tearDownActiveWorld(app_state);
@@ -2382,12 +1899,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     null,
                                     .survival,
                                     false,
+                                    null,
                                 );
                                 return;
                             } else |_| {}
-                        } else |_| {}
+                        } else |err| {
+                            if (err == error.UnsupportedArchiveVersion) {
+                                complaint = "#ff8474This world comes from an older game, with larger cubes.##";
+                            }
+                        }
                         vfs.deinit();
-                        app_state.ui_state.pushToast("#ff8474Invalid .cubyzsave archive##", .{
+                        app_state.ui_state.pushToast(complaint, .{
                             .r = 228,
                             .g = 76,
                             .b = 72,
@@ -2527,7 +2049,16 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         .save_dir = null,
                         .spawn_radius_chunks = 1,
                     })) |remote_sess| {
-                        launchSessionWithWorld(frame, app_state, remote_sess, "Remote Server", null, .survival, false);
+                        launchSessionWithWorld(
+                            frame,
+                            app_state,
+                            remote_sess,
+                            "Remote Server",
+                            null,
+                            .survival,
+                            false,
+                            null,
+                        );
                         // Request origin chunk from authoritative server right away.
                         if (net_session.buildChunkRequestFrame(app_state.allocator, .{
                             .world_x = 0,
@@ -2550,45 +2081,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     switch (packet.protocol_id) {
                         .chunk_data => {
                             if (net_protocol.AuthenticatedSession.decodeChunkDataPayload(packet.payload)) |chunk_pkt| {
-                                if (app_state.session) |*active| {
-                                    _ = active.world.insertCompressedChunk(
-                                        chunk_pkt.pos,
-                                        chunk_pkt.compressed_voxels,
-                                        false,
-                                    ) catch |err| {
-                                        std.log.warn("cubyz remote insert chunk: {s}", .{@errorName(err)});
-                                    };
-                                    if (app_state.mesh_storage) |*mesh_storage| {
-                                        _ = mesh_storage.rebuildChunk(&active.world, chunk_pkt.pos) catch |err| {
-                                            std.log.warn("cubyz remote remesh chunk: {s}", .{@errorName(err)});
-                                        };
-                                    }
-                                }
+                                takeChunkFromOthers(app_state, chunk_pkt.pos, chunk_pkt.compressed_voxels);
                             } else |_| {}
                         },
                         .block_update => {
-                            if (net_protocol.AuthenticatedSession.decodeBlockUpdatePayload(packet.payload)) |blk_pkt| {
-                                if (app_state.session) |*active| {
-                                    active.world.setBlock(
-                                        &active.vfs,
-                                        blk_pkt.world_pos[0],
-                                        blk_pkt.world_pos[1],
-                                        blk_pkt.world_pos[2],
-                                        blk_pkt.block,
-                                    ) catch |err| {
-                                        std.log.warn("cubyz remote setBlock: {s}", .{@errorName(err)});
-                                    };
-                                    if (app_state.mesh_storage) |*mesh_storage| {
-                                        mesh_storage.rebuildAroundWorldBlock(
-                                            &active.world,
-                                            blk_pkt.world_pos[0],
-                                            blk_pkt.world_pos[1],
-                                            blk_pkt.world_pos[2],
-                                        ) catch |err| {
-                                            std.log.warn("cubyz remote remesh block: {s}", .{@errorName(err)});
-                                        };
-                                    }
-                                }
+                            if (net_protocol.AuthenticatedSession.decodeBlockUpdatePayload(packet.payload)) |edit| {
+                                _ = applyEdit(app_state, edit);
                             } else |_| {}
                         },
                         .chat_message => {
@@ -2796,22 +2294,58 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return pose;
     }
 
-    /// Replicate a terrain block edit over Channel 1 P2P (host broadcasts to all guests; guest
-    /// sends to authoritative host).
-    fn sendP2pBlockEdit(
-        app_state: *AppState,
-        world_pos: [3]i32,
-        block: voxel.Block,
-    ) void {
-        if (app_state.p2p.role == .none or app_state.p2p.session == null) {
-            return;
+    /// Does an edit, the player's own or another's, shows it, and returns how many blocks it changed.
+    fn applyEdit(app_state: *AppState, edit: world_sim.Edit) u32 {
+        const active: *ServerSession = &(app_state.session orelse return 0);
+        const mesh_storage: *meshing.MeshStorage = &(app_state.mesh_storage orelse return 0);
+        if (edit.kind == .fell) {
+            const is_falling: bool = app_state.falls.begin(&active.world, edit) catch |err| blk: {
+                std.log.warn("cubyz tree falls unseen: {s}", .{@errorName(err)});
+                break :blk false;
+            };
+            if (is_falling) {
+                app_state.voxel_audio.playWildernessSfx(.branch_snap, app_state.ui_state.settings, 0.55);
+            }
         }
-        const bytes: []u8 = net_protocol.encodeP2pBlockEdit(app_state.allocator, world_pos, block) catch return;
-        defer app_state.allocator.free(bytes);
-        if (app_state.p2p.role == .host) {
-            app_state.p2p.broadcastCh1(bytes);
-        } else if (app_state.p2p.authoritative_host_id != 0 and app_state.p2p.welcome_received) {
-            app_state.p2p.sendCh1Peer(app_state.p2p.authoritative_host_id, bytes);
+        return app_state.land.apply(&active.world, &active.vfs, mesh_storage, edit) catch |err| {
+            std.log.warn("cubyz edit failed: {s}", .{@errorName(err)});
+            return 0;
+        };
+    }
+
+    /// Puts a chunk that the server or the host has sent in the place of the one here.
+    fn takeChunkFromOthers(
+        app_state: *AppState,
+        chunk_pos: voxel.ChunkPosition,
+        packed_blocks: []const u8,
+    ) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const mesh_storage: *meshing.MeshStorage = &(app_state.mesh_storage orelse return);
+        app_state.land.takeChunk(&active.world, mesh_storage, chunk_pos, packed_blocks) catch |err| {
+            std.log.warn("cubyz chunk from the network refused: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// Tells the others in the same world of an edit of this player's: a host all of its guests, a guest the host, and
+    /// whoever plays on a dedicated server that one.
+    fn sendEdit(app_state: *AppState, edit: world_sim.Edit) void {
+        if (app_state.p2p.role != .none and app_state.p2p.session != null) {
+            if (net_protocol.encodeP2pBlockEdit(app_state.allocator, edit)) |bytes| {
+                defer app_state.allocator.free(bytes);
+                if (app_state.p2p.role == .host) {
+                    app_state.p2p.broadcastCh1(bytes);
+                } else if (app_state.p2p.authoritative_host_id != 0 and app_state.p2p.welcome_received) {
+                    app_state.p2p.sendCh1Peer(app_state.p2p.authoritative_host_id, bytes);
+                }
+            } else |_| {}
+        }
+        if (app_state.remote.phase == .connected) {
+            if (app_state.remote.session) |*net_session| {
+                if (net_session.buildBlockUpdateFrame(app_state.allocator, edit)) |update_frame| {
+                    defer app_state.allocator.free(update_frame);
+                    z.net.ws.sendBinary(app_state.remote.ws_handle, update_frame);
+                } else |_| {}
+            }
         }
     }
 
@@ -2865,9 +2399,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     &active.assets.items_reg,
                     size,
                     act.pos_f64,
-                    physics.quat_identity,
+                    act.turn_f32,
                     act.vec_f32,
-                    0.04,
+                    _f32(act.arg_u32) / 1000.0,
                     .{ 0, 0 },
                     255,
                 ) catch 0;
@@ -2911,7 +2445,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.bc.active_flag_color = saved_col;
             },
             .remove_flag => {
-                _ = app_state.bc.removeFlagsOnBlock(act.block_a);
+                _ = app_state.bc.removeFlagsIn(.{ .low = act.block_a, .high = act.block_b });
             },
             .stack_cairn => {
                 _ = app_state.bc.placeOrStackCairn(&active.world, act.block_a);
@@ -2969,20 +2503,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.p2p.sendCh1Peer(guest.peer_id, welcome_pkt);
         guest.welcomed = true;
 
-        // Queue up to 12 modified LOD-0 chunks for paced streaming (2 chunks/tick/guest).
-        guest.chunk_queue_head = 0;
-        guest.chunk_queue_count = 0;
-        var it: world_sim.ServerWorld.ChunkMap.Iterator = active.world.loaded_chunks.iterator();
-        while (it.next()) |entry| {
-            if (guest.chunk_queue_count >= guest.chunk_queue.len) {
-                break;
-            }
-            const chunk: *voxel.Chunk = entry.value_ptr.*;
-            if (chunk.pos.voxel_size == 1 and chunk.is_modified) {
-                guest.chunk_queue[guest.chunk_queue_count] = chunk.pos;
-                guest.chunk_queue_count += 1;
-            }
-        }
+        // Every chunk that was changed follows, a few at a time.
+        guest.chunks_to_send.clearRetainingCapacity();
+        active.world.listChangedChunks(app_state.allocator, &guest.chunks_to_send) catch |err| {
+            std.log.warn("cubyz p2p welcome chunks: {s}", .{@errorName(err)});
+        };
     }
 
     /// Drive the 16-player `.star` P2P session each frame (`z.net.Session.poll`), enforcing the
@@ -3085,7 +2610,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 },
                 .peer_left => |pid| {
                     if (app_state.p2p.role == .host) {
-                        app_state.p2p.removeGuest(pid);
+                        app_state.p2p.removeGuest(app_state.allocator, pid);
                         app_state.fx.removeRemoteHiker(pid);
                     } else if (app_state.p2p.role == .guest and pid == app_state.p2p.authoritative_host_id) {
                         // Clean no-host-migration teardown when the host closes their world!
@@ -3200,10 +2725,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         null,
                                         .survival,
                                         false,
+                                        w.spawn_pos,
                                     );
                                     if (app_state.phys_world) |*pw| {
-                                        pw.player.position = pw.worldToLocal(w.spawn_pos);
-                                        _ = pw.maybeRebaseOrigin();
                                         if (w.backcountry_bin.len > 0) {
                                             if (app_state.session) |*act| {
                                                 app_state.bc.decodeBackcountryBin(
@@ -3223,27 +2747,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             } else |_| {}
                         } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.block_edit)) {
                             if (net_protocol.decodeP2pBlockEdit(full)) |edit| {
-                                if (app_state.session) |*active| {
-                                    active.world.setBlock(
-                                        &active.vfs,
-                                        edit.world_pos[0],
-                                        edit.world_pos[1],
-                                        edit.world_pos[2],
-                                        edit.block,
-                                    ) catch |err| {
-                                        std.log.warn("cubyz p2p block edit: {s}", .{@errorName(err)});
-                                    };
-                                    if (app_state.mesh_storage) |*ms| {
-                                        ms.rebuildAroundWorldBlock(
-                                            &active.world,
-                                            edit.world_pos[0],
-                                            edit.world_pos[1],
-                                            edit.world_pos[2],
-                                        ) catch |err| {
-                                            std.log.warn("cubyz p2p remesh: {s}", .{@errorName(err)});
-                                        };
-                                    }
-                                }
+                                _ = applyEdit(app_state, edit);
                                 if (app_state.p2p.role == .host) {
                                     app_state.p2p.broadcastCh1(full);
                                 }
@@ -3252,13 +2756,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             app_state.p2p.role == .guest)
                         {
                             if (net_protocol.decodeP2pChunkSync(full)) |ck| {
-                                if (app_state.session) |*active| {
-                                    _ = active.world.insertCompressedChunk(ck.pos, ck.compressed_voxels, false) catch
-                                        null;
-                                    if (app_state.mesh_storage) |*ms| {
-                                        _ = ms.rebuildChunk(&active.world, ck.pos) catch false;
-                                    }
-                                }
+                                takeChunkFromOthers(app_state, ck.pos, ck.compressed_voxels);
                             } else |_| {}
                         } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.backcountry_action)) {
                             if (net_protocol.P2pBackcountryAction.decode(full)) |act| {
@@ -3354,22 +2852,19 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
                 // Paced Channel 1 chunk streaming: at most 2 chunks/tick/guest!
                 for (&app_state.p2p.guests) |*g| {
-                    if (!g.active or !g.welcomed or g.chunk_queue_head >= g.chunk_queue_count) {
+                    if (!g.active or !g.welcomed) {
                         continue;
                     }
-                    var sent_chunks: usize = 0;
-                    while (sent_chunks < 2 and g.chunk_queue_head < g.chunk_queue_count) : (sent_chunks += 1) {
-                        const cpos: voxel.ChunkPosition = g.chunk_queue[g.chunk_queue_head];
-                        g.chunk_queue_head += 1;
-                        if (active.world.loaded_chunks.get(cpos)) |chunk| {
-                            if (chunk.voxels.serializeCompressed(app_state.allocator)) |comp| {
-                                defer app_state.allocator.free(comp);
-                                if (net_protocol.encodeP2pChunkSync(app_state.allocator, cpos, comp)) |pkt| {
-                                    defer app_state.allocator.free(pkt);
-                                    app_state.p2p.sendCh1Peer(g.peer_id, pkt);
-                                } else |_| {}
-                            } else |_| {}
-                        }
+                    for (0..2) |_| {
+                        const cpos: voxel.ChunkPosition = g.chunks_to_send.pop() orelse break;
+                        const packed_or_null: ?[]u8 =
+                            active.world.packedChunk(app_state.allocator, cpos) catch null;
+                        const packed_blocks: []u8 = packed_or_null orelse continue;
+                        defer app_state.allocator.free(packed_blocks);
+                        if (net_protocol.encodeP2pChunkSync(app_state.allocator, cpos, packed_blocks)) |pkt| {
+                            defer app_state.allocator.free(pkt);
+                            app_state.p2p.sendCh1Peer(g.peer_id, pkt);
+                        } else |_| {}
                     }
                 }
             }
@@ -3426,8 +2921,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     }
 
     /// Look up the `ItemStack` sitting in the player's currently selected hotbar slot (`0..8`).
-    /// Called by `selectedHotbarBlock` (for right-click placement) and `updateFrame` (so the
-    /// first-person held-item renderer displays the right tool or block).
+    /// Called by `stepPlayerAndWorldInteractions` and `updateFrame` (so the first-person held-item
+    /// renderer displays the right tool or block).
     fn selectedHotbarStack(app_state: *const AppState, active: *ServerSession) items.ItemStack {
         if (active.world.players.items.len == 0) {
             return items.ItemStack.empty;
@@ -3442,23 +2937,261 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return items.ItemStack.empty;
     }
 
-    /// Resolve which world `voxel.Block` should be placed when right-clicking with the active hotbar
-    /// slot (falling back to cobblestone if the player is holding a pickaxe or empty hand).
-    /// Called by `stepPlayerAndWorldInteractions`.
-    fn selectedHotbarBlock(app_state: *const AppState, active: *ServerSession) ?voxel.Block {
-        const stack: items.ItemStack = selectedHotbarStack(app_state, active);
-        if (!stack.isEmpty()) {
-            switch (stack.payload) {
-                .base_item => |item_id| {
-                    const spec: items.BaseItemSpec = active.assets.items_reg.specOf(item_id);
-                    if (spec.placed_block_type) |block_type| {
-                        return .{ .typ = block_type, .data = 0 };
-                    }
-                },
-                else => {},
+    /// The block that the player stands on, or would stand on.
+    fn blockUnderFeet(phys_world: *const physics.VoxelPhysicsWorld) [3]i32 {
+        const middle: [3]f64 = phys_world.worldPositionF64();
+        const half_height: f64 = physics.player_stand_half_height + physics.player_radius;
+        return voxel.blockAt(.{ middle[0], middle[1], middle[2] - half_height - 0.08 });
+    }
+
+    /// Unties the trail flags of a trunk that was cut into: they go back into the pack.
+    fn takeFlagsOff(
+        app_state: *AppState,
+        player_inventory: ?*items.Inventory,
+        cut: voxel.BlockBox,
+    ) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const flag_count: u16 = app_state.bc.removeFlagsIn(cut);
+        if (flag_count == 0) {
+            return;
+        }
+        if (player_inventory) |inventory| {
+            _ = inventory.insertStack(
+                &active.assets.items_reg,
+                .fromBaseItem(active.assets.items_reg.built_ins.trail_flag, flag_count),
+            );
+        }
+        sendP2pBackcountryAction(app_state, .{
+            .kind = .remove_flag,
+            .block_a = cut.low,
+            .block_b = cut.high,
+        });
+    }
+
+    /// How damp wood is that lay on the ground or was carried for a while, from 0 to 1.
+    const dry_moisture: f32 = 0.04;
+
+    /// Lets a piece of firewood go at `place`, turned by `rot`, here and in the worlds of whoever plays along. Returns
+    /// whether there was room for one more.
+    fn dropWood(
+        app_state: *AppState,
+        size: backcountry.FirewoodSize,
+        place: [3]f64,
+        rot: Quat,
+        velocity: [3]f32,
+        moisture: f32,
+    ) bool {
+        const active: *ServerSession = &(app_state.session orelse return false);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return false);
+        const wood_id: u32 = app_state.bc.spawnFirewood(
+            phys_world,
+            &active.assets.items_reg,
+            size,
+            place,
+            rot,
+            velocity,
+            moisture,
+            .{ 0, 0 },
+            255,
+        ) catch 0;
+        if (wood_id == 0) {
+            return false;
+        }
+        sendP2pBackcountryAction(app_state, .{
+            .kind = .drop_wood,
+            .arg_u8 = @backingInt(size),
+            .arg_u32 = roundi(u32, moisture * 1000.0),
+            .pos_f64 = place,
+            .vec_f32 = velocity,
+            .turn_f32 = rot,
+        });
+        return true;
+    }
+
+    /// Lets the tree fall whose trunk just lost the block `hit`, if nothing holds it any more, away from the player:
+    /// here and in the worlds of whoever plays along.
+    fn fellLooseTree(
+        app_state: *AppState,
+        player_inventory: ?*items.Inventory,
+        hit: [3]i32,
+        wood: u16,
+    ) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        const cut: [3]i32 = active.world.looseTreeAt(hit) orelse return;
+        const yaw_rad: f32 = felling.wayDown(&active.world, cut, phys_world.worldPositionF64());
+        const fell: world_sim.Edit = .fell(cut, wood, yaw_rad);
+        if (applyEdit(app_state, fell) == 0) {
+            return;
+        }
+        app_state.falls.claim(cut);
+        sendEdit(app_state, fell);
+        const top: i32 = active.world.reachOf(fell).high[2];
+        takeFlagsOff(app_state, player_inventory, .{
+            .low = .{ cut[0] - 1, cut[1] - 1, cut[2] },
+            .high = .{ cut[0] + 1, cut[1] + 1, top },
+        });
+    }
+
+    /// Moves the trees on that fall. One that this player felled opens the growth it came down on, bit by bit, and
+    /// then breaks up into firewood; the others do the same in the games of those who felled them.
+    fn stepFalls(app_state: *AppState, delta_seconds: f32) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const settings: game_ui.ClientSettings = app_state.ui_state.settings;
+        for (app_state.falls.list.items) |*fall| {
+            if (fall.step(delta_seconds)) {
+                app_state.voxel_audio.playSfx(app_state.voxel_audio.break_sfx, settings, 0.5);
+                app_state.voxel_audio.playWildernessSfx(.leaf_slash, settings, 0.55);
+                for (0..5) |which| {
+                    const place: [3]f64 = fall.placeAlong((_f32(which) + 0.8) * fall.height_m / 5.0);
+                    app_state.fx.spawnBlockBreakBurst(
+                        &active.assets.blocks,
+                        .around(voxel.blockAt(.{ place[0], place[1], place[2] + 0.5 }), 3),
+                        fall.leaves,
+                        24,
+                    ) catch |err| {
+                        std.log.warn("cubyz burst of leaves failed: {s}", .{@errorName(err)});
+                    };
+                }
+            }
+            if (!fall.is_ours or !fall.isDown() or fall.has_left_wood) {
+                continue;
+            }
+            if (fall.nextToOpen()) |place| {
+                const way: world_sim.Edit = .{
+                    .kind = .clear,
+                    .box = .around(place, world_sim.swath_reach),
+                    .block = .fromType(fall.leaves),
+                };
+                if (applyEdit(app_state, way) > 0) {
+                    sendEdit(app_state, way);
+                }
+                continue;
+            }
+            fall.has_left_wood = true;
+            var pieces: [felling.most_pieces]felling.Piece = undefined;
+            for (fall.breakUp(&pieces)) |piece| {
+                // Fresh wood is damp, the thicker the more: it takes a good fire, or some patience.
+                const moisture: f32 = switch (piece.size) {
+                    .twig => 0.12,
+                    .branch => 0.20,
+                    .log => 0.30,
+                };
+                _ = dropWood(app_state, piece.size, piece.place, piece.rot, .{ 0.0, 0.0, 0.0 }, moisture);
             }
         }
-        return .{ .typ = active.assets.blocks.built_ins.cobblestone, .data = 0 };
+        app_state.falls.forgetGone();
+    }
+
+    /// From one stroke, or one block set down, to the next while the button is held, in seconds; and from one swing of
+    /// the machete to the next.
+    const stroke_pace_s: f32 = 0.20;
+    const swing_pace_s: f32 = 0.36;
+
+    /// Strikes the block at `hit` with what is in hand, here and in the worlds of whoever plays along. The machete
+    /// clears all that grows around there; anything else, and the machete on wood or stone, takes that one block. What
+    /// comes loose flies toward the player.
+    fn strikeBlock(
+        app_state: *AppState,
+        player_inventory: ?*items.Inventory,
+        held_item_id: ?items.ItemId,
+        hit: [3]i32,
+    ) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        const blocks: *const voxel.BlockRegistry = &active.assets.blocks;
+        const items_reg: *const items.ItemRegistry = &active.assets.items_reg;
+        const is_machete: bool = held_item_id == items_reg.built_ins.machete;
+        const swath: ?world_sim.Edit = if (is_machete) active.world.swathAt(hit) else null;
+        const stroke: world_sim.Edit = swath orelse active.world.strokeAt(hit) orelse return;
+        const taken: u32 = applyEdit(app_state, stroke);
+        if (taken == 0) {
+            return;
+        }
+        sendEdit(app_state, stroke);
+        if (stroke.kind == .take) {
+            takeFlagsOff(app_state, player_inventory, stroke.box);
+            fellLooseTree(app_state, player_inventory, hit, stroke.block.typ);
+        }
+        app_state.fx.triggerSwing();
+        app_state.fx.spawnBlockBreakBurst(
+            blocks,
+            stroke.box,
+            stroke.block.typ,
+            if (swath != null) 30 else 7,
+        ) catch |err| {
+            std.log.warn("cubyz break burst failed: {s}", .{@errorName(err)});
+        };
+        // No two strokes sound quite the same.
+        const pitch: f32 = 0.90 + 0.05 * _f32(app_state.frame_counter % 4);
+        const settings: game_ui.ClientSettings = app_state.ui_state.settings;
+        if (blocks.built_ins.isGrowth(stroke.block.typ)) {
+            app_state.voxel_audio.playWildernessSfx(.leaf_slash, settings, if (swath != null) pitch else pitch + 0.35);
+        } else {
+            app_state.voxel_audio.playSfx(app_state.voxel_audio.break_sfx, settings, pitch);
+        }
+
+        const from: [3]f64 = stroke.box.middle();
+        const eye: [3]f64 = phys_world.eyePositionWorldF64();
+        const to_eye: Vec3 = .{
+            @floatCast(eye[0] - from[0]),
+            @floatCast(eye[1] - from[1]),
+            @floatCast(eye[2] - from[2]),
+        };
+        const out: Vec3 = to_eye * splat3(2.2 / @max(length(to_eye), 0.1));
+        const velocity: [3]f32 = .{ out[0], out[1], out[2] + 1.6 };
+        if (swath != null and blocks.built_ins.isLeaves(stroke.block.typ)) {
+            // A good swath through leaves yields a dry twig for the fire, a poor one nothing.
+            const fewest_for_a_twig: u32 = 24;
+            if (taken >= fewest_for_a_twig) {
+                _ = dropWood(app_state, .twig, from, physics.quat_identity, velocity, dry_moisture);
+            }
+            return;
+        }
+        const yield_id: items.ItemId = entities_fx.findItemIdForBlock(blocks, items_reg, stroke.block.typ);
+        if (swath == null) {
+            app_state.dug_last = yield_id;
+        }
+        _ = phys_world.spawnTumblingDrop(
+            from,
+            velocity,
+            stroke.block.typ,
+            yield_id,
+            1,
+        ) catch |err| {
+            std.log.warn("cubyz spawn physics drop failed: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// Sets a block down at `place`: the one in hand, or with a tool in hand one of the kind that was dug last. In
+    /// creative mode it is not used up. Returns whether there was a block to set down.
+    fn setBlockDown(
+        app_state: *AppState,
+        player_inventory: ?*items.Inventory,
+        is_creative: bool,
+        place: [3]i32,
+    ) bool {
+        const active: *ServerSession = &(app_state.session orelse return false);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return false);
+        const items_reg: *const items.ItemRegistry = &active.assets.items_reg;
+        const held: usize = @min(app_state.ui_state.selected_hotbar_slot, 8);
+        const inventory: *items.Inventory = player_inventory orelse return false;
+        const slot: usize = inventory.slotToBuildFrom(items_reg, held, app_state.dug_last) orelse return false;
+        const block_type: u16 = items_reg.blockOf(inventory.slots[slot]).?;
+        const put: world_sim.Edit = .setDown(place, .fromType(block_type));
+        if (phys_world.boxOverlapsPlayer(put.box) or applyEdit(app_state, put) == 0) {
+            return true;
+        }
+        sendEdit(app_state, put);
+        if (!is_creative) {
+            inventory.takeOne(slot);
+        }
+        app_state.fx.triggerSwing();
+        app_state.fx.spawnBlockBreakBurst(&active.assets.blocks, put.box, block_type, 4) catch |err| {
+            std.log.warn("cubyz place burst failed: {s}", .{@errorName(err)});
+        };
+        app_state.voxel_audio.playSfx(app_state.voxel_audio.place_sfx, app_state.ui_state.settings, 1.04);
+        return true;
     }
 
     /// Launch a dynamic wooden crate or stone boulder forward from the camera eye into the live
@@ -3552,7 +3285,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// Whether a finger is what the player points with, and where the thumbs' controls lie on the screen now. Called
     /// once a frame by `updateFrame`, before anything reads or draws them.
     fn placeTouchControls(frame: *const z.Frame, app_state: *AppState) void {
+        const was_in_use: bool = app_state.touch.is_in_use;
         app_state.touch.is_in_use = z.pointerKind(frame.input) != .mouse;
+        if (app_state.touch.is_in_use and !was_in_use) {
+            // Until the woods run well on phones: the numbers that tell what holds a phone back.
+            app_state.ui_state.show_f3_debug = true;
+        }
         if (app_state.touch.is_in_use) {
             app_state.ui_state.chat.greetThumbs();
         }
@@ -3598,8 +3336,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// physics sandbox hotkeys (`G`/`B`/`X`),
     /// fixed 60 Hz `VoxelPhysicsWorld` stepping + telemetry timing, footstep/landing/pickup audio,
     /// `WorldFxState.step`, block & dynamic-entity raycasting, left/right-click mining, kicking,
-    /// placing (and forwarding edits over WebSocket when connected), background chunk worker
-    /// streaming (`pumpChunkWorkers`), and incremental GPU mesh synchronization.
+    /// placing (and telling the others in the same world of it), the streaming of the land around
+    /// the player (`streamLand`), and incremental GPU mesh synchronization.
     fn stepPlayerAndWorldInteractions(
         frame: *z.Frame,
         app_state: *AppState,
@@ -3661,6 +3399,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             (pointer_locked and z.isMouseButtonDown(frame.input, .left));
         const uses_item: bool = thumbs.pressed.contains(.use) or
             (pointer_locked and z.isMouseButtonPressed(frame.input, .right));
+        const keeps_using: bool = thumbs.held.contains(.use) or
+            (pointer_locked and z.isMouseButtonDown(frame.input, .right));
 
         if (playing) {
             if (z.isKeyPressed(frame.input, .g)) {
@@ -3705,10 +3445,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             };
         }
 
-        const jumped_now: bool = input.jump_pressed and
-            phys_world.player.ground_state == .on_ground and
-            !phys_world.flying and
-            !phys_world.in_water;
+        const jumped_now: bool = input.jump_pressed and phys_world.canJump();
         if (jumped_now) {
             app_state.voxel_audio.playSfx(app_state.voxel_audio.jump_sfx, app_state.ui_state.settings, 1.0);
         }
@@ -3716,6 +3453,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         // Fixed 60 Hz `zimrphysics` simulation ticks with live monotonic step-time measurement.
         const pre_step_vel_z: f32 = phys_world.player.linear_velocity[2];
         app_state.phys_accum_sec = @min(app_state.phys_accum_sec + delta_seconds, 0.12);
+        // Whoever arrives from far away waits until there is ground to stand on.
+        if (!phys_world.flying and !app_state.land.columns.isThereDownTo(blockUnderFeet(phys_world))) {
+            app_state.phys_accum_sec = 0.0;
+        }
         const phys_step_sec: f32 = 1.0 / 60.0;
         var substep_count: u32 = 0;
         const step_start_ms: f64 = z.monotonicMilliseconds();
@@ -3753,10 +3494,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             if (phys_world.in_water) {
                 break :blk .step_water;
             }
-            const fx: i32 = @floor(world_pos[0]);
-            const fy: i32 = @floor(world_pos[1]);
-            const fz: i32 = @floor(world_pos[2] - 0.96);
-            const under: voxel.Block = active.world.getLoadedBlock(fx, fy, fz) orelse voxel.Block.air;
+            const foot: [3]i32 = blockUnderFeet(phys_world);
+            const under: voxel.Block = active.world.getLoadedBlock(foot[0], foot[1], foot[2]) orelse .air;
             const bb: voxel.BuiltInBlocks = active.assets.blocks.built_ins;
             if (under.typ == bb.snow) {
                 break :blk .step_snow;
@@ -3858,16 +3597,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             // `E` picks up targeted firewood, cooking food, river stone, trail flag, or wild berries.
             if (z.isKeyPressed(frame.input, .e) or thumbs.pressed.contains(.take)) {
                 if (player_inventory) |inv| {
-                    var mod_block: ?[3]i32 = null;
+                    var stripped_bush: ?world_sim.Edit = null;
                     const outcome: backcountry.InteractOutcome = app_state.bc.interactWithTarget(
                         &active.world,
-                        &active.vfs,
                         phys_world,
                         &active.assets.items_reg,
                         inv,
                         app_state.target_block,
                         app_state.target_entity,
-                        &mod_block,
+                        &stripped_bush,
                     );
                     switch (outcome) {
                         .none => {},
@@ -3878,11 +3616,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 app_state.ui_state.settings,
                                 1.12,
                             );
-                            if (mod_block) |mb| {
-                                mesh_storage.rebuildAroundWorldBlock(&active.world, mb[0], mb[1], mb[2]) catch |err| {
-                                    std.log.warn("cubyz forage remesh failed: {s}", .{@errorName(err)});
-                                };
-                                sendP2pBlockEdit(app_state, mb, voxel.Block.air);
+                            if (stripped_bush) |edit| {
+                                _ = applyEdit(app_state, edit);
+                                sendEdit(app_state, edit);
                             }
                             var pbuf: [96]u8 = undefined;
                             const msg: []const u8 = bufPrint(&pbuf, "Picked up #78e09a{d}x {s}##", .{
@@ -3977,9 +3713,30 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.bc.bow_drill_progress = 0.0;
             }
 
-            if (hits) {
-                app_state.fx.triggerSwing();
-                const striking_match_on_wood: bool = held_item_id == bi.matches and
+            // Held down, the buttons go on striking blocks and setting blocks down, with a tool, a block or nothing in
+            // the hand. All else asks for a press each time.
+            const is_blade: bool = held_item_id == bi.machete;
+            const goes_on: bool = held_stack.isEmpty() or
+                active.assets.items_reg.isTool(held_stack) or
+                active.assets.items_reg.blockOf(held_stack) != null;
+            const strikes: bool = app_state.striking.step(
+                hits,
+                keeps_hitting and goes_on,
+                if (is_blade) swing_pace_s else stroke_pace_s,
+                delta_seconds,
+            );
+            const builds: bool = app_state.building.step(
+                uses_item,
+                keeps_using and goes_on,
+                stroke_pace_s,
+                delta_seconds,
+            );
+            if (strikes) {
+                if (hits) {
+                    app_state.fx.triggerSwing();
+                }
+                const striking_match_on_wood: bool = hits and
+                    held_item_id == bi.matches and
                     app_state.target_entity != null and
                     app_state.target_entity.?.kind.isFirewood() and
                     app_state.target_entity.?.distance <= physics.hands_reach;
@@ -4031,92 +3788,35 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         }
                     }
                 } else {
-                    // A blow pushes only what the line of sight itself meets, not what a thumb could take beside it.
+                    // A blow pushes only what the line of sight itself meets: neither what a thumb could take beside it
+                    // nor what comes loose from the digging.
                     const hit_entity_closer: bool = if (app_state.target_entity) |entity_hit|
                         !entity_hit.is_beside_ray and
+                            entity_hit.kind != .item_drop and
                             (if (app_state.target_block) |target| entity_hit.distance <= target.distance else true)
                     else
                         false;
                     if (hit_entity_closer) {
-                        const push_imp: f32 = if (app_state.target_entity.?.kind.isFirewood()) 18.0 else 180.0;
-                        phys_world.pushTargetedEntity(app_state.target_entity.?, push_imp);
-                        app_state.voxel_audio.playWildernessSfx(
-                            if (app_state.target_entity.?.kind.isFirewood()) .branch_clatter else .cairn_clink,
-                            app_state.ui_state.settings,
-                            0.94,
-                        );
-                    } else if (app_state.target_block) |target| {
-                        const hit_x: i32 = target.hit_block[0];
-                        const hit_y: i32 = target.hit_block[1];
-                        const hit_z: i32 = target.hit_block[2];
-                        const hit_block: voxel.Block = active.world.getLoadedBlock(hit_x, hit_y, hit_z) orelse
-                            voxel.Block.air;
-                        const is_bedrock: bool = hit_block.typ == active.assets.blocks.built_ins.bedrock;
-                        if (!hit_block.isAir() and !is_bedrock) {
-                            // Breaking a tree trunk automatically returns any tied trail flags.
-                            const popped_flags: u16 = app_state.bc.removeFlagsOnBlock(.{ hit_x, hit_y, hit_z });
-                            if (popped_flags > 0) {
-                                if (player_inventory) |inv| {
-                                    _ = inv.insertStack(
-                                        &active.assets.items_reg,
-                                        .fromBaseItem(bi.trail_flag, popped_flags),
-                                    );
-                                }
-                                sendP2pBackcountryAction(app_state, .{
-                                    .kind = .remove_flag,
-                                    .block_a = .{ hit_x, hit_y, hit_z },
-                                });
-                            }
-                            active.world.setBlock(&active.vfs, hit_x, hit_y, hit_z, voxel.Block.air) catch |err| {
-                                std.log.warn("cubyz break block failed: {s}", .{@errorName(err)});
-                            };
-                            mesh_storage.rebuildAroundWorldBlock(&active.world, hit_x, hit_y, hit_z) catch |err| {
-                                std.log.warn("cubyz remesh after break failed: {s}", .{@errorName(err)});
-                            };
-                            app_state.fx.spawnBlockBreakBurst(
-                                &active.assets.blocks,
-                                hit_x,
-                                hit_y,
-                                hit_z,
-                                hit_block.typ,
-                                14,
-                            ) catch |err| {
-                                std.log.warn("cubyz break burst failed: {s}", .{@errorName(err)});
-                            };
-                            const drop_item_id: items.ItemId = entities_fx.findItemIdForBlock(
-                                &active.assets.blocks,
-                                &active.assets.items_reg,
-                                hit_block.typ,
-                            );
-                            _ = phys_world.spawnTumblingDrop(
-                                .{ _f64(hit_x) + 0.5, _f64(hit_y) + 0.5, _f64(hit_z) + 0.5 },
-                                .{ 0.6, -0.4, 3.6 },
-                                hit_block.typ,
-                                drop_item_id,
-                                1,
-                            ) catch |err| {
-                                std.log.warn("cubyz spawn physics drop failed: {s}", .{@errorName(err)});
-                            };
-                            app_state.voxel_audio.playSfx(
-                                app_state.voxel_audio.break_sfx,
+                        if (hits) {
+                            const push_imp: f32 = if (app_state.target_entity.?.kind.isFirewood()) 18.0 else 180.0;
+                            phys_world.pushTargetedEntity(app_state.target_entity.?, push_imp);
+                            app_state.voxel_audio.playWildernessSfx(
+                                if (app_state.target_entity.?.kind.isFirewood()) .branch_clatter else .cairn_clink,
                                 app_state.ui_state.settings,
-                                0.95,
+                                0.94,
                             );
-                            sendP2pBlockEdit(app_state, .{ hit_x, hit_y, hit_z }, voxel.Block.air);
-                            if (app_state.remote.phase == .connected) {
-                                if (app_state.remote.session) |*net_session| {
-                                    if (net_session.buildBlockUpdateFrame(
-                                        app_state.allocator,
-                                        .{ hit_x, hit_y, hit_z },
-                                        voxel.Block.air,
-                                    )) |update_frame| {
-                                        defer app_state.allocator.free(update_frame);
-                                        z.net.ws.sendBinary(app_state.remote.ws_handle, update_frame);
-                                    } else |_| {}
-                                }
-                            }
+                        }
+                    } else if (app_state.target_block) |target| {
+                        // Held down, a blade goes on through what grows and leaves the wood and the ground alone.
+                        const is_met: bool = hits or !is_blade or active.world.swathAt(target.hit_block) != null;
+                        if (is_met) {
+                            strikeBlock(app_state, player_inventory, held_item_id, target.hit_block);
                         }
                     }
+                }
+            } else if (builds and !uses_item) {
+                if (app_state.target_block) |target| {
+                    _ = setBlockDown(app_state, player_inventory, is_creative, target.place_block);
                 }
             } else if (uses_item) {
                 var consumed_item: bool = false;
@@ -4178,30 +3878,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             app_state.target_block,
                             app_state.target_entity,
                         );
-                        const wood_id: u32 = app_state.bc.spawnFirewood(
-                            phys_world,
-                            &active.assets.items_reg,
-                            size,
-                            drop_pose.world_pos,
-                            drop_pose.rot,
-                            drop_pose.vel,
-                            0.04,
-                            .{ 0, 0 },
-                            255,
-                        ) catch 0;
-                        if (wood_id != 0) {
+                        const is_down: bool =
+                            dropWood(app_state, size, drop_pose.world_pos, drop_pose.rot, drop_pose.vel, dry_moisture);
+                        if (is_down) {
                             consumed_item = true;
                             app_state.voxel_audio.playWildernessSfx(
                                 .branch_clatter,
                                 app_state.ui_state.settings,
                                 if (size == .twig) 1.18 else if (size == .branch) 1.0 else 0.82,
                             );
-                            sendP2pBackcountryAction(app_state, .{
-                                .kind = .drop_wood,
-                                .arg_u8 = @backingInt(size),
-                                .pos_f64 = drop_pose.world_pos,
-                                .vec_f32 = drop_pose.vel,
-                            });
                         }
                     } else if (id == bi.raw_rabbit or id == bi.raw_trout) {
                         handled_bc_rmb = true;
@@ -4415,53 +4100,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
                 if (!handled_bc_rmb) {
                     if (app_state.target_block) |target| {
-                        app_state.fx.triggerSwing();
-                        const place_x: i32 = target.place_block[0];
-                        const place_y: i32 = target.place_block[1];
-                        const place_z: i32 = target.place_block[2];
-                        const overlaps_player: bool = phys_world.blockOverlapsPlayer(place_x, place_y, place_z);
-                        if (!overlaps_player) {
-                            if (selectedHotbarBlock(app_state, active)) |place_block| {
-                                active.world.setBlock(&active.vfs, place_x, place_y, place_z, place_block) catch |err| {
-                                    std.log.warn("cubyz place block failed: {s}", .{@errorName(err)});
-                                };
-                                mesh_storage.rebuildAroundWorldBlock(
-                                    &active.world,
-                                    place_x,
-                                    place_y,
-                                    place_z,
-                                ) catch |err| {
-                                    std.log.warn("cubyz remesh after place failed: {s}", .{@errorName(err)});
-                                };
-                                app_state.fx.spawnBlockBreakBurst(
-                                    &active.assets.blocks,
-                                    place_x,
-                                    place_y,
-                                    place_z,
-                                    place_block.typ,
-                                    6,
-                                ) catch |err| {
-                                    std.log.warn("cubyz place burst failed: {s}", .{@errorName(err)});
-                                };
-                                app_state.voxel_audio.playSfx(
-                                    app_state.voxel_audio.place_sfx,
-                                    app_state.ui_state.settings,
-                                    1.04,
-                                );
-                                sendP2pBlockEdit(app_state, .{ place_x, place_y, place_z }, place_block);
-                                if (app_state.remote.phase == .connected) {
-                                    if (app_state.remote.session) |*net_session| {
-                                        if (net_session.buildBlockUpdateFrame(
-                                            app_state.allocator,
-                                            .{ place_x, place_y, place_z },
-                                            place_block,
-                                        )) |update_frame| {
-                                            defer app_state.allocator.free(update_frame);
-                                            z.net.ws.sendBinary(app_state.remote.ws_handle, update_frame);
-                                        } else |_| {}
-                                    }
-                                }
-                            }
+                        if (!setBlockDown(app_state, player_inventory, is_creative, target.place_block)) {
+                            app_state.ui_state.pushToast(
+                                "#b8cbe0No blocks in the pack to set down.##",
+                                .{ .r = 164, .g = 186, .b = 208, .a = 255 },
+                            );
                         }
                     }
                 }
@@ -4483,15 +4126,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             app_state.ui_state.screen = .dead;
         }
 
-        // Stream surrounding 5-LOD chunks off the main thread via `zimr.jobs` Web Workers / threads.
-        pumpChunkWorkers(
-            app_state,
-            active,
-            mesh_storage,
-            phys_world,
-            app_state.ui_state.settings.render_distance,
-            delta_seconds,
-        );
+        stepFalls(app_state, delta_seconds);
+        streamLand(app_state, active, mesh_storage, phys_world) catch |err| {
+            std.log.warn("cubyz streaming failed: {s}", .{@errorName(err)});
+        };
         app_state.world_renderer.syncMeshes(frame.gpu.queue, mesh_storage) catch |err| {
             std.log.warn("cubyz mesh sync failed: {s}", .{@errorName(err)});
         };
@@ -4554,6 +4192,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .worker_result_buf = worker_buf,
             .ws_recv_buf = ws_buf,
             .p2p = P2pCoopLink.initSolo(allocator),
+            .land = land.Land.init(allocator),
+            .falls = felling.Falls.init(allocator),
         };
         if (comptime z.host.kind == .web) {
             app_state.opfs_list_handle = z.web.storage.listFiles("worlds/");
@@ -4572,6 +4212,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// the parallax title-screen sky shader, renders the HUD/menus via `game_ui.renderUiFrame`,
     /// syncs slash-command side effects (`/time`, `/tp`), and dispatches the returned `UiAction`.
     fn updateFrame(frame: *z.Frame, app_state: *AppState) void {
+        const began_ms: f64 = z.monotonicMilliseconds();
+        defer {
+            const took_ms: f32 = @floatCast(z.monotonicMilliseconds() - began_ms);
+            app_state.smoothed_cpu_ms = app_state.smoothed_cpu_ms * 0.90 + took_ms * 0.10;
+        }
         app_state.frame_counter += 1;
         app_state.e_interact_consumed = false;
         const delta_seconds: f32 = clamp(frame.time.delta_time, 0.0001, 0.25);
@@ -4656,20 +4301,35 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             const active: *ServerSession = &app_state.session.?;
             const phys_world: *const physics.VoxelPhysicsWorld = &app_state.phys_world.?;
             const held_stack: items.ItemStack = selectedHotbarStack(app_state, active);
+            const atmosphere: renderer.AtmospherePalette = renderer.evaluateAtmosphere(app_state.ui_state.day_phase);
+            const toward_sun: [3]f32 = .{ atmosphere.sun_dir[0], atmosphere.sun_dir[1], atmosphere.sun_dir[2] };
+            app_state.eye.step(&active.world, phys_world.eyePositionWorldF64(), toward_sun, delta_seconds);
+            const stroke: ?world_sim.Edit = if (app_state.target_block) |target|
+                active.world.strokeAt(target.hit_block)
+            else
+                null;
+            const wished_scale: f32 = app_state.ui_state.settings.resolution_scale;
+            const screen_pixels: f32 = _f32(frame.gpu.depth_width) * _f32(frame.gpu.depth_height);
+            const resolution_scale: f32 = if (app_state.touch.is_in_use)
+                touch_controls.resolutionScaleFor(wished_scale, screen_pixels)
+            else
+                wished_scale;
             app_state.world_renderer.renderWorld(
                 frame,
                 &active.world,
                 phys_world,
                 &app_state.fx,
                 &app_state.bc,
+                &app_state.falls,
                 held_stack,
-                app_state.target_block,
+                if (stroke) |edit| edit.box else null,
                 app_state.ui_state.day_phase,
                 app_state.ui_state.settings.fov_degrees,
-                viewDistanceM(app_state.ui_state.settings.render_distance),
-                app_state.ui_state.settings.resolution_scale,
+                streaming.viewDistanceM(app_state.ui_state.settings.render_distance),
+                resolution_scale,
                 app_state.ui_state.settings.bloom_enabled,
                 app_state.ui_state.settings.shadows_enabled,
+                &app_state.eye,
             );
         } else {
             const screen_width: f32 = @max(frame.window.widthf(), 1.0);
@@ -4699,6 +4359,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .caps = app_state.caps,
             .fps = app_state.smoothed_fps,
             .frame_ms = app_state.smoothed_frame_ms,
+            .cpu_ms = app_state.smoothed_cpu_ms,
             .scene_width = app_state.world_renderer.hdr_width,
             .scene_height = app_state.world_renderer.hdr_height,
             .regions_saved_total = app_state.regions_saved_total,
@@ -4924,6 +4585,15 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(chat_log);
     refAllDecls(texture_levels);
     refAllDecls(fire_occupancy);
+    refAllDecls(flora);
+    refAllDecls(streaming);
+    refAllDecls(column_kernel);
+    refAllDecls(land);
+    refAllDecls(land_draws);
+    refAllDecls(shadow_map);
+    refAllDecls(trailhead);
+    refAllDecls(eye_adaptation);
+    refAllDecls(felling);
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
 }
@@ -5095,151 +4765,8 @@ test "parseServerArgs parses all supported flags" {
     try expect(!bench_cfg.smoke_mode);
 }
 
-test "updateCoarseLodVisibility swaps coarse parent and finer children atomically with zero overlap" {
-    const gpa: Allocator = testing_allocator;
-    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
-    defer blocks.deinit();
-    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
-    defer items_reg.deinit();
-
-    var world: world_sim.ServerWorld = .init(gpa, 1234, &blocks, &items_reg);
-    defer world.deinit();
-
-    var mesh_storage: meshing.MeshStorage = try .init(gpa);
-    defer mesh_storage.deinit();
-
-    const parent_pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 2 };
-    const parent_bounds: meshing.MeshBounds = .{
-        .min_local = .{ 0.0, 0.0, 0.0 },
-        .max_local = .{ 64.0, 64.0, 20.0 },
-        .has_geometry = true,
-    };
-    const child_bounds: meshing.MeshBounds = .{
-        .min_local = .{ 0.0, 0.0, 0.0 },
-        .max_local = .{ 32.0, 32.0, 20.0 },
-        .has_geometry = true,
-    };
-
-    _ = try mesh_storage.installPrebuiltMesh(parent_pos, parent_bounds, &.{}, &.{});
-
-    // Install 3 of the 4 z=0 children: coarse parent must stay visible and all 3 children hidden.
-    const child_positions = [4]voxel.ChunkPosition{
-        .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 },
-        .{ .world_x = 32, .world_y = 0, .world_z = 0, .voxel_size = 1 },
-        .{ .world_x = 0, .world_y = 32, .world_z = 0, .voxel_size = 1 },
-        .{ .world_x = 32, .world_y = 32, .world_z = 0, .voxel_size = 1 },
-    };
-    var idx: usize = 0;
-    while (idx < 3) : (idx += 1) {
-        const cpos: voxel.ChunkPosition = child_positions[idx];
-        const chunk_ptr: *voxel.Chunk = try gpa.create(voxel.Chunk);
-        chunk_ptr.* = try voxel.Chunk.init(gpa, cpos);
-        try world.loaded_chunks.put(gpa, cpos, chunk_ptr);
-        _ = try mesh_storage.installPrebuiltMesh(cpos, child_bounds, &.{}, &.{});
-    }
-
-    updateCoarseLodVisibility(&world, &mesh_storage);
-    try expect(!mesh_storage.entries.get(parent_pos).?.hidden_by_finer_lod);
-    idx = 0;
-    while (idx < 3) : (idx += 1) {
-        try expect(mesh_storage.entries.get(child_positions[idx]).?.hidden_by_finer_lod);
-    }
-
-    // Install the 4th child: coarse parent hides and all 4 children become visible in one swap.
-    const last_pos: voxel.ChunkPosition = child_positions[3];
-    const last_chunk: *voxel.Chunk = try gpa.create(voxel.Chunk);
-    last_chunk.* = try voxel.Chunk.init(gpa, last_pos);
-    try world.loaded_chunks.put(gpa, last_pos, last_chunk);
-    _ = try mesh_storage.installPrebuiltMesh(last_pos, child_bounds, &.{}, &.{});
-
-    updateCoarseLodVisibility(&world, &mesh_storage);
-    try expect(mesh_storage.entries.get(parent_pos).?.hidden_by_finer_lod);
-    for (child_positions) |cpos| {
-        try expect(!mesh_storage.entries.get(cpos).?.hidden_by_finer_lod);
-    }
-}
-
-test "once every chunk has landed, the ground under the player is drawn in full detail and only once" {
-    const gpa: Allocator = testing_allocator;
-    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
-    defer blocks.deinit();
-    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
-    defer items_reg.deinit();
-
-    var world: world_sim.ServerWorld = .init(gpa, 1234, &blocks, &items_reg);
-    defer world.deinit();
-
-    var mesh_storage: meshing.MeshStorage = try .init(gpa);
-    defer mesh_storage.deinit();
-
-    // Land every chunk the streamer asks for, one at a time, over flat ground: only a chunk the ground
-    // passes through has geometry.
-    const ground_z: i32 = 20;
-    const player_block: [3]i32 = .{ 5, 5, ground_z };
-    const rings: [5]LodRingSpec = buildLodRingSpecs(8.0);
-    while (findNextMissingChunk(&world, &rings, player_block, &.{})) |chunk_pos| {
-        const chunk_ptr: *voxel.Chunk = try gpa.create(voxel.Chunk);
-        chunk_ptr.* = try voxel.Chunk.init(gpa, chunk_pos);
-        try world.loaded_chunks.put(gpa, chunk_pos, chunk_ptr);
-
-        const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, chunk_pos.voxel_size);
-        const ground_in_chunk: i32 = ground_z - chunk_pos.world_z;
-        const ground_passes_through: bool = ground_in_chunk >= 0 and ground_in_chunk < span;
-        const ground_bounds: meshing.MeshBounds = .{
-            .min_local = .{ 0.0, 0.0, 0.0 },
-            .max_local = .{ _f32(span), _f32(span), _f32(ground_in_chunk) },
-            .has_geometry = true,
-        };
-        const bounds: meshing.MeshBounds = if (ground_passes_through) ground_bounds else .{};
-        _ = try mesh_storage.installPrebuiltMesh(chunk_pos, bounds, &.{}, &.{});
-    }
-    updateCoarseLodVisibility(&world, &mesh_storage);
-
-    // The levels that draw the ground at the player's feet, as the sum of their voxel sizes: 1 is full
-    // detail alone, 16 the coarsest alone, 21 levels 1, 4 and 16 on top of each other.
-    var drawn_voxel_sizes: u32 = 0;
-    for (rings) |ring| {
-        const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, ring.voxel_size);
-        const pos_under_player: voxel.ChunkPosition = .{
-            .world_x = @divFloor(player_block[0], span) * span,
-            .world_y = @divFloor(player_block[1], span) * span,
-            .world_z = @divFloor(ground_z, span) * span,
-            .voxel_size = ring.voxel_size,
-        };
-        const is_drawn: bool = if (mesh_storage.entries.get(pos_under_player)) |mesh|
-            !mesh.hidden_by_finer_lod
-        else
-            false;
-        if (is_drawn) {
-            drawn_voxel_sizes += ring.voxel_size;
-        }
-    }
-    try expectEqual(@as(u32, 1), drawn_voxel_sizes);
-}
-
-test "the view ends before the loaded ground does, at every render distance and wherever the player stands" {
-    var quarter_steps: u32 = 0;
-    while (quarter_steps <= 48) : (quarter_steps += 1) {
-        const render_distance: f32 = 4.0 + 0.25 * _f32(quarter_steps);
-        const rings: [5]LodRingSpec = buildLodRingSpecs(render_distance);
-        const outermost: LodRingSpec = rings[rings.len - 1];
-        const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, outermost.voxel_size);
-        // The first and the last block of a chunk are the two places nearest to where the loaded ground ends.
-        for ([_]i32{ 0, @divFloor(span, 2), span - 1 }) |player_x| {
-            const player_chunk: i32 = @divFloor(player_x, span);
-            const loaded_west_m: i32 = player_x - (player_chunk - outermost.radius_xy) * span;
-            const loaded_east_m: i32 = (player_chunk + outermost.radius_xy + 1) * span - player_x;
-            const nearest_end_m: f32 = _f32(@min(loaded_west_m, loaded_east_m));
-            try expect(viewDistanceM(render_distance) <= nearest_end_m - 50.0);
-        }
-    }
-    // The slider keeps its meaning: a longer render distance is a longer view, over its whole range.
-    try expect(viewDistanceM(8.0) > viewDistanceM(4.0) + 400.0);
-    try expect(viewDistanceM(16.0) > viewDistanceM(8.0) + 900.0);
-}
-
 test "the fog hides nothing where it starts, more with every step, and everything from the view's end on" {
-    const end_m: f32 = viewDistanceM(8.0);
+    const end_m: f32 = streaming.viewDistanceM(8.0);
     const start_m: f32 = end_m * 0.37;
     try expectEqual(@as(f32, 0.0), distance_fog.fogAmount(0.0, start_m, end_m));
     try expectEqual(@as(f32, 0.0), distance_fog.fogAmount(start_m, start_m, end_m));
@@ -5274,6 +4801,10 @@ test "the haze glows toward the sun and toward the moon, each with its own stren
     for (across) |glow| {
         try expectEqual(@as(f32, 0.0), glow);
     }
+}
+
+test "the shaders count as many blocks to a meter as the world does" {
+    try expectEqual(_f32(voxel.blocks_per_m), block_size.blocks_per_m);
 }
 
 test "a pixel's span of texels is what the camera's own projection gives, on every side of a block" {
@@ -5327,8 +4858,9 @@ test "a pixel's span of texels is what the camera's own projection gives, on eve
             const along_second: Vec2 = (onScreen(view_proj, screen, ray + second_step) -
                 onScreen(view_proj, screen, ray - second_step)) / splat2(2.0 * step_m);
             const area: f32 = @abs(along_first[0] * along_second[1] - along_first[1] * along_second[0]);
-            try expectApproxEqRel(16.0 * length(along_second) / area, spans[0], 0.01);
-            try expectApproxEqRel(16.0 * length(along_first) / area, spans[1], 0.01);
+            const texels_per_m: f32 = 16.0 * voxel.blocks_per_m;
+            try expectApproxEqRel(texels_per_m * length(along_second) / area, spans[0], 0.01);
+            try expectApproxEqRel(texels_per_m * length(along_first) / area, spans[1], 0.01);
         }
     }
 }
@@ -5444,25 +4976,4 @@ test "a face is drawn a 64th of a pixel beyond its edges, but a side not beyond 
     const far_corner: Vec3 = vec3(483.0, 798.0, 1.5);
     const reached: Vec3 = closed_seams.cornerBeyondEdges(far_corner, vec3(1, 1, 1), vec3(0, 0, 1), eye, view_axis);
     try expect(length(reached - far_corner) < 0.08 * length(far_corner - eye));
-}
-
-test "findNextMissingChunk never asks for a chunk that is already in flight" {
-    const gpa: Allocator = testing_allocator;
-    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
-    defer blocks.deinit();
-    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
-    defer items_reg.deinit();
-
-    var world: world_sim.ServerWorld = .init(gpa, 1234, &blocks, &items_reg);
-    defer world.deinit();
-
-    // The player's own chunk column comes first, lowest chunk first.
-    const rings: [5]LodRingSpec = buildLodRingSpecs(8.0);
-    const player_block: [3]i32 = .{ 5, 5, 20 };
-    const below_player: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = -32, .voxel_size = 1 };
-    const around_player: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 };
-    const first: voxel.ChunkPosition = findNextMissingChunk(&world, &rings, player_block, &.{}).?;
-    try expect(first.eqlPos(below_player));
-    const second: voxel.ChunkPosition = findNextMissingChunk(&world, &rings, player_block, &.{below_player}).?;
-    try expect(second.eqlPos(around_player));
 }

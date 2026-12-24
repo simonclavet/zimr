@@ -155,6 +155,8 @@ pub const LiveWorldView = struct {
     caps: z.wgpu.DeviceCapabilities = .{},
     fps: f32 = 60.0,
     frame_ms: f32 = 16.67,
+    /// The part of it that the game's own thread works.
+    cpu_ms: f32 = 0.0,
     /// The size the scene is drawn at, in pixels, before it is stretched over the window.
     scene_width: u32 = 0,
     scene_height: u32 = 0,
@@ -559,6 +561,7 @@ pub const UiState = struct {
     last_biome_world_seed: u64 = 0,
     last_biome_xy: [2]i32 = .{ 0x7FFF_FFFF, 0x7FFF_FFFF },
     last_biome_kind: terrain.BiomeKind = .plains,
+    is_in_woods: bool = false,
 
     // Chat + Slash commands.
     chat_open: bool = false,
@@ -735,6 +738,9 @@ pub fn visualForItemStack(
             if (item_id == built_ins.matches) {
                 break :blk .{ .color = .{ .r = 216, .g = 62, .b = 46, .a = 255 }, .code = "MT" };
             }
+            if (item_id == built_ins.machete) {
+                break :blk .{ .color = .{ .r = 164, .g = 178, .b = 196, .a = 255 }, .code = "MC" };
+            }
             if (item_id == built_ins.bow_drill) {
                 break :blk .{ .color = .{ .r = 178, .g = 122, .b = 58, .a = 255 }, .code = "BD" };
             }
@@ -906,8 +912,8 @@ pub fn quickTransferSlot(
 }
 
 /// Stock a newly launched world's player inventory with backcountry trail gear on the hotbar
-/// (Forged Pickaxe, Matches, Dry Twigs, Medium Branches, River Stones, Trail Flags, Brass Compass,
-/// Raw Rabbit, Raw Brook Trout) and classic Cubyz building blocks in the backpack.
+/// (Machete, Matches, Dry Twigs, Medium Branches, Thick Logs, Trail Flags, Brass Compass, Forged Pickaxe,
+/// River Stones), and food, traps and classic Cubyz building blocks in the backpack.
 pub fn populateStarterInventory(
     inventory: *items.Inventory,
     item_registry: *const items.ItemRegistry,
@@ -920,20 +926,21 @@ pub fn populateStarterInventory(
         built_ins.stick,
     );
 
-    // Hotbar (slots 0..8): immediately ready to hike, blaze trails, build a fire, and cook!
-    _ = inventory.insertStack(item_registry, items.ItemStack.fromTool(pickaxe));
+    // Hotbar (slots 0..8): ready to clear a place in the woods, build a fire on it and mark the way there.
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.machete, 1));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.matches, 30));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.firewood_twig, 6));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.firewood_branch, 4));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.firewood_log, 2));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.trail_flag, 16));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.brass_compass, 1));
-    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.raw_rabbit, 2));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromTool(pickaxe));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.river_stone, 6));
 
     // Backpack (slots 9..35): passive traps, spare food, cordage, plus classic Cubyz sandbox blocks & metals.
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.rabbit_snare, 2));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.fish_trap, 1));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.raw_rabbit, 2));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.raw_trout, 2));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.plant_fiber, 6));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.stone, 48));
@@ -1751,15 +1758,19 @@ fn drawInGameHud(
         ui.richText(title_line);
 
         if (view.world) |world| {
-            const player_col_x: i32 = @floor(view.player_world_pos[0]);
-            const player_col_y: i32 = @floor(view.player_world_pos[1]);
+            const player_block: [3]i32 = voxel.blockAt(view.player_world_pos);
             const biome_stale: bool = world.world_seed != state.last_biome_world_seed or
-                player_col_x != state.last_biome_xy[0] or
-                player_col_y != state.last_biome_xy[1];
+                player_block[0] != state.last_biome_xy[0] or
+                player_block[1] != state.last_biome_xy[1];
             if (biome_stale) {
                 state.last_biome_world_seed = world.world_seed;
-                state.last_biome_xy = .{ player_col_x, player_col_y };
-                state.last_biome_kind = world.terrain_generator.sampleColumn(player_col_x, player_col_y).biome.kind;
+                state.last_biome_xy = .{ player_block[0], player_block[1] };
+                const generator: *const terrain.TerrainGenerator = &world.terrain_generator;
+                const column: terrain.ColumnSample = generator.sampleColumn(player_block[0], player_block[1]);
+                const x_m: f32 = @floatCast(view.player_world_pos[0]);
+                const y_m: f32 = @floatCast(view.player_world_pos[1]);
+                state.last_biome_kind = column.biome.kind;
+                state.is_in_woods = generator.woodsAt(&column, x_m, y_m) > 0.5;
             }
             var pos_buf: [144]u8 = undefined;
             const keys_help: []const u8 = if (is_touch) "" else " | [I] Pack [E] Pick up [R] Flip/Color";
@@ -1768,7 +1779,7 @@ fn drawInGameHud(
                 "#9fb2c8Elev {d:.0} m | #78e09a{s}##{s}",
                 .{
                     view.player_world_pos[2],
-                    @tagName(state.last_biome_kind),
+                    if (state.is_in_woods) "woods" else @tagName(state.last_biome_kind),
                     keys_help,
                 },
             ) catch "Ready";
@@ -1790,12 +1801,14 @@ fn drawInGameHud(
             ui.richText("#b8cbe0Click viewport to lock mouse | WASD + LMB/RMB + E##");
         }
         if (is_touch and state.show_f3_debug) {
-            var numbers_buf: [96]u8 = undefined;
-            ui.richText(bufPrint(&numbers_buf, "#78e09a{d:.0} fps##  {d:.1} ms  {d}x{d}", .{
+            var numbers_buf: [128]u8 = undefined;
+            ui.richText(bufPrint(&numbers_buf, "#78e09a{d:.0} fps##  {d:.0} ms, cpu {d:.1}  {d}x{d}  {d}k", .{
                 view.fps,
                 view.frame_ms,
+                view.cpu_ms,
                 view.scene_width,
                 view.scene_height,
+                view.drawn_faces / 1000,
             }) catch "");
         }
     }
@@ -2402,9 +2415,11 @@ fn drawF3DebugHud(ui: Ui, state: *const UiState, view: LiveWorldView) void {
         defer hud_layer.close();
         ui.richText("#7cd6ff**F3 Telemetry**## (pure-Zig zimr + zimrphysics)");
         var line1_buf: [128]u8 = undefined;
-        ui.richText(bufPrint(&line1_buf, "FPS: #78e09a{d:.1}## ({d:.2} ms) | RD: {d:.0} | FOV: {d:.0} | {d}x{d} px", .{
+        const line1: []const u8 = "FPS: #78e09a{d:.1}## ({d:.2} ms, cpu {d:.1}) | RD: {d:.0} | FOV: {d:.0} | {d}x{d}";
+        ui.richText(bufPrint(&line1_buf, line1, .{
             view.fps,
             view.frame_ms,
+            view.cpu_ms,
             state.settings.render_distance,
             state.settings.fov_degrees,
             view.scene_width,

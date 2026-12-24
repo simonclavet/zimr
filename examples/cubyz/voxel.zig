@@ -20,7 +20,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const zm = @import("zm");
+const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
+const _f64 = zm._f64;
 const _i32 = zm._i32;
 
 const Allocator = std.mem.Allocator;
@@ -34,6 +36,125 @@ const writeInt = std.mem.writeInt;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
+
+/// How many blocks stand side by side along a meter. All that moves has its place, size and speed in meters, and the
+/// blocks are counted from the same corner of the world: block `n` of a row reaches from `n / 3` m to `(n + 1) / 3` m.
+pub const blocks_per_m: comptime_int = 3;
+/// A block's side, in meters.
+pub const block_m: f32 = 1.0 / @as(f32, blocks_per_m);
+
+/// The block that holds `place_m`, a place in meters from the world's corner.
+pub fn blockAt(place_m: [3]f64) [3]i32 {
+    return .{
+        @floor(place_m[0] * blocks_per_m),
+        @floor(place_m[1] * blocks_per_m),
+        @floor(place_m[2] * blocks_per_m),
+    };
+}
+
+/// The least corner of `block`, in meters from the world's corner.
+pub fn cornerOf(block: [3]i32) [3]f64 {
+    return .{
+        _f64(block[0]) / blocks_per_m,
+        _f64(block[1]) / blocks_per_m,
+        _f64(block[2]) / blocks_per_m,
+    };
+}
+
+/// The middle of `block`, in meters from the world's corner.
+pub fn middleOf(block: [3]i32) [3]f64 {
+    return .{
+        (_f64(block[0]) + 0.5) / blocks_per_m,
+        (_f64(block[1]) + 0.5) / blocks_per_m,
+        (_f64(block[2]) + 0.5) / blocks_per_m,
+    };
+}
+
+/// The height of the lower side of a layer of blocks, in meters.
+pub fn heightOf(layer: i32) f64 {
+    return _f64(layer) / blocks_per_m;
+}
+
+/// Where something stands that stands in `block`: the middle of its lower side, in meters from the world's corner.
+pub fn floorOf(block: [3]i32) [3]f64 {
+    const middle: [3]f64 = middleOf(block);
+    return .{ middle[0], middle[1], heightOf(block[2]) };
+}
+
+/// The block that holds `local_m`, a place in meters from `origin_m`: the whole meter the physics and the GPU count
+/// from, so that their numbers stay small far from the world's corner.
+pub fn blockAtLocal(origin_m: [3]i32, local_m: Vec3) [3]i32 {
+    const from_origin: [3]i32 = .{
+        @floor(local_m[0] * blocks_per_m),
+        @floor(local_m[1] * blocks_per_m),
+        @floor(local_m[2] * blocks_per_m),
+    };
+    return .{
+        origin_m[0] * blocks_per_m + from_origin[0],
+        origin_m[1] * blocks_per_m + from_origin[1],
+        origin_m[2] * blocks_per_m + from_origin[2],
+    };
+}
+
+/// The least corner of `block`, in meters from `origin_m`.
+pub fn localCornerOf(origin_m: [3]i32, block: [3]i32) Vec3 {
+    return .{
+        _f32(block[0] - origin_m[0] * blocks_per_m) / blocks_per_m,
+        _f32(block[1] - origin_m[1] * blocks_per_m) / blocks_per_m,
+        _f32(block[2] - origin_m[2] * blocks_per_m) / blocks_per_m,
+    };
+}
+
+/// The middle of `block`, in meters from `origin_m`.
+pub fn localMiddleOf(origin_m: [3]i32, block: [3]i32) Vec3 {
+    return .{
+        (_f32(block[0] - origin_m[0] * blocks_per_m) + 0.5) / blocks_per_m,
+        (_f32(block[1] - origin_m[1] * blocks_per_m) + 0.5) / blocks_per_m,
+        (_f32(block[2] - origin_m[2] * blocks_per_m) + 0.5) / blocks_per_m,
+    };
+}
+
+/// A box of whole blocks: along each axis all from `low` to `high`, both among them.
+pub const BlockBox = struct {
+    low: [3]i32,
+    high: [3]i32,
+
+    /// `middle_block` alone, or with `reach` more blocks to every side.
+    pub fn around(middle_block: [3]i32, reach: i32) BlockBox {
+        var box: BlockBox = undefined;
+        for (middle_block, &box.low, &box.high) |at, *low, *high| {
+            low.* = at - reach;
+            high.* = at + reach;
+        }
+        return box;
+    }
+
+    pub fn holds(self: BlockBox, block: [3]i32) bool {
+        for (block, self.low, self.high) |at, low, high| {
+            if (at < low or at > high) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// Whether the two have a block in common.
+    pub fn meets(self: BlockBox, other: BlockBox) bool {
+        for (0..3) |axis| {
+            if (self.high[axis] < other.low[axis] or other.high[axis] < self.low[axis]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// The middle of it, in meters from the world's corner.
+    pub fn middle(self: BlockBox) [3]f64 {
+        const low: [3]f64 = middleOf(self.low);
+        const high: [3]f64 = middleOf(self.high);
+        return .{ (low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, (low[2] + high[2]) / 2.0 };
+    }
+};
 
 /// Every chunk is 32 x 32 x 32 voxels (2^5 along each axis, 32,768 total voxels).
 /// Power-of-two dimensions let chunk addressing and local coordinate masking stay pure bit ops.
@@ -629,6 +750,38 @@ pub const BuiltInBlocks = struct {
     scree_gravel: u16 = 0,
     river_pebbles: u16 = 0,
     berry_bush: u16 = 0,
+
+    /// Whether the land itself is made of such blocks, as nobody built it.
+    pub fn isGround(self: *const BuiltInBlocks, block_type: u16) bool {
+        const kinds_of_ground = [_]u16{
+            self.grass,    self.dirt,     self.stone,    self.sand,         self.snow,
+            self.coal_ore, self.iron_ore, self.gold_ore, self.scree_gravel, self.river_pebbles,
+        };
+        return for (kinds_of_ground) |kind| {
+            if (kind == block_type) {
+                break true;
+            }
+        } else false;
+    }
+
+    /// Whether a block is what a blade clears away: leaves and bushes, not the wood they grow on.
+    pub fn isGrowth(self: *const BuiltInBlocks, block_type: u16) bool {
+        return self.isLeaves(block_type) or block_type == self.berry_bush;
+    }
+
+    /// Whether a block is the wood of a trunk, in a tree or in what somebody built of it.
+    pub fn isTrunk(self: *const BuiltInBlocks, block_type: u16) bool {
+        return block_type == self.oak_log or
+            block_type == self.spruce_log or
+            block_type == self.birch_log;
+    }
+
+    /// Whether a block is the leaves of a tree: they carry nobody that walks on the ground.
+    pub fn isLeaves(self: *const BuiltInBlocks, block_type: u16) bool {
+        return block_type == self.oak_leaves or
+            block_type == self.spruce_leaves or
+            block_type == self.birch_leaves;
+    }
 };
 
 /// Explicit owner of every registered block specification and ore vein rule.
@@ -650,8 +803,8 @@ pub const BlockRegistry = struct {
     }
 
     /// Convenience constructor that creates a registry and immediately loads Cubyz's core blocks
-    /// and ore specs. Called by `AssetStore.initDefault` (`cubyz.zig`) and off-thread worker kernels
-    /// (`kernels.generateAndMeshChunk` and `kernels.meshChunkWithNeighbors`).
+    /// and ore specs. Called by `AssetStore.initDefault` (`cubyz.zig`) and by the workers that build
+    /// the land (`column_kernel.buildColumn`).
     pub fn initDefault(allocator: Allocator) Allocator.Error!BlockRegistry {
         var registry: BlockRegistry = .init(allocator);
         errdefer registry.deinit();
@@ -1121,14 +1274,39 @@ pub const ChunkPosition = struct {
         return self.voxel_size * chunk_size;
     }
 
-    /// How much lower than its blocks this chunk is drawn, in meters: 0 at full detail.
+    /// The chunk that lies `steps` chunks away along x, y and z, in the same level.
+    pub fn beside(self: ChunkPosition, steps: [3]i32) ChunkPosition {
+        const width: i32 = self.chunkWidthBlocks();
+        return .{
+            .world_x = self.world_x + steps[0] * width,
+            .world_y = self.world_y + steps[1] * width,
+            .world_z = self.world_z + steps[2] * width,
+            .voxel_size = self.voxel_size,
+        };
+    }
+
+    /// The blocks of full detail in the chunk's place.
+    pub fn box(self: ChunkPosition) BlockBox {
+        const last: i32 = @as(i32, self.chunkWidthBlocks()) - 1;
+        return .{
+            .low = .{ self.world_x, self.world_y, self.world_z },
+            .high = .{ self.world_x + last, self.world_y + last, self.world_z + last },
+        };
+    }
+
+    /// The column of chunks this one lies in: its chunk at height 0.
+    pub fn column(self: ChunkPosition) ChunkPosition {
+        return .{ .world_x = self.world_x, .world_y = self.world_y, .world_z = 0, .voxel_size = self.voxel_size };
+    }
+
+    /// How much lower than its blocks this chunk is drawn, in blocks of full detail: 0 at full detail itself.
     ///
-    /// A block of a coarse level is filled as soon as the ground reaches its bottom, so its top stands up to
-    /// `voxel_size` above the ground. The sea, whose top is 1 m up at full detail, would stand at 2, 4, 8 and 16 m,
-    /// and under the rim of every level one would look through the world into the sky. Drawn this much lower, the sea
-    /// has one height at every level, and no ground stands above the ground it was sampled from.
-    pub fn drawnLowerByM(self: ChunkPosition) f32 {
-        return _f32(self.voxel_size - 1);
+    /// A voxel of a coarse level is filled as soon as the ground reaches its bottom, so its top stands up to
+    /// `voxel_size` blocks above the ground's bottom. The sea, one block high at full detail, would be 2, 4, 8, 16 and
+    /// 32 high, and under the rim of every level one would look through the world into the sky. Drawn this much lower,
+    /// the sea has one height at every level, and no ground stands above the ground it was sampled from.
+    pub fn drawnLowerBy(self: ChunkPosition) i32 {
+        return self.voxel_size - 1;
     }
 
     /// Fast 64-bit integer hash used by `HashContext` on every chunk map lookup.
@@ -1513,34 +1691,35 @@ pub const PaletteVoxelGrid = struct {
         return self.palette_blocks.items[palette_index];
     }
 
-    /// Unpack all 32,768 block types sequentially into `out_types` in `LocalBlockPos` order.
+    /// Writes for each of the 32,768 voxels, in `LocalBlockPos` order, the byte that `byte_of_entry` has for its place
+    /// in the palette, which may hold up to 256 blocks. An empty grid is air, and gets the first byte.
     ///
-    /// Called by `meshing.fillPaddedBlockTypes` and `meshing.ChunkLightGrid.solveForChunk`
-    /// (`meshing.zig`) right before meshing or lighting a chunk. Dispatching on `bit_width` once at
-    /// the top lets the inner loop stream straight through `packed_words` with zero per-voxel branching.
-    pub fn unpackAllBlockTypes(self: *const PaletteVoxelGrid, out_types: *[chunk_volume]u16) void {
-        if (self.palette_blocks.items.len == 0) {
-            @memset(out_types, 0);
-            return;
-        }
-        const palette: []const Block = self.palette_blocks.items;
+    /// Called by `meshing.ChunkSurroundings.copyChunk` (`meshing.zig`) right before lighting and meshing a chunk.
+    /// Dispatching on `bit_width` once at the top lets the inner loop stream straight through `packed_words` with zero
+    /// per-voxel branching.
+    pub fn unpackBytes(
+        self: *const PaletteVoxelGrid,
+        byte_of_entry: *const [256]u8,
+        out_bytes: *[chunk_volume]u8,
+    ) void {
+        zm.assert(self.palette_blocks.items.len <= byte_of_entry.len, @src());
         switch (self.bit_width) {
-            .bits_0 => @memset(out_types, palette[0].typ),
-            .bits_1 => unpackWordsByShift(1, self.packed_words, palette, out_types),
-            .bits_2 => unpackWordsByShift(2, self.packed_words, palette, out_types),
-            .bits_4 => unpackWordsByShift(4, self.packed_words, palette, out_types),
-            .bits_8 => unpackWordsByShift(8, self.packed_words, palette, out_types),
-            .bits_16 => unpackWordsByShift(16, self.packed_words, palette, out_types),
+            .bits_0 => @memset(out_bytes, byte_of_entry[0]),
+            .bits_1 => unpackWordsByShift(1, self.packed_words, byte_of_entry, out_bytes),
+            .bits_2 => unpackWordsByShift(2, self.packed_words, byte_of_entry, out_bytes),
+            .bits_4 => unpackWordsByShift(4, self.packed_words, byte_of_entry, out_bytes),
+            .bits_8 => unpackWordsByShift(8, self.packed_words, byte_of_entry, out_bytes),
+            .bits_16 => unpackWordsByShift(16, self.packed_words, byte_of_entry, out_bytes),
         }
     }
 
-    /// Comptime-specialized word unpacker backing `unpackAllBlockTypes` so each bit width compiles
+    /// Comptime-specialized word unpacker backing `unpackBytes` so each bit width compiles
     /// into a tight shift-and-mask loop over sequential `u64` words.
     fn unpackWordsByShift(
         comptime bits: u6,
         words: []const u64,
-        palette: []const Block,
-        out_types: *[chunk_volume]u16,
+        byte_of_entry: *const [256]u8,
+        out_bytes: *[chunk_volume]u8,
     ) void {
         const entries_per_word: usize = 64 / @as(usize, bits);
         const entry_mask: u64 = (@as(u64, 1) << bits) - 1;
@@ -1550,7 +1729,7 @@ pub const PaletteVoxelGrid = struct {
             var lane: usize = 0;
             while (lane < entries_per_word) : (lane += 1) {
                 const palette_index: usize = @intCast(remaining_word & entry_mask);
-                out_types[out_index] = palette[palette_index].typ;
+                out_bytes[out_index] = byte_of_entry[palette_index];
                 out_index += 1;
                 remaining_word >>= bits;
             }
@@ -1559,7 +1738,7 @@ pub const PaletteVoxelGrid = struct {
 
     /// Populate this grid in one pass from a dense `[chunk_volume]u8` local-index buffer.
     ///
-    /// Called once per chunk at the tail of `terrain.TerrainGenerator.generateChunkPure` (`terrain.zig`).
+    /// Called once per chunk at the tail of `terrain.generateChunk`.
     /// Instead of calling `setBlock` 32,768 times and widening `packed_words` repeatedly mid-generation,
     /// terrain writes flat bytes into a reusable scratch array and hands it here to allocate once at
     /// the exact final bit width (or collapse straight to 0 bytes if the whole chunk is air or stone).
@@ -1806,8 +1985,8 @@ pub const PaletteVoxelGrid = struct {
     ///
     /// Called in three places: `ServerWorld.saveModifiedRegions` (`world_sim.zig`) when saving to
     /// `.region` files, `net_protocol.handleServerGameplayFrame` (`net_protocol.zig`) when streaming
-    /// chunks to multiplayer clients, and `kernels.generateAndMeshChunk` (`kernels.zig`) when sending
-    /// newly generated chunks back from worker threads.
+    /// chunks to multiplayer clients, and `column_kernel.buildColumn` when sending newly generated
+    /// chunks back from worker threads.
     pub fn serializeCompressed(self: *const PaletteVoxelGrid, allocator: Allocator) SerializeError![]u8 {
         const palette_len: usize = self.palette_blocks.items.len;
         const word_bytes: usize = self.packed_words.len * @sizeOf(u64);
@@ -1836,8 +2015,8 @@ pub const PaletteVoxelGrid = struct {
     /// field and palette index and reconstructing exact `palette_occupancy` counts.
     ///
     /// Called by `ServerWorld.getOrGenerateChunk` and `ServerWorld.insertCompressedChunk`
-    /// (`world_sim.zig`), by `kernels.meshChunkWithNeighbors` (`kernels.zig`), and by multiplayer
-    /// smoke tests in `cubyz.zig`. Rejects malformed or oversized streams with `CorruptChunkData`.
+    /// (`world_sim.zig`), and by multiplayer smoke tests in `cubyz.zig`. Rejects malformed or oversized
+    /// streams with `CorruptChunkData`.
     pub fn deserializeCompressed(allocator: Allocator, compressed: []const u8) SerializeError!PaletteVoxelGrid {
         const uncompressed_bytes: []u8 = try inflateBytesBounded(
             allocator,
@@ -1904,13 +2083,27 @@ pub const PaletteVoxelGrid = struct {
     }
 };
 
+/// The lowest and the highest block that the columns of a chunk show from above, wherever the chunk itself lies in
+/// them: the ground or the water over it, and what grows there. The streamer (`streaming.zig`) loads the layers of
+/// chunks between the two.
+pub const GroundSpan = struct {
+    low: i32,
+    high: i32,
+
+    /// The span that holds both.
+    pub fn joined(self: GroundSpan, other: GroundSpan) GroundSpan {
+        return .{ .low = @min(self.low, other.low), .high = @max(self.high, other.high) };
+    }
+};
+
 /// One 32x32x32 voxel chunk owned explicitly by `ServerWorld.loaded_chunks` (`world_sim.zig`) or
-/// allocated temporarily on worker threads (`kernels.zig`). Tracks `is_generated` and `is_modified`
-/// so only dirty chunks get rewritten to `.region` files on save.
+/// allocated temporarily on worker threads (`kernels.zig`). Tracks `is_modified` so only dirty chunks
+/// get rewritten to `.region` files on save.
 pub const Chunk = struct {
     pos: ChunkPosition,
     voxels: PaletteVoxelGrid,
-    is_generated: bool = false,
+    /// Whether it holds what the generator makes at its place, with nothing built or dug.
+    is_natural: bool = false,
     is_modified: bool = false,
 
     /// Allocate a brand-new chunk at `pos` initialized uniformly to air (`0` packed index bytes).
@@ -2101,6 +2294,53 @@ pub const Blueprint = struct {
 // ============================================================================
 // Unit Tests
 // ============================================================================
+
+test "a box knows which blocks it holds, which boxes it meets and where its middle lies" {
+    const block: [3]i32 = .{ 40, -7, 12 };
+    const alone: BlockBox = .around(block, 0);
+    const wide: BlockBox = .around(block, 2);
+    try expectEqual(BlockBox{ .low = block, .high = block }, alone);
+    try expectEqual(BlockBox{ .low = .{ 38, -9, 10 }, .high = .{ 42, -5, 14 } }, wide);
+    for (middleOf(block), alone.middle(), wide.middle()) |expected, of_one, of_all| {
+        try expect(@abs(of_one - expected) < 1.0e-12 and @abs(of_all - expected) < 1.0e-12);
+    }
+    try expectEqual(.{ 0.5, 1.5, -0.5 }, (BlockBox{ .low = .{ 0, 3, -3 }, .high = .{ 2, 5, -1 } }).middle());
+    for (0..6) |side| {
+        const axis: usize = side / 2;
+        const out: i32 = if (side % 2 == 0) 1 else -1;
+        var last_inside: [3]i32 = block;
+        last_inside[axis] += 2 * out;
+        var first_outside: [3]i32 = block;
+        first_outside[axis] += 3 * out;
+        try expect(wide.holds(last_inside) and !wide.holds(first_outside));
+        try expect(!alone.holds(last_inside));
+        const beyond: BlockBox = .around(first_outside, 0);
+        try expect(!wide.meets(beyond) and !beyond.meets(wide));
+        const touching: BlockBox = .around(first_outside, 1);
+        try expect(wide.meets(touching) and touching.meets(wide));
+    }
+}
+
+test "every block lies where its corner, its middle and its number say, near the world's corner and far from it" {
+    for ([_]i32{ 0, 1, 2, 3, 1000, -1, -2, -3, -999, 3_000_001 }) |number| {
+        const block: [3]i32 = .{ number, -number, number + 1 };
+        try expectEqual(block, blockAt(cornerOf(block)));
+        try expectEqual(block, blockAt(middleOf(block)));
+        try expectEqual(cornerOf(block)[0], heightOf(number));
+        try expectEqual(.{ middleOf(block)[0], middleOf(block)[1], cornerOf(block)[2] }, floorOf(block));
+        // From an origin nearby, in meters, as the physics and the GPU count.
+        const near: i32 = @divFloor(number, 96) * 32;
+        const origin_m: [3]i32 = .{ near, @divFloor(-number, 96) * 32, near };
+        try expectEqual(block, blockAtLocal(origin_m, localCornerOf(origin_m, block)));
+        try expectEqual(block, blockAtLocal(origin_m, localMiddleOf(origin_m, block)));
+        const local: Vec3 = localMiddleOf(origin_m, block);
+        const place: [3]f64 = middleOf(block);
+        for (0..3) |axis| {
+            const along: [3]f32 = local;
+            try expect(@abs(_f64(origin_m[axis]) + _f64(along[axis]) - place[axis]) < 1.0e-5);
+        }
+    }
+}
 
 test "PaletteVoxelGrid: uniform zero-byte storage, widening, optimization, and DEFLATE roundtrip" {
     var grid: PaletteVoxelGrid = try .initUniform(testing_allocator, Block.air);

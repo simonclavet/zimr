@@ -36,7 +36,8 @@ pub const config = k.Config{ .max = max_chunk_slots, .workgroup = 64 };
 /// and `buildChunkIndirectDraws` (which writes the indirect draw commands on the GPU).
 /// Kept to exactly 4 buffers so we stay well below WebGPU's guaranteed 8-buffer per-stage limit.
 pub const Buffers = struct {
-    /// Floating-origin-relative chunk AABB min corner (`xyz`) and `voxel_scale` (`w`).
+    /// The least corner of the box around the chunk's faces, in meters from the floating origin (`xyz`), and the side
+    /// of the chunk's voxels, in blocks (`w`).
     /// Updated by `WorldRenderer.rebuildAndUploadChunkDescriptors` on chunk loads or origin shifts.
     chunk_aabb_min: [max_chunk_slots]Vec,
     /// Floating-origin-relative chunk AABB max corner (`xyz`) and `active` flag (`w`: 1.0 active, 0.0 free).

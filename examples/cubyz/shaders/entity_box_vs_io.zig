@@ -28,7 +28,7 @@ pub const Builtins = struct {
 pub const Outputs = struct {
     /// xy = face UV in [0, 1], z = texture array layer (< 0 means solid untextured albedo), w = 0.
     uv_layer: Vec,
-    /// xyz = world/view position, w = unused.
+    /// xyz = world/view position, w = how much one sees through the box, from 0 to 1.
     world_pos: Vec,
     /// xyz = rotated outward unit normal, w = unused.
     normal: Vec,
