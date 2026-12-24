@@ -5472,6 +5472,42 @@
             "problemMatcher": []
         },
         {
+            "label": "zig: build particle-life",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "particle-life",
+                "-Dplatform=web"
+            ],
+            "dependsOn": [
+                "zig: serve-only (background)"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: release particle-life",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "particle-life",
+                "-Dplatform=web",
+                "-Dmode=release"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
             "label": "zig: build particles",
             "type": "shell",
             "command": "zig",
@@ -14666,6 +14702,22 @@
             "args": [
                 "build",
                 "orthographic-projection",
+                "-Dplatform=windows"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: build particle-life (windows)",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "particle-life",
                 "-Dplatform=windows"
             ],
             "presentation": {
