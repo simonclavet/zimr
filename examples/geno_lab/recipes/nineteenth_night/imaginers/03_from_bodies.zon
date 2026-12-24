@@ -1,0 +1,22 @@
+// THE THIRD: 01_corrected, and among his corrections are what motion matching did from bodies as physics left them -
+// fallen, pushed, strayed - in a training of Dec 23 (n43_from_nothing): for him who leads a body in physics.
+.{
+    .takes = "../../lafan_stream_dances",
+    .characters = 400,
+    .seconds = 50,
+    .player = .{ .dance_share = 0.12, .long_stand_share = 0.3 },
+    .answers = "../../n43_from_nothing/02_steered/answers.znet",
+    .own_answers = .{
+        .imaginer = "../../n45_by_hand/whole_floor/imaginer.znet",
+        .count = 8192,
+        .renewed_every_minutes = 20,
+    },
+    .answers_share = 0.4,
+    .answers_first_share = 0.4,
+    .liveliness_told_share = 0.8,
+    .code_by_hand = .{},
+    .flow = .{ .goal_drop_share = 0.15, .answers = .clean, .unit_inputs = true },
+    .funnel = .{ .share = 0.5, .most_steps = 15 },
+    .pushes_dances = false,
+    .flow_minutes = 100,
+}
