@@ -10706,6 +10706,61 @@ test "gpu learn: a pool of the table's last rows drawn at its share, each side u
     try expectEqualSlices(u32, &plain_rows, &empty_rows);
 }
 
+test "gpu learn: a share of a pool's windows drawn where its ranges begin" {
+    const gpa: Allocator = testing_allocator;
+    const ExampleWindows: type = character_flow_kit.ExampleWindows;
+    // A range of 30 rows, then the pool: ranges of 11, 5 and 21 rows. Read in chunks of four, the second pool range
+    // holds one window, and the ranges begin at rows 30, 41 and 46.
+    const range_rows = [4]u32{ 30, 11, 5, 21 };
+    const pool_begins = [3]u32{ 30, 41, 46 };
+    const pair_count: usize = 63;
+    var previous_rows: [pair_count]u32 = undefined;
+    var next_rows: [pair_count]u32 = undefined;
+    var pair: usize = 0;
+    var range_first: u32 = 0;
+    for (range_rows) |rows| {
+        for (1..rows) |offset| {
+            const row: u32 = range_first + _u32(offset);
+            previous_rows[pair] = row - 1;
+            next_rows[pair] = row;
+            pair += 1;
+        }
+        range_first += rows;
+    }
+    try expectEqual(pair_count, pair);
+    var windows: ExampleWindows = try .init(gpa, &previous_rows, &next_rows, 4);
+    defer windows.deinit(gpa);
+    const pool_share: f32 = 0.5;
+    const starts_share: f32 = 0.6;
+    windows.poolLastRows(30, pool_share);
+    try windows.drawPoolStarts(gpa, starts_share);
+    try expectEqual(pool_begins.len, windows.pool_starts.len);
+    var generator: Random.DefaultPrng = .init(11);
+    const draw_count: usize = 200_000;
+    const first_rows: []u32 = try gpa.alloc(u32, draw_count);
+    defer gpa.free(first_rows);
+    windows.drawFirstRows(generator.random(), first_rows);
+    var row_draws: [67]u32 = @splat(0);
+    for (first_rows) |row| {
+        row_draws[row] += 1;
+    }
+    // The pool's windows: 7 of 11 rows, 1 of 5, 17 of 21. Each is drawn evenly for what is left of the pool's share,
+    // and the three that begin a range share the rest between them.
+    const pool_windows: f32 = 7 + 1 + 17;
+    const evenly: f32 = pool_share * (1 - starts_share) / pool_windows;
+    const at_a_start: f32 = evenly + pool_share * starts_share / _f32(pool_begins.len);
+    for ([_]u32{ 31, 36, 47, 62 }) |row| {
+        try expect(@abs(_f32(row_draws[row]) / _f32(draw_count) - evenly) < 0.1 * evenly);
+    }
+    for (pool_begins) |row| {
+        try expect(@abs(_f32(row_draws[row]) / _f32(draw_count) - at_a_start) < 0.05 * at_a_start);
+    }
+    // A chunk of four never begins in the last four rows of a range.
+    for ([_]u32{ 37, 40, 42, 45, 63, 66 }) |row| {
+        try expectEqual(@as(u32, 0), row_draws[row]);
+    }
+}
+
 test "gpu learn: the chunk code's paired pool - drawn among its paired windows alone, at speed 1, each its noise" {
     const gpa: Allocator = testing_allocator;
     const ExampleWindows: type = character_flow_kit.ExampleWindows;

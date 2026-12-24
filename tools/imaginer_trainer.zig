@@ -79,6 +79,9 @@ const Settings = struct {
     answers: []const u8 = "",
     own_answers: OwnAnswers = .{},
     answers_share: f32 = 0.25,
+    /// Of those, the share that begins at the very frame he was answered at, which is how he begins a chunk at play. 0:
+    /// as often as each of the frames after it - one window in eight (Dec 23).
+    answers_first_share: f32 = 0,
     /// A chunk is 16 frames, 0.53 s: about a step.
     chunk_code: flow_kit.ChunkCodeSettings = .{ .chunk_frames = 16 },
     flow: flow_kit.KinematicFlowSettings = .{ .goal_input_numbers = 9, .goal_drop_share = 0.15 },
@@ -309,6 +312,7 @@ const Lesson = struct {
     funnel: *const flow_kit.Funnel,
     /// The table's rows from `first_answer_row` on are drawn at this share of every batch; 0: as the others.
     answers_share: f32,
+    answers_first_share: f32,
     first_answer_row: usize,
 
     const Which = enum { autoencoder, flow };
@@ -342,6 +346,15 @@ const Lesson = struct {
         defer windows.deinit(gpa);
         if (lesson.answers_share > 0) {
             windows.poolLastRows(_u32(lesson.first_answer_row), lesson.answers_share);
+        }
+        const begins_where_answered: bool = lesson.answers_share > 0 and lesson.answers_first_share > 0;
+        if (begins_where_answered) {
+            try windows.drawPoolStarts(gpa, lesson.answers_first_share);
+            say(lesson.io, "{d:.0}% of the windows begin where he was answered, {d} such windows of {d} answers'", .{
+                100 * lesson.answers_share * lesson.answers_first_share,
+                windows.pool_starts.len,
+                windows.eligible.len - windows.pool_first,
+            });
         }
         const batch: []TimescaledWindow = try gpa.alloc(TimescaledWindow, batch_rows);
         defer gpa.free(batch);
@@ -592,6 +605,7 @@ fn teach(
         .examples = examples,
         .funnel = &funnel,
         .answers_share = if (table.body_count > 0) settings.answers_share else 0,
+        .answers_first_share = settings.answers_first_share,
         .first_answer_row = table.first_answer_row,
     };
     try lesson.teach(.autoencoder, settings.autoencoder_minutes);

@@ -109,6 +109,7 @@ const compute_host = @import("compute_host.zig");
 const character_flow = @import("character_flow.zig");
 
 const Allocator = std.mem.Allocator;
+const ArrayList = std.ArrayList;
 const Random = std.Random;
 const sort = sortSlice;
 const assertf = zm.assertf;
@@ -206,8 +207,9 @@ pub fn drawSpeed(random: Random, spread: f32) f32 {
 /// its ranges in order) are held so at their share: a database the anchor of every batch beside takes far more
 /// numerous. Without a pool every pair is drawn alike, as the reference draws. A POOL PAIRED (`pairPool`): its draws
 /// are the paired windows instead, each a chunk of the pool's takes with the noise it was sampled under, at the data's
-/// speed - the pool's other windows never drawn. Memory: the tables with the `gpa` given to `init`, freed by
-/// `deinit`; the examples' rows and the paired windows are borrowed and must outlive it.
+/// speed - the pool's other windows never drawn. A POOL DRAWN WHERE ITS RANGES BEGIN (`drawPoolStarts`): a share of its
+/// draws made among its ranges' first windows. Memory: the tables with the `gpa` given to `init`, freed by `deinit`
+/// with the same; the examples' rows and the paired windows are borrowed and must outlive it.
 pub const ExampleWindows = struct {
     chunk_frames: u32,
     previous_rows: []const u32,
@@ -219,6 +221,10 @@ pub const ExampleWindows = struct {
     pool_share: f32 = 0,
     /// The paired pool's windows (`pairPool`): none, the pool's eligible pairs drawn as the rest are.
     paired: []const PairedWindow = &.{},
+    /// The pool's places whose window begins its range, and the share of the pool's draws made among them
+    /// (`drawPoolStarts`): none, the pool drawn evenly.
+    pool_starts: []usize = &.{},
+    pool_starts_share: f32 = 0,
 
     /// WHERE A WINDOW IS DRAWN FROM (`drawFrom`): a place among `eligible`, or a paired window of the pool.
     const Draw = union(enum) {
@@ -291,6 +297,33 @@ pub const ExampleWindows = struct {
         windows.pool_share = share;
     }
 
+    /// `share` OF THE POOL's DRAWS MADE WHERE ITS RANGES BEGIN. Where each range is one answer - what came next, from a
+    /// body he was put on - its first window alone begins on that body, and drawn evenly it is one of as many as the
+    /// range is long. The pool must be made first (`poolLastRows`), and is not a paired one.
+    pub fn drawPoolStarts(
+        windows: *ExampleWindows,
+        gpa: Allocator,
+        share: f32,
+    ) Allocator.Error!void {
+        assertf(share > 0 and share < 1, @src(), "{d} of a pool's draws where its ranges begin: above 0, below 1", .{
+            share,
+        });
+        const has_a_pool: bool = windows.pool_share > 0 and windows.paired.len == 0;
+        assertf(has_a_pool and windows.pool_starts.len == 0, @src(), "a pool's share of {d}, {d} paired windows, " ++
+            "{d} first windows already", .{ windows.pool_share, windows.paired.len, windows.pool_starts.len });
+        var starts: ArrayList(usize) = .empty;
+        errdefer starts.deinit(gpa);
+        for (windows.eligible[windows.pool_first..], windows.pool_first..) |pair, place| {
+            // The pair before it is the last of another range: one frame after it, its own.
+            const begins_its_range: bool = pair == 0 or windows.frames_after[pair - 1] == 1;
+            if (begins_its_range) {
+                try starts.append(gpa, place);
+            }
+        }
+        windows.pool_starts = try starts.toOwnedSlice(gpa);
+        windows.pool_starts_share = share;
+    }
+
     /// THE POOL's DRAWS MADE THE PAIRED WINDOWS `paired` (`PairedWindow`): a pool's share of every batch drawn
     /// uniformly among them instead of among the pool's eligible pairs, which are then never drawn. The pool must be
     /// made first (`poolLastRows`); its rows are the paired windows' takes.
@@ -303,8 +336,9 @@ pub const ExampleWindows = struct {
     }
 
     /// One window drawn (`Draw`): uniformly among the eligible pairs without a pool, or with one in the pool at its
-    /// share and else before it - each side uniformly within itself, a paired pool's side its paired windows. Without
-    /// a pool the draw is the reference's, one number drawn a window.
+    /// share and else before it - each side uniformly within itself, a paired pool's side its paired windows, a share
+    /// of the pool's among its ranges' first windows where that was asked (`drawPoolStarts`). Without a pool the draw
+    /// is the reference's, one number drawn a window.
     fn drawFrom(windows: ExampleWindows, random: Random) Draw {
         const eligible_count: usize = windows.eligible.len;
         const pool_first: usize = windows.pool_first;
@@ -317,6 +351,11 @@ pub const ExampleWindows = struct {
             const side_count: usize = if (has_both_sides) pool_first else eligible_count;
             return .{ .eligible = random.uintLessThan(usize, side_count) };
         }
+        const has_starts: bool = windows.pool_starts.len > 0;
+        const begins_a_range: bool = has_starts and random.float(f32) < windows.pool_starts_share;
+        if (begins_a_range) {
+            return .{ .eligible = windows.pool_starts[random.uintLessThan(usize, windows.pool_starts.len)] };
+        }
         const pool_place: usize = random.uintLessThan(usize, pool_count);
         if (is_paired) {
             return .{ .paired = windows.paired[pool_place] };
@@ -327,6 +366,7 @@ pub const ExampleWindows = struct {
     pub fn deinit(windows: *ExampleWindows, gpa: Allocator) void {
         gpa.free(windows.eligible);
         gpa.free(windows.frames_after);
+        gpa.free(windows.pool_starts);
         windows.* = undefined;
     }
 

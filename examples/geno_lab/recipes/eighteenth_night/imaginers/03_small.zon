@@ -9,6 +9,7 @@
     .answers = "../../n43_from_nothing/02_steered/answers.znet",
     .own_answers = .{ .imaginer = "../../i2/01_imaginer/imaginer.znet", .count = 12288 },
     .answers_share = 0.4,
+    .answers_first_share = 0.4,
     .chunk_code = .{ .chunk_frames = 16, .code_width = 256, .hidden_width = 512 },
     .flow = .{ .goal_input_numbers = 9, .goal_drop_share = 0.15, .hidden_width = 512 },
     .autoencoder_minutes = 60,
