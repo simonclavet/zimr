@@ -18154,6 +18154,10 @@ fn settleForHours(io: Io, opening: []const u8) SettledForHours {
         throttling_note,
         quick_edit_note,
     });
+    if (std.debug.runtime_safety) {
+        say(io, "geno_trainer: BUILT WITH THE SAFETY CHECKS, its rounds half as long again - a night's trainers are " ++
+            "built with -Dtrainer-fast=true", .{});
+    }
     const settled: SettledForHours = .{ .console_mode = console_mode };
     return settled;
 }

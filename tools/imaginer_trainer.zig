@@ -1538,6 +1538,9 @@ pub fn main(init: std.process.Init) !u8 {
         return 1;
     }
     const settings: Settings = try readSettings(gpa, arena, io, folder) orelse return 1;
+    if (std.debug.runtime_safety) {
+        say(io, "BUILT WITH THE SAFETY CHECKS - a night's trainers are built with -Dtrainer-fast=true", .{});
+    }
 
     var stage: Stage = undefined;
     try stage.init(gpa, arena, io, folder, settings);
