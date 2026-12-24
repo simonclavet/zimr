@@ -12748,6 +12748,29 @@ fn clampVoxelContactNormal(
     return null;
 }
 
+/// Whether the point of a body that is nearest to `vb` lies beyond a side which the box shares with a solid neighbor.
+/// That neighbor is nearer to the body then, and says where the surface is. This box could only tell of an edge that
+/// lies inside the solid: a wall where there is none, before the mouth of a passage under a lintel for one.
+fn isSeenPastNeighbor(vb: VoxelColliderBox, body_pt_local: Vec) bool {
+    // A body right over the seam of two boxes belongs to both.
+    const margin: f32 = 0.001;
+    const beyond = [_]bool{
+        body_pt_local[0] > vb.max[0] + margin,
+        body_pt_local[0] < vb.min[0] - margin,
+        body_pt_local[1] > vb.max[1] + margin,
+        body_pt_local[1] < vb.min[1] - margin,
+        body_pt_local[2] > vb.max[2] + margin,
+        body_pt_local[2] < vb.min[2] - margin,
+    };
+    for (beyond, 0..) |is_beyond, f_idx| {
+        const is_covered: bool = vb.active_face_mask & (@as(u6, 1) << @intCast(f_idx)) == 0;
+        if (is_beyond and is_covered) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Stable 16-bit sub-shape discriminator hashed from a voxel collider box's quantized local bounds.
 fn voxelSubHash(vb: VoxelColliderBox) usize {
     const qx: u32 = @bitCast(floori(i32, vb.min[0] * 16.0));
@@ -12794,6 +12817,12 @@ fn collideVoxelGridLeaf(
     const count: usize = @min(raw_count, box_buf.len);
     const inv_vg_rot: Quat = conjugate(vg_rot);
 
+    // The contacts with boxes that are hidden from the body (`isSeenPastNeighbor`). Only a body that is stuck in the
+    // solid gets them too: it needs each box that can push it out.
+    var hidden: ArrayList(SubCollision) = .empty;
+    var is_stuck: bool = false;
+    const stuck_depth: f32 = 0.05;
+
     for (box_buf[0..count]) |vb| {
         const bmin: Vec = vec(vb.min[0], vb.min[1], vb.min[2]);
         const bmax: Vec = vec(vb.max[0], vb.max[1], vb.max[2]);
@@ -12829,6 +12858,12 @@ fn collideVoxelGridLeaf(
             continue;
         }
 
+        const first_body_pt_world: Vec = if (vg_is_a) m.points[0].point_on_b else m.points[0].point_on_a;
+        const is_hidden: bool = isSeenPastNeighbor(vb, rotate(inv_vg_rot, first_body_pt_world - vg_pos));
+        for (m.points[0..m.count]) |point| {
+            is_stuck = is_stuck or dot3(point.point_on_b - point.point_on_a, m.normal) < -stuck_depth;
+        }
+
         // Clamp outward voxel normal against exposed faces to eliminate coplanar seam snags.
         const n_out_world: Vec = if (vg_is_a) m.normal else -m.normal;
         const n_out_local: Vec = rotate(inv_vg_rot, n_out_world);
@@ -12862,13 +12897,17 @@ fn collideVoxelGridLeaf(
 
         const leaf_hash: usize = voxelSubHash(vb);
         const sub: u32 = if (vg_is_a) packSub(leaf_hash, 0) else packSub(0, leaf_hash);
-        try out.append(scratch, .{
+        const contacts: *ArrayList(SubCollision) = if (is_hidden) &hidden else out;
+        try contacts.append(scratch, .{
             .manifold = m,
             .sub = sub,
             .friction = vb.friction,
             .restitution = vb.restitution,
             .material = vb.material,
         });
+    }
+    if (is_stuck) {
+        try out.appendSlice(scratch, hidden.items);
     }
 }
 

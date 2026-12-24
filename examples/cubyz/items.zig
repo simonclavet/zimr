@@ -202,6 +202,8 @@ pub const BuiltInItems = struct {
     stick: ItemId = 0,
     spruce_log: ItemId = 0,
     birch_log: ItemId = 0,
+    pine_log: ItemId = 0,
+    dead_log: ItemId = 0,
     scree_gravel: ItemId = 0,
     river_pebbles: ItemId = 0,
     wild_berries: ItemId = 0,
@@ -221,6 +223,7 @@ pub const BuiltInItems = struct {
     charred_meat: ItemId = 0,
     rabbit_snare: ItemId = 0,
     fish_trap: ItemId = 0,
+    machete: ItemId = 0,
 };
 
 /// Explicit owner of every item definition and its heap-duplicated string names.
@@ -305,6 +308,26 @@ pub const ItemRegistry = struct {
             .empty => 0,
             .base_item => |item_id| self.specOf(item_id).max_stack_size,
             .procedural_tool => 1,
+        };
+    }
+
+    /// The kind of block that is set down from this stack, or null where it holds no blocks.
+    pub fn blockOf(self: *const ItemRegistry, stack: ItemStack) ?u16 {
+        if (stack.isEmpty()) {
+            return null;
+        }
+        return switch (stack.payload) {
+            .base_item => |item_id| self.specOf(item_id).placed_block_type,
+            .empty, .procedural_tool => null,
+        };
+    }
+
+    /// Whether it is something to dig or to cut with.
+    pub fn isTool(self: *const ItemRegistry, stack: ItemStack) bool {
+        return switch (stack.payload) {
+            .base_item => |item_id| item_id == self.built_ins.machete,
+            .procedural_tool => true,
+            .empty => false,
         };
     }
 
@@ -417,6 +440,18 @@ pub const ItemRegistry = struct {
             .placed_block_type = blocks.built_ins.birch_log,
             .material = .{ .mass_damage = 1.9, .hardness_damage = 1.5, .durability = 60, .swing_speed = 1.25 },
         });
+        self.built_ins.pine_log = try self.registerItem(.{
+            .id = "cubyz:pine_log",
+            .display_name = "Pine Log",
+            .placed_block_type = blocks.built_ins.pine_log,
+            .material = .{ .mass_damage = 1.8, .hardness_damage = 1.4, .durability = 56, .swing_speed = 1.25 },
+        });
+        self.built_ins.dead_log = try self.registerItem(.{
+            .id = "cubyz:dead_log",
+            .display_name = "Dead Log",
+            .placed_block_type = blocks.built_ins.dead_log,
+            .material = .{ .mass_damage = 1.4, .hardness_damage = 1.2, .durability = 32, .swing_speed = 1.4 },
+        });
         self.built_ins.scree_gravel = try self.registerItem(.{
             .id = "cubyz:scree_gravel",
             .display_name = "Alpine Scree",
@@ -512,6 +547,11 @@ pub const ItemRegistry = struct {
             .display_name = "Wicker Fish Trap",
             .max_stack_size = 4,
         });
+        self.built_ins.machete = try self.registerItem(.{
+            .id = "cubyz:machete",
+            .display_name = "Machete",
+            .max_stack_size = 1,
+        });
     }
 };
 
@@ -605,6 +645,44 @@ pub const Inventory = struct {
         incoming: ItemStack,
     ) u16 {
         return insertStackImpl(true, self.slots, registry, incoming);
+    }
+
+    /// The slot a hand sets a block down from while slot `held` is chosen: that one, if it holds blocks. With a tool or
+    /// nothing in hand it is the one with `dug_last`, or else the first that holds blocks. Null where there is none and
+    /// where another thing is in hand.
+    pub fn slotToBuildFrom(
+        self: *const Inventory,
+        registry: *const ItemRegistry,
+        held: usize,
+        dug_last: ItemId,
+    ) ?usize {
+        const in_hand: ItemStack = self.slots[held];
+        if (registry.blockOf(in_hand) != null) {
+            return held;
+        }
+        if (!in_hand.isEmpty() and !registry.isTool(in_hand)) {
+            return null;
+        }
+        var first: ?usize = null;
+        for (self.slots, 0..) |slot, index| {
+            if (registry.blockOf(slot) == null) {
+                continue;
+            }
+            if (slot.payload.base_item == dug_last) {
+                return index;
+            }
+            first = first orelse index;
+        }
+        return first;
+    }
+
+    /// Uses up one of the things in slot `index`.
+    pub fn takeOne(self: *Inventory, index: usize) void {
+        const slot: *ItemStack = &self.slots[index];
+        slot.count -|= 1;
+        if (slot.count == 0) {
+            slot.* = .empty;
+        }
     }
 
     /// Pull up to `requested` items of `item_id` out of this inventory across however many slots it takes.
@@ -734,6 +812,10 @@ pub const RecipeBook = struct {
             &.{.{ .item_id = built_in_items.birch_log, .count = 1 }},
             .fromBaseItem(built_in_items.oak_planks, 4),
         );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.pine_log, .count = 1 }},
+            .fromBaseItem(built_in_items.oak_planks, 4),
+        );
         // Backcountry firecraft & wayfinding recipes.
         try self.addRecipe(
             &.{.{ .item_id = built_in_items.birch_log, .count = 1 }},
@@ -745,6 +827,14 @@ pub const RecipeBook = struct {
         );
         try self.addRecipe(
             &.{.{ .item_id = built_in_items.oak_log, .count = 1 }},
+            .fromBaseItem(built_in_items.firewood_branch, 3),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.pine_log, .count = 1 }},
+            .fromBaseItem(built_in_items.firewood_branch, 3),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.dead_log, .count = 1 }},
             .fromBaseItem(built_in_items.firewood_branch, 3),
         );
         try self.addRecipe(
@@ -1066,6 +1156,44 @@ pub const BlockEntityStore = struct {
 // ============================================================================
 // Unit Tests
 // ============================================================================
+
+test "a hand builds with the blocks it holds, and a tool with what was dug last" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: ItemRegistry = try .initDefault(testing_allocator, &block_reg);
+    defer item_reg.deinit();
+    const built_ins: *const BuiltInItems = &item_reg.built_ins;
+    var slots: [6]ItemStack = .{
+        .fromBaseItem(built_ins.machete, 1),
+        .fromBaseItem(built_ins.matches, 3),
+        .empty,
+        .fromBaseItem(built_ins.stone, 1),
+        .fromBaseItem(built_ins.dirt, 2),
+        .fromTool(item_reg.forgeTool(1, built_ins.iron_ingot, built_ins.stick, built_ins.stick)),
+    };
+    const pack: Inventory = .{ .slots = &slots };
+
+    // Blocks in hand are the ones to build with, whatever was dug.
+    try expectEqual(3, pack.slotToBuildFrom(&item_reg, 3, built_ins.dirt));
+    try expectEqual(4, pack.slotToBuildFrom(&item_reg, 4, built_ins.stone));
+    // A tool, or an empty hand, takes what was dug last out of the pack, or else the first blocks there.
+    for ([_]usize{ 0, 2, 5 }) |held| {
+        try expectEqual(4, pack.slotToBuildFrom(&item_reg, held, built_ins.dirt));
+        try expectEqual(3, pack.slotToBuildFrom(&item_reg, held, built_ins.oak_log));
+    }
+    // Nobody builds with a match in hand.
+    try expectEqual(null, pack.slotToBuildFrom(&item_reg, 1, built_ins.dirt));
+
+    // Every block set down is one less in the pack, down to the last one.
+    var inventory: Inventory = pack;
+    for ([_]usize{ 4, 4, 3 }) |expected| {
+        const slot: usize = inventory.slotToBuildFrom(&item_reg, 0, built_ins.dirt).?;
+        try expectEqual(expected, slot);
+        inventory.takeOne(slot);
+    }
+    try expect(slots[3].isEmpty() and slots[4].isEmpty());
+    try expectEqual(null, inventory.slotToBuildFrom(&item_reg, 0, built_ins.dirt));
+}
 
 test "InventoryStore: SegmentedList pointer stability, stack splitting, and recipe crafting" {
     var block_reg: voxel.BlockRegistry = .init(testing_allocator);

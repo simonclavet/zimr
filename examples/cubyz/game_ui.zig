@@ -24,6 +24,7 @@ const meshing = @import("meshing.zig");
 const physics = @import("physics.zig");
 const backcountry = @import("backcountry.zig");
 const chat_log = @import("chat_log.zig");
+const frame_costs = @import("frame_costs.zig");
 const touch_controls = @import("touch_controls.zig");
 
 const Allocator = std.mem.Allocator;
@@ -36,6 +37,7 @@ const splat2 = zm.splat2;
 const bufPrint = std.fmt.bufPrint;
 const cut = std.mem.cut;
 const parseInt = std.fmt.parseInt;
+const splitScalar = std.mem.splitScalar;
 const startsWith = std.mem.startsWith;
 
 pub const Ui = z.ui_real.Ui;
@@ -57,6 +59,8 @@ pub const MenuScreen = enum {
     pause,
     inventory,
     sign_editor,
+    /// What the parts of a frame cost on this device. The world goes on behind it, and nobody steers.
+    frame_costs,
     dead,
 };
 
@@ -138,6 +142,8 @@ pub const UiAction = union(enum) {
     join_p2p_world: void,
     stop_p2p_world: void,
     copy_p2p_code: void,
+    measure_frame_costs: void,
+    copy_frame_costs: void,
     throw_crate: void,
     drop_compound: void,
     trigger_explosion: void,
@@ -155,6 +161,11 @@ pub const LiveWorldView = struct {
     caps: z.wgpu.DeviceCapabilities = .{},
     fps: f32 = 60.0,
     frame_ms: f32 = 16.67,
+    /// The part of it that the game's own thread works.
+    cpu_ms: f32 = 0.0,
+    /// 0 where nobody says how long the GPU worked.
+    gpu_ms: f32 = 0.0,
+    costs: ?*const frame_costs.FrameCosts = null,
     /// The size the scene is drawn at, in pixels, before it is stretched over the window.
     scene_width: u32 = 0,
     scene_height: u32 = 0,
@@ -559,6 +570,7 @@ pub const UiState = struct {
     last_biome_world_seed: u64 = 0,
     last_biome_xy: [2]i32 = .{ 0x7FFF_FFFF, 0x7FFF_FFFF },
     last_biome_kind: terrain.BiomeKind = .plains,
+    is_in_woods: bool = false,
 
     // Chat + Slash commands.
     chat_open: bool = false,
@@ -735,6 +747,9 @@ pub fn visualForItemStack(
             if (item_id == built_ins.matches) {
                 break :blk .{ .color = .{ .r = 216, .g = 62, .b = 46, .a = 255 }, .code = "MT" };
             }
+            if (item_id == built_ins.machete) {
+                break :blk .{ .color = .{ .r = 164, .g = 178, .b = 196, .a = 255 }, .code = "MC" };
+            }
             if (item_id == built_ins.bow_drill) {
                 break :blk .{ .color = .{ .r = 178, .g = 122, .b = 58, .a = 255 }, .code = "BD" };
             }
@@ -906,8 +921,8 @@ pub fn quickTransferSlot(
 }
 
 /// Stock a newly launched world's player inventory with backcountry trail gear on the hotbar
-/// (Forged Pickaxe, Matches, Dry Twigs, Medium Branches, River Stones, Trail Flags, Brass Compass,
-/// Raw Rabbit, Raw Brook Trout) and classic Cubyz building blocks in the backpack.
+/// (Machete, Matches, Dry Twigs, Medium Branches, Thick Logs, Trail Flags, Brass Compass, Forged Pickaxe,
+/// River Stones), and food, traps and classic Cubyz building blocks in the backpack.
 pub fn populateStarterInventory(
     inventory: *items.Inventory,
     item_registry: *const items.ItemRegistry,
@@ -920,20 +935,21 @@ pub fn populateStarterInventory(
         built_ins.stick,
     );
 
-    // Hotbar (slots 0..8): immediately ready to hike, blaze trails, build a fire, and cook!
-    _ = inventory.insertStack(item_registry, items.ItemStack.fromTool(pickaxe));
+    // Hotbar (slots 0..8): ready to clear a place in the woods, build a fire on it and mark the way there.
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.machete, 1));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.matches, 30));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.firewood_twig, 6));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.firewood_branch, 4));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.firewood_log, 2));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.trail_flag, 16));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.brass_compass, 1));
-    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.raw_rabbit, 2));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromTool(pickaxe));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.river_stone, 6));
 
     // Backpack (slots 9..35): passive traps, spare food, cordage, plus classic Cubyz sandbox blocks & metals.
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.rabbit_snare, 2));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.fish_trap, 1));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.raw_rabbit, 2));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.raw_trout, 2));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.plant_fiber, 6));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.stone, 48));
@@ -995,7 +1011,7 @@ pub fn handleShortcuts(
                     state.screen = .pause;
                 }
             },
-            .pause, .inventory, .sign_editor => state.screen = .in_game,
+            .pause, .inventory, .sign_editor, .frame_costs => state.screen = .in_game,
             .worlds, .multiplayer => state.screen = .title,
             .settings => state.screen = state.return_screen,
             .title, .dead => {},
@@ -1027,7 +1043,9 @@ pub fn handleShortcuts(
                 state.selected_hotbar_slot = slot_index;
             }
         }
-        const wheel_delta: f32 = z.getMouseWheelMove(frame.input);
+        // While Shift is held, and whoever runs holds it, a browser turns the wheel sideways: down becomes right.
+        const wheel: Vec2 = frame.input.mouse.current_wheel;
+        const wheel_delta: f32 = wheel[1] - wheel[0];
         if (wheel_delta > 0.1) {
             state.selected_hotbar_slot = (state.selected_hotbar_slot + 8) % 9;
         } else if (wheel_delta < -0.1) {
@@ -1338,7 +1356,8 @@ fn drawSettingsScreen(
     state: *UiState,
     screen_width: f32,
     screen_height: f32,
-) void {
+) UiAction {
+    var action: UiAction = .none;
     const panel_width: f32 = fitToScreen(560.0, screen_width);
     const panel_height: f32 = fitToScreen(440.0, screen_height);
     const tab_width: f32 = @min(130.0, (panel_width - 44.0) / 3.0);
@@ -1440,6 +1459,10 @@ fn drawSettingsScreen(
             _ = ui.checkbox("Invert Y Axis", &state.settings.invert_y);
             ui.separator();
             ui.richText("#ffd264**Keybinds**##");
+            ui.richText("  #90d8ffW A S D## Walk; hold #90d8ffShift## to run");
+            ui.richText("  #90d8ffSpace##   Jump, climb in flight, swim up");
+            ui.richText("  #90d8ffC##       Crouch, sink in flight and in water");
+            ui.richText("  #90d8ffH##       Fly, and land again");
             ui.richText("  #90d8ffE / I##   Inventory & Crafting Workbench");
             ui.richText("  #90d8ff1 - 9##   Select Hotbar Slot (or Wheel)");
             ui.richText("  #90d8ffT##       Open Chat & Slash Commands");
@@ -1456,7 +1479,75 @@ fn drawSettingsScreen(
         if (ui.button("Done", .{ .size = .{ 140, 36 } })) {
             state.screen = state.return_screen;
         }
+        // Only with a world around the player is there something to measure.
+        if (state.settings_tab == 0 and state.return_screen == .pause) {
+            ui.sameLine(.{});
+            if (ui.button("Measure This Device", .{ .size = .{ 176, 36 } })) {
+                action = .measure_frame_costs;
+            }
+        }
     }
+    return action;
+}
+
+/// In letters small enough for an upright phone.
+fn drawFrameCostsTable(ui: Ui, costs: *const frame_costs.FrameCosts) void {
+    ui.pushStyle("font_size", 14.0);
+    defer ui.popStyle();
+    var room: [frame_costs.most_text]u8 = undefined;
+    var lines = splitScalar(u8, costs.text(&room), '\n');
+    while (lines.next()) |line| {
+        ui.textWrapped("{s}", .{line});
+    }
+}
+
+/// What the parts of a frame cost on this device: how far the measuring is, then the table (`frame_costs.zig`).
+/// Called by `renderUiFrame` when `state.screen == .frame_costs`.
+fn drawFrameCostsPanel(
+    ui: Ui,
+    state: *UiState,
+    view: LiveWorldView,
+    screen_width: f32,
+    screen_height: f32,
+) UiAction {
+    const costs: *const frame_costs.FrameCosts = view.costs orelse return .none;
+    var action: UiAction = .none;
+    const is_running: bool = costs.running != null;
+    const panel_width: f32 = fitToScreen(420.0, screen_width);
+    const panel_height: f32 = fitToScreen(if (is_running) 150.0 else 430.0, screen_height);
+    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
+
+    if (ui.window("What a Frame Costs", .{
+        .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
+    })) |window| {
+        defer window.close();
+        if (costs.running) |index| {
+            var line_buf: [96]u8 = undefined;
+            ui.richText(bufPrint(&line_buf, "{d} of {d}: #ffd264{s}##", .{
+                index + 1,
+                frame_costs.trial_count,
+                costs.label(),
+            }) catch "");
+            ui.richText("#9fb2c8The picture changes. Half a minute in all.##");
+            if (ui.button("Stop", .{ .size = .{ 140, 36 } })) {
+                state.screen = .in_game;
+            }
+        } else {
+            drawFrameCostsTable(ui, costs);
+            if (ui.button("Copy", .{ .size = .{ 100, 36 } })) {
+                action = .copy_frame_costs;
+            }
+            ui.sameLine(.{});
+            if (ui.button("Again", .{ .size = .{ 100, 36 } })) {
+                action = .measure_frame_costs;
+            }
+            ui.sameLine(.{});
+            if (ui.button("Done", .{ .size = .{ 100, 36 } })) {
+                state.screen = .in_game;
+            }
+        }
+    }
+    return action;
 }
 
 /// UV rectangle inside the baked 3D isometric item-icon atlas produced by `BlockIconBaker` (`renderer.zig`).
@@ -1751,15 +1842,19 @@ fn drawInGameHud(
         ui.richText(title_line);
 
         if (view.world) |world| {
-            const player_col_x: i32 = @floor(view.player_world_pos[0]);
-            const player_col_y: i32 = @floor(view.player_world_pos[1]);
+            const player_block: [3]i32 = voxel.blockAt(view.player_world_pos);
             const biome_stale: bool = world.world_seed != state.last_biome_world_seed or
-                player_col_x != state.last_biome_xy[0] or
-                player_col_y != state.last_biome_xy[1];
+                player_block[0] != state.last_biome_xy[0] or
+                player_block[1] != state.last_biome_xy[1];
             if (biome_stale) {
                 state.last_biome_world_seed = world.world_seed;
-                state.last_biome_xy = .{ player_col_x, player_col_y };
-                state.last_biome_kind = world.terrain_generator.sampleColumn(player_col_x, player_col_y).biome.kind;
+                state.last_biome_xy = .{ player_block[0], player_block[1] };
+                const generator: *const terrain.TerrainGenerator = &world.terrain_generator;
+                const column: terrain.ColumnSample = generator.sampleColumn(player_block[0], player_block[1]);
+                const x_m: f32 = @floatCast(view.player_world_pos[0]);
+                const y_m: f32 = @floatCast(view.player_world_pos[1]);
+                state.last_biome_kind = column.biome.kind;
+                state.is_in_woods = generator.woodsAt(&column, x_m, y_m) > 0.5;
             }
             var pos_buf: [144]u8 = undefined;
             const keys_help: []const u8 = if (is_touch) "" else " | [I] Pack [E] Pick up [R] Flip/Color";
@@ -1768,7 +1863,7 @@ fn drawInGameHud(
                 "#9fb2c8Elev {d:.0} m | #78e09a{s}##{s}",
                 .{
                     view.player_world_pos[2],
-                    @tagName(state.last_biome_kind),
+                    if (state.is_in_woods) "woods" else @tagName(state.last_biome_kind),
                     keys_help,
                 },
             ) catch "Ready";
@@ -1790,12 +1885,13 @@ fn drawInGameHud(
             ui.richText("#b8cbe0Click viewport to lock mouse | WASD + LMB/RMB + E##");
         }
         if (is_touch and state.show_f3_debug) {
-            var numbers_buf: [96]u8 = undefined;
-            ui.richText(bufPrint(&numbers_buf, "#78e09a{d:.0} fps##  {d:.1} ms  {d}x{d}", .{
+            var numbers_buf: [128]u8 = undefined;
+            ui.richText(bufPrint(&numbers_buf, "#78e09a{d:.0} fps##  {d:.0} ms, cpu {d:.1}, gpu {d:.1}  {d}k", .{
                 view.fps,
                 view.frame_ms,
-                view.scene_width,
-                view.scene_height,
+                view.cpu_ms,
+                view.gpu_ms,
+                view.drawn_faces / 1000,
             }) catch "");
         }
     }
@@ -2402,9 +2498,11 @@ fn drawF3DebugHud(ui: Ui, state: *const UiState, view: LiveWorldView) void {
         defer hud_layer.close();
         ui.richText("#7cd6ff**F3 Telemetry**## (pure-Zig zimr + zimrphysics)");
         var line1_buf: [128]u8 = undefined;
-        ui.richText(bufPrint(&line1_buf, "FPS: #78e09a{d:.1}## ({d:.2} ms) | RD: {d:.0} | FOV: {d:.0} | {d}x{d} px", .{
+        const line1: []const u8 = "FPS: #78e09a{d:.1}## ({d:.2} ms, cpu {d:.1}) | RD: {d:.0} | FOV: {d:.0} | {d}x{d}";
+        ui.richText(bufPrint(&line1_buf, line1, .{
             view.fps,
             view.frame_ms,
+            view.cpu_ms,
             state.settings.render_distance,
             state.settings.fov_degrees,
             view.scene_width,
@@ -2643,7 +2741,7 @@ pub fn renderUiFrame(
         .title => action = drawTitleScreen(ui, state, view, screen_width, screen_height),
         .worlds => action = drawWorldsScreen(ui, state, screen_width, screen_height),
         .multiplayer => action = drawMultiplayerScreen(ui, state, view, screen_width, screen_height),
-        .settings => drawSettingsScreen(ui, state, screen_width, screen_height),
+        .settings => action = drawSettingsScreen(ui, state, screen_width, screen_height),
         .in_game => drawInGameHud(ui, state, view, screen_width, screen_height),
         .pause => {
             drawInGameHud(ui, state, view, screen_width, screen_height);
@@ -2656,6 +2754,10 @@ pub fn renderUiFrame(
         .sign_editor => {
             drawInGameHud(ui, state, view, screen_width, screen_height);
             action = drawSignEditorModal(ui, state, screen_width, screen_height);
+        },
+        .frame_costs => {
+            drawInGameHud(ui, state, view, screen_width, screen_height);
+            action = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
         },
         .dead => {
             action = drawDeathModal(ui, view, screen_width, screen_height);

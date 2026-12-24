@@ -677,11 +677,7 @@ pub fn drawChunks(
         noise.len == row_count * code_width;
     assertf(fits, @src(), "{d} rows in a room for {d}", .{ row_count, room.most_rows });
     // A row of the flow's: the code on its way, the frame, what is asked, the time.
-    const input_width: usize = imaginer.flow.shape.input_width;
-    for (0..row_count) |row| {
-        const input: []f32 = room.inputs[row * input_width ..][0..input_width];
-        @memcpy(input[code_width..][0..pose_width], starts[row * pose_width ..][0..pose_width]);
-    }
+    imaginer.putStarts(room, starts);
     imaginer.putGoals(room, row_count, goals);
     const points: []f32 = room.points[0 .. row_count * code_width];
     for (points, noise, 0..) |*point, unit, place| {

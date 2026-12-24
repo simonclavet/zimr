@@ -17,8 +17,8 @@ const glance_sec: f32 = 8.0;
 const glance_line_count: usize = 3;
 
 /// The first line, for a keyboard. `#rrggbb` colours what follows it, up to `##`.
-const greeting_for_keys: []const u8 = "#78d48c[Outfirst Trails]## Press #ffcf5cI## Pack, #ffcf5cE## Pick up, " ++
-    "#ffcf5cT## Chat, #ffcf5cEsc## Host Co-op.";
+const greeting_for_keys: []const u8 = "#78d48c[Outfirst Trails]## Walk into the woods, clear a place, light a fire. " ++
+    "#ffcf5cI## Pack, #ffcf5cE## Pick up, #ffcf5cT## Chat, #ffcf5cEsc## Host Co-op.";
 /// The first line, for thumbs, which have buttons for all that and only commands left to learn. A day has 24000 ticks,
 /// and its noon is at 6000. Each comma is in its word's colour: a line breaks between two colours.
 const greeting_for_thumbs: []const u8 = "#78d48c[Outfirst Trails]## Commands: #ffcf5c/time 6000## (noon), " ++

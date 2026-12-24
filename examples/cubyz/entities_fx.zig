@@ -29,11 +29,14 @@ const meshing = @import("meshing.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _i32 = zm._i32;
 const atan2Rad = zm.atan2Rad;
 const clamp01 = zm.clamp01;
 const cosRad = zm.cosRad;
+const lerp = zm.lerp;
 const pi = zm.pi;
 const sinRad = zm.sinRad;
 const sqrt = zm.sqrt;
@@ -63,7 +66,8 @@ pub const HeldItemVisualState = struct {
 /// `WorldRenderer.renderWorld` (`renderer.zig`). Using a full unit quaternion `(x, y, z, w)`
 /// means arbitrary tumbling physics bodies render cleanly with zero gimbal lock.
 pub const OrientedBoxInstance = extern struct {
-    /// xyz = box center (floating-origin local space for world pass; camera space for held pass).
+    /// xyz = box center (floating-origin local space for world pass; camera space for held pass), w = how much one
+    /// sees through it, from 0 (nothing, as all but smoke, steam and breath) to 1.
     center_pad: [4]f32,
     /// xyz = box half-extents in meters, w = optional HDR emissive boost (0 = standard lit surface).
     half_pad: [4]f32,
@@ -228,6 +232,20 @@ fn nextRandSigned(state: *u32) f32 {
     return nextRandF32(state) * 2.0 - 1.0;
 }
 
+/// The tint and the layer of the picture that `block_type` has on this side, for drawing it as a box: a trunk has
+/// bark around and rings on top.
+pub fn boxVisualForFace(
+    block_registry: *const voxel.BlockRegistry,
+    block_type: u16,
+    face: voxel.Neighbor,
+) BoxVisual {
+    const appearance: meshing.FaceAppearance = meshing.appearanceForBlockFace(block_registry, block_type, face);
+    return .{
+        .tint = if (appearance.tint == .water) .{ 0.24, 0.62, 0.94 } else .{ 1.0, 1.0, 1.0 },
+        .layer = _f32(appearance.texture_layer),
+    };
+}
+
 /// Resolve the albedo tint RGB and texture-array layer for drawing `block_type` as a 3D box.
 /// Called by `spawnBlockBreakBurst`, `buildWorldBoxInstances`, `buildHeldItemInstances`, and also
 /// by `physics.VoxelPhysicsWorld.emitDynamicBodyInstances` (`physics.zig`) so falling voxel debris
@@ -236,96 +254,118 @@ pub fn boxVisualForBlock(
     block_registry: *const voxel.BlockRegistry,
     block_type: u16,
 ) BoxVisual {
-    const appearance: meshing.FaceAppearance = meshing.appearanceForBlockFace(block_registry, block_type, .up);
-    const tint: [3]f32 = switch (appearance.tint) {
-        .none => .{ 1.0, 1.0, 1.0 },
-        .grass => .{ 0.56, 0.88, 0.40 },
-        .foliage => .{ 0.42, 0.78, 0.34 },
-        .water => .{ 0.24, 0.62, 0.94 },
-    };
-    return .{
-        .tint = tint,
-        .layer = _f32(appearance.texture_layer),
-    };
+    return boxVisualForFace(block_registry, block_type, .up);
 }
 
-/// Find the top solid walkable surface Z near `(world_x, world_y, hint_z)`, skipping tree leaf
-/// canopies so wildlife, dropped items, and spawn props land on actual ground instead of treetops.
+/// The layer of the highest block that carries a walker in the column of `top`, from `top` itself down over `count`
+/// blocks, or null. Leaves do not count: animals, dropped things and the props at the start stand on the ground, not
+/// in the trees.
+fn findGroundBlock(world: *const world_sim.ServerWorld, top: [3]i32, count: i32) ?i32 {
+    const registry: *const voxel.BlockRegistry = world.block_registry;
+    var layer: i32 = top[2];
+    while (layer > top[2] - count) : (layer -= 1) {
+        const block: voxel.Block = world.getLoadedBlock(top[0], top[1], layer) orelse continue;
+        if (registry.blockSpec(block.typ).collides and !registry.built_ins.isLeaves(block.typ)) {
+            return layer;
+        }
+    }
+    return null;
+}
+
+/// The height of the ground at (`x`, `y`), looked for from 10 m above `hint_z` to 16 m below it, all in meters.
 ///
-/// Called by `populateSpawnScene` here, by `physics.VoxelPhysicsWorld.populateSpawnSandbox`, and by
-/// `ClientApp.buildSpawnShowcase` in `cubyz.zig` when placing the pond, pavilion, and welcome
-/// signpost. Falls back to the analytical terrain height if the column's chunks are not loaded yet.
+/// Called by `populateSpawnScene` here and by `physics.VoxelPhysicsWorld.populateSpawnSandbox`. Falls back to the
+/// height the generator gives where the column's chunks are not loaded yet.
 pub fn findGroundSurfaceZ(
     world: *const world_sim.ServerWorld,
-    world_x: i32,
-    world_y: i32,
-    hint_z: i32,
+    x: f64,
+    y: f64,
+    hint_z: f64,
 ) f64 {
-    const leaves_type: u16 = world.block_registry.built_ins.oak_leaves;
-    const scan_top_z: i32 = hint_z + 10;
-    const scan_bottom_z: i32 = hint_z - 16;
-    var scan_z: i32 = scan_top_z;
-    while (scan_z >= scan_bottom_z) : (scan_z -= 1) {
-        const block: voxel.Block = world.getLoadedBlock(world_x, world_y, scan_z) orelse continue;
-        if (block.typ == leaves_type) {
-            continue;
-        }
-        const spec: voxel.BlockSpec = world.block_registry.blockSpec(block.typ);
-        if (spec.collides) {
-            return _f64(scan_z + 1);
-        }
-    }
-    return _f64(world.terrain_generator.sampleColumn(world_x, world_y).surface_height + 1);
+    const top: [3]i32 = voxel.blockAt(.{ x, y, hint_z + 10.0 });
+    const ground: i32 = findGroundBlock(world, top, 26 * voxel.blocks_per_m) orelse
+        world.terrain_generator.sampleColumn(top[0], top[1]).surface_height;
+    return voxel.heightOf(ground + 1);
 }
 
-/// Fast narrow ground scan (`[hint_z + 2 .. hint_z - 3]`) called every frame by `WorldFxState.step`
-/// for walking mobs taking small horizontal steps. Drops back to the wider `findGroundSurfaceZ` only
-/// if the mob walks up to a cliff or sudden drop-off.
+/// The same from 2 m above `hint_z` to 3 m below it: every frame `WorldFxState.step` asks it for each walking animal.
+/// It looks farther (`findGroundSurfaceZ`) only at a cliff.
 fn findGroundSurfaceNearZ(
     world: *const world_sim.ServerWorld,
-    world_x: i32,
-    world_y: i32,
-    hint_z: i32,
+    x: f64,
+    y: f64,
+    hint_z: f64,
 ) f64 {
-    const leaves_type: u16 = world.block_registry.built_ins.oak_leaves;
-    var scan_z: i32 = hint_z + 2;
-    const scan_bottom_z: i32 = hint_z - 3;
-    while (scan_z >= scan_bottom_z) : (scan_z -= 1) {
-        const block: voxel.Block = world.getLoadedBlock(world_x, world_y, scan_z) orelse continue;
-        if (block.typ == leaves_type) {
-            continue;
-        }
-        if (world.block_registry.blockSpec(block.typ).collides) {
-            return _f64(scan_z + 1);
-        }
-    }
-    return findGroundSurfaceZ(world, world_x, world_y, hint_z);
+    const top: [3]i32 = voxel.blockAt(.{ x, y, hint_z + 2.0 });
+    const ground: i32 = findGroundBlock(world, top, 5 * voxel.blocks_per_m) orelse
+        return findGroundSurfaceZ(world, x, y, hint_z);
+    return voxel.heightOf(ground + 1);
 }
 
-/// Quick solid-collision lookup used by `WorldFxState.step` to settle drops and bounce particles.
-fn isSolidAt(
-    world: *const world_sim.ServerWorld,
-    world_x: i32,
-    world_y: i32,
-    world_z: i32,
-) bool {
-    const block: voxel.Block = world.getLoadedBlock(world_x, world_y, world_z) orelse return false;
+/// Whether the block at a place, in meters, carries what lies on it: `WorldFxState.step` settles drops and shards.
+fn isSolidAt(world: *const world_sim.ServerWorld, place_m: [3]f64) bool {
+    const at: [3]i32 = voxel.blockAt(place_m);
+    const block: voxel.Block = world.getLoadedBlock(at[0], at[1], at[2]) orelse return false;
     return world.block_registry.blockSpec(block.typ).collides;
 }
 
-/// Quick fluid check used by `WorldFxState.step` so wandering meadow mobs turn away from ponds.
-fn isWaterAt(
-    world: *const world_sim.ServerWorld,
-    world_x: i32,
-    world_y: i32,
-    world_z: i32,
-) bool {
-    const block: voxel.Block = world.getLoadedBlock(world_x, world_y, world_z) orelse return false;
+/// Whether there is water at a place, in meters: wandering animals turn away from it.
+fn isWaterAt(world: *const world_sim.ServerWorld, place_m: [3]f64) bool {
+    const at: [3]i32 = voxel.blockAt(place_m);
+    const block: voxel.Block = world.getLoadedBlock(at[0], at[1], at[2]) orelse return false;
     return world.block_registry.blockSpec(block.typ).is_fluid;
 }
 
+/// The ground nearest to a place where an animal has room: dry, near `start_m`'s height, no tree on it and none beside
+/// it. The place is `right_m` and `ahead_m` meters from `start_m`, for somebody who looks along `look_yaw` there; where
+/// something is in the way, it is turned around the start, to either side, up to all the way round. All in meters.
+fn findOpenGround(
+    world: *const world_sim.ServerWorld,
+    start_m: [3]f64,
+    look_yaw: f32,
+    right_m: f32,
+    ahead_m: f32,
+) ?[3]f64 {
+    const turns: usize = 16;
+    for (0..turns) |turn| {
+        const side: f32 = if (turn % 2 == 0) 1.0 else -1.0;
+        const yaw_rad: f32 = look_yaw + side * _f32((turn + 1) / 2) * (2.0 * pi / _f32(turns));
+        const x: f64 = start_m[0] + right_m * cosRad(yaw_rad) + ahead_m * sinRad(yaw_rad);
+        const y: f64 = start_m[1] - right_m * sinRad(yaw_rad) + ahead_m * cosRad(yaw_rad);
+        const z: f64 = findGroundSurfaceZ(world, x, y, start_m[2]);
+        const below: [3]i32 = voxel.blockAt(.{ x, y, z - 0.1 });
+        const ground: voxel.Block = world.getLoadedBlock(below[0], below[1], below[2]) orelse continue;
+        const is_trunk: bool = world.block_registry.built_ins.isTrunk(ground.typ);
+        if (is_trunk or @abs(z - start_m[2]) > 3.0 or isWaterAt(world, .{ x, y, z + 0.1 })) {
+            continue;
+        }
+        const is_open: bool = for ([_][3]f64{
+            .{ 0.0, 0.0, 0.2 },
+            .{ -0.6, -0.6, 0.5 },
+            .{ -0.6, 0.6, 0.5 },
+            .{ 0.6, -0.6, 0.5 },
+            .{ 0.6, 0.6, 0.5 },
+            .{ 0.0, 0.0, 1.5 },
+        }) |aside| {
+            if (isSolidAt(world, .{ x + aside[0], y + aside[1], z + aside[2] })) {
+                break false;
+            }
+        } else true;
+        if (is_open) {
+            return .{ x, y, z };
+        }
+    }
+    return null;
+}
+
+/// The height of the upper side of the block that holds a place, both in meters: where a thing that sank into the block
+/// lies on it.
+fn topOfBlockAt(place_z: f64) f64 {
+    return voxel.heightOf(voxel.blockAt(.{ 0.0, 0.0, place_z })[2] + 1);
+}
+
 /// Map a broken world `block_type` to the collectible item ID it drops (ores yield coal or metal
-/// ingots, grass drops dirt, smooth stone drops cobblestone, and everything else matches its
+/// ingots, grass drops dirt, stone drops cobblestone, ferns and reeds their fibers, and everything else matches its
 /// placeable item spec). Called by `spawnDroppedBlock` here and by
 /// `ClientApp.stepPlayerAndWorldInteractions` (`cubyz.zig`) when breaking blocks in Survival mode.
 pub fn findItemIdForBlock(
@@ -344,11 +384,14 @@ pub fn findItemIdForBlock(
     if (block_type == built_in_blocks.gold_ore) {
         return built_in_items.gold_ingot;
     }
-    if (block_type == built_in_blocks.grass) {
+    if (block_type == built_in_blocks.grass or block_type == built_in_blocks.flower_meadow) {
         return built_in_items.dirt;
     }
-    if (block_type == built_in_blocks.stone) {
+    if (block_type == built_in_blocks.stone or block_type == built_in_blocks.mossy_stone) {
         return built_in_items.cobblestone;
+    }
+    if (block_type == built_in_blocks.fern or block_type == built_in_blocks.reed) {
+        return built_in_items.plant_fiber;
     }
     if (block_type == built_in_blocks.berry_bush) {
         return built_in_items.wild_berries;
@@ -379,6 +422,15 @@ fn appendBox(
     io_count.* += 1;
 }
 
+/// How high the middle of a player's body is above the ground, in meters: half of what `physics.zig` lets walk through
+/// the world, and the skin under the feet. That file cannot be asked from here; it checks this number against its own.
+pub const player_middle_m: f32 = 0.83;
+
+/// What the figure of a person is multiplied by, across, front to back and up: its parts are given for somebody 1.85 m
+/// tall and 0.86 m wide over the arms. A player is 1.62 m tall and fits between two trunks that stand a third of a
+/// meter apart.
+pub const person_scale: [3]f32 = .{ 0.55, 0.62, 0.875 };
+
 /// Precomputed Z-up yaw trig values shared across all 8..12 body and limb boxes of one mob, or the 3..6 of one trap.
 /// Computing `sin`/`cos` of `yaw` and `yaw/2` once per creature in `appendMobBoxes` avoids calling
 /// trig functions dozens of times per mob every frame.
@@ -388,6 +440,8 @@ pub const YawTrigBasis = struct {
     sin_yaw: f32,
     half_cos_yaw: f32,
     half_sin_yaw: f32,
+    /// What the places and the sizes of all parts are multiplied by before the whole is turned.
+    scale: [3]f32 = .{ 1.0, 1.0, 1.0 },
 
     fn init(yaw_rad: f32) YawTrigBasis {
         const half_yaw: f32 = yaw_rad * 0.5;
@@ -406,6 +460,17 @@ pub const YawTrigBasis = struct {
         return YawTrigBasis.init(-player_yaw_rad);
     }
 
+    /// The same, for the parts of a person: as tall and as slim as a player.
+    fn asPerson(self: YawTrigBasis) YawTrigBasis {
+        var slim: YawTrigBasis = self;
+        slim.scale = person_scale;
+        return slim;
+    }
+
+    fn scaled(self: YawTrigBasis, size: [3]f32) [3]f32 {
+        return .{ size[0] * self.scale[0], size[1] * self.scale[1], size[2] * self.scale[2] };
+    }
+
     /// Where a part lies that is `local_offset` away from `origin` before the whole is turned.
     pub fn place(self: YawTrigBasis, origin: [3]f32, local_offset: [3]f32) [3]f32 {
         const turned: [3]f32 = self.rotateHorizontal(local_offset);
@@ -413,7 +478,8 @@ pub const YawTrigBasis = struct {
     }
 
     /// Rotate a local offset by local-X `pitch_rad` first, then by this basis's Z-up yaw.
-    fn rotateLocal(self: YawTrigBasis, local_vec: [3]f32, pitch_rad: f32) [3]f32 {
+    fn rotateLocal(self: YawTrigBasis, local_offset: [3]f32, pitch_rad: f32) [3]f32 {
+        const local_vec: [3]f32 = self.scaled(local_offset);
         const cos_pitch: f32 = cosRad(pitch_rad);
         const sin_pitch: f32 = sinRad(pitch_rad);
         const pitched_y: f32 = local_vec[1] * cos_pitch - local_vec[2] * sin_pitch;
@@ -426,7 +492,8 @@ pub const YawTrigBasis = struct {
     }
 
     /// Fast yaw-only rotation for unpitched body parts and limb hip/shoulder pivots.
-    fn rotateHorizontal(self: YawTrigBasis, local_vec: [3]f32) [3]f32 {
+    fn rotateHorizontal(self: YawTrigBasis, local_offset: [3]f32) [3]f32 {
+        const local_vec: [3]f32 = self.scaled(local_offset);
         return .{
             local_vec[0] * self.cos_yaw - local_vec[1] * self.sin_yaw,
             local_vec[0] * self.sin_yaw + local_vec[1] * self.cos_yaw,
@@ -506,7 +573,7 @@ fn appendMobBodyBox(
     const rotated_offset: [3]f32 = basis.rotateHorizontal(local_offset);
     appendBox(out_boxes, io_count, OrientedBoxInstance.fromQuat(
         .{ origin[0] + rotated_offset[0], origin[1] + rotated_offset[1], origin[2] + rotated_offset[2] },
-        half_extents,
+        basis.scaled(half_extents),
         .{ 0.0, 0.0, basis.half_sin_yaw, basis.half_cos_yaw },
         color_rgb,
         texture_layer,
@@ -535,7 +602,7 @@ fn appendPivotedLimbBox(
             origin[1] + pivot_rotated[1] + limb_rotated[1],
             origin[2] + pivot_rotated[2] + limb_rotated[2],
         },
-        half_extents,
+        basis.scaled(half_extents),
         basis.quatWithPitch(limb_pitch),
         color_rgb,
         texture_layer,
@@ -555,7 +622,8 @@ fn appendMobBoxes(
         @floatCast(mob.world_pos[1] - _f64(floating_origin[1])),
         @floatCast(mob.world_pos[2] - _f64(floating_origin[2])),
     };
-    const basis: YawTrigBasis = .init(mob.yaw_rad);
+    const turned: YawTrigBasis = .init(mob.yaw_rad);
+    const basis: YawTrigBasis = if (mob.kind == .voxel_explorer) turned.asPerson() else turned;
     const stride_swing: f32 = sinRad(mob.stride_phase) * 0.42;
 
     switch (mob.kind) {
@@ -853,8 +921,8 @@ fn appendMobBoxes(
                 io_count,
                 local_base,
                 basis,
-                .{ 0.0, 0.0, 1.62 },
-                .{ 0.21, 0.21, 0.21 },
+                .{ 0.0, 0.0, 1.57 },
+                .{ 0.21, 0.21, 0.17 },
                 skin_color,
                 -1.0,
             );
@@ -1137,13 +1205,13 @@ pub const WorldFxState = struct {
             const match_lit: bool = (h.flags & 4) != 0;
             const compass_held: bool = (h.flags & 8) != 0;
             const crouch_z: f32 = if (crouching) -0.22 else 0.0;
-            // `world_pos` is player capsule center (~0.88 m above boots), so feet sit at z - 0.88.
+            // `world_pos` is the middle of the body, and the figure stands on its feet.
             const local_base: [3]f32 = .{
                 @floatCast(h.world_pos[0] - _f64(floating_origin[0])),
                 @floatCast(h.world_pos[1] - _f64(floating_origin[1])),
-                @floatCast(h.world_pos[2] - 0.88 - _f64(floating_origin[2])),
+                @floatCast(h.world_pos[2] - player_middle_m - _f64(floating_origin[2])),
             };
-            const basis: YawTrigBasis = .fromPlayerYaw(h.yaw_rad);
+            const basis: YawTrigBasis = YawTrigBasis.fromPlayerYaw(h.yaw_rad).asPerson();
             const swing_amp: f32 = clamp01(h.speed_mps / 4.5) * 0.55;
             const stride_swing: f32 = sinRad(h.walk_phase) * swing_amp;
 
@@ -1195,8 +1263,8 @@ pub const WorldFxState = struct {
                 io_count,
                 local_base,
                 basis,
-                .{ 0.0, 0.0, 1.60 + crouch_z },
-                .{ 0.20, 0.20, 0.20 },
+                .{ 0.0, 0.0, 1.56 + crouch_z },
+                .{ 0.20, 0.20, 0.16 },
                 skin_color,
                 -1.0,
             );
@@ -1298,102 +1366,65 @@ pub const WorldFxState = struct {
         self.swing_progress = 0.001;
     }
 
-    /// Populate peaceful meadow wildlife (foxes, deer, and an explorer) plus three scenic spinning
-    /// drops in front of the player's spawn clearing. Called by `ClientApp.launchSessionWithWorld`
-    /// (`cubyz.zig`) right after the initial terrain chunks and spawn clearing are carved.
+    /// Puts two deer, two foxes and another hiker on open ground around the place where a player starts, some of them
+    /// in sight. `start_m` is that place in meters, and `look_yaw` the way the player looks there. Called by
+    /// `ClientApp.launchSessionWithWorld` (`cubyz.zig`) once the land there is loaded.
     pub fn populateSpawnScene(
         self: *WorldFxState,
         world: *const world_sim.ServerWorld,
-        item_registry: *const items.ItemRegistry,
-        spawn_xy: [2]i32,
-        spawn_z: i32,
+        start_m: [3]f64,
+        look_yaw: f32,
     ) Allocator.Error!void {
         self.clear();
 
-        // Spawn 5 articulated voxel creatures along the meadow vista in front of spawn (+Y).
-        const offsets = [_][2]i32{
-            .{ -3, 7 },
-            .{ 1, 13 },
-            .{ -6, 13 },
-            .{ 7, 13 },
-            .{ -1, 17 },
+        const Newcomer = struct { kind: MobKind, right_m: f32, ahead_m: f32, speed: f32 };
+        const newcomers = [_]Newcomer{
+            .{ .kind = .forest_deer, .right_m = -4.5, .ahead_m = 7.5, .speed = 1.30 },
+            .{ .kind = .forest_deer, .right_m = -7.5, .ahead_m = 5.5, .speed = 1.30 },
+            .{ .kind = .meadow_fox, .right_m = 7.5, .ahead_m = 4.0, .speed = 1.65 },
+            .{ .kind = .meadow_fox, .right_m = -6.0, .ahead_m = -6.0, .speed = 1.65 },
+            .{ .kind = .voxel_explorer, .right_m = 4.0, .ahead_m = -8.5, .speed = 1.05 },
         };
-        const kinds = [_]MobKind{
-            .meadow_fox,
-            .voxel_explorer,
-            .forest_deer,
-            .meadow_fox,
-            .forest_deer,
-        };
-
-        for (offsets, kinds, 0..) |offset, kind, mob_index| {
-            const mob_world_x: i32 = spawn_xy[0] + offset[0];
-            const mob_world_y: i32 = spawn_xy[1] + offset[1];
-            const ground_z: f64 = findGroundSurfaceZ(world, mob_world_x, mob_world_y, spawn_z);
-            const move_speed: f32 = switch (kind) {
-                .meadow_fox => 1.65,
-                .forest_deer => 1.30,
-                .voxel_explorer => 1.05,
-            };
-            const initial_yaw: f32 = _f32(mob_index) * 1.15 - 0.8;
+        for (newcomers, 0..) |newcomer, which| {
+            const place: [3]f64 =
+                findOpenGround(world, start_m, look_yaw, newcomer.right_m, newcomer.ahead_m) orelse continue;
+            const yaw_rad: f32 = _f32(which) * 1.15 - 0.8;
             try self.mobs.append(self.allocator, .{
-                .kind = kind,
-                .world_pos = .{ _f64(mob_world_x) + 0.5, _f64(mob_world_y) + 0.5, ground_z },
-                .home_xy = .{ _f64(mob_world_x) + 0.5, _f64(mob_world_y) + 0.5 },
-                .yaw_rad = initial_yaw,
-                .target_yaw_rad = initial_yaw,
-                .move_speed = move_speed,
-                .stride_phase = _f32(mob_index) * 1.4,
-                .wander_timer = 1.5 + _f32(mob_index) * 0.7,
-                .seed = 0x1001 +% _u32(mob_index) *% 997,
-            });
-        }
-
-        // Place 3 gleaming spinning collectible block drops near the scenic pond / pavilion.
-        const built_in_items: items.BuiltInItems = item_registry.built_ins;
-        const built_in_blocks: voxel.BuiltInBlocks = world.block_registry.built_ins;
-        const demo_drops = [_]struct { dx: i32, dy: i32, item_id: u16, block_type: u16 }{
-            .{ .dx = -2, .dy = 5, .item_id = built_in_items.gold_ingot, .block_type = built_in_blocks.gold_ore },
-            .{ .dx = 1, .dy = 6, .item_id = built_in_items.oak_planks, .block_type = built_in_blocks.oak_planks },
-            .{ .dx = 2, .dy = 8, .item_id = built_in_items.glass, .block_type = built_in_blocks.glass },
-        };
-        for (demo_drops, 0..) |demo_drop, drop_index| {
-            const drop_world_x: i32 = spawn_xy[0] + demo_drop.dx;
-            const drop_world_y: i32 = spawn_xy[1] + demo_drop.dy;
-            const ground_z: f64 = findGroundSurfaceZ(world, drop_world_x, drop_world_y, spawn_z);
-            try self.drops.append(self.allocator, .{
-                .world_pos = .{ _f64(drop_world_x) + 0.5, _f64(drop_world_y) + 0.5, ground_z + 0.36 },
-                .vel = .{ 0.0, 0.0, 0.0 },
-                .item_id = demo_drop.item_id,
-                .block_type = demo_drop.block_type,
-                .count = 1,
-                .age_sec = _f32(drop_index) * 0.7,
-                .spin_phase = _f32(drop_index) * 1.2,
+                .kind = newcomer.kind,
+                .world_pos = place,
+                .home_xy = .{ place[0], place[1] },
+                .yaw_rad = yaw_rad,
+                .target_yaw_rad = yaw_rad,
+                .move_speed = newcomer.speed,
+                .stride_phase = _f32(which) * 1.4,
+                .wander_timer = 1.5 + _f32(which) * 0.7,
+                .seed = 0x1001 +% _u32(which) *% 997,
             });
         }
     }
 
-    /// Emit `shard_count` tumbling miniature textured voxel shards at `(world_x, world_y, world_z)`.
+    /// Emit `shard_count` tumbling miniature textured voxel shards from all through `box`.
     /// Called by `ClientApp.stepPlayerAndWorldInteractions` (`cubyz.zig`) on block breaks/placements.
     /// Caps the live pool at 384 shards (evicting index 0 via `swapRemove`) so rapid mining stays O(1).
     pub fn spawnBlockBreakBurst(
         self: *WorldFxState,
         block_registry: *const voxel.BlockRegistry,
-        world_x: i32,
-        world_y: i32,
-        world_z: i32,
+        box: voxel.BlockBox,
         block_type: u16,
         shard_count: u32,
     ) Allocator.Error!void {
         const visual: BoxVisual = boxVisualForBlock(block_registry, block_type);
+        const low: [3]f64 = voxel.cornerOf(box.low);
+        const high: [3]f64 = voxel.cornerOf(.{ box.high[0] + 1, box.high[1] + 1, box.high[2] + 1 });
         var shard_index: u32 = 0;
         while (shard_index < shard_count) : (shard_index += 1) {
             if (self.particles.items.len >= 384) {
                 _ = self.particles.swapRemove(0);
             }
-            const pos_x: f64 = _f64(world_x) + 0.18 + _f64(nextRandF32(&self.rng_state)) * 0.64;
-            const pos_y: f64 = _f64(world_y) + 0.18 + _f64(nextRandF32(&self.rng_state)) * 0.64;
-            const pos_z: f64 = _f64(world_z) + 0.18 + _f64(nextRandF32(&self.rng_state)) * 0.64;
+            // Not from its outermost layers, where a shard would lie half in the wall beside it.
+            const pos_x: f64 = lerp(low[0], high[0], 0.18 + nextRandF32(&self.rng_state) * 0.64);
+            const pos_y: f64 = lerp(low[1], high[1], 0.18 + nextRandF32(&self.rng_state) * 0.64);
+            const pos_z: f64 = lerp(low[2], high[2], 0.18 + nextRandF32(&self.rng_state) * 0.64);
             const vel_x: f32 = nextRandSigned(&self.rng_state) * 2.8;
             const vel_y: f32 = nextRandSigned(&self.rng_state) * 2.8;
             const vel_z: f32 = 1.8 + nextRandF32(&self.rng_state) * 3.4;
@@ -1414,16 +1445,14 @@ pub const WorldFxState = struct {
         }
     }
 
-    /// Spawn a lightweight kinematic spinning block drop at `(world_x, world_y, world_z)`.
+    /// Spawn a lightweight kinematic spinning block drop in the middle of `block`.
     /// Useful when you want classic bobbing drops without a full `zimrphysics` rigid body; caps
     /// the live list at 96 entries.
     pub fn spawnDroppedBlock(
         self: *WorldFxState,
         block_registry: *const voxel.BlockRegistry,
         item_registry: *const items.ItemRegistry,
-        world_x: i32,
-        world_y: i32,
-        world_z: i32,
+        block: [3]i32,
         block_type: u16,
     ) Allocator.Error!void {
         if (self.drops.items.len >= 96) {
@@ -1431,7 +1460,7 @@ pub const WorldFxState = struct {
         }
         const matched_item_id: u16 = findItemIdForBlock(block_registry, item_registry, block_type);
         try self.drops.append(self.allocator, .{
-            .world_pos = .{ _f64(world_x) + 0.5, _f64(world_y) + 0.5, _f64(world_z) + 0.45 },
+            .world_pos = voxel.middleOf(block),
             .vel = .{
                 nextRandSigned(&self.rng_state) * 1.4,
                 nextRandSigned(&self.rng_state) * 1.4,
@@ -1512,13 +1541,9 @@ pub const WorldFxState = struct {
             const forward_y: f32 = cosRad(mob.yaw_rad);
             const next_x: f64 = mob.world_pos[0] + _f64(forward_x * mob.move_speed * clamped_dt);
             const next_y: f64 = mob.world_pos[1] + _f64(forward_y * mob.move_speed * clamped_dt);
-            const next_block_x: i32 = @floor(next_x);
-            const next_block_y: i32 = @floor(next_y);
-            const current_block_z: i32 = @floor(mob.world_pos[2]);
-            const next_ground_z: f64 = findGroundSurfaceNearZ(world, next_block_x, next_block_y, current_block_z);
-            const next_ground_z_i32: i32 = @floor(next_ground_z);
+            const next_ground_z: f64 = findGroundSurfaceNearZ(world, next_x, next_y, mob.world_pos[2]);
             const step_delta_z: f64 = next_ground_z - mob.world_pos[2];
-            const water_ahead: bool = isWaterAt(world, next_block_x, next_block_y, next_ground_z_i32);
+            const water_ahead: bool = isWaterAt(world, .{ next_x, next_y, next_ground_z });
             const can_step: bool = step_delta_z <= 1.25 and step_delta_z >= -2.0 and !water_ahead;
 
             if (can_step) {
@@ -1548,11 +1573,9 @@ pub const WorldFxState = struct {
             drop.world_pos[1] += _f64(drop.vel[1] * clamped_dt);
             drop.world_pos[2] += _f64(drop.vel[2] * clamped_dt);
 
-            const block_x: i32 = @floor(drop.world_pos[0]);
-            const block_y: i32 = @floor(drop.world_pos[1]);
-            const block_z: i32 = @floor(drop.world_pos[2] - 0.36);
-            if (isSolidAt(world, block_x, block_y, block_z) and drop.vel[2] <= 0.0) {
-                drop.world_pos[2] = _f64(block_z + 1) + 0.36;
+            const under_drop: [3]f64 = .{ drop.world_pos[0], drop.world_pos[1], drop.world_pos[2] - 0.36 };
+            if (isSolidAt(world, under_drop) and drop.vel[2] <= 0.0) {
+                drop.world_pos[2] = topOfBlockAt(under_drop[2]) + 0.36;
                 drop.vel[2] = 0.0;
                 drop.vel[0] *= ground_slide_damping;
                 drop.vel[1] *= ground_slide_damping;
@@ -1606,11 +1629,13 @@ pub const WorldFxState = struct {
             particle.yaw_rad += particle.spin_yaw * clamped_dt;
             particle.pitch_rad += particle.spin_pitch * clamped_dt;
 
-            const block_x: i32 = @floor(particle.world_pos[0]);
-            const block_y: i32 = @floor(particle.world_pos[1]);
-            const block_z: i32 = @floor(particle.world_pos[2] - _f64(particle.half_size));
-            if (isSolidAt(world, block_x, block_y, block_z) and particle.vel[2] < 0.0) {
-                particle.world_pos[2] = _f64(block_z + 1) + _f64(particle.half_size);
+            const under_shard: [3]f64 = .{
+                particle.world_pos[0],
+                particle.world_pos[1],
+                particle.world_pos[2] - _f64(particle.half_size),
+            };
+            if (isSolidAt(world, under_shard) and particle.vel[2] < 0.0) {
+                particle.world_pos[2] = topOfBlockAt(under_shard[2]) + _f64(particle.half_size);
                 particle.vel[2] = -particle.vel[2] * 0.35;
                 particle.vel[0] *= 0.65;
                 particle.vel[1] *= 0.65;
@@ -1692,10 +1717,12 @@ pub const WorldFxState = struct {
             if (entry.value_ptr.* != .sign) {
                 continue;
             }
-            const sign_pos: [3]i32 = entry.key_ptr.*;
-            const local_x: f32 = _f32(sign_pos[0] - floating_origin[0]) + 0.5;
-            const local_y: f32 = _f32(sign_pos[1] - floating_origin[1]) + 0.5;
-            const local_z: f32 = _f32(sign_pos[2] - floating_origin[2]);
+            // It stands in the middle of its block, and is as high as a signpost is.
+            const sign_block: [3]i32 = entry.key_ptr.*;
+            const middle: Vec3 = voxel.localMiddleOf(floating_origin, sign_block);
+            const local_x: f32 = middle[0];
+            const local_y: f32 = middle[1];
+            const local_z: f32 = middle[2] - 0.5 * voxel.block_m;
             appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
                 .{ local_x, local_y, local_z + 0.42 },
                 .{ 0.06, 0.06, 0.42 },
@@ -2221,6 +2248,43 @@ pub const WorldFxState = struct {
                         .{ 0.86, 0.78, 0.56 },
                         -1.0,
                     );
+                } else if (item_id == bi.machete) {
+                    // A grip, and a blade that sweeps across the view from right to left.
+                    const hand: [3]f32 = .{ base_x - swing_arc * 0.34, base_y, base_z + swing_arc * 0.06 };
+                    const yaw: f32 = -0.42 + swing_arc * 1.50;
+                    const pitch: f32 = 0.52 - swing_arc * 0.46;
+                    const steel: [3]f32 = .{ 0.66, 0.71, 0.76 };
+                    const edge: [3]f32 = .{ 0.92, 0.95, 0.98 };
+                    const Part = struct {
+                        offset: [3]f32,
+                        half: [3]f32,
+                        color: [3]f32,
+                        layer: f32 = -1.0,
+                    };
+                    const parts = [_]Part{
+                        .{
+                            .offset = .{ 0.0, 0.0, 0.0 },
+                            .half = .{ 0.020, 0.075, 0.024 },
+                            .color = .{ 0.42, 0.28, 0.18 },
+                            .layer = oak_bark_layer,
+                        },
+                        .{ .offset = .{ 0.0, 0.23, 0.004 }, .half = .{ 0.006, 0.160, 0.030 }, .color = steel },
+                        .{ .offset = .{ 0.0, 0.46, 0.0 }, .half = .{ 0.006, 0.075, 0.040 }, .color = steel },
+                        .{ .offset = .{ 0.0, 0.31, -0.034 }, .half = .{ 0.003, 0.225, 0.008 }, .color = edge },
+                    };
+                    for (parts) |part| {
+                        appendRotatedLocalBox(
+                            out_boxes,
+                            &box_count,
+                            hand,
+                            yaw,
+                            pitch,
+                            part.offset,
+                            part.half,
+                            part.color,
+                            part.layer,
+                        );
+                    }
                 } else if (item_id == bi.fish_trap) {
                     appendRotatedLocalBox(
                         out_boxes,
@@ -2306,8 +2370,19 @@ test "WorldFxState spawns particles, updates mobs/drops, collects magnetic drops
     defer world.deinit();
     var vfs: world_sim.VirtualFs = .initMemory(testing_allocator);
     defer vfs.deinit();
-    _ = try world.getOrGenerateChunk(&vfs, .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 });
-    try world.block_entities.putSign(.{ 2, 3, 20 }, "Welcome to Cubyz");
+    // The land before the spawn, 21 by 32 meters, from its lowest ground to its highest crown.
+    const corner: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0 };
+    for (0..6) |which| {
+        const pos: voxel.ChunkPosition = corner.beside(.{ _i32(which / 3), _i32(which % 3), 0 });
+        _ = try world.getOrGenerateChunk(&vfs, pos);
+        const ground: voxel.GroundSpan = world.groundOf(pos).?;
+        var layer: i32 = @divFloor(ground.low, voxel.chunk_size);
+        while (layer * voxel.chunk_size <= ground.high) : (layer += 1) {
+            _ = try world.getOrGenerateChunk(&vfs, pos.beside(.{ 0, 0, layer }));
+        }
+    }
+    const start_m: [3]f64 = .{ 10.5, 16.5, findGroundSurfaceZ(&world, 10.5, 16.5, 0.0) };
+    try world.block_entities.putSign(.{ 6, 9, 60 }, "Welcome to Cubyz");
 
     const player: *world_sim.PlayerRecord = try world.addPlayer("Tester");
     const inv: *items.Inventory = world.inventories.get(player.inventory_id).?;
@@ -2315,11 +2390,20 @@ test "WorldFxState spawns particles, updates mobs/drops, collects magnetic drops
     var fx: WorldFxState = .init(testing_allocator, 99);
     defer fx.deinit();
 
-    try fx.populateSpawnScene(&world, &item_reg, .{ 8, 8 }, 24);
+    try fx.populateSpawnScene(&world, start_m, 0.0);
     try expectEqual(@as(usize, 5), fx.mobs.items.len);
-    try expectEqual(@as(usize, 3), fx.drops.items.len);
+    try expectEqual(@as(usize, 0), fx.drops.items.len);
+    // All stand on the ground, not over it or in it, and none stands in a tree or in the water.
+    for (fx.mobs.items) |mob| {
+        const place: [3]f64 = mob.world_pos;
+        try expect(isSolidAt(&world, .{ place[0], place[1], place[2] - 0.01 }));
+        try expect(!isSolidAt(&world, .{ place[0], place[1], place[2] + 0.01 }));
+        try expect(!isSolidAt(&world, .{ place[0], place[1], place[2] + 1.5 }));
+        try expect(!isWaterAt(&world, .{ place[0], place[1], place[2] + 0.01 }));
+    }
 
-    try fx.spawnBlockBreakBurst(&block_reg, 4, 4, 24, block_reg.built_ins.stone, 12);
+    const burst: voxel.BlockBox = .{ .low = .{ 12, 12, 72 }, .high = .{ 14, 14, 74 } };
+    try fx.spawnBlockBreakBurst(&block_reg, burst, block_reg.built_ins.stone, 12);
     try expectEqual(@as(usize, 12), fx.particles.items.len);
 
     // Trigger swing and advance time so particles decay and mobs stride.
@@ -2330,7 +2414,9 @@ test "WorldFxState spawns particles, updates mobs/drops, collects magnetic drops
     }
     try expect(fx.particles.items.len < 12);
 
-    // Move player directly onto the first drop -> magnetic pickup inserts into inventory.
+    // Dig a block up and move the player directly onto what it drops -> magnetic pickup inserts into inventory.
+    const dug: [3]i32 = voxel.blockAt(.{ start_m[0], start_m[1], start_m[2] + 0.5 });
+    try fx.spawnDroppedBlock(&block_reg, &item_reg, dug, block_reg.built_ins.stone);
     const target_pos: [3]f64 = fx.drops.items[0].world_pos;
     const before_drops: usize = fx.drops.items.len;
     step_i = 0;

@@ -18,6 +18,7 @@ const _f32 = zm._f32;
 const clamp = zm.clamp;
 const length = zm.length;
 const splat2 = zm.splat2;
+const sqrt = zm.sqrt;
 const startsWith = std.mem.startsWith;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -26,6 +27,16 @@ const expectEqualStrings = std.testing.expectEqualStrings;
 
 /// Radians the view turns per logical pixel a finger slides, at the settings' look sensitivity of 1.
 pub const look_rad_per_pixel: f32 = 0.005;
+
+/// On a touch screen the land is drawn with about this many pixels at most and stretched. A phone has twice as many,
+/// more than anybody sees in a moving picture, and its GPU pays for each.
+const most_land_pixels: f32 = 1_100_000.0;
+
+/// The share of a touch screen's width and height that the land is drawn with, where the settings say `wished`. A
+/// screen has `screen_pixels`, or 0 before the first frame.
+pub fn resolutionScaleFor(wished: f32, screen_pixels: f32) f32 {
+    return wished * clamp(sqrt(most_land_pixels / @max(screen_pixels, 1.0)), 0.5, 1.0);
+}
 /// How many slots the hotbar has.
 pub const hotbar_slots: usize = 9;
 
@@ -58,7 +69,7 @@ pub const Role = enum {
     use,
     /// The E key, while there is something to pick up.
     take,
-    /// The F key.
+    /// The H key.
     fly,
     /// The I key: the backpack.
     pack,
@@ -238,6 +249,39 @@ pub const Wishes = struct {
     slot: ?usize = null,
 };
 
+/// A button that acts at once when it goes down, and goes on acting while it stays down.
+pub const Repeater = struct {
+    is_acting: bool = false,
+    wait_s: f32 = 0.0,
+
+    /// Whether it acts in this frame, which came `elapsed_s` after the last one. `pace_s` is the time from one act to
+    /// the next. A button that was down before it was this one's does nothing, and a long frame is one act at most.
+    pub fn step(
+        self: *Repeater,
+        is_pressed: bool,
+        is_held: bool,
+        pace_s: f32,
+        elapsed_s: f32,
+    ) bool {
+        self.is_acting = is_pressed or (self.is_acting and is_held);
+        if (is_pressed) {
+            self.wait_s = pace_s;
+            return true;
+        }
+        if (!self.is_acting) {
+            return false;
+        }
+        self.wait_s -= elapsed_s;
+        if (self.wait_s > 0.0) {
+            return false;
+        }
+        // A long frame is not made up for: the next act is a whole pace away.
+        const until_next_s: f32 = self.wait_s + pace_s;
+        self.wait_s = if (until_next_s > 0.0) until_next_s else pace_s;
+        return true;
+    }
+};
+
 /// The fingers followed from their landing to their lifting, at most one for each role.
 pub const TouchControls = struct {
     /// Whether the player's latest pointer is a finger, so that the screen shows these controls.
@@ -415,6 +459,34 @@ fn gapBetween(a: Circle, b: Circle) f32 {
 fn gapToBox(circle: Circle, lowest: Vec2, highest: Vec2) f32 {
     const nearest: Vec2 = clamp(circle.center, lowest, highest);
     return length(circle.center - nearest) - circle.radius;
+}
+
+test "a button held down acts at its own pace at any frame rate" {
+    for ([_]f32{ 1.0 / 240.0, 1.0 / 60.0, 1.0 / 17.0 }) |frame_s| {
+        var button: Repeater = .{};
+        // Down since before it was this button's: nothing, however long.
+        for (0..50) |_| {
+            try expect(!button.step(false, true, 0.2, frame_s));
+        }
+        try expect(!button.step(false, false, 0.2, frame_s));
+        // Pressed and held for two seconds and a little: at once, and then every fifth of a second.
+        var acts: u32 = @intFromBool(button.step(true, true, 0.2, frame_s));
+        var held_s: f32 = 0.0;
+        while (held_s < 2.1) : (held_s += frame_s) {
+            acts += @intFromBool(button.step(false, true, 0.2, frame_s));
+        }
+        try expect(acts == 11);
+        try expect(!button.step(false, false, 0.2, 5.0));
+        try expect(!button.step(false, true, 0.2, 5.0));
+    }
+    // One act in a frame of five seconds, and a tap within one frame is one act.
+    var button: Repeater = .{};
+    try expect(button.step(true, true, 0.2, 0.01));
+    try expect(button.step(false, true, 0.2, 5.0));
+    try expect(!button.step(false, true, 0.2, 0.19));
+    try expect(button.step(false, true, 0.2, 0.02));
+    try expect(button.step(true, false, 0.2, 0.01));
+    try expect(!button.step(false, false, 0.2, 5.0));
 }
 
 test "on every phone, held either way, nothing a thumb needs lies over anything else or off the screen" {
@@ -618,4 +690,14 @@ test "prompts name the thumbs' buttons instead of the keys" {
     try expectEqualStrings("Burning Wood", promptForThumbs("Burning Wood", &buf));
     var short_buf: [8]u8 = undefined;
     try expectEqualStrings("TAKE: Pi", promptForThumbs("[E] Pick up River Stone", &short_buf));
+}
+
+test "a phone draws the land with half its pixels, and a small screen with all of them" {
+    const phone: f32 = resolutionScaleFor(1.0, 1080.0 * 2096.0);
+    try expect(phone > 0.68 and phone < 0.71);
+    try expectEqual(1.0, resolutionScaleFor(1.0, 822.0 * 1200.0));
+    try expectEqual(0.8, resolutionScaleFor(0.8, 0.0));
+    // The slider still counts, and a very large screen is not drawn from a handful of pixels.
+    try expectEqual(phone * 1.5, resolutionScaleFor(1.5, 1080.0 * 2096.0));
+    try expectEqual(0.5, resolutionScaleFor(1.0, 1.0e8));
 }

@@ -1,10 +1,11 @@
 //! examples/cubyz/shaders/chunk_opaque_fs.zig - opaque voxel chunk fragment shader (pure Zig).
 //!
 //! Combines:
-//!   - 28-layer 16x16 procedural block `Sampler2DArray` with biome tinting,
+//!   - the blocks' 16x16 pictures, a `Sampler2DArray`, and a green that changes from place to place
+//!     (`growth_tone.zig`),
 //!   - Texel-snapped 1024x1024 directional sun/moon shadow map (4-tap top-level uniform PCF),
 //!   - 8-light clustered flickering campfire/match dynamic lighting with grazing bark wrap,
-//!   - the shadows of the nearest fire, walked block by block through a picture of the blocks around it, so that
+//!   - the shadows of the nearest fire, walked cell by cell through a picture of the blocks around it, so that
 //!     trunks, boulders and cliffs cast shadows that dance with the flame (`fire_shadow.zig`),
 //!   - 4-corner smooth voxel AO, sky/torch RGB light, and distance fog, complete where the view ends.
 
@@ -22,6 +23,8 @@ const vec4 = zm.vec4;
 const crisp_texels = @import("crisp_texels.zig");
 const distance_fog = @import("distance_fog.zig");
 const fire_shadow = @import("fire_shadow.zig");
+const growth_tone = @import("growth_tone.zig");
+const shadow_map = @import("shadow_map.zig");
 const shader_io = @import("chunk_opaque_fs_io.zig");
 const shader_externs = @import("chunk_opaque_fs_externs");
 
@@ -49,7 +52,15 @@ pub fn shaderMain(io_in: Io) Out {
         world_pos[1] - io_in.u.camera_pos[1],
         world_pos[2] - io_in.u.camera_pos[2],
     );
-    const texels_per_pixel: Vec2 = crisp_texels.texelsPerPixel(normal, eye_ray, io_in.u.view_axis);
+    const along_face: Vec2 = crisp_texels.texelsPerPixel(normal, eye_ray, io_in.u.view_axis);
+    // The flags of `FaceAppearance.anim_flags` (`meshing.zig`) are whole numbers, but a GPU may bring them here a
+    // little off: 2 is a torch, 4 a picture turned by a quarter, whose two axes change places. No `if` may stand
+    // before a sample that chooses its level by itself, so this is worked out: 1 where the picture is turned, else 0.
+    const turned: f32 = clamp01(bl_anim[3] - 3.0);
+    const texels_per_pixel: Vec2 = vec2(
+        lerp(along_face[0], along_face[1], turned),
+        lerp(along_face[1], along_face[0], turned),
+    );
     const uv: Vec2 = crisp_texels.crispUv(vec2(uv_lt[0], uv_lt[1]), texels_per_pixel);
     const tex_col: Vec = io_in.block_atlas(uv, uv_lt[2]);
 
@@ -59,10 +70,9 @@ pub fn shaderMain(io_in: Io) Out {
         world_pos[1] + normal[1] * 0.08,
         world_pos[2] + normal[2] * 0.08,
     );
-    const sun_clip: Vec = mulMatPoint(io_in.u.sun_light_vp, sun_sample_pos);
-    const su: f32 = sun_clip[0] * 0.5 + 0.5;
-    const sv: f32 = 1.0 - (sun_clip[1] * 0.5 + 0.5);
-    const sz: f32 = sun_clip[2];
+    const map_place: shadow_map.MapPlace = shadow_map.placeOf(mulMatPoint(io_in.u.sun_light_vp, sun_sample_pos));
+    const su: f32 = map_place.u;
+    const sv: f32 = map_place.v;
     const texel: f32 = io_in.u.sun_shadow_params[1];
     const half_t: f32 = texel * 0.5;
 
@@ -72,16 +82,17 @@ pub fn shaderMain(io_in: Io) Out {
     const sd11: f32 = io_in.sun_shadow(vec2(clamp01(su + half_t), clamp01(sv + half_t)))[0];
 
     // ------------------------------------------------------------------------
-    // Albedo & biome tinting
+    // The picture's color, and the tone that what grows has at this place. No water comes here.
     // ------------------------------------------------------------------------
     var albedo: Vec3 = vec3(tex_col[0], tex_col[1], tex_col[2]);
-    const tint_kind: f32 = uv_lt[3];
-    if (tint_kind > 0.5 and tint_kind < 1.5) {
-        albedo = vec3(albedo[0] * 0.56, albedo[1] * 0.88, albedo[2] * 0.40);
-    } else if (tint_kind >= 1.5 and tint_kind < 2.5) {
-        albedo = vec3(albedo[0] * 0.42, albedo[1] * 0.78, albedo[2] * 0.34);
-    } else if (tint_kind >= 2.5) {
-        albedo = vec3(albedo[0] * 0.24, albedo[1] * 0.58, albedo[2] * 0.92);
+    const grows: bool = uv_lt[3] > 0.5;
+    if (grows) {
+        const place: Vec2 = vec2(
+            world_pos[0] + io_in.u.origin_in_turn[0],
+            world_pos[1] + io_in.u.origin_in_turn[1],
+        );
+        const tone: Vec3 = growth_tone.toneAt(place);
+        albedo = vec3(albedo[0] * tone[0], albedo[1] * tone[1], albedo[2] * tone[2]);
     }
 
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
@@ -95,26 +106,11 @@ pub fn shaderMain(io_in: Io) Out {
         normal[0] * shadow_light_dir[0] + normal[1] * shadow_light_dir[1] + normal[2] * shadow_light_dir[2],
     );
 
-    // 4-tap PCF sun/moon shadow visibility. The shadow map covers a box around the eye, and a shadow that stopped at
-    // the box's sides would end in straight lines on the ground. So it stays in a rounded body that touches the six
-    // sides, and fades out over the last 15 %. Along the light the body is blunt, by the fourth power of the depth,
-    // so that the shadows far below someone who flies stay whole.
+    // The mean of four texels of the sun's or the moon's shadow map.
     var sun_vis: f32 = 1.0;
-    const depth_from_middle: f32 = sz * 2.0 - 1.0;
-    const depth_squared: f32 = depth_from_middle * depth_from_middle;
-    const box_radius: f32 = sqrt(
-        sun_clip[0] * sun_clip[0] + sun_clip[1] * sun_clip[1] + depth_squared * depth_squared,
-    );
-    if (io_in.u.sun_shadow_params[0] > 0.5 and box_radius < 1.0) {
+    if (io_in.u.sun_shadow_params[0] > 0.5) {
         const bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
-        const cur_z: f32 = sz - bias;
-        const p0: f32 = if (cur_z > sd00) 0.0 else 1.0;
-        const p1: f32 = if (cur_z > sd10) 0.0 else 1.0;
-        const p2: f32 = if (cur_z > sd01) 0.0 else 1.0;
-        const p3: f32 = if (cur_z > sd11) 0.0 else 1.0;
-        const pcf: f32 = (p0 + p1 + p2 + p3) * 0.25;
-        const shadow_strength: f32 = clamp01((1.0 - box_radius) / 0.15);
-        sun_vis = lerp(1.0, pcf, shadow_strength);
+        sun_vis = shadow_map.lightThrough(map_place, vec4(sd00, sd10, sd01, sd11), bias);
     }
 
     // Classic readable voxel face contrast so edges pop even in shadow.
@@ -178,9 +174,9 @@ pub fn shaderMain(io_in: Io) Out {
         );
         var solid_m: f32 = 0.0;
         var walked: u32 = 0;
-        while (walked < fire_shadow.most_blocks and walk.goes_out_at < 1.0 and solid_m < 0.75) : (walked += 1) {
+        while (walked < fire_shadow.most_cells and walk.goes_out_at < 1.0 and solid_m < 0.75) : (walked += 1) {
             walk = fire_shadow.next(walk);
-            const taken: f32 = io_in.fire_occLevel(fire_shadow.pictureUv(walk.block), 0.0)[0];
+            const taken: f32 = io_in.fire_occLevel(fire_shadow.pictureUv(walk.cell), 0.0)[0];
             solid_m += taken * fire_shadow.partInside(walk) * fire0_m;
         }
         fire0_shadow = fire_shadow.lightLeft(solid_m);
@@ -222,7 +218,7 @@ pub fn shaderMain(io_in: Io) Out {
     lit_b += fire_b * fire_ao;
 
     // Emissive torches emit true HDR radiance into rgba16_float so they bloom warmly.
-    if (bl_anim[3] > 1.5) {
+    if (bl_anim[3] > 1.5 and bl_anim[3] < 2.5) {
         lit_r = @max(lit_r, 2.35);
         lit_g = @max(lit_g, 1.72);
         lit_b = @max(lit_b, 0.72);

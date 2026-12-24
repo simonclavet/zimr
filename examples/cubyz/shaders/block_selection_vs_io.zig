@@ -1,4 +1,4 @@
-//! examples/cubyz/shaders/block_selection_vs_io.zig - zero-VBO targeted block highlight VS schema.
+//! examples/cubyz/shaders/block_selection_vs_io.zig - zero-VBO highlight box VS schema.
 
 const zm = @import("zm");
 const Mat = zm.Mat;
@@ -10,8 +10,10 @@ pub const Attributes = struct {};
 
 pub const Ubo = struct {
     view_proj: Mat,
-    /// xyz = floating-origin-relative target block min corner, w = inflation margin (e.g. 0.005).
-    box_origin_pad: Vec,
+    /// xyz = the box's lowest corner, in metres from the floating origin.
+    box_low: Vec,
+    /// xyz = how long it is along each axis, in metres.
+    box_size: Vec,
 };
 
 pub const Builtins = struct {

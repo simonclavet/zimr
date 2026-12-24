@@ -1,8 +1,8 @@
 //! examples/cubyz/shaders/entity_box_fs.zig - textured/colored 3D entity, firewood, flame, and held-item FS.
 //!
-//! Applies directional sun/sky shading, 8-light dynamic flickering campfire lighting, and unclamped
-//! HDR emissive radiance (`tint_emissive[3]`) so flames, glowing embers, match flares, and sparks
-//! bloom warmly in the `.rgba16_float` HDR pipeline.
+//! Applies directional sun/sky shading in the shadows of the land, 8-light dynamic flickering campfire
+//! lighting, and unclamped HDR emissive radiance (`tint_emissive[3]`) so flames, glowing embers, match
+//! flares, and sparks bloom warmly in the `.rgba16_float` HDR pipeline.
 
 const zm = @import("zm");
 const Vec = zm.Vec;
@@ -10,11 +10,13 @@ const Vec3 = zm.Vec3;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const lerp = zm.lerp;
+const mulMatPoint = zm.mulMatPoint;
 const sqrt = zm.sqrt;
 const vec2 = zm.vec2;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
 const distance_fog = @import("distance_fog.zig");
+const shadow_map = @import("shadow_map.zig");
 const shader_io = @import("entity_box_fs_io.zig");
 const shader_externs = @import("entity_box_fs_externs");
 
@@ -42,13 +44,43 @@ pub fn shaderMain(io_in: Io) Out {
     const normal: Vec3 = vec3(n_raw[0] / n_len, n_raw[1] / n_len, n_raw[2] / n_len);
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
 
-    const ndotl: f32 = clamp01(normal[0] * sun_dir[0] + normal[1] * sun_dir[1] + normal[2] * sun_dir[2]);
+    const toward_sun: f32 = normal[0] * sun_dir[0] + normal[1] * sun_dir[1] + normal[2] * sun_dir[2];
+    const is_moon_up: bool = io_in.u.sun_shadow_params[3] > 0.5;
+    const facing_light: f32 = clamp01(if (is_moon_up) -toward_sun else toward_sun);
     const day_bright: f32 = io_in.u.params[2];
     const hemi: f32 = 0.68 + 0.32 * clamp01(normal[2] * 0.5 + 0.5);
 
-    var lit_r: f32 = (io_in.u.sky_ambient[0] * 0.72 + io_in.u.sun_color[0] * ndotl * 0.78) * day_bright * hemi;
-    var lit_g: f32 = (io_in.u.sky_ambient[1] * 0.72 + io_in.u.sun_color[1] * ndotl * 0.78) * day_bright * hemi;
-    var lit_b: f32 = (io_in.u.sky_ambient[2] * 0.72 + io_in.u.sun_color[2] * ndotl * 0.78) * day_bright * hemi;
+    // The shadows of the land. The map is read at one given level, so the reads may stand in a branch.
+    var light_through: f32 = io_in.u.daylight[1];
+    if (io_in.u.sun_shadow_params[0] > 0.5) {
+        const place: shadow_map.MapPlace = shadow_map.placeOf(mulMatPoint(io_in.u.sun_light_vp, vec3(
+            wp[0] + normal[0] * 0.08,
+            wp[1] + normal[1] * 0.08,
+            wp[2] + normal[2] * 0.08,
+        )));
+        const half_t: f32 = io_in.u.sun_shadow_params[1] * 0.5;
+        const left: f32 = clamp01(place.u - half_t);
+        const right: f32 = clamp01(place.u + half_t);
+        const upper: f32 = clamp01(place.v - half_t);
+        const lower: f32 = clamp01(place.v + half_t);
+        const depths: Vec = vec4(
+            io_in.sun_shadowLevel(vec2(left, upper), 0.0)[0],
+            io_in.sun_shadowLevel(vec2(right, upper), 0.0)[0],
+            io_in.sun_shadowLevel(vec2(left, lower), 0.0)[0],
+            io_in.sun_shadowLevel(vec2(right, lower), 0.0)[0],
+        );
+        const bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - facing_light);
+        light_through = shadow_map.lightThrough(place, depths, bias);
+    }
+
+    // Sun, moon and sky as strong as on the land (`chunk_opaque_fs.zig`).
+    const sky_light: f32 = io_in.u.daylight[0];
+    const sky: f32 = (0.26 + 0.48 * sky_light) * day_bright;
+    const sun: f32 = if (is_moon_up) 0.0 else facing_light * sky_light * day_bright * 0.76 * light_through;
+    const moon: f32 = if (is_moon_up) facing_light * sky_light * (1.0 - day_bright) * 0.26 * light_through else 0.0;
+    var lit_r: f32 = (io_in.u.sky_ambient[0] * sky + io_in.u.sun_color[0] * sun + 0.52 * moon) * hemi;
+    var lit_g: f32 = (io_in.u.sky_ambient[1] * sky + io_in.u.sun_color[1] * sun + 0.66 * moon) * hemi;
+    var lit_b: f32 = (io_in.u.sky_ambient[2] * sky + io_in.u.sun_color[2] * sun + 0.92 * moon) * hemi;
 
     // 8-light dynamic flickering campfire lighting on all 3D firewood, food, cairns, flags, and hikers.
     var li: u32 = 0;
@@ -98,7 +130,12 @@ pub fn shaderMain(io_in: Io) Out {
         col_b = lerp(col_b, io_in.u.fog_color[2] + glow[2], emissive_fog);
     }
 
-    out.out_color = vec4(clamp(col_r, 0.0, 12.0), clamp(col_g, 0.0, 12.0), clamp(col_b, 0.0, 12.0), 1.0);
+    out.out_color = vec4(
+        clamp(col_r, 0.0, 12.0),
+        clamp(col_g, 0.0, 12.0),
+        clamp(col_b, 0.0, 12.0),
+        1.0 - clamp01(wp[3]),
+    );
     return out;
 }
 

@@ -18,9 +18,16 @@
 const std = @import("std");
 const zm = @import("zm");
 const _f64 = zm._f64;
+const _f32 = zm._f32;
+const _i32 = zm._i32;
+const _usize = zm._usize;
+const pi = zm.pi;
+const trunci = zm.trunci;
+const flora = @import("flora.zig");
 const voxel = @import("voxel.zig");
 const items = @import("items.zig");
 const terrain = @import("terrain.zig");
+const trailhead = @import("trailhead.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -32,6 +39,7 @@ const tokenizeAny = std.mem.tokenizeAny;
 const writeInt = std.mem.writeInt;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
+const expectError = std.testing.expectError;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const testing_allocator = std.testing.allocator;
 const Io = std.Io;
@@ -41,7 +49,9 @@ const Io = std.Io;
 pub const region_shift: u5 = 2;
 pub const region_size: usize = 1 << region_shift;
 pub const region_volume: usize = 1 << (3 * @as(usize, region_shift));
-pub const region_format_version: u32 = 0;
+/// What the numbers in a file mean, raised when an older file would be read wrongly. 1: blocks a third of a meter high.
+/// 2: land with lakes and thin trunks, into which the chunks of an older file would not fit.
+pub const region_format_version: u32 = 2;
 pub const region_header_bytes: usize = 8 + region_volume * @sizeOf(u32);
 
 /// Minimal virtual filesystem passed into `ServerWorld` persistence calls.
@@ -350,6 +360,86 @@ pub const PlayerRecord = struct {
     }
 };
 
+/// How many blocks a blade clears to each side of the one it hits: a ball of five, 1.7 m across.
+pub const swath_reach: i32 = 2;
+
+/// What a player does to the blocks in one go. Made on the same land, it comes to the same everywhere, so it is what
+/// goes over the network, too.
+pub const Edit = struct {
+    pub const Kind = enum(u8) {
+        /// A stroke of the pickaxe, or a hand in a bush: of the blocks in the box it takes those that go with `block`,
+        /// the one that was hit.
+        take = 0,
+        /// A hand sets `block` down, wherever there is room in the box.
+        put = 1,
+        /// A blade swung through what grows takes all leaves and bushes in the ball that fills the box, and nothing
+        /// else. `block` is the one that was hit.
+        clear = 2,
+        /// A trunk was cut through at the one block of the box: all of its tree from there up falls, and leaves the
+        /// world. `block` is the wood, and its data the way the tree falls.
+        fell = 3,
+    };
+    /// No edit is wider, in blocks.
+    pub const widest: i32 = 12;
+    /// No edit is farther from the middle of the world, in blocks.
+    pub const farthest: i32 = 1 << 30;
+
+    kind: Kind,
+    box: voxel.BlockBox,
+    block: voxel.Block,
+
+    /// What a hand does that sets `block` down at `at`.
+    pub fn setDown(at: [3]i32, block: voxel.Block) Edit {
+        return .{ .kind = .put, .box = .around(at, 0), .block = block };
+    }
+
+    /// The fall of the tree that came loose at `cut` (`ServerWorld.looseTreeAt`), toward where a view of this yaw
+    /// looks.
+    pub fn fell(cut: [3]i32, wood: u16, yaw_rad: f32) Edit {
+        const turns: f32 = yaw_rad / (2.0 * pi);
+        const part_of_turn: f32 = turns - @floor(turns);
+        const way: voxel.Block = .{ .typ = wood, .data = trunci(u16, part_of_turn * 65535.0) };
+        return .{ .kind = .fell, .box = .around(cut, 0), .block = way };
+    }
+
+    /// The way a tree falls, as the yaw of a view that looks there.
+    pub fn fallYaw(self: Edit) f32 {
+        return _f32(self.block.data) / 65535.0 * 2.0 * pi;
+    }
+
+    /// Whether the middle of `at` lies in the ball that fills the box.
+    fn isInBall(self: Edit, at: [3]i32) bool {
+        var from_middle_squared: f32 = 0.0;
+        for (at, self.box.low, self.box.high) |place, low, high| {
+            const from_middle: f32 = _f32(2 * place - low - high) / _f32(high - low + 1);
+            from_middle_squared += from_middle * from_middle;
+        }
+        return from_middle_squared < 1.0;
+    }
+
+    /// Whether the box can be a player's: what comes over the network may be anything.
+    pub fn hasSoundBox(self: Edit) bool {
+        return for (self.box.low, self.box.high) |low, high| {
+            if (low < -farthest or high > farthest or high < low or high -| low >= widest) {
+                break false;
+            }
+        } else true;
+    }
+};
+
+/// A block of a tree that came loose.
+pub const TreeBlock = struct {
+    at: [3]i32,
+    typ: u16,
+    /// Leaves that a tree beside it has in the same place, one that still stands: they stay in the world.
+    stays: bool,
+};
+
+/// Two trees farther apart than this have no leaves in the same place, in meters, and no more trees than this stand
+/// so near to one.
+const crowns_meet_m: i32 = @ceil(2.0 * flora.widest_crown_m);
+const most_near_trees: usize = 96;
+
 /// One delayed block update scheduled for a future simulation tick (for example, re-evaluating
 /// fence arm connections after an adjacent block is placed or mined).
 pub const BlockUpdateEvent = struct {
@@ -363,6 +453,9 @@ pub const BlockUpdateEvent = struct {
 pub const ServerWorld = struct {
     pub const ChunkMap = std.hash_map.Custom(voxel.ChunkPosition, *voxel.Chunk, voxel.ChunkPosition.HashContext, 80);
     pub const RegionMap = std.hash_map.Custom(voxel.ChunkPosition, *RegionFile, voxel.ChunkPosition.HashContext, 80);
+    pub const RegionSet = std.hash_map.Custom(voxel.ChunkPosition, void, voxel.ChunkPosition.HashContext, 80);
+    pub const GroundMap =
+        std.hash_map.Custom(voxel.ChunkPosition, voxel.GroundSpan, voxel.ChunkPosition.HashContext, 80);
 
     allocator: Allocator,
     world_seed: u64,
@@ -371,6 +464,11 @@ pub const ServerWorld = struct {
     terrain_generator: terrain.TerrainGenerator,
     loaded_chunks: ChunkMap = .empty,
     region_cache: RegionMap = .empty,
+    /// The region files that were looked for and are not there, so that each is looked for once.
+    absent_regions: RegionSet = .empty,
+    /// What there is to see of each column of chunks one of which was made since the column came in sight, by
+    /// `ChunkPosition.column`. The streaming (`streaming.zig`) loads the layers that hold it.
+    grounds: GroundMap = .empty,
     inventories: items.InventoryStore,
     item_drops: items.ItemDropPool,
     block_entities: items.BlockEntityStore,
@@ -418,6 +516,8 @@ pub const ServerWorld = struct {
             self.allocator.destroy(region_ptr.*);
         }
         self.region_cache.deinit(self.allocator);
+        self.absent_regions.deinit(self.allocator);
+        self.grounds.deinit(self.allocator);
 
         self.inventories.deinit();
         self.item_drops.deinit();
@@ -442,10 +542,9 @@ pub const ServerWorld = struct {
         @memcpy(record.name_buf[0..clamped_len], player_name[0..clamped_len]);
         record.name_len = @intCast(clamped_len);
 
-        // Place new player safely above terrain surface at (0, 0).
-        const spawn_column: terrain.ColumnSample = self.terrain_generator.sampleColumn(0, 0);
-        const safe_z: i32 = @max(spawn_column.surface_height + 2, self.terrain_generator.sea_level_z + 2);
-        record.position = .{ 0.5, 0.5, _f64(safe_z) };
+        // Two meters above the ground where every trail starts.
+        const feet_m: [3]f64 = voxel.floorOf(trailhead.findStart(&self.terrain_generator).feet);
+        record.position = .{ feet_m[0], feet_m[1], feet_m[2] + 2.0 };
 
         try self.players.append(self.allocator, record);
         self.next_player_id += 1;
@@ -477,10 +576,16 @@ pub const ServerWorld = struct {
         if (self.region_cache.get(region_pos)) |existing| {
             return existing;
         }
+        if (self.absent_regions.contains(region_pos)) {
+            return null;
+        }
         var path_buf: [128]u8 = undefined;
         const relative_path: []const u8 = RegionFile.formatRelativePath(region_pos, &path_buf);
         const raw_region: []u8 = virtual_fs.readFileAlloc(self.allocator, relative_path) catch |err| switch (err) {
-            error.FileNotFound => return null,
+            error.FileNotFound => {
+                try self.absent_regions.put(self.allocator, region_pos, {});
+                return null;
+            },
             else => return err,
         };
         defer self.allocator.free(raw_region);
@@ -510,13 +615,14 @@ pub const ServerWorld = struct {
         errdefer region_ptr.deinit(self.allocator);
 
         try self.region_cache.put(self.allocator, region_pos, region_ptr);
+        _ = self.absent_regions.remove(region_pos);
         return region_ptr;
     }
 
     /// Return the chunk at `chunk_pos`: hit RAM cache first, then check saved `.region` storage in
     /// `virtual_fs`, and finally generate deterministically from `world_seed` via `terrain_generator`.
-    /// Called by `ClientApp.generateSpawnRing` (`cubyz.zig`), `setBlock`, and `handleServerGameplayFrame`
-    /// (`net_protocol.zig`) whenever a remote client requests a chunk.
+    /// Called by `setBlock` and `apply`, and by `handleServerGameplayFrame` (`net_protocol.zig`) whenever a remote
+    /// client requests a chunk. The land around the player comes in whole columns instead (`land.zig`).
     pub fn getOrGenerateChunk(
         self: *ServerWorld,
         virtual_fs: *const VirtualFs,
@@ -543,8 +649,6 @@ pub const ServerWorld = struct {
                 chunk_ptr.* = .{
                     .pos = chunk_pos,
                     .voxels = restored_grid,
-                    .is_generated = true,
-                    .is_modified = false,
                 };
                 loaded_from_disk = true;
             }
@@ -552,7 +656,9 @@ pub const ServerWorld = struct {
         if (!loaded_from_disk) {
             chunk_ptr.* = try voxel.Chunk.init(self.allocator, chunk_pos);
             errdefer chunk_ptr.deinit(self.allocator);
-            try self.terrain_generator.generateChunkPure(self.allocator, chunk_ptr);
+            const ground: voxel.GroundSpan =
+                try terrain.generateChunk(&self.terrain_generator, self.allocator, chunk_ptr);
+            try self.grounds.put(self.allocator, chunk_pos.column(), ground);
         }
         errdefer chunk_ptr.deinit(self.allocator);
 
@@ -563,6 +669,59 @@ pub const ServerWorld = struct {
             self.total_chunks_generated += 1;
         }
         return chunk_ptr;
+    }
+
+    /// Brings the chunks of a column of full detail that were saved back into the world, those that are not in it.
+    /// Called when the column lands (`Land.settle` in `land.zig`): the worker that built it from the seed knows nothing
+    /// of what was dug and built there.
+    pub fn restoreSavedChunks(
+        self: *ServerWorld,
+        virtual_fs: *const VirtualFs,
+        column_pos: voxel.ChunkPosition,
+    ) !void {
+        // No tower is taller.
+        const highest_tower_m: i32 = 256;
+        const highest_z: i32 =
+            self.terrain_generator.max_terrain_height_z + highest_tower_m * voxel.blocks_per_m;
+        var region_pos: voxel.ChunkPosition = regionOriginForChunk(.{
+            .world_x = column_pos.world_x,
+            .world_y = column_pos.world_y,
+            .world_z = self.terrain_generator.bedrock_z,
+        });
+        const region_height: i32 = _i32(region_size) * voxel.chunk_size;
+        while (region_pos.world_z < highest_z) : (region_pos.world_z += region_height) {
+            const region: *const RegionFile = (try self.loadExistingRegion(virtual_fs, region_pos)) orelse continue;
+            for (0..region_size) |layer| {
+                const chunk_pos: voxel.ChunkPosition = .{
+                    .world_x = column_pos.world_x,
+                    .world_y = column_pos.world_y,
+                    .world_z = region_pos.world_z + _i32(layer) * voxel.chunk_size,
+                };
+                const blob: []const u8 = region.getChunkBlob(regionSlotForChunk(chunk_pos)) orelse continue;
+                if (self.loaded_chunks.contains(chunk_pos)) {
+                    continue;
+                }
+                _ = try self.insertCompressedChunk(chunk_pos, blob, false);
+                self.total_chunks_loaded_from_disk += 1;
+            }
+        }
+    }
+
+    /// What there is to see of the column of chunks that `chunk_pos` lies in, if one of them was made here. A chunk
+    /// read from a file, or sent by a server, does not tell.
+    pub fn groundOf(self: *const ServerWorld, chunk_pos: voxel.ChunkPosition) ?voxel.GroundSpan {
+        return self.grounds.get(chunk_pos.column());
+    }
+
+    /// Whether it is known here what `block` of full detail is: its chunk is loaded, or it lies in the open air above
+    /// all that stands in its column.
+    pub fn isKnown(self: *const ServerWorld, block: [3]i32) bool {
+        const chunk_pos: voxel.ChunkPosition = .fromWorldPos(block, .lod_1);
+        if (self.loaded_chunks.contains(chunk_pos)) {
+            return true;
+        }
+        const ground: voxel.GroundSpan = self.groundOf(chunk_pos) orelse return false;
+        return block[2] > ground.high;
     }
 
     /// Fast read-only lookup of one block at full-detail (`lod_1`), returning null if its chunk is
@@ -584,8 +743,7 @@ pub const ServerWorld = struct {
     }
 
     /// Place or break a block at `(world_x, world_y, world_z)`.
-    /// Called by player mining/placing (`cubyz.zig`), `buildSpawnShowcase`, and incoming multiplayer
-    /// `.block_update` packets (`net_protocol.zig`). Beyond writing the voxel, this also:
+    /// Called for each block that an edit meets (`apply`), and by `setBlocks`. Beyond writing the voxel, this also:
     ///   1. Clears any orphaned block entity (like a sign) if the block type changed.
     ///   2. Immediately computes neighbor-dependent rotation bits (like fence rails) on the new block.
     ///   3. Schedules a next-tick update only for adjacent blocks that actually care about neighbors.
@@ -632,6 +790,7 @@ pub const ServerWorld = struct {
         }
 
         try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, placed_block);
+        chunk_ptr.is_natural = false;
         chunk_ptr.is_modified = true;
 
         // Notify only adjacent blocks whose rotation actually depends on neighbors.
@@ -649,6 +808,359 @@ pub const ServerWorld = struct {
                 }
             }
         }
+    }
+
+    /// Puts `new_block` in every place of `box`, as `setBlock` does.
+    pub fn setBlocks(
+        self: *ServerWorld,
+        virtual_fs: *const VirtualFs,
+        box: voxel.BlockBox,
+        new_block: voxel.Block,
+    ) !void {
+        var world_x: i32 = box.low[0];
+        while (world_x <= box.high[0]) : (world_x += 1) {
+            var world_y: i32 = box.low[1];
+            while (world_y <= box.high[1]) : (world_y += 1) {
+                var world_z: i32 = box.low[2];
+                while (world_z <= box.high[2]) : (world_z += 1) {
+                    try self.setBlock(virtual_fs, world_x, world_y, world_z, new_block);
+                }
+            }
+        }
+    }
+
+    /// What a stroke of the pickaxe does that hits `hit`: it takes that one block. Null where there is nothing to take.
+    pub fn strokeAt(self: *const ServerWorld, hit: [3]i32) ?Edit {
+        const block: voxel.Block = self.getLoadedBlock(hit[0], hit[1], hit[2]) orelse return null;
+        const spec: voxel.BlockSpec = self.block_registry.blockSpec(block.typ);
+        if (block.isAir() or spec.is_fluid or block.typ == self.block_registry.built_ins.bedrock) {
+            return null;
+        }
+        return .{ .kind = .take, .box = .around(hit, 0), .block = block };
+    }
+
+    /// What a blade does that is swung at `hit`: it opens a way as wide as a body through leaves and bushes. Null where
+    /// nothing of that kind is hit.
+    pub fn swathAt(self: *const ServerWorld, hit: [3]i32) ?Edit {
+        const block: voxel.Block = self.getLoadedBlock(hit[0], hit[1], hit[2]) orelse return null;
+        if (!self.block_registry.built_ins.isGrowth(block.typ)) {
+            return null;
+        }
+        return .{ .kind = .clear, .box = .around(hit, swath_reach), .block = block };
+    }
+
+    /// What a hand does that strips the bush `hit` belongs to, or null where there is none.
+    pub fn bushAt(self: *const ServerWorld, hit: [3]i32) ?Edit {
+        const bush: u16 = self.block_registry.built_ins.berry_bush;
+        const block: voxel.Block = self.getLoadedBlock(hit[0], hit[1], hit[2]) orelse return null;
+        if (block.typ != bush) {
+            return null;
+        }
+        // From block to block of the same bush, as far as an edit goes.
+        const most_blocks: usize = 1024;
+        var box: voxel.BlockBox = .{ .low = hit, .high = hit };
+        var found: [most_blocks][3]i32 = undefined;
+        found[0] = hit;
+        var found_count: usize = 1;
+        var next: usize = 0;
+        while (next < found_count) : (next += 1) {
+            for (voxel.Neighbor.all) |side| {
+                const step: [3]i32 = side.delta();
+                const at: [3]i32 = .{ found[next][0] + step[0], found[next][1] + step[1], found[next][2] + step[2] };
+                const beside: voxel.Block = self.getLoadedBlock(at[0], at[1], at[2]) orelse continue;
+                if (beside.typ != bush or found_count == most_blocks) {
+                    continue;
+                }
+                var grown: Edit = .{ .kind = .take, .box = box, .block = block };
+                for (at, &grown.box.low, &grown.box.high) |place, *low, *high| {
+                    low.* = @min(low.*, place);
+                    high.* = @max(high.*, place);
+                }
+                const is_known: bool = for (found[0..found_count]) |known| {
+                    if (eql(i32, &known, &at)) {
+                        break true;
+                    }
+                } else false;
+                if (!is_known and grown.hasSoundBox()) {
+                    box = grown.box;
+                    found[found_count] = at;
+                    found_count += 1;
+                }
+            }
+        }
+        return .{ .kind = .take, .box = box, .block = block };
+    }
+
+    /// Whether a trunk holds on to `block` that stands on it or leans against it: on to the ground and to what
+    /// somebody built, but neither to growth nor to another trunk. What is not loaded here holds.
+    pub fn isFirm(self: *const ServerWorld, block: [3]i32) bool {
+        const registry: *const voxel.BlockRegistry = self.block_registry;
+        const there: voxel.Block = self.getLoadedBlock(block[0], block[1], block[2]) orelse
+            return !self.isKnown(block);
+        return registry.blockSpec(there.typ).collides and
+            !registry.built_ins.isGrowth(there.typ) and
+            !registry.built_ins.isTrunk(there.typ);
+    }
+
+    /// Where a tree has come loose whose trunk lost the block `hit`: the block of the trunk's axis just above all of
+    /// the trunk that still holds on to the ground, or at the tree's foot where no stump is left. Null where no trunk
+    /// grew, and where nothing has come loose.
+    pub fn looseTreeAt(self: *const ServerWorld, hit: [3]i32) ?[3]i32 {
+        const tree: flora.Plant = self.terrain_generator.treeAt(hit) orelse return null;
+        const lowest: i32 = terrain.blocksAround(tree).low[2];
+        const top: i32 = terrain.topOfTrunk(tree)[2];
+
+        // A trunk is two blocks wide at most, its foot in the corner, and none is as tall as this.
+        const most_layers: usize = 48;
+        const Wood = enum { none, loose, held };
+        var trunk: [most_layers][9]Wood = @splat(@splat(.none));
+        const layers: [][9]Wood = trunk[0..@min(_usize(top + 1 - lowest), most_layers)];
+        for (layers, 0..) |*layer, up| {
+            for (layer, 0..) |*wood, which| {
+                const at: [3]i32 = .{
+                    tree.foot[0] + _i32(which % 3) - 1,
+                    tree.foot[1] + _i32(which / 3) - 1,
+                    lowest + _i32(up),
+                };
+                const block: voxel.Block = self.getLoadedBlock(at[0], at[1], at[2]) orelse continue;
+                if (!self.block_registry.built_ins.isTrunk(block.typ)) {
+                    continue;
+                }
+                const is_held: bool = for (voxel.Neighbor.all) |side| {
+                    const step: [3]i32 = side.delta();
+                    if (side != .up and self.isFirm(.{ at[0] + step[0], at[1] + step[1], at[2] + step[2] })) {
+                        break true;
+                    }
+                } else false;
+                wood.* = if (is_held) .held else .loose;
+            }
+        }
+
+        // What is beside, over or under wood that is held is held as well.
+        var has_changed: bool = true;
+        while (has_changed) {
+            has_changed = false;
+            for (layers, 0..) |*layer, up| {
+                for (layer, 0..) |*wood, which| {
+                    const is_held: bool = wood.* == .loose and
+                        ((up > 0 and layers[up - 1][which] == .held) or
+                            (up + 1 < layers.len and layers[up + 1][which] == .held) or
+                            (which % 3 > 0 and layer[which - 1] == .held) or
+                            (which % 3 < 2 and layer[which + 1] == .held) or
+                            (which >= 3 and layer[which - 3] == .held) or
+                            (which < 6 and layer[which + 3] == .held));
+                    if (is_held) {
+                        wood.* = .held;
+                        has_changed = true;
+                    }
+                }
+            }
+        }
+        var past_held: usize = 0;
+        for (layers, 0..) |layer, up| {
+            for (layer) |wood| {
+                if (wood == .held) {
+                    past_held = up + 1;
+                }
+            }
+        }
+        for (layers[past_held..], past_held..) |layer, up| {
+            for (layer) |wood| {
+                if (wood == .loose) {
+                    const bottom: i32 = @min(lowest + _i32(up), tree.foot[2]);
+                    return .{ tree.foot[0], tree.foot[1], @max(bottom, lowest + _i32(past_held)) };
+                }
+            }
+        }
+        return null;
+    }
+
+    /// Adds to `out_blocks` all that is loaded here of the tree whose trunk has its axis at `cut`, from `cut` up: wood
+    /// where it has wood, leaves where it has leaves. Nothing where no tree grew, or none of it is left.
+    pub fn gatherTree(
+        self: *const ServerWorld,
+        allocator: Allocator,
+        cut: [3]i32,
+        out_blocks: *ArrayList(TreeBlock),
+    ) Allocator.Error!void {
+        const generator: *const terrain.TerrainGenerator = &self.terrain_generator;
+        const built_ins: *const voxel.BuiltInBlocks = &self.block_registry.built_ins;
+        const tree: flora.Plant = generator.treeAt(cut) orelse return;
+
+        // The trees around it that still stand, up to the top of their trunks.
+        var near: [most_near_trees]flora.Plant = undefined;
+        var standing: [most_near_trees]flora.Plant = undefined;
+        var standing_count: usize = 0;
+        for (generator.treesAround(tree, crowns_meet_m, &near)) |other| {
+            const top: [3]i32 = terrain.topOfTrunk(other);
+            const crown: voxel.Block = self.getLoadedBlock(top[0], top[1], top[2]) orelse continue;
+            if (built_ins.isTrunk(crown.typ)) {
+                standing[standing_count] = other;
+                standing_count += 1;
+            }
+        }
+
+        const box: voxel.BlockBox = terrain.blocksAround(tree);
+        var world_x: i32 = box.low[0];
+        while (world_x <= box.high[0]) : (world_x += 1) {
+            var world_y: i32 = box.low[1];
+            while (world_y <= box.high[1]) : (world_y += 1) {
+                var world_z: i32 = @max(box.low[2], cut[2]);
+                while (world_z <= box.high[2]) : (world_z += 1) {
+                    const at: [3]i32 = .{ world_x, world_y, world_z };
+                    const part: flora.Part = terrain.partAt(tree, at);
+                    if (part == .nothing) {
+                        continue;
+                    }
+                    const block: voxel.Block = self.getLoadedBlock(world_x, world_y, world_z) orelse continue;
+                    const is_of_tree: bool = switch (part) {
+                        .wood => built_ins.isTrunk(block.typ),
+                        .leaves => built_ins.isLeaves(block.typ),
+                        .nothing => false,
+                    };
+                    if (!is_of_tree) {
+                        continue;
+                    }
+                    const stays: bool = part == .leaves and for (standing[0..standing_count]) |other| {
+                        if (terrain.partAt(other, at) == .leaves) {
+                            break true;
+                        }
+                    } else false;
+                    try out_blocks.append(allocator, .{ .at = at, .typ = block.typ, .stays = stays });
+                }
+            }
+        }
+    }
+
+    /// Takes the tree that came loose at `cut` out of the world, all of it from there up, and returns how many blocks
+    /// that were. The land around it comes in first, so that the same is taken here as where it was cut.
+    fn takeTree(self: *ServerWorld, virtual_fs: *const VirtualFs, cut: [3]i32) !u32 {
+        const tree: flora.Plant = self.terrain_generator.treeAt(cut) orelse return 0;
+        var near: [most_near_trees]flora.Plant = undefined;
+        for (self.terrain_generator.treesAround(tree, crowns_meet_m, &near)) |other| {
+            const top: [3]i32 = terrain.topOfTrunk(other);
+            _ = try self.getOrGenerateChunk(virtual_fs, .fromWorldPos(top, .lod_1));
+        }
+        const box: voxel.BlockBox = terrain.blocksAround(tree);
+        const first: voxel.ChunkPosition = .fromWorldPos(box.low, .lod_1);
+        const last: voxel.ChunkPosition = .fromWorldPos(box.high, .lod_1);
+        var chunk_pos: voxel.ChunkPosition = first;
+        while (chunk_pos.world_x <= last.world_x) : (chunk_pos.world_x += voxel.chunk_size) {
+            chunk_pos.world_y = first.world_y;
+            while (chunk_pos.world_y <= last.world_y) : (chunk_pos.world_y += voxel.chunk_size) {
+                chunk_pos.world_z = first.world_z;
+                while (chunk_pos.world_z <= last.world_z) : (chunk_pos.world_z += voxel.chunk_size) {
+                    _ = try self.getOrGenerateChunk(virtual_fs, chunk_pos);
+                }
+            }
+        }
+
+        var blocks: ArrayList(TreeBlock) = .empty;
+        defer blocks.deinit(self.allocator);
+        try self.gatherTree(self.allocator, cut, &blocks);
+        var taken_count: u32 = 0;
+        for (blocks.items) |block| {
+            if (!block.stays) {
+                try self.setBlock(virtual_fs, block.at[0], block.at[1], block.at[2], .air);
+                taken_count += 1;
+            }
+        }
+        return taken_count;
+    }
+
+    /// The box around all blocks that `edit` can change.
+    pub fn reachOf(self: *const ServerWorld, edit: Edit) voxel.BlockBox {
+        if (edit.kind != .fell) {
+            return edit.box;
+        }
+        const tree: flora.Plant = self.terrain_generator.treeAt(edit.box.low) orelse return edit.box;
+        return terrain.blocksAround(tree);
+    }
+
+    /// Does what `edit` says to the blocks of its box, and returns how many it changed. Refuses, with nothing changed,
+    /// what no player can have done.
+    pub fn apply(self: *ServerWorld, virtual_fs: *const VirtualFs, edit: Edit) !u32 {
+        if (!edit.hasSoundBox() or edit.block.typ >= self.block_registry.specs.items.len) {
+            return error.InvalidEdit;
+        }
+        if (edit.kind == .fell) {
+            return self.takeTree(virtual_fs, edit.box.low);
+        }
+        const built_ins: *const voxel.BuiltInBlocks = &self.block_registry.built_ins;
+        const is_ground_hit: bool = built_ins.isGround(edit.block.typ);
+        const box: voxel.BlockBox = edit.box;
+        var changed_count: u32 = 0;
+        var world_x: i32 = box.low[0];
+        while (world_x <= box.high[0]) : (world_x += 1) {
+            var world_y: i32 = box.low[1];
+            while (world_y <= box.high[1]) : (world_y += 1) {
+                var world_z: i32 = box.low[2];
+                while (world_z <= box.high[2]) : (world_z += 1) {
+                    const chunk: *const voxel.Chunk = try self.getOrGenerateChunk(
+                        virtual_fs,
+                        .fromWorldPos(.{ world_x, world_y, world_z }, .lod_1),
+                    );
+                    const now: voxel.Block = chunk.voxels.getBlock(.fromWorldCoords(world_x, world_y, world_z));
+                    const is_met: bool = switch (edit.kind) {
+                        // All kinds of ground go together. A trunk goes without the ground it stands on.
+                        .take => now.typ == edit.block.typ or (is_ground_hit and built_ins.isGround(now.typ)),
+                        .put => now.isAir() or self.block_registry.blockSpec(now.typ).is_fluid,
+                        .clear => built_ins.isGrowth(now.typ) and edit.isInBall(.{ world_x, world_y, world_z }),
+                        .fell => false,
+                    };
+                    if (is_met) {
+                        const becomes: voxel.Block = if (edit.kind == .put) edit.block else .air;
+                        try self.setBlock(virtual_fs, world_x, world_y, world_z, becomes);
+                        changed_count += 1;
+                    }
+                }
+            }
+        }
+        return changed_count;
+    }
+
+    /// Adds to `out_changed` the chunks that are not as the seed makes them, and that were seen since the world was
+    /// opened: what somebody who joins has to be told.
+    pub fn listChangedChunks(
+        self: *const ServerWorld,
+        allocator: Allocator,
+        out_changed: *ArrayList(voxel.ChunkPosition),
+    ) Allocator.Error!void {
+        var chunk_iter: ChunkMap.ValueIterator = self.loaded_chunks.valueIterator();
+        while (chunk_iter.next()) |chunk_ptr| {
+            if (!chunk_ptr.*.is_natural) {
+                try out_changed.append(allocator, chunk_ptr.*.pos);
+            }
+        }
+        var region_iter: RegionMap.ValueIterator = self.region_cache.valueIterator();
+        while (region_iter.next()) |region_ptr| {
+            const region: *const RegionFile = region_ptr.*;
+            for (region.chunk_blobs, 0..) |blob, slot| {
+                const steps: [3]i32 = .{
+                    _i32(slot / (region_size * region_size)),
+                    _i32((slot / region_size) % region_size),
+                    _i32(slot % region_size),
+                };
+                const chunk_pos: voxel.ChunkPosition = region.pos.beside(steps);
+                if (blob.len > 0 and !self.loaded_chunks.contains(chunk_pos)) {
+                    try out_changed.append(allocator, chunk_pos);
+                }
+            }
+        }
+    }
+
+    /// The packed blocks of a chunk that is loaded or was saved, for the caller to free; null for any other.
+    pub fn packedChunk(
+        self: *const ServerWorld,
+        allocator: Allocator,
+        chunk_pos: voxel.ChunkPosition,
+    ) !?[]u8 {
+        if (self.loaded_chunks.get(chunk_pos)) |chunk| {
+            return try chunk.voxels.serializeCompressed(allocator);
+        }
+        const region: *const RegionFile = self.region_cache.get(regionOriginForChunk(chunk_pos)) orelse return null;
+        const blob: []const u8 = region.getChunkBlob(regionSlotForChunk(chunk_pos)) orelse return null;
+        return try allocator.dupe(u8, blob);
     }
 
     /// Run one 20 Hz world simulation step: advance world time, expire old item drops, and resolve
@@ -708,6 +1220,7 @@ pub const ServerWorld = struct {
             }
             if (changed) {
                 try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, updated_block);
+                chunk_ptr.is_natural = false;
                 chunk_ptr.is_modified = true;
             }
         }
@@ -754,8 +1267,8 @@ pub const ServerWorld = struct {
     }
 
     /// Flush `chunk_pos` into its `.region` cache if modified, then remove and free it from RAM.
-    /// Called by `ClientApp.evictDistantChunks` (`cubyz.zig`) as the player hikes across 5-LOD
-    /// streaming rings so RAM stays bounded even over multi-kilometer trips while never losing edits.
+    /// Called by `Land.tidy` (`land.zig`) for the columns that the player has left behind, so RAM stays bounded even
+    /// over multi-kilometer trips while never losing edits.
     pub fn evictChunk(
         self: *ServerWorld,
         virtual_fs: *VirtualFs,
@@ -787,14 +1300,15 @@ pub const ServerWorld = struct {
         return true;
     }
 
-    /// Decompress and install a chunk produced outside the main thread -- either landed from a
-    /// `zimr.jobs` chunk worker (`ClientApp.pumpChunkWorkers` in `cubyz.zig`) or received from a
-    /// multiplayer server (`ClientApp.pollRemoteServerLink`). Replaces any existing chunk in place.
+    /// Decompress and install a chunk that was not made here: one that a worker built (`Land.settle` in `land.zig`),
+    /// one from the world's files (`restoreSavedChunks`), or one that somebody else in the same world has changed
+    /// (`Land.takeChunk`). Replaces any existing chunk in place.
+    /// `is_natural` says that it comes from the generator as it is.
     pub fn insertCompressedChunk(
         self: *ServerWorld,
         chunk_pos: voxel.ChunkPosition,
         compressed_blob: []const u8,
-        mark_modified: bool,
+        is_natural: bool,
     ) !*voxel.Chunk {
         const restored_grid: voxel.PaletteVoxelGrid = try .deserializeCompressed(
             self.allocator,
@@ -807,8 +1321,8 @@ pub const ServerWorld = struct {
         if (self.loaded_chunks.get(chunk_pos)) |existing| {
             existing.voxels.deinit(self.allocator);
             existing.voxels = restored_grid;
-            existing.is_generated = true;
-            existing.is_modified = mark_modified;
+            existing.is_natural = is_natural;
+            existing.is_modified = false;
             return existing;
         }
         const chunk_ptr: *voxel.Chunk = try self.allocator.create(voxel.Chunk);
@@ -816,11 +1330,12 @@ pub const ServerWorld = struct {
         chunk_ptr.* = .{
             .pos = chunk_pos,
             .voxels = restored_grid,
-            .is_generated = true,
-            .is_modified = mark_modified,
+            .is_natural = is_natural,
         };
         try self.loaded_chunks.put(self.allocator, chunk_pos, chunk_ptr);
-        self.total_chunks_generated += 1;
+        if (is_natural) {
+            self.total_chunks_generated += 1;
+        }
         return chunk_ptr;
     }
 
@@ -895,7 +1410,8 @@ pub const WorldArchiveInfo = struct {
 };
 
 pub const world_archive_magic: [4]u8 = .{ 'C', 'Y', 'Z', 'S' };
-pub const world_archive_version: u32 = 1;
+/// What the numbers in an archive mean. 2: blocks a third of a meter high. 3: land with lakes and thin trunks.
+pub const world_archive_version: u32 = 3;
 
 /// Tiny little-endian integer appender used by `exportWorldArchive`.
 fn appendLeInt(
@@ -1207,4 +1723,333 @@ test "ServerWorld.evictChunk flushes dirty edits into region storage, frees RAM,
 
     _ = try world.getOrGenerateChunk(&vfs, pos);
     try expectEqual(block_reg.built_ins.birch_log, world.getLoadedBlock(5, 6, 102).?.typ);
+}
+
+test "what was dug and built in a column is back when the column comes again" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    var world: ServerWorld = .init(testing_allocator, 774411, &block_reg, &item_reg);
+    defer world.deinit();
+
+    // Nothing was saved yet, neither here nor in the region beside.
+    const column: voxel.ChunkPosition = .{ .world_x = -32, .world_y = 64, .world_z = 0 };
+    const untouched: voxel.ChunkPosition = .{ .world_x = -64, .world_y = 64, .world_z = 0 };
+    const elsewhere: voxel.ChunkPosition = .{ .world_x = 128, .world_y = 64, .world_z = 0 };
+    for ([_]voxel.ChunkPosition{ column, untouched, elsewhere }) |pos| {
+        try world.restoreSavedChunks(&vfs, pos);
+    }
+    try expectEqual(0, world.loaded_chunks.count());
+
+    // On the bedrock, over the ground, in the chunk above that one, and on the top of a tower.
+    const planks: voxel.Block = .fromType(block_reg.built_ins.oak_planks);
+    const heights = [_]i32{ -380, 40, 70, 1300 };
+    for (heights) |world_z| {
+        try world.setBlock(&vfs, -5, 77, world_z, planks);
+    }
+    try world.setBlock(&vfs, 130, 77, 40, planks);
+    for ([_]voxel.ChunkPosition{ column, elsewhere }) |pos| {
+        for (heights) |world_z| {
+            const chunk_pos: voxel.ChunkPosition =
+                .fromWorldPos(.{ pos.world_x, pos.world_y, world_z }, .lod_1);
+            _ = try world.evictChunk(&vfs, chunk_pos);
+        }
+    }
+    try expectEqual(0, world.loaded_chunks.count());
+
+    // One of them is there already, changed since, and is left as it is.
+    const birch: voxel.Block = .fromType(block_reg.built_ins.birch_log);
+    try world.setBlock(&vfs, -5, 77, 70, birch);
+    const loaded_before: u64 = world.total_chunks_loaded_from_disk;
+    try world.restoreSavedChunks(&vfs, column);
+    try expectEqual(heights.len, world.loaded_chunks.count());
+    try expectEqual(loaded_before + heights.len - 1, world.total_chunks_loaded_from_disk);
+    for (heights) |world_z| {
+        const place: [3]i32 = .{ -5, 77, world_z };
+        const chunk: *const voxel.Chunk = world.loaded_chunks.get(.fromWorldPos(place, .lod_1)).?;
+        try expect(!chunk.is_natural and chunk.is_modified == (world_z == 70));
+        const expected: voxel.Block = if (world_z == 70) birch else planks;
+        try expectEqual(expected, world.getLoadedBlock(-5, 77, world_z).?);
+    }
+    try world.restoreSavedChunks(&vfs, column);
+    try world.restoreSavedChunks(&vfs, untouched);
+    try expectEqual(heights.len, world.loaded_chunks.count());
+    // A file that was looked for before it was written is found.
+    try world.restoreSavedChunks(&vfs, elsewhere);
+    try expectEqual(heights.len + 1, world.loaded_chunks.count());
+    try expectEqual(planks, world.getLoadedBlock(130, 77, 40).?);
+}
+
+test "a box of blocks is filled across chunks, and nothing around it" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    var world: ServerWorld = .init(testing_allocator, 5, &block_reg, &item_reg);
+    defer world.deinit();
+
+    // High up in the air, over the corner of eight chunks.
+    const stone: voxel.Block = .fromType(block_reg.built_ins.stone);
+    const box: voxel.BlockBox = .{ .low = .{ -2, 30, 1023 }, .high = .{ 0, 32, 1025 } };
+    try world.setBlocks(&vfs, box, stone);
+    try expectEqual(8, world.loaded_chunks.count());
+    for (0..5 * 5 * 5) |which| {
+        const place: [3]i32 = .{
+            box.low[0] - 1 + _i32(which % 5),
+            box.low[1] - 1 + _i32((which / 5) % 5),
+            box.low[2] - 1 + _i32(which / 25),
+        };
+        const expected: voxel.Block = if (box.holds(place)) stone else .air;
+        const found: voxel.Block = world.getLoadedBlock(place[0], place[1], place[2]) orelse .air;
+        try expectEqual(expected, found);
+    }
+    var chunk_iter: ServerWorld.ChunkMap.ValueIterator = world.loaded_chunks.valueIterator();
+    while (chunk_iter.next()) |chunk_ptr| {
+        try expect(chunk_ptr.*.is_modified and !chunk_ptr.*.is_natural);
+    }
+}
+
+test "the ground of a column is known once one of its chunks was made" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    var world: ServerWorld = .init(testing_allocator, 5, &block_reg, &item_reg);
+    defer world.deinit();
+
+    const deep_down: voxel.ChunkPosition = .{ .world_x = 64, .world_y = -96, .world_z = -320 };
+    try expectEqual(null, world.groundOf(deep_down));
+    const chunk: *const voxel.Chunk = try world.getOrGenerateChunk(&vfs, deep_down);
+    try expect(chunk.is_natural);
+    const ground: voxel.GroundSpan = world.groundOf(deep_down).?;
+    try expectEqual(ground, world.groundOf(deep_down.beside(.{ 0, 0, 20 })).?);
+    try expectEqual(null, world.groundOf(deep_down.beside(.{ 1, 0, 0 })));
+    for (0..32 * 32) |which| {
+        const surface: i32 = world.terrain_generator.sampleColumn(
+            deep_down.world_x + _i32(which / 32),
+            deep_down.world_y + _i32(which % 32),
+        ).surface_height;
+        try expect(ground.low <= @max(surface, world.terrain_generator.sea_level_z) and ground.high >= surface);
+    }
+}
+
+test "a world from the time of other land or larger blocks is refused, not read wrongly" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    var world: ServerWorld = .init(testing_allocator, 5, &block_reg, &item_reg);
+    defer world.deinit();
+    try world.setBlock(&vfs, 1, 1, 1000, .fromType(block_reg.built_ins.stone));
+    const archive: []u8 = try exportWorldArchive(testing_allocator, &world, &vfs, "Old");
+    defer testing_allocator.free(archive);
+
+    const plain: []u8 = try voxel.inflateBytes(testing_allocator, archive);
+    defer testing_allocator.free(plain);
+    try expectEqual(world_archive_version, readInt(u32, plain[4..8], .little));
+    writeInt(u32, plain[4..8], world_archive_version - 1, .little);
+    const older: []u8 = try voxel.deflateBytes(testing_allocator, plain);
+    defer testing_allocator.free(older);
+    var empty_vfs: VirtualFs = .initMemory(testing_allocator);
+    defer empty_vfs.deinit();
+    try expectError(error.UnsupportedArchiveVersion, importWorldArchive(testing_allocator, &empty_vfs, older));
+    try expectEqual(0, empty_vfs.memory.files.count());
+
+    const region_pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 896 };
+    const region: *const RegionFile = world.region_cache.get(region_pos).?;
+    const encoded: []u8 = try region.encode(testing_allocator);
+    defer testing_allocator.free(encoded);
+    var decoded: RegionFile = try .decode(testing_allocator, region_pos, encoded);
+    decoded.deinit(testing_allocator);
+    writeInt(u32, encoded[0..4], region_format_version - 1, .little);
+    try expectError(error.CorruptRegionFile, RegionFile.decode(testing_allocator, region_pos, encoded));
+}
+
+/// How many blocks of `block_type` there are in `box`.
+fn countIn(world: *const ServerWorld, box: voxel.BlockBox, block_type: u16) usize {
+    var count: usize = 0;
+    var world_x: i32 = box.low[0];
+    while (world_x <= box.high[0]) : (world_x += 1) {
+        var world_y: i32 = box.low[1];
+        while (world_y <= box.high[1]) : (world_y += 1) {
+            var world_z: i32 = box.low[2];
+            while (world_z <= box.high[2]) : (world_z += 1) {
+                const block: voxel.Block = world.getLoadedBlock(world_x, world_y, world_z) orelse .air;
+                count += @intFromBool(block.typ == block_type);
+            }
+        }
+    }
+    return count;
+}
+
+test "a stroke takes the one block it hits, a hand fills only what is empty, and a blade takes only what grows" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    const built_ins: *const voxel.BuiltInBlocks = &block_reg.built_ins;
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    var world: ServerWorld = .init(testing_allocator, 5, &block_reg, &item_reg);
+    defer world.deinit();
+
+    // Up in the air, over the corner of four chunks: a floor of grass, a trunk of one block on it, and leaves all
+    // around the trunk. Beside them water.
+    const all: voxel.BlockBox = .{ .low = .{ -8, -8, 1000 }, .high = .{ 8, 8, 1012 } };
+    try world.setBlocks(&vfs, all, .air);
+    try world.setBlocks(&vfs, .{ .low = .{ -8, -8, 1000 }, .high = .{ 8, 8, 1000 } }, .fromType(built_ins.grass));
+    try world.setBlocks(&vfs, .around(.{ 0, 0, 1004 }, 3), .fromType(built_ins.spruce_leaves));
+    try world.setBlocks(&vfs, .{ .low = .{ 0, 0, 1001 }, .high = .{ 0, 0, 1007 } }, .fromType(built_ins.spruce_log));
+    try world.setBlock(&vfs, 6, 6, 1001, .fromType(built_ins.water));
+    const leaves_at_first: u32 = 7 * 7 * 7 - 7;
+    try expectEqual(leaves_at_first, countIn(&world, all, built_ins.spruce_leaves));
+
+    // One stroke, one block, whatever it is. The same edit again, as it comes back from a server, changes nothing.
+    const into_ground: Edit = world.strokeAt(.{ 5, 5, 1000 }).?;
+    try expectEqual(voxel.BlockBox{ .low = .{ 5, 5, 1000 }, .high = .{ 5, 5, 1000 } }, into_ground.box);
+    for ([_]u32{ 1, 0 }) |changed| {
+        try expectEqual(changed, try world.apply(&vfs, into_ground));
+        try expectEqual(17 * 17 - 1, countIn(&world, all, built_ins.grass));
+    }
+    try expectEqual(1, try world.apply(&vfs, world.strokeAt(.{ 0, 0, 1007 }).?));
+    try expectEqual(6, countIn(&world, all, built_ins.spruce_log));
+    try expectEqual(1, try world.apply(&vfs, world.strokeAt(.{ 3, 3, 1001 }).?));
+    try expectEqual(leaves_at_first - 1, countIn(&world, all, built_ins.spruce_leaves));
+
+    // A hand sets one block down where there is air or water, and none in the place of another.
+    const planks: voxel.Block = .fromType(built_ins.oak_planks);
+    for ([_][3]i32{ .{ 5, 5, 1000 }, .{ 6, 6, 1001 }, .{ 0, 0, 1003 }, .{ -6, 6, 1000 } }, 0..) |at, which| {
+        try expectEqual(@intFromBool(which < 2), try world.apply(&vfs, .setDown(at, planks)));
+    }
+    try expectEqual(2, countIn(&world, all, built_ins.oak_planks));
+    try expectEqual(0, countIn(&world, all, built_ins.water));
+    try expectEqual(6, countIn(&world, all, built_ins.spruce_log));
+    try expectEqual(17 * 17 - 1, countIn(&world, all, built_ins.grass));
+
+    // A blade swung low at the trunk's side: of the 81 blocks whose middles lie within two and a half of the one it
+    // hits, the 9 of the ground stay, and the 4 of the trunk above it.
+    const swath: Edit = world.swathAt(.{ -1, 0, 1002 }).?;
+    try expect(swath.hasSoundBox());
+    var expected: u32 = 0;
+    for (0..125) |which| {
+        const from: [3]i32 = .{ _i32(which / 25) - 2, _i32((which / 5) % 5) - 2, _i32(which % 5) - 2 };
+        const is_in_ball: bool = from[0] * from[0] + from[1] * from[1] + from[2] * from[2] <= 6;
+        const at: [3]i32 = .{ from[0] - 1, from[1], from[2] + 1002 };
+        const block: voxel.Block = world.getLoadedBlock(at[0], at[1], at[2]).?;
+        expected += @intFromBool(is_in_ball and block.typ == built_ins.spruce_leaves);
+    }
+    try expectEqual(expected, try world.apply(&vfs, swath));
+    try expectEqual(81 - 9 - 4, expected);
+    try expectEqual(leaves_at_first - 1 - expected, countIn(&world, all, built_ins.spruce_leaves));
+    try expectEqual(6, countIn(&world, all, built_ins.spruce_log));
+    try expectEqual(17 * 17 - 1, countIn(&world, all, built_ins.grass));
+
+    // Nothing to take in the air, in water, or of the bedrock, and nothing to clear but what grows.
+    const at: [3]i32 = .{ 7, -7, 1009 };
+    try expectEqual(null, world.strokeAt(at));
+    for ([_]u16{ built_ins.water, built_ins.bedrock }) |block_type| {
+        try world.setBlock(&vfs, at[0], at[1], at[2], .fromType(block_type));
+        try expectEqual(null, world.strokeAt(at));
+    }
+    try expectEqual(null, world.swathAt(at));
+    try expectEqual(null, world.swathAt(.{ 0, 0, 1003 }));
+    try expectEqual(null, world.swathAt(.{ -7, 7, 1000 }));
+}
+
+test "a hand strips the whole bush, and only that one" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    var world: ServerWorld = .init(testing_allocator, 5, &block_reg, &item_reg);
+    defer world.deinit();
+
+    // A cross of leaves over the corner of four chunks, and a second bush two blocks away from it.
+    const bush: voxel.Block = .fromType(block_reg.built_ins.berry_bush);
+    const around: voxel.BlockBox = .{ .low = .{ -8, -8, 1000 }, .high = .{ 8, 8, 1008 } };
+    try world.setBlocks(&vfs, .{ .low = .{ -2, 0, 1000 }, .high = .{ 2, 0, 1002 } }, bush);
+    try world.setBlocks(&vfs, .{ .low = .{ 0, -2, 1000 }, .high = .{ 0, 2, 1003 } }, bush);
+    try world.setBlocks(&vfs, .{ .low = .{ 4, 0, 1000 }, .high = .{ 6, 0, 1002 } }, bush);
+    const edit: Edit = world.bushAt(.{ -2, 0, 1001 }).?;
+    try expectEqual(voxel.BlockBox{ .low = .{ -2, -2, 1000 }, .high = .{ 2, 2, 1003 } }, edit.box);
+    try expect(edit.hasSoundBox());
+    _ = try world.apply(&vfs, edit);
+    try expectEqual(9, countIn(&world, around, bush.typ));
+    try expectEqual(null, world.bushAt(.{ -2, 0, 1001 }));
+
+    // A hedge without an end is taken as far as an edit goes.
+    try world.setBlocks(&vfs, .{ .low = .{ -30, 20, 1000 }, .high = .{ 30, 21, 1000 } }, bush);
+    const piece: Edit = world.bushAt(.{ 0, 20, 1000 }).?;
+    try expect(piece.hasSoundBox() and piece.box.holds(.{ 0, 20, 1000 }));
+    try expectEqual(Edit.widest, piece.box.high[0] - piece.box.low[0] + 1);
+
+    // What nobody can have done is refused: a box turned round, one without end, one at the end of all numbers, and a
+    // block that does not exist.
+    const chunk_count: usize = world.loaded_chunks.count();
+    const end: i32 = 2_147_483_647;
+    var forged: [4]Edit = @splat(edit);
+    forged[0].box.high[1] = forged[0].box.low[1] - 1;
+    forged[1].box = .{ .low = @splat(-end - 1), .high = @splat(end) };
+    forged[2].box = .{ .low = @splat(end - 1), .high = @splat(end) };
+    forged[3].block.typ = @intCast(block_reg.specs.items.len);
+    for (forged) |unsound| {
+        for ([_]Edit.Kind{ .take, .put }) |kind| {
+            var tried: Edit = unsound;
+            tried.kind = kind;
+            try expectError(error.InvalidEdit, world.apply(&vfs, tried));
+        }
+    }
+    try expectEqual(chunk_count, world.loaded_chunks.count());
+}
+
+test "whoever joins is told of every chunk that was changed, loaded or saved, once" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    var world: ServerWorld = .init(testing_allocator, 5, &block_reg, &item_reg);
+    defer world.deinit();
+
+    const planks: voxel.Block = .fromType(block_reg.built_ins.oak_planks);
+    const places = [_][3]i32{ .{ 5, 5, 700 }, .{ -40, 5, 700 }, .{ 200, -70, 1000 } };
+    for (places) |place| {
+        try world.setBlock(&vfs, place[0], place[1], place[2], planks);
+    }
+    const natural: voxel.ChunkPosition = .{ .world_x = 64, .world_y = 0, .world_z = 0 };
+    _ = try world.getOrGenerateChunk(&vfs, natural);
+    // One is saved and still there, one is saved and gone.
+    _ = try world.saveModifiedRegions(&vfs);
+    try expect(try world.evictChunk(&vfs, .fromWorldPos(places[1], .lod_1)));
+
+    var changed: ArrayList(voxel.ChunkPosition) = .empty;
+    defer changed.deinit(testing_allocator);
+    try world.listChangedChunks(testing_allocator, &changed);
+    try expectEqual(places.len, changed.items.len);
+    for (places) |place| {
+        const pos: voxel.ChunkPosition = .fromWorldPos(place, .lod_1);
+        var times: usize = 0;
+        for (changed.items) |listed| {
+            times += @intFromBool(listed.eqlPos(pos));
+        }
+        try expectEqual(1, times);
+        const blob: []u8 = (try world.packedChunk(testing_allocator, pos)).?;
+        defer testing_allocator.free(blob);
+        var grid: voxel.PaletteVoxelGrid = try .deserializeCompressed(testing_allocator, blob);
+        defer grid.deinit(testing_allocator);
+        try expectEqual(planks, grid.getBlock(.fromWorldCoords(place[0], place[1], place[2])));
+    }
+    try expectEqual(null, try world.packedChunk(testing_allocator, natural.beside(.{ 40, 0, 0 })));
 }

@@ -14,9 +14,13 @@ const floor = zm.floor;
 const sqrt = zm.sqrt;
 const vec2 = zm.vec2;
 const vec3 = zm.vec3;
+const block_size = @import("block_size.zig");
 
 /// How many texels a block's picture has along one side.
 pub const texels_per_block: f32 = 16.0;
+/// How many of them lie side by side along a metre in full detail. Coarser land has fewer: there a voxel has one
+/// picture, too.
+pub const texels_per_m: f32 = block_size.blocks_per_m * texels_per_block;
 
 fn dotOf(a: Vec3, b: Vec3) f32 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -31,9 +35,9 @@ fn lengthAcrossView(axis: Vec3, depth: f32, eye_ray: Vec3, along: f32) f32 {
 }
 
 /// How many texels one pixel spans along the picture's two axes, at a point of a block's face: the lengths of the
-/// gradients of the picture's coordinates over the screen, worked out from the face's plane. `eye_ray` goes from the
-/// eye to the point, in metres; `view_axis` is the unit vector the camera looks along and, in w, the size of a pixel
-/// one metre in front of it.
+/// gradients of the picture's coordinates over the screen, worked out from the face's plane. It says too many for
+/// coarser land, which therefore blends where it need not. `eye_ray` goes from the eye to the point, in metres;
+/// `view_axis` is the unit vector the camera looks along and, in w, the size of a pixel one metre in front of it.
 pub fn texelsPerPixel(normal: Vec3, eye_ray: Vec3, view_axis: Vec) Vec2 {
     // The picture lies along x and y on a block's top, along y and z on a side that looks along x, and along x and z
     // on one that looks along y, as `chunk_opaque_vs.zig` lays it.
@@ -46,7 +50,7 @@ pub fn texelsPerPixel(normal: Vec3, eye_ray: Vec3, view_axis: Vec) Vec2 {
     const forward: Vec3 = vec3(view_axis[0], view_axis[1], view_axis[2]);
     const depth: f32 = dotOf(eye_ray, forward);
     const slant: f32 = @max(@abs(dotOf(normal, eye_ray)), 1.0e-4);
-    const texels: f32 = texels_per_block * view_axis[3] * depth / slant;
+    const texels: f32 = texels_per_m * view_axis[3] * depth / slant;
     return vec2(
         texels * lengthAcrossView(second_axis, depth, eye_ray, dotOf(second_axis, forward)),
         texels * lengthAcrossView(first_axis, depth, eye_ray, dotOf(first_axis, forward)),
