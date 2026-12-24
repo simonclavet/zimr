@@ -1292,7 +1292,14 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
             three end with 0 by 21:50; 16% of the windows begin where he was answered, as meant. Its test fails on
             both faults planted in it. The trainer and the recipes put in the night's folder, each compared
     22:00   THE SITE IS OUT (pages e252b89f), built from main 95818b08
-    22:50   nothing else runs; 23:00, the night, through Explorer
+    22:14   a judgement that names a way or a player there is none of is refused at the start (45921574); the night's
+            trainer was built before it, and its recipe names three there are
+    22:17   seven faults planted in the held stand, in "he saves himself" and in the range his chunk is drawn from: one
+            was caught by no test, a stand never let go of; it is now (2cb1f35f)
+    22:26   the lab for the morning, `ninth/n44_lab/geno_lab.exe`, with the new rules: looked at without a window, n42
+            behind the first imaginer - he stands, walks, runs, turns, stops, takes a push and stays up
+    22:27   Simon: "You can start the run". The night starts at once, through Explorer, and ends at 09:00 as planned:
+            half an hour more, for the follower; the imaginers' hours are half an hour earlier than in the README
 
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in

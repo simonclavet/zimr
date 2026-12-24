@@ -129,7 +129,12 @@ brackets, the one that leads tonight.
 | toes sliding, gentle and wild stick | 1.2 times motion matching's (1.4 and 1.8) |
 | five dances: hardly moving | under 5 % (2 % on one dance; today's second, on five: 49 %) |
 
-In the morning, after the follower's: `night18_imaginers/*/console.txt`, then tonight's follower behind each of them,
+In the morning, first the follower's judgements, a column each (from `zig-out/windows/ninth`):
+
+    python -I n19_morning_night/night_table.py night18_imagined/02_steered/course.csv
+
+then the imaginers', side by side (`play_table.py` there, over `night18_imaginers/*/console.txt`); then tonight's
+follower behind each of them,
 judged on the processor. `n19_morning_night/<imaginer>/run.zon` is `02_steered.zon` with that imaginer in the place of
 `../imaginer.znet`; from `zig-out/windows/ninth`:
 
