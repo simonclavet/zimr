@@ -79,3 +79,30 @@ Both recipes: `saves_himself_apart_metres = 0.12`, `answers_apart_metres = 0.18`
 The judge plays by the same two rules (`robot_stream.Together`), and motion matching's stand is held since this
 afternoon. Behind both leaders the policy of n42 now falls about every five and seven minutes over all the sticks but
 the shoved stand: it meets most of the bars above already. Read the night beside those numbers, not only the bars.
+
+## Three imaginers beside him (Dec 23, 21:00)
+
+Simon, 20:46: "Maybe we need big chunks and enough variety and precision so that we get actual generation of clean
+walking with real big steps." The follower's chunk is the paper's, a tenth of a second; it is the imaginer who draws the
+steps. So three are taught tonight, one after the other, on what the follower leaves free of the card
+(`imaginers_eighteenth.bat`, `imaginers/`; robotgpu_plan.md 4.25 m). The first of today still leads him.
+
+| | what it is to show | about |
+| --- | --- | --- |
+| `01_precise` | 16 frames in a code twice as fine, taught six times as long, five dances | 23:05 to 02:20 |
+| `02_long` | 32 frames, two steps drawn at once | 02:20 to 05:45 |
+| `03_small` | the first, half as wide, for the web page | 05:45 to 08:10 |
+
+THEIR BARS, set before: alone, beside motion matching on the same sticks (the last lines of each `console.txt`). In
+brackets, the one that leads tonight.
+
+| what | the bar |
+| --- | --- |
+| a step, gentle and wild stick | 0.95 of motion matching's (0.95 and 0.91) |
+| the way asked, once a second has passed | 0.95 of motion matching's (0.95 and 0.90) |
+| turned about, the way asked | 78 % (71; motion matching 82) |
+| toes sliding, gentle and wild stick | 1.2 times motion matching's (1.4 and 1.8) |
+| five dances: hardly moving | under 5 % (2 % on one dance; today's second, on five: 49 %) |
+
+In the morning, after the follower's: `night18_imaginers/*/console.txt`, then tonight's follower behind each of them,
+judged on the processor (`--judge-course`).

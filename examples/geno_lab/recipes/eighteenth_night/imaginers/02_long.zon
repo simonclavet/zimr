@@ -1,0 +1,18 @@
+// THE EIGHTEENTH NIGHT's SECOND IMAGINER: CHUNKS TWICE AS LONG (Dec 23; robotgpu_plan.md 4.25 m). Simon, Dec 23: "Maybe
+// we need big chunks and enough variety and precision so that we get actual generation of clean walking with real big
+// steps." 32 frames are 1.07 s, two steps of a walk drawn at once; 9 of them are played, as of 16. What it is to show:
+// whether steps drawn two at a time are longer and cleaner than one at a time, on the same motion.
+//   256 numbers a code: 8 a frame, what today's imaginers had
+//   360 characters where the first of tonight has 400: a batch of longer windows takes more of the card
+//   no answers from a policy's fallen bodies: the 1.2 s kept of each are too short for a window of 33 frames
+.{
+    .takes = "../../lafan_stream_dances",
+    .characters = 360,
+    .seconds = 50,
+    .player = .{ .dance_share = 0.12, .long_stand_share = 0.3 },
+    .own_answers = .{ .imaginer = "../../i2/01_imaginer/imaginer.znet", .count = 12288 },
+    .answers_share = 0.4,
+    .chunk_code = .{ .chunk_frames = 32, .code_width = 256 },
+    .autoencoder_minutes = 110,
+    .flow_minutes = 90,
+}
