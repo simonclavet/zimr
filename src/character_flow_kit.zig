@@ -467,7 +467,7 @@ pub const FunnelSettings = struct {
 ///
 /// so a near partner may be reached and a far one only leaned toward: every push a step toward a pose the table holds,
 /// its size spread evenly up to the most. Sizes are read in the pushed numbers alone (the kernels' `TimescaleColumn`:
-/// never the simulation bone's travel, never a contact), each weighed as the autoencoders weigh it
+/// never the simulation bone's travel nor a toe's, never a contact), each weighed as the autoencoders weigh it
 /// (`character_flow.writePoseWeights`) - a hip's difference counts as the hips' do, an end joint's barely - and the
 /// most is `most_steps` of the takes' own steps, the mean distance from a frame to the next. Memory: the weights with
 /// the `gpa` given to `init`, freed by `deinit`; the examples' table is borrowed and must outlive the funnel.
@@ -509,7 +509,12 @@ pub const Funnel = struct {
         });
         const push_weights: []f32 = try gpa.alloc(f32, width);
         @memcpy(push_weights, weights);
-        const never_pushed = [3]character_flow.PoseKind{ .root_velocity, .root_angular_velocity, .contacts };
+        const never_pushed = [4]character_flow.PoseKind{
+            .root_velocity,
+            .root_angular_velocity,
+            .toe_velocities,
+            .contacts,
+        };
         for (never_pushed) |kind| {
             const range: character_flow.PoseRange = layout.rangeOf(kind);
             @memset(push_weights[range.first..][0..range.count], 0);
@@ -1631,10 +1636,11 @@ pub fn PoseAutoencoder(comptime M: type) type {
 
         /// THE POSE's NUMBERS AS THE DATA AT ANOTHER SPEED READS THEM (`timescale_rows`): each number's reading, the
         /// kernels' `TimescaleColumn` for its kind - a velocity made as fast as the motion, the simulation bone's
-        /// velocity and turn so too but never pushed (`travel`: where the body goes is the motion's own), a contact
-        /// the nearer frame's, every other number read between the frames - as a float of its value, into
-        /// `out_readings`; and each velocity's offset over its scale (`statistics`'), what a normalised velocity
-        /// moves by when its velocity is multiplied - 0 for every other number - into `out_velocity_offsets`.
+        /// velocity and turn so too but never pushed (`travel`: where the body goes is the motion's own, and how his
+        /// toes go over the floor), a contact the nearer frame's, every other number read between the frames - as a
+        /// float of its value, into `out_readings`; and each velocity's offset over its scale (`statistics`'), what a
+        /// normalised velocity moves by when its velocity is multiplied - 0 for every other number - into
+        /// `out_velocity_offsets`.
         pub fn writeTimescaleReadings(
             statistics: character_flow.PoseStatistics,
             out_readings: []f32,
@@ -1649,9 +1655,9 @@ pub fn PoseAutoencoder(comptime M: type) type {
             });
             for (std.enums.values(character_flow.PoseKind)) |kind| {
                 const reading: M.TimescaleColumn = switch (kind) {
-                    .root_velocity, .root_angular_velocity => .travel,
+                    .root_velocity, .root_angular_velocity, .toe_velocities => .travel,
                     .hips_velocity, .angular_velocities => .velocity,
-                    .hips_position, .rotations => .interpolated,
+                    .hips_position, .rotations, .toe_places, .hand_places => .interpolated,
                     .contacts => .nearest,
                 };
                 const is_velocity: bool = reading == .velocity or reading == .travel;
