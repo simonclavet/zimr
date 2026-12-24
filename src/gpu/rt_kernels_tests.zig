@@ -1134,7 +1134,7 @@ fn furnaceView(position: Vec, target: Vec, node_count: usize) Params {
     };
 }
 
-test "rt_kernels: a hit on glass costs a path none of its bounces, and no other path goes on longer for it" {
+test "rt_kernels: the glass a path looks through costs it no bounce, and no other path goes on longer for it" {
     const gpa: Allocator = testing_allocator;
     var ball: ArrayList(bvh.Triangle) = .empty;
     defer ball.deinit(gpa);
@@ -1173,19 +1173,43 @@ test "rt_kernels: a hit on glass costs a path none of its bounces, and no other 
         try expect(light >= case.low and light <= case.high);
     }
 
-    // From within the ball, matte now, no path finds a way out. Each has its three bounces and no more, though there
-    // are passes left.
-    var inside: Params = furnaceView(vec(0.0, 0.0, 0.0), vec(0.0, 0.0, -1.0), tree.nodes.len);
+    // A glass ball within a matte one, seen from within: no path finds a way out. There are passes left for all, but
+    // only the paths that begin at the glass go on for more than three hits. One that comes to it by way of the wall
+    // does not.
+    var balls: ArrayList(bvh.Triangle) = .empty;
+    defer balls.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &balls, vec(0.0, 0.0, 0.0), 0.75, 24, 14, 0);
+    try bvh.appendUvSphere(gpa, &balls, vec(0.0, 0.0, -0.3), 0.25, 24, 14, 1);
+    var both: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, balls.items, .{});
+    defer both.deinit(gpa);
+    both.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    for ([_]u32{ material_diffuse, material_dielectric }, 0..) |kind, index| {
+        const paint: Material = .{ .albedo = vec(1.0, 1.0, 1.0), .kind = kind, .ior = 1.5 };
+        const packed_paint: [material_vec4s]Vec = paint.pack();
+        @memcpy(g.B.materials[index * material_vec4s ..][0..material_vec4s], &packed_paint);
+    }
+    var inside: Params = furnaceView(vec(0.0, 0.0, 0.6), vec(0.0, 0.0, 0.0), both.nodes.len);
     inside.samples_per_frame = 1;
     inside.max_bounces = 3;
     inside.glass_passes = 5;
     runWavefrontTileCpu(.qbvh8, inside, false);
-    for (0..inside.width * inside.height) |path| {
+
+    const path_count: u32 = inside.width * inside.height;
+    var glass_first_count: u32 = 0;
+    for (0..path_count) |path| {
         const flags: u32 = g.B.display[inside.wf_u32_base + path * rk.wf_u32_stride + rk.wf_u32_flags];
-        const bounces: u32 = (flags >> rk.wf_bounce_shift) & rk.wf_bounce_mask;
-        try expect((flags & rk.wf_flag_alive) == 0);
-        try expect(bounces == 3);
+        const hits: u32 = (flags >> rk.wf_bounce_shift) & rk.wf_bounce_mask;
+        const first_kind: u32 = g.B.display[inside.gbuf_base + path * rk.gbuf_u32_stride + 2] >> 24;
+        if (first_kind == material_dielectric) {
+            glass_first_count += 1;
+            try expect(hits > 3);
+        } else {
+            try expect(hits == 3);
+            try expect((flags & rk.wf_flag_alive) == 0);
+        }
     }
+    // The view shows enough of both.
+    try expect(glass_first_count > path_count / 5 and glass_first_count < path_count * 4 / 5);
 }
 
 test "rt_kernels: a polished ball that keeps none of the light is as bright as the light around it, to its rim" {

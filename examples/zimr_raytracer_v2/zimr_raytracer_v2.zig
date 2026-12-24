@@ -69,6 +69,8 @@ const mobile_still_pixels: u32 = 380_000;
 /// The most bounces the panel's slider and the keys `[` and `]` go to.
 const most_bounces: u32 = 12;
 const mobile_default_bounces: u32 = 3;
+/// In a phone's scenes that live by light from the walls and the floor (`usualBounces`).
+const mobile_room_bounces: u32 = 5;
 /// The passes for glass (`glassPasses`), on a computer and on a phone. A ball takes two, in and out again; a bunny's
 /// ears, and what glass throws back inside, take more.
 const most_glass_passes: u32 = 6;
@@ -1238,11 +1240,18 @@ fn buildScene(s: *State, scene: SceneId) !void {
     s.qbvh8_refit_schedule = qbvh8_sched;
 }
 
-/// How many times a path bounces, until the panel says otherwise. Things of glass ask for no more: a hit on them does
-/// not count (`glassPasses`).
+/// How many times a path bounces, until the panel says otherwise. Things of glass ask for no more: looking through them
+/// does not count (`glassPasses`). Walls and floors do. The ceiling of the toys' room has its light from them alone:
+/// with 3 bounces it lacks a fifth of it, with 5 a fourteenth.
 fn usualBounces(s: *const State) u32 {
     const is_phone_picture: bool = s.mobile_rt_mode and s.envelope == .realtime;
-    return if (is_phone_picture) mobile_default_bounces else s.envelope.defaultBounces();
+    if (!is_phone_picture) {
+        return s.envelope.defaultBounces();
+    }
+    return switch (s.scene) {
+        .toy_box, .barn_lamp, .stanford_bunny, .amber_dragon => mobile_room_bounces,
+        else => mobile_default_bounces,
+    };
 }
 
 /// How many passes follow a path's bounces for the glass on its way (`rk.Params.glass_passes`).

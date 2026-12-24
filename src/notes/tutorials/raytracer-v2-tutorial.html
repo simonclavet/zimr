@@ -539,8 +539,9 @@ pub const Params = extern struct {
     tex_atlas_base: u32 = declared_layout.tex_atlas_base,
     /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
     tex_atlas_width: u32 = tex_atlas_width,
-    /// How many passes follow the first `max_bounces` ones, for paths that met glass: a hit on glass does not count as
-    /// a bounce, so what lies behind it is lit as well as what lies before it. Every other path ends as it did.
+    /// How many passes follow the first `max_bounces` ones, for paths that look through glass: as long as a path has
+    /// met nothing else, a hit on glass does not count as a bounce, so what lies behind it is lit as well as what lies
+    /// before it. Every other path ends as it did.
     glass_passes: u32 = 0,
     /// The number of the material the ceiling lamp is made of (`light_indoor_point`): the light it gives.
     lamp_material: u32 = 3,
@@ -6106,9 +6107,12 @@ pub fn wfShadeBounce(id: u32) void {
         prev_was_specular = false;
     }
 
-    // The path has had its bounces. Those on glass are free, as long as there are passes left.
-    const counts_as_bounce: u32 = if (active_kind == material_dielectric) 0 else 1;
-    const next_counted: u32 = ((flags &gt;&gt; wf_counted_shift) &amp; wf_bounce_mask) + counts_as_bounce;
+    // The path has had its bounces. Glass that it looks through is free, as long as there are passes left. Glass that
+    // it meets after anything else is not: such paths would go on all over the picture, a few in every row of pixels
+    // that a graphics card runs together, and bring next to nothing.
+    const counted: u32 = (flags &gt;&gt; wf_counted_shift) &amp; wf_bounce_mask;
+    const is_looked_through: bool = active_kind == material_dielectric and counted == 0;
+    const next_counted: u32 = if (is_looked_through) counted else counted + 1;
     if (next_counted &gt;= @max(P.max_bounces, 1)) {
         alive = false;
     }
@@ -9578,7 +9582,7 @@ When <code>LoadedScene.normalizeToStage</code> scales a model by factor <code>s<
 
 <p>In <code>wfShadeBounce</code>, entering vs. exiting is already known from the hit normal&rsquo;s orientation (<code>entering = dot(ray_dir, geom_n) &lt; 0</code>). Whenever <code>!entering</code> and <code>mat.has_volume</code> is active, multiplying <code>throughput</code> by <code>exp(&minus;mat.sigma_a * hit.t)</code> before evaluating the exit Fresnel/Snell scatter produces rich depth-dependent glass absorption in four lines of vector math &mdash; with zero extra storage or bounces.</p>
 
-<p><b>Glass costs no bounce.</b> To look through a glass ball takes two hits, in and out again, and through a bunny&rsquo;s ears four or more. Counted as bounces, those hits used up what a path is given, and it ended inside the glass, black. So a hit on glass is free: a path ends when its <em>other</em> hits reach <code>max_bounces</code>, and after the first <code>max_bounces</code> passes <code>glass_passes</code> more follow, for the paths that are still on their way.</p>
+<p><b>Glass that is looked through costs no bounce.</b> To look through a glass ball takes two hits, in and out again, and through a bunny&rsquo;s ears four or more. Counted as bounces, those hits used up what a path is given, and it ended inside the glass, black. So as long as a path has met nothing but glass, its hits are free. It ends when the others reach <code>max_bounces</code>, and after the first <code>max_bounces</code> passes <code>glass_passes</code> more follow, for the paths that are still on their way.</p>
 
 <table>
   <tr>
@@ -9586,13 +9590,23 @@ When <code>LoadedScene.normalizeToStage</code> scales a model by factor <code>s<
     <th>Passes</th>
     <th>Of the bunny&rsquo;s light arrive</th>
     <th>Of the glass ball&rsquo;s</th>
+    <th>Of the walls&rsquo; and the floor&rsquo;s</th>
+    <th>Of the ceiling&rsquo;s</th>
+    <th>A picture takes</th>
   </tr>
-  <tr><td>3 bounces, glass counted</td><td>3</td><td>40 %</td><td>66 %</td></tr>
-  <tr><td>3 bounces, glass free: a phone</td><td>3 + 4</td><td><b>82 %</b></td><td><b>91 %</b></td></tr>
-  <tr><td>6 bounces, glass free: a computer</td><td>6 + 6</td><td><b>97 %</b></td><td><b>99 %</b></td></tr>
+  <tr><td>5 bounces, glass counted</td><td>5</td><td>73 %</td><td>88 %</td><td>96 %</td><td>93 %</td><td>6.4 ms</td></tr>
+  <tr><td>5 bounces, every hit on glass free</td><td>5 + 4</td><td>93 %</td><td>97 %</td><td>98 %</td><td>95 %</td><td>7.6 ms</td></tr>
+  <tr><td>3 bounces, glass free that is looked through</td><td>3 + 4</td><td>77 %</td><td>87 %</td><td>89 %</td><td>78 %</td><td>5.3 ms</td></tr>
+  <tr><td><b>5 bounces, the same: a phone</b></td><td>5 + 4</td><td><b>91 %</b></td><td><b>96 %</b></td><td><b>96 %</b></td><td><b>93 %</b></td><td><b>7.2 ms</b></td></tr>
+  <tr><td><b>6 bounces, the same: a computer</b></td><td>6 + 6</td><td><b>95 %</b></td><td><b>97 %</b></td><td><b>98 %</b></td><td><b>96 %</b></td><td><b>8.0 ms</b></td></tr>
+  <tr><td>10 bounces, glass counted</td><td>10</td><td>96 %</td><td>99 %</td><td>100 %</td><td>99 %</td><td>8.3 ms</td></tr>
 </table>
 
-<p>(Of what 24 passes bring; <code>256&times;256</code>, 16 samples a pixel, on the processor.) The added passes have little to do: with 3 bounces, 8 pixels in 100 still have a path on its way after the third pass, and 1 in 100 after the sixth. A scene without glass gets none of them, and draws the same picture as before.</p>
+<p>(The light: of what 24 passes bring, <code>256&times;256</code>, 16 samples a pixel, on the processor. The time: a whole picture at a phone&rsquo;s size on a Radeon 780M, the middle of 300, one run.)</p>
+
+<p><b>Why only the glass that is looked through?</b> A path that comes to glass by way of a wall would bring a little more light too. But such paths are scattered over the whole picture. A graphics card runs 32 or 64 pixels together, and is done with them only when the last path among them is. With every hit on glass free, 3 pixels in 100 still have a path on its way after the fifth pass, and these few keep 43 of 100 rows of 32 pixels busy. With only the glass free that is looked through, it is 1 pixel in 100, nearly all of them on the glass, and 7 rows in 100. What a late pass costs is not how many rays it traces, but how widely they are scattered.</p>
+
+<p><b>What free glass does not change:</b> the ceiling is never lit by the lamp, which shines downwards. All its light has come by way of the floor and the walls. Cut the bounces to three because the glass is free now, and the ceiling loses a sixth of the light it had with five. So a phone&rsquo;s picture keeps five in the scenes that live by such light (<code>usualBounces</code> in the example). A scene without glass gets none of the added passes.</p>
 
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn volumetricGlass(">
   <summary><code>Material.volumetricGlass</code> &mdash; physical Beer-Lambert absorption helper from glTF <code>KHR_materials_volume</code></summary>
@@ -10019,7 +10033,7 @@ pub fn keepHistory(
 <tr><td><code>wf_flag_has_shadow</code></td><td>—</td></tr>
 <tr><td><code>wf_bounce_shift</code></td><td>—</td></tr>
 <tr><td><code>wf_bounce_mask</code></td><td>—</td></tr>
-<tr><td><code>wf_counted_shift</code></td><td>Where a path keeps how many of its hits counted as bounces: all but those on glass (<code>Params.glass_passes</code>).</td></tr>
+<tr><td><code>wf_counted_shift</code></td><td>Where a path keeps how many of its hits counted as bounces: all but the glass it looks through (<code>Params.glass_passes</code>).</td></tr>
 <tr><td><code>gbuf_u32_stride</code></td><td>Per-pixel persistent G-buffer stride (<code>4 u32</code> words/pixel in <code>Buffers.display[P.gbuf_base + px * 4]</code>): - <code>0</code>: packed octahedral world shading normal (<code>zm.encodeOctahedralNormal</code>, <code>0</code> on sky miss) - <code>1</code>: primary hit distance (<code>zm.floatToOrderedU32(t)</code>, <code>0xFFFF_FFFF</code> on sky miss) - <code>2</code>: packed linear albedo RGB8 (<code>bits 0..23</code>) + material class tag (<code>bits 24..31</code>: <code>0..3</code> or <code>255 = sky</code>) - <code>3</code>: how many samples went through other points of the pixel than its middle (<code>bits 16..31</code>), and how many of those met another surface there (<code>bits 0..15</code>): <code>countFirstHit</code></td></tr>
 <tr><td><code>gbuf_sky_tag</code></td><td>—</td></tr>
 <tr><td><code>gpu_stack_capacity</code></td><td>Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64) cuts mobile private-memory/register pressure by 25% while covering multi-million triangle <code>BVH2</code> and two-level <code>QBVH8</code> trees with zero overflows.</td></tr>

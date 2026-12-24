@@ -119,7 +119,8 @@ pub const wf_flag_prev_specular: u32 = 1 << 1;
 pub const wf_flag_has_shadow: u32 = 1 << 2;
 pub const wf_bounce_shift: u5 = 8;
 pub const wf_bounce_mask: u32 = 0xFF;
-/// Where a path keeps how many of its hits counted as bounces: all but those on glass (`Params.glass_passes`).
+/// Where a path keeps how many of its hits counted as bounces: all but the glass it looks through
+/// (`Params.glass_passes`).
 pub const wf_counted_shift: u5 = 16;
 
 /// Per-pixel persistent G-buffer stride (`4 u32` words/pixel in `Buffers.display[P.gbuf_base + px * 4]`):
@@ -524,8 +525,9 @@ pub const Params = extern struct {
     tex_atlas_base: u32 = declared_layout.tex_atlas_base,
     /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
     tex_atlas_width: u32 = tex_atlas_width,
-    /// How many passes follow the first `max_bounces` ones, for paths that met glass: a hit on glass does not count as
-    /// a bounce, so what lies behind it is lit as well as what lies before it. Every other path ends as it did.
+    /// How many passes follow the first `max_bounces` ones, for paths that look through glass: as long as a path has
+    /// met nothing else, a hit on glass does not count as a bounce, so what lies behind it is lit as well as what lies
+    /// before it. Every other path ends as it did.
     glass_passes: u32 = 0,
     /// The number of the material the ceiling lamp is made of (`light_indoor_point`): the light it gives.
     lamp_material: u32 = 3,
@@ -2721,9 +2723,12 @@ pub fn wfShadeBounce(id: u32) void {
         prev_was_specular = false;
     }
 
-    // The path has had its bounces. Those on glass are free, as long as there are passes left.
-    const counts_as_bounce: u32 = if (active_kind == material_dielectric) 0 else 1;
-    const next_counted: u32 = ((flags >> wf_counted_shift) & wf_bounce_mask) + counts_as_bounce;
+    // The path has had its bounces. Glass that it looks through is free, as long as there are passes left. Glass that
+    // it meets after anything else is not: such paths would go on all over the picture, a few in every row of pixels
+    // that a graphics card runs together, and bring next to nothing.
+    const counted: u32 = (flags >> wf_counted_shift) & wf_bounce_mask;
+    const is_looked_through: bool = active_kind == material_dielectric and counted == 0;
+    const next_counted: u32 = if (is_looked_through) counted else counted + 1;
     if (next_counted >= @max(P.max_bounces, 1)) {
         alive = false;
     }
