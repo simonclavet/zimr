@@ -30,6 +30,8 @@ pub const bvtree = @import("bvtree");
 pub const rk = @import("rt_kernels");
 /// Where a picture lies on the window, its rays and its tiles.
 pub const view = @import("raytracer_view.zig");
+/// A game's world: its meshes, materials and entities, and what a ray meets among them.
+pub const rt_world = @import("raytracer_world.zig");
 
 const Camera3D = zm.Camera3D;
 const Mat = zm.Mat;
@@ -58,6 +60,7 @@ pub const Pipe = z.Compute(rk);
 
 /// Plain material descriptor matching `rk.Material` (7 `Vec`s in GPU `materials` buffer).
 pub const Material = rk.Material;
+pub const RtWorld = rt_world.RtWorld;
 
 /// Comptime-built shader table (`@embedFile(name ++ "_wgsl")`) for every active entry of
 /// `rt_kernels`: 15 portable Wavefront + SVGF denoiser + utility WGSL entries on WebGPU,
@@ -108,6 +111,35 @@ pub fn resizePipe(pipe: *Pipe, budget: rk.RenderBudget) !void {
         return error.BudgetTooLarge;
     }
     try pipe.resize(fieldLengths(.compute(budget)));
+}
+
+/// GIVES THE PIPE WHAT IT LACKS OF A GAME WORLD, for a picture of at most `pixels` pixels: only what has changed, or
+/// everything when the world has outgrown a buffer. Once a frame, after `world.refresh` and before the frame draws or
+/// dispatches anything; `world.fillParams` then tells the kernels where things lie. A pipe that is new, or that showed
+/// another world, has nothing of this one: `world.markAllUnsent` comes first. When the number of pixels has changed, an
+/// image that showed the display buffer must be made again (`resizePipe`).
+pub fn sendWorld(
+    pipe: *Pipe,
+    world: *RtWorld,
+    pixels: u32,
+    arena: Allocator,
+) !void {
+    const budget: rk.RenderBudget = world.budget(pixels);
+    const lengths: Pipe.FieldLengths = fieldLengths(.compute(budget));
+    var has_these_lengths: bool = true;
+    inline for (comptime std.enums.values(Pipe.Field)) |field| {
+        has_these_lengths = has_these_lengths and pipe.lengthOf(field) == @field(lengths, @tagName(field));
+    }
+    if (!has_these_lengths) {
+        try resizePipe(pipe, budget);
+    }
+    for (try world.takeWrites(arena)) |write| {
+        switch (write) {
+            inline else => |part, field| {
+                pipe.uploadAt(@field(Pipe.Field, @tagName(field)), part.offset, part.data);
+            },
+        }
+    }
 }
 
 /// Stops a dispatch over a whole picture whose planes would not fit the pipe's buffers: `params` was not given the

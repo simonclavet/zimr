@@ -11136,6 +11136,28 @@ pub fn build(b: *std.Build) void {
         );
         rt_test_step.dependOn(&rt_test_run.step);
         rt_test_step.dependOn(&bvh_test_run.step);
+        // The game world, whose tests ask the kernels' own buffers on the processor, too.
+        const rt_kernels_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_kernels_mod.addImport("zm", zimrmath_mod);
+        rt_kernels_mod.addImport("kompute", rt_kompute_mod);
+        rt_kernels_mod.addImport("bvtree", rt_bvtree_mod);
+        const world_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/raytracer_world.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        world_test_mod.addImport("zm", zimrmath_mod);
+        world_test_mod.addImport("bvtree", rt_bvtree_mod);
+        world_test_mod.addImport("rt_kernels", rt_kernels_mod);
+        const world_test: *Compile = b.addTest(.{ .root_module = world_test_mod });
+        if (test_filter) |f| {
+            world_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        rt_test_step.dependOn(&b.addRunArtifact(world_test).step);
         // The box of toys brings the tests of the convex pieces it is made of.
         for ([_][]const u8{
             "src/raytracer_view.zig",
