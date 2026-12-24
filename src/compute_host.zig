@@ -24,6 +24,7 @@ const expectEqualSlices = std.testing.expectEqualSlices;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
+const expectError = std.testing.expectError;
 const meta = std.meta;
 const Allocator = std.mem.Allocator;
 const testing_allocator = std.testing.allocator;
@@ -780,6 +781,19 @@ pub fn Compute(comptime M: type) type {
             bind_group_layouts: []wgpu.BindGroupLayoutHandle,
             pipeline_layouts: []wgpu.PipelineLayoutHandle,
             sources: [][]const u8,
+            /// Whether the layouts stay when their pipelines are made, until the pipe's `deinit`: on a pipe sized at
+            /// run time (`initGpuSized`), whose bind groups are made again when a field is resized - with the very
+            /// layouts their pipelines were made with.
+            layouts_stay: bool,
+
+            /// Kernel `kernel`'s layouts released, now that its pipeline is made - unless they stay.
+            fn releaseLayouts(kept: *const WaitingPipelines, kernel: usize) void {
+                if (kept.layouts_stay) {
+                    return;
+                }
+                wgpu.destroyBindGroupLayout(kept.bind_group_layouts[kernel]);
+                wgpu.destroyPipelineLayout(kept.pipeline_layouts[kernel]);
+            }
         };
 
         const Gpu = struct {
@@ -787,6 +801,8 @@ pub fn Compute(comptime M: type) type {
             dev: wgpu.DeviceHandle,
             queue: wgpu.QueueHandle,
             field_bufs: [field_count]wgpu.BufferHandle,
+            /// How many elements each field's buffer holds (`lengthOf`).
+            field_lengths: [field_count]usize,
             uniform: wgpu.BufferHandle,
             /// The readback's staging buffer, and its size in bytes. A `.ranges` module's is made at `staging_bytes`
             /// with the pipe; a mirror's at its first readback, at the size of the fields' packed prefixes
@@ -925,10 +941,34 @@ pub fn Compute(comptime M: type) type {
                     wgpu.createComputePipeline(gp.dev, pipeline_layout, module, name, name);
                 assertf(pipeline != .invalid, @src(), "kernel '{s}': compute pipeline failed to build", .{name});
                 gp.pipelines[kernel] = pipeline;
-                wgpu.destroyBindGroupLayout(kept.bind_group_layouts[kernel]);
-                wgpu.destroyPipelineLayout(pipeline_layout);
+                kept.releaseLayouts(kernel);
                 wgpu.destroyShaderModule(module);
                 return pipeline;
+            }
+
+            /// KERNEL `kernel`'s BIND GROUP WITH THESE BUFFERS, one for each field: on a pipe whose layouts stay
+            /// (`WaitingPipelines.layouts_stay`), when a field is resized. The caller puts it in the old one's place.
+            fn makeBindGroup(
+                gp: *const Gpu,
+                kernel: usize,
+                field_bufs: *const [field_count]wgpu.BufferHandle,
+            ) Allocator.Error!wgpu.BindGroupHandle {
+                var entries: [field_count + 1]gpu.BindGroupEntry = undefined;
+                entries[0] = .{ .binding = gp.uniform_binding, .resource = .{ .buffer = .{ .handle = gp.uniform } } };
+                var entry_count: usize = 1;
+                for (gp.bindings, field_bufs, gp.kernel_used[kernel]) |binding, buffer, is_used| {
+                    if (is_used) {
+                        entries[entry_count] = .{
+                            .binding = binding,
+                            .resource = .{ .buffer = .{ .handle = buffer } },
+                        };
+                        entry_count += 1;
+                    }
+                }
+                const encoded: []const u8 = try gpu.encodeBindGroupEntries(gp.gpa, entries[0..entry_count]);
+                defer gp.gpa.free(encoded);
+                const layout: wgpu.BindGroupLayoutHandle = gp.waiting.?.bind_group_layouts[kernel];
+                return wgpu.createBindGroup(gp.dev, layout, encoded, gp.kernel_names[kernel]);
             }
         };
 
@@ -941,6 +981,77 @@ pub fn Compute(comptime M: type) type {
         fn fieldLength(comptime field: Field) usize {
             const FieldArray: type = meta.fieldInfo(Buffers, field).type;
             return @typeInfo(FieldArray).array.len;
+        }
+
+        /// HOW MANY ELEMENTS EACH FIELD HOLDS, one number a field and none left out: what a pipe sized at run time is
+        /// made with (`initGpuSized`).
+        pub const FieldLengths = std.enums.EnumFieldStruct(Field, usize, null);
+
+        /// How many elements field `field` holds on this pipe: as many as its buffer was made for on a pipe sized at
+        /// run time (`initGpuSized`, `resize`), as many as its array declares on every other - and on the CPU
+        /// twin, whose arrays are the module's own.
+        pub fn lengthOf(self: *const Self, comptime field: Field) usize {
+            if (self.backend != .gpu) {
+                return comptime fieldLength(field);
+            }
+            return self.gpu.?.field_lengths[comptime fieldIndex(@tagName(field))];
+        }
+
+        /// HOW LONG A GPU PIPE's BUFFERS ARE: as their arrays declare, or as the caller chose when it ran
+        /// (`initGpuSized`).
+        const Sizes = union(enum) {
+            declared,
+            chosen: FieldLengths,
+
+            fn lengthOf(self: Sizes, comptime field: Field) usize {
+                return switch (self) {
+                    .declared => comptime fieldLength(field),
+                    .chosen => |lengths| @field(lengths, @tagName(field)),
+                };
+            }
+        };
+
+        /// The most elements field `field` may ever hold on a GPU: what the module says (`M.longest_lengths`, a
+        /// number for each field), else its array's length. Natively the compiled kernels carry the length of each
+        /// array, and an index past it is undefined, whatever buffer is bound. So a module that grows declares its
+        /// longest arrays where it is compiled for the GPU - a length in a type takes no memory - and shorter ones
+        /// for its CPU twin, whose arrays are real.
+        fn longestLength(comptime field: Field) usize {
+            const names_its_longest: bool = @hasDecl(M, "longest_lengths");
+            return if (names_its_longest) @field(M.longest_lengths, @tagName(field)) else fieldLength(field);
+        }
+
+        /// Why a field cannot have the length asked for: none at all, more than the module allows (`longestLength`),
+        /// or more bytes than the device binds as one buffer.
+        pub const LengthError = error{ FieldEmpty, FieldTooLong, FieldTooLargeForDevice };
+
+        /// Whether field `field` may hold `length` elements on a device that takes a field of at most `most_bytes`
+        /// (`LengthError`).
+        fn checkLength(
+            comptime field: Field,
+            length: usize,
+            most_bytes: u64,
+        ) LengthError!void {
+            if (length == 0) {
+                return LengthError.FieldEmpty;
+            }
+            const longest: usize = comptime longestLength(field);
+            if (length > longest) {
+                return LengthError.FieldTooLong;
+            }
+            if (@as(u64, length) * @sizeOf(ElemOf(field)) > most_bytes) {
+                return LengthError.FieldTooLargeForDevice;
+            }
+        }
+
+        /// Whether `dev` can hold every field as long as `lengths` says (`LengthError`).
+        fn checkLengths(lengths: FieldLengths, dev: wgpu.DeviceHandle) LengthError!void {
+            // A kernel binds a field's buffer whole: the device limits both the buffer and the binding.
+            const capabilities: wgpu.DeviceCapabilities = wgpu.deviceCapabilities(dev);
+            const most_bytes: u64 = @min(capabilities.max_storage_buffer_binding_size, capabilities.max_buffer_size);
+            inline for (buffer_field_names) |name| {
+                try checkLength(@field(Field, name), @field(lengths, name), most_bytes);
+            }
         }
 
         /// CPU backend: zero GPU resources, instant. The kernel module's globals
@@ -1013,10 +1124,11 @@ pub fn Compute(comptime M: type) type {
                         wgpu.destroyComputePipeline(pl);
                     }
                 }
-                // The layouts of the kernels never dispatched, their pipelines never made.
+                // The layouts of the kernels never dispatched, their pipelines never made - or every layout, where
+                // they stay.
                 if (gp.waiting) |kept| {
                     for (gp.pipelines, kept.bind_group_layouts, kept.pipeline_layouts) |pl, bgl, pipeline_layout| {
-                        if (pl == .invalid) {
+                        if (pl == .invalid or kept.layouts_stay) {
                             wgpu.destroyPipelineLayout(pipeline_layout);
                             wgpu.destroyBindGroupLayout(bgl);
                         }
@@ -1116,7 +1228,7 @@ pub fn Compute(comptime M: type) type {
             assertf(self.backend == .gpu, @src(), "lendField: only a GPU pipe has buffers to lend", .{});
             const gp: *Gpu = &self.gpu.?;
             gp.loans_out += 1;
-            const field_bytes: u64 = @sizeOf(@FieldType(Buffers, @tagName(field)));
+            const field_bytes: u64 = @as(u64, self.lengthOf(field)) * @sizeOf(ElemOf(field));
             const field_buffer: wgpu.BufferHandle = gp.field_bufs[fieldIndex(@tagName(field))];
             const loan: FieldLoan = .{ .buffer = field_buffer, .bytes = field_bytes, .owner_loans = &gp.loans_out };
             return loan;
@@ -1142,7 +1254,7 @@ pub fn Compute(comptime M: type) type {
             kernels: []const KernelWgsl,
             borrowed: []const Borrowed,
         ) !Self {
-            return initGpuMaking(gpa, dev, queue, kernels, borrowed, .in_the_call);
+            return initGpuMaking(gpa, dev, queue, kernels, borrowed, .in_the_call, .declared);
         }
 
         /// HOW A GPU PIPE's PIPELINES ARE MADE. `in_the_call`: each is compiled as the pipe is made, and the pipe is
@@ -1167,7 +1279,7 @@ pub fn Compute(comptime M: type) type {
             kernels: []const KernelWgsl,
         ) !Self {
             const owns_every_field: []const Borrowed = &.{};
-            return initGpuMaking(gpa, dev, queue, kernels, owns_every_field, .in_the_background);
+            return initGpuMaking(gpa, dev, queue, kernels, owns_every_field, .in_the_background, .declared);
         }
 
         /// `initGpu`, ITS PIPELINES MADE ONLY WHEN ASKED (`PipelinesMade.at_first_dispatch`): returns at once without
@@ -1182,12 +1294,125 @@ pub fn Compute(comptime M: type) type {
             kernels: []const KernelWgsl,
         ) !Self {
             const owns_every_field: []const Borrowed = &.{};
-            return initGpuMaking(gpa, dev, queue, kernels, owns_every_field, .at_first_dispatch);
+            return initGpuMaking(gpa, dev, queue, kernels, owns_every_field, .at_first_dispatch, .declared);
+        }
+
+        /// THE GPU PIPE SIZED AT RUN TIME: each field's buffer holds as many elements as `lengths` says, not as many
+        /// as its array declares. For a module whose needs are known only when it runs - a picture's size, a scene's
+        /// triangles - so that a phone and a desktop share one program and each takes the memory it uses. A field
+        /// given another length later (`resize`) compiles nothing again: no shader is made from a length.
+        ///
+        ///     initGpuSized(.{ .nodes = 1000, .display = 640 * 360 })     a buffer for each field, zeros in it
+        ///     resize(.{ .nodes = 1000, .display = 1280 * 720 })          another for display; nodes keeps its own
+        ///
+        /// A length the module or the device refuses is an error (`LengthError`): it may come from a file the user
+        /// opened. Every kernel is still to be told where things lie in its buffers - offsets in `Params`, not the
+        /// arrays' declared lengths.
+        ///
+        /// Only for a module that reads back by ranges (`kompute.Readback`), a mirror being a whole `Buffers`; its
+        /// pipelines are made as `initGpuLazy` makes them, when they are first needed.
+        pub fn initGpuSized(
+            gpa: Allocator,
+            dev: wgpu.DeviceHandle,
+            queue: wgpu.QueueHandle,
+            kernels: []const KernelWgsl,
+            lengths: FieldLengths,
+        ) !Self {
+            if (comptime !reads_ranges) {
+                @compileError("Compute(" ++ @typeName(M) ++ ").initGpuSized: a pipe sized at run time reads back by " ++
+                    "ranges; set `config.readback = .ranges`");
+            }
+            try checkLengths(lengths, dev);
+            const owns_every_field: []const Borrowed = &.{};
+            const sizes: Sizes = .{ .chosen = lengths };
+            return initGpuMaking(gpa, dev, queue, kernels, owns_every_field, .at_first_dispatch, sizes);
+        }
+
+        /// GIVES EVERY FIELD THE LENGTH ASKED FOR, on a pipe sized at run time (`initGpuSized`). A field that has its
+        /// length already keeps its buffer and all that is in it. Another gets a new buffer, zeros in it: what the old
+        /// one held is gone, for the caller to upload again, and so is its handle - whoever took it (`fieldBuffer`, a
+        /// `DrawComputeImage` showing it) is given the new one. The GPU finishes what it was sent before an old buffer
+        /// is destroyed; nothing is waited for.
+        ///
+        /// Not while one of the pipe's buffers is lent; not inside an open batch or recording, whose dispatches still
+        /// name the old bind groups; and not in a frame that has already drawn with one of the old buffers, since a
+        /// browser refuses commands that name a destroyed one. The new buffers are made before the old ones go: for a
+        /// moment the device holds both. An error leaves the pipe as it was.
+        pub fn resize(self: *Self, lengths: FieldLengths) (LengthError || Allocator.Error)!void {
+            assertf(self.gpu != null, @src(), "resize: only a GPU pipe has buffers to resize", .{});
+            const gp: *Gpu = &self.gpu.?;
+            const is_sized: bool = if (gp.waiting) |kept| kept.layouts_stay else false;
+            assertf(is_sized, @src(), "resize: the pipe's sizes are its arrays': make it with initGpuSized", .{});
+            const outside_batch: bool = gp.batch_enc == .invalid and gp.rec_enc == .invalid;
+            assertf(outside_batch, @src(), "resize inside an open batch or recording", .{});
+            assertf(gp.loans_out == 0, @src(), "resize: {d} of the pipe's buffers are lent", .{gp.loans_out});
+            try checkLengths(lengths, gp.dev);
+
+            // Everything new is made before anything is put in place, so that a failure leaves the pipe as it was.
+            var field_bufs: [field_count]wgpu.BufferHandle = gp.field_bufs;
+            errdefer for (field_bufs, gp.field_bufs) |buffer, old_buffer| {
+                if (buffer != old_buffer) {
+                    wgpu.destroyBuffer(buffer);
+                }
+            };
+            inline for (buffer_field_names, 0..) |name, index| {
+                const element_count: usize = @field(lengths, name);
+                if (element_count != gp.field_lengths[index]) {
+                    field_bufs[index] = createFieldBuffer(gp.dev, @field(Field, name), element_count);
+                }
+            }
+            const bind_groups: []wgpu.BindGroupHandle = try gp.gpa.alloc(wgpu.BindGroupHandle, gp.bind_groups.len);
+            defer gp.gpa.free(bind_groups);
+            @memcpy(bind_groups, gp.bind_groups);
+            errdefer for (bind_groups, gp.bind_groups) |bind_group, old_bind_group| {
+                if (bind_group != old_bind_group) {
+                    wgpu.destroyBindGroup(bind_group);
+                }
+            };
+            for (bind_groups, gp.kernel_used, 0..) |*bind_group, used, kernel| {
+                const uses_new_buffer: bool = for (used, field_bufs, gp.field_bufs) |is_used, buffer, old_buffer| {
+                    if (is_used and buffer != old_buffer) {
+                        break true;
+                    }
+                } else false;
+                if (uses_new_buffer) {
+                    bind_group.* = try gp.makeBindGroup(kernel, &field_bufs);
+                }
+            }
+
+            for (gp.bind_groups, bind_groups) |*held, bind_group| {
+                if (held.* != bind_group) {
+                    wgpu.destroyBindGroup(held.*);
+                    held.* = bind_group;
+                }
+            }
+            for (&gp.field_bufs, field_bufs) |*held, buffer| {
+                if (held.* != buffer) {
+                    wgpu.destroyBuffer(held.*);
+                    held.* = buffer;
+                }
+            }
+            inline for (buffer_field_names, 0..) |name, index| {
+                gp.field_lengths[index] = @field(lengths, name);
+            }
+        }
+
+        /// A storage buffer for `length` elements of field `field`, zeros in it.
+        fn createFieldBuffer(
+            dev: wgpu.DeviceHandle,
+            comptime field: Field,
+            length: usize,
+        ) wgpu.BufferHandle {
+            return wgpu.createBuffer(dev, .{
+                .size = @as(u64, length) * @sizeOf(ElemOf(field)),
+                .usage = .{ .storage = true, .copy_src = true, .copy_dst = true },
+                .label = "kbuf_" ++ @tagName(field),
+            });
         }
 
         /// THE GPU PIPE's MAKING, behind `initGpu`, `initGpuBorrowing` and `initGpuInBackground`: the fields' buffers
-        /// (the pipe's own, or the `borrowed` ones), then every kernel's bind group and its pipeline, made as
-        /// `pipelines_made` says.
+        /// (the pipe's own, as long as `sizes` says, or the `borrowed` ones), then every kernel's bind group
+        /// and its pipeline, made as `pipelines_made` says.
         fn initGpuMaking(
             gpa: Allocator,
             dev: wgpu.DeviceHandle,
@@ -1195,6 +1420,7 @@ pub fn Compute(comptime M: type) type {
             kernels: []const KernelWgsl,
             borrowed: []const Borrowed,
             pipelines_made: PipelinesMade,
+            sizes: Sizes,
         ) !Self {
             assertf(kernels.len >= 1, @src(), "initGpu: need at least one kernel, got {d}", .{kernels.len});
 
@@ -1236,23 +1462,23 @@ pub fn Compute(comptime M: type) type {
             // Buffers field - the megastruct single-binding shape corrupted
             // on Adreno. Binding numbers are the ones kompute declares (below).
             var field_bufs: [field_count]wgpu.BufferHandle = undefined;
+            var field_lengths: [field_count]usize = undefined;
             const borrowed_from: []?*u32 = try gpa.alloc(?*u32, field_count);
             errdefer gpa.free(borrowed_from);
             @memset(borrowed_from, null);
             inline for (buffer_field_names, 0..) |fname, fi| {
-                const field_bytes: u64 = @sizeOf(@FieldType(Buffers, fname));
+                const field: Field = comptime @field(Field, fname);
+                const field_length: usize = sizes.lengthOf(field);
+                field_lengths[fi] = field_length;
                 if (loanOfField(borrowed, fi)) |loan| {
+                    const field_bytes: u64 = @as(u64, field_length) * @sizeOf(ElemOf(field));
                     // A lent buffer: bound as it is, never created or destroyed here.
                     assertf(loan.bytes >= field_bytes, @src(), "initGpuBorrowing: `" ++ fname ++
                         "` needs {d} bytes, and the lent buffer has {d}", .{ field_bytes, loan.bytes });
                     field_bufs[fi] = loan.buffer;
                     borrowed_from[fi] = loan.owner_loans;
                 } else {
-                    field_bufs[fi] = wgpu.createBuffer(dev, .{
-                        .size = field_bytes,
-                        .usage = .{ .storage = true, .copy_src = true, .copy_dst = true },
-                        .label = "kbuf_" ++ fname,
-                    });
+                    field_bufs[fi] = createFieldBuffer(dev, field, field_length);
                 }
             }
             // * A FAILED INIT MUST NOT LEAK THEM. Everything below can fail, and the caller never
@@ -1321,6 +1547,7 @@ pub fn Compute(comptime M: type) type {
                 .bind_group_layouts = try gpa.alloc(wgpu.BindGroupLayoutHandle, kernels.len),
                 .pipeline_layouts = try gpa.alloc(wgpu.PipelineLayoutHandle, kernels.len),
                 .sources = try gpa.alloc([]const u8, kernels.len),
+                .layouts_stay = sizes == .chosen,
             } else null;
             const kernel_names: [][]const u8 = try gpa.alloc([]const u8, kernels.len);
             const bind_groups: []wgpu.BindGroupHandle = try gpa.alloc(wgpu.BindGroupHandle, kernels.len);
@@ -1355,13 +1582,17 @@ pub fn Compute(comptime M: type) type {
                 var n_storage: u32 = 0;
                 inline for (buffer_field_names, 0..) |fname, fi| {
                     if (used[fi]) {
+                        // A field that may be resized (`resize`) states no smallest size: WebGPU then checks its
+                        // buffer at each dispatch, against the one element that the WGSL's arrays, which have no
+                        // length, need at least.
+                        const smallest_size: u64 = switch (sizes) {
+                            .declared => @sizeOf(@FieldType(Buffers, fname)),
+                            .chosen => 0,
+                        };
                         layout_entries[n] = .{
                             .binding = bindings[fi],
                             .visibility = .{ .compute = true },
-                            .resource = .{ .storage_buffer = .{
-                                .read_only = false,
-                                .min_size = @sizeOf(@FieldType(Buffers, fname)),
-                            } },
+                            .resource = .{ .storage_buffer = .{ .read_only = false, .min_size = smallest_size } },
                         };
                         bg_entries[n] = .{
                             .binding = bindings[fi],
@@ -1479,6 +1710,7 @@ pub fn Compute(comptime M: type) type {
                     .dev = dev,
                     .queue = queue,
                     .field_bufs = field_bufs,
+                    .field_lengths = field_lengths,
                     .borrowed_from = borrowed_from,
                     .uniform = uniform,
                     .staging = staging,
@@ -1656,15 +1888,14 @@ pub fn Compute(comptime M: type) type {
             return true;
         }
 
-        /// FIELD `field`'s BUFFER ON THE DEVICE: its handle, its size in bytes (the field's own: a buffer created for
-        /// it has exactly that size, a lent one at least that), and the device and queue it lives on - what a copy into
-        /// another pipeline on the same device needs (`copyFieldInto`). The GPU backend only: on the CPU a field is the
-        /// module's own array, and a copy is a `@memcpy`.
+        /// FIELD `field`'s BUFFER ON THE DEVICE: its handle, its size in bytes (`lengthOf`'s elements: a buffer created
+        /// for it has exactly that size, a lent one at least that), and the device and queue it lives on - what a copy
+        /// into another pipeline on the same device needs (`copyFieldInto`). The GPU backend only: on the CPU a field
+        /// is the module's own array, and a copy is a `@memcpy`.
         pub fn deviceField(self: *const Self, comptime field: Field) DeviceField {
             const gp: *const Gpu = &self.gpu.?;
             const field_index: usize = fieldIndex(@tagName(field));
-            const element_count: usize = comptime fieldLength(field);
-            const byte_count: u32 = @intCast(element_count * @sizeOf(ElemOf(field)));
+            const byte_count: u32 = @intCast(self.lengthOf(field) * @sizeOf(ElemOf(field)));
             return .{ .device = gp.dev, .queue = gp.queue, .buffer = gp.field_bufs[field_index], .bytes = byte_count };
         }
 
@@ -1699,7 +1930,7 @@ pub fn Compute(comptime M: type) type {
             offset: usize,
             data: []const ElemOf(field),
         ) void {
-            const capacity: usize = comptime fieldLength(field);
+            const capacity: usize = self.lengthOf(field);
             assertf(
                 offset + data.len <= capacity,
                 @src(),
@@ -1739,7 +1970,7 @@ pub fn Compute(comptime M: type) type {
             comptime field: Field,
             data: []const ElemOf(field),
         ) void {
-            const capacity: usize = comptime fieldLength(field);
+            const capacity: usize = self.lengthOf(field);
             assertf(
                 data.len <= capacity,
                 @src(),
@@ -2139,8 +2370,7 @@ pub fn Compute(comptime M: type) type {
                 );
                 assertf(pipeline != .invalid, @src(), "kernel '{s}': compute pipeline failed to build", .{run_name});
                 gp.pipelines[ki] = pipeline;
-                wgpu.destroyBindGroupLayout(kept.bind_group_layouts[ki]);
-                wgpu.destroyPipelineLayout(pipeline_layout);
+                kept.releaseLayouts(ki);
                 wgpu.destroyShaderModule(module);
             }
             const state: wgpu.PipelineState = wgpu.computePipelineState(pipeline);
@@ -2954,7 +3184,7 @@ pub fn Compute(comptime M: type) type {
             destination: []ElemOf(field),
         ) void {
             const Element: type = ElemOf(field);
-            const field_length: usize = comptime fieldLength(field);
+            const field_length: usize = self.lengthOf(field);
             const end: usize = @as(usize, first) + destination.len;
             assertf(end <= field_length, @src(), "readRange: elements {d}..{d} of a field of {d}", .{
                 first,
@@ -3117,7 +3347,7 @@ pub fn Compute(comptime M: type) type {
         ) Allocator.Error!RangeRequest(field) {
             const Element: type = ElemOf(field);
             const Request: type = RangeRequest(field);
-            const field_length: usize = comptime fieldLength(field);
+            const field_length: usize = self.lengthOf(field);
             const end: usize = @as(usize, first) + count;
             assertf(count > 0 and end <= field_length, @src(), "requestRange: elements {d}..{d} of a field of {d}", .{
                 first,
@@ -3185,7 +3415,7 @@ pub fn Compute(comptime M: type) type {
             // slice to THEIR OWN array length, never the particle count - else
             // grid_counts (grid_cells long) overruns the next field. Clamp to the
             // lesser of the two.
-            const arr_len: usize = comptime fieldLength(field);
+            const arr_len: usize = self.lengthOf(field);
             const n: usize = @min(self.element_count, arr_len);
             switch (self.backend) {
                 .cpu => if (comptime has_cpu_twin) {
@@ -3569,6 +3799,50 @@ test "Compute CPU backend runs a kernel as a plain loop" {
     pipe.describe();
     const out: []const f32 = pipe.readLatest(.data).?;
     try expectEqualSlices(f32, &[_]f32{ 2, 4, 6, 8, 10 }, out);
+}
+
+test "Compute: a pipe sized at run time refuses a length its module or its device does not allow" {
+    // Two fields, one of which the module lets grow past its CPU twin's array (`longest_lengths`).
+    const M = struct {
+        pub const config = .{ .max = 64, .workgroup = 64, .readback = .ranges, .staging_bytes = 256 };
+        pub const Buffers = struct { data: [64]f32, marks: [16]u32 };
+        pub const longest_lengths = .{ .data = 4096, .marks = 16 };
+        pub const Params = extern struct { count: u32, _pad: [3]u32 = @splat(0) };
+        pub const g = struct {
+            pub var B: Buffers = undefined;
+            pub var P: Params = undefined;
+        };
+        pub const kernels = [_][:0]const u8{"nothing"};
+        pub fn nothing(c: struct { id: u32, params: Params }) void {
+            _ = c;
+        }
+    };
+    const Pipe: type = Compute(M);
+    // Shorter than the array, longer than the array and as long as allowed: all three pass, on a device that takes
+    // just the longest.
+    const most_bytes: u64 = 4096 * @sizeOf(f32);
+    for ([_]usize{ 1, 65, 4096 }) |length| {
+        try Pipe.checkLength(.data, length, most_bytes);
+    }
+    try expectError(Pipe.LengthError.FieldEmpty, Pipe.checkLength(.data, 0, most_bytes));
+    try expectError(Pipe.LengthError.FieldTooLong, Pipe.checkLength(.data, 4097, most_bytes + 4));
+    try expectError(Pipe.LengthError.FieldTooLong, Pipe.checkLength(.marks, 17, most_bytes));
+    try expectError(Pipe.LengthError.FieldTooLargeForDevice, Pipe.checkLength(.data, 4096, most_bytes - 4));
+    // A module that says nothing allows what its arrays declare.
+    const Fixed = struct {
+        pub const config = M.config;
+        pub const Buffers = M.Buffers;
+        pub const Params = M.Params;
+        pub const g = M.g;
+        pub const kernels = M.kernels;
+        pub const nothing = M.nothing;
+    };
+    try Compute(Fixed).checkLength(.data, 64, most_bytes);
+    try expectError(Compute(Fixed).LengthError.FieldTooLong, Compute(Fixed).checkLength(.data, 65, most_bytes));
+    // The CPU twin's fields are its arrays, whatever the module allows on a GPU.
+    const twin: Pipe = .initCpu();
+    try expectEqual(@as(usize, 64), twin.lengthOf(.data));
+    try expectEqual(@as(usize, 16), twin.lengthOf(.marks));
 }
 
 test "Compute CPU backend: multi-buffer gravity step (pos + vel)" {

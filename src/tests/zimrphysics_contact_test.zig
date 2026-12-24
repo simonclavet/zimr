@@ -409,6 +409,44 @@ test "a capsule that leans on a plane or on a slab touches with its lowest point
     }
 }
 
+// Until December 2026 it fell through: the engine had no routine for the pair, and said nothing.
+test "a solid joined from boxes lands on a plane and lies still, whichever of the two was made first" {
+    const gpa: Allocator = testing_allocator;
+    for ([2]bool{ true, false }) |plane_is_first| {
+        var world: World = try .init(gpa, 8);
+        defer world.deinit(gpa);
+        const plane: ShapeId = try world.shapes.addPlane(gpa, vec(0, 1, 0), 0.0, 50.0);
+        // An L of three cubes of 1 m, lying on its long side: two below, one on top of the left one.
+        const cube: ShapeId = try world.shapes.add(gpa, .{
+            .box = .{ .half_extent = splat(0.5), .convex_radius = 0.02 },
+        });
+        const corner_shape: ShapeId = try world.shapes.addCompound(gpa, &.{
+            .{ .shape = cube, .local_pos = vec(0.0, 0.0, 0.0), .local_rot = zm.quat_identity },
+            .{ .shape = cube, .local_pos = vec(1.0, 0.0, 0.0), .local_rot = zm.quat_identity },
+            .{ .shape = cube, .local_pos = vec(0.0, 1.0, 0.0), .local_rot = zm.quat_identity },
+        });
+        if (plane_is_first) {
+            _ = try world.createBody(.{ .shape = plane, .position = vec_zero, .motion_type = .static });
+        }
+        const solid: zimrphysics.BodyHandle = try world.createBody(.{
+            .shape = corner_shape,
+            .position = vec(0.0, 1.5, 0.0),
+        });
+        if (!plane_is_first) {
+            _ = try world.createBody(.{ .shape = plane, .position = vec_zero, .motion_type = .static });
+        }
+        for (0..240) |_| {
+            try zimrphysics.step(&world, 1.0 / 60.0);
+        }
+        const body: *const zimrphysics.Body = &world.bodies.data[solid.index()];
+        // The three cubes' middles are 0, 0 and 1 m above the lower ones': the middle of the weight is a third higher.
+        const lying: f32 = 0.5 + 1.0 / 3.0;
+        try expect(@abs(body.com_pos[1] - lying) < world.settings.penetration_slop + millimetre);
+        try expect(rotate(body.rot, vec(0, 1, 0))[1] > 0.9999);
+        try expect(body.asleep);
+    }
+}
+
 test "a stirred bowl of hulls, cylinders and cones: every number stays a number" {
     const gpa: Allocator = testing_allocator;
     var world: World = try .init(gpa, 64);

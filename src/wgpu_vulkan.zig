@@ -4527,6 +4527,11 @@ pub fn bufferDestroy(buffer: u32) void {
     deferDestroy(self, .{ .buffer = .{ .buffer = slot.buffer, .memory = slot.memory } }) catch outOfMemory();
 }
 
+/// How many bytes a buffer was made with (WebGPU's `GPUBuffer.size`).
+pub fn bufferSize(buffer: u32) u64 {
+    return theHost().buffers.get(buffer, "buffer").size;
+}
+
 /// Writes bytes into a buffer, ordered on the queue as WebGPU's `writeBuffer` is (`writeBuffer`).
 pub fn queueWriteBuffer(
     queue: u32,

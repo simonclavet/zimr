@@ -1274,6 +1274,9 @@ pub const RoundMeasures = struct {
     references_moved: u32 = 0,
     /// How many times a character's walk back was cut where it was told something new (`Options.cuts_at_new_input`).
     pieces_cut: u32 = 0,
+    /// How many chunks began with a character's pose off its reference's, to save itself in
+    /// (`dynaflow.WindowDraw.saves_himself_apart_metres`).
+    saving_chunks: u32 = 0,
 };
 
 /// The episodes a window's acting ended (`Learner.actWindow`; `RoundMeasures` says what each count is).
@@ -1291,8 +1294,8 @@ const ChunkAim = enum { reference, kernels, jumped, self_taught };
 /// WHERE A CHUNK's ROW IS MADE (`Learner.beginChunk`), one a thread: a block's scratch, the chunk's noise, its flow
 /// times, its condition and the masks it is made under; the policy's forward in rows of its own
 /// (`Learner.forwardChunks`); where characters rehearse, the sampler that plays their chunks
-/// (`Learner.rehearsedRow`), and how many of its samplings failed in the window; and how many of the window's walks
-/// back were cut by the chunks begun here (`Options.cuts_at_new_input`).
+/// (`Learner.rehearsedRow`), and how many of its samplings failed in the window; how many of the window's walks back
+/// were cut by the chunks begun here (`Options.cuts_at_new_input`), and in how many of them a character saves itself.
 const RowScratch = struct {
     block: dynaflow.BlockScratch,
     noise: []f32,
@@ -1303,6 +1306,7 @@ const RowScratch = struct {
     rehearser: ?*ChunkSampler = null,
     failed_rehearsals: u32 = 0,
     pieces_cut: u32 = 0,
+    saving_chunks: u32 = 0,
 };
 
 /// THE LEARNER ON THE CPU's FLEET (this file's head). Borrowed: the fleet - its characters, its clips, its command and
@@ -1469,6 +1473,15 @@ pub fn Learner(comptime M: type) type {
             var arena_state: ArenaAllocator = .init(gpa);
             errdefer arena_state.deinit();
             const arena: Allocator = arena_state.allocator();
+            const draws: dynaflow.WindowDraw = options.draws;
+            const some_save_themselves: bool = draws.saves_himself_apart_metres < inf(f32);
+            const sees_them_apart: bool = fleet.options.measures_quality and draws.time_per_chunk;
+            assertf(!some_save_themselves or sees_them_apart, @src(), "characters save themselves {d} m apart, on a " ++
+                "fleet whose quality is measured: {}, a flow time a chunk: {}", .{
+                draws.saves_himself_apart_metres,
+                fleet.options.measures_quality,
+                draws.time_per_chunk,
+            });
             // What the policy is told after its sites, the fleet it is told it on, and the inputs of its clips.
             const told: dynaflow.AfterSites = options.draws.afterSites();
             assertf(told.fitsFleet(fleet.options), @src(), "a policy told {s} on a fleet whose heading is {s}, its " ++
@@ -1814,9 +1827,11 @@ pub fn Learner(comptime M: type) type {
             const terms_read: dynaflow.TermsRead = self.readTerms();
             var failed_rehearsals: u32 = 0;
             var pieces_cut: u32 = 0;
+            var saving_chunks: u32 = 0;
             for (self.row_scratches) |row_scratch| {
                 failed_rehearsals += row_scratch.failed_rehearsals;
                 pieces_cut += row_scratch.pieces_cut;
+                saving_chunks += row_scratch.saving_chunks;
             }
             const measures: RoundMeasures = .{
                 .mean_term = mean_term,
@@ -1845,6 +1860,7 @@ pub fn Learner(comptime M: type) type {
                 .times = self.round_times,
                 .references_moved = self.references_moved,
                 .pieces_cut = pieces_cut,
+                .saving_chunks = saving_chunks,
             };
             return measures;
         }
@@ -2246,6 +2262,7 @@ pub fn Learner(comptime M: type) type {
             for (self.row_scratches) |*row_scratch| {
                 row_scratch.failed_rehearsals = 0;
                 row_scratch.pieces_cut = 0;
+                row_scratch.saving_chunks = 0;
             }
             self.chunk_count = 0;
             self.references_moved = 0;
@@ -2560,8 +2577,10 @@ pub fn Learner(comptime M: type) type {
             const row: []f32 = self.rows[chunk * input_width ..][0..input_width];
             // The window's one flow time, or the chunk's own (`WindowDraw.time_per_chunk`) - or, jumping, its jump's.
             const draws: dynaflow.WindowDraw = self.options.draws;
+            const saves_himself: bool = draws.savesHimself(fleet.poseApart(character));
+            row_scratch.saving_chunks += @intFromBool(saves_himself);
             var flow_time: f32 = if (draws.time_per_chunk)
-                draws.chunkFlowTime(window_rng, window_number, drawn, chunk_index)
+                draws.chunkFlowTime(window_rng, window_number, drawn, chunk_index, saves_himself)
             else
                 self.flow_times[character];
             const jumping_draw: ?ShortcutDraw = if (self.jumping[character])

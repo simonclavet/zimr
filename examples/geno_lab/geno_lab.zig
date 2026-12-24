@@ -34,7 +34,13 @@
 //!     motion matching              the captures played after one another, no physics (`ChunkMode.matched`)
 //!     motion matching in physics   he goes ahead, and the policy makes the body follow him (`ChunkMode.follow`); every
 //!                                  second, and where it strays or has got up, he begins again from the body
+//!     imagined motion              what a network taught hours of motion matching makes up, half a second at a time,
+//!                                  no physics (`ChunkMode.imagined`)
+//!     imagined motion in physics   the same ahead of the body, which follows it (`ChunkMode.follow_imagined`)
 //!     the policy                   no captures: from noise, told what he is asked and nothing else (`ChunkMode.steer`)
+//!
+//! The imagined two are the native lab's, where the network's file lies beside the runs (`imaginer_file_name`): at
+//! 113 MB it is no page's.
 //!
 //! What he is asked reaches a policy as it is, where it reads the input (v10's 4.5), as the page's does - every action,
 //! and which way to face; the sixteenth night's reads orders (v9's 4.11), which say where to go, to stand or to dance.
@@ -69,6 +75,7 @@ const dynaflow = z.robot_dynaflow;
 const dynaflow_learner = z.robot_dynaflow_learner;
 const character_input = z.character_input;
 const matched_character = z.matched_character;
+const robot_imaginer = z.robot_imaginer;
 const robot_stream = z.robot_stream;
 const native_os = z.native_os;
 
@@ -126,8 +133,8 @@ const geno_policy_control: []const u8 = @import("assets").geno_policy_control.by
 /// panel calls it: the seventeenth night's, round 12,960.
 const geno_policy_input: []const u8 = @import("assets").geno_policy_input.bytes();
 const input_policy_label: []const u8 = "N17";
-/// WHAT MOTION MATCHING PLAYS (`Matched`): four captures of LAFAN1, baked - a walk, a run, a visit to the floor and ten
-/// seconds of a dance - the first three whole, each number the capture's own.
+/// WHAT MOTION MATCHING PLAYS (`MotionMaker`): four captures of LAFAN1, baked - a walk, a run, a visit to the floor and
+/// ten seconds of a dance - the first three whole, each number the capture's own.
 const motion_files = [_]matched_character.TakeFile{
     .{ .take = .{ .name = "walk", .use = .travel }, .bytes = @import("assets").walk.bytes() },
     .{ .take = .{ .name = "run", .use = .travel }, .bytes = @import("assets").run.bytes() },
@@ -591,8 +598,9 @@ fn readRunWatch(
 // ---- The night's DynaFlow+ policy, played ----
 
 /// WHO MOVES HIM (this file's head; the panel's "driven by"): MOTION MATCHING alone, drawn as it comes (`matched`), or
-/// ahead of the body, which the policy makes follow him (`follow`, `lab.ChunkShow.Episodes.follows`); or the policy on
-/// its own (`steer`). The others are older ways, the panel's "more".
+/// ahead of the body, which the policy makes follow him (`follow`, `lab.ChunkShow.Episodes.follows`); an IMAGINER in
+/// motion matching's place, alone or followed (`imagined`, `follow_imagined`); or the policy on its own (`steer`). The
+/// others are older ways, the panel's "more".
 ///
 /// WHAT THE DYNAFLOW+ SHOW PLAYS (robotgpu_plan.md 4.9, PH3): the dance tracked, every site given at the judge's
 /// t0 and steps (`Player.trackingSettings`); or free, from noise with no site given, in the judge's generation's
@@ -605,6 +613,8 @@ fn readRunWatch(
 const ChunkMode = enum {
     matched,
     follow,
+    imagined,
+    follow_imagined,
     steer,
     track,
     free,
@@ -614,6 +624,8 @@ const ChunkMode = enum {
         return switch (mode) {
             .matched => "motion matching",
             .follow => "motion matching in physics",
+            .imagined => "imagined motion",
+            .follow_imagined => "imagined motion in physics",
             .steer => "the policy",
             .track => "tracking the dance",
             .free => "free, from noise",
@@ -624,19 +636,34 @@ const ChunkMode = enum {
     /// Whether he does as his user asks (`CharacterInput`).
     fn isAsked(mode: ChunkMode) bool {
         return switch (mode) {
-            .matched, .follow, .steer => true,
+            .matched, .follow, .imagined, .follow_imagined, .steer => true,
             .track, .free, .get_up => false,
         };
     }
 
-    /// Whether motion matching plays in it (`Matched`), its captures read first.
+    /// Whether a motion is made for him as he is asked (`MotionMaker`), by motion matching or an imaginer: the captures
+    /// are read first.
     fn playsMotions(mode: ChunkMode) bool {
-        return mode == .matched or mode == .follow;
+        return mode == .matched or mode == .imagined or mode.isFollowed();
+    }
+
+    /// Whether that motion goes ahead of a body, which the policy makes follow it.
+    fn isFollowed(mode: ChunkMode) bool {
+        return mode == .follow or mode == .follow_imagined;
+    }
+
+    /// Whether it is an imaginer's.
+    fn isImagined(mode: ChunkMode) bool {
+        return mode == .imagined or mode == .follow_imagined;
     }
 };
 
-/// The ways of the panel's "driven by", in its order.
-const drivers = [_]ChunkMode{ .matched, .follow, .steer };
+/// The ways of the panel's "driven by", in its order: an imaginer's only where there is one (`State.has_imaginer`).
+const drivers = [_]ChunkMode{ .matched, .follow, .imagined, .follow_imagined, .steer };
+
+/// THE IMAGINER's FILE, beside the runs in the folder listed: what `tools/imaginer_trainer.zig` leaves in its run's.
+const imaginer_file_name: []const u8 = "imaginer.znet";
+const most_imaginer_bytes: usize = 512 << 20;
 
 /// WHAT HE MAY BE ASKED WHILE NOBODY SENDS HIM ANYWHERE, in the panel's order, where whoever moves him can do it
 /// (`canBeAsked`).
@@ -653,14 +680,20 @@ fn idleLabel(action: CharacterInput.Action) []const u8 {
     };
 }
 
-/// THE MOTION MATCHING CHARACTER (`robot_stream.Character`) and the captures he plays, on Geno: alone, drawn between
-/// his last two frames, or ahead of the body that follows him (`leader`). He steps one frame a physics step.
+/// WHO MAKES THE MOTION HE IS ASKED FOR, on Geno: motion matching's character (`robot_stream.Character`) and the
+/// captures he plays; or, where one is read and plays, an imaginer's (`robot_imaginer.Character`), who begins where
+/// that one stands. Alone, drawn between his last two frames, or ahead of the body that follows him (`leader`). He
+/// steps one frame a physics step.
 ///
-/// Memory: the lab's `gpa`; on the heap, since the character reads the captures where they are.
-const Matched = struct {
+/// Memory: the lab's `gpa`; on the heap, since the characters read the captures and the network where they are.
+const MotionMaker = struct {
     gpa: Allocator,
     motions: robot_stream.GenoMotions,
     character: robot_stream.Character,
+    /// The network that imagines, the file it was read from, and its character while it plays.
+    imaginer: ?robot_imaginer.Imaginer = null,
+    imaginer_path: z.Str(path_capacity) = .{},
+    imagined: ?robot_imaginer.Character = null,
     /// What he is asked at his next frames.
     input: CharacterInput = .{},
     /// Alone: the pose a frame ago and now, and the time past the newer one's (`stepForFrame`).
@@ -672,11 +705,13 @@ const Matched = struct {
     const most_owed_seconds: f32 = 4 * robot_stream.frame_seconds;
     /// How long he stands before he is seen or followed (`settle`): a second.
     const settling_frames: usize = 60;
+    /// What an imagined character's draws come from: each time he begins he makes up the same.
+    const imagined_seed: u64 = 1;
 
     /// The captures read, and he stands at the origin.
-    fn read(gpa: Allocator, imported: *const rmj.Imported) !*Matched {
-        const matched: *Matched = try gpa.create(Matched);
-        errdefer gpa.destroy(matched);
+    fn read(gpa: Allocator, imported: *const rmj.Imported) !*MotionMaker {
+        const maker: *MotionMaker = try gpa.create(MotionMaker);
+        errdefer gpa.destroy(maker);
         const coordinate_count: usize = imported.model.coordinate_count;
         const before: []f32 = try gpa.alloc(f32, coordinate_count);
         errdefer gpa.free(before);
@@ -684,79 +719,126 @@ const Matched = struct {
         errdefer gpa.free(now);
         var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
         defer bind.deinit(gpa);
-        matched.* = .{
+        maker.* = .{
             .gpa = gpa,
             .motions = try robot_stream.GenoMotions.init(gpa, imported, bind, &motion_files),
             .character = undefined,
             .before = before,
             .now = now,
         };
-        errdefer matched.motions.deinit();
-        matched.character = try robot_stream.Character.init(gpa, &matched.motions);
-        matched.settle();
-        return matched;
+        errdefer maker.motions.deinit();
+        maker.character = try robot_stream.Character.init(gpa, &maker.motions);
+        maker.settle();
+        return maker;
     }
 
-    fn deinit(matched: *Matched) void {
-        const gpa: Allocator = matched.gpa;
-        matched.character.deinit();
-        matched.motions.deinit();
-        gpa.free(matched.now);
-        gpa.free(matched.before);
-        gpa.destroy(matched);
+    fn deinit(maker: *MotionMaker) void {
+        const gpa: Allocator = maker.gpa;
+        maker.forgetImaginer();
+        maker.character.deinit();
+        maker.motions.deinit();
+        gpa.free(maker.now);
+        gpa.free(maker.before);
+        gpa.destroy(maker);
     }
 
-    /// He stands at the origin again, asked nothing.
-    fn standAgain(matched: *Matched) !void {
-        const standing: robot_stream.Character = try .init(matched.gpa, &matched.motions);
-        matched.character.deinit();
-        matched.character = standing;
-        matched.input = .{};
-        matched.owed_seconds = 0;
-        matched.settle();
+    /// The imaginer of the file at `path`, unless it is the one read already (native).
+    fn readImaginer(maker: *MotionMaker, io: Io, path: []const u8) !void {
+        const is_read: bool = maker.imaginer != null and eql(u8, path, maker.imaginer_path.slice());
+        if (is_read) {
+            return;
+        }
+        maker.forgetImaginer();
+        const gpa: Allocator = maker.gpa;
+        const bytes: []u8 = try native_os.readWhole(gpa, io, path, most_imaginer_bytes) orelse return error.NoSuchFile;
+        defer gpa.free(bytes);
+        maker.imaginer = try robot_imaginer.Imaginer.init(gpa, bytes, .{});
+        maker.imaginer_path = .print("{s}", .{path});
+    }
+
+    fn forgetImaginer(maker: *MotionMaker) void {
+        maker.forgetImagined();
+        if (maker.imaginer) |*imaginer| {
+            imaginer.deinit();
+            maker.imaginer = null;
+        }
+    }
+
+    fn forgetImagined(maker: *MotionMaker) void {
+        if (maker.imagined) |*imagined| {
+            imagined.deinit();
+            maker.imagined = null;
+        }
+    }
+
+    /// He stands at the origin again, asked nothing: motion matching's character, or the imaginer's.
+    fn standAgain(maker: *MotionMaker, is_imagined: bool) !void {
+        maker.forgetImagined();
+        const standing: robot_stream.Character = try .init(maker.gpa, &maker.motions);
+        maker.character.deinit();
+        maker.character = standing;
+        maker.input = .{};
+        maker.owed_seconds = 0;
+        maker.settle();
+        if (is_imagined) {
+            const imaginer: *const robot_imaginer.Imaginer =
+                if (maker.imaginer) |*held| held else return error.NoImaginer;
+            const Imagined = robot_imaginer.Character;
+            maker.imagined =
+                try Imagined.init(maker.gpa, &maker.motions, imaginer, imagined_seed, maker.before, maker.now);
+        }
     }
 
     /// HE STANDS A SECOND, UNSEEN. His first frames swing from the pose he is made in to the one he stands in, at up to
     /// 6 rad/s, and a body put on him begins at those speeds: of 24 that did, 2 tipped over within 3 s, and none of 24
     /// put on him after this.
-    fn settle(matched: *Matched) void {
+    fn settle(maker: *MotionMaker) void {
         for (0..settling_frames) |_| {
-            matched.character.step(.{});
+            maker.character.step(.{});
         }
-        matched.takePose();
+        maker.character.poseInto(maker.now);
+        @memcpy(maker.before, maker.now);
     }
 
-    /// Both poses the character's newest.
-    fn takePose(matched: *Matched) void {
-        matched.character.poseInto(matched.now);
-        @memcpy(matched.before, matched.now);
+    /// One frame of whoever plays, asked `input`: his coordinates into `out_coordinates`.
+    fn stepInto(maker: *MotionMaker, out_coordinates: []f32) void {
+        if (maker.imagined) |*imagined| {
+            imagined.step(maker.input);
+            imagined.poseInto(out_coordinates);
+        } else {
+            maker.character.step(maker.input);
+            maker.character.poseInto(out_coordinates);
+        }
     }
 
     /// ALONE: his frames for `dt` more seconds, at real time whatever the frame rate.
-    fn stepForFrame(matched: *Matched, dt: f32) void {
-        matched.owed_seconds = @min(matched.owed_seconds + dt, most_owed_seconds);
-        while (matched.owed_seconds >= robot_stream.frame_seconds) {
-            matched.owed_seconds -= robot_stream.frame_seconds;
-            @memcpy(matched.before, matched.now);
-            matched.character.step(matched.input);
-            matched.character.poseInto(matched.now);
+    fn stepForFrame(maker: *MotionMaker, dt: f32) void {
+        maker.owed_seconds = @min(maker.owed_seconds + dt, most_owed_seconds);
+        while (maker.owed_seconds >= robot_stream.frame_seconds) {
+            maker.owed_seconds -= robot_stream.frame_seconds;
+            @memcpy(maker.before, maker.now);
+            maker.stepInto(maker.now);
         }
     }
 
     /// Alone: his pose between his last two frames, as his clock stands.
     fn drawnPoseInto(
-        matched: *const Matched,
+        maker: *const MotionMaker,
         model: *const rbt.Model,
         out_coordinates: []f32,
     ) void {
-        const share: f32 = matched.owed_seconds / robot_stream.frame_seconds;
-        rbt.interpolatePose(model, matched.before, matched.now, share, out_coordinates);
+        const share: f32 = maker.owed_seconds / robot_stream.frame_seconds;
+        rbt.interpolatePose(model, maker.before, maker.now, share, out_coordinates);
     }
 
-    /// Whether his captures hold what `action` asks: a lie, only on a side that one of them goes down on.
-    fn plays(matched: *const Matched, action: CharacterInput.Action) bool {
+    /// Whether he can do what `action` asks: an imaginer all it was taught, motion matching what its captures hold - a
+    /// lie, only on a side that one of them goes down on.
+    fn plays(maker: *const MotionMaker, action: CharacterInput.Action) bool {
         const side: matched_character.Side = matched_character.Side.asked(action) orelse return true;
-        for (matched.motions.motions.ways_down.items) |way| {
+        if (maker.imagined != null) {
+            return true;
+        }
+        for (maker.motions.motions.ways_down.items) |way| {
             if (way.side == side) {
                 return true;
             }
@@ -765,15 +847,14 @@ const Matched = struct {
     }
 
     /// Himself, for the body that follows him.
-    fn leader(matched: *Matched) lab.ChunkShow.Leader {
-        return .{ .context = matched, .step = leadStep, .begin_from = leadFrom };
+    fn leader(maker: *MotionMaker) lab.ChunkShow.Leader {
+        return .{ .context = maker, .step = leadStep, .begin_from = leadFrom };
     }
 
     fn leadStep(context: *anyopaque, out_coordinates: []f32) CharacterInput {
-        const matched: *Matched = @ptrCast(@alignCast(context));
-        matched.character.step(matched.input);
-        matched.character.poseInto(out_coordinates);
-        return matched.input;
+        const maker: *MotionMaker = @ptrCast(@alignCast(context));
+        maker.stepInto(out_coordinates);
+        return maker.input;
     }
 
     fn leadFrom(
@@ -783,28 +864,29 @@ const Matched = struct {
         out_before: []f32,
         out_now: []f32,
     ) void {
-        const matched: *Matched = @ptrCast(@alignCast(context));
-        const character: *robot_stream.Character = &matched.character;
+        const maker: *MotionMaker = @ptrCast(@alignCast(context));
+        if (maker.imagined) |*imagined| {
+            const body: robot_stream.BodyState = .{ .positions = positions, .velocities = velocities };
+            imagined.answerBody(body, out_before, out_now) catch |err| {
+                // No memory for it: he goes on from where he was, and the body with him.
+                log.err("the imagined motion did not begin again from the body: {s}", .{@errorName(err)});
+                imagined.poseInto(out_now);
+                @memcpy(out_before, out_now);
+            };
+            return;
+        }
+        const character: *robot_stream.Character = &maker.character;
         character.mover.answerBody(
             character.stage,
             &character.room,
             positions,
             velocities,
-            matched.input,
+            maker.input,
             out_before,
             out_now,
         );
         @memcpy(character.coordinates, out_now);
     }
-};
-
-/// A way chosen whose captures are not read yet: said on the panel for a frame or two, then read (`startPendingMode`).
-const PendingMode = struct {
-    mode: ChunkMode,
-    frames_said: u32 = 0,
-
-    /// How many frames say so before the app stops to read: the first may not have reached the screen.
-    const frames_to_say: u32 = 2;
 };
 
 /// HOW FAST HE IS SENT, in m/s: by a key, at a walk, or with Shift at a run - a stick or a thumb pushed all the way.
@@ -836,6 +918,17 @@ const PolicyChoice = enum {
             .run => null,
         };
     }
+};
+
+/// A way chosen whose captures, or whose imaginer, are not read yet: said on the panel for a frame or two, then read
+/// (`startPendingMode`).
+const PendingMode = struct {
+    mode: ChunkMode,
+    policy: PolicyChoice,
+    frames_said: u32 = 0,
+
+    /// How many frames say so before the app stops to read: the first may not have reached the screen.
+    const frames_to_say: u32 = 2;
 };
 
 /// WHERE A SHOW STARTS (`startChunkShow`): its clip - the dance, or a limp fall's - the frame, and how its episodes
@@ -1601,10 +1694,11 @@ const State = struct {
     /// What the show plays (`ChunkMode`), and the seed its noises are drawn from - another one each "new noise".
     chunk_mode: ChunkMode,
     chunk_seed: u32,
-    /// Motion matching and its captures (`Matched`), read the first time a way that plays them is chosen, and that way
-    /// while it waits for them.
-    matched: ?*Matched,
+    /// Who makes his motion (`MotionMaker`), read the first time a way that plays one is chosen, and that way while it
+    /// waits for him; and whether an imaginer's file lies beside the runs listed (native).
+    motion_maker: ?*MotionMaker,
     pending_mode: ?PendingMode,
+    has_imaginer: bool,
     /// WHILE HE DOES AS ASKED (`ChunkMode.isAsked`): what while nobody sends him anywhere, one of `idle_actions`;
     /// whether he faces the camera's way as he goes, whichever way that is; and the thumb that sends him, while one is
     /// down (`Thumb`).
@@ -1671,6 +1765,11 @@ fn readRuns(s: *State, io: Io) void {
     s.since_runs_read_seconds = 0;
 }
 
+/// The imaginer's file beside the runs listed (`imaginer_file_name`), its path written into `buffer`.
+fn imaginerPath(s: *const State, buffer: []u8) ?[]const u8 {
+    return pathIn(runsFolderOf(s), imaginer_file_name, buffer);
+}
+
 /// The run folders listed again from the runs folder; the run shown, or whose policy is steered, found again in the new
 /// list, by name - or no run selected, when its folder has gone.
 fn refreshRuns(s: *State, io: Io) void {
@@ -1685,6 +1784,9 @@ fn refreshRuns(s: *State, io: Io) void {
         tell(s, .err, "cannot list the runs: {s}", .{@errorName(err)});
         break :list &.{};
     };
+    var path_buffer: [path_capacity]u8 = undefined;
+    const imaginer_path: ?[]const u8 = imaginerPath(s, &path_buffer);
+    s.has_imaginer = if (imaginer_path) |path| native_os.fileExists(io, path) else false;
     log.info("{d} runs in {s}", .{ s.runs.len, runsFolderOf(s) });
     s.watches = s.gpa.alloc(RunWatch, s.runs.len) catch &.{};
     for (s.watches) |*watch| {
@@ -2015,18 +2117,18 @@ fn askedPolicy(s: *const State) PolicyChoice {
     return if (plays_run) .run else .one;
 }
 
-/// Whether whoever moves him takes all of what he is asked - lying down, which way to face: motion matching, or a
-/// policy that reads the input.
+/// Whether whoever moves him takes all of what he is asked - lying down, which way to face: motion matching, an
+/// imaginer, or a policy that reads the input.
 fn takesWholeInput(s: *const State) bool {
     return s.chunk_mode.playsMotions() or playerOf(s).readsInput();
 }
 
-/// Whether whoever moves him can do `action`: motion matching lies only as its captures do (`Matched.plays`), and a
+/// Whether whoever moves him can do `action`: motion matching lies only as its captures do (`MotionMaker.plays`), and a
 /// policy that reads orders does not lie down.
 fn canBeAsked(s: *const State, action: CharacterInput.Action) bool {
     if (s.chunk_mode.playsMotions()) {
-        const matched: *const Matched = s.matched orelse return !action.isLie();
-        return matched.plays(action);
+        const maker: *const MotionMaker = s.motion_maker orelse return !action.isLie();
+        return maker.plays(action);
     }
     return takesWholeInput(s) or !action.isLie();
 }
@@ -2036,9 +2138,9 @@ fn chunkSettings(s: *const State) dynaflow_learner.ActorSettings {
     const player: *const dynaflow_trainer.Player = playerOf(s);
     var settings: dynaflow_learner.ActorSettings = switch (s.chunk_mode) {
         // Obeying, the show itself makes them its own (`lab.ChunkShow.obey`): from noise, on what its user asks.
-        // Alone, motion matching asks no policy.
-        .matched, .steer, .track => player.trackingSettings(),
-        .follow => lab.ChunkShow.followingSettings(player),
+        // Alone, a motion asks no policy.
+        .matched, .imagined, .steer, .track => player.trackingSettings(),
+        .follow, .follow_imagined => lab.ChunkShow.followingSettings(player),
         .free, .get_up => player.generationSettings(dynaflow.no_site),
     };
     settings.seed = s.chunk_seed;
@@ -2081,18 +2183,19 @@ fn endChunkShow(s: *State) void {
 /// THE DYNAFLOW+ SHOW BEGUN AGAIN (`lab.ChunkShow`): one Geno with the chosen policy's player, playing as the
 /// player's run's judge plays the show's mode (`ChunkMode`) - from the dance's first frame, or from a limp fall's rest
 /// (`limpFallStart`) - its noises drawn from the show's seed; the old show ended and its arena emptied first. Where
-/// motion matching plays (`ChunkMode.playsMotions`), he stands at the origin again: alone, with no show, or followed.
+/// a motion is made for him (`ChunkMode.playsMotions`), he stands at the origin again: alone, with no show, or
+/// followed.
 fn startChunkShow(s: *State) !void {
     endChunkShow(s);
     const arena: Allocator = s.chunk_arena.allocator();
     const player: *const dynaflow_trainer.Player = playerOf(s);
     const base: track.Fleet.Options = .{ .envs = 1, .task = geno.tracking_task, .body_names = s.imported.names };
     if (s.chunk_mode.playsMotions()) {
-        const matched: *Matched = s.matched orelse return error.MotionsNotRead;
-        try matched.standAgain();
-        if (s.chunk_mode == .follow) {
+        const maker: *MotionMaker = s.motion_maker orelse return error.MotionsNotRead;
+        try maker.standAgain(s.chunk_mode.isImagined());
+        if (s.chunk_mode.isFollowed()) {
             const model: *rbt.Model = &s.imported.model;
-            s.chunk_show = try .startFollowing(arena, model, matched.leader(), player, base, chunkSettings(s));
+            s.chunk_show = try .startFollowing(arena, model, maker.leader(), player, base, chunkSettings(s));
         }
         s.chunk_timing = .{};
         return;
@@ -2102,8 +2205,8 @@ fn startChunkShow(s: *State) !void {
     const free_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = .judged };
     const obeying: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = .ordered };
     const started: ShowStart = switch (s.chunk_mode) {
-        // Motion matching's have started above.
-        .matched, .follow => unreachable,
+        // Those a motion is made for have started above.
+        .matched, .follow, .imagined, .follow_imagined => unreachable,
         .steer => obeying,
         .track => tracked_dance,
         .free => free_dance,
@@ -2128,6 +2231,31 @@ fn startChunkShow(s: *State) !void {
     s.chunk_timing = .{};
 }
 
+/// Whether what makes `mode`'s motion is read: the captures, and for an imagined one the network beside the runs.
+fn isMotionRead(s: *const State, mode: ChunkMode) bool {
+    const maker: *const MotionMaker = s.motion_maker orelse return false;
+    if (!mode.isImagined()) {
+        return true;
+    }
+    var path_buffer: [path_capacity]u8 = undefined;
+    const path: []const u8 = imaginerPath(s, &path_buffer) orelse return false;
+    return maker.imaginer != null and eql(u8, path, maker.imaginer_path.slice());
+}
+
+/// What makes `mode`'s motion read, where it is not yet (`isMotionRead`).
+fn readMotion(s: *State, mode: ChunkMode) !void {
+    if (s.motion_maker == null) {
+        s.motion_maker = try .read(s.gpa, &s.imported);
+    }
+    if (comptime !is_browser) {
+        if (mode.isImagined()) {
+            var path_buffer: [path_capacity]u8 = undefined;
+            const path: []const u8 = imaginerPath(s, &path_buffer) orelse return error.NameTooLong;
+            try s.motion_maker.?.readImaginer(native_os.servicesIo(), path);
+        }
+    }
+}
+
 /// The DynaFlow+ show begun again in `mode` with `policy`, a new noise drawn where `new_noise` - the status saying why
 /// where it could not start.
 fn restartChunkShow(
@@ -2136,9 +2264,9 @@ fn restartChunkShow(
     policy: PolicyChoice,
     new_noise: bool,
 ) void {
-    const must_read_first: bool = mode.playsMotions() and s.matched == null;
+    const must_read_first: bool = mode.playsMotions() and !isMotionRead(s, mode);
     if (must_read_first) {
-        s.pending_mode = .{ .mode = mode };
+        s.pending_mode = .{ .mode = mode, .policy = policy };
         return;
     }
     s.pending_mode = null;
@@ -2153,7 +2281,14 @@ fn restartChunkShow(
     };
 }
 
-/// The way that waits for its captures (`State.pending_mode`): once the panel has said so, they are read and it starts.
+/// Who makes the motion, where it plays alone and is shown.
+fn makerAlone(s: *State) ?*MotionMaker {
+    const plays_alone: bool = s.chunk_mode.playsMotions() and !s.chunk_mode.isFollowed();
+    const is_shown: bool = s.shown == null and plays_alone;
+    return if (is_shown) s.motion_maker else null;
+}
+
+/// The way that waits for its motion (`State.pending_mode`): once the panel has said so, it is read and starts.
 fn startPendingMode(s: *State) void {
     const pending: *PendingMode = if (s.pending_mode) |*waiting| waiting else return;
     const is_said: bool = pending.frames_said >= PendingMode.frames_to_say;
@@ -2162,29 +2297,29 @@ fn startPendingMode(s: *State) void {
         return;
     }
     const mode: ChunkMode = pending.mode;
+    const policy: PolicyChoice = pending.policy;
     s.pending_mode = null;
-    s.matched = Matched.read(s.gpa, &s.imported) catch |err| {
+    readMotion(s, mode) catch |err| {
         s.status = .print("his motions could not be read: {s}", .{@errorName(err)});
+        // A run's policy chosen a moment ago has ended whatever played before it.
+        const plays_nothing: bool = s.chunk_show == null and makerAlone(s) == null;
+        if (plays_nothing) {
+            restartChunkShow(s, .steer, policy, false);
+        }
         return;
     };
-    restartChunkShow(s, mode, askedPolicy(s), false);
+    restartChunkShow(s, mode, policy, false);
 }
 
-/// Motion matching, where it plays alone and is shown.
-fn matchedAlone(s: *State) ?*Matched {
-    const is_shown: bool = s.shown == null and s.chunk_mode == .matched;
-    return if (is_shown) s.matched else null;
-}
-
-/// THE CHARACTER AS DRAWN: a run's as its fleet holds him (native), else motion matching's between its last two frames,
+/// THE CHARACTER AS DRAWN: a run's as its fleet holds him (native), else a motion's alone between its last two frames,
 /// else the DynaFlow+ show's between its last two decisions, posed now (`State.drawn`) - null where none is shown.
 fn drawnCharacter(s: *State) ?*const rbt.Data {
     if (s.shown) |*shown| {
         return &shown.show.fleet.data[0];
     }
     const character: usize = 0;
-    if (matchedAlone(s)) |matched| {
-        matched.drawnPoseInto(&s.imported.model, s.drawn.joint_positions);
+    if (makerAlone(s)) |maker| {
+        maker.drawnPoseInto(&s.imported.model, s.drawn.joint_positions);
     } else if (s.chunk_show) |*show| {
         show.drawnPoseInto(character, s.drawn.joint_positions);
     } else {
@@ -2277,10 +2412,11 @@ fn dynaflowLearnerOf(run: *const lab.GenoRun) ?*const lab.SuperTrackLearner {
 
 /// THE POLICY OF THE DYNAFLOW+ RUN IN `run_folder`, TO STEER (`PolicyChoice.run`): the newest it has saved
 /// (`dynaflow_trainer.policy_file_name`), read as its run trains or long after, played as its judge plays it - no kit,
-/// no GPU, no player's file. It takes the place of the one read before, and moves him the way he is driven now; where
-/// motion matching moves him alone, by itself; where it hears nothing he is asked, it tracks the dance. A file that
-/// cannot be read leaves everything as it was, the status saying why. False, and nothing said, where the run trained
-/// another way, or its parameters cannot be read: it has no such policy.
+/// no GPU, no player's file. It takes the place of the one read before, and moves him behind whoever leads him now;
+/// where nobody does, by itself - or, handed its motion in training (`dynaflow_trainer.Player`), behind the imaginer or
+/// motion matching; where it hears nothing he is asked, it tracks the dance. A file that cannot be read leaves
+/// everything as it was, the status saying why. False, and nothing said, where the run trained another way, or its
+/// parameters cannot be read: it has no such policy.
 fn steerRunPolicy(s: *State, io: Io, run_folder: []const u8) bool {
     const run: lab.GenoRun = readRunParameters(s.gpa, io, run_folder) catch return false;
     const learner: *const lab.SuperTrackLearner = dynaflowLearnerOf(&run) orelse return false;
@@ -2315,8 +2451,9 @@ fn steerRunPolicy(s: *State, io: Io, run_folder: []const u8) bool {
     s.run_policy_folder = .print("{s}", .{run_folder});
     s.run_policy_round = rounds;
     tell(s, .info, "he is moved by {s}'s policy: round {d}, {d:.0} minutes", .{ name, rounds, minutes });
-    const is_moved_by_policy: bool = s.chunk_mode == .steer or s.chunk_mode == .follow;
-    const asked_mode: ChunkMode = if (is_moved_by_policy) s.chunk_mode else .steer;
+    const behind_somebody: ChunkMode = if (s.has_imaginer) .follow_imagined else .follow;
+    const own_mode: ChunkMode = if (player.is_handed_its_motion) behind_somebody else .steer;
+    const asked_mode: ChunkMode = if (s.chunk_mode.isFollowed()) s.chunk_mode else own_mode;
     restartChunkShow(s, if (hearsWhatIsAsked(&player)) asked_mode else .track, .run, false);
     return true;
 }
@@ -2510,8 +2647,9 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.chunk_timing = .{};
     s.chunk_mode = .steer;
     s.chunk_seed = (dynaflow_learner.ActorSettings{}).seed;
-    s.matched = null;
+    s.motion_maker = null;
     s.pending_mode = null;
+    s.has_imaginer = false;
     s.idle_action = .move;
     s.faces_away = false;
     s.thumb = null;
@@ -2574,8 +2712,8 @@ fn deinit(gpa: Allocator, s: *State) void {
     endChunkShow(s);
     s.chunk_arena.deinit();
     gpa.destroy(s.chunk_arena);
-    if (s.matched) |matched| {
-        matched.deinit();
+    if (s.motion_maker) |maker| {
+        maker.deinit();
     }
     for (&s.players.values) |*held| {
         if (held.*) |*player| {
@@ -2783,8 +2921,8 @@ const PanelCapture = struct {
     keyboard: bool,
 };
 
-/// Starts the shown character's episode again (`lab.PolicyShow.restart`): "again" and the space bar. Where motion
-/// matching plays, he stands at the origin again.
+/// Starts the shown character's episode again (`lab.PolicyShow.restart`): "again" and the space bar. Where a motion is
+/// made for him, he stands at the origin again.
 fn resetShownCharacter(s: *State) void {
     const character: usize = 0;
     if (s.shown) |*shown| {
@@ -2894,21 +3032,30 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
         return;
     }
     u.text("driven by", .{});
-    // An older way playing is a fourth line of the menu, there to be read.
+    var offered: [drivers.len]ChunkMode = undefined;
     var driver_labels: [drivers.len + 1][]const u8 = undefined;
-    var chosen: i32 = drivers.len;
-    for (drivers, 0..) |driver, index| {
-        driver_labels[index] = driver.label();
-        if (driver == s.chunk_mode) {
-            chosen = @intCast(index);
+    var offered_count: usize = 0;
+    var chosen: ?usize = null;
+    for (drivers) |driver| {
+        const is_offered: bool = !driver.isImagined() or s.has_imaginer or driver == s.chunk_mode;
+        if (!is_offered) {
+            continue;
         }
+        if (driver == s.chunk_mode) {
+            chosen = offered_count;
+        }
+        offered[offered_count] = driver;
+        driver_labels[offered_count] = driver.label();
+        offered_count += 1;
     }
-    driver_labels[drivers.len] = s.chunk_mode.label();
-    const label_count: usize = if (s.chunk_mode.isAsked()) drivers.len else drivers.len + 1;
-    if (u.combo("##driven by", &chosen, driver_labels[0..label_count], .{})) {
-        const chosen_index: usize = @intCast(chosen);
-        if (chosen_index < drivers.len) {
-            restartChunkShow(s, drivers[chosen_index], askedPolicy(s), false);
+    // An older way playing is one more line of the menu, there to be read.
+    driver_labels[offered_count] = s.chunk_mode.label();
+    const label_count: usize = if (chosen == null) offered_count + 1 else offered_count;
+    var chosen_line: i32 = @intCast(chosen orelse offered_count);
+    if (u.combo("##driven by", &chosen_line, driver_labels[0..label_count], .{})) {
+        const chosen_index: usize = @intCast(chosen_line);
+        if (chosen_index < offered_count) {
+            restartChunkShow(s, offered[chosen_index], askedPolicy(s), false);
         }
     }
     if (s.policy == .run) {
@@ -2929,7 +3076,7 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
     } else if (is_rising) {
         u.text("down: getting up", .{});
     }
-    // The push, given after the panel, once the camera is known. Motion matching alone has no body to push.
+    // The push, given after the panel, once the camera is known. A motion alone has no body to push.
     if (show != null) {
         if (u.button("push", .{})) {
             s.push_asked = true;
@@ -3263,8 +3410,8 @@ fn update(f: *z.Frame, s: *State) void {
                 getups.update(s.gpa, &shown.show, timestep, s.gives_getups);
             }
         }
-    } else if (matchedAlone(s)) |matched| {
-        matched.stepForFrame(dt);
+    } else if (makerAlone(s)) |maker| {
+        maker.stepForFrame(dt);
     } else if (s.chunk_show) |*show| {
         // The DynaFlow+ show: a decision at most a frame, on its own clock (`lab.ChunkShow.stepForFrame`), each
         // timed - those that draw a chunk apart (`ChunkTiming`).
@@ -3291,10 +3438,10 @@ fn update(f: *z.Frame, s: *State) void {
     // What he is asked, for his next frames or his next decision, by whoever moves him.
     if (s.chunk_mode.isAsked()) {
         const input: CharacterInput = askedInput(s, f, camera_before, panel);
-        const is_rising: bool = if (s.chunk_show) |*show| show.is_rising else false;
-        if (s.matched) |matched| {
-            // His follower down, he is asked nothing: he stands and waits.
-            matched.input = if (is_rising) .{} else input;
+        const waits: bool = if (s.chunk_show) |*show| show.risesByItself() else false;
+        if (s.motion_maker) |maker| {
+            // His follower down and left to himself, he is asked nothing: he stands and waits.
+            maker.input = if (waits) .{} else input;
         }
         if (s.chunk_show) |*show| {
             show.wish = .{
@@ -3332,12 +3479,12 @@ fn update(f: *z.Frame, s: *State) void {
         drawRobot(gl, model, &s.meshes, &s.transform, character_drawn, s.look.character);
     }
     if (shownFleet(s)) |fleet| {
-        // The reference, where the character should be - the dance, or motion matching ahead of him, placed where the
-        // fleet places it (`robot_track.Fleet.referenceAt`) - while he tracks one.
+        // The reference, where the character should be - the dance, or the motion ahead of him, placed where the fleet
+        // places it (`robot_track.Fleet.referenceAt`) - while he tracks one.
         const character: usize = 0;
-        const is_rising: bool = if (s.chunk_show) |*show| show.is_rising else false;
-        const has_reference: bool = s.chunk_mode == .track or s.chunk_mode == .follow;
-        const tracks_reference: bool = s.shown != null or (has_reference and !is_rising);
+        const rises_by_himself: bool = if (s.chunk_show) |*show| show.risesByItself() else false;
+        const has_reference: bool = s.chunk_mode == .track or s.chunk_mode.isFollowed();
+        const tracks_reference: bool = s.shown != null or (has_reference and !rises_by_himself);
         if (tracks_reference) {
             const reference_clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
             fleet.referenceAt(reference_clip, character);

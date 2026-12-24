@@ -8,6 +8,7 @@
 //!     RowBook       how often each motion is fallen in: what the player asks for more of
 //!     Stream        a mover, a player and a SLOT for each character of a fleet: a clip of a round's frames, written
 //!                   again before every round
+//!     Together      how a follower and his leader keep together at play: the judge's rules and the lab's
 //!
 //! THE STREAM. A fleet's character tracks the clip in his slot. Between two rounds each slot's last frames, those the
 //! policy has already been shown, become its first ones, and the rest are played anew - or, for a character who is
@@ -53,6 +54,7 @@ const conjugate = zm.conjugate;
 const rotateAboutYUp = zm.rotateAboutYUp;
 const wrapAngleRad = zm.wrapAngleRad;
 const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
+const inf = zm.inf;
 const length3 = zm.length3;
 const clamp = zm.clamp;
 const radFromDeg = zm.radFromDeg;
@@ -551,7 +553,7 @@ pub const Mover = struct {
     }
 
     /// The root's turning and each joint's held to `most_carried_turning`, the axis kept.
-    fn holdTurning(model: *const rbt.Model, velocities: []f32) void {
+    pub fn holdTurning(model: *const rbt.Model, velocities: []f32) void {
         for (0..model.joint_count) |joint| {
             const is_last: bool = joint + 1 == model.joint_count;
             const end: usize = if (is_last) model.dof_count else model.joint_first_dof[joint + 1];
@@ -1245,8 +1247,9 @@ pub const Stream = struct {
     book: RowBook,
     /// How many rounds have been played.
     round_number: u32 = 0,
-    /// What `turnOver` works with: the body each character's next round begins on, if on one; whether he was told the
-    /// input alone in the round just run; and a pose to begin an episode on.
+    /// What `turnOver` works with: the body each character's round began on, if on one - the fleet's own numbers, and
+    /// so that body until the fleet steps -; whether he was told the input alone in the round just run; and a pose to
+    /// begin an episode on.
     bodies: []?BodyState,
     was_told_nothing: []bool,
     start_pose: []f32,
@@ -1298,6 +1301,10 @@ pub const Stream = struct {
         player: PlayerSettings = .{},
         body_starts: BodyStarts = .{},
         answers_followers: bool = false,
+        /// Begun again from him, too, whose pose is farther than this from his slot's motion as a round ends, as far as
+        /// it is measured at play (`Together.begins_again_apart_metres`). Never, where it is infinite; else the fleet
+        /// measures it (`track.Fleet.Options.measures_quality`).
+        answers_apart_metres: f32 = inf(f32),
         /// Who leads its first characters, if not motion matching; his for as long as the stream lives.
         other_leader: ?OtherLeader = null,
         character: matched_character.Settings = default_settings,
@@ -1624,10 +1631,10 @@ pub const Stream = struct {
     ///   1. what was lost in the round just run is counted, each loss in its frame's row (`countFall`);
     ///   2. some of the episodes that began in it are begun again on bodies that no take holds (`BodyStarts`);
     ///   3. the next round is played - FROM HIS SIMULATED BODY for a character who is told the input alone in it
-    ///      (`told_nothing`), or was in the one before and has strayed from his slot's motion (`isBeside`) - with
-    ///      `answers_followers`, whoever has -, whose reference a push has carried off with him, or who begins on such
-    ///      a body - and for the others on from where the slot was: a motion a little ahead of him, or beside him, is
-    ///      what he learns to come back to;
+    ///      (`told_nothing`), or was in the one before and has strayed from his slot's motion (`isBeside`,
+    ///      `answers_apart_metres`) - with `answers_followers`, whoever has -, whose reference a push has carried off
+    ///      with him, or who begins on such a body - and for the others on from where the slot was: a motion a little
+    ///      ahead of him, or beside him, is what he learns to come back to;
     ///   4. the fleet's clocks are put back on the slots' present.
     /// `limp_falls`: bodies fallen in physics, their positions and velocities alone read; none: no episode begins on
     /// one.
@@ -1644,6 +1651,7 @@ pub const Stream = struct {
         }
         stream.turned.turns += 1;
         stream.turned.lost += _u32(losses.len);
+        @memset(stream.bodies, null);
         stream.beginOnBodies(fleet, limp_falls);
         for (stream.bodies, told_nothing, stream.was_told_nothing, 0..) |*body, is_alone, *was_alone, character| {
             const placement: rbt.ReferencePlacement = fleet.placements[character];
@@ -1652,7 +1660,8 @@ pub const Stream = struct {
             const data: *const rbt.Data = &fleet.data[character];
             const slot_now: []const f32 = stream.clips[character].pose(fleet.frame[character]);
             const may_have_strayed: bool = was_alone.* or stream.options.answers_followers;
-            const has_strayed: bool = may_have_strayed and !isBeside(data.joint_positions, slot_now);
+            const is_apart: bool = fleet.poseApart(character) > stream.options.answers_apart_metres;
+            const has_strayed: bool = may_have_strayed and (is_apart or !isBeside(data.joint_positions, slot_now));
             const is_answered: bool = is_alone or has_strayed or !is_where_it_was_written or begins_on_a_body;
             body.* = if (is_answered)
                 .{ .positions = data.joint_positions, .velocities = data.joint_velocities }
@@ -1662,7 +1671,6 @@ pub const Stream = struct {
             stream.turned.answered += @intFromBool(is_answered);
         }
         stream.playRound(stream.bodies);
-        @memset(stream.bodies, null);
         fleet.turnSlotsOver();
     }
 
@@ -1875,6 +1883,9 @@ pub const Recipe = struct {
     /// Whether one who follows and has strayed gets his leader back before the next round: begun again from his body,
     /// as his leader at play does. Without, only one who was told the input alone.
     answers_followers: bool = false,
+    /// And so, with `answers_followers`, is he whose pose is farther than this from its as the round ends, both hips
+    /// put together, in metres (`Together.begins_again_apart_metres`). Infinite: not for his pose.
+    answers_apart_metres: f32 = inf(f32),
     /// How many bodies are let fall limp as the run starts, for episodes to begin on.
     limp_falls: u32 = 256,
     /// How many rounds are played before the first is learned from, to measure what the policy's inputs are
@@ -1891,6 +1902,9 @@ pub const Recipe = struct {
     imaginer: []const u8 = "",
     /// Of the characters, how many it leads in training, in motion matching's place (`robot_imaginer.Leaders`).
     imagined_share: f32 = 0,
+    /// How many of motion matching's answers to the policy's bodies are kept (`robot_imaginer.Answers`), for an
+    /// imaginer to learn: written into the run's folder once there are so many. 0: none.
+    kept_answers: u32 = 0,
 
     pub fn isOn(recipe: Recipe) bool {
         return recipe.folder.len > 0;
@@ -1930,6 +1944,72 @@ pub const Recipe = struct {
             return "task.stream.measured_rounds: 1 or more";
         }
         return null;
+    }
+};
+
+// ------------------------------------------------------------------------------------------------------------------
+// A FOLLOWER AND HIS LEADER, AT PLAY
+// ------------------------------------------------------------------------------------------------------------------
+
+/// A FOLLOWER HAS LOST HIS PLACE this far from it, over the floor, in metres: where a training episode ends
+/// (`track.Task.drift_end`), and so farther than he has ever been shown.
+pub const strayed_metres: f32 = 0.5;
+
+/// HOW A FOLLOWER AND A LEADER WHO ANSWERS HIM KEEP TOGETHER, decision after decision: the judge's course
+/// (`robot_course`) and the lab (`robot_lab.ChunkShow`) go by the same rules. His pose is apart from its by how far his
+/// bodies are from its, both hips put together (their root mean square), in metres: that comes before most falls (Dec
+/// 23), and says so when his place no longer can.
+pub const Together = struct {
+    /// It begins again from him once he is farther than this from it, over the floor, in metres,
+    begins_again_metres: f32 = strayed_metres,
+    /// or once his pose is this far apart from its,
+    begins_again_apart_metres: f32 = 0.18,
+    /// or once it has led him for so long, in seconds.
+    begins_again_seconds: f32 = inf(f32),
+    /// AND BEFORE THAT IT GIVES WAY TO HIM: its place goes over to his at this time constant, in seconds, so that he
+    /// follows its poses and its speed and never leans after a place he has fallen behind. 0: it keeps its place.
+    gives_way_seconds: f32 = 0,
+    /// HE SAVES HIMSELF once his pose is this far apart from its: his chunks are drawn from noise, its sites given,
+    /// where otherwise its own motion is handed to him. From noise he hardly falls, and steps a sixth shorter. Saving
+    /// himself so for a twentieth of the time he fell half as often in four hours and a half (46 times for 82), his
+    /// steps as long as before (Dec 23). That is for a policy that has learned to play from noise with every site given
+    /// (`dynaflow.WindowDraw.saves_himself_apart_metres`); one that had not gained little.
+    saves_himself_apart_metres: f32 = 0.12,
+
+    /// Begun again it stands on his body, and closes what gap there is within a second: his pose is not held against it
+    /// for so long.
+    const least_led_seconds: f32 = 1.0 / 3.0;
+
+    /// Whether it begins again from him, who is `metres_away` from it over the floor and his pose `apart_metres` from
+    /// its, `seconds_led` after it last did.
+    pub fn beginsAgain(
+        together: Together,
+        metres_away: f32,
+        apart_metres: f32,
+        seconds_led: f32,
+    ) bool {
+        const has_strayed: bool = metres_away > together.begins_again_metres;
+        const is_apart: bool = apart_metres > together.begins_again_apart_metres;
+        const has_come_apart: bool = is_apart and seconds_led >= least_led_seconds;
+        const is_due: bool = seconds_led >= together.begins_again_seconds;
+        return has_strayed or has_come_apart or is_due;
+    }
+
+    /// The share of the way from its place to his that it goes in one decision of `seconds`.
+    pub fn givenShare(together: Together, seconds: f32) f32 {
+        return if (together.gives_way_seconds > 0) 1 - @exp(-seconds / together.gives_way_seconds) else 0;
+    }
+
+    /// Whether he saves himself in his next decision, his pose `apart_metres` from its: at once where it has left it,
+    /// and on until a chunk of his ends (`is_chunk_over`) with his pose back on it.
+    pub fn savesHimself(
+        together: Together,
+        was_saving_himself: bool,
+        apart_metres: f32,
+        is_chunk_over: bool,
+    ) bool {
+        const is_apart: bool = apart_metres > together.saves_himself_apart_metres;
+        return is_apart or (was_saving_himself and !is_chunk_over);
     }
 };
 
@@ -2023,6 +2103,30 @@ fn fastestTurn(
         fastest = @max(fastest, @abs(speed));
     }
     return fastest;
+}
+
+test "robot_stream: a leader begins again from who has strayed, come apart, or been led long enough, by itself each" {
+    const by_place: Together = .{ .begins_again_apart_metres = inf(f32) };
+    try expect(!by_place.beginsAgain(0.49, 3, 100));
+    try expect(by_place.beginsAgain(0.51, 0, 0));
+    const by_pose: Together = .{ .begins_again_apart_metres = 0.18 };
+    try expect(!by_pose.beginsAgain(0, 0.17, 100));
+    try expect(by_pose.beginsAgain(0, 0.19, 0.4));
+    // Just begun on his body it is not held to his pose.
+    try expect(!by_pose.beginsAgain(0, 0.19, 0.3));
+    const by_time: Together = .{ .begins_again_seconds = 1.1 };
+    try expect(!by_time.beginsAgain(0, 0, 1.05));
+    try expect(by_time.beginsAgain(0, 0, 1.11));
+}
+
+test "robot_stream: he saves himself at once, and is handed the motion again only where a chunk ends with him on it" {
+    const together: Together = .{ .saves_himself_apart_metres = 0.12 };
+    try expect(!together.savesHimself(false, 0.11, false));
+    try expect(!together.savesHimself(false, 0.11, true));
+    try expect(together.savesHimself(false, 0.13, false));
+    try expect(together.savesHimself(true, 0.11, false));
+    try expect(!together.savesHimself(true, 0.11, true));
+    try expect(together.savesHimself(true, 0.13, true));
 }
 
 test "robot_stream: a slot's last frames are the next round's first, and he goes on from them" {
@@ -2696,7 +2800,9 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
     // his: it goes on. The third's goes on too, as far off as the first: he followed it, and no follower is answered.
     // IN THE THIRD ROUND the third is pushed, and his reference slides with him: it is no longer where his slot was
     // written, and he too begins on his body. IN THE FOURTH, told everything, they stray as they did, the third by a
-    // hand's breadth, and followers are answered: the first and the last begin on their bodies.
+    // hand's breadth, and followers are answered: the first and the last begin on their bodies. IN THE FIFTH each is
+    // a hand's breadth from his, the second's pose 20 cm apart from it and the third's 17: from 18 on a leader begins
+    // again for his pose, and the second alone begins on his body.
     // THEN EVERY EPISODE THAT HAS JUST BEGUN is begun again on a body fallen limp - here the get-up take's lying frame:
     // he lies where he stood, and his slot is a way up from there, whose first frames keep him down.
     const gpa: Allocator = testing_allocator;
@@ -2748,17 +2854,26 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
     defer gpa.free(turn);
     @memset(turn, 0);
     var losses: usize = 0;
-    for (0..4) |round| {
+    for (0..5) |round| {
         for (0..decisions) |_| {
             _ = fleet.step(actions);
         }
-        stream.options.answers_followers = round == 3;
+        stream.options.answers_followers = round >= 3;
         const pushes: bool = round == 2;
         if (pushes) {
             fleet.push(2, 1.5, 0.4);
             try expect(fleet.slideWithPush(2, 0.35, 0.1));
         }
-        const strays: bool = round == 1 or round == 3;
+        const comes_apart: bool = round == 4;
+        if (comes_apart) {
+            stream.options.answers_apart_metres = 0.18;
+            strayed_ones = @splat(.{ .metres = 0.1 });
+            for ([characters]f32{ 0, 0.2, 0.17, 0 }, fleet.quality, fleet.steps) |metres, *quality, *steps| {
+                quality.body_position_error = metres * metres;
+                steps.* = @max(steps.*, 1);
+            }
+        }
+        const strays: bool = round == 1 or round >= 3;
         if (strays) {
             for (strayed_ones, stream.clips, fleet.data) |strayed, clip, *data| {
                 const body: []f32 = data.joint_positions;
@@ -2780,6 +2895,7 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
             const is_answered: bool = switch (round) {
                 0 => character != 2,
                 2 => character == 2,
+                4 => character == 1,
                 else => character == 0 or character == 3,
             };
             const its_ahead: []const f32 = ahead[character * width ..][0..width];
@@ -2790,7 +2906,7 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
     }
     try expect(losses > 0);
     const counts: Stream.TurnCounts = stream.takeCounts();
-    try expect(std.meta.eql(Stream.TurnCounts{ .turns = 4, .answered = 8, .lost = _u32(losses) }, counts));
+    try expect(std.meta.eql(Stream.TurnCounts{ .turns = 5, .answered = 9, .lost = _u32(losses) }, counts));
     var falls: f32 = 0;
     for (stream.book.falls) |row_falls| {
         falls += row_falls;

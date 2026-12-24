@@ -244,6 +244,14 @@ pub const Recipe = struct {
         if (recipe.cuts_at_new_input and !recipe.draws.input_draw.enabled) {
             return "learner.supertrack.dynaflow.cuts_at_new_input: with the input told (draws.input_draw)";
         }
+        const saves_himself_apart: f32 = recipe.draws.saves_himself_apart_metres;
+        if (!(saves_himself_apart > 0)) {
+            return "learner.supertrack.dynaflow.draws.saves_himself_apart_metres: a distance in metres, above 0";
+        }
+        if (saves_himself_apart < inf(f32) and !recipe.draws.time_per_chunk) {
+            return "learner.supertrack.dynaflow.draws.saves_himself_apart_metres: with a flow time for every chunk " ++
+                "(draws.time_per_chunk)";
+        }
         if (recipe.brake_counts_falls and recipe.deviation_end == 0) {
             return "learner.supertrack.dynaflow.brake_counts_falls: with a deviation end (deviation_end above 0)";
         }
@@ -574,6 +582,25 @@ pub fn generationSettingsOf(tracking: learner.ActorSettings, site_mask: dynaflow
     settings.sampler.steps = generation_sampler_steps;
     settings.replan = false;
     settings.site_mask = site_mask;
+    return settings;
+}
+
+/// HOW A RUN OF `recipe` JUDGES ITS POLICY AS A PLAYER's (`Run.playedSettings`), `tracking` how it tracks: from noise
+/// in `steps` Euler steps, no site given - in one step from as much of the noise as it rehearsed one from
+/// (`learner.Rehearsal.one_step_noise`), where it rehearsed.
+pub fn playedSettingsOf(
+    recipe: Recipe,
+    tracking: learner.ActorSettings,
+    steps: u32,
+) learner.ActorSettings {
+    var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
+    settings.sampler.steps = steps;
+    settings.sampler.tells_jump = false;
+    const rehearsal: learner.Rehearsal = recipe.rehearsal;
+    const rehearsed_one: bool = rehearsal.share > 0 and rehearsal.one_step_share > 0;
+    if (steps == 1 and rehearsed_one) {
+        settings.noise_share = rehearsal.one_step_noise;
+    }
     return settings;
 }
 
@@ -1436,11 +1463,15 @@ pub const Player = struct {
 
     /// The play block's shape, its version then how many numbers it holds, for a policy told `told` after its sites:
     /// VERSION 2 WHERE THAT IS THE INPUT, which a page built before there was one refuses - it takes any condition
-    /// wider than the sites' for an order's. Every other file is version 1's, as it always was.
-    fn playShape(told: dynaflow.AfterSites) [2]u32 {
-        const version: u32 = if (told == .input) 2 else 1;
+    /// wider than the sites' for an order's. VERSION 3 where it was handed its motion too (`is_handed_its_motion`),
+    /// which a page built before would play from noise. Every other file is version 1's, as it always was.
+    fn playShape(told: dynaflow.AfterSites, is_handed_its_motion: bool) [2]u32 {
+        const input_version: u32 = if (is_handed_its_motion) handed_version else 2;
+        const version: u32 = if (told == .input) input_version else 1;
         return .{ version, play_names.len };
     }
+
+    const handed_version: u32 = 3;
 
     /// The forward the weights run through (`learner.HostForward`), and the weights: the slow average, laid out as
     /// the kit lays them.
@@ -1465,6 +1496,8 @@ pub const Player = struct {
     tracking_steps: u32,
     replans: bool,
     limb_stiffness: bool,
+    /// It reads the input, and training handed it most of its motion (`dynaflow.WindowDraw.isHandedItsMotion`).
+    is_handed_its_motion: bool = false,
 
     /// The play block's numbers (`play_names`): the judge's, from its recipe, and whether the fleet's action commands
     /// the limbs' stiffness.
@@ -1490,8 +1523,10 @@ pub const Player = struct {
         var play_numbers: [play_names.len]f32 = undefined;
         try NetworkFile.readBlock(bytes, play_block, &play_shape, &play_numbers);
         var player: Player = try readPlayedAs(gpa, bytes, play_numbers);
+        player.is_handed_its_motion = play_shape[0] == handed_version;
         // A play block of another version than its policy's is refused (`playShape`).
-        const version_usable: bool = eql(u32, &play_shape, &playShape(player.told));
+        const own_shape: [2]u32 = playShape(player.told, player.is_handed_its_motion);
+        const version_usable: bool = eql(u32, &play_shape, &own_shape);
         if (!version_usable) {
             player.deinit(gpa);
             return error.PlayerRefused;
@@ -1503,15 +1538,17 @@ pub const Player = struct {
     /// written first: what a run has saved so far, to be watched while it trains. Its slow average; and its
     /// normaliser, rule and boxes THE FILE's, as trained - a pose command is a place in those boxes, so that boxes
     /// measured again, on other takes, would make other poses of the same numbers. How the judge plays it is not in
-    /// that file: it is the run's `recipe`'s, with whether its fleet's action commands the limbs' stiffness. Refused,
-    /// and its memory, as `read`'s.
+    /// that file: it is the run's `recipe`'s, with whether its fleet's action commands the limbs' stiffness; and so is
+    /// whether it was handed its motion. Refused, and its memory, as `read`'s.
     pub fn readPolicy(
         gpa: Allocator,
         bytes: []const u8,
         recipe: Recipe,
         limb_stiffness: bool,
     ) !Player {
-        return readPlayedAs(gpa, bytes, playNumbers(recipe, limb_stiffness));
+        var player: Player = try readPlayedAs(gpa, bytes, playNumbers(recipe, limb_stiffness));
+        player.is_handed_its_motion = player.readsInput() and recipe.draws.isHandedItsMotion();
+        return player;
     }
 
     /// The player that the policy in `bytes` makes, played as `play_numbers` say (`play_names`); all else is read from
@@ -1678,6 +1715,19 @@ pub const Player = struct {
             .times_ahead = player.times_ahead,
             .replan = player.replans,
         };
+        return settings;
+    }
+
+    /// HOW ITS OWN RUN's JUDGE TRACKS, to the bit (`actorSettings`): the run's `recipe` and `seed` say what the file
+    /// does not, how much of the noise it starts from and which noise. What it is told is its caller's to give.
+    pub fn judgeSettings(
+        player: *const Player,
+        recipe: Recipe,
+        seed: u32,
+    ) learner.ActorSettings {
+        var settings: learner.ActorSettings = player.trackingSettings();
+        settings.noise_share = recipe.judge_noise_share;
+        settings.seed = seed;
         return settings;
     }
 
@@ -1946,7 +1996,8 @@ pub fn Run(comptime M: type) type {
             const boxes_shape: [1]u32 = .{@intCast(chunk_learner.fleet.rotation_boxes.len)};
             const limb_stiffness: bool = fleet_options.limb_stiffness;
             const play_numbers: [Player.play_names.len]f32 = Player.playNumbers(self.recipe, limb_stiffness);
-            const play_shape: [2]u32 = Player.playShape(chunk_learner.options.draws.afterSites());
+            const draws: dynaflow.WindowDraw = chunk_learner.options.draws;
+            const play_shape: [2]u32 = Player.playShape(draws.afterSites(), draws.isHandedItsMotion());
             const blocks: [7]NetworkFile.Block = .{
                 policy_blocks[average_place],
                 .{ .name = Meaning.mean_block, .shape = &normalizer_shape, .numbers = normalizer.mean },
@@ -2459,20 +2510,11 @@ pub fn Run(comptime M: type) type {
             return judged;
         }
 
-        /// HOW THE POLICY IS JUDGED AS A PLAYER's (`judgeGenerationRollouts`, `playGetUps`, `judgeSteering`): from
-        /// noise in `steps` Euler steps, no site given - in one step from as much of the noise as it rehearsed one
-        /// from (`learner.Rehearsal.one_step_noise`), where it rehearsed.
+        /// HOW THE POLICY IS JUDGED AS A PLAYER's (`judgeGenerationRollouts`, `playGetUps`, `judgeSteering`;
+        /// `playedSettingsOf`).
         pub fn playedSettings(self: *const Self, steps: u32) learner.ActorSettings {
             const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
-            var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
-            settings.sampler.steps = steps;
-            settings.sampler.tells_jump = false;
-            const rehearsal: learner.Rehearsal = self.recipe.rehearsal;
-            const rehearsed_one: bool = rehearsal.share > 0 and rehearsal.one_step_share > 0;
-            if (steps == 1 and rehearsed_one) {
-                settings.noise_share = rehearsal.one_step_noise;
-            }
-            return settings;
+            return playedSettingsOf(self.recipe, tracking, steps);
         }
 
         /// `count` CHARACTERS ORDERED `style` and no path - a button's order - where the run's policy reads orders;

@@ -1,0 +1,23 @@
+// THE EIGHTEENTH NIGHT's FIRST IMAGINER: PRECISE, AND FIVE DANCES (Dec 23; robotgpu_plan.md 4.25 m). Taught beside the
+// follower, who leaves most of the card free. The one that leads him tonight knows one dance, and its feet slide half
+// as much again as motion matching's. Against today's second and third imaginers:
+//   a code of 256 numbers for 16 frames, where it was 128: 16 a frame, as our flows had before (DART has 32). The
+//     second's dance died because its code kept nine tenths of the motion: the next chunk went on from a slower frame
+//   100 minutes for the code, where the first had 15 and the second 30: its error was still falling
+//   four windows in ten are what motion matching did next from where a policy's body lay or leaned, or where an
+//     imaginer had drifted to by himself: so he comes back to the motion by himself
+//   and four in ten of those begin at that very frame, as each of his chunks does at play (`answers_first_share`): one
+//     in six of all windows. Drawn evenly it was one in twenty, in the second imaginer too
+.{
+    .takes = "../../lafan_stream_dances",
+    .characters = 400,
+    .seconds = 50,
+    .player = .{ .dance_share = 0.12, .long_stand_share = 0.3 },
+    .answers = "../../n43_from_nothing/02_steered/answers.znet",
+    .own_answers = .{ .imaginer = "../../i2/01_imaginer/imaginer.znet", .count = 12288 },
+    .answers_share = 0.4,
+    .answers_first_share = 0.4,
+    .chunk_code = .{ .chunk_frames = 16, .code_width = 256 },
+    .autoencoder_minutes = 100,
+    .flow_minutes = 90,
+}

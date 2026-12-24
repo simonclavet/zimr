@@ -7966,6 +7966,11 @@ pub fn build(b: *std.Build) void {
         .{ .source = b.path("src/notes/tutorials/zimrnum-tutorial.html"), .name = "zimrnum-tutorial.html" },
         // Robot motion capture: capture -> retarget -> servo -> balance -> learned tracking.
         .{ .source = b.path("src/notes/tutorials/robot-mocap-tutorial.html"), .name = "robot-mocap-tutorial.html" },
+        // A character you steer: the stick, a leader who shows the motion, and a policy that follows him in physics.
+        .{
+            .source = b.path("src/notes/tutorials/steered-character-tutorial.html"),
+            .name = "steered-character-tutorial.html",
+        },
         // Graphics backends: how one engine reaches WebGPU, Vulkan and Metal.
         .{ .source = b.path("src/notes/tutorials/backends-tutorial.html"), .name = "backends-tutorial.html" },
         // Native bootstrap: every step a Windows program takes from its first instruction to the app's update().
@@ -10466,6 +10471,7 @@ pub fn build(b: *std.Build) void {
     // keeps only that page's section numbers, the links to them and its contents.
     const doc_folds_pages = [_][]const u8{
         "src/notes/tutorials/robot-mocap-tutorial.html",
+        "src/notes/tutorials/steered-character-tutorial.html",
         "src/notes/tutorials/robots.html",
         "src/notes/tutorials/backends-tutorial.html",
         "src/notes/tutorials/gpu-compute-tutorial.html",
@@ -11086,8 +11092,10 @@ pub fn build(b: *std.Build) void {
         flow_test_step.dependOn(&flow_test_run.step);
     }
 
-    // test-raytracer-v2: fast host tests of promoted src/gpu/rt_kernels.zig + src/bvtree.zig (BVTree builders,
-    // watertightness oracles, path tracer, GPU bounds reduction & refit) - only zm, bvtree, and kompute.
+    // test-raytracer-v2: fast host tests of src/gpu/rt_kernels.zig, which are in a file of their own beside it
+    // (rt_kernels_tests.zig, which no GPU build compiles), and of src/bvtree.zig (BVTree builders,
+    // watertightness oracles, path tracer, GPU bounds reduction & refit) - only zm, bvtree, and kompute. And of the
+    // example's own files that need no picture: its scenes of two levels, and its box of toys, on the physics engine.
     {
         const rt_kompute_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/kompute.zig"),
@@ -11102,7 +11110,7 @@ pub fn build(b: *std.Build) void {
         });
         rt_bvtree_mod.addImport("zm", zimrmath_mod);
         const rt_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
+            .root_source_file = b.path("src/gpu/rt_kernels_tests.zig"),
             .target = native_target,
             .optimize = .Debug,
         });
@@ -11123,11 +11131,26 @@ pub fn build(b: *std.Build) void {
 
         const rt_test_step: *Step = steps.check(
             "test-raytracer-v2",
-            "zimr_raytracer_v2 kernels and BVTree unit tests",
+            "zimr_raytracer_v2 kernels, BVTree and box of toys unit tests",
             .{ .tier = .quick_tests },
         );
         rt_test_step.dependOn(&rt_test_run.step);
         rt_test_step.dependOn(&bvh_test_run.step);
+        // The box of toys brings the tests of the convex pieces it is made of.
+        for ([_][]const u8{ "two_level_scene", "toy_box" }) |stem| {
+            const example_test_mod: *Module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("examples/zimr_raytracer_v2/{s}.zig", .{stem})),
+                .target = native_target,
+                .optimize = .Debug,
+            });
+            example_test_mod.addImport("zm", zimrmath_mod);
+            example_test_mod.addImport("zimr", zimr_native_mod);
+            const example_test: *Compile = b.addTest(.{ .root_module = example_test_mod });
+            if (test_filter) |f| {
+                example_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+            }
+            rt_test_step.dependOn(&b.addRunArtifact(example_test).step);
+        }
     }
 
     // test-zimrnum-flow-network and test-zimrnum-flow-learning: zimrnum_flow's trainer
@@ -12119,6 +12142,7 @@ pub fn build(b: *std.Build) void {
             "src/robot_track_env.zig",
             "src/robot_ppo_track_tests.zig",
             "src/robot_mocap_tutorial.zig",
+            "src/steered_character_tutorial.zig",
             // SuperTrack alone (a supervised world model + a policy through it) on the cartpole.
         };
         const robot_tests_members: []const []const u8 = robotTestsMembers(b);

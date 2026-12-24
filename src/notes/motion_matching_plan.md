@@ -1082,6 +1082,9 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
   * The fixtures, in `src/tests/fixtures/motion_matching/` (src's, since `@embedFile` resolves from src/; its README
     says how each was made): the walk's dump (1.2 MB), a 6 s aiming cut chosen from a dump of 50 s where the aim
     moves most (1.0 MB), and its dump (0.4 MB). Drop_Kick.fbx and the inch fixture were in the tree already.
+    Since Dec 23 the tests read them through the asset table, as `assets.<row>.bytes()` (a08aa832, by Charlie
+    assets). A new fixture gets a row in assets/assets.zon too, its path in lowercase: `lint-check` refuses an
+    `@embedFile` of a path (`embed-by-path`).
   * FOUND: flomo's "spine3" role is Spine2 on Geno - its candidate search takes the first joint any candidate names.
     flomo keeps every end site as a joint named "End Site" (46 joints on the fixtures), where character_flow drops
     them: the cross-checks match joints by name.
