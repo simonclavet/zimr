@@ -170,11 +170,11 @@ fn runWavefrontTileCpu(
         }
 
         if (is_path_mode) {
-            const bounces: u32 = @max(step_params.max_bounces, 1);
+            const passes: u32 = @max(step_params.max_bounces, 1) + step_params.glass_passes;
             const run_shadows: bool = step_params.enable_shadows != 0 and
                 step_params.light_kind != light_furnace;
-            var b: u32 = 0;
-            while (b < bounces) : (b += 1) {
+            var pass: u32 = 0;
+            while (pass < passes) : (pass += 1) {
                 tid = 0;
                 while (tid < total_pixels) : (tid += 1) {
                     if (node_format == .qbvh8) {
@@ -1096,6 +1096,95 @@ test "rt_kernels: white furnace energy conservation across diffuse, metal, and d
         try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
     }
     _ = total_pixels;
+}
+
+/// A picture of 12 by 12 pixels from `position` towards `target`, with a light of 1 all around: a path that gets out
+/// brings that 1 back, less what the surfaces on its way have kept.
+fn furnaceView(position: Vec, target: Vec, node_count: usize) Params {
+    const size: u32 = 12;
+    const camera: Camera3D = .{ .position = position, .target = target, .fovy_deg = 45.0 };
+    const rays: RayCamera = camera.rayBasis(_f32(size), _f32(size));
+    const top_left: Vec = rays.px00 + rays.pdv * splat(_f32(size - 1));
+    return .{
+        .cam_origin_x = rays.origin[0],
+        .cam_origin_y = rays.origin[1],
+        .cam_origin_z = rays.origin[2],
+        .viewport_top_left_x = top_left[0],
+        .viewport_top_left_y = top_left[1],
+        .viewport_top_left_z = top_left[2],
+        .pixel_step_right_x = rays.pdu[0],
+        .pixel_step_right_y = rays.pdu[1],
+        .pixel_step_right_z = rays.pdu[2],
+        .pixel_step_down_x = -rays.pdv[0],
+        .pixel_step_down_y = -rays.pdv[1],
+        .pixel_step_down_z = -rays.pdv[2],
+        .width = size,
+        .height = size,
+        .tile_width = size,
+        .tile_height = size,
+        .sample_count = 1,
+        .samples_per_frame = 16,
+        .node_count = _u32(node_count),
+        .light_kind = light_furnace,
+        .enable_shadows = 0,
+        .integrator_mode = integrator_path_trace,
+        .firefly_clamp = 0.0,
+        .clear_accum = 1,
+    };
+}
+
+test "rt_kernels: a hit on glass costs a path none of its bounces, and no other path goes on longer for it" {
+    const gpa: Allocator = testing_allocator;
+    var ball: ArrayList(bvh.Triangle) = .empty;
+    defer ball.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &ball, vec(0.0, 0.0, 0.0), 0.75, 24, 14, 0);
+    var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, ball.items, .{});
+    defer tree.deinit(gpa);
+    tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    // The ball keeps none of the light: a path brings back 1 once it is out again, and nothing if it ends before.
+    const Case = struct { kind: u32, max_bounces: u32, glass_passes: u32, low: f32, high: f32 };
+    const cases = [_]Case{
+        // One bounce is enough behind glass: in, out, and on to the light are passes of their own.
+        .{ .kind = material_dielectric, .max_bounces = 1, .glass_passes = 12, .low = 0.95, .high = 1.05 },
+        // Without them only what the glass throws back brings anything.
+        .{ .kind = material_dielectric, .max_bounces = 2, .glass_passes = 0, .low = 0.0, .high = 0.35 },
+        // The passes are not for a matte ball: its one bounce ends the path.
+        .{ .kind = material_diffuse, .max_bounces = 1, .glass_passes = 12, .low = 0.0, .high = 0.0 },
+        .{ .kind = material_diffuse, .max_bounces = 2, .glass_passes = 0, .low = 0.95, .high = 1.05 },
+    };
+    for (cases, 0..) |case, case_index| {
+        const paint: Material = .{ .albedo = vec(1.0, 1.0, 1.0), .kind = case.kind, .ior = 1.5 };
+        const packed_paint: [material_vec4s]Vec = paint.pack();
+        @memcpy(g.B.materials[0..material_vec4s], &packed_paint);
+        var view: Params = furnaceView(vec(0.0, 0.0, 2.2), vec(0.0, 0.0, 0.0), tree.nodes.len);
+        view.max_bounces = case.max_bounces;
+        view.glass_passes = case.glass_passes;
+        runWavefrontTileCpu(.qbvh8, view, false);
+
+        // The four pixels in the middle, which the ball fills.
+        const w: u32 = view.width;
+        var light: f32 = 0.0;
+        for ([_]u32{ 5 * w + 5, 5 * w + 6, 6 * w + 5, 6 * w + 6 }) |index| {
+            light += 0.25 * g.B.accum[index][1] / g.B.accum[index][3];
+        }
+        errdefer std.log.err("case {d}: a light of {d}", .{ case_index, light });
+        try expect(light >= case.low and light <= case.high);
+    }
+
+    // From within the ball, matte now, no path finds a way out. Each has its three bounces and no more, though there
+    // are passes left.
+    var inside: Params = furnaceView(vec(0.0, 0.0, 0.0), vec(0.0, 0.0, -1.0), tree.nodes.len);
+    inside.samples_per_frame = 1;
+    inside.max_bounces = 3;
+    inside.glass_passes = 5;
+    runWavefrontTileCpu(.qbvh8, inside, false);
+    for (0..inside.width * inside.height) |path| {
+        const flags: u32 = g.B.display[inside.wf_u32_base + path * rk.wf_u32_stride + rk.wf_u32_flags];
+        const bounces: u32 = (flags >> rk.wf_bounce_shift) & rk.wf_bounce_mask;
+        try expect((flags & rk.wf_flag_alive) == 0);
+        try expect(bounces == 3);
+    }
 }
 
 test "rt_kernels: wavefront path tracer BVH2 == QBVH8 parity on Cornell Showcase (GI, metal, glass)" {

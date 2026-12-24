@@ -578,10 +578,10 @@ pub fn dispatchWavefrontSample(
     pipe.beginBatch(params);
     pipe.run("wfInitRays", tile_pixels);
     if (is_path_mode) {
-        const bounces: u32 = @max(params.max_bounces, 1);
+        const passes: u32 = @max(params.max_bounces, 1) + params.glass_passes;
         const run_shadows: bool = params.enable_shadows != 0 and params.light_kind != rk.light_furnace;
-        var b: u32 = 0;
-        while (b < bounces) : (b += 1) {
+        var pass: u32 = 0;
+        while (pass < passes) : (pass += 1) {
             runWavefrontTrace(pipe, node_format, tile_pixels);
             pipe.run("wfShadeBounce", tile_pixels);
             if (run_shadows) {

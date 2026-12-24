@@ -539,7 +539,9 @@ pub const Params = extern struct {
     tex_atlas_base: u32 = declared_layout.tex_atlas_base,
     /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
     tex_atlas_width: u32 = tex_atlas_width,
-    _pad_atlas_0: u32 = 0,
+    /// How many passes follow the first `max_bounces` ones, for paths that met glass: a hit on glass does not count as
+    /// a bounce, so what lies behind it is lit as well as what lies before it. Every other path ends as it did.
+    glass_passes: u32 = 0,
     _pad_atlas_1: u32 = 0,
 
     /// Tells the kernels where the parts of the buffers begin.
@@ -5375,7 +5377,7 @@ pub fn packTlasUpdateQbvh8Gpu(
 
 <p>Every term has an intuitive physical meaning: <i>L</i><sub>e</sub> is light the surface emits itself (like a ceiling lamp), <i>f</i><sub>r</sub> is the material&rsquo;s <b>BSDF</b> (bidirectional scattering distribution function &mdash; how much incoming light from &omega;<sub>i</sub> scatters into &omega;<sub>o</sub>), <i>L</i><sub>i</sub> is the radiance arriving from direction &omega;<sub>i</sub> (which is itself the solution to the same equation at the next surface hit!), and max(<i>n</i> &middot; &omega;<sub>i</sub>, 0) is Lambert&rsquo;s cosine law (grazing light spreads across a wider patch of surface).</p>
 
-<p>Because GPUs forbid unbounded recursion, we evaluate this recursive integral with an <b>iterative bounce loop</b> carrying a running RGB <code>throughput</code> weight (starting at <code>(1, 1, 1)</code>) and an accumulated <code>radiance</code> sum (starting at <code>(0, 0, 0)</code>). Each camera ray bounces up to <code>max_bounces</code> times through the scene, attenuating <code>throughput</code> by each surface&rsquo;s BSDF weight and adding emitted or directly sampled light along the path. Averaging many independent random paths per pixel converges to the exact physical solution &mdash; producing soft area-light penumbras, red and green color bleeding, crisp mirror reflections, and refractive glass caustics from one unified loop.</p>
+<p>Because GPUs forbid unbounded recursion, we evaluate this recursive integral with an <b>iterative bounce loop</b> carrying a running RGB <code>throughput</code> weight (starting at <code>(1, 1, 1)</code>) and an accumulated <code>radiance</code> sum (starting at <code>(0, 0, 0)</code>). Each camera ray bounces up to <code>max_bounces</code> times through the scene (hits on glass come on top, section 10.3), attenuating <code>throughput</code> by each surface&rsquo;s BSDF weight and adding emitted or directly sampled light along the path. Averaging many independent random paths per pixel converges to the exact physical solution &mdash; producing soft area-light penumbras, red and green color bleeding, crisp mirror reflections, and refractive glass caustics from one unified loop.</p>
 
 <figure style="margin: 1.2em 0; text-align: center;">
 <svg viewBox="0 0 820 215" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" xmlns="http://www.w3.org/2000/svg">
@@ -6093,6 +6095,13 @@ pub fn wfShadeBounce(id: u32) void {
         prev_was_specular = false;
     }
 
+    // The path has had its bounces. Those on glass are free, as long as there are passes left.
+    const counts_as_bounce: u32 = if (active_kind == material_dielectric) 0 else 1;
+    const next_counted: u32 = ((flags &gt;&gt; wf_counted_shift) &amp; wf_bounce_mask) + counts_as_bounce;
+    if (next_counted &gt;= @max(P.max_bounces, 1)) {
+        alive = false;
+    }
+
     // Unbiased Russian Roulette termination after bounce 3.
     if (alive and bounce &gt;= 3 and P.light_kind != light_furnace) {
         const max_comp: f32 = @max(throughput[0], @max(throughput[1], throughput[2]));
@@ -6143,7 +6152,8 @@ pub fn wfShadeBounce(id: u32) void {
     const next_flags: u32 = (if (alive) wf_flag_alive else 0) |
         (if (prev_was_specular) wf_flag_prev_specular else 0) |
         (if (has_shadow) wf_flag_has_shadow else 0) |
-        (next_bounce &lt;&lt; wf_bounce_shift);
+        (next_bounce &lt;&lt; wf_bounce_shift) |
+        (next_counted &lt;&lt; wf_counted_shift);
     b_display[u_base + wf_u32_flags] = next_flags;
 }</code></pre>
 </details>
@@ -6226,10 +6236,10 @@ pub fn dispatchWavefrontSample(
     pipe.beginBatch(params);
     pipe.run("wfInitRays", tile_pixels);
     if (is_path_mode) {
-        const bounces: u32 = @max(params.max_bounces, 1);
+        const passes: u32 = @max(params.max_bounces, 1) + params.glass_passes;
         const run_shadows: bool = params.enable_shadows != 0 and params.light_kind != rk.light_furnace;
-        var b: u32 = 0;
-        while (b &lt; bounces) : (b += 1) {
+        var pass: u32 = 0;
+        while (pass &lt; passes) : (pass += 1) {
             runWavefrontTrace(pipe, node_format, tile_pixels);
             pipe.run("wfShadeBounce", tile_pixels);
             if (run_shadows) {
@@ -8400,7 +8410,7 @@ pub fn dispatchDenoiseAndTonemap(pipe: *Pipe, base_params: rk.Params) void {
 <ol>
   <li><b>Sequential lazy asynchronous pipeline compilation (<code>raytracer.initPipe</code> + <code>prepareWavefrontKernels</code>):</b> instead of compiling all 15 compute shaders synchronously inside <code>init()</code>, the host initializes the pipe lazily and prepares <b>one compact stage at a time</b> off the main thread via <code>GPUDevice.createComputePipelineAsync</code> &mdash; <code>tonemapDisplay</code> (13.5 KB), <code>wfInitRays</code> (21.5 KB), <code>wfTraceQbvh8</code> (89.7 KB), <code>wfShadeBounce</code> (93.9 KB), <code>wfShadowQbvh8</code> (73.2 KB), <code>wfAccumulate</code> (10.3 KB), <code>wfDenoisePrefilter</code> (30.4 KB), and <code>wfDenoiseAtrous</code> (28.1 KB). Unused kernels (<code>BVH2</code> stages, <code>wfShadeDebug</code>, GPU refit shaders, and <code>renderTestPattern</code>) are never compiled unless activated, keeping startup shader compilation to <b>360.7 KB across 8 compact stages</b> (peak single shader <b>93.9 KB</b> vs. 692 KB megakernel) while the page stays live at 60 fps.</li>
   <li><b>Wavefront single-pass command batching &amp; 1-in-flight pacing:</b> storing per-tile Wavefront float state and <code>denoise_ping</code>/<code>pong</code> in the tail of <code>b_accum</code> and pure-integer state + 3-word G-buffer in the tail of <code>b_display</code> keeps the entire renderer strictly inside <b>8 storage buffers</b> with zero <code>f32&harr;u32</code> bitcasts and zero outer loops wrapping BVH traversal. On the host, <code>dispatchWavefrontSample</code> wraps all Wavefront stages across all bounces inside a single <code>pipe.beginBatch(params)</code> / <code>pipe.endBatch()</code> compute pass, while reusing the 64-byte <code>.stats</code> async <code>RangeRequest</code> as a 1-in-flight completion fence.</li>
-  <li><b>One tile a frame, one whole picture at a time:</b> on a phone the realtime picture is two equal tiles of at most 44,000 pixels, each a submission of its own, with 3 bounces (2 while the camera moves). The camera, the toys and the settings are read before the first tile, and the window keeps showing the last whole picture until <code>dispatchDenoiseAndTonemap</code> has run over the new one: no seams, and no picture made of two moments. A phone slower than 22 pictures a second gets fewer pixels (<code>PixelSteps</code>, below).</li>
+  <li><b>One tile a frame, one whole picture at a time:</b> on a phone the realtime picture is two equal tiles of at most 44,000 pixels, each a submission of its own, with 3 bounces (2 while the camera moves), and 4 more passes for the paths that met glass (section 10.3). The camera, the toys and the settings are read before the first tile, and the window keeps showing the last whole picture until <code>dispatchDenoiseAndTonemap</code> has run over the new one: no seams, and no picture made of two moments. A phone slower than 22 pictures a second gets fewer pixels (<code>PixelSteps</code>, below).</li>
   <li><b>Branchless 6-<code>Vec</code> slabs, on-demand Woop setup, &amp; strided register-local telemetry:</b> <code>GpuSlabRay</code> keeps traversal initialization 100% branchless and omits <code>WoopPrecalc</code> from loop-carried state (freeing 6 scalar registers per thread and running <code>WoopPrecalc.init</code> strictly inside <code>intersectTriangleDynamic</code>&rsquo;s <code>.robust_woop</code> arm); <code>intersectSlabDynamic</code> evaluates a single-hop branchless <code>vec4&lt;f32&gt;</code> SIMD slab returning plain <code>f32</code>; and each pixel accumulates telemetry in local scalar registers (<code>PixelStats</code>) flushed once on exit via <code>flushPixelStats</code> with <b>zero <code>workgroupBarrier()</code> calls</b>, <b>zero workgroup shared memory</b>, unconditional <code>stack_overflows</code> tracking across 100% of pixels, and <code>P.stats_stride_mask</code> strided sampling (64&times; fewer global L2 atomics on mobile while keeping exact unbiased <code>avgNodeSteps</code>/<code>avgTriTests</code> ratios).</li>
 </ol>
 
@@ -9307,6 +9317,22 @@ When <code>LoadedScene.normalizeToStage</code> scales a model by factor <code>s<
 
 <p>In <code>wfShadeBounce</code>, entering vs. exiting is already known from the hit normal&rsquo;s orientation (<code>entering = dot(ray_dir, geom_n) &lt; 0</code>). Whenever <code>!entering</code> and <code>mat.has_volume</code> is active, multiplying <code>throughput</code> by <code>exp(&minus;mat.sigma_a * hit.t)</code> before evaluating the exit Fresnel/Snell scatter produces rich depth-dependent glass absorption in four lines of vector math &mdash; with zero extra storage or bounces.</p>
 
+<p><b>Glass costs no bounce.</b> To look through a glass ball takes two hits, in and out again, and through a bunny&rsquo;s ears four or more. Counted as bounces, those hits used up what a path is given, and it ended inside the glass, black. So a hit on glass is free: a path ends when its <em>other</em> hits reach <code>max_bounces</code>, and after the first <code>max_bounces</code> passes <code>glass_passes</code> more follow, for the paths that are still on their way.</p>
+
+<table>
+  <tr>
+    <th>The toys&rsquo; room (section 10.5)</th>
+    <th>Passes</th>
+    <th>Of the bunny&rsquo;s light arrive</th>
+    <th>Of the glass ball&rsquo;s</th>
+  </tr>
+  <tr><td>3 bounces, glass counted</td><td>3</td><td>40 %</td><td>66 %</td></tr>
+  <tr><td>3 bounces, glass free: a phone</td><td>3 + 4</td><td><b>82 %</b></td><td><b>91 %</b></td></tr>
+  <tr><td>6 bounces, glass free: a computer</td><td>6 + 6</td><td><b>97 %</b></td><td><b>99 %</b></td></tr>
+</table>
+
+<p>(Of what 24 passes bring; <code>256&times;256</code>, 16 samples a pixel, on the processor.) The added passes have little to do: with 3 bounces, 8 pixels in 100 still have a path on its way after the third pass, and 1 in 100 after the sixth. A scene without glass gets none of them, and draws the same picture as before.</p>
+
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn volumetricGlass(">
   <summary><code>Material.volumetricGlass</code> &mdash; physical Beer-Lambert absorption helper from glTF <code>KHR_materials_volume</code></summary>
   <pre><code class="zig">/// Build a Beer-Lambert volumetric dielectric (`KHR_materials_volume`) from linear
@@ -9732,6 +9758,7 @@ pub fn keepHistory(
 <tr><td><code>wf_flag_has_shadow</code></td><td>—</td></tr>
 <tr><td><code>wf_bounce_shift</code></td><td>—</td></tr>
 <tr><td><code>wf_bounce_mask</code></td><td>—</td></tr>
+<tr><td><code>wf_counted_shift</code></td><td>Where a path keeps how many of its hits counted as bounces: all but those on glass (<code>Params.glass_passes</code>).</td></tr>
 <tr><td><code>gbuf_u32_stride</code></td><td>Per-pixel persistent G-buffer stride (<code>3 u32</code> words/pixel in <code>Buffers.display[P.gbuf_base + px * 3]</code>): - <code>0</code>: packed octahedral world shading normal (<code>zm.encodeOctahedralNormal</code>, <code>0</code> on sky miss) - <code>1</code>: primary hit distance (<code>zm.floatToOrderedU32(t)</code>, <code>0xFFFF_FFFF</code> on sky miss) - <code>2</code>: packed linear albedo RGB8 (<code>bits 0..23</code>) + material class tag (<code>bits 24..31</code>: <code>0..3</code> or <code>255 = sky</code>)</td></tr>
 <tr><td><code>gbuf_sky_tag</code></td><td>—</td></tr>
 <tr><td><code>gpu_stack_capacity</code></td><td>Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64) cuts mobile private-memory/register pressure by 25% while covering multi-million triangle <code>BVH2</code> and two-level <code>QBVH8</code> trees with zero overflows.</td></tr>

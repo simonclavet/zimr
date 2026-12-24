@@ -69,6 +69,10 @@ const mobile_still_pixels: u32 = 380_000;
 /// The most bounces the panel's slider and the keys `[` and `]` go to.
 const most_bounces: u32 = 12;
 const mobile_default_bounces: u32 = 3;
+/// The passes for glass (`glassPasses`), on a computer and on a phone. A ball takes two, in and out again; a bunny's
+/// ears, and what glass throws back inside, take more.
+const most_glass_passes: u32 = 6;
+const mobile_glass_passes: u32 = 4;
 /// For so many pictures after the camera last moved, a phone's rays bounce once less.
 const mobile_drag_pictures: u8 = 3;
 
@@ -105,6 +109,15 @@ pub const SceneId = enum(u32) {
     /// Whether the scene is made of meshes placed by instances (`two_level_scene.zig`).
     fn isTwoLevel(scene: SceneId) bool {
         return scene == .instanced_garden or scene == .toy_box;
+    }
+
+    /// Whether things of glass may stand in it. What a dropped mesh is made of is chosen in the panel.
+    fn mayHaveGlass(scene: SceneId) bool {
+        return switch (scene) {
+            .cornell_box, .instanced_garden, .toy_box => true,
+            .barn_lamp, .stanford_bunny, .amber_dragon, .custom_mesh => true,
+            .damaged_helmet, .crack_stress_grid, .diagonal_slats, .sky_diagnostic => false,
+        };
     }
 };
 
@@ -1225,6 +1238,22 @@ fn buildScene(s: *State, scene: SceneId) !void {
     s.qbvh8_refit_schedule = qbvh8_sched;
 }
 
+/// How many times a path bounces, until the panel says otherwise. Things of glass ask for no more: a hit on them does
+/// not count (`glassPasses`).
+fn usualBounces(s: *const State) u32 {
+    const is_phone_picture: bool = s.mobile_rt_mode and s.envelope == .realtime;
+    return if (is_phone_picture) mobile_default_bounces else s.envelope.defaultBounces();
+}
+
+/// How many passes follow a path's bounces for the glass on its way (`rk.Params.glass_passes`).
+fn glassPasses(s: *const State) u32 {
+    if (!s.scene.mayHaveGlass()) {
+        return 0;
+    }
+    const is_phone_picture: bool = s.mobile_rt_mode and s.envelope == .realtime;
+    return if (is_phone_picture) mobile_glass_passes else most_glass_passes;
+}
+
 /// Shows `scene`: builds it (`buildScene`) and uploads the active one of its two trees.
 fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
     freeSceneTrees(s);
@@ -1242,14 +1271,7 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
         s.heatmap_scale = defaultHeatmapScaleForScene(scene);
         s.anim_phase = 0.0;
         if (s.envelope == .realtime) {
-            const is_glass_scene: bool = switch (scene) {
-                .barn_lamp, .stanford_bunny, .amber_dragon, .toy_box => true,
-                else => false,
-            };
-            s.max_bounces = if (s.mobile_rt_mode)
-                (if (is_glass_scene) 5 else mobile_default_bounces)
-            else
-                (if (is_glass_scene) 10 else s.envelope.defaultBounces());
+            s.max_bounces = usualBounces(s);
         }
     }
     s.uploaded_node_count = 0;
@@ -1575,6 +1597,7 @@ fn currentParams(s: *const State, pass: Pass) rk.Params {
         .compute(s.budget),
     );
     params.history_limit = s.history_limit;
+    params.glass_passes = glassPasses(s);
     params.stats_stride_mask = if (!s.use_gpu)
         0
     else if (s.mobile_rt_mode)
@@ -1843,10 +1866,7 @@ fn switchEnvelope(s: *State, env: RenderEnvelope) void {
         return;
     }
     s.envelope = env;
-    s.max_bounces = if (s.mobile_rt_mode and env == .realtime)
-        mobile_default_bounces
-    else
-        env.defaultBounces();
+    s.max_bounces = usualBounces(s);
     if (env != .realtime) {
         s.animate_refit = false;
     }
@@ -2958,7 +2978,7 @@ fn update(f: *z.Frame, s: *State) void {
     const is_new_phone: bool = z.host.is_browser and is_compact_ui and !s.mobile_rt_mode;
     if (is_new_phone) {
         s.mobile_rt_mode = true;
-        s.max_bounces = mobile_default_bounces;
+        s.max_bounces = usualBounces(s);
         askForPixels(s);
     }
     const is_turned: bool = s.mobile_rt_mode and s.mobile_last_upright != is_upright;

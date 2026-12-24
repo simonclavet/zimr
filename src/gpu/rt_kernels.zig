@@ -119,6 +119,8 @@ pub const wf_flag_prev_specular: u32 = 1 << 1;
 pub const wf_flag_has_shadow: u32 = 1 << 2;
 pub const wf_bounce_shift: u5 = 8;
 pub const wf_bounce_mask: u32 = 0xFF;
+/// Where a path keeps how many of its hits counted as bounces: all but those on glass (`Params.glass_passes`).
+pub const wf_counted_shift: u5 = 16;
 
 /// Per-pixel persistent G-buffer stride (`3 u32` words/pixel in `Buffers.display[P.gbuf_base + px * 3]`):
 ///   - `0`: packed octahedral world shading normal (`zm.encodeOctahedralNormal`, `0` on sky miss)
@@ -520,7 +522,9 @@ pub const Params = extern struct {
     tex_atlas_base: u32 = declared_layout.tex_atlas_base,
     /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
     tex_atlas_width: u32 = tex_atlas_width,
-    _pad_atlas_0: u32 = 0,
+    /// How many passes follow the first `max_bounces` ones, for paths that met glass: a hit on glass does not count as
+    /// a bounce, so what lies behind it is lit as well as what lies before it. Every other path ends as it did.
+    glass_passes: u32 = 0,
     _pad_atlas_1: u32 = 0,
 
     /// Tells the kernels where the parts of the buffers begin.
@@ -2666,6 +2670,13 @@ pub fn wfShadeBounce(id: u32) void {
         prev_was_specular = false;
     }
 
+    // The path has had its bounces. Those on glass are free, as long as there are passes left.
+    const counts_as_bounce: u32 = if (active_kind == material_dielectric) 0 else 1;
+    const next_counted: u32 = ((flags >> wf_counted_shift) & wf_bounce_mask) + counts_as_bounce;
+    if (next_counted >= @max(P.max_bounces, 1)) {
+        alive = false;
+    }
+
     // Unbiased Russian Roulette termination after bounce 3.
     if (alive and bounce >= 3 and P.light_kind != light_furnace) {
         const max_comp: f32 = @max(throughput[0], @max(throughput[1], throughput[2]));
@@ -2716,7 +2727,8 @@ pub fn wfShadeBounce(id: u32) void {
     const next_flags: u32 = (if (alive) wf_flag_alive else 0) |
         (if (prev_was_specular) wf_flag_prev_specular else 0) |
         (if (has_shadow) wf_flag_has_shadow else 0) |
-        (next_bounce << wf_bounce_shift);
+        (next_bounce << wf_bounce_shift) |
+        (next_counted << wf_counted_shift);
     b_display[u_base + wf_u32_flags] = next_flags;
 }
 
