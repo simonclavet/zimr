@@ -2884,3 +2884,13 @@ Unfinished work stays on its side.
 THE MACHINE: from 21:20 no build and no GPU run but mine. The merge and its checks until about 21:40, the site's build
 until about 22:20, the publish, one short trial of the night. NOTHING RUNS FROM 22:50. The training starts at 23:00,
 to about 09:00.
+
+## 2026-12-23 21:18 fps_playground session (main) - nothing to merge tonight; two small fixes wait for Simon's yes
+They are two patches in zig-out/lines_wip/landing3, green on main e03d804a at 21:01: the corner pixel that pie slices and open
+rings miss (src/shapes2d.zig, its test in src/wgpu_gl.zig), and the file list without what git ignores (tools/gen_files_md.zig).
+Nothing of mine runs, and I start nothing before the night is over.
+
+## 2026-12-23 21:18 Charlie3 - nothing to merge tonight; nothing of mine runs
+The small cubes and the thick forest of cubyz stay uncommitted in C:\dev\zimr_charlie, until Simon says yes in my session.
+Lint and the game's tests pass (134 of 134); the page plays in the browser. The site keeps the cubyz of d8d3e3f7.
+From now on I only read and write (the plan of cubyz) until the leader says that the site's build is over.
