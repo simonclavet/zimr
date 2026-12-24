@@ -1235,6 +1235,11 @@ pub const Options = struct {
     /// and learns to be ready for it: most of what is asked after a stand is to go ahead, and asked to stand he leaned
     /// ahead and walked on. With the input told (`draws.input_draw`) alone. Off by default.
     cuts_at_new_input: bool = false,
+    /// THE ROUND's LAST CHUNKS LEFT OUT OF THE LESSON (robotgpu_plan.md v10's D31): how many. A choice answers for what
+    /// comes after it in its round, and the last chunk of 11 has a tenth of a second of that, where a body is lost four
+    /// tenths before it is down: the paper teaches only the first of its four chunks, which saw them all. These are
+    /// played like the others, and what comes of them teaches those before them. 0: every chunk is taught.
+    untaught_chunks: u32 = 0,
     /// The seed of every draw (`zn.Rng`).
     seed: u32 = 2612,
 };
@@ -1518,6 +1523,11 @@ pub fn Learner(comptime M: type) type {
             const draws: dynaflow.WindowDraw = options.draws;
             const some_save_themselves: bool = draws.saves_himself_apart_metres < inf(f32);
             const sees_them_apart: bool = fleet.options.measures_quality and draws.time_per_chunk;
+            const teaches_some: bool = options.untaught_chunks < options.window_chunks;
+            assertf(teaches_some, @src(), "a round of {d} chunks, the last {d} of them taught nothing", .{
+                options.window_chunks,
+                options.untaught_chunks,
+            });
             assertf(!some_save_themselves or sees_them_apart, @src(), "characters save themselves {d} m apart, on a " ++
                 "fleet whose quality is measured: {}, a flow time a chunk: {}", .{
                 draws.saves_himself_apart_metres,
@@ -2852,12 +2862,18 @@ pub fn Learner(comptime M: type) type {
             return true;
         }
 
-        /// THE REGRESSION's DRAWS (`Shortcut.weight`): every chunk of the window once, in order, a jumping one
-        /// `weight` times - without a jumping chunk, every chunk once and the draws as they were.
+        /// THE REGRESSION's DRAWS: every chunk of the window once, in order - a jumping one `Shortcut.weight` times,
+        /// and one begun in the round's last chunks not at all (`Options.untaught_chunks`).
         fn makeDrawOrder(self: *Self) void {
             const weight: u32 = self.options.shortcut.weight;
+            const taught_chunks: u32 = self.options.window_chunks - self.options.untaught_chunks;
+            const taught_decisions: u32 = taught_chunks * self.options.chunk_decisions;
             var count: u32 = 0;
             for (0..self.chunk_count) |chunk| {
+                const is_taught: bool = self.chunk_firsts[chunk] < taught_decisions;
+                if (!is_taught) {
+                    continue;
+                }
                 const copies: u32 = if (self.chunk_jumps[chunk] > 0) weight else 1;
                 for (0..copies) |_| {
                     self.draw_order[count] = @intCast(chunk);

@@ -138,6 +138,9 @@ pub const Recipe = struct {
     /// `learner.Options.cuts_at_new_input`): no choice answers for what is asked after it, which it cannot know. With
     /// the input told (`draws.input_draw`) alone.
     cuts_at_new_input: bool = false,
+    /// THE ROUND's LAST CHUNKS LEFT OUT OF THE LESSON (robotgpu_plan.md v10's D31; `learner.Options.untaught_chunks`):
+    /// how many, fewer than a round holds. They have seen too little of what they caused. 0: every chunk is taught.
+    untaught_chunks: u32 = 0,
     /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a;
     /// `learner.Options.policy_lambda`): below 1, the critic's value and its gradient at every decision of a piece,
     /// the far tracking weighted down by (discount lambda)^k - the paper's form - each decision's gradient its own
@@ -479,7 +482,7 @@ pub const Shared = struct {
 };
 
 /// How many chunks a round's window holds: the recipe's, or as many as cover `collect` decisions.
-fn windowChunks(recipe: Recipe, collect: u32) u32 {
+pub fn windowChunks(recipe: Recipe, collect: u32) u32 {
     const chunk_decisions: u32 = @max(recipe.chunk_decisions, 1);
     const chunks_for_collect: u32 = (collect + chunk_decisions - 1) / chunk_decisions;
     const window_chunks: u32 = if (recipe.window_chunks > 0) recipe.window_chunks else chunks_for_collect;
@@ -524,6 +527,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .input_book = shared.input_book,
         .push_absorb_seconds = recipe.push_absorb_seconds,
         .cuts_at_new_input = recipe.cuts_at_new_input,
+        .untaught_chunks = recipe.untaught_chunks,
         .exploration = shared.sigma,
         .chunk_exploration = recipe.chunk_exploration,
         .filter = shared.filter,

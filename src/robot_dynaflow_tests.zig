@@ -4811,6 +4811,37 @@ test "robot_dynaflow_learner: the policy's rate falls over the training's hours,
     }
 }
 
+test "robot_dynaflow_learner: the round's last chunks are played, and left out of its lesson (v10's D31)" {
+    // The same round of three chunks of two characters: every chunk taught, the last left out, the last two. Six
+    // chunks are played each time and aimed at the same targets, to the bit: what the last ones caused is still
+    // answered for by those before. The lesson draws from the six, from the four begun before the seventh decision,
+    // from the two begun with the round.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var targets: [3][]f32 = undefined;
+    for ([_]u32{ 6, 4, 2 }, [_]u32{ 9, 6, 3 }, 0..) |taught_count, taught_before, untaught_chunks| {
+        var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+        defer learning.deinit();
+        var options: learner.Options = DanceLearning.options;
+        options.window_chunks = 3;
+        options.untaught_chunks = _u32(untaught_chunks);
+        var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+        const own: *learner.Learner(zn_mlp) =
+            try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, options);
+        defer own.deinit();
+        const measures: learner.RoundMeasures = try own.learnRound();
+        try expectEqual(@as(u32, 6), measures.chunks);
+        try expectEqual(taught_count, own.draw_count);
+        for (own.draw_order[0..own.draw_count]) |chunk| {
+            try expect(own.chunk_firsts[chunk] < taught_before);
+        }
+        targets[untaught_chunks] = try arena.dupe(f32, own.window.targets);
+    }
+    try expect(eql(u8, sliceAsBytes(targets[0]), sliceAsBytes(targets[1])));
+    try expect(eql(u8, sliceAsBytes(targets[0]), sliceAsBytes(targets[2])));
+}
+
 test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's row, his order, on two threads (4.11)" {
     // THE DRAW: of 4,000 characters at a share of 0.4, half of it in one step, 60% do not rehearse, a fifth play in
     // one step and a fifth in five. THE ORDER A PLAYER GIVES: a path with travel alone.

@@ -3658,6 +3658,20 @@ pub const GenoRun = struct {
                 if (dynaflow_recipe.problem()) |why| {
                     return why;
                 }
+                const round_chunks: u32 = dynaflow_trainer.windowChunks(dynaflow_recipe, settings.collect);
+                if (dynaflow_recipe.untaught_chunks >= round_chunks) {
+                    return "learner.supertrack.dynaflow.untaught_chunks: fewer than a round holds (window_chunks, " ++
+                        "or as many as make its collect decisions)";
+                }
+                // The schedules of the learner it takes the place of: DynaFlow+'s reads none of them.
+                const as_written: SuperTrackLearner = .{};
+                const has_their_schedule: bool = settings.rate_decay_updates != as_written.rate_decay_updates or
+                    settings.rate_floor_share != as_written.rate_floor_share or
+                    !std.meta.eql(settings.policy_rate_boost, as_written.policy_rate_boost);
+                if (has_their_schedule) {
+                    return "learner.supertrack: rate_decay_updates, rate_floor_share and policy_rate_boost do " ++
+                        "nothing under DynaFlow+, whose rate falls by dynaflow.policy_rate_fall";
+                }
                 // The lambda-return reads the critic's values at every decision (D30a).
                 if (dynaflow_recipe.policy_lambda < 1 and !teaching.critic) {
                     return "learner.supertrack.dynaflow.policy_lambda: below 1 with the critic " ++
@@ -5183,6 +5197,20 @@ test "GenoRunTask.stream: the seventeenth night's two recipes, as written and dr
     half_imagined.task.stream.imagined_share = 0.5;
     half_imagined.task.stream.imaginer = "../imaginer.znet";
     try expectEqual(no_problem, half_imagined.problem());
+    // A round of 11 chunks: ten may be left out of its lesson, and not all. And the schedules of the learner that
+    // DynaFlow+ takes the place of, which it does not read.
+    var untaught: GenoRun = night;
+    untaught.learner.supertrack.dynaflow.untaught_chunks = 10;
+    try expectEqual(no_problem, untaught.problem());
+    untaught.learner.supertrack.dynaflow.untaught_chunks = 11;
+    try expect(startsWith(u8, untaught.problem().?, "learner.supertrack.dynaflow.untaught_chunks: fewer than"));
+    var scheduled: [3]GenoRun = @splat(night);
+    scheduled[0].learner.supertrack.rate_decay_updates = 100_000;
+    scheduled[1].learner.supertrack.rate_floor_share = 0.02;
+    scheduled[2].learner.supertrack.policy_rate_boost.multiplier = 4;
+    for (scheduled) |run| {
+        try expect(startsWith(u8, run.problem().?, "learner.supertrack: rate_decay_updates, rate_floor_share and"));
+    }
     var on_clips: GenoRun = try embeddedNightRun("seventh_night_01_everything", arena);
     try expectEqual(no_problem, on_clips.problem());
     on_clips.learner.supertrack.dynaflow.going_on = .{ .share = 0.7 };

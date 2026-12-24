@@ -17172,6 +17172,11 @@ fn runDynaFlow(
         settings.dynaflow.judge_start_time,
         settings.dynaflow.judge_steps,
     });
+    if (options.untaught_chunks > 0) {
+        say(io, "geno_trainer: the last {d} chunks of a round are played and left out of its lesson", .{
+            options.untaught_chunks,
+        });
+    }
     var judgements: ArrayList(u8) = .empty;
     defer judgements.deinit(gpa);
     try judgements.appendSlice(gpa, lab.JudgeLog.header);
