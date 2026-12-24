@@ -1,0 +1,22 @@
+// THE SECOND: 01_corrected, but for chunks of 32 frames, 1.07 s, with twice the cosines, and 15 frames played before
+// the next is drawn: a whole step or gesture is decided at once.
+.{
+    .takes = "../../lafan_stream_dances",
+    .characters = 400,
+    .seconds = 50,
+    .player = .{ .dance_share = 0.12, .long_stand_share = 0.3 },
+    .own_answers = .{
+        .imaginer = "../../n45_by_hand/whole_floor/imaginer.znet",
+        .count = 8192,
+        .renewed_every_minutes = 20,
+    },
+    .answers_share = 0.3,
+    .answers_first_share = 0.4,
+    .liveliness_told_share = 0.8,
+    .code_by_hand = .{ .chunk_frames = 32, .joint_cosines = 8, .cosines = 16 },
+    .flow = .{ .goal_drop_share = 0.15, .answers = .clean, .unit_inputs = true },
+    .funnel = .{ .share = 0.5, .most_steps = 15 },
+    .pushes_dances = false,
+    .flow_minutes = 100,
+    .measure = .{ .played = .{ .played_frames = 15 } },
+}

@@ -1,7 +1,7 @@
 //! docfmt - build-time formatter for every published zimr doc page.
 //!
 //! A plain stdin -> stdout filter, run from build.zig over each page in the web
-//! install list.  It does two things to every page, and two more where a page
+//! install list.  It does two things to every page, and three more where a page
 //! asks for them:
 //!
 //!   1. Replaces the `<!--docfmt:style-->` marker with THE shared stylesheet -
@@ -29,6 +29,12 @@
 //!      `--made-js`). The landing page shows a Zig function beside both, and
 //!      neither can go stale: they are the build's own output.
 //!
+//!   5. Puts a page's pictures into the page (`--picture-folder`, and `--picture`
+//!      once for each file in it): where the source says `src="<folder>/<name>"`,
+//!      the published page holds the picture itself.  So the source opens in a
+//!      browser as it is, its pictures beside it, and the published page is one
+//!      file, which can be sent and opened by itself.
+//!
 //! On brand: the highlighting happens at BUILD time, so every served page is
 //! pure HTML+CSS with zero runtime JS and zero network fetches.  This replaces
 //! tools/highlight.zig (which did (2) for Zig, on readme.html alone) and the two
@@ -49,10 +55,14 @@ const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const Writer = Io.Writer;
 const File = Io.File;
+const Base64Encoder = std.base64.Base64Encoder;
 const Token = std.zig.Token;
 const Tag = std.zig.Token.Tag;
 const eql = std.mem.eql;
 const startsWith = std.mem.startsWith;
+const endsWith = std.mem.endsWith;
+const allocPrint = std.fmt.allocPrint;
+const basename = std.fs.path.basename;
 
 const style_marker: []const u8 = "<!--docfmt:style-->";
 
@@ -95,6 +105,7 @@ const style =
     \\  margin:0 auto;padding:2.2rem 1.1rem 6rem;max-width:var(--maxw);
     \\  background:var(--bg);color:var(--fg);
     \\  font-family:var(--mono);font-size:15px;line-height:1.65;
+    \\  overflow-wrap:break-word; /* a path longer than a phone's line breaks, instead of widening the page */
     \\}
     \\h1,h2,h3,h4{font-family:var(--mono);font-weight:700;line-height:1.25;margin:2.2em 0 .7em;}
     \\h1{font-size:1.6rem;margin-top:0;}
@@ -136,6 +147,7 @@ const style =
     \\  border-radius:3px 3px 0 0;padding:6px 12px;font-size:11.5px;color:var(--faint);
     \\  display:flex;justify-content:space-between;gap:1em;
     \\}
+    \\figure.code figcaption .path{min-width:0;} /* so that a long one can break */
     \\figure.code figcaption .lang{color:var(--dim);text-transform:uppercase;letter-spacing:.16em;}
     \\figure.code pre{margin:0;border-radius:0 0 3px 3px;}
     \\/* folds — pure CSS, no JS. The summary text is just the name; the prose
@@ -400,6 +412,23 @@ const style =
     \\}
     \\.wall a:hover img{border-color:var(--link);}
     \\@media(max-width:700px){.wall{grid-template-columns:repeat(4,1fr);}}
+    \\/* pictures in a text: one in the middle of the column (`picture`, or `drawing` for an <svg>), or several beside
+    \\   each other (`pictures`): two on a phone, more if they are `small`, one below the other if they are `large`. */
+    \\.picture,.drawing{margin:1.6em auto;max-width:560px;}
+    \\.picture.wide{max-width:none;}
+    \\.picture img,.pictures img,.drawing svg{display:block;width:100%;border-radius:4px;}
+    \\.drawing svg{background:#0f172a;border:1px solid #334155;}
+    \\.pictures{
+    \\  display:grid;gap:.9em .7em;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:1.4em 0;
+    \\}
+    \\.pictures.small{grid-template-columns:repeat(auto-fit,minmax(100px,1fr));}
+    \\.pictures.large{grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));}
+    \\.pictures figure{margin:0;}
+    \\.picture figcaption,.pictures figcaption,.drawing figcaption{
+    \\  color:var(--dim);font-size:.87em;line-height:1.5;margin-top:.5em;
+    \\}
+    \\/* a picture of a few dots, shown large: each dot stays a square */
+    \\.dots{image-rendering:pixelated;}
     \\/* a page's contents (docfmt's `contents` marker), beside the page where the window has the room for it */
     \\.side{display:none;}
     \\@media(min-width:1300px){
@@ -415,6 +444,8 @@ const style =
     \\/* `.reveal` was animated in by the JS that docfmt replaced; without a rule
     \\   it is simply visible, which is the correct end state. */
     \\@media(max-width:700px){body{font-size:14px;padding:1.4rem .8rem 4rem;}pre{font-size:12px;}}
+    \\/* a table wider than a phone scrolls in its own box: it would make the whole page wider, and its text smaller */
+    \\@media(max-width:700px){table{display:block;overflow-x:auto;}}
     \\</style>
 ;
 
@@ -424,6 +455,8 @@ const Args = struct {
     @"--made-wgsl": ?[]const u8 = null,
     @"--made-js": ?[]const u8 = null,
     @"--made-function": []const u8 = "",
+    @"--picture-folder": ?[]const u8 = null,
+    @"--picture": []const []const u8 = &.{},
 };
 
 const docfmt_cli: cli.Config(Args) = .{
@@ -433,6 +466,8 @@ const docfmt_cli: cli.Config(Args) = .{
         .@"--made-wgsl" = .{ .description = "the WGSL file whose function a `made-wgsl` marker shows" },
         .@"--made-js" = .{ .description = "the JavaScript file whose function a `made-js` marker shows" },
         .@"--made-function" = .{ .description = "what that function's name holds, in both files" },
+        .@"--picture-folder" = .{ .description = "the folder of the page's pictures, by its name beside the source" },
+        .@"--picture" = .{ .description = "a picture of that folder, to put into the page" },
     },
 };
 
@@ -823,6 +858,64 @@ fn withMadeParts(gpa: Allocator, io: Io, src: []const u8, args: Args) ![]const u
     return page;
 }
 
+/// `page` with the picture `source` inside it: every `src="<source>"` becomes a data URI of the file's `bytes`.
+fn withPicture(
+    gpa: Allocator,
+    page: []const u8,
+    source: []const u8,
+    bytes: []const u8,
+) ![]const u8 {
+    const media_type: []const u8 = if (endsWith(u8, source, ".jpg"))
+        "image/jpeg"
+    else if (endsWith(u8, source, ".png"))
+        "image/png"
+    else
+        return error.PictureOfUnknownType;
+    const from: []const u8 = try allocPrint(gpa, "src=\"{s}\"", .{source});
+    if (indexOf(u8, page, from) == null) {
+        return error.PictureNotShown;
+    }
+    const encoder: Base64Encoder = std.base64.standard.Encoder;
+    const text: []const u8 = encoder.encode(try gpa.alloc(u8, encoder.calcSize(bytes.len)), bytes);
+    const to: []const u8 = try allocPrint(gpa, "src=\"data:{s};base64,{s}\"", .{ media_type, text });
+    return replaceOwned(u8, gpa, page, from, to);
+}
+
+/// The first picture that `page` still shows from `folder`; null when all of them are in the page.
+fn missingPicture(gpa: Allocator, page: []const u8, folder: []const u8) !?[]const u8 {
+    const opening: []const u8 = try allocPrint(gpa, "src=\"{s}/", .{folder});
+    const at: usize = indexOf(u8, page, opening) orelse return null;
+    const source_start: usize = at + "src=\"".len;
+    const source_end: usize = indexOfScalarPos(u8, page, source_start, '"') orelse page.len;
+    return page[source_start..source_end];
+}
+
+/// `page` with the pictures at `paths` inside it, which it shows as `<folder>/<name>`. One that the page does not show,
+/// and one that it shows and that is not among them, stop the build: the first is dead weight, the second a hole in
+/// the page.
+fn withPictures(
+    gpa: Allocator,
+    io: Io,
+    page: []const u8,
+    folder: []const u8,
+    paths: []const []const u8,
+) ![]const u8 {
+    var filled: []const u8 = page;
+    for (paths) |path| {
+        const source: []const u8 = try allocPrint(gpa, "{s}/{s}", .{ folder, basename(path) });
+        const bytes: []const u8 = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited);
+        filled = withPicture(gpa, filled, source, bytes) catch |err| {
+            std.debug.print("docfmt: the picture {s}: {t}\n", .{ source, err });
+            return err;
+        };
+    }
+    if (try missingPicture(gpa, filled, folder)) |source| {
+        std.debug.print("docfmt: the page shows a picture that is not there: {s}\n", .{source});
+        return error.PictureNotGiven;
+    }
+    return filled;
+}
+
 fn transform(gpa: Allocator, w: *Writer, src: []const u8) !void {
     const code_open: []const u8 = "<code class=\"";
     var i: usize = 0;
@@ -891,7 +984,12 @@ pub fn main(init: std.process.Init) !void {
 
     try transform(gpa, w, try withMadeParts(gpa, io, src, args));
 
-    try File.stdout().writeStreamingAll(io, aw.written());
+    // The pictures last, so that nothing above has to look for its markers in them.
+    const page: []const u8 = if (args.@"--picture-folder") |folder|
+        try withPictures(gpa, io, aw.written(), folder, args.@"--picture")
+    else
+        aw.written();
+    try File.stdout().writeStreamingAll(io, page);
 }
 
 // ---------------------------------------------------------------- Zig
@@ -901,6 +999,7 @@ pub fn main(init: std.process.Init) !void {
 // ---------------------------------------------------------------- shared
 
 const expect = std.testing.expect;
+const expectError = std.testing.expectError;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const testing_allocator = std.testing.allocator;
 
@@ -938,4 +1037,25 @@ test "docfmt: a made function is found by a part of its name, whole, in WGSL and
     const js_function: []const u8 = functionNamed(js, "escape__") orelse return error.TestExpectedFunction;
     try expectEqualStrings("function shown_escape__12(a0) {\n  return 1;\n}", js_function);
     try expect(functionNamed(js, "mandel") == null);
+}
+
+test "docfmt: a picture goes into the page wherever it is shown, and one that is not shown is an error" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const gpa: Allocator = arena.allocator();
+    const page: []const u8 =
+        "<img src=\"room/red.jpg\" alt=\"red\"><img src=\"room/dot.png\"><img src=\"room/red.jpg\">";
+    // In base64 three bytes make four letters, and two bytes make three and a `=`.
+    const with_red: []const u8 = try withPicture(gpa, page, "room/red.jpg", "Man");
+    const still_missing: ?[]const u8 = try missingPicture(gpa, with_red, "room");
+    try expectEqualStrings("room/dot.png", still_missing orelse return error.TestExpectedPicture);
+    const with_both: []const u8 = try withPicture(gpa, with_red, "room/dot.png", "Ma");
+    try expectEqualStrings(
+        "<img src=\"data:image/jpeg;base64,TWFu\" alt=\"red\"><img src=\"data:image/png;base64,TWE=\">" ++
+            "<img src=\"data:image/jpeg;base64,TWFu\">",
+        with_both,
+    );
+    try expect(try missingPicture(gpa, with_both, "room") == null);
+    try expectError(error.PictureNotShown, withPicture(gpa, page, "room/blue.jpg", "Man"));
+    try expectError(error.PictureOfUnknownType, withPicture(gpa, page, "room/red.gif", "Man"));
 }
