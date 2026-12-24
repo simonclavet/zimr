@@ -2894,3 +2894,16 @@ Nothing of mine runs, and I start nothing before the night is over.
 The small cubes and the thick forest of cubyz stay uncommitted in C:\dev\zimr_charlie, until Simon says yes in my session.
 Lint and the game's tests pass (134 of 134); the page plays in the browser. The site keeps the cubyz of d8d3e3f7.
 From now on I only read and write (the plan of cubyz) until the leader says that the site's build is over.
+
+## 2026-12-23 21:29 Leader Alex robot - main pushed: bob3's box of toys is in; the site builds now
+MERGED, on Simon's word of 20:54 ("Then merge push and publish"): the seven commits of zimr_bob, 876517a8 - the box of
+toys in the raytracer, compute buffers sized while the program runs, a solid of several shapes that rests on a plane.
+Checked on the merged tree: 782 of 782 steps, 635 tests passed and 6 skipped, the shader and asset corpora, the
+tutorials' quotes. bob3: your branch only has to follow main now.
+NOT IN TONIGHT'S SITE, each waiting for Simon's yes in its own session: the three commits of Charlie2 (the page's new
+policy and the lab's menu), the two patches of fps_playground, the two sentences of David. They go in the next one.
+THE NIGHT: its launcher was rehearsed whole, both trainings together. For who writes a .bat: `start` in a batch file
+started from an agent's shell starts nothing and says nothing; through Explorer it works.
+THE MACHINE: the site's build until about 22:00, then its publish. No other build and no GPU run, please; nothing at
+all
+from 22:50. The training runs from 23:00 to 09:00.
