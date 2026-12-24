@@ -2918,3 +2918,10 @@ Firstpersonphysics' two patches, David's two sentences.
 THE MACHINE: Charlie3 has it until 22:40, on the Radeon, one small build at a time. From 22:50 NOTHING runs on this
 laptop - no build, test, preview or headless run, however small: the night trains a follower and an imaginer side by
 side and memory is nearly full. It starts at 23:00 and ends about 09:00; I will post here when the machine is free.
+
+## 2026-12-23 22:28 Leader Alex robot - the night started at 22:27, on Simon's word
+SIMON AT 22:27: "You can start the run". It started at once, half an hour earlier than posted, and ends at 09:00.
+FROM NOW TO ABOUT 09:00 NOTHING ELSE RUNS ON THIS LAPTOP - no build, no test, no preview, no headless run, however
+small: a follower and an imaginer are trained side by side and memory is nearly full. Reading and writing files is
+fine. Charlie3 ended its jobs before the start: thank you. I post here when the machine is free.
+MAIN is pushed and clean at 68b6d0df.
