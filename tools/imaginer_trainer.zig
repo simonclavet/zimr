@@ -61,6 +61,7 @@ const FlowCounts = [flow_kit.CodeFlowShape.count]u32;
 const GenoMotions = robot_stream.GenoMotions;
 const Imaginer = imaginer.Imaginer;
 const Kept = imaginer.Kept;
+const Body = motion_code.Body;
 const Limbs = motion_code.Limbs;
 const Liveliness = imaginer.Liveliness;
 const MotionCode = motion_code.MotionCode;
@@ -141,10 +142,10 @@ const Settings = struct {
     }
 };
 
-/// A CODE WRITTEN BY HAND, and whose legs and arms it moves.
+/// A CODE WRITTEN BY HAND, and the body it is played on.
 const ByHand = struct {
     code: MotionCode,
-    limbs: Limbs,
+    body: Body,
 };
 
 const settings_file: []const u8 = "imaginer.zon";
@@ -751,7 +752,13 @@ fn teach(
     const by_hand: ?ByHand = if (settings.code_by_hand) |shape| by_hand: {
         const limbs: Limbs = try reader.limbsOf(table.skeleton);
         const code: MotionCode = try .init(arena, table.statistics, table.skeleton, limbs, shape);
-        break :by_hand .{ .code = code, .limbs = limbs };
+        const body: Body =
+            try .init(gpa, table.statistics, table.skeleton.parents, limbs, examples.normalised);
+        say(io, "his toes stand {d:.1} and {d:.1} cm over the floor, the left and the right", .{
+            100 * body.toes_stand_at[0],
+            100 * body.toes_stand_at[1],
+        });
+        break :by_hand .{ .code = code, .body = body };
     } else null;
     const chunk_code: flow_kit.ChunkCodeSettings =
         if (by_hand) |own| settings.chunk_code.ofCode(own.code) else settings.chunk_code;
@@ -864,8 +871,7 @@ fn teach(
             .chunk_frames = chunk_frames,
             .rows = written.code.rows,
             .sizes = written.code.sizes,
-            .parents = table.skeleton.parents,
-            .limbs = written.limbs,
+            .body = written.body,
         } } else .{ .learned = .{
             .shape = &autoencoder.weightShape(),
             .numbers = weights[autoencoder_start..autoencoder_end],
