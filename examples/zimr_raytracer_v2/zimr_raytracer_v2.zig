@@ -22,6 +22,7 @@ const vec = zm.vec;
 const splat = zm.splat;
 const sqrt = zm.sqrt;
 const _f32 = zm._f32;
+const _f64 = zm._f64;
 const _u32 = zm._u32;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
@@ -48,6 +49,8 @@ const tiles_per_ui_frame: u32 = 2;
 const mobile_rt_target_pixels: f32 = 65_536.0;
 const mobile_video_target_pixels: f32 = 180_000.0;
 const mobile_still_target_pixels: f32 = 380_000.0;
+/// The most bounces the panel's slider and the keys `[` and `]` go to.
+const most_bounces: u32 = 12;
 const mobile_default_bounces: u32 = 3;
 const mobile_drag_bounces: u32 = 2;
 /// Material slot offset reserved for procedural studio floor / wall geometry (`0 = floor`, `1 = wall`).
@@ -187,6 +190,34 @@ const TraceKey = struct {
     }
 };
 
+/// THE GPU'S TIME FOR EACH KERNEL, in milliseconds a frame, averaged over half a second of frames (key `T`). Each
+/// dispatch is timed on the device's own clock (`Pipe.enableTimings`), so the sum is the GPU's work alone: neither the
+/// wait between two frames nor the processor's share is in it. Native only: a web page can time what it draws, not its
+/// kernels.
+const KernelTimes = struct {
+    /// How many frames one report averages. Making it waits for the device, a short pause twice a second.
+    const frames_per_report: u32 = 30;
+    /// The marks the pipe may write between two reports. A frame of 1280 x 720 pixels is 9 tiles; at 12 bounces each
+    /// writes 39 marks, and the denoiser 10 more: about 10,800 in a report's 30 frames.
+    const mark_capacity: u32 = 16_384;
+
+    is_on: bool = false,
+    /// The frames sent to the GPU since the last report.
+    frame_count: u32 = 0,
+    has_report: bool = false,
+    /// The last report, each kernel at its place in `rk.kernels`: its milliseconds and its dispatches in one frame.
+    milliseconds: [rk.kernels.len]f64 = @splat(0),
+    dispatches: [rk.kernels.len]f64 = @splat(0),
+
+    fn totalMilliseconds(self: *const KernelTimes) f64 {
+        var total: f64 = 0;
+        for (self.milliseconds) |kernel_milliseconds| {
+            total += kernel_milliseconds;
+        }
+        return total;
+    }
+};
+
 /// Pending async GPU <-> CPU HDR parity check across a center-row probe strip in `b_accum`.
 const ParityProbe = struct {
     request: Pipe.RangeRequest(.accum),
@@ -254,6 +285,8 @@ const State = struct {
 
     render_w: u32 = if (rk.is_web_tier) 640 else 800,
     render_h: u32 = if (rk.is_web_tier) 360 else 450,
+    /// The realtime picture at the largest size the buffers hold (key `H`): 1280 x 720, on the web 960 x 540.
+    is_full_size: bool = false,
     use_gpu: bool = true,
     robust_mode: bvh.RobustMode = .robust_pluecker,
     debug_view: u32 = rk.debug_shaded,
@@ -292,6 +325,7 @@ const State = struct {
     gpu_wait_ms: f32 = 0.0,
     last_gpu_ms: f32 = 0.0,
     last_stats: [rk.stats_word_count]u32 = @splat(0),
+    kernel_times: KernelTimes = .{},
 
     parity_probe: ?ParityProbe = null,
     parity_checked: bool = false,
@@ -447,7 +481,8 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 
 fn resolutionForEnvelope(s: *const State, env: RenderEnvelope) [2]u32 {
     if (!s.mobile_rt_mode) {
-        return env.resolution();
+        const is_full_size: bool = env == .realtime and s.is_full_size;
+        return if (is_full_size) .{ rk.max_width, rk.max_height } else env.resolution();
     }
     const target_px: f32 = switch (env) {
         .realtime => mobile_rt_target_pixels,
@@ -1693,15 +1728,23 @@ fn syncCpuTreesToCurrentAnim(s: *State) void {
     }
 }
 
+/// Gives the picture the size the active envelope asks for (`resolutionForEnvelope`) and starts it over.
+fn applyResolution(s: *State) void {
+    const res: [2]u32 = resolutionForEnvelope(s, s.envelope);
+    const res_changed: bool = res[0] != s.render_w or res[1] != s.render_h;
+    s.render_w = res[0];
+    s.render_h = res[1];
+    if (res_changed) {
+        clearDisplayBuffer(s, s.render_w, s.render_h);
+    }
+    resetAccumulation(s);
+}
+
 fn switchEnvelope(s: *State, env: RenderEnvelope) void {
     if (s.envelope == env) {
         return;
     }
     s.envelope = env;
-    const res: [2]u32 = resolutionForEnvelope(s, env);
-    const res_changed: bool = res[0] != s.render_w or res[1] != s.render_h;
-    s.render_w = res[0];
-    s.render_h = res[1];
     s.max_bounces = if (s.mobile_rt_mode and env == .realtime)
         mobile_default_bounces
     else
@@ -1709,10 +1752,75 @@ fn switchEnvelope(s: *State, env: RenderEnvelope) void {
     if (env != .realtime) {
         s.animate_refit = false;
     }
-    if (res_changed) {
-        clearDisplayBuffer(s, s.render_w, s.render_h);
+    applyResolution(s);
+}
+
+/// Starts or stops the kernels' times (`KernelTimes`). What the pipe marked before the start is read and dropped, so
+/// that the first report holds its own frames only.
+fn toggleKernelTimes(s: *State) void {
+    if (comptime z.host.is_browser) {
+        return;
     }
-    resetAccumulation(s);
+    const is_timed: bool = s.pipe.enableTimings(.{
+        .mark_capacity = KernelTimes.mark_capacity,
+        .per_dispatch = true,
+    }) catch false;
+    if (!is_timed) {
+        setStatus(s, "No GPU clock", .{});
+        return;
+    }
+    s.kernel_times = .{ .is_on = !s.kernel_times.is_on };
+    var dropped_phase_microseconds: [1]f64 = @splat(0);
+    var dropped_phase_segments: [1]u32 = @splat(0);
+    _ = s.pipe.readTimings(&dropped_phase_microseconds, &dropped_phase_segments, &.{}, &.{});
+}
+
+/// Counts the frame just sent to the GPU and, once a report's frames are sent, waits for them and makes the report:
+/// kept for the window (`drawKernelTimes`) and written to the log, where a headless run's script finds it.
+fn stepKernelTimes(s: *State) void {
+    if (comptime z.host.is_browser) {
+        return;
+    }
+    const times: *KernelTimes = &s.kernel_times;
+    times.frame_count += 1;
+    if (times.frame_count < KernelTimes.frames_per_report) {
+        return;
+    }
+    // The example gives its dispatches no phases: they are all in the first.
+    var phase_microseconds: [1]f64 = @splat(0);
+    var phase_segments: [1]u32 = @splat(0);
+    var kernel_microseconds: [rk.kernels.len]f64 = @splat(0);
+    var kernel_dispatches: [rk.kernels.len]u64 = @splat(0);
+    const read: z.TimingsRead = s.pipe.readTimings(
+        &phase_microseconds,
+        &phase_segments,
+        &kernel_microseconds,
+        &kernel_dispatches,
+    );
+    const frames: f64 = _f64(times.frame_count);
+    for (0..rk.kernels.len) |kernel| {
+        times.milliseconds[kernel] = kernel_microseconds[kernel] / 1000.0 / frames;
+        times.dispatches[kernel] = _f64(kernel_dispatches[kernel]) / frames;
+    }
+    times.has_report = true;
+    times.frame_count = 0;
+
+    log.info("GPU times: {s} | {d}x{d} | {d} bounces | {s} | {d:.3} ms a frame", .{
+        sceneLabel(s.scene),
+        s.render_w,
+        s.render_h,
+        s.max_bounces,
+        @tagName(s.node_format),
+        times.totalMilliseconds(),
+    });
+    for (rk.kernels, times.milliseconds, times.dispatches) |name, milliseconds, dispatches| {
+        if (dispatches > 0) {
+            log.info("GPU times:   {d:7.3} ms  {d:5.1} x {s}", .{ milliseconds, dispatches, name });
+        }
+    }
+    if (read.untimed_dispatches > 0) {
+        log.warn("GPU times: {d} dispatches had no marks left and are missing", .{read.untimed_dispatches});
+    }
 }
 
 fn switchNodeFormat(s: *State, format: bvh.NodeFormat) void {
@@ -1760,6 +1868,10 @@ fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
     const key_q: KbK = .q;
     const key_v: KbK = .v;
     const key_r: KbK = .r;
+    const key_h: KbK = .h;
+    const key_t: KbK = .t;
+    const fewer_bounces: KbK = .left_bracket;
+    const more_bounces: KbK = .right_bracket;
 
     if (z.isKeyPressed(f.input, key_1)) {
         switchScene(f, s, .cornell_box);
@@ -1811,6 +1923,15 @@ fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
     } else if (z.isKeyPressed(f.input, key_r)) {
         const next_raw: u32 = (@backingInt(s.robust_mode) + 1) % 3;
         s.robust_mode = @fromBackingInt(@intCast(next_raw));
+    } else if (z.isKeyPressed(f.input, key_h)) {
+        s.is_full_size = !s.is_full_size;
+        applyResolution(s);
+    } else if (z.isKeyPressed(f.input, key_t)) {
+        toggleKernelTimes(s);
+    } else if (z.isKeyPressed(f.input, fewer_bounces)) {
+        s.max_bounces = @max(s.max_bounces - 1, 1);
+    } else if (z.isKeyPressed(f.input, more_bounces)) {
+        s.max_bounces = @min(s.max_bounces + 1, most_bounces);
     }
 }
 
@@ -2200,6 +2321,13 @@ fn drawPanelContents(
     if (radioBtn(u, "Norm", s.debug_view == rk.debug_normal)) {
         s.debug_view = rk.debug_normal;
     }
+    if (comptime !z.host.is_browser) {
+        u.sameLine(.{});
+        var is_on: bool = s.kernel_times.is_on;
+        if (u.checkbox("Times[T]", &is_on)) {
+            toggleKernelTimes(s);
+        }
+    }
     if (radioBtn(u, "Bary", s.debug_view == rk.debug_barycentric)) {
         s.debug_view = rk.debug_barycentric;
     }
@@ -2251,13 +2379,17 @@ fn drawPanelContents(
     _ = u.checkbox("Denoise[D]", &s.enable_denoise);
     u.sameLine(.{});
     _ = u.checkbox("DoF[B]", &s.enable_dof);
+    u.sameLine(.{});
+    if (u.checkbox("Full[H]", &s.is_full_size)) {
+        applyResolution(s);
+    }
 
     _ = u.slider("Exposure", &s.exposure, .{ .min = 0.25, .max = 3.0, .fmt = "{d:.2}" });
     if (s.debug_view == rk.debug_node_heatmap or s.debug_view == rk.debug_tri_heatmap) {
         _ = u.slider("Heatmap", &s.heatmap_scale, .{ .min = 4.0, .max = 128.0, .fmt = "{d:.0}" });
     } else {
         var bounces_i32: i32 = @intCast(s.max_bounces);
-        if (u.slider("Bounces", &bounces_i32, .{ .min = 1, .max = 12, .fmt = "{d}" })) {
+        if (u.slider("Bounces", &bounces_i32, .{ .min = 1, .max = most_bounces, .fmt = "{d}" })) {
             s.max_bounces = @intCast(bounces_i32);
         }
     }
@@ -2349,6 +2481,27 @@ fn drawPanelContents(
         });
     } else {
         u.text("CPU twin self-check: {s}", .{if (s.cpu_self_check_ok) "PASS" else "FAIL"});
+    }
+}
+
+/// The last report of the kernels' times (`KernelTimes`), in a window at the screen's right: the frame's milliseconds,
+/// then each kernel that ran, with how often it ran in the frame.
+fn drawKernelTimes(u: z.ui_real.Ui, times: *const KernelTimes, screen_width: f32) void {
+    const window_width: f32 = 330.0;
+    u.setNextWindowPos(.{ screen_width - window_width - 6.0, 3 }, .{ .once = true });
+    u.setNextWindowSize(.{ window_width, 300 }, .{ .once = true });
+    const window: z.ui_real.WindowHandle = u.window("GPU times", .{}) orelse return;
+    defer window.close();
+    if (!times.has_report) {
+        u.text("measuring...", .{});
+        return;
+    }
+    u.text("{d:.2} ms a frame", .{times.totalMilliseconds()});
+    u.separator();
+    for (rk.kernels, times.milliseconds, times.dispatches) |name, milliseconds, dispatches| {
+        if (dispatches > 0) {
+            u.text("{d:6.2} ms {d:4.0} x {s}", .{ milliseconds, dispatches, name });
+        }
     }
 }
 
@@ -2786,6 +2939,9 @@ fn update(f: *z.Frame, s: *State) void {
         }
         s.last_exposure = s.exposure;
         s.last_denoise = s.enable_denoise;
+        if (s.kernel_times.is_on and s.use_gpu) {
+            stepKernelTimes(s);
+        }
     }
 
     if (!s.use_gpu) {
@@ -2907,6 +3063,9 @@ fn update(f: *z.Frame, s: *State) void {
                 &drew_save,
             );
         }
+    }
+    if (s.kernel_times.is_on) {
+        drawKernelTimes(u, &s.kernel_times, vw);
     }
     if (!drew_picker) {
         z.userfile.hidePicker();
