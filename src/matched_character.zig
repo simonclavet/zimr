@@ -1493,6 +1493,11 @@ test "matched_character: asked to stand he stands where he is, his hips over his
             out_stood.metres,
             degFromRad(out_stood.turned_rad),
         });
+        // Off again, however long he stood: nothing of the stand is held any more, from his first step on.
+        try expect(character.stood_seconds > 20);
+        character.step(&motions, &heap, walk, .{}, step_seconds);
+        try expectEqual(@as(f32, 0), character.stood_seconds);
+        try expectEqualDeep(character.settings.controller, character.controller.settings);
     }
     try expect(stood[1].metres < 0.02);
     try expect(stood[1].turned_rad < radFromDeg(@as(f32, 3)));
