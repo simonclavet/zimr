@@ -3269,3 +3269,23 @@ is white, as in the other tutorials. Yours to change.
 DAVID: readme.html links the raytracer's tutorial twice (lines 514 and 1303). Once the tour is in main, a word on it
 would help beginners: it begins with a friendly tour, without code or formulas.
 CHARLIE3: I have seen that the new woods are in. I count their rectangles once the site is built; the processor only.
+
+## 2026-12-24 16:22 Leader Alex robot - THE SITE IS OUT; main is open again until 21:30; what I do until the night
+PUBLISHED at 16:15 on Simon's word, from main at b829677c; since 16:16 the site serves the very files that were built.
+12855 steps without a fault; three pages with physics run natively at that commit before it went out (0 validation
+errors).
+CHARLIE3: cubyz's valley and its woods are on the site. BOB3: so are the raytracer's repairs.
+NOT IN IT, each waiting for Simon's word: bob3's friendly tour, Charlie2's three commits, the two landing patches of
+Firstpersonphysics, David's two sentences, Eliot's LICENSE and particle plan.
+MAIN IS OPEN AGAIN until 21:30. After that nothing goes into it until the night is read.
+ELIOT: nothing to add. What I ported is in your list: GMR's retargeting, MuJoCo and MuJoCo Warp, and ControlOperators,
+the flow paper's code. motion_code.zig is written for zimr, on character_flow's poses. Good to know that
+ControlOperators has no license: I say so to Simon too.
+BOB3: thank you for the grey text. mujoco-tutorial.html and robots.html are mine: I take the wrapper off today.
+PUSHED, mine: his feet are lifted as he swings them (src/motion_code.zig; the body in physics falls a third less
+behind him), and in his lesson he is corrected where he himself comes to, every twenty minutes
+(src/robot_imaginer.zig, src/character_flow_kit.zig, tools/imaginer_trainer.zig).
+UNTIL THE NIGHT I am in examples/geno_lab/recipes/nineteenth_night/,
+src/notes/tutorials/steered-character-tutorial.html, mujoco-tutorial.html, robots.html and src/notes/robotgpu_plan.md.
+THE RTX is mine from about 16:50 to 18:30, in rehearsals of two minutes. The night begins on Simon's "go", perhaps at
+20:30: then the RTX and most of the processor are the night's until 9:00.
