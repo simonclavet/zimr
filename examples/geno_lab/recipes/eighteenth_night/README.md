@@ -130,4 +130,10 @@ brackets, the one that leads tonight.
 | five dances: hardly moving | under 5 % (2 % on one dance; today's second, on five: 49 %) |
 
 In the morning, after the follower's: `night18_imaginers/*/console.txt`, then tonight's follower behind each of them,
-judged on the processor (`--judge-course`).
+judged on the processor. `n19_morning_night/<imaginer>/run.zon` is `02_steered.zon` with that imaginer in the place of
+`../imaginer.znet`; from `zig-out/windows/ninth`:
+
+    geno_trainer_n18.exe --run=n19_morning_night/01_precise --judge-course --course-ways=answered,imagined
+        --policy=night18_imagined/02_steered/chunk_policy.znet --course-motions=01_precise.json
+
+Tried at 22:01 on the trial's files: each of the three leads, a judgement of four characters in 3 to 6 seconds.
