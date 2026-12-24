@@ -617,9 +617,8 @@ fn answerItself(
         .threads = threads,
         .io = io,
     };
-    const chunk_frames: usize = settings.chunk_code.chunk_frames;
     const answers: imaginer.Answers =
-        try imaginer.answerImaginer(gpa, motions, &before, options, chunk_frames, asked.count);
+        try imaginer.answerImaginer(gpa, motions, &before, options, settings.chunkFrames(), asked.count);
     say(io, "{d} of motion matching's answers from where he comes to by himself, in {d:.0} s: {s}", .{
         answers.count,
         (wgpu.nowMs() - started_ms) / 1000,
