@@ -39,6 +39,11 @@ const atan2Rad = zm.atan2Rad;
 const dot3 = zm.dot3;
 const length3 = zm.length3;
 const clamp = zm.clamp;
+const smootherStep01 = zm.smootherStep01;
+const wrapAngleRad = zm.wrapAngleRad;
+const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
+const degFromRad = zm.degFromRad;
+const radFromDeg = zm.radFromDeg;
 const inf = zm.inf;
 const assertf = zm.assertf;
 const _f32 = zm._f32;
@@ -706,7 +711,22 @@ pub const Settings = struct {
     up_share: f32 = 0.9,
     /// A body that is down is still falling while its chest comes down faster than this, in m/s.
     falling_speed: f32 = 0.5,
+    /// A stand is held where he stands (`MatchedCharacter.controllerSettings`).
+    holds_stands: bool = true,
 };
+
+/// HOW LITTLE THE TAKES STILL MOVE HIM, in m/s, and turn him, in rad/s, for a stand to be held: wholly up to the first
+/// of the two, not at all from the second on. A step in place goes faster, and is left as it is.
+const held_speeds = [2]f32{ 0.1, 0.25 };
+const held_yaw_rates = [2]f32{ 0.2, 0.5 };
+
+/// How far from its place a foot may stand in a stand, in metres (`FeetSettings.unlock_distance`).
+const standing_unlock_distance: f32 = 0.06;
+
+/// The share of `amount` that is held: 1 up to the first of `bounds`, 0 from the second on.
+fn heldShare(amount: f32, bounds: [2]f32) f32 {
+    return 1 - smootherStep01((amount - bounds[0]) / (bounds[1] - bounds[0]));
+}
 
 /// HOW LONG THE GAP between a body and the frame it goes on from takes to close, in seconds: a tenth where it is small,
 /// a second at most, for a limp heap - so that no joint has to turn much faster than 2.5 rad/s for it, nor the root go
@@ -844,7 +864,45 @@ pub const MatchedCharacter = struct {
             .velocity = velocity,
             .aim_direction = input.facing(character.forward(motions)),
         };
+        character.controller.settings = character.controllerSettings(input, velocity);
         character.controller.step(&motions.database, heap, asked, seconds);
+    }
+
+    /// THE CONTROLLER's SETTINGS FOR A STEP: `Settings.controller` - and A STAND IS HELD (`Settings.holds_stands`).
+    ///
+    /// Asked to stand, the search plays the stillest quarter of a second it knows again and again, and what the actor
+    /// swayed in it adds up: his hips went a centimetre a second over feet that stayed where they were, and turned by
+    /// up to three degrees (Dec 23), until no body could have stood so. So what the takes still move him, once they
+    /// hardly do, the steering takes back; and what they still turn him, unless he is asked to face somewhere - then
+    /// the search brings him there and keeps him there. And a foot that he stopped on out of its place steps there,
+    /// instead of staying up to `FeetSettings.unlock_distance` from it. A body he has just been put on ends its own
+    /// motion first.
+    fn controllerSettings(
+        character: *const MatchedCharacter,
+        input: CharacterInput,
+        velocity: Vec,
+    ) motion_matching.ControllerSettings {
+        const controller: *const Controller = &character.controller;
+        var settings: motion_matching.ControllerSettings = character.settings.controller;
+        const is_asked_to_stand: bool = character.doing == .travelling and length3(velocity) == 0;
+        const has_stopped: bool = length3(controller.control_velocity) == 0 and controller.gapClosedShare() == 1;
+        const is_held: bool = character.settings.holds_stands and is_asked_to_stand and has_stopped;
+        if (!is_held) {
+            return settings;
+        }
+        settings.feet.unlock_distance = @min(settings.feet.unlock_distance, standing_unlock_distance);
+        const steering: *motion_matching.SteeringSettings = &settings.steering;
+        const own_velocity: Vec = controller.anchor_velocity - controller.steering_velocity;
+        const held_share: f32 = heldShare(length3(own_velocity), held_speeds);
+        steering.velocity_share = @max(steering.velocity_share, held_share);
+        const asks_no_facing: bool = input.aim_direction == null;
+        if (asks_no_facing) {
+            // The facing asked is his own: he is there, whatever his hips do about it, and is not to be turned.
+            const never: f32 = 1.0e6;
+            steering.facing_seconds = never;
+            steering.turning_share = held_share * heldShare(@abs(controller.yaw_rate), held_yaw_rates);
+        }
+        return settings;
     }
 
     /// His joints, as a posture reads them.
@@ -1375,6 +1433,55 @@ test "matched_character: he walks, lies down, gets up, runs and dances as he is 
     report.print("  the fastest joint went {d:.1} m/s\n", .{fastest});
     // The fastest goes 4.5 m/s; with no blend into the way down it goes 6.7, and into the dance 7.5.
     try expect(fastest < 6);
+}
+
+test "matched_character: asked to stand he stands where he is, his hips over his feet, however long" {
+    const gpa: Allocator = testing_allocator;
+    var motions: Motions = try testMotions(gpa);
+    defer motions.deinit();
+    var heap: SearchHeap = try motions.database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    const roles: TakeRoles = motions.database.takes.items[0].roles;
+    // How far his hips go over the middle of his toes, and turn, in the last twenty seconds of a stand.
+    const Stood = struct { metres: f32, turned_rad: f32 };
+    var stood: [2]Stood = undefined;
+    for ([_]bool{ false, true }, &stood) |holds_stands, *out_stood| {
+        var character: MatchedCharacter = try .init(gpa, &motions, .{ .holds_stands = holds_stands });
+        defer character.deinit(gpa);
+        const walk: CharacterInput = .{ .velocity = vec(0, 0, 1.2) };
+        for (0..2 * 60) |_| {
+            character.step(&motions, &heap, walk, .{}, step_seconds);
+        }
+        const settling_steps: usize = 3 * 60;
+        var hips_over_toes: Vec = splat(0);
+        var facing_rad: f32 = 0;
+        out_stood.* = .{ .metres = 0, .turned_rad = 0 };
+        for (0..settling_steps + 20 * 60) |step_index| {
+            character.step(&motions, &heap, .{}, .{}, step_seconds);
+            const controller: *const Controller = &character.controller;
+            const toes: [2]Vec = .{ controller.virtual_toes[0].position, controller.virtual_toes[1].position };
+            const hips: Vec = controller.global_positions[roles.hips];
+            const over_toes: Vec = hips - (toes[0] + toes[1]) * splat(0.5);
+            const facing_now_rad: f32 = yawOfDirectionYUpRad(character.forward(&motions));
+            if (step_index == settling_steps) {
+                hips_over_toes = over_toes;
+                facing_rad = facing_now_rad;
+            }
+            if (step_index > settling_steps) {
+                const gone: Vec = over_toes - hips_over_toes;
+                out_stood.metres = @max(out_stood.metres, length3(vec(gone[0], 0, gone[2])));
+                out_stood.turned_rad = @max(out_stood.turned_rad, @abs(wrapAngleRad(facing_now_rad - facing_rad)));
+            }
+        }
+        report.print("\n  held {}: his hips go {d:.3} m over his toes, and turn {d:.1} degrees\n", .{
+            holds_stands,
+            out_stood.metres,
+            degFromRad(out_stood.turned_rad),
+        });
+    }
+    try expect(stood[1].metres < 0.02);
+    try expect(stood[1].turned_rad < radFromDeg(@as(f32, 3)));
+    try expect(stood[0].metres > 2 * stood[1].metres);
 }
 
 test "matched_character: of two dances he dances the one drawn, to its own end, and is put on the one a body dances" {
