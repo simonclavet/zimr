@@ -55,8 +55,8 @@ pub const Paint = enum(u32) { white, red, green, lamp, tall_block, cube, clear_g
 pub const first_helmet_material: u32 = std.enums.values(Paint).len;
 
 /// The room is 2 m wide, high and deep, and open to the front, where an unseen wall keeps the toys in.
-const room_low: Vec = vec(-1.0, 0.0, -1.0);
-const room_high: Vec = vec(1.0, 2.0, 1.0);
+pub const room_low: Vec = vec(-1.0, 0.0, -1.0);
+pub const room_high: Vec = vec(1.0, 2.0, 1.0);
 
 /// The longest side of the helmet and of the bunny, in metres.
 pub const helmet_size: f32 = 0.60;

@@ -11131,9 +11131,14 @@ pub fn build(b: *std.Build) void {
         rt_test_step.dependOn(&rt_test_run.step);
         rt_test_step.dependOn(&bvh_test_run.step);
         // The box of toys brings the tests of the convex pieces it is made of.
-        for ([_][]const u8{ "two_level_scene", "toy_box" }) |stem| {
+        for ([_][]const u8{
+            "src/raytracer_view.zig",
+            "examples/zimr_raytracer_v2/panels.zig",
+            "examples/zimr_raytracer_v2/two_level_scene.zig",
+            "examples/zimr_raytracer_v2/toy_box.zig",
+        }) |path| {
             const example_test_mod: *Module = b.createModule(.{
-                .root_source_file = b.path(b.fmt("examples/zimr_raytracer_v2/{s}.zig", .{stem})),
+                .root_source_file = b.path(path),
                 .target = native_target,
                 .optimize = .Debug,
             });

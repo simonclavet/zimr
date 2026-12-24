@@ -70,14 +70,12 @@ pub const max_width: u32 = if (is_web_tier) 960 else 1280;
 pub const max_height: u32 = if (is_web_tier) 540 else 720;
 pub const max_pixels: u32 = max_width * max_height;
 
-/// Maximum pixels per Wavefront tile dispatch (`256x256` on web, `512x256` on desktop).
+/// Maximum pixels per Wavefront tile dispatch, whatever the tile's shape.
 /// Stored in the tails of `Buffers.accum` (pure `Vec` floats, zero bitcasts) and
 /// `Buffers.display` (pure `u32` integers, 100% FTZ/NaN-safe) so the entire Wavefront
 /// Path Tracer + SVGF Wavelet Denoiser stays strictly <= 8 GPU storage buffers on every
 /// WebGPU and Vulkan device.
 pub const wf_max_tile_pixels: u32 = if (is_web_tier) 65_536 else 131_072;
-pub const wf_tile_max_w: u32 = if (is_web_tier) 256 else 512;
-pub const wf_tile_max_h: u32 = 256;
 
 /// `Vec` slots per Wavefront tile pixel in `Buffers.accum[P.wf_vec_base + tid * 8]`:
 ///   - `0`: active ray origin `(x, y, z, t_near)`
@@ -150,10 +148,10 @@ pub const material_vec4s: u32 = 7;
 pub const stats_word_count: u32 = 16;
 
 /// WHAT THE BUFFERS MUST HOLD, said when the program runs (`raytracer.initPipe`, `raytracer.resizePipe`): a picture of
-/// some size, and so much of a scene, none unless said.
+/// so many pixels, and so much of a scene, none unless said.
 pub const RenderBudget = struct {
-    width: u32,
-    height: u32,
+    /// The most pixels a picture may have. Its shape is free, and may change from one picture to the next.
+    pixels: u32,
     /// The words of the tree's nodes, and of the order its refit goes in (`bvtree.RefitSchedule`), one a node.
     node_words: u32 = 0,
     /// The triangles as the tree stores them: a mesh once, however many instances repeat it, and a triangle the tree
@@ -165,8 +163,7 @@ pub const RenderBudget = struct {
 
     /// The most any pipe may ask for.
     pub const largest: RenderBudget = .{
-        .width = 3840,
-        .height = 2160,
+        .pixels = 3840 * 2160,
         .node_words = 4_000_000 * 2 * bvh.bvh2_node_words,
         .triangles = 4_000_000,
         .instances = 65_536,
@@ -175,19 +172,16 @@ pub const RenderBudget = struct {
 
     /// What the CPU twin's arrays hold, in the program's own memory.
     pub const twin: RenderBudget = .{
-        .width = max_width,
-        .height = max_height,
+        .pixels = max_pixels,
         .node_words = max_node_words,
         .triangles = max_tris,
         .instances = max_instances,
         .atlas_rows = tex_atlas_height,
     };
 
-    /// Whether no part of it asks for more than `most` does. A picture is judged by its area: a phone's stands upright.
+    /// Whether no part of it asks for more than `most` does.
     pub fn fits(self: RenderBudget, most: RenderBudget) bool {
-        const pixels: u64 = @as(u64, self.width) * self.height;
-        const most_pixels: u64 = @as(u64, most.width) * most.height;
-        return pixels <= most_pixels and
+        return self.pixels <= most.pixels and
             self.node_words <= most.node_words and
             self.triangles <= most.triangles and
             self.instances <= most.instances and
@@ -226,7 +220,7 @@ pub const GpuArenaLayout = struct {
     tex_atlas_base: u32,
 
     pub fn compute(budget: RenderBudget) GpuArenaLayout {
-        const pixels: u32 = budget.width * budget.height;
+        const pixels: u32 = budget.pixels;
         const tile_pixels: u32 = @min(pixels, wf_max_tile_pixels);
         // One place for two planes that never live together: the tile's rays, and the whole picture's first plane.
         const rays_or_plane: u32 = @max(tile_pixels * wf_vec_stride, pixels);
@@ -381,7 +375,7 @@ pub const Material = struct {
 /// (saving WASM heap on mobile browsers and RAM on native desktop).
 pub const config = k.Config{
     .max = max_pixels,
-    .dispatch_max = RenderBudget.largest.width * RenderBudget.largest.height,
+    .dispatch_max = RenderBudget.largest.pixels,
     .workgroup = 64,
     .large_dispatch = true,
     .readback = .ranges,

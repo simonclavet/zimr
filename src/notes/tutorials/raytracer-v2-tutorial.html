@@ -89,6 +89,7 @@
   <li><a href="#smooth-octahedral-normals">Smooth Octahedral Vertex Normals &amp; Shadow-Terminator Safety</a></li>
   <li><a href="#dof-and-denoiser">Thin-Lens Depth of Field &amp; G-Buffer-Guided SVGF Wavelet Denoising</a></li>
   <li><a href="#mobile-webgpu">Mobile-Safe WebGPU Execution: Lazy Async Compilation &amp; 1-In-Flight Pacing</a></li>
+  <li><a href="#picture-place">Every Ray on the Room: a Picture Over a Part of the Window</a></li>
   </ol></li>
 <li><a href="#part10">Real-World Scenes: Textured PBR, 2D Texture Atlas &amp; Volumetric Glass</a>
   <ol>
@@ -168,7 +169,7 @@
 
 <p>WebGPU&rsquo;s baseline specification guarantees <code>maxStorageBuffersPerShaderStage = 8</code> on every conforming device, including phones and mobile browsers. Because <code>zimr</code>&rsquo;s Vulkan compute backend binds each field of <code>Buffers</code> as its own storage buffer, the struct&rsquo;s field count <em>is</em> the binding count &mdash; two logical arrays cannot share one binding. Fitting the entire ray tracer into exactly 8 fields is therefore a hard portability contract that lets one pipeline run unmodified from mobile browsers to desktop Vulkan.</p>
 
-<p>How long each buffer is, the program says when it runs. A <code>RenderBudget</code> names the picture&rsquo;s size and the scene&rsquo;s: the tree&rsquo;s nodes, the triangles, the instances, the rows of texture. <code>GpuArenaLayout.compute</code> turns it into a length for each field, and into the places where the parts of a shared field begin; <code>Params</code> carries those places to the kernels, so <b>one compiled shader serves every size</b>. <code>raytracer.initPipe</code> makes the buffers, and <code>raytracer.resizePipe</code> gives the pipe others when the picture or the scene changes, with nothing compiled again. A phone then pays for a phone&rsquo;s picture. Here is the Cornell box, 3,716 triangles and no texture, at two sizes:</p>
+<p>How long each buffer is, the program says when it runs. A <code>RenderBudget</code> names the most pixels a picture may have, in any shape, and the scene&rsquo;s size: the tree&rsquo;s nodes, the triangles, the instances, the rows of texture. <code>GpuArenaLayout.compute</code> turns it into a length for each field, and into the places where the parts of a shared field begin; <code>Params</code> carries those places to the kernels, so <b>one compiled shader serves every size</b>. <code>raytracer.initPipe</code> makes the buffers, and <code>raytracer.resizePipe</code> gives the pipe others when more pixels are wanted or the scene changes, with nothing compiled again. A phone then pays for a phone&rsquo;s picture. Here is the Cornell box, 3,716 triangles and no texture, at two sizes:</p>
 
 <table>
   <tr>
@@ -255,10 +256,10 @@
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub const RenderBudget =">
   <summary><code>RenderBudget</code> &mdash; what the buffers must hold</summary>
   <pre><code class="zig">/// WHAT THE BUFFERS MUST HOLD, said when the program runs (`raytracer.initPipe`, `raytracer.resizePipe`): a picture of
-/// some size, and so much of a scene, none unless said.
+/// so many pixels, and so much of a scene, none unless said.
 pub const RenderBudget = struct {
-    width: u32,
-    height: u32,
+    /// The most pixels a picture may have. Its shape is free, and may change from one picture to the next.
+    pixels: u32,
     /// The words of the tree's nodes, and of the order its refit goes in (`bvtree.RefitSchedule`), one a node.
     node_words: u32 = 0,
     /// The triangles as the tree stores them: a mesh once, however many instances repeat it, and a triangle the tree
@@ -270,8 +271,7 @@ pub const RenderBudget = struct {
 
     /// The most any pipe may ask for.
     pub const largest: RenderBudget = .{
-        .width = 3840,
-        .height = 2160,
+        .pixels = 3840 * 2160,
         .node_words = 4_000_000 * 2 * bvh.bvh2_node_words,
         .triangles = 4_000_000,
         .instances = 65_536,
@@ -280,19 +280,16 @@ pub const RenderBudget = struct {
 
     /// What the CPU twin's arrays hold, in the program's own memory.
     pub const twin: RenderBudget = .{
-        .width = max_width,
-        .height = max_height,
+        .pixels = max_pixels,
         .node_words = max_node_words,
         .triangles = max_tris,
         .instances = max_instances,
         .atlas_rows = tex_atlas_height,
     };
 
-    /// Whether no part of it asks for more than `most` does. A picture is judged by its area: a phone's stands upright.
+    /// Whether no part of it asks for more than `most` does.
     pub fn fits(self: RenderBudget, most: RenderBudget) bool {
-        const pixels: u64 = @as(u64, self.width) * self.height;
-        const most_pixels: u64 = @as(u64, most.width) * most.height;
-        return pixels &lt;= most_pixels and
+        return self.pixels &lt;= most.pixels and
             self.node_words &lt;= most.node_words and
             self.triangles &lt;= most.triangles and
             self.instances &lt;= most.instances and
@@ -334,7 +331,7 @@ pub const GpuArenaLayout = struct {
     tex_atlas_base: u32,
 
     pub fn compute(budget: RenderBudget) GpuArenaLayout {
-        const pixels: u32 = budget.width * budget.height;
+        const pixels: u32 = budget.pixels;
         const tile_pixels: u32 = @min(pixels, wf_max_tile_pixels);
         // One place for two planes that never live together: the tile's rays, and the whole picture's first plane.
         const rays_or_plane: u32 = @max(tile_pixels * wf_vec_stride, pixels);
@@ -741,22 +738,30 @@ pub fn tonemapDisplay(id: u32) void {
 <details class="src-fold" data-src="src/shaders/compute_image_fs.zig" data-decl="pub fn shaderMain(">
   <summary><code>compute_image_fs.shaderMain</code> &mdash; zero-copy storage buffer RGBA8 unpack</summary>
   <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
-    var out: Out = undefined;
-
     const width: u32 = io_in.u.width;
     const height: u32 = io_in.u.height;
-    const max_x: f32 = _f32(width - 1);
-    const max_y: f32 = _f32(height - 1);
-    const px: u32 = @trunc(clamp(@floor(io_in.uv[0] * _f32(width)), 0.0, max_x));
-    const py: u32 = @trunc(clamp(@floor(io_in.uv[1] * _f32(height)), 0.0, max_y));
-    const packed_rgba: u32 = io_in.pixels(py * width + px);
+    // The place on the picture, in pixels from its top left corner.
+    const area: Vec = io_in.u.area;
+    const x: f32 = (io_in.uv[0] - area[0]) / area[2] * _f32(width);
+    const y: f32 = (io_in.uv[1] - area[1]) / area[3] * _f32(height);
 
-    const inv_255: f32 = 1.0 / 255.0;
-    const r: f32 = _f32(packed_rgba &amp; 0xFF) * inv_255;
-    const g: f32 = _f32((packed_rgba &gt;&gt; 8) &amp; 0xFF) * inv_255;
-    const b: f32 = _f32((packed_rgba &gt;&gt; 16) &amp; 0xFF) * inv_255;
-    const a: f32 = _f32((packed_rgba &gt;&gt; 24) &amp; 0xFF) * inv_255;
-    out.final_color = .{ r, g, b, a };
+    // The four pixels whose middles are around it, and its way from the first one's middle to the last one's. Where a
+    // pixel is a plain rectangle, the first is the one it lies in, and it stays there.
+    const is_smooth: bool = io_in.u.is_smooth != 0;
+    const left: f32 = if (is_smooth) @floor(x - 0.5) else @floor(x);
+    const top: f32 = if (is_smooth) @floor(y - 0.5) else @floor(y);
+    const to_right: f32 = if (is_smooth) x - 0.5 - left else 0.0;
+    const to_bottom: f32 = if (is_smooth) y - 0.5 - top else 0.0;
+
+    const upper_left: Vec = unpackColor(io_in.pixels(pixelIndex(left, top, width, height)));
+    const upper_right: Vec = unpackColor(io_in.pixels(pixelIndex(left + 1.0, top, width, height)));
+    const lower_left: Vec = unpackColor(io_in.pixels(pixelIndex(left, top + 1.0, width, height)));
+    const lower_right: Vec = unpackColor(io_in.pixels(pixelIndex(left + 1.0, top + 1.0, width, height)));
+    const upper: Vec = lerp(upper_left, upper_right, to_right);
+    const lower: Vec = lerp(lower_left, lower_right, to_right);
+
+    var out: Out = undefined;
+    out.final_color = lerp(upper, lower, to_bottom);
     return out;
 }</code></pre>
 </details>
@@ -769,18 +774,14 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
     const probe_w: u32 = 8;
     const probe_h: u32 = 8;
     const probe_pixels: u32 = probe_w * probe_h;
+    const probe: Picture = .{ .place = .whole(probe_w, probe_h), .width = probe_w, .height = probe_h };
     var cpu: Pipe = .initCpu();
     cpu.element_count = probe_pixels;
     const zero_stats: [rk.stats_word_count]u32 = @splat(0);
     cpu.upload(.stats, &amp;zero_stats);
     cpu.params = buildParams(
         cam,
-        probe_w,
-        probe_h,
-        0,
-        0,
-        probe_w,
-        probe_h,
+        probe,
         0,
         1,
         1,
@@ -799,7 +800,7 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
         false,
         false,
         32.0,
-        .compute(.{ .width = probe_w, .height = probe_h }),
+        .compute(.{ .pixels = probe_pixels }),
     );
     cpu.run("renderTestPattern", probe_pixels);
     cpu.run("tonemapDisplay", probe_pixels);
@@ -6315,11 +6316,13 @@ pub const RenderEnvelope = enum(u32) {
     offline_video = 1,
     hero_still = 2,
 
-    pub fn resolution(self: RenderEnvelope) [2]u32 {
+    /// How many pixels its picture has. What the picture covers gives it its shape (`view.Picture.init`): these over a
+    /// window of 16 to 9.
+    pub fn pixels(self: RenderEnvelope) u32 {
         return switch (self) {
-            .realtime =&gt; if (rk.is_web_tier) .{ 640, 360 } else .{ 800, 450 },
-            .offline_video =&gt; if (rk.is_web_tier) .{ 800, 450 } else .{ 960, 540 },
-            .hero_still =&gt; .{ rk.max_width, rk.max_height },
+            .realtime =&gt; if (rk.is_web_tier) 640 * 360 else 800 * 450,
+            .offline_video =&gt; if (rk.is_web_tier) 800 * 450 else 960 * 540,
+            .hero_still =&gt; rk.max_pixels,
         };
     }
 
@@ -8273,7 +8276,7 @@ pub fn dispatchDenoiseAndTonemap(pipe: *Pipe, base_params: rk.Params) void {
 <ol>
   <li><b>Sequential lazy asynchronous pipeline compilation (<code>raytracer.initPipe</code> + <code>prepareWavefrontKernels</code>):</b> instead of compiling all 15 compute shaders synchronously inside <code>init()</code>, the host initializes the pipe lazily and prepares <b>one compact stage at a time</b> off the main thread via <code>GPUDevice.createComputePipelineAsync</code> &mdash; <code>tonemapDisplay</code> (13.5 KB), <code>wfInitRays</code> (21.5 KB), <code>wfTraceQbvh8</code> (89.7 KB), <code>wfShadeBounce</code> (93.9 KB), <code>wfShadowQbvh8</code> (73.2 KB), <code>wfAccumulate</code> (10.3 KB), <code>wfDenoisePrefilter</code> (30.4 KB), and <code>wfDenoiseAtrous</code> (28.1 KB). Unused kernels (<code>BVH2</code> stages, <code>wfShadeDebug</code>, GPU refit shaders, and <code>renderTestPattern</code>) are never compiled unless activated, keeping startup shader compilation to <b>360.7 KB across 8 compact stages</b> (peak single shader <b>93.9 KB</b> vs. 692 KB megakernel) while the page stays live at 60 fps.</li>
   <li><b>Wavefront single-pass command batching &amp; 1-in-flight pacing:</b> storing per-tile Wavefront float state and <code>denoise_ping</code>/<code>pong</code> in the tail of <code>b_accum</code> and pure-integer state + 3-word G-buffer in the tail of <code>b_display</code> keeps the entire renderer strictly inside <b>8 storage buffers</b> with zero <code>f32&harr;u32</code> bitcasts and zero outer loops wrapping BVH traversal. On the host, <code>dispatchWavefrontSample</code> wraps all Wavefront stages across all bounces inside a single <code>pipe.beginBatch(params)</code> / <code>pipe.endBatch()</code> compute pass, while reusing the 64-byte <code>.stats</code> async <code>RangeRequest</code> as a 1-in-flight completion fence.</li>
-  <li><b>Orientation-aware resolution, per-pass SVGF sweeps, &amp; scrollable controls:</b> on compact screens (both portrait and landscape phones), <code>aspectMatchedResolution</code> sizes the framebuffer dynamically to the live viewport aspect ratio (~65k pixels, recomputed on every rotation or resize with zero stretching), defaults to 3 bounces (2 while actively touch-orbiting), and sweeps <b>208&times;208 tiles</b>. During the initial sweep after a camera move (<code>sample_count == 0</code>), each tile paints immediately for responsive touch orbiting; on every completed full-frame SPP thereafter, <code>dispatchDenoiseAndTonemap</code> refreshes the entire screen atomically with zero tile seams and zero stale-pose cross-tile ghosting.</li>
+  <li><b>One tile a frame, one whole picture at a time:</b> on a phone the realtime picture is two equal tiles of at most 44,000 pixels, each a submission of its own, with 3 bounces (2 while the camera moves). The camera, the toys and the settings are read before the first tile, and the window keeps showing the last whole picture until <code>dispatchDenoiseAndTonemap</code> has run over the new one: no seams, and no picture made of two moments. A phone slower than 22 pictures a second gets fewer pixels (<code>PixelSteps</code>, below).</li>
   <li><b>Branchless 6-<code>Vec</code> slabs, on-demand Woop setup, &amp; strided register-local telemetry:</b> <code>GpuSlabRay</code> keeps traversal initialization 100% branchless and omits <code>WoopPrecalc</code> from loop-carried state (freeing 6 scalar registers per thread and running <code>WoopPrecalc.init</code> strictly inside <code>intersectTriangleDynamic</code>&rsquo;s <code>.robust_woop</code> arm); <code>intersectSlabDynamic</code> evaluates a single-hop branchless <code>vec4&lt;f32&gt;</code> SIMD slab returning plain <code>f32</code>; and each pixel accumulates telemetry in local scalar registers (<code>PixelStats</code>) flushed once on exit via <code>flushPixelStats</code> with <b>zero <code>workgroupBarrier()</code> calls</b>, <b>zero workgroup shared memory</b>, unconditional <code>stack_overflows</code> tracking across 100% of pixels, and <code>P.stats_stride_mask</code> strided sampling (64&times; fewer global L2 atomics on mobile while keeping exact unbiased <code>avgNodeSteps</code>/<code>avgTriTests</code> ratios).</li>
 </ol>
 
@@ -8334,28 +8337,296 @@ pub fn prepareGpuRefit(pipe: *Pipe, format: bvtree.NodeFormat) bool {
 }</code></pre>
 </details>
 
-<details class="src-fold" data-src="examples/zimr_raytracer_v2/zimr_raytracer_v2.zig" data-decl="fn aspectMatchedResolution(">
-  <summary><code>aspectMatchedResolution</code> &mdash; portrait- and landscape-safe pixel budget for mobile WebGPU</summary>
-  <pre><code class="zig">/// Compute an aspect-matched render resolution (multiples of 8, `w * h &lt;= rk.max_pixels`)
-/// so portrait and landscape phones render with zero stretching and bounded pixel count.
-fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
-    const safe_w: f32 = @max(vw, 160.0);
-    const safe_h: f32 = @max(vh, 160.0);
-    const aspect: f32 = clamp(safe_w / safe_h, 0.35, 3.0);
-    const capped_pixels: f32 = @min(target_pixels, _f32(rk.max_pixels) * 0.92);
-    const raw_h: f32 = sqrt(capped_pixels / aspect);
-    const raw_w: f32 = raw_h * aspect;
-    var w: u32 = @max((zm.floori(u32, raw_w) / 8) * 8, 160);
-    var h: u32 = @max((zm.floori(u32, raw_h) / 8) * 8, 160);
-    while (w * h &gt; rk.max_pixels and w &gt; 160 and h &gt; 160) {
-        w -= 8;
-        h -= 8;
+<details class="src-fold" data-src="examples/zimr_raytracer_v2/zimr_raytracer_v2.zig" data-decl="fn tracePhoneTile(">
+  <summary><code>tracePhoneTile</code> &mdash; one tile of a phone&rsquo;s picture, shown once it is whole</summary>
+  <pre><code class="zig">/// THE REALTIME PICTURE ON A PHONE: one tile of it, so that no call keeps the phone's GPU for long. A picture is traced
+/// to its end as it was begun: the toys move and the camera is read before its first tile, and what the finger does
+/// meanwhile waits for the next one. The window shows it once it is whole.
+fn tracePhoneTile(s: *State, next: Picture, is_path_mode: bool, need_denoise: bool) void {
+    if (s.tile_cursor == 0) {
+        beginPhonePicture(s, next);
     }
-    return .{ w, h };
+    const grid: TileGrid = .init(s.picture.width, s.picture.height, mobile_rt_tile_pixels);
+    var tile_params: rk.Params = s.mobile_params;
+    rt.setTile(&amp;tile_params, grid.tile(s.tile_cursor, s.picture.width, s.picture.height));
+    clearStats(s);
+    dispatchActiveTile(&amp;s.pipe, s.scene, tile_params, s.node_format, is_path_mode, false);
+
+    s.tile_cursor += 1;
+    const is_whole: bool = s.tile_cursor == grid.count();
+    if (is_whole) {
+        s.tile_cursor = 0;
+        s.sample_count += 1;
+        var display_params: rk.Params = s.mobile_params;
+        display_params.exposure = s.exposure;
+        display_params.enable_denoise = if (need_denoise) 1 else 0;
+        rt.dispatchDenoiseAndTonemap(&amp;s.pipe, display_params);
+        s.shown = s.picture;
+    }
+    requestStats(s);
 }</code></pre>
 </details>
 
 <p>Across all host unit tests (<code>test-zimrmath</code>, <code>test-spv2wgsl</code>, <code>test-bvtree</code>, <code>test-raytracer-v2</code>), Chrome Dawn WebGPU (<b>15/15</b> WGSL pipelines validated, <b>0</b> errors), and headless Vulkan verification frames, the Wavefront architecture maintains <b>0 Vulkan validation errors</b>, <b>0 stack overflows</b>, <b>0 NaN guards</b>, <b><code>GPU&lt;-&gt;CPU parity: PASS (diff 0/255)</code></b> (verified directly against raw HDR <code>.accum</code> even with SVGF denoising enabled by default), and live GPU push-constant refit on <b>both <code>BVH2</code> and <code>QBVH8</code></b>.</p>
+
+<h3 id="picture-place">9.6 Every Ray on the Room: a Picture Over a Part of the Window</h3>
+
+<p>A Cornell box has nothing around it. Seen on a phone held sideways, it covers a quarter of the window, and a picture that fills the window sends three rays in four past it, to fetch the same dark blue. So the picture need not fill the window. Its <code>Place</code> has three rectangles, in the window&rsquo;s points:</p>
+
+<ul>
+  <li>the <b>window</b>, all of it;</li>
+  <li>the <b>view</b>, which the camera looks through: its target is in the middle, its field of view is the height. A bar at the top and an open drawer take their part of the window away, and the view is what they leave (<code>freeView</code>): the room then stands in the middle of what can be seen, and moves aside when the drawer opens;</li>
+  <li>the <b>area</b>, which the picture covers. For the two rooms it is the part of the window where the room is seen (<code>areaOfBox</code>), and for every other scene all of the window.</li>
+</ul>
+
+<p>The kernels know nothing of this. They start each ray from a corner and two steps, one to the right and one down, and <code>RayGrid</code> gives them the corner and the steps of the area as the view sees it. Only the drawing has to put the picture back in its place: the shader stretches it over the area, smoothly or with each pixel as a plain rectangle, and repeats its outermost pixels around it. The area is a hundredth larger than the room, so those show the plain colour a ray that misses everything brings back, and no edge is seen.</p>
+
+<p>The pixels are then counted, not measured in width and height. The buffers hold a number of them, and <code>Picture.init</code> gives them the area&rsquo;s shape, which is another one whenever the camera turns, with no buffer made anew. The toys&rsquo; room on a phone held sideways, 915 points by 345, went from 67,840 pixels over the window, fewer than a third of them on the room, to 86,000 on the room.</p>
+
+<details class="src-fold" data-src="src/raytracer_view.zig" data-decl="pub const RayGrid =">
+  <summary><code>RayGrid</code> &mdash; the rays of a picture that covers a part of the window</summary>
+  <pre><code class="zig">/// THE RAYS OF A PICTURE. All start at `eye`. The one through the middle of the top left pixel goes to `first`; a step
+/// of `right` or `down` from there leads to the next pixel's.
+pub const RayGrid = struct {
+    eye: Vec,
+    first: Vec,
+    right: Vec,
+    down: Vec,
+
+    pub fn init(camera: Camera3D, picture: Picture) RayGrid {
+        const view: Rectangle = picture.place.view;
+        const area: Rectangle = picture.place.area;
+        // The engine's grid over the view, one ray a point of the window. Its first is at the bottom left, and it
+        // counts its rows upwards.
+        const points: RayCamera = camera.rayBasis(view.width, view.height);
+        const point_right: Vec = points.pdu;
+        const point_down: Vec = -points.pdv;
+        const view_corner: Vec = points.px00 - (point_right + point_down) * splat(0.5) -
+            point_down * splat(view.height - 1.0);
+
+        const area_corner: Vec = view_corner +
+            point_right * splat(area.x - view.x) +
+            point_down * splat(area.y - view.y);
+        const pixel_right: Vec = point_right * splat(area.width / _f32(picture.width));
+        const pixel_down: Vec = point_down * splat(area.height / _f32(picture.height));
+        return .{
+            .eye = points.origin,
+            .first = area_corner + (pixel_right + pixel_down) * splat(0.5),
+            .right = pixel_right,
+            .down = pixel_down,
+        };
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/raytracer_view.zig" data-decl="pub fn areaOfBox(">
+  <summary><code>areaOfBox</code> &mdash; where on the window a box is seen</summary>
+  <pre><code class="zig">/// THE PART OF THE WINDOW WHERE A BOX CAN BE SEEN, the box from `low` to `high` in the world, through the camera's
+/// `view`. A hundredth larger on every side, so that the picture's outermost pixels show what lies around the box, then
+/// up to whole points, so that a picture as fine as the screen has its pixels on the screen's, and cut at the window's
+/// edges. It is all of the window when a corner of the box is beside the eye or behind it, or when the window shows
+/// nothing of the box.
+pub fn areaOfBox(
+    low: Vec,
+    high: Vec,
+    camera: Camera3D,
+    view: Rectangle,
+    window: Rectangle,
+) Rectangle {
+    const forward: Vec = normalize3(camera.target - camera.position);
+    const right: Vec = normalize3(cross(forward, camera.up));
+    const up: Vec = cross(right, forward);
+    const view_middle: Vec2 = .{ view.x + view.width * 0.5, view.y + view.height * 0.5 };
+    // How many points of the window a metre takes, one metre in front of the eye.
+    const half_view_in_turns: f32 = camera.fovy_deg / 720.0;
+    const points_per_metre: f32 = view.height * 0.5 / tanTurns(half_view_in_turns);
+    const nearest_depth: f32 = 0.05;
+
+    var box_left: f32 = inf(f32);
+    var box_top: f32 = inf(f32);
+    var box_right: f32 = -inf(f32);
+    var box_bottom: f32 = -inf(f32);
+    for ([_]f32{ low[0], high[0] }) |x| {
+        for ([_]f32{ low[1], high[1] }) |y| {
+            for ([_]f32{ low[2], high[2] }) |depth_side| {
+                const from_eye: Vec = vec(x, y, depth_side) - camera.position;
+                const depth: f32 = dot3(from_eye, forward);
+                if (depth &lt; nearest_depth) {
+                    return window;
+                }
+                const window_x: f32 = view_middle[0] + dot3(from_eye, right) / depth * points_per_metre;
+                const window_y: f32 = view_middle[1] - dot3(from_eye, up) / depth * points_per_metre;
+                box_left = @min(box_left, window_x);
+                box_right = @max(box_right, window_x);
+                box_top = @min(box_top, window_y);
+                box_bottom = @max(box_bottom, window_y);
+            }
+        }
+    }
+
+    const margin: f32 = 0.01 * @max(box_right - box_left, box_bottom - box_top);
+    const left: f32 = @max(@floor(box_left - margin), window.x);
+    const top: f32 = @max(@floor(box_top - margin), window.y);
+    const width: f32 = @min(@ceil(box_right + margin), window.x + window.width) - left;
+    const height: f32 = @min(@ceil(box_bottom + margin), window.y + window.height) - top;
+    const is_on_window: bool = width &gt; 0.0 and height &gt; 0.0;
+    return if (is_on_window) Rectangle.init(left, top, width, height) else window;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/zimr_raytracer_v2/panels.zig" data-decl="pub fn freeView(">
+  <summary><code>freeView</code> &mdash; what the bar and the open drawer leave to look through</summary>
+  <pre><code class="zig">/// WHAT THE CAMERA LOOKS THROUGH: the part of the window that the bar and the open drawer leave free.
+pub fn freeView(window: Rectangle, is_drawer_open: bool) Rectangle {
+    const under_bar: Rectangle = .init(0.0, below_bar, window.width, @max(window.height - below_bar, 1.0));
+    if (!is_drawer_open) {
+        return under_bar;
+    }
+    const drawer: Rectangle = drawerPlace(window);
+    const is_upright: bool = window.height &gt; window.width;
+    const drawer_right: f32 = drawer.x + drawer.width + margin;
+    const free: Rectangle = if (is_upright)
+        Rectangle.init(0.0, below_bar, window.width, drawer.y - margin - below_bar)
+    else
+        Rectangle.init(drawer_right, below_bar, window.width - drawer_right, under_bar.height);
+    const free_side: f32 = @min(free.width, free.height);
+    if (free_side &lt; 120.0) {
+        return under_bar; // too narrow to look through: the drawer covers a part of the picture
+    }
+    // The camera stands where it did. Its view shrinks by as much as the smaller side of the free part did: what filled
+    // the window under the bar then fills this part. The view's own top may lie under the bar.
+    const all_side: f32 = @min(under_bar.width, under_bar.height);
+    const view_height: f32 = under_bar.height * free_side / all_side;
+    const free_middle: f32 = free.y + free.height * 0.5;
+    return Rectangle.init(free.x, free_middle - view_height * 0.5, free.width, view_height);
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/zimr_raytracer_v2/zimr_raytracer_v2.zig" data-decl="fn nextPicture(">
+  <summary><code>nextPicture</code> &mdash; the place and the size of the next picture</summary>
+  <pre><code class="zig">/// THE PICTURE TO TRACE where the camera is now. The video's and the still fill the window, whatever lies over it. The
+/// realtime picture is seen through what the panels leave free, and of the two rooms, which have nothing around them,
+/// it covers only the part of the window where the room is: every ray then meets something. Not with depth of field,
+/// which blurs the room past its own edges.
+fn nextPicture(f: *const z.Frame, s: *const State) Picture {
+    var most_pixels: u32 = if (s.use_gpu) s.budget.pixels else @min(s.budget.pixels, cpu_preview_pixels);
+    if (s.envelope != .realtime) {
+        return Picture.init(.whole(s.window.width, s.window.height), most_pixels);
+    }
+    if (s.mobile_rt_mode) {
+        most_pixels = @min(most_pixels, s.mobile_pixels.pixels());
+    }
+    const view: Rectangle = cameraView(s);
+    const is_room: bool = s.scene == .cornell_box or s.scene == .toy_box;
+    const area: Rectangle = if (is_room and !s.enable_dof)
+        rt.view.areaOfBox(toys.room_low, toys.room_high, s.cam.camera(orbit_opts), view, s.window)
+    else
+        s.window;
+    // Finer than the screen would be lost on it.
+    const screen_pixels_per_point: f32 = _f32(f.gl.render_w) / @max(s.window.width, 1.0);
+    const screen_pixels: f32 = area.width * area.height * screen_pixels_per_point * screen_pixels_per_point;
+    const is_finer_than_screen: bool = _f32(most_pixels) &gt; screen_pixels and !s.is_full_size;
+    const pixels: u32 = if (is_finer_than_screen) @max(zm.floori(u32, screen_pixels), 1) else most_pixels;
+    return Picture.init(.{ .window = s.window, .view = view, .area = area }, pixels);
+}</code></pre>
+</details>
+
+<p>A picture too large for one submission is cut into tiles, and here the shape matters again. Tiles of a fixed size leave a sliver at the edge: 424 &times; 160 pixels in squares of 208 are two tiles and a third one 8 pixels wide, which costs a phone as long a wait as the others. <code>TileGrid</code> asks instead for the fewest tiles that hold the picture with at most so many pixels each, and makes them all alike.</p>
+
+<details class="src-fold" data-src="src/raytracer_view.zig" data-decl="pub const TileGrid =">
+  <summary><code>TileGrid</code> &mdash; the fewest equal tiles that hold a picture</summary>
+  <pre><code class="zig">/// HOW A PICTURE IS CUT INTO TILES, when it is too large to trace in one go: as few as hold it with at most so many
+/// pixels each, all alike to a pixel's width and height, and as near to squares as their number allows. A phone traces
+/// one a frame, and a sliver left over at the picture's edge would cost it a whole frame.
+pub const TileGrid = struct {
+    columns: u32,
+    rows: u32,
+
+    /// A tile's place in the picture, in pixels from its top left corner.
+    pub const Tile = struct { x: u32, y: u32, width: u32, height: u32 };
+
+    pub fn init(picture_width: u32, picture_height: u32, most_pixels: u32) TileGrid {
+        var fewest: u32 = @max(roundedUp(picture_width * picture_height, most_pixels), 1);
+        while (true) : (fewest += 1) {
+            const square_rows: f32 = @sqrt(_f32(fewest) * _f32(picture_height) / _f32(picture_width));
+            const rows: u32 = @trunc(clamp(@round(square_rows), 1.0, _f32(fewest)));
+            const columns: u32 = roundedUp(fewest, rows);
+            const largest_tile: u32 = roundedUp(picture_width, columns) * roundedUp(picture_height, rows);
+            if (largest_tile &lt;= most_pixels) {
+                return .{ .columns = columns, .rows = rows };
+            }
+        }
+    }
+
+    pub fn count(self: TileGrid) u32 {
+        return self.columns * self.rows;
+    }
+
+    /// The tile at `index`, counted along the rows from the top left, of the picture the grid was made for.
+    pub fn tile(
+        self: TileGrid,
+        index: u32,
+        picture_width: u32,
+        picture_height: u32,
+    ) Tile {
+        const column: u32 = index % self.columns;
+        const row: u32 = index / self.columns;
+        const left: u32 = picture_width * column / self.columns;
+        const top: u32 = picture_height * row / self.rows;
+        return .{
+            .x = left,
+            .y = top,
+            .width = picture_width * (column + 1) / self.columns - left,
+            .height = picture_height * (row + 1) / self.rows - top,
+        };
+    }
+
+    fn roundedUp(count_of_all: u32, per_part: u32) u32 {
+        return (count_of_all + per_part - 1) / per_part;
+    }
+};</code></pre>
+</details>
+
+<p>How many pixels a phone can trace in time is not known before it tries. <code>PixelSteps</code> begins with the most, and goes one step down whenever a dozen pictures in a row came late.</p>
+
+<details class="src-fold" data-src="src/raytracer_view.zig" data-decl="pub const PixelSteps =">
+  <summary><code>PixelSteps</code> &mdash; as many pixels as a device keeps up with</summary>
+  <pre><code class="zig">/// HOW MANY PIXELS A DEVICE KEEPS UP WITH, found while it runs: the first of `steps`, the most, until a dozen pictures
+/// in a row came too late, then the next, which is fewer, and so on to the last. It never goes back up by itself, or
+/// the picture would change its size for ever: whoever holds it starts it over when there is something else to draw.
+pub const PixelSteps = struct {
+    steps: []const u32,
+    current: usize = 0,
+    late_in_a_row: u32 = 0,
+
+    /// A picture took so long that nobody was waiting for it: the page was hidden, or shaders were made.
+    const longest_time: f32 = 0.25;
+    const late_pictures_for_a_step: u32 = 12;
+
+    pub fn pixels(self: PixelSteps) u32 {
+        return self.steps[self.current];
+    }
+
+    pub fn startOver(self: *PixelSteps) void {
+        self.current = 0;
+        self.late_in_a_row = 0;
+    }
+
+    /// Told of each picture, how long after the one before it came, in seconds, and how long it may take at most.
+    pub fn pictureTook(self: *PixelSteps, seconds: f32, most_seconds: f32) void {
+        if (seconds &gt; longest_time) {
+            return;
+        }
+        const is_late: bool = seconds &gt; most_seconds;
+        self.late_in_a_row = if (is_late) self.late_in_a_row + 1 else 0;
+        const can_step: bool = self.current + 1 &lt; self.steps.len;
+        if (self.late_in_a_row &gt;= late_pictures_for_a_step and can_step) {
+            self.current += 1;
+            self.late_in_a_row = 0;
+        }
+    }
+};</code></pre>
+</details>
 
 <h2 id="part10">10. Real-World Scenes: Textured PBR, 2D Texture Atlas &amp; Volumetric Glass</h2>
 
@@ -9017,7 +9288,6 @@ fn stepToys(s: *State) void {
     if (s.envelope != .realtime) {
         return; // the video's picture and the still take many frames: nothing moves meanwhile
     }
-    s.picture_time = lerp(s.picture_time, box.time_owed, 0.1);
     box.advance() catch |err| {
         log.err("zimr_raytracer_v2: the toys cannot move: {s}", .{@errorName(err)});
     };
@@ -9315,9 +9585,7 @@ pub fn keepHistory(
 <tr><td><code>max_width</code></td><td>—</td></tr>
 <tr><td><code>max_height</code></td><td>—</td></tr>
 <tr><td><code>max_pixels</code></td><td>—</td></tr>
-<tr><td><code>wf_max_tile_pixels</code></td><td>Maximum pixels per Wavefront tile dispatch (<code>256x256</code> on web, <code>512x256</code> on desktop).</td></tr>
-<tr><td><code>wf_tile_max_w</code></td><td>—</td></tr>
-<tr><td><code>wf_tile_max_h</code></td><td>—</td></tr>
+<tr><td><code>wf_max_tile_pixels</code></td><td>Maximum pixels per Wavefront tile dispatch, whatever the tile's shape.</td></tr>
 <tr><td><code>wf_vec_stride</code></td><td><code>Vec</code> slots per Wavefront tile pixel in <code>Buffers.accum[P.wf_vec_base + tid * 8]</code>: - <code>0</code>: active ray origin <code>(x, y, z, t_near)</code> - <code>1</code>: active ray dir <code>(x, y, z, t_far)</code> - <code>2</code>: hit geometric normal <code>(nx, ny, nz, t)</code> before shade; <code>shadow_contrib</code> <code>(r, g, b, 0)</code> after shade - <code>3</code>: hit barycentrics <code>(u, v, 0, 0)</code> - <code>4</code>: path throughput <code>(r, g, b, prev_bsdf_pdf)</code> (<code>.w</code> carries MIS BSDF PDF across bounces) - <code>5</code>: accumulated sample radiance <code>(r, g, b, 0)</code> - <code>6</code>: NEE / direct shadow ray origin <code>(x, y, z, t_near)</code> - <code>7</code>: NEE / direct shadow ray dir <code>(x, y, z, t_far)</code></td></tr>
 <tr><td><code>wf_vec_ray_origin</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_ray_dir</code></td><td>—</td></tr>
@@ -9352,7 +9620,7 @@ pub fn keepHistory(
 <tr><td><code>max_materials</code></td><td>—</td></tr>
 <tr><td><code>material_vec4s</code></td><td>—</td></tr>
 <tr><td><code>stats_word_count</code></td><td>—</td></tr>
-<tr><td><code>RenderBudget</code></td><td>WHAT THE BUFFERS MUST HOLD, said when the program runs (<code>raytracer.initPipe</code>, <code>raytracer.resizePipe</code>): a picture of some size, and so much of a scene, none unless said.</td></tr>
+<tr><td><code>RenderBudget</code></td><td>WHAT THE BUFFERS MUST HOLD, said when the program runs (<code>raytracer.initPipe</code>, <code>raytracer.resizePipe</code>): a picture of so many pixels, and so much of a scene, none unless said.</td></tr>
 <tr><td><code>GpuArenaLayout</code></td><td>WHERE EVERYTHING LIES IN THE BUFFERS, for one budget: how many elements each field of <code>Buffers</code> needs, and where the parts it is made of begin.</td></tr>
 <tr><td><code>longest_lengths</code></td><td>The most elements a pipe sized at run time may give each field (<code>compute_host.initGpuSized</code>).</td></tr>
 <tr><td><code>declared_layout</code></td><td>The lengths <code>Buffers</code> declares: on the CPU what the twin holds; for a GPU the longest any pipe may have, since a length in a type takes no memory there - a pipe's buffers are as long as it was made with.</td></tr>
@@ -9443,6 +9711,7 @@ pub fn keepHistory(
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>bvtree</code></td><td>—</td></tr>
 <tr><td><code>rk</code></td><td>—</td></tr>
+<tr><td><code>view</code></td><td>Where a picture lies on the window, its rays and its tiles.</td></tr>
 <tr><td><code>Pipe</code></td><td>Compute pipe driving <code>src/gpu/rt_kernels.zig</code> on GPU (WebGPU or Vulkan) or CPU twin.</td></tr>
 <tr><td><code>Material</code></td><td>Plain material descriptor matching <code>rk.Material</code> (7 <code>Vec</code>s in GPU <code>materials</code> buffer).</td></tr>
 <tr><td><code>kernel_specs</code></td><td>Comptime-built shader table (<code>@embedFile(name ++ "_wgsl")</code>) for every active entry of <code>rt_kernels</code>: 15 portable Wavefront + SVGF denoiser + utility WGSL entries on WebGPU, plus native-only <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> SPIR-V on desktop.</td></tr>
@@ -9454,7 +9723,7 @@ pub fn keepHistory(
 <tr><td><code>fromPbrMaterial</code></td><td>Convert a <code>z.pbr3d.Material</code> into a physically based path-tracer <code>Material</code>, enabling any <code>zimr</code> 3D scene to switch directly between raster <code>pbr3d</code> and GPU path tracing.</td></tr>
 <tr><td><code>meshTriangles</code></td><td>Extract <code>bvtree.Triangle</code> slices from any <code>z.Mesh</code> (indexed or unindexed).</td></tr>
 <tr><td><code>loadExternalTriangles</code></td><td>Extract raw <code>bvtree.Triangle</code> geometry from <code>.obj</code>, <code>.glb</code>, or <code>.stl</code> bytes via <code>z.codecs</code>.</td></tr>
-<tr><td><code>fillCameraParams</code></td><td>Populate the virtual camera sensor plane in <code>params</code> from an <code>OrbitCamera</code> (with <code>+Y</code> screen-down image coordinates matching <code>DrawComputeImage</code> and PNG row order).</td></tr>
+<tr><td><code>fillCameraParams</code></td><td>Gives <code>params</code> the rays of <code>picture</code> (<code>view.RayGrid</code>), as the camera sees them through its place on the window: its first row is the top one, as <code>DrawComputeImage</code> and a PNG have it.</td></tr>
 <tr><td><code>initAtomicBoundsWords</code></td><td>Initialize the 6 atomic-bounds slots in <code>stats_words</code> (<code>min = 0xFFFF_FFFF</code>, <code>max = 0</code>) before dispatching <code>computeBoundsAtomic</code>.</td></tr>
 <tr><td><code>dispatchBoundsAtomic</code></td><td>Dispatch parallel GPU scene AABB reduction over <code>prim_count</code> uploaded triangles.</td></tr>
 <tr><td><code>dispatchGpuBvh2Refit</code></td><td>Two-branch GPU parallel bottom-up <code>BVH2</code> refit over every level of <code>schedule</code> (<code>table_offset</code> is the word offset inside <code>Buffers.nodes</code> where <code>schedule.order</code> was uploaded).</td></tr>
@@ -9462,9 +9731,10 @@ pub fn keepHistory(
 <tr><td><code>prepareGpuRefit</code></td><td>Asynchronously prepare the active GPU refit kernel for <code>format</code> (<code>initPipe</code>), returning <code>true</code> once its pipeline is ready to dispatch without blocking the frame.</td></tr>
 <tr><td><code>prepareWavefrontKernels</code></td><td>Lazily prepare the Wavefront pipeline stages required by the active render mode, compiling at most ONE WebGPU compute pipeline per frame so browser UIs stay responsive.</td></tr>
 <tr><td><code>dispatchDenoiseAndTonemap</code></td><td>Run the full-frame G-buffer-guided SVGF denoiser (<code>wfDenoisePrefilter</code> -&gt; 3x <code>wfDenoiseAtrous</code> at strides <code>1, 2, 4</code> -&gt; albedo re-modulating <code>tonemapDisplay</code>) when <code>enable_denoise != 0</code> in shaded mode, or a direct <code>tonemapDisplay</code> pass otherwise.</td></tr>
+<tr><td><code>setTile</code></td><td>The part of the picture <code>params</code> traces.</td></tr>
 <tr><td><code>dispatchWavefrontSample</code></td><td>Execute ONE complete Wavefront Path Tracing (or Direct/Debug) sample over a single tile (<code>tile_width * tile_height &lt;= rk.wf_max_tile_pixels</code>) inside ONE command batch (<code>Pipe.beginBatch</code> ..</td></tr>
 <tr><td><code>dispatchWavefrontTile</code></td><td>Dispatch <code>samples_per_frame</code> Wavefront samples over one bounded tile (<code>tile_width * tile_height &lt;= rk.wf_max_tile_pixels</code>), clearing <code>b_accum</code> only on the first sample and running SVGF denoise + <code>tonemapDisplay</code> once on the final sample when requested.</td></tr>
-<tr><td><code>dispatchWavefrontFrame</code></td><td>Dispatch a full-frame Wavefront render by automatically tiling any frame larger than <code>rk.wf_tile_max_w x rk.wf_tile_max_h</code> into bounded scratch tiles, then running ONE full-frame SVGF denoise + <code>tonemapDisplay</code> pass at the end so multi-scale wavelet filtering sees clean neighboring pixels and G-buffer features across every tile seam.</td></tr>
+<tr><td><code>dispatchWavefrontFrame</code></td><td>Dispatch a full-frame Wavefront render by automatically cutting any frame of more than <code>rk.wf_max_tile_pixels</code> into equal tiles (<code>view.TileGrid</code>), then running ONE full-frame SVGF denoise + <code>tonemapDisplay</code> pass at the end so multi-scale wavelet filtering sees clean neighboring pixels and G-buffer features across every tile seam.</td></tr>
 <tr><td><code>evaluatePixelDiff</code></td><td>Measure maximum per-channel RGBA8 difference (<code>0..255</code>) between two display slices.</td></tr>
 <tr><td><code>PngExporter</code></td><td>Non-blocking pure-Zig PNG exporter built on <code>Pipe.requestRange(.display)</code> + <code>z.codecs.png.encode</code> + <code>z.userfile.offerDownload</code> (identical API on Web &amp; Native).</td></tr>
 <tr><td><code>LoadedScene</code></td><td>Complete CPU-side imported 3D scene ready for <code>BVTree</code> building and GPU upload: world-space triangles (with smooth normals, Q4.11 UVs, and per-primitive material IDs), physically based <code>Material</code> descriptors, and shelf-packed RGBA8 2D texture atlas rows.</td></tr>
@@ -9477,7 +9747,7 @@ pub fn keepHistory(
 <tr><td><code>RenderEnvelope</code></td><td>—</td></tr>
 <tr><td><code>SceneId</code></td><td>Selectable showcase scenes: procedural GI/BVTree benchmarks, curated real-world textured PBR / volumetric-glass Khronos &amp; Stanford models, and user-dropped files.</td></tr>
 <tr><td><code>extractExternalMeshTriangles</code></td><td>Extract raw triangles from an arbitrary <code>.obj</code>, <code>.glb</code> (glTF binary), or <code>.stl</code> buffer via <code>raytracer.loadExternalTriangles</code> (<code>z.loadTrianglesFromBytes</code>).</td></tr>
-<tr><td><code>buildParams</code></td><td>Build the compute <code>Params</code> for the current camera pose, scene, tile, and controls, over buffers laid out as <code>layout</code> says.</td></tr>
+<tr><td><code>buildParams</code></td><td>Build the compute <code>Params</code> for all of <code>picture</code>, for the current camera pose, scene, and controls, over buffers laid out as <code>layout</code> says.</td></tr>
 <tr><td><code>runCpuSelfCheck</code></td><td>Run <code>renderTestPattern</code> + <code>tonemapDisplay</code> on the CPU twin over an 8x8 probe to verify sky-on-top orientation, opaque alpha, zero NaN guards, and counters.</td></tr>
 <tr><td><code>app</code></td><td>Descriptor-only app: runs standalone (web / native / headless) and inside the launcher.</td></tr>
 </table>
@@ -9498,6 +9768,8 @@ pub fn keepHistory(
 <tr><td><code>toyOf</code></td><td>The toy an instance places, or null for the room.</td></tr>
 <tr><td><code>Paint</code></td><td>The materials the triangles name, by their numbers.</td></tr>
 <tr><td><code>first_helmet_material</code></td><td>—</td></tr>
+<tr><td><code>room_low</code></td><td>The room is 2 m wide, high and deep, and open to the front, where an unseen wall keeps the toys in.</td></tr>
+<tr><td><code>room_high</code></td><td>—</td></tr>
 <tr><td><code>helmet_size</code></td><td>The longest side of the helmet and of the bunny, in metres.</td></tr>
 <tr><td><code>bunny_size</code></td><td>—</td></tr>
 <tr><td><code>buildMeshes</code></td><td>The triangles of every mesh, by its number.</td></tr>

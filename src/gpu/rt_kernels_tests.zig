@@ -261,15 +261,14 @@ test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p an
     try expectEqual(@as(u32, 4_800_000), desktop.tex_atlas_base);
 
     // 1920 x 1080: one plane is longer than a tile's rays, so the place the two share is as long as the plane.
-    const full_hd: GpuArenaLayout = .compute(.{ .width = 1920, .height = 1080 });
+    const full_hd: GpuArenaLayout = .compute(.{ .pixels = 1920 * 1080 });
     try expectEqual(@as(u32, 3 * 2_073_600), full_hd.accum);
     try expectEqual(@as(u32, 2 * 2_073_600), full_hd.denoise_pong_base);
 
     // 240 x 480 is less than a tile holds: the tile's planes are as long as the picture needs. With 1,000 triangles and
     // 10 rows of textures.
     const phone: GpuArenaLayout = .compute(.{
-        .width = 240,
-        .height = 480,
+        .pixels = 240 * 480,
         .node_words = 12_345,
         .triangles = 1_000,
         .atlas_rows = 10,
@@ -285,22 +284,17 @@ test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p an
     try expectEqual(phone_words * 4 + phone_vecs * 16, phone.byteCount());
 
     // An empty scene still binds: no field is empty.
-    const empty: GpuArenaLayout = .compute(.{ .width = 8, .height = 8 });
+    const empty: GpuArenaLayout = .compute(.{ .pixels = 64 });
     try expect(empty.nodes > 0 and empty.prims > 0 and empty.prim_meta > 0 and empty.instances > 0);
 }
 
-test "rt_kernels: RenderBudget.fits judges a picture by its area, and each part of a scene by itself" {
+test "rt_kernels: RenderBudget.fits judges the picture and each part of a scene by itself" {
     const twin: RenderBudget = .twin;
     try expect(twin.fits(.largest));
     try expect(!RenderBudget.largest.fits(twin));
-    const upright: RenderBudget = .{ .width = 720, .height = 1280 };
-    try expect(upright.fits(twin));
-    const taller: RenderBudget = .{ .width = 720, .height = 1281 };
-    try expect(!taller.fits(twin));
-    // Its area passes 32 bits.
-    const endless: RenderBudget = .{ .width = 0xFFFF_FFFF, .height = 0xFFFF_FFFF };
-    try expect(!endless.fits(.largest));
-    inline for (.{ "node_words", "triangles", "instances", "atlas_rows" }) |part| {
+    const picture_alone: RenderBudget = .{ .pixels = 1280 * 720 };
+    try expect(picture_alone.fits(twin));
+    inline for (.{ "pixels", "node_words", "triangles", "instances", "atlas_rows" }) |part| {
         var heavier: RenderBudget = twin;
         @field(heavier, part) += 1;
         try expect(!heavier.fits(twin));
@@ -362,8 +356,7 @@ test "rt_kernels: buffers as short as the picture and the scene draw what the lo
     const layouts = [2]GpuArenaLayout{
         .compute(.twin),
         .compute(.{
-            .width = side,
-            .height = side,
+            .pixels = side * side,
             .node_words = _u32(tree.nodes.len * bvh.qbvh8_node_words),
             .triangles = _u32(tree.prims.len),
             .atlas_rows = atlas_rows,

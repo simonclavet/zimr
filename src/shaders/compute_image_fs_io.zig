@@ -16,8 +16,12 @@ pub const Inputs = common.Interp;
 pub const Ubo = struct {
     width: u32,
     height: u32,
+    /// 1: colours run smoothly from the middle of one pixel to the next. 0: each pixel is a plain rectangle.
+    is_smooth: u32,
     pad0: u32,
-    pad1: u32,
+    /// The part of the window the picture covers, in shares of the window's width and height: its left, its top, its
+    /// width and its height.
+    area: Vec,
 };
 
 pub const Storage = struct {

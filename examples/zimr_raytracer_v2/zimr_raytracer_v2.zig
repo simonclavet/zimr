@@ -17,16 +17,19 @@ const z = @import("zimr");
 const zm = @import("zm");
 const rt = @import("raytracer");
 const toys = @import("toy_box.zig");
+const panels = @import("panels.zig");
 const two_level_scene = @import("two_level_scene.zig");
 const TwoLevelScene = two_level_scene.TwoLevelScene;
 const bvh = z.bvtree;
 const rk = rt.rk;
+const Picture = rt.view.Picture;
+const PixelSteps = rt.view.PixelSteps;
+const TileGrid = rt.view.TileGrid;
 
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const vec = zm.vec;
 const splat = zm.splat;
-const sqrt = zm.sqrt;
 const length2 = zm.length2;
 const normalize3 = zm.normalize3;
 const _f32 = zm._f32;
@@ -37,6 +40,7 @@ const lerp = zm.lerp;
 const clamp01 = zm.clamp01;
 const Color = zm.Color;
 const Ray = zm.Ray;
+const Rectangle = z.Rectangle;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const rt_assets = @import("assets");
@@ -47,21 +51,29 @@ const bunny_obj: []const u8 = rt_assets.bunny.bytes();
 const Pipe = rt.Pipe;
 pub const RenderEnvelope = rt.RenderEnvelope;
 
-const cpu_preview_max_w: u32 = 240;
-const cpu_preview_max_h: u32 = 135;
+/// The most pixels the processor's own preview has.
+const cpu_preview_pixels: u32 = 240 * 135;
 const parity_probe_width: u32 = 64;
-const tile_edge_px: u32 = 128;
-const mobile_rt_tile_edge_px: u32 = 208;
+/// The most pixels in a tile of the video's picture and of the still, which take a few tiles a frame.
+const still_tile_pixels: u32 = 128 * 128;
 const tiles_per_ui_frame: u32 = 2;
-/// Aspect-matched pixel budgets for mobile/compact WebGPU viewports (paired with
-/// 208x208 2-tile TDR-safe sweeps and 1-submission-in-flight pacing).
-const mobile_rt_target_pixels: f32 = 65_536.0;
-const mobile_video_target_pixels: f32 = 180_000.0;
-const mobile_still_target_pixels: f32 = 380_000.0;
+/// A PHONE'S PICTURES have fewer pixels, and go to its GPU a tile a frame, one at a time, so that no call keeps it for
+/// long. The realtime picture is two tiles, however the camera turns: a tile may hold a little more than half of it,
+/// since two halves are not always alike to the pixel. A phone that is slower than 22 pictures a second gets fewer
+/// pixels, and at last a picture of one tile.
+const mobile_rt_pixel_steps = [_]u32{ 86_000, 62_000, 43_500 };
+const mobile_rt_tile_pixels: u32 = 44_000;
+const mobile_rt_longest_time: f32 = 1.0 / 22.0;
+const mobile_video_pixels: u32 = 180_000;
+const mobile_still_pixels: u32 = 380_000;
 /// The most bounces the panel's slider and the keys `[` and `]` go to.
 const most_bounces: u32 = 12;
 const mobile_default_bounces: u32 = 3;
-const mobile_drag_bounces: u32 = 2;
+/// For so many pictures after the camera last moved, a phone's rays bounce once less.
+const mobile_drag_pictures: u8 = 3;
+
+/// Before the first picture: one pixel, over all of the window.
+const blank_picture: Picture = .{ .place = .whole(1.0, 1.0), .width = 1, .height = 1 };
 /// Material slot offset reserved for procedural studio floor / wall geometry (`0 = floor`, `1 = wall`).
 const imported_mat_offset: u32 = 2;
 
@@ -289,7 +301,7 @@ const State = struct {
     font: z.Font,
     ui_host: z.UiHost,
     pipe: Pipe,
-    /// What the pipe's buffers are made for: the picture's size (`followPictureSize`) and the scene's (`buildScene`).
+    /// What the pipe's buffers are made for: the pictures' size (`followPixelCount`) and the scene's (`buildScene`).
     budget: rk.RenderBudget,
     draw_image: z.DrawComputeImage,
     cam: z.OrbitCamera = .init(vec(0.0, 1.0, 0.0), 3.55),
@@ -332,8 +344,9 @@ const State = struct {
     /// While toys move, the picture keeps its samples of the last so many seconds where nothing moved: less noise, and
     /// shadows that trail so much behind. At 0 every picture starts over.
     trail_time: f32 = 0.2,
-    /// The time from one picture to the next, evened out over the last ten or so.
+    /// The time from one picture to the next, evened out over the last ten or so, and the time since the last began.
     picture_time: f32 = 1.0 / 60.0,
+    time_since_picture: f32 = 0.0,
     /// How many older samples a pixel may keep in this picture (`rk.Params.history_limit`): 0 when nothing moved.
     history_limit: u32 = 0,
 
@@ -345,10 +358,17 @@ const State = struct {
     use_gpu_refit: bool = true,
     anim_phase: f32 = 0.0,
 
-    /// The picture's size, as last asked for: the buffers follow at the next frame (`followPictureSize`).
-    render_w: u32,
-    render_h: u32,
-    /// The realtime picture at the largest size the processor's twin holds (key `H`): 1280 x 720, on the web 960 x 540.
+    /// How many pixels a picture may have, as last asked for: the buffers follow at the next frame
+    /// (`followPixelCount`).
+    most_pixels: u32,
+    /// The picture that is being traced: where it lies on the window, and its size.
+    picture: Picture = blank_picture,
+    /// The picture the display buffer holds, and the window shows: on a phone the last whole one.
+    shown: Picture = blank_picture,
+    /// Whether the window shows it smoothly, or each pixel as a plain rectangle (key `S`).
+    is_smooth: bool = true,
+    /// The realtime picture with as many pixels as the processor's twin holds (key `H`), however fine the screen is:
+    /// 1280 x 720 over a window of that shape, on the web 960 x 540.
     is_full_size: bool = false,
     use_gpu: bool = true,
     robust_mode: bvh.RobustMode = .robust_pluecker,
@@ -366,8 +386,9 @@ const State = struct {
     // Progressive / tile-chunked accumulation state.
     frame_index: u32 = 0,
     sample_count: u32 = 0,
+    /// The next tile of the video's picture and of the still, and of a phone's picture. Always 0 on a computer, which
+    /// traces a whole realtime picture every frame.
     tile_cursor: u32 = 0,
-    rt_tile_cursor: u32 = 0,
     render_elapsed_s: f32 = 0.0,
     still_paused: bool = false,
     still_finished: bool = false,
@@ -375,14 +396,16 @@ const State = struct {
 
     // Mobile / compact-viewport safe execution state.
     mobile_rt_mode: bool = false,
-    mobile_layout_applied: bool = false,
     mobile_last_upright: bool = false,
-    mobile_last_vp_w: f32 = 0.0,
-    mobile_last_vp_h: f32 = 0.0,
-    mobile_drag_frames: u8 = 0,
+    /// How many more pictures bounce once less (`mobile_drag_pictures`).
+    mobile_drag_pictures_left: u8 = 0,
+    /// What all tiles of the picture under way are traced with: the camera, the lamp and the settings it began with.
+    mobile_params: rk.Params = .{},
+    /// How many pixels a phone's realtime picture has: as many as the phone keeps up with.
+    mobile_pixels: PixelSteps = .{ .steps = &mobile_rt_pixel_steps },
     is_drawer_open: bool = false,
-    viewport_w: f32 = 960.0,
-    viewport_h: f32 = 540.0,
+    /// All of the window, in points, from (0, 0).
+    window: Rectangle = .init(0.0, 0.0, 960.0, 540.0),
 
     stats_request: ?Pipe.RangeRequest(.stats) = null,
     gpu_wait_ms: f32 = 0.0,
@@ -484,22 +507,42 @@ fn defaultCameraForScene(scene: SceneId) z.OrbitCamera {
     };
 }
 
+/// Whether a window is as small as a phone's, upright or lying: the bar and the drawer then stand in for the panel.
+fn isCompactWindow(window: Rectangle) bool {
+    const is_upright: bool = window.height > window.width;
+    return z.ui_real.Ui.isNarrow(window.width) or is_upright or window.height < 480.0;
+}
+
+/// Whether the bar at the top stands in for the panel: in a small window, and on every screen for the room of the
+/// toys, which needs all of it.
+fn hasBar(s: *const State) bool {
+    return s.scene == .toy_box or isCompactWindow(s.window);
+}
+
+/// What the realtime camera looks through. All of the window where there is no bar: the panel can be moved out of the
+/// way.
+fn cameraView(s: *const State) Rectangle {
+    return if (hasBar(s)) panels.freeView(s.window, s.is_drawer_open) else s.window;
+}
+
 /// Center and frame the scene cleanly on narrow / portrait mobile viewports (where the
 /// control panel collapses to a compact top bar), while keeping desktop framing untouched.
-fn cameraForViewport(scene: SceneId, narrow: bool, upright: bool) z.OrbitCamera {
+fn cameraForViewport(s: *const State) z.OrbitCamera {
+    const scene: SceneId = s.scene;
     var cam: z.OrbitCamera = defaultCameraForScene(scene);
-    if (!narrow and !upright) {
+    if (!s.mobile_rt_mode and !hasBar(s)) {
         return cam;
     }
+    const upright: bool = s.window.height > s.window.width;
     switch (scene) {
         .cornell_box => {
             cam.target = vec(0.0, 0.98, 0.0);
             cam.yaw = 0.0;
             cam.pitch = 0.02;
-            cam.distance = if (upright) 4.95 else 3.65;
+            cam.distance = panels.roomDistance(s.window, orbit_opts.fovy_deg);
         },
         .toy_box => {
-            cam.distance = if (upright) 4.95 else 3.75;
+            cam.distance = panels.roomDistance(s.window, orbit_opts.fovy_deg);
         },
         .damaged_helmet => {
             cam.target = vec(0.0, 0.92, 0.0);
@@ -534,35 +577,43 @@ fn cameraForViewport(scene: SceneId, narrow: bool, upright: bool) z.OrbitCamera 
     return cam;
 }
 
-/// Compute an aspect-matched render resolution (multiples of 8, `w * h <= rk.max_pixels`)
-/// so portrait and landscape phones render with zero stretching and bounded pixel count.
-fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
-    const safe_w: f32 = @max(vw, 160.0);
-    const safe_h: f32 = @max(vh, 160.0);
-    const aspect: f32 = clamp(safe_w / safe_h, 0.35, 3.0);
-    const capped_pixels: f32 = @min(target_pixels, _f32(rk.max_pixels) * 0.92);
-    const raw_h: f32 = sqrt(capped_pixels / aspect);
-    const raw_w: f32 = raw_h * aspect;
-    var w: u32 = @max((zm.floori(u32, raw_w) / 8) * 8, 160);
-    var h: u32 = @max((zm.floori(u32, raw_h) / 8) * 8, 160);
-    while (w * h > rk.max_pixels and w > 160 and h > 160) {
-        w -= 8;
-        h -= 8;
+/// How many pixels the chosen quality gives a picture.
+fn pixelsOfQuality(s: *const State) u32 {
+    if (s.mobile_rt_mode) {
+        return switch (s.envelope) {
+            .realtime => mobile_rt_pixel_steps[0],
+            .offline_video => mobile_video_pixels,
+            .hero_still => mobile_still_pixels,
+        };
     }
-    return .{ w, h };
+    const is_full_size: bool = s.envelope == .realtime and s.is_full_size;
+    return if (is_full_size) rk.max_pixels else s.envelope.pixels();
 }
 
-fn resolutionForEnvelope(s: *const State, env: RenderEnvelope) [2]u32 {
-    if (!s.mobile_rt_mode) {
-        const is_full_size: bool = env == .realtime and s.is_full_size;
-        return if (is_full_size) .{ rk.max_width, rk.max_height } else env.resolution();
+/// THE PICTURE TO TRACE where the camera is now. The video's and the still fill the window, whatever lies over it. The
+/// realtime picture is seen through what the panels leave free, and of the two rooms, which have nothing around them,
+/// it covers only the part of the window where the room is: every ray then meets something. Not with depth of field,
+/// which blurs the room past its own edges.
+fn nextPicture(f: *const z.Frame, s: *const State) Picture {
+    var most_pixels: u32 = if (s.use_gpu) s.budget.pixels else @min(s.budget.pixels, cpu_preview_pixels);
+    if (s.envelope != .realtime) {
+        return Picture.init(.whole(s.window.width, s.window.height), most_pixels);
     }
-    const target_px: f32 = switch (env) {
-        .realtime => mobile_rt_target_pixels,
-        .offline_video => mobile_video_target_pixels,
-        .hero_still => mobile_still_target_pixels,
-    };
-    return aspectMatchedResolution(target_px, s.viewport_w, s.viewport_h);
+    if (s.mobile_rt_mode) {
+        most_pixels = @min(most_pixels, s.mobile_pixels.pixels());
+    }
+    const view: Rectangle = cameraView(s);
+    const is_room: bool = s.scene == .cornell_box or s.scene == .toy_box;
+    const area: Rectangle = if (is_room and !s.enable_dof)
+        rt.view.areaOfBox(toys.room_low, toys.room_high, s.cam.camera(orbit_opts), view, s.window)
+    else
+        s.window;
+    // Finer than the screen would be lost on it.
+    const screen_pixels_per_point: f32 = _f32(f.gl.render_w) / @max(s.window.width, 1.0);
+    const screen_pixels: f32 = area.width * area.height * screen_pixels_per_point * screen_pixels_per_point;
+    const is_finer_than_screen: bool = _f32(most_pixels) > screen_pixels and !s.is_full_size;
+    const pixels: u32 = if (is_finer_than_screen) @max(zm.floori(u32, screen_pixels), 1) else most_pixels;
+    return Picture.init(.{ .window = s.window, .view = view, .area = area }, pixels);
 }
 
 fn defaultHeatmapScaleForScene(scene: SceneId) f32 {
@@ -659,8 +710,7 @@ fn resizeForMesh(
     atlas_rows: u32,
 ) !void {
     try resizeBuffers(s, .{
-        .width = s.budget.width,
-        .height = s.budget.height,
+        .pixels = s.budget.pixels,
         .node_words = _u32(@max(
             bvh2_tree.nodes.len * bvh.bvh2_node_words + bvh2_order.len,
             qbvh8_tree.nodes.len * bvh.qbvh8_node_words + qbvh8_order.len,
@@ -672,8 +722,7 @@ fn resizeForMesh(
 
 /// Paints the display buffer over with the panel's dark blue, until the first rays arrive.
 fn clearDisplayBuffer(s: *State) void {
-    const pixel_count: usize = @as(usize, s.budget.width) * s.budget.height;
-    if (s.gpa.alloc(u32, pixel_count)) |blank| {
+    if (s.gpa.alloc(u32, s.budget.pixels)) |blank| {
         defer s.gpa.free(blank);
         @memset(blank, 0xFF22_1C18);
         uploadBothBackends(&s.pipe, .display, blank);
@@ -938,8 +987,7 @@ fn buildTwoLevel(
     const bvh2_layout: bvh.TwoLevelGpuLayout = scene.layout(.bvh2);
     const qbvh8_layout: bvh.TwoLevelGpuLayout = scene.layout(.qbvh8);
     try resizeBuffers(s, .{
-        .width = s.budget.width,
-        .height = s.budget.height,
+        .pixels = s.budget.pixels,
         .node_words = _u32(@max(
             bvh2_layout.total_nodes * bvh.bvh2_node_words + bvh2_schedule.order.len,
             qbvh8_layout.total_nodes * bvh.qbvh8_node_words + qbvh8_schedule.order.len,
@@ -1008,7 +1056,7 @@ fn buildToys(s: *State) !void {
 /// can fail any more: until then an error frees them here, and from then on `freeSceneTrees` does.
 fn buildScene(s: *State, scene: SceneId) !void {
     if (scene == .sky_diagnostic) {
-        return resizeBuffers(s, .{ .width = s.budget.width, .height = s.budget.height });
+        return resizeBuffers(s, .{ .pixels = s.budget.pixels });
     }
 
     if (scene == .instanced_garden) {
@@ -1190,9 +1238,7 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
 
     s.scene = scene;
     if (reset_camera) {
-        const is_compact: bool = s.mobile_rt_mode or z.ui_real.Ui.isNarrow(s.viewport_w) or s.viewport_h < 480.0;
-        const is_upright: bool = s.viewport_h > s.viewport_w;
-        s.cam = cameraForViewport(scene, is_compact, is_upright);
+        s.cam = cameraForViewport(s);
         s.heatmap_scale = defaultHeatmapScaleForScene(scene);
         s.anim_phase = 0.0;
         if (s.envelope == .realtime) {
@@ -1392,9 +1438,9 @@ fn pollUploadedMeshes(s: *State) void {
     }
 }
 
-/// Request a non-blocking full-frame `.display` readback for pure-Zig PNG export.
-fn requestPngExport(s: *State, width: u32, height: u32) void {
-    s.png_exporter.request(s.gpa, &s.pipe, width, height, s.sample_count) catch |err| {
+/// Request a non-blocking readback of the picture shown for pure-Zig PNG export.
+fn requestPngExport(s: *State) void {
+    s.png_exporter.request(s.gpa, &s.pipe, s.shown.width, s.shown.height, s.sample_count) catch |err| {
         setStatus(s, "PNG read err: {s}", .{@errorName(err)});
         return;
     };
@@ -1424,16 +1470,11 @@ fn pollPngExport(s: *State) void {
     }
 }
 
-/// Build the compute `Params` for the current camera pose, scene, tile, and controls, over buffers laid out as `layout`
-/// says.
+/// Build the compute `Params` for all of `picture`, for the current camera pose, scene, and controls, over buffers laid
+/// out as `layout` says. `rt.setTile` cuts a tile out of it.
 pub fn buildParams(
     cam: z.OrbitCamera,
-    width: u32,
-    height: u32,
-    tile_x: u32,
-    tile_y: u32,
-    tile_width: u32,
-    tile_height: u32,
+    picture: Picture,
     frame_index: u32,
     sample_count: u32,
     samples_per_frame: u32,
@@ -1464,10 +1505,8 @@ pub fn buildParams(
         .heatmap_scale = heatmap_scale,
         .sun_dir_x = 0.72,
         .sun_dir_y = 0.48,
-        .tile_x = tile_x,
-        .tile_y = tile_y,
-        .tile_width = tile_width,
-        .tile_height = tile_height,
+        .tile_width = picture.width,
+        .tile_height = picture.height,
         .frame_index = frame_index,
         .sample_count = sample_count,
         .max_bounces = max_bounces,
@@ -1495,7 +1534,53 @@ pub fn buildParams(
         .dof_focus_dist = cam.distance,
     };
     params.setLayout(layout);
-    rt.fillCameraParams(&params, cam, orbit_opts.fovy_deg, width, height);
+    rt.fillCameraParams(&params, cam.camera(orbit_opts), picture);
+    return params;
+}
+
+/// What a pass over the picture is told beside the settings the state holds (`currentParams`).
+const Pass = struct {
+    /// Which sample of each pixel it adds, counted from 1, and how many in one go.
+    sample: u32,
+    samples: u32 = 1,
+    bounces: u32,
+    /// Whether the picture's sum starts here, or goes on.
+    is_first: bool,
+    is_denoised: bool,
+};
+
+/// The `Params` of a pass over all of the picture, with the camera, the scene and the settings as they are now.
+fn currentParams(s: *const State, pass: Pass) rk.Params {
+    var params: rk.Params = buildParams(
+        s.cam,
+        s.picture,
+        s.frame_index,
+        pass.sample,
+        pass.samples,
+        pass.bounces,
+        pass.is_first,
+        s.integrator_mode,
+        s.exposure,
+        s.scene,
+        s.node_format,
+        s.uploaded_node_count,
+        s.robust_mode,
+        s.debug_view,
+        s.enable_shadows,
+        s.backface_cull,
+        s.use_smooth_normals,
+        pass.is_denoised,
+        s.enable_dof,
+        s.heatmap_scale,
+        .compute(s.budget),
+    );
+    params.history_limit = s.history_limit;
+    params.stats_stride_mask = if (!s.use_gpu)
+        0
+    else if (s.mobile_rt_mode)
+        63
+    else
+        15;
     return params;
 }
 
@@ -1505,18 +1590,14 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
     const probe_w: u32 = 8;
     const probe_h: u32 = 8;
     const probe_pixels: u32 = probe_w * probe_h;
+    const probe: Picture = .{ .place = .whole(probe_w, probe_h), .width = probe_w, .height = probe_h };
     var cpu: Pipe = .initCpu();
     cpu.element_count = probe_pixels;
     const zero_stats: [rk.stats_word_count]u32 = @splat(0);
     cpu.upload(.stats, &zero_stats);
     cpu.params = buildParams(
         cam,
-        probe_w,
-        probe_h,
-        0,
-        0,
-        probe_w,
-        probe_h,
+        probe,
         0,
         1,
         1,
@@ -1535,7 +1616,7 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
         false,
         false,
         32.0,
-        .compute(.{ .width = probe_w, .height = probe_h }),
+        .compute(.{ .pixels = probe_pixels }),
     );
     cpu.run("renderTestPattern", probe_pixels);
     cpu.run("tonemapDisplay", probe_pixels);
@@ -1656,8 +1737,7 @@ fn makeState(gpa: Allocator, f: *z.Frame) !State {
 
     // Defer shader compilation until each kernel is actually needed (`prepareKernel`),
     // compiling one pipeline at a time asynchronously on browsers so phones start smoothly.
-    const picture: [2]u32 = RenderEnvelope.realtime.resolution();
-    const budget: rk.RenderBudget = .{ .width = picture[0], .height = picture[1] };
+    const budget: rk.RenderBudget = .{ .pixels = RenderEnvelope.realtime.pixels() };
     var pipe: Pipe = try rt.initPipe(gpa, f.gpu.device, f.gpu.queue, budget);
     errdefer pipe.deinit();
     const draw_image: z.DrawComputeImage = try makeDrawImage(gpa, f, &pipe, budget);
@@ -1668,8 +1748,7 @@ fn makeState(gpa: Allocator, f: *z.Frame) !State {
         .pipe = pipe,
         .budget = budget,
         .draw_image = draw_image,
-        .render_w = budget.width,
-        .render_h = budget.height,
+        .most_pixels = budget.pixels,
         .cpu_self_check_ok = cpu_ok,
     };
 }
@@ -1699,7 +1778,6 @@ fn resetAccumulation(s: *State) void {
     s.sample_count = 0;
     s.history_limit = 0;
     s.tile_cursor = 0;
-    s.rt_tile_cursor = 0;
     s.render_elapsed_s = 0.0;
     s.still_paused = false;
     s.still_finished = false;
@@ -1729,28 +1807,25 @@ fn syncCpuTreesToCurrentAnim(s: *State) void {
     }
 }
 
-/// Asks for a picture of the size the active envelope wants (`resolutionForEnvelope`) and starts it over.
-fn applyResolution(s: *State) void {
-    const res: [2]u32 = resolutionForEnvelope(s, s.envelope);
-    s.render_w = res[0];
-    s.render_h = res[1];
+/// Asks for as many pixels as the chosen quality gives a picture, and starts it over.
+fn askForPixels(s: *State) void {
+    s.most_pixels = pixelsOfQuality(s);
     resetAccumulation(s);
 }
 
-/// GIVES THE BUFFERS THE PICTURE'S SIZE, when another was asked for since they were made. Once a frame, before anything
-/// is drawn: the display buffer it replaces is destroyed, and a frame that had drawn it already could no longer be sent
-/// to the GPU. The buttons are handled after the picture is drawn, so they only ask (`applyResolution`).
-fn followPictureSize(f: *z.Frame, s: *State) void {
-    if (s.render_w == s.budget.width and s.render_h == s.budget.height) {
+/// GIVES THE BUFFERS ROOM FOR AS MANY PIXELS as were asked for since they were made. Once a frame, before anything is
+/// drawn: the display buffer it replaces is destroyed, and a frame that had drawn it already could no longer be sent to
+/// the GPU. The buttons are handled after the picture is drawn, so they only ask (`askForPixels`). A picture of another
+/// shape needs nothing new: the camera turns, and the buffers stay.
+fn followPixelCount(f: *z.Frame, s: *State) void {
+    if (s.most_pixels == s.budget.pixels) {
         return;
     }
     var budget: rk.RenderBudget = s.budget;
-    budget.width = s.render_w;
-    budget.height = s.render_h;
+    budget.pixels = s.most_pixels;
     resizeBuffers(s, budget) catch |err| {
-        log.err("zimr_raytracer_v2: no picture of {d}x{d}: {s}", .{ s.render_w, s.render_h, @errorName(err) });
-        s.render_w = s.budget.width;
-        s.render_h = s.budget.height;
+        log.err("zimr_raytracer_v2: no picture of {d} pixels: {s}", .{ s.most_pixels, @errorName(err) });
+        s.most_pixels = s.budget.pixels;
         return;
     };
     const draw_image: z.DrawComputeImage = makeDrawImage(s.gpa, f, &s.pipe, budget) catch |err| {
@@ -1759,6 +1834,7 @@ fn followPictureSize(f: *z.Frame, s: *State) void {
     s.draw_image.deinit();
     s.draw_image = draw_image;
     clearDisplayBuffer(s);
+    s.shown = blank_picture;
     resetAccumulation(s);
 }
 
@@ -1774,7 +1850,7 @@ fn switchEnvelope(s: *State, env: RenderEnvelope) void {
     if (env != .realtime) {
         s.animate_refit = false;
     }
-    applyResolution(s);
+    askForPixels(s);
 }
 
 /// Starts or stops the kernels' times (`KernelTimes`). What the pipe marked before the start is read and dropped, so
@@ -1829,8 +1905,8 @@ fn stepKernelTimes(s: *State) void {
 
     log.info("GPU times: {s} | {d}x{d} | {d} bounces | {s} | {d:.3} ms a frame", .{
         sceneLabel(s.scene),
-        s.render_w,
-        s.render_h,
+        s.picture.width,
+        s.picture.height,
         s.max_bounces,
         @tagName(s.node_format),
         times.totalMilliseconds(),
@@ -1866,7 +1942,7 @@ fn switchBuildQuality(s: *State, quality: bvh.BuildQuality) void {
     };
 }
 
-fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
+fn handleHotkeys(f: *z.Frame, s: *State) void {
     const KbK: type = z.KeyboardKey;
     const key_1: KbK = .one;
     const key_2: KbK = .two;
@@ -1890,6 +1966,7 @@ fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
     const key_q: KbK = .q;
     const key_v: KbK = .v;
     const key_r: KbK = .r;
+    const key_s: KbK = .s;
     const key_h: KbK = .h;
     const key_t: KbK = .t;
     const key_x: KbK = .x;
@@ -1937,7 +2014,9 @@ fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
         else
             rk.integrator_path_trace;
     } else if (z.isKeyPressed(f.input, key_p)) {
-        requestPngExport(s, active_w, active_h);
+        requestPngExport(s);
+    } else if (z.isKeyPressed(f.input, key_s)) {
+        s.is_smooth = !s.is_smooth;
     } else if (z.isKeyPressed(f.input, key_f)) {
         switchNodeFormat(s, if (s.node_format == .qbvh8) .bvh2 else .qbvh8);
     } else if (z.isKeyPressed(f.input, key_q)) {
@@ -1950,7 +2029,7 @@ fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
         s.robust_mode = @fromBackingInt(@intCast(next_raw));
     } else if (z.isKeyPressed(f.input, key_h)) {
         s.is_full_size = !s.is_full_size;
-        applyResolution(s);
+        askForPixels(s);
     } else if (z.isKeyPressed(f.input, key_t)) {
         toggleKernelTimes(s);
     } else if (z.isKeyPressed(f.input, fewer_bounces)) {
@@ -1984,7 +2063,6 @@ fn stepToys(s: *State) void {
     if (s.envelope != .realtime) {
         return; // the video's picture and the still take many frames: nothing moves meanwhile
     }
-    s.picture_time = lerp(s.picture_time, box.time_owed, 0.1);
     box.advance() catch |err| {
         log.err("zimr_raytracer_v2: the toys cannot move: {s}", .{@errorName(err)});
     };
@@ -2004,16 +2082,14 @@ fn stepToys(s: *State) void {
     }
 }
 
-/// The line of sight through the pointer, or through the first finger when there are several. The picture fills the
-/// window, whatever the shape of either.
-fn pointerRay(f: *z.Frame, s: *const State) Ray {
+/// The line of sight through the pointer, or through the first finger when there are several, for a camera that looks
+/// through `view`.
+fn pointerRay(f: *z.Frame, s: *const State, view: Rectangle) Ray {
     const place: Vec2 = if (z.getTouchPointCount(f.input) > 0)
         z.getTouchPosition(f.input, 0)
     else
         z.getMousePosition(f.input);
-    const picture_size: Vec2 = .{ _f32(s.render_w), _f32(s.render_h) };
-    const pixel: Vec2 = place / Vec2{ f.window.widthf(), f.window.heightf() } * picture_size;
-    return z.getScreenToWorldRay(pixel, s.cam.camera(orbit_opts), picture_size[0], picture_size[1]);
+    return z.getScreenToWorldRay(place - view.pos(), s.cam.camera(orbit_opts), view.width, view.height);
 }
 
 /// How many times farther from the eye the hand goes in this frame: with the wheel, or with two fingers that close.
@@ -2030,7 +2106,7 @@ fn handReach(f: *z.Frame, s: *State) f32 {
 
 /// What the pointer does to the toys: pressed on one, it takes it by that point and carries it until it lifts. True
 /// while it holds one: the camera then stays where it is.
-fn stepHand(f: *z.Frame, s: *State, is_over_panel: bool) bool {
+fn stepHand(f: *z.Frame, s: *State, view: Rectangle, is_over_panel: bool) bool {
     const box: *toys.ToyBox = if (s.toy_box) |*box| box else return false;
     const scene: *const TwoLevelScene = if (s.two_level) |*scene| scene else return false;
     const finger_count: i32 = z.getTouchPointCount(f.input);
@@ -2040,7 +2116,7 @@ fn stepHand(f: *z.Frame, s: *State, is_over_panel: bool) bool {
         box.letGo();
     }
 
-    const ray: Ray = pointerRay(f, s);
+    const ray: Ray = pointerRay(f, s, view);
     const forward: Vec = normalize3(s.cam.target - s.cam.eye());
     const reach: f32 = handReach(f, s);
     if (box.hand != null) {
@@ -2211,6 +2287,211 @@ fn dispatchActiveTile(
     }
 }
 
+/// Zeroes the counters the kernels add to.
+fn clearStats(s: *State) void {
+    const zero_stats: [rk.stats_word_count]u32 = @splat(0);
+    s.pipe.upload(.stats, &zero_stats);
+}
+
+/// Asks for the counters of what was just sent to the GPU. In a browser nothing more is sent until they are back.
+fn requestStats(s: *State) void {
+    if (s.use_gpu and s.stats_request == null) {
+        s.gpu_wait_ms = 0.0;
+        s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
+    }
+}
+
+/// Makes `next` the picture that is traced, and starts it over, when the camera has moved since the last one began or
+/// `next` has another place or size. A still under way keeps the window it was begun for: it took a minute, and is not
+/// thrown away because the window changed by a line. True when the camera has moved.
+fn followCamera(s: *State, next: Picture) bool {
+    const pose: CameraPose = .fromCamera(s.cam);
+    const has_moved: bool = if (s.last_pose) |last| !last.eql(pose) else true;
+    const is_under_way: bool = s.sample_count > 0 or s.tile_cursor > 0;
+    const keeps_its_window: bool = s.envelope != .realtime and is_under_way;
+    const has_new_place: bool = !keeps_its_window and !next.eql(s.picture);
+    if (has_moved or has_new_place) {
+        resetAccumulation(s);
+        s.picture = next;
+        s.last_pose = pose;
+    }
+    s.pipe.element_count = s.picture.pixelCount();
+    return has_moved;
+}
+
+/// What comes before each realtime picture: the time since the last one, and whatever moves in the scene moves by it.
+fn moveScene(s: *State) void {
+    const longest_time: f32 = 0.25; // the shaders were made meanwhile, or the page was hidden
+    s.picture_time = lerp(s.picture_time, @min(s.time_since_picture, longest_time), 0.1);
+    s.time_since_picture = 0.0;
+    stepLiveRefit(s);
+}
+
+/// Asks for a strip from the middle of a picture's first sample, once a scene and while nothing moves in it: the
+/// processor's twin then traces the same rays, and the two are compared (`evaluateGpuCpuParity`).
+fn requestParityProbe(s: *State, params: rk.Params) void {
+    const is_at_rest: bool = !s.animate_refit and (if (s.toy_box) |*box| box.isAtRest() else true);
+    const is_wanted: bool = !s.parity_checked and
+        s.parity_probe == null and
+        is_at_rest and
+        params.clear_accum != 0 and
+        params.width >= parity_probe_width;
+    if (!is_wanted) {
+        return;
+    }
+    const probe_x: u32 = (params.width - parity_probe_width) / 2;
+    const probe_y: u32 = params.height / 2;
+    const probe_offset: u32 = probe_y * params.width + probe_x;
+    if (s.pipe.requestRange(s.gpa, .accum, probe_offset, parity_probe_width)) |request| {
+        s.parity_probe = .{ .request = request, .params = params, .probe_x = probe_x, .probe_y = probe_y };
+    } else |_| {}
+}
+
+/// THE REALTIME PICTURE ON A COMPUTER: one more sample of every pixel, denoised and shown, each frame.
+fn traceFrame(s: *State, next: Picture, is_path_mode: bool) void {
+    _ = followCamera(s, next);
+    clearStats(s);
+    moveScene(s);
+    const params: rk.Params = currentParams(s, .{
+        .sample = s.sample_count + 1,
+        .bounces = s.max_bounces,
+        .is_first = s.sample_count == 0,
+        .is_denoised = s.enable_denoise,
+    });
+    dispatchActiveFrame(&s.pipe, s.scene, params, s.node_format, is_path_mode);
+    s.sample_count += 1;
+    s.shown = s.picture;
+    if (s.use_gpu) {
+        requestStats(s);
+        requestParityProbe(s, params);
+    }
+}
+
+/// Reads the camera, moves the toys, and keeps what all tiles of the picture are traced with.
+fn beginPhonePicture(s: *State, next: Picture) void {
+    const is_first_of_scene: bool = s.last_pose == null;
+    const has_camera_moved: bool = followCamera(s, next);
+    if (has_camera_moved and !is_first_of_scene) {
+        s.mobile_drag_pictures_left = mobile_drag_pictures;
+    } else if (s.mobile_drag_pictures_left > 0) {
+        s.mobile_drag_pictures_left -= 1;
+        const has_come_to_rest: bool = s.mobile_drag_pictures_left == 0;
+        if (has_come_to_rest) {
+            resetAccumulation(s); // the samples so far bounced once less
+        }
+    }
+    s.mobile_pixels.pictureTook(s.time_since_picture, mobile_rt_longest_time);
+    moveScene(s);
+    const is_dragging: bool = s.mobile_drag_pictures_left > 0;
+    s.mobile_params = currentParams(s, .{
+        .sample = s.sample_count + 1,
+        .bounces = if (is_dragging) @max(s.max_bounces - 1, 1) else s.max_bounces,
+        .is_first = s.sample_count == 0,
+        .is_denoised = false,
+    });
+}
+
+/// THE REALTIME PICTURE ON A PHONE: one tile of it, so that no call keeps the phone's GPU for long. A picture is traced
+/// to its end as it was begun: the toys move and the camera is read before its first tile, and what the finger does
+/// meanwhile waits for the next one. The window shows it once it is whole.
+fn tracePhoneTile(s: *State, next: Picture, is_path_mode: bool, need_denoise: bool) void {
+    if (s.tile_cursor == 0) {
+        beginPhonePicture(s, next);
+    }
+    const grid: TileGrid = .init(s.picture.width, s.picture.height, mobile_rt_tile_pixels);
+    var tile_params: rk.Params = s.mobile_params;
+    rt.setTile(&tile_params, grid.tile(s.tile_cursor, s.picture.width, s.picture.height));
+    clearStats(s);
+    dispatchActiveTile(&s.pipe, s.scene, tile_params, s.node_format, is_path_mode, false);
+
+    s.tile_cursor += 1;
+    const is_whole: bool = s.tile_cursor == grid.count();
+    if (is_whole) {
+        s.tile_cursor = 0;
+        s.sample_count += 1;
+        var display_params: rk.Params = s.mobile_params;
+        display_params.exposure = s.exposure;
+        display_params.enable_denoise = if (need_denoise) 1 else 0;
+        rt.dispatchDenoiseAndTonemap(&s.pipe, display_params);
+        s.shown = s.picture;
+    }
+    requestStats(s);
+}
+
+/// Writes the display buffer again from the samples there are, at the exposure of now, denoised or not.
+fn showSamplesAgain(s: *State) void {
+    rt.dispatchDenoiseAndTonemap(&s.pipe, currentParams(s, .{
+        .sample = @max(s.sample_count, 1),
+        .bounces = s.max_bounces,
+        .is_first = false,
+        .is_denoised = s.enable_denoise,
+    }));
+}
+
+/// THE VIDEO'S PICTURE AND THE STILL: a few tiles a frame, each with several samples a pixel, until every pixel has as
+/// many as the quality asks for. The still then goes to a PNG.
+fn traceStill(
+    s: *State,
+    next: Picture,
+    frame_time: f32,
+    is_path_mode: bool,
+    need_denoise: bool,
+) void {
+    _ = followCamera(s, next);
+    const is_other_exposure: bool = s.exposure != s.last_exposure or s.enable_denoise != s.last_denoise;
+    if (s.still_paused or s.still_finished) {
+        if (is_other_exposure) {
+            showSamplesAgain(s);
+        }
+        return;
+    }
+    const is_other_size: bool = s.shown.width != s.picture.width or s.shown.height != s.picture.height;
+    if (is_other_size) {
+        clearDisplayBuffer(s); // its tiles are painted one by one, beside what the buffer holds
+    }
+    s.shown = s.picture;
+    s.render_elapsed_s += @min(frame_time, 0.25);
+    clearStats(s);
+
+    const target_spp: u32 = s.envelope.targetSpp();
+    const grid: TileGrid = .init(s.picture.width, s.picture.height, still_tile_pixels);
+    const frame_tiles: u32 = if (s.mobile_rt_mode) 1 else tiles_per_ui_frame;
+    const spp_per_tile: u32 = if (s.mobile_rt_mode) 1 else s.envelope.sppPerTile();
+    var step: u32 = 0;
+    while (step < frame_tiles and !s.still_finished) : (step += 1) {
+        const batch_spp: u32 = @min(spp_per_tile, target_spp - s.sample_count);
+        const is_first_pass: bool = s.sample_count == 0;
+        var tile_params: rk.Params = currentParams(s, .{
+            .sample = s.sample_count + 1,
+            .samples = batch_spp,
+            .bounces = s.max_bounces,
+            .is_first = is_first_pass,
+            .is_denoised = false,
+        });
+        rt.setTile(&tile_params, grid.tile(s.tile_cursor, s.picture.width, s.picture.height));
+        const paint_raw_tile: bool = !need_denoise or is_first_pass;
+        dispatchActiveTile(&s.pipe, s.scene, tile_params, s.node_format, is_path_mode, paint_raw_tile);
+
+        s.tile_cursor += 1;
+        const is_whole_pass: bool = s.tile_cursor == grid.count();
+        if (is_whole_pass) {
+            s.tile_cursor = 0;
+            s.sample_count += batch_spp;
+            if (need_denoise) {
+                showSamplesAgain(s);
+            }
+            if (s.sample_count >= target_spp) {
+                s.still_finished = true;
+                requestPngExport(s);
+            }
+        }
+    }
+    if (s.sample_count > 0 and is_other_exposure) {
+        showSamplesAgain(s);
+    }
+    requestStats(s);
+}
+
 const radio_active_bg: Color = .{ .r = 46, .g = 142, .b = 248, .a = 248 };
 const radio_active_hover: Color = .{ .r = 78, .g = 166, .b = 255, .a = 255 };
 const radio_active_down: Color = .{ .r = 32, .g = 118, .b = 224, .a = 255 };
@@ -2236,13 +2517,7 @@ fn drawPanelContents(
     f: *z.Frame,
     u: z.ui_real.Ui,
     s: *State,
-    active_w: u32,
-    active_h: u32,
-    is_tiled: bool,
-    target_spp: u32,
-    total_tiles: u32,
     is_compact: bool,
-    is_upright: bool,
     compile_status: ?[]const u8,
     drew_picker: *bool,
     drew_save: *bool,
@@ -2250,8 +2525,8 @@ fn drawPanelContents(
     if (s.last_gpu_ms > 0.5 and s.use_gpu) {
         u.text("{s} {d}x{d} | Spp {d} | {d:.0}ms | {s}", .{
             if (rk.is_web_tier) "WebGPU" else "Native",
-            active_w,
-            active_h,
+            s.shown.width,
+            s.shown.height,
             s.sample_count,
             s.last_gpu_ms,
             sceneLabel(s.scene),
@@ -2259,8 +2534,8 @@ fn drawPanelContents(
     } else {
         u.text("{s} {d}x{d} | Spp {d} | {s}", .{
             if (rk.is_web_tier) "WebGPU" else "Native",
-            active_w,
-            active_h,
+            s.shown.width,
+            s.shown.height,
             s.sample_count,
             sceneLabel(s.scene),
         });
@@ -2336,8 +2611,11 @@ fn drawPanelContents(
         s.integrator_mode = rk.integrator_direct;
     }
 
+    const target_spp: u32 = s.envelope.targetSpp();
+    const is_tiled: bool = target_spp > 0;
     if (is_tiled) {
-        const pass_frac: f32 = _f32(s.tile_cursor) / _f32(total_tiles);
+        const grid: TileGrid = .init(s.picture.width, s.picture.height, still_tile_pixels);
+        const pass_frac: f32 = _f32(s.tile_cursor) / _f32(grid.count());
         const batch_spp: u32 = if (s.mobile_rt_mode) 1 else s.envelope.sppPerTile();
         const batch_spp_f: f32 = _f32(@min(batch_spp, target_spp - @min(s.sample_count, target_spp)));
         const eff_spp: f32 = _f32(s.sample_count) + pass_frac * batch_spp_f;
@@ -2450,7 +2728,7 @@ fn drawPanelContents(
     _ = u.checkbox("GPU", &s.use_gpu);
     u.sameLine(.{});
     if (u.button("Cam", .{})) {
-        s.cam = cameraForViewport(s.scene, is_compact or s.mobile_rt_mode, is_upright);
+        s.cam = cameraForViewport(s);
     }
     if (s.scene == .stanford_bunny) {
         u.sameLine(.{});
@@ -2485,10 +2763,11 @@ fn drawPanelContents(
     _ = u.checkbox("Denoise[D]", &s.enable_denoise);
     u.sameLine(.{});
     _ = u.checkbox("DoF[B]", &s.enable_dof);
-    u.sameLine(.{});
     if (u.checkbox("Full[H]", &s.is_full_size)) {
-        applyResolution(s);
+        askForPixels(s);
     }
+    u.sameLine(.{});
+    _ = u.checkbox("Smooth pixels[S]", &s.is_smooth);
 
     _ = u.slider("Exposure", &s.exposure, .{ .min = 0.25, .max = 3.0, .fmt = "{d:.2}" });
     if (s.debug_view == rk.debug_node_heatmap or s.debug_view == rk.debug_tri_heatmap) {
@@ -2505,7 +2784,7 @@ fn drawPanelContents(
 
     // Pure-Zig PNG export + `.obj` / `.glb` / `.stl` file drop-in controls.
     if (u.button("Snap PNG", .{})) {
-        requestPngExport(s, active_w, active_h);
+        requestPngExport(s);
     }
     if (s.png_exporter.offered) {
         u.sameLine(.{});
@@ -2611,67 +2890,100 @@ fn drawKernelTimes(u: z.ui_real.Ui, times: *const KernelTimes, screen_width: f32
     }
 }
 
+/// What the bar holds: the drawer's button, the camera's, the toys', and one line of text.
+fn drawBar(
+    f: *z.Frame,
+    u: z.ui_real.Ui,
+    s: *State,
+    is_narrow: bool,
+    compile_status: ?[]const u8,
+) void {
+    if (radioBtn(u, if (s.is_drawer_open) "Hide" else "Menu", s.is_drawer_open)) {
+        s.is_drawer_open = !s.is_drawer_open;
+    }
+    u.sameLine(.{});
+    if (u.button("Cam", .{})) {
+        s.cam = cameraForViewport(s);
+    }
+    u.sameLine(.{});
+    const is_with_toys: bool = s.scene == .toy_box;
+    if (is_with_toys) {
+        if (u.button("Tidy", .{})) {
+            tidyToys(s);
+        }
+    } else if (u.button("Toys", .{})) {
+        switchScene(f, s, .toy_box);
+    }
+    u.sameLine(.{});
+
+    u.alignTextToFramePadding();
+    if (compile_status) |msg| {
+        u.text("{s}", .{msg});
+    } else if (is_with_toys and !s.has_lifted_a_toy) {
+        const hint: []const u8 = if (is_narrow)
+            "Drag a toy, throw it"
+        else if (s.mobile_rt_mode)
+            "Drag a toy, throw it. Two fingers: nearer, farther."
+        else
+            "Drag a toy to lift it, let go to throw it. Wheel: nearer, farther.";
+        u.text("{s}", .{hint});
+    } else if (s.envelope == .realtime) {
+        const pictures_per_second: f32 = 1.0 / @max(s.picture_time, 1.0e-3);
+        u.text("{d}x{d} | {d:.0} fps | {d} spp", .{
+            s.shown.width,
+            s.shown.height,
+            pictures_per_second,
+            s.sample_count,
+        });
+    } else {
+        u.text("{d}x{d} | {d} of {d} spp", .{
+            s.shown.width,
+            s.shown.height,
+            s.sample_count,
+            s.envelope.targetSpp(),
+        });
+    }
+}
+
 fn update(f: *z.Frame, s: *State) void {
     const vw: f32 = f.window.widthf();
     const vh: f32 = f.window.heightf();
-    s.viewport_w = vw;
-    s.viewport_h = vh;
+    s.window = Rectangle.init(0.0, 0.0, vw, vh);
     const is_narrow: bool = z.ui_real.Ui.isNarrow(vw);
     const is_upright: bool = vh > vw;
-    const is_short_screen: bool = vh < 480.0;
-    const is_compact_ui: bool = is_narrow or is_upright or is_short_screen;
+    const is_compact_ui: bool = isCompactWindow(s.window);
 
-    // Latch mobile/compact RT mode on phone browsers across BOTH portrait and
-    // landscape orientations, and recompute aspect-matched render resolution
-    // whenever the phone rotates or the viewport changes size.
-    if (z.host.is_browser and is_compact_ui) {
+    // A phone's browser gets less to do from its first frame on, and keeps that when the phone is turned; the camera
+    // steps back or closer with each turn.
+    const is_new_phone: bool = z.host.is_browser and is_compact_ui and !s.mobile_rt_mode;
+    if (is_new_phone) {
         s.mobile_rt_mode = true;
+        s.max_bounces = mobile_default_bounces;
+        askForPixels(s);
     }
-    const vp_changed: bool = @abs(vw - s.mobile_last_vp_w) > 24.0 or @abs(vh - s.mobile_last_vp_h) > 24.0;
-    if (s.mobile_rt_mode and (!s.mobile_layout_applied or s.mobile_last_upright != is_upright or vp_changed)) {
-        const first_apply: bool = !s.mobile_layout_applied;
-        const orientation_changed: bool = s.mobile_layout_applied and (s.mobile_last_upright != is_upright);
-        s.mobile_layout_applied = true;
+    const is_turned: bool = s.mobile_rt_mode and s.mobile_last_upright != is_upright;
+    if (is_new_phone or is_turned) {
         s.mobile_last_upright = is_upright;
-        s.mobile_last_vp_w = vw;
-        s.mobile_last_vp_h = vh;
-        const res: [2]u32 = resolutionForEnvelope(s, s.envelope);
-        s.render_w = res[0];
-        s.render_h = res[1];
-        if (first_apply) {
-            s.max_bounces = mobile_default_bounces;
-        }
-        if (first_apply or orientation_changed) {
-            s.cam = cameraForViewport(s.scene, true, is_upright);
-        }
-        if (s.parity_probe) |*probe| {
-            probe.request.discard();
-            s.parity_probe = null;
-        }
-        resetAccumulation(s);
+        s.cam = cameraForViewport(s);
     }
 
     const u: z.ui_real.Ui = s.ui_host.begin(f);
     if (!u.wantCaptureKeyboard()) {
-        const pre_w: u32 = if (s.use_gpu) s.render_w else @min(s.render_w, cpu_preview_max_w);
-        const pre_h: u32 = if (s.use_gpu) s.render_h else @min(s.render_h, cpu_preview_max_h);
-        handleHotkeys(f, s, pre_w, pre_h);
+        handleHotkeys(f, s);
     }
-    const is_holding_a_toy: bool = stepHand(f, s, u.wantCaptureMouse());
+    const is_holding_a_toy: bool = stepHand(f, s, cameraView(s), u.wantCaptureMouse());
     _ = s.cam.update(f, u.wantCaptureMouse() or is_holding_a_toy, orbit_opts);
     if (s.toy_box) |*box| {
         box.wait(f.time.raw_delta_time);
     }
+    s.time_since_picture += f.time.raw_delta_time;
 
     // Poll lazy Dragon fetch, user-dropped `.obj`/`.glb`/`.stl` meshes, and async GPU readbacks.
     pollDragonFetch(f, s);
     pollUploadedMeshes(s);
     pollPngExport(s);
-    followPictureSize(f, s);
+    followPixelCount(f, s);
 
-    const active_w: u32 = if (s.use_gpu) s.render_w else @min(s.render_w, cpu_preview_max_w);
-    const active_h: u32 = if (s.use_gpu) s.render_h else @min(s.render_h, cpu_preview_max_h);
-    const active_pixels: u32 = active_w * active_h;
     if (s.stats_request) |*req| {
         s.gpu_wait_ms += f.time.raw_delta_time * 1000.0;
         if (req.collect(&s.last_stats)) {
@@ -2702,18 +3014,10 @@ fn update(f: *z.Frame, s: *State) void {
     }
 
     s.pipe.backend = if (s.use_gpu) .gpu else .cpu;
-    s.pipe.element_count = active_pixels;
 
-    const target_spp: u32 = s.envelope.targetSpp();
-    const is_tiled: bool = target_spp > 0;
-    const active_tile_edge: u32 = if (!is_tiled and s.mobile_rt_mode) mobile_rt_tile_edge_px else tile_edge_px;
-    const tiles_x: u32 = (active_w + active_tile_edge - 1) / active_tile_edge;
-    const tiles_y: u32 = (active_h + active_tile_edge - 1) / active_tile_edge;
-    const total_tiles: u32 = @max(tiles_x * tiles_y, 1);
-
-    // Reset progressive accumulation on camera motion or trace-setting change.
-    // Exposure and Denoise only affect `tonemapDisplay`, so adjusting them keeps accumulated samples.
-    const current_pose: CameraPose = .fromCamera(s.cam);
+    // Another scene or setting starts the picture over at once, a phone's half-traced one too; a camera that moved
+    // does so when the next picture begins (`followCamera`). Exposure and Denoise only affect `tonemapDisplay`, so
+    // adjusting them keeps accumulated samples.
     const current_key: TraceKey = .{
         .scene = s.scene,
         .envelope = s.envelope,
@@ -2732,20 +3036,10 @@ fn update(f: *z.Frame, s: *State) void {
         .custom_mat = s.custom_mat_preset,
         .bunny_mat = s.bunny_mat_preset,
     };
-    const had_prev_pose: bool = s.last_pose != null;
-    const pose_changed: bool = if (s.last_pose) |prev| !prev.eql(current_pose) else true;
     const key_changed: bool = if (s.last_trace_key) |prev| !prev.eql(current_key) else true;
-    if (pose_changed and had_prev_pose and s.mobile_rt_mode and !is_tiled) {
-        s.mobile_drag_frames = 3;
-    } else if (s.mobile_drag_frames > 0) {
-        s.mobile_drag_frames -= 1;
-        if (s.mobile_drag_frames == 0) {
-            resetAccumulation(s);
-        }
-    }
-    if (pose_changed or key_changed) {
+    if (key_changed) {
         resetAccumulation(s);
-        s.last_pose = current_pose;
+        s.mobile_pixels.startOver();
         s.last_trace_key = current_key;
     }
 
@@ -2759,301 +3053,19 @@ fn update(f: *z.Frame, s: *State) void {
     else
         null;
 
-    const gpu_stats_stride: u32 = if (!s.use_gpu)
-        0
-    else if (s.mobile_rt_mode)
-        63
-    else
-        15;
-
     // Strict 1-submission-in-flight pacing on browsers: while the previous dispatch's
     // stats readback is pending, keep redrawing the last image + 60 fps UI without
     // flooding the mobile GPU command queue.
     const gpu_busy: bool = s.use_gpu and z.host.is_browser and (s.stats_request != null);
     if (compile_status == null and !gpu_busy) {
         s.frame_index +%= 1;
-
-        if (!is_tiled and !s.mobile_rt_mode) {
-            const zero_stats: [rk.stats_word_count]u32 = @splat(0);
-            s.pipe.upload(.stats, &zero_stats);
-            stepLiveRefit(s);
-
-            const is_first_pass: bool = s.sample_count == 0;
-            const dispatch_sample: u32 = s.sample_count + 1;
-
-            var params: rk.Params = buildParams(
-                s.cam,
-                active_w,
-                active_h,
-                0,
-                0,
-                active_w,
-                active_h,
-                s.frame_index,
-                dispatch_sample,
-                1,
-                s.max_bounces,
-                is_first_pass,
-                s.integrator_mode,
-                s.exposure,
-                s.scene,
-                s.node_format,
-                s.uploaded_node_count,
-                s.robust_mode,
-                s.debug_view,
-                s.enable_shadows,
-                s.backface_cull,
-                s.use_smooth_normals,
-                s.enable_denoise,
-                s.enable_dof,
-                s.heatmap_scale,
-                .compute(s.budget),
-            );
-            params.stats_stride_mask = gpu_stats_stride;
-            params.history_limit = s.history_limit;
-            dispatchActiveFrame(&s.pipe, s.scene, params, s.node_format, is_path_mode);
-            s.sample_count = dispatch_sample;
-
-            if (s.use_gpu) {
-                if (s.stats_request == null) {
-                    s.gpu_wait_ms = 0.0;
-                    s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
-                }
-                const is_at_rest: bool = !s.animate_refit and (if (s.toy_box) |*box| box.isAtRest() else true);
-                const should_probe_parity: bool = !s.parity_checked and
-                    s.parity_probe == null and
-                    is_at_rest and
-                    is_first_pass and
-                    active_w >= parity_probe_width;
-                if (should_probe_parity) {
-                    const probe_x: u32 = (active_w - parity_probe_width) / 2;
-                    const probe_y: u32 = active_h / 2;
-                    const probe_offset: u32 = probe_y * active_w + probe_x;
-                    if (s.pipe.requestRange(s.gpa, .accum, probe_offset, parity_probe_width)) |req| {
-                        s.parity_probe = .{
-                            .request = req,
-                            .params = params,
-                            .probe_x = probe_x,
-                            .probe_y = probe_y,
-                        };
-                    } else |_| {}
-                }
-            }
-        } else if (!is_tiled and s.mobile_rt_mode) {
-            // Mobile TDR-safe interactive RT sweep: dispatch ONE 208x208 Wavefront tile
-            // per GPU submission. When SVGF denoising is enabled, sweep 0 paints each tile
-            // raw for immediate drag responsiveness, then each completed full SPP runs ONE
-            // seam-free full-frame SVGF wavelet denoise + tonemap pass.
-            if (s.rt_tile_cursor == 0) {
-                stepLiveRefit(s);
-            }
-            const zero_stats: [rk.stats_word_count]u32 = @splat(0);
-            s.pipe.upload(.stats, &zero_stats);
-
-            const tx_idx: u32 = s.rt_tile_cursor % tiles_x;
-            const ty_idx: u32 = s.rt_tile_cursor / tiles_x;
-            const tx: u32 = tx_idx * active_tile_edge;
-            const ty: u32 = ty_idx * active_tile_edge;
-            const tw: u32 = @min(active_tile_edge, active_w - tx);
-            const th: u32 = @min(active_tile_edge, active_h - ty);
-            const is_first_pass: bool = s.sample_count == 0;
-            const rt_bounces: u32 = if (s.mobile_drag_frames > 0)
-                @min(s.max_bounces, mobile_drag_bounces)
-            else
-                s.max_bounces;
-
-            var tile_params: rk.Params = buildParams(
-                s.cam,
-                active_w,
-                active_h,
-                tx,
-                ty,
-                tw,
-                th,
-                s.frame_index,
-                s.sample_count + 1,
-                1,
-                rt_bounces,
-                is_first_pass,
-                s.integrator_mode,
-                s.exposure,
-                s.scene,
-                s.node_format,
-                s.uploaded_node_count,
-                s.robust_mode,
-                s.debug_view,
-                s.enable_shadows,
-                s.backface_cull,
-                s.use_smooth_normals,
-                false,
-                s.enable_dof,
-                s.heatmap_scale,
-                .compute(s.budget),
-            );
-            tile_params.stats_stride_mask = gpu_stats_stride;
-            tile_params.history_limit = s.history_limit;
-            const paint_raw_tile: bool = !need_denoise or is_first_pass;
-            dispatchActiveTile(&s.pipe, s.scene, tile_params, s.node_format, is_path_mode, paint_raw_tile);
-
-            s.rt_tile_cursor += 1;
-            const finished_pass: bool = s.rt_tile_cursor >= total_tiles;
-            if (finished_pass) {
-                s.rt_tile_cursor = 0;
-                s.sample_count += 1;
-            }
-            const display_toggled: bool = s.sample_count > 0 and
-                (s.enable_denoise != s.last_denoise or s.exposure != s.last_exposure);
-            if ((need_denoise and finished_pass) or display_toggled) {
-                var display_params: rk.Params = tile_params;
-                display_params.tile_x = 0;
-                display_params.tile_y = 0;
-                display_params.tile_width = active_w;
-                display_params.tile_height = active_h;
-                display_params.enable_denoise = if (need_denoise) 1 else 0;
-                rt.dispatchDenoiseAndTonemap(&s.pipe, display_params);
-            }
-            if (s.use_gpu and s.stats_request == null) {
-                s.gpu_wait_ms = 0.0;
-                s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
-            }
-        } else if (!s.still_paused and !s.still_finished) {
-            // TDR-safe tile-chunked progressive render: dispatch bounded `128x128` tiles per frame.
-            s.render_elapsed_s += @min(f.time.raw_delta_time, 0.25);
-            const zero_stats: [rk.stats_word_count]u32 = @splat(0);
-            s.pipe.upload(.stats, &zero_stats);
-
-            const frame_tiles: u32 = if (s.mobile_rt_mode) 1 else tiles_per_ui_frame;
-            const spp_per_tile: u32 = if (s.mobile_rt_mode) 1 else s.envelope.sppPerTile();
-            var step: u32 = 0;
-            while (step < frame_tiles and !s.still_finished) : (step += 1) {
-                const tx_idx: u32 = s.tile_cursor % tiles_x;
-                const ty_idx: u32 = s.tile_cursor / tiles_x;
-                const tx: u32 = tx_idx * active_tile_edge;
-                const ty: u32 = ty_idx * active_tile_edge;
-                const tw: u32 = @min(active_tile_edge, active_w - tx);
-                const th: u32 = @min(active_tile_edge, active_h - ty);
-
-                const remaining_spp: u32 = target_spp - s.sample_count;
-                const batch_spp: u32 = @min(spp_per_tile, remaining_spp);
-                const is_first_pass: bool = s.sample_count == 0;
-
-                var tile_params: rk.Params = buildParams(
-                    s.cam,
-                    active_w,
-                    active_h,
-                    tx,
-                    ty,
-                    tw,
-                    th,
-                    s.frame_index,
-                    s.sample_count + 1,
-                    batch_spp,
-                    s.max_bounces,
-                    is_first_pass,
-                    s.integrator_mode,
-                    s.exposure,
-                    s.scene,
-                    s.node_format,
-                    s.uploaded_node_count,
-                    s.robust_mode,
-                    s.debug_view,
-                    s.enable_shadows,
-                    s.backface_cull,
-                    s.use_smooth_normals,
-                    false,
-                    s.enable_dof,
-                    s.heatmap_scale,
-                    .compute(s.budget),
-                );
-                tile_params.stats_stride_mask = gpu_stats_stride;
-                const paint_raw_tile: bool = !need_denoise or is_first_pass;
-                dispatchActiveTile(&s.pipe, s.scene, tile_params, s.node_format, is_path_mode, paint_raw_tile);
-
-                s.tile_cursor += 1;
-                if (s.tile_cursor >= total_tiles) {
-                    s.tile_cursor = 0;
-                    s.sample_count += batch_spp;
-                    if (need_denoise) {
-                        var display_params: rk.Params = tile_params;
-                        display_params.tile_x = 0;
-                        display_params.tile_y = 0;
-                        display_params.tile_width = active_w;
-                        display_params.tile_height = active_h;
-                        display_params.enable_denoise = 1;
-                        rt.dispatchDenoiseAndTonemap(&s.pipe, display_params);
-                    }
-                    if (s.sample_count >= target_spp) {
-                        s.still_finished = true;
-                        requestPngExport(s, active_w, active_h);
-                    }
-                }
-            }
-            if (s.sample_count > 0 and (s.enable_denoise != s.last_denoise or s.exposure != s.last_exposure)) {
-                const refresh_params: rk.Params = buildParams(
-                    s.cam,
-                    active_w,
-                    active_h,
-                    0,
-                    0,
-                    active_w,
-                    active_h,
-                    s.frame_index,
-                    @max(s.sample_count, 1),
-                    1,
-                    s.max_bounces,
-                    false,
-                    s.integrator_mode,
-                    s.exposure,
-                    s.scene,
-                    s.node_format,
-                    s.uploaded_node_count,
-                    s.robust_mode,
-                    s.debug_view,
-                    s.enable_shadows,
-                    s.backface_cull,
-                    s.use_smooth_normals,
-                    s.enable_denoise,
-                    s.enable_dof,
-                    s.heatmap_scale,
-                    .compute(s.budget),
-                );
-                rt.dispatchDenoiseAndTonemap(&s.pipe, refresh_params);
-            }
-            if (s.use_gpu and s.stats_request == null) {
-                s.gpu_wait_ms = 0.0;
-                s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
-            }
-        } else if (s.exposure != s.last_exposure or s.enable_denoise != s.last_denoise) {
-            // Re-run SVGF denoise + tonemap live when exposure or denoiser toggles on a paused/finished still.
-            const tone_params: rk.Params = buildParams(
-                s.cam,
-                active_w,
-                active_h,
-                0,
-                0,
-                active_w,
-                active_h,
-                s.frame_index,
-                @max(s.sample_count, 1),
-                1,
-                s.max_bounces,
-                false,
-                s.integrator_mode,
-                s.exposure,
-                s.scene,
-                s.node_format,
-                s.uploaded_node_count,
-                s.robust_mode,
-                s.debug_view,
-                s.enable_shadows,
-                s.backface_cull,
-                s.use_smooth_normals,
-                s.enable_denoise,
-                s.enable_dof,
-                s.heatmap_scale,
-                .compute(s.budget),
-            );
-            rt.dispatchDenoiseAndTonemap(&s.pipe, tone_params);
+        const next: Picture = nextPicture(f, s);
+        if (s.envelope != .realtime) {
+            traceStill(s, next, f.time.raw_delta_time, is_path_mode, need_denoise);
+        } else if (s.mobile_rt_mode) {
+            tracePhoneTile(s, next, is_path_mode, need_denoise);
+        } else {
+            traceFrame(s, next, is_path_mode);
         }
         s.last_exposure = s.exposure;
         s.last_denoise = s.enable_denoise;
@@ -3067,25 +3079,28 @@ fn update(f: *z.Frame, s: *State) void {
             @memcpy(&s.last_stats, stats_slice[0..rk.stats_word_count]);
         }
         if (s.pipe.readLatest(.display)) |display_slice| {
-            s.draw_image.uploadPixels(sliceAsBytes(display_slice[0..active_pixels]));
+            s.draw_image.uploadPixels(sliceAsBytes(display_slice[0..s.shown.pixelCount()]));
         }
     }
 
     z.clearViewport(f, z.colors.slate_900);
-    s.draw_image.draw(f.gl, active_w, active_h);
+    s.draw_image.draw(f.gl, s.shown.width, s.shown.height, .{
+        .area = s.shown.place.areaOnWindow(),
+        .is_smooth = s.is_smooth,
+    });
 
     var drew_picker: bool = false;
     var drew_save: bool = false;
 
-    const has_drawer: bool = is_compact_ui or s.scene == .toy_box;
-    if (has_drawer) {
+    if (hasBar(s)) {
         // Mobile / compact layout (both portrait AND landscape phones): compact top
         // status pill + viewport-clamped scrollable drawer so the ray-traced viewport
         // stays unobstructed and touch-orbitable, and every control is reachable via
         // the vertical scrollbar in any orientation. The room of the toys has it on every
         // screen: all of the room is there to throw them in.
-        u.setNextWindowPos(.{ 6, 6 }, .{});
-        u.setNextWindowSize(.{ @max(vw - 12.0, 180.0), 40 }, .{});
+        const bar_place: Rectangle = panels.barPlace(s.window);
+        u.setNextWindowPos(bar_place.pos(), .{});
+        u.setNextWindowSize(.{ bar_place.width, bar_place.height }, .{});
         if (u.window("##rt_mobile_bar", .{
             .flags = .{
                 .no_title_bar = true,
@@ -3095,83 +3110,18 @@ fn update(f: *z.Frame, s: *State) void {
             },
         })) |bar| {
             defer bar.close();
-            if (radioBtn(u, if (s.is_drawer_open) "Hide" else "Menu", s.is_drawer_open)) {
-                s.is_drawer_open = !s.is_drawer_open;
-            }
-            u.sameLine(.{});
-            if (u.button("Cam", .{})) {
-                s.cam = cameraForViewport(s.scene, true, is_upright);
-            }
-            u.sameLine(.{});
-            const is_with_toys: bool = s.scene == .toy_box;
-            if (is_with_toys) {
-                if (u.button("Tidy", .{})) {
-                    tidyToys(s);
-                }
-            } else if (u.button("Toys", .{})) {
-                switchScene(f, s, .toy_box);
-            }
-            u.sameLine(.{});
-            if (compile_status) |msg| {
-                u.text("{s}", .{msg});
-            } else if (is_with_toys and !s.has_lifted_a_toy) {
-                const hint: []const u8 = if (is_narrow)
-                    "Drag a toy, throw it"
-                else
-                    "Drag a toy to lift it, let go to throw it. Wheel: nearer, farther.";
-                u.text("{s}", .{hint});
-            } else if (s.last_gpu_ms > 0.5 and s.use_gpu) {
-                u.text("Spp {d} | {s} | {d}x{d} | {d:.0}ms", .{
-                    s.sample_count,
-                    if (s.node_format == .qbvh8) "QBVH8" else "BVH2",
-                    active_w,
-                    active_h,
-                    s.last_gpu_ms,
-                });
-            } else {
-                u.text("Spp {d} | {s} | {d}x{d}", .{
-                    s.sample_count,
-                    if (s.node_format == .qbvh8) "QBVH8" else "BVH2",
-                    active_w,
-                    active_h,
-                });
-            }
+            drawBar(f, u, s, is_narrow, compile_status);
         }
         if (s.is_drawer_open) {
-            const max_drawer_w: f32 = @max(vw - 12.0, 180.0);
-            const max_drawer_h: f32 = @max(vh - 58.0, 120.0);
-            const drawer_w: f32 = if (is_upright) max_drawer_w else @min(436.0, max_drawer_w);
-            const min_portrait_h: f32 = @min(240.0, max_drawer_h);
-            const drawer_h: f32 = if (is_upright)
-                clamp(vh * 0.56, min_portrait_h, max_drawer_h)
-            else
-                max_drawer_h;
-            const drawer_pos: Vec2 = if (is_upright)
-                .{ 6.0, @max(52.0, vh - drawer_h - 6.0) }
-            else
-                .{ 6.0, 52.0 };
-            u.setNextWindowPos(drawer_pos, .{});
-            u.setNextWindowSize(.{ drawer_w, drawer_h }, .{});
-            u.setNextWindowSizeConstraints(.{ 180.0, 120.0 }, .{ drawer_w, drawer_h });
+            const drawer: Rectangle = panels.drawerPlace(s.window);
+            u.setNextWindowPos(drawer.pos(), .{});
+            u.setNextWindowSize(.{ drawer.width, drawer.height }, .{});
+            u.setNextWindowSizeConstraints(.{ 180.0, 120.0 }, .{ drawer.width, drawer.height });
             if (u.window("Controls (BVTree + Path Tracer)", .{
                 .flags = .{ .no_move = true, .no_resize = true },
-            })) |drawer| {
-                defer drawer.close();
-                drawPanelContents(
-                    f,
-                    u,
-                    s,
-                    active_w,
-                    active_h,
-                    is_tiled,
-                    target_spp,
-                    total_tiles,
-                    is_compact_ui,
-                    is_upright,
-                    compile_status,
-                    &drew_picker,
-                    &drew_save,
-                );
+            })) |drawer_window| {
+                defer drawer_window.close();
+                drawPanelContents(f, u, s, is_compact_ui, compile_status, &drew_picker, &drew_save);
             }
         }
     } else {
@@ -3182,21 +3132,7 @@ fn update(f: *z.Frame, s: *State) void {
         u.setNextWindowSizeConstraints(.{ 280.0, 180.0 }, .{ max_win_w, max_win_h });
         if (u.window("zimr_raytracer_v2 (BVTree + Path Tracer)", .{})) |win| {
             defer win.close();
-            drawPanelContents(
-                f,
-                u,
-                s,
-                active_w,
-                active_h,
-                is_tiled,
-                target_spp,
-                total_tiles,
-                is_compact_ui,
-                is_upright,
-                compile_status,
-                &drew_picker,
-                &drew_save,
-            );
+            drawPanelContents(f, u, s, is_compact_ui, compile_status, &drew_picker, &drew_save);
         }
     }
     if (s.kernel_times.is_on) {

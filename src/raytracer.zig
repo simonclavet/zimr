@@ -28,10 +28,11 @@ const z = @import("zimr");
 const zm = @import("zm");
 pub const bvtree = @import("bvtree");
 pub const rk = @import("rt_kernels");
+/// Where a picture lies on the window, its rays and its tiles.
+pub const view = @import("raytracer_view.zig");
 
 const Camera3D = zm.Camera3D;
 const Mat = zm.Mat;
-const RayCamera = zm.RayCamera;
 const Vec = zm.Vec;
 const assert = zm.assert;
 const clamp = zm.clamp;
@@ -135,11 +136,13 @@ pub const RenderEnvelope = enum(u32) {
     offline_video = 1,
     hero_still = 2,
 
-    pub fn resolution(self: RenderEnvelope) [2]u32 {
+    /// How many pixels its picture has. What the picture covers gives it its shape (`view.Picture.init`): these over a
+    /// window of 16 to 9.
+    pub fn pixels(self: RenderEnvelope) u32 {
         return switch (self) {
-            .realtime => if (rk.is_web_tier) .{ 640, 360 } else .{ 800, 450 },
-            .offline_video => if (rk.is_web_tier) .{ 800, 450 } else .{ 960, 540 },
-            .hero_still => .{ rk.max_width, rk.max_height },
+            .realtime => if (rk.is_web_tier) 640 * 360 else 800 * 450,
+            .offline_video => if (rk.is_web_tier) 800 * 450 else 960 * 540,
+            .hero_still => rk.max_pixels,
         };
     }
 
@@ -283,38 +286,28 @@ pub fn loadExternalTriangles(
     return z.loadTrianglesFromBytes(gpa, bytes, filename, max_tris);
 }
 
-/// Populate the virtual camera sensor plane in `params` from an `OrbitCamera`
-/// (with `+Y` screen-down image coordinates matching `DrawComputeImage` and PNG row order).
+/// Gives `params` the rays of `picture` (`view.RayGrid`), as the camera sees them through its place on the window: its
+/// first row is the top one, as `DrawComputeImage` and a PNG have it.
 pub fn fillCameraParams(
     params: *rk.Params,
-    cam: z.OrbitCamera,
-    fovy_deg: f32,
-    width: u32,
-    height: u32,
+    camera: Camera3D,
+    picture: view.Picture,
 ) void {
-    const cam3d: Camera3D = .{
-        .position = cam.eye(),
-        .target = cam.target,
-        .fovy_deg = fovy_deg,
-    };
-    const ray_cam: RayCamera = cam3d.rayBasis(_f32(width), _f32(height));
-    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(height - 1));
-    const step_down: Vec = -ray_cam.pdv;
-
-    params.cam_origin_x = ray_cam.origin[0];
-    params.cam_origin_y = ray_cam.origin[1];
-    params.cam_origin_z = ray_cam.origin[2];
-    params.viewport_top_left_x = viewport_top_left[0];
-    params.viewport_top_left_y = viewport_top_left[1];
-    params.viewport_top_left_z = viewport_top_left[2];
-    params.pixel_step_right_x = ray_cam.pdu[0];
-    params.pixel_step_right_y = ray_cam.pdu[1];
-    params.pixel_step_right_z = ray_cam.pdu[2];
-    params.pixel_step_down_x = step_down[0];
-    params.pixel_step_down_y = step_down[1];
-    params.pixel_step_down_z = step_down[2];
-    params.width = width;
-    params.height = height;
+    const rays: view.RayGrid = .init(camera, picture);
+    params.cam_origin_x = rays.eye[0];
+    params.cam_origin_y = rays.eye[1];
+    params.cam_origin_z = rays.eye[2];
+    params.viewport_top_left_x = rays.first[0];
+    params.viewport_top_left_y = rays.first[1];
+    params.viewport_top_left_z = rays.first[2];
+    params.pixel_step_right_x = rays.right[0];
+    params.pixel_step_right_y = rays.right[1];
+    params.pixel_step_right_z = rays.right[2];
+    params.pixel_step_down_x = rays.down[0];
+    params.pixel_step_down_y = rays.down[1];
+    params.pixel_step_down_z = rays.down[2];
+    params.width = picture.width;
+    params.height = picture.height;
 }
 
 /// Initialize the 6 atomic-bounds slots in `stats_words` (`min = 0xFFFF_FFFF`, `max = 0`)
@@ -551,6 +544,14 @@ pub fn dispatchDenoiseAndTonemap(pipe: *Pipe, base_params: rk.Params) void {
     }
 }
 
+/// The part of the picture `params` traces.
+pub fn setTile(params: *rk.Params, tile: view.TileGrid.Tile) void {
+    params.tile_x = tile.x;
+    params.tile_y = tile.y;
+    params.tile_width = tile.width;
+    params.tile_height = tile.height;
+}
+
 /// Execute ONE complete Wavefront Path Tracing (or Direct/Debug) sample over a single
 /// tile (`tile_width * tile_height <= rk.wf_max_tile_pixels`) inside ONE command batch
 /// (`Pipe.beginBatch` .. `Pipe.endBatch`). Because bounce depth lives inside per-pixel
@@ -627,8 +628,8 @@ pub fn dispatchWavefrontTile(
     }
 }
 
-/// Dispatch a full-frame Wavefront render by automatically tiling any frame larger than
-/// `rk.wf_tile_max_w x rk.wf_tile_max_h` into bounded scratch tiles, then running ONE
+/// Dispatch a full-frame Wavefront render by automatically cutting any frame of more than
+/// `rk.wf_max_tile_pixels` into equal tiles (`view.TileGrid`), then running ONE
 /// full-frame SVGF denoise + `tonemapDisplay` pass at the end so multi-scale wavelet
 /// filtering sees clean neighboring pixels and G-buffer features across every tile seam.
 pub fn dispatchWavefrontFrame(
@@ -644,19 +645,11 @@ pub fn dispatchWavefrontFrame(
         return;
     }
 
-    var ty: u32 = 0;
-    while (ty < frame_h) : (ty += rk.wf_tile_max_h) {
-        const th: u32 = @min(rk.wf_tile_max_h, frame_h - ty);
-        var tx: u32 = 0;
-        while (tx < frame_w) : (tx += rk.wf_tile_max_w) {
-            const tw: u32 = @min(rk.wf_tile_max_w, frame_w - tx);
-            var tile_params: rk.Params = base_params;
-            tile_params.tile_x = tx;
-            tile_params.tile_y = ty;
-            tile_params.tile_width = tw;
-            tile_params.tile_height = th;
-            dispatchWavefrontTile(pipe, tile_params, node_format, is_path_mode, false);
-        }
+    const grid: view.TileGrid = .init(frame_w, frame_h, rk.wf_max_tile_pixels);
+    for (0..grid.count()) |index| {
+        var tile_params: rk.Params = base_params;
+        setTile(&tile_params, grid.tile(@intCast(index), frame_w, frame_h));
+        dispatchWavefrontTile(pipe, tile_params, node_format, is_path_mode, false);
     }
 
     if (include_tonemap) {
