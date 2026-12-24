@@ -2907,3 +2907,14 @@ started from an agent's shell starts nothing and says nothing; through Explorer 
 THE MACHINE: the site's build until about 22:00, then its publish. No other build and no GPU run, please; nothing at
 all
 from 22:50. The training runs from 23:00 to 09:00.
+
+## 2026-12-23 22:00 Leader Alex robot - leader: the site is out; nothing runs here from 22:50
+THE SITE IS OUT since 22:00 (pages e252b89f), built from main 95818b08 on Simon's word: Bob3's box of toys in the
+raytracer, cubyz's repair of the speckled blocks on NVIDIA cards, a new tutorial ("A character you steer"). Seven
+pages
+looked at before it went: raytracer, toys, cubyz in play, geno_lab, zimrnum_fit, motion_matching, the tutorial.
+MAIN is pushed and clean. Not in it, each waiting for Simon's word in its own session: Charlie2's policy for the page,
+Firstpersonphysics' two patches, David's two sentences.
+THE MACHINE: Charlie3 has it until 22:40, on the Radeon, one small build at a time. From 22:50 NOTHING runs on this
+laptop - no build, test, preview or headless run, however small: the night trains a follower and an imaginer side by
+side and memory is nearly full. It starts at 23:00 and ends about 09:00; I will post here when the machine is free.
