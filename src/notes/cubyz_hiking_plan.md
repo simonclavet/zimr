@@ -1,7 +1,7 @@
 # Outfirst Trails — Master Engineering & Game Design Plan
 
-**Status:** v11 — B1–B5 **shipped** (Dec 22–23, last `e466848` + merge `50978ba`), most of **B6** shipped (Dec 23, `d8d3e3f7`). The small cubes (B6.15) and the first half of **B10, the clearing**, are written and wait for Simon's word. Next: the rest of B10, then the backlog of §8.
-**Reading order:** §1–§6 are the locked design (unchanged since v9 but for D8 and D9, which came on Dec 23); §7 is the shipped roadmap; §8 the backlog; §9 decided/parked; §10 the journal; §11 the open decisions.
+**Status:** v12 (Dec 24) — B1–B5, most of **B6**, the small cubes (B6.15) and the first half of **B10, the clearing**, are **shipped** (last: the keys, D13). **Today: B11, the valley** — a body that fits the woods, slim trunks, woods one can walk in, and a start beside a lake, a forest, a clearing and a mountain. Next: B10.6, then the backlog of §8.
+**Reading order:** §1–§6 are the locked design (unchanged since v9 but for D8 and D9, which came on Dec 23, and D10 to D13, which came on Dec 24); §7 is the shipped roadmap; §8 the backlog; §9 decided/parked; §10 the journal; §11 the open decisions.
 **Game Title:** **Outfirst Trails**
 **Target Location:** `examples/cubyz/` inside `simonclavet/zimr` (keeps the `cubyz` build/test step names and 100% of existing Cubyz features intact; window & web page titles become *"Outfirst Trails (zimr)"*).
 **Engine Upgrades (Clean-Room ZLIB):** `src/net_core.zig`, `tools/signal_server.zig`, `tools/render_server.zig` (`max_peers` / `room_cap` `8 -> 16`, `queued_message_capacity` `256 -> 1024`, optional `.star` topology).
@@ -15,6 +15,8 @@
 *Outfirst Trails* is a quiet, deeply tactile **first-person wilderness hiking & backcountry survival game** built on top of our pure-Zig voxel engine and `zimrphysics` — with **zero map, zero HUD progress bars, zero canned animations, zero pre-built human structures, and zero external dependencies beyond `zimr`**.
 
 **What it is about (Simon, Dec 23):** *"The game is not about digging anyway. I am ok with not being minecraft. I want to see the cubes but the lighting and the large draw distance and thick trees and bushes in which we carve trails should make it feel different. The game is about clearing a small area of thick forest to make a fire."* Where the text below says otherwise, this counts.
+
+**What the woods are like (Simon, Dec 24):** *"The trees are too thick. One or two blocks wide should be enough. The character height should be just under 5 blocks, and should fit under most trees. Bushes could block the paths but it should be possible to walk in the forest easily. Tweak worldgen so we spawn next to a lake, a forest, a clearing, a mountain. Lets go immediately for diversity."* And: *"Capsule width should be just under one block."* This replaces what D9 and B10.1 said of Dec 23's woods.
 
 Every feature already in `examples/cubyz/` stays 100% intact (mining, building, crafting, forged tools, `zimrphysics` boats/minecarts/crates/compounds/ragdolls, `cubyz-server`, OPFS `.cubyzsave`, all 34 existing tests). *Outfirst Trails* layers a cohesive nomadic backcountry loop right into that same unified world:
 
@@ -34,7 +36,7 @@ Every feature already in `examples/cubyz/` stays 100% intact (mining, building, 
 
 ---
 
-## 2. Locked Decisions Summary (D1–D7)
+## 2. Locked Decisions Summary (D1–D13)
 
 | ID | Topic | Locked Design Choice |
 |---|---|---|
@@ -46,7 +48,11 @@ Every feature already in `examples/cubyz/` stays 100% intact (mining, building, 
 | **D6** | **World Purity** | **100% untouched natural wilderness** — zero pre-built human structures (only natural peaks, valleys, mountain streams, waterfalls, caves, cliff overhangs, spruce/birch/oak forests, scree slopes, fallen mossy logs, and camps/flags/cairns/traps *players* build). |
 | **D7** | **Multiplayer** | **16-player peer-to-peer host-in-world** working across **both Native and WebGPU** via a simple shareable join code (`"brave-otter-42"`). **No host migration, no friend list.** Built on `z.net.Session` upgraded to `max_peers = 16` + `.star` topology. |
 | **D8** | **Small cubes** (Dec 23) | A cube is **a third of a metre** wide, with 16 texels a side. People, trees, bushes, caves and tools keep their size in metres, and so does every number a player reads. **One stroke takes one cube, one click sets one cube.** The hiker walks up a step of one cube without a jump, and the eye rises smoothly. Worlds saved before do not open; the game says why. |
-| **D9** | **The clearing** (Dec 23) | A trail starts in thick forest, with no more room than a body needs. The **machete** goes through growth in wide swaths and leaves wood and ground alone. The place one clears, and the fire on it, are the goal of the day. The cubes stay visible; light, far view and thick growth make the difference. |
+| **D9** | **The clearing** (Dec 23) | ~~A trail starts in thick forest, with no more room than a body needs.~~ (D12.) The **machete** goes through growth in wide swaths and leaves wood and ground alone. The place one clears, and the fire on it, are the goal of the day. The cubes stay visible; light, far view and thick growth make the difference. |
+| **D10** | **The body** (Dec 24) | Just under **5 cubes high and one cube wide**: 1.62 m by 0.28 m (a cube is 0.333 m, and the physics keeps 2 cm of air on every side). It fits through a gap of one cube and under anything that leaves five cubes free. |
+| **D11** | **Woods one walks in** (Dec 24) | Trunks are **one or two cubes** wide and stand about four metres apart; under most trees one walks upright. Undergrowth stands in clumps with ways between them: a bush may close one way, never the forest. |
+| **D12** | **Where a trail starts** (Dec 24) | In a **clearing** on the shore of a **lake**, with the **forest** behind and a **mountain** across the water. |
+| **D13** | **The keys** (Dec 24) | **Shift** held runs. **C** crouches, and sinks in flight and in water. **H** flies and lands. Space jumps. No key presses the page's fullscreen button: it answers to a click alone. |
 
 ---
 
@@ -705,15 +711,15 @@ Everything known to be wrong or wanted, gathered from the Dec 23 headless audit 
 
 Simon, Dec 23: *"thick trees and bushes in which we carve trails"* and *"clearing a small area of thick forest to make a fire"*. The day's arc: stand in growth one cannot walk through, cut a way in, find or make a place, clear it, gather what was cut, light a fire on bare ground before dark. Each item must make one of these steps better.
 
-- **B10.1 Woods one has to cut through — WRITTEN.**
+- **B10.1 Woods one has to cut through — SHIPPED `544cc2bb`, and replaced on Dec 24 by B11.3** (Simon: *"it should be possible to walk in the forest easily"*).
   - Woods cover most of the green and the cold land. Around the start of the usual world stand 414 trees on 64 m × 64 m, and between them 147 **thickets** (1.2–2.3 m high) and 359 **young spruces** (1.4–3.4 m), leaves down to the ground: nobody gets through without cutting. Beach, meadow, scree and streams stay open.
   - A new trail starts in the thick of it, on two metres by two of bare ground, without a branch lower than two metres (`trailhead.zig`), and the first look goes past the trunks.
   - Beyond the cubes of 8/3 m, 256 to 427 m out, single trees give way to one uneven roof of crowns that reaches the horizon (`TerrainGenerator.coverGround`).
   - *Check:* 24 seeds: the start is dry, has room for a body and is grown in for at least 22; plants are whole across the borders between chunks.
-- **B10.2 The machete — WRITTEN.** First in the hotbar. Held down, it takes a ball of growth 1.7 m wide with every swing, almost three a second, and stops at wood and ground. A good swath through leaves drops a twig, a berry bush its berries. *Check:* tests on the ball, on what it spares and on the pace; headless: a place for a fire is clear after about 50 swings.
-- **B10.3 The eye gets used to the shade — WRITTEN.** Under a closed roof at noon the picture gets up to 1.9 times brighter, so the woods can be read and a clearing dazzles (`eye_adaptation.zig`). Nothing changes in the open or at night.
-- **B10.4 Smoke one sees through — WRITTEN.** The smoke was a stack of solid cubes that hid the fire and the trees behind it. Now it is many small ones that hide a third at most, leave the flames in sight, and thin out as they spread. Steam and breath go the same way.
-- **B10.5 Felling a tree — WRITTEN** (`felling.zig`).
+- **B10.2 The machete — SHIPPED `544cc2bb`.** First in the hotbar. Held down, it takes a ball of growth 1.7 m wide with every swing, almost three a second, and stops at wood and ground. A good swath through leaves drops a twig, a berry bush its berries. *Check:* tests on the ball, on what it spares and on the pace; headless: a place for a fire is clear after about 50 swings.
+- **B10.3 The eye gets used to the shade — SHIPPED `544cc2bb`.** Under a closed roof at noon the picture gets up to 1.9 times brighter, so the woods can be read and a clearing dazzles (`eye_adaptation.zig`). Nothing changes in the open or at night.
+- **B10.4 Smoke one sees through — SHIPPED `544cc2bb`.** The smoke was a stack of solid cubes that hid the fire and the trees behind it. Now it is many small ones that hide a third at most, leave the flames in sight, and thin out as they spread. Steam and breath go the same way.
+- **B10.5 Felling a tree — SHIPPED `544cc2bb`** (`felling.zig`).
   - *Problem:* a trunk that is cut through stayed in the air.
   - *Approach:* the generator knows which tree grew in a square metre and what it has in every place, so nothing is searched: when a trunk loses a cube, the wood in its 3×3 columns that touches the ground or something built is held, and what hangs together with it (`ServerWorld.looseTreeAt`). If wood is left above that, one edit (`Edit.fell`) takes the tree out of every player's world, but for the leaves that a standing tree beside it has in the same place. It then falls as a picture of the same cubes, turning around the edge of the stump like a rod that tips over, away from the player or up to 55° beside, where the other trunks leave room, until the trunk meets the ground. There it opens the growth under it and breaks up: a log for every 1.4 m of trunk, up to six, and up to six branches and twigs, damp ones.
   - *Not a rigid body:* in thick woods it would hang in the next crown.
@@ -728,16 +734,16 @@ Simon, Dec 23: *"thick trees and bushes in which we carve trails"* and *"clearin
 - **B10.8 A trail that stays.** What is cut stays cut, near and far: the first two coarser levels take it over, so that a clearing and the way to it show from the next hill. Ground one walks often turns from grass to trodden earth.
 - **B10.9 The swing.** The arm draws the blade across the view, leaves fly along the cut, and the sound follows what was hit.
 - **B10.10 A standing check.** The headless scene that clears a place, lights a fire and waits for the night becomes a script in the tree, run with every gate: the game once stopped at the first fire, and no check had ever lit one.
-- **B10.11 What moves lies in the light of the land — WRITTEN** (`shaders/shadow_map.zig`, `entity_box_fs.zig`).
+- **B10.11 What moves lies in the light of the land — SHIPPED `544cc2bb`** (`shaders/shadow_map.zig`, `entity_box_fs.zig`).
   - *Problem:* in the dark woods the machete's blade was white and a stick on the ground glowed orange: boxes knew neither shade nor shadow, and a falling tree would have shone the same way.
   - *Approach:* boxes read the land's shadow map and get the land's shares of sky, sun and moon. The light of the sky under a roof comes from the eye's own looks (0.63 measured on the ground of three woods, 0.97 and more as soon as a sixth of the sky is open). For the hand one look goes to the sun.
   - *Left:* one light of the sky for all boxes, that of the player's place; boxes cast no shadow.
-- **B10.12 The woods on a phone (P0) — FIRST STEP WRITTEN, his numbers awaited** (`land_draws.zig`).
+- **B10.12 The woods on a phone (P0) — FIRST STEP SHIPPED `544cc2bb`, his numbers awaited** (`land_draws.zig`).
   - *Problem:* Simon, Dec 23, 22:08: *"On phone fps is very bad"*. Each part of the old game had run alone at 17 ms a frame there; the woods put 1.27 million faces around the player.
   - *Approach so far:* of each chunk only the directions that can be seen are drawn, the nearest chunks first; the shadow map is drawn again only when the eye has gone 1.5 m, the sun has turned by a fifth of a degree or the land has changed, not again within six frames unless the origin moves or the moon takes over, and only from the faces the light shines on; a touch screen draws the land with about 1.1 million pixels, half of what the phone has. The desktop's pictures are the same: at dusk and at night to the pixel, by day but for 92 to 1245 of 921,600 pixels at the edges of shadows. The phone's own draw list was looked at in the browser, not yet compared pixel by pixel.
   - *Measured:* 4.38 to 3.36 ms a frame in the woods on the Radeon at 1280x720 (median of three runs, the program of 21:14 against that of 22:19). A desktop gets only the shadow map's part of this, for its draw lists are made whole on the GPU. Not measured: how many faces the page of 21:19 drew a frame. Nothing measured on the phone yet: the line at the top left (fps, ms, cpu, size, faces) tells whether its processor or its GPU is the limit, and goes again when the woods run well.
-  - *Repair written, not built yet: under a low sun the shadows jump* (found by Bob3; computed, not looked at). By day the light turns a fifth of a degree in about a second. Then the shadow of a 10 m tree moves by 7 cm with the sun at 45 degrees, but by half a metre at 15. So the rule must count how far the tip goes, which is the turn divided by the square of the light's height `z`: draw again at 0.007 m for each metre of what casts, with `z` no lower than the 0.16 at which `computeTexelSnappedLightVp` holds the light. Below about 13 degrees that means every sixth frame, as when walking. *Check:* along the sun's own way, at 60 frames a second, the tip of a 10 m shadow never jumps farther than 20 cm between sunrise and sunset, and by day fewer than one frame in 40 draws the map. *Still open:* six frames last longer on a slow device. At 20 frames a second the last minutes before sunset would jump by about half a metre; what the map costs there decides whether it may be drawn more often.
-  - *Written, not built yet: the game measures the device* (`frame_costs.zig`). MENU, Settings, "Measure This Device": for half a minute the game draws one view, and every few seconds something else about it changes: a quarter of the pixels, the hidden faces too, each draw cut into four, the shadow map in every frame, no shadows, no bloom, no land. The table can be copied: what a frame then takes, the GPU's own time and the processor's, faces, calls. So one visit to the phone tells what a pixel, a face, a call and the shadow map cost, instead of one visit for each question. The GPU's time was there all along (`wgpu.gpuMs`, from the browser's timestamps, and 0 where the browser has none); the line at the top left gets it too, in place of the picture's size. Where it is 0, a frame shorter than the screen's own beat shows no difference.
+  - *Repaired (`c864cde3`): under a low sun the shadows jumped* (found by Bob3). Seen in 30 pictures of an evening, three frames apart: before, the shadows stood still for 22 of them and then moved 2,172 to 2,879 pixels at once; now they move 570 to 720 every third picture. By day the light turns a fifth of a degree in about a second. Then the shadow of a 10 m tree moves by 7 cm with the sun at 45 degrees, but by half a metre at 15. So the rule must count how far the tip goes, which is the turn divided by the square of the light's height `z`: draw again at 0.007 m for each metre of what casts, with `z` no lower than the 0.16 at which `computeTexelSnappedLightVp` holds the light. Below about 13 degrees that means every sixth frame, as when walking. *Check:* along the sun's own way, at 60 frames a second, the tip of a 10 m shadow never jumps farther than 20 cm between sunrise and sunset, and by day fewer than one frame in 40 draws the map. *Still open:* six frames last longer on a slow device. At 20 frames a second the last minutes before sunset would jump by about half a metre; what the map costs there decides whether it may be drawn more often.
+  - *SHIPPED `b85e0667`: the game measures the device* (`frame_costs.zig`). MENU, Settings, "Measure This Device": for half a minute the game draws one view, and every few seconds something else about it changes: a quarter of the pixels, the hidden faces too, each draw cut into four, the shadow map in every frame, no shadows, no bloom, no land. The table can be copied: what a frame then takes, the GPU's own time and the processor's, faces, calls. So one visit to the phone tells what a pixel, a face, a call and the shadow map cost, instead of one visit for each question. The GPU's time was there all along (`wgpu.gpuMs`, from the browser's timestamps, and 0 where the browser has none); the line at the top left gets it too, in place of the picture's size. Where it is 0, a frame shorter than the screen's own beat shows no difference.
   - *Then the processor:* a frame's 4 ms on the laptop are not split yet. `z.profiler` has zones for that. And every web build is made for size (ReleaseSmall, `build.zig`): what one made for speed would gain is measured before it is proposed to the leader.
   - *Planned: the light out of the rectangles* (Bob3's light plan, draft 3, step A). A rectangle ends wherever the counted light goes down a step or a corner is shaded. Instead, each face of a cube gets a word of 4 bytes behind the chunk's rectangles, and the 24 bits of light and shade in a rectangle become the way to its first word. The pixel reads the word of its cube and blends the four corners. The look stays, and a rectangle grows over all faces with the same picture.
     - The whole count fits: four colors of 6 bits and four corners of 2. So the light falls in steps three times finer.
@@ -745,6 +751,30 @@ Simon, Dec 23: *"thick trees and bushes in which we carve trails"* and *"clearin
     - Water shares the vertex shader, so its two pixel shaders read words too. Words are no faces: `directionEnds`, the spans and the draws must not count them. The arena of 2,000,000 faces and a worker's 1 MiB may have to grow.
     - *First* Bob3 counts for each ring how many rectangles it saves, leaves apart from the rest. *Then* it is built, if the phone's line says that the rectangles are the brake: as slow at half the resolution, with the processor idle.
   - *Next, by what the line says:* GPU: four corners a face instead of six (an index buffer), full detail nearer to the player, the screen's pass left closed between the offscreen ones (engine). Processor: a profile of `updateFrame` first.
+
+### Milestone B11 — The Valley (P0, Dec 24: the plan of the day)
+
+Simon's words are in §1. A day's work, in this order; each item has its own check, and the pictures decide.
+
+- **B11.1 A body that fits the woods.**
+  - *Problem:* the body was 0.60 m wide and 1.76 m high: wider than one cube, higher than five.
+  - *Approach:* a capsule 0.28 m wide and 1.62 m high, the eye 1.50 m over the feet. The nearest thing drawn moves from 10 to 5 cm, or the corners of a wide picture would look into a wall one leans against.
+  - *Check:* it walks through a gap one cube wide and five high, and not through one of four; steps of one cube, crouching, wading, seats and placing cubes where one stands still work.
+- **B11.2 Slim trunks, more kinds of trees.**
+  - *Problem:* trunks were three cubes wide, a metre, on trees of 4.5 to 11 m.
+  - *Approach:* one cube, or two by two for the tallest. Crowns begin 2.6 to 3.4 m up; about one tree in ten has low branches. Seven kinds instead of three: spruce, **pine** (a long bare reddish trunk, a flat crown), birch, oak, **maple** (red and orange, in small groups), **willow** (by the water, its branches hang), and **dead trees**, whose wood is dry. Old groves of tall trees that stand far apart, and young ones that stand close.
+  - *Check:* every tree hangs together in cubes and is the same tree in coarser ones; felling still works for each kind; at least nine trees in ten leave five cubes free under their crown.
+- **B11.3 Woods one walks in.**
+  - *Approach:* trees about four metres apart (they stood 3.2 m apart). Thickets and young trees grow in clumps on a seventh of the ground, with ways between them.
+  - *Check:* a flood fill with a body of one by five cubes, on the blocks as they are made: from the start more than 90 % of the dry ground within 64 m can be reached without cutting anything. The faces around the start are counted before and after, for the phone.
+- **B11.4 Land with places in it** (`landmarks.zig`, `terrain.zig`).
+  - *Problem:* the noises make hills and a sea, but no lake and no mountain that stands out; and where two kinds of country met, their heights jumped by up to 39 m.
+  - *Approach:* the countries' heights pass into each other. The world is a grid of cells a kilometre wide; most of them hold one landmark: a lake of 90 to 120 m with a winding shore, a mountain 90 to 125 m over it on the far side, a clearing on the near shore. Some have only one of these, some none. The land bends to the water, so no lake leaks; streams run into it. Snow lies above a line that the climate sets, and trees end below it.
+  - *Check:* a chunk's columns are the single columns bit for bit; a lake has one height at every level of detail; no ground beside it is lower than its water; no step of more than a few cubes at the borders between countries.
+- **B11.5 The start.** The nearest landmark in green country that has all of it. One stands in the clearing, some 15 m from the water, the woods behind, and the first look goes over the lake to the mountain. The dug spring of Dec 23 is not needed any more and goes; a fallen log to sit on stays. *Check:* 24 seeds: dry, free ground under open sky, water within 40 m, woods within 25 m, the peak over the horizon in the first look.
+- **B11.6 The ground is not only grass.** Boulders with moss, ferns, flowers in the meadow, reeds at the water, and the green of grass and leaves changes from place to place (B9.3). Ferns, flowers and reeds do not stop a body. *Check:* pictures; the faces it costs.
+- **B11.7 What it costs, and a page to play.** Frame time in the woods before and after, faces on a screen like the phone's, the web page looked at, then page 11 for Simon.
+- **Left for later:** crouching that really lowers the body, so that one gets under low branches (today it lowers only the eye); a coarser level that shows what was cut (B10.8); fire that needs its clearing (B10.6, waits for a decision in §11); fish and animals at the lake; a boat to cross it.
 
 ### Milestone B7 — Smoothness (P1)
 
@@ -777,7 +807,7 @@ Simon, Dec 23: *"thick trees and bushes in which we carve trails"* and *"clearin
 
 - **B9.1** Per-voxel hashed rotation/flip of top faces (grass, sand, gravel, stone), computed in the fragment shader from the floored world position, so greedy quads keep it.
 - **B9.2** 2–4 synthesized variants per layer, picked by the same hash (28 layers → about 60; well under WebGPU's 256-layer minimum).
-- **B9.3** Biome colour maps: grass and leaf tint from the worldgen climate noise.
+- **B9.3** Biome colour maps: grass and leaf tint from the worldgen climate noise. (First step: B11.6.)
 - **B9.4** New procedural layers: moss, lichen, mud, pine litter, granite, basalt.
 - *Check for all:* atlas synthesis unit tests (deterministic pixels per layer), headless meadow/forest/cliff frames.
 - *Source:* CrossCraft study — their **images are not used** (§9).
@@ -824,14 +854,34 @@ Simon, Dec 23: *"thick trees and bushes in which we carve trails"* and *"clearin
 - **Dec 23** — **B6.12, B6.13 and B6.14: every GPU gets the right picture, and light goes where it should** (Charlie3). The site went out at 15:00 with cubyz in it, and half an hour later Simon's photo showed speckles that no check here could have found: they all ran on one GPU, which happens to round the way the translator had assumed. *Learned:* what a GPU only promises to a few digits must be spoiled by hand in a check, not trusted to the GPU at hand. Bob3 had handed over two faults of the light with its own solver to measure them by; repairing the second one led to the stop at the first fire, for no check had ever lit one.
 - **Dec 23** — **B6.15, the small cubes, and B10.1 to B10.4, the clearing** (Charlie3; written, not committed). Simon, at 15:54: *"Make the height of the character 3 times higher, or the cubes 3 times smaller, whichever is simpler."* The cubes: a character three times higher would have needed three times the speed, reach and view as well, and the far view would have shrunk by three. At first one stroke took 3×3×3 cubes, a metre as before; he corrected that at 20:20: *"what i want is to dig and place small cubes"*, and said what the game is about (§1). *Learned:* (1) thick woods made the ground so dark that nothing could be read, and brighter lamps were not the answer: an eye that gets used to the shade was. (2) A start with four metres of bare ground hardly exists in thick growth; two metres do, and they feel right. (3) A held machete that also takes wood digs holes into every trunk it meets: it now goes on only through growth. (4) A swath's twig fell as a whole cube of wood, for the drop drew the block it stood for: it is a real stick now. *Checked:* 134 tests; the scenes "start", "trail", "camp" and "cubes" headless, 0 validation errors; the page in the browser at 411x798 and 1280x720.
 - **Dec 23** — **B10.5, B10.11, the first step of B10.12, and smoke one sees through** (Charlie3; written, not committed). *Learned:* (1) a tree whose leaves a neighbour has in the same place can be felled twice, the second time as a ghost of nothing but those leaves: a tree falls only if something of it leaves the world. (2) A fire lit at dusk was drawn too bright, for the eye was still used to the shade: whoever looks into flames is not. (3) The shadow map was drawn from every face around the player in every frame, and nobody had asked for its price before a phone did. *Checked:* 195 tests; the scenes "first", "camp" and "fell" headless, 0 validation errors; the page in the browser as a phone would run it; four planted faults found.
+- **Dec 24** — **Pushed** on Simon's word: the small cubes and the clearing (`544cc2bb`), main merged (`a76d6bdc`), and the shader pins with the tutorial's list of files (`5293ee5e`). The first check failed twice, and rightly: the tutorial's checker did not know eight new files, and two refused shaders of the night lay in the build cache. My own script had said "rc 0" to both, for it read the exit code after another command had replaced it. *Learned:* a script that sums up checks is itself checked, once, with a check that fails.
+- **Dec 24** — Simon saw the thick woods and wants slim trunks, a slimmer hiker, woods one can walk in and a start with everything in sight: **B11**, and D10 to D12.
+
+- **Dec 24, 10:15: where B11 stands.** Pushed: the shadow repair `c864cde3`, the measuring button `b85e0667`. Nothing of
+  B11 is in the tree yet. A copy of the game in `zig-out/valley_in_progress/` (not in git) holds what is written:
+  `noise.zig` and `landmarks.zig` (new), `terrain.zig` (countries that blend, lakes, mountains, clearings),
+  `voxel.zig` (eight new blocks) and `flora.zig` (trunks one or two blocks wide, seven kinds of trees, boulders).
+  Next, in this order: `terrain.zig`'s slots for the new blocks and `plantAt` with groves, clumps of thicket, ferns,
+  reeds and flowers; the mountain's bands and the tree line; the start in `trailhead.zig`; the body in `physics.zig`;
+  pictures and items for the new blocks; then into the tree, with B11's checks.
+
+- **Dec 24, 11:30: the keys** (D13). Simon: *"The fullscreen button has a shortcut that is spacebar which fights the
+  jump. Remove this shortcut. Change the buttons. C for crouch instead of shift. Hold Shift to run. H for flying."* The
+  button had no shortcut of its own: a browser presses the button that has the focus whenever Space goes down, and both
+  a click on it and Tab, which opens the pack, gave it the focus for good. It can no longer have it
+  (`tools/c2js.zig`, for every page with that button). *Measured:* two seconds of climbing are 26 m, with either Shift
+  56 m, with Control 26 m; C sinks 26 m; a third of a second on the ground is 5 blocks walking, 7 running, 3 crouched.
+  *Learned:* (1) while Shift is held a browser turns the wheel sideways, so the hotbar would have gone backwards for
+  whoever runs. (2) The first scene written to try the keys proved nothing, for a bush stood in the way: a scene that is
+  to show a difference is first seen to show one.
 
 ---
 
 ## 11. Status & Next Decisions
 
-B1–B5 are shipped. Nothing in §8 starts before Simon's explicit go. Open decisions, to ask one at a time:
+B1–B5 and what §8 marks as shipped are done. Nothing else in §8 starts before Simon's explicit go. Open decisions, to ask one at a time:
 
-1. **Which milestone first?** Answered Dec 23: B6, then, in the evening, the small cubes and the clearing (**B10**).
+1. **Which milestone first?** Answered Dec 23: B6, then, in the evening, the small cubes and the clearing (**B10**). Answered Dec 24: the valley (**B11**), at once.
 2. **B10.6:** how far may a fire go that catches the growth around it: the one bush, the thicket, or the forest until it meets a stream? Suggested: the thicket, a few metres, so that a careless fire costs the evening and not the world.
 3. **B6.5:** on which browser and GPU was the edge vanishing seen, so the web capture reproduces it?
    **B6.9:** the second page's table from the phone says whether the kernel or the driver is at fault.
