@@ -31,6 +31,9 @@ const gpu = std.spirv;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
+/// The neighbour grid of a kernel module of particles: who is near whom (`CellGrid`).
+pub const grid = @import("kompute_grid.zig");
+
 /// True when compiling for SPIR-V (the GPU dispatch). False for the native CPU
 /// loop. Kernel files comptime-branch on it via the generated helpers below.
 pub const is_gpu: bool = builtin.target.cpu.arch.isSpirv();
@@ -1139,12 +1142,21 @@ pub fn installKernel(comptime Module: type, comptime name: []const u8) void {
 /// registered" (the old failure mode when the hand-kept host list drifted from
 /// the `installKernel` calls). A no-op on the CPU target - there a kernel is
 /// just a Zig fn the host calls in a loop, nothing to export.
+///
+/// A kernel that takes the raw index is lean (`installKernelLean`), one that takes
+/// a `Ctx` is not: its signature says which, here as on the host, so one module may
+/// hold both.
 pub fn installKernels(comptime Module: type) void {
     if (!is_gpu) {
         return;
     }
     inline for (Module.kernels) |name| {
-        installKernel(Module, name);
+        const takes_raw_id: bool = @TypeOf(@field(Module, name)) == fn (u32) void;
+        if (takes_raw_id) {
+            installKernelLean(Module, name);
+        } else {
+            installKernel(Module, name);
+        }
     }
 }
 

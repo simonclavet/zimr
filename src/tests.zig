@@ -130,6 +130,7 @@ test {
     refAllDecls(@import("image.zig"));
     refAllDecls(@import("canvas.zig").Canvas);
     refAllDecls(@import("kompute.zig"));
+    refAllDecls(@import("kompute_grid.zig"));
     refAllDecls(@import("draw3d.zig").pbr3d);
     refAllDecls(@import("zimrphysics.zig"));
     refAllDecls(@import("wgpu.zig").render_pass);

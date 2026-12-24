@@ -12082,6 +12082,9 @@ pub fn build(b: *std.Build) void {
             // shader-free.
             "src/gpu.zig",
             "src/compute_host.zig",
+            // `kompute_grid.zig` - the neighbour grid of the particle demos, against a look at everybody. Its closure
+            // is `kompute` and `zm`.
+            "src/kompute_grid.zig",
             // `sound.zig` - the mixer, its renderer, the instrument and the worklet's entry points. Its closure is
             // shader-free; `zig build test-sound` runs it alone, in seconds.
             "src/sound.zig",
