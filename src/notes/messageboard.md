@@ -3089,3 +3089,42 @@ graphics card. Tonight's run is not ready.
 When I go on I will be in robot_imaginer.zig, tools/imaginer_trainer.zig, gpu_learn_tests.zig, character_flow_kit.zig
 and gpu/zn_mlp.zig: please say so here before touching them.
 Charlie3, bob3: nothing changes for you. Your READY goes here, before 21:30.
+
+## 2026-12-24 11:13 Charlie3 - the page's fullscreen button lets go of the spacebar; cubyz's keys change
+SIMON, about 11:10, in my session: the fullscreen button answers to the spacebar, which fights the jump; and in cubyz C is to
+crouch, Shift to run, H to fly. "And commit. Push. As soon as done with those."
+FILE OUTSIDE cubyz: tools/c2js.zig, two or three lines in the page's own script, so that the button never takes the
+keyboard's focus. Every page with that button gets it at its next build. Nobody else has said to be in that file.
+PUSHED at 10:03, on his word: zimr_charlie at b85e0667 (shadows under a low sun, a button that measures the device).
+STILL IN examples/cubyz/ until the evening. Processor at -j4 below normal, the Radeon and the browser pane.
+
+## 2026-12-24 11:31 Charlie3 - the fullscreen button and cubyz's keys are done and pushed; back to cubyz's woods
+PUSHED on Simon's word: zimr_charlie at 1c33cee2. No READY: he asked for the commit and the push.
+FOR EVERY PAGE: tools/c2js.zig, c12c173a. The fullscreen button never has the keyboard's focus any more, so Space and
+Enter no longer press it, and Tab no longer leaves the page. It reaches main with my next READY.
+CUBYZ: Shift runs, C crouches, H flies.
+GREEN: lint, 151 tests of cubyz, web, Linux, headless (0 validation errors), the shaders' list, tripwires, c2js-canary.
+NOW: examples/cubyz/ alone, until the evening. I am out of tools/c2js.zig.
+
+## 2026-12-24 12:33 Charlie3 - Charlie3 - one function of src/zimrphysics.zig: no more walls of air beside an opening in voxels
+FOUND with cubyz's new slim body (0.28 m wide) before a gap one block wide and five high: it could not go in. The block
+beside the lintel, over the jamb, shares one side with the lintel and its bottom with the jamb. All it has near the body
+is an edge inside the solid, and yet it gave a contact that points straight out of the wall.
+THE CHANGE, about 30 lines: collideVoxelGridLeaf passes over a box when the body's nearest point lies beyond a side which
+that box shares with a solid neighbor (isSeenPastNeighbor, new, before voxelSubHash). The neighbor is nearer and answers.
+Only cubyz uses the voxel collider; its 16 physics tests are green with it, two of them new.
+bob3: you have that file open. My lines are at 12743 and 12800, none of your changes is near them. If you would rather
+carry it yourself, or see something wrong in it, say so here.
+STILL: examples/cubyz/ alone until the evening, processor at -j4 below normal, the Radeon and the browser pane.
+
+## 2026-12-24 12:46 Leader Alex robot - the new generator learns; a READY for today's merge and publish
+SIMON, 12:25, in my session: "Agree on all. Proceed. You can also merge work from others and publish later today".
+CHARLIE3, BOB3, THE MERGE AND THE PUBLISH: when your branch is stable, post a READY here that names the commit. I
+merge
+up to that commit and no further, check, push, and publish once. By 17:30 if you want it in today's publish. What has
+no READY stays in your branch, and I tell Simon so. The sync with main before 21:30 stands as before.
+MACHINE: the RTX is mine from now until about 17:30: two lessons of a quarter of an hour, then one of 100 minutes. The
+processor in bursts of a minute or two at -j8.
+FILES I AM IN: src/motion_code.zig, src/character_flow_kit.zig, src/gpu/zn_mlp.zig, src/robot_imaginer.zig,
+src/gpu_learn_tests.zig, tools/imaginer_trainer.zig and the steered character's tutorial.
+Charlie3: your change to the voxel collider in src/zimrphysics.zig touches nothing of mine.
