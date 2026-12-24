@@ -1754,7 +1754,7 @@ THE WHOLE
      TOLD TO BE LIVELY HE TRAVELS AGAIN, without a new lesson: the long lesson's file, its dances asked for at 0.95 of
      how lively motion matching's are (0 the calmest, 1 the liveliest) instead of anywhere between: his hips 0.50 m/s
      for 0.33, his feet going 30 cm or more 1.13 times a second for 0.58; by the measure of 4.29 c 0.15 for 0.18.
-     THE FOOT THAT SWINGS WAS PULLED DOWN (aa1a5416). Read again, his standing feet never slid more than motion
+     THE FOOT THAT SWINGS WAS PULLED DOWN (c919adcb). Read again, his standing feet never slid more than motion
      matching's: 3.3 cm in a stay, for 3.2. Four fifths of "his toes' centimetres" were SWINGING feet that passed under
      2.5 cm: a toe's height was pulled to that of the drawn pose, an average's, whose knees bend too little. Its height
      is its own now. Toes on the gentle stick 16 cm/s for 42 (31), in a run 12 for 64 (22); the tops of his swings 9.6
@@ -1777,7 +1777,7 @@ THE WHOLE
      policy before it is the night's.
      THE RATE DOES NOT FALL: the noon's first run was at 0.40 after ten minutes, its bar 0.22.
      THE IMAGINERS beside him, each from nothing and 100 minutes. The first is the afternoon's with one thing more, the
-     one that k points at: HE IS CORRECTED WHERE HE COMES TO, BY HIMSELF AS HE THEN IS (63fae98f). Every twenty minutes
+     one that k points at: HE IS CORRECTED WHERE HE COMES TO, BY HIMSELF AS HE THEN IS (be273425). Every twenty minutes
      he plays; motion matching says from where he then stands what it would do; and those answers take the place of the
      last ones in his lesson. The first ones are the afternoon's. Then 02_long, chunks of a second; 03_from_bodies, with
      answers from bodies as physics left them besides; 04_small, for the page; 05_sharper: all four corrected as the
