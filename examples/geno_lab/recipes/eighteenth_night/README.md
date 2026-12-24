@@ -72,3 +72,10 @@ last night's network, 48 minutes further on this recipe's idea (`n42_follower`).
 5. The page's player file: `geno_trainer_n18 --judge-saved --policy=<the best>.znet --player=<file>`, WITH THE NIGHT'S OWN
    TRAINER, which stays beside its queue: a pose command is a place in the joints' boxes, measured on the stream it was
    trained on.
+
+## Changed in the evening (Dec 23, 20:00), before the run
+
+Both recipes: `saves_himself_apart_metres = 0.12`, `answers_apart_metres = 0.18`, and judged `from_noise` besides.
+The judge plays by the same two rules (`robot_stream.Together`), and motion matching's stand is held since this
+afternoon. Behind both leaders the policy of n42 now falls about every five and seven minutes over all the sticks but
+the shoved stand: it meets most of the bars above already. Read the night beside those numbers, not only the bars.

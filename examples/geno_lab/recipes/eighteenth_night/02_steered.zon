@@ -11,6 +11,11 @@
 //                     It was one in thirty. Nobody rehearses playing alone, from noise: that is where the average was
 //   HIS LEADER COMES BACK TO HIM   half a metre off, or turned by 45 degrees, he is given a motion that begins on his
 //                     own body, as at play (`answers_followers`)
+//                     - and when his pose is 18 cm from his leader's (`answers_apart_metres`)
+//   HE SAVES HIMSELF  12 cm off his leader's pose he makes up his own way back, from noise, as at play: a chunk begun
+//                     so draws its flow time from the whole range (`saves_himself_apart_metres`). With both rules one
+//                     network fell 46 times in four hours and a half, where it fell 82 (Dec 23) - and he is judged
+//                     making all of it up, too (`from_noise`)
 //   MORE TO DANCE     nine minutes of five dances where there was a minute and a half of one, asked for more than twice
 //                     as often; and three stands in ten are long
 // As they were: the network, the simulator's gradient, the pushes, the fallen bodies, the curriculum of hard motions.
@@ -23,9 +28,10 @@
             .imaginer = "../imaginer.znet",
             // Half the characters led by the imaginer, half by motion matching: he is judged behind both.
             .imagined_share = 0.5,
-            .course_ways = "answered,imagined",
+            .course_ways = "answered,imagined,from_noise",
             // Whoever follows and has strayed gets his leader back before the next round, as at play.
             .answers_followers = true,
+            .answers_apart_metres = 0.18,
             .player = .{ .dance_share = 0.08, .long_stand_share = 0.3 },
             // A fifth of the episodes begun on a fallen body, half of them on one another episode left; never more than
             // a quarter of the characters at once.
@@ -61,6 +67,7 @@
                 .objective = .by_regime,
                 .chunk_exploration = .first_decision,
                 .draws = .{
+                    .saves_himself_apart_metres = 0.12,
                     // Eight chunks of ten handed to him whole, as his leader hands them at play.
                     .time_draw = .{ .tracking_share = .{ .share = 0.8 } },
                     .time_per_chunk = true,

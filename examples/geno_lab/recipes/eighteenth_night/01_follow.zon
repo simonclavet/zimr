@@ -10,9 +10,10 @@
             .imaginer = "../imaginer.znet",
             // Half the characters led by the imaginer, half by motion matching: he is judged behind both.
             .imagined_share = 0.5,
-            .course_ways = "answered,imagined",
+            .course_ways = "answered,imagined,from_noise",
             // Whoever follows and has strayed gets his leader back before the next round, as at play.
             .answers_followers = true,
+            .answers_apart_metres = 0.18,
             .player = .{ .dance_share = 0.08, .long_stand_share = 0.3 },
             // A fifth of the episodes begun on a fallen body, half of them on one another episode left; never more than
             // a quarter of the characters at once.
@@ -47,6 +48,7 @@
                 .objective = .by_regime,
                 .chunk_exploration = .first_decision,
                 .draws = .{
+                    .saves_himself_apart_metres = 0.12,
                     // Eight chunks of ten handed to him whole, as his leader hands them at play.
                     .time_draw = .{ .tracking_share = .{ .share = 0.8 } },
                     .time_per_chunk = true,
