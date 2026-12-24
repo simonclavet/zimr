@@ -17,14 +17,18 @@
 </head>
 <body>
 <h1>GPU programming in Zig</h1>
-<p class="sub">A course in programming the GPU from Zig, as zimr does it: kernels written once with the kompute library,
-run on the GPU as compute shaders and, from the same source, on the CPU as plain loops. It starts from how a GPU
-executes and what memory it has; collects the practices that make a kernel correct, portable and fast, each with its
-reason; shows how invocations cooperate inside a workgroup; follows a kernel from Zig to the device and back; explains
-why the GPU's answers differ from the CPU's and how to measure it; and ends with a fluid of 20,000 particles as a
-worked example, from its first kernel to its performance. How the build and each platform turn a kernel into a GPU's
-code is the subject of the <a href="backends-tutorial.html#compute">backends tutorial</a>; a robot simulator built
-from these pieces, the subject of <a href="robots.html#s45">the robot course's last part</a>.</p>
+<p class="sub">A course in programming the GPU from Zig, as zimr does it. A kernel is written once, with the kompute
+library. It runs on the GPU as a compute shader and, from the same source, on the CPU as a plain loop.</p>
+
+<p>Chapters 1 to 3 say how a GPU executes, what memory it has, and what a kernel file holds. Chapter 4 collects the
+practices that make a kernel correct, portable and fast, each with its reason. Chapter 5 shows how the threads of a GPU
+work together. Chapters 6 and 7 follow a kernel from Zig to the device, and its results back. Chapter 8 explains why
+the GPU's answers differ from the CPU's, and how to measure by how much. Chapters 9 and 10 are a worked example: a
+fluid of 20,000 particles, from its first kernel to its performance.</p>
+
+<p>Two pages go on from here. The <a href="backends-tutorial.html#compute">backends tutorial</a> says how the build and
+each platform turn a kernel into a GPU's code. <a href="robots.html#s45">The robot course's last part</a> builds a robot
+simulator from these pieces.</p>
 
 <p>Code is shown in folds, generated from the source files on every build, so it is always the code that ships. A
 closed fold opens with a click; the prose reads straight through without opening any.</p>
@@ -72,7 +76,8 @@ closed fold opens with a click; the prose reads straight through without opening
         <li><a href="#capabilities">Device capabilities</a></li>
         <li><a href="#pushconstants">Push constants</a></li>
         <li><a href="#timings">Timings</a></li>
-        <li><a href="#lending">Sharing buffers between pipes</a></li></ol></li>
+        <li><a href="#lending">Sharing buffers between pipes</a></li>
+        <li><a href="#sizedatruntime">Buffers sized while the program runs</a></li></ol></li>
   <li><a href="#precision">Precision and determinism</a>
     <ol>
         <li><a href="#whydiffer">Why the device and the twin differ</a></li>
@@ -121,9 +126,11 @@ times a frame; on the GPU the particles are handled together.</p>
 
 <h3 id="model">1.1 The execution model</h3>
 
-<p>A GPU runs one function, the <em>kernel</em>, many times over. Each run is an <em>invocation</em>, and each
-invocation knows its own index. Invocations are not scheduled one by one: the hardware groups them at two levels, and
-those two groupings decide what a kernel may share and how it must be written.</p>
+<p>A GPU runs a kernel many times over. Each run is an <em>invocation</em>, and each knows its own index. It is one of
+the threads above; the text says invocation from here on, and the sketches keep thread, which is shorter. Invocations
+are not scheduled one by one. The hardware groups them at two levels, which decide what a kernel may share and how it
+must be written: a <em>workgroup</em> is launched whole and can share memory, and a <em>subgroup</em> is a part of it
+that runs in lockstep. An invocation's place in its group is its <em>lane</em>.</p>
 
 <figure>
 <svg viewBox="0 0 680 350" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="A dispatch of 150 invocations with workgroups of 64. The GPU launches whole workgroups: three, 192 invocations, numbered id = workgroup times 64 plus the lane. Each workgroup holds two subgroups of 32 lanes and one workgroup memory. Workgroup 0 runs ids 0 to 63, workgroup 1 ids 64 to 127, workgroup 2 ids 128 to 191, of which 150 to 191 lie past the data and return at the guard. A subgroup's lanes run each instruction together; a workgroup's lanes share its memory and can wait for one another at a barrier; the workgroups of a dispatch run in any order and cannot wait for one another.">
@@ -184,16 +191,20 @@ those two groupings decide what a kernel may share and how it must be written.</
     <text x="20" y="342" font-size="11">Subgroups hold 32 lanes on NVIDIA, 32 or 64 on AMD, the vector width on a software driver (8 on lavapipe).</text>
   </g>
 </svg>
-<figcaption>A dispatch of 150 invocations. The GPU launches whole workgroups - 64 invocations each in kompute, unless a
-file says otherwise - each holding subgroups of lanes that run in lockstep and one workgroup memory; the last workgroup
+<figcaption>A dispatch of 150 invocations. The GPU launches whole workgroups, of 64 invocations each in kompute unless
+a file says otherwise. Each holds one workgroup memory, and subgroups of lanes that run in lockstep. The last workgroup
 runs past the data, and its extra invocations return at their guard (<a href="#guards">4.1</a>).</figcaption>
 </figure>
 
-<p>Three rules follow, and most of this course is about living with them. Invocations of one workgroup can cooperate,
-through shared memory and barriers. Invocations of different workgroups cannot, within one dispatch: the only order
-between them is the end of the dispatch. And the invocations of one subgroup run in lockstep, so a branch that sends
-some of them one way and the rest another makes the subgroup run both paths, one after the other, with half its lanes
-idle each time.</p>
+<p>Three rules follow, and most of this course is about living with them:</p>
+
+<ul>
+<li>Invocations of one workgroup can cooperate, through shared memory and barriers.</li>
+<li>Invocations of different workgroups cannot, within one dispatch. The only order between them is the end of the
+dispatch.</li>
+<li>Invocations of one subgroup run in lockstep. A branch that sends some of them one way and the rest another makes the
+subgroup run both paths, one after the other, with a part of its lanes idle each time.</li>
+</ul>
 
 <h3 id="memory">1.2 Memory</h3>
 
@@ -206,12 +217,12 @@ idle each time.</p>
    uniform           every invocation, read   a few hundred bytes  Params, read through g.uniform()
    storage           every invocation         up to gigabytes      Buffers, one storage buffer per field</code></pre>
 
-<p>Private memory is registers: as fast as memory gets, and spent by every local a kernel declares, so a kernel with
-large local arrays fits fewer invocations on a compute unit at once. Workgroup memory is a fast scratchpad shared by one
-workgroup and gone when it finishes. Uniform memory holds the few values every invocation reads alike - counts, sizes,
-a time step. Storage buffers hold the data itself, and every read of them is a trip to the GPU's main memory: the cost
-a kernel is designed around. A read is cheapest when neighbouring invocations read neighbouring addresses, so the
-hardware can serve a whole subgroup in one transaction (section <a href="#coalesced">Coalesced memory</a>).</p>
+<p>Private memory is registers, as fast as memory gets. Every local a kernel declares takes some, so a kernel with large
+local arrays fits fewer invocations on a compute unit at once. Workgroup memory is a fast scratchpad, shared by one
+workgroup and gone when it finishes. Uniform memory holds the few values every invocation reads alike: counts, sizes, a
+time step. Storage buffers hold the data itself, and every read of them is a trip to the GPU's main memory. That is the
+cost a kernel is designed around. A read is cheapest when neighbouring invocations read neighbouring addresses, for the
+hardware then serves a whole subgroup in one transaction (<a href="#coalesced">10.2</a>).</p>
 
 <figure>
 <svg viewBox="0 0 680 330" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="The four kinds of memory a kernel sees. Each invocation has its own private memory, its registers, for its local variables. Each workgroup, on one compute unit, shares a workgroup memory of 32 to 64 KB, declared with k.shared, gone when the workgroup ends. Every invocation of the dispatch reads the uniform buffer, Params, a few hundred bytes read alike by all, and reads and writes the storage buffers, one for each field of Buffers, up to gigabytes in the GPU's main memory, where every read is a trip.">
@@ -294,20 +305,21 @@ one invocation alone.</figcaption>
 
 <h2 id="builds">2. The CPU and GPU builds</h2>
 
-<p>zimr's kernels are written in Zig, with a small library called <em>kompute</em>, and each kernel is compiled
-twice from the same source: for the GPU, as a compute shader, and for the CPU, as an ordinary function called in a
-loop. A constant known at compile time tells the source which of the two builds it is in:</p>
+<p>zimr's kernels are written in Zig, with a small library called <em>kompute</em>. Each kernel is compiled twice from
+the same source: for the GPU, as a compute shader, and for the CPU, as an ordinary function called in a loop. A constant
+known at compile time tells the source which of the two builds it is in:</p>
 
 <pre data-src="src/kompute.zig" data-decl="pub const is_gpu: bool = builtin.target.cpu.arch.isSpirv();"><code class="zig">/// True when compiling for SPIR-V (the GPU dispatch). False for the native CPU
 /// loop. Kernel files comptime-branch on it via the generated helpers below.
 pub const is_gpu: bool = builtin.target.cpu.arch.isSpirv();</code></pre>
 
 <p>A test of <code>is_gpu</code> costs nothing when the program runs: the compiler keeps one branch and removes the
-other, so the two builds contain different code made from one text. The CPU build is the reference. It can be run,
-stepped through in a debugger and compared with the GPU's results; where the two differ, the GPU's are wrong.</p>
+other, so the two builds contain different code made from one text. The CPU build is the GPU's <em>twin</em>, and the
+reference. It can be run, stepped through in a debugger and compared with the GPU's results. Where the two differ by
+more than rounding (<a href="#precision">chapter 8</a>), the GPU's are wrong.</p>
 
 <p>The same constant lets kompute offer one call where the two machines differ. An <em>atomic</em> add lets
-thousands of threads add into one counter without losing a single addition: the CPU has an instruction for it, the
+thousands of invocations add into one counter without losing a single addition. The CPU has an instruction for it, the
 GPU's shader language a built-in function. A kernel calls <code>k.atomicAdd</code> either way, and kompute chooses:</p>
 
 <pre data-src="src/kompute.zig" data-decl="pub inline fn atomicAdd(arr: anytype, idx: u32, val: u32) u32 {"><code class="zig">/// Atomic read-modify-write add. Returns the value stored before the add (the
@@ -345,14 +357,13 @@ an alias made once, at the file's top level, by <code>g.bind</code>, and indexes
     data: [config.max]f32,
 };</code></pre>
 
-<p>Giving each field its own buffer is a rule, not a choice of style: the same data placed in one large buffer was
-read at wrong offsets by some mobile GPUs once a dispatch passed about a thousand threads, while separate buffers -
-the arrangement hand-written WebGPU programs use - read correctly on the same devices.</p>
+<p>Giving each field its own buffer is a rule, not a choice of style. Placed in one large buffer, the same data was read
+at wrong offsets by some mobile GPUs, once a dispatch passed about a thousand invocations. Separate buffers, which
+hand-written WebGPU programs use, read correctly on the same devices.</p>
 
 <p><code>Params</code> holds a few values that stay the same for the whole dispatch: how many elements there are, the
-time step, a constant. On the GPU it is a <em>uniform</em> buffer, and the layout rules for uniforms apply: its size
-is a multiple of 16 bytes, padded with single scalar fields, because an array used as padding would take a layout a
-uniform buffer does not accept.</p>
+time step, a constant. On the GPU it is a <em>uniform</em> buffer, whose size must be a multiple of 16 bytes. What is
+missing is filled with single scalar fields: an array would take a layout that a uniform buffer does not accept.</p>
 
 <pre data-src="examples/compute_smoke/double_it.zig" data-decl="pub const Params = extern struct {"><code class="zig">pub const Params = extern struct {
     count: u32,
@@ -363,9 +374,8 @@ uniform buffer does not accept.</p>
 
 <h3 id="context">3.2 The context</h3>
 
-<p>A kernel receives one argument, its <em>context</em>: <code>c.id</code>, the index of the element this thread
-handles, and <code>c.params</code>, the dispatch's <code>Params</code>. That is nearly everything a thread needs to
-know, and nothing more:</p>
+<p>A kernel receives one argument, its <em>context</em>: <code>c.id</code>, the index of the element this invocation
+handles, and <code>c.params</code>, the dispatch's <code>Params</code>. It needs little else:</p>
 
 <pre data-src="src/kompute.zig" data-decl="pub fn Ctx(comptime Module: type) type {"><code class="zig">/// The compute context handed to a kernel: `c.id` is this invocation's global
 /// index, `c.params` is the kernel's `Params` by value. Buffers are NOT in here -
@@ -377,9 +387,9 @@ pub fn Ctx(comptime Module: type) type {
     };
 }</code></pre>
 
-<p>Every kernel begins by comparing <code>c.id</code> with the element count, because the GPU starts threads in whole
-<em>workgroups</em>. With 64 threads to a workgroup and 1,000 elements, 16 workgroups start 1,024 threads, and the
-last 24 have no element; without the test they would read and write past the end of the arrays:</p>
+<p>Every kernel begins by comparing <code>c.id</code> with the element count, because the GPU launches whole workgroups.
+With 64 invocations to a workgroup and 1,000 elements, 16 workgroups launch 1,024 invocations, and the last 24 have no
+element. Without the test they would read and write past the end of the arrays:</p>
 
 <pre data-src="examples/compute_smoke/double_it.zig" data-decl="pub fn double(c: k.Ctx(@This())) void {"><code class="zig">/// The kernel, the same on CPU and GPU: the array is reached through the module-level `b_data`.
 pub fn double(c: k.Ctx(@This())) void {
@@ -392,10 +402,10 @@ pub fn double(c: k.Ctx(@This())) void {
 <h3 id="entries">3.3 Entry points</h3>
 
 <p>The line <code>comptime { k.installKernel(@This(), "double"); }</code> at the end of the file turns the function
-into a kernel the GPU can start. In the GPU build it generates the shader's <em>entry point</em> - the function the
-GPU calls for each thread - which reads the thread's index, builds the context and calls the kernel; it also gives
-the entry point its workgroup size, from <code>config</code>. In the CPU build it generates nothing, since the host
-calls the kernel itself in a loop:</p>
+into a kernel the GPU can start. In the GPU build it generates the shader's <em>entry point</em>, the function the GPU
+calls for each invocation. That one reads the invocation's index, builds the context and calls the kernel; its workgroup
+size comes from <code>config</code>. In the CPU build the line generates nothing, since the host calls the kernel itself
+in a loop:</p>
 
 <details class="src-fold" data-src="src/kompute.zig" data-decl="pub fn installKernel(comptime Module: type, comptime name: []const u8) void {"><summary><code>installKernel</code></summary><pre><code class="zig">/// Generate the SPIR-V compute entry point for kernel `name` in `Module`. Reads
 /// `global_invocation_id`, builds a `Ctx` (params by value from the uniform), and
@@ -460,9 +470,9 @@ practices, each with its reason.</p>
 <h3 id="guards">4.1 One invocation per element, and its guard</h3>
 
 <p>The basic shape is one invocation per element of the data: invocation <code>i</code> reads element <code>i</code>,
-computes, and writes element <code>i</code>. The host asks for <code>n</code> invocations, but the GPU launches whole
-workgroups, so the last workgroup usually runs past the end of the data. Every kernel therefore begins by asking
-whether its index is inside the data, and an invocation past the end does nothing:</p>
+computes, and writes element <code>i</code>. The last workgroup usually runs past the end of the data, and the test at
+the top of every kernel sends its extra invocations home (<a href="#context">3.2</a>). That test is the kernel's
+<em>guard</em>:</p>
 
 <pre class="sketch"><code>   n = 150 elements, workgroups of 64:
 
@@ -470,17 +480,17 @@ whether its index is inside the data, and an invocation past the end does nothin
    [ 0 ............ 63] [64 ........... 127] [128 .. 149 | 150 ....... 191]
                                                           \____ past the end: the guard returns ___/</code></pre>
 
-<p>The guard compares against a count from <code>Params</code>, never against the buffer's capacity: the buffers are
-sized for the most the module will ever hold, and the count says how much of that is live in this dispatch.</p>
+<p>The guard compares against a count from <code>Params</code>, never against the buffer's capacity. The buffers are
+sized for the most the module will ever hold; the count says how much of that is live in this dispatch.</p>
 
 <h3 id="uniformflow">4.2 Uniform control flow</h3>
 
 <p>Two kinds of operation need every invocation of a group to arrive together: a <em>barrier</em>, which makes the
 invocations of a workgroup wait for one another, and a <em>subgroup operation</em>, which combines a value from every
-lane of a subgroup. If an invocation returns early, or skips the call inside a branch, the others wait for an
-invocation that never comes - on some drivers a hang, on others a barrier that silently does not synchronise. The rule
-is called UNIFORM CONTROL FLOW: every invocation of the group reaches the call, and it is the WORK around the call that
-is guarded, never the call itself.</p>
+lane of a subgroup. If an invocation returns early, or skips the call inside a branch, the others wait for one that
+never comes. Some drivers then hang; on others the barrier silently does not synchronise. The rule is called <em>uniform
+control flow</em>: every invocation of the group reaches the call. What a kernel guards is the work around the call,
+never the call itself.</p>
 
 <pre class="sketch"><code>   wrong: an early return before the barrier          right: every lane reaches it; the work is guarded
 
@@ -489,9 +499,9 @@ is guarded, never the call itself.</p>
    k.workgroupBarrier();        &lt;- the rest wait       k.workgroupBarrier();
                                    for ever            if (holds) out[id] = ...;</code></pre>
 
-<p>Loop bounds around a barrier must be uniform too - the same in every invocation - which is why a cooperative kernel
-reads them from <code>Params</code>, from compile-time constants or from a value the workgroup has decided together
-(<a href="#workgroupdecisions">&sect;5.5</a>), never from data that differs from lane to lane.</p>
+<p>Loop bounds around a barrier must be uniform too, the same in every invocation. A cooperative kernel takes them from
+<code>Params</code>, from compile-time constants or from a value the workgroup has decided together
+(<a href="#workgroupdecisions">5.5</a>), never from data that differs from lane to lane.</p>
 
 <h3 id="pointers">4.3 Helpers and storage pointers</h3>
 
@@ -499,9 +509,9 @@ reads them from <code>Params</code>, from compile-time constants or from a value
 storage buffer as a parameter. In SPIR-V, a function parameter that points into a storage buffer needs a capability
 (VariablePointers) that the hosts do not enable, so such a helper is rejected when the shader is loaded. The helper
 reads the binding it needs by name instead, and takes only offsets and values. When several buffers want the same
-helper, the buffer becomes a COMPILE-TIME parameter: the compiler makes one copy of the helper per buffer, and each
-copy reaches its binding as a compile-time constant - exactly as a binding bound at module scope - so no pointer ever
-crosses the call at run time:</p>
+helper, the buffer becomes a compile-time parameter. The compiler then makes one copy of the helper per buffer, and each
+copy knows its binding as a constant, as it knows one bound at module scope. No pointer crosses the call at run
+time:</p>
 
 <details class="src-fold" data-src="src/gpu/robotgpu_probe.zig" data-decl="fn loadVector("><summary><code>loadVector</code></summary><pre><code class="zig">/// Four floats of the buffer `field` as a vector, from `at`. The buffer is a COMPILE-TIME parameter: the helper is made
 /// once per buffer, and each copy reaches its binding as a compile-time constant (`comptime g.bind(field)`, as a
@@ -520,17 +530,17 @@ fn loadVector(comptime field: Field, at: u32) Vec {
 <p>kompute's own helpers that do take a binding, such as <code>k.atomicAdd</code>, are <code>inline</code>: an inlined
 call leaves no function boundary for the pointer to cross.</p>
 
-<p>The same rule covers the pointers kompute hands out for the uniform and the push constants: they are bound ONCE, at
-module scope - <code>const params = g.uniform();</code>, <code>const pushed = g.push();</code> - where they are
-compile-time constants. Called inside a kernel instead, the returned pointer would be kept in a function variable, and
-SPIR-V's logical addressing forbids a variable that holds a pointer.</p>
+<p>The same rule covers the pointers kompute hands out for the uniform and the push constants. They are bound once, at
+module scope, where they are compile-time constants: <code>const params = g.uniform();</code>,
+<code>const pushed = g.push();</code>. Called inside a kernel instead, the returned pointer would be kept in a function
+variable, and SPIR-V's logical addressing forbids a variable that holds a pointer.</p>
 
 <h3 id="asserts">4.4 Assertions on the GPU</h3>
 
 <p>zimrmath's assertions - <code>assert</code>, <code>assertf</code>, <code>assertUnreachable</code>,
 <code>panicf</code> - work in kernels. On the GPU a failed assertion is <code>unreachable</code>: an assumption the
 compiler may build on, with no message, since a shader has nowhere to print. Each assertion takes the caller's
-<code>@src()</code>, and on the GPU it must take it at COMPILE time: a <code>std.builtin.SourceLocation</code> holds
+<code>@src()</code>, and on the GPU it must take it at compile time. A <code>std.builtin.SourceLocation</code> holds
 pointers to the file's and the function's names, and Zig's SPIR-V backend cannot compile one passed as a run-time
 argument. So each assertion has two forms, and the public name picks the one that fits the build:</p>
 
@@ -559,32 +569,33 @@ location, a string - is a compile-time parameter, or is not passed at all.</p>
 
 <h3 id="libraries">4.5 Libraries in kernels</h3>
 
-<p>A kernel file imports <code>kompute</code> and <code>zm</code> (zimrmath) always, and opts into more by declaring it in
-the build: <code>zn</code> (zimrnum), <code>zrl</code> (zimrrl) and <code>robot</code> (robot.zig). A kernel that calls
-a library calls the library's own function - the same code the CPU runs - rather than a copy written for the GPU, so the
-two can never drift apart.</p>
+<p>A kernel file imports <code>kompute</code> and <code>zm</code> (zimrmath) always, and opts into more by declaring it
+in the build: <code>zn</code> (zimrnum), <code>zrl</code> (zimrrl) and <code>robot</code> (robot.zig). A kernel calls
+the library's own function, the one the CPU runs, and not a copy written for the GPU. So the two can never drift
+apart.</p>
 
-<p>Three things make a library usable from a kernel. Where the GPU needs a different formula, the library branches on
-<code>is_gpu</code> at compile time: zimrmath's sine and cosine, for instance, are polynomials on the GPU and the
-standard library's on the CPU (chapter <a href="#precision">Precision and determinism</a> measures the difference).
-Facilities that make no sense in a shader compile to nothing there: the profiler, which robot.zig uses, reports itself
-disabled in a GPU build, so every profiling zone folds away:</p>
+<p>Three things make a library usable from a kernel. First, where the GPU needs a different formula, the library
+branches on <code>is_gpu</code> at compile time. The sine and cosine of zimrmath, for instance, are polynomials on the
+GPU and the standard library's on the CPU (<a href="#precision">chapter 8</a> measures the difference). Second, what
+makes no sense in a shader compiles to nothing there. The profiler, which robot.zig uses, reports itself disabled in a
+GPU build, so every profiling zone folds away:</p>
 
 <details class="src-fold" data-src="src/profiler.zig" data-decl="const build_options = if (zm.is_gpu)"><summary><code>build_options</code></summary><pre><code class="zig">/// The build's options. A GPU build - robot.zig compiled into a kernel, which opens zones - has no `build_options`
 /// module and no use for a profiler, so it gets an empty stand-in: `enabled` is then false, and every zone folds to
 /// nothing (the module's head).
 const build_options = if (zm.is_gpu) struct {} else @import("build_options");</code></pre></details>
 
-<p>And a file belongs to exactly one module. A program that holds both the engine and a kernel's CPU twin reaches a
-shared file such as robot.zig through one module that both import by name - <code>robot</code>, with
-<code>profiler</code> beside it - never through two different paths, which Zig refuses as a file in two modules.</p>
+<p>Third, a file belongs to exactly one module. A program that holds both the engine and a kernel's CPU twin reaches a
+shared file such as robot.zig through one module that both import by name: <code>robot</code>, with
+<code>profiler</code> beside it. Reached by two different paths it would be a file in two modules, which Zig
+refuses.</p>
 
 <h3 id="layout">4.6 Data layout</h3>
 
 <p>Each field of a kernel file's <code>Buffers</code> becomes its own storage buffer, and a field holds a flat array -
-<code>[n]f32</code>, <code>[n]u32</code>. Richer data is laid out in rows inside such an array, and the clearest way to
-describe a row is as a TYPE: an <code>extern struct</code> of arrays, whose layout the compiler fixes, so every place
-in the row is computed rather than counted by hand:</p>
+<code>[n]f32</code>, <code>[n]u32</code>. Richer data is laid out in rows inside such an array. The clearest description
+of a row is a type, an <code>extern struct</code> of arrays: the compiler fixes its layout, so every place in the row is
+computed rather than counted by hand:</p>
 
 <details class="src-fold" data-src="src/gpu/robotgpu_probe.zig" data-decl="pub const MathsInputs = extern struct {"><summary><code>MathsInputs</code></summary><pre><code class="zig">/// The maths table's inputs, one row (this file's head draws it). The vector and the second quaternion are never
 /// zero: `normalize3` asserts it, and the table is built so.
@@ -600,8 +611,8 @@ pub const MathsInputs = extern struct {
     _padding: [3]f32,
 };</code></pre></details>
 
-<p>Three small functions turn such a type into the numbers a kernel indexes with - a field's offset and width in floats,
-and a row's width - with the field named by a checked enum literal:</p>
+<p>Three small functions turn such a type into the numbers a kernel indexes with: a field's offset and its width in
+floats, and a row's width. A checked enum literal names the field:</p>
 
 <details class="src-fold" data-src="src/gpu/robotgpu_probe.zig" data-decl="pub fn floatOffset("><summary><code>floatOffset</code></summary><pre><code class="zig">/// A ROW OF A PROBE TABLE IS A TYPE: an extern struct of f32 arrays, laid out exactly as its floats lie in the table's
 /// buffer - row after row, field after field. The kernel reads and writes each field at its offset from the row's
@@ -611,10 +622,9 @@ pub fn floatOffset(comptime Row: type, comptime field: FieldEnum(Row)) u32 {
     return @offsetOf(Row, @tagName(field)) / @sizeOf(f32);
 }</code></pre></details>
 
-<p>A kernel then reads <code>maths_inputs[row_start + floatOffset(MathsInputs, .vector)]</code>, and the host that fills
-the table and the code that checks its results use the same declarations. <code>Params</code> follows a rule of its own:
-it is an <code>extern struct</code> whose size is a multiple of 16 bytes, the alignment a uniform buffer requires,
-padded with unused scalars when its fields fall short.</p>
+<p>A kernel then reads <code>maths_inputs[row_start + floatOffset(MathsInputs, .vector)]</code>. The host that fills the
+table and the code that checks its results use the same declarations. <code>Params</code> is an
+<code>extern struct</code> as well, filled up to a multiple of 16 bytes (<a href="#buffers">3.1</a>).</p>
 
 <h2 id="cooperation">5. Cooperation inside a workgroup</h2>
 
@@ -624,9 +634,9 @@ values that live in different invocations to meet. Within one workgroup they can
 <h3 id="sharedmemory">5.1 Shared memory and barriers</h3>
 
 <p>Workgroup memory is declared at module scope with <code>k.shared</code> and written by each invocation in its own
-slot. A barrier then makes every write visible to every invocation of the workgroup. A sum of the workgroup's 64
-values is the classic example: each round, the lower half of the active invocations adds the upper half's values to
-its own, and a barrier separates the rounds. After six rounds, slot 0 holds the sum.</p>
+slot. A barrier then makes every write visible to every invocation of the workgroup. The classic example is the sum of
+the workgroup's 64 values. In each round, the lower half of the active invocations adds the upper half's values to its
+own, and a barrier separates the rounds. After six rounds, slot 0 holds the sum.</p>
 
 <pre class="sketch"><code>   64 values in workgroup memory, partial[0..63]
 
@@ -684,8 +694,8 @@ pub fn workgroup_sum(invocation: u32) void {
 <h3 id="subgroups">5.2 Subgroups</h3>
 
 <p>Inside a subgroup, values meet without memory at all: one instruction combines a value from every lane and hands
-the result back to every lane. <code>k.subgroupAdd(x)</code> is the subgroup's sum of <code>x</code>; with subgroups
-of 8, invocations 0 to 7 each receive <code>x0 + ... + x7</code>, invocations 8 to 15 the sum of theirs, and so on.</p>
+the result back to every lane. <code>k.subgroupAdd(x)</code> is the subgroup's sum of <code>x</code>. With subgroups of
+8, invocations 0 to 7 each receive <code>x0 + ... + x7</code>, invocations 8 to 15 the sum of theirs, and so on.</p>
 
 <pre class="sketch"><code>   invocation       0    1    2    3    4    5    6    7  |  8    9   ...  15  |  16 ...
    value            v0   v1   v2   v3   v4   v5   v6   v7 |  v8   v9  ...  v15 |
@@ -702,28 +712,27 @@ pub inline fn subgroupAdd(value: f32) f32 {
     );
 }</code></pre></details>
 
-<p>Subgroup operations are a native feature: the Vulkan host runs them, and a kernel that uses them is built for the
-native host only, since WebGPU's subgroups are an optional extension the web build does not translate. Their size is
-the device's, from 8 to 64, so a kernel that relies on it reads it from the device's capabilities (section
-<a href="#capabilities">Device capabilities</a>) rather than assuming one. Like a barrier, a subgroup operation needs
-uniform control flow.</p>
+<p>Subgroup operations are a native feature. A kernel that uses them is built for the Vulkan host only: WebGPU's
+subgroups are an optional extension, which the web build does not translate. A subgroup's size is the device's, from 8
+to 64, so a kernel that relies on it asks the device (<a href="#capabilities">7.8</a>) rather than assuming one. Like a
+barrier, a subgroup operation needs uniform control flow.</p>
 
 <h3 id="cooptwin">5.3 The twin of a cooperative kernel</h3>
 
-<p>The CPU twin runs a kernel as a loop, one invocation after another; it has no workgroup running at once, no shared
-memory in use and no subgroup. A cooperative kernel therefore splits at compile time on <code>k.is_gpu</code>: the GPU
-path cooperates through shared memory or subgroup operations, and the CPU path computes the same result directly from
-the storage buffers - the first invocation of the workgroup adds its 64 values in order, say, and the others do
-nothing. Both paths compute the same quantity, by different routes, and chapter
-<a href="#precision">Precision and determinism</a> covers how closely their answers agree.</p>
+<p>The CPU twin runs a kernel as a loop, one invocation after another. No workgroup runs at once there, and there is no
+shared memory and no subgroup. A cooperative kernel therefore splits at compile time, on <code>k.is_gpu</code>. The
+GPU's path cooperates, through shared memory or subgroup operations. The CPU's computes the same result from the storage
+buffers: the first invocation of a workgroup adds its 64 values in order, say, and the others do nothing. How closely
+the two answers agree is the subject of <a href="#precision">chapter 8</a>.</p>
 
 
 <h3 id="factorisation">5.4 A matrix factorisation in a workgroup</h3>
 
 <p>The same cooperation scales from a sum to a whole matrix algorithm. A Cholesky factorisation writes a symmetric
-positive-definite matrix A as L L<sup>T</sup>, L lower triangular - the core of a physics solver, which factors one
-matrix per simulated world every step. A workgroup takes one matrix, loads it into workgroup memory, and factors it
-column by column, the work of each column spread over its invocations, a barrier between the three steps:</p>
+positive-definite matrix A as L L<sup>T</sup>, with L lower triangular. It is the core of a physics solver, which
+factors one matrix per simulated world at every step. A workgroup takes one matrix, loads it into workgroup memory and
+factors it column by column. The work of each column is spread over its invocations, with a barrier between the three
+steps:</p>
 
 <pre class="sketch"><code>   for each column c:
      1. the pivot     L[c][c] = sqrt(a[c][c])                     one invocation           barrier
@@ -732,11 +741,11 @@ column by column, the work of each column spread over its invocations, a barrier
 
    a 76 x 76 matrix: 23 KB of workgroup memory, 76 columns, 228 barriers</code></pre>
 
-<p>Two properties make it dependable. The loop over columns is bounded by a uniform value, and the loops whose length
-depends on the invocation contain no barrier, so every invocation reaches every barrier. And each entry loses its
-products one column at a time, in ascending order - the order in which a serial factorisation that goes row by row
-subtracts them - so the CPU twin, running that serial factorisation, does the same arithmetic: the two agree to the
-last bit, apart from any multiply the GPU's compiler fuses into its subtraction.</p>
+<p>Two properties make it dependable. First, every invocation reaches every barrier: the loop over columns is bounded by
+a uniform value, and the loops whose length depends on the invocation hold no barrier. Second, each entry loses its
+products one column at a time, in ascending order. A serial factorisation that goes row by row subtracts them in that
+order too, and it is what the CPU twin runs. So the two do the same arithmetic, and agree to the last bit, apart from
+any multiply the GPU's compiler fuses into its subtraction.</p>
 
 <details class="src-fold" data-src="src/gpu/robotgpu_probe.zig" data-decl="pub fn cholesky(invocation: u32) void {"><summary><code>cholesky</code></summary><pre><code class="zig">/// CHOLESKY, ONE WORKGROUP PER MATRIX: the symmetric positive-definite matrix `values[m]` (row-major, `matrix_order`
 /// rows) factored into `L L^T`, L written over the lower triangle of `sums[m]`, the upper triangle left as it was -
@@ -815,22 +824,22 @@ pub fn cholesky(invocation: u32) void {
 
 <h3 id="workgroupdecisions">5.5 Decisions a workgroup makes together</h3>
 
-<p>Some cooperative kernels go round until something they have computed together says stop: a solver that repeats
-its rounds until its answer no longer improves, a search that ends once any invocation has found what all were
-looking for. One invocation makes the decision, from what the workgroup has computed, and puts it in workgroup
-memory - and then every invocation must decide alike, because the loop has barriers inside.</p>
+<p>Some cooperative kernels go round until something they have computed together says stop: a solver whose answer no
+longer improves, a search in which any invocation has found what all were looking for. One invocation makes the
+decision, from what the workgroup has computed, and puts it in workgroup memory. Then every invocation must decide
+alike, because the loop has barriers inside.</p>
 
 <p>At run time that is uniform control flow: read after a barrier, the value is the same in every invocation. But
 WGSL's validators judge uniformity from the source alone, and take any read of workgroup memory to be possibly
-different from one invocation to the next. A barrier behind a decision made on such a read is refused - by Chrome,
-for the whole shader. WGSL's answer is <code>workgroupUniformLoad</code>, a read the validators know returns the same
-value everywhere.</p>
+different from one invocation to the next. Chrome refuses the whole shader for a barrier behind a decision made on such
+a read. WGSL's answer is <code>workgroupUniformLoad</code>, a read the validators know returns the same value
+everywhere.</p>
 
-<p>kompute gives it to a kernel as an array of its own kind, a UNIFORM workgroup array: declared with
-<code>k.sharedUniform</code>, read with <code>k.workgroupUniformLoad</code>. It is a BROADCAST. Whoever decides
-writes it, with plain stores; every invocation reads it together, through the uniform load and nothing else. The
-uniform read must be reached by every invocation, as a barrier must, so an invocation that needs the value for
-arithmetic of its own keeps a copy of its own, and writes the shared value without reading it back:</p>
+<p>kompute gives it to a kernel as an array of its own kind, a <em>uniform workgroup array</em>: declared with
+<code>k.sharedUniform</code>, read with <code>k.workgroupUniformLoad</code>. It is a broadcast. Whoever decides writes
+it, with plain stores; every invocation reads it together, through the uniform load and nothing else. That read must be
+reached by every invocation, as a barrier must. So an invocation that needs the value for arithmetic of its own keeps a
+copy, and writes the shared value without reading it back:</p>
 
 <pre class="sketch"><code>   const rounds_left = k.sharedUniform(u32, 1, "rounds_left");      at module scope
 
@@ -841,9 +850,9 @@ arithmetic of its own keeps a copy of its own, and writes the shared value witho
        if (lane == 0) rounds_left[0] = count;                       written again, never read back
    }</code></pre>
 
-<p>Through Vulkan the uniform read is a barrier, the read and a barrier - the builtin's own meaning, written out.
-Translated for the web, the read becomes <code>workgroupUniformLoad</code> itself. A loop of this shape, counting
-down rounds held in a uniform value:</p>
+<p>Through Vulkan the uniform read is a barrier, the read, and another barrier: the builtin's own meaning, written out.
+Translated for the web, the read becomes <code>workgroupUniformLoad</code> itself. A loop of this shape counts down
+rounds held in a uniform value:</p>
 
 <details class="src-fold" data-src="src/gpu/robotgpu_probe.zig" data-decl="pub fn uniform_loop("><summary><code>uniform_loop</code></summary><pre><code class="zig">/// A LOOP WITH BARRIERS INSIDE THAT EXITS ON A VALUE IN WORKGROUP MEMORY - the shape of a solver run by a whole
 /// workgroup, which goes round until something it has computed together says stop. Each workgroup counts down
@@ -895,10 +904,10 @@ pub fn uniform_loop(invocation: u32) void {
 <h2 id="toshader">6. From kernel to shader</h2>
 
 <p>Between the kernel file and the GPU, the build compiles the kernel to SPIR-V, a GPU program format, and for the
-browser translates it to WGSL, the language WebGPU runs. The backends tutorial follows those steps - for every shader
-in <a href="backends-tutorial.html#shaders">its chapter 5</a>, for kernels in <a href="backends-tutorial.html#compute">its
-chapter 12</a>, where each buffer's binding number is chosen too. A kernel's author meets that path only through a
-few rules:</p>
+browser translates it to WGSL, the language WebGPU runs. The backends tutorial follows those steps: for every shader in
+<a href="backends-tutorial.html#shaders">its chapter 5</a>, and for kernels, with the choice of each buffer's binding
+number, in <a href="backends-tutorial.html#compute">its chapter 12</a>. Whoever writes a kernel meets that path only
+through a few rules:</p>
 
 <pre class="sketch"><code>   in a kernel                                   because
    -------------------------------------------   ------------------------------------------------
@@ -916,9 +925,10 @@ few rules:</p>
 <h3 id="legaliser">6.1 The legaliser and native-only kernels</h3>
 
 <p>Before the Vulkan host hands a module to the driver, zimr's legaliser (<code>spv_vulkan.zig</code>) makes the few
-adjustments Vulkan's rules need and the compiler's output lacks. One of them concerns subgroups: an instruction such as
-<code>OpGroupNonUniformFAdd</code> requires its capability to be declared at the module's top, and the compiler's
-inline assembler declares none, so the legaliser finds every subgroup instruction and declares what it needs:</p>
+adjustments that Vulkan's rules need and the compiler's output lacks. One of them concerns subgroups. An instruction
+such as <code>OpGroupNonUniformFAdd</code> requires its capability to be declared at the module's top, and the
+compiler's inline assembler declares none. So the legaliser finds every subgroup instruction and declares what it
+needs:</p>
 
 <details class="src-fold" data-src="src/spv_vulkan.zig" data-decl="fn findSubgroupCapabilities("><summary><code>findSubgroupCapabilities</code></summary><pre><code class="zig">/// Every capability the subgroup instructions in `words` need (the table at `SubgroupInstructions`), added to
 /// `needed`: `GroupNonUniform` with any of them, the capability of each one's kind, and `GroupNonUniformClustered`
@@ -947,16 +957,16 @@ fn findSubgroupCapabilities(words: []const u32, needed: *SubgroupCapabilitySet) 
     }
 }</code></pre></details>
 
-<p>A kernel that uses native-only features is built as a NATIVE-ONLY kernel: its SPIR-V alone, with no WGSL step at all
+<p>A kernel that uses native-only features is built as a native-only kernel: its SPIR-V alone, with no WGSL step at all
 (<code>ShaderPipeline.addNativeComputeOutput</code>). The web build translates every other kernel with spv2wgsl in
-strict mode, which refuses any instruction it cannot lower - a subgroup instruction among them, named as such - so a
-kernel can never compute silently wrong numbers in a browser.</p>
+strict mode, where an instruction it cannot lower, a subgroup's among them, is refused by name. So a kernel never
+computes silently wrong numbers in a browser.</p>
 
 <h2 id="running">7. Running kernels</h2>
 
-<p>The <em>host</em> is the program's ordinary code, on the CPU, that loads the kernels, creates their buffers and
-starts them. kompute's host, <code>compute_host.zig</code>, runs a module's kernels in one of three places, chosen
-when the program creates it, behind the same calls:</p>
+<p>The <em>host</em> is the program's ordinary code, on the CPU: it loads the kernels, creates their buffers and starts
+them. The host of kompute, <code>compute_host.zig</code>, runs a module's kernels in one of three places. The program
+chooses which when it creates the host, and the calls are the same for all three:</p>
 
 <pre class="sketch"><code>   .cpu       the CPU build, in a plain loop inside the frame: synchronous - the frame waits for it
    .worker    the same loop in a Web Worker: asynchronous, so the frame never waits; the buffers
@@ -966,12 +976,12 @@ when the program creates it, behind the same calls:</p>
 <p>The three are interchangeable in the program's code, not in their cost: a device without a GPU can still run the
 fluid, on a worker, without freezing its frames.</p>
 
-<p>The first two run the module's <em>CPU twin</em>: its kernels compiled for the CPU, and its buffers as static
-arrays in the program - <code>g.B</code>, the storage <code>bind</code> points into. A program whose kernels run on a
-device alone can leave the twin out: a module that declares <code>cpu_twin = false</code> (the headless trainer's, in
-its sizes files) has the <code>.cpu</code> and <code>.worker</code> backends compiled out, so nothing reaches for
-<code>g.B</code> and the program does not hold it - a trainer with gigabytes of device buffers is a program of a few
-megabytes. <code>initCpu</code> on such a module is a compile error. A fourth backend runs nothing at all:</p>
+<p>The first two run the module's CPU twin: its kernels compiled for the CPU, its buffers static arrays in the program
+(<code>g.B</code>, the storage <code>bind</code> points into). A program whose kernels run on a device alone can leave
+the twin out. A module that declares <code>cpu_twin = false</code>, as the headless trainer's do in their sizes files,
+has the <code>.cpu</code> and <code>.worker</code> backends compiled out, and <code>initCpu</code> on it is a compile
+error. Nothing then reaches for <code>g.B</code>, and the program does not hold it: a trainer with gigabytes of device
+buffers is a program of a few megabytes. A fourth backend runs nothing at all:</p>
 
 <pre class="sketch"><code>   .measure   no buffers and no work: every upload and dispatch ignored, a range read zeros, the latest
               readback none - what a program without a twin or a device builds a learner on, to measure
@@ -981,8 +991,8 @@ megabytes. <code>initCpu</code> on such a module is a compile error. A fourth ba
 
 <p>Starting a kernel over <code>n</code> elements is a <em>dispatch</em>. On <code>.cpu</code> and
 <code>.worker</code>, <code>run</code> is a loop that calls the kernel once for each element. On <code>.gpu</code> it
-records a dispatch of enough workgroups to cover the elements - the count divided by the workgroup size, rounded up,
-which is why every kernel tests its index (<a href="#guards">One invocation per element, and its guard</a>):</p>
+records a dispatch of enough workgroups to cover the elements: the count divided by the workgroup size, rounded up. That
+rounding is why every kernel has a guard (<a href="#guards">4.1</a>):</p>
 
 <details class="src-fold" data-src="src/compute_host.zig" data-decl="pub fn run(self: *Self, comptime name: []const u8, n: u32) void {"><summary><code>run</code></summary><pre><code class="zig">/// Run kernel `name` over exactly `n` invocations. `n` is the dispatch
 /// width FOR THIS CALL - explicit, because a multi-kernel pipeline mixes
@@ -1003,8 +1013,9 @@ pub fn run(self: *Self, comptime name: []const u8, n: u32) void {
 <h3 id="batching">7.2 Batching</h3>
 
 <p>Each submission of work to the GPU has a fixed cost on the CPU and in the driver. A sub-step of the fluid starts
-eleven kernels; submitted one kernel at a time, the fixed costs would outweigh the work. A <em>batch</em> collects every dispatch of the frame into one recording, submitted once: between
-<code>beginBatch</code> and <code>endBatch</code>, each <code>run</code> only records its dispatch.</p>
+eleven kernels; submitted one kernel at a time, the fixed costs would outweigh the work. A <em>batch</em> collects every
+dispatch of the frame into one recording, submitted once: between <code>beginBatch</code> and <code>endBatch</code>,
+each <code>run</code> only records its dispatch.</p>
 
 <pre data-src="src/compute_host.zig" data-decl="pub fn beginBatch(self: *Self, params: Params) void {"><code class="zig">/// A BATCH INSIDE A RECORDING IS PART OF THE RECORDING: its dispatches are recorded with the others, each with
 /// its own params slot, and `endBatch` submits nothing - so a caller that batches (a simulator's decision)
@@ -1068,16 +1079,17 @@ to the CPU during a frame.</p>
 
 <h3 id="results">7.4 Reading results</h3>
 
-<p>A result the CPU needs - a count, an average, a value for the screen - is read back with <code>readLatest</code>,
-the default way, which keeps a mirror of the module's buffers (a module can read ranges instead, waiting for each: see
-<a href="#ranges">Reading ranges</a>). On <code>.cpu</code> the values are there at once. On <code>.gpu</code> the read is asynchronous: the GPU runs behind
-the CPU, so the bytes arrive a frame or two after they are asked for, and the call returns the latest ones that have
-arrived, or nothing yet; it starts the next copy itself when none is in flight (<code>.worker</code> behaves the
-same way). (How a read waits for the GPU, and why, is in the <a href="backends-tutorial.html#readback">backends
-tutorial</a>.) A copy moves each field's live elements into a staging buffer, and the CPU then scans them, so the
-fluid samples once every 30 frames rather than reading every frame - the fluid's extent, a density, the first grid
-cells, for its diagnostics. A read returns exactly the field's own elements, however large its buffer; reading
-further would return the next field's data.</p>
+<p>A result the CPU needs - a count, an average, a value for the screen - is read back with <code>readLatest</code>. It
+keeps a mirror of the module's buffers; a module can read ranges instead, and wait for each
+(<a href="#ranges">7.6</a>). On <code>.cpu</code> the values are there at once. On <code>.gpu</code>, as on
+<code>.worker</code>, the read is asynchronous. The GPU runs behind the CPU, so the bytes arrive a frame or two after
+they are asked for. The call returns the latest that have arrived, or nothing yet, and starts the next copy itself when
+none is in flight. (How a read waits for the GPU, and why, is in the
+<a href="backends-tutorial.html#readback">backends tutorial</a>.)</p>
+
+<p>A copy moves each field's live elements into a staging buffer, and the CPU then scans them. That takes time, so the
+fluid samples once every 30 frames, for its diagnostics: its extent, a density, the first grid cells. A read returns
+exactly the field's own elements, however large its buffer; reading further would return the next field's data.</p>
 
 <figure>
 <svg viewBox="0 0 680 400" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="A pipe's life on the GPU. Made once: the build compiles each kernel file from Zig to SPIR-V, and for the browser to WGSL; at run time initGpu makes a buffer for each field of Buffers and a uniform for Params, then for each kernel a bind group and a compute pipeline. Then every frame the host records a batch, between beginBatch with its params and endBatch, each run only recording its dispatch, and submits it once; the GPU runs the batch after the host has moved on. readLatest never waits: in frame 1 it finds nothing yet and asks for a copy, which the GPU makes after the batch into a staging buffer; in frame 2 the copy is still in flight; in frame 3 it returns frame 1's bytes.">
@@ -1281,10 +1293,9 @@ submitted, and a reading that never waits - the copy asked in frame 1 is read in
 <h3 id="large">7.5 Large dispatches</h3>
 
 <p>A dispatch's grid may hold at most 65,535 workgroups in each dimension. With workgroups of 64, one row of the grid
-covers 4,194,240 invocations; a kernel that needs more - many independent worlds, each with many elements - spreads its
-workgroups over several rows. A kernel file opts in with <code>.large_dispatch = true</code> in its
-<code>Config</code>; the host then lays the workgroups out in rows, and each invocation recovers its linear index from
-the grid's width:</p>
+covers 4,194,240 invocations. A kernel that needs more, for many independent worlds of many elements each, spreads its
+workgroups over several rows. Its file opts in with <code>.large_dispatch = true</code> in its <code>Config</code>. The
+host then lays the workgroups out in rows, and each invocation recovers its linear index from the grid's width:</p>
 
 <pre class="sketch"><code>   row 0    workgroups 0 .. 65534    invocations 0 .. 65535 x 64 - 1
    row 1    workgroups 0 .. 65534    the next 65535 x 64
@@ -1292,12 +1303,11 @@ the grid's width:</p>
 
    index = row x (workgroups in a row x 64) + position along the row</code></pre>
 
-<p>A dispatch is also bounded by the module's own count: <code>run</code> refuses more invocations than the
-module's buffers are long (<code>config.max</code>) - a guard against a count that could only index past their end.
-A module whose kernels range over a buffer longer than its <code>max</code>-long ones says how far
-(<code>dispatch_max</code>). The kit of zimrnum is one: its <code>max</code> is its parameters' length, while a
-kernel over a batch's windows ranges over its activations - the gather of 1,024 windows of 11 steps, each row over a
-thousand numbers wide, is about 12 million invocations, past the parameters' 8 million.</p>
+<p>A dispatch is also bounded by the module's own count: <code>run</code> refuses more invocations than the module's
+buffers are long (<code>config.max</code>), since a larger count could only index past their end. A module whose kernels
+range over a longer buffer than that says how far (<code>dispatch_max</code>). The learning kit of zimrnum is one. Its
+<code>max</code> is the length of its parameters, 8 million; its gather of 1,024 windows of 11 steps, each row over a
+thousand numbers wide, takes about 12 million invocations.</p>
 
 <details class="src-fold" data-src="src/kompute.zig" data-decl="inline fn linearInvocationId("><summary><code>linearInvocationId</code></summary><pre><code class="zig">/// This invocation's index in the dispatch. A one-row grid's is its x. A LARGE dispatch (`Config.large_dispatch`) lays
 /// its workgroups out in rows of up to 65,535, and the index counts the whole rows before this one - each row holds
@@ -1323,11 +1333,11 @@ inline fn linearInvocationId(comptime workgroup: u32, comptime large_dispatch: b
 
 <h3 id="ranges">7.6 Reading ranges</h3>
 
-<p>A module chooses how its buffers come back to the CPU. The default keeps a heap MIRROR of all its buffers and
-refreshes it after each dispatch, about a frame later - the browser's way, since a page cannot wait for the GPU. A
-module whose buffers run to hundreds of megabytes reads RANGES instead: one field, from a given element, when asked,
-through a staging buffer of a size the module chooses, copied chunk by chunk and waited for. A range read this way holds
-everything the dispatches before it wrote.</p>
+<p>A module chooses how its buffers come back to the CPU. The default keeps a heap <em>mirror</em> of all its buffers
+and refreshes it after each dispatch, about a frame later. That is the browser's way, since a page cannot wait for the
+GPU. A module whose buffers run to hundreds of megabytes reads <em>ranges</em> instead: one field, from a given element,
+when asked. A range is copied through a staging buffer of a size the module chooses, chunk by chunk, and each chunk is
+waited for. It holds everything the dispatches before it wrote.</p>
 
 <details class="src-fold" data-src="src/kompute.zig" data-decl="pub const Readback = enum { mirror, ranges };"><summary><code>Readback</code></summary><pre><code class="zig">/// HOW A MODULE'S BUFFERS COME BACK TO THE CPU (`Config.readback`):
 ///
@@ -1430,9 +1440,9 @@ pub fn readRange(
 <h3 id="requests">7.7 Reading back without waiting</h3>
 
 <p>A range read with <code>readRange</code> waits for the GPU: every dispatch before it must finish, then the copy. A
-program with other work to do - the next frame, the next batch of worlds - can instead REQUEST the range and COLLECT it
-later. The request records a copy into a staging buffer of its own and submits it; collecting asks whether the copy
-has finished and, if so, takes the data, and otherwise returns at once:</p>
+program with other work to do, the next frame or the next batch of worlds, can instead <em>request</em> the range and
+<em>collect</em> it later. The request records a copy into a staging buffer of its own and submits it. Collecting asks
+whether the copy has finished; if so it takes the data, and otherwise it returns at once:</p>
 
 <pre class="sketch"><code>   host:   request   ----- other work, other dispatches -----   collect? no   ...   collect? yes -> data
    GPU:              [ earlier dispatches ][ the copy ]  [ later dispatches ]
@@ -1441,8 +1451,8 @@ has finished and, if so, takes the data, and otherwise returns at once:</p>
    the range is as it was when requested</code></pre>
 
 <p>A request is collected, waited for, or discarded exactly once. On the CPU twin it is a snapshot taken when
-requested, so both backends answer the same question. This is also the only form of readback a browser allows, which
-cannot block on the GPU at all.</p>
+requested, so both backends answer the same question. It is also the only readback there is in a browser, which cannot
+block on the GPU at all.</p>
 
 <details class="src-fold" data-src="src/compute_host.zig" data-decl="pub fn requestRange("><summary><code>requestRange</code></summary><pre><code class="zig">/// REQUEST A RANGE of `field` - `count` elements from element `first` - to collect later (`RangeRequest`). On
 /// the GPU, a copy into a staging buffer of the range's own size, submitted after every dispatch so far, so the
@@ -1524,13 +1534,15 @@ pub fn requestRange(
 <h3 id="capabilities">7.8 Device capabilities</h3>
 
 <p>What a kernel may count on differs by device: how much workgroup memory, how wide a subgroup, which subgroup
-operations. The Vulkan host reads them when it chooses the GPU and reports them at start-up; a program reads them
-through <code>wgpu.computeCapabilities()</code> (on the web, and without a GPU, it reports none). Among them are the
-HALF-PRECISION PRODUCTS a device's subgroups can make together (<code>VK_KHR_cooperative_matrix</code>): a product of
-an M x K and a K x N matrix of 16-bit floats, summed in 32-bit floats - the work a GPU's tensor cores do, at many times
-the rate of its shader cores. The host lists their shapes, M x N x K, in a line of their own, or says the device offers
-none, and asks the driver for them only when the device names the extension: the loader hands out the command
-whatever the device, and a driver without the extension has nothing behind it.</p>
+operations. The Vulkan host reads them when it chooses the GPU and reports them at start-up. A program reads them
+through <code>wgpu.computeCapabilities()</code>, which reports none on the web and without a GPU.</p>
+
+<p>Among them are the <em>half-precision products</em> that a device's subgroups can make together
+(<code>VK_KHR_cooperative_matrix</code>). Such a product multiplies an M x K and a K x N matrix of 16-bit floats and
+sums in 32-bit ones. That is the work of a GPU's tensor cores, at many times the rate of its shader cores. The host
+lists the shapes, M x N x K, on a line of their own, or says the device offers none. It asks the driver for them only
+when the device names the extension: the loader hands out the command whatever the device, and a driver without the
+extension has nothing behind it.</p>
 
 <details class="src-fold" data-src="src/wgpu_vulkan.zig" data-decl="pub const ComputeCapabilities = struct {"><summary><code>ComputeCapabilities</code></summary><pre><code class="zig">/// A device's compute capabilities as the host records them (`Gpu.compute`).
 /// Its defaults describe a device with none - no shared memory, no subgroups: what `wgpu.computeCapabilities`
@@ -1612,17 +1624,17 @@ pub const ComputeCapabilities = struct {
     }
 };</code></pre></details>
 
-<p>A kernel that keeps a matrix in workgroup memory sizes it against <code>max_shared_memory_bytes</code> - 32 KB on
-lavapipe, typically 48 to 64 KB on a desktop GPU - and a kernel that uses subgroup operations checks
-<code>hasSubgroupOperations</code> and reads the subgroup's size from here.</p>
+<p>A kernel that keeps a matrix in workgroup memory sizes it against <code>max_shared_memory_bytes</code>: 32 KB on
+lavapipe, typically 48 to 64 KB on a desktop GPU. One that uses subgroup operations checks
+<code>hasSubgroupOperations</code>, and reads the subgroup's size from here.</p>
 
 
 <h3 id="pushconstants">7.9 Push constants</h3>
 
 <p>Every dispatch of a batch shares one <code>Params</code>: the uniform is written once, when the batch begins. Some
-kernels need a value that changes from one dispatch to the next within the batch - the level of a tree processed one
-level per dispatch, the index of a pass. PUSH CONSTANTS carry such values: a few bytes the host writes into the command
-stream just before a dispatch, with no buffer and no binding.</p>
+kernels need a value that changes from one dispatch to the next within the batch: the level of a tree processed one
+level per dispatch, the index of a pass. <em>Push constants</em> carry such values. They are a few bytes that the host
+writes into the command stream just before a dispatch, with no buffer and no binding.</p>
 
 <pre class="sketch"><code>   one batch, one Params:
 
@@ -1630,8 +1642,8 @@ stream just before a dispatch, with no buffer and no binding.</p>
           |                               |                                 |
    words  [ 11 11 ... 11 ]                [ 22 22 ... 22 ]                  [ 33 33 ... 33 ]</code></pre>
 
-<p>A kernel file declares them as <code>PushConstants</code>, an extern struct of at most 128 bytes - the least every
-Vulkan device holds - binds them once at module scope with <code>g.push()</code>, and reads their fields:</p>
+<p>A kernel file declares them as <code>PushConstants</code>, an extern struct of at most 128 bytes, which every Vulkan
+device holds. It binds them once, at module scope, with <code>g.push()</code>, and reads their fields:</p>
 
 <details class="src-fold" data-src="src/gpu/robotgpu_probe.zig" data-decl="pub fn write_pushed(invocation: u32) void {"><summary><code>write_pushed</code></summary><pre><code class="zig">/// PUSHED WRITE, ONE INVOCATION PER WORD OF A REGION: the pushed `value` into the `pushed_region_size` words from the
 /// pushed `region_start`. Dispatched several times in one batch - one `Params` for all of them - each with its own
@@ -1668,10 +1680,10 @@ fn requirePushConstants(comptime Module: type) void {
 }</code></pre></details>
 
 <p>The host passes each dispatch's values to <code>runPushed</code>, which writes them into the pass before the
-dispatch; on the CPU twin they go into the module's variable the kernel loop reads. The Vulkan host notices the block
-when it loads the shader and gives the pipeline a layout with room for it, so nothing else changes for the caller.
-Push constants are a native feature - WebGPU has none - and a browser build that calls <code>runPushed</code> does not
-compile.</p>
+dispatch. On the CPU twin they go into a variable of the module, which the kernel loop reads. The Vulkan host notices
+the block when it loads the shader and gives the pipeline a layout with room for it, so nothing else changes for the
+caller. Push constants are a native feature, for WebGPU has none: a browser build that calls <code>runPushed</code> does
+not compile.</p>
 
 <details class="src-fold" data-src="src/compute_host.zig" data-decl="pub fn runPushed("><summary><code>runPushed</code></summary><pre><code class="zig">/// `run`, with PUSH CONSTANTS for this dispatch (`kompute`'s `PushConstants`): `values` are written into the
 /// command stream just before the dispatch, so each dispatch of a batch carries its own - what a kernel run
@@ -1700,9 +1712,9 @@ pub fn runPushed(
 
 <p>A kernel's speed is best measured where it runs. The GPU keeps a clock of its own, and a command in the stream can
 write the clock's value into a slot of a timestamp pool. A pipe that times its work writes such commands between its
-dispatches. Each is a <em>mark</em>, and the dispatches between two marks are a <em>segment</em>. The difference of
-a segment's two marks, in ticks, times the length of a tick the device reports, is the time its dispatches took on
-the GPU - free of the CPU's scheduling and of the time spent waiting in the queue.</p>
+dispatches. Each is a <em>mark</em>, and the dispatches between two marks are a <em>segment</em>. The device reports how
+long a tick of its clock is, so the difference of a segment's two marks is the time its dispatches took on the GPU. The
+CPU's scheduling is not in it, nor the time spent waiting in the queue.</p>
 
 <pre class="sketch"><code>   one submission:   mark | dispatches of phase A | mark | dispatches of phase B | mark
                             a segment under A            a segment under B
@@ -1739,9 +1751,9 @@ host, and that wait is what the segments leave out:</p>
    busy  12,000 ns      span  22,000 - 1,000 = 21,000 ns      idle  9,000 ns</code></pre>
 
 <p>A pipe asks once, with <code>enableTimings</code>, and says how many marks it may write between two reads.
-<code>readTimings</code> waits until the device has finished everything submitted to it so far, adds each segment's
-time to its phase's sum and starts the marks over. It is called when the caller is ready to wait - at the end of a
-training round, not inside it. The sums are added to, so the pipes of one device fill the same sums one read after
+<code>readTimings</code> waits until the device has finished everything submitted to it so far. Then it adds each
+segment's time to its phase's sum and starts the marks over. It is called when the caller is ready to wait: at the end
+of a training round, not inside it. The sums are added to, so the pipes of one device fill the same sums one read after
 another, and <code>timingsSpanMicroseconds</code> gives the span of their reads together.</p>
 
 <p>The read waits for the whole queue because a mark's slot is used again after every read. A slot keeps its last
@@ -1942,9 +1954,9 @@ pub fn timingsSpanMicroseconds(reads: []const TimingsRead) f64 {
     return span_ticks * origin.tick_nanoseconds / 1000.0;
 }</code></pre></details>
 
-<p>With <code>per_dispatch</code> every dispatch is a segment of its own, and a read also tells each kernel's time and
-how many of its dispatches were timed: a profile, at the price of a mark for every dispatch. A dispatch that finds no
-mark left is counted as untimed, and the read reports the count.</p>
+<p>With <code>per_dispatch</code> every dispatch is a segment of its own. A read then also tells each kernel's time, and
+how many of its dispatches were timed. That is a profile, at the price of a mark for every dispatch. A dispatch that
+finds no mark left is counted as untimed, and the read reports the count.</p>
 
 <p>A device's clock may keep fewer than 64 bits of its count, and then it wraps. The difference of two marks is taken
 within the bits the clock keeps, so a wrap between two marks leaves the ticks between them unchanged:</p>
@@ -1981,8 +1993,9 @@ no timestamps <code>enableTimings</code> returns false, and every read reports n
 <h3 id="lending">7.11 Sharing buffers between pipes</h3>
 
 <p>Two kernel modules sometimes work on the same data: one writes it, the other reads it, dispatch after dispatch. A
-copy between their buffers would cost a trip through memory every time. Instead, one pipe LENDS a field's buffer and
-the other BORROWS it, binding the very same GPU buffer for a field of its own - one copy of the data, two modules:</p>
+copy between their buffers would cost a trip through memory every time. Instead, one pipe <em>lends</em> a field's
+buffer and the other <em>borrows</em> it, binding the very same GPU buffer for a field of its own. There is one copy of
+the data, for two modules:</p>
 
 <pre class="sketch"><code>   owner pipe      field `ring`          ----+
                                              |   the same GPU buffer, bound by both pipes
@@ -1991,8 +2004,8 @@ the other BORROWS it, binding the very same GPU buffer for a field of its own - 
    owner.lendField(.ring)                     a loan: the buffer, its size, the owner's count of loans
    initGpuBorrowing(..., .{ .observations = loan })   binds the loan instead of creating a buffer</code></pre>
 
-<p>The owner keeps the buffer: a borrower never destroys it, and gives its loan back when it is released, so the owner
-must outlive every borrower - its release checks that every loan came back. Writes made through either pipe are seen
+<p>The owner keeps the buffer. A borrower never destroys it, and gives its loan back when it is released. So the owner
+must outlive every borrower, and its release checks that every loan came back. Writes made through either pipe are seen
 by the other in the order the GPU runs their dispatches, since both submit to the same queue.</p>
 
 <details class="src-fold" data-src="src/compute_host.zig" data-decl="pub fn lendField("><summary><code>lendField</code></summary><pre><code class="zig">/// Lend `field`'s GPU buffer to another pipe, which binds it in place of a buffer of its own
@@ -2026,9 +2039,9 @@ pub const FieldLoan = struct {
 
 <h3 id="sizedatruntime">7.12 Buffers sized while the program runs</h3>
 
-<p>A field's array has its length in its type, so a pipe takes the same memory on a phone as on a desktop, for a small
-picture as for a large one. A module whose needs are known only when it runs is given its lengths then, one a field, and
-others later when they change:</p>
+<p>A field's array has its length in its type, so a pipe takes the same memory on a phone as on a desktop, and for a
+small picture as for a large one. Some modules know their needs only when they run. Such a module is given its lengths
+then, one a field, and others later when they change:</p>
 
 <pre class="sketch"><code>   initGpuSized(..., .{ .nodes = 1000, .display = 640 * 360 })     a buffer for each field, zeros in it
    resize(.{ .nodes = 1000, .display = 1280 * 720 })               another for display; nodes keeps its own</code></pre>
@@ -2041,14 +2054,15 @@ module's to do:</p>
 <li><b>The kernels are told where things lie.</b> A field that holds several arrays one after the other cannot find them
 by its declared length any more: their places travel in <code>Params</code>.</li>
 <li><b>The type declares the longest.</b> A native kernel carries the length of its arrays, and an index past the end is
-undefined, whatever buffer is bound. So a module that grows declares its longest arrays where it is compiled for the GPU
-- a length in a type takes no memory - and shorter ones for its CPU twin, whose arrays are real; it says how far a pipe
-may go in <code>longest_lengths</code>.</li>
+undefined, whatever buffer is bound. So a module that grows declares its longest arrays where it is compiled for the
+GPU, since a length in a type takes no memory, and shorter ones for its CPU twin, whose arrays are real. It says how far
+a pipe may go in <code>longest_lengths</code>.</li>
 <li><b>It reads back by ranges</b> (<a href="#ranges">7.6</a>), a mirror being a whole <code>Buffers</code>.</li>
 </ul>
 
-<p>A length may come from a file somebody opened, so one that cannot be had is an error, not a stop: none at all, more
-than the module allows, or more than the device binds as one buffer. The pipe is then as it was.</p>
+<p>A length may come from a file somebody opened, so one that cannot be had is an error and does not stop the program:
+a length of zero, more than the module allows, more than the device binds as one buffer. The pipe is then as it
+was.</p>
 
 <details class="src-fold" data-src="src/compute_host.zig" data-decl="pub fn initGpuSized("><summary><code>initGpuSized</code></summary><pre><code class="zig">/// THE GPU PIPE SIZED AT RUN TIME: each field's buffer holds as many elements as `lengths` says, not as many
 /// as its array declares. For a module whose needs are known only when it runs - a picture's size, a scene's
@@ -2198,26 +2212,26 @@ taken in another order rounds differently, by an amount that depends on its term
 
 <h3 id="epsilons">8.2 Measuring in epsilons</h3>
 
-<p>The unit for such comparisons is f32's epsilon, 2<sup>-23</sup> - the gap between 1 and the next float - taken at
-the scale of the result: a difference is divided by <code>epsilon * max(1, |result|)</code>. A result near one is then
-judged in units of epsilon itself, and a larger one relative to its size, so one number describes both. A function is
-then given a BAR - the most epsilons it may differ by - chosen from what the arithmetic behind it can explain: a few for
-plain arithmetic, more for a GPU polynomial.</p>
+<p>The unit for such comparisons is the epsilon of an f32, 2<sup>-23</sup>, which is the gap between 1 and the next
+float. It is taken at the scale of the result: a difference is divided by <code>epsilon * max(1, |result|)</code>. A
+result near one is then judged in units of epsilon itself, and a larger one relative to its size, so one number
+describes both. A function is then given a <em>bar</em>, the most epsilons it may differ by, chosen from what the
+arithmetic behind it can explain: a few for plain arithmetic, more for a GPU polynomial.</p>
 
-<p>One effect needs care: CANCELLATION. A result much smaller than the terms it is made of - a cross product of nearly
-parallel vectors, a sum of large positive and negative values - carries the rounding of those large terms, and measured
-at its own small scale that rounding looks large. A cross product of a force of size 20 with a velocity of size 3 has
-terms near 60; where they cancel to a result near 1, one unit of rounding in a term of 60 is sixty units of the result.
-The bar for such a function reflects the size of its terms, not of its result.</p>
+<p>One effect needs care: <em>cancellation</em>. A result can be much smaller than the terms it is made of: a cross
+product of nearly parallel vectors, a sum of large positive and negative values. It carries the rounding of those large
+terms, and measured at its own small scale that rounding looks large. A cross product of a force of size 20 with a
+velocity of size 3 has terms near 60. Where they cancel to a result near 1, one unit of rounding in a term of 60 is
+sixty units of the result. The bar for such a function reflects the size of its terms, not of its result.</p>
 
 <h3 id="repeatability">8.3 Determinism</h3>
 
-<p>Agreement with the twin and agreement with ITSELF are different properties. A device runs a reduction in the same
-order every time, so the same inputs give the same bits run after run: a sum over shared memory, or through subgroup
-operations, is repeatable on one device even though it differs from the twin's. Float ATOMICS are the exception: when
-many invocations add into one value, the order of their additions is whatever order they happened to arrive in, and the
-result changes from run to run. A simulation whose state must repeat exactly - so that two runs from the same start
-stay the same run - lets no atomic add feed its state, and sums through a fixed tree instead.</p>
+<p>To agree with the twin and to agree with itself are two things. A device runs a reduction in the same order every
+time, so the same inputs give the same bits run after run. A sum over shared memory, or through subgroup operations, is
+repeatable on one device even though it differs from the twin's. Float atomics are the exception. When many invocations
+add into one value, the order of their additions is whatever order they happened to arrive in, and the result changes
+from run to run. A simulation whose state must repeat exactly, so that two runs from the same start stay the same run,
+lets no atomic add feed its state, and sums through a fixed tree instead.</p>
 
 <h2 id="fluid">9. The SPH fluid</h2>
 
@@ -2267,7 +2281,8 @@ writes into.</p>
 
 <p>A particle only interacts with particles closer than an interaction radius. Comparing every particle with every
 other would be 400 million comparisons for 20,000 particles. Instead the domain is divided into square cells the size
-of the radius, and a particle looks only in its own cell and the eight around it: anything farther is out of reach.</p>
+of the radius. A particle looks only in its own cell and the eight around it, since anything farther is out of
+reach.</p>
 
 <p>How a cell's particles are stored decides the speed. A list of indices per cell sends every neighbour read to
 wherever that particle happens to sit in memory. The fluid instead moves the particles themselves into cell order,
@@ -2286,7 +2301,7 @@ every sub-step, so that each cell's particles occupy one contiguous run of the a
    copyback     the sorted copy replaces the originals:   p1 p3 | p2 | p0 p4 p5
                                                           (the order inside a cell may vary)</code></pre>
 
-<p>Counting is an atomic add, so thousands of particles can count into the same cell at once without losing a count:</p>
+<p>Counting is an atomic add, so thousands of particles can count into the same cell at once and none is lost:</p>
 
 <pre data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn countGrid(c: k.Ctx(@This())) void {"><code class="zig">/// Per PARTICLE: count this particle into its cell (the counting pass). The
 /// atomicAdd result is unused - we only want the final per-cell totals.
@@ -2299,8 +2314,8 @@ pub fn countGrid(c: k.Ctx(@This())) void {
     _ = k.atomicAdd(b_grid_counts, cell, 1);
 }</code></pre>
 
-<p>The prefix sum turns the counts into each cell's first slot. It is a single running total over about 1,300 cells
-- small beside 20,000 particles - so one thread does it:</p>
+<p>The prefix sum turns the counts into each cell's first slot. It is a single running total over about 1,300 cells,
+which is small beside 20,000 particles, so one invocation does it:</p>
 
 <pre data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn prefixSum(c: k.Ctx(@This())) void {"><code class="zig">/// SINGLE invocation (dispatch count = 1): serial exclusive prefix sum of
 /// grid_counts into cell_start, zeroing grid_counts as we go so scatter can
@@ -2358,15 +2373,15 @@ pub fn scatter(c: k.Ctx(@This())) void {
 }</code></pre>
 
 <p>The particles are interchangeable, so the sorted order simply becomes the order for the rest of the sub-step and
-the next; nothing is ever unsorted. And with exact ranges, a cell has no fixed capacity to overflow: a dense clump
-keeps every neighbour.</p>
+the next; nothing is ever unsorted. And as each cell's range is exact, no cell has a fixed capacity to overflow: a dense
+clump keeps every neighbour.</p>
 
 <h3 id="density">9.3 Density</h3>
 
 <p><code>density</code> walks the nine cells around each particle and sums how close its neighbours are, into two
-numbers: the <em>density</em>, and a sharper <em>near-density</em> that rises steeply as particles come close to
-touching. The near-density is what keeps the fluid from collapsing into itself. After the sort, each neighbour cell is
-one contiguous range, so the loop reads consecutive particles from consecutive memory.</p>
+numbers. One is the <em>density</em>. The other is a sharper <em>near-density</em>, which rises steeply as particles
+come close to touching, and keeps the fluid from collapsing into itself. After the sort, each neighbour cell is one
+contiguous range, so the loop reads consecutive particles from consecutive memory.</p>
 
 <details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn density(c: k.Ctx(@This())) void {"><summary><code>density</code></summary><pre><code class="zig">/// Per particle: rho = sum(1-q)^2, rho_near = sum(1-q)^3 over the 3x3 neighbourhood,
 /// iterating each cell's CONTIGUOUS sorted range [cell_start[c], cell_start[c+1]).
@@ -2521,10 +2536,10 @@ pub fn force(c: k.Ctx(@This())) void {
 <h3 id="viscosity">9.5 Viscosity</h3>
 
 <p><code>viscosity</code> makes the fluid behave like water rather than a gas: a drag between particles moving toward
-each other. It acts only on a pair that is approaching, grows with the square of the approach speed, and is limited so
-that at most it brings the pair's approach to rest. It can therefore calm the fluid, and never add energy to it. It
-runs as its own kernel, before the prediction, in the order of Clavet's method, which is more stable than combining it
-with the pressure.</p>
+each other. It acts only on a pair that is approaching, and grows with the square of the approach speed. It is limited,
+so that at most it brings the pair's approach to rest: it can calm the fluid, and never add energy to it. It runs as its
+own kernel, before the prediction, in the order of Clavet's method, which is more stable than combining it with the
+pressure.</p>
 
 <details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn viscosity(c: k.Ctx(@This())) void {"><summary><code>viscosity</code></summary><pre><code class="zig">/// Per particle: collision-style viscosity (t1178). Acts ONLY on approaching
 /// pairs (closing speed u &gt; 0); the impulse is QUADRATIC in u, then CLAMPED so
@@ -2594,9 +2609,9 @@ each velocity. <code>predict</code> records each position as the previous one an
 its velocity from how far it actually moved.</p>
 
 <p>The walls are constraints on position. A hard clamp alone would pin a particle in a corner to the corner point on
-both axes; several particles sharing one point make the near-density grow without bound, and they fly apart. So the
-walls push softly over a band near each wall, and the clamp that follows moves each particle by a small amount of its
-own along the wall, so that no two share a point. The velocity is computed after the walls, from the movement that
+both axes. Several particles sharing one point make the near-density grow without bound, and they fly apart. So the
+walls push softly over a band near each wall. The clamp that follows moves each particle by a small amount of its own
+along the wall, so that no two share a point. The velocity is computed after the walls, from the movement that
 remains.</p>
 
 <details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn applyAndFinalize(c: k.Ctx(@This())) void {"><summary><code>applyAndFinalize</code></summary><pre><code class="zig">/// Per particle: derive velocity from the PHYSICS step, then resolve the domain
@@ -2717,15 +2732,15 @@ pub fn applyAndFinalize(c: k.Ctx(@This())) void {
    force               per particle   the pressure correction
    applyAndFinalize    per particle   the correction applied, the walls, the velocity</code></pre>
 
-<p>Viscosity runs before the sort, so it reads the grid built in the previous sub-step: a damping term is not
-disturbed by a grid a few particle movements old. Density and force run after the sort, on the fresh grid. The
-sequence runs once a frame for 20,000 particles, in one submission, and the renderer draws the result straight from
+<p>Viscosity runs before the sort, so it reads the grid built in the previous sub-step. That does no harm: a damping
+term is not disturbed by a grid a few particle movements old. Density and force run after the sort, on the fresh grid.
+The sequence runs once a frame for 20,000 particles, in one submission, and the renderer draws the result straight from
 GPU memory.</p>
 
 <h2 id="performance">10. Performance</h2>
 
-<p>A simulation can be correct and still too slow. The measure used here is the time of one sub-step: frames per
-second stop at the display's refresh rate, while the sub-step's time keeps showing every change.</p>
+<p>A simulation can be correct and still too slow. The measure used here is the time of one sub-step. Frames per second
+stop at the display's refresh rate, while the sub-step's time keeps showing every change.</p>
 
 <h3 id="measured">10.1 Measured effects</h3>
 
@@ -2738,14 +2753,14 @@ second stop at the display's refresh rate, while the sub-step's time keeps showi
    with workgroups of 256 threads, and the arithmetic trimmed     about 10
    with the counting sort: each cell's neighbours contiguous      3.8</code></pre>
 
-<p>A frame at 60 frames per second has 16.7 ms for the simulation and the drawing together; the measure is per
-sub-step so that a frame can hold several when the simulation needs a smaller time step.</p>
+<p>A frame at 60 frames per second has 16.7 ms for the simulation and the drawing together. The measure is per
+sub-step because a frame may hold several, when the simulation needs a smaller time step.</p>
 
 <h3 id="coalesced">10.2 Coalesced memory</h3>
 
-<p>A GPU runs threads in lockstep groups of 32 or 64. When the threads of a group read memory together, the hardware
-serves them with one wide transaction if their addresses are adjacent - a <em>coalesced</em> read - and with one
-transaction per thread if the addresses are scattered. The bytes are the same; the time is many times longer.</p>
+<p>A GPU runs its invocations in lockstep, a subgroup at a time. When a subgroup's invocations read memory together,
+the hardware serves them with one wide transaction if their addresses are adjacent: a <em>coalesced</em> read. If the
+addresses are scattered, it needs a transaction for each. The bytes are the same; the time is many times longer.</p>
 
 <pre class="sketch"><code>   neighbours read through an index list       neighbours after the sort
    ---------------------------------------     ---------------------------------------
@@ -2757,8 +2772,8 @@ transaction per thread if the addresses are scattered. The bytes are the same; t
 
 <p>The neighbour walks are nearly the whole cost of the fluid, so their reads decide its speed. Through an index list,
 every neighbour read is a scattered jump. After the sort, a cell's particles are consecutive in memory and the reads
-coalesce, for the positions and for the densities and velocities the pressure kernel reads too. The sort costs four
-small kernels, each of them cheap and coalesced, and the two neighbour walks repay them many times over.</p>
+coalesce: those of the positions, and those of the densities and velocities that the pressure kernel makes too. The sort
+costs five small kernels, each of them cheap, and the two neighbour walks repay them many times over.</p>
 
 <h3 id="techniques">10.3 Other techniques</h3>
 
@@ -2773,14 +2788,14 @@ small kernels, each of them cheap and coalesced, and the two neighbour walks rep
 
 <h3 id="tiling">10.4 Tiling and sorting</h3>
 
-<p><em>Tiling</em> is the usual way to make repeated neighbour reads cheap: one workgroup takes one cell, copies the
-cell's neighbourhood once into the GPU's small, fast on-chip memory (<code>k.shared</code>), and every thread reads
-its neighbours from there. On this fluid it is slower, by about a fifth. A workgroup has 256 threads, and a cell holds
-17 to 30 particles, so fewer than one thread in eight has a particle; the rest hold the workgroup open with nothing to
-do, and the GPU is mostly idle. Tiling saves memory traffic and loses more than it saves.</p>
+<p><em>Tiling</em> is the usual way to make repeated neighbour reads cheap. One workgroup takes one cell, copies the
+cell's neighbourhood once into workgroup memory (<code>k.shared</code>), and every invocation reads its neighbours from
+there. On this fluid it is slower, by about a fifth. A workgroup has 256 invocations, and a cell holds 17 to 30
+particles, so fewer than one invocation in eight has a particle. The rest hold the workgroup open with nothing to do,
+and the GPU is mostly idle. Tiling saves memory traffic and loses more than it saves.</p>
 
 <p>The counting sort reaches the same goal from the other side. Rather than copy scattered data into fast memory, it
-stops the data from being scattered, and it keeps one thread for each particle, which keeps every thread busy.</p>
+stops the data from being scattered, and it keeps one invocation for each particle, so every one of them has work.</p>
 
 </body>
 </html>
