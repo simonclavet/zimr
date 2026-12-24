@@ -72,6 +72,24 @@ const pairs = [_]Pair{
         },
     },
     .{
+        // A character you steer: the input, the two leaders, the policy that follows, the judge and the lab, and the
+        // page's own programs.
+        .doc = "src/notes/tutorials/steered-character-tutorial.html",
+        .srcs = &.{
+            "src/steered_character_tutorial.zig",
+            "src/character_input.zig",
+            "src/motion_matching.zig",
+            "src/matched_character.zig",
+            "src/robot_imaginer.zig",
+            "src/robot_dynaflow.zig",
+            "src/robot_dynaflow_learner.zig",
+            "src/robot_stream.zig",
+            "src/robot_course.zig",
+            "src/robot_lab.zig",
+            "examples/geno_lab/geno_lab.zig",
+        },
+    },
+    .{
         // Robot motion capture: every module it explains, and (from its second chapter) the
         // compiled examples file it quotes its usage code from.
         .doc = "src/notes/tutorials/robot-mocap-tutorial.html",

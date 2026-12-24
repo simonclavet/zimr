@@ -1,0 +1,2071 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A character you steer — from the stick to the feet</title>
+<!--docfmt:style-->
+<!--
+  Editing this page? Its CODE is generated, so never paste code into it.
+
+  Every code block names where it comes from: data-src (the file) and data-decl (how the
+  declaration's first line starts; add data-in="..." when that alone is ambiguous). To show
+  another declaration, add an empty tagged block like the others and run
+
+      zig build doc-folds
+
+  which fills in every block, and the reference in the last chapter, from the source (`zig build lint-fix`
+  does it too, after the linter's fixes). The page's own programs are tests, in
+  src/steered_character_tutorial.zig. What is left to keep in sync by hand is the prose around the code.
+-->
+</head>
+<body>
+<h1>A character you steer</h1>
+<p class="sub">You hold a stick. A body in a physics simulation walks where you point, runs, turns, lies down, gets up,
+dances, and catches itself when it is pushed. This page explains how, from the stick to the feet: what the player asks,
+who decides what the motion looks like, who makes a body with weight do it, and how we tell whether it is any good.
+The code is in <code>src/character_input.zig</code>, <code>src/matched_character.zig</code>,
+<code>src/robot_imaginer.zig</code>, <code>src/robot_dynaflow.zig</code>, <code>src/robot_stream.zig</code> and
+<code>src/robot_course.zig</code>. The simulator underneath is explained in <a href="robots.html">robots.html</a>, and
+how a body learns to follow one recording in <a href="robot-mocap-tutorial.html">Robot motion capture</a>.</p>
+
+<nav>
+<strong>Contents</strong><!--doc-folds:toc-->
+<ol>
+<li><a href="#what">What this is</a>
+  <ol>
+  <li><a href="#words">A few words</a></li>
+  </ol></li>
+<li><a href="#stick">What the player asks</a></li>
+<li><a href="#matching">A leader who copies: motion matching</a>
+  <ol>
+  <li><a href="#search">The idea</a></li>
+  <li><a href="#doing">Lying down, getting up, dancing</a></li>
+  <li><a href="#steering">Steering him</a></li>
+  <li><a href="#holdstand">Standing still is harder than walking</a></li>
+  <li><a href="#impossible">Motion that nobody could do</a></li>
+  </ol></li>
+<li><a href="#average">Why not one network that does it all?</a></li>
+<li><a href="#imaginer">A leader who imagines</a>
+  <ol>
+  <li><a href="#chunkcode">Half a second as 128 numbers</a></li>
+  <li><a href="#drawing">Drawing a chunk</a></li>
+  <li><a href="#taught">What he learns from</a></li>
+  </ol></li>
+<li><a href="#follower">The follower</a>
+  <ol>
+  <li><a href="#reads">What it reads and what it says</a></li>
+  <li><a href="#regimes">Handed the motion, or making it up</a></li>
+  <li><a href="#learns">How it learns</a></li>
+  <li><a href="#stream">A leader for every body</a></li>
+  </ol></li>
+<li><a href="#together">Keeping together</a>
+  <ol>
+  <li><a href="#again">The leader comes back</a></li>
+  <li><a href="#saves">The follower saves himself</a></li>
+  <li><a href="#trained">Trained the way he plays</a></li>
+  </ol></li>
+<li><a href="#judge">Is he any good?</a>
+  <ol>
+  <li><a href="#sticks">A player who cannot be argued with</a></li>
+  <li><a href="#gait">Counting falls is not enough</a></li>
+  <li><a href="#numbers">Where he stands</a></li>
+  </ol></li>
+<li><a href="#lab">In the lab</a></li>
+<li><a href="#recipes">Recipes</a>
+  <ol>
+  <li><a href="#rlab">Steer him</a></li>
+  <li><a href="#rteach">Teach an imaginer</a></li>
+  <li><a href="#rtrain">Train a follower</a></li>
+  <li><a href="#rjudge">Judge one, without the graphics card</a></li>
+  </ol></li>
+<li><a href="#open">What is not solved</a></li>
+<li><a href="#ref">Reference</a></li>
+</ol>
+<!--doc-folds:toc-end-->
+</nav>
+
+<h2 id="what">1. What this is<a class="anchor" href="#what">#</a></h2>
+
+<p>The character is not an animation. He is 24 bodies - hips, spine, head, arms, legs, feet - joined by joints that
+have motors. Gravity pulls on him, the floor pushes back, and nothing holds him up. If the motors do the wrong thing,
+he falls.</p>
+
+<p>Nobody writes down what the motors should do. Two parts share the work:</p>
+
+<ul>
+<li><strong>The leader</strong> shows a motion. He has no weight and cannot fall. Sixty times a second he answers one
+question: <em>if I were asked this, how would I move now?</em></li>
+<li><strong>The follower</strong> is a neural network. It looks at the body as it is, at what the leader is about to
+do, and tells the motors what to do so that the body does the same.</li>
+</ul>
+
+<figure>
+<svg viewBox="0 0 720 230" width="100%" role="img" aria-label="The stick tells the leader what is asked; the leader shows the motion to the follower; the follower gives targets to the joints' motors, which move the body in physics; the follower reads the body back at every decision, and the leader begins again from the body when it has strayed.">
+  <defs><marker id="arrow-loop" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <rect x="8" y="70" width="96" height="56" rx="6" fill="none" stroke="currentColor"/>
+  <text x="56" y="94" text-anchor="middle" fill="currentColor" font-weight="bold">the stick</text>
+  <text x="56" y="113" text-anchor="middle" fill="currentColor" font-size="11">what is asked</text>
+  <rect x="150" y="70" width="130" height="56" rx="6" fill="currentColor" fill-opacity="0.06" style="stroke:var(--tok-type, currentColor)"/>
+  <text x="215" y="94" text-anchor="middle" font-weight="bold" style="fill:var(--tok-type, currentColor)">the leader</text>
+  <text x="215" y="113" text-anchor="middle" fill="currentColor" font-size="11">shows a motion</text>
+  <rect x="326" y="70" width="130" height="56" rx="6" fill="currentColor" fill-opacity="0.06" style="stroke:var(--tok-type, currentColor)"/>
+  <text x="391" y="94" text-anchor="middle" font-weight="bold" style="fill:var(--tok-type, currentColor)">the follower</text>
+  <text x="391" y="113" text-anchor="middle" fill="currentColor" font-size="11">a network</text>
+  <rect x="502" y="70" width="90" height="56" rx="6" fill="none" stroke="currentColor"/>
+  <text x="547" y="94" text-anchor="middle" fill="currentColor" font-weight="bold">motors</text>
+  <text x="547" y="113" text-anchor="middle" fill="currentColor" font-size="11">at the joints</text>
+  <rect x="636" y="70" width="76" height="56" rx="6" fill="none" stroke="currentColor"/>
+  <text x="674" y="94" text-anchor="middle" fill="currentColor" font-weight="bold">the body</text>
+  <text x="674" y="113" text-anchor="middle" fill="currentColor" font-size="11">in physics</text>
+  <path d="M104 98 H146" stroke="currentColor" fill="none" marker-end="url(#arrow-loop)"/>
+  <path d="M280 98 H322" stroke="currentColor" fill="none" marker-end="url(#arrow-loop)"/>
+  <path d="M456 98 H498" stroke="currentColor" fill="none" marker-end="url(#arrow-loop)"/>
+  <path d="M592 98 H632" stroke="currentColor" fill="none" marker-end="url(#arrow-loop)"/>
+  <path d="M674 126 C674 176 391 176 391 130" stroke="currentColor" fill="none" marker-end="url(#arrow-loop)"/>
+  <text x="532" y="180" text-anchor="middle" fill="currentColor" font-size="11">how the body is now, 30 times a second</text>
+  <path d="M674 70 C674 14 215 14 215 66" stroke="currentColor" fill="none" stroke-dasharray="5 3" marker-end="url(#arrow-loop)"/>
+  <text x="444" y="22" text-anchor="middle" fill="currentColor" font-size="11">only when the body has strayed: the leader begins again from it</text>
+</svg>
+<figcaption>Who tells whom what. The leader goes on by himself; the follower looks at the body at every decision. The
+dashed line is the exception: a leader whose follower has strayed begins again from where the body is
+(<a href="#together">§7</a>).</figcaption>
+</figure>
+
+<p>There are two leaders to choose from. One copies: he plays pieces of recorded motion, chosen again and again to fit
+what is asked (<a href="#matching">§3</a>). The other imagines: he is a network that has watched the first one for
+hours, and draws new motion of the same kind (<a href="#imaginer">§5</a>). The follower does not care which of them
+it follows.</p>
+
+<h3 id="words">1.1 A few words<a class="anchor" href="#words">#</a></h3>
+
+<table>
+<tr><th>word</th><th>what it means here</th></tr>
+<tr><td>capture, or take</td><td>a recording of an actor: every joint's turn, 60 times a second</td></tr>
+<tr><td>frame</td><td>1/60 of a second: what a leader makes at a time</td></tr>
+<tr><td>decision</td><td>1/30 of a second: how often the motors are told something new</td></tr>
+<tr><td>chunk</td><td>several of them at once: three decisions for the follower, sixteen poses for the imaginer</td></tr>
+<tr><td>flow time</td><td>from 0 to 1: how much of the answer a network is shown (<a href="#regimes">§6.2</a>)</td></tr>
+<tr><td>policy</td><td>the follower's network, as it is called in the code</td></tr>
+</table>
+
+<h2 id="stick">2. What the player asks<a class="anchor" href="#stick">#</a></h2>
+
+<p>Everything a game can ask of him fits in three fields: where to go and how fast, where to look, and what to do.
+Whatever moves the character, it is given this and nothing else, so that a stick, a script and a computer player are
+all the same to him.</p>
+
+<details class="src-fold" open data-src="src/character_input.zig" data-decl="pub const CharacterInput = struct {"><summary><code>CharacterInput</code></summary><pre><code class="zig">/// What gameplay asks of the character, every frame. In the game's world: metres, y up.
+pub const CharacterInput = struct {
+    /// Where to go and how fast, in m/s along the ground. Zero: stand still.
+    velocity: Vec = splat(0),
+    /// The way to face, along the ground, of any length. Null: the way he goes.
+    aim_direction: ?Vec = null,
+    /// What to do. Asking a character that lies down to move gets him up, running if a speed is asked.
+    action: Action = .move,
+
+    /// A network reads the action by its place here: an order that a trained policy holds, added to only at its end.
+    pub const Action = enum {
+        move,
+        lie_on_back,
+        lie_on_front,
+        lie_on_side,
+        dance,
+
+        /// Whether the action asks him to lie down, on whichever side.
+        pub fn isLie(self: Action) bool {
+            return switch (self) {
+                .lie_on_back, .lie_on_front, .lie_on_side =&gt; true,
+                .move, .dance =&gt; false,
+            };
+        }
+    };
+
+    /// The way he is asked to face, along the ground (unit): `aim_direction`, else the way he goes, else `forward`,
+    /// the way he faces now. A direction with nothing along the ground asks for nothing.
+    pub fn facing(self: CharacterInput, forward: Vec) Vec {
+        if (self.aim_direction) |aim| {
+            if (alongGround(aim)) |aimed| {
+                return aimed;
+            }
+        }
+        return alongGround(self.velocity) orelse forward;
+    }
+
+    /// WHETHER `self` ASKS FOR SOMETHING ELSE THAN `before` DID: another velocity, another way to face, another action.
+    /// The same thing asked twice may differ by the rounding of the turn that placed it (`robot_dynaflow`'s
+    /// `placedInput`): a millimetre a second, or a thousandth of a radian, asks for nothing new.
+    pub fn asksAnew(self: CharacterInput, before: CharacterInput) bool {
+        const least_change: f32 = 1.0e-3;
+        const asks_another_action: bool = self.action != before.action;
+        const asks_another_velocity: bool = distance(self.velocity, before.velocity) &gt; least_change;
+        const aim_now: ?Vec = if (self.aim_direction) |aim| alongGround(aim) else null;
+        const aim_before: ?Vec = if (before.aim_direction) |aim| alongGround(aim) else null;
+        const asks_another_facing: bool = if (aim_now) |aim|
+            aim_before == null or distance(aim, aim_before.?) &gt; least_change
+        else
+            aim_before != null;
+        return asks_another_action or asks_another_velocity or asks_another_facing;
+    }
+};</code></pre>
+</details>
+
+<p>Getting up is not in the list. A character who lies on the floor and is asked to move gets up, because that is what
+moving means from there.</p>
+
+<p>Here is a stick and a character, whole. He knows two captures: an actor who walks, and one who runs. This is a
+program that runs, like every program on this page:</p>
+
+<pre data-src="src/steered_character_tutorial.zig" data-decl="test &quot;steered 1:"><code class="zig">test "steered 1: a stick moves a character" {
+    const gpa: Allocator = testing_allocator;
+    // Two captures are all he knows: an actor who walks, and one who runs.
+    const files = [_]matched_character.TakeFile{
+        .{ .take = .{ .name = "walk", .use = .travel }, .bytes = assets.walk_bvh.bytes() },
+        .{ .take = .{ .name = "run", .use = .travel }, .bytes = assets.run_bvh.bytes() },
+    };
+    var motions: Motions = try .init(gpa, &amp;files, null);
+    defer motions.deinit();
+    var heap: SearchHeap = try motions.database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+
+    // First he goes as the two actors did, and nothing else; then he is steered to what is asked.
+    var walked_metres: [2]f32 = undefined;
+    for ([_]f32{ 0, 1 }, &amp;walked_metres) |share, *metres| {
+        const steering: SteeringSettings = .{ .velocity_share = share, .turning_share = share };
+        var character: MatchedCharacter = try .init(gpa, &amp;motions, .{ .controller = .{ .steering = steering } });
+        defer character.deinit(gpa);
+
+        // The stick held ahead, for 1.2 m/s: a second to get going, then four that are measured.
+        const walk: CharacterInput = .{ .velocity = vec(0, 0, 1.2) };
+        const from: Vec = playFor(&amp;character, &amp;motions, &amp;heap, walk, 1);
+        const to: Vec = playFor(&amp;character, &amp;motions, &amp;heap, walk, 4);
+        metres.* = to[2] - from[2];
+
+        // The stick let go of: two seconds to come to a stand, then ten of standing.
+        const stand: CharacterInput = .{};
+        const stopped: Vec = playFor(&amp;character, &amp;motions, &amp;heap, stand, 2);
+        const stands: Vec = playFor(&amp;character, &amp;motions, &amp;heap, stand, 10);
+        report.print("\n  steered {d}: {d:.2} m ahead in 4 s, and {d:.3} m gone in 10 s of standing\n", .{
+            share,
+            metres.*,
+            distance(stands, stopped),
+        });
+        try expect(distance(stands, stopped) &lt; 0.03);
+    }
+    // 4.8 m were asked. The actor who walks goes slower than that, and not quite straight ahead.
+    try expect(walked_metres[0] &gt; 2.5 and walked_metres[0] &lt; 3.5);
+    try expectApproxEqAbs(4.8, walked_metres[1], 0.05);
+}</code></pre>
+
+<details class="src-fold" data-src="src/steered_character_tutorial.zig" data-decl="fn playFor("><summary><code>playFor</code>, its helper</summary><pre><code class="zig">/// He plays for `seconds`, asked `input` all along, a step for every frame of a 60 Hz screen. Where his hips are then.
+fn playFor(
+    character: *MatchedCharacter,
+    motions: *const Motions,
+    heap: *SearchHeap,
+    input: CharacterInput,
+    seconds: u32,
+) Vec {
+    const frame_seconds: f32 = 1.0 / 60.0;
+    for (0..60 * seconds) |_| {
+        character.step(motions, heap, input, .{}, frame_seconds);
+    }
+    const hips: usize = motions.database.takes.items[0].roles.hips;
+    return character.controller.global_positions[hips];
+}</code></pre>
+</details>
+
+<pre class="sketch"><code>  steered 0: 2.97 m ahead in 4 s, and 0.001 m gone in 10 s of standing
+  steered 1: 4.79 m ahead in 4 s, and 0.000 m gone in 10 s of standing</code></pre>
+
+<p>Both lines are worth a look. Asked to go at 1.2 m/s, he should be 4.8 m on after four seconds. Left to the captures
+he makes 3 m of it, because the actor who walks went more slowly, and not quite straight ahead. Steered, he makes all
+of it - and his feet pay for it, for they must now stride farther than the actor's did (<a href="#steering">§3.3</a>).</p>
+
+<p>A network does not read a struct. It reads nine numbers, seen from the way he faces, so that <em>ahead</em> means
+the same thing whichever way he is turned:</p>
+
+<details class="src-fold" data-src="src/character_input.zig" data-decl="pub fn numbersInto("><summary><code>numbersInto</code></summary><pre><code class="zig">/// The input as a policy reads it, seen from `forward`: the way he faces along the ground (unit, its y 0).
+///
+///     0, 1    the velocity asked, ahead and to his left, in m/s
+///     2, 3    the facing asked (`CharacterInput.facing`): the cosine and the sine of its angle from `forward`, a
+///             turn to his left positive. As he faces now: 1, 0
+///     4 to 8  the action: 1 at its place in `CharacterInput.Action`, 0 elsewhere
+pub fn numbersInto(input: CharacterInput, forward: Vec, out: *[number_count]f32) void {
+    const is_unit_along_ground: bool = @abs(length3(forward) - 1) &lt; 1.0e-3 and @abs(forward[1]) &lt; 1.0e-3;
+    assertf(is_unit_along_ground, @src(), "numbersInto: forward ({d}, {d}, {d}) is no unit direction on the ground", .{
+        forward[0], forward[1], forward[2],
+    });
+    const left: Vec = cross(up, forward);
+    const facing: Vec = input.facing(forward);
+    out[0] = dot3(input.velocity, forward);
+    out[1] = dot3(input.velocity, left);
+    out[2] = dot3(facing, forward);
+    out[3] = dot3(facing, left);
+    const out_action: []f32 = out[4..];
+    @memset(out_action, 0);
+    out_action[@backingInt(input.action)] = 1;
+}</code></pre>
+</details>
+
+<h2 id="matching">3. A leader who copies: motion matching<a class="anchor" href="#matching">#</a></h2>
+
+<h3 id="search">3.1 The idea<a class="anchor" href="#search">#</a></h3>
+
+<p>Take a dozen minutes of captures of people walking, running and turning. Four times a second, look through every
+frame of them for the one that fits best, and go on playing from there. What fits is a sum of two things:</p>
+
+<ul>
+<li><strong>How he is now.</strong> Where his feet are and how fast they move, where his head is. A frame whose feet
+are elsewhere would make him jump.</li>
+<li><strong>What is asked.</strong> Where he should be over the next second, if he does as the stick says. A frame
+from which the actor went another way is no use.</li>
+</ul>
+
+<p>The switch from one place in the captures to another is blended over a few frames, and a foot that is on the floor
+is held where it is. That is all of motion matching. It learns nothing, and it always plays motion that somebody really
+made, which is why it looks good. The controller is <code>src/motion_matching.zig</code>; the character built on it is
+<code>src/matched_character.zig</code>.</p>
+
+<h3 id="doing">3.2 Lying down, getting up, dancing<a class="anchor" href="#doing">#</a></h3>
+
+<p>Not everything is searched that way. Going down to the floor is one motion with a beginning and an end, and it makes
+no sense to leave it in the middle. So those are played whole. The captures of people on the floor are cut into ways
+down and ways up, a dance is played from the frame that fits him best, and the character is always doing exactly one of
+five things:</p>
+
+<details class="src-fold" open data-src="src/matched_character.zig" data-decl="pub const Doing = enum"><summary><code>Doing</code></summary><pre><code class="zig">/// WHAT HE IS DOING.
+pub const Doing = enum { travelling, going_down, lying, getting_up, dancing };</code></pre>
+</details>
+
+<p>One step of his: decide what he does next, then let the controller play it.</p>
+
+<details class="src-fold" data-src="src/matched_character.zig" data-in="pub const MatchedCharacter = struct {" data-decl="    pub fn step("><summary><code>MatchedCharacter.step</code></summary><pre><code class="zig">/// ONE STEP OF `seconds`, asked `input`: what he does next is decided (`decide`), then the controller steps.
+/// Allocates nothing. `heap` is the thread's own (`Database.makeSearchHeap`).
+pub fn step(
+    character: *MatchedCharacter,
+    motions: *const Motions,
+    heap: *SearchHeap,
+    input: CharacterInput,
+    taste: Taste,
+    seconds: f32,
+) void {
+    const velocity: Vec = character.decide(motions, input, taste, seconds);
+    character.joints_before = character.joints(motions);
+    character.seconds_before = seconds;
+    const asked: motion_matching.ControlInput = .{
+        .velocity = velocity,
+        .aim_direction = input.facing(character.forward(motions)),
+    };
+    character.stood_seconds = if (character.isToStand(velocity)) character.stood_seconds + seconds else 0;
+    character.controller.settings = character.controllerSettings(input);
+    character.controller.step(&amp;motions.database, heap, asked, seconds);
+}</code></pre>
+</details>
+
+<h3 id="steering">3.3 Steering him<a class="anchor" href="#steering">#</a></h3>
+
+<p>The captures hold the speeds the actors went at, and no others. To go exactly as asked he is moved a little by hand:
+the <em>steering</em> takes a share of the way between what the capture does and what the stick asks. At 0 he is left
+to the captures. At 1 he goes as asked, and his steps are stretched to match.</p>
+
+<details class="src-fold" data-src="src/motion_matching.zig" data-decl="pub const SteeringSettings = struct {"><summary><code>SteeringSettings</code></summary><pre><code class="zig">/// HOW MUCH A CONTROLLER STEERS its character to what it is asked (idea 8 of `motion_matching_better_plan.md`). What a
+/// search finds goes about where the stick asks, not quite there; the steering makes up for a share of what is missing,
+/// from 0 to 1, by moving the anchor as no take moves it. At 0 the character is left to the takes, flomo's way; at 1 it
+/// goes as the virtual control does. THE FEET PAY FOR IT: they stride further than in the takes, as far as the body
+/// goes further (`steeredFurther`), and the one that is left behind all the same steps after it.
+pub const SteeringSettings = struct {
+    /// The share of the way from the takes' own velocity to the virtual control's.
+    velocity_share: f32 = 0,
+    /// The share of the way from the takes' own turning to the one that has the character face where it is asked to
+    /// within about `facing_seconds`, which are over 0, at `ControllerSettings.max_aim_rate` at most. None while no
+    /// facing is asked.
+    turning_share: f32 = 0,
+    facing_seconds: f32 = 0.25,
+};</code></pre>
+</details>
+
+<h3 id="holdstand">3.4 Standing still is harder than walking<a class="anchor" href="#holdstand">#</a></h3>
+
+<p>Let go of the stick, and the search finds the stillest moment it knows and plays it again and again. But an actor who
+stands still sways a little, and a sway of a millimetre, played forty times, is four centimetres. His hips crept over
+feet that stayed where they were, until no real body could have stood that way. The leader did not notice: he has no
+weight. The body that followed him fell over, seven times in twelve minutes of standing.</p>
+
+<p>So a stand is held. What the captures still move him, once he has stopped, the steering takes back:</p>
+
+<details class="src-fold" open data-src="src/matched_character.zig" data-in="pub const MatchedCharacter = struct {" data-decl="    fn controllerSettings("><summary><code>MatchedCharacter.controllerSettings</code></summary><pre><code class="zig">/// THE CONTROLLER's SETTINGS FOR A STEP: `Settings.controller` - and A STAND IS HELD (`Settings.holds_stands`).
+///
+/// Asked to stand, the search plays the stillest quarter of a second it knows again and again, and what the actor
+/// swayed in it adds up: his hips went a centimetre a second over feet that stayed where they were, and turned by
+/// up to three degrees (Dec 23), until no body could have stood so. So what the takes still move him, once they
+/// hardly do or he has stood for a while, the steering takes back; and what they still turn him, unless he is asked
+/// to face somewhere - then the search brings him there and keeps him there. And a foot that he stopped on out of
+/// its place steps there, instead of staying up to `FeetSettings.unlock_distance` from it.
+fn controllerSettings(
+    character: *const MatchedCharacter,
+    input: CharacterInput,
+) motion_matching.ControllerSettings {
+    const controller: *const Controller = &amp;character.controller;
+    var settings: motion_matching.ControllerSettings = character.settings.controller;
+    const is_held: bool = character.settings.holds_stands and character.stood_seconds &gt; 0;
+    if (!is_held) {
+        return settings;
+    }
+    settings.feet.unlock_distance = @min(settings.feet.unlock_distance, standing_unlock_distance);
+    const steering: *motion_matching.SteeringSettings = &amp;settings.steering;
+    const own_velocity: Vec = controller.anchor_velocity - controller.steering_velocity;
+    const still_share: f32 = heldShare(length3(own_velocity), held_speeds);
+    const lasting_share: f32 = 1 - heldShare(character.stood_seconds, lasting_seconds);
+    steering.velocity_share = @max(steering.velocity_share, still_share, lasting_share);
+    const asks_no_facing: bool = input.aim_direction == null;
+    if (asks_no_facing) {
+        // The facing asked is his own: he is there, whatever his hips do about it, and is not to be turned.
+        const never: f32 = 1.0e6;
+        steering.facing_seconds = never;
+        const unturned_share: f32 = still_share * heldShare(@abs(controller.yaw_rate), held_yaw_rates);
+        steering.turning_share = @max(unturned_share, lasting_share);
+    }
+    return settings;
+}</code></pre>
+</details>
+
+<p>With that, the same body stood twelve minutes and did not fall once. Two lessons in one: a fault that is invisible in
+an animation can be the whole reason why a simulated body falls, and it is worth asking of a leader not only <em>does
+it look right</em> but <em>could anybody do it</em>.</p>
+
+<h3 id="impossible">3.5 Motion that nobody could do<a class="anchor" href="#impossible">#</a></h3>
+
+<p>That second question can be answered with a little physics. The floor's push holds the body up and speeds it up. If
+we know how the centre of the body's mass moves, we know where on the floor that push must come from. If the place lies
+under a foot, fine. If it lies half a metre away from both feet, no body could have moved like that.</p>
+
+<details class="src-fold" data-src="src/robot_course.zig" data-in="const GaitReader = struct {" data-decl="    fn pushOutside("><summary><code>GaitReader.pushOutside</code></summary><pre><code class="zig">/// HOW FAR OUTSIDE OF ITS FEET ON THE FLOOR ITS MOTION WOULD HAVE TO PUSH IT, in metres, at the middle of the last
+/// moments; null while it flies, or while neither foot is down.
+///
+/// The floor's push speeds the body up, and turns it over unless it points at the centre of mass c. So a body going
+/// at the acceleration a is pushed at one place, c - a * height / (g + a's own height). Where that is not under a
+/// foot, no body could have moved so: it would have fallen over. What its limbs' own turning adds is left out.
+fn pushOutside(reader: *const GaitReader, seconds: f32) ?f32 {
+    const middle: GaitBodies.Places = reader.last[push_moments];
+    const centre: Vec = middle.centre_of_mass;
+    const change: Vec =
+        reader.last[0].centre_of_mass - splat(2) * centre + reader.last[2 * push_moments].centre_of_mass;
+    const span: f32 = _f32(push_moments) * seconds;
+    const acceleration: Vec = change / splat(span * span);
+    const gravity: f32 = 9.81;
+    const push: f32 = gravity + acceleration[2];
+    const least_push: f32 = 0.3 * gravity;
+    if (push &lt; least_push) {
+        return null;
+    }
+    const pushed_at: Vec = centre - acceleration * splat(centre[2] / push);
+    var corners: [8]Vec = undefined;
+    var corner_count: usize = 0;
+    for (middle.feet, middle.toes, 0..) |foot, toe, side| {
+        if (!reader.isDown(side, toe)) {
+            continue;
+        }
+        const sole: Vec = toe - foot;
+        const along: Vec = vec(sole[0], sole[1], 0) / splat(@max(hypot(sole[0], sole[1]), 1.0e-6));
+        const across: Vec = vec(-along[1], along[0], 0) * splat(half_sole_metres);
+        for ([2]Vec{ foot - along * splat(heel_metres), toe + along * splat(toe_tip_metres) }) |end| {
+            corners[corner_count..][0..2].* = .{ end - across, end + across };
+            corner_count += 2;
+        }
+    }
+    if (corner_count == 0) {
+        return null;
+    }
+    // Outside of the shape around them by the most that it is past all of them, whichever way one looks.
+    const way_count: usize = 64;
+    var outside: f32 = 0;
+    for (0..way_count) |index| {
+        const turns: f32 = _f32(index) / way_count;
+        const way: Vec = vec(cosTurns(turns), sinTurns(turns), 0);
+        var reach: f32 = -inf(f32);
+        for (corners[0..corner_count]) |corner| {
+            reach = @max(reach, dot3(corner, way));
+        }
+        outside = @max(outside, dot3(pushed_at, way) - reach);
+    }
+    return outside;
+}</code></pre>
+</details>
+
+<p>Counted over motion matching's own motion, with more than 10 cm outside of the feet called impossible:</p>
+
+<table>
+<tr><th>what he is asked</th><th>impossible moments</th></tr>
+<tr><td>to stand</td><td>1 %</td></tr>
+<tr><td>to dance</td><td>8 %</td></tr>
+<tr><td>to stroll and walk, a gentle stick</td><td>22 %</td></tr>
+<tr><td>to run straight on</td><td>28 %</td></tr>
+<tr><td>anything, a wild stick</td><td>36 %</td></tr>
+<tr><td>to turn back at a run, again and again</td><td>37 %</td></tr>
+</table>
+
+<p>A real runner who is about to turn leans into it first. The leader is told of the turn when the stick moves, and
+changes his way at once, without the lean. Fourteen settings of the controller were tried and none cures it. So the
+follower has to live with a leader who sometimes asks for the impossible, and that is what
+<a href="#together">§7</a> is about.</p>
+
+<h2 id="average">4. Why not one network that does it all?<a class="anchor" href="#average">#</a></h2>
+
+<p>It would be simpler: a network that reads the stick and the body and moves the motors, with no leader. We had one. It
+stayed on its feet, and it shuffled: steps of 29 cm, where motion matching takes 1.2 m. Handed the next tenth of a
+second of a walk, the very same network took steps of 1.18 m. So it <em>could</em> walk. It could not make up a walk.</p>
+
+<p>The reason is an old one, and it fits in a few lines. Standing with his feet together he may step off with the left
+foot or with the right. Both are good. A network that is taught to be close to all the good answers ends in the middle
+of them, and the middle of a left step and a right step is no step at all:</p>
+
+<pre data-src="src/steered_character_tutorial.zig" data-decl="test &quot;steered 2:"><code class="zig">test "steered 2: the mean of two good steps is no step, and a flow takes one of them" {
+    // Feet together, he may step off with the left foot or with the right: say +1 and -1. Both are good.
+    const good_steps = [2]f32{ 1, -1 };
+
+    // A NETWORK TAUGHT TO BE NEAR THEM ALL ends at the answer whose mean squared distance to them is least.
+    var nearest_to_all: f32 = -1;
+    var least_distance: f32 = inf(f32);
+    for (0..201) |index| {
+        const answer: f32 = -1 + 0.01 * _f32(index);
+        var distance_sum: f32 = 0;
+        for (good_steps) |step| {
+            distance_sum += (answer - step) * (answer - step);
+        }
+        if (distance_sum &lt; least_distance) {
+            least_distance = distance_sum;
+            nearest_to_all = answer;
+        }
+    }
+
+    // A FLOW begins at noise, another each time, and is pushed four times.
+    const looks: usize = 4;
+    const draws: usize = 1000;
+    const noise: zn.Rng = .init(1);
+    var left_steps: u32 = 0;
+    var right_steps: u32 = 0;
+    for (0..draws) |draw| {
+        var point: f32 = noise.normal(f32, @intCast(draw));
+        for (0..looks) |look| {
+            const time: f32 = _f32(look) / _f32(looks);
+            point += pushToAStep(point, time) / _f32(looks);
+        }
+        left_steps += @intFromBool(point &gt; 0.9);
+        right_steps += @intFromBool(point &lt; -0.9);
+    }
+    report.print("\n  nearest to both steps: {d:.2}. Of {d} draws, {d} step left and {d} right\n", .{
+        nearest_to_all,
+        draws,
+        left_steps,
+        right_steps,
+    });
+    try expect(@abs(nearest_to_all) &lt; 0.011);
+    try expect(left_steps + right_steps &gt; 850);
+    try expect(left_steps &gt; 400 and right_steps &gt; 400);
+}</code></pre>
+
+<details class="src-fold" data-src="src/steered_character_tutorial.zig" data-decl="fn pushToAStep("><summary><code>pushToAStep</code>, what the flow has learned</summary><pre><code class="zig">/// WHERE A FLOW PUSHES A POINT that is on its way from noise to one of two steps, +1 or -1, at a time from 0, all
+/// noise, to 1, the step itself. A network learns this from examples; for two steps it can be written down.
+fn pushToAStep(point: f32, time: f32) f32 {
+    const time_left: f32 = 1 - time;
+    // Which of the two is this point on its way to? 1 is surely the one, -1 surely the other, 0 nobody can tell yet.
+    const leaning: f32 = tanh(point * time / (time_left * time_left));
+    return (leaning - point) / time_left;
+}</code></pre>
+</details>
+
+<pre class="sketch"><code>  nearest to both steps: 0.00. Of 1000 draws, 450 step left and 451 right</code></pre>
+
+<p>The second half of that program is the cure, and it is called a <em>flow</em>. Instead of being asked for the answer,
+the network is given a point drawn at random and asked <em>which way from here?</em>, several times over. Near the
+beginning it does not know which step this will be, and pushes towards the middle. A little later the point leans to one
+side, and is pushed all the way there. Each draw ends at one good step, a different one each time, and never between
+them.</p>
+
+<p>Our follower is a flow too, so why did it shuffle? Because of what a flow is asked for matters as much as that it is
+one. It drew a tenth of a second at a time, each with a noise of its own, and a step lasts four tenths: nothing made it
+go on with the step it had begun. And on his feet he was played with a single look from little noise, which stays longer
+upright, and is the middle again. A leader who is right about the next half second takes both problems away.</p>
+
+<h2 id="imaginer">5. A leader who imagines<a class="anchor" href="#imaginer">#</a></h2>
+
+<p>Motion matching needs its captures at hand, and can only play what is in them. The second leader has watched it play
+for hours and draws motion of his own.</p>
+
+<h3 id="chunkcode">5.1 Half a second as 128 numbers<a class="anchor" href="#chunkcode">#</a></h3>
+
+<p>He makes sixteen poses at once, 0.53 s, which is about a step. That is thousands of numbers, and most combinations of
+them are no motion at all. So a first network learns to squeeze a chunk into 128 numbers, its <em>code</em>, and to
+unfold a code into the chunk again. What matters: codes that lie close together are motions that look alike, and a point
+anywhere among the codes is a motion.</p>
+
+<h3 id="drawing">5.2 Drawing a chunk<a class="anchor" href="#drawing">#</a></h3>
+
+<figure>
+<svg viewBox="0 0 720 176" width="100%" role="img" aria-label="Noise becomes a code in four looks of the flow, which reads the pose he is in and what is asked; the decoder unfolds the code into sixteen poses, of which nine are played before the next chunk is drawn.">
+  <defs><marker id="arrow-draw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <rect x="8" y="24" width="100" height="56" rx="6" fill="none" stroke="currentColor" stroke-dasharray="5 3"/>
+  <text x="58" y="48" text-anchor="middle" fill="currentColor" font-weight="bold">noise</text>
+  <text x="58" y="67" text-anchor="middle" fill="currentColor" font-size="11">128 numbers</text>
+  <rect x="160" y="24" width="140" height="56" rx="6" fill="currentColor" fill-opacity="0.06" style="stroke:var(--tok-type, currentColor)"/>
+  <text x="230" y="48" text-anchor="middle" font-weight="bold" style="fill:var(--tok-type, currentColor)">the flow</text>
+  <text x="230" y="67" text-anchor="middle" fill="currentColor" font-size="11">four looks</text>
+  <rect x="352" y="24" width="100" height="56" rx="6" fill="none" stroke="currentColor"/>
+  <text x="402" y="48" text-anchor="middle" fill="currentColor" font-weight="bold">a code</text>
+  <text x="402" y="67" text-anchor="middle" fill="currentColor" font-size="11">128 numbers</text>
+  <rect x="504" y="24" width="208" height="56" rx="6" fill="none" stroke="currentColor"/>
+  <text x="608" y="48" text-anchor="middle" fill="currentColor" font-weight="bold">sixteen poses</text>
+  <text x="608" y="67" text-anchor="middle" fill="currentColor" font-size="11">nine played, then a new chunk</text>
+  <path d="M108 52 H156" stroke="currentColor" fill="none" marker-end="url(#arrow-draw)"/>
+  <path d="M300 52 H348" stroke="currentColor" fill="none" marker-end="url(#arrow-draw)"/>
+  <path d="M452 52 H500" stroke="currentColor" fill="none" marker-end="url(#arrow-draw)"/>
+  <text x="230" y="130" text-anchor="middle" fill="currentColor" font-size="12">the pose he is in, and what is asked</text>
+  <path d="M230 114 V84" stroke="currentColor" fill="none" marker-end="url(#arrow-draw)"/>
+  <path d="M608 80 C608 158 440 158 384 130" stroke="currentColor" fill="none" stroke-dasharray="5 3" marker-end="url(#arrow-draw)"/>
+  <text x="520" y="164" text-anchor="middle" fill="currentColor" font-size="11">the last pose played is where the next chunk begins</text>
+</svg>
+<figcaption>One chunk. Another noise gives another motion, and both are what was asked.</figcaption>
+</figure>
+
+<p>The flow works on codes, not on poses. It begins at 128 random numbers and looks four times; at each look it reads
+where the point is, the pose he is in and the nine numbers of <a href="#stick">§2</a>, and says which way to go.</p>
+
+<details class="src-fold" data-src="src/robot_imaginer.zig" data-in="pub const Imaginer = struct {" data-decl="    pub fn drawChunks("><summary><code>Imaginer.drawChunks</code></summary><pre><code class="zig">/// A CHUNK FOR EACH OF MANY ROWS: `starts` the frames they go on from, `goals` what is asked of them, `noise` what
+/// each is drawn from, [row][number]. From its noise, spread as the codes are, a code is carried to where codes lie
+/// by the flow's velocities, in `euler_steps` steps of time; decoded, it is what changes from the start to each of
+/// the chunk's frames (`ChunkCodeFlow.sampleChunkHost`). The played frames, [row][frame][number], in `room`.
+pub fn drawChunks(
+    imaginer: *const Imaginer,
+    room: *Room,
+    starts: []const f32,
+    goals: []const f32,
+    noise: []const f32,
+) []const f32 {
+    const statistics: PoseStatistics = imaginer.kept.statistics;
+    const codes: Kept.CodeNumbers = imaginer.kept.codes;
+    const code_width: usize = codes.offsets.len;
+    const pose_width: usize = statistics.layout.width();
+    const row_count: usize = starts.len / pose_width;
+    const fits: bool = row_count &lt;= room.most_rows and goals.len == row_count * goal_width and
+        noise.len == row_count * code_width;
+    assertf(fits, @src(), "{d} rows in a room for {d}", .{ row_count, room.most_rows });
+    // A row of the flow's: the code on its way, the frame, what is asked, the time.
+    const input_width: usize = imaginer.flow.shape.input_width;
+    const goal_at: usize = code_width + pose_width;
+    const time_at: usize = goal_at + goal_width;
+    for (0..row_count) |row| {
+        const input: []f32 = room.inputs[row * input_width ..][0..input_width];
+        @memcpy(input[code_width..goal_at], starts[row * pose_width ..][0..pose_width]);
+        @memcpy(input[goal_at..time_at], goals[row * goal_width ..][0..goal_width]);
+    }
+    const points: []f32 = room.points[0 .. row_count * code_width];
+    for (points, noise, 0..) |*point, unit, place| {
+        point.* = codes.spreads[place % code_width] * unit;
+    }
+    const steps: usize = imaginer.settings.euler_steps;
+    const step_share: f32 = 1 / _f32(steps);
+    for (0..steps) |step| {
+        const time: f32 = _f32(step) * step_share;
+        // Halfway between noise and code a point is smaller than at either end: read as large at every time.
+        const path_scale: f32 = 1 / @sqrt(time * time + (1 - time) * (1 - time));
+        for (0..row_count) |row| {
+            const input: []f32 = room.inputs[row * input_width ..][0..input_width];
+            input[time_at] = time;
+            for (input[0..code_width], points[row * code_width ..][0..code_width]) |*read, point| {
+                read.* = path_scale * point;
+            }
+        }
+        imaginer.flow.forward(row_count, room.inputs, room.flow, room.velocities);
+        for (points, room.velocities[0..points.len], 0..) |*point, velocity, place| {
+            point.* += step_share * codes.spreads[place % code_width] * velocity;
+        }
+    }
+    for (points, 0..) |*point, place| {
+        const number: usize = place % code_width;
+        const held: f32 = clamp(point.*, codes.lowest[number], codes.highest[number]);
+        point.* = held * codes.scales[number] + codes.offsets[number];
+    }
+    return imaginer.decodeChunks(room, starts, points);
+}</code></pre>
+</details>
+
+<p>Nine of the sixteen poses are played, 0.3 s, and then a new chunk is drawn from the last of them, on what is asked by
+then. That is how quickly he can answer the stick. The seven left over are not wasted: they made sure that the nine led
+somewhere.</p>
+
+<h3 id="taught">5.3 What he learns from<a class="anchor" href="#taught">#</a></h3>
+
+<p>Three hundred and twenty motion matching characters play for 50 s each, asked all kinds of things by a player made of
+code. That makes four and a half hours of motion, with what was asked written beside every frame. Learning takes 50
+minutes on a laptop's card.</p>
+
+<p>One thing is still wrong with him. Every chunk begins where the last one ended, mistakes included, so he sometimes
+comes to a pose that no recording holds. Asked what to do from there, he does a little less, and from there a little
+less again: a dance dies within a few seconds. What should cure it is to ask motion matching what <em>it</em> would do
+from those very poses, and to teach him that too. The code for it is there; an imaginer taught that way to the end is
+not yet:</p>
+
+<details class="src-fold" data-src="src/robot_imaginer.zig" data-decl="pub const Answers = struct {"><summary><code>Answers</code></summary><pre><code class="zig">/// WHAT MOTION MATCHING DID FROM THE BODIES A TRAINING LEFT, kept for an imaginer to learn (`Table`). Behind a policy
+/// he begins again from its body whenever it strays - fallen, pushed, lying as physics left it - and no track of
+/// `Tracks` ever begins on such a body.
+///
+/// AN ANSWER is that body and the frames motion matching played on from it, to the end of the stream's slot: every
+/// second one, with what was asked as it was made, as in `Tracks`; and the velocities the body had.
+///
+/// OR FROM WHERE AN IMAGINER COMES TO BY HIMSELF (`answerImaginer`), which no track holds either. Each chunk goes on
+/// from the last one's end, errors and all: his codes lost a tenth of a dance, the next chunk began slower, and after
+/// two seconds he stood (Dec 23). Answered there, he learns the way back. Such an answer begins with how he came there,
+/// for the smoothing alone, and keeps his frame as he has it.
+pub const Answers = struct {
+    gpa: Allocator,
+    /// Of each answer; and which of them is the body: those before it are how he came there.
+    frame_count: usize,
+    body_frame: usize,
+    coordinate_count: usize,
+    velocity_count: usize,
+    /// How many are kept, and how many there is room for.
+    count: usize = 0,
+    most: usize,
+    /// Geno's coordinates, [answer][frame][coordinate]; the body's velocities, [answer][number]; the inputs,
+    /// [answer][frame].
+    coordinates: []f32,
+    velocities: []f32,
+    inputs: []CharacterInput,
+    /// An imaginer's own frames where he was answered: the pose vectors, [answer][number], and his simulation bone's
+    /// place. Empty for bodies, which are read as at play (`Reader.readBody`).
+    own_frames: []f32,
+    own_places: []RootPlace,
+
+    const Counts = struct {
+        frames: usize,
+        body_frame: usize = 0,
+        coordinates: usize,
+        velocities: usize,
+        /// Of a pose vector, where an imaginer's own frames are kept; 0: none is.
+        own_numbers: usize = 0,
+    };
+
+    const pose_block: []const u8 = "answer_coordinates";
+    const velocity_block: []const u8 = "answer_velocities";
+    const input_block: []const u8 = "answer_inputs";
+    /// An input in the file: the velocity's x and z, the aim's - 0, 0 for none -, and the action's place in its enum.
+    const input_width: usize = 5;
+    const action_count: usize = std.enums.values(CharacterInput.Action).len;
+    /// Of the characters, a round keeps the answers of one in so many, the others' in the rounds after it: one
+    /// character's are seconds apart, and the policy's bodies come from a good stretch of its training.
+    const rounds_apart: usize = 4;
+    /// How many frames of how he came there an imaginer's answer begins with: what the smoothing of the way he faces
+    /// reaches over (`track_preparation`). And of its chunks, how many begin after his own frame: a few.
+    const own_past: usize = 15;
+    const own_later_chunks: usize = 4;
+    /// Of an imaginer's characters answered, one in so many is asked something else just there.
+    const answers_a_change: usize = 4;
+
+    /// Whose wish `character` is asked at his answer: his own, or, once in `answers_a_change` rounds, the next one's.
+    fn askedAs(character: usize, round_number: usize, character_count: usize) usize {
+        const changes_his_mind: bool = (character + round_number) % answers_a_change == 0;
+        return if (changes_his_mind) (character + 1) % character_count else character;
+    }
+
+    /// Room for `most` of them, of a stream whose slots are of `shape`.
+    pub fn init(
+        gpa: Allocator,
+        stage: *const GenoMotions,
+        shape: SlotShape,
+        most: usize,
+    ) !Answers {
+        return initCounts(gpa, .{
+            .frames = (shape.frameCount() - 1 - SlotShape.present) / frames_apart + 1,
+            .coordinates = stage.coordinateCount(),
+            .velocities = stage.model.dof_count,
+        }, most);
+    }
+
+    fn initCounts(gpa: Allocator, counts: Counts, most: usize) !Answers {
+        const coordinates: []f32 = try gpa.alloc(f32, most * counts.frames * counts.coordinates);
+        errdefer gpa.free(coordinates);
+        const velocities: []f32 = try gpa.alloc(f32, most * counts.velocities);
+        errdefer gpa.free(velocities);
+        const inputs: []CharacterInput = try gpa.alloc(CharacterInput, most * counts.frames);
+        errdefer gpa.free(inputs);
+        const own_frames: []f32 = try gpa.alloc(f32, most * counts.own_numbers);
+        errdefer gpa.free(own_frames);
+        const own_place_count: usize = if (counts.own_numbers &gt; 0) most else 0;
+        const own_places: []RootPlace = try gpa.alloc(RootPlace, own_place_count);
+        return .{
+            .gpa = gpa,
+            .frame_count = counts.frames,
+            .body_frame = counts.body_frame,
+            .coordinate_count = counts.coordinates,
+            .velocity_count = counts.velocities,
+            .most = most,
+            .coordinates = coordinates,
+            .velocities = velocities,
+            .inputs = inputs,
+            .own_frames = own_frames,
+            .own_places = own_places,
+        };
+    }
+
+    pub fn deinit(answers: *Answers) void {
+        answers.gpa.free(answers.coordinates);
+        answers.gpa.free(answers.velocities);
+        answers.gpa.free(answers.inputs);
+        answers.gpa.free(answers.own_frames);
+        answers.gpa.free(answers.own_places);
+        answers.* = undefined;
+    }
+
+    /// WHERE HE WAS ANSWERED, AS HE READS IT AT PLAY: the frame, normalised, into `out_frame`, and his simulation
+    /// bone's place - an imaginer's own, or as a body is read. `scratch` is a frame's room.
+    fn readStart(
+        answers: *const Answers,
+        gpa: Allocator,
+        reader: *const Reader,
+        statistics: PoseStatistics,
+        answer: usize,
+        out_frame: []f32,
+        scratch: *PoseFrame,
+    ) !RootPlace {
+        const is_his_own: bool = answers.own_places.len &gt; 0;
+        if (is_his_own) {
+            statistics.normalise(answers.ownFrameOf(answer), out_frame);
+            statistics.clipNormalised(out_frame);
+            return answers.own_places[answer];
+        }
+        const body: []const f32 = answers.poseAt(answer, answers.body_frame);
+        try reader.readBody(gpa, statistics, body, answers.velocitiesOf(answer), out_frame, scratch);
+        return .{ .position = scratch.local_positions[0], .rotation = scratch.local_rotations[0] };
+    }
+
+    pub fn isFull(answers: Answers) bool {
+        return answers.count == answers.most;
+    }
+
+    /// The answers of the round `stream` has just been turned over to (`Stream.turnOver`), before its fleet steps: of
+    /// the characters motion matching leads, those whose slot begins on a body. No more than there is room for.
+    pub fn keep(answers: *Answers, stream: *const Stream) void {
+        for (stream.otherLedCount()..stream.bodies.len) |character| {
+            const body: BodyState = stream.bodies[character] orelse continue;
+            const is_his_turn: bool = (character + stream.round_number) % rounds_apart == 0;
+            if (!is_his_turn) {
+                continue;
+            }
+            if (answers.isFull()) {
+                return;
+            }
+            const answer: usize = answers.count;
+            const clip: dance.Clip = stream.clips[character];
+            const poses: []f32 = answers.posesAt(answer);
+            for (answers.inputsAt(answer), 0..) |*input, frame| {
+                const slot_frame: usize = SlotShape.present + frame * frames_apart;
+                @memcpy(poses[frame * answers.coordinate_count ..][0..answers.coordinate_count], clip.pose(slot_frame));
+                input.* = stream.inputs[character][slot_frame];
+            }
+            @memcpy(answers.velocities[answer * answers.velocity_count ..][0..answers.velocity_count], body.velocities);
+            answers.count += 1;
+        }
+    }
+
+    fn posesAt(answers: Answers, answer: usize) []f32 {
+        const count: usize = answers.frame_count * answers.coordinate_count;
+        return answers.coordinates[answer * count ..][0..count];
+    }
+
+    fn inputsAt(answers: Answers, answer: usize) []CharacterInput {
+        return answers.inputs[answer * answers.frame_count ..][0..answers.frame_count];
+    }
+
+    fn poseAt(answers: Answers, answer: usize, frame: usize) []f32 {
+        return answers.posesAt(answer)[frame * answers.coordinate_count ..][0..answers.coordinate_count];
+    }
+
+    fn velocitiesOf(answers: Answers, answer: usize) []f32 {
+        return answers.velocities[answer * answers.velocity_count ..][0..answers.velocity_count];
+    }
+
+    fn ownFrameOf(answers: Answers, answer: usize) []f32 {
+        const width: usize = answers.own_frames.len / answers.most;
+        return answers.own_frames[answer * width ..][0..width];
+    }
+
+    /// Those kept, as a file's bytes: the caller's, from `gpa`. A policy's bodies' alone: an imaginer's own are made
+    /// again in less time than a file of them is read.
+    pub fn encode(answers: Answers, gpa: Allocator) ![]u8 {
+        assertf(answers.own_places.len == 0, @src(), "an imaginer's own answers have no file", .{});
+        const frame_total: usize = answers.count * answers.frame_count;
+        const input_numbers: []f32 = try gpa.alloc(f32, frame_total * input_width);
+        defer gpa.free(input_numbers);
+        for (answers.inputs[0..frame_total], 0..) |input, index| {
+            const aim: Vec = input.aim_direction orelse splat(0);
+            input_numbers[index * input_width ..][0..input_width].* = .{
+                input.velocity[0], input.velocity[2], aim[0], aim[2], _f32(@backingInt(input.action)),
+            };
+        }
+        const pose_shape = [3]u32{ _u32(answers.count), _u32(answers.frame_count), _u32(answers.coordinate_count) };
+        const velocity_shape = [2]u32{ _u32(answers.count), _u32(answers.velocity_count) };
+        const input_shape = [3]u32{ _u32(answers.count), _u32(answers.frame_count), input_width };
+        const poses: []const f32 = answers.coordinates[0 .. frame_total * answers.coordinate_count];
+        const velocities: []const f32 = answers.velocities[0 .. answers.count * answers.velocity_count];
+        const blocks = [_]NetworkFile.Block{
+            .{ .name = pose_block, .shape = &amp;pose_shape, .numbers = poses },
+            .{ .name = velocity_block, .shape = &amp;velocity_shape, .numbers = velocities },
+            .{ .name = input_block, .shape = &amp;input_shape, .numbers = input_numbers },
+        };
+        return NetworkFile.encode(gpa, &amp;blocks);
+    }
+
+    /// `bytes` read back, for the body `stage` has: full.
+    pub fn decode(gpa: Allocator, stage: *const GenoMotions, bytes: []const u8) !Answers {
+        var arena_state: ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        const poses: FileBlock = try .read(arena, bytes, pose_block, 3);
+        const velocities: FileBlock = try .read(arena, bytes, velocity_block, 2);
+        const inputs: FileBlock = try .read(arena, bytes, input_block, 3);
+        const count: usize = poses.shape[0];
+        const frame_count: usize = poses.shape[1];
+        const agrees: bool = poses.shape[2] == stage.coordinateCount() and velocities.shape[0] == count and
+            velocities.shape[1] == stage.model.dof_count and inputs.shape[0] == count and
+            inputs.shape[1] == frame_count and inputs.shape[2] == input_width and frame_count &gt; 0;
+        if (!agrees) {
+            return error.NotAnswers;
+        }
+        var answers: Answers = try .initCounts(gpa, .{
+            .frames = frame_count,
+            .coordinates = poses.shape[2],
+            .velocities = velocities.shape[1],
+        }, count);
+        errdefer answers.deinit();
+        answers.count = count;
+        @memcpy(answers.coordinates, poses.numbers);
+        @memcpy(answers.velocities, velocities.numbers);
+        for (answers.inputs, 0..) |*input, index| {
+            const numbers: *const [input_width]f32 = inputs.numbers[index * input_width ..][0..input_width];
+            const aim: Vec = vec(numbers[2], 0, numbers[3]);
+            const has_aim: bool = numbers[2] != 0 or numbers[3] != 0;
+            const action_index: u32 = @round(numbers[4]);
+            if (action_index &gt;= action_count) {
+                return error.NotAnswers;
+            }
+            input.* = .{
+                .velocity = vec(numbers[0], 0, numbers[1]),
+                .aim_direction = if (has_aim) aim else null,
+                .action = @fromBackingInt(@intCast(action_index)),
+            };
+        }
+        return answers;
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/robot_imaginer.zig" data-decl="pub const Character = struct {"><summary><code>robot_imaginer.Character</code>: one of them, played</summary><pre><code class="zig">/// ONE CHARACTER, STEERED AS HE PLAYS: an imaginer's, a frame of the stream's at a time, as motion matching's is
+/// (`robot_stream.Character`). He makes two frames together, and is asked anew at the first of them.
+pub const Character = struct {
+    gpa: Allocator,
+    imaginer: *const Imaginer,
+    crowd: Crowd,
+    room: Imaginer.Room,
+    /// His newest frame; and the one after it, where it is made already.
+    coordinates: []f32,
+    coming: []f32,
+    is_next_made: bool = false,
+    halfway: []f32,
+
+    /// Where a motion has him: at `now`, a frame of the stream's after `before`. His draws are `seed`'s.
+    pub fn init(
+        gpa: Allocator,
+        stage: *const GenoMotions,
+        imaginer: *const Imaginer,
+        seed: u64,
+        before: []const f32,
+        now: []const f32,
+    ) !Character {
+        const one: usize = 1;
+        var crowd: Crowd = try imaginer.makeCrowd(gpa, stage, one, seed);
+        errdefer crowd.deinit();
+        try crowd.putOnMotion(0, before, now);
+        var room: Imaginer.Room = try .init(gpa, imaginer, one);
+        errdefer room.deinit();
+        const coordinates: []f32 = try gpa.dupe(f32, now);
+        errdefer gpa.free(coordinates);
+        const coming: []f32 = try gpa.alloc(f32, now.len);
+        errdefer gpa.free(coming);
+        const halfway: []f32 = try gpa.alloc(f32, now.len);
+        return .{
+            .gpa = gpa,
+            .imaginer = imaginer,
+            .crowd = crowd,
+            .room = room,
+            .coordinates = coordinates,
+            .coming = coming,
+            .halfway = halfway,
+        };
+    }
+
+    pub fn deinit(character: *Character) void {
+        character.room.deinit();
+        character.crowd.deinit();
+        character.gpa.free(character.coordinates);
+        character.gpa.free(character.coming);
+        character.gpa.free(character.halfway);
+        character.* = undefined;
+    }
+
+    /// One frame, 1/60 s, asked `input`.
+    pub fn step(character: *Character, input: CharacterInput) void {
+        const now: []f32 = character.coordinates;
+        if (character.is_next_made) {
+            @memcpy(now, character.coming);
+            character.is_next_made = false;
+            return;
+        }
+        character.imaginer.goOn(&amp;character.room, &amp;character.crowd, &amp;.{input});
+        character.crowd.playTwoFrames(0, now, character.halfway, character.coming);
+        @memcpy(now, character.halfway);
+        character.is_next_made = true;
+    }
+
+    /// Geno's joint coordinates of the newest frame, as `robot_stream.Character.poseInto`.
+    pub fn poseInto(character: *const Character, out_coordinates: []f32) void {
+        @memcpy(out_coordinates, character.coordinates);
+    }
+
+    /// BEGUN AGAIN FROM A BODY, whose own pose goes into `out_now`, and where it was a frame earlier into `out_before`.
+    pub fn answerBody(
+        character: *Character,
+        body: BodyState,
+        out_before: []f32,
+        out_now: []f32,
+    ) !void {
+        try character.crowd.answerBody(0, body, out_before, out_now);
+        @memcpy(character.coordinates, out_now);
+        character.is_next_made = false;
+    }
+};</code></pre>
+</details>
+
+<h2 id="follower">6. The follower<a class="anchor" href="#follower">#</a></h2>
+
+<h3 id="reads">6.1 What it reads and what it says<a class="anchor" href="#reads">#</a></h3>
+
+<p>Thirty times a second the motors get new targets: an angle for every joint, which a spring in the joint pulls towards
+(the servo, <a href="robot-mocap-tutorial.html#servo">Robot motion capture, chapter 7</a>). The follower writes three
+decisions at a time, a tenth of a second. What it reads before that is one long row of numbers:</p>
+
+<details class="src-fold" open data-src="src/robot_dynaflow.zig" data-decl="pub const ChunkLayout = struct {"><summary><code>ChunkLayout</code></summary><pre><code class="zig">/// WHERE EACH PART OF THE CHUNK POLICY's ROW LIES (5.3). At a chunk's first decision the policy reads one row and
+/// writes the chunk's H choices, one a decision (`outputWidth`):
+///
+///     [ X_t      | a flow time a decision | the step size d | the condition | the state | the action before ]
+///       H blocks   H x 6 (F1)               6 (F2)            42 a time        387         75
+///
+/// - 1,716 numbers on Geno at H = 3, against today's policy's 783 (its goal and its state). X_t is the flow's point
+/// between the noise and X_1, block by block, each at its decision's flow time (`flowPointInto`); the times and d are
+/// read as `zn.flowTimeFeatures` reads a time (`flowTimesInto`); the condition is `conditionInto`'s; the state is the
+/// policy's features (`stateFeaturesInto`); the action before is the one given at the decision before - the action
+/// the chunk's first choice is blended into, which today's policy reads too (its `applied` block). The toy's row
+/// (zimrrl's DynaFlow `policyInputWidth`) in its order, the action before added: the toy has no action filter.
+pub const ChunkLayout = struct {
+    /// H: the decisions a chunk chooses, X_t's blocks.
+    decisions: usize,
+    /// The state's features (387 on Geno); a block is these and the root target's slots (`blockWidth`).
+    feature_count: usize,
+    /// The condition's numbers (`toldConditionWidth`).
+    condition_width: usize,
+    /// A decision's choice (`track.actionWidth`); the action before has as many.
+    action_width: usize,
+
+    /// X_t's numbers, and X_1's: H blocks.
+    pub fn chunkWidth(layout: ChunkLayout) usize {
+        return layout.decisions * blockWidth(layout.feature_count);
+    }
+
+    /// Where the flow times begin: after X_t.
+    pub fn timesAt(layout: ChunkLayout) usize {
+        return layout.chunkWidth();
+    }
+
+    /// Where the condition begins: after a flow time a decision and the step size d.
+    pub fn conditionAt(layout: ChunkLayout) usize {
+        return layout.timesAt() + time_feature_width * (layout.decisions + 1);
+    }
+
+    /// Where the state begins: after the condition.
+    pub fn stateAt(layout: ChunkLayout) usize {
+        return layout.conditionAt() + layout.condition_width;
+    }
+
+    /// Where the action before begins: after the state.
+    pub fn actionBeforeAt(layout: ChunkLayout) usize {
+        return layout.stateAt() + layout.feature_count;
+    }
+
+    /// The row's numbers.
+    pub fn inputWidth(layout: ChunkLayout) usize {
+        return layout.actionBeforeAt() + layout.action_width;
+    }
+
+    /// The policy's output: H choices of `action_width` numbers, the chunk's decisions in order.
+    pub fn outputWidth(layout: ChunkLayout) usize {
+        return layout.decisions * layout.action_width;
+    }
+};</code></pre>
+</details>
+
+<p>In words: the leader's next tenth of a second, more or less hidden under noise; how much noise that is; where six
+places on the body should be 0.13 s from now - hips, head, both hands, both feet; what the player asks; how the body is
+now; and what it told the motors last.</p>
+
+<h3 id="regimes">6.2 Handed the motion, or making it up<a class="anchor" href="#regimes">#</a></h3>
+
+<p>The same network can do two things, and one number says which. The <em>flow time</em> says how much of the leader's
+next tenth of a second is shown:</p>
+
+<figure>
+<svg viewBox="0 0 720 120" width="100%" role="img" aria-label="A line from flow time 0, noise alone, to 1, the motion itself. At 0.99 he is handed the motion and takes one look; from 0 he makes it up in five looks.">
+  <defs><marker id="arrow-time" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <path d="M40 60 H680" stroke="currentColor" fill="none"/>
+  <circle cx="40" cy="60" r="5" fill="currentColor"/>
+  <circle cx="674" cy="60" r="5" style="fill:var(--tok-type, currentColor)"/>
+  <text x="40" y="88" fill="currentColor" font-size="12">0: noise, and nothing else</text>
+  <text x="680" y="88" text-anchor="end" fill="currentColor" font-size="12">1: the leader's motion itself</text>
+  <path d="M46 48 C80 20 134 20 164 48" stroke="currentColor" fill="none" marker-end="url(#arrow-time)"/>
+  <path d="M170 48 C204 20 258 20 288 48" stroke="currentColor" fill="none" marker-end="url(#arrow-time)"/>
+  <path d="M294 48 C328 20 382 20 412 48" stroke="currentColor" fill="none" marker-end="url(#arrow-time)"/>
+  <path d="M418 48 C452 20 506 20 536 48" stroke="currentColor" fill="none" marker-end="url(#arrow-time)"/>
+  <path d="M542 48 C576 20 630 20 660 48" stroke="currentColor" fill="none" marker-end="url(#arrow-time)"/>
+  <text x="230" y="16" text-anchor="middle" fill="currentColor" font-size="12">making it up: five looks from 0</text>
+  <text x="600" y="16" text-anchor="middle" font-size="12" style="fill:var(--tok-type, currentColor)">handed it: one look, at 0.99</text>
+</svg>
+<figcaption>Flow time. Near 1 the network is shown what to do and has only to do it. At 0 it is shown nothing but the
+six places, and has to find a way there that suits the body as it is.</figcaption>
+</figure>
+
+<ul>
+<li><strong>Handed it</strong> (0.99, one look), he does what the leader does, as closely as he can.</li>
+<li><strong>Making it up</strong> (from 0, five looks), he knows where his hands, feet, hips and head should be in a
+moment, and no more. How he gets there is up to him.</li>
+</ul>
+
+<p>In training every chunk draws a flow time of its own: four out of five near 1, the others anywhere.</p>
+
+<h3 id="learns">6.3 How it learns<a class="anchor" href="#learns">#</a></h3>
+
+<p>A round of training: 256 bodies follow their leaders for 1.1 s. Then every body's miss is known - how far its parts
+were from where the leader's were. The simulator can be walked backwards: for every target that was given to every motor
+it says which small change would have made the miss smaller. The targets are moved a little that way, and the network is
+taught to give the moved ones. A round takes about two seconds on a laptop's card, so a night is some 17,000 of them.
+<a href="robot-mocap-tutorial.html#gradteacher">Robot motion capture</a> explains the walk backwards.</p>
+
+<p>There is no reward for style and no prize for staying up. There is a leader, and the distance to him.</p>
+
+<h3 id="stream">6.4 A leader for every body<a class="anchor" href="#stream">#</a></h3>
+
+<p>A fixed set of recordings would be learned by heart. So every body in training has a leader of his own, and a player
+of his own who asks for things: a stroll, a run, a turn, a lie-down, a dance. The next second of his leader's motion is
+made between two rounds. That is the <em>stream</em>, and three things in it matter most:</p>
+
+<ul>
+<li><strong>Half of the leaders are imaginers</strong>, the others motion matching, so that the follower can follow
+either.</li>
+<li><strong>What he falls in, he gets more of.</strong> Every motion has a row in a book of falls, and the player asks
+more often for those that fell him:
+<details class="src-fold" data-src="src/robot_stream.zig" data-decl="pub const RowBook = struct {"><summary><code>RowBook</code></summary><pre><code class="zig">/// HOW OFTEN EACH ROW IS FALLEN IN, and how much of it is asked for: half of a group's draws even, half as its rows'
+/// falls a second are, and none more than `most_share` times its even share. What was seen fades, so that a row
+/// learned is asked for less.
+pub const RowBook = struct {
+    rows: Rows,
+    seconds: []f32,
+    falls: []f32,
+    /// Each row's share of its group's draws.
+    weights: []f32,
+
+    const most_share: f32 = 4;
+    /// What a round's fold keeps of what was seen before: half of it goes in 100 rounds, three minutes.
+    const kept_a_round: f32 = 0.9931;
+    /// Every row begins as if it had been met this long, with one fall in it.
+    const seconds_at_first: f32 = 30;
+
+    pub fn init(gpa: Allocator, rows: Rows) Allocator.Error!RowBook {
+        const seconds: []f32 = try gpa.alloc(f32, rows.count());
+        errdefer gpa.free(seconds);
+        const falls: []f32 = try gpa.alloc(f32, rows.count());
+        errdefer gpa.free(falls);
+        const weights: []f32 = try gpa.alloc(f32, rows.count());
+        @memset(seconds, 0);
+        @memset(falls, 0);
+        var book: RowBook = .{ .rows = rows, .seconds = seconds, .falls = falls, .weights = weights };
+        book.weigh();
+        return book;
+    }
+
+    pub fn deinit(book: *RowBook, gpa: Allocator) void {
+        gpa.free(book.seconds);
+        gpa.free(book.falls);
+        gpa.free(book.weights);
+        book.* = undefined;
+    }
+
+    /// Row `row`'s falls a second.
+    pub fn fallRate(book: RowBook, row: usize) f32 {
+        return (book.falls[row] + 1) / (book.seconds[row] + seconds_at_first);
+    }
+
+    /// WHAT WAS SEEN FADES A ROUND, and every row is weighed again.
+    fn fold(book: *RowBook) void {
+        for (book.seconds, book.falls) |*seconds, *falls| {
+            seconds.* *= kept_a_round;
+            falls.* *= kept_a_round;
+        }
+        book.weigh();
+    }
+
+    fn weigh(book: *RowBook) void {
+        for (book.rows.groups()) |group| {
+            const weights: []f32 = book.weights[group[0]..group[1]];
+            var rate_sum: f32 = 0;
+            for (group[0]..group[1]) |row| {
+                rate_sum += book.fallRate(row);
+            }
+            const even_share: f32 = 1 / _f32(@max(weights.len, 1));
+            for (weights, group[0]..) |*weight, row| {
+                weight.* = 0.5 * even_share + 0.5 * book.fallRate(row) / rate_sum;
+            }
+            holdUnder(weights, @min(most_share * even_share, 1));
+        }
+    }
+
+    /// WEIGHTS THAT ADD UP TO 1, NONE OVER `most`: what the ones over it lose goes to the others, each by its share,
+    /// until none is over. `most` is at least the even share.
+    fn holdUnder(weights: []f32, most: f32) void {
+        for (weights) |_| {
+            var held_sum: f32 = 0;
+            var others_sum: f32 = 0;
+            var is_any_over: bool = false;
+            for (weights) |weight| {
+                is_any_over = is_any_over or weight &gt; most;
+                if (weight &gt;= most) {
+                    held_sum += most;
+                } else {
+                    others_sum += weight;
+                }
+            }
+            if (!is_any_over) {
+                return;
+            }
+            const grown: f32 = (1 - held_sum) / others_sum;
+            for (weights) |*weight| {
+                weight.* = if (weight.* &gt;= most) most else weight.* * grown;
+            }
+        }
+    }
+
+    /// The weights of one group's rows, by its place in `Rows.groups`.
+    fn weightsOf(book: RowBook, group_index: usize) []const f32 {
+        const group: [2]usize = book.rows.groups()[group_index];
+        return book.weights[group[0]..group[1]];
+    }
+
+    /// One of a group's rows drawn by the weights, counted from the group's first; `draw` from 0 up to 1.
+    fn drawn(book: RowBook, group_index: usize, draw: f32) u32 {
+        const weights: []const f32 = book.weightsOf(group_index);
+        var left: f32 = draw;
+        for (weights, 0..) |weight, index| {
+            left -= weight;
+            if (left &lt; 0) {
+                return @intCast(index);
+            }
+        }
+        return @intCast(weights.len - 1);
+    }
+
+    /// What his ways up and the dance's pieces are weighed by (`matched_character.Taste`).
+    fn taste(book: RowBook, way_down: ?u32, draw: f32) Taste {
+        return .{
+            .way_down = way_down,
+            .ways_up = book.weightsOf(2),
+            .dance_pieces = book.weightsOf(3),
+            .draw = draw,
+        };
+    }
+};</code></pre>
+</details></li>
+<li><strong>Some begin on the floor.</strong> A fifth of the attempts begin on a body that fell limp or was left lying
+by another, in a pose no recording holds. That is how he learns to get up from anywhere:
+<details class="src-fold" data-src="src/robot_stream.zig" data-in="pub const Stream = struct {" data-decl="    pub const BodyStarts = struct {"><summary><code>Stream.BodyStarts</code></summary><pre><code class="zig">/// EPISODES BEGUN ON BODIES THAT NO TAKE HOLDS (`turnOver`): fallen limp, or as another episode left one.
+pub const BodyStarts = struct {
+    /// Of the episodes, how many. 0: none.
+    share: f32 = 0.2,
+    /// Of those, how many on a body that an episode left; the others on a limp fall's.
+    left_share: f32 = 0.5,
+    /// None begins while this share of the characters is in such an episode.
+    most_at_once: f32 = 0.25,
+};</code></pre>
+</details></li>
+</ul>
+
+<h2 id="together">7. Keeping together<a class="anchor" href="#together">#</a></h2>
+
+<p>The leader cannot fall and does not wait. The follower has weight, gets pushed, and is sometimes asked for the
+impossible (<a href="#impossible">§3.5</a>). Three rules keep the two together:</p>
+
+<details class="src-fold" open data-src="src/robot_stream.zig" data-decl="pub const Together = struct {"><summary><code>Together</code></summary><pre><code class="zig">/// HOW A FOLLOWER AND A LEADER WHO ANSWERS HIM KEEP TOGETHER, decision after decision: the judge's course
+/// (`robot_course`) and the lab (`robot_lab.ChunkShow`) go by the same rules. His pose is apart from its by how far his
+/// bodies are from its, both hips put together (their root mean square), in metres: that comes before most falls (Dec
+/// 23), and says so when his place no longer can.
+pub const Together = struct {
+    /// It begins again from him once he is farther than this from it, over the floor, in metres,
+    begins_again_metres: f32 = strayed_metres,
+    /// or once his pose is this far apart from its,
+    begins_again_apart_metres: f32 = 0.18,
+    /// or once it has led him for so long, in seconds.
+    begins_again_seconds: f32 = inf(f32),
+    /// AND BEFORE THAT IT GIVES WAY TO HIM: its place goes over to his at this time constant, in seconds, so that he
+    /// follows its poses and its speed and never leans after a place he has fallen behind. 0: it keeps its place.
+    gives_way_seconds: f32 = 0,
+    /// HE SAVES HIMSELF once his pose is this far apart from its: his chunks are drawn from noise, its sites given,
+    /// where otherwise its own motion is handed to him. From noise he hardly falls, and steps a sixth shorter. Saving
+    /// himself so for a twentieth of the time he fell half as often in four hours and a half (46 times for 82), his
+    /// steps as long as before (Dec 23). That is for a policy that has learned to play from noise with every site given
+    /// (`dynaflow.WindowDraw.saves_himself_apart_metres`); one that had not gained little.
+    saves_himself_apart_metres: f32 = 0.12,
+
+    /// Begun again it stands on his body, and closes what gap there is within a second: his pose is not held against it
+    /// for so long.
+    const least_led_seconds: f32 = 1.0 / 3.0;
+
+    /// Whether it begins again from him, who is `metres_away` from it over the floor and his pose `apart_metres` from
+    /// its, `seconds_led` after it last did.
+    pub fn beginsAgain(
+        together: Together,
+        metres_away: f32,
+        apart_metres: f32,
+        seconds_led: f32,
+    ) bool {
+        const has_strayed: bool = metres_away &gt; together.begins_again_metres;
+        const is_apart: bool = apart_metres &gt; together.begins_again_apart_metres;
+        const has_come_apart: bool = is_apart and seconds_led &gt;= least_led_seconds;
+        const is_due: bool = seconds_led &gt;= together.begins_again_seconds;
+        return has_strayed or has_come_apart or is_due;
+    }
+
+    /// The share of the way from its place to his that it goes in one decision of `seconds`.
+    pub fn givenShare(together: Together, seconds: f32) f32 {
+        return if (together.gives_way_seconds &gt; 0) 1 - @exp(-seconds / together.gives_way_seconds) else 0;
+    }
+
+    /// Whether he saves himself in his next decision, his pose `apart_metres` from its: at once where it has left it,
+    /// and on until a chunk of his ends (`is_chunk_over`) with his pose back on it.
+    pub fn savesHimself(
+        together: Together,
+        was_saving_himself: bool,
+        apart_metres: f32,
+        is_chunk_over: bool,
+    ) bool {
+        const is_apart: bool = apart_metres &gt; together.saves_himself_apart_metres;
+        return is_apart or (was_saving_himself and !is_chunk_over);
+    }
+};</code></pre>
+</details>
+
+<h3 id="again">7.1 The leader comes back<a class="anchor" href="#again">#</a></h3>
+
+<p>When the body is more than half a metre from its leader, or in quite another pose, the leader begins again from the
+body: <em>if I were lying there, asked this, what would I do?</em> For a body on the floor the answer is a way up. This
+is the dashed line in the first figure.</p>
+
+<h3 id="saves">7.2 The follower saves himself<a class="anchor" href="#saves">#</a></h3>
+
+<p>Before most falls there is a warning. The body's pose leaves the leader's, at least 0.4 s before the head goes down.
+In that moment, being handed the leader's motion is no help: he can no longer do it, and trying is what makes him fall.
+But the same network can also make its motion up (<a href="#regimes">§6.2</a>). So:</p>
+
+<blockquote><p>While his pose is more than 12 cm from the leader's, he makes up his own way back to him. He is still
+told where hands, feet, hips and head should be. He is no longer told how.</p></blockquote>
+
+<p>Followed through twelve decisions, with a shove at the fifth:</p>
+
+<pre data-src="src/steered_character_tutorial.zig" data-decl="test &quot;steered 3:"><code class="zig">test "steered 3: he saves himself where his pose has left his leader's" {
+    const together: Together = .{};
+    // How far his pose is from his leader's before each decision, in metres. He is shoved at the fifth.
+    const apart = [_]f32{ 0.03, 0.04, 0.04, 0.05, 0.13, 0.16, 0.15, 0.13, 0.10, 0.08, 0.06, 0.04 };
+    // What he plays at each: h, his leader's motion, handed to him; s, saving himself, from noise.
+    var played: [apart.len]u8 = undefined;
+    var saves_himself: bool = false;
+    const chunk_decisions: u32 = 3;
+    var decisions_of_chunk: u32 = 0;
+    for (apart, &amp;played) |metres_apart, *letter| {
+        const is_chunk_over: bool = decisions_of_chunk == chunk_decisions;
+        const was_saving_himself: bool = saves_himself;
+        saves_himself = together.savesHimself(was_saving_himself, metres_apart, is_chunk_over);
+        // Whatever changes, he draws a fresh chunk at once: he does not wait for the end of the one he is in.
+        const draws_a_chunk: bool = is_chunk_over or saves_himself != was_saving_himself;
+        decisions_of_chunk = if (draws_a_chunk) 1 else decisions_of_chunk + 1;
+        letter.* = if (saves_himself) 's' else 'h';
+    }
+    report.print("\n  what he plays: {s}\n", .{&amp;played});
+    // Two chunks of his own: the second because he was still off as the first ended, and whole, though he was back on
+    // his leader's motion in the middle of it.
+    try expectEqualStrings("hhhhsssssshh", &amp;played);
+}</code></pre>
+
+<p>He is never asked to stop in the middle of a chunk of his own: a way back that changes every thirtieth of a second is
+no way back. Watched for some four and a half hours, the same network fell 82 times before the leader looked at his pose
+and he saved himself, and 46 times since, and his steps are as long as they were.</p>
+
+<h3 id="trained">7.3 Trained the way he plays<a class="anchor" href="#trained">#</a></h3>
+
+<p>A network is good at what it has practised. If he is to make his own way back when he is off, he has to practise it
+when he is off, not anywhere in the walk. So the training looks at the same distance as the play does. A chunk that
+begins with the pose off the leader's draws its flow time from the whole range, as one that is made up does:</p>
+
+<details class="src-fold" data-src="src/robot_dynaflow.zig" data-in="pub const WindowDraw = struct {" data-decl="    pub fn chunkFlowTime("><summary><code>WindowDraw.chunkFlowTime</code></summary><pre><code class="zig">/// Character `character`'s flow time for its chunk `chunk` of window `window` (`time_per_chunk`), in which he may
+/// save himself: a stream of the character's own in the window's, its chunks' counters.
+pub fn chunkFlowTime(
+    rule: WindowDraw,
+    rng: zn.Rng,
+    window: u32,
+    character: u32,
+    chunk: u32,
+    saves_himself: bool,
+) f32 {
+    const whole_range: zn.FlowTimeDraw(f32) = .uniform;
+    const time_draw: zn.FlowTimeDraw(f32) = if (saves_himself) whole_range else rule.time_draw;
+    return time_draw.draw(streamOf(rng, .flow_time, window).split(character), chunk);
+}</code></pre>
+</details>
+
+<h2 id="judge">8. Is he any good?<a class="anchor" href="#judge">#</a></h2>
+
+<h3 id="sticks">8.1 A player who cannot be argued with<a class="anchor" href="#sticks">#</a></h3>
+
+<p>To compare two networks, both must be asked the same things. So the judge has eight players made of code, and each
+asks a crowd of characters exactly the same every time:</p>
+
+<details class="src-fold" open data-src="src/robot_course.zig" data-decl="pub const Stick = enum {"><summary><code>Stick</code></summary><pre><code class="zig">/// WHO ASKS: a function of the character's number and the time alone, on numbers no training stream's player draws.
+pub const Stick = enum {
+    /// `character_input.courseInput`: everything a character is asked for, once.
+    course,
+    /// Strolls, walks and jogs, each held 2 to 4 s, turning by up to 70 degrees.
+    gentle,
+    /// From standing to a sprint, held half a second to 3 s, turned any way, reversed, let go.
+    wild,
+    /// A second of standing, then straight on at a run: what a shove is judged in.
+    running,
+    /// A second of standing, then the dance.
+    dancing,
+    /// Twenty seconds of standing, once the stick is let go of: after two seconds of walking, or, every other
+    /// character, never touched. What the lab asks before anything else, and longer than any other stick does.
+    standing,
+    /// A run turned about every three seconds: at 2 m/s or at 3, straight back or up to 40 degrees short of it, by the
+    /// character. What a player's keys ask all day, and where he fell the most (robotgpu_plan.md, 4.20).
+    turning,
+    /// Down on his back, his front or his side, by the character, for nine seconds; then up, and six seconds later off
+    /// at a walk. No other stick lets him lie so long: in the lab he then stayed there (robotgpu_plan.md, 4.18).
+    lying,
+
+    /// How long it asks, in seconds.
+    pub fn seconds(stick: Stick) f32 {
+        return switch (stick) {
+            .course, .gentle, .wild =&gt; character_input.course_seconds,
+            .running =&gt; 12,
+            .dancing =&gt; 21,
+            .standing =&gt; let_go_at + 20,
+            .turning =&gt; 1 + 8 * leg_seconds,
+            .lying =&gt; off_at + 4,
+        };
+    }
+
+    pub fn text(stick: Stick) []const u8 {
+        return switch (stick) {
+            .course =&gt; "the course",
+            .gentle =&gt; "a gentle stick",
+            .wild =&gt; "a wild stick",
+            .running =&gt; "a straight run",
+            .dancing =&gt; "a dance",
+            .standing =&gt; "a long stand",
+            .turning =&gt; "turns about",
+            .lying =&gt; "a long lie",
+        };
+    }
+
+    const running_speed: f32 = 3;
+    const walking_speed: f32 = 1.4;
+    /// When whoever walks before he stands is asked to stop, in seconds.
+    const let_go_at: f32 = 3;
+    /// How long whoever turns about runs one way.
+    const leg_seconds: f32 = 3;
+    /// When whoever lies is asked up, and when off, in seconds.
+    const up_at: f32 = 10;
+    const off_at: f32 = 16;
+
+    /// WHAT `character`'s PLAYER ASKS, an input a frame of a slot (`robot_stream.SlotShape`: frame 1 is the present),
+    /// into `out`. He changes his mind only where a chunk of the policy's begins, every `chunk_frames`, as the players
+    /// of a training stream do.
+    pub fn askInto(
+        stick: Stick,
+        character: u32,
+        chunk_frames: u32,
+        out: []CharacterInput,
+    ) void {
+        const is_wild: bool = stick == .wild;
+        var wandering: Wandering = .init(is_wild, character);
+        const first_asked: usize = SlotShape.present + 1;
+        for (out, 0..) |*input, frame| {
+            const frames_in: usize = frame -| first_asked;
+            const may_change: bool = frames_in % chunk_frames == 0;
+            if (!may_change) {
+                input.* = out[frame - 1];
+                continue;
+            }
+            const now: f32 = _f32(frames_in) * frame_seconds;
+            const stands_first: bool = now &lt; 1;
+            const walks_now: bool = character % 2 == 1 and !stands_first and now &lt; let_go_at;
+            input.* = switch (stick) {
+                .course =&gt; character_input.courseInput(character, now),
+                .gentle, .wild =&gt; wandering.inputAt(now),
+                .running =&gt; .{ .velocity = if (stands_first) splat(0) else vec(0, 0, running_speed) },
+                .dancing =&gt; .{ .action = if (stands_first) .move else .dance },
+                .standing =&gt; .{ .velocity = if (walks_now) vec(0, 0, walking_speed) else splat(0) },
+                .turning =&gt; .{ .velocity = if (stands_first) splat(0) else turningVelocity(character, now - 1) },
+                .lying =&gt; lyingInput(character, now),
+            };
+        }
+    }
+
+    /// Out along z and back, a leg of each, `running_for` seconds into it.
+    fn turningVelocity(character: u32, running_for: f32) Vec {
+        const speed: f32 = if (character % 2 == 0) 2 else running_speed;
+        const leg: u32 = @trunc(running_for / leg_seconds);
+        const comes_back: bool = leg % 2 == 1;
+        const short_of_back_deg: f32 = _f32(20 * ((character / 2) % 3));
+        const heading_rad: f32 = if (comes_back) pi - radFromDeg(short_of_back_deg) else 0;
+        return vec(@sin(heading_rad), 0, @cos(heading_rad)) * splat(speed);
+    }
+
+    fn lyingInput(character: u32, now: f32) CharacterInput {
+        const sides = [_]CharacterInput.Action{ .lie_on_back, .lie_on_front, .lie_on_side };
+        const lies: bool = now &gt;= 1 and now &lt; up_at;
+        return .{
+            .action = if (lies) sides[character % sides.len] else .move,
+            .velocity = if (now &gt;= off_at) vec(0, 0, walking_speed) else splat(0),
+        };
+    }
+};</code></pre>
+</details>
+
+<p>Each is played behind each leader, and alone:</p>
+
+<details class="src-fold" data-src="src/robot_course.zig" data-decl="pub const Way = enum {"><summary><code>Way</code></summary><pre><code class="zig">/// WHO LEADS, AND HOW HE FOLLOWS.
+pub const Way = enum {
+    /// Motion matching, which goes on without him; he follows in the tracking regime.
+    following,
+    /// The same, but it begins again from his body when he has strayed (`strayed_metres`), as training's does.
+    answered,
+    /// It begins again from his body once a round of training besides (`longest_led_seconds`), and he follows FROM
+    /// NOISE, as he does alone: how the lab plays behind motion matching one who was handed little in training.
+    from_noise,
+    /// An imaginer (`Judged.imaginer`) in motion matching's place, which begins again from his body when he has
+    /// strayed; he follows in the tracking regime.
+    imagined,
+    /// Nobody: he is asked, and does it alone.
+    alone,
+
+    fn hasLeader(way: Way) bool {
+        return way != .alone;
+    }
+
+    fn isAnswered(way: Way) bool {
+        return way == .answered or way == .from_noise or way == .imagined;
+    }
+
+    /// He is handed his leader's motion, by one who answers him.
+    fn isHandedAndAnswered(way: Way) bool {
+        return way == .answered or way == .imagined;
+    }
+};</code></pre>
+</details>
+
+<h3 id="gait">8.2 Counting falls is not enough<a class="anchor" href="#gait">#</a></h3>
+
+<p>For a while we counted only who stayed up. A character who stands still hardly ever falls, so the count got better and
+better while he walked less and less. Whatever you measure is what you get. Now the judge also reads how he goes, and
+sets it beside the leader, asked the same at the same moment:</p>
+
+<details class="src-fold" open data-src="src/robot_course.zig" data-decl="pub const Gait = struct {"><summary><code>Gait</code></summary><pre><code class="zig">/// HOW A FIGURE GOES, which a count of those who stay up cannot see: one who shuffles, or only stands, seldom falls.
+/// Read from where its bodies are and nothing else (`GaitReader`), so that whatever plays it is read alike.
+pub const Gait = struct {
+    /// ITS STEPS, asked to go somewhere or to dance: how far a foot goes over the floor in one swing, and how high it
+    /// is lifted of it.
+    step_lengths: Spread = .{},
+    step_lifts: Spread = .{},
+    /// ITS SPEED the way it is asked to go: in the first second after it was asked, and from then on.
+    at_first: Going = .{},
+    going: Going = .{},
+    /// ITS TOES ON THE FLOOR, whatever is asked, while it is up: how far they slid, and for how long they were there.
+    metres_slid: f64 = 0,
+    seconds_on_toes: f64 = 0,
+    /// ITS DANCE: how many moments of it, and in how many of those its feet and hands hardly moved.
+    danced_moments: u32 = 0,
+    still_moments: u32 = 0,
+    /// COULD A BODY DO IT? How far outside of the feet on the floor its motion would have to push it, while it is up
+    /// (`GaitReader.pushOutside`). A simulated body's lie in its feet or within a few centimetres of them.
+    pushes_outside: Spread = .{},
+
+    /// How far it went the way asked, of how far it was asked to go.
+    pub const Going = struct {
+        metres: f64 = 0,
+        asked_metres: f64 = 0,
+
+        pub fn share(going: Going) f64 {
+            return going.metres / @max(going.asked_metres, 1.0e-9);
+        }
+
+        fn add(going: *Going, other: Going) void {
+            going.metres += other.metres;
+            going.asked_metres += other.asked_metres;
+        }
+    };
+
+    /// How fast its toes slide while they are on the floor, in m/s.
+    pub fn slideSpeed(gait: Gait) f64 {
+        return gait.metres_slid / @max(gait.seconds_on_toes, 1.0e-9);
+    }
+
+    /// The share of its dance it hardly moves in.
+    pub fn stillShare(gait: Gait) f64 {
+        return _f64(gait.still_moments) / _f64(@max(gait.danced_moments, 1));
+    }
+
+    /// The share of its moments that no body could have done.
+    pub fn impossibleShare(gait: Gait) f64 {
+        return gait.pushes_outside.shareOver(most_outside_metres);
+    }
+
+    fn add(gait: *Gait, other: Gait) void {
+        inline for (.{ "step_lengths", "step_lifts", "at_first", "going", "pushes_outside" }) |name| {
+            @field(gait, name).add(@field(other, name));
+        }
+        inline for (.{ "metres_slid", "seconds_on_toes", "danced_moments", "still_moments" }) |name| {
+            @field(gait, name) += @field(other, name);
+        }
+    }
+};</code></pre>
+</details>
+
+<p>Each count is taken from where the bodies are, and from nothing else, so that a leader, a follower and an imaginer are
+all read alike:</p>
+
+<ul>
+<li><strong>A step</strong> is a foot that goes over the floor at 0.4 m/s or more for a tenth of a second or more, and
+gets farther than 5 cm.</li>
+<li><strong>A slide</strong> is a toe that is on the floor and moves all the same.</li>
+<li><strong>Hardly moving</strong>, in a dance: hands and feet slower than 25 cm/s beside the hips.</li>
+<li><strong>Going</strong>: how far he went the way he was asked to, of how far he was asked to go.</li>
+</ul>
+
+<details class="src-fold" data-src="src/robot_course.zig" data-in="const GaitReader = struct {" data-decl="    fn see("><summary><code>GaitReader.see</code></summary><pre><code class="zig">/// `seconds` on, it is at `now`, having been asked `asked`.
+fn see(
+    reader: *GaitReader,
+    gait: *Gait,
+    now: GaitBodies.Places,
+    asked: AskedFor,
+    seconds: f32,
+) void {
+    const before: GaitBodies.Places = reader.last[reader.last.len - 1];
+    copyForwards(GaitBodies.Places, reader.last[0 .. reader.last.len - 1], reader.last[1..]);
+    reader.last[reader.last.len - 1] = now;
+    reader.seeSteps(gait, before, now, asked, seconds);
+    if (asked.isToGo()) {
+        const speed: f32 = length3(asked.input.velocity);
+        const asked_way: Vec = dynaflow.toRobotWorld(asked.input.velocity) / splat(speed);
+        const going: *Gait.Going = if (asked.isTakenUp()) &amp;gait.going else &amp;gait.at_first;
+        going.metres += dot3(now.root - before.root, asked_way);
+        going.asked_metres += speed * seconds;
+    }
+    const is_up: bool = now.head[2] &gt; up_share * reader.standing_height;
+    if (is_up) {
+        for (before.toes, now.toes, 0..) |toe_before, toe_now, side| {
+            const stays_down: bool = reader.isDown(side, toe_before) and reader.isDown(side, toe_now);
+            if (stays_down) {
+                gait.metres_slid += overFloor(toe_before, toe_now);
+                gait.seconds_on_toes += seconds;
+            }
+        }
+        if (reader.pushOutside(seconds)) |metres| {
+            gait.pushes_outside.see(metres);
+        }
+    }
+    const dances: bool = asked.isToDance() and asked.isTakenUp();
+    if (dances) {
+        var gone: f32 = 0;
+        for ([_][2]Vec{ before.feet, before.hands }, [_][2]Vec{ now.feet, now.hands }) |were, are| {
+            for (were, are) |was, is| {
+                gone += length3((is - now.root) - (was - before.root));
+            }
+        }
+        const feet_and_hands: f32 = 4;
+        const hardly_moves: bool = gone / (feet_and_hands * seconds) &lt; still_speed;
+        gait.danced_moments += 1;
+        gait.still_moments += if (hardly_moves) 1 else 0;
+    }
+}</code></pre>
+</details>
+
+<p>If something is missing beside the leader, the judge says so in words, before anybody looks at the falls:</p>
+
+<details class="src-fold" data-src="src/robot_course.zig" data-in="pub const Reading = struct {" data-decl="    pub const Lack = enum {"><summary><code>Reading.Lack</code></summary><pre><code class="zig">/// WHAT OF HIS GOING IS NOT MOTION MATCHING's (robotgpu_plan.md, 4.23): each a reason to look at him before his
+/// falls are counted, for whoever stands about seldom falls.
+pub const Lack = enum {
+    /// Steps under nine tenths of its own.
+    short_steps,
+    /// Under 85 % of its speed the way they are asked to go.
+    slow,
+    /// Toes that slide more than three times as fast.
+    sliding_feet,
+    /// Hardly moving in a twentieth more of the dance.
+    hardly_dances,
+    /// Faster than 0.1 m/s where he is asked to stand.
+    drifts,
+
+    fn text(lack: Lack) []const u8 {
+        return switch (lack) {
+            .short_steps =&gt; "his steps are short",
+            .slow =&gt; "he is slow",
+            .sliding_feet =&gt; "his feet slide",
+            .hardly_dances =&gt; "he hardly dances",
+            .drifts =&gt; "he drifts where he is to stand",
+        };
+    }
+};</code></pre>
+</details>
+
+<h3 id="numbers">8.3 Where he stands<a class="anchor" href="#numbers">#</a></h3>
+
+<p>On December 23, 2026, a network of one night and one morning, 32 characters for every player:</p>
+
+<table>
+<tr><th></th><th>behind motion matching</th><th>behind the imaginer</th></tr>
+<tr><td>a fall every</td><td>5.0 minutes</td><td>7.2 minutes</td></tr>
+<tr><td>the length of his steps, beside motion matching's</td><td>92 %</td><td>86 %</td></tr>
+<tr><td>standing for 20 s, falls in 12 minutes</td><td>0</td><td>0</td></tr>
+<tr><td>lying down and getting up again, 32 times</td><td>32 times</td><td>32 times</td></tr>
+<tr><td>how lively he dances, beside motion matching</td><td>two thirds</td><td>two fifths</td></tr>
+</table>
+
+<h2 id="lab">9. In the lab<a class="anchor" href="#lab">#</a></h2>
+
+<p>The lab (<code>examples/geno_lab</code>) plays all of it. Its menu says who moves the character:</p>
+
+<details class="src-fold" open data-src="examples/geno_lab/geno_lab.zig" data-decl="const ChunkMode = enum {"><summary><code>ChunkMode</code></summary><pre><code class="zig">/// WHO MOVES HIM (this file's head; the panel's "driven by"): MOTION MATCHING alone, drawn as it comes (`matched`), or
+/// ahead of the body, which the policy makes follow him (`follow`, `lab.ChunkShow.Episodes.follows`); an IMAGINER in
+/// motion matching's place, alone or followed (`imagined`, `follow_imagined`); or the policy on its own (`steer`). The
+/// others are older ways, the panel's "more".
+///
+/// WHAT THE DYNAFLOW+ SHOW PLAYS (robotgpu_plan.md 4.9, PH3): the dance tracked, every site given at the judge's
+/// t0 and steps (`Player.trackingSettings`); or free, from noise with no site given, in the judge's generation's
+/// steps (`Player.generationSettings`, G2's own).
+///
+/// Or he OBEYS (`steer`): from noise on what his user asks alone (`lab.ChunkShow.Wish`) - where the keys, a
+/// controller's left stick or a thumb on the glass send him (`askedVelocity`), and what he does while nobody sends him
+/// anywhere - whatever happens to him: shoved, he goes on; down unasked, he gets up. For a policy that reads the input
+/// (robotgpu_plan.md v10's 4.5) or orders (v9's 4.11).
+const ChunkMode = enum {
+    matched,
+    follow,
+    imagined,
+    follow_imagined,
+    steer,
+    track,
+    free,
+    get_up,
+
+    fn label(mode: ChunkMode) []const u8 {
+        return switch (mode) {
+            .matched =&gt; "motion matching",
+            .follow =&gt; "motion matching in physics",
+            .imagined =&gt; "imagined motion",
+            .follow_imagined =&gt; "imagined motion in physics",
+            .steer =&gt; "the policy",
+            .track =&gt; "tracking the dance",
+            .free =&gt; "free, from noise",
+            .get_up =&gt; "up from a limp fall",
+        };
+    }
+
+    /// Whether he does as his user asks (`CharacterInput`).
+    fn isAsked(mode: ChunkMode) bool {
+        return switch (mode) {
+            .matched, .follow, .imagined, .follow_imagined, .steer =&gt; true,
+            .track, .free, .get_up =&gt; false,
+        };
+    }
+
+    /// Whether a motion is made for him as he is asked (`MotionMaker`), by motion matching or an imaginer: the captures
+    /// are read first.
+    fn playsMotions(mode: ChunkMode) bool {
+        return mode == .matched or mode == .imagined or mode.isFollowed();
+    }
+
+    /// Whether that motion goes ahead of a body, which the policy makes follow it.
+    fn isFollowed(mode: ChunkMode) bool {
+        return mode == .follow or mode == .follow_imagined;
+    }
+
+    /// Whether it is an imaginer's.
+    fn isImagined(mode: ChunkMode) bool {
+        return mode == .imagined or mode == .follow_imagined;
+    }
+};</code></pre>
+</details>
+
+<p>Compare them two by two. <em>Motion matching</em> against <em>motion matching in physics</em> shows what weight costs.
+<em>Imagined motion</em> against <em>motion matching</em> shows what the imaginer has learned, and what he has not.
+<em>The policy</em> is the follower with no leader: the shuffle of <a href="#average">§4</a>, there to be seen.</p>
+
+<p>The imaginer's file is 113 MB, so the page does not have it, and its two modes are offered only by the lab on your
+own machine, where the file lies in the run's folder.</p>
+
+<h2 id="recipes">10. Recipes<a class="anchor" href="#recipes">#</a></h2>
+
+<h3 id="rlab">10.1 Steer him<a class="anchor" href="#rlab">#</a></h3>
+<pre class="sketch"><code>zbuild run-geno-lab -Dmode=release                    in a window
+zbuild geno-lab -Dplatform=web -Dmode=release         as a page</code></pre>
+
+<h3 id="rteach">10.2 Teach an imaginer<a class="anchor" href="#rteach">#</a></h3>
+<pre class="sketch"><code>zbuild imaginer-trainer -Dtrainer-fast=true
+imaginer_trainer --run=&lt;folder&gt;                       reads imaginer.zon there, writes imaginer.znet
+imaginer_trainer --run=&lt;folder&gt; --measure             his steps, his stand and his dance beside motion matching's</code></pre>
+
+<h3 id="rtrain">10.3 Train a follower<a class="anchor" href="#rtrain">#</a></h3>
+<pre class="sketch"><code>zbuild geno-trainer -Dtrainer-fast=true
+geno_trainer --run=&lt;folder&gt;                           reads run.zon there
+geno_trainer --queue=&lt;folder of runs&gt; --hours=10      one after another, until the time is up</code></pre>
+<p>The recipes of a night are in <code>examples/geno_lab/recipes</code>. A night has two parts. First he learns to
+follow at all, and is put back beside his leader whenever he strays. Then nobody puts him back any more, and he learns
+to catch himself. The other way round is worse: who cannot follow yet learns nothing from lying on the floor.</p>
+
+<h3 id="rjudge">10.4 Judge one, without the graphics card<a class="anchor" href="#rjudge">#</a></h3>
+<pre class="sketch"><code>geno_trainer --run=&lt;folder&gt; --judge-course --policy=&lt;file&gt; --course-ways=answered,imagined
+             --course-motions=motions.json            what they all did, to be drawn or read again</code></pre>
+<p>It takes about four minutes and gives, word for word, what the training's own judge says on the card. A night can be
+judged by day while the card does something else, or nothing.</p>
+
+<h2 id="open">11. What is not solved<a class="anchor" href="#open">#</a></h2>
+
+<ul>
+<li><strong>The impossible moments.</strong> A leader who leans before he turns would ask for less of it. An imaginer
+taught on the follower's own motion, which a body has really done, would ask for none.</li>
+<li><strong>The imaginer's dance.</strong> He knows one, and dances it about half as lively as motion matching does.</li>
+<li><strong>A stand he makes up himself drifts.</strong> Handed the leader's stand he keeps his place. Making it up he
+goes several centimetres a second.</li>
+<li><strong>Hard pushes.</strong> Shoved at 3 m/s he goes down, and gets up. Better would be a step or two, and
+staying up, where a person could.</li>
+</ul>
+
+<h2 id="ref">12. Reference<a class="anchor" href="#ref">#</a></h2>
+<p>Every public declaration of the modules this page covers, with the first sentence of its doc comment. The table is
+made from the source by <code>zig build doc-folds</code>.</p>
+<!--doc-folds:ref src/character_input.zig src/matched_character.zig src/robot_imaginer.zig src/robot_dynaflow.zig src/robot_stream.zig src/robot_course.zig-->
+<p><strong><code>src/character_input.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>CharacterInput</code></td><td>What gameplay asks of the character, every frame.</td></tr>
+<tr><td><code>number_count</code></td><td>How many numbers <code>numbersInto</code> writes: the velocity 2, the facing 2, the action 5.</td></tr>
+<tr><td><code>numbersInto</code></td><td>The input as a policy reads it, seen from <code>forward</code>: the way he faces along the ground (unit, its y 0).</td></tr>
+<tr><td><code>CoursePhase</code></td><td>What the course asks for, phase after phase.</td></tr>
+<tr><td><code>course_seconds</code></td><td>How long the course lasts, for every character.</td></tr>
+<tr><td><code>course_circle_radius</code></td><td>The radius of the circle it asks for, in m, whatever the speed.</td></tr>
+<tr><td><code>CourseMoment</code></td><td>Where a character is in the course: his phase, and since how many seconds, of how many.</td></tr>
+<tr><td><code>courseMoment</code></td><td>Where <code>character</code> is <code>seconds</code> into the course.</td></tr>
+<tr><td><code>courseInput</code></td><td>THE JUDGE'S COURSE: what <code>character</code>'s player asks for <code>seconds</code> into its minute (<code>CoursePhase</code>).</td></tr>
+</table>
+
+<p><strong><code>src/matched_character.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>Side</code></td><td>WHICH SIDE A BODY LIES ON.</td></tr>
+<tr><td><code>FloorVisit</code></td><td>ONE VISIT TO THE FLOOR, in its take's frames: he goes down from <code>first</code>, lies from <code>down</code> to <code>rise</code>, and is on his feet again at <code>last</code>.</td></tr>
+<tr><td><code>TakeUse</code></td><td>WHAT A TAKE IS FOR.</td></tr>
+<tr><td><code>MotionTake</code></td><td>A take of the character's motions: its file's name, without its folder or <code>.bvh</code>, and what it is for.</td></tr>
+<tr><td><code>TakeFile</code></td><td>A take's file, read: a BVH on Geno's skeleton, y up, in centimetres.</td></tr>
+<tr><td><code>TakeWatcher</code></td><td>WHO WATCHES THE TAKES AS THEY ARE READ (<code>Motions.init</code>): told each one, in order, while its poses are at hand - they are not kept.</td></tr>
+<tr><td><code>WayDown</code></td><td>A WAY DOWN: from his feet to lying still.</td></tr>
+<tr><td><code>WayUp</code></td><td>A WAY UP: from lying to his feet.</td></tr>
+<tr><td><code>dance_piece_frames</code></td><td>The dances are counted in pieces of this many frames: ten seconds at 60 a second.</td></tr>
+<tr><td><code>Dance</code></td><td>A TAKE HE DANCES BY, to its last frame.</td></tr>
+<tr><td><code>posture_joint_count</code></td><td>The joints a posture is read by: the hips, the chest, the head, the elbows, the hands, the knees, the ankles, the toes.</td></tr>
+<tr><td><code>Posture</code></td><td>A POSTURE: each joint's place from the point of the floor under the hips, and its velocity times <code>posture_velocity_seconds</code>.</td></tr>
+<tr><td><code>PostureDistance</code></td><td>How far apart two postures are, once the second is turned about the vertical to lie on the first as well as it can.</td></tr>
+<tr><td><code>postureDistance</code></td><td>HOW FAR <code>other</code> IS FROM <code>body</code> (<code>PostureDistance</code>): in closed form.</td></tr>
+<tr><td><code>PostureKind</code></td><td>WHAT A FRAME THAT IS PLAYED IN STRETCHES IS PART OF.</td></tr>
+<tr><td><code>PostureRow</code></td><td>Where a posture comes from: a frame of a take, and the way - or the dance's piece - it belongs to.</td></tr>
+<tr><td><code>NearestPosture</code></td><td>The posture nearest to a body, and how near.</td></tr>
+<tr><td><code>Postures</code></td><td>EVERY FRAME THAT IS PLAYED IN STRETCHES, AS A POSTURE - one in two, 30 a second.</td></tr>
+<tr><td><code>most_ways</code></td><td>The most ways down, ways up, or pieces of dance.</td></tr>
+<tr><td><code>Motions</code></td><td>EVERYTHING THE CHARACTER CAN DO: read once, then only read - one of these serves any number of characters.</td></tr>
+<tr><td><code>Doing</code></td><td>WHAT HE IS DOING.</td></tr>
+<tr><td><code>Taste</code></td><td>WHICH WAY HE TAKES, WHERE SEVERAL FIT HIM.</td></tr>
+<tr><td><code>Settings</code></td><td>HOW HE GOES FROM ONE THING TO THE NEXT.</td></tr>
+<tr><td><code>MatchedCharacter</code></td><td>THE MOTION MATCHING CHARACTER (this file's head).</td></tr>
+</table>
+
+<p><strong><code>src/robot_imaginer.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>frames_apart</code></td><td>THE FLOW's FRAMES COME 30 A SECOND, one a decision of the policy's: every second frame of the stream's.</td></tr>
+<tr><td><code>frame_seconds</code></td><td>—</td></tr>
+<tr><td><code>goal_width</code></td><td>The numbers of a frame's goal: the kinematic flow's own, which nothing asks here, then the player's.</td></tr>
+<tr><td><code>track_preparation</code></td><td>How a track is read as the flow's frames: the reference's windows (<code>character_flow.Preparation</code>), as long in seconds at half its rate; and the way he faces untilted, for he lies down.</td></tr>
+<tr><td><code>Reader</code></td><td>GENO's COORDINATES READ AS THE FLOW's FRAMES, AND WRITTEN BACK.</td></tr>
+<tr><td><code>writeHalfway</code></td><td>THE POSE HALFWAY between <code>before</code> and <code>after</code>, two of the flow's frames: the one the physics has between them.</td></tr>
+<tr><td><code>writeGoal</code></td><td>WHAT IS ASKED, AS THE FLOW READS IT, seen from a simulation bone turned <code>facing</code>: nothing in the kinematic flow's own numbers, then the player's (<code>character_input.numbersInto</code>).</td></tr>
+<tr><td><code>Tracks</code></td><td>HOURS OF THE MOTION MATCHING CHARACTER, as the training's players ask: a track a character, every second frame of what he did and what was asked as it was made.</td></tr>
+<tr><td><code>FileBlock</code></td><td>NUMBERS OF A FILE (<code>kit_mlp.NetworkFile</code>), and the counts they are laid out for.</td></tr>
+<tr><td><code>Answers</code></td><td>WHAT MOTION MATCHING DID FROM THE BODIES A TRAINING LEFT, kept for an imaginer to learn (<code>Table</code>).</td></tr>
+<tr><td><code>Table</code></td><td>THE TRACKS AS THE FLOW LEARNS FROM THEM: every frame as its pose vector, normalised, and beside it its goal - what was asked as it was made, seen from the frame before (<code>writeGoal</code>), which is where the flow stands when it draws it.</td></tr>
+<tr><td><code>Kept</code></td><td>WHAT AN IMAGINER IS: its two networks' weights, and the numbers its frames and its codes are normalised by.</td></tr>
+<tr><td><code>Crowd</code></td><td>CHARACTERS IMAGINED SIDE BY SIDE, each asked something of his own.</td></tr>
+<tr><td><code>Imaginer</code></td><td>AN IMAGINER ON THE PROCESSOR, read from its file: its flow and its decoder laid out for many rows together (<code>kit_host</code>).</td></tr>
+<tr><td><code>Encoder</code></td><td>AN IMAGINER's ENCODER ON THE PROCESSOR: a chunk of frames as its code.</td></tr>
+<tr><td><code>Character</code></td><td>ONE CHARACTER, STEERED AS HE PLAYS: an imaginer's, a frame of the stream's at a time, as motion matching's is (<code>robot_stream.Character</code>).</td></tr>
+<tr><td><code>Leaders</code></td><td>LEADERS IMAGINED, for a training stream's first characters (<code>Stream.OtherLeader</code>).</td></tr>
+<tr><td><code>answerImaginer</code></td><td><code>most</code> ANSWERS FROM WHERE <code>imaginer</code> COMES TO BY HIMSELF, for chunks of <code>chunk_frames</code>.</td></tr>
+</table>
+
+<p><strong><code>src/robot_dynaflow.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>BlockRule</code></td><td>HOW A BLOCK's NUMBERS ARE MADE - the resident's <code>FeatureRule</code>, field for field: the policy's normaliser, whether the block's last slots hold the root target (zeros when they do not), and the physics steps a decision holds its action for - a block j decisions on is the reference j times that many steps on.</td></tr>
+<tr><td><code>BlockScratch</code></td><td>WHAT A BLOCK IS MADE IN - the resident's <code>FeatureScratch</code>, field for field: the character's state, the scratch the reference is evaluated in (so the fleet's own is never written), and one block's raw features (<code>track.localSize</code> numbers).</td></tr>
+<tr><td><code>blockWidth</code></td><td>HOW WIDE A BLOCK IS for <code>feature_count</code> features: the features, then the root target's slots - the width of the policy's goal (<code>robot_track_resident.supertrackGoalWidth</code>).</td></tr>
+<tr><td><code>bodyPose</code></td><td>THE POSE OF BODY <code>body</code> in <code>state</code>: the root a block's slots see, or see from.</td></tr>
+<tr><td><code>SpaceWeights</code></td><td>THE SPACE's WEIGHTS W (5.1): one for each kind of number in a block - the bodies' offsets from the root, their axes, velocities, angular velocities and heights, the world's up, the root target's position and its axes.</td></tr>
+<tr><td><code>targetBlock</code></td><td>X_1's BLOCK <code>decisions_ahead</code> DECISIONS ON, for character <code>character</code> of <code>fleet</code>: the reference's features where its clock will be after that many of the character's decisions (<code>Fleet.clockAhead</code>, <code>decisions_ahead</code> x <code>rule.decision_steps</code> physics steps), normalised, then its root seen from <code>viewer</code> - into <code>out_block</code> (<code>blockWidth</code>).</td></tr>
+<tr><td><code>dataFeaturesInto</code></td><td>THE STATE AS THE POLICY READS IT, of a character's data <code>data</code> - a fleet's character or a look-ahead's copy (<code>track.CharacterApart</code>), forward-current: its bodies in its root's frame (<code>track.local</code>), normalised - into <code>out_features</code> (<code>scratch.raw_features.len</code> numbers), the state left in <code>scratch.simulated</code>.</td></tr>
+<tr><td><code>stateFeaturesInto</code></td><td>THE STATE AS THE POLICY READS IT: character <code>character</code> of <code>fleet</code> (<code>dataFeaturesInto</code>).</td></tr>
+<tr><td><code>rolledBlockOfData</code></td><td>X1-hat's BLOCK OF A CHARACTER's DATA <code>data</code> - a fleet's character or a look-ahead's copy, forward-current: its features, normalised, then its root seen from <code>viewer</code> - into <code>out_block</code> (<code>blockWidth</code>).</td></tr>
+<tr><td><code>rolledBlock</code></td><td>X1-hat's BLOCK: character <code>character</code> of <code>fleet</code> as it stands (<code>rolledBlockOfData</code>).</td></tr>
+<tr><td><code>squaredTerm</code></td><td>THE SQUARED TERM OF ONE BLOCK (5.5): l = the sum over the block's numbers of w (x-hat - x)^2, over their count |X| - a mean, so a block's term does not grow with the body count - and its gradient in x-hat, 2 w (x-hat - x) / |X|, into <code>out_rolled_gradient</code>.</td></tr>
+<tr><td><code>rolledBlockBackward</code></td><td>THE TERM's GRADIENT TAKEN BACK TO THE CHARACTER (<code>rolledBlock</code>, backward): given the gradient in each number of x-hat's block (<code>block_gradient</code>, as <code>squaredTerm</code> writes it), that in character <code>character</code>'s bodies, added to <code>sink</code> (<code>rbt.requireTrackingGradientSink</code>), from where <code>rbt.bodyStatesBackward</code> takes it to the joints:</td></tr>
+<tr><td><code>AuxWeights</code></td><td>THE AUX TERMS' WEIGHTS (5.5, D5): what each adds to a decision's l beside the squared term - 0 leaves it out.</td></tr>
+<tr><td><code>no_aux</code></td><td>No aux term: l the squared term alone.</td></tr>
+<tr><td><code>TermParts</code></td><td>l's PARTS AT ONE DECISION (5.5), each as l counts it - weighted, the squared term a mean over the block's numbers: the squared term, the bodies' world positions, the hips' velocity, the feet's slip and the choice's rate.</td></tr>
+<tr><td><code>StateAux</code></td><td>WHAT THE AUX TERMS OF A STATE AIM AT, AND THEIR WEIGHTS (<code>auxTermsOfState</code>).</td></tr>
+<tr><td><code>EasedSquare</code></td><td>WHAT A GAP COSTS WHERE ITS SQUARE IS EASED (<code>easedSquare</code>): the cost, and its pull - the cost's gradient in the gap is the gap times it.</td></tr>
+<tr><td><code>easedSquare</code></td><td>THE SQUARE OF A GAP, EASED PAST <code>bound</code> (the pseudo-Huber loss): 2 b^2 (sqrt(1 + gap^2 / b^2) - 1), which is the square itself where the gap is small and 2 b times the gap where it is large, so that what it pulls with never passes 2 b.</td></tr>
+<tr><td><code>auxTermsOfState</code></td><td>THE AUX TERMS OF ONE STATE (<code>AuxWeights</code>: the world positions, the hips' velocity and the feet's slip - the rate is the choices', <code>choiceRate</code>): their weighted parts of l (<code>TermParts</code>, the squared term's and the rate's left at 0), and their gradient in the bodies' positions and velocities ADDED into <code>bodies</code>, so that it goes back through the tree with the squared term's in one sweep (<code>squaredTermOfState</code>).</td></tr>
+<tr><td><code>choiceRate</code></td><td>THE CHOICE's RATE from <code>before</code> to <code>now</code> (<code>AuxWeights.choice_rate</code>): the mean over the numbers of the squared step; its gradient in <code>now</code> - the one in <code>before</code> is its negative - into <code>out_slope</code> where given.</td></tr>
+<tr><td><code>TermScratch</code></td><td>WHAT <code>squaredTermOfState</code> WORKS IN: a block's scratch, the tracking's adjoint scratch (<code>track.TrackingAdjointScratch</code>: the bodies' cotangents and the tree's sweeps), and x-hat's block and its gradient (<code>blockWidth</code> numbers each).</td></tr>
+<tr><td><code>squaredTermOfState</code></td><td>THE TERM AT CHARACTER <code>character</code>'s STATE, AND ITS GRADIENT IN ITS JOINTS - what the learner asks at the end of each of a chunk's decisions, in the slot of N4a's tracking reward (<code>Fleet.trackingGradient</code>): x-hat's block made (<code>rolledBlock</code>), its squared term against <code>target</code> (<code>squaredTerm</code>), its gradient back to the bodies (<code>rolledBlockBackward</code>) - and, where <code>aux</code> is given, the state's aux terms beside it (<code>auxTermsOfState</code>), their gradient added to the bodies' - then all of it through the tree at once (<code>rbt.bodyStatesBackward</code>, B5) into <code>out_positions</code>, along their tangents, and <code>out_velocities</code> - nv each, overwritten.</td></tr>
+<tr><td><code>site_names</code></td><td>THE CONDITION's SITES (4.10): the six bodies a user can hold in the lab - the hips, the head, both hands and both feet - by Geno's names; the paper's keypoints, the pelvis, the head and the four extremities.</td></tr>
+<tr><td><code>site_count</code></td><td>How many sites the condition reads.</td></tr>
+<tr><td><code>numbers_per_time</code></td><td>The numbers one time ahead gives (<code>conditionInto</code>): each site's position and velocity, then the mask's bits - 42.</td></tr>
+<tr><td><code>SiteMask</code></td><td>WHICH SITES A CONDITION GIVES: true where a site is given; a dropped site's numbers are zero and its bit 0.</td></tr>
+<tr><td><code>every_site</code></td><td>Every site given: the tracking mode's condition and the critic's (5.7).</td></tr>
+<tr><td><code>no_site</code></td><td>No site given: generation FREE (12.6's 3a) - the condition's numbers all zero and its bits all 0, so no number of the clip reaches the policy through it.</td></tr>
+<tr><td><code>givesASite</code></td><td>Whether <code>mask</code> gives a site at all.</td></tr>
+<tr><td><code>ConditionSites</code></td><td>THE SITES' BODIES in a model, site by site (<code>site_names</code>).</td></tr>
+<tr><td><code>pose_body_names</code></td><td>THE BODIES A POSE IS READ BY in generation's coverage and density (5.9; 12.6's 3a): the condition's six sites and the six joints between them - the shoulders, the elbows and the knees, where the upper arms', the forearms' and the shins' bodies begin - by Geno's names.</td></tr>
+<tr><td><code>pose_point_width</code></td><td>The numbers a pose gives (<code>posePointInto</code>): three a body - 36.</td></tr>
+<tr><td><code>PoseBodies</code></td><td>THE POSE's BODIES in a model, body by body (<code>pose_body_names</code>).</td></tr>
+<tr><td><code>conditionWidth</code></td><td>THE CONDITION's WIDTH for <code>times_ahead</code> (F5: a list of times, [4] now): <code>numbers_per_time</code> for each.</td></tr>
+<tr><td><code>headingFrame</code></td><td>THE HEADING FRAME of a root (5.2): at the root, turned only about the world's up, as far as the root heads as <code>fleet</code> reads a heading (<code>track.Fleet.headingRad</code>) - the root's frame with its lean and roll taken away, so a site's place in it says where to reach whatever the body's tilt.</td></tr>
+<tr><td><code>posePointInto</code></td><td>A POSE AS COVERAGE READS IT (5.9): the bodies <code>bodies</code> of the whole-body state <code>state</code> seen from its root's heading frame (<code>headingFrame</code>) - each body's place less the root's, turned into the frame - three numbers a body, into <code>out_point</code> (<code>pose_point_width</code>).</td></tr>
+<tr><td><code>conditionInto</code></td><td>THE CONDITION (5.2), into <code>out</code> (<code>conditionWidth</code>): for each time ahead in <code>times_ahead</code>, in decisions, the reference there (<code>Fleet.clockAhead</code>, <code>rule.decision_steps</code> physics steps a decision, evaluated in <code>scratch.reference</code>), and each site's body's position less the character's root's and its velocity, both turned into the character's heading frame (<code>headingFrame</code>) - six numbers a site, zero where the time's mask in <code>masks</code> drops it - then the mask's bits, 1 for a given site:</td></tr>
+<tr><td><code>MaskDraw</code></td><td>HOW A WINDOW's MASK IS DRAWN (4.10): each site given with probability <code>keep</code>, the six independently - except that a share <code>none_given</code> of the draws gives none at all, classifier-free guidance's unconditional share (the six independent alone would give none 1/64 of the time), and a share <code>every_given</code> gives all six, tracking's own condition (the six alone, 1/64 again).</td></tr>
+<tr><td><code>Style</code></td><td>THE STYLES AN ORDER NAMES, and the label on every frame a run trains on (<code>OrderBook</code>): dancing; travelling - standing, walking, running; rising, from the floor to standing; and the floor's other half, falling and lying.</td></tr>
+<tr><td><code>style_count</code></td><td>How many styles there are: the order's one-hot.</td></tr>
+<tr><td><code>path_times</code></td><td>THE PATH's TIMES AHEAD, in decisions: a third, two thirds and a whole second at Geno's 30 decisions a second - motion matching's three - where the condition's sites look 0.13 s ahead.</td></tr>
+<tr><td><code>PathPoint</code></td><td>WHERE A PATH IS AT ONE TIME AHEAD: its place on the floor of the world, and the way it faces there, in radians about the vertical from +x.</td></tr>
+<tr><td><code>Path</code></td><td>A path: a point a time ahead (<code>path_times</code>).</td></tr>
+<tr><td><code>Order</code></td><td>WHAT A CHARACTER IS ORDERED: a style, the path its root is to take over the next second, both, or - each null - neither.</td></tr>
+<tr><td><code>numbers_per_path_point</code></td><td>The numbers a path's point gives (<code>pathInto</code>): its place and the direction it faces, two each.</td></tr>
+<tr><td><code>path_width</code></td><td>A path's numbers (<code>pathInto</code>): 12.</td></tr>
+<tr><td><code>order_width</code></td><td>The order's numbers in the condition, after the sites': the path's, the path's bit, the style's one-hot - 17.</td></tr>
+<tr><td><code>orderInto</code></td><td>THE ORDER AS THE POLICY READS IT, into <code>out</code> (<code>order_width</code>), seen from the character's heading frame <code>frame</code> (<code>headingFrame</code>): the path (<code>pathInto</code>); 1 where one is given; the style's one-hot.</td></tr>
+<tr><td><code>referencePath</code></td><td>THE PATH CHARACTER <code>character</code>'s REFERENCE TAKES from where its clock stands (<code>Fleet.clockAhead</code>, <code>rule.decision_steps</code> physics steps a decision): its root's place and heading at each of <code>path_times</code>.</td></tr>
+<tr><td><code>OrderBook</code></td><td>EVERY FRAME's STYLE, clip by clip: <code>styles[i]</code> holds a label a frame of <code>clips[i]</code>.</td></tr>
+<tr><td><code>OrderGiven</code></td><td>WHICH PARTS OF ITS REFERENCE's ORDER A CHARACTER IS GIVEN (<code>OrderDraw</code>).</td></tr>
+<tr><td><code>OrderDraw</code></td><td>HOW A WINDOW's ORDER IS DRAWN: whether the run's policy reads orders at all - off, its condition is the sites' alone, as it was - and how often the style and the path are each given, independently: what is left out some of the time the policy learns to do without, as with the sites (<code>MaskDraw</code>).</td></tr>
+<tr><td><code>down_share</code></td><td>A character is DOWN with its root under this share of its reference's root's height (<code>referenceOrder</code>).</td></tr>
+<tr><td><code>referenceOrder</code></td><td>THE ORDER CHARACTER <code>character</code>'s REFERENCE CARRIES OUT, the parts of it <code>given</code>: its frame's style (<code>book</code>), and the path its root takes (<code>referencePath</code>) - an order read off its answer, so every frame teaches one.</td></tr>
+<tr><td><code>FloorLabels</code></td><td>HOW A TAKE THAT FALLS AND RISES IS LABELLED (<code>floorStylesInto</code>), by its head's height: STANDING at <code>standing_share</code> of its highest or more; a stretch below it that reaches <code>down_share</code> or less is a visit to the FLOOR - one that does not, a crouch or a deep step, stays travel.</td></tr>
+<tr><td><code>floorStylesInto</code></td><td>THE STYLES OF A TAKE THAT FALLS AND RISES, a label a frame from its head's heights (<code>FloorLabels</code>): travel on its feet; the floor from a fall's beginning; rise from the end of each lie to standing again.</td></tr>
+<tr><td><code>Steering</code></td><td>WHERE A STICK LEADS (a page's, and the steering judge's): the velocity asked, taken up over <code>velocity_seconds</code> as a body takes it up, and the way faced turned toward it over <code>heading_seconds</code> - the path the character is then ordered (<code>path</code>), from where it stands and faces now, so that no lag of the body's builds up in it.</td></tr>
+<tr><td><code>input_width</code></td><td>The input's numbers in the condition, after the sites': what is asked (<code>character_input.numbersInto</code>), the path behind, its bit - 22.</td></tr>
+<tr><td><code>AfterSites</code></td><td>WHAT A CONDITION TELLS AFTER ITS SITES: nothing more; the order (<code>orderInto</code>), which v9's policies read; or the input (<code>inputInto</code>), v10's.</td></tr>
+<tr><td><code>toldConditionWidth</code></td><td>The condition's width: the sites' (<code>conditionWidth</code>), then <code>told</code>'s.</td></tr>
+<tr><td><code>afterSitesOf</code></td><td>WHAT A CONDITION OF <code>condition_width</code> NUMBERS TELLS AFTER ITS SITES: a policy's file keeps its condition's width, and no two of the kinds are as wide.</td></tr>
+<tr><td><code>toGameWorld</code></td><td>A DIRECTION OF THE ROBOT's WORLD, z up, IN THE GAME's, y up, where an input's directions are: a quarter turn about x, the one Geno's captures were stood up by (<code>robot_geno.y_up_to_z_up</code>) undone.</td></tr>
+<tr><td><code>toRobotWorld</code></td><td>A direction of the game's world in the robot's (<code>toGameWorld</code> undone).</td></tr>
+<tr><td><code>InputBook</code></td><td>WHAT WAS ASKED AT EVERY FRAME, clip by clip: <code>inputs[i]</code> holds an input a frame of <code>clips[i]</code>, the one that played it.</td></tr>
+<tr><td><code>referenceInput</code></td><td>THE INPUT CHARACTER <code>character</code>'s REFERENCE ANSWERS, for a chunk that begins now.</td></tr>
+<tr><td><code>pathBehind</code></td><td>THE PATH BEHIND CHARACTER <code>character</code>: where its own body was <code>path_times</code> decisions ago, wherever its reference stood (<code>track.Fleet.placeBehind</code>) - or null, its episode too young for the farthest.</td></tr>
+<tr><td><code>inputInto</code></td><td>THE INPUT AS THE POLICY READS IT, into <code>out</code> (<code>input_width</code>), seen from the character's heading frame <code>frame</code> (<code>headingFrame</code>) - one function in training, for the judge and at play:</td></tr>
+<tr><td><code>inputsOfClip</code></td><td>THE INPUTS A PLAIN CLIP ANSWERS, one a frame, for a take that no player made: at each frame the velocity of its root along the ground, averaged over <code>asked_velocity_seconds</code> about the frame, the way its root heads there whatever its tilt (<code>track.untiltedHeadingRad</code>), and <code>action</code>.</td></tr>
+<tr><td><code>InputDraw</code></td><td>WHETHER A RUN's POLICY READS THE INPUT, and in how many of its windows a character is told the path behind it as well: the rest of the time it learns to do without.</td></tr>
+<tr><td><code>time_feature_width</code></td><td>The numbers one flow time is read as (<code>zn.flowTimeFeatures</code>): three frequencies, a sine and a cosine each - the toy's width (zimrrl's DynaFlow <code>time_feature_width</code>).</td></tr>
+<tr><td><code>ChunkLayout</code></td><td>WHERE EACH PART OF THE CHUNK POLICY's ROW LIES (5.3).</td></tr>
+<tr><td><code>targetChunk</code></td><td>X_1 WHOLE (5.1) for character <code>character</code>: its blocks, block j the reference j decisions on (<code>targetBlock</code>), every block's root seen from <code>viewer</code> - the character's root at the chunk's first decision - into <code>out_chunk</code>, a whole number of blocks.</td></tr>
+<tr><td><code>flowPointInto</code></td><td>THE FLOW's POINT X_t (5.1) of one chunk, into <code>out_point</code>: block j between the noise and X_1 at its decision's flow time <code>times[j]</code> - number by number <code>zn.flowPathPoint</code>, (1 - t) X_0 + t X_1: the noise itself at t = 0, the clean chunk at t = 1.</td></tr>
+<tr><td><code>flowTimesInto</code></td><td>THE FLOW TIMES AS THE POLICY READS THEM (F1, F2), into <code>out</code> (<code>time_feature_width</code> x (H + 1)): each decision's flow time in <code>times</code>, then the step size <code>jump</code>, each read as <code>zn.flowTimeFeatures</code> reads a time (the toy's <code>fillFlowTimes</code>).</td></tr>
+<tr><td><code>FlowPart</code></td><td>THE FLOW's PART OF A CHUNK's ROW: the noise X_0 and the clean chunk X_1 (<code>ChunkLayout.chunkWidth</code> numbers each), a flow time for each of the chunk's decisions, and the step size d - 0, the instantaneous flow, until DF13.</td></tr>
+<tr><td><code>chunkRowInto</code></td><td>THE CHUNK POLICY's ROW (5.3) for character <code>character</code> of <code>fleet</code> at a chunk's first decision, laid as <code>layout</code> says, into <code>out_row</code> (<code>ChunkLayout.inputWidth</code>): X_t and the flow times from <code>flow</code> (<code>flowPointInto</code>, <code>flowTimesInto</code>), the condition given - <code>conditionInto</code>'s, made by the caller with the window's mask - the character's state (<code>stateFeaturesInto</code>) and <code>action_before</code>: the action the chunk's first choice is blended into (<code>rbt.givenAtDecision</code>), the one given at the character's decision before - zero at an episode's start.</td></tr>
+<tr><td><code>chunkRowAtPointInto</code></td><td>THE ROW AT A POINT X_t GIVEN (5.8): <code>chunkRowInto</code>'s row with <code>point</code> in X_t's place - a point the sampler's Euler steps have moved off the line between the noise and X_1 - read at flow times <code>times</code> and step size <code>jump</code>.</td></tr>
+<tr><td><code>WindowDraw</code></td><td>WHAT A WINDOW DRAWS FOR EACH CHARACTER (5.4): one flow time for the whole window - the paper's shared t, every decision of its chunks at it - one condition mask (<code>MaskDraw</code>), and a fresh noise X_0 for each of its chunks.</td></tr>
+<tr><td><code>ChunkTerms</code></td><td>THE CHUNK's TERMS, AS THE FLEET's STEP MEASURES THEM (5.5, DF4).</td></tr>
+<tr><td><code>tracking_regime_from</code></td><td>THE FLOW TIME FROM WHICH A DECISION IS TRACKING's (4.11): where <code>zn.FlowTimeDraw</code>'s tracking share begins, and below the judge's t0 (0.99).</td></tr>
+<tr><td><code>TermsRead</code></td><td>A WINDOW's TERMS, READ APART (5.5; section 9's "the squared error under survival").</td></tr>
+<tr><td><code>PartsRead</code></td><td>l's PARTS OVER SOME DECISIONS (<code>TermParts</code>), summed in f64: what the round's lines say of the chunks that aim at the reference, and of those aimed at their own targets (robotgpu_plan.md v9's F2b) - each part's mean, and so its share of their l.</td></tr>
+<tr><td><code>PoseErrors</code></td><td>THE PAPER's POSE ERRORS AT ONE MOMENT (5.9), in mm: the mean over some bodies of the distance between each simulated body and the reference's - RELATIVE, each body taken from its own root (MPJPE over every body, MPKPE over the condition's sites), and in the WORLD, the root's drift and all (G-MPJPE, G-MPKPE).</td></tr>
+<tr><td><code>poseErrorsOver</code></td><td>The pose errors over <code>bodies</code> (<code>PoseErrors</code>) of two whole-body states: the root among them counts zero relative, as the paper's code counts it.</td></tr>
+<tr><td><code>poseErrors</code></td><td>MPJPE and G-MPJPE: the pose errors over every body but the world's (body 0) - Geno's 24.</td></tr>
+</table>
+
+<p><strong><code>src/robot_stream.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>BodyState</code></td><td>—</td></tr>
+<tr><td><code>frame_seconds</code></td><td>The mover's frames come 60 a second, as the takes' and the physics' do.</td></tr>
+<tr><td><code>GenoMotions</code></td><td>WHAT THE CHARACTER CAN DO, ON GENO: read once, then only read by every mover, on any thread.</td></tr>
+<tr><td><code>take_list_name</code></td><td>The list of a folder's takes (<code>readTakeFolder</code>).</td></tr>
+<tr><td><code>readTakeFolder</code></td><td>THE TAKES OF A FOLDER ON DISK, read whole: those its list names, <code>motions.zon</code> (<code>matched_character.MotionTake</code>), each from <code>&lt;name&gt;.bvh</code> beside it.</td></tr>
+<tr><td><code>emptyClip</code></td><td>A CLIP OF <code>frame_count</code> FRAMES TO BE PLAYED INTO: a stage's motion, <code>coordinate_count</code> numbers a frame, of which none is written yet.</td></tr>
+<tr><td><code>Room</code></td><td>WHAT A THREAD STEPS MOVERS IN: the search's heap, and a body to measure poses on.</td></tr>
+<tr><td><code>default_settings</code></td><td>A mover's settings (<code>matched_character.Settings</code>): the wanted velocity is reached at 6 m/s2, and the takes' own speeds and accelerations are motion matching's to keep.</td></tr>
+<tr><td><code>Seen</code></td><td>A CHARACTER AS WHOEVER ASKS HIM SEES HIM: the way he faces along the ground and where he is on it, in his own world, y up; what he is doing; and by which of the takes' ways, if by one.</td></tr>
+<tr><td><code>Mover</code></td><td>THE CHARACTER ON GENO: motion matching's frames, each copied onto Geno's joints and lifted onto the floor.</td></tr>
+<tr><td><code>Character</code></td><td>THE LAB's CHARACTER: a mover with a room of his own, his newest frame, and where his root was in the frames before.</td></tr>
+<tr><td><code>Rows</code></td><td>THE ROWS: everything that can be asked for, numbered - the travels (each pace, each kind), the ways down, the ways up, the pieces of the dance, in that order.</td></tr>
+<tr><td><code>RowBook</code></td><td>HOW OFTEN EACH ROW IS FALLEN IN, and how much of it is asked for: half of a group's draws even, half as its rows' falls a second are, and none more than <code>most_share</code> times its even share.</td></tr>
+<tr><td><code>PlayerSettings</code></td><td>HOW A PLAYER SHARES HIS TIME (4.6), and what he asks for.</td></tr>
+<tr><td><code>Player</code></td><td>WHO ASKS IN TRAINING.</td></tr>
+<tr><td><code>SlotShape</code></td><td>THE SHAPE OF A SLOT.</td></tr>
+<tr><td><code>Stream</code></td><td>THE STREAM (this file's head).</td></tr>
+<tr><td><code>Recipe</code></td><td>THE STREAM IN A TRAINING RUN's RECIPE (<code>run.zon</code>'s <code>task.stream</code>).</td></tr>
+<tr><td><code>strayed_metres</code></td><td>A FOLLOWER HAS LOST HIS PLACE this far from it, over the floor, in metres: where a training episode ends (<code>track.Task.drift_end</code>), and so farther than he has ever been shown.</td></tr>
+<tr><td><code>Together</code></td><td>HOW A FOLLOWER AND A LEADER WHO ANSWERS HIM KEEP TOGETHER, decision after decision: the judge's course (<code>robot_course</code>) and the lab (<code>robot_lab.ChunkShow</code>) go by the same rules.</td></tr>
+<tr><td><code>TestStage</code></td><td>Geno, and the repository's own captures as his motions: a walk and a run, one visit to the floor - down on his back and up again - and five seconds of a dance.</td></tr>
+</table>
+
+<p><strong><code>src/robot_course.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>Stick</code></td><td>WHO ASKS: a function of the character's number and the time alone, on numbers no training stream's player draws.</td></tr>
+<tr><td><code>Threads</code></td><td>THE THREADS A PIECE OF WORK IS SHARED AMONG: <code>count</code> tasks on <code>io</code>, or the caller's own.</td></tr>
+<tr><td><code>Minutes</code></td><td>WHAT A STICK ASKS, PLAYED: a motion matching character each, from standing, as a clip on Geno and the inputs that played it, a frame each.</td></tr>
+<tr><td><code>Judged</code></td><td>WHO IS JUDGED: a chunk policy, how it follows - every site given, in the tracking regime or from noise - and how it plays alone, none given; on fleets made with <code>options</code>, its judge's (<code>robot_dynaflow_trainer.Run.judge_options</code>).</td></tr>
+<tr><td><code>Way</code></td><td>WHO LEADS, AND HOW HE FOLLOWS.</td></tr>
+<tr><td><code>Shove</code></td><td>A SHOVE to every character at once, <code>at_seconds</code> into the minute: <code>speed</code> of it added to all of him, one way after another round the circle from <code>way_rad</code>.</td></tr>
+<tr><td><code>GaitBodies</code></td><td>THE BODIES A GAIT IS READ FROM, by their places in <code>model</code>.</td></tr>
+<tr><td><code>Gait</code></td><td>HOW A FIGURE GOES, which a count of those who stay up cannot see: one who shuffles, or only stands, seldom falls.</td></tr>
+<tr><td><code>Reading</code></td><td>WHAT A JUDGEMENT READ, as sums over its characters.</td></tr>
+<tr><td><code>Recording</code></td><td>A TRIAL's MINUTES KEPT TO BE WATCHED (<code>judge</code>): where every body was, his own and motion matching's, and what was asked, a decision after another.</td></tr>
+<tr><td><code>WatchedCourse</code></td><td>MOTIONS AS A PAGE READS THEM, OR WHOEVER MEASURES THEIR STEPS (<code>Recording</code>s, as JSON): the first characters of every trial, a moment a decision.</td></tr>
+<tr><td><code>judge</code></td><td>HOW <code>judged</code> DOES IN <code>minutes</code>, each of their characters once: following motion matching, or alone - and, where a <code>shove</code> is given, shoved in the middle of it.</td></tr>
+</table>
+<!--doc-folds:ref-end-->
+
+</body>
+</html>
