@@ -385,7 +385,10 @@ pub fn Resources(comptime SchemaT: type) type {
         /// `layout.fields` for entries in this group; assembles BGL
         /// entries and BG entries; calls `createBindGroupLayout` and
         /// `createBindGroup`.  Used by `init` and by `set` (which
-        /// rebuilds only the affected group).
+        /// rebuilds only the affected group). The layout is made once:
+        /// nothing `set` can change is in it, and pipelines and other
+        /// bind groups borrow it. The bind group it replaces is given
+        /// back; the draws already recorded with it keep it alive.
         fn buildGroup(self: *Self, group: u32) !void {
             // Collect entries for this group at comptime.  Allocate
             // working arrays at runtime since the encoder needs them.
@@ -505,18 +508,24 @@ pub fn Resources(comptime SchemaT: type) type {
             }
 
             // Encode + create on the GPU.
-            const bgl_blob: []u8 = try gpu.encodeBindGroupLayoutEntries(self.gpa, bgl_entries.items);
-            defer self.gpa.free(bgl_blob);
-            self.bg_layouts[group] = wgpu.createBindGroupLayout(self.f.device, bgl_blob, "resources_bgl");
+            if (self.bg_layouts[group] == .invalid) {
+                const bgl_blob: []u8 = try gpu.encodeBindGroupLayoutEntries(self.gpa, bgl_entries.items);
+                defer self.gpa.free(bgl_blob);
+                self.bg_layouts[group] = wgpu.createBindGroupLayout(self.f.device, bgl_blob, "resources_bgl");
+            }
 
             const bg_blob: []u8 = try gpu.encodeBindGroupEntries(self.gpa, bg_entries.items);
             defer self.gpa.free(bg_blob);
+            const replaced: wgpu.BindGroupHandle = self.bind_groups[group];
             self.bind_groups[group] = wgpu.createBindGroup(
                 self.f.device,
                 self.bg_layouts[group],
                 bg_blob,
                 "resources_bg",
             );
+            if (replaced != .invalid) {
+                wgpu.destroyBindGroup(replaced);
+            }
         }
 
         /// Free GPU resources Resources owns.  Bind groups + layouts
@@ -662,7 +671,10 @@ pub fn Resources(comptime SchemaT: type) type {
             {
                 return .unchanged;
             }
+            const old_tex: wgpu_texture.WgpuTexture = self.sampler_textures[idx];
             self.sampler_textures[idx] = new_tex;
+            // Without memory the old texture stays, here as in the bind group, so that another try is one.
+            errdefer self.sampler_textures[idx] = old_tex;
             try self.buildGroup(found_group.?);
             return .rebuilt_group;
         }
