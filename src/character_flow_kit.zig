@@ -107,10 +107,12 @@ const zn = @import("zn");
 const kit_mlp = @import("kit_mlp.zig");
 const compute_host = @import("compute_host.zig");
 const character_flow = @import("character_flow.zig");
+const motion_code = @import("motion_code.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const Random = std.Random;
+const MotionCode = motion_code.MotionCode;
 const sort = sortSlice;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
@@ -3635,14 +3637,34 @@ pub fn KinematicFlow(comptime M: type) type {
 /// chunk as it is (`ChunkAutoencoder`, `ChunkCodeFlow`).
 pub const FlowSpace = enum { frame_latent, chunk_code };
 
-/// A NUMBER OF A CODE THAT IS THE LENGTH OF OTHERS, as the kernels read it (`zn_mlp.code_sizes`): of the `count`
-/// numbers from `first`, all together, times `weight`. The two counts are exact integers.
-pub const CodeSize = extern struct {
+/// A CODE WRITTEN BY HAND (`motion_code.MotionCode`), as the kit is told of it: how many cosines its numbers are sums
+/// with, and how many of its last numbers are the lengths of others.
+pub const CodeByHand = struct { cosines: u32, sizes: u32 };
+
+/// ONE OF ITS NUMBERS THAT IS A SUM, as the kernels read it (`zn_mlp.code_cosines`): over a chunk, one of a frame's
+/// normalised numbers, `column` - or, where `changes` is 1 and not 0, how much it changed since the frame before -
+/// times the cosine `cosine`, all of it times `factor`, and `bias` more. The first three are exact integers.
+const CodeRow = extern struct {
+    column: f32,
+    cosine: f32,
+    changes: f32,
+    factor: f32,
+    bias: f32,
+
+    fn floatsOf(rows: []const CodeRow) []const f32 {
+        const floats: [*]const f32 = @ptrCast(rows.ptr);
+        return floats[0 .. rows.len * (@sizeOf(CodeRow) / @sizeOf(f32))];
+    }
+};
+
+/// AND ONE THAT IS THE LENGTH OF OTHERS, as the kernels read it (`zn_mlp.code_sizes`): of the `count` numbers from
+/// `first`, all together, times `weight`. The two counts are exact integers.
+const CodeSize = extern struct {
     first: f32,
     count: f32,
     weight: f32,
 
-    pub fn floatsOf(sizes: []const CodeSize) []const f32 {
+    fn floatsOf(sizes: []const CodeSize) []const f32 {
         const floats: [*]const f32 = @ptrCast(sizes.ptr);
         return floats[0 .. sizes.len * (@sizeOf(CodeSize) / @sizeOf(f32))];
     }
@@ -3668,9 +3690,9 @@ pub const CodeSize = extern struct {
 /// a code of 256) is the same split, its networks transformers and its code a variational one; here the history is
 /// one frame, the pose vector holding its velocities already.
 ///
-/// A CODE WRITTEN BY HAND (`motion_code.MotionCode`) is no network's: no hidden layer, the encoder and the decoder one
-/// plain layer each, whose weights are given (`uploadWeights`) and never trained. The last `sizes` numbers of such a
-/// code are the lengths of others (`CodeSize`, `uploadSizes`), which no layer can write.
+/// A CODE WRITTEN BY HAND, `by_hand`, is no network's: its numbers are sums and lengths that two kernels take of a
+/// window (`CodeRow`, `CodeSize`), and one plain layer whose weights are given reads it back (`uploadByHand`). Nothing
+/// of it is trained, and the layers' counts and widths are not looked at.
 pub const ChunkCodeSettings = struct {
     code_width: u32 = 128,
     chunk_frames: u32 = 8,
@@ -3684,11 +3706,18 @@ pub const ChunkCodeSettings = struct {
     frame_change_weight: f32 = 15,
     code_weight: f32 = 0.01,
     seed: u32 = 2,
-    sizes: u32 = 0,
+    by_hand: ?CodeByHand = null,
 
-    /// Whether the code is written by hand: nothing of it is learned.
-    pub fn isWritten(settings: ChunkCodeSettings) bool {
-        return settings.hidden_layers == 0;
+    /// These settings for a code written by hand: its frames, its width, and what it is made of.
+    pub fn ofCode(settings: ChunkCodeSettings, code: MotionCode) ChunkCodeSettings {
+        var of_code: ChunkCodeSettings = settings;
+        of_code.chunk_frames = @intCast(code.chunk_frames);
+        of_code.code_width = @intCast(code.width());
+        of_code.by_hand = .{
+            .cosines = @intCast(code.cosines.values.len / code.chunk_frames),
+            .sizes = @intCast(code.sizes.len),
+        };
+        return of_code;
     }
 
     /// The learning rate at update `update` (from 1): linear to zero over `training_steps` (`linearRate`).
@@ -3760,7 +3789,10 @@ pub fn ChunkAutoencoder(comptime M: type) type {
         code_offsets_at: u32,
         normalising_scales_at: u32,
         normalising_offsets_at: u32,
-        /// In acts: what each of the code's sizes is the length of (`CodeSize`, `uploadSizes`).
+        /// In acts, of a code written by hand (`uploadByHand`): what its numbers are sums of (`CodeRow`), the cosines
+        /// they are taken with, [cosine][frame], and what its sizes are the lengths of (`CodeSize`).
+        code_rows_at: u32,
+        cosines_at: u32,
         sizes_at: u32,
         /// In dacts: the gradient at the decoder's outputs; each (window, number)'s share of the loss, the chunk's
         /// numbers then the code's - what the log's loss is summed from; the gradient at the encoder's outputs.
@@ -3804,14 +3836,15 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             pose_width: u32,
             settings: ChunkCodeSettings,
         ) !Self {
-            const has_its_sizes: bool = settings.sizes == 0 or
-                (settings.isWritten() and settings.sizes < settings.code_width);
-            const shape_is_valid: bool = settings.chunk_frames >= 1 and settings.code_width >= 1 and
-                settings.hidden_width >= 1 and settings.batch_windows >= 1 and has_its_sizes;
+            const by_hand: CodeByHand = settings.by_hand orelse .{ .cosines = 0, .sizes = 0 };
+            const is_by_hand: bool = settings.by_hand != null;
+            const has_its_layers: bool = settings.hidden_layers >= 1 and settings.hidden_width >= 1;
+            const shape_is_valid: bool = settings.chunk_frames >= 1 and settings.code_width > by_hand.sizes and
+                settings.batch_windows >= 1 and (is_by_hand or has_its_layers);
             assertf(shape_is_valid, @src(), "a chunk of {d}, a code of {d} and {d}, {d} layers of {d}, {d} windows", .{
                 settings.chunk_frames,
                 settings.code_width,
-                settings.sizes,
+                by_hand.sizes,
                 settings.hidden_layers,
                 settings.hidden_width,
                 settings.batch_windows,
@@ -3820,9 +3853,12 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             const window_width: u32 = settings.windowWidth(pose_width);
             const chunk_width: u32 = settings.chunkWidth(pose_width);
             const decoder_input_width: u32 = settings.decoderInputWidth(pose_width);
-            const hidden_widths: []u32 = try arena.alloc(u32, settings.hidden_layers);
+            const hidden_widths: []u32 = try arena.alloc(u32, if (is_by_hand) 0 else settings.hidden_layers);
             @memset(hidden_widths, settings.hidden_width);
-            const encoder: Network = try .initDense(arena, layout, window_width, hidden_widths, code_width, .elu);
+            // A code written by hand has no encoder. What stands for it never runs: its outputs are the codes' room.
+            const encoder_input_width: u32 = if (is_by_hand) 1 else window_width;
+            const encoder: Network =
+                try .initDense(arena, layout, encoder_input_width, hidden_widths, code_width, .elu);
             const decoder: Network =
                 try .initDense(arena, layout, decoder_input_width, hidden_widths, chunk_width, .elu);
             const params_start: u32 = encoder.paramsStart();
@@ -3845,7 +3881,10 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             const code_offsets_at: u32 = layout.reserveActs(code_width);
             const normalising_scales_at: u32 = layout.reserveActs(code_width);
             const normalising_offsets_at: u32 = layout.reserveActs(code_width);
-            const sizes_at: u32 = layout.reserveActs(settings.sizes * (@sizeOf(CodeSize) / @sizeOf(f32)));
+            const sum_count: u32 = if (is_by_hand) code_width - by_hand.sizes else 0;
+            const code_rows_at: u32 = layout.reserveActs(sum_count * (@sizeOf(CodeRow) / @sizeOf(f32)));
+            const cosines_at: u32 = layout.reserveActs(by_hand.cosines * settings.chunk_frames);
+            const sizes_at: u32 = layout.reserveActs(by_hand.sizes * (@sizeOf(CodeSize) / @sizeOf(f32)));
             const reconstruction_gradient_at: u32 = layout.reserveDacts(rows * chunk_width);
             const terms_at: u32 = layout.reserveDacts(rows * (chunk_width + code_width));
             const code_gradient_at: u32 = layout.reserveDacts(rows * code_width);
@@ -3876,6 +3915,8 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 .code_offsets_at = code_offsets_at,
                 .normalising_scales_at = normalising_scales_at,
                 .normalising_offsets_at = normalising_offsets_at,
+                .code_rows_at = code_rows_at,
+                .cosines_at = cosines_at,
                 .sizes_at = sizes_at,
                 .reconstruction_gradient_at = reconstruction_gradient_at,
                 .terms_at = terms_at,
@@ -4032,7 +4073,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             batch_windows: []const TimescaledWindow,
         ) void {
             const settings: ChunkCodeSettings = autoencoder.settings;
-            assertf(!settings.isWritten(), @src(), "a code written by hand is never trained", .{});
+            assertf(settings.by_hand == null, @src(), "a code written by hand is never trained", .{});
             const rows: u32 = settings.batch_windows;
             assertf(batch_windows.len == rows, @src(), "{d} windows for a batch of {d}", .{ batch_windows.len, rows });
             pipe.uploadAt(.acts, autoencoder.windows_at, TimescaledWindow.floatsOf(batch_windows));
@@ -4165,34 +4206,96 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             pipe.uploadAt(.params, autoencoder.encoder.paramsStart(), weights);
         }
 
-        /// What each of the last numbers of a code written by hand is the length of (`ChunkCodeSettings.sizes`).
-        pub fn uploadSizes(autoencoder: Self, pipe: *Pipe, sizes: []const CodeSize) void {
-            const count: u32 = autoencoder.settings.sizes;
-            assertf(sizes.len == count, @src(), "{d} sizes for a code of {d}", .{ sizes.len, count });
+        /// A CODE WRITTEN BY HAND PUT ON THE DEVICE (`ChunkCodeSettings.ofCode`), for frames normalised by
+        /// `statistics`: what its numbers are sums of and the cosines they are taken with, what its sizes are the
+        /// lengths of, and the one layer that reads it back (`MotionCode.writeDecoder`).
+        pub fn uploadByHand(
+            autoencoder: Self,
+            gpa: Allocator,
+            pipe: *Pipe,
+            code: MotionCode,
+            statistics: character_flow.PoseStatistics,
+        ) !void {
+            const settings: ChunkCodeSettings = autoencoder.settings;
+            const is_its_own: bool = std.meta.eql(settings, settings.ofCode(code)) and
+                statistics.layout.width() == autoencoder.pose_width;
+            assertf(is_its_own, @src(), "a code of {d} numbers and {d} frames, room for one of {d} and {d}", .{
+                code.width(),
+                code.chunk_frames,
+                settings.code_width,
+                settings.chunk_frames,
+            });
+            const rows: []CodeRow = try gpa.alloc(CodeRow, code.rows.len);
+            defer gpa.free(rows);
+            for (rows, code.rows) |*row, of_code| {
+                const sum: MotionCode.Sum = code.sumOf(statistics, of_code);
+                row.* = .{
+                    .column = _f32(of_code.column),
+                    .cosine = _f32(of_code.cosine),
+                    .changes = if (of_code.reading == .change) 1 else 0,
+                    .factor = sum.factor,
+                    .bias = sum.bias,
+                };
+            }
+            const sizes: []CodeSize = try gpa.alloc(CodeSize, code.sizes.len);
+            defer gpa.free(sizes);
+            for (sizes, code.sizes) |*size, of_code| {
+                size.* = .{
+                    .first = _f32(of_code.first),
+                    .count = _f32(of_code.count),
+                    .weight = motion_code.size_weight,
+                };
+            }
+            const chunk_width: usize = settings.chunkWidth(autoencoder.pose_width);
+            const weight_count: usize = settings.decoderInputWidth(autoencoder.pose_width) * chunk_width;
+            const decoder: []f32 = try gpa.alloc(f32, weight_count + chunk_width);
+            defer gpa.free(decoder);
+            code.writeDecoder(statistics, decoder[0..weight_count], decoder[weight_count..]);
+            pipe.uploadAt(.acts, autoencoder.code_rows_at, CodeRow.floatsOf(rows));
+            pipe.uploadAt(.acts, autoencoder.cosines_at, code.cosines.values);
             pipe.uploadAt(.acts, autoencoder.sizes_at, CodeSize.floatsOf(sizes));
+            pipe.uploadAt(.params, autoencoder.decoder.paramsStart(), decoder);
         }
 
-        /// THE CODES OF `row_count` WINDOWS, their rows at acts `window_rows_at`, recorded onto `pipe`: the encoder's
-        /// outputs (`encoder_pass`), and in a code written by hand its sizes after them (`zn_mlp.code_sizes`).
+        /// THE CODES OF `row_count` WINDOWS, their rows at acts `window_rows_at`, recorded onto `pipe`, where the
+        /// encoder's pass leaves its outputs: that pass, or of a code written by hand its sums and then its sizes.
         fn recordEncoded(
             autoencoder: Self,
             pipe: *Pipe,
             row_count: u32,
             window_rows_at: u32,
         ) void {
-            autoencoder.encoder_pass.forwardRows(pipe, row_count, window_rows_at, 0);
-            const size_count: u32 = autoencoder.settings.sizes;
-            if (size_count == 0) {
+            const settings: ChunkCodeSettings = autoencoder.settings;
+            const by_hand: CodeByHand = settings.by_hand orelse {
+                autoencoder.encoder_pass.forwardRows(pipe, row_count, window_rows_at, 0);
+                return;
+            };
+            const codes_at: u32 = autoencoder.encoder_pass.outputsOffset();
+            const sum_count: u32 = settings.code_width - by_hand.sizes;
+            pipe.params = .{
+                .rows = row_count,
+                .in_dim = autoencoder.pose_width,
+                .out_dim = settings.code_width,
+                .count = sum_count,
+                .stride = settings.windowWidth(autoencoder.pose_width),
+                .flow_chunk_frames = settings.chunk_frames,
+                .x_off = window_rows_at,
+                .t_off = autoencoder.code_rows_at,
+                .u_off = autoencoder.cosines_at,
+                .y_off = codes_at,
+            };
+            pipe.run("code_cosines", row_count * sum_count);
+            if (by_hand.sizes == 0) {
                 return;
             }
             pipe.params = .{
                 .rows = row_count,
-                .in_dim = autoencoder.settings.code_width,
-                .count = size_count,
-                .x_off = autoencoder.encoder_pass.outputsOffset(),
+                .in_dim = settings.code_width,
+                .count = by_hand.sizes,
+                .x_off = codes_at,
                 .t_off = autoencoder.sizes_at,
             };
-            pipe.run("code_sizes", row_count * size_count);
+            pipe.run("code_sizes", row_count * by_hand.sizes);
         }
 
         /// WINDOWS AT THE DATA's SPEED ENCODED, for the codes' statistics (`LatentStatistics.ofLatents`): a window

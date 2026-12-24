@@ -659,8 +659,8 @@ where the point is, the pose he is in and the nine numbers of <a href="#stick">Â
 
 <details class="src-fold" data-src="src/robot_imaginer.zig" data-in="pub const Imaginer = struct {" data-decl="    pub fn drawChunks("><summary><code>Imaginer.drawChunks</code></summary><pre><code class="zig">/// A CHUNK FOR EACH OF MANY ROWS: `starts` the frames they go on from, `goals` what is asked of them, `noise` what
 /// each is drawn from, [row][number]. From its noise, spread as the codes are, a code is carried to where codes lie
-/// by the flow's velocities, in `euler_steps` steps of time; decoded, it is what changes from the start to each of
-/// the chunk's frames (`ChunkCodeFlow.sampleChunkHost`). The played frames, [row][frame][number], in `room`.
+/// by the flow's velocities (`look`), in steps of time as the settings say; decoded, it is the chunk's frames
+/// (`ChunkCodeFlow.sampleChunkHost`). The played ones, [row][frame][number], in `room`.
 pub fn drawChunks(
     imaginer: *const Imaginer,
     room: *Room,
@@ -678,7 +678,6 @@ pub fn drawChunks(
     assertf(fits, @src(), "{d} rows in a room for {d}", .{ row_count, room.most_rows });
     // A row of the flow's: the code on its way, the frame, what is asked, the time.
     const input_width: usize = imaginer.flow.shape.input_width;
-    const time_at: usize = input_width - 1;
     for (0..row_count) |row| {
         const input: []f32 = room.inputs[row * input_width ..][0..input_width];
         @memcpy(input[code_width..][0..pose_width], starts[row * pose_width ..][0..pose_width]);
@@ -688,27 +687,22 @@ pub fn drawChunks(
     for (points, noise, 0..) |*point, unit, place| {
         point.* = codes.spreads[place % code_width] * unit;
     }
-    const steps: usize = imaginer.settings.euler_steps;
+    const velocities: []const f32 = room.velocities[0..points.len];
+    const in_pairs: bool = imaginer.settings.looks_in_pairs;
+    const steps: usize = if (in_pairs) imaginer.settings.euler_steps / 2 else imaginer.settings.euler_steps;
     const step_share: f32 = 1 / _f32(steps);
     for (0..steps) |step| {
         const time: f32 = _f32(step) * step_share;
-        // Halfway between noise and code a point is smaller than at either end: read as large at every time.
-        const path_scale: f32 = 1 / @sqrt(time * time + (1 - time) * (1 - time));
-        for (0..row_count) |row| {
-            const input: []f32 = room.inputs[row * input_width ..][0..input_width];
-            input[time_at] = time;
-            for (input[0..code_width], points[row * code_width ..][0..code_width]) |*read, point| {
-                read.* = path_scale * point;
+        imaginer.look(room, row_count, goals, points, time);
+        if (in_pairs) {
+            const halfway: []f32 = room.halfway[0..points.len];
+            for (halfway, points, velocities) |*there, point, velocity| {
+                there.* = point + 0.5 * step_share * velocity;
             }
+            imaginer.look(room, row_count, goals, halfway, time + 0.5 * step_share);
         }
-        const velocities: []f32 = room.velocities[0..points.len];
-        imaginer.flow.forward(row_count, room.inputs, room.flow, velocities);
-        const counts_once: bool = imaginer.settings.goal_guidance == 1;
-        if (!counts_once) {
-            imaginer.countGoals(room, row_count, goals);
-        }
-        for (points, velocities, 0..) |*point, velocity, place| {
-            point.* += step_share * codes.spreads[place % code_width] * velocity;
+        for (points, velocities) |*point, velocity| {
+            point.* += step_share * velocity;
         }
     }
     for (points, 0..) |*point, place| {
@@ -1974,7 +1968,8 @@ made from the source by <code>zig build doc-folds</code>.</p>
 <tr><td><code>FileBlock</code></td><td>NUMBERS OF A FILE (<code>kit_mlp.NetworkFile</code>), and the counts they are laid out for.</td></tr>
 <tr><td><code>Answers</code></td><td>WHAT MOTION MATCHING DID FROM THE BODIES A TRAINING LEFT, kept for an imaginer to learn (<code>Table</code>).</td></tr>
 <tr><td><code>Table</code></td><td>THE TRACKS AS THE FLOW LEARNS FROM THEM: every frame as its pose vector, normalised, and beside it its goal - what was asked as it was made, seen from the frame before (<code>writeGoal</code>), which is where the flow stands when it draws it.</td></tr>
-<tr><td><code>Kept</code></td><td>WHAT AN IMAGINER IS: its two networks' weights, and the numbers its frames and its codes are normalised by.</td></tr>
+<tr><td><code>WrittenCode</code></td><td>A CODE WRITTEN BY HAND AS A FILE HOLDS IT: what each of its numbers is (<code>motion_code.MotionCode</code>), and the body it is played on - a prepared take's skeleton, by each bone's parent, and its legs and arms.</td></tr>
+<tr><td><code>Kept</code></td><td>WHAT AN IMAGINER IS: its networks' weights, and the numbers its frames and its codes are normalised by.</td></tr>
 <tr><td><code>Crowd</code></td><td>CHARACTERS IMAGINED SIDE BY SIDE, each asked something of his own.</td></tr>
 <tr><td><code>Imaginer</code></td><td>AN IMAGINER ON THE PROCESSOR, read from its file: its flow and its decoder laid out for many rows together (<code>kit_host</code>).</td></tr>
 <tr><td><code>Encoder</code></td><td>AN IMAGINER's ENCODER ON THE PROCESSOR: a chunk of frames as its code.</td></tr>

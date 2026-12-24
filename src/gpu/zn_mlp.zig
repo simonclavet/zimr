@@ -8554,11 +8554,41 @@ inline fn goalGainColumn(row: u32) f32 {
     return 1.0 - 1.0 / gain;
 }
 
-/// THE SIZES OF CODES WRITTEN BY HAND, ONE THREAD PER (code, size) (`motion_code.MotionCode`): of each of `rows`
-/// codes, `in_dim` numbers packed at acts `x_off`, the last `count` are each the length of some of the others - of the
-/// so many numbers from a first one on, all together, times a weight, the three of them a row at acts `t_off`
-/// (`character_flow_kit.CodeSize`). A length is no sum of what a layer reads, so the layer that writes the other
-/// numbers leaves these to this kernel.
+/// CODES WRITTEN BY HAND, ONE THREAD PER (window, number that is a sum) (`motion_code.MotionCode.write`): of each of
+/// `rows` windows at acts `x_off` - `stride` apart, the frame before a chunk and the chunk's `flow_chunk_frames`,
+/// `in_dim` numbers each - the first `count` numbers of its code, `out_dim` wide, packed at acts `y_off`. What each is
+/// lies at acts `t_off`, five numbers a row (`character_flow_kit.CodeRow`): one of a frame's numbers, times one cosine
+/// (acts `u_off`, [cosine][frame]) and summed over the chunk - the number itself, or how much it changed since the
+/// frame before - then times a factor, and a bias more.
+///
+/// Summed as it is said and not by a network's layer: on tensor cores a layer's numbers are rounded to eight bits, and
+/// of what changes from frame to frame that leaves little (Dec 24: 7 mm off, where half of the numbers vary by 9).
+pub fn code_cosines(id: u32) void {
+    if (id >= params.rows * params.count) {
+        return;
+    }
+    const number: u32 = id % params.count;
+    const window: u32 = id / params.count;
+    const row_at: u32 = params.t_off + 5 * number;
+    const column: u32 = @trunc(b_acts[row_at]);
+    const cosine: u32 = @trunc(b_acts[row_at + 1]);
+    const changes: f32 = b_acts[row_at + 2];
+    const frames: u32 = flowChunkFrames();
+    const column_at: u32 = params.x_off + window * params.stride + column;
+    var before: f32 = b_acts[column_at];
+    var sum: f32 = 0.0;
+    var frame: u32 = 0;
+    while (frame < frames) : (frame += 1) {
+        const now: f32 = b_acts[column_at + (frame + 1) * params.in_dim];
+        sum += b_acts[params.u_off + cosine * frames + frame] * (now - changes * before);
+        before = now;
+    }
+    b_acts[params.y_off + window * params.out_dim + number] = b_acts[row_at + 3] * sum + b_acts[row_at + 4];
+}
+
+/// AND THEIR SIZES, ONE THREAD PER (code, size): of each of `rows` codes, `in_dim` numbers packed at acts `x_off`, the
+/// last `count` are each the length of some of the others - of the so many numbers from a first one on, all together,
+/// times a weight, the three of them a row at acts `t_off` (`character_flow_kit.CodeSize`).
 pub fn code_sizes(id: u32) void {
     if (id >= params.rows * params.count) {
         return;

@@ -470,6 +470,21 @@ pub const MotionCode = struct {
         return size_weight * @sqrt(squares);
     }
 
+    /// A NUMBER AS A SUM OVER THE CHUNK, as a device takes it too (`zn_mlp.code_cosines`): `factor` times the sum of
+    /// its cosine times what is read of the normalised frames, and `bias` more.
+    pub const Sum = struct { factor: f32, bias: f32 };
+
+    /// What a frame's numbers were normalised by comes in here: the scale of each, and where a number itself is read
+    /// its offset.
+    pub fn sumOf(code: MotionCode, statistics: PoseStatistics, row: Row) Sum {
+        const factor: f32 = row.metres * statistics.scales[row.column];
+        const over_the_chunk: f32 = switch (row.reading) {
+            .change => 0,
+            .value => code.cosines.sumsOf(row.cosine)[code.chunk_frames - 1],
+        };
+        return .{ .factor = factor, .bias = row.metres * statistics.offsets[row.column] * over_the_chunk };
+    }
+
     /// A CHUNK WRITTEN: `window` [frame][number], normalised, the frame he is at and the chunk's frames after it.
     pub fn write(
         code: MotionCode,
@@ -487,62 +502,27 @@ pub const MotionCode = struct {
             code.width(),
         });
         for (out_numbers[0..code.rows.len], code.rows) |*number, row| {
-            const scale: f32 = statistics.scales[row.column];
-            const offset: f32 = statistics.offsets[row.column];
+            const whole: Sum = code.sumOf(statistics, row);
             var sum: f32 = 0;
             for (code.cosines.valuesOf(row.cosine), 1..) |cosine, frame| {
                 const now: f32 = window[frame * pose_width + row.column];
-                const read: f32 = switch (row.reading) {
-                    .change => scale * (now - window[(frame - 1) * pose_width + row.column]),
-                    .value => scale * now + offset,
+                const before: f32 = window[(frame - 1) * pose_width + row.column];
+                sum += cosine * switch (row.reading) {
+                    .change => now - before,
+                    .value => now,
                 };
-                sum += cosine * read;
             }
-            number.* = row.metres * sum;
+            number.* = whole.factor * sum + whole.bias;
         }
         for (out_numbers[code.rows.len..], code.sizes) |*number, size| {
             number.* = sizeOf(out_numbers, size);
         }
     }
 
-    /// THE SAME AS A NETWORK's ONE PLAIN LAYER, its weights input-major then its biases (`kit_mlp.KitLayer`): from a
-    /// window's row to the code, but for the sizes, which are no sum of anything: their weights are 0.
-    pub fn writeEncoder(
-        code: MotionCode,
-        statistics: PoseStatistics,
-        out_weights: []f32,
-        out_biases: []f32,
-    ) void {
-        const pose_width: usize = statistics.layout.width();
-        const code_width: usize = code.width();
-        const input_width: usize = (code.chunk_frames + 1) * pose_width;
-        const fits: bool = out_weights.len == input_width * code_width and out_biases.len == code_width;
-        assertf(fits, @src(), "{d} weights and {d} biases", .{ out_weights.len, out_biases.len });
-        @memset(out_weights, 0);
-        @memset(out_biases, 0);
-        for (code.rows, 0..) |row, number| {
-            const scale: f32 = row.metres * statistics.scales[row.column];
-            const offset: f32 = row.metres * statistics.offsets[row.column];
-            for (code.cosines.valuesOf(row.cosine), 1..) |cosine, frame| {
-                const now_at: usize = (frame * pose_width + row.column) * code_width + number;
-                out_weights[now_at] += scale * cosine;
-                switch (row.reading) {
-                    .change => {
-                        const before_at: usize = ((frame - 1) * pose_width + row.column) * code_width + number;
-                        out_weights[before_at] -= scale * cosine;
-                    },
-                    .value => {
-                        out_biases[number] += offset * cosine;
-                    },
-                }
-            }
-        }
-    }
-
-    /// AND READ BACK BY ONE (`character_flow_kit.ChunkAutoencoder`'s decoder): from the frame he is at and a code to
-    /// how far each of the chunk's frames is from that frame, in the spreads' units. The chunk as its cosines say it,
-    /// and nothing more: no size is looked at and nothing is reached for, and a number that the code has not stays as
-    /// it was.
+    /// A CODE READ BACK BY A NETWORK's ONE PLAIN LAYER (`character_flow_kit.ChunkAutoencoder`'s decoder), its weights
+    /// input-major then its biases (`kit_mlp.KitLayer`): from the frame he is at and a code to how far each of the
+    /// chunk's frames is from that frame, in the spreads' units. The chunk as its cosines say it, and nothing more: no
+    /// size is looked at and nothing is reached for, and a number that the code has not stays as it was.
     pub fn writeDecoder(
         code: MotionCode,
         statistics: PoseStatistics,
@@ -1240,7 +1220,7 @@ test "motion_code: a motion written in the code and read back is the motion" {
     try checks.finish();
 }
 
-test "motion_code: a network's plain layers with its weights write and read a code as it does itself" {
+test "motion_code: a network's plain layer with its weights reads a code as it is played" {
     const gpa: Allocator = testing_allocator;
     var motion: TestMotion = try .init(gpa, assets.dance1);
     defer motion.deinit(gpa);
@@ -1250,24 +1230,10 @@ test "motion_code: a network's plain layers with its weights write and read a co
     const code: MotionCode = try .init(arena, motion.statistics, motion.prepared.skeleton, motion.limbs, .{});
     const pose_width: usize = motion.statistics.layout.width();
     const code_width: usize = code.width();
-    const input_width: usize = (code.chunk_frames + 1) * pose_width;
     const output_width: usize = code.chunk_frames * pose_width;
     const window: []const f32 = motion.window(200, code.chunk_frames + 1);
-
-    const encoder_weights: []f32 = try arena.alloc(f32, input_width * code_width);
-    const encoder_biases: []f32 = try arena.alloc(f32, code_width);
-    code.writeEncoder(motion.statistics, encoder_weights, encoder_biases);
     const numbers: []f32 = try arena.alloc(f32, code_width);
     code.write(motion.statistics, window, numbers);
-    var numbers_off: f32 = 0;
-    for (numbers[0..code.rows.len], 0..) |number, output| {
-        var sum: f32 = encoder_biases[output];
-        for (window, 0..) |input, at| {
-            sum += input * encoder_weights[at * code_width + output];
-        }
-        numbers_off = @max(numbers_off, @abs(sum - number));
-    }
-
     const decoder_weights: []f32 = try arena.alloc(f32, (pose_width + code_width) * output_width);
     const decoder_biases: []f32 = try arena.alloc(f32, output_width);
     code.writeDecoder(motion.statistics, decoder_weights, decoder_biases);
@@ -1290,8 +1256,7 @@ test "motion_code: a network's plain layers with its weights write and read a co
         const held: f32 = clamp(by_the_layer, motion.statistics.lowest[column], motion.statistics.highest[column]);
         frames_off = @max(frames_off, @abs(held - number));
     }
-    report.print("\n  a code's numbers {e:.1} m apart, the frames' {e:.1} of a scale\n", .{ numbers_off, frames_off });
-    try expect(numbers_off < 1.0e-5);
+    report.print("\n  the frames' numbers {e:.1} of a scale apart\n", .{frames_off});
     try expect(frames_off < 1.0e-4);
 }
 
