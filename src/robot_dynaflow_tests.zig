@@ -4287,6 +4287,10 @@ test "robot_dynaflow_trainer: a run carried on from its file - its rounds, its p
     // bit - the draws' counter was carried - and the times are not the first window's. Before it, a file WITHOUT
     // progress - the policy's own two blocks, what another run's start file is - gives null and leaves the run as it
     // was.
+    //
+    // THE PUSHES (`KeptPushes`): two fifths open, begun a quarter of an hour in, as the first run's file says - and
+    // still waiting for their take-off, where it says so. A file with progress and no word of them, as they were
+    // written to Dec 24, leaves them as the fleet has them.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -4338,8 +4342,14 @@ test "robot_dynaflow_trainer: a run carried on from its file - its rounds, its p
     const first_window_times: []f32 = try arena.dupe(f32, first.chunk_learner.flow_times);
     try expect(first_window_times.len == characters);
     _ = try first.learnRound();
+    const started_top: rbt.PushTop = learning.fleet.push_top;
+    learning.fleet.push_top = .startingWith(4, 20);
+    const waiting_bytes: []u8 = try first.encodePolicy(testing_allocator, 1.5);
+    defer testing_allocator.free(waiting_bytes);
+    learning.fleet.push_top = .resumedAt(0.4, 0.25);
     const file_bytes: []u8 = try first.encodePolicy(testing_allocator, 1.5);
     defer testing_allocator.free(file_bytes);
+    learning.fleet.push_top = started_top;
     var second: Run = (try Run.init(
         testing_allocator,
         &second_pipe,
@@ -4359,8 +4369,28 @@ test "robot_dynaflow_trainer: a run carried on from its file - its rounds, its p
     try expect(without_progress == null);
     try expect(second.rounds == 0 and second.decisions == 0 and second.chunk_learner.window_number == 0);
     try expectEqualSlices(f32, fresh_weights, second.chunk_learner.policy.mirror);
+    // A FILE OF BEFORE THE PUSHES WERE KEPT, and one of a run whose pushes wait.
+    const file_shape: [8]u32 = first.chunk_learner.policy.fileShape(.tracker);
+    const policy_blocks: [2]kit_mlp.NetworkFile.Block = first.chunk_learner.policy.fileBlocks(&file_shape);
+    const older_progress = [4]f32{ 2, 1.5, 16, 0 };
+    const older_bytes: []u8 = try kit_mlp.NetworkFile.encode(testing_allocator, &.{
+        policy_blocks[0],
+        policy_blocks[1],
+        .{
+            .name = dynaflow_trainer.Progress.block_name,
+            .shape = &dynaflow_trainer.Progress.shape,
+            .numbers = &older_progress,
+        },
+    });
+    defer testing_allocator.free(older_bytes);
+    const older: ?dynaflow_trainer.Progress = try second.carryOn(testing_allocator, older_bytes);
+    try expect(older != null and std.meta.eql(started_top, learning.fleet.push_top));
+    _ = try second.carryOn(testing_allocator, waiting_bytes);
+    try expect(!learning.fleet.pushesHaveBegun() and learning.fleet.pushTopShare() == 0);
     // THE RUN's OWN FILE: carried on.
     const carried: ?dynaflow_trainer.Progress = try second.carryOn(testing_allocator, file_bytes);
+    try expectEqual(rbt.PushTop.resumedAt(0.4, 0.25), learning.fleet.push_top);
+    learning.fleet.push_top = started_top;
     const progress: dynaflow_trainer.Progress = carried orelse return error.TestUnexpectedResult;
     try expect(progress.rounds == 2 and progress.training_minutes == 1.5);
     try expect(second.rounds == first.rounds and second.decisions == first.decisions and first.rounds == 2);

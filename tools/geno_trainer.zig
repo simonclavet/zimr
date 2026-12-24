@@ -16740,11 +16740,13 @@ fn carryDynaFlowOn(
     else
         "";
     say(io, "geno_trainer: carried on from round {d}, {d:.1} minutes trained - the chunk policy and its slow " ++
-        "average the folder's{s}, the next window's draws an uninterrupted run's. NOT carried: the optimisers' " ++
-        "moments; the fleet's episodes - every character starts on its reference", .{
+        "average the folder's{s}, the pushes up to {d:.1} m/s, the next window's draws an uninterrupted run's. NOT " ++
+        "carried: the optimisers' moments; the fleet's episodes - every character starts on its reference; what a " ++
+        "stream has counted as fallen in", .{
         progress.rounds,
         progress.training_minutes,
         critic_said,
+        dynaflow_run.chunk_learner.fleet.pushTopSpeed(),
     });
     return progress;
 }

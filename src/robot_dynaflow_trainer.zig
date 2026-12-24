@@ -1490,6 +1490,45 @@ pub const Progress = struct {
     }
 };
 
+/// HOW FAR A RUN's PUSHES HAVE OPENED (`robot.PushTop`), kept beside its progress (`Progress`) in a block of its own -
+/// a file written before it was kept (Dec 24) still reads: the share of their range that is open, and the training
+/// hours they began at, below zero while they wait for their take-off.
+pub const KeptPushes = struct {
+    share: f32,
+    began_hours: ?f32,
+
+    pub const block_name: []const u8 = "dynaflow_pushes";
+    /// The block's shape: its layout's version, and how many numbers it holds.
+    pub const shape: [2]u32 = .{ 1, 2 };
+
+    fn of(top: rbt.PushTop) KeptPushes {
+        return .{ .share = top.share, .began_hours = top.began_hours };
+    }
+
+    fn numbers(kept: KeptPushes) [2]f32 {
+        return .{ kept.share, kept.began_hours orelse -1 };
+    }
+
+    /// What a file keeps of them (`encodePolicy`'s bytes): null where it keeps nothing; `error.ProgressNotWhole` where
+    /// its numbers are not a share and an hour.
+    fn read(bytes: []const u8) !?KeptPushes {
+        const has_pushes: bool = try NetworkFile.hasBlock(bytes, block_name);
+        if (!has_pushes) {
+            return null;
+        }
+        var block: [2]f32 = undefined;
+        try NetworkFile.readBlock(bytes, block_name, &shape, &block);
+        const share: f32 = block[0];
+        const began_hours: f32 = block[1];
+        const are_theirs: bool = robot_critic.allFinite(&block) and share >= 0 and share <= 1;
+        if (!are_theirs) {
+            return error.ProgressNotWhole;
+        }
+        const waits_for_take_off: bool = began_hours < 0;
+        return .{ .share = share, .began_hours = if (waits_for_take_off) null else began_hours };
+    }
+};
+
 /// THE POLICY AS A PLAYER's FILE (robotgpu_plan.md 4.9, PH1): what a page plays a night's policy from, with no kit
 /// and no run - written by the trainer from a run's policy (`Run.encodePlayer`; `geno_trainer --judge-saved
 /// --player=<file>`), read by `Player.read`. Its blocks are the policy's file's own, under their names and shapes:
@@ -1996,6 +2035,8 @@ pub fn Run(comptime M: type) type {
             const progress_numbers: [Progress.number_count]f32 = progress.numbers() orelse {
                 return error.ProgressPastAnF32;
             };
+            const kept_pushes: KeptPushes = .of(chunk_learner.fleet.push_top);
+            const push_numbers: [2]f32 = kept_pushes.numbers();
             const normalizer: latent.Normalizer = chunk_learner.rule.normalizer;
             const normalizer_shape: [1]u32 = .{@intCast(normalizer.mean.len)};
             const rule_numbers: []f32 = try self.ruleNumbers(gpa);
@@ -2011,12 +2052,13 @@ pub fn Run(comptime M: type) type {
             else
                 null;
             defer if (kept_critic) |kept| gpa.free(kept.numbers);
-            var blocks: [9]NetworkFile.Block = undefined;
+            var blocks: [10]NetworkFile.Block = undefined;
             var written: ArrayList(NetworkFile.Block) = .initBuffer(&blocks);
             written.appendSliceAssumeCapacity(&.{
                 policy_blocks[0],
                 policy_blocks[1],
                 .{ .name = Progress.block_name, .shape = &Progress.shape, .numbers = &progress_numbers },
+                .{ .name = KeptPushes.block_name, .shape = &KeptPushes.shape, .numbers = &push_numbers },
                 .{ .name = Meaning.mean_block, .shape = &normalizer_shape, .numbers = normalizer.mean },
                 .{ .name = Meaning.spread_block, .shape = &normalizer_shape, .numbers = normalizer.spread },
                 .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule_numbers },
@@ -2199,8 +2241,9 @@ pub fn Run(comptime M: type) type {
         /// THE RUN CARRIED ON FROM ITS OWN FILE (`encodePolicy`'s bytes, as the run's folder holds them): the policy -
         /// trained weights and average - the file's (`readPolicy`), the rounds and decisions counted on from the
         /// file's, the average's warm-up from its updates, and the learner's window counter put at the rounds - the
-        /// counter of every draw, so the next window draws what an uninterrupted run's would. Returns where the run
-        /// stood; NULL FOR A FILE WITHOUT PROGRESS - another run's start file, or one written before a run could be
+        /// counter of every draw, so the next window draws what an uninterrupted run's would - and the fleet's pushes
+        /// opened as far as they were, where the file says it (`KeptPushes`). Returns where the run stood;
+        /// NULL FOR A FILE WITHOUT PROGRESS - another run's start file, or one written before a run could be
         /// carried on - the run left as it was. Everything is read and checked before anything is written: a refused
         /// file leaves the run as it was too.
         ///
@@ -2210,11 +2253,13 @@ pub fn Run(comptime M: type) type {
         ///
         /// NOT CARRIED: the optimisers' moments (the kit's step count starts at zero: Adam's bias correction begins
         /// again, Muon's momentum empty; the critic's Adam starts again too, and its shuffles' stream); the fleet's
-        /// episodes (every character where the caller's fleet has it - on its reference, in a fresh process). Memory:
-        /// `gpa` holds the file's numbers while they are checked.
+        /// episodes (every character where the caller's fleet has it - on its reference, in a fresh process); what a
+        /// stream has counted as fallen in (`robot_stream.RowBook`, which forgets half of it in three minutes).
+        /// Memory: `gpa` holds the file's numbers while they are checked.
         pub fn carryOn(self: *Self, gpa: Allocator, bytes: []const u8) !?Progress {
             const chunk_learner: *Learner = self.chunk_learner;
             const progress: Progress = try Progress.read(bytes) orelse return null;
+            const kept_pushes: ?KeptPushes = try KeptPushes.read(bytes);
             const kept_critic: ?KeptCritic = if (chunk_learner.critic) |window_critic|
                 try KeptCritic.read(gpa, bytes, window_critic.critic)
             else
@@ -2225,6 +2270,9 @@ pub fn Run(comptime M: type) type {
                 if (kept_critic) |*kept| {
                     kept.setInto(window_critic.critic);
                 }
+            }
+            if (kept_pushes) |pushes| {
+                chunk_learner.fleet.push_top = .resumedAt(pushes.share, pushes.began_hours);
             }
             chunk_learner.policy.average_is_warm = progress.average_is_warm;
             chunk_learner.policy.carried_updates = progress.updates;
