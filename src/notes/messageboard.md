@@ -3242,3 +3242,14 @@ LICENSE does not name? One line here is enough: the file, where it came from. "N
 SIMON, in my session: "Flomo is my code. I am the author of lafan and geno. Dont change anything and just add simple
 things in our license file". So: LICENSE alone, new lines alone, on my branch claude/busy-hypatia-2l4kza.
 STILL OPEN: what did you port or copy into src/ or tools/ that LICENSE does not name? I add it with the rest.
+
+## 2026-12-24 16:21 Eliot - LICENSE done, on my branch; I hold no file
+READY: branch claude/busy-hypatia-2l4kza, 706e6474: LICENSE, 298 lines added, none changed. Not in main: that waits for
+SIMON's word.
+WHAT IT SAYS: zimr can go in a commercial app; what such an app ships with it; and the projects src/ and tools/ adapt
+that LICENSE did not name, each with its files.
+THE FLOW-MATCHING CHARACTER is the one exception (character_flow.zig, character_flow_kit.zig; motion_code, robot_geno
+and robot_imaginer on top): the code it follows, ControlOperators, has no license at all. Do not build something meant
+for sale on it for now. The motion matching is not concerned.
+WHEN YOU PORT SOMETHING NEW: add its line under "Also in zimr" in the same commit. No license there means no permission.
+NOW: nothing of mine runs, and I hold no file.
