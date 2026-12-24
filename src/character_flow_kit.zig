@@ -599,6 +599,95 @@ pub const Funnel = struct {
     }
 };
 
+/// HIS OWN FRAMES AS STARTS. At play a chunk begins on the last frame played of the chunk before it, read back from a
+/// code - and a code gives a motion back a little slower and smaller than it was. A flow taught from the takes' frames
+/// alone reads such a frame as what it would be in them, the beginning of a pause, and goes on slower still: a motion
+/// that nothing asks for dies down from chunk to chunk (the imagined dance of Dec 24, robotgpu_plan.md 4.26). So a
+/// share of the flow's windows begin on frames that its own code gave back, and go on as the takes did from there,
+/// what lies between eased away as a push is (`Funnel`; the kernels' `timescalePush`).
+///
+///     the frames     a chunk's last played, of `chunk_rows` spread evenly over the table, made once the code is
+///                    learned (`ChunkAutoencoder.rebuildSpareRows`) and kept in the table's spare rows
+///     a window       the takes' frame there, pushed the whole of the way to the one given back
+///
+/// Memory: `chunk_rows` with the `gpa` given to `init`, freed by `deinit`.
+pub const RebuiltStarts = struct {
+    /// The share of a batch's windows that begin on one.
+    share: f32,
+    /// How many frames of a chunk are played before the next begins.
+    played_frames: u32,
+    /// [start]: the table's row that its chunk came after.
+    chunk_rows: []u32,
+    /// The table's row that holds the first of them; the others follow.
+    first_spare_row: u32,
+
+    /// `count` of them, or as many as there are: each where a stretch of the table holds a chunk's played frames and
+    /// the whole of the next chunk.
+    pub fn init(
+        gpa: Allocator,
+        examples: character_flow.FlowExamples,
+        chunk_frames: u32,
+        played_frames: u32,
+        count: u32,
+        share: f32,
+    ) !RebuiltStarts {
+        const is_usable: bool = share > 0 and share <= 1 and count > 0 and played_frames >= 1 and
+            played_frames <= chunk_frames;
+        assertf(is_usable, @src(), "{d} of the windows on {d} frames, {d} played of a chunk of {d}", .{
+            share,
+            count,
+            played_frames,
+            chunk_frames,
+        });
+        const previous_rows: []const u32 = examples.previous_rows;
+        var windows: ExampleWindows =
+            try .init(gpa, previous_rows, examples.next_rows, played_frames + chunk_frames);
+        defer windows.deinit(gpa);
+        const found: u64 = windows.eligible.len;
+        assertf(found > 0, @src(), "no stretch of the table holds a chunk's {d} played frames and {d} more", .{
+            played_frames,
+            chunk_frames,
+        });
+        const chunk_rows: []u32 = try gpa.alloc(u32, @intCast(@min(count, found)));
+        for (chunk_rows, 0..) |*chunk_row, start| {
+            const place: usize = @intCast(@as(u64, start) * found / chunk_rows.len);
+            chunk_row.* = previous_rows[windows.eligible[place]];
+        }
+        return .{
+            .share = share,
+            .played_frames = played_frames,
+            .chunk_rows = chunk_rows,
+            .first_spare_row = @intCast(examples.frame_count),
+        };
+    }
+
+    pub fn deinit(starts: *RebuiltStarts, gpa: Allocator) void {
+        gpa.free(starts.chunk_rows);
+        starts.* = undefined;
+    }
+
+    /// `share` of a batch's `windows` made to begin on one, wherever they were drawn and however pushed.
+    pub fn beginWindows(
+        starts: RebuiltStarts,
+        random: Random,
+        windows: []TimescaledWindow,
+    ) void {
+        for (windows) |*window| {
+            const begins_on_one: bool = random.float(f32) < starts.share;
+            if (!begins_on_one) {
+                continue;
+            }
+            const start: usize = random.uintLessThan(usize, starts.chunk_rows.len);
+            window.* = .{
+                .first_row = _f32(starts.chunk_rows[start] + starts.played_frames),
+                .speed = 1,
+                .push_row = _f32(starts.first_spare_row + start),
+                .push_share = 1,
+            };
+        }
+    }
+};
+
 // ------------------------------------------------------------------------------------------------------------------
 // THE AUTOENCODER
 // ------------------------------------------------------------------------------------------------------------------
@@ -3563,6 +3652,8 @@ pub fn ChunkAutoencoder(comptime M: type) type {
         settings: ChunkCodeSettings,
         pose_width: u32,
         frame_count: u32,
+        /// Rows of the frames' table after the examples', kept free for frames made later (`rebuildSpareRows`).
+        spare_rows: u32,
         encoder: Network,
         decoder: Network,
         /// The networks' passes over a batch's windows, `batch_windows` rows each: the encoder's a fit (its inputs
@@ -3626,6 +3717,18 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             pose_width: u32,
             settings: ChunkCodeSettings,
         ) !Self {
+            return initWithSpareRows(arena, layout, frame_count, 0, pose_width, settings);
+        }
+
+        /// As `init`, with room for `spare_rows` frames more after the table's.
+        pub fn initWithSpareRows(
+            arena: Allocator,
+            layout: *kit_mlp.KitLayout,
+            frame_count: u32,
+            spare_rows: u32,
+            pose_width: u32,
+            settings: ChunkCodeSettings,
+        ) !Self {
             const shape_is_valid: bool = settings.chunk_frames >= 1 and settings.code_width >= 1 and
                 settings.hidden_layers >= 1 and settings.hidden_width >= 1 and settings.batch_windows >= 1;
             assertf(shape_is_valid, @src(), "a chunk of {d}, a code of {d}, {d} layers of {d}, {d} windows", .{
@@ -3650,7 +3753,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             const rows: u32 = settings.batch_windows;
             const encoder_pass: Network.Application = try encoder.fitApplication(arena, layout, rows);
             const decoder_pass: Network.Application = try decoder.application(arena, layout, rows);
-            const frames_at: u32 = layout.reserveActs(frame_count * pose_width);
+            const frames_at: u32 = layout.reserveActs((frame_count + spare_rows) * pose_width);
             const spreads_at: u32 = layout.reserveActs(pose_width);
             const weights_at: u32 = layout.reserveActs(pose_width);
             const readings_at: u32 = layout.reserveActs(pose_width);
@@ -3675,6 +3778,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 .settings = settings,
                 .pose_width = pose_width,
                 .frame_count = frame_count,
+                .spare_rows = spare_rows,
                 .encoder = encoder,
                 .decoder = decoder,
                 .encoder_pass = encoder_pass,
@@ -4020,6 +4124,75 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 const pass_floats: u32 = pass_count * code_width;
                 var request: Pipe.RangeRequest(.acts) = try pipe.requestRange(gpa, .acts, codes_at, pass_floats);
                 request.wait(pass_codes);
+            }
+        }
+
+        /// FRAMES AS THE CODE GIVES THEM BACK, into the table's spare rows, the first after its last frame
+        /// (`RebuiltStarts`): of the window at the data's speed from each of `chunk_rows`, encoded and decoded, the
+        /// chunk's frame `frame` - from 1, the one after the window's first - as a sampled chunk holds it, x_0 + s d
+        /// clipped into the takes' own range. `normalised_frames` is the table and `statistics` its pose's. Memory: a
+        /// pass's windows, their decoded chunks and those frames with `gpa`, freed before the return.
+        pub fn rebuildSpareRows(
+            autoencoder: Self,
+            gpa: Allocator,
+            pipe: *Pipe,
+            normalised_frames: []const f32,
+            statistics: character_flow.PoseStatistics,
+            chunk_rows: []const u32,
+            frame: u32,
+        ) !void {
+            const settings: ChunkCodeSettings = autoencoder.settings;
+            const is_of_the_chunk: bool = frame >= 1 and frame <= settings.chunk_frames;
+            const fits: bool = is_of_the_chunk and chunk_rows.len <= autoencoder.spare_rows;
+            assertf(fits, @src(), "{d} frames for {d} spare rows, each a chunk of {d}'s frame {d}", .{
+                chunk_rows.len,
+                autoencoder.spare_rows,
+                settings.chunk_frames,
+                frame,
+            });
+            const pose_width: usize = autoencoder.pose_width;
+            const chunk_width: usize = settings.chunkWidth(autoencoder.pose_width);
+            const pass_windows: u32 = settings.batch_windows;
+            const host_windows: []TimescaledWindow = try gpa.alloc(TimescaledWindow, pass_windows);
+            defer gpa.free(host_windows);
+            const decoded: []f32 = try gpa.alloc(f32, pass_windows * chunk_width);
+            defer gpa.free(decoded);
+            const rebuilt: []f32 = try gpa.alloc(f32, pass_windows * pose_width);
+            defer gpa.free(rebuilt);
+            const windows_at: u32 = autoencoder.windows_at;
+            const window_rows_at: u32 = autoencoder.window_rows_at;
+            const decoded_at: u32 = autoencoder.decoder_pass.outputsOffset();
+            const spare_rows_at: usize = autoencoder.frames_at + autoencoder.frame_count * pose_width;
+            var first_window: usize = 0;
+            while (first_window < chunk_rows.len) : (first_window += pass_windows) {
+                const pass_count: u32 = @intCast(@min(pass_windows, chunk_rows.len - first_window));
+                const pass_rows: []const u32 = chunk_rows[first_window..][0..pass_count];
+                for (host_windows[0..pass_count], pass_rows) |*window, chunk_row| {
+                    window.* = .{ .first_row = _f32(chunk_row), .speed = 1 };
+                }
+                pipe.uploadAt(.acts, windows_at, TimescaledWindow.floatsOf(host_windows[0..pass_count]));
+                pipe.beginRecording();
+                autoencoder.recordWindowRows(pipe, windows_at, 0, pass_count, window_rows_at);
+                autoencoder.encoder_pass.forwardRows(pipe, pass_count, window_rows_at, 0);
+                autoencoder.recordDecoderInputs(pipe, pass_count, window_rows_at);
+                autoencoder.decoder_pass.forwardRows(pipe, pass_count, autoencoder.decoder_inputs_at, 0);
+                pipe.submitRecording();
+                const pass_floats: usize = pass_count * chunk_width;
+                var request: Pipe.RangeRequest(.acts) =
+                    try pipe.requestRange(gpa, .acts, decoded_at, @intCast(pass_floats));
+                request.wait(decoded[0..pass_floats]);
+                for (pass_rows, 0..) |chunk_row, row| {
+                    const before: []const f32 = normalised_frames[chunk_row * pose_width ..][0..pose_width];
+                    const change_at: usize = row * chunk_width + (frame - 1) * pose_width;
+                    const changes: []const f32 = decoded[change_at..][0..pose_width];
+                    const given_back: []f32 = rebuilt[row * pose_width ..][0..pose_width];
+                    for (given_back, before, statistics.spreads, changes) |*number, was, spread, change| {
+                        number.* = was + spread * change;
+                    }
+                    statistics.clipNormalised(given_back);
+                }
+                const put_at: usize = spare_rows_at + first_window * pose_width;
+                pipe.uploadAt(.acts, @intCast(put_at), rebuilt[0 .. pass_count * pose_width]);
             }
         }
 

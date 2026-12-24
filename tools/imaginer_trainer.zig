@@ -9,7 +9,8 @@
 //!     1  hours of the motion matching character, asked what the training's players ask (`robot_imaginer.Tracks`), and
 //!        their table (`robot_imaginer.Table`)
 //!     2  THE CHUNK AUTOENCODER (`character_flow_kit.ChunkAutoencoder`): half a second of motion as one code, and back
-//!     3  THE FLOW over those codes (`ChunkCodeFlow`), told what the player asks
+//!     3  THE FLOW over those codes (`ChunkCodeFlow`), told what the player asks - and begun, where the settings say
+//!        so, as at play: on frames that the code gave back (`Settings.RebuiltStarts`)
 //!     4  kept: `imaginer.znet` (`robot_imaginer.Kept`)
 //!     5  WHAT IS LEFT OF A MOTION, chunk by chunk from motion matching's own frames: by the code, and by the flow
 //!     6  MEASURED ALONE, without physics, on the minutes a policy is judged by (`robot_course.Stick`): characters who
@@ -97,6 +98,7 @@ const Settings = struct {
     flow: flow_kit.KinematicFlowSettings = .{ .goal_drop_share = 0.15 },
     /// A quarter of the windows begin off the motion and come back to it, so that it can go on from a body.
     funnel: flow_kit.FunnelSettings = .{ .share = 0.25, .most_steps = 15 },
+    rebuilt_starts: RebuiltStarts = .{},
     autoencoder_minutes: f32 = 15,
     flow_minutes: f32 = 35,
     measure: Measure = .{},
@@ -107,6 +109,13 @@ const Settings = struct {
         imaginer: []const u8 = "",
         count: usize = 12_288,
         characters: usize = 128,
+    };
+
+    /// HIS OWN FRAMES AS STARTS (`character_flow_kit.RebuiltStarts`): `share` of the flow's windows begin on one of
+    /// `count` frames that the code gave back, as every chunk he draws at play does but the first. 0: none does.
+    const RebuiltStarts = struct {
+        share: f32 = 0,
+        count: u32 = 65_536,
     };
 
     const Measure = struct {
@@ -290,8 +299,15 @@ const Networks = struct {
     ) !Networks {
         var layout: z.kit_mlp.KitLayout = .{};
         const chunk_code: flow_kit.ChunkCodeSettings = settings.chunk_code;
-        const autoencoder: ChunkAutoencoder =
-            try .init(arena, &layout, @intCast(frame_count), @intCast(pose_width), chunk_code);
+        const begins_on_his_own: bool = settings.rebuilt_starts.share > 0;
+        const autoencoder: ChunkAutoencoder = try .initWithSpareRows(
+            arena,
+            &layout,
+            @intCast(frame_count),
+            if (begins_on_his_own) settings.rebuilt_starts.count else 0,
+            @intCast(pose_width),
+            chunk_code,
+        );
         const rollouts: flow_kit.RolloutShape = .{
             .rollouts = settings.measure.characters,
             .frames = 1 + chunk_code.chunk_frames,
@@ -322,6 +338,8 @@ const Lesson = struct {
     networks: *Networks,
     examples: character_flow.FlowExamples,
     funnel: *const flow_kit.Funnel,
+    /// The flow's lesson alone has them: the code must be learned before it gives a frame back.
+    rebuilt_starts: ?flow_kit.RebuiltStarts = null,
     /// The table's rows from `first_answer_row` on are drawn at this share of every batch; 0: as the others.
     answers_share: f32,
     answers_first_share: f32,
@@ -380,6 +398,9 @@ const Lesson = struct {
             windows.drawTimescaled(random, 0, batch);
             if (lesson.funnel.settings.isOn()) {
                 lesson.funnel.pushWindows(random, batch);
+            }
+            if (lesson.rebuilt_starts) |starts| {
+                starts.beginWindows(random, batch);
             }
             switch (which) {
                 .autoencoder => autoencoder.trainStep(pipe, batch),
@@ -645,9 +666,8 @@ fn teach(
     var funnel: flow_kit.Funnel =
         try .init(gpa, settings.funnel, examples, layout, pose_weights);
     defer funnel.deinit(gpa);
-    if (settings.funnel.isOn()) {
-        autoencoder.push_rate = settings.funnel.frameRate(imaginer.frame_seconds);
-    }
+    // What the funnel's pushes ease away by, and a frame given back too.
+    autoencoder.push_rate = settings.funnel.frameRate(imaginer.frame_seconds);
     say(io, "the chunk autoencoder {d} weights, the flow {d}", .{
         autoencoder.weightCount(),
         flow.network.parameter_count,
@@ -687,7 +707,22 @@ fn teach(
     defer codes_owned.deinit(gpa);
     try autoencoder.uploadCodeStatistics(gpa, pipe, codes.scales, codes.offsets);
     try flow.upload(gpa, pipe, table.goals, codes.spreads, codes.lowest, codes.highest);
-    try lesson.teach(.flow, settings.flow_minutes);
+    var flow_lesson: Lesson = lesson;
+    const own: Settings.RebuiltStarts = settings.rebuilt_starts;
+    if (own.share > 0) {
+        const played_frames: u32 = _u32(settings.measure.played.played_frames);
+        const starts: flow_kit.RebuiltStarts =
+            try .init(arena, examples, chunk_frames, played_frames, own.count, own.share);
+        const chunk_rows: []const u32 = starts.chunk_rows;
+        const frames: []const f32 = examples.normalised;
+        try autoencoder.rebuildSpareRows(gpa, pipe, frames, table.statistics, chunk_rows, played_frames);
+        flow_lesson.rebuilt_starts = starts;
+        say(io, "{d:.0}% of the flow's windows begin on one of {d} frames that the code gave back", .{
+            100 * own.share,
+            chunk_rows.len,
+        });
+    }
+    try flow_lesson.teach(.flow, settings.flow_minutes);
 
     // Kept: both networks' weights, each at its place of one array that reaches past both.
     const autoencoder_start: u32 = autoencoder.encoder.paramsStart();

@@ -9355,6 +9355,139 @@ test "gpu learn: a flow that a stick steers - what a player asks is in every goa
     try expectApproxEqRel(fourth_rate, farthestMove(weights_before, host_params), 0.05);
 }
 
+test "gpu learn: a flow's windows begin on frames its code gave back, and go on as the takes do" {
+    // Two seconds of the walk, on the twin, the code's networks as they are first drawn. A chunk is 3 frames, 2 of them
+    // played; 10 starts are asked for, and the table has room for 12 frames more.
+    //   1. A start is 2 frames after the frame its chunk came after, and a whole chunk follows it.
+    //   2. A batch at a share of a half: some of its windows begin on one, the others are as they were drawn.
+    //   3. Every window's frames on the device are the host's reading of a table whose last rows are the frames that
+    //      the host's encoder and decoder give back: the first is that frame, and the others come back to the walk.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var take: character_flow.Take = try character_flow.readTake(gpa, assets.walk_bvh.bytes(), .{});
+    defer take.deinit(gpa);
+    var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
+    defer prepared.deinit(gpa);
+    const ranges = [1]character_flow.TakeRange{.{ .prepared = &prepared, .first = 300, .count = 120 }};
+    var statistics: character_flow.PoseStatistics = try .ofRanges(gpa, &ranges);
+    defer statistics.deinit(gpa);
+    var examples: character_flow.FlowExamples = try .ofRanges(gpa, statistics, &ranges);
+    defer examples.deinit(gpa);
+    const pose_width: u32 = @intCast(examples.width);
+    const frame_count: u32 = @intCast(examples.frame_count);
+    const weights: []f32 = try arena.alloc(f32, pose_width);
+    try character_flow.writePoseWeights(statistics.layout, prepared.skeleton.names, weights);
+    const ChunkAutoencoder: type = character_flow_kit.ChunkAutoencoder(zn_mlp);
+    const TimescaledWindow: type = character_flow_kit.TimescaledWindow;
+    const settings: character_flow_kit.ChunkCodeSettings = .{
+        .code_width = 8,
+        .chunk_frames = 3,
+        .hidden_width = 16,
+        .hidden_layers = 1,
+        .batch_windows = 4,
+    };
+    const played_frames: u32 = 2;
+    const start_count: u32 = 10;
+    const window_width: u32 = settings.windowWidth(pose_width);
+    var layout: kit_mlp.KitLayout = .{};
+    var autoencoder: ChunkAutoencoder =
+        try .initWithSpareRows(arena, &layout, frame_count, start_count + 2, pose_width, settings);
+    try layout.checkFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = layout.largestBuffer();
+    try autoencoder.upload(gpa, &pipe, examples.normalised, statistics, weights);
+    const host_params: []f32 = try arena.alloc(f32, layout.params_floats);
+    @memset(host_params, 0);
+    try autoencoder.readWeights(gpa, &pipe, host_params);
+    // 1
+    const frames: []const f32 = examples.normalised;
+    var starts: character_flow_kit.RebuiltStarts =
+        try .init(gpa, examples, settings.chunk_frames, played_frames, start_count, 0.5);
+    defer starts.deinit(gpa);
+    try expectEqual(@as(usize, start_count), starts.chunk_rows.len);
+    try autoencoder.rebuildSpareRows(gpa, &pipe, frames, statistics, starts.chunk_rows, played_frames);
+    const table: []f32 = try arena.alloc(f32, frames.len + start_count * pose_width);
+    @memcpy(table[0..frames.len], frames);
+    const layer_scratch: []f32 = try arena.alloc(f32, 2 * autoencoder.encoder.widestOutput());
+    const code: []f32 = try arena.alloc(f32, settings.code_width);
+    const chunk: []f32 = try arena.alloc(f32, settings.chunkWidth(pose_width));
+    var decode_scratch: ChunkAutoencoder.DecodeScratch = try .init(gpa, autoencoder);
+    defer decode_scratch.deinit(gpa);
+    for (starts.chunk_rows, 0..) |chunk_row, start| {
+        try expect(chunk_row + played_frames + settings.chunk_frames < frame_count);
+        try expect(start == 0 or chunk_row > starts.chunk_rows[start - 1]);
+        const window: []const f32 = frames[chunk_row * pose_width ..][0..window_width];
+        const before: []const f32 = window[0..pose_width];
+        autoencoder.encoder.forwardHost(host_params, window, layer_scratch, code);
+        autoencoder.decodeChunkHost(host_params, before, code, statistics.spreads, decode_scratch, chunk);
+        const given_back: []f32 = table[frames.len + start * pose_width ..][0..pose_width];
+        @memcpy(given_back, chunk[(played_frames - 1) * pose_width ..][0..pose_width]);
+        statistics.clipNormalised(given_back);
+    }
+    // 2
+    var windows: character_flow_kit.ExampleWindows =
+        try .init(gpa, examples.previous_rows, examples.next_rows, settings.chunk_frames);
+    defer windows.deinit(gpa);
+    var generator: Random.DefaultPrng = .init(5);
+    var batch: [24]TimescaledWindow = undefined;
+    windows.drawTimescaled(generator.random(), 0, &batch);
+    const drawn: [24]TimescaledWindow = batch;
+    starts.beginWindows(generator.random(), &batch);
+    var begun: usize = 0;
+    for (batch, drawn) |window, as_drawn| {
+        const begins_on_one: bool = window.push_share > 0;
+        if (!begins_on_one) {
+            try expectEqual(as_drawn, window);
+            continue;
+        }
+        begun += 1;
+        const push_row: usize = @trunc(window.push_row);
+        const chunk_row: u32 = starts.chunk_rows[push_row - frame_count];
+        const expected: TimescaledWindow = .{
+            .first_row = _f32(chunk_row + played_frames),
+            .speed = 1,
+            .push_row = window.push_row,
+            .push_share = 1,
+        };
+        try expectEqual(expected, window);
+    }
+    try expect(begun >= 6 and begun <= 18);
+    // 3
+    const readings: []f32 = try arena.alloc(f32, pose_width);
+    const velocity_offsets: []f32 = try arena.alloc(f32, pose_width);
+    character_flow_kit.PoseAutoencoder(zn_mlp).writeTimescaleReadings(statistics, readings, velocity_offsets);
+    const spring: character_flow_kit.FunnelSettings = .{};
+    const push_rate: f32 = spring.frameRate(statistics.frame_seconds);
+    autoencoder.push_rate = push_rate;
+    const pass_windows: u32 = settings.batch_windows;
+    const window_rows: []f32 = try arena.alloc(f32, pass_windows * window_width);
+    const host_row: []f32 = try arena.alloc(f32, pose_width);
+    var first_window: usize = 0;
+    while (first_window < batch.len) : (first_window += pass_windows) {
+        const of_pass: []const TimescaledWindow = batch[first_window..][0..pass_windows];
+        pipe.uploadAt(.acts, autoencoder.windows_at, TimescaledWindow.floatsOf(of_pass));
+        pipe.beginRecording();
+        autoencoder.recordWindowRows(&pipe, autoencoder.windows_at, 0, pass_windows, autoencoder.window_rows_at);
+        pipe.submitRecording();
+        var request: compute_host.Compute(zn_mlp).RangeRequest(.acts) =
+            try pipe.requestRange(gpa, .acts, autoencoder.window_rows_at, @intCast(window_rows.len));
+        request.wait(window_rows);
+        for (of_pass, 0..) |window, row| {
+            for (0..settings.chunk_frames + 1) |frame| {
+                const index: u32 = @intCast(frame);
+                timescaledRowHost(table, pose_width, window, index, readings, velocity_offsets, push_rate, host_row);
+                const row_at: usize = row * window_width + frame * pose_width;
+                for (host_row, window_rows[row_at..][0..pose_width]) |host_number, device_number| {
+                    try expectApproxEqAbs(host_number, device_number, 1.0e-4);
+                }
+            }
+        }
+    }
+}
+
 test "gpu learn: the imaginer on the processor draws the chunks the kit's host pass draws, from its file" {
     // Networks as they are first drawn, statistics made up; seven rows at once, of a chunk of four frames two played.
     const gpa: Allocator = testing_allocator;
