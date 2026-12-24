@@ -35,6 +35,7 @@ const cubyz_compute = @import("cubyz_compute.zig");
 const eye_adaptation = @import("eye_adaptation.zig");
 const felling = @import("felling.zig");
 const fire_occupancy = @import("fire_occupancy.zig");
+const frame_costs = @import("frame_costs.zig");
 const land_draws = @import("land_draws.zig");
 const texture_levels = @import("texture_levels.zig");
 
@@ -1629,6 +1630,8 @@ pub const RenderStats = struct {
     visible_chunks: u32 = 0,
     drawn_faces: u64 = 0,
     transparent_faces: u64 = 0,
+    /// The calls that drew both.
+    land_draw_count: u32 = 0,
     arena_used_faces: u32 = 0,
     arena_capacity_faces: u32 = default_face_arena_capacity,
     transparent_arena_used_faces: u32 = 0,
@@ -3129,6 +3132,8 @@ pub const WorldRenderer = struct {
     /// `resolution_scale` is the scene's width and height in window pixels: under 1 it is drawn smaller and stretched
     /// over the window, with the HUD still at full resolution.
     ///
+    /// `changes` is how the frame differs while the costs of its parts are measured (`frame_costs.zig`).
+    ///
     /// Called once per frame by `ClientApp.updateFrame` (`cubyz.zig`) whenever a 3D world is active.
     pub fn renderWorld(
         self: *WorldRenderer,
@@ -3147,6 +3152,7 @@ pub const WorldRenderer = struct {
         bloom_enabled: bool,
         shadows_enabled: bool,
         eye: *const eye_adaptation.EyeAdaptation,
+        changes: frame_costs.Changes,
     ) void {
         const screen_width: f32 = @max(frame.window.widthf(), 1.0);
         const screen_height: f32 = @max(frame.window.heightf(), 1.0);
@@ -3227,6 +3233,7 @@ pub const WorldRenderer = struct {
         var visible_chunks: u32 = 0;
         var drawn_faces: u64 = 0;
         var transparent_faces: u64 = 0;
+        var land_draw_count: u32 = 0;
         const use_gpu_indirect: bool = self.cull_pipe.backend == .gpu and slot_count > 0;
         if (slot_count > 0) {
             self.cull_pipe.params = .{
@@ -3448,7 +3455,8 @@ pub const WorldRenderer = struct {
             .land_change = self.land_change,
         };
         self.frames_since_shadow +|= 1;
-        const is_shadow_due: bool = land_draws.isShadowDue(self.shadow_view, shadow_view, self.frames_since_shadow);
+        const is_shadow_due: bool = changes.draws_shadows_every_frame or
+            land_draws.isShadowDue(self.shadow_view, shadow_view, self.frames_since_shadow);
 
         if (sun_shadow_active and slot_count > 0 and is_shadow_due) {
             const sun_light_vp: Mat = computeTexelSnappedLightVp(eye_pos, raw_shadow_dir);
@@ -3654,7 +3662,7 @@ pub const WorldRenderer = struct {
         z.wgpu.render_pass.draw(hdr_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
 
         // 5b. Opaque voxel terrain chunks (vertex-pulled, depth-tested, back-face culled).
-        if (slot_count > 0) {
+        if (slot_count > 0 and changes.has_land) {
             z.WgpuBackend.setPipelineHandle(hdr_pass, self.chunk_pipeline.handle);
             z.WgpuBackend.invalidateBindGroups(hdr_pass);
             self.chunk_vs_res.bind(hdr_pass);
@@ -3668,6 +3676,7 @@ pub const WorldRenderer = struct {
                         const offset_bytes: u64 = @as(u64, slot_index) * 16;
                         z.wgpu.render_pass.drawIndirect(hdr_pass.pass, self.indirect_cmds_buf, offset_bytes);
                         visible_chunks += 1;
+                        land_draw_count += 1;
                         drawn_faces += slot.opaque_face_count;
                     }
                 }
@@ -3694,16 +3703,26 @@ pub const WorldRenderer = struct {
                 for (nearest_first) |item| {
                     const slot: *const GpuChunkSlot = &self.slots[item.slot_index];
                     const box: BoxInMeters = .ofChunk(self.staging_origins[item.slot_index]);
-                    const is_seen: land_draws.Directions = land_draws.seenFrom(eye_pos3, box.low, box.high);
+                    const is_seen: land_draws.Directions = if (changes.draws_hidden_faces)
+                        @splat(true)
+                    else
+                        land_draws.seenFrom(eye_pos3, box.low, box.high);
                     var runs: [land_draws.most_runs]land_draws.Run = undefined;
                     const run_count: usize = land_draws.runsOf(slot.direction_ends, is_seen, &runs);
                     for (runs[0..run_count]) |run| {
-                        z.wgpu.render_pass.draw(hdr_pass.pass, .{
-                            .vertex_count = run.count * 6,
-                            .instance_count = 1,
-                            .first_vertex = (slot.opaque_span.offset + run.first) * 6,
-                            .first_instance = item.slot_index,
-                        });
+                        for (0..changes.parts_a_draw) |part| {
+                            const piece: land_draws.Run = land_draws.partOf(run, @intCast(part), changes.parts_a_draw);
+                            if (piece.count == 0) {
+                                continue;
+                            }
+                            z.wgpu.render_pass.draw(hdr_pass.pass, .{
+                                .vertex_count = piece.count * 6,
+                                .instance_count = 1,
+                                .first_vertex = (slot.opaque_span.offset + piece.first) * 6,
+                                .first_instance = item.slot_index,
+                            });
+                            land_draw_count += 1;
+                        }
                         drawn_faces += run.count;
                     }
                     visible_chunks += 1;
@@ -3724,7 +3743,7 @@ pub const WorldRenderer = struct {
         }
 
         // 5d. Transparent voxel chunks (dual-source Beer-Lambert water & tinted glass, back-to-front).
-        if (trans_draw_count > 0) {
+        if (trans_draw_count > 0 and changes.has_land) {
             if (use_dual_source) {
                 z.WgpuBackend.setPipelineHandle(hdr_pass, self.chunk_trans_dual_pipe.handle);
                 z.WgpuBackend.invalidateBindGroups(hdr_pass);
@@ -3745,6 +3764,7 @@ pub const WorldRenderer = struct {
                         .first_vertex = slot.transparent_span.offset * 6,
                         .first_instance = draw_item.slot_index,
                     });
+                    land_draw_count += 1;
                     transparent_faces += slot.transparent_face_count;
                 }
             }
@@ -3855,6 +3875,7 @@ pub const WorldRenderer = struct {
             .visible_chunks = visible_chunks,
             .drawn_faces = drawn_faces,
             .transparent_faces = transparent_faces,
+            .land_draw_count = land_draw_count,
             .arena_used_faces = self.faces_arena.used_faces,
             .arena_capacity_faces = self.faces_arena.capacity_faces,
             .transparent_arena_used_faces = self.transparent_arena.used_faces,

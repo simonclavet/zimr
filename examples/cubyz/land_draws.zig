@@ -123,6 +123,13 @@ pub fn runsOf(
     return count;
 }
 
+/// One of `part_count` parts of a run, which together are the run. A part of a short one can be empty.
+pub fn partOf(run: Run, part: u32, part_count: u32) Run {
+    const first: u32 = run.count * part / part_count;
+    const end: u32 = run.count * (part + 1) / part_count;
+    return .{ .first = run.first + first, .count = end - first };
+}
+
 /// What a shadow map is drawn from.
 pub const ShadowView = struct {
     /// In meters from `floating_origin`.
@@ -305,4 +312,19 @@ test "no shadow jumps between sunrise and sunset, and the map still rests by day
     }
     try expect(longest_jump_m < 0.2);
     try expect(drawn_by_day * 40 < frames_by_day);
+}
+
+test "the parts of a run are the run, each face once" {
+    for ([_]u32{ 1, 3, 4, 1000, 1003 }) |face_count| {
+        const run: Run = .{ .first = 70, .count = face_count };
+        try expectEqual(run, partOf(run, 0, 1));
+        var next: u32 = run.first;
+        for (0..4) |part| {
+            const piece: Run = partOf(run, @intCast(part), 4);
+            try expectEqual(next, piece.first);
+            try expect(piece.count <= face_count / 4 + 1);
+            next += piece.count;
+        }
+        try expectEqual(run.first + face_count, next);
+    }
 }

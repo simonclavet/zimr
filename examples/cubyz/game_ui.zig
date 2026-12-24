@@ -24,6 +24,7 @@ const meshing = @import("meshing.zig");
 const physics = @import("physics.zig");
 const backcountry = @import("backcountry.zig");
 const chat_log = @import("chat_log.zig");
+const frame_costs = @import("frame_costs.zig");
 const touch_controls = @import("touch_controls.zig");
 
 const Allocator = std.mem.Allocator;
@@ -36,6 +37,7 @@ const splat2 = zm.splat2;
 const bufPrint = std.fmt.bufPrint;
 const cut = std.mem.cut;
 const parseInt = std.fmt.parseInt;
+const splitScalar = std.mem.splitScalar;
 const startsWith = std.mem.startsWith;
 
 pub const Ui = z.ui_real.Ui;
@@ -57,6 +59,8 @@ pub const MenuScreen = enum {
     pause,
     inventory,
     sign_editor,
+    /// What the parts of a frame cost on this device. The world goes on behind it, and nobody steers.
+    frame_costs,
     dead,
 };
 
@@ -138,6 +142,8 @@ pub const UiAction = union(enum) {
     join_p2p_world: void,
     stop_p2p_world: void,
     copy_p2p_code: void,
+    measure_frame_costs: void,
+    copy_frame_costs: void,
     throw_crate: void,
     drop_compound: void,
     trigger_explosion: void,
@@ -157,6 +163,9 @@ pub const LiveWorldView = struct {
     frame_ms: f32 = 16.67,
     /// The part of it that the game's own thread works.
     cpu_ms: f32 = 0.0,
+    /// 0 where nobody says how long the GPU worked.
+    gpu_ms: f32 = 0.0,
+    costs: ?*const frame_costs.FrameCosts = null,
     /// The size the scene is drawn at, in pixels, before it is stretched over the window.
     scene_width: u32 = 0,
     scene_height: u32 = 0,
@@ -1002,7 +1011,7 @@ pub fn handleShortcuts(
                     state.screen = .pause;
                 }
             },
-            .pause, .inventory, .sign_editor => state.screen = .in_game,
+            .pause, .inventory, .sign_editor, .frame_costs => state.screen = .in_game,
             .worlds, .multiplayer => state.screen = .title,
             .settings => state.screen = state.return_screen,
             .title, .dead => {},
@@ -1345,7 +1354,8 @@ fn drawSettingsScreen(
     state: *UiState,
     screen_width: f32,
     screen_height: f32,
-) void {
+) UiAction {
+    var action: UiAction = .none;
     const panel_width: f32 = fitToScreen(560.0, screen_width);
     const panel_height: f32 = fitToScreen(440.0, screen_height);
     const tab_width: f32 = @min(130.0, (panel_width - 44.0) / 3.0);
@@ -1463,7 +1473,75 @@ fn drawSettingsScreen(
         if (ui.button("Done", .{ .size = .{ 140, 36 } })) {
             state.screen = state.return_screen;
         }
+        // Only with a world around the player is there something to measure.
+        if (state.settings_tab == 0 and state.return_screen == .pause) {
+            ui.sameLine(.{});
+            if (ui.button("Measure This Device", .{ .size = .{ 176, 36 } })) {
+                action = .measure_frame_costs;
+            }
+        }
     }
+    return action;
+}
+
+/// In letters small enough for an upright phone.
+fn drawFrameCostsTable(ui: Ui, costs: *const frame_costs.FrameCosts) void {
+    ui.pushStyle("font_size", 14.0);
+    defer ui.popStyle();
+    var room: [frame_costs.most_text]u8 = undefined;
+    var lines = splitScalar(u8, costs.text(&room), '\n');
+    while (lines.next()) |line| {
+        ui.textWrapped("{s}", .{line});
+    }
+}
+
+/// What the parts of a frame cost on this device: how far the measuring is, then the table (`frame_costs.zig`).
+/// Called by `renderUiFrame` when `state.screen == .frame_costs`.
+fn drawFrameCostsPanel(
+    ui: Ui,
+    state: *UiState,
+    view: LiveWorldView,
+    screen_width: f32,
+    screen_height: f32,
+) UiAction {
+    const costs: *const frame_costs.FrameCosts = view.costs orelse return .none;
+    var action: UiAction = .none;
+    const is_running: bool = costs.running != null;
+    const panel_width: f32 = fitToScreen(420.0, screen_width);
+    const panel_height: f32 = fitToScreen(if (is_running) 150.0 else 430.0, screen_height);
+    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
+
+    if (ui.window("What a Frame Costs", .{
+        .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
+    })) |window| {
+        defer window.close();
+        if (costs.running) |index| {
+            var line_buf: [96]u8 = undefined;
+            ui.richText(bufPrint(&line_buf, "{d} of {d}: #ffd264{s}##", .{
+                index + 1,
+                frame_costs.trial_count,
+                costs.label(),
+            }) catch "");
+            ui.richText("#9fb2c8The picture changes. Half a minute in all.##");
+            if (ui.button("Stop", .{ .size = .{ 140, 36 } })) {
+                state.screen = .in_game;
+            }
+        } else {
+            drawFrameCostsTable(ui, costs);
+            if (ui.button("Copy", .{ .size = .{ 100, 36 } })) {
+                action = .copy_frame_costs;
+            }
+            ui.sameLine(.{});
+            if (ui.button("Again", .{ .size = .{ 100, 36 } })) {
+                action = .measure_frame_costs;
+            }
+            ui.sameLine(.{});
+            if (ui.button("Done", .{ .size = .{ 100, 36 } })) {
+                state.screen = .in_game;
+            }
+        }
+    }
+    return action;
 }
 
 /// UV rectangle inside the baked 3D isometric item-icon atlas produced by `BlockIconBaker` (`renderer.zig`).
@@ -1802,12 +1880,11 @@ fn drawInGameHud(
         }
         if (is_touch and state.show_f3_debug) {
             var numbers_buf: [128]u8 = undefined;
-            ui.richText(bufPrint(&numbers_buf, "#78e09a{d:.0} fps##  {d:.0} ms, cpu {d:.1}  {d}x{d}  {d}k", .{
+            ui.richText(bufPrint(&numbers_buf, "#78e09a{d:.0} fps##  {d:.0} ms, cpu {d:.1}, gpu {d:.1}  {d}k", .{
                 view.fps,
                 view.frame_ms,
                 view.cpu_ms,
-                view.scene_width,
-                view.scene_height,
+                view.gpu_ms,
                 view.drawn_faces / 1000,
             }) catch "");
         }
@@ -2658,7 +2735,7 @@ pub fn renderUiFrame(
         .title => action = drawTitleScreen(ui, state, view, screen_width, screen_height),
         .worlds => action = drawWorldsScreen(ui, state, screen_width, screen_height),
         .multiplayer => action = drawMultiplayerScreen(ui, state, view, screen_width, screen_height),
-        .settings => drawSettingsScreen(ui, state, screen_width, screen_height),
+        .settings => action = drawSettingsScreen(ui, state, screen_width, screen_height),
         .in_game => drawInGameHud(ui, state, view, screen_width, screen_height),
         .pause => {
             drawInGameHud(ui, state, view, screen_width, screen_height);
@@ -2671,6 +2748,10 @@ pub fn renderUiFrame(
         .sign_editor => {
             drawInGameHud(ui, state, view, screen_width, screen_height);
             action = drawSignEditorModal(ui, state, screen_width, screen_height);
+        },
+        .frame_costs => {
+            drawInGameHud(ui, state, view, screen_width, screen_height);
+            action = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
         },
         .dead => {
             action = drawDeathModal(ui, view, screen_width, screen_height);

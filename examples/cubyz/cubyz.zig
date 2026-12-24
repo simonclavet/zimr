@@ -44,6 +44,7 @@ pub const touch_controls = @import("touch_controls.zig");
 pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
 pub const fire_occupancy = @import("fire_occupancy.zig");
+pub const frame_costs = @import("frame_costs.zig");
 pub const flora = @import("flora.zig");
 pub const streaming = @import("streaming.zig");
 pub const column_kernel = @import("column_kernel.zig");
@@ -1324,6 +1325,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         smoothed_frame_ms: f32 = 16.67,
         /// How long `updateFrame` works, of that time.
         smoothed_cpu_ms: f32 = 0.0,
+        /// How long the GPU works, or 0 where nobody says.
+        smoothed_gpu_ms: f32 = 0.0,
+        /// When this frame began, and what the last one took.
+        frame_began_ms: f64 = 0.0,
+        last_frame: frame_costs.Frame = .{},
+        costs: frame_costs.FrameCosts = .{},
         frame_counter: u32 = 0,
         e_interact_consumed: bool = false,
     };
@@ -2145,6 +2152,27 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const msg: []const u8 = bufPrint(&msg_buf, "#78e09aCopied join code: #ffd264{s}##", .{code}) catch
             "Join code copied";
         app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 216, .b = 140, .a = 255 });
+    }
+
+    /// Measures what the parts of a frame cost on this device (`frame_costs.zig`).
+    fn beginFrameCosts(frame: *z.Frame, app_state: *AppState) void {
+        var gpu_buf: [160]u8 = undefined;
+        var device_buf: [frame_costs.most_device_text]u8 = undefined;
+        const device: []const u8 = bufPrint(&device_buf, "{d}x{d} of {d}x{d} pixels, {s}", .{
+            app_state.world_renderer.hdr_width,
+            app_state.world_renderer.hdr_height,
+            frame.gpu.depth_width,
+            frame.gpu.depth_height,
+            z.wgpu.adapterInfo(&gpu_buf),
+        }) catch "";
+        app_state.costs.begin(device);
+        app_state.ui_state.screen = .frame_costs;
+    }
+
+    fn copyFrameCosts(app_state: *AppState) void {
+        var room: [frame_costs.most_text]u8 = undefined;
+        z.setClipboardText(app_state.costs.text(&room));
+        app_state.ui_state.pushToast("#78e09aCopied the table.##", .{ .r = 104, .g = 216, .b = 140, .a = 255 });
     }
 
     /// One-click Host World (16-player `.star` P2P on Native + WebGPU): launches the selected
@@ -4213,9 +4241,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// syncs slash-command side effects (`/time`, `/tp`), and dispatches the returned `UiAction`.
     fn updateFrame(frame: *z.Frame, app_state: *AppState) void {
         const began_ms: f64 = z.monotonicMilliseconds();
+        app_state.last_frame.whole_ms = @floatCast(began_ms - app_state.frame_began_ms);
+        app_state.last_frame.gpu_ms = @floatCast(z.wgpu.gpuMs());
+        app_state.smoothed_gpu_ms = app_state.smoothed_gpu_ms * 0.90 + app_state.last_frame.gpu_ms * 0.10;
+        app_state.frame_began_ms = began_ms;
+        app_state.costs.step(app_state.last_frame);
+        if (app_state.ui_state.screen != .frame_costs) {
+            app_state.costs.stop();
+        }
         defer {
-            const took_ms: f32 = @floatCast(z.monotonicMilliseconds() - began_ms);
-            app_state.smoothed_cpu_ms = app_state.smoothed_cpu_ms * 0.90 + took_ms * 0.10;
+            app_state.last_frame.cpu_ms = @floatCast(z.monotonicMilliseconds() - began_ms);
+            app_state.smoothed_cpu_ms = app_state.smoothed_cpu_ms * 0.90 + app_state.last_frame.cpu_ms * 0.10;
         }
         app_state.frame_counter += 1;
         app_state.e_interact_consumed = false;
@@ -4251,7 +4287,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         if (app_state.session) |*active| {
             const world_is_running: bool = app_state.ui_state.screen == .in_game or
                 app_state.ui_state.screen == .inventory or
-                app_state.ui_state.screen == .sign_editor;
+                app_state.ui_state.screen == .sign_editor or
+                app_state.ui_state.screen == .frame_costs;
             if (world_is_running) {
                 const cycle_mult: f32 = clamp(app_state.ui_state.settings.day_cycle_speed, 0.0, 5.0);
                 app_state.sim_accum_sec += delta_seconds * @max(cycle_mult, 0.0);
@@ -4314,6 +4351,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 touch_controls.resolutionScaleFor(wished_scale, screen_pixels)
             else
                 wished_scale;
+            const changes: frame_costs.Changes = app_state.costs.changes();
+            const drawing_began_ms: f64 = z.monotonicMilliseconds();
             app_state.world_renderer.renderWorld(
                 frame,
                 &active.world,
@@ -4326,11 +4365,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.ui_state.day_phase,
                 app_state.ui_state.settings.fov_degrees,
                 streaming.viewDistanceM(app_state.ui_state.settings.render_distance),
-                resolution_scale,
-                app_state.ui_state.settings.bloom_enabled,
-                app_state.ui_state.settings.shadows_enabled,
+                resolution_scale * changes.resolution,
+                app_state.ui_state.settings.bloom_enabled and changes.has_bloom,
+                app_state.ui_state.settings.shadows_enabled and changes.has_shadows,
                 &app_state.eye,
+                changes,
             );
+            app_state.last_frame.drawing_ms = @floatCast(z.monotonicMilliseconds() - drawing_began_ms);
         } else {
             const screen_width: f32 = @max(frame.window.widthf(), 1.0);
             const screen_height: f32 = @max(frame.window.heightf(), 1.0);
@@ -4351,8 +4392,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             z.drawFullscreenTriangle(frame.gl);
         }
 
+        const menus_began_ms: f64 = z.monotonicMilliseconds();
         const ui: z.ui_real.Ui = app_state.ui_host.begin(frame);
         const render_stats: renderer.RenderStats = app_state.world_renderer.last_stats;
+        app_state.last_frame.faces = render_stats.drawn_faces + render_stats.transparent_faces;
+        app_state.last_frame.draw_count = render_stats.land_draw_count;
         var prompt_buf: [128]u8 = undefined;
         var view: game_ui.LiveWorldView = .{
             .block_icon_tex_id = app_state.world_renderer.icon_baker.tex_id,
@@ -4360,6 +4404,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .fps = app_state.smoothed_fps,
             .frame_ms = app_state.smoothed_frame_ms,
             .cpu_ms = app_state.smoothed_cpu_ms,
+            .gpu_ms = app_state.smoothed_gpu_ms,
+            .costs = &app_state.costs,
             .scene_width = app_state.world_renderer.hdr_width,
             .scene_height = app_state.world_renderer.hdr_height,
             .regions_saved_total = app_state.regions_saved_total,
@@ -4454,6 +4500,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             view,
         );
         app_state.ui_host.render(frame);
+        app_state.last_frame.menus_ms = @floatCast(z.monotonicMilliseconds() - menus_began_ms);
 
         if (app_state.ui_state.pending_p2p_chat_len > 0) {
             const chat_len: usize = app_state.ui_state.pending_p2p_chat_len;
@@ -4535,6 +4582,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 });
             },
             .copy_p2p_code => copyP2pJoinCode(app_state),
+            .measure_frame_costs => beginFrameCosts(frame, app_state),
+            .copy_frame_costs => copyFrameCosts(app_state),
             .throw_crate => throwCrateFromCamera(app_state),
             .drop_compound => dropCompoundAhead(app_state),
             .trigger_explosion => triggerExplosionAhead(app_state),
@@ -4585,6 +4634,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(chat_log);
     refAllDecls(texture_levels);
     refAllDecls(fire_occupancy);
+    refAllDecls(frame_costs);
     refAllDecls(flora);
     refAllDecls(streaming);
     refAllDecls(column_kernel);

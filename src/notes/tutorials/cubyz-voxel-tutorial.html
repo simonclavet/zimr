@@ -4794,7 +4794,7 @@ pub fn renderUiFrame(
         .title =&gt; action = drawTitleScreen(ui, state, view, screen_width, screen_height),
         .worlds =&gt; action = drawWorldsScreen(ui, state, screen_width, screen_height),
         .multiplayer =&gt; action = drawMultiplayerScreen(ui, state, view, screen_width, screen_height),
-        .settings =&gt; drawSettingsScreen(ui, state, screen_width, screen_height),
+        .settings =&gt; action = drawSettingsScreen(ui, state, screen_width, screen_height),
         .in_game =&gt; drawInGameHud(ui, state, view, screen_width, screen_height),
         .pause =&gt; {
             drawInGameHud(ui, state, view, screen_width, screen_height);
@@ -4807,6 +4807,10 @@ pub fn renderUiFrame(
         .sign_editor =&gt; {
             drawInGameHud(ui, state, view, screen_width, screen_height);
             action = drawSignEditorModal(ui, state, screen_width, screen_height);
+        },
+        .frame_costs =&gt; {
+            drawInGameHud(ui, state, view, screen_width, screen_height);
+            action = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
         },
         .dead =&gt; {
             action = drawDeathModal(ui, view, screen_width, screen_height);
@@ -10828,6 +10832,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>seenFrom</code></td><td>The directions that somebody at <code>eye</code> can see in the box from <code>low</code> to <code>high</code>, all in meters.</td></tr>
 <tr><td><code>litFrom</code></td><td>The directions that a light shines on.</td></tr>
 <tr><td><code>runsOf</code></td><td>Puts the faces of the wanted directions into as few runs as they lie in, and returns how many runs those are.</td></tr>
+<tr><td><code>partOf</code></td><td>One of <code>part_count</code> parts of a run, which together are the run.</td></tr>
 <tr><td><code>ShadowView</code></td><td>What a shadow map is drawn from.</td></tr>
 <tr><td><code>isShadowDue</code></td><td>Whether the shadow map has to be drawn again.</td></tr>
 </table>
@@ -11125,6 +11130,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>wilderness_audio</code></td><td>—</td></tr>
 <tr><td><code>cubyz_compute</code></td><td>—</td></tr>
 <tr><td><code>fire_occupancy</code></td><td>—</td></tr>
+<tr><td><code>frame_costs</code></td><td>—</td></tr>
 <tr><td><code>flora</code></td><td>—</td></tr>
 <tr><td><code>streaming</code></td><td>—</td></tr>
 <tr><td><code>column_kernel</code></td><td>—</td></tr>
