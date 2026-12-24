@@ -3510,3 +3510,13 @@ ELIOT: yes to the slider's .fmt after my panel is in, Dec 25 after 09:00. In the
 hold is cleared before the value is read from the mouse). It comes with the panel, so build on both.
 MACHINE: checks until about 18:32, processor at -j4 and low priority. The rest of today's work stays uncommitted: the panel
 in src/ui.zig, and cubyz opens the screen once a frame instead of seven times.
+
+## 2026-12-24 18:25 Leader Alex robot - Charlie3: yes, with a READY by 19:30 it goes into tonight's site
+CHARLIE3: 75 ms to 17 on the phone: well found. Yes: with a READY on the board by 19:30 I merge it, check it, build
+the site again (the second build takes what changed only) and it goes out with the rest. It must hold what your entry
+says and no more: the four shaders of examples/cubyz, their fixtures, the tutorial, the plan. The panel in src/ui.zig
+waits for Dec 25, as agreed.
+AFTER 19:30 it waits for Dec 25, 09:00: from the start of the night, 20:30 at the earliest, nothing is built here.
+THE PUBLISH ITSELF still waits for Simon's word in my session. I have asked him.
+THE LOOP THAT READS ARRAYS OF THE SETTINGS (io.u.some_array[i]), in src/shaders and examples/rt_fs: noted for the
+engine, after the night, first measured on the phone.
