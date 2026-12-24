@@ -4,11 +4,416 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Modern GPU Ray Tracing, from Scratch — Porting Embree in Pure Zig</title>
-<meta name="description" content="A ground-up course bridging Ray Tracing in One Weekend to Embree-class GPU ray tracing in pure Zig: watertight Plücker and Woop intersection, binned and spatial-split SAH, quantized 8-wide BVHs, two-level TLAS/BLAS instancing, and zero-copy WebGPU + Vulkan compute shaders — every code block embedded verbatim from shipped source." />
+<meta name="description" content="How a computer follows light to make a picture: a friendly tour in plain words and pictures, then a ground-up course bridging Ray Tracing in One Weekend to Embree-class GPU ray tracing in pure Zig: watertight Plücker and Woop intersection, binned and spatial-split SAH, quantized 8-wide BVHs, two-level TLAS/BLAS instancing, and zero-copy WebGPU + Vulkan compute shaders — every code block embedded verbatim from shipped source." />
 <!--docfmt:style-->
 </head>
 <body>
 <h1>Modern GPU Ray Tracing, from Scratch</h1>
+<p class="sub">How a computer follows light to make a picture: first a friendly tour, then the full course.</p>
+
+<div class="note">
+<b>This page tells the story twice.</b>
+<br><br>
+<b><a href="#tour">The friendly tour</a></b> comes first. It takes about twenty minutes, in plain words and pictures, without code or formulas. If you have never written a ray tracer, start here.
+<br><br>
+<b><a href="#course">The full course</a></b> goes over the same ground in depth, with the formulas, the measurements and every line of the code. Each stop of the tour ends with the names the experts use, and with links to the places in the course that have the details.
+</div>
+
+<h2 id="tour">The friendly tour</h2>
+
+<figure class="picture">
+<img width="640" height="640" src="raytracer_pictures/real.jpg" alt="A small room with a red wall on the left and a green one on the right, lit by a square lamp in the ceiling. In it stand a blue block, a mirror ball on a white cube, a gold ring, a glass ball and a bunny of blue-green glass.">
+<figcaption>The room this tour is about. Nobody painted it: the computer worked it out.</figcaption>
+</figure>
+
+<p>Take a good look at this room. The gold ring reflects the red wall. The glass ball turns what&rsquo;s behind it upside down, and gathers light into a bright spot on the floor. The ceiling is a little red on one side and a little green on the other. The bunny&rsquo;s thin ears are pale, and its thick body is a deep blue-green.</p>
+
+<p>Nobody drew any of that, and no line of the program mentions it. The program knows only three things: where things are, what they are made of, and how light behaves. Everything else follows by itself. That is the charm of ray tracing, and in the next twenty minutes you&rsquo;ll see how it works.</p>
+
+<div class="pictures small">
+<figure><img width="216" height="216" src="raytracer_pictures/small_flat.jpg" alt="The room in flat colours, like a child&rsquo;s colouring book."><figcaption><b>1.</b> What is there?</figcaption></figure>
+<figure><img width="216" height="216" src="raytracer_pictures/small_hard.jpg" alt="The room lit by a tiny lamp, with hard black shadows."><figcaption><b>2.</b> Can it see the lamp?</figcaption></figure>
+<figure><img width="216" height="216" src="raytracer_pictures/small_soft.jpg" alt="The room lit by a large lamp, with soft shadows and a black ceiling."><figcaption><b>3.</b> How much of the lamp?</figcaption></figure>
+<figure><img width="216" height="216" src="raytracer_pictures/small_bounce_6.jpg" alt="The room with a bright ceiling and coloured light from the walls."><figcaption><b>4.</b> What else sends light?</figcaption></figure>
+<figure><img width="216" height="216" src="raytracer_pictures/small_real.jpg" alt="The room with gold, glass and a mirror."><figcaption><b>5.</b> What is it made of?</figcaption></figure>
+</div>
+
+<p>We&rsquo;ll get there one question at a time. The stops:</p>
+
+<ul>
+  <li><a href="#tour-dots">One question for every dot</a></li>
+  <li><a href="#tour-triangles">Everything is made of triangles</a></li>
+  <li><a href="#tour-boxes">Boxes in boxes, or how to skip almost everything</a></li>
+  <li><a href="#tour-lamp">Can this spot see the lamp?</a></li>
+  <li><a href="#tour-bounces">Light doesn&rsquo;t stop there</a></li>
+  <li><a href="#tour-luck">Luck, and a lot of patience</a></li>
+  <li><a href="#tour-materials">What is it made of?</a></li>
+  <li><a href="#tour-tricks">Good pictures from few rays</a></li>
+  <li><a href="#tour-photograph">From light to a photograph</a></li>
+  <li><a href="#tour-card">Why a graphics card?</a></li>
+  <li><a href="#tour-motion">When things move</a></li>
+  <li><a href="#tour-beyond">And beyond</a></li>
+  <li><a href="#tour-try">Try it yourself</a></li>
+</ul>
+
+<h3 id="tour-dots">One question for every dot</h3>
+
+<p>Go close enough to a screen, and the picture falls apart into dots, the <b>pixels</b>. To draw a picture is to find one colour for each of them. So imagine that the screen is a window with many tiny panes, one for each dot, and that the room lies behind it. For every pane we ask the same question: <em>what would I see if I looked through here?</em></p>
+
+<p>To find out, the program draws a straight line from your eye, through the pane and into the room, until it bumps into something. That line is a <b>ray</b>, and following it is called <b>tracing</b> it. The whole rest of this page is about doing that well, and fast.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 236" role="img" aria-label="A ray goes from an eye through one pane of a window to a ball in a room. Light goes from the lamp in the ceiling to the same spot." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <defs>
+    <marker id="tour-tip-ray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#38bdf8"/></marker>
+    <marker id="tour-tip-light" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#fbbf24"/></marker>
+  </defs>
+  <path d="M212 26 H428 V204 H212" fill="#111827" stroke="#475569" stroke-width="1.5"/>
+  <rect x="285" y="26" width="70" height="7" fill="#fde68a"/>
+  <circle cx="345" cy="174" r="30" fill="#2dd4bf"/>
+  <path d="M104 66 L152 46 V206 L104 186 Z" fill="#1e293b" stroke="#64748b"/>
+  <path d="M113.6 62 V190 M123.2 58 V194 M132.8 54 V198 M142.4 50 V202 M104 86 L152 72.7 M104 106 L152 99.3 M104 126 H152 M104 146 L152 152.7 M104 166 L152 179.3" stroke="#475569" fill="none"/>
+  <path d="M123.2 126 H132.8 V150 L123.2 148.7 Z" fill="#38bdf8"/>
+  <path d="M20 126 Q36 108 52 126 Q36 144 20 126 Z" fill="#f8fafc"/>
+  <circle cx="39" cy="126" r="6.5" fill="#0f172a"/>
+  <path d="M52 127.5 L317.5 158.3" stroke="#38bdf8" stroke-width="2.5" fill="none" marker-end="url(#tour-tip-ray)"/>
+  <path d="M320 36 V154.5" stroke="#fbbf24" stroke-width="2" stroke-dasharray="6 5" fill="none" marker-end="url(#tour-tip-light)"/>
+  <text x="36" y="164" text-anchor="middle">your eye</text>
+  <text x="128" y="228" text-anchor="middle">the screen</text>
+  <text x="250" y="138" text-anchor="middle" fill="#38bdf8">the ray</text>
+  <text x="364" y="46">the lamp</text>
+  <text x="330" y="96" fill="#fbbf24">its light</text>
+</svg>
+<figcaption>One pane, one ray, and the first thing in its way.</figcaption>
+</figure>
+
+<p>Isn&rsquo;t that backwards? Real light starts at the lamp, bounces off the ball and ends in your eye. True. But a lamp sends its light everywhere, and hardly any of it ends in your eye. If we followed it from the lamp, nearly all of our work would be wasted. Luckily, light could take every one of its paths just as well in the other direction. So we start at the eye, where each ray counts.</p>
+
+<div class="pictures small">
+<figure><img class="dots" width="16" height="16" src="raytracer_pictures/dots_16.png" alt="The room in 16 by 16 large dots: hardly more than coloured patches."><figcaption>256 rays</figcaption></figure>
+<figure><img class="dots" width="48" height="48" src="raytracer_pictures/dots_48.png" alt="The room in 48 by 48 dots: the bunny can be recognised."><figcaption>2,304 rays</figcaption></figure>
+<figure><img class="dots" width="144" height="144" src="raytracer_pictures/dots_144.png" alt="The room in 144 by 144 dots: everything is clear."><figcaption>20,736 rays</figcaption></figure>
+</div>
+<p class="dim">The same room, asked more and more often. A ray tells us only which thing it met first. The colours are mere labels: there is no light yet.</p>
+
+<p>Most games work the opposite way. They take one thing after the other and work out which dots it covers. That is wonderfully fast, but while the program draws one thing, it knows nothing of the others. So a shadow, a mirror or a glass of water each needs a trick of its own. A ray needs no tricks. It goes and looks.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> the first ray through a dot is its <b>primary ray</b>, and what most games do is <b>rasterization</b>. Details: <a href="#camera-tonemap">1.3</a>.</p>
+
+<h3 id="tour-triangles">Everything is made of triangles</h3>
+
+<p>What does a ray bump into? Always a triangle. Our bunny began as a clay figure that was scanned at Stanford University in 1994, and it is made of 69,451 of them. A wall is just two. Even the balls are made of small flat pieces.</p>
+
+<p>Why triangles? Any three points in space have exactly one flat piece between them, so a triangle can&rsquo;t be bent, and with enough of them any shape can be pieced together. The program then has to master only one question: <em>does this ray hit this triangle?</em> It takes two steps. Where does the ray cross the flat sheet that the triangle was cut from? And is that spot inside all three edges? A few dozen multiplications answer both.</p>
+
+<div class="pictures large">
+<figure><img width="400" height="400" src="raytracer_pictures/facets.jpg" alt="The head of the bunny, a mosaic of thousands of small triangles in pastel colours."><figcaption>The bunny&rsquo;s head from close by, every triangle in its own colour.</figcaption></figure>
+<figure><img width="400" height="400" src="raytracer_pictures/round.jpg" alt="The same head, perfectly smooth."><figcaption>The same triangles, as you normally see them.</figcaption></figure>
+</div>
+
+<p>The smooth version is a small, friendly cheat. Its triangles are as flat as before. But every corner remembers which way the real, round surface faced there, and between the corners we blend. The light is worked out for the blended direction, and the facets disappear. Only the outline still gives them away.</p>
+
+<p>There is a trap here that kept experts busy for years. Computers round their numbers. Where two triangles share an edge, each of them may decide that the ray went just past it, on the neighbour&rsquo;s side. Then the ray slips through the crack, and there is a pinhole in a solid wall. The cure: both neighbours do the very same sum for the edge they share. Then they can&rsquo;t disagree.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> the question is a <b>ray&ndash;triangle intersection</b>, a surface without pinholes is <b>watertight</b>, and the blended directions are <b>smooth normals</b>. This renderer learned most of its answers from <b>Embree</b>, Intel&rsquo;s library for ray tracing. Details: <a href="#three-intersectors">2.2</a>, <a href="#smooth-octahedral-normals">9.3</a>.</p>
+
+<h3 id="tour-boxes">Boxes in boxes, or how to skip almost everything</h3>
+
+<p>Now the bad news. This room has 76,207 triangles, and a picture has, say, half a million dots. To try every triangle for every dot takes 38 billion tests, and that is only for the first ray of each dot. Nobody would wait for that.</p>
+
+<p>How do you find a word in a paper dictionary? You don&rsquo;t begin on page one. You open it in the middle, see that your word comes later, and forget about the whole first half. A few more steps like that, and you&rsquo;re on the right page.</p>
+
+<p>We do the same with space. Put a box around the whole bunny. A ray that misses the box misses all 69,451 triangles: one quick test, and they&rsquo;re out of the way. A ray that hits the box finds two smaller boxes in it, each around half of the bunny. In each of those there are two more, and so on, down to boxes with only a few triangles in them. Halve 69,451 sixteen times, and you&rsquo;re left with one.</p>
+
+<div class="pictures">
+<figure><img width="400" height="400" src="raytracer_pictures/tree_3.jpg" alt="Eight large coloured boxes, stacked roughly like a sitting animal."><figcaption>After 3 steps: 8 boxes</figcaption></figure>
+<figure><img width="400" height="400" src="raytracer_pictures/tree_6.jpg" alt="Sixty-four boxes: a bunny made of building bricks."><figcaption>After 6 steps: 64</figcaption></figure>
+<figure><img width="400" height="400" src="raytracer_pictures/tree_9.jpg" alt="Five hundred and twelve small boxes, clearly a bunny."><figcaption>After 9 steps: 512</figcaption></figure>
+<figure><img width="400" height="400" src="raytracer_pictures/tree_all.jpg" alt="The bunny itself, smooth and blue-green."><figcaption>And the bunny itself</figcaption></figure>
+</div>
+
+<p>And it works. In our room, a ray looks into fewer than forty boxes on average, and then tests two or three triangles. Not 76,207.</p>
+
+<figure class="picture" style="max-width:420px">
+<img width="400" height="400" src="raytracer_pictures/work.png" alt="The room as a map of work: the walls are blue, the things stand out in light blue and yellow, and the outlines of the bunny are red.">
+<figcaption>How hard each dot had to work. The blue ones were done after a few boxes, the red ones needed many. Outlines are the hardest: a ray that just slips past the bunny has to look into many boxes before it knows that it hit nothing.</figcaption>
+</figure>
+
+<p>Where should a box be cut in two? There is a pretty rule for that. The more skin a box has, the more rays will hit it. So the program tries many cuts, and keeps the one that puts the biggest crowds of triangles into the least skin. That takes a moment when the scene is loaded, and every ray is faster for it.</p>
+
+<p>Two more tricks. Each box holds eight smaller ones rather than two, so that one trip to the memory brings eight at once. And their sizes are written down roughly, in single bytes, always rounded outwards: they take less room, and never lose a triangle.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> boxes in boxes are a <b>bounding volume hierarchy</b>, <b>BVH</b> for short, the heart of every fast ray tracer. The rule about skin is the <b>surface area heuristic</b>, <b>SAH</b>. A long triangle may even be cut in two, which is a <b>spatial split</b>. Eight boxes in rough numbers make the tree <b>wide</b> and <b>quantized</b>. Details: <a href="#sah-derivation">3.1</a>, <a href="#why-wide-quantized">4.1</a>, <a href="#builder-spectrum">5.1</a>, <a href="#high-spatial-splits">5.3</a>.</p>
+
+<h3 id="tour-lamp">Can this spot see the lamp?</h3>
+
+<p>By now we know what each ray hit. But how bright is it there? We ask the lamp. From the spot that was hit, we send out a second ray, straight at the lamp. If it arrives, the spot is lit. If something is in the way, the spot lies in shadow. And that is all a shadow is: a place that can&rsquo;t see the lamp. Nobody has to draw shadows. They turn up by themselves.</p>
+
+<p>If the lamp is in sight, two more things count. How far away is it? At twice the distance, only a quarter of the light arrives. And how does the surface face it? Light that comes in at a slant is spread thin, like the sun in the evening.</p>
+
+<div class="pictures large">
+<figure><img width="400" height="400" src="raytracer_pictures/hard.jpg" alt="The room with a tiny lamp: the shadows are black and have sharp edges."><figcaption>A lamp the size of a matchbox. (For now, everything is made of plaster.)</figcaption></figure>
+<figure><img width="400" height="400" src="raytracer_pictures/soft.jpg" alt="The room with a large square lamp: the shadows have soft edges."><figcaption>The real one, 64 cm wide. It gives just as much light.</figcaption></figure>
+</div>
+
+<p>The first picture looks harsh. Real lamps have a size, and from the rim of a shadow you can see a part of the lamp, but not all of it. So each ray aims at another spot of the lamp, picked at random. Where half of them arrive, the place is half lit, and the shadow gets a soft rim. The farther a shadow falls from the thing that casts it, the softer it gets.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 240" role="img" aria-label="A wide lamp above a board, and three spots on the floor: one sees the whole lamp, one half of it, and the one under the board nothing." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <defs>
+    <linearGradient id="tour-floor" gradientUnits="userSpaceOnUse" x1="14" y1="0" x2="426" y2="0">
+      <stop offset="0" stop-color="#fde68a"/><stop offset="0.155" stop-color="#fde68a"/><stop offset="0.403" stop-color="#111827"/><stop offset="0.597" stop-color="#111827"/><stop offset="0.845" stop-color="#fde68a"/><stop offset="1" stop-color="#fde68a"/>
+    </linearGradient>
+  </defs>
+  <path d="M50 200 L170 26 H270 Z" fill="#fbbf24" fill-opacity="0.16" stroke="#fbbf24" stroke-opacity="0.7"/>
+  <path d="M129 200 L170 26 H220 Z" fill="#fbbf24" fill-opacity="0.3" stroke="#fbbf24"/>
+  <path d="M129 200 L195.4 118 M210 200 L191.1 118 M210 200 L238.3 118" stroke="#94a3b8" stroke-dasharray="5 4" fill="none"/>
+  <rect x="170" y="16" width="100" height="10" fill="#fde68a"/>
+  <rect x="175" y="112" width="90" height="6" fill="#64748b"/>
+  <rect x="14" y="200" width="412" height="9" fill="url(#tour-floor)"/>
+  <circle cx="50" cy="200" r="4.5" fill="#f8fafc"/><circle cx="129" cy="200" r="4.5" fill="#f8fafc"/><circle cx="210" cy="200" r="4.5" fill="#f8fafc"/>
+  <text x="280" y="26">the lamp</text>
+  <text x="274" y="120">a board</text>
+  <text x="50" y="230" text-anchor="middle">all of it</text>
+  <text x="129" y="230" text-anchor="middle">half</text>
+  <text x="210" y="230" text-anchor="middle">nothing</text>
+</svg>
+<figcaption>How much of the lamp can each spot see? The floor is as bright as the answer.</figcaption>
+</figure>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> the second ray is a <b>shadow ray</b>, and the soft rim is the <b>penumbra</b>. Asking the lamp on purpose goes by the grand name of <b>next event estimation</b>. Details: <a href="#gpu-bvh2-traversal">3.3</a>, <a href="#bsdf-nee-rr">7.3</a>.</p>
+
+<h3 id="tour-bounces">Light doesn&rsquo;t stop there</h3>
+
+<p>Look at the ceiling in those pictures. It&rsquo;s pitch black. That is only logical: the lamp sits in the ceiling and shines down, so no part of the ceiling can see it. But real ceilings aren&rsquo;t black. They are lit by the floor and the walls, which pass on the light that fell on them.</p>
+
+<p>So a ray must not stop at the first thing it hits. It bounces off, meets something else, asks the lamp again from there, and bounces on. At every stop, it takes on a little of the colour it finds. That&rsquo;s how a red wall paints everything around it faintly red.</p>
+
+<div class="pictures large">
+<figure><img width="400" height="400" src="raytracer_pictures/soft.jpg" alt="Only light straight from the lamp: the ceiling and the left side of the block are black."><figcaption>Straight from the lamp</figcaption></figure>
+<figure><img width="400" height="400" src="raytracer_pictures/bounce_2.jpg" alt="With one bounce more, the ceiling is dimly lit and the left side of the block is dark red."><figcaption>One bounce more</figcaption></figure>
+<figure><img width="400" height="400" src="raytracer_pictures/bounce_6.jpg" alt="With up to five bounces more, the whole room is bright."><figcaption>Up to five more</figcaption></figure>
+</div>
+<p class="dim">Watch the ceiling, and the left side of the blue block, which sees next to nothing but the red wall.</p>
+
+<p>Every bounce swallows some of the light, so after six stops there is little left to gain, and we let the path end.</p>
+
+<p>In 1986, Jim Kajiya wrote all this down in a single formula, the <b>rendering equation</b>. In words: the light that leaves a spot is the light it makes by itself, plus all the light that arrives there from everywhere, passed on. And what arrives from everywhere? The light that leaves other spots. So the same rule applies there, and so on without end. To follow such chains, one after the other, is called <b>path tracing</b>. Most big animated films are made that way today, and a single frame of them may take hours. A game has a sixtieth of a second.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> light straight from a lamp is <b>direct light</b>. All the rest is <b>indirect light</b>, or <b>global illumination</b>, and the red shine on the block is <b>colour bleeding</b>. Details: <a href="#rendering-equation">7.1</a>.</p>
+
+<h3 id="tour-luck">Luck, and a lot of patience</h3>
+
+<p>Which way does a ray bounce off a plaster wall? In truth, the light leaves such a wall in all directions at once. We can&rsquo;t follow them all: with only ten directions at each of six stops, a single dot would need a million rays. So we roll the dice. We pick one direction at random, and follow just that one path.</p>
+
+<p>A single path is a poor witness. This dot&rsquo;s path happened to come by a bright place, its neighbour&rsquo;s got lost in a dark corner, and so the first picture is full of speckles. But we can ask again, with fresh dice, and again, and take the average. It&rsquo;s like an opinion poll. Ask one person, and you know next to nothing. Ask a thousand, and you know what a whole country thinks, to within a few percent.</p>
+
+<div class="pictures">
+<figure><img width="320" height="320" src="raytracer_pictures/luck_1.jpg" alt="The room, covered in coarse speckles."><figcaption>1 path for each dot</figcaption></figure>
+<figure><img width="320" height="320" src="raytracer_pictures/luck_8.jpg" alt="The room with fewer speckles."><figcaption>8 paths</figcaption></figure>
+<figure><img width="320" height="320" src="raytracer_pictures/luck_64.jpg" alt="The room with fine grain."><figcaption>64 paths</figcaption></figure>
+<figure><img width="320" height="320" src="raytracer_pictures/luck_512.jpg" alt="The room, almost clean."><figcaption>512 paths</figcaption></figure>
+</div>
+
+<p>Patience has its price, though. To halve the speckles, you need four times as many paths. The first second does wonders, and after that each second does less. That&rsquo;s why the live demo looks rough while you move and clears up when you hold still. And it&rsquo;s why the cleverest ideas in this trade are about doing well with few rays.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> rolling dice and averaging is the <b>Monte Carlo method</b>, named after the casino. One path is a <b>sample</b>, the speckles are <b>noise</b>, and people count in <b>samples per pixel</b>, <b>spp</b>. Details: <a href="#trig-free-rng">7.2</a>.</p>
+
+<h3 id="tour-materials">What is it made of?</h3>
+
+<p>Plaster sends its light off in all directions. What makes gold look like gold, then, and glass like glass? Just one thing: <em>where the ray goes next</em>.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 164" role="img" aria-label="Four surfaces and what a ray does there: plaster sends it anywhere, brushed metal roughly one way, a mirror exactly one way, and glass lets most of it through, bent." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <defs>
+    <marker id="tour-tip-in" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#38bdf8"/></marker>
+    <marker id="tour-tip-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#fbbf24"/></marker>
+  </defs>
+  <rect x="8" y="92" width="94" height="9" fill="#cbd5e1"/>
+  <rect x="118" y="92" width="94" height="9" fill="#d4a02c"/>
+  <rect x="228" y="92" width="94" height="9" fill="#94a3b8"/>
+  <rect x="338" y="92" width="94" height="42" fill="#67e8f9" fill-opacity="0.250" stroke="#67e8f9" stroke-opacity="0.600"/>
+  <g stroke="#38bdf8" stroke-width="2.200" marker-end="url(#tour-tip-in)">
+    <path d="M15 22 L53 88.500"/><path d="M125 22 L163 88.500"/><path d="M235 22 L273 88.500"/><path d="M345 22 L383 88.500"/>
+  </g>
+  <g stroke="#fbbf24" stroke-width="1.800" marker-end="url(#tour-tip-out)">
+    <path d="M57 90 L99 75"/><path d="M57 90 L89 58"/><path d="M57 90 L72 46"/><path d="M55 90 L52 43"/><path d="M53 90 L19 60"/><path d="M53 90 L11 75"/>
+    <path d="M167 90 L210 54"/><path d="M167 90 L202 45"/><path d="M167 90 L193 39"/><path d="M167 90 L183 36"/><path d="M167 90 L173 35"/>
+  </g>
+  <g stroke="#fbbf24" stroke-width="2.600" marker-end="url(#tour-tip-out)">
+    <path d="M277 90 L315 23"/><path d="M386 93 L399 130"/>
+  </g>
+  <path d="M387 90 L425 23" stroke="#fbbf24" stroke-width="1.200" stroke-dasharray="4 4" marker-end="url(#tour-tip-out)"/>
+  <text x="55" y="156" text-anchor="middle">plaster</text>
+  <text x="165" y="156" text-anchor="middle">brushed metal</text>
+  <text x="275" y="156" text-anchor="middle">mirror</text>
+  <text x="385" y="156" text-anchor="middle">glass</text>
+</svg>
+<figcaption>The same ray, on four surfaces.</figcaption>
+</figure>
+
+<figure class="picture wide">
+<img width="840" height="300" src="raytracer_pictures/stuffs.jpg" alt="Five balls in a row on a chequered floor: terracotta-coloured plaster, brushed gold, a mirror, clear glass and blue glass.">
+<figcaption>The same ball five times: plaster, brushed gold, a mirror, clear glass, blue glass.</figcaption>
+</figure>
+
+<ul>
+  <li><b>Plaster, paper, chalk.</b> The ray leaves in any direction at all. That&rsquo;s why a sheet of paper looks equally bright from everywhere.</li>
+  <li><b>A mirror.</b> The ray leaves as a billiard ball leaves the cushion: at the angle at which it came.</li>
+  <li><b>Brushed metal.</b> Nearly like a mirror, but each ray misses the proper direction by a little. The rougher the metal, the more it misses, and the blurrier the reflection. Metals also tint what they reflect: in gold, everything is golden.</li>
+  <li><b>Glass.</b> Some of the light bounces off, and the rest goes in and is bent. To follow both would double the rays at every stop, so we roll the dice once more and follow one. The flatter you look at glass or water, the more it mirrors. Look straight down into a lake, and you see the bottom. Look far across it, and you see the sky.</li>
+  <li><b>Coloured glass.</b> It swallows some of the light with every millimetre. So thin parts stay pale and thick parts turn deep, like the bunny&rsquo;s ears and its body.</li>
+</ul>
+
+<p>On real things, all this changes from spot to spot: scratched here, polished there. So the settings are kept in pictures, wrapped around the model like printed gift paper. The battered helmet in the live demo wears three of them: one for its colours, one for what is metal and how rough it is, and one for the parts that glow.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> where the ray goes next is decided by the surface&rsquo;s <b>BSDF</b>. Paper is <b>Lambertian</b>, brushed metal follows a model called <b>GGX</b>, the lake shows the <b>Fresnel effect</b>, and the swallowing is <b>Beer&ndash;Lambert absorption</b>. The gift paper is a <b>texture</b>, and the whole recipe is <b>physically based rendering</b>, <b>PBR</b>. Details: <a href="#bsdf-nee-rr">7.3</a>, <a href="#uv-atlas-8buf">10.1</a>, <a href="#principled-gltf">10.2</a>, <a href="#beer-lambert-glass">10.3</a>.</p>
+
+<h3 id="tour-tricks">Good pictures from few rays</h3>
+
+<p>Speckles are the enemy, and patience alone is a slow weapon. These are the tricks that path tracers live by, this one too.</p>
+
+<ul>
+  <li><b>Ask the lamp.</b> You know this one already. At every stop, we send a ray to the lamp on purpose. To wait until a random bounce finds it would take ages.</li>
+  <li><b>Load the dice.</b> Some directions bring more light than others. So we pick those more often, and let each of them count for less. The average stays the same, and we get there sooner.</li>
+  <li><b>Spread them out.</b> Truly random numbers clump together, like raindrops on a pavement. The numbers used here keep their distance from each other, so that no corner of the lamp is asked twice while another is forgotten.</li>
+  <li><b>Give up fairly.</b> A path that has lost nearly all its light is hardly worth following. But if we always dropped such paths, the picture would come out a bit too dark. So we roll the dice: say, nine of ten give up, and the tenth goes on and counts for ten. On average, nothing is lost.</li>
+  <li><b>Tame the sparks.</b> Now and then a path finds the lamp by a one-in-a-million way, and its dot flares up white. We limit what a single path may add. That&rsquo;s a small lie, and it costs a little light, but the worst speckles are gone.</li>
+  <li><b>Ask the neighbours.</b> Two dots next to each other on the same wall should look almost the same, so they can pool what they know. The art is to know when not to. For every dot, the program notes what its first ray found: what stuff it is, how far away it is, and which way it faces. Dots that differ too much in these don&rsquo;t share.</li>
+  <li><b>Soften the edges.</b> If every ray goes through the exact middle of its dot, a slanted edge turns into a staircase. So every new ray goes through another point of the dot. A dot on the edge then becomes part bunny, part wall, in just the right mix.</li>
+</ul>
+
+<div class="pictures">
+<figure><img width="320" height="320" src="raytracer_pictures/luck_8.jpg" alt="The room after eight paths, full of speckles."><figcaption>8 paths for each dot</figcaption></figure>
+<figure><img width="320" height="320" src="raytracer_pictures/cleaned_8.jpg" alt="The same picture with clean walls; the glass bunny still has speckles."><figcaption>The same 8, once the neighbours have shared</figcaption></figure>
+<figure><img class="dots" width="28" height="28" src="raytracer_pictures/rim_steps.png" alt="The tip of one of the bunny&rsquo;s ears in large dots: the edges are staircases."><figcaption>The tip of an ear, every ray through the middle of its dot</figcaption></figure>
+<figure><img class="dots" width="28" height="28" src="raytracer_pictures/rim_smooth.png" alt="The same ear in large dots, with softened edges."><figcaption>And each ray through another point of it</figcaption></figure>
+</div>
+<p class="dim">Sharing cleans the walls. Mirrors and glass keep their speckles, because there even close neighbours see different things.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> loaded dice are <b>importance sampling</b>, evenly spread ones a <b>low-discrepancy sequence</b>, giving up fairly is <b>Russian roulette</b>, and the sparks are <b>fireflies</b>. Sharing with the neighbours is <b>denoising</b>, here by a method called <b>SVGF</b>, and the notes about each dot are its <b>G-buffer</b>. Soft edges are <b>antialiasing</b>. Details: <a href="#trig-free-rng">7.2</a>, <a href="#bsdf-nee-rr">7.3</a>, <a href="#dof-and-denoiser">9.4</a>.</p>
+
+<h3 id="tour-photograph">From light to a photograph</h3>
+
+<p>What we have now are amounts of light, and that isn&rsquo;t a picture yet. Our lamp is many times brighter than the wall beside it, and on a sunny day the differences are far larger still. A screen can&rsquo;t follow: it has only one white. Cameras have the same trouble, so we do as they do. First we choose an <b>exposure</b>, so that what matters is neither too dark nor too bright. Then we press the brightest parts together gently, as film does, instead of cutting them off.</p>
+
+<div class="pictures large">
+<figure><img width="400" height="400" src="raytracer_pictures/cut_off.jpg" alt="An overexposed picture of the room: the middle of the back wall is a patch of pure white."><figcaption>Overexposed on purpose. What is too bright is simply cut off, and burns a hole into the wall.</figcaption></figure>
+<figure><img width="400" height="400" src="raytracer_pictures/gentle.jpg" alt="The same picture with an even, light back wall."><figcaption>The same light, pressed together gently.</figcaption></figure>
+</div>
+
+<p>A real lens is also sharp at one distance only. That is easy to imitate. Let each ray start from another point of the lens, all of them aimed at the same spot. At that distance they meet, and things are sharp. Nearer and farther, they are spread out, and things melt away.</p>
+
+<figure class="picture">
+<img width="640" height="360" src="raytracer_pictures/lens.jpg" alt="The five balls from the side. The mirror ball in the middle is sharp, the ones before and behind it are blurred.">
+<figcaption>The lens is set to the mirror ball.</figcaption>
+</figure>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> light brighter than the screen is <b>high dynamic range</b>, <b>HDR</b>. Pressing it together is <b>tone mapping</b>, here with a curve called <b>ACES</b>. The lens effect is <b>depth of field</b>. Details: <a href="#camera-tonemap">1.3</a>, <a href="#dof-and-denoiser">9.4</a>.</p>
+
+<h3 id="tour-card">Why a graphics card?</h3>
+
+<p>While the rays are flying, no dot needs the answer of another. That is a rare piece of luck, for it means that the work can be shared by as many helpers as we can find. The processor of a laptop has about ten, and each of them is brilliant. A graphics card has thousands. They are simple souls, but together they draw our room dozens of times a second.</p>
+
+<p>They have one habit, though. They work in crews, often of 32, and a crew moves like rowers in a boat: everybody makes the same stroke at the same time. If one ray has to look into forty boxes and the others into ten, then 31 rowers sit and wait.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 190" role="img" aria-label="Eight bars, one for each ray of a crew. Seven are done early and wait for the one that takes about four times as long." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <g fill="#273449">
+    <rect x="20" y="30" width="400" height="12"/><rect x="20" y="50" width="400" height="12"/><rect x="20" y="70" width="400" height="12"/><rect x="20" y="90" width="400" height="12"/><rect x="20" y="110" width="400" height="12"/><rect x="20" y="130" width="400" height="12"/><rect x="20" y="150" width="400" height="12"/><rect x="20" y="170" width="400" height="12"/>
+  </g>
+  <g fill="#38bdf8">
+    <rect x="20" y="30" width="120" height="12"/><rect x="20" y="50" width="90" height="12"/><rect x="20" y="70" width="150" height="12"/><rect x="20" y="90" width="100" height="12"/><rect x="20" y="110" width="400" height="12"/><rect x="20" y="130" width="110" height="12"/><rect x="20" y="150" width="80" height="12"/><rect x="20" y="170" width="130" height="12"/>
+  </g>
+  <text x="20" y="20" fill="#38bdf8">looking into boxes</text>
+  <text x="420" y="20" text-anchor="end" fill="#94a3b8">waiting for the slowest</text>
+</svg>
+<figcaption>A crew of eight. Each bar is a ray, and nobody goes home before the last one is done.</figcaption>
+</figure>
+
+<p>So we keep the strokes short and alike. Instead of following one path from start to end, we send all paths through the same stage together. First, all rays look for what they hit. Then everybody works out what happens at that spot. Then all shadow rays go to the lamp. And then comes the next bounce.</p>
+
+<p>A web page may use the graphics card too, by way of a standard called WebGPU. That&rsquo;s how this renderer gets onto phones, where it draws fewer dots so that it keeps up. It is written once, in a language called Zig, and translated for every kind of machine. The same code even runs on a plain processor, which is how the pictures of this tour were made. And since it has to give the same answer everywhere, one machine can check the other, dot by dot.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> a program for so many helpers is a <b>compute shader</b>, a crew is a <b>warp</b> or <b>subgroup</b>, and working stage by stage is <b>wavefront path tracing</b>. Details: <a href="#pipeline-diagram">1.1</a>, <a href="#bsdf-nee-rr">7.3</a>, <a href="#shader-slimming">9.1</a>, <a href="#mobile-webgpu">9.5</a>.</p>
+
+<h3 id="tour-motion">When things move</h3>
+
+<p>In the live demo, you can grab the bunny and throw it. Then all its 69,451 triangles are somewhere else. Must they be sorted into boxes again, for every single picture? No. The bunny hasn&rsquo;t changed, only its place has. So every toy keeps its own boxes in boxes, built once. Above them all is one tiny set of boxes. It knows only the room and the toys, and where each of them is right now. When the bunny flies, one entry changes.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 214" role="img" aria-label="At the top, a small set of boxes with four entries: room, bunny, ball and ring. Each points down to its own large set of boxes. Only the bunny&rsquo;s entry at the top has changed." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <defs>
+    <marker id="tour-tip-down" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#94a3b8"/></marker>
+    <g id="tour-own-tree" stroke="#64748b" fill="none">
+      <rect x="-40" y="0" width="80" height="50" rx="3" fill="#111827"/>
+      <rect x="-35" y="5" width="33" height="40"/><rect x="2" y="5" width="33" height="40"/>
+      <rect x="-31" y="9" width="12" height="14"/><rect x="-17" y="9" width="12" height="14"/><rect x="-31" y="26" width="26" height="14"/>
+      <rect x="6" y="9" width="25" height="14"/><rect x="6" y="26" width="11" height="14"/><rect x="20" y="26" width="11" height="14"/>
+    </g>
+  </defs>
+  <text x="220" y="17" text-anchor="middle">where is everything now?</text>
+  <rect x="14" y="26" width="412" height="52" rx="6" fill="#1e293b" stroke="#64748b"/>
+  <rect x="24" y="35" width="90" height="34" rx="4" fill="#111827" stroke="#64748b"/>
+  <rect x="124" y="35" width="90" height="34" rx="4" fill="#422006" stroke="#fbbf24" stroke-width="2"/>
+  <rect x="224" y="35" width="90" height="34" rx="4" fill="#111827" stroke="#64748b"/>
+  <rect x="324" y="35" width="90" height="34" rx="4" fill="#111827" stroke="#64748b"/>
+  <text x="69" y="57" text-anchor="middle">room</text>
+  <text x="169" y="57" text-anchor="middle" fill="#fbbf24">bunny</text>
+  <text x="269" y="57" text-anchor="middle">ball</text>
+  <text x="369" y="57" text-anchor="middle">ring</text>
+  <g stroke="#94a3b8" stroke-width="1.500" marker-end="url(#tour-tip-down)">
+    <path d="M69 80 V118"/><path d="M169 80 V118"/><path d="M269 80 V118"/><path d="M369 80 V118"/>
+  </g>
+  <use href="#tour-own-tree" x="69" y="122"/><use href="#tour-own-tree" x="169" y="122"/><use href="#tour-own-tree" x="269" y="122"/><use href="#tour-own-tree" x="369" y="122"/>
+  <text x="220" y="200" text-anchor="middle">everybody&rsquo;s own boxes, built once</text>
+</svg>
+<figcaption>The bunny has moved. Only its entry at the top is new.</figcaption>
+</figure>
+
+<p>A ray that comes to the bunny&rsquo;s box steps into the bunny&rsquo;s own little world, where the bunny never moved, finds its triangle, and steps back out. So throwing a bunny costs no more than throwing a cube. And a forest of ten thousand oaks needs only one oak in memory, and ten thousand notes that say where it stands.</p>
+
+<p>Things that bend, like a flag in the wind, are harder. There the boxes stay, and only their sizes are worked out anew, from the smallest up.</p>
+
+<p>Moving has another price. The paths we have gathered belong to a room that is no more. So where something moved, the average starts afresh, and for a moment the picture is rough. Keep too much of the past, and the bunny drags a ghost behind it. Keep too little, and you see speckles. Everybody who draws moving things has to find a middle way.</p>
+
+<p>And who decides where the bunny lands? That&rsquo;s the job of a physics engine. It, too, finds 69,451 triangles far too many. It works with a dozen simple solids that fill the bunny&rsquo;s shape, and that you never see.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> the tiny set of boxes is the <b>top-level</b> structure, <b>TLAS</b>, and the toys&rsquo; own are <b>bottom-level</b> ones, <b>BLAS</b>. Using one model many times is <b>instancing</b>, and new sizes for old boxes are a <b>refit</b>. Keeping old paths is <b>temporal accumulation</b>, and the ghost is, indeed, <b>ghosting</b>. Details: <a href="#refit-animated">5.4</a>, <a href="#tlas-blas-architecture">6.1</a>, <a href="#box-of-toys">10.5</a>.</p>
+
+<h3 id="tour-beyond">And beyond</h3>
+
+<p>There is always one more trick. These four are the talk of the trade, and this renderer has none of them yet.</p>
+
+<ul>
+  <li><b>Thousands of lamps.</b> We can&rsquo;t ask them all. So the dots tell each other which lamp was worth asking (<b>ReSTIR</b>).</li>
+  <li><b>Light with a memory.</b> Light that has bounced around is soft, and changes little from one spot to the next. So it can be stored in the room itself, and used again for the next picture (<b>radiance caching</b>).</li>
+  <li><b>Circuits made for rays.</b> Newer graphics cards have parts that do nothing but look into boxes and test triangles. They are very fast, but web pages can&rsquo;t use them yet (<b>hardware ray tracing</b>).</li>
+  <li><b>Trained helpers.</b> A neural network that has seen many clean pictures can guess what the missing rays would have found (<b>neural denoising</b>).</li>
+</ul>
+
+<h3 id="tour-try">Try it yourself</h3>
+
+<p><a href="zimr_raytracer_v2/">Open the live demo</a>, hold still for a few seconds, and watch the picture clear up. Then play. On a phone, everything is behind the <b>Menu</b> button. On a computer, the keys work too.</p>
+
+<table>
+  <tr><th>Change this</th><th>Key</th><th>And see</th></tr>
+  <tr><td>Bounces, down to 1</td><td><kbd>[</kbd> <kbd>]</kbd></td><td>the ceiling turn black, and come back</td></tr>
+  <tr><td>Denoise</td><td><kbd>D</kbd></td><td>the speckles that the neighbours were hiding</td></tr>
+  <tr><td>View: Nodes</td><td><kbd>V</kbd></td><td>how hard each dot works</td></tr>
+  <tr><td>DoF</td><td><kbd>B</kbd></td><td>the lens</td></tr>
+  <tr><td>Toys</td><td><kbd>X</kbd></td><td>the box of toys: drag one, and let go to throw it</td></tr>
+  <tr><td>SmoothN</td><td><kbd>N</kbd></td><td>the flat triangles of the toys&rsquo; balls</td></tr>
+</table>
+
+<div class="good">
+<b>The whole tour in one breath.</b> For every dot, a ray goes from your eye into the room. Boxes in boxes show it the way to the first triangle in its path. There it asks the lamp, leaves in a direction that the material allows, and asks again at the next stop. We do that many times, with fresh dice, and take the average. Neighbours help each other out, and at the end the light is developed like a photograph. A graphics card does all of it for all dots at once, dozens of times a second.
+</div>
+
+<p>If you would like to build one yourself, you now have the map.</p>
+
+<h2 id="course">The full course</h2>
+
 <p class="sub">From half-remembered classroom ray-sphere intersection to Embree-class GPU ray tracing in pure Zig &mdash; every code block embedded verbatim from the compiled program.</p>
 
 <div class="note">

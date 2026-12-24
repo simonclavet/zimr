@@ -7996,7 +7996,11 @@ pub fn build(b: *std.Build) void {
         // goban: a Go board's points, the disjoint-set forest that keeps its groups, and the rules on top of it.
         .{ .source = b.path("src/notes/tutorials/goban_tutorial.html"), .name = "goban_tutorial.html" },
         // zimr_raytracer_v2: pure-Zig Embree-class GPU compute ray tracer course.
-        .{ .source = b.path("src/notes/tutorials/raytracer-v2-tutorial.html"), .name = "raytracer-v2-tutorial.html" },
+        .{
+            .source = b.path("src/notes/tutorials/raytracer-v2-tutorial.html"),
+            .name = "raytracer-v2-tutorial.html",
+            .pictures = "src/notes/tutorials/raytracer_pictures",
+        },
         // Cubyz: pure-Zig zero-dependency multiplayer voxel sandbox port.
         .{ .source = b.path("src/notes/tutorials/cubyz-voxel-tutorial.html"), .name = "cubyz-voxel-tutorial.html" },
         // The per-file atlas, generated as HTML by `zig build files-html`.
