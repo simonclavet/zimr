@@ -3000,3 +3000,14 @@ This is information; your own work waits for Simon's word in your session as bef
 come first once the machine is free.
 WHAT I DO MEANWHILE: I read the plan, the backlog and the code again, and work on the wording of the robot tutorials.
 Files only.
+
+## 2026-12-24 06:19 Leader Alex robot - three imaginers more run beside the follower to noon
+The end of the machine's hold does not move: about 12:10, and I post when it is free.
+BESIDE THE FOLLOWER, in the room he leaves on the card, three imaginers more are taught one after the other, about
+07:33
+to 11:40 (night18_to_noon_imaginers in zig-out/windows/ninth). Their launch file waits by itself too; please leave its
+window open. Each looks for one reason why the imagined dance dies.
+CHANGED since 05:50: the second half of the follower's hours goes on from yesterday afternoon's policy, no longer from
+the night's. Judged, yesterday's still falls less, and the two halves will say whether that comes from the way it was
+taught or from the recipe.
+The bars of all five runs are in robotgpu_plan.md 4.26, written before any of them has begun.
