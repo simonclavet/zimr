@@ -3459,17 +3459,18 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 move_right -= 1.0;
             }
             const goes_up: bool = z.isKeyDown(frame.input, .space) or thumbs.held.contains(.jump);
-            const goes_down: bool = z.isKeyDown(frame.input, .left_shift) or thumbs.held.contains(.sink);
+            const goes_down: bool = z.isKeyDown(frame.input, .c) or thumbs.held.contains(.sink);
+            const shift_held: bool = z.isKeyDown(frame.input, .left_shift) or z.isKeyDown(frame.input, .right_shift);
             input = .{
                 .move_forward = move_forward + thumbs.move[1],
                 .move_right = move_right + thumbs.move[0],
                 .jump_held = goes_up,
                 .jump_pressed = z.isKeyPressed(frame.input, .space) or thumbs.pressed.contains(.jump),
-                .sprint_held = z.isKeyDown(frame.input, .left_control) or thumbs.is_running,
+                .sprint_held = shift_held or thumbs.is_running,
                 .crouch_held = goes_down,
                 .fly_up_held = goes_up,
                 .fly_down_held = goes_down,
-                .toggle_fly_pressed = z.isKeyPressed(frame.input, .f) or thumbs.tapped.contains(.fly),
+                .toggle_fly_pressed = z.isKeyPressed(frame.input, .h) or thumbs.tapped.contains(.fly),
             };
         }
 

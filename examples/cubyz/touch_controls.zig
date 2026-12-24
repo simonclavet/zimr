@@ -69,7 +69,7 @@ pub const Role = enum {
     use,
     /// The E key, while there is something to pick up.
     take,
-    /// The F key.
+    /// The H key.
     fly,
     /// The I key: the backpack.
     pack,
