@@ -447,6 +447,172 @@ test "a solid joined from boxes lands on a plane and lies still, whichever of th
     }
 }
 
+/// A level ground of cubes of 1 m, as a world of blocks hands them out: only their tops are free.
+const BlockGround = struct {
+    fn blocksIn(
+        _: *anyopaque,
+        min_cell: [3]i32,
+        max_cell: [3]i32,
+        out_boxes: []zimrphysics.VoxelColliderBox,
+    ) usize {
+        const has_ground: bool = min_cell[1] <= -1 and max_cell[1] >= -1;
+        if (!has_ground) {
+            return 0;
+        }
+        var count: usize = 0;
+        var x: i32 = min_cell[0];
+        while (x <= max_cell[0]) : (x += 1) {
+            var z: i32 = min_cell[2];
+            while (z <= max_cell[2] and count < out_boxes.len) : (z += 1) {
+                out_boxes[count] = .{
+                    .min = .{ _f32(x), -1.0, _f32(z) },
+                    .max = .{ _f32(x + 1), 0.0, _f32(z + 1) },
+                    .friction = 0.0,
+                    .active_face_mask = zimrphysics.VoxelFaceMask.pos_y,
+                };
+                count += 1;
+            }
+        }
+        return count;
+    }
+};
+
+/// A level ground. Its top is at height 0, at least from -6 to 6 along X and from -2 to 2 along Z.
+const Ground = struct { shape: ShapeId, position: Vec };
+
+const ground_kinds: usize = 9;
+
+/// A ground of every kind of shape that can lie under a body.
+fn everyGround(gpa: Allocator, world: *World) ![ground_kinds]Ground {
+    const slab: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(8, 0.1, 4), .convex_radius = 0.02 },
+    });
+    const hull: ShapeId = try world.shapes.addConvexHull(gpa, &.{
+        vec(-8, -0.1, -4), vec(8, -0.1, -4), vec(8, -0.1, 4), vec(-8, -0.1, 4),
+        vec(-8, 0.1, -4),  vec(8, 0.1, -4),  vec(8, 0.1, 4),  vec(-8, 0.1, 4),
+    });
+
+    // 12 by 4 squares of 1 m, each of two triangles.
+    const columns: comptime_int = 13; // of corners
+    const rows: comptime_int = 5;
+    var corners: [columns * rows]Vec = undefined;
+    for (&corners, 0..) |*corner, index| {
+        corner.* = vec(_f32(index % columns) - 6.0, 0.0, _f32(index / columns) - 2.0);
+    }
+    const squares: comptime_int = (columns - 1) * (rows - 1);
+    var triangles: [2 * squares][3]u32 = undefined;
+    for (0..squares) |square| {
+        const corner: u32 = @intCast(square / (columns - 1) * columns + square % (columns - 1));
+        triangles[2 * square] = .{ corner, corner + columns, corner + columns + 1 }; // both seen from above
+        triangles[2 * square + 1] = .{ corner, corner + columns + 1, corner + 1 };
+    }
+    const heights: [columns * rows]f32 = @splat(0.0);
+
+    // Three boards side by side from -8 to 8. Their seams are at -1.7 and 1.3.
+    const first_board: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(3.15, 0.1, 4), .convex_radius = 0.02 },
+    });
+    const second_board: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(1.5, 0.1, 4), .convex_radius = 0.02 },
+    });
+    const third_board: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(3.35, 0.1, 4), .convex_radius = 0.02 },
+    });
+    const boards: ShapeId = try world.shapes.addCompound(gpa, &.{
+        .{ .shape = first_board, .local_pos = vec(-4.85, 0, 0), .local_rot = zm.quat_identity },
+        .{ .shape = second_board, .local_pos = vec(-0.2, 0, 0), .local_rot = zm.quat_identity },
+        .{ .shape = third_board, .local_pos = vec(4.65, 0, 0), .local_rot = zm.quat_identity },
+    });
+    const standing: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(0.1, 8, 4), .convex_radius = 0.02 },
+    });
+    const quarter_turn: Quat = zm.quatFromAxisAngle(vec(0, 0, 1), 0.5 * pi);
+
+    return .{
+        .{ .shape = slab, .position = vec(0, -0.1, 0) },
+        .{ .shape = hull, .position = vec(0, -0.1, 0) },
+        .{ .shape = try world.shapes.addPlane(gpa, vec(0, 1, 0), 0.0, 50.0), .position = vec_zero },
+        .{ .shape = try world.shapes.addMesh(gpa, &corners, &triangles), .position = vec_zero },
+        .{ .shape = try world.shapes.addHeightField(gpa, &heights, columns, rows, 1.0), .position = vec(-6, 0, -2) },
+        .{ .shape = boards, .position = vec(0, -0.1, 0) },
+        .{
+            .shape = try world.shapes.addRotatedTranslated(gpa, standing, quarter_turn, vec(0, -0.1, 0)),
+            .position = vec_zero,
+        },
+        .{ .shape = try world.shapes.addOffsetCom(gpa, slab, vec(0, -0.05, 0)), .position = vec(0, -0.1, 0) },
+        .{
+            .shape = try world.shapes.addVoxelGrid(gpa, .{
+                .context = world, // unused, but there must be one
+                .query_aabb_fn = BlockGround.blocksIn,
+            }),
+            .position = vec_zero,
+        },
+    };
+}
+
+/// Lay ground number `kind` into the world, without friction, and return its shape.
+fn layGround(gpa: Allocator, world: *World, kind: usize) !ShapeId {
+    const grounds: [ground_kinds]Ground = try everyGround(gpa, world);
+    const ground: Ground = grounds[kind];
+    _ = try world.createBody(.{
+        .shape = ground.shape,
+        .position = ground.position,
+        .motion_type = .static,
+        .friction = 0.0,
+    });
+    return ground.shape;
+}
+
+/// A brick that stands on its long side: 1 m by 0.6 by 0.2.
+fn addBrick(gpa: Allocator, world: *World) !ShapeId {
+    return world.shapes.add(gpa, .{ .box = .{ .half_extent = vec(0.5, 0.3, 0.1), .convex_radius = 0.02 } });
+}
+
+/// Turns such a brick over onto its broad side.
+fn laidDown() Quat {
+    return zm.quatFromAxisAngle(vec(1, 0, 0), 0.5 * pi);
+}
+
+/// Two bricks as one solid: a post along X, from -0.8 to 0.2, and a plate across its end, from 0.2 to 0.4, which is
+/// 0.6 m by 1. Where each of its ends lies tells whether both parts are in their places, and turned as they should be.
+fn joinBricks(gpa: Allocator, world: *World) !ShapeId {
+    const brick: ShapeId = try addBrick(gpa, world);
+    const turned_across: Quat = zm.quatFromAxisAngle(vec(0, 1, 0), 0.5 * pi);
+    return world.shapes.addCompound(gpa, &.{
+        .{ .shape = brick, .local_pos = vec(-0.3, 0, 0), .local_rot = laidDown() },
+        .{ .shape = brick, .local_pos = vec(0.3, 0, 0), .local_rot = turned_across },
+    });
+}
+
+// Until December 2026 it fell through triangles and heights.
+test "a solid joined from two bricks comes to rest on every kind of ground" {
+    const gpa: Allocator = testing_allocator;
+    for (0..ground_kinds) |kind| {
+        // Whichever of the two is there first is the contact's first body.
+        for ([2]bool{ false, true }) |is_ground_first| {
+            var world: World = try .init(gpa, 8);
+            defer world.deinit(gpa);
+            errdefer std.log.err("on ground {d}, there first: {}", .{ kind, is_ground_first });
+            if (is_ground_first) {
+                _ = try layGround(gpa, &world, kind);
+            }
+            const bricks: zimrphysics.BodyHandle = try world.createBody(.{
+                .shape = try joinBricks(gpa, &world),
+                .position = vec(1.2, 0.7, 0.2),
+                .rotation = zm.quatFromAxisAngle(vec(0, 0, 1), -0.5 * pi), // it comes down on its plate
+            });
+            if (!is_ground_first) {
+                _ = try layGround(gpa, &world, kind);
+            }
+            for (0..90) |_| {
+                try zimrphysics.step(&world, 1.0 / 60.0);
+            }
+            const height: f32 = zimrphysics.getPosition(&world, bricks)[1];
+            try expect(@abs(height - 0.4) < world.settings.penetration_slop + millimetre);
+        }
+    }
+}
+
 test "a stirred bowl of hulls, cylinders and cones: every number stays a number" {
     const gpa: Allocator = testing_allocator;
     var world: World = try .init(gpa, 64);

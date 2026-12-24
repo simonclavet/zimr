@@ -12905,7 +12905,6 @@ fn collideShapes(
         return;
     }
     // Plane: an infinite static half-space collides with convex leaves via a dedicated routine.
-    // (Compound-vs-mesh and compound-vs-height-field are current gaps.)
     if (shape_a.* == .plane or shape_b.* == .plane) {
         if (shape_a.* == .plane and shape_b.* == .plane) {
             return;
@@ -12949,38 +12948,59 @@ fn collideShapes(
     const b_vg: bool = shape_b.* == .voxel_grid;
     const a_concave: bool = a_mesh or a_hf or a_vg;
     const b_concave: bool = b_mesh or b_hf or b_vg;
+    // A joined solid meets triangles, heights and blocks with each of its parts. A part's number takes the solid's
+    // half of `sub`.
+    if (a_concave and shape_b.* == .compound) {
+        for (shape_b.compound.children, 0..) |child, child_index| {
+            const first_new: usize = out.items.len;
+            try collideShapes(
+                store,
+                shape_a,
+                pos_a,
+                rot_a,
+                store.get(child.shape),
+                pos_b + rotate(rot_b, child.local_pos),
+                qmul(rot_b, child.local_rot),
+                speculative_distance,
+                back_face_mode,
+                out,
+                scratch,
+            );
+            for (out.items[first_new..]) |*contact| {
+                contact.sub = packSub(contact.sub >> 16, child_index);
+            }
+        }
+        return;
+    }
+    if (b_concave and shape_a.* == .compound) {
+        for (shape_a.compound.children, 0..) |child, child_index| {
+            const first_new: usize = out.items.len;
+            try collideShapes(
+                store,
+                store.get(child.shape),
+                pos_a + rotate(rot_a, child.local_pos),
+                qmul(rot_a, child.local_rot),
+                shape_b,
+                pos_b,
+                rot_b,
+                speculative_distance,
+                back_face_mode,
+                out,
+                scratch,
+            );
+            for (out.items[first_new..]) |*contact| {
+                contact.sub = packSub(child_index, contact.sub);
+            }
+        }
+        return;
+    }
     if (a_concave or b_concave) {
-        // Two static concave shapes never collide. `voxel_grid` also decomposes compounds on the
-        // opposite side so dynamic collapsing voxel compounds collide directly with terrain.
+        // Two static concave shapes never collide.
         if (a_concave and b_concave) {
             return;
         }
         if (a_concave) {
             if (a_vg) {
-                if (shape_b.* == .compound) {
-                    for (shape_b.compound.children, 0..) |child, ci| {
-                        const cs: *const Shape = store.get(child.shape);
-                        const cpos: Vec = pos_b + rotate(rot_b, child.local_pos);
-                        const crot: Quat = qmul(rot_b, child.local_rot);
-                        const before: usize = out.items.len;
-                        try collideVoxelGridLeaf(
-                            &shape_a.voxel_grid,
-                            pos_a,
-                            rot_a,
-                            cs,
-                            cpos,
-                            crot,
-                            true,
-                            speculative_distance,
-                            out,
-                            scratch,
-                        );
-                        for (out.items[before..]) |*sc| {
-                            sc.sub = packSub((sc.sub >> 16) & 0xFFFF, ci);
-                        }
-                    }
-                    return;
-                }
                 try collideVoxelGridLeaf(
                     &shape_a.voxel_grid,
                     pos_a,
@@ -12993,9 +13013,6 @@ fn collideShapes(
                     out,
                     scratch,
                 );
-                return;
-            }
-            if (shape_b.* == .compound) {
                 return;
             }
             if (a_mesh) {
@@ -13029,30 +13046,6 @@ fn collideShapes(
             }
         } else {
             if (b_vg) {
-                if (shape_a.* == .compound) {
-                    for (shape_a.compound.children, 0..) |child, ci| {
-                        const cs: *const Shape = store.get(child.shape);
-                        const cpos: Vec = pos_a + rotate(rot_a, child.local_pos);
-                        const crot: Quat = qmul(rot_a, child.local_rot);
-                        const before: usize = out.items.len;
-                        try collideVoxelGridLeaf(
-                            &shape_b.voxel_grid,
-                            pos_b,
-                            rot_b,
-                            cs,
-                            cpos,
-                            crot,
-                            false,
-                            speculative_distance,
-                            out,
-                            scratch,
-                        );
-                        for (out.items[before..]) |*sc| {
-                            sc.sub = packSub(ci, sc.sub & 0xFFFF);
-                        }
-                    }
-                    return;
-                }
                 try collideVoxelGridLeaf(
                     &shape_b.voxel_grid,
                     pos_b,
@@ -13065,9 +13058,6 @@ fn collideShapes(
                     out,
                     scratch,
                 );
-                return;
-            }
-            if (shape_a.* == .compound) {
                 return;
             }
             if (b_mesh) {
