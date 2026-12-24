@@ -1047,13 +1047,13 @@ pub const Player = struct {
         player.errand_number +%= 1;
         player.frames_done = 0;
         player.frames_since = 0;
-        const again: ?u32 = player.again;
-        player.again = null;
         if (lay) {
+            // What he fell in is asked for once he is up again.
             player.riseErrand(settings, seen);
             return;
         }
-        if (again) |row| {
+        if (player.again) |row| {
+            player.again = null;
             player.errandOfRow(stage, settings, book, seen, row);
             return;
         }
@@ -2607,6 +2607,31 @@ test "robot_stream: to lie or to dance he asks for no way to face, and while he 
     }
     report.print("\n  {d} frames asked to lie or to dance on\n", .{still_asked});
     try expect(still_asked > 1000);
+}
+
+test "robot_stream: a row he fell in on his way down is asked for again once he is up, not forgotten" {
+    // HE LIES, and has fallen on the way down: the way down is to be asked for again (`Player.again`). First he is
+    // asked up, as after every lie; the errand after that is the same way down. Then no more of it.
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    var book: RowBook = try .init(gpa, .of(&made.stage.motions));
+    defer book.deinit(gpa);
+    var mover: Mover = try .init(gpa, &made.stage, default_settings);
+    defer mover.deinit(gpa);
+    const seen: Seen = mover.seen(&made.stage);
+    const settings: PlayerSettings = .{};
+    const way_down: u32 = Rows.ofWayDown(0);
+    var player: Player = .{ .world = 0 };
+    player.errandOfRow(&made.stage, settings, book, seen, way_down);
+    try expect(player.errand == .lie);
+    player.again = way_down;
+    player.drawErrand(&made.stage, settings, book, seen);
+    try expect(player.errand == .travel);
+    try expectEqual(@as(?u32, way_down), player.again);
+    player.drawErrand(&made.stage, settings, book, seen);
+    try expect(player.errand == .lie);
+    try expectEqual(@as(?u32, null), player.again);
 }
 
 test "robot_stream: a row fallen in is asked for more, none is asked for more than four times its share, and it fades" {

@@ -1748,8 +1748,7 @@ const Straying = struct {
 const Watched = struct {
     /// How high his head was as his minute began, standing.
     standing_height: f32,
-    asked_velocity: Vec = splat(0),
-    asked_for: f32 = 0,
+    asked: AskedFor = .{},
     is_asked_to_lie: bool = false,
     is_down: bool = false,
     has_fallen: bool = false,
@@ -1860,15 +1859,13 @@ const Watched = struct {
         }
 
         // THE WAY: his speed along it and where he faces, once he has had the time to take it up.
-        const is_same: bool = length3(input.velocity - watched.asked_velocity) < 1.0e-3;
-        watched.asked_for = if (is_same) watched.asked_for + seconds else 0;
-        watched.asked_velocity = input.velocity;
+        watched.asked.see(input, seconds);
         const asked_speed: f32 = length3(input.velocity);
         const goes_somewhere: bool = input.action == .move and asked_speed > least_asked_speed and !may_be_down;
         if (goes_somewhere) {
             reading.travelling.see(own, matched);
         }
-        const has_settled: bool = watched.asked_for >= settled_seconds;
+        const has_settled: bool = watched.asked.seconds >= settled_seconds;
         const over_ground: Vec = vec(own.root_velocity[0], own.root_velocity[1], 0);
         watched.drift = lerp(watched.drift, over_ground, @min(seconds / drift_seconds, 1));
         const is_to_stand: bool = input.action == .move and !goes_somewhere and !may_be_down;
@@ -2626,6 +2623,18 @@ test "robot_course: what is read of a character alone - his way, his limbs, his 
         watched.see(&swayer, .{}, momentOf(1.6, speed, 90, 0.1), standing, decision);
     }
     try expect(swayer.standing.median() > 0 and swayer.standing.median() < 0.12);
+
+    // Asked to dance, and then to stand: both ask for no velocity, but the stand is new. Nothing is read of it as he
+    // slows down.
+    var dancer: Reading = .{ .characters = 1 };
+    watched = .{ .standing_height = 1.6 };
+    for (0..5 * second) |step| {
+        const asked: CharacterInput = if (step < 4 * second) .{ .action = .dance } else .{};
+        watched.see(&dancer, asked, momentOf(1.6, 0.8, 90, 0.5), matched, decision);
+    }
+    for (dancer.standing.counts) |count| {
+        try expectEqual(0, count);
+    }
 
     // One who bends over while motion matching stands has fallen after a second of it; half a second is a stoop, and
     // as long as motion matching stoops too, so may he.
