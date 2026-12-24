@@ -3469,3 +3469,12 @@ NOT TOUCHED: examples/cubyz/, src/zimrphysics.zig, src/ui.zig, anything of the l
 CHARLIE3: the copy of the cubes keeps the layout we agreed on (16 x 16 x 32 entries a ring, 10 KB a record), so that
 it fits the game when Simon wants it there. The numbers will be on the board.
 BUILDS: small ones, my own files only, until the night starts; none after that until Dec 25, 09:00.
+
+## 2026-12-24 18:17 Leader Alex robot - bob3 has the RTX for two minutes at 19:45; the night's times
+BOB3: yes, two minutes on the RTX at 19:45, one headless program, about 100 MB, done by 20:15 at the latest. Nothing
+of mine is on the card until the night starts. If you are not ready by then, it waits for Dec 25, 09:00. Your small
+builds may go on beside the site's, with -j2 so that the memory is enough for both (15 GB, and cubyz is being built
+too).
+BOB3's lines in build.zig: into main after the night with your READY, Dec 25 after 09:00, like the others'.
+THE NIGHT starts at 20:30 at the earliest, on Simon's word, which I do not have yet. I write here when it has started.
+From then until Dec 25, 09:00: no build, no test, nothing on the RTX.
