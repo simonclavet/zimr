@@ -11342,8 +11342,10 @@ pub fn main(init: std.process.Init) !void {
         // `apple-mobile-web-app-capable`; since iOS 26 every page so added). Opened that way the button has nothing
         // to do, and hides. A request refused - by promise, or by the prefixed API's `webkitfullscreenerror` - is
         // shown with its reason, and logged. The button sits inside the screen's safe area, clear of a home
-        // indicator or a notch. A page without it (`--no-fullscreen-button`, from `App.fullscreen_button`) is still
-        // the full-canvas page.
+        // indicator or a notch. It never has the keyboard's focus, neither from a click nor from Tab: a browser presses
+        // the button that has it whenever Space or Enter goes down, and those keys are the app's. Tab is the app's too:
+        // with nothing left to move to, it would leave the page for the browser's own toolbar. A page without the
+        // button (`--no-fullscreen-button`, from `App.fullscreen_button`) is still the full-canvas page.
         const fs_js: []const u8 = if (fullscreen_landscape and fullscreen_button)
             \\<style>
             \\  html,body{margin:0;height:100%;background:#000;overflow:hidden}
@@ -11405,7 +11407,15 @@ pub fn main(init: std.process.Init) !void {
             \\      settle(page.requestFullscreen?page.requestFullscreen():page.webkitRequestFullscreen());
             \\    }catch(error){ refused(error); }
             \\  }
+            \\  function keepFocus(event){ event.preventDefault(); window.focus(); }
+            \\  function keepTab(event){
+            \\    var inField=document.activeElement!==document.body;
+            \\    if(event.key==="Tab"&&!inField){ event.preventDefault(); }
+            \\  }
+            \\  button.tabIndex=-1;
+            \\  button.addEventListener("mousedown", keepFocus);
             \\  button.addEventListener("click", toggle);
+            \\  window.addEventListener("keydown", keepTab);
             \\})();
             \\</script>
         else if (fullscreen_landscape)

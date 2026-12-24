@@ -9,16 +9,17 @@
 //!     to avoid `penetration_slop` sinking, and explicit wake-before-`removeBody` on burnout so
 //!     upper logs physically tumble into the embers). Matches ignite the exact body-local raycast
 //!     hit point; flames multiply along branches and jump upward via convection onto larger logs.
-//!   - **Stasis Dehydration & Forest-Floor Deadfall Scatter:** Distant firewood (> 96 m) dehydrates
-//!     out of `zimrphysics` into lightweight dormant records and rehydrates seamlessly within 72 m.
-//!     Per-chunk deterministic scatter (`GatheredScatterMask`) organically depletes local kindling.
+//!   - **Stasis Dehydration & Forest-Floor Deadfall Scatter:** Firewood whose land is not there in full
+//!     detail dehydrates out of `zimrphysics` into lightweight dormant records, its fire burns on, and
+//!     it rehydrates seamlessly once the land has come back. Deterministic scatter over cells of 32 m
+//!     (`GatheredScatterMask`) organically depletes local kindling.
 //!   - **Physical Radiant Cooking:** Dropped or held wild rabbit & brook trout cook smoothly from
 //!     raw -> sizzling -> golden cooked -> charred beside active `FireElement`s with zero UI menus.
 //!   - **No-Map Wayfinding:** 4-color wind-fluttering tree trail flags, 1..5 stacked alpine stone
 //!     cairns, and a spring-damped 3D handheld Brass Compass tracking magnetic North (+Y).
 //!   - **20-Minute Asymmetric Day/Night Clock & Two Invisible Meters:** 15 min day / 5 min night on
 //!     `world_time_ticks % 24000`, quiet on-screen text cues for Hunger and 2-minute Night Cold
-//!     with 4-step voxel line-of-sight campfire warmth (zero HUD bars, zero stamina/sleep).
+//!     with voxel line-of-sight campfire warmth (zero HUD bars, zero stamina/sleep).
 //!   - **3-Tier Priority Visual Emission & 8-Light Firelight Clustering:** Guaranteed boxes for
 //!     wood/food/flags/cairns -> HDR glowing flames -> sparks/steam/towering smoke plumes/breath.
 //!
@@ -46,6 +47,7 @@ const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _i32 = zm._i32;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const cosRad = zm.cosRad;
@@ -66,6 +68,7 @@ const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 const bufPrint = std.fmt.bufPrint;
 const eql = std.mem.eql;
+const pdq = std.sort.pdq;
 const expectError = std.testing.expectError;
 const expectVecApproxEqAbs = zm.expectVecApproxEqAbs;
 
@@ -102,15 +105,20 @@ pub const max_clustered_fire_lights: usize = 8;
 pub const max_trail_flags: usize = 512;
 pub const max_stone_cairns: usize = 256;
 pub const max_traps: usize = 128;
-pub const max_bc_particles: usize = 384;
+pub const max_bc_particles: usize = 1024;
 
-/// Binary header constants for `backcountry.bin` stored inside `.cubyzsave` v1.
+/// Binary header constants for `backcountry.bin` stored inside `.cubyzsave`. Version 1 was of worlds with blocks of a
+/// whole meter.
 pub const backcountry_bin_magic: [4]u8 = .{ 'O', 'F', 'T', 'B' };
-pub const backcountry_bin_version: u32 = 1;
+pub const backcountry_bin_version: u32 = 2;
 
-/// Distance hysteresis (meters) for moving firewood in and out of `zimrphysics`.
-pub const stasis_dehydrate_radius_m: f64 = 96.0;
-pub const stasis_rehydrate_radius_m: f64 = 72.0;
+/// A fire that the player has left farther behind than this, in meters, burns down to its coals.
+pub const left_fire_radius_m: f64 = 96.0;
+
+/// The forest floor is strewn in cells this wide, in blocks: 32 meters. Each has so many places where something may
+/// lie.
+const scatter_cell_width: i32 = 32 * voxel.blocks_per_m;
+const scatter_sites_per_cell: usize = 8;
 
 /// Three physical firewood tiers balancing quick kindling ignition against long-burning fuel logs.
 pub const FirewoodSize = enum(u8) {
@@ -315,14 +323,23 @@ pub const FlagColor = enum(u8) {
     }
 };
 
-/// One cloth trail flag tied around a tree trunk side face (`oak_log`, `spruce_log`, `birch_log`).
+/// One cloth trail flag tied around a tree trunk (`oak_log`, `spruce_log`, `birch_log`), its knot on one side of it.
 pub const TrailFlag = struct {
     id: u32,
-    trunk_block: [3]i32,
+    /// The trunk where the flag is: one block high, and as wide as the trunk is there.
+    trunk: voxel.BlockBox,
     face: voxel.Neighbor,
     color: FlagColor,
     placed_day: u16 = 0,
     owner_peer_id: u32 = 0,
+
+    /// How far the trunk reaches from its middle along x and along y, in meters.
+    fn trunkReach(self: TrailFlag) [2]f32 {
+        return .{
+            0.5 * voxel.block_m * _f32(self.trunk.high[0] - self.trunk.low[0] + 1),
+            0.5 * voxel.block_m * _f32(self.trunk.high[1] - self.trunk.low[1] + 1),
+        };
+    }
 };
 
 /// One stacked alpine stone cairn (1..5 tapered stones) marking treeless ridges and mountain passes.
@@ -406,6 +423,14 @@ pub fn evaluateBackcountryClock(world_time_ticks: u64) BackcountryClock {
         .is_night = is_night,
         .render_day_phase = render_phase,
     };
+}
+
+/// A vector that points at the sun at `render_day_phase`, of any length: it rises at 0.25, is highest at 0.5 and sets
+/// at 0.75. The moon stands opposite.
+/// Called by `renderer.evaluateAtmosphere`.
+pub fn towardSun(render_day_phase: f32) Vec3 {
+    const angle_rad: f32 = (render_day_phase - 0.25) * 2.0 * pi;
+    return .{ cosRad(angle_rad) * 0.85, 0.38, sinRad(angle_rad) };
 }
 
 /// Quiet diegetic status cues replacing HUD progress bars (D5).
@@ -619,6 +644,54 @@ pub const BackcountryParticle = struct {
     size: f32 = 0.04,
 };
 
+/// How a puff of smoke, steam or breath looks at its age.
+const Puff = struct {
+    /// Half as wide as the puff, in meters.
+    half_m: f32,
+    /// How much of what lies behind it is hidden, from 0 to 1.
+    cover: f32,
+    color: [3]f32,
+
+    /// Null for a particle that nobody sees through.
+    fn of(particle: BackcountryParticle) ?Puff {
+        const age: f32 = clamp01(particle.age / @max(particle.max_age, 0.01));
+        return switch (particle.kind) {
+            // It leaves the flames unseen, so that they stay in sight, is thickest a little above them, and gets
+            // thinner and lighter the wider it spreads. At its end nothing is left that could go out.
+            .smoke => .{
+                .half_m = particle.size * (1.0 + 5.0 * age),
+                .cover = 0.36 * clamp01(particle.age / 0.8) * (1.0 - age),
+                .color = @splat(0.32 + 0.26 * age),
+            },
+            .steam => .{
+                .half_m = particle.size * (0.7 + 0.9 * age),
+                .cover = 0.55 * (1.0 - age),
+                .color = .{ 0.88, 0.90, 0.94 },
+            },
+            .breath => .{
+                .half_m = particle.size * (0.6 + 1.2 * age),
+                .cover = 0.45 * (1.0 - age),
+                .color = .{ 0.86, 0.92, 0.98 },
+            },
+            .spark, .rain, .snow => null,
+        };
+    }
+};
+
+/// How far the middle of a box is from the eye, in meters.
+fn metersTo(eye: Vec3, box: entities_fx.OrientedBoxInstance) f32 {
+    const middle: Vec3 = .{ box.center_pad[0], box.center_pad[1], box.center_pad[2] };
+    return zm.distance(eye, middle);
+}
+
+fn isFartherFrom(
+    eye: Vec3,
+    a: entities_fx.OrientedBoxInstance,
+    b: entities_fx.OrientedBoxInstance,
+) bool {
+    return metersTo(eye, a) > metersTo(eye, b);
+}
+
 /// Result of attempting to strike a match on a raycasted firewood body.
 pub const MatchIgniteResult = enum(u8) {
     missed,
@@ -660,11 +733,46 @@ fn hashUnitF32(seed_in: u64) f32 {
 
 /// Check whether `block_type` is one of the natural tree trunks (or fence post) that can hold flags.
 pub fn isFlagHostBlock(blocks: *const voxel.BlockRegistry, block_type: u16) bool {
-    const bb: voxel.BuiltInBlocks = blocks.built_ins;
-    return block_type == bb.oak_log or
-        block_type == bb.spruce_log or
-        block_type == bb.birch_log or
-        block_type == bb.oak_fence;
+    return blocks.built_ins.isTrunk(block_type) or block_type == blocks.built_ins.oak_fence;
+}
+
+/// The trunk that `block` belongs to, at its height. A fence post is one block wide, whatever stands beside it.
+fn trunkAround(world: *const world_sim.ServerWorld, block: [3]i32) voxel.BlockBox {
+    var trunk: voxel.BlockBox = .{ .low = block, .high = block };
+    const middle: voxel.Block = world.getLoadedBlock(block[0], block[1], block[2]) orelse return trunk;
+    if (middle.typ == world.block_registry.built_ins.oak_fence) {
+        return trunk;
+    }
+    // A trunk is two blocks wide at most. Of a pole of three, as somebody may build one, no block is more than two
+    // steps aside from another. From block to block, since a second trunk may stand close by.
+    const reach: usize = 2;
+    const side: usize = 2 * reach + 1;
+    var is_found: [side][side]bool = @splat(@splat(false));
+    is_found[reach][reach] = true;
+    for (0..2 * reach) |_| {
+        for (0..side) |x| {
+            for (0..side) |y| {
+                const is_beside: bool = (x > 0 and is_found[x - 1][y]) or
+                    (x + 1 < side and is_found[x + 1][y]) or
+                    (y > 0 and is_found[x][y - 1]) or
+                    (y + 1 < side and is_found[x][y + 1]);
+                if (is_found[x][y] or !is_beside) {
+                    continue;
+                }
+                const at: [2]i32 = .{ block[0] + _i32(x) - _i32(reach), block[1] + _i32(y) - _i32(reach) };
+                const found: voxel.Block = world.getLoadedBlock(at[0], at[1], block[2]) orelse continue;
+                if (found.typ != middle.typ) {
+                    continue;
+                }
+                is_found[x][y] = true;
+                for (at, trunk.low[0..2], trunk.high[0..2]) |place, *low, *high| {
+                    low.* = @min(low.*, place);
+                    high.* = @max(high.*, place);
+                }
+            }
+        }
+    }
+    return trunk;
 }
 
 /// Closest point on a finite 3D line segment `[seg_a, seg_b]` to `point`.
@@ -678,15 +786,13 @@ fn closestPointOnSegment(seg_a: Vec, seg_b: Vec, point: Vec) Vec {
     return seg_a + ab * splat(t);
 }
 
-/// Check 10 voxels straight up (`+Z`) from `world_pos` to detect rocky cliff overhangs or spruce
+/// Look 10 meters straight up (`+Z`) from `world_pos` to detect rocky cliff overhangs or spruce
 /// canopies that shield campfires (and hikers!) from rain and Alpine wind.
 pub fn computeOverheadShelter(world: *const world_sim.ServerWorld, world_pos: [3]f64) f32 {
-    const wx: i32 = @floor(world_pos[0]);
-    const wy: i32 = @floor(world_pos[1]);
-    const base_z: i32 = @floor(world_pos[2]);
+    const place: [3]i32 = voxel.blockAt(world_pos);
     var dz: i32 = 1;
-    while (dz <= 10) : (dz += 1) {
-        const blk: voxel.Block = world.getLoadedBlock(wx, wy, base_z + dz) orelse continue;
+    while (dz <= 10 * voxel.blocks_per_m) : (dz += 1) {
+        const blk: voxel.Block = world.getLoadedBlock(place[0], place[1], place[2] + dz) orelse continue;
         if (blk.isAir()) {
             continue;
         }
@@ -698,21 +804,28 @@ pub fn computeOverheadShelter(world: *const world_sim.ServerWorld, world_pos: [3
     return 0.0;
 }
 
-/// Cheap 4-step voxel line-of-sight ray from campfire element to player chest so a fire tucked
-/// behind a solid stone cliff does not warm you through rock.
+/// Cheap voxel line-of-sight ray from a flame to the player's chest so a fire tucked behind a solid
+/// stone cliff does not warm you through rock. Two looks a block, so that it misses no wall.
 pub fn hasFireLineOfSight(
     world: *const world_sim.ServerWorld,
     from_world: [3]f64,
     to_world: [3]f64,
 ) bool {
-    const steps: usize = 4;
-    var step_i: usize = 1;
-    while (step_i <= steps) : (step_i += 1) {
-        const t: f64 = _f64(step_i) / _f64(steps + 1);
-        const sx: i32 = @floor(from_world[0] + (to_world[0] - from_world[0]) * t);
-        const sy: i32 = @floor(from_world[1] + (to_world[1] - from_world[1]) * t);
-        const sz: i32 = @floor(from_world[2] + (to_world[2] - from_world[2]) * t);
-        const blk: voxel.Block = world.getLoadedBlock(sx, sy, sz) orelse continue;
+    const way: [3]f64 = .{
+        to_world[0] - from_world[0],
+        to_world[1] - from_world[1],
+        to_world[2] - from_world[2],
+    };
+    const way_m: f64 = @sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+    const steps: usize = @ceil(way_m * 2.0 * voxel.blocks_per_m);
+    for (1..@max(steps, 1)) |step_i| {
+        const t: f64 = _f64(step_i) / _f64(steps);
+        const block: [3]i32 = voxel.blockAt(.{
+            from_world[0] + way[0] * t,
+            from_world[1] + way[1] * t,
+            from_world[2] + way[2] * t,
+        });
+        const blk: voxel.Block = world.getLoadedBlock(block[0], block[1], block[2]) orelse continue;
         if (blk.isAir()) {
             continue;
         }
@@ -1275,72 +1388,106 @@ pub const BackcountryState = struct {
         return false;
     }
 
+    /// Note that a strewn piece of wood is gone from its place for good, so that local kindling depletes.
+    fn noteGathered(self: *BackcountryState, wood: FirewoodRecord) void {
+        if (wood.scatter_bit >= 64) {
+            return;
+        }
+        const prev_mask: u64 = self.gathered_scatter.get(wood.scatter_chunk) orelse 0;
+        const next_mask: u64 = prev_mask | (@as(u64, 1) << @intCast(wood.scatter_bit));
+        self.gathered_scatter.put(self.allocator, wood.scatter_chunk, next_mask) catch |err| {
+            std.log.warn("cubyz backcountry scatter bit update failed: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// Whether the piece of wood that was strewn at a cell's site is still in the world, wherever it was carried.
+    fn isStrewnWoodThere(
+        self: *const BackcountryState,
+        cell: [2]i32,
+        site_idx: usize,
+    ) bool {
+        for (self.firewoods.items) |wood| {
+            if (wood.scatter_bit == site_idx and eql(i32, &wood.scatter_chunk, &cell)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// Deterministically populate forest-floor deadfall twigs, fallen branches, thick logs, and
-    /// streamside river stones for one LOD-0 chunk column, honoring `GatheredScatterMask`.
+    /// streamside river stones for one chunk column of full detail, honoring `GatheredScatterMask`.
+    /// Called each time that the column comes (`ClientApp.streamLand` in `cubyz.zig`).
     pub fn populateChunkScatter(
         self: *BackcountryState,
         world: *const world_sim.ServerWorld,
         phys_world: *physics.VoxelPhysicsWorld,
         item_registry: *const items.ItemRegistry,
-        chunk_x: i32,
-        chunk_y: i32,
+        column: voxel.ChunkPosition,
     ) void {
-        const key: [2]i32 = .{ chunk_x, chunk_y };
-        if (self.populated_scatter_chunks.contains(key)) {
-            return;
-        }
-        self.populated_scatter_chunks.put(self.allocator, key, {}) catch return;
+        // Wood has a record that says whether it is still there. Stones have none: they come once.
+        const column_key: [2]i32 = .{ column.world_x, column.world_y };
+        const comes_first_time: bool = !self.populated_scatter_chunks.contains(column_key);
+        self.populated_scatter_chunks.put(self.allocator, column_key, {}) catch return;
 
-        const gathered_mask: u64 = self.gathered_scatter.get(key) orelse 0;
+        // A cell is several columns wide, and each column puts down what lies in it.
+        const cell: [2]i32 = .{
+            @divFloor(column.world_x, scatter_cell_width),
+            @divFloor(column.world_y, scatter_cell_width),
+        };
+        const gathered_mask: u64 = self.gathered_scatter.get(cell) orelse 0;
         const bb: voxel.BuiltInBlocks = world.block_registry.built_ins;
-        const chunk_seed: u64 = hashU64(
+        const cell_seed: u64 = hashU64(
             self.world_seed ^
-                (@as(u64, @bitCast(@as(i64, chunk_x))) *% 0x9E37_79B1) ^
-                (@as(u64, @bitCast(@as(i64, chunk_y))) *% 0x85EB_CA77),
+                (@as(u64, @bitCast(@as(i64, cell[0]))) *% 0x9E37_79B1) ^
+                (@as(u64, @bitCast(@as(i64, cell[1]))) *% 0x85EB_CA77),
         );
 
-        // 8 candidate natural forest-floor sites per 32x32 chunk (twigs, branches, rare thick logs).
-        const site_count: usize = 8;
-        var site_idx: usize = 0;
-        while (site_idx < site_count) : (site_idx += 1) {
-            const bit_mask: u64 = @as(u64, 1) << @intCast(site_idx);
-            if ((gathered_mask & bit_mask) != 0) {
+        // Candidate natural forest-floor sites (twigs, branches, rare thick logs).
+        for (0..scatter_sites_per_cell) |site_idx| {
+            const h0: u64 = hashU64(cell_seed +% @as(u64, site_idx) *% 0x4CF5_AD43);
+            // The block in the middle of one of the cell's square meters.
+            const x_m: i32 = @intCast(h0 & 31);
+            const y_m: i32 = @intCast((h0 >> 8) & 31);
+            const wx: i32 = cell[0] * scatter_cell_width + x_m * voxel.blocks_per_m + @divFloor(voxel.blocks_per_m, 2);
+            const wy: i32 = cell[1] * scatter_cell_width + y_m * voxel.blocks_per_m + @divFloor(voxel.blocks_per_m, 2);
+            const home: voxel.ChunkPosition = .fromWorldPos(.{ wx, wy, column.world_z }, .lod_1);
+            if (home.world_x != column.world_x or home.world_y != column.world_y) {
                 continue;
             }
-            const h0: u64 = hashU64(chunk_seed +% @as(u64, site_idx) *% 0x4CF5_AD43);
-            const lx: i32 = @intCast(h0 & 31);
-            const ly: i32 = @intCast((h0 >> 8) & 31);
-            const wx: i32 = chunk_x * voxel.chunk_size + lx;
-            const wy: i32 = chunk_y * voxel.chunk_size + ly;
+            const bit_mask: u64 = @as(u64, 1) << @intCast(site_idx);
+            if ((gathered_mask & bit_mask) != 0 or self.isStrewnWoodThere(cell, site_idx)) {
+                continue;
+            }
             const col: terrain.ColumnSample = world.terrain_generator.sampleColumn(wx, wy);
-            if (col.biome.kind == .ocean or col.surface_height <= world.terrain_generator.sea_level_z) {
+            if (col.isWet()) {
                 continue;
             }
             // Only scatter in loaded LOD-0 terrain where surface block is dry ground.
             const surface_blk: voxel.Block = world.getLoadedBlock(wx, wy, col.surface_height) orelse continue;
-            const above_blk: voxel.Block = world.getLoadedBlock(wx, wy, col.surface_height + 1) orelse continue;
+            const above_blk: voxel.Block = world.getLoadedBlock(wx, wy, col.surface_height + 1) orelse .air;
             if (!above_blk.isAir()) {
                 continue;
             }
             const is_forest_floor: bool = surface_blk.typ == bb.grass or
+                surface_blk.typ == bb.flower_meadow or
                 surface_blk.typ == bb.dirt or
                 surface_blk.typ == bb.snow;
             const is_creek_edge: bool = surface_blk.typ == bb.river_pebbles or surface_blk.typ == bb.sand;
 
             const yaw: f32 = hashUnitF32(h0 ^ 0xA1B2) * 2.0 * pi;
             const rot: Quat = quatFromAxisAngle(vec(0.0, 0.0, 1.0), yaw);
-            const spawn_pos: [3]f64 = .{
-                _f64(wx) + 0.5,
-                _f64(wy) + 0.5,
-                _f64(col.surface_height + 1) + 0.12,
-            };
+            const floor_m: [3]f64 = voxel.floorOf(.{ wx, wy, col.surface_height + 1 });
 
             if (is_forest_floor) {
                 const roll: u32 = @truncate((h0 >> 16) % 100);
-                // Dense forest/taiga spawns abundant kindling twigs + occasional thick fallen logs.
-                const has_trees: bool = col.biome.kind == .forest or col.biome.kind == .snow_tundra or
-                    col.biome.kind == .plains;
-                if (!has_trees and roll >= 25) {
+                // Under trees lie twigs, branches and some thick logs. Few twigs lie out in the open.
+                const woods: f32 = world.terrain_generator.woodsAt(
+                    &col,
+                    @floatCast(floor_m[0]),
+                    @floatCast(floor_m[1]),
+                );
+                const is_under_trees: bool = hashUnitF32(h0 ^ 0x7E4E) < 1.6 * woods;
+                if (!is_under_trees and roll >= 25) {
                     continue;
                 }
                 const size: FirewoodSize = if (roll < 56)
@@ -1349,21 +1496,36 @@ pub const BackcountryState = struct {
                     .branch
                 else
                     .log;
+                // It lies over the highest ground below it, or it would start inside a step.
+                const half_length_m: f64 = size.visualHalfExtents()[0];
+                var highest: i32 = col.surface_height;
+                for ([_]f64{ -half_length_m, half_length_m }) |along_m| {
+                    const end: [3]i32 = voxel.blockAt(.{
+                        floor_m[0] + along_m * _f64(cosRad(yaw)),
+                        floor_m[1] + along_m * _f64(sinRad(yaw)),
+                        floor_m[2],
+                    });
+                    highest = @max(highest, world.terrain_generator.sampleColumn(end[0], end[1]).surface_height);
+                }
+                // Nothing stays lying across the foot of a cliff.
+                if (highest > col.surface_height + voxel.blocks_per_m) {
+                    continue;
+                }
                 _ = self.spawnFirewood(
                     phys_world,
                     item_registry,
                     size,
-                    spawn_pos,
+                    .{ floor_m[0], floor_m[1], voxel.heightOf(highest + 1) + 0.12 },
                     rot,
                     .{ 0.0, 0.0, 0.0 },
                     0.06,
-                    key,
+                    cell,
                     @intCast(site_idx),
                 ) catch break;
-            } else if (is_creek_edge and site_idx < 3) {
+            } else if (is_creek_edge and site_idx < 3 and comes_first_time) {
                 // Scatter smooth river stones right along mountain streams for hearth rings & cairns.
                 _ = phys_world.spawnHearthStoneBody(
-                    spawn_pos,
+                    .{ floor_m[0], floor_m[1], floor_m[2] + 0.12 },
                     rot,
                     .{ 0.0, 0.0, 0.0 },
                     item_registry.built_ins.river_stone,
@@ -1374,7 +1536,7 @@ pub const BackcountryState = struct {
 
     /// 5 Hz emergent fire simulation (`dt = 0.20 s`):
     ///   - Cooperative cluster heat (`0.48 m`)
-    ///   - 10-voxel overhead shelter & rain damping
+    ///   - Overhead shelter up to 10 m & rain damping
     ///   - Moisture drying + white steam wisps
     ///   - Fuel consumption & `char_ratio`
     ///   - Axial creep along the same branch (`+/- 0.18 m`)
@@ -1418,6 +1580,7 @@ pub const BackcountryState = struct {
         }
 
         // 3. Step every active cellular FireElement (intensity, drying, fuel burn, axial creep, convection).
+        const player_m: [3]f64 = phys_world.worldPositionF64();
         var new_seeds: [16]PendingFireSeed = undefined;
         var new_seed_count: usize = 0;
 
@@ -1449,14 +1612,17 @@ pub const BackcountryState = struct {
                 }
             }
 
-            // Dormant distant fires decay slowly so abandoned camps eventually burn down to coals.
+            // Distant fires decay slowly so abandoned camps eventually burn down to coals.
+            const from_player: [2]f64 = .{ wp[0] - player_m[0], wp[1] - player_m[1] };
+            const is_left_behind: bool = from_player[0] * from_player[0] + from_player[1] * from_player[1] >
+                left_fire_radius_m * left_fire_radius_m;
             const exposed_rain: f32 = self.rain_intensity * (1.0 - wood.shelter_factor);
             const effective_threshold: f32 = wood.size.ignitionThreshold() * (1.0 + 2.0 * wood.moisture);
             const sustained: bool = wood.surface_heat >= effective_threshold * 0.72 or
                 elem.intensity > 0.25 or
                 cluster_heat > 0.35;
 
-            if (wood.dormant) {
+            if (is_left_behind) {
                 elem.intensity -= 0.025 * dt;
             } else if (!sustained or exposed_rain > 0.55) {
                 const rain_damp: f32 = 0.09 + 0.18 * exposed_rain;
@@ -1492,7 +1658,7 @@ pub const BackcountryState = struct {
             wood.char_ratio = clamp01(1.0 - wood.fuel_sec / @max(wood.max_fuel_sec, 1.0));
 
             // Slow axial creep along the same branch (+/- 0.18 m along local X).
-            if (!wood.dormant and elem.intensity > 0.42 and elem.spread_timer <= 0.0) {
+            if (!is_left_behind and elem.intensity > 0.42 and elem.spread_timer <= 0.0) {
                 elem.spread_timer = 2.8 + self.nextRand01() * 1.8;
                 const vis_half: [3]f32 = wood.size.visualHalfExtents();
                 const step_sign: f32 = if (self.nextRand01() < 0.5) -1.0 else 1.0;
@@ -1512,10 +1678,10 @@ pub const BackcountryState = struct {
             }
 
             // Upward-biased convective heat transfer onto neighboring branches within 0.58 m!
-            if (!wood.dormant) {
+            if (!is_left_behind) {
                 const elem_local_v: Vec = phys_world.worldToLocal(wp);
                 for (self.firewoods.items) |*neighbor| {
-                    if (neighbor.wood_id == wood.wood_id or neighbor.dormant) {
+                    if (neighbor.wood_id == wood.wood_id) {
                         continue;
                     }
                     const n_dx: f64 = neighbor.world_pos[0] - wp[0];
@@ -1587,7 +1753,7 @@ pub const BackcountryState = struct {
                 }
             }
             for (self.firewoods.items) |*other| {
-                if (other.wood_id == wood.wood_id or other.dormant) {
+                if (other.wood_id == wood.wood_id) {
                     continue;
                 }
                 const dx: f64 = other.world_pos[0] - wood.world_pos[0];
@@ -1605,35 +1771,29 @@ pub const BackcountryState = struct {
                 phys_world.wakeDynamicBodiesNear(local_center, 1.50);
                 _ = phys_world.removeDynamicBodyById(wood.phys_entity_id);
             }
+            self.noteGathered(wood);
             _ = self.firewoods.swapRemove(wood_idx);
             self.burnout_events_total += 1;
         }
     }
 
-    /// Synchronize live firewood transforms from `zimrphysics`, dehydrate sticks beyond `96 m`,
-    /// and rehydrate dormant camp wood within `72 m` (up to `max_live_firewood`).
+    /// Synchronize live firewood transforms from `zimrphysics`. Where `looks_at_land`, also dehydrate
+    /// sticks whose land is not there, which `VoxelPhysicsWorld` holds in their places until then, and
+    /// rehydrate dormant ones whose land has come back (up to `max_live_firewood`).
     pub fn syncFirewoodStasis(
         self: *BackcountryState,
         phys_world: *physics.VoxelPhysicsWorld,
         item_registry: *const items.ItemRegistry,
-        player_world_pos: [3]f64,
-        run_hysteresis: bool,
+        looks_at_land: bool,
     ) void {
-        const dehydrate_sq: f64 = stasis_dehydrate_radius_m * stasis_dehydrate_radius_m;
-        const rehydrate_sq: f64 = stasis_rehydrate_radius_m * stasis_rehydrate_radius_m;
         var live_count: usize = 0;
-
-        // First sync live transforms & dehydrate anything past 96 m.
         for (self.firewoods.items) |*wood| {
             if (!wood.dormant and wood.phys_entity_id != 0) {
                 if (phys_world.findDynamicBodyPose(wood.phys_entity_id)) |pose| {
                     wood.world_pos = pose.world_pos;
                     wood.rot = pose.rot;
                 }
-                const dx: f64 = wood.world_pos[0] - player_world_pos[0];
-                const dy: f64 = wood.world_pos[1] - player_world_pos[1];
-                const dist_sq: f64 = dx * dx + dy * dy;
-                if (run_hysteresis and dist_sq > dehydrate_sq) {
+                if (looks_at_land and !phys_world.isLandThere(wood.world_pos)) {
                     _ = phys_world.removeDynamicBodyById(wood.phys_entity_id);
                     wood.phys_entity_id = 0;
                     wood.dormant = true;
@@ -1643,15 +1803,13 @@ pub const BackcountryState = struct {
             }
         }
 
-        // Rehydrate dormant camp branches within 72 m when the hiker returns to an old camp.
-        if (run_hysteresis and live_count < max_live_firewood) {
+        // Rehydrate dormant camp branches when the hiker returns to an old camp.
+        if (looks_at_land and live_count < max_live_firewood) {
             for (self.firewoods.items) |*wood| {
                 if (!wood.dormant or live_count >= max_live_firewood) {
                     continue;
                 }
-                const dx: f64 = wood.world_pos[0] - player_world_pos[0];
-                const dy: f64 = wood.world_pos[1] - player_world_pos[1];
-                if (dx * dx + dy * dy <= rehydrate_sq) {
+                if (phys_world.isLandThere(wood.world_pos)) {
                     if (phys_world.spawnFirewoodBody(
                         wood.world_pos,
                         wood.rot,
@@ -1809,7 +1967,9 @@ pub const BackcountryState = struct {
             if (dist >= 4.8) {
                 continue;
             }
-            if (!hasFireLineOfSight(world, fwp, player_chest_world)) {
+            // The warmth comes from the flame, which stands above the low steps of the ground around it.
+            const flame_m: [3]f64 = .{ fwp[0], fwp[1], fwp[2] + 0.3 };
+            if (!hasFireLineOfSight(world, flame_m, player_chest_world)) {
                 continue;
             }
             const lin: f32 = clamp01(1.0 - dist / 4.8);
@@ -1946,14 +2106,14 @@ pub const BackcountryState = struct {
         // 1. Magnetic compass needle spring tracks world North (+Y).
         self.compass.step(phys_world.yaw_rad, clamped_dt);
 
-        // 2. Sync live firewood poses every frame; run 96m/72m stasis hysteresis at 1 Hz.
+        // 2. Sync live firewood poses every frame; look at 1 Hz which of it has its land.
         const player_world_pos: [3]f64 = phys_world.worldPositionF64();
         self.stasis_accum += clamped_dt;
-        const do_hysteresis: bool = self.stasis_accum >= 1.0;
-        if (do_hysteresis) {
+        const looks_at_land: bool = self.stasis_accum >= 1.0;
+        if (looks_at_land) {
             self.stasis_accum = 0.0;
         }
-        self.syncFirewoodStasis(phys_world, item_registry, player_world_pos, do_hysteresis);
+        self.syncFirewoodStasis(phys_world, item_registry, looks_at_land);
 
         // 3. 5 Hz emergent fire simulation.
         self.fire_step_accum += clamped_dt;
@@ -1967,7 +2127,7 @@ pub const BackcountryState = struct {
 
         // 5. Towering campfire smoke plumes & occasional rising sparks (wayfinding beacon!).
         self.smoke_accum += clamped_dt;
-        if (self.smoke_accum >= 0.22) {
+        if (self.smoke_accum >= 0.12) {
             self.smoke_accum = 0.0;
             var lights: [max_clustered_fire_lights]ClusteredFireLight = @splat(.{});
             const light_count: usize = self.clusterFireLights(phys_world, phys_world.eyePositionLocal(), &lights);
@@ -1982,18 +2142,23 @@ pub const BackcountryState = struct {
                     _f64(phys_world.floating_origin[1]) + _f64(fl.local_pos[1]),
                     _f64(phys_world.floating_origin[2]) + _f64(fl.local_pos[2]) + 0.35,
                 };
+                const aside_m: f32 = 0.24;
                 self.emitParticle(.{
                     .kind = .smoke,
-                    .world_pos = wp,
+                    .world_pos = .{
+                        wp[0] + _f64((self.nextRand01() - 0.5) * aside_m),
+                        wp[1] + _f64((self.nextRand01() - 0.5) * aside_m),
+                        wp[2],
+                    },
                     .vel = .{
                         self.wind_dir_xy[0] * self.wind_speed * 0.9,
                         self.wind_dir_xy[1] * self.wind_speed * 0.9,
                         1.45 + @min(fl.intensity, 2.0) * 0.45,
                     },
                     .max_age = 9.5,
-                    .size = 0.14 + @min(fl.intensity, 2.0) * 0.05,
+                    .size = 0.07 + self.nextRand01() * 0.05 + @min(fl.intensity, 2.0) * 0.015,
                 });
-                if (self.nextRand01() < 0.55) {
+                if (self.nextRand01() < 0.30) {
                     self.emitSparkBurst(wp, 1, 0.85);
                 }
             }
@@ -2154,15 +2319,14 @@ pub const BackcountryState = struct {
             if (trap.state != .set or world_time_sec < trap.next_eval_time_sec) {
                 continue;
             }
-            const twx: f64 = _f64(trap.world_pos[0]) + 0.5;
-            const twy: f64 = _f64(trap.world_pos[1]) + 0.5;
+            const trap_m: [3]f64 = voxel.middleOf(trap.world_pos);
             const min_clear_m: f64 = if (trap.kind == .rabbit_snare) 24.0 else 18.0;
             const min_clear_sq: f64 = min_clear_m * min_clear_m;
 
             var player_too_close: bool = false;
             for (player_positions) |pp| {
-                const dx: f64 = pp[0] - twx;
-                const dy: f64 = pp[1] - twy;
+                const dx: f64 = pp[0] - trap_m[0];
+                const dy: f64 = pp[1] - trap_m[1];
                 if (dx * dx + dy * dy < min_clear_sq) {
                     player_too_close = true;
                     break;
@@ -2174,7 +2338,11 @@ pub const BackcountryState = struct {
             }
 
             // Lazily recover 64x64 m valley ecology (+0.18 yield per 20-minute day untouched).
-            const cell_key: [2]i32 = .{ @divFloor(trap.world_pos[0], 64), @divFloor(trap.world_pos[1], 64) };
+            const cell_width: i32 = 64 * voxel.blocks_per_m;
+            const cell_key: [2]i32 = .{
+                @divFloor(trap.world_pos[0], cell_width),
+                @divFloor(trap.world_pos[1], cell_width),
+            };
             var cell: EcoCellState = self.eco_cells.get(cell_key) orelse .{
                 .yield_factor = 1.0,
                 .last_update_sec = world_time_sec,
@@ -2221,54 +2389,57 @@ pub const BackcountryState = struct {
         const bb: voxel.BuiltInBlocks = world.block_registry.built_ins;
         const ground: voxel.Block = world.getLoadedBlock(base_block[0], base_block[1], base_block[2]) orelse
             return false;
-        if (ground.typ != bb.grass and ground.typ != bb.dirt and ground.typ != bb.snow) {
+        if (ground.typ != bb.grass and ground.typ != bb.flower_meadow and
+            ground.typ != bb.dirt and ground.typ != bb.snow)
+        {
             return false;
         }
         const trap_pos: [3]i32 = .{ base_block[0], base_block[1], base_block[2] + 1 };
         const above: voxel.Block = world.getLoadedBlock(trap_pos[0], trap_pos[1], trap_pos[2]) orelse return false;
-        if (!above.isAir()) {
+        if (!above.isAir() or self.isTrapNear(trap_pos)) {
             return false;
         }
-        for (self.traps.items) |existing| {
-            if (existing.world_pos[0] == trap_pos[0] and
-                existing.world_pos[1] == trap_pos[1] and
-                existing.world_pos[2] == trap_pos[2])
-            {
-                return false;
-            }
-        }
 
-        // Compute cached 7x7 woodland habitat score (trees + berry undergrowth = rich rabbit run!).
-        var trees: u32 = 0;
-        var bushes: u32 = 0;
+        // Rabbits like trees, something to hide under, and grass, within three meters and a half of the trap.
+        const reach: i32 = 10;
+        const side: usize = 2 * reach + 1;
+        var is_trunk: [side][side]bool = @splat(@splat(false));
+        var trunk_count: u32 = 0;
+        var cover_count: u32 = 0;
         var grass_count: u32 = 0;
-        var dy: i32 = -3;
-        while (dy <= 3) : (dy += 1) {
-            var dx: i32 = -3;
-            while (dx <= 3) : (dx += 1) {
-                const g_blk: voxel.Block = world.getLoadedBlock(
-                    trap_pos[0] + dx,
-                    trap_pos[1] + dy,
-                    base_block[2],
+        for (0..side * side) |which| {
+            const column_x: usize = which / side;
+            const column_y: usize = which % side;
+            // From a meter above the trap down to the ground, a meter below it at most.
+            var is_covered: bool = false;
+            var z: i32 = trap_pos[2] + voxel.blocks_per_m;
+            while (z >= trap_pos[2] - voxel.blocks_per_m) : (z -= 1) {
+                const found: voxel.Block = world.getLoadedBlock(
+                    trap_pos[0] + _i32(column_x) - reach,
+                    trap_pos[1] + _i32(column_y) - reach,
+                    z,
                 ) orelse continue;
-                if (g_blk.typ == bb.grass or g_blk.typ == bb.dirt) {
-                    grass_count += 1;
+                if (found.isAir() or bb.isGrowth(found.typ)) {
+                    is_covered = is_covered or !found.isAir();
+                    continue;
                 }
-                const s_blk: voxel.Block = world.getLoadedBlock(
-                    trap_pos[0] + dx,
-                    trap_pos[1] + dy,
-                    trap_pos[2],
-                ) orelse continue;
-                if (s_blk.typ == bb.spruce_log or s_blk.typ == bb.birch_log or s_blk.typ == bb.oak_log) {
-                    trees += 1;
-                } else if (s_blk.typ == bb.berry_bush) {
-                    bushes += 1;
-                }
+                is_trunk[column_x][column_y] = bb.isTrunk(found.typ);
+                const is_grassy: bool = found.typ == bb.grass or
+                    found.typ == bb.flower_meadow or
+                    found.typ == bb.dirt;
+                grass_count += @intFromBool(is_grassy);
+                break;
             }
+            cover_count += @intFromBool(is_covered);
+            // However thick a trunk is, only one of its blocks has no other to the west or to the south.
+            const has_more_west: bool = column_x > 0 and is_trunk[column_x - 1][column_y];
+            const has_more_south: bool = column_y > 0 and is_trunk[column_x][column_y - 1];
+            trunk_count += @intFromBool(is_trunk[column_x][column_y] and !has_more_west and !has_more_south);
         }
+        const cover_m2: f32 = _f32(cover_count) * voxel.block_m * voxel.block_m;
+        const grass_m2: f32 = _f32(grass_count) * voxel.block_m * voxel.block_m;
         const score: f32 = clamp(
-            0.30 + _f32(@min(trees, 4)) * 0.14 + _f32(@min(bushes, 2)) * 0.14 +
-                _f32(@min(grass_count, 20)) * 0.008,
+            0.30 + _f32(@min(trunk_count, 4)) * 0.14 + @min(cover_m2, 2.0) * 0.14 + @min(grass_m2, 20.0) * 0.008,
             0.18,
             1.0,
         );
@@ -2287,6 +2458,20 @@ pub const BackcountryState = struct {
             .owner_peer_id = owner_peer_id,
         }) catch return false;
         return true;
+    }
+
+    /// Whether a trap is set less than a meter from `trap_pos` along every axis.
+    fn isTrapNear(self: *const BackcountryState, trap_pos: [3]i32) bool {
+        for (self.traps.items) |existing| {
+            var is_near: bool = true;
+            for (existing.world_pos, trap_pos) |there, here| {
+                is_near = is_near and there - here < voxel.blocks_per_m and here - there < voxel.blocks_per_m;
+            }
+            if (is_near) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// Submerge a Wicker Fish Trap inside shallow stream/lake water resting on a solid riverbed.
@@ -2309,26 +2494,25 @@ pub const BackcountryState = struct {
             voxel.Block.air;
 
         // Accept aiming directly at a submerged riverbed (place_block is water) OR directly at water.
-        const trap_pos: [3]i32 = if (place_blk.typ == bb.water)
+        var trap_pos: [3]i32 = if (place_blk.typ == bb.water)
             place_block
         else if (hit_blk.typ == bb.water)
             hit_block
         else
             return false;
 
-        const bed_blk: voxel.Block = world.getLoadedBlock(trap_pos[0], trap_pos[1], trap_pos[2] - 1) orelse
-            return false;
-        const bed_spec: voxel.BlockSpec = world.block_registry.blockSpec(bed_blk.typ);
-        if (!bed_spec.collides or bed_spec.is_fluid) {
-            return false;
-        }
-        for (self.traps.items) |existing| {
-            if (existing.world_pos[0] == trap_pos[0] and
-                existing.world_pos[1] == trap_pos[1] and
-                existing.world_pos[2] == trap_pos[2])
-            {
-                return false;
+        // It sinks to the bed, through a meter of water at most.
+        var bed_blk: voxel.Block = .air;
+        for (0..voxel.blocks_per_m) |_| {
+            bed_blk = world.getLoadedBlock(trap_pos[0], trap_pos[1], trap_pos[2] - 1) orelse return false;
+            if (bed_blk.typ != bb.water) {
+                break;
             }
+            trap_pos[2] -= 1;
+        }
+        const bed_spec: voxel.BlockSpec = world.block_registry.blockSpec(bed_blk.typ);
+        if (!bed_spec.collides or bed_spec.is_fluid or self.isTrapNear(trap_pos)) {
+            return false;
         }
 
         const score: f32 = if (bed_blk.typ == bb.river_pebbles)
@@ -2365,9 +2549,10 @@ pub const BackcountryState = struct {
         var best_idx: ?usize = null;
         var best_t: f32 = max_dist;
         for (self.traps.items, 0..) |trap, idx| {
-            const tx: f32 = @floatCast(_f64(trap.world_pos[0]) + 0.5 - eye_w[0]);
-            const ty: f32 = @floatCast(_f64(trap.world_pos[1]) + 0.5 - eye_w[1]);
-            const tz: f32 = @floatCast(_f64(trap.world_pos[2]) + 0.30 - eye_w[2]);
+            const floor_m: [3]f64 = voxel.floorOf(trap.world_pos);
+            const tx: f32 = @floatCast(floor_m[0] - eye_w[0]);
+            const ty: f32 = @floatCast(floor_m[1] - eye_w[1]);
+            const tz: f32 = @floatCast(floor_m[2] + 0.30 - eye_w[2]);
             const proj: f32 = tx * look[0] + ty * look[1] + tz * look[2];
             if (proj <= 0.15 or proj >= best_t) {
                 continue;
@@ -2411,13 +2596,13 @@ pub const BackcountryState = struct {
         else
             return false;
 
-        // Avoid duplicate flags on the same trunk face (allow re-coloring in place!).
+        // Avoid duplicate flags on the same side of a trunk within a meter of its height (allow re-coloring in place!).
+        const trunk: voxel.BlockBox = trunkAround(world, trunk_block);
         for (self.trail_flags.items) |*flag| {
-            if (flag.trunk_block[0] == trunk_block[0] and
-                flag.trunk_block[1] == trunk_block[1] and
-                flag.trunk_block[2] == trunk_block[2] and
-                flag.face == face)
-            {
+            var nearby: voxel.BlockBox = flag.trunk;
+            nearby.low[2] -= voxel.blocks_per_m - 1;
+            nearby.high[2] += voxel.blocks_per_m - 1;
+            if (flag.face == face and nearby.meets(trunk)) {
                 flag.color = self.active_flag_color;
                 return false;
             }
@@ -2426,7 +2611,7 @@ pub const BackcountryState = struct {
         self.next_flag_id += 1;
         self.trail_flags.append(self.allocator, .{
             .id = id,
-            .trunk_block = trunk_block,
+            .trunk = trunk,
             .face = face,
             .color = self.active_flag_color,
             .placed_day = day_number,
@@ -2434,16 +2619,12 @@ pub const BackcountryState = struct {
         return true;
     }
 
-    /// Remove and return count of any trail flags attached to a broken tree trunk block.
-    pub fn removeFlagsOnBlock(self: *BackcountryState, trunk_block: [3]i32) u16 {
+    /// Remove and return count of any trail flags whose tree trunk loses a block of `box`.
+    pub fn removeFlagsIn(self: *BackcountryState, box: voxel.BlockBox) u16 {
         var removed: u16 = 0;
         var idx: usize = 0;
         while (idx < self.trail_flags.items.len) {
-            const flag: TrailFlag = self.trail_flags.items[idx];
-            if (flag.trunk_block[0] == trunk_block[0] and
-                flag.trunk_block[1] == trunk_block[1] and
-                flag.trunk_block[2] == trunk_block[2])
-            {
+            if (self.trail_flags.items[idx].trunk.meets(box)) {
                 _ = self.trail_flags.swapRemove(idx);
                 removed += 1;
             } else {
@@ -2466,9 +2647,11 @@ pub const BackcountryState = struct {
 
         for (self.trail_flags.items, 0..) |flag, idx| {
             const delta: [3]i32 = flag.face.delta();
-            const fx: f64 = _f64(flag.trunk_block[0]) + 0.5 + _f64(delta[0]) * 0.56;
-            const fy: f64 = _f64(flag.trunk_block[1]) + 0.5 + _f64(delta[1]) * 0.56;
-            const fz: f64 = _f64(flag.trunk_block[2]) + 0.45;
+            const trunk_m: [3]f64 = flag.trunk.middle();
+            const reach_m: [2]f32 = flag.trunkReach();
+            const fx: f64 = trunk_m[0] + _f64(delta[0]) * _f64(reach_m[0] + 0.06);
+            const fy: f64 = trunk_m[1] + _f64(delta[1]) * _f64(reach_m[1] + 0.06);
+            const fz: f64 = trunk_m[2] - 0.11;
             const to_x: f32 = @floatCast(fx - eye_w[0]);
             const to_y: f32 = @floatCast(fy - eye_w[1]);
             const to_z: f32 = @floatCast(fz - eye_w[2]);
@@ -2487,7 +2670,8 @@ pub const BackcountryState = struct {
         return best_idx;
     }
 
-    /// Stack 1..5 tapered alpine stones on top of a solid ridge/ground block to build a cairn.
+    /// Stack 1..5 tapered alpine stones on top of a solid ridge/ground block to build a cairn. A stone laid down within
+    /// three quarters of a meter of a cairn goes on top of it.
     pub fn placeOrStackCairn(
         self: *BackcountryState,
         world: *const world_sim.ServerWorld,
@@ -2504,11 +2688,12 @@ pub const BackcountryState = struct {
         if (!above.isAir()) {
             return false;
         }
+        const base_m: [3]f64 = voxel.middleOf(base_block);
         for (self.stone_cairns.items) |*cairn| {
-            if (cairn.base_block[0] == base_block[0] and
-                cairn.base_block[1] == base_block[1] and
-                cairn.base_block[2] == base_block[2])
-            {
+            const cairn_m: [3]f64 = voxel.middleOf(cairn.base_block);
+            const dx: f64 = cairn_m[0] - base_m[0];
+            const dy: f64 = cairn_m[1] - base_m[1];
+            if (dx * dx + dy * dy < 0.75 * 0.75 and @abs(cairn_m[2] - base_m[2]) < 0.75) {
                 if (cairn.stone_count >= 5) {
                     return false;
                 }
@@ -2529,20 +2714,20 @@ pub const BackcountryState = struct {
         return true;
     }
 
-    /// Pick up targeted firewood, river stone, cooking food, trail flag, or forage a wild berry bush.
+    /// Pick up targeted firewood, river stone, cooking food, trail flag, or forage a wild berry bush. The bush itself
+    /// is left to the caller: `out_stripped_bush` is the edit that takes it out of the world.
     pub fn interactWithTarget(
         self: *BackcountryState,
-        world: *world_sim.ServerWorld,
-        vfs: *world_sim.VirtualFs,
+        world: *const world_sim.ServerWorld,
         phys_world: *physics.VoxelPhysicsWorld,
         item_registry: *const items.ItemRegistry,
         player_inventory: *items.Inventory,
         target_block: ?physics.BlockRayTarget,
         target_entity: ?physics.EntityRayHit,
-        out_modified_block: *?[3]i32,
+        out_stripped_bush: *?world_sim.Edit,
     ) InteractOutcome {
         const bi: items.BuiltInItems = item_registry.built_ins;
-        out_modified_block.* = null;
+        out_stripped_bush.* = null;
 
         // 1. Dynamic physics entity pickup (firewood, cooking food, river stone) within the hands' reach.
         if (target_entity) |hit| {
@@ -2557,14 +2742,7 @@ pub const BackcountryState = struct {
                         if (player_inventory.insertStack(item_registry, .fromBaseItem(item_id, 1)) != 0) {
                             return .inventory_full;
                         }
-                        // Mark deterministic forest-floor scatter bit so local kindling depletes!
-                        if (wood.scatter_bit < 64) {
-                            const prev_mask: u64 = self.gathered_scatter.get(wood.scatter_chunk) orelse 0;
-                            const next_mask: u64 = prev_mask | (@as(u64, 1) << @intCast(wood.scatter_bit));
-                            self.gathered_scatter.put(self.allocator, wood.scatter_chunk, next_mask) catch |err| {
-                                std.log.warn("cubyz backcountry scatter bit update failed: {s}", .{@errorName(err)});
-                            };
-                        }
+                        self.noteGathered(wood);
                         const local_c: Vec = phys_world.worldToLocal(wood.world_pos);
                         phys_world.wakeDynamicBodiesNear(local_c, 1.2);
                         _ = phys_world.removeDynamicBodyById(wood.phys_entity_id);
@@ -2634,22 +2812,11 @@ pub const BackcountryState = struct {
         // 4. Forage wild berry bush within 3.6 m.
         if (target_block) |tb| {
             if (tb.distance <= 3.6) {
-                const blk: voxel.Block = world.getLoadedBlock(tb.hit_block[0], tb.hit_block[1], tb.hit_block[2]) orelse
-                    voxel.Block.air;
-                if (blk.typ == world.block_registry.built_ins.berry_bush) {
+                if (world.bushAt(tb.hit_block)) |bush| {
                     if (player_inventory.insertStack(item_registry, .fromBaseItem(bi.wild_berries, 2)) != 0) {
                         return .inventory_full;
                     }
-                    world.setBlock(
-                        vfs,
-                        tb.hit_block[0],
-                        tb.hit_block[1],
-                        tb.hit_block[2],
-                        voxel.Block.air,
-                    ) catch |err| {
-                        std.log.warn("cubyz backcountry berry bush clear failed: {s}", .{@errorName(err)});
-                    };
-                    out_modified_block.* = tb.hit_block;
+                    out_stripped_bush.* = bush;
                     return .{ .picked_up_item = .{ .item_id = bi.wild_berries, .count = 2, .label = "Wild Berries" } };
                 }
             }
@@ -2924,15 +3091,18 @@ pub const BackcountryState = struct {
         out_boxes: []entities_fx.OrientedBoxInstance,
         io_count: *usize,
     ) void {
-        const origin: [3]i32 = phys_world.floating_origin;
         const player_w: [3]f64 = phys_world.worldPositionF64();
         const bark_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.spruce_bark));
         const oak_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.oak_bark));
         const pebble_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.river_pebbles));
 
-        // 1. Live firewood rigid bodies (visual proportions + char darkening + glowing ember crust).
+        // 1. Live firewood rigid bodies (visual proportions + char darkening + glowing ember crust), and of the dormant
+        // ones those that burn: a fire shows from afar.
         for (self.firewoods.items) |wood| {
-            if (wood.dormant or io_count.* >= out_boxes.len) {
+            if (io_count.* >= out_boxes.len) {
+                break;
+            }
+            if (wood.dormant and !self.isWoodTooHotToPickup(wood.wood_id)) {
                 continue;
             }
             const lp: Vec = phys_world.worldToLocal(wood.world_pos);
@@ -3004,22 +3174,23 @@ pub const BackcountryState = struct {
             if (io_count.* + 3 > out_boxes.len) {
                 break;
             }
-            const fwx: f64 = _f64(flag.trunk_block[0]) + 0.5;
-            const fwy: f64 = _f64(flag.trunk_block[1]) + 0.5;
-            const dx: f64 = fwx - player_w[0];
-            const dy: f64 = fwy - player_w[1];
+            const trunk_m: [3]f64 = flag.trunk.middle();
+            const reach_m: [2]f32 = flag.trunkReach();
+            const dx: f64 = trunk_m[0] - player_w[0];
+            const dy: f64 = trunk_m[1] - player_w[1];
             if (dx * dx + dy * dy > 96.0 * 96.0) {
                 continue;
             }
-            const lx: f32 = _f32(flag.trunk_block[0] - origin[0]) + 0.5;
-            const ly: f32 = _f32(flag.trunk_block[1] - origin[1]) + 0.5;
-            const lz: f32 = _f32(flag.trunk_block[2] - origin[2]) + 0.56;
+            const local: Vec = phys_world.worldToLocal(trunk_m);
+            const lx: f32 = local[0];
+            const ly: f32 = local[1];
+            const lz: f32 = local[2];
             const rgb: [3]f32 = flag.color.rgb();
 
             // Tight bark wrap band around the tree trunk.
             out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
                 .{ lx, ly, lz },
-                .{ 0.525, 0.525, 0.055 },
+                .{ reach_m[0] + 0.025, reach_m[1] + 0.025, 0.055 },
                 0.0,
                 0.0,
                 rgb,
@@ -3032,13 +3203,15 @@ pub const BackcountryState = struct {
             const delta: [3]i32 = flag.face.delta();
             const nx: f32 = _f32(delta[0]);
             const ny: f32 = _f32(delta[1]);
+            const side_x: f32 = lx + nx * reach_m[0];
+            const side_y: f32 = ly + ny * reach_m[1];
             const phase: f32 = _f32(flag.id % 64) * 0.41;
             const flutter_a: f32 = sinRad(t * (2.5 + 4.0 * self.wind_speed) + phase) * 0.34;
             const flutter_b: f32 = sinRad(t * (3.1 + 4.5 * self.wind_speed) + phase + 1.2) * 0.42;
             const face_yaw: f32 = if (delta[0] != 0) pi * 0.5 else 0.0;
 
             out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
-                .{ lx + nx * 0.55 + ny * 0.04, ly + ny * 0.55 - nx * 0.04, lz - 0.19 },
+                .{ side_x + nx * 0.05 + ny * 0.04, side_y + ny * 0.05 - nx * 0.04, lz - 0.19 },
                 .{ 0.036, 0.010, 0.19 },
                 face_yaw + flutter_a,
                 flutter_a * 0.55,
@@ -3049,7 +3222,7 @@ pub const BackcountryState = struct {
             io_count.* += 1;
 
             out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
-                .{ lx + nx * 0.56 - ny * 0.05, ly + ny * 0.56 + nx * 0.05, lz - 0.14 },
+                .{ side_x + nx * 0.06 - ny * 0.05, side_y + ny * 0.06 + nx * 0.05, lz - 0.14 },
                 .{ 0.028, 0.009, 0.14 },
                 face_yaw + flutter_b,
                 flutter_b * 0.65,
@@ -3065,16 +3238,15 @@ pub const BackcountryState = struct {
             if (io_count.* + cairn.stone_count > out_boxes.len) {
                 break;
             }
-            const cwx: f64 = _f64(cairn.base_block[0]) + 0.5;
-            const cwy: f64 = _f64(cairn.base_block[1]) + 0.5;
-            const dx: f64 = cwx - player_w[0];
-            const dy: f64 = cwy - player_w[1];
+            const foot_m: [3]f64 =
+                voxel.floorOf(.{ cairn.base_block[0], cairn.base_block[1], cairn.base_block[2] + 1 });
+            const dx: f64 = foot_m[0] - player_w[0];
+            const dy: f64 = foot_m[1] - player_w[1];
             if (dx * dx + dy * dy > 160.0 * 160.0) {
                 continue;
             }
-            const lx: f32 = _f32(cairn.base_block[0] - origin[0]) + 0.5;
-            const ly: f32 = _f32(cairn.base_block[1] - origin[1]) + 0.5;
-            var cur_z: f32 = _f32(cairn.base_block[2] - origin[2]) + 1.0;
+            const foot: Vec = phys_world.worldToLocal(foot_m);
+            var cur_z: f32 = foot[2];
             var s_idx: u8 = 0;
             while (s_idx < cairn.stone_count) : (s_idx += 1) {
                 const frac: f32 = _f32(s_idx) / 4.0;
@@ -3082,7 +3254,7 @@ pub const BackcountryState = struct {
                 const hh: f32 = mixF32(0.085, 0.048, frac);
                 const yaw: f32 = _f32((cairn.id +% s_idx) % 7) * 0.45;
                 out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                    .{ lx, ly, cur_z + hh },
+                    .{ foot[0], foot[1], cur_z + hh },
                     .{ hw, hw * 0.88, hh },
                     yaw,
                     0.0,
@@ -3099,18 +3271,14 @@ pub const BackcountryState = struct {
             if (io_count.* + 6 > out_boxes.len) {
                 break;
             }
-            const twx: f64 = _f64(trap.world_pos[0]) + 0.5;
-            const twy: f64 = _f64(trap.world_pos[1]) + 0.5;
-            const dx: f64 = twx - player_w[0];
-            const dy: f64 = twy - player_w[1];
+            const floor_m: [3]f64 = voxel.floorOf(trap.world_pos);
+            const dx: f64 = floor_m[0] - player_w[0];
+            const dy: f64 = floor_m[1] - player_w[1];
             if (dx * dx + dy * dy > 96.0 * 96.0) {
                 continue;
             }
-            const block_bottom: [3]f32 = .{
-                _f32(trap.world_pos[0] - origin[0]) + 0.5,
-                _f32(trap.world_pos[1] - origin[1]) + 0.5,
-                _f32(trap.world_pos[2] - origin[2]),
-            };
+            const local: Vec = phys_world.worldToLocal(floor_m);
+            const block_bottom: [3]f32 = .{ local[0], local[1], local[2] };
             // The trap faces the way the player who set it did, and all its parts turn with it as one piece.
             const basis: entities_fx.YawTrigBasis = .fromPlayerYaw(trap.facing_yaw);
 
@@ -3275,8 +3443,7 @@ pub const BackcountryState = struct {
         }
     }
 
-    /// Tier 3 (Best-Effort): HDR rising ember sparks, moisture/cooking steam, towering smoke plumes,
-    /// and cold breath puffs. Never steals budget from Tier 1 or Tier 2.
+    /// Tier 3 (Best-Effort): HDR rising ember sparks, rain and snow. Never steals budget from Tier 1 or Tier 2.
     pub fn emitTier3Particles(
         self: *const BackcountryState,
         phys_world: *const physics.VoxelPhysicsWorld,
@@ -3306,41 +3473,7 @@ pub const BackcountryState = struct {
                         4.5 * life,
                     );
                 },
-                .steam => {
-                    const s: f32 = p.size * (0.7 + 0.9 * (1.0 - life));
-                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                        .{ lx, ly, lz },
-                        .{ s, s, s },
-                        p.age * 1.5,
-                        0.2,
-                        .{ 0.88, 0.90, 0.94 },
-                        -1.0,
-                    );
-                },
-                .smoke => {
-                    // Expanding grey plume visible from afar as a natural campfire landmark!
-                    const s: f32 = p.size * (0.9 + 2.8 * (1.0 - life));
-                    const shade: f32 = mixF32(0.54, 0.30, life);
-                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                        .{ lx, ly, lz },
-                        .{ s, s, s * 0.85 },
-                        p.age * 0.8,
-                        0.15,
-                        .{ shade, shade, shade + 0.03 },
-                        -1.0,
-                    );
-                },
-                .breath => {
-                    const s: f32 = p.size * (0.6 + 1.2 * (1.0 - life));
-                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
-                        .{ lx, ly, lz },
-                        .{ s, s, s },
-                        p.age * 1.1,
-                        0.0,
-                        .{ 0.86, 0.92, 0.98 },
-                        -1.0,
-                    );
-                },
+                .steam, .smoke, .breath => continue,
                 .rain => {
                     out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
                         .{ lx, ly, lz },
@@ -3365,6 +3498,38 @@ pub const BackcountryState = struct {
             }
             io_count.* += 1;
         }
+    }
+
+    /// Smoke, steam and breath: boxes one sees through, the farthest from `eye` first, because they are drawn one over
+    /// the other. `WorldRenderer.renderWorld` draws them after everything else.
+    pub fn emitHaze(
+        self: *const BackcountryState,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        eye: Vec3,
+        out_boxes: []entities_fx.OrientedBoxInstance,
+        io_count: *usize,
+    ) void {
+        const first: usize = io_count.*;
+        for (self.particles.items) |p| {
+            const puff: Puff = Puff.of(p) orelse continue;
+            if (io_count.* >= out_boxes.len) {
+                break;
+            }
+            const middle: Vec = phys_world.worldToLocal(p.world_pos);
+            // No two of them lie the same way.
+            var box: entities_fx.OrientedBoxInstance = .fromYawPitch(
+                .{ middle[0], middle[1], middle[2] },
+                @splat(puff.half_m),
+                p.size * 300.0 + p.age * 0.5,
+                0.15,
+                puff.color,
+                -1.0,
+            );
+            box.center_pad[3] = 1.0 - puff.cover;
+            out_boxes[io_count.*] = box;
+            io_count.* += 1;
+        }
+        pdq(entities_fx.OrientedBoxInstance, out_boxes[first..io_count.*], eye, isFartherFrom);
     }
 
     /// Compute continuous ambient soundscape targets (`fire_crackle`, `mountain_wind`, `brook_stream`,
@@ -3399,25 +3564,16 @@ pub const BackcountryState = struct {
 
         // 2. Brook proximity sampled on a light 5x5x3 stride around the player (<= 75 lookups).
         var water_hits: u32 = 0;
-        const px_i: i32 = @floor(player_w[0]);
-        const py_i: i32 = @floor(player_w[1]);
-        const pz_i: i32 = @floor(player_w[2]);
         const bb: voxel.BuiltInBlocks = world.block_registry.built_ins;
-        var wy_off: i32 = -12;
-        while (wy_off <= 12) : (wy_off += 6) {
-            var wx_off: i32 = -12;
-            while (wx_off <= 12) : (wx_off += 6) {
-                var wz_off: i32 = -2;
-                while (wz_off <= 2) : (wz_off += 2) {
-                    const blk: voxel.Block = world.getLoadedBlock(
-                        px_i + wx_off,
-                        py_i + wy_off,
-                        pz_i + wz_off,
-                    ) orelse continue;
-                    if (blk.typ == bb.water) {
-                        water_hits += 1;
-                    }
-                }
+        for (0..5 * 5 * 3) |which| {
+            const place: [3]i32 = voxel.blockAt(.{
+                player_w[0] + _f64(which / 15) * 6.0 - 12.0,
+                player_w[1] + _f64((which / 3) % 5) * 6.0 - 12.0,
+                player_w[2] + _f64(which % 3) * 2.0 - 2.0,
+            });
+            const blk: voxel.Block = world.getLoadedBlock(place[0], place[1], place[2]) orelse continue;
+            if (blk.typ == bb.water) {
+                water_hits += 1;
             }
         }
         const brook_level: f32 = clamp01(_f32(water_hits) / 8.0);
@@ -3498,13 +3654,13 @@ pub const BackcountryState = struct {
         return val;
     }
 
-    /// Encode all persistent *Outfirst Trails* state into a self-verifying `OFTB` v1 + CRC32
-    /// byte slice stored inside `.cubyzsave` v1 (`backcountry.bin`).
+    /// Encode all persistent *Outfirst Trails* state into a self-verifying `OFTB` + CRC32 byte slice
+    /// stored inside `.cubyzsave` (`backcountry.bin`).
     pub fn encodeBackcountryBin(self: *const BackcountryState, allocator: Allocator) Allocator.Error![]u8 {
         var out: ArrayList(u8) = .empty;
         errdefer out.deinit(allocator);
 
-        // 12-byte header: magic "OFTB" + version (1) + placeholder CRC32 patched after payload.
+        // 12-byte header: magic "OFTB" + version + placeholder CRC32 patched after payload.
         try out.appendSlice(allocator, &backcountry_bin_magic);
         try appendInt(allocator, &out, u32, backcountry_bin_version);
         const crc_offset: usize = out.items.len;
@@ -3594,9 +3750,9 @@ pub const BackcountryState = struct {
         try appendInt(allocator, &out, u32, @intCast(flag_count));
         for (self.trail_flags.items[0..flag_count]) |flag| {
             try appendInt(allocator, &out, u32, flag.id);
-            try appendInt(allocator, &out, i32, flag.trunk_block[0]);
-            try appendInt(allocator, &out, i32, flag.trunk_block[1]);
-            try appendInt(allocator, &out, i32, flag.trunk_block[2]);
+            for (flag.trunk.low ++ flag.trunk.high) |bound| {
+                try appendInt(allocator, &out, i32, bound);
+            }
             try appendInt(allocator, &out, u8, @backingInt(flag.face));
             try appendInt(allocator, &out, u8, @backingInt(flag.color));
             try appendInt(allocator, &out, u16, flag.placed_day);
@@ -3834,11 +3990,13 @@ pub const BackcountryState = struct {
         var fli: u32 = 0;
         while (fli < flag_count) : (fli += 1) {
             const id: u32 = try readNextInt(bytes, &cursor, u32);
-            const tb: [3]i32 = .{
-                try readNextInt(bytes, &cursor, i32),
-                try readNextInt(bytes, &cursor, i32),
-                try readNextInt(bytes, &cursor, i32),
-            };
+            var trunk: voxel.BlockBox = undefined;
+            for (&trunk.low) |*bound| {
+                bound.* = try readNextInt(bytes, &cursor, i32);
+            }
+            for (&trunk.high) |*bound| {
+                bound.* = try readNextInt(bytes, &cursor, i32);
+            }
             const face_u8: u8 = try readNextInt(bytes, &cursor, u8);
             const col_u8: u8 = try readNextInt(bytes, &cursor, u8);
             const face: voxel.Neighbor = std.enums.fromInt(voxel.Neighbor, face_u8) orelse
@@ -3849,7 +4007,7 @@ pub const BackcountryState = struct {
             const owner: u32 = try readNextInt(bytes, &cursor, u32);
             try staged.trail_flags.append(staged.allocator, .{
                 .id = id,
-                .trunk_block = tb,
+                .trunk = trunk,
                 .face = face,
                 .color = col,
                 .placed_day = day,
@@ -3949,7 +4107,7 @@ pub const BackcountryState = struct {
         // Commit validated staged state cleanly and rehydrate nearby physics bodies.
         self.deinit();
         self.* = staged;
-        self.syncFirewoodStasis(phys_world, item_registry, phys_world.worldPositionF64(), true);
+        self.syncFirewoodStasis(phys_world, item_registry, true);
         for (self.cooking_bodies.items) |*rec| {
             const item_id: items.ItemId = if (rec.kind == .rabbit)
                 item_registry.built_ins.raw_rabbit
@@ -3966,6 +4124,7 @@ pub const BackcountryState = struct {
 // Milestone B2 Verification Tests
 // ============================================================================
 
+/// A stone floor whose top is at 11 m, from 2 to 14 m along x and along y, with open air over it.
 fn buildFlatStoneTestWorld(
     allocator: Allocator,
     block_reg: *voxel.BlockRegistry,
@@ -3977,18 +4136,9 @@ fn buildFlatStoneTestWorld(
     try item_reg.registerBuiltInItems(block_reg);
     world.* = world_sim.ServerWorld.init(allocator, 1337, block_reg, item_reg);
     vfs.* = world_sim.VirtualFs.initMemory(allocator);
-    _ = try world.getOrGenerateChunk(vfs, .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 });
-    var wy: i32 = 2;
-    while (wy < 14) : (wy += 1) {
-        var wx: i32 = 2;
-        while (wx < 14) : (wx += 1) {
-            try world.setBlock(vfs, wx, wy, 10, .{ .typ = block_reg.built_ins.stone, .data = 0 });
-            var wz: i32 = 11;
-            while (wz <= 31) : (wz += 1) {
-                try world.setBlock(vfs, wx, wy, wz, voxel.Block.air);
-            }
-        }
-    }
+    const stone: voxel.Block = .{ .typ = block_reg.built_ins.stone, .data = 0 };
+    try world.setBlocks(vfs, .{ .low = .{ 6, 6, 30 }, .high = .{ 41, 41, 32 } }, stone);
+    try world.setBlocks(vfs, .{ .low = .{ 6, 6, 33 }, .high = .{ 41, 41, 95 } }, .air);
 }
 
 test "B2.1 thin firewood twig settles stably with zero ground tunneling over 300 physics steps" {
@@ -4328,10 +4478,16 @@ test "B2.6 120-second Night Cold budget, rapid fire warming, and rock-wall LOS b
     }
     try expect(bc.vitals.cold < 0.05);
 
-    // 3. Build a solid stone wall between the fire (x=5.5) and player (x=4.0) -> warmth blocked!
-    try world.setBlock(&vfs, 5, 4, 11, .{ .typ = block_reg.built_ins.stone, .data = 0 });
-    try world.setBlock(&vfs, 5, 4, 12, .{ .typ = block_reg.built_ins.stone, .data = 0 });
-    const blocked_warmth: f32 = bc.computeFireWarmthAt(&world, &phys_world, .{ 3.8, 4.0, 12.4 });
+    // 3. A step one block high between the fire (x=5.5) and player (x=3.8) keeps no warmth off, but a wall does, and be
+    // it as thin as one block.
+    const stone: voxel.Block = .{ .typ = block_reg.built_ins.stone, .data = 0 };
+    const chest_m: [3]f64 = .{ 3.8, 4.0, 12.4 };
+    const open_warmth: f32 = bc.computeFireWarmthAt(&world, &phys_world, chest_m);
+    try expect(open_warmth > 0.5);
+    try world.setBlocks(&vfs, .{ .low = .{ 14, 9, 33 }, .high = .{ 14, 14, 33 } }, stone);
+    try expectEqual(open_warmth, bc.computeFireWarmthAt(&world, &phys_world, chest_m));
+    try world.setBlocks(&vfs, .{ .low = .{ 14, 9, 34 }, .high = .{ 14, 14, 38 } }, stone);
+    const blocked_warmth: f32 = bc.computeFireWarmthAt(&world, &phys_world, chest_m);
     try expect(blocked_warmth < 0.01);
 }
 
@@ -4349,21 +4505,49 @@ test "B2.7 trail flags, 5-stone cairns, and spring-damped Brass Compass North co
     var bc: BackcountryState = .init(testing_allocator, 1337);
     defer bc.deinit();
 
-    // Place a spruce trunk at (6, 6, 11) and tie an orange trail flag onto its +X face.
-    try world.setBlock(&vfs, 6, 6, 11, .{ .typ = block_reg.built_ins.spruce_log, .data = 0 });
-    try expect(bc.placeTrailFlag(&world, .{ 6, 6, 11 }, .{ 1, 0, 0 }, 0));
+    // Place two spruce trunks, one round and three blocks wide, one a single block, corner to corner, and a fence post
+    // beside the first.
+    const spruce: voxel.Block = .{ .typ = block_reg.built_ins.spruce_log, .data = 0 };
+    const post: voxel.Block = .{ .typ = block_reg.built_ins.oak_fence, .data = 0 };
+    try world.setBlocks(&vfs, .{ .low = .{ 19, 18, 33 }, .high = .{ 19, 20, 38 } }, spruce);
+    try world.setBlocks(&vfs, .{ .low = .{ 18, 19, 33 }, .high = .{ 20, 19, 38 } }, spruce);
+    try world.setBlocks(&vfs, .{ .low = .{ 21, 20, 33 }, .high = .{ 21, 20, 38 } }, spruce);
+    try world.setBlocks(&vfs, .{ .low = .{ 19, 21, 33 }, .high = .{ 19, 21, 38 } }, post);
+    // Tie an orange trail flag onto the first one's +X face: it goes around the whole trunk, and only that one.
+    try expect(bc.placeTrailFlag(&world, .{ 20, 19, 34 }, .{ 1, 0, 0 }, 0));
     try expectEqual(@as(usize, 1), bc.trail_flags.items.len);
-    // Breaking the trunk removes attached flags automatically.
-    try expectEqual(@as(u16, 1), bc.removeFlagsOnBlock(.{ 6, 6, 11 }));
-    try expectEqual(@as(usize, 0), bc.trail_flags.items.len);
+    try expectEqual(.{ 18, 18, 34 }, bc.trail_flags.items[0].trunk.low);
+    try expectEqual(.{ 20, 20, 34 }, bc.trail_flags.items[0].trunk.high);
+    // Another on the same side within a meter of its height is the same flag, in the color now chosen.
+    bc.active_flag_color = .blue;
+    try expect(!bc.placeTrailFlag(&world, .{ 20, 19, 36 }, .{ 1, 0, 0 }, 0));
+    try expectEqual(FlagColor.blue, bc.trail_flags.items[0].color);
+    // Farther up, on another side, on the other trunk, and on the post there is room for one each.
+    try expect(bc.placeTrailFlag(&world, .{ 20, 19, 37 }, .{ 1, 0, 0 }, 0));
+    try expect(bc.placeTrailFlag(&world, .{ 19, 18, 34 }, .{ 0, -1, 0 }, 0));
+    try expect(bc.placeTrailFlag(&world, .{ 21, 20, 34 }, .{ 1, 0, 0 }, 0));
+    try expect(bc.placeTrailFlag(&world, .{ 19, 21, 34 }, .{ 0, 1, 0 }, 0));
+    try expectEqual(.{ 21, 20, 34 }, bc.trail_flags.items[3].trunk.low);
+    try expectEqual(.{ 21, 20, 34 }, bc.trail_flags.items[3].trunk.high);
+    try expectEqual(.{ 19, 21, 34 }, bc.trail_flags.items[4].trunk.low);
+    try expectEqual(.{ 19, 21, 34 }, bc.trail_flags.items[4].trunk.high);
+    // Breaking the trunk removes the flags attached there automatically.
+    try expectEqual(@as(u16, 0), bc.removeFlagsIn(.{ .low = .{ 18, 18, 38 }, .high = .{ 20, 20, 40 } }));
+    try expectEqual(@as(u16, 1), bc.removeFlagsIn(.{ .low = .{ 18, 18, 35 }, .high = .{ 20, 20, 37 } }));
+    try expectEqual(@as(u16, 2), bc.removeFlagsIn(.{ .low = .{ 17, 17, 32 }, .high = .{ 19, 19, 34 } }));
+    try expectEqual(@as(usize, 2), bc.trail_flags.items.len);
 
-    // Stack a 5-stone ridge cairn on stone block (8, 8, 10), capping cleanly at 5.
-    var s: usize = 0;
-    while (s < 5) : (s += 1) {
-        try expect(bc.placeOrStackCairn(&world, .{ 8, 8, 10 }));
+    // Stack a 5-stone ridge cairn on stone block (25, 25, 32), capping cleanly at 5. A stone laid down beside it goes
+    // on top as well, but not one laid down a meter away.
+    for (0..4) |_| {
+        try expect(bc.placeOrStackCairn(&world, .{ 25, 25, 32 }));
     }
-    try expect(!bc.placeOrStackCairn(&world, .{ 8, 8, 10 }));
+    try expect(bc.placeOrStackCairn(&world, .{ 26, 24, 32 }));
+    try expect(!bc.placeOrStackCairn(&world, .{ 25, 25, 32 }));
+    try expectEqual(@as(usize, 1), bc.stone_cairns.items.len);
     try expectEqual(@as(u8, 5), bc.stone_cairns.items[0].stone_count);
+    try expect(bc.placeOrStackCairn(&world, .{ 28, 25, 32 }));
+    try expectEqual(@as(usize, 2), bc.stone_cairns.items.len);
 
     // Brass compass spring converges cleanly to target yaw = pi/2 (East -> North is left).
     var compass: CompassNeedleState = .{};
@@ -4455,25 +4639,29 @@ test "B4.1 lazy unloaded-chunk trap evaluation, nomadic depletion, and multi-day
     defer world.deinit();
     defer vfs.deinit();
 
-    // Plant a 5x5 grassy woodland clearing + spruce trunks + berry bush for high rabbit habitat score.
-    var gy: i32 = 4;
-    while (gy <= 8) : (gy += 1) {
-        var gx: i32 = 4;
-        while (gx <= 8) : (gx += 1) {
-            try world.setBlock(&vfs, gx, gy, 10, .{ .typ = block_reg.built_ins.grass, .data = 0 });
-        }
-    }
-    try world.setBlock(&vfs, 7, 6, 11, .{ .typ = block_reg.built_ins.spruce_log, .data = 0 });
-    try world.setBlock(&vfs, 6, 8, 11, .{ .typ = block_reg.built_ins.spruce_log, .data = 0 });
-    try world.setBlock(&vfs, 5, 6, 11, .{ .typ = block_reg.built_ins.berry_bush, .data = 0 });
+    // Plant a 5x5 m grassy woodland clearing + a thick and a thin spruce trunk + a square meter of berry bush for a
+    // high rabbit habitat score.
+    const grass: voxel.Block = .{ .typ = block_reg.built_ins.grass, .data = 0 };
+    const spruce: voxel.Block = .{ .typ = block_reg.built_ins.spruce_log, .data = 0 };
+    const bush: voxel.Block = .{ .typ = block_reg.built_ins.berry_bush, .data = 0 };
+    try world.setBlocks(&vfs, .{ .low = .{ 12, 12, 32 }, .high = .{ 26, 26, 32 } }, grass);
+    try world.setBlocks(&vfs, .{ .low = .{ 22, 18, 33 }, .high = .{ 23, 19, 38 } }, spruce);
+    try world.setBlocks(&vfs, .{ .low = .{ 19, 24, 33 }, .high = .{ 19, 24, 38 } }, spruce);
+    try world.setBlocks(&vfs, .{ .low = .{ 15, 18, 33 }, .high = .{ 17, 20, 35 } }, bush);
 
     var bc: BackcountryState = .init(testing_allocator, 4242);
     defer bc.deinit();
 
-    // Place rabbit snare on (6, 6, 10) top face -> lives at (6, 6, 11).
-    try expect(bc.placeRabbitSnare(&world, .{ 6, 6, 10 }, .{ 0, 0, 1 }, 0.0, 0.0, 0));
+    // Place rabbit snare on (19, 19, 32) top face -> lives at (19, 19, 33).
+    try expect(bc.placeRabbitSnare(&world, .{ 19, 19, 32 }, .{ 0, 0, 1 }, 0.0, 0.0, 0));
     try expectEqual(@as(usize, 1), bc.traps.items.len);
-    try expect(bc.traps.items[0].habitat_score >= 0.70);
+    try expectEqual(.{ 19, 19, 33 }, bc.traps.items[0].world_pos);
+    // Two trunks, one square meter to hide under, and more grass than counts.
+    try expect(@abs(bc.traps.items[0].habitat_score - (0.30 + 2.0 * 0.14 + 0.14 + 0.16)) < 1.0e-5);
+    // There is no room for a second one so close, but a meter farther there is.
+    try expect(!bc.placeRabbitSnare(&world, .{ 19, 17, 32 }, .{ 0, 0, 1 }, 0.0, 0.0, 0));
+    try expect(bc.placeRabbitSnare(&world, .{ 19, 16, 32 }, .{ 0, 0, 1 }, 0.0, 0.0, 0));
+    bc.traps.items.len = 1;
 
     // Standing right beside the trap (< 24 m) delays catch evaluation!
     bc.traps.items[0].next_eval_time_sec = 100.0;
@@ -4557,8 +4745,10 @@ test "B4.3 backcountry.bin round-trips inside .cubyzsave v1, preserves backward-
     defer world.deinit();
     defer vfs.deinit();
 
-    try world.setBlock(&vfs, 6, 6, 11, .{ .typ = block_reg.built_ins.spruce_log, .data = 0 });
-    try world.setBlock(&vfs, 8, 6, 10, .{ .typ = block_reg.built_ins.grass, .data = 0 });
+    const spruce: voxel.Block = .{ .typ = block_reg.built_ins.spruce_log, .data = 0 };
+    const grass: voxel.Block = .{ .typ = block_reg.built_ins.grass, .data = 0 };
+    try world.setBlocks(&vfs, .{ .low = .{ 18, 18, 33 }, .high = .{ 20, 20, 38 } }, spruce);
+    try world.setBlocks(&vfs, .{ .low = .{ 24, 18, 32 }, .high = .{ 26, 20, 32 } }, grass);
 
     var phys_a: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, .{ 4.0, 4.0, 13.0 });
     defer phys_a.deinit();
@@ -4587,10 +4777,10 @@ test "B4.3 backcountry.bin round-trips inside .cubyzsave v1, preserves backward-
         .{ 0, 0, 0 },
         0.65,
     );
-    try expect(bc_a.placeTrailFlag(&world, .{ 6, 6, 11 }, .{ 1, 0, 0 }, 2));
-    try expect(bc_a.placeOrStackCairn(&world, .{ 7, 7, 10 }));
-    try expect(bc_a.placeOrStackCairn(&world, .{ 7, 7, 10 }));
-    try expect(bc_a.placeRabbitSnare(&world, .{ 8, 6, 10 }, .{ 0, 0, 1 }, 0.5, 42.0, 0));
+    try expect(bc_a.placeTrailFlag(&world, .{ 20, 19, 35 }, .{ 1, 0, 0 }, 2));
+    try expect(bc_a.placeOrStackCairn(&world, .{ 22, 24, 32 }));
+    try expect(bc_a.placeOrStackCairn(&world, .{ 22, 24, 32 }));
+    try expect(bc_a.placeRabbitSnare(&world, .{ 25, 19, 32 }, .{ 0, 0, 1 }, 0.5, 42.0, 0));
     try bc_a.eco_cells.put(testing_allocator, .{ 0, 0 }, .{ .yield_factor = 0.42, .last_update_sec = 400.0 });
     try bc_a.gathered_scatter.put(testing_allocator, .{ 0, 0 }, 0b10101);
     bc_a.vitals.hunger = 0.48;
@@ -4627,9 +4817,14 @@ test "B4.3 backcountry.bin round-trips inside .cubyzsave v1, preserves backward-
     try expectEqual(@as(usize, 1), bc_b.activeFireElementCount());
     try expectEqual(@as(usize, 1), bc_b.cooking_bodies.items.len);
     try expectEqual(@as(usize, 1), bc_b.trail_flags.items.len);
+    try expectEqual(.{ 18, 18, 35 }, bc_b.trail_flags.items[0].trunk.low);
+    try expectEqual(.{ 20, 20, 35 }, bc_b.trail_flags.items[0].trunk.high);
+    try expectEqual(@as(u16, 2), bc_b.trail_flags.items[0].placed_day);
     try expectEqual(@as(usize, 1), bc_b.stone_cairns.items.len);
+    try expectEqual(.{ 22, 24, 32 }, bc_b.stone_cairns.items[0].base_block);
     try expectEqual(@as(u8, 2), bc_b.stone_cairns.items[0].stone_count);
     try expectEqual(@as(usize, 1), bc_b.traps.items.len);
+    try expectEqual(.{ 25, 19, 33 }, bc_b.traps.items[0].world_pos);
     try expect(@abs(bc_b.eco_cells.get(.{ 0, 0 }).?.yield_factor - 0.42) < 0.001);
     try expectEqual(@as(u64, 0b10101), bc_b.gathered_scatter.get(.{ 0, 0 }).?);
     try expect(@abs(bc_b.vitals.hunger - 0.48) < 0.001);
@@ -4640,6 +4835,220 @@ test "B4.3 backcountry.bin round-trips inside .cubyzsave v1, preserves backward-
     var bc_bad: BackcountryState = .init(testing_allocator, 1337);
     defer bc_bad.deinit();
     try expectError(error.InvalidBackcountryArchive, bc_bad.decodeBackcountryBin(restored_bin, &phys_b, &item_reg));
+}
+
+test "a fish trap sinks to the bed of a brook, and a roof shelters from the rain from ten meters above" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+    var bc: BackcountryState = .init(testing_allocator, 4242);
+    defer bc.deinit();
+
+    // A brook two blocks deep, on pebbles, and beside it a pool of six.
+    const water: voxel.Block = .{ .typ = block_reg.built_ins.water, .data = 0 };
+    const pebbles: voxel.Block = .{ .typ = block_reg.built_ins.river_pebbles, .data = 0 };
+    try world.setBlocks(&vfs, .{ .low = .{ 12, 12, 30 }, .high = .{ 20, 20, 30 } }, pebbles);
+    try world.setBlocks(&vfs, .{ .low = .{ 12, 12, 31 }, .high = .{ 20, 20, 32 } }, water);
+    try world.setBlocks(&vfs, .{ .low = .{ 30, 30, 27 }, .high = .{ 35, 35, 32 } }, water);
+    // Aimed at the water, and at its bed.
+    try expect(bc.placeFishTrap(&world, .{ 13, 13, 32 }, .{ 13, 13, 33 }, 0.0, 0.0, 0));
+    try expect(bc.placeFishTrap(&world, .{ 18, 18, 30 }, .{ 18, 18, 31 }, 0.0, 0.0, 0));
+    try expectEqual(.{ 13, 13, 31 }, bc.traps.items[0].world_pos);
+    try expectEqual(.{ 18, 18, 31 }, bc.traps.items[1].world_pos);
+    try expectEqual(@as(f32, 0.92), bc.traps.items[0].habitat_score);
+    // Too deep, and too near to another.
+    try expect(!bc.placeFishTrap(&world, .{ 32, 32, 32 }, .{ 32, 32, 33 }, 0.0, 0.0, 0));
+    try expect(!bc.placeFishTrap(&world, .{ 14, 15, 32 }, .{ 14, 15, 33 }, 0.0, 0.0, 0));
+
+    // A roof whose lower side is ten meters above the ground, and one a block higher.
+    const stone: voxel.Block = .{ .typ = block_reg.built_ins.stone, .data = 0 };
+    try world.setBlocks(&vfs, .{ .low = .{ 24, 12, 63 }, .high = .{ 24, 12, 63 } }, stone);
+    try world.setBlocks(&vfs, .{ .low = .{ 27, 12, 64 }, .high = .{ 27, 12, 64 } }, stone);
+    try expectEqual(@as(f32, 0.85), computeOverheadShelter(&world, voxel.middleOf(.{ 24, 12, 33 })));
+    try expectEqual(@as(f32, 0.0), computeOverheadShelter(&world, voxel.middleOf(.{ 27, 12, 33 })));
+}
+
+test "a campfire whose land is away burns on, and lies there as before once the land is back" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+    var phys_world: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, .{ 12.0, 12.0, 13.0 });
+    defer phys_world.deinit();
+    var bc: BackcountryState = .init(testing_allocator, 1337);
+    defer bc.deinit();
+    const flat: Quat = physics.quat_identity;
+    const camp: u32 =
+        try bc.spawnFirewood(&phys_world, &item_reg, .log, .{ 5.0, 5.0, 11.1 }, flat, @splat(0.0), 0.0, .{ 0, 0 }, 255);
+    const beside: [3]f64 = .{ 6.0, 5.0, 11.1 };
+    const other: u32 =
+        try bc.spawnFirewood(&phys_world, &item_reg, .twig, beside, flat, @splat(0.0), 0.0, .{ 0, 0 }, 255);
+    try expect(bc.trySeedFireElement(camp, .{ 0.0, 0.0, 0.04 }, 0.9, 0.05));
+    for (0..60) |_| {
+        try phys_world.stepSimulation(&world, .{}, 1.0 / 60.0);
+    }
+    bc.syncFirewoodStasis(&phys_world, &item_reg, true);
+    try expect(!bc.findWoodByIdConst(camp).?.dormant and !bc.findWoodByIdConst(other).?.dormant);
+    const before: [3]f64 = bc.findWoodByIdConst(camp).?.world_pos;
+
+    // The columns around the camp go.
+    for (0..9) |which| {
+        const layer: i32 = _i32(which) - 3;
+        _ = try world.evictChunk(&vfs, .{ .world_x = 0, .world_y = 0, .world_z = layer * voxel.chunk_size });
+    }
+    _ = world.grounds.remove(.{ .world_x = 0, .world_y = 0, .world_z = 0 });
+    bc.syncFirewoodStasis(&phys_world, &item_reg, false);
+    try expect(!bc.findWoodByIdConst(camp).?.dormant);
+    bc.syncFirewoodStasis(&phys_world, &item_reg, true);
+    try expect(bc.findWoodByIdConst(camp).?.dormant and bc.findWoodByIdConst(other).?.dormant);
+    try expectEqual(@as(u32, 0), bc.findWoodByIdConst(camp).?.phys_entity_id);
+    try expectEqual(before, bc.findWoodByIdConst(camp).?.world_pos);
+
+    // Its fire burns on and spreads along the log, which is what can be seen of the camp from afar.
+    try expectEqual(@as(usize, 1), bc.activeFireElementCount());
+    for (0..50) |_| {
+        bc.stepFireElements(&world, &phys_world, 0.20);
+    }
+    try expect(bc.activeFireElementCount() > 1);
+    var boxes: [4]entities_fx.OrientedBoxInstance = undefined;
+    var box_count: usize = 0;
+    bc.emitTier1Boxes(&phys_world, &boxes, &box_count);
+    try expectEqual(@as(usize, 1), box_count);
+
+    // The land comes back, with the stone floor that was made in it.
+    try world.restoreSavedChunks(&vfs, .{ .world_x = 0, .world_y = 0, .world_z = 0 });
+    for (0..3) |which| {
+        const layer: i32 = _i32(which);
+        _ = try world.getOrGenerateChunk(
+            &vfs,
+            .{ .world_x = 0, .world_y = 0, .world_z = layer * voxel.chunk_size },
+        );
+    }
+    bc.syncFirewoodStasis(&phys_world, &item_reg, true);
+    try expect(!bc.findWoodByIdConst(camp).?.dormant and !bc.findWoodByIdConst(other).?.dormant);
+    for (0..60) |_| {
+        try phys_world.stepSimulation(&world, .{}, 1.0 / 60.0);
+    }
+    bc.syncFirewoodStasis(&phys_world, &item_reg, false);
+    for (before, bc.findWoodByIdConst(camp).?.world_pos) |expected, actual| {
+        try expect(@abs(expected - actual) < 0.02);
+    }
+
+    // Left far behind, it burns down to its coals, with most of the log left.
+    phys_world.player.position = vec(5.0 + _f32(left_fire_radius_m) + 1.0, 5.0, 13.0);
+    for (0..300) |_| {
+        bc.stepFireElements(&world, &phys_world, 0.20);
+    }
+    try expectEqual(@as(usize, 0), bc.activeFireElementCount());
+    try expect(bc.findWoodByIdConst(camp).?.char_ratio < 0.5);
+}
+
+test "every stick of the forest floor is strewn once, and stays away once it was taken" {
+    const gpa: Allocator = testing_allocator;
+    var block_reg: voxel.BlockRegistry = .init(gpa);
+    defer block_reg.deinit();
+    try block_reg.registerBuiltInBlocks();
+    var item_reg: items.ItemRegistry = .init(gpa);
+    defer item_reg.deinit();
+    try item_reg.registerBuiltInItems(&block_reg);
+    const seed: u64 = 0x5A17_C0B12;
+    var world: world_sim.ServerWorld = .init(gpa, seed, &block_reg, &item_reg);
+    defer world.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    // One cell of the forest floor in thick woods, three by three columns.
+    const cell: [2]i32 = .{ -21, -4 };
+    const middle_m: [3]f64 = .{ _f64(cell[0] * 32 + 16), _f64(cell[1] * 32 + 16), 40.0 };
+    var phys_world: physics.VoxelPhysicsWorld = try .init(gpa, &world, middle_m);
+    defer phys_world.deinit();
+    var bc: BackcountryState = .init(gpa, seed);
+    defer bc.deinit();
+
+    var columns: [9]voxel.ChunkPosition = undefined;
+    for (&columns, 0..) |*column, which| {
+        column.* = .{
+            .world_x = cell[0] * scatter_cell_width + _i32(which / 3) * voxel.chunk_size,
+            .world_y = cell[1] * scatter_cell_width + _i32(which % 3) * voxel.chunk_size,
+            .world_z = 0,
+        };
+        _ = try world.getOrGenerateChunk(&vfs, column.*);
+        const ground: voxel.GroundSpan = world.groundOf(column.*).?;
+        var layer: i32 = @divFloor(ground.low, voxel.chunk_size);
+        while (layer * voxel.chunk_size <= ground.high) : (layer += 1) {
+            _ = try world.getOrGenerateChunk(&vfs, column.beside(.{ 0, 0, layer }));
+        }
+        bc.populateChunkScatter(&world, &phys_world, &item_reg, column.*);
+    }
+    const strewn: usize = bc.firewoods.items.len;
+    try expect(strewn >= 3);
+    var sites: u64 = 0;
+    for (bc.firewoods.items) |wood| {
+        try expectEqual(cell, wood.scatter_chunk);
+        const site: u64 = @as(u64, 1) << @intCast(wood.scatter_bit);
+        try expectEqual(@as(u64, 0), sites & site);
+        sites |= site;
+        // In the open air, with the ground close below.
+        const at: [3]f64 = wood.world_pos;
+        const place: [3]i32 = voxel.blockAt(at);
+        try expect((world.getLoadedBlock(place[0], place[1], place[2]) orelse voxel.Block.air).isAir());
+        const floor_z: f64 = entities_fx.findGroundSurfaceZ(&world, at[0], at[1], at[2]);
+        try expect(at[2] - floor_z > 0.1 and at[2] - floor_z < 1.2);
+    }
+
+    // The columns come once more: nothing is doubled.
+    for (columns) |column| {
+        bc.populateChunkScatter(&world, &phys_world, &item_reg, column);
+    }
+    try expectEqual(strewn, bc.firewoods.items.len);
+
+    // One is taken, and one burns down.
+    const player: *world_sim.PlayerRecord = try world.addPlayer("Tester");
+    const inventory: *items.Inventory = world.inventories.get(player.inventory_id).?;
+    const taken: FirewoodRecord = bc.firewoods.items[0];
+    const pose: physics.DynamicBodyPose = phys_world.findDynamicBodyPose(taken.phys_entity_id).?;
+    const hit: physics.EntityRayHit = .{
+        .entity_id = taken.phys_entity_id,
+        .body_index = pose.body_index,
+        .kind = taken.size.physKind(),
+        .point_local = pose.local_pos,
+        .normal = vec(0.0, 0.0, 1.0),
+        .distance = 1.0,
+    };
+    var stripped_bush: ?world_sim.Edit = null;
+    _ = bc.interactWithTarget(&world, &phys_world, &item_reg, inventory, null, hit, &stripped_bush);
+    try expectEqual(strewn - 1, bc.firewoods.items.len);
+    try expectEqual(null, stripped_bush);
+    bc.firewoods.items[0].fuel_sec = 0.0;
+    bc.stepFireElements(&world, &phys_world, 0.20);
+    try expectEqual(strewn - 2, bc.firewoods.items.len);
+    for (columns) |column| {
+        bc.populateChunkScatter(&world, &phys_world, &item_reg, column);
+    }
+    try expectEqual(strewn - 2, bc.firewoods.items.len);
+
+    // The same in a game that starts from what this one has saved.
+    const saved: []u8 = try bc.encodeBackcountryBin(gpa);
+    defer gpa.free(saved);
+    var later_phys: physics.VoxelPhysicsWorld = try .init(gpa, &world, middle_m);
+    defer later_phys.deinit();
+    var later: BackcountryState = .init(gpa, seed);
+    defer later.deinit();
+    try later.decodeBackcountryBin(saved, &later_phys, &item_reg);
+    for (columns) |column| {
+        later.populateChunkScatter(&world, &later_phys, &item_reg, column);
+    }
+    try expectEqual(strewn - 2, later.firewoods.items.len);
 }
 
 /// A way through the world as the player sees it: so far to their right, ahead of them, and up. For the test.
@@ -4664,11 +5073,7 @@ fn trapSeenByPlayer(
     out_boxes: *[max_trap_boxes][2]Vec,
 ) usize {
     const trap_pos: [3]i32 = bc.traps.items[0].world_pos;
-    const block_bottom: Vec = player.worldToLocal(.{
-        _f64(trap_pos[0]) + 0.5,
-        _f64(trap_pos[1]) + 0.5,
-        _f64(trap_pos[2]),
-    });
+    const block_bottom: Vec = player.worldToLocal(voxel.floorOf(trap_pos));
     var boxes: [max_trap_boxes]entities_fx.OrientedBoxInstance = undefined;
     var box_count: usize = 0;
     bc.emitTier1Boxes(player, &boxes, &box_count);
@@ -4680,6 +5085,57 @@ fn trapSeenByPlayer(
         };
     }
     return box_count;
+}
+
+test "one sees the flames through their smoke, and the farther puff is drawn first" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+    var player: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, .{ 4.0, 4.0, 13.0 });
+    defer player.deinit();
+    var bc: BackcountryState = .init(testing_allocator, 4242);
+    defer bc.deinit();
+
+    // A column of smoke over a fire, a puff for every tenth of a second, among the sparks of the same fire.
+    const puff_count: usize = 95;
+    for (0..puff_count) |which| {
+        const age: f32 = 0.1 * _f32(which);
+        const place: [3]f64 = .{ 4.0, 9.0, 11.0 + 2.0 * _f64(age) };
+        bc.emitParticle(.{ .kind = .smoke, .world_pos = place, .vel = @splat(0.0), .age = age, .max_age = 9.5 });
+        bc.emitParticle(.{ .kind = .spark, .world_pos = place, .vel = @splat(0.0), .age = 0.1, .max_age = 1.0 });
+    }
+    var boxes: [4 * puff_count]entities_fx.OrientedBoxInstance = undefined;
+    var box_count: usize = 0;
+    bc.emitTier3Particles(&player, &boxes, &box_count);
+    try expectEqual(puff_count, box_count);
+    for (boxes[0..box_count]) |box| {
+        try expectEqual(0.0, box.center_pad[3]);
+    }
+
+    const eye: Vec3 = player.eyePositionLocal();
+    bc.emitHaze(&player, eye, &boxes, &box_count);
+    try expectEqual(2 * puff_count, box_count);
+    const flames_z: f32 = player.worldToLocal(.{ 4.0, 9.0, 11.0 })[2];
+    var nearest_m: f32 = zm.floatMax(f32);
+    var thickest: f32 = 0.0;
+    for (boxes[puff_count..box_count]) |box| {
+        const away_m: f32 = metersTo(eye, box);
+        try expect(away_m <= nearest_m);
+        nearest_m = away_m;
+        const cover: f32 = 1.0 - box.center_pad[3];
+        try expect(cover >= 0.0 and cover < 0.4);
+        thickest = @max(thickest, cover);
+        // Half a meter above the wood, where the flames end, hardly anything is hidden; nor where a puff ends.
+        const above_m: f32 = box.center_pad[2] - flames_z;
+        try expect(cover < 0.12 or (above_m > 0.4 and above_m < 14.0));
+    }
+    try expect(thickest > 0.25);
 }
 
 test "a trap looks the same to the player who set it, whichever way they faced" {
@@ -4702,7 +5158,7 @@ test "a trap looks the same to the player who set it, whichever way they faced" 
             try bc.traps.append(testing_allocator, .{
                 .id = 1,
                 .kind = kind,
-                .world_pos = .{ 6, 6, 11 },
+                .world_pos = .{ 19, 19, 33 },
                 .facing_yaw = 0.0,
                 .state = state,
             });
@@ -4753,12 +5209,36 @@ test "a co-op hiker is drawn facing the way their own player walks" {
         const torso: Vec = boxes[0].center_pad;
         const to_backpack: Vec = seenByPlayer(&player, @as(Vec, boxes[1].center_pad) - torso);
         const to_right_arm: Vec = seenByPlayer(&player, @as(Vec, boxes[6].center_pad) - torso);
-        try expectVecApproxEqAbs(vec(0.0, -0.22, to_backpack[2]), to_backpack, 1.0e-4);
-        try expectVecApproxEqAbs(vec(0.34, 0.0, to_right_arm[2]), to_right_arm, 1.0e-4);
+        const slim: [3]f32 = entities_fx.person_scale;
+        try expectVecApproxEqAbs(vec(0.0, -0.22 * slim[1], to_backpack[2]), to_backpack, 1.0e-4);
+        try expectVecApproxEqAbs(vec(0.34 * slim[0], 0.0, to_right_arm[2]), to_right_arm, 1.0e-4);
         // The boxes themselves turn too: the torso's own +Y points ahead.
         const torso_ahead: Vec = seenByPlayer(&player, rotate(boxes[0].quat, vec(0.0, 1.0, 0.0)));
         try expectVecApproxEqAbs(vec(0.0, 1.0, 0.0), torso_ahead, 1.0e-4);
     }
+}
+
+test "a co-op hiker stands on the ground, as tall as a player, and is half a meter wide" {
+    const feet_m: f32 = 11.0;
+    const middle_m: [3]f64 = .{ 4.0, 4.0, _f64(feet_m + entities_fx.player_middle_m) };
+    var fx: entities_fx.WorldFxState = .init(testing_allocator, 99);
+    defer fx.deinit();
+    fx.upsertRemoteHiker(7, middle_m, 0.0, 0.0, 0.0, 0, 0, "Tester");
+    var boxes: [12]entities_fx.OrientedBoxInstance = undefined;
+    var box_count: usize = 0;
+    fx.emitTier1RemoteHikers(.{ 0, 0, 0 }, &boxes, &box_count);
+    var low_m: f32 = boxes[0].center_pad[2];
+    var high_m: f32 = low_m;
+    var aside_m: f32 = 0.0;
+    for (boxes[0..box_count]) |box| {
+        low_m = @min(low_m, box.center_pad[2] - box.half_pad[2]);
+        high_m = @max(high_m, box.center_pad[2] + box.half_pad[2]);
+        aside_m = @max(aside_m, @abs(box.center_pad[0] - 4.0) + box.half_pad[0]);
+    }
+    const player_height_m: f32 = 2.0 * (physics.player_stand_half_height + physics.player_radius);
+    try expect(@abs(low_m - feet_m) < 0.015);
+    try expect(@abs(high_m - feet_m - player_height_m) < 0.015);
+    try expect(aside_m > 0.2 and aside_m < 0.25);
 }
 
 /// The middle of the face of `box` that its local axis `axis` (0 x, 1 y, 2 z) leaves through, on the side of `sign`.
@@ -4788,7 +5268,7 @@ test "a snare holds together, set and sprung: its sapling meets its stake and it
         try bc.traps.append(testing_allocator, .{
             .id = 1,
             .kind = .rabbit_snare,
-            .world_pos = .{ 6, 6, 11 },
+            .world_pos = .{ 19, 19, 33 },
             .facing_yaw = 0.7,
             .state = state,
         });

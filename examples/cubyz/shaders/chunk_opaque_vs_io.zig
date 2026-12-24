@@ -1,8 +1,8 @@
 //! examples/cubyz/shaders/chunk_opaque_vs_io.zig - vertex-pulled opaque chunk VS schema.
 //!
 //! Binds ZERO vertex buffers: pulls 8-byte `FaceData` pairs from `faces` (`StorageBuf(u32, .read)`)
-//! indexed by `vertex_index / 6`, and per-chunk floating-origin-relative `(origin, voxel_scale)`
-//! from `chunks` (`StorageBuf(Vec, .read)`) indexed by `instance_index`.
+//! indexed by `vertex_index / 6`, and each chunk's lowest corner and voxel size, in blocks, from
+//! `chunks` (`StorageBuf(Vec, .read)`) indexed by `instance_index` (`block_size.placeInMeters`).
 
 const zm = @import("zm");
 const Mat = zm.Mat;
@@ -21,7 +21,7 @@ pub const Ubo = struct {
     view_axis: Vec,
 };
 
-/// Group 0, bindings 1 and 2: packed 2 x u32 FaceData arena + per-chunk origin/scale table.
+/// Group 0, bindings 1 and 2: packed 2 x u32 FaceData arena + the chunks' table.
 pub const Storage = struct {
     faces: shader.StorageBuf(u32, .read),
     chunks: shader.StorageBuf(Vec, .read),
@@ -35,12 +35,12 @@ pub const Builtins = struct {
 
 /// Four packed Vec4 varyings matching `chunk_opaque_fs_io.Inputs`.
 pub const Outputs = struct {
-    /// xy = block face UV in [0, 1], z = texture array layer index (f32), w = FaceTintKind (0..3).
+    /// xy = block face UV, 1 from voxel to voxel, z = texture array layer index (f32), w = FaceTintKind (0..3).
     uv_layer_tint: Vec,
     /// xyz = floating-origin-relative world position, w = interpolated corner AO in [0.42, 1.0].
     world_pos_ao: Vec,
     /// xyz = unit outward face normal, w = sky light in [0, 1].
     normal_sky: Vec,
-    /// xyz = RGB block/torch light in [0, 1], w = animation flags.
+    /// xyz = RGB block/torch light in [0, 1], w = `FaceAppearance.anim_flags` of `meshing.zig`.
     block_light_anim: Vec,
 };

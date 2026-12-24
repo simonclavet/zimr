@@ -8,7 +8,7 @@
 //!
 //! What lives here:
 //!   - `GpuFaceArena`: coalescing free-list suballocator over a single `STORAGE | COPY_DST` face
-//!     buffer (~8.58 MiB opaque + 2 MiB transparent, instead of upstream Cubyz's 208 MiB slab);
+//!     buffer (~15.3 MiB opaque + 2 MiB transparent, instead of upstream Cubyz's 208 MiB slab);
 //!   - `BlockTextureArray`: the blocks' 16x16 pictures, a layer each, painted once on the CPU and
 //!     uploaded with their smaller copies in one coalesced `beginUploadBatch` transfer;
 //!   - `BlockIconBaker`: 512x256 3D isometric item-icon atlas baked from those same pictures,
@@ -32,8 +32,13 @@ const physics = @import("physics.zig");
 const entities_fx = @import("entities_fx.zig");
 const backcountry = @import("backcountry.zig");
 const cubyz_compute = @import("cubyz_compute.zig");
+const eye_adaptation = @import("eye_adaptation.zig");
+const felling = @import("felling.zig");
 const fire_occupancy = @import("fire_occupancy.zig");
+const frame_costs = @import("frame_costs.zig");
+const land_draws = @import("land_draws.zig");
 const texture_levels = @import("texture_levels.zig");
+const growth_tone = @import("shaders/growth_tone.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
 const chunk_fs_io = @import("cubyz_chunk_opaque_fs_io");
@@ -70,6 +75,7 @@ const cull_wgsl = @embedFile("buildChunkIndirectDraws_wgsl");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const eql = std.mem.eql;
 const findIgnoreCase = std.ascii.findIgnoreCase;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const Mat = zm.Mat;
@@ -78,8 +84,8 @@ const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _i32 = zm._i32;
+const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
-const cosRad = zm.cosRad;
 const cross = zm.cross;
 const dot3 = zm.dot3;
 const length3 = zm.length3;
@@ -90,6 +96,7 @@ const normalize3 = zm.normalize3;
 const orthographicRh = zm.orthographicRh;
 const perspectiveFovRh = zm.perspectiveFovRh;
 const pi = zm.pi;
+const roundi = zm.roundi;
 const sinRad = zm.sinRad;
 const splat = zm.splat;
 const tanRad = zm.tanRad;
@@ -98,6 +105,7 @@ const vec = zm.vec;
 const vec4 = zm.vec4;
 const _u32 = zm._u32;
 const _usize = zm._usize;
+const dot = zm.dot;
 
 /// Default GPU face arena capacity: 2,000,000 faces * 8 bytes = 16,000,000 bytes (~15.26 MiB).
 pub const default_face_arena_capacity: u32 = 2_000_000;
@@ -253,7 +261,7 @@ pub const GpuFaceArena = struct {
     }
 };
 
-/// The blocks' pictures: 28 layers of 16x16 RGBA8 pixel art, painted by code and uploaded once at startup, each with
+/// The blocks' pictures: 36 layers of 16x16 RGBA8 pixel art, painted by code and uploaded once at startup, each with
 /// its smaller copies for far faces (`texture_levels.zig`). Bound as `Sampler2DArray` in the ground's and the boxes'
 /// fragment shaders, so faces pick their material with a plain integer `layer` and no picture bleeds into another.
 pub const BlockTextureArray = struct {
@@ -307,6 +315,30 @@ pub const BlockTextureArray = struct {
         out_pixels[byte_index + 3] = alpha;
     }
 
+    /// The colors of grass and of an oak's leaves, for a picture that gives only how light each texel is.
+    const grass_green: [3]f32 = .{ 0.56, 0.88, 0.40 };
+    const oak_green: [3]f32 = .{ 0.42, 0.78, 0.34 };
+
+    /// One texel of a picture in shades of one color.
+    fn setShade(
+        out_pixels: []u8,
+        pixel_x: u32,
+        pixel_y: u32,
+        luma: i32,
+        color: [3]f32,
+    ) void {
+        const light: f32 = _f32(luma);
+        setRgba(
+            out_pixels,
+            pixel_x,
+            pixel_y,
+            roundi(i32, light * color[0]),
+            roundi(i32, light * color[1]),
+            roundi(i32, light * color[2]),
+            255,
+        );
+    }
+
     /// Paint one 16x16 procedural block texture layer (stone, grass overhang, wood rings, ore flecks,
     /// glass glints, etc.). Called once per layer by `synthesizeAllLayers`.
     fn synthesizeLayer(layer: meshing.BlockTextureLayer, out_pixels: []u8) void {
@@ -338,16 +370,13 @@ pub const BlockTextureArray = struct {
                         );
                     },
                     .grass_top => {
-                        // Neutral light-gray texture tinted vibrantly by `FaceTintKind.grass` in FS.
                         const blade: i32 = if ((hash & 7) == 0) 18 else 0;
-                        const luma: i32 = 212 + noise + blade;
-                        setRgba(out_pixels, pixel_x, pixel_y, luma, luma, luma, 255);
+                        setShade(out_pixels, pixel_x, pixel_y, 212 + noise + blade, grass_green);
                     },
                     .grass_side => {
                         const overhang: u32 = 3 + (hashPixel(pixel_x, 0, 777) & 3);
                         if (pixel_y < overhang) {
-                            const grass_val: i32 = 104 + noise;
-                            setRgba(out_pixels, pixel_x, pixel_y, grass_val - 22, grass_val + 56, grass_val - 46, 255);
+                            setShade(out_pixels, pixel_x, pixel_y, 196 + noise, grass_green);
                         } else if (pixel_y == overhang) {
                             setRgba(
                                 out_pixels,
@@ -398,9 +427,9 @@ pub const BlockTextureArray = struct {
                             out_pixels,
                             pixel_x,
                             pixel_y,
-                            108 + groove + grain,
-                            78 + groove + grain,
-                            48 + groove,
+                            124 + groove + grain,
+                            98 + groove + grain,
+                            70 + groove,
                             255,
                         );
                     },
@@ -443,8 +472,7 @@ pub const BlockTextureArray = struct {
                     },
                     .oak_leaves => {
                         const leaf_cluster: i32 = if (((pixel_x ^ pixel_y) & 3) == 0) 26 else -18;
-                        const luma: i32 = 196 + noise + leaf_cluster;
-                        setRgba(out_pixels, pixel_x, pixel_y, luma, luma, luma, 255);
+                        setShade(out_pixels, pixel_x, pixel_y, 196 + noise + leaf_cluster, oak_green);
                     },
                     .oak_planks => {
                         const is_seam: bool = (pixel_y & 3) == 0 or
@@ -578,9 +606,9 @@ pub const BlockTextureArray = struct {
                             out_pixels,
                             pixel_x,
                             pixel_y,
-                            78 + furrow + flake,
-                            52 + furrow + flake,
-                            34 + furrow,
+                            112 + furrow + flake,
+                            88 + furrow + flake,
+                            68 + furrow,
                             255,
                         );
                     },
@@ -711,6 +739,143 @@ pub const BlockTextureArray = struct {
                                 44 + fine_noise,
                                 255,
                             );
+                        }
+                    },
+                    .pine_bark => {
+                        // Long plates of different reds, and furrows between them that step aside by a texel now and
+                        // then.
+                        const aside: u32 = hashPixel(0, pixel_y >> 2, 211) & 1;
+                        const across: u32 = (pixel_x + aside) & 15;
+                        const plate: u32 = if (across < 5) 0 else if (across < 9) 1 else if (across < 13) 2 else 3;
+                        const is_furrow: bool = across == 0 or across == 5 or across == 9 or across == 13;
+                        const piece: u32 = ((pixel_y + 5 * plate) >> 3) & 1;
+                        const plate_tone: i32 = _i32(hashPixel(plate, piece, 223) & 15) - 7;
+                        const grain: i32 = _i32(hashPixel(pixel_x, pixel_y >> 1, 227) & 15) - 7;
+                        const luma: i32 = if (is_furrow) (grain >> 1) - 44 else plate_tone + grain;
+                        setRgba(out_pixels, pixel_x, pixel_y, 152 + luma, 98 + luma, 68 + ((luma * 3) >> 2), 255);
+                    },
+                    .pine_needles => {
+                        // Bunches of long needles that all point the same way.
+                        const is_needle: bool = ((pixel_x + 2 * pixel_y) & 7) < 3;
+                        const tuft: i32 = if (is_needle) 26 else if ((hash & 7) == 0) -26 else -6;
+                        setRgba(
+                            out_pixels,
+                            pixel_x,
+                            pixel_y,
+                            58 + fine_noise + (tuft >> 1),
+                            106 + fine_noise + tuft,
+                            68 + fine_noise + (tuft >> 1),
+                            255,
+                        );
+                    },
+                    .maple_leaves => {
+                        // Leaves of two texels a side: most are red, some orange, some already dark.
+                        const leaf: u32 = hashPixel(pixel_x >> 1, pixel_y >> 1, 307) & 7;
+                        const color: [3]i32 = if (leaf < 2)
+                            .{ 226, 128, 44 }
+                        else if (leaf == 2)
+                            .{ 146, 44, 32 }
+                        else
+                            .{ 198, 74, 36 };
+                        setRgba(
+                            out_pixels,
+                            pixel_x,
+                            pixel_y,
+                            color[0] + fine_noise,
+                            color[1] + fine_noise,
+                            color[2] + (fine_noise >> 1),
+                            255,
+                        );
+                    },
+                    .dead_wood => {
+                        // Bare wood that has gone gray, with long cracks along the grain.
+                        const is_crack: bool = (hashPixel(pixel_x, pixel_y >> 3, 419) & 7) == 0;
+                        const grain: i32 = _i32(hashPixel(pixel_x, pixel_y >> 2, 431) & 15) - 7;
+                        const crack: i32 = if (is_crack) -58 else 0;
+                        const luma: i32 = grain + (fine_noise >> 1) + crack;
+                        setRgba(out_pixels, pixel_x, pixel_y, 172 + luma, 165 + luma, 152 + luma, 255);
+                    },
+                    .mossy_stone => {
+                        // Patches of moss that run together. The waves close at the picture's edges.
+                        const x_rad: f32 = _f32(pixel_x) * (2.0 * pi / 16.0);
+                        const y_rad: f32 = _f32(pixel_y) * (2.0 * pi / 16.0);
+                        const waves: f32 = sinRad(x_rad + 2.0 * y_rad + 1.0) + sinRad(2.0 * x_rad - y_rad + 4.0) +
+                            0.7 * sinRad(3.0 * x_rad + 2.0) * sinRad(3.0 * y_rad);
+                        const cover: f32 = waves + _f32(fine_noise) / 14.0;
+                        if (cover > 0.2) {
+                            const rim: i32 = if (cover < 0.45) -16 else 7;
+                            const luma: i32 = noise + rim;
+                            setRgba(out_pixels, pixel_x, pixel_y, 84 + luma, 116 + luma, 50 + fine_noise, 255);
+                        } else {
+                            const luma: i32 = 126 + noise;
+                            setRgba(out_pixels, pixel_x, pixel_y, luma, luma + 3, luma + 2, 255);
+                        }
+                    },
+                    .flower_meadow => {
+                        // Grass, and in some of its squares of four texels a blossom of two by two.
+                        const flower: u32 = hashPixel(pixel_x >> 2, pixel_y >> 2, 601);
+                        const from_x: u32 = (pixel_x & 3) -% ((flower >> 8) & 1);
+                        const from_y: u32 = (pixel_y & 3) -% ((flower >> 9) & 1);
+                        const is_blossom: bool = (flower & 7) < 3 and from_x < 2 and from_y < 2;
+                        const color: [3]i32 = switch ((flower >> 4) & 3) {
+                            0 => .{ 246, 208, 62 },
+                            1 => .{ 238, 236, 226 },
+                            2 => .{ 176, 104, 206 },
+                            else => .{ 232, 96, 110 },
+                        };
+                        if (is_blossom) {
+                            setRgba(out_pixels, pixel_x, pixel_y, color[0], color[1], color[2], 255);
+                        } else {
+                            const blade: i32 = if ((hash & 7) == 0) 18 else 0;
+                            setShade(out_pixels, pixel_x, pixel_y, 206 + noise + blade, grass_green);
+                        }
+                    },
+                    .fern => {
+                        // Two fronds side by side: a stalk each, and leaves that slope away from it on both sides.
+                        const from_stalk: u32 = @abs(_i32(pixel_x & 7) - 4);
+                        const is_stalk: bool = from_stalk == 0;
+                        const is_gap: bool = (pixel_y + from_stalk) % 4 >= 2;
+                        const leaf: i32 = if (is_stalk) 6 else if (is_gap) -44 else 22;
+                        const luma: i32 = fine_noise + leaf;
+                        setRgba(out_pixels, pixel_x, pixel_y, 74 + luma, 132 + luma, 46 + (luma >> 1), 255);
+                    },
+                    .reed => {
+                        // Blades side by side, some of them dry, and dark between them.
+                        const blade: u32 = hashPixel(pixel_x, 0, 709);
+                        const luma: i32 = _i32((blade >> 8) & 31) - 15 + (fine_noise >> 1);
+                        const half: i32 = luma >> 1;
+                        if ((blade & 7) < 3) {
+                            setRgba(out_pixels, pixel_x, pixel_y, 44 + half, 66 + half, 34 + (half >> 1), 255);
+                        } else if (((blade >> 5) & 3) == 0) {
+                            setRgba(out_pixels, pixel_x, pixel_y, 164 + luma, 158 + luma, 86 + half, 255);
+                        } else {
+                            setRgba(out_pixels, pixel_x, pixel_y, 104 + luma, 142 + luma, 62 + half, 255);
+                        }
+                    },
+                    .reed_tips => {
+                        // The same from above.
+                        if ((hash & 7) < 3) {
+                            setRgba(
+                                out_pixels,
+                                pixel_x,
+                                pixel_y,
+                                42 + fine_noise,
+                                64 + fine_noise,
+                                32 + fine_noise,
+                                255,
+                            );
+                        } else if ((hash & 7) == 7) {
+                            setRgba(
+                                out_pixels,
+                                pixel_x,
+                                pixel_y,
+                                170 + fine_noise,
+                                160 + fine_noise,
+                                90 + fine_noise,
+                                255,
+                            );
+                        } else {
+                            setRgba(out_pixels, pixel_x, pixel_y, 108 + noise, 146 + noise, 64 + fine_noise, 255);
                         }
                     },
                 }
@@ -1367,6 +1532,24 @@ pub const BlockIconBaker = struct {
         addCrispOutline(atlas, slot);
     }
 
+    /// Paint a long blade that widens toward its tip, on a dark wooden grip.
+    fn bakeMacheteIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        for (0..15) |step| {
+            const x: u32 = 9 + _u32(step);
+            const y: u32 = 50 - _u32(step);
+            fillRect(atlas, slot, x, y, 6, 6, .{ 74, 48, 30, 255 });
+            fillRect(atlas, slot, x, y, 3, 3, .{ 112, 76, 48, 255 });
+        }
+        for (0..29) |step| {
+            const x: u32 = 23 + _u32(step);
+            const y: u32 = 36 - _u32(step);
+            const thick: u32 = 6 + _u32(step) / 7;
+            fillRect(atlas, slot, x, y, thick, thick, .{ 150, 162, 176, 255 });
+            fillRect(atlas, slot, x + thick - 3, y + thick - 3, 3, 3, .{ 236, 244, 252, 255 });
+        }
+        addCrispOutline(atlas, slot);
+    }
+
     /// Bake every built-in block and item icon into one 512x384 RGBA8 atlas and register it with
     /// `frame.gl` so `game_ui.zig` can draw textured item slots. Called once by `WorldRenderer.init`.
     pub fn initFromLayers(
@@ -1380,18 +1563,16 @@ pub const BlockIconBaker = struct {
         @memset(pixels, 0);
 
         const neutral_tint: [3]f32 = .{ 1.0, 1.0, 1.0 };
-        const grass_tint: [3]f32 = .{ 0.56, 0.88, 0.40 };
-        const foliage_tint: [3]f32 = .{ 0.44, 0.80, 0.36 };
         const water_tint: [3]f32 = .{ 0.24, 0.62, 0.96 };
 
         bakeIsometricCube(pixels, layers, .stone, .stone, .stone, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .dirt, .dirt, .dirt, neutral_tint, neutral_tint);
-        bakeIsometricCube(pixels, layers, .grass, .grass_top, .grass_side, grass_tint, neutral_tint);
+        bakeIsometricCube(pixels, layers, .grass, .grass_top, .grass_side, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .sand, .sand, .sand, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .snow, .snow, .snow, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .water, .water, .water, water_tint, water_tint);
         bakeIsometricCube(pixels, layers, .oak_log, .oak_rings, .oak_bark, neutral_tint, neutral_tint);
-        bakeIsometricCube(pixels, layers, .oak_leaves, .oak_leaves, .oak_leaves, foliage_tint, foliage_tint);
+        bakeIsometricCube(pixels, layers, .oak_leaves, .oak_leaves, .oak_leaves, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .oak_planks, .oak_planks, .oak_planks, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .cobblestone, .cobblestone, .cobblestone, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .glass, .glass, .glass, neutral_tint, neutral_tint);
@@ -1409,6 +1590,8 @@ pub const BlockIconBaker = struct {
         bakeStickIcon(pixels, .stick);
         bakeIsometricCube(pixels, layers, .spruce_log, .spruce_rings, .spruce_bark, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .birch_log, .oak_rings, .birch_bark, neutral_tint, neutral_tint);
+        bakeIsometricCube(pixels, layers, .pine_log, .spruce_rings, .pine_bark, neutral_tint, neutral_tint);
+        bakeIsometricCube(pixels, layers, .dead_log, .oak_rings, .dead_wood, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .scree_gravel, .scree_gravel, .scree_gravel, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .river_pebbles, .river_pebbles, .river_pebbles, neutral_tint, neutral_tint);
         bakeBerriesIcon(pixels, .wild_berries);
@@ -1449,6 +1632,7 @@ pub const BlockIconBaker = struct {
         bakeMeatIcon(pixels, .charred_meat, .{ 36, 32, 30, 255 }, .{ 58, 48, 44, 255 }, .{ 164, 154, 142, 255 });
         bakeSnareIcon(pixels, .rabbit_snare);
         bakeFishTrapIcon(pixels, .fish_trap);
+        bakeMacheteIcon(pixels, .machete);
 
         const image: z.Image = .{
             .data = pixels.ptr,
@@ -1503,12 +1687,9 @@ fn mixF32(a: f32, b: f32, t: f32) f32 {
 /// `[0, 1]` (`0.25 = sunrise, 0.50 = noon, 0.75 = sunset, 0.0 = midnight`).
 /// Called every frame by `WorldRenderer.renderWorld`.
 pub fn evaluateAtmosphere(day_phase: f32) AtmospherePalette {
-    // day_phase in [0, 1]: 0.25 = sunrise, 0.50 = noon, 0.75 = sunset, 0.0 = midnight.
-    const sun_angle_rad: f32 = (day_phase - 0.25) * 2.0 * pi;
-    const sun_z: f32 = sinRad(sun_angle_rad);
-    const sun_x: f32 = cosRad(sun_angle_rad) * 0.85;
-    const sun_y: f32 = 0.38;
-    const sun_dir: Vec = normalize3(vec(sun_x, sun_y, sun_z));
+    const toward_sun: Vec3 = backcountry.towardSun(day_phase);
+    const sun_z: f32 = toward_sun[2];
+    const sun_dir: Vec = normalize3(vec(toward_sun[0], toward_sun[1], sun_z));
 
     const day_factor: f32 = clamp01((sun_z + 0.14) / 0.52);
     const sunset_factor: f32 = clamp01(1.0 - @abs(sun_z - 0.06) / 0.28);
@@ -1595,8 +1776,11 @@ const GpuChunkSlot = struct {
     transparent_face_count: u32 = 0,
     bounds: meshing.MeshBounds = .{},
     uploaded_revision: u64 = 0,
+    /// Where each direction ends among the opaque faces.
+    direction_ends: land_draws.DirectionEnds = @splat(0),
     active: bool = false,
-    hidden_by_finer_lod: bool = false,
+    /// Others are drawn in its place (`Land.tidy` in `land.zig`).
+    is_hidden: bool = false,
 };
 
 /// Per-frame draw telemetry written at the end of `WorldRenderer.renderWorld` and forwarded by
@@ -1606,6 +1790,8 @@ pub const RenderStats = struct {
     visible_chunks: u32 = 0,
     drawn_faces: u64 = 0,
     transparent_faces: u64 = 0,
+    /// The calls that drew both.
+    land_draw_count: u32 = 0,
     arena_used_faces: u32 = 0,
     arena_capacity_faces: u32 = default_face_arena_capacity,
     transparent_arena_used_faces: u32 = 0,
@@ -1728,40 +1914,63 @@ const CustomPipeline = struct {
     }
 };
 
+/// A box in meters from the floating origin.
+const BoxInMeters = struct {
+    low: Vec3,
+    high: Vec3,
+
+    /// Of a chunk, from its row of the GPU's table (`WorldRenderer.rebuildAndUploadChunkDescriptors`): the part from
+    /// `low` to `high`, both in blocks from its corner.
+    fn ofChunkPart(chunk_row: Vec, low: [3]f32, high: [3]f32) BoxInMeters {
+        return .{
+            .low = .{
+                (chunk_row[0] + low[0]) * voxel.block_m,
+                (chunk_row[1] + low[1]) * voxel.block_m,
+                (chunk_row[2] + low[2]) * voxel.block_m,
+            },
+            .high = .{
+                (chunk_row[0] + high[0]) * voxel.block_m,
+                (chunk_row[1] + high[1]) * voxel.block_m,
+                (chunk_row[2] + high[2]) * voxel.block_m,
+            },
+        };
+    }
+
+    /// Of a whole chunk.
+    fn ofChunk(chunk_row: Vec) BoxInMeters {
+        return .ofChunkPart(chunk_row, @splat(0.0), @splat(_f32(voxel.chunk_size) * chunk_row[3]));
+    }
+};
+
 /// Transparent chunk draw entry sorted back-to-front by squared distance from the camera so water
 /// and tinted glass layer cleanly without order-dependent glitches.
-const TransparentDrawItem = struct {
+const ChunkDrawItem = struct {
     slot_index: u32,
     dist_sq: f32,
 
-    fn greaterDistSq(_: void, lhs: TransparentDrawItem, rhs: TransparentDrawItem) bool {
+    fn greaterDistSq(_: void, lhs: ChunkDrawItem, rhs: ChunkDrawItem) bool {
         return lhs.dist_sq > rhs.dist_sq;
+    }
+
+    fn lessDistSq(_: void, lhs: ChunkDrawItem, rhs: ChunkDrawItem) bool {
+        return lhs.dist_sq < rhs.dist_sq;
     }
 };
 
 /// Conservative CPU frustum AABB test matching `cubyz_compute.buildChunkIndirectDraws` (including
 /// the 2 m near-camera guard so chunks enclosing the eye never blink out). Called per transparent
 /// chunk slot in `WorldRenderer.renderWorld`.
-fn aabbVisibleInFrustum(
-    planes: [6]Vec,
-    camera_pos: Vec3,
-    min_x: f32,
-    min_y: f32,
-    min_z: f32,
-    max_x: f32,
-    max_y: f32,
-    max_z: f32,
-) bool {
-    const near_camera: bool = camera_pos[0] >= min_x - 2.0 and camera_pos[0] <= max_x + 2.0 and
-        camera_pos[1] >= min_y - 2.0 and camera_pos[1] <= max_y + 2.0 and
-        camera_pos[2] >= min_z - 2.0 and camera_pos[2] <= max_z + 2.0;
+fn aabbVisibleInFrustum(planes: [6]Vec, camera_pos: Vec3, box: BoxInMeters) bool {
+    const near_camera: bool = camera_pos[0] >= box.low[0] - 2.0 and camera_pos[0] <= box.high[0] + 2.0 and
+        camera_pos[1] >= box.low[1] - 2.0 and camera_pos[1] <= box.high[1] + 2.0 and
+        camera_pos[2] >= box.low[2] - 2.0 and camera_pos[2] <= box.high[2] + 2.0;
     if (near_camera) {
         return true;
     }
     for (planes) |plane| {
-        const support_x: f32 = if (plane[0] >= 0.0) max_x else min_x;
-        const support_y: f32 = if (plane[1] >= 0.0) max_y else min_y;
-        const support_z: f32 = if (plane[2] >= 0.0) max_z else min_z;
+        const support_x: f32 = if (plane[0] >= 0.0) box.high[0] else box.low[0];
+        const support_y: f32 = if (plane[1] >= 0.0) box.high[1] else box.low[1];
+        const support_z: f32 = if (plane[2] >= 0.0) box.high[2] else box.low[2];
         const signed_dist: f32 = plane[0] * support_x + plane[1] * support_y + plane[2] * support_z + plane[3];
         if (signed_dist < -0.5) {
             return false;
@@ -1776,15 +1985,16 @@ pub const sun_shadow_resolution: u32 = 1024;
 pub const sun_shadow_extent_m: f32 = 96.0;
 /// Depth span of the directional shadow frustum along the light ray.
 pub const sun_shadow_depth_m: f32 = 160.0;
+/// The largest voxels that are drawn into the shadow map, in blocks: they reach 128 m out at least.
+const largest_casting_voxel: u31 = 4;
 
 /// Compute a texel-snapped orthographic light-space view-projection matrix centered on `eye_pos`
 /// along unit `raw_light_dir` (pointing from scene toward sun or moon). Snapping `eye_pos` in
 /// light-camera XY multiples of `sun_shadow_extent_m / sun_shadow_resolution` eliminates shadow
 /// edge crawling as the hiker walks across terrain.
 pub fn computeTexelSnappedLightVp(eye_pos: Vec, raw_light_dir: Vec) Mat {
-    // Clamp light elevation slightly above horizon so dawn/dusk shadows remain well-conditioned.
-    const clamped_z: f32 = @max(raw_light_dir[2], 0.16);
-    const light_dir: Vec = normalize3(vec(raw_light_dir[0], raw_light_dir[1], clamped_z));
+    const held_z: f32 = @max(raw_light_dir[2], land_draws.lowest_light_z);
+    const light_dir: Vec = normalize3(vec(raw_light_dir[0], raw_light_dir[1], held_z));
     const up_ref: Vec = if (@abs(light_dir[2]) > 0.94) vec(0.0, 1.0, 0.0) else vec(0.0, 0.0, 1.0);
     const light_right: Vec = normalize3(cross(up_ref, light_dir));
     const light_up: Vec = normalize3(cross(light_dir, light_right));
@@ -1807,9 +2017,10 @@ pub const FireOccupancyAtlas = struct {
     allocator: Allocator,
     wgpu_tex: z.WgpuTexture,
     staging: *fire_occupancy.Picture,
-    /// The lowest corner of the box the picture shows. It means nothing until `has_data`.
-    world_origin: [3]i32 = .{ 0, 0, 0 },
-    last_mesh_revision: u64 = 0,
+    /// The lowest corner of the box the picture shows, a block. It means nothing until `has_data`.
+    corner: [3]i32 = .{ 0, 0, 0 },
+    /// The state of the land that the picture shows (`WorldRenderer.landStateInBox`).
+    land_state: u64 = 0,
     has_data: bool = false,
 
     /// Makes the texture, one byte a texel, read without any smoothing. It is cleared at once, so that the validation
@@ -1879,25 +2090,21 @@ pub const FireOccupancyAtlas = struct {
         );
     }
 
-    /// Paints the picture again when the fire in block `fire_block` has moved off the box's middle, or the ground has
-    /// changed since: `mesh_revision` counts the changes.
-    pub fn updateIfNeeded(
+    /// Paints the picture again when it is to show another box, or the land in it has changed since.
+    pub fn show(
         self: *FireOccupancyAtlas,
         queue: z.wgpu.QueueHandle,
         world: *const world_sim.ServerWorld,
-        fire_block: [3]i32,
-        mesh_revision: u64,
+        corner: [3]i32,
+        land_state: u64,
     ) void {
-        const is_current: bool = self.has_data and
-            mesh_revision == self.last_mesh_revision and
-            fire_occupancy.holdsReachOf(self.world_origin, fire_block);
-        if (is_current) {
+        if (self.has_data and land_state == self.land_state and eql(i32, &corner, &self.corner)) {
             return;
         }
-        self.world_origin = fire_occupancy.cornerFor(fire_block);
-        self.last_mesh_revision = mesh_revision;
+        self.corner = corner;
+        self.land_state = land_state;
         self.has_data = true;
-        fire_occupancy.paint(self.staging, world, self.world_origin);
+        fire_occupancy.paint(self.staging, world, corner);
         self.upload(queue);
     }
 };
@@ -1917,6 +2124,12 @@ pub const WorldRenderer = struct {
     fire_occ_atlas: FireOccupancyAtlas,
     sun_shadow_rt: z.RenderTexture,
     shadow_primed: bool = false,
+    /// What the shadow map was drawn from, and with which matrix. Null before the first time.
+    shadow_view: ?land_draws.ShadowView = null,
+    shadow_light_vp: Mat = @splat(@splat(0.0)),
+    frames_since_shadow: u32 = 0,
+    /// Goes up whenever the land that is drawn changes.
+    land_change: u64 = 0,
 
     hdr_scene_rt: z.RenderTexture,
     bloom_a_rt: z.RenderTexture,
@@ -1950,6 +2163,8 @@ pub const WorldRenderer = struct {
     entity_held_vs_res: z.shader.Resources(entity_vs_io),
     entity_held_fs_res: z.shader.Resources(entity_fs_io),
     entity_pipeline: CustomPipeline,
+    /// The same boxes for what one sees through: blended, and leaving no depth behind.
+    haze_pipeline: CustomPipeline,
 
     sky_vs_res: z.shader.Resources(sky_vs_io),
     sky_fs_res: z.shader.Resources(sky_fs_io),
@@ -1980,7 +2195,8 @@ pub const WorldRenderer = struct {
     staging_aabb_min: []Vec,
     staging_aabb_max: []Vec,
     staging_ranges: []u32,
-    staging_trans_draws: []TransparentDrawItem,
+    staging_trans_draws: []ChunkDrawItem,
+    staging_opaque_draws: []ChunkDrawItem,
     staging_world_boxes: []entities_fx.OrientedBoxInstance,
     staging_held_boxes: []entities_fx.OrientedBoxInstance,
     last_stats: RenderStats = .{},
@@ -2133,8 +2349,10 @@ pub const WorldRenderer = struct {
         errdefer allocator.free(staging_ranges);
         @memset(staging_ranges, 0);
 
-        const staging_trans_draws: []TransparentDrawItem = try allocator.alloc(TransparentDrawItem, max_slots);
+        const staging_trans_draws: []ChunkDrawItem = try allocator.alloc(ChunkDrawItem, max_slots);
         errdefer allocator.free(staging_trans_draws);
+        const staging_opaque_draws: []ChunkDrawItem = try allocator.alloc(ChunkDrawItem, max_slots);
+        errdefer allocator.free(staging_opaque_draws);
 
         const staging_world_boxes: []entities_fx.OrientedBoxInstance = try allocator.alloc(
             entities_fx.OrientedBoxInstance,
@@ -2275,6 +2493,7 @@ pub const WorldRenderer = struct {
         var entity_world_fs_res: z.shader.Resources(entity_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
             .block_atlas = block_atlas.boxes_tex,
+            .sun_shadow = sun_shadow_rt.asTexture(),
         });
         errdefer entity_world_fs_res.deinit();
 
@@ -2287,6 +2506,7 @@ pub const WorldRenderer = struct {
         var entity_held_fs_res: z.shader.Resources(entity_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
             .block_atlas = block_atlas.boxes_tex,
+            .sun_shadow = sun_shadow_rt.asTexture(),
         });
         errdefer entity_held_fs_res.deinit();
 
@@ -2310,6 +2530,27 @@ pub const WorldRenderer = struct {
             "cubyz_entity_boxes",
         );
         errdefer entity_pipeline.deinit();
+
+        var haze_pipeline: CustomPipeline = try .init(
+            allocator,
+            frame.gpu,
+            entity_vs_wgsl,
+            entity_fs_wgsl,
+            .{
+                entity_world_vs_res.bg_layouts[0],
+                entity_world_fs_res.bg_layouts[1],
+                entity_world_fs_res.bg_layouts[2],
+                .invalid,
+            },
+            3,
+            .alpha,
+            .less_no_write,
+            .back,
+            .rgba16_float,
+            .depth24_plus,
+            "cubyz_haze_boxes",
+        );
+        errdefer haze_pipeline.deinit();
 
         var sky_vs_res: z.shader.Resources(sky_vs_io) = try .init(allocator, frame.gpu, .{ .initial_ubo = null });
         errdefer sky_vs_res.deinit();
@@ -2468,6 +2709,7 @@ pub const WorldRenderer = struct {
             .entity_held_vs_res = entity_held_vs_res,
             .entity_held_fs_res = entity_held_fs_res,
             .entity_pipeline = entity_pipeline,
+            .haze_pipeline = haze_pipeline,
             .sky_vs_res = sky_vs_res,
             .sky_fs_res = sky_fs_res,
             .sky_pipeline = sky_pipeline,
@@ -2487,6 +2729,7 @@ pub const WorldRenderer = struct {
             .staging_aabb_max = staging_aabb_max,
             .staging_ranges = staging_ranges,
             .staging_trans_draws = staging_trans_draws,
+            .staging_opaque_draws = staging_opaque_draws,
             .staging_world_boxes = staging_world_boxes,
             .staging_held_boxes = staging_held_boxes,
         };
@@ -2669,6 +2912,7 @@ pub const WorldRenderer = struct {
         self.sky_pipeline.deinit();
         self.sky_fs_res.deinit();
         self.sky_vs_res.deinit();
+        self.haze_pipeline.deinit();
         self.entity_pipeline.deinit();
         self.entity_held_fs_res.deinit();
         self.entity_held_vs_res.deinit();
@@ -2688,6 +2932,7 @@ pub const WorldRenderer = struct {
         self.pos_to_slot.deinit(self.allocator);
         self.allocator.free(self.staging_held_boxes);
         self.allocator.free(self.staging_world_boxes);
+        self.allocator.free(self.staging_opaque_draws);
         self.allocator.free(self.staging_trans_draws);
         self.allocator.free(self.staging_ranges);
         self.allocator.free(self.staging_aabb_max);
@@ -2734,6 +2979,7 @@ pub const WorldRenderer = struct {
         self.last_synced_mesh_revision = 0;
         self.last_uploaded_origin = .{ 0x7FFF_FFFF, 0, 0 };
         self.fire_occ_atlas.has_data = false;
+        self.shadow_view = null;
         self.descriptors_dirty = true;
         self.last_stats = .{};
     }
@@ -2759,6 +3005,21 @@ pub const WorldRenderer = struct {
             }
         }
         return null;
+    }
+
+    /// A number that is another one as soon as a chunk in the box at `corner` comes, goes, or has a block changed: the
+    /// revisions of their meshes, one after the other. Chunks without a face count as gone.
+    fn landStateInBox(self: *const WorldRenderer, corner: [3]i32) u64 {
+        const chunks: fire_occupancy.ChunksInBox = .of(corner);
+        var state: u64 = 0;
+        for (0..chunks.total()) |number| {
+            const revision: u64 = if (self.pos_to_slot.get(chunks.at(number))) |slot_index|
+                self.slots[slot_index].uploaded_revision
+            else
+                0;
+            state = state *% 0x9E37_79B9_7F4A_7C15 +% revision;
+        }
+        return state;
     }
 
     /// Upload one chunk's opaque or transparent face slice into `arena`, reusing its existing span
@@ -2854,8 +3115,8 @@ pub const WorldRenderer = struct {
             const has_any_faces: bool = cpu_mesh.opaque_faces.items.len > 0 or
                 cpu_mesh.transparent_faces.items.len > 0;
             if (maybe_slot) |slot_index| {
-                if (self.slots[slot_index].hidden_by_finer_lod != cpu_mesh.hidden_by_finer_lod) {
-                    self.slots[slot_index].hidden_by_finer_lod = cpu_mesh.hidden_by_finer_lod;
+                if (self.slots[slot_index].is_hidden != cpu_mesh.is_hidden) {
+                    self.slots[slot_index].is_hidden = cpu_mesh.is_hidden;
                     any_slot_changed = true;
                 }
             }
@@ -2914,8 +3175,12 @@ pub const WorldRenderer = struct {
                 &slot.transparent_face_count,
                 cpu_mesh.transparent_faces.items,
             );
+            slot.direction_ends = if (opaque_ok)
+                land_draws.directionEnds(cpu_mesh.opaque_faces.items)
+            else
+                @splat(0);
             slot.bounds = cpu_mesh.bounds;
-            slot.hidden_by_finer_lod = cpu_mesh.hidden_by_finer_lod;
+            slot.is_hidden = cpu_mesh.is_hidden;
             if (opaque_ok and transparent_ok) {
                 slot.uploaded_revision = cpu_mesh.revision;
             } else {
@@ -2928,6 +3193,7 @@ pub const WorldRenderer = struct {
             z.wgpu.endUploadBatch(queue);
         }
         if (any_slot_changed) {
+            self.land_change += 1;
             self.descriptors_dirty = true;
         }
         if (all_uploaded_ok) {
@@ -2935,9 +3201,10 @@ pub const WorldRenderer = struct {
         }
     }
 
-    /// Pack every resident slot's floating-origin-local chunk origin, tight AABB, and opaque draw
-    /// range into CPU staging arrays and upload them to `chunk_desc_buf` plus the `cull_pipe`
-    /// storage buffers.
+    /// Pack every resident slot's chunk corner, tight AABB, and opaque draw range into CPU staging
+    /// arrays and upload them to `chunk_desc_buf` plus the `cull_pipe` storage buffers. The corner
+    /// is in whole blocks from the floating origin, as low as the chunk is drawn, with its voxels'
+    /// width in w (`shaders/block_size.zig`); the AABB is in meters.
     ///
     /// Called lazily by `renderWorld` only when `syncMeshes` marked `descriptors_dirty` or when
     /// `phys_world.floating_origin` shifted -- so on quiet frames with no chunk loads or origin
@@ -2953,30 +3220,24 @@ pub const WorldRenderer = struct {
         while (slot_index < slot_count) : (slot_index += 1) {
             const slot: GpuChunkSlot = self.slots[slot_index];
             const range_base: usize = @as(usize, slot_index) * 4;
-            const visible_lod: bool = slot.active and !slot.hidden_by_finer_lod;
+            const visible_lod: bool = slot.active and !slot.is_hidden;
             const has_opaque: bool = visible_lod and slot.opaque_face_count > 0 and slot.bounds.has_geometry;
             const has_trans: bool = visible_lod and slot.transparent_face_count > 0;
             if (has_opaque or has_trans) {
                 resident_count += 1;
-                const local_origin_x: f32 = _f32(slot.pos.world_x - floating_origin[0]);
-                const local_origin_y: f32 = _f32(slot.pos.world_y - floating_origin[1]);
-                const local_origin_z: f32 = _f32(slot.pos.world_z - floating_origin[2]) - slot.pos.drawnLowerByM();
-                const voxel_scale: f32 = _f32(slot.pos.voxel_size);
-                self.staging_origins[slot_index] = vec4(local_origin_x, local_origin_y, local_origin_z, voxel_scale);
+                const chunk_row: Vec = vec4(
+                    _f32(slot.pos.world_x - floating_origin[0] * voxel.blocks_per_m),
+                    _f32(slot.pos.world_y - floating_origin[1] * voxel.blocks_per_m),
+                    _f32(slot.pos.world_z - floating_origin[2] * voxel.blocks_per_m - slot.pos.drawnLowerBy()),
+                    _f32(slot.pos.voxel_size),
+                );
+                self.staging_origins[slot_index] = chunk_row;
 
                 if (has_opaque) {
-                    self.staging_aabb_min[slot_index] = vec4(
-                        local_origin_x + slot.bounds.min_local[0],
-                        local_origin_y + slot.bounds.min_local[1],
-                        local_origin_z + slot.bounds.min_local[2],
-                        voxel_scale,
-                    );
-                    self.staging_aabb_max[slot_index] = vec4(
-                        local_origin_x + slot.bounds.max_local[0],
-                        local_origin_y + slot.bounds.max_local[1],
-                        local_origin_z + slot.bounds.max_local[2],
-                        1.0,
-                    );
+                    const box: BoxInMeters =
+                        .ofChunkPart(chunk_row, slot.bounds.min_local, slot.bounds.max_local);
+                    self.staging_aabb_min[slot_index] = vec4(box.low[0], box.low[1], box.low[2], chunk_row[3]);
+                    self.staging_aabb_max[slot_index] = vec4(box.high[0], box.high[1], box.high[2], 1.0);
                     self.staging_ranges[range_base + 0] = slot.opaque_face_count * 6;
                     self.staging_ranges[range_base + 1] = slot.opaque_span.offset * 6;
                     self.staging_ranges[range_base + 2] = slot_index;
@@ -3023,11 +3284,15 @@ pub const WorldRenderer = struct {
     /// targeted block highlight, depth-sliced held tool) -> half-res separable Gaussian bloom ->
     /// ACES/underwater HDR composite -> restoring 2D batch state for the HUD.
     ///
+    /// `target_box` is what the player's hand is about to take, framed.
+    ///
     /// `view_distance_m` is where the distance fog is complete, and nothing is drawn beyond it: it must lie inside
-    /// the loaded ground (`cubyz.zig`'s `viewDistanceM`), or the last chunks are seen to end.
+    /// the loaded ground (`streaming.zig`'s `viewDistanceM`), or the last chunks are seen to end.
     ///
     /// `resolution_scale` is the scene's width and height in window pixels: under 1 it is drawn smaller and stretched
     /// over the window, with the HUD still at full resolution.
+    ///
+    /// `changes` is how the frame differs while the costs of its parts are measured (`frame_costs.zig`).
     ///
     /// Called once per frame by `ClientApp.updateFrame` (`cubyz.zig`) whenever a 3D world is active.
     pub fn renderWorld(
@@ -3037,14 +3302,17 @@ pub const WorldRenderer = struct {
         phys_world: *const physics.VoxelPhysicsWorld,
         fx: *const entities_fx.WorldFxState,
         bc: *const backcountry.BackcountryState,
+        falls: *const felling.Falls,
         held_stack: items.ItemStack,
-        target_block: ?physics.BlockRayTarget,
+        target_box: ?voxel.BlockBox,
         day_phase: f32,
         fov_degrees: f32,
         view_distance_m: f32,
         resolution_scale: f32,
         bloom_enabled: bool,
         shadows_enabled: bool,
+        eye: *const eye_adaptation.EyeAdaptation,
+        changes: frame_costs.Changes,
     ) void {
         const screen_width: f32 = @max(frame.window.widthf(), 1.0);
         const screen_height: f32 = @max(frame.window.heightf(), 1.0);
@@ -3077,10 +3345,8 @@ pub const WorldRenderer = struct {
 
         // Detect whether the camera eye is currently submerged inside a fluid voxel.
         const floating_origin: [3]i32 = phys_world.floating_origin;
-        const eye_world_x: i32 = @floor(_f64(floating_origin[0]) + _f64(eye_pos3[0]));
-        const eye_world_y: i32 = @floor(_f64(floating_origin[1]) + _f64(eye_pos3[1]));
-        const eye_world_z: i32 = @floor(_f64(floating_origin[2]) + _f64(eye_pos3[2]));
-        const eye_block: voxel.Block = world.getLoadedBlock(eye_world_x, eye_world_y, eye_world_z) orelse
+        const eye_place: [3]i32 = voxel.blockAtLocal(floating_origin, eye_pos3);
+        const eye_block: voxel.Block = world.getLoadedBlock(eye_place[0], eye_place[1], eye_place[2]) orelse
             voxel.Block.air;
         const eye_in_water: bool = world.block_registry.blockSpec(eye_block.typ).is_fluid;
 
@@ -3098,28 +3364,16 @@ pub const WorldRenderer = struct {
         var trans_slot_index: u32 = 0;
         while (trans_slot_index < slot_count) : (trans_slot_index += 1) {
             const slot: GpuChunkSlot = self.slots[trans_slot_index];
-            if (!slot.active or slot.hidden_by_finer_lod or slot.transparent_face_count == 0) {
+            if (!slot.active or slot.is_hidden or slot.transparent_face_count == 0) {
                 continue;
             }
-            const origin_vec: Vec = self.staging_origins[trans_slot_index];
-            const chunk_span: f32 = _f32(voxel.chunk_size) * origin_vec[3];
-            const visible: bool = aabbVisibleInFrustum(
-                frustum_planes,
-                eye_pos3,
-                origin_vec[0],
-                origin_vec[1],
-                origin_vec[2],
-                origin_vec[0] + chunk_span,
-                origin_vec[1] + chunk_span,
-                origin_vec[2] + chunk_span,
-            );
-            if (!visible) {
+            const box: BoxInMeters = .ofChunk(self.staging_origins[trans_slot_index]);
+            if (!aabbVisibleInFrustum(frustum_planes, eye_pos3, box)) {
                 continue;
             }
-            const half_span: f32 = chunk_span * 0.5;
-            const delta_x: f32 = origin_vec[0] + half_span - eye_pos3[0];
-            const delta_y: f32 = origin_vec[1] + half_span - eye_pos3[1];
-            const delta_z: f32 = origin_vec[2] + half_span - eye_pos3[2];
+            const delta_x: f32 = (box.low[0] + box.high[0]) * 0.5 - eye_pos3[0];
+            const delta_y: f32 = (box.low[1] + box.high[1]) * 0.5 - eye_pos3[1];
+            const delta_z: f32 = (box.low[2] + box.high[2]) * 0.5 - eye_pos3[2];
             self.staging_trans_draws[trans_draw_count] = .{
                 .slot_index = trans_slot_index,
                 .dist_sq = delta_x * delta_x + delta_y * delta_y + delta_z * delta_z,
@@ -3128,10 +3382,10 @@ pub const WorldRenderer = struct {
         }
         if (trans_draw_count > 1) {
             std.sort.pdq(
-                TransparentDrawItem,
+                ChunkDrawItem,
                 self.staging_trans_draws[0..trans_draw_count],
                 {},
-                TransparentDrawItem.greaterDistSq,
+                ChunkDrawItem.greaterDistSq,
             );
         }
 
@@ -3139,6 +3393,7 @@ pub const WorldRenderer = struct {
         var visible_chunks: u32 = 0;
         var drawn_faces: u64 = 0;
         var transparent_faces: u64 = 0;
+        var land_draw_count: u32 = 0;
         const use_gpu_indirect: bool = self.cull_pipe.backend == .gpu and slot_count > 0;
         if (slot_count > 0) {
             self.cull_pipe.params = .{
@@ -3190,7 +3445,10 @@ pub const WorldRenderer = struct {
             );
             world_box_count_usize += @intCast(fx_count);
         }
+        falls.emitBoxes(floating_origin, self.staging_world_boxes, &world_box_count_usize);
         bc.emitTier3Particles(phys_world, self.staging_world_boxes, &world_box_count_usize);
+        const solid_box_count: u32 = @intCast(world_box_count_usize);
+        bc.emitHaze(phys_world, eye_pos3, self.staging_world_boxes, &world_box_count_usize);
         const world_box_count: u32 = @intCast(world_box_count_usize);
         if (world_box_count > 0) {
             z.wgpu.queueWriteBuffer(
@@ -3267,7 +3525,8 @@ pub const WorldRenderer = struct {
             )
         else
             atmosphere.ground_color;
-        const eye_above_sea_m: f32 = _f32(floating_origin[2] - world.terrain_generator.sea_level_z) + eye_pos3[2];
+        const sea_z_m: f64 = voxel.heightOf(world.terrain_generator.sea_level_z);
+        const eye_above_sea_m: f32 = @floatCast(_f64(floating_origin[2]) + _f64(eye_pos3[2]) - sea_z_m);
 
         self.sky_vs_res.writeUbo(.{
             .cam_forward_tan = vec4(look_forward[0], look_forward[1], look_forward[2], tanRad(fov_y_rad * 0.5)),
@@ -3329,24 +3588,17 @@ pub const WorldRenderer = struct {
         // The blocks around the nearest fire, for its shadows.
         var shadow_meta: Vec = vec4(0.0, 0.0, 0.0, 0.0);
         if (shadows_enabled and fire_light_count > 0) {
-            const f0: backcountry.ClusteredFireLight = clustered_lights[0];
-            const f0_world: [3]i32 = .{
-                floating_origin[0] + trunci(i32, @floor(f0.local_pos[0])),
-                floating_origin[1] + trunci(i32, @floor(f0.local_pos[1])),
-                floating_origin[2] + trunci(i32, @floor(f0.local_pos[2])),
-            };
-            self.fire_occ_atlas.updateIfNeeded(
-                frame.gpu.queue,
-                world,
-                f0_world,
-                self.last_synced_mesh_revision,
-            );
-            shadow_meta = vec4(
-                _f32(self.fire_occ_atlas.world_origin[0] - floating_origin[0]),
-                _f32(self.fire_occ_atlas.world_origin[1] - floating_origin[1]),
-                _f32(self.fire_occ_atlas.world_origin[2] - floating_origin[2]),
-                1.0,
-            );
+            const fire_block: [3]i32 = voxel.blockAtLocal(floating_origin, clustered_lights[0].local_pos);
+            // The box stays where it is until the fire has moved off its middle.
+            const is_box_right: bool = self.fire_occ_atlas.has_data and
+                fire_occupancy.holdsReachOf(self.fire_occ_atlas.corner, fire_block);
+            const box_corner: [3]i32 = if (is_box_right)
+                self.fire_occ_atlas.corner
+            else
+                fire_occupancy.cornerFor(fire_block);
+            self.fire_occ_atlas.show(frame.gpu.queue, world, box_corner, self.landStateInBox(box_corner));
+            const box_corner_m: Vec3 = voxel.localCornerOf(floating_origin, box_corner);
+            shadow_meta = vec4(box_corner_m[0], box_corner_m[1], box_corner_m[2], 1.0);
         }
 
         // 4c. Directional sun/moon texel-snapped orthographic shadow map (`1024x1024 rgba16_float`).
@@ -3355,10 +3607,22 @@ pub const WorldRenderer = struct {
             vec4(-atmosphere.sun_dir[0], -atmosphere.sun_dir[1], -atmosphere.sun_dir[2], 0.0)
         else
             atmosphere.sun_dir;
-        const sun_light_vp: Mat = computeTexelSnappedLightVp(eye_pos, raw_shadow_dir);
         const sun_shadow_active: bool = shadows_enabled and !eye_in_water;
+        const shadow_view: land_draws.ShadowView = .{
+            .eye = eye_pos3,
+            .toward_light = .{ raw_shadow_dir[0], raw_shadow_dir[1], raw_shadow_dir[2] },
+            .floating_origin = floating_origin,
+            .land_change = self.land_change,
+        };
+        self.frames_since_shadow +|= 1;
+        const is_shadow_due: bool = changes.draws_shadows_every_frame or
+            land_draws.isShadowDue(self.shadow_view, shadow_view, self.frames_since_shadow);
 
-        if (sun_shadow_active and slot_count > 0) {
+        if (sun_shadow_active and slot_count > 0 and is_shadow_due) {
+            const sun_light_vp: Mat = computeTexelSnappedLightVp(eye_pos, raw_shadow_dir);
+            self.shadow_view = shadow_view;
+            self.shadow_light_vp = sun_light_vp;
+            self.frames_since_shadow = 0;
             self.sun_shadow_vs_res.writeUbo(.{ .light_vp = sun_light_vp });
             z.beginTextureModeRaw(frame.gl, self.sun_shadow_rt, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
             const shadow_pass: *z.PassState = frame.gl.pass;
@@ -3371,36 +3635,32 @@ pub const WorldRenderer = struct {
             // the plane put in its place), and `sun_shadow_vs` flattens onto it what stands before it.
             var caster_planes: [6]Vec = extractFrustumPlanes(sun_light_vp);
             caster_planes[4] = vec4(0.0, 0.0, 0.0, 1.0);
+            // What faces away from the light lies behind something that faces it. The light never comes from below.
+            const is_lit: land_draws.Directions = land_draws.litFrom(.{ raw_shadow_dir[0], raw_shadow_dir[1], 1.0 });
             var s_idx: u32 = 0;
             while (s_idx < slot_count) : (s_idx += 1) {
                 const slot: GpuChunkSlot = self.slots[s_idx];
-                if (!slot.active or slot.hidden_by_finer_lod or slot.opaque_face_count == 0) {
+                if (!slot.active or slot.is_hidden or slot.opaque_face_count == 0) {
                     continue;
                 }
-                if (slot.pos.voxel_size > 2) {
+                // Land coarser than this lies farther off than the box reaches, and only mountains cast from there.
+                if (slot.pos.voxel_size > largest_casting_voxel) {
                     continue;
                 }
-                const origin_vec: Vec = self.staging_origins[s_idx];
-                const chunk_span: f32 = _f32(voxel.chunk_size) * origin_vec[3];
-                const casts_into_the_map: bool = aabbVisibleInFrustum(
-                    caster_planes,
-                    eye_pos3,
-                    origin_vec[0],
-                    origin_vec[1],
-                    origin_vec[2],
-                    origin_vec[0] + chunk_span,
-                    origin_vec[1] + chunk_span,
-                    origin_vec[2] + chunk_span,
-                );
-                if (!casts_into_the_map) {
+                const box: BoxInMeters = .ofChunk(self.staging_origins[s_idx]);
+                if (!aabbVisibleInFrustum(caster_planes, eye_pos3, box)) {
                     continue;
                 }
-                z.wgpu.render_pass.draw(shadow_pass.pass, .{
-                    .vertex_count = slot.opaque_face_count * 6,
-                    .instance_count = 1,
-                    .first_vertex = slot.opaque_span.offset * 6,
-                    .first_instance = s_idx,
-                });
+                var runs: [land_draws.most_runs]land_draws.Run = undefined;
+                const run_count: usize = land_draws.runsOf(slot.direction_ends, is_lit, &runs);
+                for (runs[0..run_count]) |run| {
+                    z.wgpu.render_pass.draw(shadow_pass.pass, .{
+                        .vertex_count = run.count * 6,
+                        .instance_count = 1,
+                        .first_vertex = (slot.opaque_span.offset + run.first) * 6,
+                        .first_instance = s_idx,
+                    });
+                }
             }
             z.endTextureModeRaw(frame.gl);
             self.shadow_primed = true;
@@ -3423,6 +3683,7 @@ pub const WorldRenderer = struct {
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
             .view_axis = view_axis,
         });
+        const tone_turn_m: i32 = @trunc(growth_tone.turn_m);
         self.chunk_fs_res.writeUbo(.{
             .sun_dir = active_sun_dir,
             .sun_color = active_sun_color,
@@ -3435,7 +3696,13 @@ pub const WorldRenderer = struct {
             .fire_col_int = fire_col_int,
             .shadow_meta = shadow_meta,
             .sun_shadow_params = sun_shadow_params,
-            .sun_light_vp = sun_light_vp,
+            .sun_light_vp = self.shadow_light_vp,
+            .origin_in_turn = vec4(
+                _f32(@mod(floating_origin[0], tone_turn_m)),
+                _f32(@mod(floating_origin[1], tone_turn_m)),
+                0.0,
+                0.0,
+            ),
         });
 
         const use_dual_source: bool = self.caps.flags.dual_source_blend and
@@ -3491,6 +3758,9 @@ pub const WorldRenderer = struct {
                 .params = vec4(fog_start, fog_end, atmosphere.day_brightness, 1.0),
                 .fire_pos_rad = fire_pos_rad,
                 .fire_col_int = fire_col_int,
+                .daylight = vec4(eye.skyLight(), 1.0, 0.0, 0.0),
+                .sun_shadow_params = sun_shadow_params,
+                .sun_light_vp = self.shadow_light_vp,
             });
         }
 
@@ -3519,16 +3789,27 @@ pub const WorldRenderer = struct {
                 .params = vec4(10.0, 20.0, @max(atmosphere.day_brightness, 0.55), 0.0),
                 .fire_pos_rad = held_fire_pos,
                 .fire_col_int = held_fire_col,
+                .daylight = vec4(eye.skyLight(), eye.sun_share, 0.0, 0.0),
+                .sun_shadow_params = vec4(0.0, 0.0, 0.0, 0.0),
+                .sun_light_vp = self.shadow_light_vp,
             });
         }
 
-        if (target_block) |target| {
-            const box_x: f32 = _f32(target.hit_block[0] - floating_origin[0]);
-            const box_y: f32 = _f32(target.hit_block[1] - floating_origin[1]);
-            const box_z: f32 = _f32(target.hit_block[2] - floating_origin[2]);
+        if (target_box) |target| {
+            // A little larger than what it frames, or the two would lie in the same planes.
+            const margin_m: f32 = 0.004;
+            const low_m: Vec3 = voxel.localCornerOf(floating_origin, target.low);
+            const beyond: [3]i32 = .{ target.high[0] + 1, target.high[1] + 1, target.high[2] + 1 };
+            const high_m: Vec3 = voxel.localCornerOf(floating_origin, beyond);
             self.sel_vs_res.writeUbo(.{
                 .view_proj = view_proj,
-                .box_origin_pad = vec4(box_x, box_y, box_z, 0.004),
+                .box_low = vec4(low_m[0] - margin_m, low_m[1] - margin_m, low_m[2] - margin_m, 0.0),
+                .box_size = vec4(
+                    high_m[0] - low_m[0] + 2.0 * margin_m,
+                    high_m[1] - low_m[1] + 2.0 * margin_m,
+                    high_m[2] - low_m[2] + 2.0 * margin_m,
+                    0.0,
+                ),
             });
             self.sel_fs_res.writeUbo(.{
                 .border_color = vec4(0.98, 0.94, 0.72, 0.92),
@@ -3548,7 +3829,7 @@ pub const WorldRenderer = struct {
         z.wgpu.render_pass.draw(hdr_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
 
         // 5b. Opaque voxel terrain chunks (vertex-pulled, depth-tested, back-face culled).
-        if (slot_count > 0) {
+        if (slot_count > 0 and changes.has_land) {
             z.WgpuBackend.setPipelineHandle(hdr_pass, self.chunk_pipeline.handle);
             z.WgpuBackend.invalidateBindGroups(hdr_pass);
             self.chunk_vs_res.bind(hdr_pass);
@@ -3562,45 +3843,74 @@ pub const WorldRenderer = struct {
                         const offset_bytes: u64 = @as(u64, slot_index) * 16;
                         z.wgpu.render_pass.drawIndirect(hdr_pass.pass, self.indirect_cmds_buf, offset_bytes);
                         visible_chunks += 1;
+                        land_draw_count += 1;
                         drawn_faces += slot.opaque_face_count;
                     }
                 }
             } else if (self.cull_pipe.readLatest(.indirect_cmds)) |indirect_cmds| {
-                var slot_index: u32 = 0;
-                while (slot_index < slot_count) : (slot_index += 1) {
-                    const cmd_base: usize = @as(usize, slot_index) * 4;
-                    const vertex_count: u32 = indirect_cmds[cmd_base + 0];
-                    const instance_count: u32 = indirect_cmds[cmd_base + 1];
-                    const first_vertex: u32 = indirect_cmds[cmd_base + 2];
-                    const first_instance: u32 = indirect_cmds[cmd_base + 3];
-                    if (instance_count > 0 and vertex_count > 0) {
-                        z.wgpu.render_pass.draw(hdr_pass.pass, .{
-                            .vertex_count = vertex_count,
-                            .instance_count = instance_count,
-                            .first_vertex = first_vertex,
-                            .first_instance = first_instance,
-                        });
-                        visible_chunks += 1;
-                        drawn_faces += vertex_count / 6;
+                // A phone: the nearest chunks first, so that what they hide is not shaded, and of each chunk only the
+                // directions that can be seen.
+                var opaque_draw_count: usize = 0;
+                for (0..slot_count) |slot_index| {
+                    const vertex_count: u32 = indirect_cmds[slot_index * 4];
+                    const instance_count: u32 = indirect_cmds[slot_index * 4 + 1];
+                    if (vertex_count == 0 or instance_count == 0) {
+                        continue;
                     }
+                    const box: BoxInMeters = .ofChunk(self.staging_origins[slot_index]);
+                    const away: Vec3 = clamp(eye_pos3, box.low, box.high) - eye_pos3;
+                    self.staging_opaque_draws[opaque_draw_count] = .{
+                        .slot_index = @intCast(slot_index),
+                        .dist_sq = dot(away, away),
+                    };
+                    opaque_draw_count += 1;
+                }
+                const nearest_first: []ChunkDrawItem = self.staging_opaque_draws[0..opaque_draw_count];
+                std.sort.pdq(ChunkDrawItem, nearest_first, {}, ChunkDrawItem.lessDistSq);
+                for (nearest_first) |item| {
+                    const slot: *const GpuChunkSlot = &self.slots[item.slot_index];
+                    const box: BoxInMeters = .ofChunk(self.staging_origins[item.slot_index]);
+                    const is_seen: land_draws.Directions = if (changes.draws_hidden_faces)
+                        @splat(true)
+                    else
+                        land_draws.seenFrom(eye_pos3, box.low, box.high);
+                    var runs: [land_draws.most_runs]land_draws.Run = undefined;
+                    const run_count: usize = land_draws.runsOf(slot.direction_ends, is_seen, &runs);
+                    for (runs[0..run_count]) |run| {
+                        for (0..changes.parts_a_draw) |part| {
+                            const piece: land_draws.Run = land_draws.partOf(run, @intCast(part), changes.parts_a_draw);
+                            if (piece.count == 0) {
+                                continue;
+                            }
+                            z.wgpu.render_pass.draw(hdr_pass.pass, .{
+                                .vertex_count = piece.count * 6,
+                                .instance_count = 1,
+                                .first_vertex = (slot.opaque_span.offset + piece.first) * 6,
+                                .first_instance = item.slot_index,
+                            });
+                            land_draw_count += 1;
+                        }
+                        drawn_faces += run.count;
+                    }
+                    visible_chunks += 1;
                 }
             }
         }
 
         // 5c. 3D world entities (articulated mobs, spinning drops, voxel break particles, 3D signs).
-        if (world_box_count > 0) {
+        if (solid_box_count > 0) {
             z.WgpuBackend.setPipelineHandle(hdr_pass, self.entity_pipeline.handle);
             z.WgpuBackend.invalidateBindGroups(hdr_pass);
             self.entity_world_vs_res.bind(hdr_pass);
             self.entity_world_fs_res.bind(hdr_pass);
             z.wgpu.render_pass.draw(hdr_pass.pass, .{
                 .vertex_count = 36,
-                .instance_count = world_box_count,
+                .instance_count = solid_box_count,
             });
         }
 
         // 5d. Transparent voxel chunks (dual-source Beer-Lambert water & tinted glass, back-to-front).
-        if (trans_draw_count > 0) {
+        if (trans_draw_count > 0 and changes.has_land) {
             if (use_dual_source) {
                 z.WgpuBackend.setPipelineHandle(hdr_pass, self.chunk_trans_dual_pipe.handle);
                 z.WgpuBackend.invalidateBindGroups(hdr_pass);
@@ -3621,13 +3931,27 @@ pub const WorldRenderer = struct {
                         .first_vertex = slot.transparent_span.offset * 6,
                         .first_instance = draw_item.slot_index,
                     });
+                    land_draw_count += 1;
                     transparent_faces += slot.transparent_face_count;
                 }
             }
         }
 
-        // 5e. Targeted block highlight outline (`less_equal_no_write`, alpha blended).
-        if (target_block != null) {
+        // 5e. Smoke, steam and breath over all that, back to front.
+        if (world_box_count > solid_box_count) {
+            z.WgpuBackend.setPipelineHandle(hdr_pass, self.haze_pipeline.handle);
+            z.WgpuBackend.invalidateBindGroups(hdr_pass);
+            self.entity_world_vs_res.bind(hdr_pass);
+            self.entity_world_fs_res.bind(hdr_pass);
+            z.wgpu.render_pass.draw(hdr_pass.pass, .{
+                .vertex_count = 36,
+                .instance_count = world_box_count - solid_box_count,
+                .first_instance = solid_box_count,
+            });
+        }
+
+        // 5f. Highlight outline of what the hand would take (`less_equal_no_write`, alpha blended).
+        if (target_box != null) {
             z.WgpuBackend.setPipelineHandle(hdr_pass, self.sel_pipeline.handle);
             z.WgpuBackend.invalidateBindGroups(hdr_pass);
             self.sel_vs_res.bind(hdr_pass);
@@ -3635,7 +3959,7 @@ pub const WorldRenderer = struct {
             z.wgpu.render_pass.draw(hdr_pass.pass, .{ .vertex_count = 36, .instance_count = 1 });
         }
 
-        // 5f. First-person held tool/block inside `0.0..0.001` depth-sliced viewport (zero terrain clip).
+        // 5g. First-person held tool/block inside `0.0..0.001` depth-sliced viewport (zero terrain clip).
         if (held_box_count > 0) {
             const viewport_w: f32 = _f32(self.hdr_width);
             const viewport_h: f32 = _f32(self.hdr_height);
@@ -3698,7 +4022,7 @@ pub const WorldRenderer = struct {
                 if (bloom_enabled) 0.42 else 0.0,
                 if (eye_in_water) 1.0 else 0.0,
                 frame.time.time,
-                1.0,
+                eye.exposure(atmosphere.day_brightness, bc.vitals.fire_warmth),
             ),
             .survival_fx = vec4(frost_rim, hunger_desat, fire_comfort, 0.0),
         });
@@ -3718,6 +4042,7 @@ pub const WorldRenderer = struct {
             .visible_chunks = visible_chunks,
             .drawn_faces = drawn_faces,
             .transparent_faces = transparent_faces,
+            .land_draw_count = land_draw_count,
             .arena_used_faces = self.faces_arena.used_faces,
             .arena_capacity_faces = self.faces_arena.capacity_faces,
             .transparent_arena_used_faces = self.transparent_arena.used_faces,

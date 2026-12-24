@@ -52,7 +52,7 @@ pub const LoopKind = enum(u8) {
     pub const count: usize = 6;
 };
 
-/// Fifteen physical wilderness one-shot effects (firecraft, cooking, wayfinding, trapping, steps).
+/// Sixteen physical wilderness one-shot effects (firecraft, cooking, wayfinding, trapping, steps, clearing).
 pub const SfxKind = enum(u8) {
     match_strike = 0,
     steam_hiss = 1,
@@ -69,8 +69,9 @@ pub const SfxKind = enum(u8) {
     step_snow = 12,
     step_wood = 13,
     step_water = 14,
+    leaf_slash = 15,
 
-    pub const count: usize = 15;
+    pub const count: usize = 16;
 
     pub fn frameCount(self: SfxKind) usize {
         return switch (self) {
@@ -89,6 +90,7 @@ pub const SfxKind = enum(u8) {
             .step_snow => 3_840, // 160 ms
             .step_wood => 2_640, // 110 ms
             .step_water => 5_280, // 220 ms
+            .leaf_slash => 7_200, // 300 ms
         };
     }
 };
@@ -356,6 +358,14 @@ pub fn generateSfxPcm(kind: SfxKind, out_samples: []f32) void {
                 const scratch: f32 = res.stepBand(w, 2600.0 + u * 1800.0, 0.55) * strike_env * 0.55;
                 lp += (p - lp) * 0.14;
                 val = scratch + lp * flare_env * 1.15;
+            },
+            .leaf_slash => {
+                // The blade through the air first, then the leaves it goes through, which rustle on as they fall.
+                const breath: f32 = if (t < 0.13) sinRad(pi * t / 0.13) else 0.0;
+                const rustle: f32 = clamp01((t - 0.035) * 60.0) * exp(-@max(t - 0.06, 0.0) * 15.0);
+                lp += (w - lp) * 0.22;
+                val = res.stepBand(w, 700.0 + 1500.0 * u, 0.60) * breath * 0.30 +
+                    (w - lp) * (0.55 + 0.45 * p) * rustle * 0.42;
             },
             .steam_hiss => {
                 const env: f32 = clamp01(u * 12.0) * exp(-u * 3.8);

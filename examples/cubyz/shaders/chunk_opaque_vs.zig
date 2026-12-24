@@ -13,13 +13,16 @@ const vec3 = zm.vec3;
 const vec4 = zm.vec4;
 const shader_io = @import("chunk_opaque_vs_io.zig");
 const shader_externs = @import("chunk_opaque_vs_externs");
+const block_size = @import("block_size.zig");
 const closed_seams = @import("closed_seams.zig");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
 
-/// How much deeper than its place the skirt of a coarse face is drawn: 32 steps of a 24-bit depth buffer.
-const skirt_depth: f32 = 32.0 / 16_777_216.0;
+/// How much deeper than its place the skirt of a coarse face is drawn: 16 steps of a 24-bit depth buffer.
+const skirt_depth: f32 = 16.0 / 16_777_216.0;
+/// `turned_picture_flag` of `meshing.zig`.
+const turned_picture_flag: u32 = 4;
 
 fn aoFactor(level: u32) f32 {
     if (level == 0) {
@@ -154,14 +157,11 @@ pub fn shaderMain(io_in: Io) Out {
         ny = -1.0;
     }
 
-    const scale: f32 = chunk_desc[3];
     // Extend the bottom edge of coarse-LOD side faces down by 0.25 voxel to seal 1-pixel ring seams.
-    const skirt_drop: f32 = if (scale >= 2.0 and dir >= 2 and raw_v < 0.5) 0.25 * scale else 0.0;
-    const world_x: f32 = chunk_desc[0] + (lx + ox) * scale;
-    const world_y: f32 = chunk_desc[1] + (ly + oy) * scale;
-    const world_z: f32 = chunk_desc[2] + (lz + oz) * scale - skirt_drop;
+    const skirt_drop: f32 = if (chunk_desc[3] >= 2.0 and dir >= 2 and raw_v < 0.5) 0.25 else 0.0;
+    const corner: Vec3 = block_size.placeInMeters(chunk_desc, vec3(lx + ox, ly + oy, lz + oz - skirt_drop));
     const world_pos: Vec3 = closed_seams.cornerBeyondEdges(
-        vec3(world_x, world_y, world_z),
+        corner,
         vec3(ox, oy, oz),
         vec3(nx, ny, nz),
         vec3(io_in.u.camera_pos[0], io_in.u.camera_pos[1], io_in.u.camera_pos[2]),
@@ -174,7 +174,7 @@ pub fn shaderMain(io_in: Io) Out {
     const bl_r: f32 = _f32((word1 >> 16) & 15) / 15.0;
     const bl_g: f32 = _f32((word1 >> 20) & 15) / 15.0;
     const bl_b: f32 = _f32((word1 >> 24) & 15) / 15.0;
-    const anim_flags: f32 = _f32((word1 >> 28) & 15);
+    const flags: u32 = (word1 >> 28) & 15;
 
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);
     // The skirt lies in the plane of the face below it. At the same depth the two took turns from pixel to pixel, and
@@ -184,10 +184,14 @@ pub fn shaderMain(io_in: Io) Out {
     }
     // Flip V on side faces so row 0 of the 16x16 texture (grass lip) sits at the top edge (+Z).
     // Hardware `.repeat` tiles textures across greedy quads seamlessly.
-    out.uv_layer_tint = vec4(cu, quad_h - cv, tex_layer, tint_kind);
-    out.world_pos_ao = vec4(world_x, world_y, world_z, aoFactor(corner_ao));
+    // The bark of a log that lies runs along the log: there the picture is turned by a quarter.
+    const is_turned: bool = (flags & turned_picture_flag) != 0;
+    const along_u: f32 = if (is_turned) quad_h - cv else cu;
+    const along_v: f32 = if (is_turned) cu else quad_h - cv;
+    out.uv_layer_tint = vec4(along_u, along_v, tex_layer, tint_kind);
+    out.world_pos_ao = vec4(corner[0], corner[1], corner[2], aoFactor(corner_ao));
     out.normal_sky = vec4(nx, ny, nz, sky_light);
-    out.block_light_anim = vec4(bl_r, bl_g, bl_b, anim_flags);
+    out.block_light_anim = vec4(bl_r, bl_g, bl_b, _f32(flags));
     return out;
 }
 
