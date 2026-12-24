@@ -39,6 +39,7 @@ const log = std.log;
 const Io = std.Io;
 const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
 const testing_allocator = std.testing.allocator;
+const FailingAllocator = std.testing.FailingAllocator;
 const refAllDecls = std.testing.refAllDecls;
 const splitScalar = std.mem.splitScalar;
 const asBytes = std.mem.asBytes;
@@ -440,13 +441,16 @@ pub fn SlotMap(comptime Value: type, comptime options: SlotMapOptions) type {
             assert(new_capacity < maxInt(IndexInt), @src());
             const old_cap: usize = self.capacity;
 
+            // Both arrays are there before anything changes: without the memory the table stays as it was.
             const new_slots: []Slot = try gpa.alloc(Slot, new_capacity);
+            errdefer gpa.free(new_slots);
+            const new_free_next: []Key.Index = try gpa.alloc(Key.Index, new_capacity);
+
             @memcpy(new_slots[0..old_cap], self.slots);
             @memset(new_slots[old_cap..], .{}); // pristine: generation .invalid
             gpa.free(self.slots);
             self.slots = new_slots;
 
-            const new_free_next: []Key.Index = try gpa.alloc(Key.Index, new_capacity);
             @memcpy(new_free_next[0..old_cap], self.free_next);
             @memset(new_free_next[old_cap..], free_none);
             gpa.free(self.free_next);
@@ -630,6 +634,30 @@ test "overflow" {
     _ = try m.put(1);
     _ = try m.put(2);
     try expectError(error.Overflow, m.put(3));
+}
+
+test "a table that found no memory to grow is as it was, and grows the next time" {
+    const Map = SlotMap(u32, .{});
+    // It asks for memory twice.
+    for (0..2) |fail_after| {
+        var failing: FailingAllocator = .init(testing_allocator, .{ .resize_fail_index = 0 });
+        const never: usize = failing.fail_index;
+        const gpa: Allocator = failing.allocator();
+        var m: Map = try .init(gpa, 2);
+        defer m.deinit(gpa);
+        const first: Map.Key = try m.put(100);
+        _ = try m.put(200);
+
+        failing.fail_index = failing.alloc_index + fail_after;
+        try expectError(error.OutOfMemory, m.grow(gpa, 8));
+        failing.fail_index = never;
+        try expectError(error.Overflow, m.put(300));
+
+        try m.grow(gpa, 8);
+        const third: Map.Key = try m.put(300);
+        try expectEqual(@as(u32, 100), m.get(first).?.*);
+        try expectEqual(@as(u32, 300), m.get(third).?.*);
+    }
 }
 
 test "optional" {
@@ -5115,24 +5143,28 @@ pub fn Entities(comptime T_primary: type) type {
             if (new_capacity <= old_cap) {
                 return;
             }
+            // All that can fail comes first: without the memory the world stays as it was.
             const new_data: []T_primary = try gpa.alloc(T_primary, new_capacity);
+            errdefer gpa.free(new_data);
+            const new_cycle: []u8 = try gpa.alloc(u8, new_capacity);
+            errdefer gpa.free(new_cycle);
+            const new_free_list: []u32 = try gpa.alloc(u32, new_capacity);
+            errdefer gpa.free(new_free_list);
+            try self.ecs.growEntities(gpa, new_capacity);
+
             @memcpy(new_data[0..old_cap], self.data);
             @memset(sliceAsBytes(new_data[old_cap..]), 0);
             gpa.free(self.data);
             self.data = new_data;
 
-            const new_cycle: []u8 = try gpa.alloc(u8, new_capacity);
             @memcpy(new_cycle[0..old_cap], self.cycle);
             @memset(new_cycle[old_cap..], 0); // fresh slots carry cycle 0 (the nil marker)
             gpa.free(self.cycle);
             self.cycle = new_cycle;
 
-            const new_free_list: []u32 = try gpa.alloc(u32, new_capacity);
             @memcpy(new_free_list[0..old_cap], self.free_list);
             gpa.free(self.free_list);
             self.free_list = new_free_list;
-
-            try self.ecs.growEntities(gpa, new_capacity);
         }
 
         /// Number of live entities. Slots `[1, watermark)` have been allocated
@@ -6107,6 +6139,41 @@ test "Entities: alloc returns nil on capacity exhaustion" {
 
     const h3: Handle(u32) = w.alloc();
     try testing.expect(h3.isNil());
+}
+
+test "Entities: a world that found no memory to grow is as it was, and grows the next time" {
+    var failing: FailingAllocator = .init(testing.allocator, .{ .resize_fail_index = 0 });
+    const never: usize = failing.fail_index;
+    const gpa: Allocator = failing.allocator();
+    // One allocation after another fails, each time in a new world, until none is left to fail.
+    var failed_count: usize = 0;
+    var has_failed: bool = true;
+    while (has_failed) {
+        has_failed = false;
+        var w: Entities(u32) = try .init(gpa, .{ .capacity = 3 });
+        defer w.deinit(gpa);
+        const first: Handle(u32) = try w.spawn(gpa, @as(u32, 1));
+        _ = try w.spawn(gpa, @as(u32, 2));
+
+        failing.fail_index = failing.alloc_index + failed_count;
+        w.grow(gpa, 8) catch |err| {
+            failing.fail_index = never;
+            has_failed = true;
+            failed_count += 1;
+            try testing.expectEqual(error.OutOfMemory, err);
+            // Full, as it was before.
+            const refused: Handle(u32) = w.alloc();
+            try testing.expect(refused.isNil());
+            try w.grow(gpa, 8);
+        };
+        failing.fail_index = never;
+        for (0..5) |_| {
+            const later: Handle(u32) = w.alloc();
+            try testing.expect(!later.isNil());
+        }
+        try testing.expectEqual(@as(u32, 1), first.deref(&w).?.*);
+    }
+    try testing.expectEqual(@as(usize, 5), failed_count);
 }
 
 test "Entities: cross-world handles get distinct debug stamps" {

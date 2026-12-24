@@ -11,6 +11,7 @@ const rk = @import("rt_kernels.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const Random = std.Random;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
@@ -29,6 +30,7 @@ const vec = zm.vec;
 const vec4 = zm.vec4;
 const _f32 = zm._f32;
 const _u32 = zm._u32;
+const lerp = zm.lerp;
 
 const bvh = rk.bvh;
 const tex_atlas_width = rk.tex_atlas_width;
@@ -169,11 +171,11 @@ fn runWavefrontTileCpu(
         }
 
         if (is_path_mode) {
-            const bounces: u32 = @max(step_params.max_bounces, 1);
+            const passes: u32 = @max(step_params.max_bounces, 1) + step_params.glass_passes;
             const run_shadows: bool = step_params.enable_shadows != 0 and
                 step_params.light_kind != light_furnace;
-            var b: u32 = 0;
-            while (b < bounces) : (b += 1) {
+            var pass: u32 = 0;
+            while (pass < passes) : (pass += 1) {
                 tid = 0;
                 while (tid < total_pixels) : (tid += 1) {
                     if (node_format == .qbvh8) {
@@ -255,21 +257,20 @@ test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p an
     try expectEqual(@as(u32, 4_800_000 + 4_194_304), desktop.prim_meta);
     try expectEqual(@as(u32, 32_768), desktop.instances);
     try expectEqual(@as(u32, 921_600 + 1_048_576 + 921_600), desktop.accum);
-    try expectEqual(@as(u32, 921_600 + 1_048_576 + 2_764_800), desktop.display);
+    try expectEqual(@as(u32, 921_600 + 1_048_576 + 3_686_400), desktop.display);
     try expectEqual(@as(u32, 1_970_176), desktop.denoise_pong_base);
     try expectEqual(@as(u32, 1_970_176), desktop.gbuf_base);
     try expectEqual(@as(u32, 4_800_000), desktop.tex_atlas_base);
 
     // 1920 x 1080: one plane is longer than a tile's rays, so the place the two share is as long as the plane.
-    const full_hd: GpuArenaLayout = .compute(.{ .width = 1920, .height = 1080 });
+    const full_hd: GpuArenaLayout = .compute(.{ .pixels = 1920 * 1080 });
     try expectEqual(@as(u32, 3 * 2_073_600), full_hd.accum);
     try expectEqual(@as(u32, 2 * 2_073_600), full_hd.denoise_pong_base);
 
     // 240 x 480 is less than a tile holds: the tile's planes are as long as the picture needs. With 1,000 triangles and
     // 10 rows of textures.
     const phone: GpuArenaLayout = .compute(.{
-        .width = 240,
-        .height = 480,
+        .pixels = 240 * 480,
         .node_words = 12_345,
         .triangles = 1_000,
         .atlas_rows = 10,
@@ -278,29 +279,24 @@ test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p an
     try expectEqual(@as(u32, 9_000), phone.prims);
     try expectEqual(@as(u32, 8_000 + 20_480), phone.prim_meta);
     try expectEqual(@as(u32, 115_200 + 921_600 + 115_200), phone.accum);
-    try expectEqual(@as(u32, 115_200 + 921_600 + 345_600), phone.display);
+    try expectEqual(@as(u32, 115_200 + 921_600 + 460_800), phone.display);
     // Bytes: 4 a word (nodes, prims, prim_meta, display, 16 counters), 16 a Vec (1 instance, 256 materials, accum).
-    const phone_words: u64 = 12_345 + 9_000 + 28_480 + 1_382_400 + 16;
+    const phone_words: u64 = 12_345 + 9_000 + 28_480 + 1_497_600 + 16;
     const phone_vecs: u64 = 4 + 1_792 + 1_152_000;
     try expectEqual(phone_words * 4 + phone_vecs * 16, phone.byteCount());
 
     // An empty scene still binds: no field is empty.
-    const empty: GpuArenaLayout = .compute(.{ .width = 8, .height = 8 });
+    const empty: GpuArenaLayout = .compute(.{ .pixels = 64 });
     try expect(empty.nodes > 0 and empty.prims > 0 and empty.prim_meta > 0 and empty.instances > 0);
 }
 
-test "rt_kernels: RenderBudget.fits judges a picture by its area, and each part of a scene by itself" {
+test "rt_kernels: RenderBudget.fits judges the picture and each part of a scene by itself" {
     const twin: RenderBudget = .twin;
     try expect(twin.fits(.largest));
     try expect(!RenderBudget.largest.fits(twin));
-    const upright: RenderBudget = .{ .width = 720, .height = 1280 };
-    try expect(upright.fits(twin));
-    const taller: RenderBudget = .{ .width = 720, .height = 1281 };
-    try expect(!taller.fits(twin));
-    // Its area passes 32 bits.
-    const endless: RenderBudget = .{ .width = 0xFFFF_FFFF, .height = 0xFFFF_FFFF };
-    try expect(!endless.fits(.largest));
-    inline for (.{ "node_words", "triangles", "instances", "atlas_rows" }) |part| {
+    const picture_alone: RenderBudget = .{ .pixels = 1280 * 720 };
+    try expect(picture_alone.fits(twin));
+    inline for (.{ "pixels", "node_words", "triangles", "instances", "atlas_rows" }) |part| {
         var heavier: RenderBudget = twin;
         @field(heavier, part) += 1;
         try expect(!heavier.fits(twin));
@@ -362,8 +358,7 @@ test "rt_kernels: buffers as short as the picture and the scene draw what the lo
     const layouts = [2]GpuArenaLayout{
         .compute(.twin),
         .compute(.{
-            .width = side,
-            .height = side,
+            .pixels = side * side,
             .node_words = _u32(tree.nodes.len * bvh.qbvh8_node_words),
             .triangles = _u32(tree.prims.len),
             .atlas_rows = atlas_rows,
@@ -1104,6 +1099,145 @@ test "rt_kernels: white furnace energy conservation across diffuse, metal, and d
     _ = total_pixels;
 }
 
+/// A picture of 12 by 12 pixels from `position` towards `target`, with a light of 1 all around: a path that gets out
+/// brings that 1 back, less what the surfaces on its way have kept.
+fn furnaceView(position: Vec, target: Vec, node_count: usize) Params {
+    const size: u32 = 12;
+    const camera: Camera3D = .{ .position = position, .target = target, .fovy_deg = 45.0 };
+    const rays: RayCamera = camera.rayBasis(_f32(size), _f32(size));
+    const top_left: Vec = rays.px00 + rays.pdv * splat(_f32(size - 1));
+    return .{
+        .cam_origin_x = rays.origin[0],
+        .cam_origin_y = rays.origin[1],
+        .cam_origin_z = rays.origin[2],
+        .viewport_top_left_x = top_left[0],
+        .viewport_top_left_y = top_left[1],
+        .viewport_top_left_z = top_left[2],
+        .pixel_step_right_x = rays.pdu[0],
+        .pixel_step_right_y = rays.pdu[1],
+        .pixel_step_right_z = rays.pdu[2],
+        .pixel_step_down_x = -rays.pdv[0],
+        .pixel_step_down_y = -rays.pdv[1],
+        .pixel_step_down_z = -rays.pdv[2],
+        .width = size,
+        .height = size,
+        .tile_width = size,
+        .tile_height = size,
+        .sample_count = 1,
+        .samples_per_frame = 16,
+        .node_count = _u32(node_count),
+        .light_kind = light_furnace,
+        .enable_shadows = 0,
+        .integrator_mode = integrator_path_trace,
+        .firefly_clamp = 0.0,
+        .clear_accum = 1,
+    };
+}
+
+test "rt_kernels: the glass a path looks through costs it no bounce, and no other path goes on longer for it" {
+    const gpa: Allocator = testing_allocator;
+    var ball: ArrayList(bvh.Triangle) = .empty;
+    defer ball.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &ball, vec(0.0, 0.0, 0.0), 0.75, 24, 14, 0);
+    var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, ball.items, .{});
+    defer tree.deinit(gpa);
+    tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    // The ball keeps none of the light: a path brings back 1 once it is out again, and nothing if it ends before.
+    const Case = struct { kind: u32, max_bounces: u32, glass_passes: u32, low: f32, high: f32 };
+    const cases = [_]Case{
+        // One bounce is enough behind glass: in, out, and on to the light are passes of their own.
+        .{ .kind = material_dielectric, .max_bounces = 1, .glass_passes = 12, .low = 0.95, .high = 1.05 },
+        // Without them only what the glass throws back brings anything.
+        .{ .kind = material_dielectric, .max_bounces = 2, .glass_passes = 0, .low = 0.0, .high = 0.35 },
+        // The passes are not for a matte ball: its one bounce ends the path.
+        .{ .kind = material_diffuse, .max_bounces = 1, .glass_passes = 12, .low = 0.0, .high = 0.0 },
+        .{ .kind = material_diffuse, .max_bounces = 2, .glass_passes = 0, .low = 0.95, .high = 1.05 },
+    };
+    for (cases, 0..) |case, case_index| {
+        const paint: Material = .{ .albedo = vec(1.0, 1.0, 1.0), .kind = case.kind, .ior = 1.5 };
+        const packed_paint: [material_vec4s]Vec = paint.pack();
+        @memcpy(g.B.materials[0..material_vec4s], &packed_paint);
+        var view: Params = furnaceView(vec(0.0, 0.0, 2.2), vec(0.0, 0.0, 0.0), tree.nodes.len);
+        view.max_bounces = case.max_bounces;
+        view.glass_passes = case.glass_passes;
+        runWavefrontTileCpu(.qbvh8, view, false);
+
+        // The four pixels in the middle, which the ball fills.
+        const w: u32 = view.width;
+        var light: f32 = 0.0;
+        for ([_]u32{ 5 * w + 5, 5 * w + 6, 6 * w + 5, 6 * w + 6 }) |index| {
+            light += 0.25 * g.B.accum[index][1] / g.B.accum[index][3];
+        }
+        errdefer std.log.err("case {d}: a light of {d}", .{ case_index, light });
+        try expect(light >= case.low and light <= case.high);
+    }
+
+    // A glass ball within a matte one, seen from within: no path finds a way out. There are passes left for all, but
+    // only the paths that begin at the glass go on for more than three hits. One that comes to it by way of the wall
+    // does not.
+    var balls: ArrayList(bvh.Triangle) = .empty;
+    defer balls.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &balls, vec(0.0, 0.0, 0.0), 0.75, 24, 14, 0);
+    try bvh.appendUvSphere(gpa, &balls, vec(0.0, 0.0, -0.3), 0.25, 24, 14, 1);
+    var both: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, balls.items, .{});
+    defer both.deinit(gpa);
+    both.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    for ([_]u32{ material_diffuse, material_dielectric }, 0..) |kind, index| {
+        const paint: Material = .{ .albedo = vec(1.0, 1.0, 1.0), .kind = kind, .ior = 1.5 };
+        const packed_paint: [material_vec4s]Vec = paint.pack();
+        @memcpy(g.B.materials[index * material_vec4s ..][0..material_vec4s], &packed_paint);
+    }
+    var inside: Params = furnaceView(vec(0.0, 0.0, 0.6), vec(0.0, 0.0, 0.0), both.nodes.len);
+    inside.samples_per_frame = 1;
+    inside.max_bounces = 3;
+    inside.glass_passes = 5;
+    runWavefrontTileCpu(.qbvh8, inside, false);
+
+    const path_count: u32 = inside.width * inside.height;
+    var glass_first_count: u32 = 0;
+    for (0..path_count) |path| {
+        const flags: u32 = g.B.display[inside.wf_u32_base + path * rk.wf_u32_stride + rk.wf_u32_flags];
+        const hits: u32 = (flags >> rk.wf_bounce_shift) & rk.wf_bounce_mask;
+        const first_kind: u32 = g.B.display[inside.gbuf_base + path * rk.gbuf_u32_stride + 2] >> 24;
+        if (first_kind == material_dielectric) {
+            glass_first_count += 1;
+            try expect(hits > 3);
+        } else {
+            try expect(hits == 3);
+            try expect((flags & rk.wf_flag_alive) == 0);
+        }
+    }
+    // The view shows enough of both.
+    try expect(glass_first_count > path_count / 5 and glass_first_count < path_count * 4 / 5);
+}
+
+test "rt_kernels: a polished ball that keeps none of the light is as bright as the light around it, to its rim" {
+    const gpa: Allocator = testing_allocator;
+    var ball: ArrayList(bvh.Triangle) = .empty;
+    defer ball.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &ball, vec(0.0, 0.0, 0.0), 0.75, 24, 14, 0);
+    var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, ball.items, .{});
+    defer tree.deinit(gpa);
+    tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    // The chrome of the Cornell box, but white: its smooth normals lean up to ten degrees away from its triangles.
+    const polished: Material = .{ .albedo = vec(1.0, 1.0, 1.0), .kind = material_metal, .roughness = 0.03 };
+    const packed_paint: [material_vec4s]Vec = polished.pack();
+    @memcpy(g.B.materials[0..material_vec4s], &packed_paint);
+    var view: Params = furnaceView(vec(0.0, 0.0, 2.2), vec(0.0, 0.0, 0.0), tree.nodes.len);
+    view.max_bounces = 2;
+    runWavefrontTileCpu(.qbvh8, view, false);
+
+    // One sample of a pixel's 16 that brings nothing back would leave it at 0.94.
+    var darkest: f32 = 1.0;
+    for (g.B.accum[0 .. view.width * view.height]) |samples| {
+        darkest = @min(darkest, samples[1] / samples[3]);
+    }
+    errdefer std.log.err("the darkest pixel has a light of {d}", .{darkest});
+    try expect(darkest > 0.98);
+}
+
 test "rt_kernels: wavefront path tracer BVH2 == QBVH8 parity on Cornell Showcase (GI, metal, glass)" {
     const gpa: Allocator = testing_allocator;
     const tris: []bvh.Triangle = try bvh.buildCornellShowcaseMesh(gpa);
@@ -1119,7 +1253,7 @@ test "rt_kernels: wavefront path tracer BVH2 == QBVH8 parity on Cornell Showcase
         .{ .albedo = vec(0.14, 0.62, 0.18) }, // 2: green wall
         .{ .kind = material_emissive, .emission = vec(14.0, 12.6, 10.4) }, // 3: area light
         .{ .albedo = vec(0.82, 0.80, 0.76) }, // 4: tall matte block
-        .{ .albedo = vec(0.76, 0.78, 0.82) }, // 5: short matte block
+        .{ .albedo = vec(0.76, 0.78, 0.82), .kind = material_metal, .roughness = 0.4 }, // 5: short block
         .{ .albedo = vec(0.98, 0.99, 1.00), .kind = material_dielectric, .ior = 1.5, .roughness = 0.0 },
         .{ .albedo = vec(0.92, 0.94, 0.96), .kind = material_metal, .roughness = 0.03 },
     };
@@ -1209,6 +1343,24 @@ test "rt_kernels: wavefront path tracer BVH2 == QBVH8 parity on Cornell Showcase
         try expectEqual(@as(f32, 4.0), g.B.accum[i][3]);
         try expectEqual(bvh2_pixels[i], g.B.display[i]);
     }
+
+    // The lamp's material may have any number: with the red wall's in its place, the picture is still the same.
+    const other_number: u32 = showcase_mats.len;
+    const lamp: [material_vec4s]Vec = showcase_mats[3].pack();
+    const wall: [material_vec4s]Vec = showcase_mats[1].pack();
+    @memcpy(g.B.materials[other_number * material_vec4s ..][0..material_vec4s], &lamp);
+    @memcpy(g.B.materials[3 * material_vec4s ..][0..material_vec4s], &wall);
+    for (qbvh_tree.prims) |*triangle| {
+        if (triangle.material_id == 3) {
+            triangle.material_id = other_number;
+        }
+    }
+    qbvh_tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    p8_pass1.lamp_material = other_number;
+    p8_pass2.lamp_material = other_number;
+    runWavefrontTileCpu(.qbvh8, p8_pass1, false);
+    runWavefrontTileCpu(.qbvh8, p8_pass2, true);
+    try expectEqualSlices(u32, &bvh2_pixels, g.B.display[0..total_pixels]);
 }
 
 test "rt_kernels: computeBoundsAtomic matches CPU Bounds3 bit-for-bit via atomicMin/atomicMax" {
@@ -1732,6 +1884,202 @@ test "rt_kernels: SVGF A-Trous denoiser reduces noise while preserving sharp sha
     const left_edge_r: f32 = _f32(g.B.display[8 * w + 7] & 0xFF);
     const right_edge_r: f32 = _f32(g.B.display[8 * w + 8] & 0xFF);
     try expect((right_edge_r - left_edge_r) > 65.0);
+}
+
+/// The largest difference between two pictures in any channel of any pixel, of 255.
+fn largestByteDifference(before: []const u32, after: []const u32) u32 {
+    var largest: u32 = 0;
+    for (before, after) |old, new| {
+        for ([_]u5{ 0, 8, 16 }) |shift| {
+            const old_byte: i32 = @intCast((old >> shift) & 0xFF);
+            const new_byte: i32 = @intCast((new >> shift) & 0xFF);
+            largest = @max(largest, @abs(old_byte - new_byte));
+        }
+    }
+    return largest;
+}
+
+/// What a pixel's samples may meet on one side of an edge, in the tests of the edges.
+const EdgeSide = struct {
+    light: Vec,
+    paint: Vec = vec(0.78, 0.77, 0.74),
+    normal: Vec = vec(0.0, -1.0, 0.0),
+    distance: f32 = 3.0,
+    kind: u32 = material_diffuse,
+    /// Whether a sample brings anything from nothing to twice the light, as a path does, or the same each time.
+    is_noisy: bool = true,
+};
+
+test "rt_kernels: where two surfaces meet, the denoised picture keeps the colours in between" {
+    const w: u32 = 24;
+    const h: u32 = 24;
+    const ceiling: EdgeSide = .{ .light = vec(0.234, 0.231, 0.222) };
+    const red_wall: EdgeSide = .{
+        .light = vec(0.36, 0.07, 0.06),
+        .paint = vec(0.72, 0.14, 0.12),
+        .normal = vec(1.0, 0.0, 0.0),
+    };
+    const lamp: EdgeSide = .{
+        .light = vec(6.0, 6.0, 6.0),
+        .paint = vec(1.0, 1.0, 1.0),
+        .kind = material_emissive,
+        .is_noisy = false,
+    };
+    const sky: EdgeSide = .{ .light = vec(0.015, 0.018, 0.024), .kind = rk.gbuf_sky_tag, .is_noisy = false };
+    const nearer_shelf: EdgeSide = .{ .light = vec(0.05, 0.05, 0.05), .distance = 2.0 };
+    var params: Params = .{ .width = w, .height = h, .tile_width = w, .tile_height = h, .enable_denoise = 1 };
+
+    // Two sides that differ by their normals, by their kinds, or only by how far they are. Their edge crosses one row
+    // of pixels in six columns, and in the other cases one column in six rows: flat enough that some pixels have the
+    // other side only below them, or only to their right.
+    const Pair = struct { near: EdgeSide, far: EdgeSide };
+    const pairs = [_]Pair{
+        .{ .near = ceiling, .far = red_wall },
+        .{ .near = red_wall, .far = ceiling },
+        .{ .near = lamp, .far = ceiling },
+        .{ .near = sky, .far = ceiling },
+        .{ .near = ceiling, .far = sky },
+        .{ .near = ceiling, .far = nearer_shelf },
+    };
+    // How far the picture may be off, of 255. One sample of 42 more or less on the bright side is a lot in the dark.
+    const Look = struct { samples: u32, allowed_miss: u32 };
+    const looks = [_]Look{ .{ .samples = 42, .allowed_miss = 24 }, .{ .samples = 1000, .allowed_miss = 10 } };
+    var random_numbers: Random.DefaultPrng = .init(7);
+    const random: Random = random_numbers.random();
+    for (0..2 * pairs.len * looks.len) |case| {
+        const look: Look = looks[case / (2 * pairs.len)];
+        const pair: Pair = pairs[case % pairs.len];
+        const is_steep: bool = (case / pairs.len) % 2 == 1;
+        errdefer std.log.err("two sides, case {d}, {d} samples", .{ case, look.samples });
+        params.history_limit = 0;
+        g.P = params;
+        var wanted: [w * h]u32 = undefined;
+        for (&wanted, 0..) |*wanted_pixel, index| {
+            const along: f32 = _f32(if (is_steep) index / w else index % w);
+            const across: f32 = _f32(if (is_steep) index % w else index / w);
+
+            // The first sample goes through the middle and tells the G-buffer what is there, the others anywhere.
+            var sum: Vec = splat(0.0);
+            for (1..look.samples + 1) |sample| {
+                const point: Vec = r2Sample(_u32(index), 0, _u32(sample), 11);
+                const point_along: f32 = along + (if (sample == 1) 0.5 else point[0]);
+                const point_across: f32 = across + (if (sample == 1) 0.5 else point[1]);
+                const met: EdgeSide = if (point_across < 8.0 + point_along / 6.0) pair.near else pair.far;
+                const brightness: f32 = if (met.is_noisy) 2.0 * random.float(f32) else 1.0;
+                sum = sum + met.light * splat(brightness);
+                if (sample == 1) {
+                    const hit_flag: u32 = if (met.kind == rk.gbuf_sky_tag) 0 else 1;
+                    writePrimaryGbuffer(_u32(index), hit_flag, met.normal, met.distance, met.paint, met.kind);
+                } else {
+                    rk.countFirstHit(_u32(index), met.normal, met.distance, met.kind);
+                }
+            }
+            g.B.accum[index] = vec4(sum[0], sum[1], sum[2], _f32(look.samples));
+
+            // Each side as it is shown, and as much of it as lies in the pixel, taken at 16 x 16 points.
+            var share_near: f32 = 0.0;
+            for (0..256) |point| {
+                const point_along: f32 = along + (_f32(point % 16) + 0.5) / 16.0;
+                const point_across: f32 = across + (_f32(point / 16) + 0.5) / 16.0;
+                if (point_across < 8.0 + point_along / 6.0) {
+                    share_near += 1.0 / 256.0;
+                }
+            }
+            wanted_pixel.* = packRgba8(lerp(acesFilmic(pair.far.light), acesFilmic(pair.near.light), share_near));
+        }
+
+        runDenoiseAndTonemapCpu(params);
+        const largest_miss: u32 = largestByteDifference(&wanted, g.B.display[0 .. w * h]);
+        errdefer std.log.err("the largest miss is {d} of 255", .{largest_miss});
+        try expect(largest_miss <= look.allowed_miss);
+    }
+}
+
+test "rt_kernels: a pixel counts how many of its samples met another surface than its middle" {
+    // A card in the light, turned in its plane: its four edges cross the pixels at as many slopes.
+    const gpa: Allocator = testing_allocator;
+    const corners = [_]Vec{
+        vec(-0.55, -0.31, 0.0),
+        vec(0.42, -0.58, 0.0),
+        vec(0.61, 0.29, 0.0),
+        vec(-0.37, 0.52, 0.0),
+    };
+    const card = [_]bvh.Triangle{
+        .{ .v0 = corners[0], .v1 = corners[1], .v2 = corners[2], .prim_id = 0 },
+        .{ .v0 = corners[0], .v1 = corners[2], .v2 = corners[3], .prim_id = 1 },
+    };
+    var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, &card, .{});
+    defer tree.deinit(gpa);
+    tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    const paint: Material = .{ .albedo = vec(0.5, 0.5, 0.5) };
+    const packed_paint: [material_vec4s]Vec = paint.pack();
+    @memcpy(g.B.materials[0..material_vec4s], &packed_paint);
+    const position: Vec = vec(0.0, 0.0, 2.2);
+    var view: Params = furnaceView(position, vec(0.0, 0.0, 0.0), tree.nodes.len);
+    view.samples_per_frame = 64;
+    view.max_bounces = 1;
+    runWavefrontTileCpu(.qbvh8, view, false);
+
+    const top_left: Vec = vec(view.viewport_top_left_x, view.viewport_top_left_y, view.viewport_top_left_z);
+    const step_right: Vec = vec(view.pixel_step_right_x, view.pixel_step_right_y, view.pixel_step_right_z);
+    const step_down: Vec = vec(view.pixel_step_down_x, view.pixel_step_down_y, view.pixel_step_down_z);
+    var edge_pixels: u32 = 0;
+    for (0..view.width * view.height) |index| {
+        // How much of the pixel the card fills, at 32 x 32 points: where each ray crosses the card's plane, and whether
+        // that place is to the left of all four edges.
+        var points_on_card: u32 = 0;
+        var is_card_at_middle: bool = false;
+        for (0..32 * 32 + 1) |point| {
+            const is_middle: bool = point == 32 * 32;
+            const across: f32 = if (is_middle) 0.0 else (_f32(point % 32) + 0.5) / 32.0 - 0.5;
+            const down: f32 = if (is_middle) 0.0 else (_f32(point / 32) + 0.5) / 32.0 - 0.5;
+            const x: f32 = _f32(index % view.width) + across;
+            const y: f32 = _f32(index / view.width) + down;
+            const towards: Vec = top_left + step_right * splat(x) + step_down * splat(y) - position;
+            const place: Vec = position + towards * splat(-position[2] / towards[2]);
+            var is_on_card: bool = true;
+            for (corners, 0..) |corner, number| {
+                const edge: Vec = corners[(number + 1) % corners.len] - corner;
+                const from_corner: Vec = place - corner;
+                is_on_card = is_on_card and edge[0] * from_corner[1] - edge[1] * from_corner[0] > 0.0;
+            }
+            if (is_middle) {
+                is_card_at_middle = is_on_card;
+            } else if (is_on_card) {
+                points_on_card += 1;
+            }
+        }
+        const card_share: f32 = _f32(points_on_card) / (32.0 * 32.0);
+        const other_share: f32 = if (is_card_at_middle) 1.0 - card_share else card_share;
+
+        const counted: u32 = g.B.display[view.gbuf_base + _u32(index) * rk.gbuf_u32_stride + 3];
+        errdefer std.log.err("pixel {d}: {d} of {d} counted, {d} wanted", .{
+            index,
+            counted & 0xFFFF,
+            counted >> 16,
+            other_share,
+        });
+        try expectEqual(@as(u32, 63), counted >> 16); // all but the first, which went through the middle
+        try expectApproxEqAbs(other_share, _f32(counted & 0xFFFF) / 63.0, 0.06);
+        edge_pixels += if (other_share > 0.1) 1 else 0;
+    }
+    try expect(edge_pixels > 12);
+
+    // A count that is full stays as it is: one more would run over into the other half of its word.
+    const first_count: u32 = view.gbuf_base + 3;
+    g.B.display[first_count] = 0xFFFF_FFFF;
+    rk.countFirstHit(0, vec(0.0, 0.0, 1.0), 2.0, material_metal);
+    try expectEqual(@as(u32, 0xFFFF_FFFF), g.B.display[first_count]);
+
+    // While something moves, each picture's rays go through the middles, and what was counted before is of no use.
+    view.history_limit = 8;
+    view.clear_accum = 0;
+    view.sample_count = 65;
+    view.samples_per_frame = 1;
+    runWavefrontTileCpu(.qbvh8, view, false);
+    for (0..view.width * view.height) |index| {
+        try expectEqual(@as(u32, 0), g.B.display[view.gbuf_base + index * rk.gbuf_u32_stride + 3]);
+    }
 }
 
 test "rt_kernels: while something moves, a pixel keeps older samples of the surface it saw, and of no other" {

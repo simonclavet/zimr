@@ -6418,9 +6418,35 @@ fn epaCores(
     return epaResult(pos_a, polytope.witnessesNear(normal * splat(depth)), normal, depth);
 }
 
-/// Like shapeCastCores but also returns the contact normal and point. Conservative advancement on
-/// the cores; at the contact it reconstructs the surface contact from the GJK/EPA witnesses
-/// (B's witness offset out by B's convex radius) and flips the A->B normal to point toward A.
+/// The shortest way from A's core to B's. Where the two overlap it is the shortest way out, and `dist` is below zero.
+/// The normal goes from A to B, and `on_b` is where the way ends on B's core.
+const CoreGap = struct { dist: f32, normal: Vec, on_b: Vec };
+
+fn coreGap(
+    shape_a: *const Shape,
+    pos_a: Vec,
+    rot_a: Quat,
+    shape_b: *const Shape,
+    pos_b: Vec,
+    rot_b: Quat,
+) CoreGap {
+    switch (gjkCores(shape_a, pos_a, rot_a, shape_b, pos_b, rot_b, floatMax(f32))) {
+        .separated => |apart| return .{ .dist = apart.dist, .normal = apart.normal, .on_b = apart.pb },
+        .overlap => |overlap| {
+            const way_out: EpaResult = epaCores(shape_a, pos_a, rot_a, shape_b, pos_b, rot_b, overlap);
+            return .{ .dist = -way_out.depth, .normal = way_out.normal, .on_b = way_out.pb };
+        },
+    }
+}
+
+/// Sweep convex A from `start_pos` along `displacement` against convex B, which stands still: where the two first meet,
+/// or null if they do not on the way. Conservative advancement on the cores (the usual GJK convex cast): take the
+/// distance, go on by the time that it takes to close it at the present closing speed, and again. That never goes too
+/// far, as the distance between two convex solids falls ever slower along a straight way. The rotation is held over the
+/// sweep, as in Jolt's linear cast.
+///
+/// `r1` and `r2` are the convex radii. With an `r1` below zero the two meet only where A is that deep in B.
+/// The normal points toward A, and the point is on B's surface.
 fn shapeCastCoresContact(
     shape_a: *const Shape,
     start_pos: Vec,
@@ -6437,44 +6463,26 @@ fn shapeCastCoresContact(
         return null;
     }
     var t: f32 = 0.0;
+    var gap: CoreGap = undefined; // the first round fills it
     var iter: u32 = 0;
     while (iter < 32) : (iter += 1) {
         const pos_t: Vec = start_pos + displacement * splat(t);
-        switch (gjkCores(shape_a, pos_t, rot_a, shape_b, pos_b, rot_b, floatMax(f32))) {
-            .overlap => |ov| {
-                // Cores already touch/penetrate: EPA gives the A->B normal and witnesses.
-                const epa: EpaResult = epaCores(
-                    shape_a,
-                    pos_t,
-                    rot_a,
-                    shape_b,
-                    pos_b,
-                    rot_b,
-                    ov,
-                );
-                return .{ .fraction = t, .normal = -epa.normal, .point = epa.pb - epa.normal * splat(r2) };
-            },
-            .separated => |sep| {
-                const real_dist: f32 = sep.dist - r1 - r2;
-                if (real_dist < tolerance) {
-                    return .{
-                        .fraction = t,
-                        .normal = -sep.normal,
-                        .point = sep.pb - sep.normal * splat(r2),
-                    };
-                }
-                const closing: f32 = dot3(displacement, sep.normal); // normal is A -> B
-                if (closing <= 1.0e-9) {
-                    return null;
-                } // not approaching B
-                t += real_dist / closing;
-                if (t >= 1.0) {
-                    return null;
-                } // contact is beyond this step
-            },
+        gap = coreGap(shape_a, pos_t, rot_a, shape_b, pos_b, rot_b);
+        const real_dist: f32 = gap.dist - r1 - r2;
+        if (real_dist < tolerance) {
+            break;
         }
+        const closing: f32 = dot3(displacement, gap.normal);
+        if (closing <= 1.0e-9) {
+            return null;
+        } // not approaching B
+        t += real_dist / closing;
+        if (t >= 1.0) {
+            return null;
+        } // contact is beyond this step
     }
-    return null;
+    // Should the rounds run out first, the two were still closing in: the way is known to be free this far.
+    return .{ .fraction = t, .normal = -gap.normal, .point = gap.on_b - gap.normal * splat(r2) };
 }
 
 /// Sweep `shape` from (`pos`,`rot`) along `direction` for `max_distance` and return the closest
@@ -12905,7 +12913,6 @@ fn collideShapes(
         return;
     }
     // Plane: an infinite static half-space collides with convex leaves via a dedicated routine.
-    // (Compound-vs-mesh and compound-vs-height-field are current gaps.)
     if (shape_a.* == .plane or shape_b.* == .plane) {
         if (shape_a.* == .plane and shape_b.* == .plane) {
             return;
@@ -12949,38 +12956,59 @@ fn collideShapes(
     const b_vg: bool = shape_b.* == .voxel_grid;
     const a_concave: bool = a_mesh or a_hf or a_vg;
     const b_concave: bool = b_mesh or b_hf or b_vg;
+    // A joined solid meets triangles, heights and blocks with each of its parts. A part's number takes the solid's
+    // half of `sub`.
+    if (a_concave and shape_b.* == .compound) {
+        for (shape_b.compound.children, 0..) |child, child_index| {
+            const first_new: usize = out.items.len;
+            try collideShapes(
+                store,
+                shape_a,
+                pos_a,
+                rot_a,
+                store.get(child.shape),
+                pos_b + rotate(rot_b, child.local_pos),
+                qmul(rot_b, child.local_rot),
+                speculative_distance,
+                back_face_mode,
+                out,
+                scratch,
+            );
+            for (out.items[first_new..]) |*contact| {
+                contact.sub = packSub(contact.sub >> 16, child_index);
+            }
+        }
+        return;
+    }
+    if (b_concave and shape_a.* == .compound) {
+        for (shape_a.compound.children, 0..) |child, child_index| {
+            const first_new: usize = out.items.len;
+            try collideShapes(
+                store,
+                store.get(child.shape),
+                pos_a + rotate(rot_a, child.local_pos),
+                qmul(rot_a, child.local_rot),
+                shape_b,
+                pos_b,
+                rot_b,
+                speculative_distance,
+                back_face_mode,
+                out,
+                scratch,
+            );
+            for (out.items[first_new..]) |*contact| {
+                contact.sub = packSub(child_index, contact.sub);
+            }
+        }
+        return;
+    }
     if (a_concave or b_concave) {
-        // Two static concave shapes never collide. `voxel_grid` also decomposes compounds on the
-        // opposite side so dynamic collapsing voxel compounds collide directly with terrain.
+        // Two static concave shapes never collide.
         if (a_concave and b_concave) {
             return;
         }
         if (a_concave) {
             if (a_vg) {
-                if (shape_b.* == .compound) {
-                    for (shape_b.compound.children, 0..) |child, ci| {
-                        const cs: *const Shape = store.get(child.shape);
-                        const cpos: Vec = pos_b + rotate(rot_b, child.local_pos);
-                        const crot: Quat = qmul(rot_b, child.local_rot);
-                        const before: usize = out.items.len;
-                        try collideVoxelGridLeaf(
-                            &shape_a.voxel_grid,
-                            pos_a,
-                            rot_a,
-                            cs,
-                            cpos,
-                            crot,
-                            true,
-                            speculative_distance,
-                            out,
-                            scratch,
-                        );
-                        for (out.items[before..]) |*sc| {
-                            sc.sub = packSub((sc.sub >> 16) & 0xFFFF, ci);
-                        }
-                    }
-                    return;
-                }
                 try collideVoxelGridLeaf(
                     &shape_a.voxel_grid,
                     pos_a,
@@ -12993,9 +13021,6 @@ fn collideShapes(
                     out,
                     scratch,
                 );
-                return;
-            }
-            if (shape_b.* == .compound) {
                 return;
             }
             if (a_mesh) {
@@ -13029,30 +13054,6 @@ fn collideShapes(
             }
         } else {
             if (b_vg) {
-                if (shape_a.* == .compound) {
-                    for (shape_a.compound.children, 0..) |child, ci| {
-                        const cs: *const Shape = store.get(child.shape);
-                        const cpos: Vec = pos_a + rotate(rot_a, child.local_pos);
-                        const crot: Quat = qmul(rot_a, child.local_rot);
-                        const before: usize = out.items.len;
-                        try collideVoxelGridLeaf(
-                            &shape_b.voxel_grid,
-                            pos_b,
-                            rot_b,
-                            cs,
-                            cpos,
-                            crot,
-                            false,
-                            speculative_distance,
-                            out,
-                            scratch,
-                        );
-                        for (out.items[before..]) |*sc| {
-                            sc.sub = packSub(ci, sc.sub & 0xFFFF);
-                        }
-                    }
-                    return;
-                }
                 try collideVoxelGridLeaf(
                     &shape_b.voxel_grid,
                     pos_b,
@@ -13065,9 +13066,6 @@ fn collideShapes(
                     out,
                     scratch,
                 );
-                return;
-            }
-            if (shape_a.* == .compound) {
                 return;
             }
             if (b_mesh) {
@@ -13192,53 +13190,6 @@ fn collideShapes(
 // face along the contact normal, clip them against each other, project the survivors
 // back along the normal, and keep those within the speculative band.
 // -----------------------------------------------------------------------------
-
-/// Linear shape cast for CCD: sweep shape A from `start_pos` along `displacement`
-/// against a stationary shape B and return the fraction in [0,1] of first contact,
-/// or null if they don't meet within the step. Conservative advancement on the cores
-/// (the standard GJK convex cast): repeatedly take the GJK distance, then advance by
-/// the time it takes to close that gap at the current closing speed. Rotation is held
-/// fixed over the step, matching Jolt's translation-only linear cast.
-fn shapeCastCores(
-    shape_a: *const Shape,
-    start_pos: Vec,
-    rot_a: Quat,
-    displacement: Vec,
-    shape_b: *const Shape,
-    pos_b: Vec,
-    rot_b: Quat,
-    r1: f32,
-    r2: f32,
-    tolerance: f32,
-) ?f32 {
-    if (lengthSq3(displacement) < 1.0e-18) {
-        return null;
-    }
-
-    var t: f32 = 0.0;
-    var iter: u32 = 0;
-    while (iter < 32) : (iter += 1) {
-        const pos_t: Vec = start_pos + displacement * splat(t);
-        switch (gjkCores(shape_a, pos_t, rot_a, shape_b, pos_b, rot_b, floatMax(f32))) {
-            .overlap => return t, // cores already touch at this t
-            .separated => |sep| {
-                const real_dist: f32 = sep.dist - r1 - r2;
-                if (real_dist < tolerance) {
-                    return t;
-                } // within contact tolerance
-                const closing: f32 = dot3(displacement, sep.normal); // normal is A -> B
-                if (closing <= 1.0e-9) {
-                    return null;
-                } // not approaching B
-                t += real_dist / closing;
-                if (t >= 1.0) {
-                    return null;
-                } // contact is beyond this step
-            },
-        }
-    }
-    return t; // iteration cap: report the best estimate we have
-}
 
 // =============================================================================
 // Warm-start cache: last frame's accumulated impulses keyed by body pair + feature.
@@ -13460,12 +13411,7 @@ pub fn overlapShape(
     }
 }
 
-/// First contact of a swept convex `shape_a` against `shape_b` of ANY type, decomposing
-/// compounds / meshes / height fields / decorators / planes into convex leaves the same way
-/// collideShapes does (the cores cast alone only understands convex shapes). Returns the earliest
-/// hit with the contact normal pointing toward the cast shape A - active-edge fixed for mesh and
-/// height-field leaves, exactly like the collide path - plus the sub-shape discriminator on B.
-/// `shape_a` must be convex. Used by scene shape casts and the character's swept move.
+/// Where a sweep first meets a body.
 const CastContact = struct {
     fraction: f32,
     normal: Vec, // world-space, points toward the cast shape A
@@ -13475,6 +13421,9 @@ const CastContact = struct {
     restitution: ?f32 = null,
     material: ?u16 = null,
 };
+
+/// For `least_approach`: every surface that a sweep meets is a hit, one that it leaves or slides along too.
+const any_approach: f32 = -floatMax(f32);
 
 /// Sweep convex `shape_a` against a triangle mesh: BVH-cull to the triangles the swept AABB
 /// covers, cast against each, keep the earliest, and snap the normal off inactive seams.
@@ -13488,6 +13437,7 @@ fn castConvexVsMesh(
     mesh_rot: Quat,
     r1: f32,
     tolerance: f32,
+    least_approach: f32,
     back_face_mode: BackFaceMode,
     scratch: Allocator,
 ) !?CastContact {
@@ -13526,10 +13476,13 @@ fn castConvexVsMesh(
             if (back_face_mode == .ignore_back_faces and dot3(world_normal, hit.normal) < 0.0) {
                 continue; // other shape is behind the front face
             }
-            best_frac = hit.fraction;
             // hit.normal points toward A, i.e. triangle -> other; fixMeshNormal returns the
             // active-edge-corrected normal in the same (toward-A) orientation.
             const fixed: Vec = fixMeshNormal(world_normal, t.active_edges, w0, w1, w2, hit.point, hit.normal);
+            if (-dot3(fixed, displacement) <= least_approach) {
+                continue; // the sweep does not go into this one
+            }
+            best_frac = hit.fraction;
             best = .{ .fraction = hit.fraction, .normal = fixed, .point = hit.point, .sub = packSub(0, ti) };
         }
     }
@@ -13549,6 +13502,7 @@ fn castConvexVsHfTri(
     active_edges: u8,
     r1: f32,
     tolerance: f32,
+    least_approach: f32,
     back_face_mode: BackFaceMode,
     tri_id: usize,
     best: *?CastContact,
@@ -13572,8 +13526,11 @@ fn castConvexVsHfTri(
         if (back_face_mode == .ignore_back_faces and dot3(face_normal, hit.normal) < 0.0) {
             return; // other shape is behind the front face
         }
-        best_frac.* = hit.fraction;
         const fixed: Vec = fixMeshNormal(face_normal, active_edges, v0, v1, v2, hit.point, hit.normal);
+        if (-dot3(fixed, displacement) <= least_approach) {
+            return; // the sweep does not go into this one
+        }
+        best_frac.* = hit.fraction;
         best.* = .{
             .fraction = hit.fraction,
             .normal = fixed,
@@ -13595,6 +13552,7 @@ fn castConvexVsHeightField(
     hf_rot: Quat,
     r1: f32,
     tolerance: f32,
+    least_approach: f32,
     back_face_mode: BackFaceMode,
 ) ?CastContact {
     const a_local: Aabb = shapeLocalBounds(shape_a);
@@ -13639,6 +13597,7 @@ fn castConvexVsHeightField(
                 hf.active_edges[cell_id * 2 + 0],
                 r1,
                 tolerance,
+                least_approach,
                 back_face_mode,
                 cell_id * 2 + 0,
                 &best,
@@ -13655,6 +13614,7 @@ fn castConvexVsHeightField(
                 hf.active_edges[cell_id * 2 + 1],
                 r1,
                 tolerance,
+                least_approach,
                 back_face_mode,
                 cell_id * 2 + 1,
                 &best,
@@ -13677,8 +13637,13 @@ fn castConvexVsPlane(
     plane_rot: Quat,
     r1: f32,
     tolerance: f32,
+    least_approach: f32,
 ) ?CastContact {
     const n: Vec = rotate(plane_rot, plane.normal); // world outward normal
+    const closing: f32 = -dot3(displacement, n); // >0 when moving toward the plane
+    if (closing <= least_approach) {
+        return null; // the sweep does not go into it
+    }
     const plane_point: Vec = plane_pos + rotate(plane_rot, plane.normal * splat(-plane.distance));
     const core: Vec = supportCoreWorld(shape_a, pos_a, rot_a, vec_zero - n);
     const leading: Vec = core - n * splat(r1); // deepest surface point toward the plane
@@ -13686,7 +13651,6 @@ fn castConvexVsPlane(
     if (d0 <= tolerance) {
         return .{ .fraction = 0.0, .normal = n, .point = leading - n * splat(d0), .sub = 0 };
     }
-    const closing: f32 = -dot3(displacement, n); // >0 when moving toward the plane
     if (closing <= 1.0e-9) {
         return null;
     }
@@ -13712,6 +13676,7 @@ fn castConvexVsVoxelGrid(
     vg_rot: Quat,
     r1: f32,
     tolerance: f32,
+    least_approach: f32,
 ) ?CastContact {
     const start_bounds: Aabb = transformAabb(shapeLocalBounds(shape_a), pos_a, rot_a);
     const end_bounds: Aabb = .{
@@ -13782,7 +13747,7 @@ fn castConvexVsVoxelGrid(
         const clamped_world: Vec = rotate(vg_rot, clamped.normal);
         // Ignore tangential or separating surfaces (e.g. a floor or side wall already touched at
         // fraction 0) so they never shadow a real blocking voxel further along the sweep.
-        if (dot3(clamped_world, displacement) >= -1.0e-6) {
+        if (-dot3(clamped_world, displacement) <= @max(least_approach, 1.0e-6)) {
             continue;
         }
         if (hit.fraction >= best_frac) {
@@ -13804,6 +13769,17 @@ fn castConvexVsVoxelGrid(
     return best;
 }
 
+/// First contact of a swept convex `shape_a` against `shape_b` of ANY type, decomposing
+/// compounds / meshes / height fields / decorators / planes into convex leaves the same way
+/// collideShapes does (the cores cast alone only understands convex shapes). Returns the earliest
+/// hit with the contact normal pointing toward the cast shape A - active-edge fixed for mesh and
+/// height-field leaves, exactly like the collide path - plus the sub-shape discriminator on B.
+/// `shape_a` must be convex. Used by scene shape casts, the character's swept move and the step of
+/// a fast body.
+///
+/// A surface is a hit only if the whole sweep, with nothing to stop it, would go more than
+/// `least_approach` metres into it; `any_approach` takes them all. It is asked of every leaf, so a
+/// floor that is only touched does not hide the wall farther along.
 fn castConvexVsShape(
     store: *const ShapeStore,
     shape_a: *const Shape,
@@ -13815,6 +13791,7 @@ fn castConvexVsShape(
     rot_b: Quat,
     r1: f32,
     tolerance: f32,
+    least_approach: f32,
     back_face_mode: BackFaceMode,
     scratch: Allocator,
 ) !?CastContact {
@@ -13843,6 +13820,7 @@ fn castConvexVsShape(
                     crot,
                     r1,
                     tolerance,
+                    least_approach,
                     back_face_mode,
                     scratch,
                 );
@@ -13873,6 +13851,7 @@ fn castConvexVsShape(
             br,
             r1,
             tolerance,
+            least_approach,
             back_face_mode,
             scratch,
         ),
@@ -13886,6 +13865,7 @@ fn castConvexVsShape(
             br,
             r1,
             tolerance,
+            least_approach,
             back_face_mode,
         ),
         .voxel_grid => return castConvexVsVoxelGrid(
@@ -13898,6 +13878,7 @@ fn castConvexVsShape(
             br,
             r1,
             tolerance,
+            least_approach,
         ),
         .plane => return castConvexVsPlane(
             shape_a,
@@ -13909,6 +13890,7 @@ fn castConvexVsShape(
             br,
             r1,
             tolerance,
+            least_approach,
         ),
         else => {
             const hit: ShapeCastContact = shapeCastCoresContact(
@@ -13923,12 +13905,87 @@ fn castConvexVsShape(
                 convexRadius(sb),
                 tolerance,
             ) orelse return null;
+            if (-dot3(hit.normal, displacement) <= least_approach) {
+                return null; // the sweep does not go into it
+            }
             return CastContact{
                 .fraction = hit.fraction,
                 .normal = hit.normal,
                 .point = hit.point,
                 .sub = 0,
             };
+        },
+    }
+}
+
+/// How near to a surface the sweep of a fast body takes it for reached, in metres.
+const sweep_tolerance: f32 = 10.0 * core_precision;
+
+/// How much of its step a fast body can go before `shape_b` stops it, from 0 to 1. Each convex part of the body is
+/// swept on its own.
+///
+/// It is stopped a little deeper in the surface than solids at rest may be in each other (`penetration_slop`), but at
+/// most half as deep as the part's inner radius. What it rests on is then out of its way, the edge of the next board of
+/// a floor too; and a surface that it would go into no deeper than that on the whole step is passed over. Were it
+/// stopped by these, a ball that rolls on a floor or leaves a wall would stand still, step after step. (Jolt has the
+/// same rule, with the slop itself and a quarter of the radius.)
+///
+/// The next step's contact turns its velocity. A contact that a listener refuses, or makes a sensor of, is not known
+/// here, and stops it all the same.
+fn freeFraction(
+    store: *const ShapeStore,
+    shape_a: *const Shape,
+    pos_a: Vec,
+    rot_a: Quat,
+    displacement: Vec,
+    shape_b: *const Shape,
+    pos_b: Vec,
+    rot_b: Quat,
+    penetration_slop: f32,
+    scratch: Allocator,
+) !f32 {
+    const swept: ResolvedShape = resolveDecorated(store, shape_a, pos_a, rot_a);
+    switch (swept.shape.*) {
+        // Grounds, and the shape without a body: there is nothing convex to sweep.
+        .empty, .plane, .mesh, .heightfield, .voxel_grid => return 1.0,
+        .compound => |joined| {
+            var free: f32 = 1.0;
+            for (joined.children) |child| {
+                const child_free: f32 = try freeFraction(
+                    store,
+                    store.get(child.shape),
+                    swept.pos + rotate(swept.rot, child.local_pos),
+                    qmul(swept.rot, child.local_rot),
+                    displacement,
+                    shape_b,
+                    pos_b,
+                    rot_b,
+                    penetration_slop,
+                    scratch,
+                );
+                free = @min(free, child_free);
+            }
+            return free;
+        },
+        else => {
+            const contact_depth: f32 = @min(1.25 * penetration_slop, 0.5 * shapeInnerRadius(swept.shape));
+            const allowed_depth: f32 = @max(contact_depth, sweep_tolerance);
+            const hit: CastContact = try castConvexVsShape(
+                store,
+                swept.shape,
+                swept.pos,
+                swept.rot,
+                displacement,
+                shape_b,
+                pos_b,
+                rot_b,
+                convexRadius(swept.shape) - allowed_depth,
+                sweep_tolerance,
+                allowed_depth,
+                .collide_back_faces,
+                scratch,
+            ) orelse return 1.0;
+            return hit.fraction;
         },
     }
 }
@@ -13985,6 +14042,7 @@ pub fn castShapeClosest(
             body.rot,
             self_radius,
             world.settings.penetration_slop,
+            any_approach,
             .collide_back_faces,
             scratch,
         ) orelse continue;
@@ -14890,6 +14948,7 @@ fn cvGetFirstContactForSweep(
             body.rot,
             self_radius,
             world.settings.penetration_slop,
+            any_approach,
             char.back_face_mode,
             scratch,
         ) orelse continue;
@@ -19271,8 +19330,8 @@ pub fn step(world: *World, dt: f32) !void {
     // PHASE 6 - integrate velocity into position. Jolt's order: clamp (dynamic only),
     // rotation step, then position step. Linear-cast bodies that move more than a
     // fraction of their inner radius are swept against the geometry in their path and
-    // stopped at the first time-of-impact, so they cannot tunnel; velocity is left
-    // for next step's (speculative) contact to resolve, exactly as Jolt's CCD does.
+    // stopped at the first surface that they go into, so they cannot tunnel; velocity is
+    // left for the next step's contact to turn. (Jolt turns it at the hit.)
     // -------------------------------------------------------------------------
     {
         const zp6: profiler.Zone = profiler.zoneNamed(@src(), "integrate");
@@ -19313,8 +19372,6 @@ pub fn step(world: *World, dt: f32) !void {
                     ccd_candidates.clearRetainingCapacity();
                     try world.broadphase.queryAabb(scratch, swept, &ccd_candidates);
 
-                    const r_self: f32 = convexRadius(shape);
-                    var toi: f32 = 1.0;
                     for (ccd_candidates.items) |other| {
                         if (other == idx) {
                             continue;
@@ -19326,24 +19383,20 @@ pub fn step(world: *World, dt: f32) !void {
                         if (!bodiesShouldCollide(body, ob)) {
                             continue;
                         }
-                        const os: *const Shape = world.shapes.get(ob.shape);
-                        const hit: ?f32 = shapeCastCores(
+                        const free: f32 = try freeFraction(
+                            &world.shapes,
                             shape,
                             body.com_pos,
                             body.rot,
                             delta,
-                            os,
+                            world.shapes.get(ob.shape),
                             ob.com_pos,
                             ob.rot,
-                            r_self,
-                            convexRadius(os),
                             s.penetration_slop,
+                            scratch,
                         );
-                        if (hit) |h| {
-                            toi = @min(toi, h);
-                        }
+                        move_fraction = @min(move_fraction, free);
                     }
-                    move_fraction = toi;
                 }
             }
 
@@ -19554,9 +19607,10 @@ pub fn step(world: *World, dt: f32) !void {
 //   * Still sketched / next pass: manifold reduction keeps the first four clipped
 //     points rather than the four maximising contact area; contact feature ids are
 //     synthesised rather than derived from edge indices (warm-start matching degrades
-//     as a contact slides); and CCD stops a fast body at its time-of-impact but does
-//     not re-solve the contact sub-step within the same frame (the next step's
-//     speculative contact does), so a very fast restitutive bounce loses one frame.
+//     as a contact slides); and CCD stops a fast body at the surface that it goes into but
+//     does not turn its velocity within the same step (the next step's contact does), so
+//     a very fast restitutive bounce loses one step. Two fast bodies whose ways cross can
+//     still miss each other: each is looked for where it was when the step began.
 //   * Multi-point manifolds now cover the convex path: GJK/EPA give the normal and
 //     one witness, then supporting faces are clipped (Jolt's ManifoldBetweenTwoFaces)
 //     so a side-on capsule or box-vs-capsule rests on two points and a flat hull face

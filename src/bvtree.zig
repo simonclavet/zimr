@@ -3845,7 +3845,7 @@ pub fn buildQbvh8(
         try collapseMortonToQbvh8Node(gpa, m_nodes, m_items, tris, 0, 0, &raw_nodes, &out_prims);
 
         const laid_out_nodes: []Qbvh8Node = try layoutLargeNodesQbvh8(gpa, raw_nodes.items, hot_budget);
-        raw_nodes.deinit(gpa);
+        raw_nodes.clearAndFree(gpa); // not `deinit`: the `errdefer` above may still come, and must find an empty list
         errdefer gpa.free(laid_out_nodes);
         const prims_slice: []Triangle = try out_prims.toOwnedSlice(gpa);
         const root_geom: Bounds3 = m_nodes[0].bounds;
@@ -3889,7 +3889,7 @@ pub fn buildQbvh8(
     try builder.buildNode(0, refs, root_geom, root_cent, 0, extra_budget);
 
     const laid_out_nodes: []Qbvh8Node = try layoutLargeNodesQbvh8(gpa, builder.nodes.items, hot_budget);
-    builder.nodes.deinit(gpa);
+    builder.nodes.clearAndFree(gpa); // not `deinit`: the `errdefer` above may still come, and must find an empty list
     errdefer gpa.free(laid_out_nodes);
 
     const prims_slice: []Triangle = try builder.ordered_prims.toOwnedSlice(gpa);
@@ -5126,7 +5126,7 @@ pub fn buildTlasQbvh8(
     const hot_budget_raw: usize = @trunc(@floor(_f32(instances.len) * 0.05));
     const hot_budget: usize = @max(hot_budget_raw, 8);
     const laid_out: []Qbvh8Node = try layoutLargeNodesQbvh8(gpa, builder.nodes.items, hot_budget);
-    builder.nodes.deinit(gpa);
+    builder.nodes.clearAndFree(gpa); // not `deinit`: the `errdefer` above may still come, and must find an empty list
     errdefer gpa.free(laid_out);
 
     const inst_slice: []Instance = try builder.ordered_instances.toOwnedSlice(gpa);
@@ -8646,4 +8646,36 @@ test "bvh: packUvQ16 round-trip, tiled UV meta packing, and synthesizeSmoothNorm
     try expectApproxEqAbs(@as(f32, 0.7071068), wedge[0].n0[1], 1.0e-3);
     try expectApproxEqAbs(wedge[0].n0[0], wedge[1].n0[0], 1.0e-5);
     try expectApproxEqAbs(wedge[0].n0[1], wedge[1].n0[1], 1.0e-5);
+}
+
+/// Every kind of tree over the triangles, built and freed.
+fn buildEveryTree(gpa: Allocator, tris: []const Triangle) !void {
+    var instances: [20]Instance = undefined;
+    for (&instances, 0..) |*instance, index| {
+        const place: Affine3 = .fromTranslation(vec(_f32(index), 0.0, 0.0));
+        instance.* = Instance.init(place, 0, _u32(index), 0, default_instance_mask);
+    }
+    for ([_]BuildQuality{ .low, .medium, .high }) |quality| {
+        const config: BuildConfig = .{ .quality = quality };
+        var binary: Bvh2 = try buildBvh2(gpa, tris, config);
+        defer binary.deinit(gpa);
+        var binary_top: TlasBvh2 = try buildTlasBvh2(gpa, &.{binary}, &instances, config);
+        defer binary_top.deinit(gpa);
+        var wide: Qbvh8 = try buildQbvh8(gpa, tris, config);
+        defer wide.deinit(gpa);
+        var wide_top: TlasQbvh8 = try buildTlasQbvh8(gpa, &.{wide}, &instances, config);
+        defer wide_top.deinit(gpa);
+        var binary_order: RefitSchedule = try buildRefitSchedule(gpa, binary.nodes);
+        defer binary_order.deinit(gpa);
+        var wide_order: RefitSchedule = try buildQbvh8RefitSchedule(gpa, wide.nodes);
+        defer wide_order.deinit(gpa);
+    }
+    var both: BVTree = try .buildWide(gpa, tris, .{});
+    defer both.deinit(gpa);
+}
+
+test "bvh: wherever memory runs out, no builder leaks or frees twice" {
+    const tris: []Triangle = try buildTorusMesh(testing_allocator, 1.0, 0.4, 6, 5, 0);
+    defer testing_allocator.free(tris);
+    try std.testing.checkAllAllocationFailures(testing_allocator, buildEveryTree, .{tris});
 }

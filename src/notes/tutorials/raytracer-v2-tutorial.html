@@ -89,6 +89,7 @@
   <li><a href="#smooth-octahedral-normals">Smooth Octahedral Vertex Normals &amp; Shadow-Terminator Safety</a></li>
   <li><a href="#dof-and-denoiser">Thin-Lens Depth of Field &amp; G-Buffer-Guided SVGF Wavelet Denoising</a></li>
   <li><a href="#mobile-webgpu">Mobile-Safe WebGPU Execution: Lazy Async Compilation &amp; 1-In-Flight Pacing</a></li>
+  <li><a href="#picture-place">Every Ray on the Room: a Picture Over a Part of the Window</a></li>
   </ol></li>
 <li><a href="#part10">Real-World Scenes: Textured PBR, 2D Texture Atlas &amp; Volumetric Glass</a>
   <ol>
@@ -168,7 +169,7 @@
 
 <p>WebGPU&rsquo;s baseline specification guarantees <code>maxStorageBuffersPerShaderStage = 8</code> on every conforming device, including phones and mobile browsers. Because <code>zimr</code>&rsquo;s Vulkan compute backend binds each field of <code>Buffers</code> as its own storage buffer, the struct&rsquo;s field count <em>is</em> the binding count &mdash; two logical arrays cannot share one binding. Fitting the entire ray tracer into exactly 8 fields is therefore a hard portability contract that lets one pipeline run unmodified from mobile browsers to desktop Vulkan.</p>
 
-<p>How long each buffer is, the program says when it runs. A <code>RenderBudget</code> names the picture&rsquo;s size and the scene&rsquo;s: the tree&rsquo;s nodes, the triangles, the instances, the rows of texture. <code>GpuArenaLayout.compute</code> turns it into a length for each field, and into the places where the parts of a shared field begin; <code>Params</code> carries those places to the kernels, so <b>one compiled shader serves every size</b>. <code>raytracer.initPipe</code> makes the buffers, and <code>raytracer.resizePipe</code> gives the pipe others when the picture or the scene changes, with nothing compiled again. A phone then pays for a phone&rsquo;s picture. Here is the Cornell box, 3,716 triangles and no texture, at two sizes:</p>
+<p>How long each buffer is, the program says when it runs. A <code>RenderBudget</code> names the most pixels a picture may have, in any shape, and the scene&rsquo;s size: the tree&rsquo;s nodes, the triangles, the instances, the rows of texture. <code>GpuArenaLayout.compute</code> turns it into a length for each field, and into the places where the parts of a shared field begin; <code>Params</code> carries those places to the kernels, so <b>one compiled shader serves every size</b>. <code>raytracer.initPipe</code> makes the buffers, and <code>raytracer.resizePipe</code> gives the pipe others when more pixels are wanted or the scene changes, with nothing compiled again. A phone then pays for a phone&rsquo;s picture. Here is the Cornell box, 3,716 triangles and no texture, at two sizes:</p>
 
 <table>
   <tr>
@@ -231,7 +232,7 @@
     <td>7</td>
     <td><code>display</code></td>
     <td><code>u32</code></td>
-    <td>Tonemapped RGBA8 framebuffer + Wavefront integer state + persistent 3-word SVGF G-buffer</td>
+    <td>Tonemapped RGBA8 framebuffer + Wavefront integer state + persistent 4-word SVGF G-buffer</td>
     <td>2.96 MiB</td>
     <td>18.06 MiB</td>
   </tr>
@@ -255,10 +256,10 @@
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub const RenderBudget =">
   <summary><code>RenderBudget</code> &mdash; what the buffers must hold</summary>
   <pre><code class="zig">/// WHAT THE BUFFERS MUST HOLD, said when the program runs (`raytracer.initPipe`, `raytracer.resizePipe`): a picture of
-/// some size, and so much of a scene, none unless said.
+/// so many pixels, and so much of a scene, none unless said.
 pub const RenderBudget = struct {
-    width: u32,
-    height: u32,
+    /// The most pixels a picture may have. Its shape is free, and may change from one picture to the next.
+    pixels: u32,
     /// The words of the tree's nodes, and of the order its refit goes in (`bvtree.RefitSchedule`), one a node.
     node_words: u32 = 0,
     /// The triangles as the tree stores them: a mesh once, however many instances repeat it, and a triangle the tree
@@ -270,8 +271,7 @@ pub const RenderBudget = struct {
 
     /// The most any pipe may ask for.
     pub const largest: RenderBudget = .{
-        .width = 3840,
-        .height = 2160,
+        .pixels = 3840 * 2160,
         .node_words = 4_000_000 * 2 * bvh.bvh2_node_words,
         .triangles = 4_000_000,
         .instances = 65_536,
@@ -280,19 +280,16 @@ pub const RenderBudget = struct {
 
     /// What the CPU twin's arrays hold, in the program's own memory.
     pub const twin: RenderBudget = .{
-        .width = max_width,
-        .height = max_height,
+        .pixels = max_pixels,
         .node_words = max_node_words,
         .triangles = max_tris,
         .instances = max_instances,
         .atlas_rows = tex_atlas_height,
     };
 
-    /// Whether no part of it asks for more than `most` does. A picture is judged by its area: a phone's stands upright.
+    /// Whether no part of it asks for more than `most` does.
     pub fn fits(self: RenderBudget, most: RenderBudget) bool {
-        const pixels: u64 = @as(u64, self.width) * self.height;
-        const most_pixels: u64 = @as(u64, most.width) * most.height;
-        return pixels &lt;= most_pixels and
+        return self.pixels &lt;= most.pixels and
             self.node_words &lt;= most.node_words and
             self.triangles &lt;= most.triangles and
             self.instances &lt;= most.instances and
@@ -312,7 +309,7 @@ pub const RenderBudget = struct {
 ///                 denoise_pong_base   the denoiser's second plane, a `Vec` a pixel
 ///     display     0                   the picture, a word a pixel
 ///                 wf_u32_base         a tile's paths, 8 words a pixel
-///                 gbuf_base           the G-buffer, 3 words a pixel
+///                 gbuf_base           the G-buffer, 4 words a pixel
 ///     prim_meta   0                   the triangles' words, 8 each
 ///                 tex_atlas_base      the texture atlas, a word a texel
 ///
@@ -334,7 +331,7 @@ pub const GpuArenaLayout = struct {
     tex_atlas_base: u32,
 
     pub fn compute(budget: RenderBudget) GpuArenaLayout {
-        const pixels: u32 = budget.width * budget.height;
+        const pixels: u32 = budget.pixels;
         const tile_pixels: u32 = @min(pixels, wf_max_tile_pixels);
         // One place for two planes that never live together: the tile's rays, and the whole picture's first plane.
         const rays_or_plane: u32 = @max(tile_pixels * wf_vec_stride, pixels);
@@ -420,7 +417,7 @@ pub const Buffers = struct {
     materials: [declared_layout.materials]Vec,
     /// Linear HDR pixel accumulator, then the shared Wavefront float state / `denoise_ping`, then `denoise_pong`.
     accum: [declared_layout.accum]Vec,
-    /// Tonemapped packed RGBA8 framebuffer, then the Wavefront integer state, then the persistent 3-word G-buffer.
+    /// Tonemapped packed RGBA8 framebuffer, then the Wavefront integer state, then the persistent 4-word G-buffer.
     display: [declared_layout.display]u32,
     /// Atomic diagnostic counters (indexed by `stat_*` constants above).
     stats: [declared_layout.stats]u32,
@@ -525,7 +522,7 @@ pub const Params = extern struct {
     wf_vec_base: u32 = declared_layout.wf_vec_base,
     /// Base `u32` offset in `Buffers.display` for Wavefront integer scratch.
     wf_u32_base: u32 = declared_layout.wf_u32_base,
-    /// Base `u32` offset in `Buffers.display` for persistent 3-word per-pixel G-buffer.
+    /// Base `u32` offset in `Buffers.display` for persistent 4-word per-pixel G-buffer.
     gbuf_base: u32 = declared_layout.gbuf_base,
 
     /// Base `Vec` offset in `Buffers.accum` for `denoise_pong`.
@@ -542,8 +539,12 @@ pub const Params = extern struct {
     tex_atlas_base: u32 = declared_layout.tex_atlas_base,
     /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
     tex_atlas_width: u32 = tex_atlas_width,
-    _pad_atlas_0: u32 = 0,
-    _pad_atlas_1: u32 = 0,
+    /// How many passes follow the first `max_bounces` ones, for paths that look through glass: as long as a path has
+    /// met nothing else, a hit on glass does not count as a bounce, so what lies behind it is lit as well as what lies
+    /// before it. Every other path ends as it did.
+    glass_passes: u32 = 0,
+    /// The number of the material the ceiling lamp is made of (`light_indoor_point`): the light it gives.
+    lamp_material: u32 = 3,
 
     /// Tells the kernels where the parts of the buffers begin.
     pub fn setLayout(self: *Params, layout: GpuArenaLayout) void {
@@ -670,10 +671,10 @@ pub fn renderTestPattern(id: u32) void {
 
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn tonemapDisplay(">
   <summary><code>tonemapDisplay</code> &mdash; HDR average + ACES filmic + RGBA8 pack kernel</summary>
-  <pre><code class="zig">/// Final display pass: either reads SVGF-filtered HDR irradiance from `denoise_ping`/`pong`
-/// and re-modulates diffuse albedo from the G-buffer (`P.enable_denoise != 0` in shaded mode),
-/// or divides raw `b_accum[pixel].xyz` by per-pixel `.w`, then applies exposure + ACES filmic
-/// tonemapping and IEC 61966-2-1 sRGB RGBA8 packing into `b_display[pixel]`.
+  <pre><code class="zig">/// Final display pass: what the denoiser left, joined where two surfaces meet (`joinSurfaces`; with
+/// `P.enable_denoise != 0`, in shaded mode), or raw `b_accum[pixel].xyz` divided by per-pixel `.w`,
+/// each through exposure + ACES filmic tonemapping, then IEC 61966-2-1 sRGB RGBA8 packing into
+/// `b_display[pixel]`.
 pub fn tonemapDisplay(id: u32) void {
     const tile_pixel_count: u32 = P.tile_width * P.tile_height;
     if (id &gt;= tile_pixel_count) {
@@ -690,30 +691,21 @@ pub fn tonemapDisplay(id: u32) void {
     }
 
     const pixel_index: u32 = pixel_y * P.width + pixel_x;
-    var hdr_radiance: Vec = vec(0.0, 0.0, 0.0);
+    var shown: Vec = vec(0.0, 0.0, 0.0);
     if (P.enable_denoise != 0 and P.debug_view == debug_shaded) {
-        const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
-        const filtered: Vec = b_accum[src_base + pixel_index];
-        hdr_radiance = vec(filtered[0], filtered[1], filtered[2]);
-        const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
-        if ((albedo_word &gt;&gt; 24) == material_diffuse) {
-            const safe_albedo: Vec = max(unpackGbufferAlbedo(albedo_word), splat(0.04));
-            hdr_radiance = hdr_radiance * safe_albedo;
-        }
+        shown = joinSurfaces(pixel_index, pixel_x, pixel_y);
     } else {
         const accum_sum: Vec = b_accum[pixel_index];
         const pixel_samples: f32 = @max(accum_sum[3], 1.0);
         const inv_samples: f32 = 1.0 / pixel_samples;
-        hdr_radiance = vec(
+        const mean: Vec = vec(
             accum_sum[0] * inv_samples,
             accum_sum[1] * inv_samples,
             accum_sum[2] * inv_samples,
         );
+        shown = acesFilmic(mean * splat(P.exposure));
     }
-
-    const exposed_hdr: Vec = hdr_radiance * splat(P.exposure);
-    const tonemapped_ldr: Vec = acesFilmic(exposed_hdr);
-    b_display[pixel_index] = packRgba8(tonemapped_ldr);
+    b_display[pixel_index] = packRgba8(shown);
 }</code></pre>
 </details>
 
@@ -741,22 +733,30 @@ pub fn tonemapDisplay(id: u32) void {
 <details class="src-fold" data-src="src/shaders/compute_image_fs.zig" data-decl="pub fn shaderMain(">
   <summary><code>compute_image_fs.shaderMain</code> &mdash; zero-copy storage buffer RGBA8 unpack</summary>
   <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
-    var out: Out = undefined;
-
     const width: u32 = io_in.u.width;
     const height: u32 = io_in.u.height;
-    const max_x: f32 = _f32(width - 1);
-    const max_y: f32 = _f32(height - 1);
-    const px: u32 = @trunc(clamp(@floor(io_in.uv[0] * _f32(width)), 0.0, max_x));
-    const py: u32 = @trunc(clamp(@floor(io_in.uv[1] * _f32(height)), 0.0, max_y));
-    const packed_rgba: u32 = io_in.pixels(py * width + px);
+    // The place on the picture, in pixels from its top left corner.
+    const area: Vec = io_in.u.area;
+    const x: f32 = (io_in.uv[0] - area[0]) / area[2] * _f32(width);
+    const y: f32 = (io_in.uv[1] - area[1]) / area[3] * _f32(height);
 
-    const inv_255: f32 = 1.0 / 255.0;
-    const r: f32 = _f32(packed_rgba &amp; 0xFF) * inv_255;
-    const g: f32 = _f32((packed_rgba &gt;&gt; 8) &amp; 0xFF) * inv_255;
-    const b: f32 = _f32((packed_rgba &gt;&gt; 16) &amp; 0xFF) * inv_255;
-    const a: f32 = _f32((packed_rgba &gt;&gt; 24) &amp; 0xFF) * inv_255;
-    out.final_color = .{ r, g, b, a };
+    // The four pixels whose middles are around it, and its way from the first one's middle to the last one's. Where a
+    // pixel is a plain rectangle, the first is the one it lies in, and it stays there.
+    const is_smooth: bool = io_in.u.is_smooth != 0;
+    const left: f32 = if (is_smooth) @floor(x - 0.5) else @floor(x);
+    const top: f32 = if (is_smooth) @floor(y - 0.5) else @floor(y);
+    const to_right: f32 = if (is_smooth) x - 0.5 - left else 0.0;
+    const to_bottom: f32 = if (is_smooth) y - 0.5 - top else 0.0;
+
+    const upper_left: Vec = unpackColor(io_in.pixels(pixelIndex(left, top, width, height)));
+    const upper_right: Vec = unpackColor(io_in.pixels(pixelIndex(left + 1.0, top, width, height)));
+    const lower_left: Vec = unpackColor(io_in.pixels(pixelIndex(left, top + 1.0, width, height)));
+    const lower_right: Vec = unpackColor(io_in.pixels(pixelIndex(left + 1.0, top + 1.0, width, height)));
+    const upper: Vec = lerp(upper_left, upper_right, to_right);
+    const lower: Vec = lerp(lower_left, lower_right, to_right);
+
+    var out: Out = undefined;
+    out.final_color = lerp(upper, lower, to_bottom);
     return out;
 }</code></pre>
 </details>
@@ -769,18 +769,14 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
     const probe_w: u32 = 8;
     const probe_h: u32 = 8;
     const probe_pixels: u32 = probe_w * probe_h;
+    const probe: Picture = .{ .place = .whole(probe_w, probe_h), .width = probe_w, .height = probe_h };
     var cpu: Pipe = .initCpu();
     cpu.element_count = probe_pixels;
     const zero_stats: [rk.stats_word_count]u32 = @splat(0);
     cpu.upload(.stats, &amp;zero_stats);
     cpu.params = buildParams(
         cam,
-        probe_w,
-        probe_h,
-        0,
-        0,
-        probe_w,
-        probe_h,
+        probe,
         0,
         1,
         1,
@@ -799,7 +795,7 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
         false,
         false,
         32.0,
-        .compute(.{ .width = probe_w, .height = probe_h }),
+        .compute(.{ .pixels = probe_pixels }),
     );
     cpu.run("renderTestPattern", probe_pixels);
     cpu.run("tonemapDisplay", probe_pixels);
@@ -2935,7 +2931,7 @@ pub fn buildQbvh8(
         try collapseMortonToQbvh8Node(gpa, m_nodes, m_items, tris, 0, 0, &amp;raw_nodes, &amp;out_prims);
 
         const laid_out_nodes: []Qbvh8Node = try layoutLargeNodesQbvh8(gpa, raw_nodes.items, hot_budget);
-        raw_nodes.deinit(gpa);
+        raw_nodes.clearAndFree(gpa); // not `deinit`: the `errdefer` above may still come, and must find an empty list
         errdefer gpa.free(laid_out_nodes);
         const prims_slice: []Triangle = try out_prims.toOwnedSlice(gpa);
         const root_geom: Bounds3 = m_nodes[0].bounds;
@@ -2979,7 +2975,7 @@ pub fn buildQbvh8(
     try builder.buildNode(0, refs, root_geom, root_cent, 0, extra_budget);
 
     const laid_out_nodes: []Qbvh8Node = try layoutLargeNodesQbvh8(gpa, builder.nodes.items, hot_budget);
-    builder.nodes.deinit(gpa);
+    builder.nodes.clearAndFree(gpa); // not `deinit`: the `errdefer` above may still come, and must find an empty list
     errdefer gpa.free(laid_out_nodes);
 
     const prims_slice: []Triangle = try builder.ordered_prims.toOwnedSlice(gpa);
@@ -5383,7 +5379,7 @@ pub fn packTlasUpdateQbvh8Gpu(
 
 <p>Every term has an intuitive physical meaning: <i>L</i><sub>e</sub> is light the surface emits itself (like a ceiling lamp), <i>f</i><sub>r</sub> is the material&rsquo;s <b>BSDF</b> (bidirectional scattering distribution function &mdash; how much incoming light from &omega;<sub>i</sub> scatters into &omega;<sub>o</sub>), <i>L</i><sub>i</sub> is the radiance arriving from direction &omega;<sub>i</sub> (which is itself the solution to the same equation at the next surface hit!), and max(<i>n</i> &middot; &omega;<sub>i</sub>, 0) is Lambert&rsquo;s cosine law (grazing light spreads across a wider patch of surface).</p>
 
-<p>Because GPUs forbid unbounded recursion, we evaluate this recursive integral with an <b>iterative bounce loop</b> carrying a running RGB <code>throughput</code> weight (starting at <code>(1, 1, 1)</code>) and an accumulated <code>radiance</code> sum (starting at <code>(0, 0, 0)</code>). Each camera ray bounces up to <code>max_bounces</code> times through the scene, attenuating <code>throughput</code> by each surface&rsquo;s BSDF weight and adding emitted or directly sampled light along the path. Averaging many independent random paths per pixel converges to the exact physical solution &mdash; producing soft area-light penumbras, red and green color bleeding, crisp mirror reflections, and refractive glass caustics from one unified loop.</p>
+<p>Because GPUs forbid unbounded recursion, we evaluate this recursive integral with an <b>iterative bounce loop</b> carrying a running RGB <code>throughput</code> weight (starting at <code>(1, 1, 1)</code>) and an accumulated <code>radiance</code> sum (starting at <code>(0, 0, 0)</code>). Each camera ray bounces up to <code>max_bounces</code> times through the scene (hits on glass come on top, section 10.3), attenuating <code>throughput</code> by each surface&rsquo;s BSDF weight and adding emitted or directly sampled light along the path. Averaging many independent random paths per pixel converges to the exact physical solution &mdash; producing soft area-light penumbras, red and green color bleeding, crisp mirror reflections, and refractive glass caustics from one unified loop.</p>
 
 <figure style="margin: 1.2em 0; text-align: center;">
 <svg viewBox="0 0 820 215" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" xmlns="http://www.w3.org/2000/svg">
@@ -5702,6 +5698,8 @@ pub fn wfShadeBounce(id: u32) void {
                 keepHistory(pixel_index, vec(0.0, 1.0, 0.0), 1.0e5, gbuf_sky_tag);
             }
             writePrimaryGbuffer(pixel_index, 0, vec(0.0, 1.0, 0.0), 1.0e5, vec(0.0, 0.0, 0.0), gbuf_sky_tag);
+        } else if (bounce == 0) {
+            countFirstHit(pixel_index, vec(0.0, 1.0, 0.0), 1.0e5, gbuf_sky_tag);
         }
         var miss_contrib: Vec = throughput * evalPathMissSky(ray_dir, sun_dir, prev_was_specular);
         if (bounce &gt; 0 and P.firefly_clamp &gt; 0.0) {
@@ -5808,6 +5806,8 @@ pub fn wfShadeBounce(id: u32) void {
             keepHistory(pixel_index, hit_n.shade_n, hit.t, gbuf_kind);
         }
         writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, eff_albedo, gbuf_kind);
+    } else if (bounce == 0) {
+        countFirstHit(pixel_index, hit_n.shade_n, hit.t, gbuf_kind);
     }
     const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
 
@@ -5898,7 +5898,7 @@ pub fn wfShadeBounce(id: u32) void {
                             const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
                             const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
                             const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
-                            const lamp_mat: Material = loadMaterial(3);
+                            const lamp_mat: Material = loadMaterial(P.lamp_material);
                             nee_contrib = throughput * brdf_cos * lamp_mat.emission * splat(mis_w / pdf_nee);
                             shadow_ray_dir = l_dir;
                             shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
@@ -5944,9 +5944,15 @@ pub fn wfShadeBounce(id: u32) void {
             }
 
             const h_sample: Vec = sampleGgxVndfWorld(wo, hit_n.shade_n, alpha, &amp;rng);
-            const wi: Vec = normalize3(reflect3(ray_dir, h_sample));
+            var wi: Vec = normalize3(reflect3(ray_dir, h_sample));
             const n_dot_l: f32 = dot3(wi, hit_n.shade_n);
-            if (dot3(wi, hit_n.geom_ff) &gt; 0.0 and n_dot_l &gt; 1.0e-4) {
+            if (n_dot_l &gt; 1.0e-4) {
+                // The smooth normal leans away from its flat triangle, so what is reflected at a ball's rim may lie
+                // under the triangle. It is lifted above it, as a perfect mirror's is, or the rim has black dots.
+                const facet_dot: f32 = dot3(wi, hit_n.geom_ff);
+                if (facet_dot &lt; 0.01) {
+                    wi = normalize3(wi + hit_n.geom_ff * splat(0.01 - facet_dot));
+                }
                 const n_dot_h: f32 = @max(dot3(hit_n.shade_n, h_sample), 1.0e-4);
                 const v_dot_h: f32 = @max(dot3(wo, h_sample), 1.0e-4);
                 const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
@@ -6048,7 +6054,7 @@ pub fn wfShadeBounce(id: u32) void {
                     const pdf_bsdf: f32 = n_dot_l * inv_pi;
                     const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                     const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
-                    const lamp_mat: Material = loadMaterial(3);
+                    const lamp_mat: Material = loadMaterial(P.lamp_material);
                     nee_contrib = throughput * diff_albedo * lamp_mat.emission *
                         splat(inv_pi * area * geom_term * mis_w);
                     shadow_ray_dir = l_dir;
@@ -6101,6 +6107,16 @@ pub fn wfShadeBounce(id: u32) void {
         prev_was_specular = false;
     }
 
+    // The path has had its bounces. Glass that it looks through is free, as long as there are passes left. Glass that
+    // it meets after anything else is not: such paths would go on all over the picture, a few in every row of pixels
+    // that a graphics card runs together, and bring next to nothing.
+    const counted: u32 = (flags &gt;&gt; wf_counted_shift) &amp; wf_bounce_mask;
+    const is_looked_through: bool = active_kind == material_dielectric and counted == 0;
+    const next_counted: u32 = if (is_looked_through) counted else counted + 1;
+    if (next_counted &gt;= @max(P.max_bounces, 1)) {
+        alive = false;
+    }
+
     // Unbiased Russian Roulette termination after bounce 3.
     if (alive and bounce &gt;= 3 and P.light_kind != light_furnace) {
         const max_comp: f32 = @max(throughput[0], @max(throughput[1], throughput[2]));
@@ -6151,7 +6167,8 @@ pub fn wfShadeBounce(id: u32) void {
     const next_flags: u32 = (if (alive) wf_flag_alive else 0) |
         (if (prev_was_specular) wf_flag_prev_specular else 0) |
         (if (has_shadow) wf_flag_has_shadow else 0) |
-        (next_bounce &lt;&lt; wf_bounce_shift);
+        (next_bounce &lt;&lt; wf_bounce_shift) |
+        (next_counted &lt;&lt; wf_counted_shift);
     b_display[u_base + wf_u32_flags] = next_flags;
 }</code></pre>
 </details>
@@ -6234,10 +6251,10 @@ pub fn dispatchWavefrontSample(
     pipe.beginBatch(params);
     pipe.run("wfInitRays", tile_pixels);
     if (is_path_mode) {
-        const bounces: u32 = @max(params.max_bounces, 1);
+        const passes: u32 = @max(params.max_bounces, 1) + params.glass_passes;
         const run_shadows: bool = params.enable_shadows != 0 and params.light_kind != rk.light_furnace;
-        var b: u32 = 0;
-        while (b &lt; bounces) : (b += 1) {
+        var pass: u32 = 0;
+        while (pass &lt; passes) : (pass += 1) {
             runWavefrontTrace(pipe, node_format, tile_pixels);
             pipe.run("wfShadeBounce", tile_pixels);
             if (run_shadows) {
@@ -6315,11 +6332,13 @@ pub const RenderEnvelope = enum(u32) {
     offline_video = 1,
     hero_still = 2,
 
-    pub fn resolution(self: RenderEnvelope) [2]u32 {
+    /// How many pixels its picture has. What the picture covers gives it its shape (`view.Picture.init`): these over a
+    /// window of 16 to 9.
+    pub fn pixels(self: RenderEnvelope) u32 {
         return switch (self) {
-            .realtime =&gt; if (rk.is_web_tier) .{ 640, 360 } else .{ 800, 450 },
-            .offline_video =&gt; if (rk.is_web_tier) .{ 800, 450 } else .{ 960, 540 },
-            .hero_still =&gt; .{ rk.max_width, rk.max_height },
+            .realtime =&gt; if (rk.is_web_tier) 640 * 360 else 800 * 450,
+            .offline_video =&gt; if (rk.is_web_tier) 800 * 450 else 960 * 540,
+            .hero_still =&gt; rk.max_pixels,
         };
     }
 
@@ -7761,7 +7780,7 @@ pub fn dispatchGpuQbvh8Refit(
 <div class="note">
 <b>Shadow-Terminator &amp; Silhouette Self-Intersection Rule:</b> Smooth shading introduces a classic physical-rendering pitfall whenever the interpolated shading normal <code>shade_n</code> tilts away from the flat triangle&rsquo;s true geometric normal <code>geom_ff</code>. If you offset a shadow or reflected ray along <code>shade_n</code> instead of <code>geom_ff</code>, the ray can start <em>behind</em> the real polygon and immediately self-intersect, creating dark silhouette rims or black terminator stripes. <code>resolveHitNormals</code> returns <b>both</b> normals separately:
 <ul>
-  <li><b><code>geom_ff</code></b> (true outward triangle plane, plus topological <code>front_face</code> for Snell&rsquo;s law) always governs the <code>1e&minus;3</code> ray-origin offset and guards every reflected/scattered direction strictly into the valid geometric hemisphere.</li>
+  <li><b><code>geom_ff</code></b> (true outward triangle plane, plus topological <code>front_face</code> for Snell&rsquo;s law) always governs the <code>1e&minus;3</code> ray-origin offset and guards every reflected/scattered direction strictly into the valid geometric hemisphere. A mirrored direction that would lie under the triangle is lifted just above it: a path that ends there instead leaves black dots along the rim of a polished ball.</li>
   <li><b><code>shade_n</code></b> (decoded smooth normal, transformed through the active instance&rsquo;s inverse-transpose matrix for instanced hits) governs Fresnel cosines, mirror reflection, glass refraction, and Lambertian NEE lighting.</li>
 </ul>
 </div>
@@ -7863,11 +7882,263 @@ pub fn resolveHitNormals(hit: GpuHit, ray_dir: Vec) HitNormals {
 
 <ul>
   <li><b>Zero-trig thin-lens Depth of Field (<code>DoF[B]</code>):</b> when <code>P.dof_aperture &gt; 0</code>, <code>wfInitRays</code> draws a uniform 2D lens point via bounded rejection in <code>[&minus;1, 1]&sup2;</code> (<code>sampleUnitDisk</code>, expected 1.27 iterations, zero <code>sin</code>/<code>cos</code>), offsets the ray origin along the camera&rsquo;s existing basis vectors <code>normalize(pixel_step_right)</code> and <code>normalize(pixel_step_down)</code>, and aims through <code>focal_point = cam_origin + primary_dir &middot; dof_focus_dist</code>.</li>
-  <li><b>Sample-1 locked persistent G-buffer &amp; zero-cost scratch aliasing:</b> on sample 1 (<code>P.sample_count &le; 1</code> or <code>P.clear_accum != 0</code>), <code>wfInitRays</code> shoots a tiny uniform sub-pixel offset (<code>0.00137, &minus;0.00193</code>) instead of per-pixel jitter and <code>wfShadeBounce</code> writes three compact <code>u32</code> G-buffer words into the tail of <code>Buffers.display[P.gbuf_base + px * 3]</code>: octahedral shading normal, order-preserving hit depth (<code>floatToOrderedU32</code>), and linear RGB8 albedo packed alongside the 8-bit material class tag. Locking the G-buffer on sample 1 guarantees straight silhouette edges never shimmer between foreground and background as subsequent R2 QMC anti-aliasing samples accumulate. Meanwhile, because Wavefront float scratch is completely dead once <code>wfAccumulate</code> finishes, <code>denoise_ping</code> aliases <code>P.wf_vec_base</code>: the two share one place, as long as the longer of them (<code>GpuArenaLayout.compute</code>), pairing with a single <code>denoise_pong</code> tail inside <code>Buffers.accum</code>.</li>
+  <li><b>Sample-1 locked persistent G-buffer &amp; zero-cost scratch aliasing:</b> on sample 1 (<code>P.sample_count &le; 1</code> or <code>P.clear_accum != 0</code>), <code>wfInitRays</code> shoots a tiny uniform sub-pixel offset (<code>0.00137, &minus;0.00193</code>) instead of per-pixel jitter and <code>wfShadeBounce</code> writes three compact <code>u32</code> G-buffer words into the tail of <code>Buffers.display[P.gbuf_base + px * 4]</code>: octahedral shading normal, order-preserving hit depth (<code>floatToOrderedU32</code>), and linear RGB8 albedo packed alongside the 8-bit material class tag. The fourth word counts what the later samples meet (below). Locking the G-buffer on sample 1 guarantees straight silhouette edges never shimmer between foreground and background as subsequent R2 QMC anti-aliasing samples accumulate. Meanwhile, because Wavefront float scratch is completely dead once <code>wfAccumulate</code> finishes, <code>denoise_ping</code> aliases <code>P.wf_vec_base</code>: the two share one place, as long as the longer of them (<code>GpuArenaLayout.compute</code>), pairing with a single <code>denoise_pong</code> tail inside <code>Buffers.accum</code>.</li>
   <li><b>Stage 1 &mdash; Same-surface 3&times;3 top-3 firefly rejection &amp; albedo demodulation (<code>wfDenoisePrefilter</code>):</b> for each pixel, scans its 3&times;3 neighborhood and keeps only <em>same-surface</em> neighbors matching material class, normal (<code>dot &ge; 0.85</code>), and relative depth (<code>&le; 12%</code>), tracking the top-3 neighbor luminances <code>max1 &ge; max2 &ge; max3</code>. Because diffuse lighting never produces genuine 1&ndash;2 pixel brightness spikes, hue-preserving clamping above <code>1.25 &middot; max3 + 0.035</code> eliminates <b>both isolated single-pixel and adjacent 2-pixel firefly pairs</b> while leaving shadow edges, bright emissive lamps, and metallic/glass highlights completely intact. Diffuse pixels then divide out their G-buffer albedo (<code>max(albedo, 0.04)</code>) so the wavelet passes filter smooth lighting irradiance across albedo seams without bleeding colors, and store local spatial variance in <code>.w</code>.</li>
   <li><b>Stage 2 &mdash; Multi-scale SVGF &Agrave;-Trous wavelet passes (<code>wfDenoiseAtrous</code>, Schied et al. HPG 2017):</b> dispatches three lightweight 3&times;3 passes at strides <code>step = 1, 2, 4</code> (reaching an effective <b>15&times;15</b> diffuse footprint with only 27 taps instead of 225!), stopping cleanly across every geometric and shading boundary via material-class match, <code>(n &middot; n<sub>q</sub>)<sup>64</sup></code> normal stopping (six squarings, zero <code>pow</code>), exponential relative depth stopping, and display-scale Reinhard RGB color stopping with per-stride and per-spp tapering. Metallic and dielectric pixels filter only at <code>step = 1</code> with a tight color sigma and pass through unchanged at <code>step = 2, 4</code>, keeping chrome reflections and glass refractions razor-sharp.</li>
-  <li><b>Stage 3 &mdash; Lean albedo re-modulation &amp; tonemapping (<code>tonemapDisplay</code>):</b> reads the final filtered irradiance from <code>denoise_pong</code>, multiplies diffuse pixels back by their full-resolution G-buffer albedo, and applies exposure, ACES filmic tonemapping, and IEC 61966-2-1 sRGB packing in just <b>13.5 KB</b> of WGSL. Toggling <code>Denoise[D]</code> or adjusting <code>Exposure</code> re-runs <code>dispatchDenoiseAndTonemap</code> immediately without discarding <code>b_accum</code>.</li>
+  <li><b>Stage 3 &mdash; The paint put back, edges joined, and the tone curve (<code>tonemapDisplay</code>):</b> reads the final filtered irradiance from <code>denoise_pong</code>, multiplies diffuse pixels back by their full-resolution G-buffer albedo (<code>paintToPutBack</code>), mixes the two sides of an edge where one crosses the pixel (<code>joinSurfaces</code>, below), and applies exposure, ACES filmic tonemapping, and IEC 61966-2-1 sRGB packing, in <b>40 KB</b> of WGSL. Toggling <code>Denoise[D]</code> or adjusting <code>Exposure</code> re-runs <code>dispatchDenoiseAndTonemap</code> immediately without discarding <code>b_accum</code>.</li>
 </ul>
+
+<p><b>Where two surfaces meet.</b> The G-buffer holds each pixel for the one surface at its middle. That keeps the denoiser from smearing one surface over another, but it also makes a pixel on an edge choose a side: what its other samples met on the far side counts as noise, and is cleaned away. The still picture then has silky walls, and staircases where they meet.</p>
+
+<p>How much of the pixel the far side fills is known, though. Every later sample goes through another point of the pixel, so <code>wfShadeBounce</code> counts, in the G-buffer&rsquo;s fourth word, how many there were and how many of them met another surface than the one at the middle (<code>countFirstHit</code>). What the two sides look like is in the pixels around: <code>joinSurfaces</code> takes this side&rsquo;s light from the one among them that has the least of anything else in it, finds the other side&rsquo;s light beyond the edge in the same way, and mixes the two by the counted share.</p>
+
+<p>The share can also be read from the light itself: the mean of a pixel&rsquo;s samples lies somewhere between the two colours, and how far along is the share. That was the first version. It looked dotted: after 42 samples the light still has some noise, and with it the share jumped from pixel to pixel along a straight edge. A count of hits knows nothing of that noise.</p>
+
+<p>Three things to watch. The mix comes <em>after</em> the tone curve: a lamp is many times as bright as the ceiling around it, and a tenth of a lamp, mixed in as light, would already show nearly white, so its rim would stay a staircase. The edge pixel&rsquo;s own light is not used for either side: with few samples the denoiser takes the far side out of it, with many it leaves it in, and the far side would then count twice. And while something moves, all rays go through the middles of the pixels and say nothing of their edges: the count starts again at none, and the staircase stays until the picture rests.</p>
+
+<figure style="margin: 1.2em 0; text-align: center;">
+<svg viewBox="0 0 768 120" width="100%" style="max-width: 760px; background: #334155; border-radius: 8px;" shape-rendering="crispEdges" role="img" aria-label="The same edge three times, in large pixels: a staircase, an edge whose pixels jump in brightness, and an even one">
+  <rect x="12" y="12" width="240" height="10" fill="#14181f"/>
+  <rect x="12" y="22" width="10" height="10" fill="#9b9a97"/>
+  <rect x="22" y="22" width="20" height="10" fill="#9b9a98"/>
+  <rect x="42" y="22" width="10" height="10" fill="#707070"/>
+  <rect x="52" y="22" width="10" height="10" fill="#525354"/>
+  <rect x="62" y="22" width="10" height="10" fill="#34363a"/>
+  <rect x="72" y="22" width="180" height="10" fill="#14181f"/>
+  <rect x="12" y="32" width="10" height="10" fill="#9d9c9a"/>
+  <rect x="22" y="32" width="20" height="10" fill="#9e9d9a"/>
+  <rect x="42" y="32" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="52" y="32" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="62" y="32" width="20" height="10" fill="#9e9d9b"/>
+  <rect x="82" y="32" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="92" y="32" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="102" y="32" width="10" height="10" fill="#70706f"/>
+  <rect x="112" y="32" width="10" height="10" fill="#47484b"/>
+  <rect x="122" y="32" width="10" height="10" fill="#2a2d32"/>
+  <rect x="132" y="32" width="120" height="10" fill="#14181f"/>
+  <rect x="12" y="42" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="22" y="42" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="32" y="42" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="42" y="42" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="52" y="42" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="62" y="42" width="30" height="10" fill="#9f9e9b"/>
+  <rect x="92" y="42" width="20" height="10" fill="#9e9d9a"/>
+  <rect x="112" y="42" width="10" height="10" fill="#9d9c99"/>
+  <rect x="122" y="42" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="132" y="42" width="20" height="10" fill="#9d9c99"/>
+  <rect x="152" y="42" width="10" height="10" fill="#9b9a97"/>
+  <rect x="162" y="42" width="10" height="10" fill="#6d6d6d"/>
+  <rect x="172" y="42" width="10" height="10" fill="#4a4b4d"/>
+  <rect x="182" y="42" width="10" height="10" fill="#2c2f34"/>
+  <rect x="192" y="42" width="60" height="10" fill="#14181f"/>
+  <rect x="12" y="52" width="30" height="10" fill="#9f9e9b"/>
+  <rect x="42" y="52" width="10" height="10" fill="#a09f9c"/>
+  <rect x="52" y="52" width="10" height="10" fill="#9f9e9b"/>
+  <rect x="62" y="52" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="72" y="52" width="10" height="10" fill="#9f9e9b"/>
+  <rect x="82" y="52" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="92" y="52" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="112" y="52" width="20" height="10" fill="#9e9d9b"/>
+  <rect x="132" y="52" width="20" height="10" fill="#9e9d9a"/>
+  <rect x="152" y="52" width="20" height="10" fill="#9d9c9a"/>
+  <rect x="172" y="52" width="10" height="10" fill="#9d9c99"/>
+  <rect x="182" y="52" width="10" height="10" fill="#9d9d9a"/>
+  <rect x="192" y="52" width="10" height="10" fill="#9d9c9a"/>
+  <rect x="202" y="52" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="212" y="52" width="10" height="10" fill="#9d9c99"/>
+  <rect x="222" y="52" width="10" height="10" fill="#696969"/>
+  <rect x="232" y="52" width="10" height="10" fill="#575859"/>
+  <rect x="242" y="52" width="10" height="10" fill="#272a2f"/>
+  <rect x="12" y="62" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="22" y="62" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="42" y="62" width="10" height="10" fill="#a09f9d"/>
+  <rect x="52" y="62" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="62" y="62" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="72" y="62" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="82" y="62" width="20" height="10" fill="#a09f9c"/>
+  <rect x="102" y="62" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="112" y="62" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="132" y="62" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="142" y="62" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="152" y="62" width="50" height="10" fill="#9e9d9a"/>
+  <rect x="202" y="62" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="212" y="62" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="222" y="62" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="242" y="62" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="12" y="72" width="20" height="10" fill="#9f9e9c"/>
+  <rect x="32" y="72" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="42" y="72" width="10" height="10" fill="#a09f9c"/>
+  <rect x="52" y="72" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="62" y="72" width="30" height="10" fill="#a09f9c"/>
+  <rect x="92" y="72" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="102" y="72" width="10" height="10" fill="#a09f9c"/>
+  <rect x="112" y="72" width="20" height="10" fill="#9f9e9c"/>
+  <rect x="132" y="72" width="120" height="10" fill="#9f9e9b"/>
+  <text x="132" y="106" fill="#cbd5e1" font-family="sans-serif" font-size="12.5" text-anchor="middle">the denoiser alone</text>
+  <rect x="264" y="12" width="240" height="10" fill="#14181f"/>
+  <rect x="264" y="22" width="10" height="10" fill="#91908e"/>
+  <rect x="274" y="22" width="10" height="10" fill="#91908d"/>
+  <rect x="284" y="22" width="10" height="10" fill="#81817f"/>
+  <rect x="294" y="22" width="10" height="10" fill="#707070"/>
+  <rect x="304" y="22" width="10" height="10" fill="#525354"/>
+  <rect x="314" y="22" width="10" height="10" fill="#34363a"/>
+  <rect x="324" y="22" width="180" height="10" fill="#14181f"/>
+  <rect x="264" y="32" width="10" height="10" fill="#9d9c9a"/>
+  <rect x="274" y="32" width="20" height="10" fill="#9e9d9a"/>
+  <rect x="294" y="32" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="304" y="32" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="314" y="32" width="10" height="10" fill="#979694"/>
+  <rect x="324" y="32" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="334" y="32" width="10" height="10" fill="#8b8a88"/>
+  <rect x="344" y="32" width="10" height="10" fill="#888785"/>
+  <rect x="354" y="32" width="10" height="10" fill="#70706f"/>
+  <rect x="364" y="32" width="10" height="10" fill="#47484b"/>
+  <rect x="374" y="32" width="10" height="10" fill="#2a2d32"/>
+  <rect x="384" y="32" width="120" height="10" fill="#14181f"/>
+  <rect x="264" y="42" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="274" y="42" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="284" y="42" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="294" y="42" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="304" y="42" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="314" y="42" width="30" height="10" fill="#9f9e9b"/>
+  <rect x="344" y="42" width="20" height="10" fill="#9e9d9a"/>
+  <rect x="364" y="42" width="10" height="10" fill="#9a9996"/>
+  <rect x="374" y="42" width="10" height="10" fill="#9b9a97"/>
+  <rect x="384" y="42" width="10" height="10" fill="#949491"/>
+  <rect x="394" y="42" width="10" height="10" fill="#8c8c89"/>
+  <rect x="404" y="42" width="10" height="10" fill="#777775"/>
+  <rect x="414" y="42" width="10" height="10" fill="#6d6d6d"/>
+  <rect x="424" y="42" width="10" height="10" fill="#4a4b4d"/>
+  <rect x="434" y="42" width="10" height="10" fill="#2c2f34"/>
+  <rect x="444" y="42" width="60" height="10" fill="#14181f"/>
+  <rect x="264" y="52" width="30" height="10" fill="#9f9e9b"/>
+  <rect x="294" y="52" width="10" height="10" fill="#a09f9c"/>
+  <rect x="304" y="52" width="10" height="10" fill="#9f9e9b"/>
+  <rect x="314" y="52" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="324" y="52" width="10" height="10" fill="#9f9e9b"/>
+  <rect x="334" y="52" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="344" y="52" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="364" y="52" width="20" height="10" fill="#9e9d9b"/>
+  <rect x="384" y="52" width="20" height="10" fill="#9e9d9a"/>
+  <rect x="404" y="52" width="10" height="10" fill="#9d9c9a"/>
+  <rect x="414" y="52" width="10" height="10" fill="#939290"/>
+  <rect x="424" y="52" width="10" height="10" fill="#9d9c99"/>
+  <rect x="434" y="52" width="10" height="10" fill="#9d9d9a"/>
+  <rect x="444" y="52" width="10" height="10" fill="#949491"/>
+  <rect x="454" y="52" width="10" height="10" fill="#989795"/>
+  <rect x="464" y="52" width="10" height="10" fill="#858482"/>
+  <rect x="474" y="52" width="10" height="10" fill="#696969"/>
+  <rect x="484" y="52" width="10" height="10" fill="#575859"/>
+  <rect x="494" y="52" width="10" height="10" fill="#272a2f"/>
+  <rect x="264" y="62" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="274" y="62" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="294" y="62" width="10" height="10" fill="#a09f9d"/>
+  <rect x="304" y="62" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="314" y="62" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="324" y="62" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="334" y="62" width="20" height="10" fill="#a09f9c"/>
+  <rect x="354" y="62" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="364" y="62" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="384" y="62" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="394" y="62" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="404" y="62" width="50" height="10" fill="#9e9d9a"/>
+  <rect x="454" y="62" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="464" y="62" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="474" y="62" width="20" height="10" fill="#9c9b99"/>
+  <rect x="494" y="62" width="10" height="10" fill="#9b9a97"/>
+  <rect x="264" y="72" width="20" height="10" fill="#9f9e9c"/>
+  <rect x="284" y="72" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="294" y="72" width="10" height="10" fill="#a09f9c"/>
+  <rect x="304" y="72" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="314" y="72" width="30" height="10" fill="#a09f9c"/>
+  <rect x="344" y="72" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="354" y="72" width="10" height="10" fill="#a09f9c"/>
+  <rect x="364" y="72" width="20" height="10" fill="#9f9e9c"/>
+  <rect x="384" y="72" width="120" height="10" fill="#9f9e9b"/>
+  <text x="384" y="106" fill="#cbd5e1" font-family="sans-serif" font-size="12.5" text-anchor="middle">the share taken from the light</text>
+  <rect x="516" y="12" width="240" height="10" fill="#14181f"/>
+  <rect x="516" y="22" width="10" height="10" fill="#999895"/>
+  <rect x="526" y="22" width="10" height="10" fill="#8f8e8c"/>
+  <rect x="536" y="22" width="10" height="10" fill="#848381"/>
+  <rect x="546" y="22" width="10" height="10" fill="#686867"/>
+  <rect x="556" y="22" width="10" height="10" fill="#575757"/>
+  <rect x="566" y="22" width="10" height="10" fill="#36373a"/>
+  <rect x="576" y="22" width="180" height="10" fill="#14181f"/>
+  <rect x="516" y="32" width="10" height="10" fill="#9d9c9a"/>
+  <rect x="526" y="32" width="20" height="10" fill="#9e9d9a"/>
+  <rect x="546" y="32" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="556" y="32" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="566" y="32" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="576" y="32" width="10" height="10" fill="#969593"/>
+  <rect x="586" y="32" width="10" height="10" fill="#8e8d8b"/>
+  <rect x="596" y="32" width="10" height="10" fill="#858482"/>
+  <rect x="606" y="32" width="10" height="10" fill="#696968"/>
+  <rect x="616" y="32" width="10" height="10" fill="#4c4d4e"/>
+  <rect x="626" y="32" width="10" height="10" fill="#363739"/>
+  <rect x="636" y="32" width="120" height="10" fill="#14181f"/>
+  <rect x="516" y="42" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="526" y="42" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="536" y="42" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="546" y="42" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="556" y="42" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="566" y="42" width="30" height="10" fill="#9f9e9b"/>
+  <rect x="596" y="42" width="20" height="10" fill="#9e9d9a"/>
+  <rect x="616" y="42" width="10" height="10" fill="#9d9c99"/>
+  <rect x="626" y="42" width="10" height="10" fill="#9e9d9a"/>
+  <rect x="636" y="42" width="10" height="10" fill="#9b9a97"/>
+  <rect x="646" y="42" width="10" height="10" fill="#8d8c8a"/>
+  <rect x="656" y="42" width="10" height="10" fill="#848482"/>
+  <rect x="666" y="42" width="10" height="10" fill="#686867"/>
+  <rect x="676" y="42" width="10" height="10" fill="#4c4d4d"/>
+  <rect x="686" y="42" width="10" height="10" fill="#363739"/>
+  <rect x="696" y="42" width="60" height="10" fill="#14181f"/>
+  <rect x="516" y="52" width="30" height="10" fill="#9f9e9b"/>
+  <rect x="546" y="52" width="10" height="10" fill="#a09f9c"/>
+  <rect x="556" y="52" width="10" height="10" fill="#9f9e9b"/>
+  <rect x="566" y="52" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="576" y="52" width="10" height="10" fill="#9f9e9b"/>
+  <rect x="586" y="52" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="596" y="52" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="616" y="52" width="20" height="10" fill="#9e9d9b"/>
+  <rect x="636" y="52" width="20" height="10" fill="#9e9d9a"/>
+  <rect x="656" y="52" width="20" height="10" fill="#9d9c9a"/>
+  <rect x="676" y="52" width="10" height="10" fill="#9d9c99"/>
+  <rect x="686" y="52" width="10" height="10" fill="#9d9d9a"/>
+  <rect x="696" y="52" width="10" height="10" fill="#999895"/>
+  <rect x="706" y="52" width="10" height="10" fill="#8e8d8b"/>
+  <rect x="716" y="52" width="10" height="10" fill="#838381"/>
+  <rect x="726" y="52" width="10" height="10" fill="#6b6b6a"/>
+  <rect x="736" y="52" width="10" height="10" fill="#515152"/>
+  <rect x="746" y="52" width="10" height="10" fill="#303134"/>
+  <rect x="516" y="62" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="526" y="62" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="546" y="62" width="10" height="10" fill="#a09f9d"/>
+  <rect x="556" y="62" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="566" y="62" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="576" y="62" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="586" y="62" width="20" height="10" fill="#a09f9c"/>
+  <rect x="606" y="62" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="616" y="62" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="636" y="62" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="646" y="62" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="656" y="62" width="50" height="10" fill="#9e9d9a"/>
+  <rect x="706" y="62" width="10" height="10" fill="#9e9d9b"/>
+  <rect x="716" y="62" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="726" y="62" width="20" height="10" fill="#9f9e9b"/>
+  <rect x="746" y="62" width="10" height="10" fill="#9e9e9b"/>
+  <rect x="516" y="72" width="20" height="10" fill="#9f9e9c"/>
+  <rect x="536" y="72" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="546" y="72" width="10" height="10" fill="#a09f9c"/>
+  <rect x="556" y="72" width="10" height="10" fill="#9f9f9c"/>
+  <rect x="566" y="72" width="30" height="10" fill="#a09f9c"/>
+  <rect x="596" y="72" width="10" height="10" fill="#9f9e9c"/>
+  <rect x="606" y="72" width="10" height="10" fill="#a09f9c"/>
+  <rect x="616" y="72" width="20" height="10" fill="#9f9e9c"/>
+  <rect x="636" y="72" width="120" height="10" fill="#9f9e9b"/>
+  <text x="636" y="106" fill="#cbd5e1" font-family="sans-serif" font-size="12.5" text-anchor="middle">the share counted</text>
+</svg>
+<figcaption style="font-size: 0.9em; color: #64748b; margin-top: 0.4em;">Figure 12: The rim of a wall against the dark outside after 42 samples, pixel by pixel.</figcaption>
+</figure>
 
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn sampleUnitDisk(">
   <summary><code>sampleUnitDisk</code> &mdash; zero-trig uniform unit-disk aperture sampler for thin-lens DoF &amp; GGX VNDF</summary>
@@ -8172,12 +8443,152 @@ pub fn wfDenoiseAtrous(id: u32) void {
 }</code></pre>
 </details>
 
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn joinSurfaces(">
+  <summary><code>joinSurfaces</code> &mdash; the colours in between, back where two surfaces meet</summary>
+  <pre><code class="zig">/// WHERE TWO SURFACES MEET, the denoiser leaves a staircase. It holds each pixel for the surface at its middle, and
+/// takes what its other samples met beside it for noise. Here the colours in between come back: as much of the other
+/// surface as the pixel's samples met of it (`otherShare`), in the colour that the pixels on the four sides show.
+///
+/// The light of both sides is taken from the pixel near by that has the least of anything else in it: the fewer samples
+/// there are, the more of the mixture the denoiser takes out of a pixel at the edge, and nobody knows how much. The
+/// paint is each pixel's own. The two sides are mixed as they are shown, after the tone curve, or the rim of a lamp
+/// would stay a staircase of white.
+///
+/// Metal and glass are shown as they are. The denoiser hardly touches them, so their rims are mixed already.
+/// Returns the linear colour the screen shows, from 0 to 1.
+inline fn joinSurfaces(pixel_index: u32, pixel_x: u32, pixel_y: u32) Vec {
+    const paint: Vec = paintToPutBack(pixel_index);
+    const own_shown: Vec = acesFilmic(cleanedLight(pixel_index) * paint * splat(P.exposure));
+    const kind: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2] &gt;&gt; 24;
+    const share: f32 = otherShare(pixel_index);
+    const is_mixed_already: bool = kind == material_metal or kind == material_dielectric;
+    if (share == 0.0 or is_mixed_already) {
+        return own_shown;
+    }
+
+    var purest_index: u32 = pixel_index;
+    var least_share: f32 = share;
+    var other_shown_sum: Vec = splat(0.0);
+    var other_count: f32 = 0.0;
+    var side: u32 = 0;
+    while (side &lt; 4) : (side += 1) {
+        // Left, right, above, below: beyond a straight edge lies the middle of one of these at least.
+        const step_x: u32 = if (side &lt; 2) side * 2 else 1;
+        const step_y: u32 = if (side &lt; 2) 1 else (side - 2) * 2;
+        const beside_x: u32 = pixel_x + step_x; // one too many, and so is the next
+        const beside_y: u32 = pixel_y + step_y;
+        const is_inside: bool = beside_x &gt;= 1 and beside_x &lt;= P.width and beside_y &gt;= 1 and beside_y &lt;= P.height;
+        if (!is_inside) {
+            continue;
+        }
+        const beside_index: u32 = (beside_y - 1) * P.width + beside_x - 1;
+        const is_drawn: bool = b_accum[beside_index][3] &gt; 0.0;
+        if (!is_drawn) {
+            continue;
+        }
+        const beside_share: f32 = otherShare(beside_index);
+        if (areOnOneSurface(pixel_index, beside_index)) {
+            if (beside_share &lt; least_share) {
+                least_share = beside_share;
+                purest_index = beside_index;
+            }
+            continue;
+        }
+
+        // The pixel on the other surface may lie at its rim, too. The next one beyond it then shows the light better.
+        var other_index: u32 = beside_index;
+        const beyond_x: u32 = beside_x + step_x; // two too many, and so is the next
+        const beyond_y: u32 = beside_y + step_y;
+        const is_beyond_inside: bool =
+            beyond_x &gt;= 2 and beyond_x &lt;= P.width + 1 and beyond_y &gt;= 2 and beyond_y &lt;= P.height + 1;
+        if (is_beyond_inside and beside_share &gt; 0.0) {
+            const beyond_index: u32 = (beyond_y - 2) * P.width + beyond_x - 2;
+            const is_beyond_drawn: bool = b_accum[beyond_index][3] &gt; 0.0;
+            const is_purer: bool = is_beyond_drawn and otherShare(beyond_index) &lt; beside_share;
+            if (is_purer and areOnOneSurface(beside_index, beyond_index)) {
+                other_index = beyond_index;
+            }
+        }
+        const other_light: Vec = cleanedLight(other_index) * paintToPutBack(beside_index);
+        other_shown_sum = other_shown_sum + acesFilmic(other_light * splat(P.exposure));
+        other_count += 1.0;
+    }
+    if (other_count == 0.0) {
+        return own_shown;
+    }
+    const this_shown: Vec = acesFilmic(cleanedLight(purest_index) * paint * splat(P.exposure));
+    return lerp(this_shown, other_shown_sum * splat(1.0 / other_count), share);
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn countFirstHit(">
+  <summary><code>countFirstHit</code> &mdash; how many samples of a pixel met another surface than its middle</summary>
+  <pre><code class="zig">/// COUNTS A SAMPLE THAT WENT THROUGH ANOTHER POINT OF ITS PIXEL than the middle, and whether it met another surface
+/// there than the middle's. The share of those is how much of the pixel the other surface fills (`joinSurfaces`). The
+/// light has no part in it, and so its noise has none.
+pub fn countFirstHit(
+    pixel_index: u32,
+    normal: Vec,
+    hit_t: f32,
+    kind: u32,
+) void {
+    const count_word: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride + 3;
+    const counted: u32 = b_display[count_word];
+    const is_full: bool = (counted &gt;&gt; 16) == 0xFFFF; // the share is known by then
+    if (is_full) {
+        return;
+    }
+    const other: u32 = if (isSurfaceOf(pixel_index, normal, hit_t, kind)) 0 else 1;
+    b_display[count_word] = counted + 0x0001_0000 + other;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn isSurfaceOf(">
+  <summary><code>isSurfaceOf</code> &mdash; whether a ray met the surface that lies at the middle of a pixel</summary>
+  <pre><code class="zig">/// Whether a ray that met `normal`, `hit_t` and `kind` first met the surface that lies at the middle of a pixel, the
+/// ray's own or one beside it.
+inline fn isSurfaceOf(
+    pixel_index: u32,
+    normal: Vec,
+    hit_t: f32,
+    kind: u32,
+) bool {
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const have_same_kind: bool = kind == (b_display[g_base + 2] &gt;&gt; 24);
+    // The sky and a lamp look the same wherever they are met.
+    const is_alike_everywhere: bool = kind == gbuf_sky_tag or kind == material_emissive;
+    const face_one_way: bool = dot3(normal, decodeOctahedralNormal(b_display[g_base + 0])) &gt; 0.85;
+    const are_as_far: bool = @abs(hit_t - orderedU32ToFloat(b_display[g_base + 1])) &lt; 0.02 * hit_t;
+    return have_same_kind and (is_alike_everywhere or (face_one_way and are_as_far));
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn otherShare(">
+  <summary><code>otherShare</code> &mdash; how much of a pixel the other surface fills</summary>
+  <pre><code class="zig">/// How much of a pixel other surfaces fill than the one at its middle, from 0 to 1, as `countFirstHit` counted it.
+inline fn otherShare(pixel_index: u32) f32 {
+    const counted: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 3];
+    return _f32(counted &amp; 0xFFFF) / (_f32(counted &gt;&gt; 16) + half_trusted_samples);
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn areOnOneSurface(">
+  <summary><code>areOnOneSurface</code> &mdash; whether the middles of two pixels lie on one surface</summary>
+  <pre><code class="zig">/// Whether the middles of two pixels lie on one surface.
+inline fn areOnOneSurface(pixel_index: u32, other_index: u32) bool {
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const normal: Vec = decodeOctahedralNormal(b_display[g_base + 0]);
+    const hit_t: f32 = orderedU32ToFloat(b_display[g_base + 1]);
+    return isSurfaceOf(other_index, normal, hit_t, b_display[g_base + 2] &gt;&gt; 24);
+}</code></pre>
+</details>
+
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn tonemapDisplay(">
-  <summary><code>tonemapDisplay</code> &mdash; albedo re-modulation, exposure, ACES filmic curve &amp; IEC sRGB packing</summary>
-  <pre><code class="zig">/// Final display pass: either reads SVGF-filtered HDR irradiance from `denoise_ping`/`pong`
-/// and re-modulates diffuse albedo from the G-buffer (`P.enable_denoise != 0` in shaded mode),
-/// or divides raw `b_accum[pixel].xyz` by per-pixel `.w`, then applies exposure + ACES filmic
-/// tonemapping and IEC 61966-2-1 sRGB RGBA8 packing into `b_display[pixel]`.
+  <summary><code>tonemapDisplay</code> &mdash; the cleaned picture with its edges joined, or the plain mean; exposure, ACES filmic curve &amp; IEC sRGB packing</summary>
+  <pre><code class="zig">/// Final display pass: what the denoiser left, joined where two surfaces meet (`joinSurfaces`; with
+/// `P.enable_denoise != 0`, in shaded mode), or raw `b_accum[pixel].xyz` divided by per-pixel `.w`,
+/// each through exposure + ACES filmic tonemapping, then IEC 61966-2-1 sRGB RGBA8 packing into
+/// `b_display[pixel]`.
 pub fn tonemapDisplay(id: u32) void {
     const tile_pixel_count: u32 = P.tile_width * P.tile_height;
     if (id &gt;= tile_pixel_count) {
@@ -8194,30 +8605,21 @@ pub fn tonemapDisplay(id: u32) void {
     }
 
     const pixel_index: u32 = pixel_y * P.width + pixel_x;
-    var hdr_radiance: Vec = vec(0.0, 0.0, 0.0);
+    var shown: Vec = vec(0.0, 0.0, 0.0);
     if (P.enable_denoise != 0 and P.debug_view == debug_shaded) {
-        const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
-        const filtered: Vec = b_accum[src_base + pixel_index];
-        hdr_radiance = vec(filtered[0], filtered[1], filtered[2]);
-        const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
-        if ((albedo_word &gt;&gt; 24) == material_diffuse) {
-            const safe_albedo: Vec = max(unpackGbufferAlbedo(albedo_word), splat(0.04));
-            hdr_radiance = hdr_radiance * safe_albedo;
-        }
+        shown = joinSurfaces(pixel_index, pixel_x, pixel_y);
     } else {
         const accum_sum: Vec = b_accum[pixel_index];
         const pixel_samples: f32 = @max(accum_sum[3], 1.0);
         const inv_samples: f32 = 1.0 / pixel_samples;
-        hdr_radiance = vec(
+        const mean: Vec = vec(
             accum_sum[0] * inv_samples,
             accum_sum[1] * inv_samples,
             accum_sum[2] * inv_samples,
         );
+        shown = acesFilmic(mean * splat(P.exposure));
     }
-
-    const exposed_hdr: Vec = hdr_radiance * splat(P.exposure);
-    const tonemapped_ldr: Vec = acesFilmic(exposed_hdr);
-    b_display[pixel_index] = packRgba8(tonemapped_ldr);
+    b_display[pixel_index] = packRgba8(shown);
 }</code></pre>
 </details>
 
@@ -8271,9 +8673,9 @@ pub fn dispatchDenoiseAndTonemap(pipe: *Pipe, base_params: rk.Params) void {
 <p>Mobile GPUs (Adreno, Mali, Xclipse) run the exact same WebGPU specification as desktop GPUs, yet enforce three much tighter operational budgets: lower shader-compiler peak memory, stricter GPU Timeout Detection and Recovery (TDR) watchdogs (often 1&ndash;2 seconds per submission), and smaller unified memory pools. Designing for those limits from the start makes a path tracer feel effortless on a phone while keeping desktop performance untouched:</p>
 
 <ol>
-  <li><b>Sequential lazy asynchronous pipeline compilation (<code>raytracer.initPipe</code> + <code>prepareWavefrontKernels</code>):</b> instead of compiling all 15 compute shaders synchronously inside <code>init()</code>, the host initializes the pipe lazily and prepares <b>one compact stage at a time</b> off the main thread via <code>GPUDevice.createComputePipelineAsync</code> &mdash; <code>tonemapDisplay</code> (13.5 KB), <code>wfInitRays</code> (21.5 KB), <code>wfTraceQbvh8</code> (89.7 KB), <code>wfShadeBounce</code> (93.9 KB), <code>wfShadowQbvh8</code> (73.2 KB), <code>wfAccumulate</code> (10.3 KB), <code>wfDenoisePrefilter</code> (30.4 KB), and <code>wfDenoiseAtrous</code> (28.1 KB). Unused kernels (<code>BVH2</code> stages, <code>wfShadeDebug</code>, GPU refit shaders, and <code>renderTestPattern</code>) are never compiled unless activated, keeping startup shader compilation to <b>360.7 KB across 8 compact stages</b> (peak single shader <b>93.9 KB</b> vs. 692 KB megakernel) while the page stays live at 60 fps.</li>
-  <li><b>Wavefront single-pass command batching &amp; 1-in-flight pacing:</b> storing per-tile Wavefront float state and <code>denoise_ping</code>/<code>pong</code> in the tail of <code>b_accum</code> and pure-integer state + 3-word G-buffer in the tail of <code>b_display</code> keeps the entire renderer strictly inside <b>8 storage buffers</b> with zero <code>f32&harr;u32</code> bitcasts and zero outer loops wrapping BVH traversal. On the host, <code>dispatchWavefrontSample</code> wraps all Wavefront stages across all bounces inside a single <code>pipe.beginBatch(params)</code> / <code>pipe.endBatch()</code> compute pass, while reusing the 64-byte <code>.stats</code> async <code>RangeRequest</code> as a 1-in-flight completion fence.</li>
-  <li><b>Orientation-aware resolution, per-pass SVGF sweeps, &amp; scrollable controls:</b> on compact screens (both portrait and landscape phones), <code>aspectMatchedResolution</code> sizes the framebuffer dynamically to the live viewport aspect ratio (~65k pixels, recomputed on every rotation or resize with zero stretching), defaults to 3 bounces (2 while actively touch-orbiting), and sweeps <b>208&times;208 tiles</b>. During the initial sweep after a camera move (<code>sample_count == 0</code>), each tile paints immediately for responsive touch orbiting; on every completed full-frame SPP thereafter, <code>dispatchDenoiseAndTonemap</code> refreshes the entire screen atomically with zero tile seams and zero stale-pose cross-tile ghosting.</li>
+  <li><b>Sequential lazy asynchronous pipeline compilation (<code>raytracer.initPipe</code> + <code>prepareWavefrontKernels</code>):</b> instead of compiling all 15 compute shaders synchronously inside <code>init()</code>, the host initializes the pipe lazily and prepares <b>one compact stage at a time</b> off the main thread via <code>GPUDevice.createComputePipelineAsync</code> &mdash; <code>tonemapDisplay</code> (39.9 KB), <code>wfInitRays</code> (22.8 KB), <code>wfTraceQbvh8</code> (90.6 KB), <code>wfShadeBounce</code> (133.1 KB), <code>wfShadowQbvh8</code> (74.0 KB), <code>wfAccumulate</code> (10.8 KB), <code>wfDenoisePrefilter</code> (31.3 KB), and <code>wfDenoiseAtrous</code> (28.8 KB). Unused kernels (<code>BVH2</code> stages, <code>wfShadeDebug</code>, GPU refit shaders, and <code>renderTestPattern</code>) are never compiled unless activated, keeping startup shader compilation to <b>431.1 KB across 8 compact stages</b> (peak single shader <b>133.1 KB</b> vs. 692 KB megakernel) while the page stays live at 60 fps.</li>
+  <li><b>Wavefront single-pass command batching &amp; 1-in-flight pacing:</b> storing per-tile Wavefront float state and <code>denoise_ping</code>/<code>pong</code> in the tail of <code>b_accum</code> and pure-integer state + 4-word G-buffer in the tail of <code>b_display</code> keeps the entire renderer strictly inside <b>8 storage buffers</b> with zero <code>f32&harr;u32</code> bitcasts and zero outer loops wrapping BVH traversal. On the host, <code>dispatchWavefrontSample</code> wraps all Wavefront stages across all bounces inside a single <code>pipe.beginBatch(params)</code> / <code>pipe.endBatch()</code> compute pass, while reusing the 64-byte <code>.stats</code> async <code>RangeRequest</code> as a 1-in-flight completion fence.</li>
+  <li><b>One tile a frame, one whole picture at a time:</b> on a phone the realtime picture is two equal tiles of at most 44,000 pixels, each a submission of its own, with 3 bounces (2 while the camera moves), and 4 more passes for the paths that met glass (section 10.3). The camera, the toys and the settings are read before the first tile, and the window keeps showing the last whole picture until <code>dispatchDenoiseAndTonemap</code> has run over the new one: no seams, and no picture made of two moments. A phone slower than 22 pictures a second gets fewer pixels (<code>PixelSteps</code>, below).</li>
   <li><b>Branchless 6-<code>Vec</code> slabs, on-demand Woop setup, &amp; strided register-local telemetry:</b> <code>GpuSlabRay</code> keeps traversal initialization 100% branchless and omits <code>WoopPrecalc</code> from loop-carried state (freeing 6 scalar registers per thread and running <code>WoopPrecalc.init</code> strictly inside <code>intersectTriangleDynamic</code>&rsquo;s <code>.robust_woop</code> arm); <code>intersectSlabDynamic</code> evaluates a single-hop branchless <code>vec4&lt;f32&gt;</code> SIMD slab returning plain <code>f32</code>; and each pixel accumulates telemetry in local scalar registers (<code>PixelStats</code>) flushed once on exit via <code>flushPixelStats</code> with <b>zero <code>workgroupBarrier()</code> calls</b>, <b>zero workgroup shared memory</b>, unconditional <code>stack_overflows</code> tracking across 100% of pixels, and <code>P.stats_stride_mask</code> strided sampling (64&times; fewer global L2 atomics on mobile while keeping exact unbiased <code>avgNodeSteps</code>/<code>avgTriTests</code> ratios).</li>
 </ol>
 
@@ -8334,28 +8736,296 @@ pub fn prepareGpuRefit(pipe: *Pipe, format: bvtree.NodeFormat) bool {
 }</code></pre>
 </details>
 
-<details class="src-fold" data-src="examples/zimr_raytracer_v2/zimr_raytracer_v2.zig" data-decl="fn aspectMatchedResolution(">
-  <summary><code>aspectMatchedResolution</code> &mdash; portrait- and landscape-safe pixel budget for mobile WebGPU</summary>
-  <pre><code class="zig">/// Compute an aspect-matched render resolution (multiples of 8, `w * h &lt;= rk.max_pixels`)
-/// so portrait and landscape phones render with zero stretching and bounded pixel count.
-fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
-    const safe_w: f32 = @max(vw, 160.0);
-    const safe_h: f32 = @max(vh, 160.0);
-    const aspect: f32 = clamp(safe_w / safe_h, 0.35, 3.0);
-    const capped_pixels: f32 = @min(target_pixels, _f32(rk.max_pixels) * 0.92);
-    const raw_h: f32 = sqrt(capped_pixels / aspect);
-    const raw_w: f32 = raw_h * aspect;
-    var w: u32 = @max((zm.floori(u32, raw_w) / 8) * 8, 160);
-    var h: u32 = @max((zm.floori(u32, raw_h) / 8) * 8, 160);
-    while (w * h &gt; rk.max_pixels and w &gt; 160 and h &gt; 160) {
-        w -= 8;
-        h -= 8;
+<details class="src-fold" data-src="examples/zimr_raytracer_v2/zimr_raytracer_v2.zig" data-decl="fn tracePhoneTile(">
+  <summary><code>tracePhoneTile</code> &mdash; one tile of a phone&rsquo;s picture, shown once it is whole</summary>
+  <pre><code class="zig">/// THE REALTIME PICTURE ON A PHONE: one tile of it, so that no call keeps the phone's GPU for long. A picture is traced
+/// to its end as it was begun: the toys move and the camera is read before its first tile, and what the finger does
+/// meanwhile waits for the next one. The window shows it once it is whole.
+fn tracePhoneTile(s: *State, next: Picture, is_path_mode: bool, need_denoise: bool) void {
+    if (s.tile_cursor == 0) {
+        beginPhonePicture(s, next);
     }
-    return .{ w, h };
+    const grid: TileGrid = .init(s.picture.width, s.picture.height, mobile_rt_tile_pixels);
+    var tile_params: rk.Params = s.mobile_params;
+    rt.setTile(&amp;tile_params, grid.tile(s.tile_cursor, s.picture.width, s.picture.height));
+    clearStats(s);
+    dispatchActiveTile(&amp;s.pipe, s.scene, tile_params, s.node_format, is_path_mode, false);
+
+    s.tile_cursor += 1;
+    const is_whole: bool = s.tile_cursor == grid.count();
+    if (is_whole) {
+        s.tile_cursor = 0;
+        s.sample_count += 1;
+        var display_params: rk.Params = s.mobile_params;
+        display_params.exposure = s.exposure;
+        display_params.enable_denoise = if (need_denoise) 1 else 0;
+        rt.dispatchDenoiseAndTonemap(&amp;s.pipe, display_params);
+        s.shown = s.picture;
+    }
+    requestStats(s);
 }</code></pre>
 </details>
 
 <p>Across all host unit tests (<code>test-zimrmath</code>, <code>test-spv2wgsl</code>, <code>test-bvtree</code>, <code>test-raytracer-v2</code>), Chrome Dawn WebGPU (<b>15/15</b> WGSL pipelines validated, <b>0</b> errors), and headless Vulkan verification frames, the Wavefront architecture maintains <b>0 Vulkan validation errors</b>, <b>0 stack overflows</b>, <b>0 NaN guards</b>, <b><code>GPU&lt;-&gt;CPU parity: PASS (diff 0/255)</code></b> (verified directly against raw HDR <code>.accum</code> even with SVGF denoising enabled by default), and live GPU push-constant refit on <b>both <code>BVH2</code> and <code>QBVH8</code></b>.</p>
+
+<h3 id="picture-place">9.6 Every Ray on the Room: a Picture Over a Part of the Window</h3>
+
+<p>A Cornell box has nothing around it. Seen on a phone held sideways, it covers a quarter of the window, and a picture that fills the window sends three rays in four past it, to fetch the same dark blue. So the picture need not fill the window. Its <code>Place</code> has three rectangles, in the window&rsquo;s points:</p>
+
+<ul>
+  <li>the <b>window</b>, all of it;</li>
+  <li>the <b>view</b>, which the camera looks through: its target is in the middle, its field of view is the height. A bar at the top and an open drawer take their part of the window away, and the view is what they leave (<code>freeView</code>): the room then stands in the middle of what can be seen, and moves aside when the drawer opens;</li>
+  <li>the <b>area</b>, which the picture covers. For the two rooms it is the part of the window where the room is seen (<code>areaOfBox</code>), and for every other scene all of the window.</li>
+</ul>
+
+<p>The kernels know nothing of this. They start each ray from a corner and two steps, one to the right and one down, and <code>RayGrid</code> gives them the corner and the steps of the area as the view sees it. Only the drawing has to put the picture back in its place: the shader stretches it over the area, smoothly or with each pixel as a plain rectangle, and repeats its outermost pixels around it. The area is a hundredth larger than the room, so those show the plain colour a ray that misses everything brings back, and no edge is seen.</p>
+
+<p>The pixels are then counted, not measured in width and height. The buffers hold a number of them, and <code>Picture.init</code> gives them the area&rsquo;s shape, which is another one whenever the camera turns, with no buffer made anew. The toys&rsquo; room on a phone held sideways, 915 points by 345, went from 67,840 pixels over the window, fewer than a third of them on the room, to 86,000 on the room.</p>
+
+<details class="src-fold" data-src="src/raytracer_view.zig" data-decl="pub const RayGrid =">
+  <summary><code>RayGrid</code> &mdash; the rays of a picture that covers a part of the window</summary>
+  <pre><code class="zig">/// THE RAYS OF A PICTURE. All start at `eye`. The one through the middle of the top left pixel goes to `first`; a step
+/// of `right` or `down` from there leads to the next pixel's.
+pub const RayGrid = struct {
+    eye: Vec,
+    first: Vec,
+    right: Vec,
+    down: Vec,
+
+    pub fn init(camera: Camera3D, picture: Picture) RayGrid {
+        const view: Rectangle = picture.place.view;
+        const area: Rectangle = picture.place.area;
+        // The engine's grid over the view, one ray a point of the window. Its first is at the bottom left, and it
+        // counts its rows upwards.
+        const points: RayCamera = camera.rayBasis(view.width, view.height);
+        const point_right: Vec = points.pdu;
+        const point_down: Vec = -points.pdv;
+        const view_corner: Vec = points.px00 - (point_right + point_down) * splat(0.5) -
+            point_down * splat(view.height - 1.0);
+
+        const area_corner: Vec = view_corner +
+            point_right * splat(area.x - view.x) +
+            point_down * splat(area.y - view.y);
+        const pixel_right: Vec = point_right * splat(area.width / _f32(picture.width));
+        const pixel_down: Vec = point_down * splat(area.height / _f32(picture.height));
+        return .{
+            .eye = points.origin,
+            .first = area_corner + (pixel_right + pixel_down) * splat(0.5),
+            .right = pixel_right,
+            .down = pixel_down,
+        };
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/raytracer_view.zig" data-decl="pub fn areaOfBox(">
+  <summary><code>areaOfBox</code> &mdash; where on the window a box is seen</summary>
+  <pre><code class="zig">/// THE PART OF THE WINDOW WHERE A BOX CAN BE SEEN, the box from `low` to `high` in the world, through the camera's
+/// `view`. A hundredth larger on every side, so that the picture's outermost pixels show what lies around the box, then
+/// up to whole points, so that a picture as fine as the screen has its pixels on the screen's, and cut at the window's
+/// edges. It is all of the window when a corner of the box is beside the eye or behind it, or when the window shows
+/// nothing of the box.
+pub fn areaOfBox(
+    low: Vec,
+    high: Vec,
+    camera: Camera3D,
+    view: Rectangle,
+    window: Rectangle,
+) Rectangle {
+    const forward: Vec = normalize3(camera.target - camera.position);
+    const right: Vec = normalize3(cross(forward, camera.up));
+    const up: Vec = cross(right, forward);
+    const view_middle: Vec2 = .{ view.x + view.width * 0.5, view.y + view.height * 0.5 };
+    // How many points of the window a metre takes, one metre in front of the eye.
+    const half_view_in_turns: f32 = camera.fovy_deg / 720.0;
+    const points_per_metre: f32 = view.height * 0.5 / tanTurns(half_view_in_turns);
+    const nearest_depth: f32 = 0.05;
+
+    var box_left: f32 = inf(f32);
+    var box_top: f32 = inf(f32);
+    var box_right: f32 = -inf(f32);
+    var box_bottom: f32 = -inf(f32);
+    for ([_]f32{ low[0], high[0] }) |x| {
+        for ([_]f32{ low[1], high[1] }) |y| {
+            for ([_]f32{ low[2], high[2] }) |depth_side| {
+                const from_eye: Vec = vec(x, y, depth_side) - camera.position;
+                const depth: f32 = dot3(from_eye, forward);
+                if (depth &lt; nearest_depth) {
+                    return window;
+                }
+                const window_x: f32 = view_middle[0] + dot3(from_eye, right) / depth * points_per_metre;
+                const window_y: f32 = view_middle[1] - dot3(from_eye, up) / depth * points_per_metre;
+                box_left = @min(box_left, window_x);
+                box_right = @max(box_right, window_x);
+                box_top = @min(box_top, window_y);
+                box_bottom = @max(box_bottom, window_y);
+            }
+        }
+    }
+
+    const margin: f32 = 0.01 * @max(box_right - box_left, box_bottom - box_top);
+    const left: f32 = @max(@floor(box_left - margin), window.x);
+    const top: f32 = @max(@floor(box_top - margin), window.y);
+    const width: f32 = @min(@ceil(box_right + margin), window.x + window.width) - left;
+    const height: f32 = @min(@ceil(box_bottom + margin), window.y + window.height) - top;
+    const is_on_window: bool = width &gt; 0.0 and height &gt; 0.0;
+    return if (is_on_window) Rectangle.init(left, top, width, height) else window;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/zimr_raytracer_v2/panels.zig" data-decl="pub fn freeView(">
+  <summary><code>freeView</code> &mdash; what the bar and the open drawer leave to look through</summary>
+  <pre><code class="zig">/// WHAT THE CAMERA LOOKS THROUGH: the part of the window that the bar and the open drawer leave free.
+pub fn freeView(window: Rectangle, is_drawer_open: bool) Rectangle {
+    const under_bar: Rectangle = .init(0.0, below_bar, window.width, @max(window.height - below_bar, 1.0));
+    if (!is_drawer_open) {
+        return under_bar;
+    }
+    const drawer: Rectangle = drawerPlace(window);
+    const is_upright: bool = window.height &gt; window.width;
+    const drawer_right: f32 = drawer.x + drawer.width + margin;
+    const free: Rectangle = if (is_upright)
+        Rectangle.init(0.0, below_bar, window.width, drawer.y - margin - below_bar)
+    else
+        Rectangle.init(drawer_right, below_bar, window.width - drawer_right, under_bar.height);
+    const free_side: f32 = @min(free.width, free.height);
+    if (free_side &lt; 120.0) {
+        return under_bar; // too narrow to look through: the drawer covers a part of the picture
+    }
+    // The camera stands where it did. Its view shrinks by as much as the smaller side of the free part did: what filled
+    // the window under the bar then fills this part. The view's own top may lie under the bar.
+    const all_side: f32 = @min(under_bar.width, under_bar.height);
+    const view_height: f32 = under_bar.height * free_side / all_side;
+    const free_middle: f32 = free.y + free.height * 0.5;
+    return Rectangle.init(free.x, free_middle - view_height * 0.5, free.width, view_height);
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/zimr_raytracer_v2/zimr_raytracer_v2.zig" data-decl="fn nextPicture(">
+  <summary><code>nextPicture</code> &mdash; the place and the size of the next picture</summary>
+  <pre><code class="zig">/// THE PICTURE TO TRACE where the camera is now. The video's and the still fill the window, whatever lies over it. The
+/// realtime picture is seen through what the panels leave free, and of the two rooms, which have nothing around them,
+/// it covers only the part of the window where the room is: every ray then meets something. Not with depth of field,
+/// which blurs the room past its own edges.
+fn nextPicture(f: *const z.Frame, s: *const State) Picture {
+    var most_pixels: u32 = if (s.use_gpu) s.budget.pixels else @min(s.budget.pixels, cpu_preview_pixels);
+    if (s.envelope != .realtime) {
+        return Picture.init(.whole(s.window.width, s.window.height), most_pixels);
+    }
+    if (s.mobile_rt_mode) {
+        most_pixels = @min(most_pixels, s.mobile_pixels.pixels());
+    }
+    const view: Rectangle = cameraView(s);
+    const is_room: bool = s.scene == .cornell_box or s.scene == .toy_box;
+    const area: Rectangle = if (is_room and !s.enable_dof)
+        rt.view.areaOfBox(toys.room_low, toys.room_high, s.cam.camera(orbit_opts), view, s.window)
+    else
+        s.window;
+    // Finer than the screen would be lost on it.
+    const screen_pixels_per_point: f32 = _f32(f.gl.render_w) / @max(s.window.width, 1.0);
+    const screen_pixels: f32 = area.width * area.height * screen_pixels_per_point * screen_pixels_per_point;
+    const is_finer_than_screen: bool = _f32(most_pixels) &gt; screen_pixels and !s.is_full_size;
+    const pixels: u32 = if (is_finer_than_screen) @max(zm.floori(u32, screen_pixels), 1) else most_pixels;
+    return Picture.init(.{ .window = s.window, .view = view, .area = area }, pixels);
+}</code></pre>
+</details>
+
+<p>A picture too large for one submission is cut into tiles, and here the shape matters again. Tiles of a fixed size leave a sliver at the edge: 424 &times; 160 pixels in squares of 208 are two tiles and a third one 8 pixels wide, which costs a phone as long a wait as the others. <code>TileGrid</code> asks instead for the fewest tiles that hold the picture with at most so many pixels each, and makes them all alike.</p>
+
+<details class="src-fold" data-src="src/raytracer_view.zig" data-decl="pub const TileGrid =">
+  <summary><code>TileGrid</code> &mdash; the fewest equal tiles that hold a picture</summary>
+  <pre><code class="zig">/// HOW A PICTURE IS CUT INTO TILES, when it is too large to trace in one go: as few as hold it with at most so many
+/// pixels each, all alike to a pixel's width and height, and as near to squares as their number allows. A phone traces
+/// one a frame, and a sliver left over at the picture's edge would cost it a whole frame.
+pub const TileGrid = struct {
+    columns: u32,
+    rows: u32,
+
+    /// A tile's place in the picture, in pixels from its top left corner.
+    pub const Tile = struct { x: u32, y: u32, width: u32, height: u32 };
+
+    pub fn init(picture_width: u32, picture_height: u32, most_pixels: u32) TileGrid {
+        var fewest: u32 = @max(roundedUp(picture_width * picture_height, most_pixels), 1);
+        while (true) : (fewest += 1) {
+            const square_rows: f32 = @sqrt(_f32(fewest) * _f32(picture_height) / _f32(picture_width));
+            const rows: u32 = @trunc(clamp(@round(square_rows), 1.0, _f32(fewest)));
+            const columns: u32 = roundedUp(fewest, rows);
+            const largest_tile: u32 = roundedUp(picture_width, columns) * roundedUp(picture_height, rows);
+            if (largest_tile &lt;= most_pixels) {
+                return .{ .columns = columns, .rows = rows };
+            }
+        }
+    }
+
+    pub fn count(self: TileGrid) u32 {
+        return self.columns * self.rows;
+    }
+
+    /// The tile at `index`, counted along the rows from the top left, of the picture the grid was made for.
+    pub fn tile(
+        self: TileGrid,
+        index: u32,
+        picture_width: u32,
+        picture_height: u32,
+    ) Tile {
+        const column: u32 = index % self.columns;
+        const row: u32 = index / self.columns;
+        const left: u32 = picture_width * column / self.columns;
+        const top: u32 = picture_height * row / self.rows;
+        return .{
+            .x = left,
+            .y = top,
+            .width = picture_width * (column + 1) / self.columns - left,
+            .height = picture_height * (row + 1) / self.rows - top,
+        };
+    }
+
+    fn roundedUp(count_of_all: u32, per_part: u32) u32 {
+        return (count_of_all + per_part - 1) / per_part;
+    }
+};</code></pre>
+</details>
+
+<p>How many pixels a phone can trace in time is not known before it tries. <code>PixelSteps</code> begins with the most, and goes one step down whenever a dozen pictures in a row came late.</p>
+
+<details class="src-fold" data-src="src/raytracer_view.zig" data-decl="pub const PixelSteps =">
+  <summary><code>PixelSteps</code> &mdash; as many pixels as a device keeps up with</summary>
+  <pre><code class="zig">/// HOW MANY PIXELS A DEVICE KEEPS UP WITH, found while it runs: the first of `steps`, the most, until a dozen pictures
+/// in a row came too late, then the next, which is fewer, and so on to the last. It never goes back up by itself, or
+/// the picture would change its size for ever: whoever holds it starts it over when there is something else to draw.
+pub const PixelSteps = struct {
+    steps: []const u32,
+    current: usize = 0,
+    late_in_a_row: u32 = 0,
+
+    /// A picture took so long that nobody was waiting for it: the page was hidden, or shaders were made.
+    const longest_time: f32 = 0.25;
+    const late_pictures_for_a_step: u32 = 12;
+
+    pub fn pixels(self: PixelSteps) u32 {
+        return self.steps[self.current];
+    }
+
+    pub fn startOver(self: *PixelSteps) void {
+        self.current = 0;
+        self.late_in_a_row = 0;
+    }
+
+    /// Told of each picture, how long after the one before it came, in seconds, and how long it may take at most.
+    pub fn pictureTook(self: *PixelSteps, seconds: f32, most_seconds: f32) void {
+        if (seconds &gt; longest_time) {
+            return;
+        }
+        const is_late: bool = seconds &gt; most_seconds;
+        self.late_in_a_row = if (is_late) self.late_in_a_row + 1 else 0;
+        const can_step: bool = self.current + 1 &lt; self.steps.len;
+        if (self.late_in_a_row &gt;= late_pictures_for_a_step and can_step) {
+            self.current += 1;
+            self.late_in_a_row = 0;
+        }
+    }
+};</code></pre>
+</details>
 
 <h2 id="part10">10. Real-World Scenes: Textured PBR, 2D Texture Atlas &amp; Volumetric Glass</h2>
 
@@ -8912,6 +9582,32 @@ When <code>LoadedScene.normalizeToStage</code> scales a model by factor <code>s<
 
 <p>In <code>wfShadeBounce</code>, entering vs. exiting is already known from the hit normal&rsquo;s orientation (<code>entering = dot(ray_dir, geom_n) &lt; 0</code>). Whenever <code>!entering</code> and <code>mat.has_volume</code> is active, multiplying <code>throughput</code> by <code>exp(&minus;mat.sigma_a * hit.t)</code> before evaluating the exit Fresnel/Snell scatter produces rich depth-dependent glass absorption in four lines of vector math &mdash; with zero extra storage or bounces.</p>
 
+<p><b>Glass that is looked through costs no bounce.</b> To look through a glass ball takes two hits, in and out again, and through a bunny&rsquo;s ears four or more. Counted as bounces, those hits used up what a path is given, and it ended inside the glass, black. So as long as a path has met nothing but glass, its hits are free. It ends when the others reach <code>max_bounces</code>, and after the first <code>max_bounces</code> passes <code>glass_passes</code> more follow, for the paths that are still on their way.</p>
+
+<table>
+  <tr>
+    <th>The toys&rsquo; room (section 10.5)</th>
+    <th>Passes</th>
+    <th>Of the bunny&rsquo;s light arrive</th>
+    <th>Of the glass ball&rsquo;s</th>
+    <th>Of the walls&rsquo; and the floor&rsquo;s</th>
+    <th>Of the ceiling&rsquo;s</th>
+    <th>A picture takes</th>
+  </tr>
+  <tr><td>5 bounces, glass counted</td><td>5</td><td>73 %</td><td>88 %</td><td>96 %</td><td>93 %</td><td>6.4 ms</td></tr>
+  <tr><td>5 bounces, every hit on glass free</td><td>5 + 4</td><td>93 %</td><td>97 %</td><td>98 %</td><td>95 %</td><td>7.6 ms</td></tr>
+  <tr><td>3 bounces, glass free that is looked through</td><td>3 + 4</td><td>77 %</td><td>87 %</td><td>89 %</td><td>78 %</td><td>5.3 ms</td></tr>
+  <tr><td><b>5 bounces, the same: a phone</b></td><td>5 + 4</td><td><b>91 %</b></td><td><b>96 %</b></td><td><b>96 %</b></td><td><b>93 %</b></td><td><b>7.2 ms</b></td></tr>
+  <tr><td><b>6 bounces, the same: a computer</b></td><td>6 + 6</td><td><b>95 %</b></td><td><b>97 %</b></td><td><b>98 %</b></td><td><b>96 %</b></td><td><b>8.0 ms</b></td></tr>
+  <tr><td>10 bounces, glass counted</td><td>10</td><td>96 %</td><td>99 %</td><td>100 %</td><td>99 %</td><td>8.3 ms</td></tr>
+</table>
+
+<p>(The light: of what 24 passes bring, <code>256&times;256</code>, 16 samples a pixel, on the processor. The time: a whole picture at a phone&rsquo;s size on a Radeon 780M, the mean of 300, one run.)</p>
+
+<p><b>Why only the glass that is looked through?</b> A path that comes to glass by way of a wall would bring a little more light too. But such paths are scattered over the whole picture. A graphics card runs 32 or 64 pixels together, and is done with them only when the last path among them is. With every hit on glass free, 3 pixels in 100 still have a path on its way after the fifth pass, and these few keep 43 of 100 rows of 32 pixels busy. With only the glass free that is looked through, it is 1 pixel in 100, nearly all of them on the glass, and 7 rows in 100. What a late pass costs is not how many rays it traces, but how widely they are scattered.</p>
+
+<p><b>What free glass does not change:</b> the ceiling is never lit by the lamp, which shines downwards. All its light has come by way of the floor and the walls. Cut the bounces to three because the glass is free now, and the ceiling loses a sixth of the light it had with five. So a phone&rsquo;s picture keeps five in the scenes that live by such light (<code>usualBounces</code> in the example). A scene without glass gets none of the added passes.</p>
+
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn volumetricGlass(">
   <summary><code>Material.volumetricGlass</code> &mdash; physical Beer-Lambert absorption helper from glTF <code>KHR_materials_volume</code></summary>
   <pre><code class="zig">/// Build a Beer-Lambert volumetric dielectric (`KHR_materials_volume`) from linear
@@ -9017,7 +9713,6 @@ fn stepToys(s: *State) void {
     if (s.envelope != .realtime) {
         return; // the video's picture and the still take many frames: nothing moves meanwhile
     }
-    s.picture_time = lerp(s.picture_time, box.time_owed, 0.1);
     box.advance() catch |err| {
         log.err("zimr_raytracer_v2: the toys cannot move: {s}", .{@errorName(err)});
     };
@@ -9315,9 +10010,7 @@ pub fn keepHistory(
 <tr><td><code>max_width</code></td><td>—</td></tr>
 <tr><td><code>max_height</code></td><td>—</td></tr>
 <tr><td><code>max_pixels</code></td><td>—</td></tr>
-<tr><td><code>wf_max_tile_pixels</code></td><td>Maximum pixels per Wavefront tile dispatch (<code>256x256</code> on web, <code>512x256</code> on desktop).</td></tr>
-<tr><td><code>wf_tile_max_w</code></td><td>—</td></tr>
-<tr><td><code>wf_tile_max_h</code></td><td>—</td></tr>
+<tr><td><code>wf_max_tile_pixels</code></td><td>Maximum pixels per Wavefront tile dispatch, whatever the tile's shape.</td></tr>
 <tr><td><code>wf_vec_stride</code></td><td><code>Vec</code> slots per Wavefront tile pixel in <code>Buffers.accum[P.wf_vec_base + tid * 8]</code>: - <code>0</code>: active ray origin <code>(x, y, z, t_near)</code> - <code>1</code>: active ray dir <code>(x, y, z, t_far)</code> - <code>2</code>: hit geometric normal <code>(nx, ny, nz, t)</code> before shade; <code>shadow_contrib</code> <code>(r, g, b, 0)</code> after shade - <code>3</code>: hit barycentrics <code>(u, v, 0, 0)</code> - <code>4</code>: path throughput <code>(r, g, b, prev_bsdf_pdf)</code> (<code>.w</code> carries MIS BSDF PDF across bounces) - <code>5</code>: accumulated sample radiance <code>(r, g, b, 0)</code> - <code>6</code>: NEE / direct shadow ray origin <code>(x, y, z, t_near)</code> - <code>7</code>: NEE / direct shadow ray dir <code>(x, y, z, t_far)</code></td></tr>
 <tr><td><code>wf_vec_ray_origin</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_ray_dir</code></td><td>—</td></tr>
@@ -9340,7 +10033,8 @@ pub fn keepHistory(
 <tr><td><code>wf_flag_has_shadow</code></td><td>—</td></tr>
 <tr><td><code>wf_bounce_shift</code></td><td>—</td></tr>
 <tr><td><code>wf_bounce_mask</code></td><td>—</td></tr>
-<tr><td><code>gbuf_u32_stride</code></td><td>Per-pixel persistent G-buffer stride (<code>3 u32</code> words/pixel in <code>Buffers.display[P.gbuf_base + px * 3]</code>): - <code>0</code>: packed octahedral world shading normal (<code>zm.encodeOctahedralNormal</code>, <code>0</code> on sky miss) - <code>1</code>: primary hit distance (<code>zm.floatToOrderedU32(t)</code>, <code>0xFFFF_FFFF</code> on sky miss) - <code>2</code>: packed linear albedo RGB8 (<code>bits 0..23</code>) + material class tag (<code>bits 24..31</code>: <code>0..3</code> or <code>255 = sky</code>)</td></tr>
+<tr><td><code>wf_counted_shift</code></td><td>Where a path keeps how many of its hits counted as bounces: all but the glass it looks through (<code>Params.glass_passes</code>).</td></tr>
+<tr><td><code>gbuf_u32_stride</code></td><td>Per-pixel persistent G-buffer stride (<code>4 u32</code> words/pixel in <code>Buffers.display[P.gbuf_base + px * 4]</code>): - <code>0</code>: packed octahedral world shading normal (<code>zm.encodeOctahedralNormal</code>, <code>0</code> on sky miss) - <code>1</code>: primary hit distance (<code>zm.floatToOrderedU32(t)</code>, <code>0xFFFF_FFFF</code> on sky miss) - <code>2</code>: packed linear albedo RGB8 (<code>bits 0..23</code>) + material class tag (<code>bits 24..31</code>: <code>0..3</code> or <code>255 = sky</code>) - <code>3</code>: how many samples went through other points of the pixel than its middle (<code>bits 16..31</code>), and how many of those met another surface there (<code>bits 0..15</code>): <code>countFirstHit</code></td></tr>
 <tr><td><code>gbuf_sky_tag</code></td><td>—</td></tr>
 <tr><td><code>gpu_stack_capacity</code></td><td>Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64) cuts mobile private-memory/register pressure by 25% while covering multi-million triangle <code>BVH2</code> and two-level <code>QBVH8</code> trees with zero overflows.</td></tr>
 <tr><td><code>max_tris</code></td><td>The largest scene the CPU twin's arrays hold (<code>RenderBudget.twin</code>).</td></tr>
@@ -9352,7 +10046,7 @@ pub fn keepHistory(
 <tr><td><code>max_materials</code></td><td>—</td></tr>
 <tr><td><code>material_vec4s</code></td><td>—</td></tr>
 <tr><td><code>stats_word_count</code></td><td>—</td></tr>
-<tr><td><code>RenderBudget</code></td><td>WHAT THE BUFFERS MUST HOLD, said when the program runs (<code>raytracer.initPipe</code>, <code>raytracer.resizePipe</code>): a picture of some size, and so much of a scene, none unless said.</td></tr>
+<tr><td><code>RenderBudget</code></td><td>WHAT THE BUFFERS MUST HOLD, said when the program runs (<code>raytracer.initPipe</code>, <code>raytracer.resizePipe</code>): a picture of so many pixels, and so much of a scene, none unless said.</td></tr>
 <tr><td><code>GpuArenaLayout</code></td><td>WHERE EVERYTHING LIES IN THE BUFFERS, for one budget: how many elements each field of <code>Buffers</code> needs, and where the parts it is made of begin.</td></tr>
 <tr><td><code>longest_lengths</code></td><td>The most elements a pipe sized at run time may give each field (<code>compute_host.initGpuSized</code>).</td></tr>
 <tr><td><code>declared_layout</code></td><td>The lengths <code>Buffers</code> declares: on the CPU what the twin holds; for a GPU the longest any pipe may have, since a length in a type takes no memory there - a pipe's buffers are as long as it was made with.</td></tr>
@@ -9414,7 +10108,8 @@ pub fn keepHistory(
 <tr><td><code>renderTestPattern</code></td><td>Diagnostic kernel: trace one primary ray per pixel in the active tile and accumulate analytic sky + floor checkerboard radiance into <code>b_accum</code>.</td></tr>
 <tr><td><code>HitNormals</code></td><td>Geometric and shading normal pair resolved at a triangle hit.</td></tr>
 <tr><td><code>resolveHitNormals</code></td><td>Resolve face-forward geometric normal and optional smooth octahedral vertex normal at <code>hit</code> for incoming direction <code>ray_dir</code>.</td></tr>
-<tr><td><code>writePrimaryGbuffer</code></td><td>Write persistent primary-hit G-buffer features (<code>oct_normal</code>, <code>ordered_depth</code>, <code>albedo|tag</code>) into <code>b_display[P.gbuf_base + pixel_index * 3]</code> for the G-buffer SVGF wavelet denoiser.</td></tr>
+<tr><td><code>writePrimaryGbuffer</code></td><td>Write persistent primary-hit G-buffer features (<code>oct_normal</code>, <code>ordered_depth</code>, <code>albedo|tag</code>) into <code>b_display[P.gbuf_base + pixel_index * 4]</code> for the G-buffer SVGF wavelet denoiser, and start the count of the samples beside it (<code>countFirstHit</code>) at none.</td></tr>
+<tr><td><code>countFirstHit</code></td><td>COUNTS A SAMPLE THAT WENT THROUGH ANOTHER POINT OF ITS PIXEL than the middle, and whether it met another surface there than the middle's.</td></tr>
 <tr><td><code>moving_history_limit</code></td><td>How many older samples a pixel keeps at most while the surface it sees moves: enough to calm the noise, and few enough that it reads as the blur of the motion.</td></tr>
 <tr><td><code>keepHistory</code></td><td>WHILE SOMETHING MOVES, THINS OUT A PIXEL'S OLDER SAMPLES before this picture's is added, by what the pixel sees now and what the G-buffer says it saw in the last picture: <code>P.history_limit</code> of them at most where the surface stands still, <code>moving_history_limit</code> where the same thing has moved or turned a little, none where another thing came or went.</td></tr>
 <tr><td><code>wfInitRays</code></td><td>Wavefront Stage 1: generate one primary camera ray per active tile pixel (R2 QMC jittered + optional thin-lens Depth of Field in Path GI mode, unjittered in Direct/Debug modes) and initialize per-pixel Wavefront path state in the tails of <code>b_accum</code> and <code>b_display</code>.</td></tr>
@@ -9427,7 +10122,7 @@ pub fn keepHistory(
 <tr><td><code>wfAccumulate</code></td><td>Wavefront Stage 5: sanitize each tile pixel's completed sample radiance (NaN/Inf guard + optional firefly clamp) and accumulate it into <code>b_accum[pixel_index]</code> with per-pixel <code>.w</code>.</td></tr>
 <tr><td><code>wfDenoisePrefilter</code></td><td>Denoiser Stage 1: G-buffer-guided 3x3 same-surface outlier/firefly suppressor + local spatial variance estimator + diffuse albedo demodulation.</td></tr>
 <tr><td><code>wfDenoiseAtrous</code></td><td>Denoiser Stage 2: multi-scale SVGF A-Trous 3x3 wavelet pass (Schied et al.</td></tr>
-<tr><td><code>tonemapDisplay</code></td><td>Final display pass: either reads SVGF-filtered HDR irradiance from <code>denoise_ping</code>/<code>pong</code> and re-modulates diffuse albedo from the G-buffer (<code>P.enable_denoise != 0</code> in shaded mode), or divides raw <code>b_accum[pixel].xyz</code> by per-pixel <code>.w</code>, then applies exposure + ACES filmic tonemapping and IEC 61966-2-1 sRGB RGBA8 packing into <code>b_display[pixel]</code>.</td></tr>
+<tr><td><code>tonemapDisplay</code></td><td>Final display pass: what the denoiser left, joined where two surfaces meet (<code>joinSurfaces</code>; with <code>P.enable_denoise != 0</code>, in shaded mode), or raw <code>b_accum[pixel].xyz</code> divided by per-pixel <code>.w</code>, each through exposure + ACES filmic tonemapping, then IEC 61966-2-1 sRGB RGBA8 packing into <code>b_display[pixel]</code>.</td></tr>
 <tr><td><code>computeBoundsAtomic</code></td><td>Parallel GPU scene bounding-box reduction over <code>b_prims[0 ..</code></td></tr>
 <tr><td><code>refitBvh2Level</code></td><td>Portable WebGPU + Vulkan level-parallel GPU bottom-up <code>BVH2</code> refit kernel.</td></tr>
 <tr><td><code>refitBvh2LevelPushed</code></td><td>Native Vulkan push-constant (<code>Pipe.runPushed</code>) fast path for bottom-up <code>BVH2</code> refit.</td></tr>
@@ -9443,18 +10138,22 @@ pub fn keepHistory(
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>bvtree</code></td><td>—</td></tr>
 <tr><td><code>rk</code></td><td>—</td></tr>
+<tr><td><code>view</code></td><td>Where a picture lies on the window, its rays and its tiles.</td></tr>
+<tr><td><code>rt_world</code></td><td>A game's world: its meshes, materials and entities, and what a ray meets among them.</td></tr>
 <tr><td><code>Pipe</code></td><td>Compute pipe driving <code>src/gpu/rt_kernels.zig</code> on GPU (WebGPU or Vulkan) or CPU twin.</td></tr>
 <tr><td><code>Material</code></td><td>Plain material descriptor matching <code>rk.Material</code> (7 <code>Vec</code>s in GPU <code>materials</code> buffer).</td></tr>
+<tr><td><code>RtWorld</code></td><td>—</td></tr>
 <tr><td><code>kernel_specs</code></td><td>Comptime-built shader table (<code>@embedFile(name ++ "_wgsl")</code>) for every active entry of <code>rt_kernels</code>: 15 portable Wavefront + SVGF denoiser + utility WGSL entries on WebGPU, plus native-only <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> SPIR-V on desktop.</td></tr>
 <tr><td><code>initPipe</code></td><td>THE PATH TRACER'S PIPE ON A GPU, its buffers as long as <code>budget</code> asks (<code>Compute.initGpuSized</code>), its kernels compiled when they are first needed (<code>prepareWavefrontKernels</code>).</td></tr>
 <tr><td><code>resizePipe</code></td><td>GIVES THE PIPE THE BUFFERS <code>budget</code> ASKS FOR; nothing compiles again.</td></tr>
+<tr><td><code>sendWorld</code></td><td>GIVES THE PIPE WHAT IT LACKS OF A GAME WORLD, for a picture of at most <code>pixels</code> pixels: only what has changed, or everything when the world has outgrown a buffer.</td></tr>
 <tr><td><code>usesNativePushRefit</code></td><td>True on desktop Vulkan builds where <code>dispatchGpuBvh2Refit</code> / <code>dispatchGpuQbvh8Refit</code> stream all bottom-up tree levels inside ONE <code>Pipe.beginBatch()</code> ..</td></tr>
 <tr><td><code>RenderEnvelope</code></td><td>Three target rendering workflows sharing the exact same Wavefront compute pipeline: - <code>.realtime</code>: interactive 60 fps progressive path tracing (auto-tiled Wavefront dispatch) - <code>.offline_video</code>: ~1 s/frame TDR-safe tile-chunked render (32 spp, 6 bounces) - <code>.hero_still</code>: high-spp TDR-safe tile-chunked still (256 spp, 8 bounces + auto PNG)</td></tr>
 <tr><td><code>Telemetry</code></td><td>Decoded frame telemetry from <code>Buffers.stats</code> (all 16 atomic <code>u32</code> words), including <code>k.atomicMax</code> worst-case single-ray traversal peaks and <code>k.atomicMin</code>/<code>Max</code> scene bounds from <code>computeBoundsAtomic</code>.</td></tr>
 <tr><td><code>fromPbrMaterial</code></td><td>Convert a <code>z.pbr3d.Material</code> into a physically based path-tracer <code>Material</code>, enabling any <code>zimr</code> 3D scene to switch directly between raster <code>pbr3d</code> and GPU path tracing.</td></tr>
 <tr><td><code>meshTriangles</code></td><td>Extract <code>bvtree.Triangle</code> slices from any <code>z.Mesh</code> (indexed or unindexed).</td></tr>
 <tr><td><code>loadExternalTriangles</code></td><td>Extract raw <code>bvtree.Triangle</code> geometry from <code>.obj</code>, <code>.glb</code>, or <code>.stl</code> bytes via <code>z.codecs</code>.</td></tr>
-<tr><td><code>fillCameraParams</code></td><td>Populate the virtual camera sensor plane in <code>params</code> from an <code>OrbitCamera</code> (with <code>+Y</code> screen-down image coordinates matching <code>DrawComputeImage</code> and PNG row order).</td></tr>
+<tr><td><code>fillCameraParams</code></td><td>Gives <code>params</code> the rays of <code>picture</code> (<code>view.RayGrid</code>), as the camera sees them through its place on the window: its first row is the top one, as <code>DrawComputeImage</code> and a PNG have it.</td></tr>
 <tr><td><code>initAtomicBoundsWords</code></td><td>Initialize the 6 atomic-bounds slots in <code>stats_words</code> (<code>min = 0xFFFF_FFFF</code>, <code>max = 0</code>) before dispatching <code>computeBoundsAtomic</code>.</td></tr>
 <tr><td><code>dispatchBoundsAtomic</code></td><td>Dispatch parallel GPU scene AABB reduction over <code>prim_count</code> uploaded triangles.</td></tr>
 <tr><td><code>dispatchGpuBvh2Refit</code></td><td>Two-branch GPU parallel bottom-up <code>BVH2</code> refit over every level of <code>schedule</code> (<code>table_offset</code> is the word offset inside <code>Buffers.nodes</code> where <code>schedule.order</code> was uploaded).</td></tr>
@@ -9462,9 +10161,10 @@ pub fn keepHistory(
 <tr><td><code>prepareGpuRefit</code></td><td>Asynchronously prepare the active GPU refit kernel for <code>format</code> (<code>initPipe</code>), returning <code>true</code> once its pipeline is ready to dispatch without blocking the frame.</td></tr>
 <tr><td><code>prepareWavefrontKernels</code></td><td>Lazily prepare the Wavefront pipeline stages required by the active render mode, compiling at most ONE WebGPU compute pipeline per frame so browser UIs stay responsive.</td></tr>
 <tr><td><code>dispatchDenoiseAndTonemap</code></td><td>Run the full-frame G-buffer-guided SVGF denoiser (<code>wfDenoisePrefilter</code> -&gt; 3x <code>wfDenoiseAtrous</code> at strides <code>1, 2, 4</code> -&gt; albedo re-modulating <code>tonemapDisplay</code>) when <code>enable_denoise != 0</code> in shaded mode, or a direct <code>tonemapDisplay</code> pass otherwise.</td></tr>
+<tr><td><code>setTile</code></td><td>The part of the picture <code>params</code> traces.</td></tr>
 <tr><td><code>dispatchWavefrontSample</code></td><td>Execute ONE complete Wavefront Path Tracing (or Direct/Debug) sample over a single tile (<code>tile_width * tile_height &lt;= rk.wf_max_tile_pixels</code>) inside ONE command batch (<code>Pipe.beginBatch</code> ..</td></tr>
 <tr><td><code>dispatchWavefrontTile</code></td><td>Dispatch <code>samples_per_frame</code> Wavefront samples over one bounded tile (<code>tile_width * tile_height &lt;= rk.wf_max_tile_pixels</code>), clearing <code>b_accum</code> only on the first sample and running SVGF denoise + <code>tonemapDisplay</code> once on the final sample when requested.</td></tr>
-<tr><td><code>dispatchWavefrontFrame</code></td><td>Dispatch a full-frame Wavefront render by automatically tiling any frame larger than <code>rk.wf_tile_max_w x rk.wf_tile_max_h</code> into bounded scratch tiles, then running ONE full-frame SVGF denoise + <code>tonemapDisplay</code> pass at the end so multi-scale wavelet filtering sees clean neighboring pixels and G-buffer features across every tile seam.</td></tr>
+<tr><td><code>dispatchWavefrontFrame</code></td><td>Dispatch a full-frame Wavefront render by automatically cutting any frame of more than <code>rk.wf_max_tile_pixels</code> into equal tiles (<code>view.TileGrid</code>), then running ONE full-frame SVGF denoise + <code>tonemapDisplay</code> pass at the end so multi-scale wavelet filtering sees clean neighboring pixels and G-buffer features across every tile seam.</td></tr>
 <tr><td><code>evaluatePixelDiff</code></td><td>Measure maximum per-channel RGBA8 difference (<code>0..255</code>) between two display slices.</td></tr>
 <tr><td><code>PngExporter</code></td><td>Non-blocking pure-Zig PNG exporter built on <code>Pipe.requestRange(.display)</code> + <code>z.codecs.png.encode</code> + <code>z.userfile.offerDownload</code> (identical API on Web &amp; Native).</td></tr>
 <tr><td><code>LoadedScene</code></td><td>Complete CPU-side imported 3D scene ready for <code>BVTree</code> building and GPU upload: world-space triangles (with smooth normals, Q4.11 UVs, and per-primitive material IDs), physically based <code>Material</code> descriptors, and shelf-packed RGBA8 2D texture atlas rows.</td></tr>
@@ -9477,7 +10177,7 @@ pub fn keepHistory(
 <tr><td><code>RenderEnvelope</code></td><td>—</td></tr>
 <tr><td><code>SceneId</code></td><td>Selectable showcase scenes: procedural GI/BVTree benchmarks, curated real-world textured PBR / volumetric-glass Khronos &amp; Stanford models, and user-dropped files.</td></tr>
 <tr><td><code>extractExternalMeshTriangles</code></td><td>Extract raw triangles from an arbitrary <code>.obj</code>, <code>.glb</code> (glTF binary), or <code>.stl</code> buffer via <code>raytracer.loadExternalTriangles</code> (<code>z.loadTrianglesFromBytes</code>).</td></tr>
-<tr><td><code>buildParams</code></td><td>Build the compute <code>Params</code> for the current camera pose, scene, tile, and controls, over buffers laid out as <code>layout</code> says.</td></tr>
+<tr><td><code>buildParams</code></td><td>Build the compute <code>Params</code> for all of <code>picture</code>, for the current camera pose, scene, and controls, over buffers laid out as <code>layout</code> says.</td></tr>
 <tr><td><code>runCpuSelfCheck</code></td><td>Run <code>renderTestPattern</code> + <code>tonemapDisplay</code> on the CPU twin over an 8x8 probe to verify sky-on-top orientation, opaque alpha, zero NaN guards, and counters.</td></tr>
 <tr><td><code>app</code></td><td>Descriptor-only app: runs standalone (web / native / headless) and inside the launcher.</td></tr>
 </table>
@@ -9498,6 +10198,8 @@ pub fn keepHistory(
 <tr><td><code>toyOf</code></td><td>The toy an instance places, or null for the room.</td></tr>
 <tr><td><code>Paint</code></td><td>The materials the triangles name, by their numbers.</td></tr>
 <tr><td><code>first_helmet_material</code></td><td>—</td></tr>
+<tr><td><code>room_low</code></td><td>The room is 2 m wide, high and deep, and open to the front, where an unseen wall keeps the toys in.</td></tr>
+<tr><td><code>room_high</code></td><td>—</td></tr>
 <tr><td><code>helmet_size</code></td><td>The longest side of the helmet and of the bunny, in metres.</td></tr>
 <tr><td><code>bunny_size</code></td><td>—</td></tr>
 <tr><td><code>buildMeshes</code></td><td>The triangles of every mesh, by its number.</td></tr>

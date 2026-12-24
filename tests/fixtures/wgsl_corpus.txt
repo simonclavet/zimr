@@ -445,8 +445,9 @@ shader src/shaders/compute_image_fs
   interface @fragment entry
   interface entry in @location(0) uv: vec2<f32>
   interface entry out @location(0) final_color: vec4<f32>
-  interface @group(0) @binding(0) var<uniform> u: {u32, u32, u32, u32}
+  interface @group(0) @binding(0) var<uniform> u: {u32, u32, u32, u32, vec4<f32>}
   interface @group(0) @binding(1) var<storage, read> pixels: {array<u32>}
+  output 9cf8b85eaba1226d5a344605c8d415f6 1815b5e8432412be02b8f568b86efd68
   output 3ed9e71876e68e8fc1d8737a24f48c96 6bc3a3c8fe1011541e990c90d87e86e4
 
 shader src/shaders/compute_image_vs

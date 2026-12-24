@@ -9,6 +9,8 @@
 // The poses of the first test overlap by construction (one point is inside both solids), so a contact has to be there.
 // How far a solid reaches along a direction is worked out by this file's own `reach`, which shares nothing with the
 // engine.
+//
+// The last tests are of fast bodies, which the step sweeps along their way so that they go through nothing.
 
 const std = @import("std");
 const zimrphysics = @import("../zimrphysics.zig");
@@ -444,6 +446,412 @@ test "a solid joined from boxes lands on a plane and lies still, whichever of th
         try expect(@abs(body.com_pos[1] - lying) < world.settings.penetration_slop + millimetre);
         try expect(rotate(body.rot, vec(0, 1, 0))[1] > 0.9999);
         try expect(body.asleep);
+    }
+}
+
+/// A level ground of cubes of 1 m, as a world of blocks hands them out: only their tops are free.
+const BlockGround = struct {
+    fn blocksIn(
+        _: *anyopaque,
+        min_cell: [3]i32,
+        max_cell: [3]i32,
+        out_boxes: []zimrphysics.VoxelColliderBox,
+    ) usize {
+        const has_ground: bool = min_cell[1] <= -1 and max_cell[1] >= -1;
+        if (!has_ground) {
+            return 0;
+        }
+        var count: usize = 0;
+        var x: i32 = min_cell[0];
+        while (x <= max_cell[0]) : (x += 1) {
+            var z: i32 = min_cell[2];
+            while (z <= max_cell[2] and count < out_boxes.len) : (z += 1) {
+                out_boxes[count] = .{
+                    .min = .{ _f32(x), -1.0, _f32(z) },
+                    .max = .{ _f32(x + 1), 0.0, _f32(z + 1) },
+                    .friction = 0.0,
+                    .active_face_mask = zimrphysics.VoxelFaceMask.pos_y,
+                };
+                count += 1;
+            }
+        }
+        return count;
+    }
+};
+
+/// A level ground. Its top is at height 0, at least from -6 to 6 along X and from -2 to 2 along Z.
+const Ground = struct { shape: ShapeId, position: Vec };
+
+const ground_kinds: usize = 9;
+
+/// A ground of every kind of shape that can lie under a body.
+fn everyGround(gpa: Allocator, world: *World) ![ground_kinds]Ground {
+    const slab: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(8, 0.1, 4), .convex_radius = 0.02 },
+    });
+    const hull: ShapeId = try world.shapes.addConvexHull(gpa, &.{
+        vec(-8, -0.1, -4), vec(8, -0.1, -4), vec(8, -0.1, 4), vec(-8, -0.1, 4),
+        vec(-8, 0.1, -4),  vec(8, 0.1, -4),  vec(8, 0.1, 4),  vec(-8, 0.1, 4),
+    });
+
+    // 12 by 4 squares of 1 m, each of two triangles.
+    const columns: comptime_int = 13; // of corners
+    const rows: comptime_int = 5;
+    var corners: [columns * rows]Vec = undefined;
+    for (&corners, 0..) |*corner, index| {
+        corner.* = vec(_f32(index % columns) - 6.0, 0.0, _f32(index / columns) - 2.0);
+    }
+    const squares: comptime_int = (columns - 1) * (rows - 1);
+    var triangles: [2 * squares][3]u32 = undefined;
+    for (0..squares) |square| {
+        const corner: u32 = @intCast(square / (columns - 1) * columns + square % (columns - 1));
+        triangles[2 * square] = .{ corner, corner + columns, corner + columns + 1 }; // both seen from above
+        triangles[2 * square + 1] = .{ corner, corner + columns + 1, corner + 1 };
+    }
+    const heights: [columns * rows]f32 = @splat(0.0);
+
+    // Three boards side by side from -8 to 8. Their seams are at -1.7 and 1.3.
+    const first_board: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(3.15, 0.1, 4), .convex_radius = 0.02 },
+    });
+    const second_board: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(1.5, 0.1, 4), .convex_radius = 0.02 },
+    });
+    const third_board: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(3.35, 0.1, 4), .convex_radius = 0.02 },
+    });
+    const boards: ShapeId = try world.shapes.addCompound(gpa, &.{
+        .{ .shape = first_board, .local_pos = vec(-4.85, 0, 0), .local_rot = zm.quat_identity },
+        .{ .shape = second_board, .local_pos = vec(-0.2, 0, 0), .local_rot = zm.quat_identity },
+        .{ .shape = third_board, .local_pos = vec(4.65, 0, 0), .local_rot = zm.quat_identity },
+    });
+    const standing: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(0.1, 8, 4), .convex_radius = 0.02 },
+    });
+    const quarter_turn: Quat = zm.quatFromAxisAngle(vec(0, 0, 1), 0.5 * pi);
+
+    return .{
+        .{ .shape = slab, .position = vec(0, -0.1, 0) },
+        .{ .shape = hull, .position = vec(0, -0.1, 0) },
+        .{ .shape = try world.shapes.addPlane(gpa, vec(0, 1, 0), 0.0, 50.0), .position = vec_zero },
+        .{ .shape = try world.shapes.addMesh(gpa, &corners, &triangles), .position = vec_zero },
+        .{ .shape = try world.shapes.addHeightField(gpa, &heights, columns, rows, 1.0), .position = vec(-6, 0, -2) },
+        .{ .shape = boards, .position = vec(0, -0.1, 0) },
+        .{
+            .shape = try world.shapes.addRotatedTranslated(gpa, standing, quarter_turn, vec(0, -0.1, 0)),
+            .position = vec_zero,
+        },
+        .{ .shape = try world.shapes.addOffsetCom(gpa, slab, vec(0, -0.05, 0)), .position = vec(0, -0.1, 0) },
+        .{
+            .shape = try world.shapes.addVoxelGrid(gpa, .{
+                .context = world, // unused, but there must be one
+                .query_aabb_fn = BlockGround.blocksIn,
+            }),
+            .position = vec_zero,
+        },
+    };
+}
+
+/// Lay ground number `kind` into the world, without friction, and return its shape.
+fn layGround(gpa: Allocator, world: *World, kind: usize) !ShapeId {
+    const grounds: [ground_kinds]Ground = try everyGround(gpa, world);
+    const ground: Ground = grounds[kind];
+    _ = try world.createBody(.{
+        .shape = ground.shape,
+        .position = ground.position,
+        .motion_type = .static,
+        .friction = 0.0,
+    });
+    return ground.shape;
+}
+
+/// A brick that stands on its long side: 1 m by 0.6 by 0.2.
+fn addBrick(gpa: Allocator, world: *World) !ShapeId {
+    return world.shapes.add(gpa, .{ .box = .{ .half_extent = vec(0.5, 0.3, 0.1), .convex_radius = 0.02 } });
+}
+
+/// Turns such a brick over onto its broad side.
+fn laidDown() Quat {
+    return zm.quatFromAxisAngle(vec(1, 0, 0), 0.5 * pi);
+}
+
+/// Two bricks as one solid: a post along X, from -0.8 to 0.2, and a plate across its end, from 0.2 to 0.4, which is
+/// 0.6 m by 1. Where each of its ends lies tells whether both parts are in their places, and turned as they should be.
+fn joinBricks(gpa: Allocator, world: *World) !ShapeId {
+    const brick: ShapeId = try addBrick(gpa, world);
+    const turned_across: Quat = zm.quatFromAxisAngle(vec(0, 1, 0), 0.5 * pi);
+    return world.shapes.addCompound(gpa, &.{
+        .{ .shape = brick, .local_pos = vec(-0.3, 0, 0), .local_rot = laidDown() },
+        .{ .shape = brick, .local_pos = vec(0.3, 0, 0), .local_rot = turned_across },
+    });
+}
+
+// Until December 2026 it fell through triangles and heights.
+test "a solid joined from two bricks comes to rest on every kind of ground" {
+    const gpa: Allocator = testing_allocator;
+    for (0..ground_kinds) |kind| {
+        // Whichever of the two is there first is the contact's first body.
+        for ([2]bool{ false, true }) |is_ground_first| {
+            var world: World = try .init(gpa, 8);
+            defer world.deinit(gpa);
+            errdefer std.log.err("on ground {d}, there first: {}", .{ kind, is_ground_first });
+            if (is_ground_first) {
+                _ = try layGround(gpa, &world, kind);
+            }
+            const bricks: zimrphysics.BodyHandle = try world.createBody(.{
+                .shape = try joinBricks(gpa, &world),
+                .position = vec(1.2, 0.7, 0.2),
+                .rotation = zm.quatFromAxisAngle(vec(0, 0, 1), -0.5 * pi), // it comes down on its plate
+            });
+            if (!is_ground_first) {
+                _ = try layGround(gpa, &world, kind);
+            }
+            for (0..90) |_| {
+                try zimrphysics.step(&world, 1.0 / 60.0);
+            }
+            const height: f32 = zimrphysics.getPosition(&world, bricks)[1];
+            try expect(@abs(height - 0.4) < world.settings.penetration_slop + millimetre);
+        }
+    }
+}
+
+// The numbers of some of the grounds that `everyGround` makes.
+const box_ground: usize = 0;
+const plane_ground: usize = 2;
+const triangle_ground: usize = 3;
+const height_ground: usize = 4;
+
+/// How deep in a surface a fast body may be when it was stopped there: 2.5 cm, and what the search may be off by.
+const deepest_stop: f32 = 0.025 + millimetre;
+
+// Until December 2026 a plane or a turned solid in the way of a fast body stopped the program; triangles, heights,
+// joined solids and blocks let it through; and along a box or a hull that it touched it did not move at all.
+test "a fast ball stops at every kind of ground, and comes back from it if it bounces" {
+    const gpa: Allocator = testing_allocator;
+    for (0..ground_kinds) |kind| {
+        for ([2]f32{ 0.0, 1.0 }) |restitution| {
+            var world: World = try .init(gpa, 8);
+            defer world.deinit(gpa);
+            const ground: ShapeId = try layGround(gpa, &world, kind);
+            errdefer std.log.err("on a ground of the kind {s}", .{@tagName(world.shapes.get(ground).*)});
+            const ball: zimrphysics.BodyHandle = try world.createBody(.{
+                .shape = try world.shapes.add(gpa, .{ .sphere = .{ .radius = 0.3 } }),
+                .position = vec(1.3, 10.17, -0.6),
+                .motion_quality = .linear_cast,
+                .restitution = restitution,
+                .linear_damping = 0.0,
+                .gravity_scale = 0.0,
+            });
+            // 4 m a step: the third would take it through.
+            try world.setLinearVelocity(gpa, ball, vec(0, -240, 0));
+            for (0..3) |_| {
+                try zimrphysics.step(&world, 1.0 / 60.0);
+            }
+            const at_ground: f32 = zimrphysics.getPosition(&world, ball)[1];
+            try expect(@abs(at_ground - 0.3) < deepest_stop);
+
+            // The contact turns it in the fourth step, and it moves on in the same.
+            for (0..3) |_| {
+                try zimrphysics.step(&world, 1.0 / 60.0);
+            }
+            const later: f32 = zimrphysics.getPosition(&world, ball)[1];
+            try expect(@abs(later - (at_ground + restitution * 12.0)) < 0.05);
+        }
+    }
+}
+
+test "a fast ball stops at triangles and heights from below, too, as slow ones do" {
+    const gpa: Allocator = testing_allocator;
+    for ([2]usize{ triangle_ground, height_ground }) |kind| {
+        var world: World = try .init(gpa, 8);
+        defer world.deinit(gpa);
+        const ground: ShapeId = try layGround(gpa, &world, kind);
+        errdefer std.log.err("on a ground of the kind {s}", .{@tagName(world.shapes.get(ground).*)});
+        const ball: zimrphysics.BodyHandle = try world.createBody(.{
+            .shape = try world.shapes.add(gpa, .{ .sphere = .{ .radius = 0.3 } }),
+            .position = vec(1.3, -2.0, -0.6),
+            .motion_quality = .linear_cast,
+        });
+        try world.setLinearVelocity(gpa, ball, vec(0, 240, 0));
+        try zimrphysics.step(&world, 1.0 / 60.0);
+        const height: f32 = zimrphysics.getPosition(&world, ball)[1];
+        try expect(@abs(height + 0.3) < deepest_stop);
+    }
+}
+
+test "a fast ball goes on along every kind of ground, on it or as deep in it as solids may rest" {
+    const gpa: Allocator = testing_allocator;
+    for (0..ground_kinds) |kind| {
+        for ([2]bool{ false, true }) |is_sunk| {
+            var world: World = try .init(gpa, 8);
+            defer world.deinit(gpa);
+            const ground: ShapeId = try layGround(gpa, &world, kind);
+            errdefer std.log.err("on a ground of the kind {s}", .{@tagName(world.shapes.get(ground).*)});
+            const depth: f32 = if (is_sunk) world.settings.penetration_slop else 0.0;
+            const start: Vec = vec(-5.0, 0.3 - depth, -0.6);
+            const ball: zimrphysics.BodyHandle = try world.createBody(.{
+                .shape = try world.shapes.add(gpa, .{ .sphere = .{ .radius = 0.3 } }),
+                .position = start,
+                .motion_quality = .linear_cast,
+                .friction = 0.0,
+                .linear_damping = 0.0,
+            });
+            // 0.6 m a step, twice its radius: every step is swept. It passes the seams of the ground of three boards in
+            // the middle of a step, where nothing but the sweep can meet them.
+            try world.setLinearVelocity(gpa, ball, vec(36, 0, 0));
+            for (0..16) |_| {
+                try zimrphysics.step(&world, 1.0 / 60.0);
+            }
+            const way: Vec = zimrphysics.getPosition(&world, ball) - start;
+            try expect(@abs(way[0] - 9.6) < 5.0 * millimetre);
+            try expect(@abs(way[1]) < 2.0 * millimetre);
+        }
+    }
+}
+
+test "a fast ball on a ground, or deep in it, stops at the wall that stands there in one shape with it" {
+    const gpa: Allocator = testing_allocator;
+    for ([2]bool{ false, true }) |is_joined| {
+        for ([2]f32{ 0.0, 0.05 }) |depth| {
+            var world: World = try .init(gpa, 8);
+            defer world.deinit(gpa);
+            errdefer std.log.err("a ground joined from boxes: {}, the ball {d} m in it", .{ is_joined, depth });
+
+            // The wall's face is at x = 6. The joined ground has another at the other end, so that the middle of its
+            // weight is easy to tell: a slab of 25.6 m3 at height -0.1 and two walls of 6.4 m3 at height 2, together at
+            // 0.6.
+            const slab: ShapeId = try world.shapes.add(gpa, .{
+                .box = .{ .half_extent = vec(8, 0.1, 4), .convex_radius = 0.02 },
+            });
+            const wall: ShapeId = try world.shapes.add(gpa, .{
+                .box = .{ .half_extent = vec(0.1, 2, 4), .convex_radius = 0.02 },
+            });
+            const ground: ShapeId = if (is_joined)
+                try world.shapes.addCompound(gpa, &.{
+                    .{ .shape = slab, .local_pos = vec(0, -0.1, 0), .local_rot = zm.quat_identity },
+                    .{ .shape = wall, .local_pos = vec(6.1, 2, 0), .local_rot = zm.quat_identity },
+                    .{ .shape = wall, .local_pos = vec(-6.1, 2, 0), .local_rot = zm.quat_identity },
+                })
+            else
+                try world.shapes.addMesh(
+                    gpa,
+                    &.{ vec(-8, 0, -4), vec(-8, 0, 4), vec(6, 0, 4), vec(6, 0, -4), vec(6, 4, 4), vec(6, 4, -4) },
+                    &.{ .{ 0, 1, 2 }, .{ 0, 2, 3 }, .{ 3, 2, 4 }, .{ 3, 4, 5 } }, // seen from the ball's side
+                );
+            _ = try world.createBody(.{
+                .shape = ground,
+                .position = if (is_joined) vec(0, 0.6, 0) else vec_zero,
+                .motion_type = .static,
+            });
+
+            const start: Vec = vec(4.7, 0.3 - depth, -0.6);
+            const ball: zimrphysics.BodyHandle = try world.createBody(.{
+                .shape = try world.shapes.add(gpa, .{ .sphere = .{ .radius = 0.3 } }),
+                .position = start,
+                .motion_quality = .linear_cast,
+                .friction = 0.0,
+                .linear_damping = 0.0,
+            });
+            // 2 m in the first step, which would take it through the wall.
+            try world.setLinearVelocity(gpa, ball, vec(120, 0, 0));
+            for (0..3) |_| {
+                try zimrphysics.step(&world, 1.0 / 60.0);
+            }
+            const at: Vec = zimrphysics.getPosition(&world, ball);
+            try expect(@abs(at[0] - 5.7) < deepest_stop);
+            try expect(at[1] > start[1] - 2.0 * millimetre and at[1] < 0.3 + 2.0 * millimetre);
+        }
+    }
+}
+
+test "a fast solid of any shape stops at the ground, however it is turned" {
+    const gpa: Allocator = testing_allocator;
+    for ([3]usize{ box_ground, plane_ground, triangle_ground }) |kind| {
+        var world: World = try .init(gpa, 256);
+        defer world.deinit(gpa);
+        const ground: ShapeId = try layGround(gpa, &world, kind);
+        errdefer std.log.err("on a ground of the kind {s}", .{@tagName(world.shapes.get(ground).*)});
+        const solids: Solids = try .init(gpa, &world);
+        const movers = [_]ShapeId{
+            solids.pyramid, solids.wedge, solids.drum,    solids.cone,
+            solids.box,     solids.ball,  solids.capsule,
+        };
+        var rng: Random.DefaultPrng = .init(11);
+        const random: Random = rng.random();
+        var bodies: [20 * movers.len]zimrphysics.BodyHandle = undefined;
+        for (&bodies, 0..) |*body, index| {
+            body.* = try world.createBody(.{
+                .shape = movers[index % movers.len],
+                .position = vec(random.float(f32) - 0.5, 2.0, random.float(f32) - 0.5),
+                .rotation = randomRotation(random),
+                .motion_quality = .linear_cast,
+                .category = 2, // they meet the ground, and not each other
+                .mask = 1,
+            });
+            // 4 m down in the step, from 2 m up.
+            try world.setLinearVelocity(gpa, body.*, vec(60, -240, 30));
+        }
+        try zimrphysics.step(&world, 1.0 / 60.0);
+
+        for (bodies) |body| {
+            const placed: *const zimrphysics.Body = &world.bodies.data[body.index()];
+            const shape: *const Shape = world.shapes.get(placed.shape);
+            const down: f32 = reach(shape, placed.rot, vec(0, -1, 0), false);
+            const lowest: f32 = placed.com_pos[1] - down;
+            // A sharp corner that comes down on the seam of two triangles is soon out of each, sideways. It goes in
+            // deeper than the others until it is stuck in one of them, but its middle stays above.
+            const is_sharp_on_seams: bool = kind == triangle_ground and shape.* == .convex_hull;
+            const deepest: f32 = if (is_sharp_on_seams) down else deepest_stop;
+            try expect(lowest > -deepest);
+            try expect(lowest < millimetre);
+        }
+    }
+}
+
+test "a fast solid that is joined, turned or off its middle stops with its lower end on every kind of ground" {
+    const gpa: Allocator = testing_allocator;
+    const Faller = struct {
+        shape: ShapeId,
+        /// Its body is turned by a quarter about Z: this way, what lies toward -X comes first, the other way +X.
+        turn: f32 = 0.5 * pi,
+        /// How high its middle is when it stands on the ground.
+        middle: f32,
+    };
+    for (0..ground_kinds) |kind| {
+        for (0..4) |number| {
+            var world: World = try .init(gpa, 8);
+            defer world.deinit(gpa);
+            errdefer std.log.err("solid {d} on ground {d}", .{ number, kind });
+            _ = try layGround(gpa, &world, kind);
+
+            const brick: ShapeId = try addBrick(gpa, &world);
+            const joined: ShapeId = try joinBricks(gpa, &world);
+            const fallers = [_]Faller{
+                .{ .shape = joined, .middle = 0.8 }, // on its post
+                .{ .shape = joined, .turn = -0.5 * pi, .middle = 0.4 }, // on its plate
+                .{
+                    .shape = try world.shapes.addRotatedTranslated(gpa, brick, laidDown(), vec(0.3, 0, 0)),
+                    .middle = 0.5,
+                },
+                .{ .shape = try world.shapes.addOffsetCom(gpa, brick, vec(0.2, 0, 0)), .middle = 0.7 },
+            };
+            const faller: Faller = fallers[number];
+            const body: zimrphysics.BodyHandle = try world.createBody(.{
+                .shape = faller.shape,
+                .position = vec(1.3, 6.0, -0.6),
+                .rotation = zm.quatFromAxisAngle(vec(0, 0, 1), faller.turn),
+                .motion_quality = .linear_cast,
+                .gravity_scale = 0.0,
+            });
+            // 4 m a step: the second would take it through, and the third finds it at rest.
+            try world.setLinearVelocity(gpa, body, vec(0, -240, 0));
+            for (0..3) |step_index| {
+                try zimrphysics.step(&world, 1.0 / 60.0);
+                const height: f32 = zimrphysics.getPosition(&world, body)[1];
+                const is_down: bool = step_index > 0;
+                try expect(!is_down or @abs(height - faller.middle) < deepest_stop);
+            }
+        }
     }
 }
 

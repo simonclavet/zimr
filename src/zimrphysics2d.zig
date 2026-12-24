@@ -58,6 +58,7 @@ const std = @import("std");
 const ArrayList = std.ArrayList;
 const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
 const testing_allocator = std.testing.allocator;
+const FailingAllocator = std.testing.FailingAllocator;
 const asBytes = std.mem.asBytes;
 const zeroes = std.mem.zeroes;
 const swap = std.mem.swap;
@@ -7804,8 +7805,9 @@ const ContactPool = struct {
         if (min_capacity <= self.data.len) {
             return;
         }
-        self.data = try gpa.realloc(self.data, min_capacity);
+        // The free list first: without memory for the second, it is still the longer one.
         try self.free_list.ensureTotalCapacity(gpa, min_capacity);
+        self.data = try gpa.realloc(self.data, min_capacity);
     }
 
     /// Reserve a slot, store `value`, and return its id - reusing a freed id when one exists,
@@ -8113,7 +8115,8 @@ pub const World = struct {
     /// init defaults for the new entries; `island_*`/`body_sleep` are per-step scratch (written
     /// before read) so they are left uninitialised like at init; `body_bits` is per-step scratch
     /// (cleared each step) so it is only resized and `words_per_color` updated. The body pool and its
-    /// ECS handle table grow in lockstep via `bodies.grow`.
+    /// ECS handle table grow in lockstep via `bodies.grow`, and last: by the pool's length the next body knows whether
+    /// the rest is long enough for it.
     pub fn growBodies(world: *World, min_capacity: u32) Allocator.Error!void {
         const gpa: Allocator = world.allocator;
         const old_cap: u32 = @intCast(world.bodies.data.len);
@@ -8121,8 +8124,6 @@ pub const World = struct {
             return;
         }
         const new_cap: u32 = @max(old_cap *| 2, min_capacity);
-
-        try world.bodies.grow(gpa, new_cap);
 
         world.motion = try regrowFill(Motion, gpa, world.motion, new_cap, Motion.zero);
         world.state = try regrowFill(BodyState, gpa, world.state, new_cap, BodyState.identity);
@@ -8137,6 +8138,7 @@ pub const World = struct {
         world.graph.body_bits = new_bits;
         world.graph.words_per_color = new_wpc;
 
+        try world.bodies.grow(gpa, new_cap);
         world.capacity = new_cap;
     }
 
@@ -14581,6 +14583,61 @@ test "PairSet matches a reference set under heavy random churn" {
     var it: AutoHashMapUnmanaged(u64, void).KeyIterator = ref.keyIterator();
     while (it.next()) |k| {
         try expect(set.contains(k.*));
+    }
+}
+
+test "a body that found no memory leaves the world as it was, and is made the next time" {
+    var failing: FailingAllocator = .init(testing_allocator, .{ .resize_fail_index = 0 });
+    const never: usize = failing.fail_index;
+    const gpa: Allocator = failing.allocator();
+    const falling: BodyDef = .{ .motion_type = .dynamic, .position = .{ 5.0, 0.0 } };
+    // One allocation after another fails, each time in a new world, until none is left to fail.
+    var failed_count: usize = 0;
+    var has_failed: bool = true;
+    while (has_failed) {
+        has_failed = false;
+        var world: World = try .init(gpa, 4);
+        defer world.deinit(gpa);
+        // The pool is full with three: its first place is nobody's.
+        for (0..3) |_| {
+            _ = try createBody(&world, falling);
+        }
+
+        failing.fail_index = failing.alloc_index + failed_count;
+        const body: BodyHandle = createBody(&world, falling) catch |err| again: {
+            failing.fail_index = never;
+            has_failed = true;
+            failed_count += 1;
+            try expect(err == error.OutOfMemory);
+            break :again try createBody(&world, falling);
+        };
+        failing.fail_index = never;
+
+        // Every table that goes by a body's index reaches as far as the pool does.
+        const place_count: usize = world.bodies.data.len;
+        try expect(place_count > 4 and world.capacity == place_count);
+        try expect(world.motion.len >= place_count and world.state.len >= place_count);
+        try expect(world.island_parent.len >= place_count and world.island_can_sleep.len >= place_count);
+        try expect(world.body_sleep.len >= place_count and world.active.capacity >= place_count);
+        try step(&world, 1.0 / 60.0);
+        try expect(getPosition(&world, body)[0] == 5.0);
+    }
+    try expect(failed_count > 8);
+}
+
+test "a pool of contacts that found no memory can still take back all it gave" {
+    for (0..2) |fail_after| {
+        var failing: FailingAllocator = .init(testing_allocator, .{ .resize_fail_index = 0 });
+        const never: usize = failing.fail_index;
+        const gpa: Allocator = failing.allocator();
+        var pool: ContactPool = try .init(gpa, 64);
+        defer pool.deinit(gpa);
+
+        failing.fail_index = failing.alloc_index + fail_after;
+        const has_grown: bool = if (pool.grow(gpa, 4096)) |_| true else |_| false;
+        failing.fail_index = never;
+        try expect(!has_grown);
+        try expect(pool.free_list.capacity >= pool.data.len);
     }
 }
 
