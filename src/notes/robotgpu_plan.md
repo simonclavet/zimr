@@ -1285,6 +1285,14 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
     20:16   both recipes dry-run with that trainer
     20:46   Simon: "Finalise the plan for the night. ... Tweak the numbers" (4.25 m)
     20:54   Simon: "Before the run tell every agent to push. Then merge push and publish"
+    21:15   the night's launcher rehearsed whole, through Explorer: both trainings together, 1.9 s a round
+    21:21   Bob3's box of toys merged (d2509f8b); its checks pass, 782 of 782 steps; pushed at 21:29
+    21:33   the imaginer trainer's three repairs pushed (3d626c24, ef637f73, dee141f8), built from 3b165bfa
+    21:38   the three imaginers' recipes with that trainer, one minute a lesson, through the night's launcher: all
+            three end with 0 by 21:50; 16% of the windows begin where he was answered, as meant. Its test fails on
+            both faults planted in it. The trainer and the recipes put in the night's folder, each compared
+    22:00   THE SITE IS OUT (pages e252b89f), built from main 95818b08
+    22:50   nothing else runs; 23:00, the night, through Explorer
 
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in
