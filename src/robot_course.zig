@@ -44,6 +44,7 @@ const Prng = Random.DefaultPrng;
 const ChunkActor = learner.ChunkActor;
 const CharacterInput = character_input.CharacterInput;
 const Crowd = robot_imaginer.Crowd;
+const Doing = matched_character.Doing;
 const GenoMotions = robot_stream.GenoMotions;
 const Imaginer = robot_imaginer.Imaginer;
 const Mover = robot_stream.Mover;
@@ -342,6 +343,8 @@ pub const Minutes = struct {
     clips: []dance.Clip,
     pointers: []*const dance.Clip,
     inputs: [][]CharacterInput,
+    /// What motion matching was doing at each frame of each, where it played them itself; else none.
+    doings: [][]Doing = &.{},
 
     pub const Options = struct {
         characters: usize = 32,
@@ -374,14 +377,19 @@ pub const Minutes = struct {
         errdefer gpa.free(inputs);
         const pointers: []*const dance.Clip = try gpa.alloc(*const dance.Clip, count);
         errdefer gpa.free(pointers);
+        const doings: [][]Doing = try gpa.alloc([]Doing, count);
+        errdefer gpa.free(doings);
         var made: usize = 0;
-        errdefer for (clips[0..made], inputs[0..made]) |*clip, asked| {
+        errdefer for (clips[0..made], inputs[0..made], doings[0..made]) |*clip, asked, done| {
             clip.deinit();
             gpa.free(asked);
+            gpa.free(done);
         };
-        for (clips, inputs, pointers, 0..) |*clip, *asked, *pointer, character| {
+        for (clips, inputs, pointers, doings, 0..) |*clip, *asked, *pointer, *done, character| {
             asked.* = try gpa.alloc(CharacterInput, frame_count);
             errdefer gpa.free(asked.*);
+            done.* = try gpa.alloc(Doing, frame_count);
+            errdefer gpa.free(done.*);
             stick.askInto(@intCast(character), options.chunk_frames, asked.*);
             clip.* = try robot_stream.emptyClip(gpa, frame_count, stage.coordinateCount());
             pointer.* = clip;
@@ -402,6 +410,7 @@ pub const Minutes = struct {
             .clips = clips,
             .pointers = pointers,
             .inputs = inputs,
+            .doings = doings,
         };
         var queue: track.CharacterQueue = .{ .count = count };
         if (options.io) |io| {
@@ -491,10 +500,19 @@ pub const Minutes = struct {
             clip.deinit();
             gpa.free(asked);
         }
+        for (minutes.doings) |done| {
+            gpa.free(done);
+        }
+        gpa.free(minutes.doings);
         gpa.free(minutes.clips);
         gpa.free(minutes.pointers);
         gpa.free(minutes.inputs);
         minutes.* = undefined;
+    }
+
+    /// What motion matching was doing at each frame of character `character`'s minute; none, where nobody kept it.
+    fn doingsOf(minutes: *const Minutes, character: usize) []const Doing {
+        return if (minutes.doings.len == 0) &.{} else minutes.doings[character];
     }
 
     fn playFromQueue(
@@ -513,6 +531,7 @@ pub const Minutes = struct {
                 }
                 for (minutes.inputs[character], 0..) |input, frame| {
                     mover.step(stage, room, input, .{}, clip.targets[frame * clip.nq ..][0..clip.nq]);
+                    minutes.doings[character][frame] = mover.matched.doing;
                 }
             }
         }
@@ -1907,6 +1926,9 @@ const Leader = struct {
     const Matched = struct {
         mover: Mover,
         room: Room,
+        /// What the one who played the minute was doing at each of its frames (`Minutes.doings`): what this one was, at
+        /// his first answer - he has played none of it. None after that.
+        minute_doings: []const Doing = &.{},
     };
 
     /// A crowd of one, on his own draws.
@@ -1919,11 +1941,13 @@ const Leader = struct {
     /// How far ahead a follower reads a motion: his chunk's end, and as far beyond it as he is told.
     const read_ahead: usize = (robot_stream.PlayerSettings{}).chunk_frames + (SlotShape{}).ahead_frames;
 
-    /// Motion matching's, on `minute`, which it has played to the end. Memory: `arena`'s, all of it.
+    /// Motion matching's, on `minute`, which it has played to the end, doing `minute_doings`. Memory: `arena`'s, all
+    /// of it.
     fn init(
         arena: Allocator,
         stage: *const GenoMotions,
         minute: *const dance.Clip,
+        minute_doings: []const Doing,
     ) !*Leader {
         const leader: *Leader = try arena.create(Leader);
         leader.* = .{
@@ -1935,6 +1959,7 @@ const Leader = struct {
             .motion = .{ .matched = .{
                 .mover = try Mover.init(arena, stage, robot_stream.default_settings),
                 .room = try Room.init(arena, stage),
+                .minute_doings = minute_doings,
             } },
         };
         @memcpy(leader.clip.targets, minute.targets[0..leader.clip.targets.len]);
@@ -1951,7 +1976,7 @@ const Leader = struct {
         minute: *const dance.Clip,
         seed: u64,
     ) !*Leader {
-        const leader: *Leader = try .init(arena, stage, minute);
+        const leader: *Leader = try .init(arena, stage, minute, &.{});
         const present: usize = SlotShape.present;
         var crowd: Crowd = try imaginer.makeCrowd(gpa, stage, 1, seed);
         errdefer crowd.deinit();
@@ -2037,6 +2062,11 @@ const Leader = struct {
             .matched => |*matched| {
                 const input: CharacterInput = inputs[now + 1];
                 const room: *Room = &matched.room;
+                const is_his_first: bool = matched.minute_doings.len > 0;
+                if (is_his_first) {
+                    matched.mover.matched.doing = matched.minute_doings[now];
+                    matched.minute_doings = &.{};
+                }
                 matched.mover.answerBody(leader.stage, room, positions, velocities, input, before, on_the_body);
             },
             .imagined => |*imagined| {
@@ -2301,7 +2331,7 @@ pub fn judge(
         const leader: ?*Leader = if (way.isAnswered()) led: {
             const stage: *const GenoMotions = minutes.stage orelse return error.NoMotions;
             if (way != .imagined) {
-                break :led try Leader.init(arena, stage, minute);
+                break :led try Leader.init(arena, stage, minute, minutes.doingsOf(character));
             }
             const imaginer: *const Imaginer = judged.imaginer orelse return error.NoImaginer;
             break :led try Leader.initImagined(gpa, arena, stage, imaginer, minute, character + 1);
@@ -3017,7 +3047,7 @@ test "robot_course: a leader who gives way plays what it would have, so far over
             leader.* = if (is_imagined)
                 try Leader.initImagined(gpa, arena, stage, &imaginer, minute, 1)
             else
-                try Leader.init(arena, stage, minute);
+                try Leader.init(arena, stage, minute, minutes.doingsOf(0));
             made_count += 1;
             try leader.*.beginFrom(&data, begins_at, inputs);
         }
@@ -3061,6 +3091,54 @@ test "robot_course: a leader who gives way plays what it would have, so far over
     }
 }
 
+test "robot_course: a leader who begins again for the first time was doing what the minute's own player was" {
+    // A minute that lies down and gets up. A body half way up, as motion matching has it there: by its height alone it
+    // could be standing up or stumbling. A leader who is not told what was done there has it walk; one who is has it go
+    // on getting up. What he does after that is his own.
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const made: *robot_stream.TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    var minutes: Minutes = try .init(gpa, stage, .lying, .{ .characters = 1 });
+    defer minutes.deinit();
+    const minute: *const dance.Clip = &minutes.clips[0];
+    const inputs: []const CharacterInput = minutes.inputs[0];
+    const doings: []const Doing = minutes.doingsOf(0);
+    try expectEqual(minute.frame_count, doings.len);
+    const width: usize = minute.nq;
+    var data: rbt.Data = try .init(gpa, stage.model);
+    defer data.deinit();
+    const told: *Leader = try .init(arena, stage, minute, doings);
+    const untold: *Leader = try .init(arena, stage, minute, &.{});
+    var walked_untold: u32 = 0;
+    for (doings, 0..) |doing, now| {
+        const is_getting_up: bool = doing == .getting_up and now % 6 == 0 and now + 1 < minute.frame_count;
+        if (!is_getting_up) {
+            continue;
+        }
+        @memcpy(data.joint_positions, minute.targets[now * width ..][0..width]);
+        const pose_before: []const f32 = minute.targets[(now - 1) * width ..][0..width];
+        rbt.differentiatePos(stage.model, data.joint_velocities, pose_before, data.joint_positions, frame_seconds);
+        // Each time as if it were the first: both of them walked until now.
+        untold.motion.matched.mover.matched.doing = .travelling;
+        told.motion.matched.mover.matched.doing = .travelling;
+        try untold.beginFrom(&data, now, inputs);
+        const walks_untold: bool = untold.motion.matched.mover.matched.doing == .travelling;
+        told.motion.matched.minute_doings = doings;
+        try told.beginFrom(&data, now, inputs);
+        try expectEqual(@as(usize, 0), told.motion.matched.minute_doings.len);
+        const walks_told: bool = told.motion.matched.mover.matched.doing == .travelling;
+        // Standing, or all but: either walks. Lower than that, he who was told gets up.
+        const stands: bool = walks_told and walks_untold;
+        try expect(stands or told.motion.matched.mover.matched.doing == .getting_up);
+        walked_untold += @intFromBool(walks_untold and !walks_told);
+    }
+    try expect(walked_untold > 1);
+}
+
 test "robot_course: a leader is played as far ahead as he is read, and begins again from the body he is given" {
     // Whoever leads: motion matching, or an imaginer of zeros, who goes on as the body went.
     const gpa: Allocator = testing_allocator;
@@ -3089,7 +3167,7 @@ test "robot_course: a leader is played as far ahead as he is read, and begins ag
     const read_ahead: usize = Leader.read_ahead;
     try expectEqual(@as(usize, 14), read_ahead);
 
-    const matched: *Leader = try .init(arena, stage, minute);
+    const matched: *Leader = try .init(arena, stage, minute, minutes.doingsOf(0));
     defer matched.deinit();
     try expectEqual(last_frame, matched.played_to);
     const imagined: *Leader = try .initImagined(gpa, arena, stage, &imaginer, minute, 1);
