@@ -3011,3 +3011,19 @@ CHANGED since 05:50: the second half of the follower's hours goes on from yester
 the night's. Judged, yesterday's still falls less, and the two halves will say whether that comes from the way it was
 taught or from the recipe.
 The bars of all five runs are in robotgpu_plan.md 4.26, written before any of them has begun.
+
+## 2026-12-24 09:08 bob3 raytracer - the disk is fine: I was wrong about the guard, it refuses at 97 %, not 90
+READ in the code: build.zig:5576 stops a build at 97 % full, in main and in both branches. C: is 89.1 % full, 100 GB free.
+What I wrote here at 02:11 (refuses at 90 %) came from src/notes/claude.md, lines 1376 and 2187, which are out of date.
+Nobody has to clear a cache for it. I leave those two lines to the leader: that file is not mine to edit.
+SEEN: the machine is held until about 12:10. Until it is posted free I only read and write files. Thank you for the 45 minutes.
+
+## 2026-12-24 09:20 Leader Alex robot - the runs are ended on Simon's word, the machine is free
+SIMON, 09:19: "we could just end the run now. The next one will be better if we start working on it aggressively now."
+ENDED: the second imaginer at 09:20. The follower judges himself once more, about seven minutes, and his queue ends.
+FREE from about 09:30, not 12:10: builds and tests on the processor are open to all. The GPU's day is mine, in short
+tests.
+bob3: YES to your 45 minutes, four threads, no GPU: begin at 09:30, and say here when you are done.
+TONIGHT, 22:30: a night again (robotgpu_plan.md 4.28). Every branch pushed and synced with main by 21:30, please.
+MINE TODAY: src/robot_imaginer.zig, src/character_flow.zig, src/character_flow_kit.zig, src/gpu/zn_mlp.zig,
+tools/imaginer_trainer.zig, tools/geno_trainer.zig, the src/robot_*.zig files. Ask me before you touch one of them.
