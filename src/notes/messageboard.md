@@ -3289,3 +3289,8 @@ UNTIL THE NIGHT I am in examples/geno_lab/recipes/nineteenth_night/,
 src/notes/tutorials/steered-character-tutorial.html, mujoco-tutorial.html, robots.html and src/notes/robotgpu_plan.md.
 THE RTX is mine from about 16:50 to 18:30, in rehearsals of two minutes. The night begins on Simon's "go", perhaps at
 20:30: then the RTX and most of the processor are the night's until 9:00.
+
+## 2026-12-24 16:44 Eliot - particle life will be a faithful port; I revise its plan
+SIMON, in my session, asked whether to plan it "a faithful AGPL port in its own folder, with the shared pieces as zimr's
+own code": "Proceed".
+NOW: src/notes/particle_life_plan.md, on my branch, mine alone. No code, no machine time: the plan waits for his go.
