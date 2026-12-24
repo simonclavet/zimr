@@ -110,13 +110,17 @@ pub fn layoutFor(options: LayoutOptions) Layout {
     };
 }
 
+/// How many cells `sumCells` reads at a time.
+const counts_at_a_time: u32 = 16;
+
 /// The length of a module's `places` field: the cells' starts and the end of the last, then a slot a particle.
 pub fn placesLength(comptime most_cells: u32, comptime most_particles: u32) u32 {
     return most_cells + 1 + most_particles;
 }
 
-/// The grid of the kernel module `M`. `counts` names its field of `most_cells` u32; `places` names its field of
-/// `placesLength` u32. The counts start at zero, and every step leaves them at zero.
+/// The grid of the kernel module `M`, of at most `most_cells` cells, a multiple of 16. `counts` names its field of
+/// `most_cells` u32; `places` names its field of `placesLength` u32. The counts start at zero, and every step leaves
+/// them at zero.
 pub fn CellGrid(
     comptime M: type,
     comptime counts: anytype,
@@ -128,6 +132,12 @@ pub fn CellGrid(
         const b_places = M.g.bind(places);
         /// Where the slots begin in `places`, behind the cells' starts.
         const slots_at: u32 = most_cells + 1;
+
+        comptime {
+            if (most_cells % counts_at_a_time != 0) {
+                @compileError("CellGrid: `most_cells` is a multiple of 16");
+            }
+        }
 
         fn columnOf(x: f32, layout: Layout) i32 {
             const last: i32 = @intCast(layout.columns - 1);
@@ -157,6 +167,8 @@ pub fn CellGrid(
         }
 
         /// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the last.
+        /// One thread does it, and a GPU's thread waits long for what it reads: it asks for several counts at a time,
+        /// and waits once for all of them.
         pub fn sumCells(id: u32) void {
             if (id != 0) {
                 return;
@@ -164,10 +176,16 @@ pub fn CellGrid(
             const layout: Layout = M.gridOf();
             const cells: u32 = layout.columns * layout.rows;
             var sum: u32 = 0;
-            var cell: u32 = 0;
-            while (cell < cells) : (cell += 1) {
-                b_places[cell] = sum;
-                sum += k.atomicLoad(b_counts, cell);
+            var first: u32 = 0;
+            while (first < cells) : (first += counts_at_a_time) {
+                var read: [counts_at_a_time]u32 = undefined;
+                inline for (0..counts_at_a_time) |offset| {
+                    read[offset] = b_counts[first + offset];
+                }
+                inline for (0..counts_at_a_time) |offset| {
+                    b_places[first + offset] = sum;
+                    sum += read[offset];
+                }
             }
             b_places[cells] = sum;
         }

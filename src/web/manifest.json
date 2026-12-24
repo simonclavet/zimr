@@ -125,7 +125,7 @@
       "module": "compute",
       "stars": 3,
       "title": "zimr - WebGPU - 20k GPU fluid (sorted)",
-      "description": "a 20000-particle viscoelastic fluid entirely on the GPU: eleven kernels with a counting-sort neighbour grid, drawn zero-copy",
+      "description": "a 20000-particle viscoelastic fluid entirely on the GPU: eight kernels with a counting-sort neighbour grid, drawn zero-copy",
       "functions": []
     },
     {

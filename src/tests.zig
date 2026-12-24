@@ -122,6 +122,7 @@ test {
     refAllDecls(@import("draw3d.zig"));
     refAllDecls(@import("draw3d.zig").draw_points);
     refAllDecls(@import("easings.zig"));
+    refAllDecls(@import("fixed_clock.zig"));
     refAllDecls(@import("entities.zig"));
     refAllDecls(@import("errors.zig"));
     refAllDecls(@import("renderer_trait.zig"));

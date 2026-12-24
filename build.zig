@@ -3140,7 +3140,8 @@ const HostTestKernel = struct {
 };
 
 /// The kernels the test runs: `double_it` (the compute and engine checks), `sort_min` (its atomics are the sort
-/// check's subject), and zimrnum's four kernel files (the zimrnum sweep).
+/// check's subject), the fluid's (the neighbour grid's among them), and zimrnum's four kernel files (the zimrnum
+/// sweep).
 const host_test_kernels = [_]HostTestKernel{
     .{ .import_name = "double_it", .source = "examples/compute_smoke/double_it.zig", .entry = "double" },
     .{
@@ -3151,6 +3152,7 @@ const host_test_kernels = [_]HostTestKernel{
     .{ .import_name = "zn_train", .source = "src/gpu/zn_train.zig", .entry = "fwd_hidden" },
     .{ .import_name = "zn_mlp", .source = "src/gpu/zn_mlp.zig", .entry = "dense_fwd", .wants_robot = true },
     .{ .import_name = "sort_min", .source = "examples/sort_smoke/sort_min.zig", .entry = "clearGrid" },
+    .{ .import_name = "fluid", .source = "examples/fluid_sort/sort_kernels.zig", .entry = "accelerate" },
     .{
         .import_name = "zn_binary",
         .source = "src/gpu/zn_binary.zig",
@@ -9576,18 +9578,15 @@ pub fn build(b: *std.Build) void {
                 .host = .{ .import_name = "robotgpu_host", .source = "src/robotgpu_host.zig" },
             }},
         },
-        // The sorted twin: same fluid, neighbour grid built by a spatial counting
-        // sort (clearGrid -> countGrid -> prefixSum -> scatter -> copyback) so
-        // density/force/viscosity read cell-contiguous (coalesced) memory.
+        // A fluid of 20,000 particles, on the neighbour grid of the particle demos (`k.grid`).
         .{
             .name = "fluid_sort",
             .title = "zimr - WebGPU - 20k GPU fluid (sorted)",
             .compute_kernels = &.{.{
                 .basename = "sort_kernels",
                 .entries = &.{
-                    "paramEcho", "clearGrid", "countGrid",    "prefixSum",
-                    "scatter",   "copyback",  "gravityMouse", "viscosity",
-                    "predict",   "density",   "force",        "applyAndFinalize",
+                    "accelerate",   "viscosity", "countCells", "sumCells",
+                    "placeInCells", "gather",    "density",    "pressure",
                 },
             }},
         },
@@ -11138,6 +11137,33 @@ pub fn build(b: *std.Build) void {
         flow_test_step.dependOn(&flow_test_run.step);
     }
 
+    // test-fluid-sort: the fluid's kernels as plain Zig, each against a look at everybody - only zm and kompute.
+    {
+        const fluid_kompute_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/kompute.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        fluid_kompute_mod.addImport("zm", zimrmath_mod);
+        const fluid_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/fluid_sort/sort_kernels_tests.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        fluid_test_mod.addImport("zm", zimrmath_mod);
+        fluid_test_mod.addImport("kompute", fluid_kompute_mod);
+        const fluid_test: *Compile = b.addTest(.{ .root_module = fluid_test_mod });
+        if (test_filter) |f| {
+            fluid_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const fluid_test_step: *Step = steps.check(
+            "test-fluid-sort",
+            "fluid_sort's kernels against a look at everybody",
+            .{ .tier = .quick_tests },
+        );
+        fluid_test_step.dependOn(&b.addRunArtifact(fluid_test).step);
+    }
+
     // test-raytracer-v2: fast host tests of src/gpu/rt_kernels.zig, which are in a file of their own beside it
     // (rt_kernels_tests.zig, which no GPU build compiles), and of src/bvtree.zig (BVTree builders,
     // watertightness oracles, path tracer, GPU bounds reduction & refit) - only zm, bvtree, and kompute. And of the
@@ -12108,6 +12134,8 @@ pub fn build(b: *std.Build) void {
             // `kompute_grid.zig` - the neighbour grid of the particle demos, against a look at everybody. Its closure
             // is `kompute` and `zm`.
             "src/kompute_grid.zig",
+            // `fixed_clock.zig` - how many steps of a simulation a displayed frame owes. Its closure is `zm`.
+            "src/fixed_clock.zig",
             // `sound.zig` - the mixer, its renderer, the instrument and the worklet's entry points. Its closure is
             // shader-free; `zig build test-sound` runs it alone, in seconds.
             "src/sound.zig",

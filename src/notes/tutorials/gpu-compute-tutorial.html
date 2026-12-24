@@ -280,8 +280,8 @@ hardware then serves a whole subgroup in one transaction (<a href="#coalesced">1
     <rect x="500" y="238" width="146" height="36" rx="3" style="stroke:var(--tok-type, currentColor)"/>
   </g>
   <g fill="currentColor" font-size="11" text-anchor="middle" font-family="monospace">
-    <text x="79" y="260">pos</text><text x="179" y="260">vel</text><text x="279" y="260">density</text>
-    <text x="379" y="260">grid_counts</text>
+    <text x="79" y="260">position</text><text x="179" y="260">velocity</text><text x="279" y="260">density</text>
+    <text x="379" y="260">counts</text>
     <text x="573" y="254">Params</text>
   </g>
   <text x="462" y="262" fill="currentColor" font-size="16" text-anchor="middle">...</text>
@@ -1012,10 +1012,10 @@ pub fn run(self: *Self, comptime name: []const u8, n: u32) void {
 
 <h3 id="batching">7.2 Batching</h3>
 
-<p>Each submission of work to the GPU has a fixed cost on the CPU and in the driver. A sub-step of the fluid starts
-eleven kernels; submitted one kernel at a time, the fixed costs would outweigh the work. A <em>batch</em> collects every
-dispatch of the frame into one recording, submitted once: between <code>beginBatch</code> and <code>endBatch</code>,
-each <code>run</code> only records its dispatch.</p>
+<p>Each submission of work to the GPU has a fixed cost on the CPU and in the driver. A step of the fluid starts eight
+kernels, and a frame may hold several steps; submitted one kernel at a time, the fixed costs would outweigh the work. A
+<em>batch</em> collects every dispatch of the frame into one recording, submitted once: between <code>beginBatch</code>
+and <code>endBatch</code>, each <code>run</code> only records its dispatch.</p>
 
 <pre data-src="src/compute_host.zig" data-decl="pub fn beginBatch(self: *Self, params: Params) void {"><code class="zig">/// A BATCH INSIDE A RECORDING IS PART OF THE RECORDING: its dispatches are recorded with the others, each with
 /// its own params slot, and `endBatch` submits nothing - so a caller that batches (a simulator's decision)
@@ -1088,8 +1088,9 @@ none is in flight. (How a read waits for the GPU, and why, is in the
 <a href="backends-tutorial.html#readback">backends tutorial</a>.)</p>
 
 <p>A copy moves each field's live elements into a staging buffer, and the CPU then scans them. That takes time, so the
-fluid samples once every 30 frames, for its diagnostics: its extent, a density, the first grid cells. A read returns
-exactly the field's own elements, however large its buffer; reading further would return the next field's data.</p>
+fluid samples once every 30 frames, and only while its diagnostics are open: the box around it, how crowded it is, how
+fast it goes. A read returns exactly the field's own elements, however large its buffer; reading further would return
+the next field's data.</p>
 
 <figure>
 <svg viewBox="0 0 680 400" width="100%" style="max-width:680px;font:13px sans-serif" role="img" aria-label="A pipe's life on the GPU. Made once: the build compiles each kernel file from Zig to SPIR-V, and for the browser to WGSL; at run time initGpu makes a buffer for each field of Buffers and a uniform for Params, then for each kernel a bind group and a compute pipeline. Then every frame the host records a batch, between beginBatch with its params and endBatch, each run only recording its dispatch, and submits it once; the GPU runs the batch after the host has moved on. readLatest never waits: in frame 1 it finds nothing yet and asks for a copy, which the GPU makes after the batch into a staging buffer; in frame 2 the copy is still in flight; in frame 3 it returns frame 1's bytes.">
@@ -2236,301 +2237,209 @@ lets no atomic add feed its state, and sums through a fixed tree instead.</p>
 <h2 id="fluid">9. The SPH fluid</h2>
 
 <p>The fluid follows <em>double-density relaxation</em> (Clavet, Beaudoin and Poulin, 2005), a particle method that is
-stable and cheap enough for real time. Each frame advances the fluid by one sub-step: a short sequence of kernels,
-each started over every particle or every grid cell.</p>
+stable and cheap enough for real time. It advances by steps, 180 a second on any screen (<code>z.FixedClock</code>): a
+short sequence of kernels, each started over every particle.</p>
 
 <h3 id="state">9.1 The simulation state</h3>
 
-<p>The kernels share their data through one <code>Buffers</code>: the particles' positions, velocities and previous
-positions, their position corrections and densities, the grid's counters and starts, and a scratch copy that the sort
-writes into.</p>
+<p>The kernels share their data through one <code>Buffers</code>: the particles' positions, velocities and densities,
+the places they are headed for, a copy in the order of the grid, and the grid's own two arrays. Lengths are pixels and
+the step is the unit of time, so a velocity is what a particle moves in one step.</p>
 
-<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub const Buffers = struct {"><summary><code>Buffers</code>, the fluid's state</summary><pre><code class="zig">pub const Buffers = struct {
-    pos: [num_particles]Vec2,
-    prev: [num_particles]Vec2,
-    vel: [num_particles]Vec2,
-    delta: [num_particles]Vec2,
-    /// (rho, rho_near) per particle - also read by the renderer for colour.
+<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub const Buffers = struct {"><summary><code>Buffers</code>, the fluid's state</summary><pre><code class="zig">/// Eight buffers, which is as many as WebGPU promises a kernel.
+pub const Buffers = struct {
+    /// The discs are drawn from `position` and `density` (`z.FluidDiscs`).
+    position: [num_particles]Vec2,
+    velocity: [num_particles]Vec2,
+    /// Where each particle is headed, before anything stands in its way.
+    ahead: [num_particles]Vec2,
+    /// `ahead`, in the order of the cells.
+    sorted: [num_particles]Vec2,
+    /// Where the particles of `sorted` come from.
+    before: [num_particles]Vec2,
+    /// How crowded each particle is: by its neighbours, and by the nearest of them.
     density: [num_particles]Vec2,
-    /// Per-cell particle count (atomic). countGrid accumulates it; prefixSum
-    /// consumes it into cell_start and ZEROES it so scatter can reuse it as the
-    /// per-cell write cursor.
-    grid_counts: [grid_cells]u32,
-    /// Exclusive prefix sum of grid_counts, +1 sentinel: cell c's particles
-    /// occupy sorted slots [cell_start[c], cell_start[c+1]); cell_start[cells]=N.
-    cell_start: [grid_cells + 1]u32,
-    /// Scatter scratch - scatter writes the cell-sorted pos/vel/prev here, then
-    /// copyback copies them back so pos/vel/prev are canonical (= sorted).
-    /// ONE scratch buffer for the counting sort's reorder, holding pos, vel and prev
-    /// back-to-back: `[0..N)` = pos2, `[N..2N)` = vel2, `[2N..3N)` = prev2.
-    ///
-    /// This used to be THREE separate buffers, which put the module at TEN - and WebGPU
-    /// guarantees only EIGHT storage buffers per shader stage. Bindings past the eighth
-    /// silently do not bind: the writes vanish with no error and the kernel runs on happily,
-    /// which is exactly how this fluid came to fill its box while its twin `fluid_gpu`
-    /// (which sits at exactly eight) worked perfectly. Packing them costs one multiply-add
-    /// and buys the module back under the ceiling. `Compute.initGpu` now refuses to compile
-    /// a module over the limit, so this can never be silently re-introduced.
-    /// ...plus 16 spare Vec2 at the tail, which `paramEcho` uses to write back every field
-    /// of `Params` AS THE SHADER ACTUALLY SEES IT. No new buffer: the module is at WebGPU's
-    /// hard ceiling of 8.
-    scratch: [3 * num_particles + 16]Vec2,
+    counts: [most_cells]u32,
+    /// All zeros before the first step: a grid with nobody in it.
+    places: [k.grid.placesLength(most_cells, num_particles)]u32,
 };</code></pre></details>
 
 <h3 id="grid">9.2 The neighbour grid</h3>
 
-<p>A particle only interacts with particles closer than an interaction radius. Comparing every particle with every
-other would be 400 million comparisons for 20,000 particles. Instead the domain is divided into square cells the size
-of the radius. A particle looks only in its own cell and the eight around it, since anything farther is out of
-reach.</p>
+<p>A particle only interacts with particles closer than a <em>reach</em>. Comparing every particle with every other
+would be 400 million comparisons for 20,000 particles. Instead the domain is divided into square cells half as wide as
+the reach, and a particle looks only in its own cell and in two cells each way, since anything farther is out of reach:
+25 small cells, which cover a third less ground than nine cells as wide as the reach.</p>
 
 <p>How a cell's particles are stored decides the speed. A list of indices per cell sends every neighbour read to
-wherever that particle happens to sit in memory. The fluid instead moves the particles themselves into cell order,
-every sub-step, so that each cell's particles occupy one contiguous run of the arrays. The reordering is a
-<em>counting sort</em>, in five kernels. With six particles in three cells:</p>
+wherever that particle happens to sit in memory. The fluid instead moves the particles themselves into the order of
+the cells, every step, so that each cell's particles occupy one contiguous run of the arrays. The reordering is a
+<em>counting sort</em>. It is no part of the fluid: any kernel file of particles can have it, from
+<code>k.grid</code> (<code>src/kompute_grid.zig</code>). With six particles in three cells:</p>
 
 <pre class="sketch"><code>   the particles' cells:     p0: 2   p1: 0   p2: 1   p3: 0   p4: 2   p5: 2
 
-   clearGrid    counts = [0, 0, 0]                        one thread per cell
-   countGrid    counts = [2, 1, 3]                        one thread per particle, atomic adds
-   prefixSum    starts = [0, 2, 3, 6]                     one thread: cell c owns slots
-                counts = [0, 0, 0]                        starts[c] to starts[c+1]; counts is
-                                                          zeroed, to count the slots taken
-   scatter      slot = starts[cell] + atomicAdd(counts[cell], 1)
-                cell 0: slots 0 and 1   cell 1: slot 2   cell 2: slots 3, 4 and 5
-   copyback     the sorted copy replaces the originals:   p1 p3 | p2 | p0 p4 p5
-                                                          (the order inside a cell may vary)</code></pre>
+   countCells     counts = [2, 1, 3]                      one thread per particle, atomic adds
+   sumCells       starts = [0, 2, 3, 6]                   one thread: cell c owns slots
+                                                          starts[c] to starts[c+1]
+   placeInCells   slot = starts[cell]                     one thread per particle: the first to
+                         + atomicSub(counts[cell], 1)     come takes the last slot of its cell
+                         - 1
+                  counts = [0, 0, 0]                      down to zero again, for the next step
+   gather         p1 p3 | p2 | p0 p4 p5                   in each cell, by their numbers</code></pre>
 
 <p>Counting is an atomic add, so thousands of particles can count into the same cell at once and none is lost:</p>
 
-<pre data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn countGrid(c: k.Ctx(@This())) void {"><code class="zig">/// Per PARTICLE: count this particle into its cell (the counting pass). The
-/// atomicAdd result is unused - we only want the final per-cell totals.
-pub fn countGrid(c: k.Ctx(@This())) void {
-    const i: u32 = c.id;
-    if (i &gt;= c.params.count) {
+<pre data-src="src/kompute_grid.zig" data-decl="pub fn countCells(particle: u32) void {"><code class="zig">/// For every particle: one more in its cell.
+pub fn countCells(particle: u32) void {
+    const layout: Layout = M.gridOf();
+    if (particle &gt;= layout.particle_count) {
         return;
     }
-    const cell: u32 = cellOf(b_pos[i], c.params.n_cols, c.params.n_rows, c.params.h);
-    _ = k.atomicAdd(b_grid_counts, cell, 1);
+    _ = k.atomicAdd(b_counts, cellOf(M.gridPosition(particle), layout), 1);
 }</code></pre>
 
-<p>The prefix sum turns the counts into each cell's first slot. It is a single running total over about 1,300 cells,
-which is small beside 20,000 particles, so one invocation does it:</p>
+<p>The sum turns the counts into each cell's first slot. It is one running total over about 4,400 cells, so one
+invocation does it. It reads sixteen counts at a time: a thread waits long for memory, and waits no longer for sixteen
+numbers than for one.</p>
 
-<pre data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn prefixSum(c: k.Ctx(@This())) void {"><code class="zig">/// SINGLE invocation (dispatch count = 1): serial exclusive prefix sum of
-/// grid_counts into cell_start, zeroing grid_counts as we go so scatter can
-/// reuse it as the per-cell write cursor. cell count (~1.3k) is tiny next to N.
-/// !! BROKEN ON GPU - spv2wgsl mis-structurizes this loop. See `src/notes/claude.md`.
-///
-/// This is the ONLY kernel in the tree with a real runtime loop (every other neighbour
-/// walk is an `inline for` and unrolls), and it is the only one that trips the bug.
-/// spv2wgsl emits two OpPhi variables DECLARED, READ, and NEVER ASSIGNED:
-///
-///     var phi26853: u32;              // never written
-///     let _26845: bool = 72u == 72u;  // computed, then discarded
-///     phi26855 = phi26853;            // reads the zero-init
-///     let _26859: bool = phi26855 == 41u;   // -&gt; false -&gt; loop breaks immediately
-///
-/// WGSL zero-initialises them, so the loop exits on its first iteration, `cell_start`
-/// stays all zeroes, `scatter` piles every particle into slot 0, and `copyback` writes
-/// those zeros back into `pos`. That is the whole "fluid stuck in the corner" bug.
-///
-/// Neither `@setRuntimeSafety(false)` nor changing the loop form (while-with-continue-
-/// expression vs manual increment) changes it - both still emit 2 unassigned phis. The
-/// fix belongs in spv2wgsl's phi/default-exit handling (`applyDefaultToShortestExit`).
-pub fn prefixSum(c: k.Ctx(@This())) void {
-    if (c.id != 0) {
+<pre data-src="src/kompute_grid.zig" data-decl="pub fn sumCells(id: u32) void {"><code class="zig">/// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the last.
+/// One thread does it, and a GPU's thread waits long for what it reads: it asks for several counts at a time,
+/// and waits once for all of them.
+pub fn sumCells(id: u32) void {
+    if (id != 0) {
         return;
     }
-    const cells: u32 = c.params.n_cols * c.params.n_rows;
-    var acc: u32 = 0;
-    var cell: u32 = 0;
-    while (cell &lt; cells) : (cell += 1) {
-        const cnt: u32 = k.atomicLoad(b_grid_counts, cell);
-        b_cell_start[cell] = acc;
-        acc += cnt;
-        k.atomicStore(b_grid_counts, cell, 0);
+    const layout: Layout = M.gridOf();
+    const cells: u32 = layout.columns * layout.rows;
+    var sum: u32 = 0;
+    var first: u32 = 0;
+    while (first &lt; cells) : (first += counts_at_a_time) {
+        var read: [counts_at_a_time]u32 = undefined;
+        inline for (0..counts_at_a_time) |offset| {
+            read[offset] = b_counts[first + offset];
+        }
+        inline for (0..counts_at_a_time) |offset| {
+            b_places[first + offset] = sum;
+            sum += read[offset];
+        }
     }
-    b_cell_start[cells] = acc;
+    b_places[cells] = sum;
 }</code></pre>
 
-<p>Each particle then claims the next free slot in its cell, again with an atomic add, and writes itself there:</p>
+<p>Each particle then takes a free slot in its cell, counting back down with an atomic subtraction. When all have a
+slot, the counts are all zero, so no kernel has to clear them:</p>
 
-<pre data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn scatter(c: k.Ctx(@This())) void {"><code class="zig">/// Per PARTICLE: claim a slot in this particle's cell (atomicAdd on the reused
-/// grid_counts cursor) and write its pos/vel/prev into the cell-sorted scratch
-/// at cell_start[cell] + slot.
-pub fn scatter(c: k.Ctx(@This())) void {
-    const i: u32 = c.id;
-    if (i &gt;= c.params.count) {
+<pre data-src="src/kompute_grid.zig" data-decl="pub fn placeInCells(particle: u32) void {"><code class="zig">/// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to zero, so
+/// nothing is left to clear before the next step. Who comes before whom is chance here; `move` settles it.
+pub fn placeInCells(particle: u32) void {
+    const layout: Layout = M.gridOf();
+    if (particle &gt;= layout.particle_count) {
         return;
     }
-    const cell: u32 = cellOf(b_pos[i], c.params.n_cols, c.params.n_rows, c.params.h);
-    const slot: u32 = k.atomicAdd(b_grid_counts, cell, 1);
-    const dest: u32 = b_cell_start[cell] + slot;
-    b_scratch[dest] = b_pos[i];
-    b_scratch[num_particles + dest] = b_vel[i];
-    b_scratch[2 * num_particles + dest] = b_prev[i];
+    const cell: u32 = cellOf(M.gridPosition(particle), layout);
+    const left: u32 = k.atomicSub(b_counts, cell, 1);
+    b_places[slots_at + b_places[cell] + left - 1] = particle;
 }</code></pre>
 
-<p>The particles are interchangeable, so the sorted order simply becomes the order for the rest of the sub-step and
-the next; nothing is ever unsorted. And as each cell's range is exact, no cell has a fixed capacity to overflow: a dense
-clump keeps every neighbour.</p>
+<p>Which particle of a cell takes which slot depends on the threads' luck, and a sum of floats depends on its order:
+left so, two runs of one program would drift apart. So <code>move</code> gives each particle its rank among the numbers
+of its cell, and <code>gather</code>, the fluid's own kernel, writes the sorted copy in that order:</p>
+
+<pre data-src="src/kompute_grid.zig" data-decl="pub fn move(slot: u32, layout: Layout) Move {"><code class="zig">/// The particle placed in `slot`, and the slot it goes to so that the order is the same on every run: behind
+/// the particles of its cell with a smaller number.
+pub fn move(slot: u32, layout: Layout) Move {
+    const from: u32 = b_places[slots_at + slot];
+    const cell: u32 = cellOf(M.gridPosition(from), layout);
+    const first: u32 = b_places[cell];
+    const end: u32 = b_places[cell + 1];
+    var before: u32 = 0;
+    var other: u32 = first;
+    while (other &lt; end) : (other += 1) {
+        if (b_places[slots_at + other] &lt; from) {
+            before += 1;
+        }
+    }
+    return .{ .from = from, .to = first + before };
+}</code></pre>
+
+<pre data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn gather(slot: u32) void {"><code class="zig">/// Puts the particles in the order of their cells.
+pub fn gather(slot: u32) void {
+    if (slot &gt;= params.count) {
+        return;
+    }
+    const move: k.grid.Move = cells.move(slot, gridOf());
+    b_sorted[move.to] = b_ahead[move.from];
+    b_before[move.to] = b_position[move.from];
+}</code></pre>
+
+<p>The particles are interchangeable, so the sorted order simply becomes the order of the next step; nothing is ever
+unsorted. And as each cell's range is exact, no cell has a fixed capacity to overflow: a dense clump keeps every
+neighbour.</p>
 
 <h3 id="density">9.3 Density</h3>
 
-<p><code>density</code> walks the nine cells around each particle and sums how close its neighbours are, into two
-numbers. One is the <em>density</em>. The other is a sharper <em>near-density</em>, which rises steeply as particles
-come close to touching, and keeps the fluid from collapsing into itself. After the sort, each neighbour cell is one
-contiguous range, so the loop reads consecutive particles from consecutive memory.</p>
+<p><code>density</code> sums how close each particle's neighbours are, into two numbers. One is the <em>density</em>.
+The other is a sharper <em>near-density</em>, which rises steeply as particles come close to touching, and keeps the
+fluid from collapsing into itself. The five cells of a row are one contiguous range after the sort, so
+<code>near</code> hands out the neighbours in five stretches, and the inner loop reads consecutive particles from
+consecutive memory.</p>
 
-<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn density(c: k.Ctx(@This())) void {"><summary><code>density</code></summary><pre><code class="zig">/// Per particle: rho = sum(1-q)^2, rho_near = sum(1-q)^3 over the 3x3 neighbourhood,
-/// iterating each cell's CONTIGUOUS sorted range [cell_start[c], cell_start[c+1]).
-pub fn density(c: k.Ctx(@This())) void {
-    const i: u32 = c.id;
-    if (i &gt;= c.params.count) {
+<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn density(particle: u32) void {"><summary><code>density</code></summary><pre><code class="zig">pub fn density(particle: u32) void {
+    if (particle &gt;= params.count) {
         return;
     }
-    const my_pos: Vec2 = b_pos[i];
-    var rho: f32 = 0.0;
-    var rho_near: f32 = 0.0;
-    const ccx: i32 = @floor(my_pos[0] / c.params.h);
-    const ccy: i32 = @floor(my_pos[1] / c.params.h);
-    var dy: i32 = -1;
-    while (dy &lt;= 1) : (dy += 1) {
-        var dx: i32 = -1;
-        while (dx &lt;= 1) : (dx += 1) {
-            const nx: i32 = ccx + dx;
-            const ny: i32 = ccy + dy;
-            if (nx &lt; 0 or ny &lt; 0) {
-                continue;
-            }
-            const unx: u32 = @intCast(nx);
-            const uny: u32 = @intCast(ny);
-            if (unx &gt;= c.params.n_cols or uny &gt;= c.params.n_rows) {
-                continue;
-            }
-            const cell: u32 = unx + uny * c.params.n_cols;
-            const start: u32 = b_cell_start[cell];
-            // CAP THE CELL, exactly as `fluid_gpu` does. Its bucket lists hold at most
-            // `max_per_cell` indices and silently drop the overflow, so it never sees more
-            // than 64 neighbours from one cell. This walk used to read the WHOLE range -
-            // and with cellmax running 74..97 that is ~30 extra neighbours per dense cell
-            // that the twin never counts. rho comes out systematically higher from the SAME
-            // configuration, and `rest_density = 15.39` was tuned against the capped number.
-            // Two demos cannot be a controlled comparison while one of them silently counts
-            // a different neighbourhood.
-            const end_raw: u32 = b_cell_start[cell + 1];
-            const end: u32 = if (end_raw - start &gt; max_per_cell) start + max_per_cell else end_raw;
-            var kk: u32 = start;
-            while (kk &lt; end) : (kk += 1) {
-                if (kk == i) {
-                    continue;
-                }
-                const sep: Vec2 = b_pos[kk] - my_pos;
-                const d2: f32 = dot(sep, sep);
-                if (d2 &lt; c.params.h * c.params.h) {
-                    const dist: f32 = @sqrt(d2);
-                    const omq: f32 = 1.0 - dist / c.params.h;
-                    rho += omq * omq;
-                    rho_near += omq * omq * omq;
-                }
+    const position: Vec2 = b_sorted[particle];
+    var crowd: Vec2 = .{ 0, 0 };
+    var near: cells.Near = cells.near(position, gridOf());
+    while (near.next()) |stretch| {
+        var other: u32 = stretch.first;
+        while (other &lt; stretch.end) : (other += 1) {
+            const toward: Vec2 = b_sorted[other] - position;
+            const squared: f32 = dot(toward, toward);
+            if (other != particle and squared &lt; reach * reach) {
+                const closeness: f32 = 1 - @sqrt(squared) / reach;
+                crowd += Vec2{ closeness * closeness, closeness * closeness * closeness };
             }
         }
     }
-    b_density[i] = .{ rho, rho_near };
+    b_density[particle] = crowd;
 }</code></pre></details>
 
 <h3 id="pressure">9.4 Pressure</h3>
 
-<p><code>force</code> turns the densities into movement: a crowded particle pushes its neighbours away, harder the
-closer they are. The kernel does not change velocities directly; it accumulates a correction of each particle's
-position, which the last kernel of the sub-step turns into velocity.</p>
+<p><code>pushOf</code> turns the densities into movement: a crowded particle pushes its neighbours away, harder the
+closer they are, and one with few neighbours pulls on them. What it gives is not a velocity but a correction of the
+particle's position. Both particles of a pair compute the same strength, in opposite directions, so the pushes of the
+whole fluid add up to nothing, as they must.</p>
 
-<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn force(c: k.Ctx(@This())) void {"><summary><code>force</code></summary><pre><code class="zig">/// Per particle: pressure-only double-density displacement (viscosity is the
-/// separate pre-predict pass). Reads neighbour pos + density from the CONTIGUOUS
-/// sorted ranges.
-pub fn force(c: k.Ctx(@This())) void {
-    const i: u32 = c.id;
-    if (i &gt;= c.params.count) {
-        return;
-    }
-    const my_pos: Vec2 = b_pos[i];
-    const my_d: Vec2 = b_density[i];
-    const my_press: f32 = c.params.k_far * (my_d[0] - c.params.r0);
-    const my_near: f32 = c.params.k_near * my_d[1];
-    var corr: Vec2 = .{ 0.0, 0.0 };
-    const ccx: i32 = @floor(my_pos[0] / c.params.h);
-    const ccy: i32 = @floor(my_pos[1] / c.params.h);
-    var dy: i32 = -1;
-    while (dy &lt;= 1) : (dy += 1) {
-        var dx: i32 = -1;
-        while (dx &lt;= 1) : (dx += 1) {
-            const nx: i32 = ccx + dx;
-            const ny: i32 = ccy + dy;
-            if (nx &lt; 0 or ny &lt; 0) {
+<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn pushOf(particle: u32) Vec2 {"><summary><code>pushOf</code></summary><pre><code class="zig">/// The push of all its neighbours on a particle.
+pub fn pushOf(particle: u32) Vec2 {
+    const position: Vec2 = b_sorted[particle];
+    const mine: Vec2 = b_density[particle];
+    var push: Vec2 = .{ 0, 0 };
+    var near: cells.Near = cells.near(position, gridOf());
+    while (near.next()) |stretch| {
+        var other: u32 = stretch.first;
+        while (other &lt; stretch.end) : (other += 1) {
+            const toward: Vec2 = b_sorted[other] - position;
+            const squared: f32 = dot(toward, toward);
+            if (other == particle or squared &gt;= reach * reach) {
                 continue;
             }
-            const unx: u32 = @intCast(nx);
-            const uny: u32 = @intCast(ny);
-            if (unx &gt;= c.params.n_cols or uny &gt;= c.params.n_rows) {
-                continue;
-            }
-            const cell: u32 = unx + uny * c.params.n_cols;
-            const start: u32 = b_cell_start[cell];
-            // Capped to match `fluid_gpu` - see the note in `density`.
-            const end_raw: u32 = b_cell_start[cell + 1];
-            const end: u32 = if (end_raw - start &gt; max_per_cell) start + max_per_cell else end_raw;
-            var kk: u32 = start;
-            while (kk &lt; end) : (kk += 1) {
-                if (kk == i) {
-                    continue;
-                }
-                const rel: Vec2 = b_pos[kk] - my_pos;
-                const d2: f32 = dot(rel, rel);
-                if (d2 &gt;= c.params.h * c.params.h) {
-                    continue;
-                }
-                const dist: f32 = @sqrt(d2);
-                var dir: Vec2 = undefined;
-                if (dist &gt; 0.5) {
-                    dir = rel * splat2(1.0 / dist);
-                } else {
-                    // Co-location fallback (particles at ~the same point). THE BUG
-                    // this replaces: a FIXED +/-x axis whose sign was `i &lt; kk`. But i,
-                    // kk are sorted SLOTS, and the sort key is cell = cx + cy*n_cols,
-                    // so slot grows with ROW (cy). For a vertically-stacked
-                    // coincident pair the lower row always has the lower slot -&gt;
-                    // always pushed -x, upper row +x. That is a systematic shear
-                    // (v_x grows with y) which funnels particles into the (0,0) and
-                    // (W,H) corners - the bottom-left / top-right ejections. Fix:
-                    // pick a pair-CONSISTENT pseudo-random direction (seed is
-                    // symmetric in i,kk), signed by `i &lt; kk` so it stays
-                    // antisymmetric (momentum-conserving) but has NO axis bias.
-                    const seed: u32 = (i +% kk) *% 2654435761;
-                    const ang: f32 = _f32(seed % 6283) * 0.001;
-                    const sgn: f32 = if (i &lt; kk) 1.0 else -1.0;
-                    dir = .{ @cos(ang) * sgn, @sin(ang) * sgn };
-                }
-                const omq: f32 = 1.0 - dist / c.params.h;
-                const jd: Vec2 = b_density[kk];
-                const j_press: f32 = c.params.k_far * (jd[0] - c.params.r0);
-                const j_near: f32 = c.params.k_near * jd[1];
-                const disp: f32 = 0.5 * c.params.dt * c.params.dt *
-                    ((my_press + j_press) * omq + (my_near + j_near) * omq * omq);
-                corr = corr - dir * splat2(disp);
-            }
+            const distance: f32 = @sqrt(squared);
+            const direction: Vec2 = if (distance &gt; 0.5)
+                toward * splat2(1 / distance)
+            else
+                anyDirection(particle, other);
+            const closeness: f32 = 1 - distance / reach;
+            const both: Vec2 = mine + b_density[other];
+            const far: f32 = params.far_stiffness * (both[0] - 2 * params.rest_density);
+            const nearest: f32 = params.near_stiffness * both[1];
+            push -= direction * splat2(0.5 * closeness * (far + nearest * closeness));
         }
     }
-    // NO CORRECTION CLAMP - `fluid_gpu` has none, and this is meant to be its twin.
-    //
-    // There WAS one here (|corr| bounded to h/2), added to stop a rho_near spike in a
-    // corner flinging a particle across the domain. But it also silently changes the
-    // pressure solve wherever the correction is large, which is exactly where the fluid
-    // is deciding how to compress - and with `h` raised from 10 to 22 the clamp bites in
-    // places it never used to. Two demos cannot be compared while one of them quietly
-    // truncates its own pressure. The wall clamp and the 40 px/s speed cap in
-    // `applyAndFinalize` already bound the runaway this was guarding against.
-    b_delta[i] = corr;
+    return push;
 }</code></pre></details>
 
 <h3 id="viscosity">9.5 Viscosity</h3>
@@ -2541,201 +2450,104 @@ so that at most it brings the pair's approach to rest: it can calm the fluid, an
 own kernel, before the prediction, in the order of Clavet's method, which is more stable than combining it with the
 pressure.</p>
 
-<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn viscosity(c: k.Ctx(@This())) void {"><summary><code>viscosity</code></summary><pre><code class="zig">/// Per particle: collision-style viscosity (t1178). Acts ONLY on approaching
-/// pairs (closing speed u &gt; 0); the impulse is QUADRATIC in u, then CLAMPED so
-/// it can at most bring the pair's radial motion to rest (u' = u - imp &gt;= 0):
-/// never a bounce, strictly dissipative, 1/2 each. Weight 1 inside h/2, linear to
-/// 0 at h. Reads the STALE sort (last frame's cell_start + the still-sorted
-/// pos) - it runs before predict and the reorder.
-pub fn viscosity(c: k.Ctx(@This())) void {
-    const i: u32 = c.id;
-    if (i &gt;= c.params.count) {
+<p>It reads its neighbours' velocities while other threads run the same kernel on those neighbours. So it does not
+write a velocity: some threads would read the old one and some the new one. It writes to another buffer the place each
+particle is now headed for.</p>
+
+<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn viscosity(particle: u32) void {"><summary><code>viscosity</code></summary><pre><code class="zig">/// Two particles that come together lose some of the speed between them, half of it each: more the faster they come,
+/// never so much that they bounce.
+pub fn viscosity(particle: u32) void {
+    if (particle &gt;= params.count) {
         return;
     }
-    const my_pos: Vec2 = b_pos[i];
-    var my_vel: Vec2 = b_vel[i];
-    const ccx: i32 = @floor(my_pos[0] / c.params.h);
-    const ccy: i32 = @floor(my_pos[1] / c.params.h);
-    var dy: i32 = -1;
-    while (dy &lt;= 1) : (dy += 1) {
-        var dx: i32 = -1;
-        while (dx &lt;= 1) : (dx += 1) {
-            const nx: i32 = ccx + dx;
-            const ny: i32 = ccy + dy;
-            if (nx &lt; 0 or ny &lt; 0) {
+    const position: Vec2 = b_position[particle];
+    var velocity: Vec2 = b_velocity[particle];
+    var near: cells.Near = cells.near(position, gridOf());
+    while (near.next()) |stretch| {
+        var other: u32 = stretch.first;
+        while (other &lt; stretch.end) : (other += 1) {
+            const toward: Vec2 = b_position[other] - position;
+            const squared: f32 = dot(toward, toward);
+            if (squared &lt; 0.01 or squared &gt;= reach * reach) {
                 continue;
             }
-            const unx: u32 = @intCast(nx);
-            const uny: u32 = @intCast(ny);
-            if (unx &gt;= c.params.n_cols or uny &gt;= c.params.n_rows) {
+            const distance: f32 = @sqrt(squared);
+            const direction: Vec2 = toward * splat2(1 / distance);
+            const closing: f32 = dot(velocity - b_velocity[other], direction);
+            if (closing &lt;= 0) {
                 continue;
             }
-            const cell: u32 = unx + uny * c.params.n_cols;
-            const start: u32 = b_cell_start[cell];
-            // Capped to match `fluid_gpu` - see the note in `density`.
-            const end_raw: u32 = b_cell_start[cell + 1];
-            const end: u32 = if (end_raw - start &gt; max_per_cell) start + max_per_cell else end_raw;
-            var kk: u32 = start;
-            while (kk &lt; end) : (kk += 1) {
-                if (kk == i) {
-                    continue;
-                }
-                const sep: Vec2 = b_pos[kk] - my_pos;
-                const dist: f32 = length(sep);
-                if (dist &lt; 0.1 or dist &gt;= c.params.h) {
-                    continue;
-                }
-                const n: Vec2 = sep * splat2(1.0 / dist);
-                const u: f32 = dot(my_vel - b_vel[kk], n);
-                if (u &lt;= 0.0) {
-                    continue;
-                }
-                const w_lin: f32 = 2.0 * (1.0 - dist / c.params.h);
-                const w: f32 = if (w_lin &lt; 1.0) w_lin else 1.0;
-                const imp_raw: f32 = c.params.visc_beta * w * u * u;
-                const imp: f32 = if (imp_raw &lt; u) imp_raw else u;
-                my_vel = my_vel - n * splat2(0.5 * imp);
-            }
+            const weight: f32 = @min(1, 2 * (1 - distance / reach));
+            const lost: f32 = @min(closing, params.viscosity * weight * closing * closing);
+            velocity -= direction * splat2(0.5 * lost);
         }
     }
-    b_vel[i] = my_vel;
+    b_ahead[particle] = position + velocity;
 }</code></pre></details>
 
-<h3 id="walls">9.6 Gravity, prediction and walls</h3>
+<h3 id="walls">9.6 Gravity, the pointer and the walls</h3>
 
-<p>Three kernels surround the neighbour work. <code>gravityMouse</code> adds gravity, and any push from the mouse, to
-each velocity. <code>predict</code> records each position as the previous one and moves the particle by its velocity.
-<code>applyAndFinalize</code>, last, adds the accumulated correction, keeps the particle inside the box, and recovers
-its velocity from how far it actually moved.</p>
+<p>Two kernels surround the neighbour work. <code>accelerate</code>, first, adds gravity and any push from the pointer
+to each velocity. <code>pressure</code>, last, adds the correction, keeps the particle inside the box, and recovers its
+velocity from how far it actually moved.</p>
 
 <p>The walls are constraints on position. A hard clamp alone would pin a particle in a corner to the corner point on
 both axes. Several particles sharing one point make the near-density grow without bound, and they fly apart. So the
-walls push softly over a band near each wall. The clamp that follows moves each particle by a small amount of its own
-along the wall, so that no two share a point. The velocity is computed after the walls, from the movement that
-remains.</p>
+walls push softly over a band near each wall. The clamp that follows stops each particle at a slightly different place,
+so that no two share a point. The velocity is computed after the walls, from the movement that remains.</p>
 
-<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn applyAndFinalize(c: k.Ctx(@This())) void {"><summary><code>applyAndFinalize</code></summary><pre><code class="zig">/// Per particle: derive velocity from the PHYSICS step, then resolve the domain
-/// boundary. Velocity is taken BEFORE any boundary position edit (so clamps/pushes
-/// can't pump energy in - the corner-jet fix), then a wall contact removes a
-/// tunable proportion of the normal and tangential velocity (diagnostic knobs).
-pub fn applyAndFinalize(c: k.Ctx(@This())) void {
-    const i: u32 = c.id;
-    if (i &gt;= c.params.count) {
+<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn pressure(particle: u32) void {"><summary><code>pressure</code></summary><pre><code class="zig">/// Where each particle ends the step, and the velocity that brought it there.
+pub fn pressure(particle: u32) void {
+    if (particle &gt;= params.count) {
         return;
     }
-    // Physics result for this substep: predicted position + the pressure
-    // correction. Velocity is read from THIS, before any boundary edit, so a
-    // position correction can never leak into velocity.
-    // POSITION FIRST, VELOCITY FROM THE FINAL POSITION.
-    //
-    // This is position-based dynamics: the walls are CONSTRAINTS, so the velocity has to be
-    // derived from the position that survives them - `v = (p_final - p_prev) / dt`. It used
-    // to be taken from `p_phys`, BEFORE the wall band and the clamp. That made the wall band
-    // a free teleport: it shoved a particle inward every substep and left its velocity
-    // untouched, so the particle paid nothing for the displacement. An energy pump running
-    // along all four walls. The fluid inflated until it filled the box (rho 11.5 against a
-    // rest density of 15.39) and flung particles clean through the boundary - `cellmax 97`
-    // against an average of 16.7, because `cellOf` clamps every out-of-bounds particle into
-    // cell 0. `fluid_gpu`, which computes v after its clamp, showed none of it (cap 0).
-    var p: Vec2 = b_pos[i] + b_delta[i];
-    // (Re-added) soft inward repulsion over a margin band. POSITION-ONLY: it
-    // edits p, never v - and since predict makes next frame's b_pos = b_prev +
-    // vel*dt, the b_prev cancels in the velocity formula, so this can never pump.
-    const band: f32 = c.params.h;
-    const push: f32 = 0.25;
-    if (p[0] &lt; band) {
-        p[0] += (band - p[0]) * push;
-    } else if (p[0] &gt; c.params.dom_w - band) {
-        p[0] -= (p[0] - (c.params.dom_w - band)) * push;
+    var position: Vec2 = b_sorted[particle] + pushOf(particle);
+    // Within a reach of a wall it is eased away from it. The wall itself stops each particle at a slightly different
+    // place, or all those it stops would stand in one line.
+    const past_low: Vec2 = @max(splat2(reach) - position, splat2(0));
+    const past_high: Vec2 = @max(position - (domain - splat2(reach)), splat2(0));
+    position += (past_low - past_high) * splat2(0.25);
+    const uneven: Vec2 = .{ _f32(particle % 7) * 0.4, _f32((particle / 7) % 7) * 0.4 };
+    const low: Vec2 = splat2(1.5) + uneven;
+    const kept: Vec2 = clamp(position, low, domain - low);
+
+    var velocity: Vec2 = kept - b_before[particle];
+    inline for (0..2) |axis| {
+        const stopped_by: f32 = kept[axis] - position[axis];
+        if (stopped_by != 0) {
+            const goes_into_the_wall: bool = velocity[axis] * stopped_by &lt; 0;
+            if (goes_into_the_wall) {
+                velocity[axis] *= 1 - params.wall_stop;
+            }
+            velocity[1 - axis] *= 1 - params.wall_friction;
+        }
     }
-    if (p[1] &lt; band) {
-        p[1] += (band - p[1]) * push;
-    } else if (p[1] &gt; c.params.dom_h - band) {
-        p[1] -= (p[1] - (c.params.dom_h - band)) * push;
+    const speed: f32 = length(velocity);
+    const most_speed: f32 = 40;
+    if (speed &gt; most_speed) {
+        velocity *= splat2(most_speed / speed);
     }
-    // Hard clamp + per-axis jitter (different x/y bases -&gt; 2D scatter, not a
-    // diagonal line). Position-only.
-    const margin: f32 = 1.5;
-    const jx: f32 = _f32(i % 7) * 0.4;
-    const jy: f32 = _f32((i / 7) % 7) * 0.4;
-    const lo_x: f32 = margin + jx;
-    const hi_x: f32 = c.params.dom_w - margin - jx;
-    const lo_y: f32 = margin + jy;
-    const hi_y: f32 = c.params.dom_h - margin - jy;
-    const hit_x_lo: bool = p[0] &lt; lo_x;
-    const hit_x_hi: bool = p[0] &gt; hi_x;
-    const hit_y_lo: bool = p[1] &lt; lo_y;
-    const hit_y_hi: bool = p[1] &gt; hi_y;
-    if (hit_x_lo) {
-        p[0] = lo_x;
-    } else if (hit_x_hi) {
-        p[0] = hi_x;
-    }
-    if (hit_y_lo) {
-        p[1] = lo_y;
-    } else if (hit_y_hi) {
-        p[1] = hi_y;
-    }
-    // Wall-contact damping (the experiment): remove a proportion of the into-wall
-    // NORMAL velocity and the along-wall TANGENTIAL velocity. keep = 1 - damp.
-    // The constraint has been applied; NOW the velocity follows from the motion the particle
-    // actually made. A particle stopped by a wall gets a small v here by construction, so
-    // the explicit damping below only shapes what the constraint already resolved.
-    var v: Vec2 = (p - b_prev[i]) * splat2(1.0 / c.params.dt);
-    const kn: f32 = 1.0 - c.params.wall_normal_damp;
-    const kt: f32 = 1.0 - c.params.wall_tangent_damp;
-    const hit_x: bool = hit_x_lo or hit_x_hi;
-    const hit_y: bool = hit_y_lo or hit_y_hi;
-    // Normal = the axis that hit; damp only the INTO-wall direction.
-    if (hit_x_lo and v[0] &lt; 0.0) {
-        v[0] = v[0] * kn;
-    }
-    if (hit_x_hi and v[0] &gt; 0.0) {
-        v[0] = v[0] * kn;
-    }
-    if (hit_y_lo and v[1] &lt; 0.0) {
-        v[1] = v[1] * kn;
-    }
-    if (hit_y_hi and v[1] &gt; 0.0) {
-        v[1] = v[1] * kn;
-    }
-    // Tangential = the perpendicular axis; damp it on any wall touch (friction).
-    // At a corner both components get hit, which is fine (strong corner bleed).
-    if (hit_x) {
-        v[1] = v[1] * kt;
-    }
-    if (hit_y) {
-        v[0] = v[0] * kt;
-    }
-    b_pos[i] = p;
-    const speed: f32 = length(v);
-    const max_speed: f32 = 40.0;
-    if (speed &gt; max_speed) {
-        v = v * splat2(max_speed / speed);
-    }
-    b_vel[i] = v;
+    b_position[particle] = kept;
+    b_velocity[particle] = velocity;
 }</code></pre></details>
 
-<h3 id="substep">9.7 The sub-step</h3>
+<h3 id="substep">9.7 The step</h3>
 
-<p>Together, one sub-step is eleven dispatches, recorded into the frame's batch:</p>
+<p>Together, one step is eight dispatches, recorded into the frame's batch:</p>
 
-<pre class="sketch"><code>   gravityMouse        per particle   gravity and the mouse, into the velocities
-   viscosity           per particle   the drag, on last sub-step's grid
-   predict             per particle   move by the velocity; remember the previous position
-   clearGrid           per cell       \
-   countGrid           per particle    |
-   prefixSum           one thread      |  the counting sort: particles into cell order
-   scatter             per particle    |
-   copyback            per particle   /
-   density             per particle   density and near-density, from the neighbours
-   force               per particle   the pressure correction
-   applyAndFinalize    per particle   the correction applied, the walls, the velocity</code></pre>
+<pre class="sketch"><code>   accelerate     per particle   gravity and the pointer, into the velocities
+   viscosity      per particle   the drag, on the last step's grid; where each particle is headed
+   countCells     per particle   \
+   sumCells       one thread      |  the counting sort: particles into the order of the cells
+   placeInCells   per particle    |
+   gather         per particle   /
+   density        per particle   density and near-density, from the neighbours
+   pressure       per particle   the correction, the walls, the velocity</code></pre>
 
-<p>Viscosity runs before the sort, so it reads the grid built in the previous sub-step. That does no harm: a damping
-term is not disturbed by a grid a few particle movements old. Density and force run after the sort, on the fresh grid.
-The sequence runs once a frame for 20,000 particles, in one submission, and the renderer draws the result straight from
-GPU memory.</p>
+<p>Viscosity runs before the sort, so it reads the grid built in the previous step. That does no harm: a damping term is
+not disturbed by a grid a few particle movements old. Density and pressure run after the sort, on the fresh grid. At 60
+frames a second the sequence runs three times a frame for 20,000 particles, in one submission, and the renderer draws
+the result straight from GPU memory.</p>
 
 <h2 id="performance">10. Performance</h2>
 
@@ -2756,6 +2568,20 @@ stop at the display's refresh rate, while the sub-step's time keeps showing ever
 <p>A frame at 60 frames per second has 16.7 ms for the simulation and the drawing together. The measure is per
 sub-step because a frame may hold several, when the simulation needs a smaller time step.</p>
 
+<p>The fluid of chapter 9 came after this table. Its cells are half as wide, it reads whole rows of them at a time, and
+its eight kernels do what twelve did. Kernel by kernel, against the fluid of the table's last line, both on the same
+processor playing the GPU (four cores, 20,000 particles, the mean of 120 frames):</p>
+
+<pre class="sketch"><code>   microseconds per step                          before    now
+   --------------------------------------------   ------   ------
+   viscosity                                      12,260    8,300
+   density                                         4,800    3,220
+   pressure                                        8,420    6,080
+   the sort                                        1,540    1,520
+   gravity, prediction and walls, on their own     1,130      420
+   --------------------------------------------   ------   ------
+   all                                            28,150   19,540</code></pre>
+
 <h3 id="coalesced">10.2 Coalesced memory</h3>
 
 <p>A GPU runs its invocations in lockstep, a subgroup at a time. When a subgroup's invocations read memory together,
@@ -2772,19 +2598,19 @@ addresses are scattered, it needs a transaction for each. The bytes are the same
 
 <p>The neighbour walks are nearly the whole cost of the fluid, so their reads decide its speed. Through an index list,
 every neighbour read is a scattered jump. After the sort, a cell's particles are consecutive in memory and the reads
-coalesce: those of the positions, and those of the densities and velocities that the pressure kernel makes too. The sort
-costs five small kernels, each of them cheap, and the two neighbour walks repay them many times over.</p>
+coalesce: those of the positions, and those of the densities and velocities too. The sort costs four small kernels, each
+of them cheap, and the three neighbour walks repay them many times over.</p>
 
 <h3 id="techniques">10.3 Other techniques</h3>
 
 <p>Three other techniques contribute:</p>
 
-<pre class="sketch"><code>   atomic adds          countGrid and scatter let every particle count into, and claim a slot in, a
-                        shared cell at once, with the hardware ensuring that no two collide
+<pre class="sketch"><code>   atomic adds          countCells and placeInCells let every particle count into, and take a slot in,
+                        a shared cell at once, with the hardware ensuring that no two collide
    workgroups of 256    enough threads in flight that while some wait for memory, others compute:
                         what hides the memory latency the sort does not remove
    squared distances    a neighbour's range is tested on the squared distance, so the candidates
-                        out of range - the corners of the 3 x 3 cells, always - cost no square root</code></pre>
+                        out of range - the corners of the 5 x 5 cells, always - cost no square root</code></pre>
 
 <h3 id="tiling">10.4 Tiling and sorting</h3>
 
