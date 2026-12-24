@@ -1517,9 +1517,13 @@ pub const Imaginer = struct {
             .shortcut_levels = flow_counts[6],
             .mean_flow = flow_counts[7],
             .goal_gain_column = flow_counts[8],
+            .answers = flow_counts[9],
+            .unit_inputs = flow_counts[10],
         };
+        // `drawChunks` takes the network's answer for a velocity, and gives it the code as large as it is.
         const is_plain: bool = flow_shape.path_scaling == 1 and flow_shape.shortcut_levels == 0 and
-            flow_shape.mean_flow == 0 and flow_shape.goal_gain_column == 0;
+            flow_shape.mean_flow == 0 and flow_shape.goal_gain_column == 0 and flow_shape.answers == 0 and
+            flow_shape.unit_inputs == 0;
         const can_be_told: bool = flow_shape.goal_width == goal_width;
         const is_never_told: bool = flow_shape.goal_width == untold_goal_width and read.liveliness == null;
         const goes_together: bool = (can_be_told or is_never_told) and flow_shape.code_width == code_width and
@@ -1614,7 +1618,7 @@ pub const Imaginer = struct {
                 .numbers = weights[0 .. encoder_numbers + decoder_numbers],
             },
             .flow = .{
-                .shape = &.{ code_width, pose_width, asked_width, hidden_width, 2, 1, 0, 0, 0 },
+                .shape = &.{ code_width, pose_width, asked_width, hidden_width, 2, 1, 0, 0, 0, 0, 0 },
                 .numbers = weights[encoder_numbers + decoder_numbers ..],
             },
         };
@@ -2400,7 +2404,7 @@ test "robot_imaginer: what is kept in a file is read back, and another file is r
             .highest = codes[16..20],
         },
         .autoencoder = .{ .shape = &.{ 21, 16, 4, 2, 9 }, .numbers = codes[20..27] },
-        .flow = .{ .shape = &.{ 4, 21, 14, 9, 3, 1, 0, 0, 0 }, .numbers = codes[27..38] },
+        .flow = .{ .shape = &.{ 4, 21, 14, 9, 3, 1, 0, 0, 0, 0, 0 }, .numbers = codes[27..38] },
         .liveliness = numbers[0..33].*,
     };
     // With how lively his dances are, and without.

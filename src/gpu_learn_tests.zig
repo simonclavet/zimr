@@ -11281,8 +11281,10 @@ test "gpu learn: a flow file's shape - its counts in the file's order, each the 
         .shortcut_levels = 4,
         .mean_flow = 0,
         .goal_gain_column = 1,
+        .answers = 2,
+        .unit_inputs = 1,
     };
-    try expectEqual([9]u32{ 128, 329, 5, 1024, 10, 1, 4, 0, 1 }, code_shape.counts());
+    try expectEqual([11]u32{ 128, 329, 5, 1024, 10, 1, 4, 0, 1, 2, 1 }, code_shape.counts());
 }
 
 test "gpu learn: a flow from before the states, widened, computes what it did whatever state it is asked (KL6)" {

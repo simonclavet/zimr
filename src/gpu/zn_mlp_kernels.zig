@@ -146,6 +146,7 @@ pub const kernels = [_][:0]const u8{
     "column_affine",
     "chunk_autoencoder_gradient",
     "chunk_code_gradient",
+    "code_sizes",
     "code_flow_rows",
     "code_sample_begin",
     "shortcut_rows",

@@ -591,10 +591,12 @@ pub const Params = extern struct {
     flow_goal_gain_power: f32 = 0,
     // -- WHAT A PLAYER ASKS, IN THE GOAL (`flowGoalWidth`): how many numbers every goal holds after the state asked -
     // a player's input (`character_input.numbersInto`), for a flow that a stick steers. 0, none: the goal of the
-    // kinematic flow, every caller's as it was. Then three words. 16 bytes.
+    // kinematic flow, every caller's as it was. Then WHAT A FLOW OVER CODES ANSWERS (`FlowAnswer`): 0 its velocity.
+    // Then whether its network reads every number of a code at one size (`flowInputScale`): 0, as large as it is. Then
+    // a word. 16 bytes.
     flow_goal_input_numbers: u32 = 0,
-    _p38: u32 = 0,
-    _p39: u32 = 0,
+    flow_answer: u32 = 0,
+    flow_unit_inputs: u32 = 0,
     _p40: u32 = 0,
 };
 
@@ -7691,6 +7693,47 @@ inline fn flowPathScale(time: f32) f32 {
     return 1.0 / @sqrt(time * time + rest * rest);
 }
 
+/// WHAT A NETWORK OVER CODES ANSWERS (`flow_answer`), its output times the code's spreads:
+///
+///     velocity       the way from the noise to the code, code - z~
+///     clean          the code itself. The way there from a point z_t of the path is (code - z_t) / (1 - t). Codes lie
+///                    on few of their dimensions and noise on all of them: to answer a velocity a network must carry
+///                    the noise through, and one no wider than the code cannot (Li and He, "Back to Basics: Let
+///                    Denoising Generative Models Denoise", 2025). Its error is the code's
+///     clean_sharp    the same, its error weighed as the velocity's would be (`flowErrorWeight`), its times from the
+///                    logit-normal at `flow_mean_time_location` and `flow_mean_time_scale`: more of them near the noise
+pub const FlowAnswer = enum(u32) { velocity, clean, clean_sharp };
+
+inline fn flowAnswersClean() bool {
+    return params.flow_answer != @backingInt(FlowAnswer.velocity);
+}
+
+inline fn flowIsSharp() bool {
+    return params.flow_answer == @backingInt(FlowAnswer.clean_sharp);
+}
+
+/// WHAT A NUMBER OF A CODE IS READ TIMES (`flow_unit_inputs`), its spread `spread`: 1; or 1 / spread, every number of
+/// the code at one size in the network's first layer, however small it is beside the others. The path, the answer and
+/// the target are as they were.
+inline fn flowInputScale(spread: f32) f32 {
+    if (params.flow_unit_inputs == 0 or spread <= 0.0) {
+        return 1.0;
+    }
+    return 1.0 / spread;
+}
+
+/// HOW MUCH THE ERROR OF ROW `row` COUNTS: 1; or, of a clean code answered as sharply as a velocity
+/// (`FlowAnswer.clean_sharp`), 1 / (1 - t)^2, t the time in the input row at acts `y_off` (`stride` a row), no nearer
+/// to the end than a twentieth.
+inline fn flowErrorWeight(row: u32) f32 {
+    if (!flowIsSharp()) {
+        return 1.0;
+    }
+    const time: f32 = b_acts[params.y_off + row * params.stride + flowTimeColumn(params.in_dim, 1)];
+    const time_left: f32 = @max(1.0 - time, 0.05);
+    return 1.0 / (time_left * time_left);
+}
+
 /// THE SHORTCUT's LEVELS (`flow_shortcut_levels`, L): 0, a flow whose rows hold no step - the reference's; above 0, a
 /// network that reads after the time the step it is asked to take, a step of 2^-level for a level from 0 - the whole
 /// way - to L, the finest (`shortcut_rows`).
@@ -7998,7 +8041,9 @@ pub fn timescale_goals(id: u32) void {
 /// target - each thread reads its own first - for the loss's statistic (`stat_root_mean_square`) and the chunk's
 /// delta term (`flow_chunk_delta_gradient`), and the output's gradient, 2 spread e / n, n the batch's numbers, into
 /// dacts `dx_off`. A still number - spread 0 - takes no gradient: whatever the network outputs there, its velocity is
-/// nothing. Its error is its target alone, 0 in the data, where a still number's normalised value is 0.
+/// nothing. Its error is its target alone, 0 in the data, where a still number's normalised value is 0. A flow over
+/// codes may answer the code in place of the velocity (`FlowAnswer`): its target is then the code, and the gradient of
+/// a row times the row's weight (`flowErrorWeight`).
 pub fn flow_reference_gradient(id: u32) void {
     const width: u32 = params.in_dim;
     const value_count: u32 = params.rows * flowChunkFrames() * width;
@@ -8012,7 +8057,8 @@ pub fn flow_reference_gradient(id: u32) void {
     const error_value: f32 = spread * velocity - target;
     b_dacts[params.dy_off + id] = error_value;
     const mean_share: f32 = 2.0 / _f32(value_count);
-    b_dacts[params.dx_off + id] = mean_share * spread * error_value;
+    const row: u32 = id / (flowChunkFrames() * width);
+    b_dacts[params.dx_off + id] = mean_share * spread * error_value * flowErrorWeight(row);
 }
 
 /// THE CHUNK's DELTA TERM ADDED TO THE GRADIENT, ONE THREAD PER (row, number of the chunk) - for a chunk of C >= 2
@@ -8126,8 +8172,10 @@ pub fn flow_goal_guidance(id: u32) void {
 /// point z of the chunk - at acts `u_off`, laid frame by frame as `flow_sample_begin` laid it - moved along the
 /// network's velocity V (acts `z_off`, packed rows of the chunk's numbers) in the spreads' units, z += `flow_step`
 /// spread V (the spread at acts `l_off` + its number in its frame); the point written again into the input rows at
-/// acts `y_off`, `stride` apart, as the network reads it at `flow_time` (`flowPathScale`), and the row's time set to
-/// `flow_time` - the next step's. After the last step the points are the chunk's projections (`flow_sample_end`).
+/// acts `y_off`, `stride` apart, as the network reads it at `flow_time` (`flowPathScale`, `flowInputScale`), and the
+/// row's time set to `flow_time` - the next step's. After the last step the points are the chunk's projections
+/// (`flow_sample_end`). Where the network answers the clean code (`FlowAnswer`), the way there over the time that is
+/// left is the velocity, and the last step lands on what it answered.
 pub fn flow_sample_step(id: u32) void {
     const width: u32 = params.in_dim;
     const chunk_frames: u32 = flowChunkFrames();
@@ -8141,11 +8189,16 @@ pub fn flow_sample_step(id: u32) void {
     const column: u32 = chunk_number % width;
     const frame_number: u32 = (chunk_frame * params.rows + row) * width + column;
     const spread: f32 = b_acts[params.l_off + column];
-    const velocity: f32 = b_acts[params.z_off + id];
-    const point: f32 = b_acts[params.u_off + frame_number] + params.flow_step * spread * velocity;
+    const answer: f32 = b_acts[params.z_off + id];
+    const was: f32 = b_acts[params.u_off + frame_number];
+    var point: f32 = was + params.flow_step * spread * answer;
+    if (flowAnswersClean()) {
+        const time_left: f32 = 1.0 - (params.flow_time - params.flow_step);
+        point = was + params.flow_step * (spread * answer - was) / time_left;
+    }
     b_acts[params.u_off + frame_number] = point;
     const row_at: u32 = params.y_off + row * params.stride;
-    b_acts[row_at + chunk_number] = flowPathScale(params.flow_time) * point;
+    b_acts[row_at + chunk_number] = flowPathScale(params.flow_time) * point * flowInputScale(spread);
     if (id % chunk_width == 0) {
         b_acts[row_at + flowTimeColumn(width, chunk_frames)] = params.flow_time;
     }
@@ -8501,6 +8554,29 @@ inline fn goalGainColumn(row: u32) f32 {
     return 1.0 - 1.0 / gain;
 }
 
+/// THE SIZES OF CODES WRITTEN BY HAND, ONE THREAD PER (code, size) (`motion_code.MotionCode`): of each of `rows`
+/// codes, `in_dim` numbers packed at acts `x_off`, the last `count` are each the length of some of the others - of the
+/// so many numbers from a first one on, all together, times a weight, the three of them a row at acts `t_off`
+/// (`character_flow_kit.CodeSize`). A length is no sum of what a layer reads, so the layer that writes the other
+/// numbers leaves these to this kernel.
+pub fn code_sizes(id: u32) void {
+    if (id >= params.rows * params.count) {
+        return;
+    }
+    const size: u32 = id % params.count;
+    const code_at: u32 = params.x_off + (id / params.count) * params.in_dim;
+    const size_at: u32 = params.t_off + 3 * size;
+    const first: u32 = @trunc(b_acts[size_at]);
+    const numbers: u32 = @trunc(b_acts[size_at + 1]);
+    var squares: f32 = 0.0;
+    var number: u32 = 0;
+    while (number < numbers) : (number += 1) {
+        const value: f32 = b_acts[code_at + first + number];
+        squares += value * value;
+    }
+    b_acts[code_at + params.in_dim - params.count + size] = b_acts[size_at + 2] * @sqrt(squares);
+}
+
 /// THE FLOW OVER CHUNK CODES' TRAINING ROWS, ONE THREAD PER (row, number of the code or of its condition): the
 /// reference's step (`flow_reference_rows`) for a path whose point is a chunk's code - `in_dim` numbers, normalised,
 /// packed at acts `x_off` a row - drawn after a frame of another width, `flow_condition_width` numbers: the window's
@@ -8511,10 +8587,11 @@ inline fn goalGainColumn(row: u32) f32 {
 ///     the source       z~ = spread e, a code's number at a time - e the row's own draw, or the noise its window's
 ///                      chunk was sampled under where the batch is paired (`flowSourceDraw`)
 ///     the time         t, the row's uniform
-///     the path         z_bar = (1 - t) z~ + t code, given the network times c(t) (`flowPathScale`)
+///     the path         z_bar = (1 - t) z~ + t code, given the network times c(t) (`flowPathScale`), and each number
+///                      at one size where the flow reads them so (`flowInputScale`)
 ///     the condition    x_0 + lat_sigma u spread' e', each of the frame's numbers its own spread's
 ///     the goal         the row's own (acts `flow_goal_off`, [row][goal]: `timescale_goals`' frame 1), or none
-///     the target       code - z~
+///     the target       code - z~, or the code (`FlowAnswer`)
 ///
 /// Each row is `stride` numbers apart from acts `y_off`, and a row's threads split it so:
 ///
@@ -8552,14 +8629,17 @@ pub fn code_flow_rows(id: u32) void {
         time = mean_row.time;
         jump = mean_row.jump;
     }
+    if (flowIsSharp()) {
+        time = meanFlowTime(latGaussian(time_seed, row, 0));
+    }
     const row_at: u32 = params.y_off + row * params.stride;
     if (number < width) {
         const spread: f32 = b_acts[params.l_off + number];
         const source: f32 = spread * flowSourceDraw(row, number);
         const code: f32 = b_acts[params.x_off + row * width + number];
         const path_point: f32 = (1.0 - time) * source + time * code;
-        b_acts[row_at + number] = flowPathScale(time) * path_point;
-        b_dacts[params.dx_off + row * width + number] = code - source;
+        b_acts[row_at + number] = flowPathScale(time) * path_point * flowInputScale(spread);
+        b_dacts[params.dx_off + row * width + number] = if (flowAnswersClean()) code else code - source;
         return;
     }
     const column: u32 = number - width;
@@ -8610,7 +8690,7 @@ pub fn code_sample_begin(id: u32) void {
         const spread: f32 = b_acts[params.l_off + number];
         const point: f32 = spread * b_acts[params.x_off + row * width + number];
         b_acts[params.u_off + row * width + number] = point;
-        b_acts[row_at + number] = flowPathScale(params.flow_time) * point;
+        b_acts[row_at + number] = flowPathScale(params.flow_time) * point * flowInputScale(spread);
         return;
     }
     const column: u32 = number - width;
