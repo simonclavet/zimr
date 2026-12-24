@@ -752,7 +752,7 @@ Simon, Dec 23: *"thick trees and bushes in which we carve trails"* and *"clearin
     - *First* Bob3 counts for each ring how many rectangles it saves, leaves apart from the rest. *Then* it is built, if the phone's line says that the rectangles are the brake: as slow at half the resolution, with the processor idle.
   - *Next, by what the line says:* GPU: four corners a face instead of six (an index buffer), full detail nearer to the player, the screen's pass left closed between the offscreen ones (engine). Processor: a profile of `updateFrame` first.
 
-### Milestone B11 — The Valley (P0, Dec 24: the plan of the day)
+### Milestone B11 — The Valley (P0, Dec 24: the plan of the day) — BUILT
 
 Simon's words are in §1. A day's work, in this order; each item has its own check, and the pictures decide.
 
@@ -760,20 +760,25 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   - *Problem:* the body was 0.60 m wide and 1.76 m high: wider than one cube, higher than five.
   - *Approach:* a capsule 0.28 m wide and 1.62 m high, the eye 1.50 m over the feet. The nearest thing drawn moves from 10 to 5 cm, or the corners of a wide picture would look into a wall one leans against.
   - *Check:* it walks through a gap one cube wide and five high, and not through one of four; steps of one cube, crouching, wading, seats and placing cubes where one stands still work.
+  - *Built:* and what the slim body brought to light. (1) It could not enter that gap: in the engine a cube beside the lintel gave a contact out of the wall from an edge that lies inside the solid (`isSeenPastNeighbor`, `src/zimrphysics.zig`). (2) Every seam between two cubes of ground slowed a runner by up to 8 % for a tick and lifted the body by up to 2.8 cm, in every version so far, for ground that can be carved never counted as whole cubes (`isFullSolidCubeBlock`). (3) The eye's spring takes a step over 0.02 s and grows stiffer with the distance, so that a steep hill neither jerks nor leaves the eye behind. (4) Whoever was caught in the ground, by a `/tp` or a cube set down where a stone lay, fell through the world; now they come out by the shorter way, and what lies on a cube that is dug away wakes and falls. (5) Nobody could leave water whose bank stood a cube over it: whoever heads for a bank of up to two cubes now climbs out over it (`riseToBank`).
 - **B11.2 Slim trunks, more kinds of trees.**
   - *Problem:* trunks were three cubes wide, a metre, on trees of 4.5 to 11 m.
   - *Approach:* one cube, or two by two for the tallest. Crowns begin 2.6 to 3.4 m up; about one tree in ten has low branches. Seven kinds instead of three: spruce, **pine** (a long bare reddish trunk, a flat crown), birch, oak, **maple** (red and orange, in small groups), **willow** (by the water, its branches hang), and **dead trees**, whose wood is dry. Old groves of tall trees that stand far apart, and young ones that stand close.
   - *Check:* every tree hangs together in cubes and is the same tree in coarser ones; felling still works for each kind; at least nine trees in ten leave five cubes free under their crown.
+  - *Built:* 611 of the 646 trees in four pieces of land 64 m wide leave that room. A thin tree falls after one stroke and a thick one after four, by the rule of one stroke for one cube.
 - **B11.3 Woods one walks in.**
   - *Approach:* trees about four metres apart (they stood 3.2 m apart). Thickets and young trees grow in clumps on a seventh of the ground, with ways between them.
   - *Check:* a flood fill with a body of one by five cubes, on the blocks as they are made: from the start more than 90 % of the dry ground within 64 m can be reached without cutting anything. The faces around the start are counted before and after, for the phone.
+  - *Built:* in every piece of woods 64 m wide that was looked at, 76 to 85 % of the dry ground is free. 94 to 100 % of that is reached from the middle, and 82 % where a stream cuts the land in two. The test asks for more than 70 % and 95 % in four of them. Around the start lie 896,744 faces, 1,266,890 before.
 - **B11.4 Land with places in it** (`landmarks.zig`, `terrain.zig`).
   - *Problem:* the noises make hills and a sea, but no lake and no mountain that stands out; and where two kinds of country met, their heights jumped by up to 39 m.
   - *Approach:* the countries' heights pass into each other. The world is a grid of cells a kilometre wide; most of them hold one landmark: a lake of 90 to 120 m with a winding shore, a mountain 90 to 125 m over it on the far side, a clearing on the near shore. Some have only one of these, some none. The land bends to the water, so no lake leaks; streams run into it. Snow lies above a line that the climate sets, and trees end below it.
   - *Check:* a chunk's columns are the single columns bit for bit; a lake has one height at every level of detail; no ground beside it is lower than its water; no step of more than a few cubes at the borders between countries.
+  - *Built:* the shore begins level with the water, so one wades out by steps of one cube nearly everywhere, and a stream takes the level of the lake it meets. Both have a test, on the lakes of two worlds.
 - **B11.5 The start.** The nearest landmark in green country that has all of it. One stands in the clearing, some 15 m from the water, the woods behind, and the first look goes over the lake to the mountain. The dug spring of Dec 23 is not needed any more and goes; a fallen log to sit on stays. *Check:* 24 seeds: dry, free ground under open sky, water within 40 m, woods within 25 m, the peak over the horizon in the first look.
 - **B11.6 The ground is not only grass.** Boulders with moss, ferns, flowers in the meadow, reeds at the water, and the green of grass and leaves changes from place to place (B9.3). Ferns, flowers and reeds do not stop a body. *Check:* pictures; the faces it costs.
-- **B11.7 What it costs, and a page to play.** Frame time in the woods before and after, faces on a screen like the phone's, the web page looked at, then page 11 for Simon.
+- **B11.7 What it costs, and a page to play.** Frame time in the woods before and after, faces on a screen like the phone's, the web page looked at, then page 13 for Simon.
+  - *Measured* on the Radeon at 1280x720, milliseconds a frame over a whole turn, median of three: 3.87 at the old start; now 3.41 at the start, 3.51 among pines and 3.61 in the thickest woods found. On a page of 411x798 points 82 to 112 thousand faces are drawn a frame, 142 to 146 before.
 - **Left for later:** crouching that really lowers the body, so that one gets under low branches (today it lowers only the eye); a coarser level that shows what was cut (B10.8); fire that needs its clearing (B10.6, waits for a decision in §11); fish and animals at the lake; a boat to cross it.
 
 ### Milestone B7 — Smoothness (P1)
@@ -802,6 +807,10 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
 - **B8.4 Particles:** per-axis collision, break debris with sub-tile UVs from the atlas, per-material gravity.
 - **B8.5 Gamepad:** zimr has no gamepad input. The game side lives in `examples/cubyz/`; the platform input in `src/` goes through the engine backlog (leader's OK).
 - **B8.6 Thumb controls — DONE.** `touch_controls.zig`: the left thumb walks (past the ring: runs), the right one looks, round buttons for the rest, a slot is taken in hand by a tap and turned by a second one. The panels, the chat, the prompt and the toasts fit a phone held either way, and the settings have the resolution and the frame's numbers. The layout is plain data, tested on seven screens held both ways: nothing a thumb needs lies over anything else.
+- **B8.7 A saved world comes back (P0, found Dec 24).**
+  - *Problem:* "Play" makes a world anew from its seed and never reads what "Save World" put into the browser, so a camp is lost with the page. A world that is only found in the browser even gets a wrong seed, a hash of its name. The file itself holds the land, the fires, the wood, flags, cairns and traps, but not where the player was, what is in the pack, nor whether the world is a creative one. "Delete" leaves the file where it is, and a browser that fails to save says nothing. On a desktop "Save World" keeps nothing at all, though it says so: only "Export" writes a file.
+  - *Approach:* the player goes into the file: place, look, game mode, pack. "Play" and "Quick Launch" read the file first and begin a world from its seed only where there is none; an older file says so, and a new world begins. "Delete" takes the file away, and a new world never gets the name of another. A desktop says that only "Export" keeps a world. Later: the desktop keeps them too (the engine's `z.saveValue` can), and a world saves itself, on the way to the title and every few minutes.
+  - *Check:* dig, fill the pack, walk off, save, close the page, open it: the hole, the pack, the place and the look are there.
 
 ### Milestone B9 — Look Variety, Still Zero External Assets (P2)
 
@@ -874,6 +883,22 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   *Learned:* (1) while Shift is held a browser turns the wheel sideways, so the hotbar would have gone backwards for
   whoever runs. (2) The first scene written to try the keys proved nothing, for a bush stood in the way: a scene that is
   to show a difference is first seen to show one.
+
+- **Dec 24, afternoon: B11, the valley.** Simon, 09:25: *"The trees are too think. One or two blocks wide should be
+  enough. The character height should be just under 5 blocks, and should fit under most trees. [...] Tweak worldgen so
+  we spawn next to a lake, a forest, a clearing, a mountain. Lets go immediately for diversity."* All of B11 is built;
+  each item says what came out. The land is another one, so older worlds and older players are turned away with a
+  message. *Learned:* (1) a slimmer body is a test of the ground: five faults of the walk, the engine and the water had
+  been there all along, under a body too wide to meet them. (2) My repair of the engine passed its tests and made bodies
+  fall through the world; a scene that dropped the hiker 1.2 m into the ground showed it. What pushes a body out of the
+  solid are often just the boxes that a rule for clean contacts leaves out. (3) The lake looked finished in every
+  picture, and nobody could get out of it: walking into it and back was the first thing the page was tried with, and it
+  failed. *Checked:* lint and the 216 tests of the
+  game and its kernels; the web, Linux, Windows and headless release builds, the last without a line from the
+  validation layer; the shader corpus, the tripwires and the tutorial's checks; the page at a phone's size, walked,
+  swum, dug, frozen to death at night and begun again. Of 26 planted faults a test finds 24. It does not find trunks
+  that stay two cubes wide up to the top, nor three times the bushes, in which one still walks. The page that Simon has
+  (13) is byte for byte the build that passed.
 
 ---
 

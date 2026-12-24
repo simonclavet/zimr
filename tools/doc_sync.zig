@@ -216,6 +216,8 @@ const pairs = [_]Pair{
         .srcs = &.{
             "examples/cubyz/voxel.zig",
             "examples/cubyz/items.zig",
+            "examples/cubyz/noise.zig",
+            "examples/cubyz/landmarks.zig",
             "examples/cubyz/terrain.zig",
             "examples/cubyz/flora.zig",
             "examples/cubyz/column_kernel.zig",

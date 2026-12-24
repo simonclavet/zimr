@@ -90,7 +90,7 @@
   <li><a href="#outfirst-lighting">8-Light GPU Firelight, the Campfire's Shadows &amp; Sun/Moon Shadow Map</a></li>
   <li><a href="#outfirst-trapping-audio">Passive Trapping, Ecological Depletion &amp; Procedural Wilderness Soundscape</a></li>
   <li><a href="#outfirst-p2p">16-Player</a></li>
-  <li><a href="#outfirst-clearing">The Clearing: Thick Woods, a Machete &amp; an Eye for the Shade</a></li>
+  <li><a href="#outfirst-clearing">The Clearing: Woods to Walk In, a Machete &amp; an Eye for the Shade</a></li>
   </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
@@ -1291,10 +1291,59 @@ pub const InventoryStore = struct {
   <li><b>Spatial hashing (<code>SpatialRng</code>):</b> SplitMix64 mixes the 64-bit world seed with <code>(x, y, z)</code> coordinates so any column, cave sample, or tree placement is bit-identical regardless of generation order.</li>
   <li><b>5-axis climate sampling (<code>ClimateSample</code>):</b> Multi-octave fBm and ridged noise sample temperature, humidity, continentalness, erosion, and weirdness to pick among 7 biomes (ocean, desert, plains, forest, alpine, tundra, swamp) and blend elevation continuously.</li>
   <li><b>Only what shows:</b> <code>ColumnPlan.span</code> says between which heights the column has something to show. Layers above it are air and are never built; layers of solid ground below it are built only near the player's feet, or where daylight goes on down into the mouth of a cave.</li>
-  <li><b>3D caves, ores, and plants of one size at every level:</b> At fine LODs, intersecting two 3D noise ridges carves winding spaghetti caves. A cell hash decides where a plant grows and what form it has, and <code>flora.zig</code> gives each kind as a shape in meters: a spruce, a birch, an oak, a bush, a thicket, a young spruce or a fallen log. <code>flora.partAt</code> tells for one voxel whether it holds wood, leaves or nothing, so the same tree stands at every level of detail, and no chunk has to write into its neighbor.</li>
+  <li><b>Places worth a walk (<code>Landmark</code>):</b> Noise alone makes hills that look alike everywhere. It makes neither a lake, whose water has to lie at one height all around, nor a mountain that stands alone. So the world is also a grid of cells a kilometer wide, and most of them hold one landmark: a lake, a mountain beside it and a clearing on the shore, or only some of these. It follows from the seed and the cell alone and lies wholly in its cell, so a column of blocks has to ask one landmark at most. <code>groundAt</code> then bends the height that the noises gave the column. The shore begins level with the water, so that one wades out by steps of one block, and a stream that meets a lake takes its level.</li>
+  <li><b>3D caves, ores, and plants of one size at every level:</b> At fine LODs, intersecting two 3D noise ridges carves winding spaghetti caves. A cell hash decides where a plant grows and what form it has, and <code>flora.zig</code> gives each kind as a shape in meters: seven trees, from the spruce and the pine to the willow and the dead one, and five plants and things that stay low, a bush, a thicket, a young spruce, a fallen log and a boulder. <code>flora.partAt</code> tells for one voxel whether it holds a part of the plant, so the same tree stands at every level of detail, and no chunk has to write into its neighbor.</li>
 </ul>
 
-<details class="src-fold" data-src="examples/cubyz/terrain.zig" data-decl="pub const SpatialRng =">
+<details class="src-fold" data-src="examples/cubyz/landmarks.zig" data-decl="pub fn groundAt(">
+  <summary><code>Landmark.groundAt</code> &mdash; a mountain, a shore and the bed of a lake, set into the land that the noises made</summary>
+  <pre><code class="zig">/// How high the ground stands in a column, in meters, where the land without the landmark would stand at
+/// `natural_m`.
+pub fn groundAt(
+    self: *const Landmark,
+    place: Vec2,
+    imprint: Imprint,
+    waves: Waves,
+    natural_m: f32,
+) f32 {
+    const water_m: f32 = noise.metersAt(self.water_z + 1);
+    var ground_m: f32 = natural_m;
+
+    if (imprint.way_up &gt; 0.0) {
+        const way_up: f32 = imprint.way_up;
+        // Ridges and gullies run down its sides, but neither the peak nor the foot is moved by them.
+        const ridge_m: f32 = (waves.ridge - 0.36) * 130.0 * way_up * (1.06 - way_up);
+        var rise_m: f32 = @max(self.rise_m * pow(way_up, 1.45) + ridge_m, 0.0);
+        // In places hard rock comes out in bands: walls, and ledges between them, higher here and lower there.
+        const rocky: f32 = smoothStep(-0.10, 0.34, waves.outline) * smoothStep(0.10, 0.34, way_up);
+        rise_m += 2.6 * sinRad(rise_m * 0.42 + 9.0 * waves.hill + 5.0 * waves.ridge) * rocky;
+        const foot_m: f32 = water_m + 4.0 + 4.0 * waves.hill + 1.5 * waves.rough;
+        ground_m = lerp(natural_m, foot_m, smoothStep(0.0, 0.30, way_up)) + rise_m;
+    }
+
+    if (self.hasLake()) {
+        const from_shore_m: f32 = imprint.from_shore_m;
+        if (from_shore_m &gt; 0.0) {
+            // The shore begins level with the water, and rises behind that: one wades out by steps of one block.
+            const rim_m: f32 = water_m - 0.15 + 0.25 * smoothStep(0.0, 3.0, from_shore_m);
+            const bumps_m: f32 = (1.4 * waves.hill + 0.7 * waves.rough) * smoothStep(3.0, 26.0, from_shore_m);
+            const bank_m: f32 = rim_m + 0.055 * from_shore_m + bumps_m;
+            ground_m = lerp(bank_m, ground_m, smoothStep(14.0, 84.0, from_shore_m));
+            // Whatever the land around does, the water stays in.
+            ground_m = lerp(@max(ground_m, rim_m), ground_m, smoothStep(20.0, 60.0, from_shore_m));
+        } else {
+            ground_m = water_m - 0.40 - self.deepest_m * smoothStep(0.0, 26.0, -from_shore_m);
+            if (self.islet_radius_m &gt; 0.0) {
+                const from_islet: f32 = zm.distance(place, self.islet) / self.islet_radius_m + 0.25 * waves.rough;
+                ground_m = @max(ground_m, water_m + 1.3 - 1.7 * from_islet * from_islet);
+            }
+        }
+    }
+    return ground_m;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/noise.zig" data-decl="pub const SpatialRng =">
   <summary><code>SpatialRng</code> &mdash; deterministic SplitMix64 spatial PRNG</summary>
   <pre><code class="zig">/// Deterministic 48-bit LCG seeded from world coordinates via SplitMix64 avalanche mixing.
 /// Used by `hashGrid2D`/`hashGrid3D` for value-noise lattice corners and by `TerrainGenerator.plantAt`
@@ -1383,6 +1432,24 @@ pub const TerrainGenerator = struct {
     min_terrain_height_z: i32 = -inBlocks(64),
     blocks: voxel.BuiltInBlocks,
 
+    /// Finds the landmark near a column, and remembers it for the columns that follow.
+    const LandmarkFinder = struct {
+        generator: *const TerrainGenerator,
+        cell: ?[2]i32 = null,
+        landmark: ?landmarks.Landmark = null,
+
+        /// The only landmark that may reach `place`, in meters.
+        fn near(self: *LandmarkFinder, place: Vec2) ?*const landmarks.Landmark {
+            const cell: [2]i32 = landmarks.cellOf(place);
+            const is_same: bool = if (self.cell) |old| old[0] == cell[0] and old[1] == cell[1] else false;
+            if (!is_same) {
+                self.cell = cell;
+                self.landmark = self.generator.landmarkIn(cell[0], cell[1]);
+            }
+            return if (self.landmark) |*landmark| landmark else null;
+        }
+    };
+
     /// Bind a generator to `world_seed` and snapshot the built-in block IDs from `registry`.
     pub fn init(world_seed: u64, registry: *const voxel.BlockRegistry) TerrainGenerator {
         return .{
@@ -1409,17 +1476,13 @@ pub const TerrainGenerator = struct {
         };
     }
 
-    /// Map a `ClimateSample` onto one of the 7 biomes and its terrain-shaping amplitudes.
+    /// Map a `ClimateSample` onto one of the 7 biomes and what covers it.
     /// Called both per-column in `sampleColumn` and for every column of a `ColumnPlan`.
     pub fn classifyBiome(self: *const TerrainGenerator, climate: ClimateSample) BiomeParameters {
         const is_ocean: bool = climate.continentality &lt; 0.36;
         if (is_ocean) {
             return .{
                 .kind = .ocean,
-                .base_height = -20.0,
-                .hill_amplitude = 8.0,
-                .mountain_amplitude = 4.0,
-                .roughness_amplitude = 2.0,
                 .top_block_type = self.blocks.sand,
                 .subsoil_block_type = self.blocks.sand,
                 .subsoil_depth = inBlocks(3),
@@ -1430,10 +1493,6 @@ pub const TerrainGenerator = struct {
         if (is_beach) {
             return .{
                 .kind = .beach,
-                .base_height = 2.0,
-                .hill_amplitude = 3.0,
-                .mountain_amplitude = 2.0,
-                .roughness_amplitude = 1.5,
                 .top_block_type = self.blocks.sand,
                 .subsoil_block_type = self.blocks.sand,
                 .subsoil_depth = inBlocks(4),
@@ -1444,10 +1503,6 @@ pub const TerrainGenerator = struct {
         if (is_alpine) {
             return .{
                 .kind = .alpine_peaks,
-                .base_height = 48.0,
-                .hill_amplitude = 22.0,
-                .mountain_amplitude = 76.0,
-                .roughness_amplitude = 6.0,
                 .top_block_type = self.blocks.snow,
                 .subsoil_block_type = self.blocks.stone,
                 .subsoil_depth = inBlocks(2),
@@ -1458,10 +1513,6 @@ pub const TerrainGenerator = struct {
         if (is_cold) {
             return .{
                 .kind = .snow_tundra,
-                .base_height = 14.0,
-                .hill_amplitude = 12.0,
-                .mountain_amplitude = 18.0,
-                .roughness_amplitude = 3.0,
                 .top_block_type = self.blocks.snow,
                 .subsoil_block_type = self.blocks.dirt,
                 .subsoil_depth = inBlocks(3),
@@ -1472,10 +1523,6 @@ pub const TerrainGenerator = struct {
         if (is_desert) {
             return .{
                 .kind = .desert,
-                .base_height = 12.0,
-                .hill_amplitude = 14.0,
-                .mountain_amplitude = 12.0,
-                .roughness_amplitude = 2.5,
                 .top_block_type = self.blocks.sand,
                 .subsoil_block_type = self.blocks.sand,
                 .subsoil_depth = inBlocks(5),
@@ -1486,10 +1533,6 @@ pub const TerrainGenerator = struct {
         if (is_forest) {
             return .{
                 .kind = .forest,
-                .base_height = 16.0,
-                .hill_amplitude = 16.0,
-                .mountain_amplitude = 22.0,
-                .roughness_amplitude = 3.5,
                 .top_block_type = self.blocks.grass,
                 .subsoil_block_type = self.blocks.dirt,
                 .subsoil_depth = inBlocks(4),
@@ -1498,10 +1541,6 @@ pub const TerrainGenerator = struct {
         }
         return .{
             .kind = .plains,
-            .base_height = 10.0,
-            .hill_amplitude = 10.0,
-            .mountain_amplitude = 12.0,
-            .roughness_amplitude = 2.5,
             .top_block_type = self.blocks.grass,
             .subsoil_block_type = self.blocks.dirt,
             .subsoil_depth = inBlocks(4),
@@ -1509,64 +1548,112 @@ pub const TerrainGenerator = struct {
         };
     }
 
-    /// Shared column-shaping math called by both `sampleColumn` and `ColumnPlan` so
-    /// single-point queries (spawn search, HUD) and full chunk builds agree bit-for-bit on surface
-    /// heights and meandering mountain streams.
-    const ColumnHeightResult = struct {
-        surface_height: i32,
-        water_level_z: i32,
-        is_stream: bool,
-    };
+    /// The climate in the valley of a landmark: green and wooded wherever it lies, with no other mountains in it, and
+    /// as cold or warm as the country around. `valley` is `landmarks.Imprint`'s.
+    fn climateInValley(climate: ClimateSample, valley: f32) ClimateSample {
+        var changed: ClimateSample = climate;
+        changed.continentality = lerpF32(climate.continentality, @max(climate.continentality, 0.56), valley);
+        changed.humidity = lerpF32(climate.humidity, @max(climate.humidity, 0.60), valley);
+        changed.vegetation = lerpF32(climate.vegetation, @max(climate.vegetation, 0.60), valley);
+        changed.mountainness = lerpF32(climate.mountainness, @min(climate.mountainness, 0.45), valley);
+        return changed;
+    }
 
-    fn computeColumnHeight(
-        self: *const TerrainGenerator,
-        climate: ClimateSample,
-        biome: BiomeParameters,
-        hill_noise: f32,
-        rough_noise: f32,
-        stream_noise: f32,
-        include_rough: bool,
-        include_streams: bool,
-    ) ColumnHeightResult {
-        const hill_wave: f32 = hill_noise * 2.0 - 1.0;
-        const rough_wave: f32 = if (include_rough) rough_noise * 2.0 - 1.0 else 0.0;
-
+    /// How high the land lies where its hills are neither high nor low, in meters.
+    fn meanHeight(climate: ClimateSample, shape: LandShape) f32 {
         // Smooth continental rise so coastlines transition naturally across sea level.
-        const continent_lift: f32 = (climate.continentality - 0.38) * 65.0;
-        const mountain_lift: f32 = (climate.mountainness * climate.mountainness) * biome.mountain_amplitude;
-        const raw_height_m: f32 = biome.base_height * 0.45 +
-            continent_lift +
-            hill_wave * biome.hill_amplitude +
-            mountain_lift +
-            rough_wave * biome.roughness_amplitude;
-        const base_surface: i32 = @floor(raw_height_m * voxel.blocks_per_m);
+        const continent_lift_m: f32 = (climate.continentality - 0.38) * 65.0;
+        return shape.base_m + continent_lift_m + climate.mountainness * climate.mountainness * shape.mountains_m;
+    }
+
+    /// The landmark of a cell of the world (`landmarks.zig`), or null where there is none. Its water lies as high as
+    /// the land around it on average.
+    pub fn landmarkIn(
+        self: *const TerrainGenerator,
+        cell_x: i32,
+        cell_y: i32,
+    ) ?landmarks.Landmark {
+        var landmark: landmarks.Landmark = landmarks.inCell(self.world_seed, cell_x, cell_y) orelse return null;
+        const lake_x: i32 = @floor(landmark.lake[0] * voxel.blocks_per_m);
+        const lake_y: i32 = @floor(landmark.lake[1] * voxel.blocks_per_m);
+        const climate: ClimateSample = climateInValley(self.sampleClimate(lake_x, lake_y), 1.0);
+        landmark.water_z = landmarks.waterLevelIn(meanHeight(climate, shapeOf(climate)));
+        return landmark;
+    }
+
+    /// Works out one column of blocks from its climate and its noises. `sampleColumn` and `ColumnPlan` both ask here,
+    /// so a single question (where to start, what grows here) and a whole chunk agree on every block.
+    fn columnFrom(
+        self: *const TerrainGenerator,
+        natural_climate: ClimateSample,
+        noises: ColumnNoise,
+        landmark: ?*const landmarks.Landmark,
+        world_x: i32,
+        world_y: i32,
+        include_streams: bool,
+    ) ColumnSample {
+        const place: Vec2 = .{ metersAt(world_x), metersAt(world_y) };
+        const waves: landmarks.Waves = .{
+            .hill = noises.hill * 2.0 - 1.0,
+            .rough = noises.rough * 2.0 - 1.0,
+            .outline = noises.outline * 2.0 - 1.0,
+            .ridge = noises.ridge,
+        };
+        const imprint: landmarks.Imprint = if (landmark) |found| found.imprintAt(place, waves) else .{};
+        const climate: ClimateSample = if (imprint.valley &gt; 0.0)
+            climateInValley(natural_climate, imprint.valley)
+        else
+            natural_climate;
+        const shape: LandShape = shapeOf(climate);
+        const natural_m: f32 = meanHeight(climate, shape) + waves.hill * shape.hills_m + waves.rough * shape.bumps_m;
+        const ground_m: f32 = if (landmark) |found|
+            found.groundAt(place, imprint, waves, natural_m)
+        else
+            natural_m;
+        const ground_z: i32 = @floor(ground_m * voxel.blocks_per_m);
+
+        // The border between two countries is no line: here and there a few blocks of one lie in the other.
+        var rng: SpatialRng = .fromSeed2D(self.world_seed ^ 0x9A17_0B0E, world_x, world_y);
+        var at_border: ClimateSample = climate;
+        at_border.temperature += 0.012 * rng.nextFloatSigned();
+        at_border.continentality += 0.006 * rng.nextFloatSigned();
+        var column: ColumnSample = .{
+            .climate = climate,
+            .biome = self.classifyBiome(at_border),
+            .surface_height = ground_z,
+            .water_level_z = self.sea_level_z,
+            .imprint = imprint,
+        };
+        if (imprint.from_shore_m &lt;= 0.0) {
+            if (landmark) |found| {
+                column.water_level_z = found.water_z;
+            }
+            return column;
+        }
 
         // Carve meandering mountain streams across inland valleys and mid-mountain benches: a rim of pebbles one block
         // below the banks, and water between, up to a meter deep in the middle. The water steps down with the ground,
-        // in terraces and natural cascades.
+        // in terraces and natural cascades. None runs up the mountain of a landmark or through its clearing.
+        const is_kept_dry: bool = imprint.way_up &gt; 0.04 or imprint.openness &gt; 0.0;
         if (include_streams and
+            !is_kept_dry and
             climate.continentality &gt;= 0.42 and
-            base_surface &gt;= self.sea_level_z + inBlocks(2) and
-            base_surface &lt;= inBlocks(66))
+            ground_z &gt;= self.sea_level_z + inBlocks(2) and
+            ground_z &lt;= inBlocks(66))
         {
             const half_width: f32 = 0.048;
-            const stream_ridge: f32 = @abs(stream_noise * 2.0 - 1.0);
+            const stream_ridge: f32 = @abs(noises.stream * 2.0 - 1.0);
             if (stream_ridge &lt; half_width) {
                 const toward_middle: f32 = 1.0 - stream_ridge / half_width;
                 const water_depth: i32 = @floor(@min(toward_middle * 4.0, 3.0));
-                return .{
-                    .surface_height = base_surface - 1 - water_depth,
-                    .water_level_z = base_surface - 1,
-                    .is_stream = true,
-                };
+                // Where a stream meets a lake, the two are level.
+                const lake_z: i32 = if (imprint.from_shore_m &lt; 10.0) landmark.?.water_z else ground_z - 1;
+                column.water_level_z = @max(ground_z - 1, lake_z);
+                column.surface_height = column.water_level_z - water_depth;
+                column.is_stream = true;
             }
         }
-
-        return .{
-            .surface_height = base_surface,
-            .water_level_z = self.sea_level_z,
-            .is_stream = false,
-        };
+        return column;
     }
 
     /// Evaluate climate, biome, and exact surface Z for one `(world_x, world_y)` column of blocks without
@@ -1578,31 +1665,33 @@ pub const TerrainGenerator = struct {
         world_x: i32,
         world_y: i32,
     ) ColumnSample {
-        const climate: ClimateSample = self.sampleClimate(world_x, world_y);
-        const biome: BiomeParameters = self.classifyBiome(climate);
-
         const x_m: f32 = metersAt(world_x);
         const y_m: f32 = metersAt(world_y);
-        const hill_noise: f32 = sampleFbm2D(self.world_seed ^ 0x6060_6060, x_m, y_m, 128.0, 3);
-        const rough_noise: f32 = sampleFbm2D(self.world_seed ^ 0x7070_7070, x_m, y_m, 32.0, 2);
-        const stream_noise: f32 = sampleFbm2D(self.world_seed ^ 0x8822_4466, x_m, y_m, 220.0, 3);
-        const height_info: ColumnHeightResult = self.computeColumnHeight(
-            climate,
-            biome,
-            hill_noise,
-            rough_noise,
-            stream_noise,
-            true,
-            true,
-        );
-
-        return .{
-            .climate = climate,
-            .biome = biome,
-            .surface_height = height_info.surface_height,
-            .water_level_z = height_info.water_level_z,
-            .is_stream = height_info.is_stream,
+        const seed: u64 = self.world_seed;
+        var finder: LandmarkFinder = .{ .generator = self };
+        const landmark: ?*const landmarks.Landmark = finder.near(.{ x_m, y_m });
+        var noises: ColumnNoise = .{
+            .hill = sampleFbm2D(seed ^ 0x6060_6060, x_m, y_m, 128.0, 3),
+            .rough = sampleFbm2D(seed ^ 0x7070_7070, x_m, y_m, 32.0, 2),
+            .stream = sampleFbm2D(seed ^ 0x8822_4466, x_m, y_m, 220.0, 3),
         };
+        if (landmark != null) {
+            noises.outline = sampleFbm2D(
+                seed ^ landmarks.outline_seed,
+                x_m,
+                y_m,
+                landmarks.outline_wavelength_m,
+                landmarks.outline_octaves,
+            );
+            noises.ridge = sampleRidged2D(
+                seed ^ landmarks.ridge_seed,
+                x_m,
+                y_m,
+                landmarks.ridge_wavelength_m,
+                landmarks.ridge_octaves,
+            );
+        }
+        return self.columnFrom(self.sampleClimate(world_x, world_y), noises, landmark, world_x, world_y, true);
     }
 
     /// Map a biome's surface or subsoil block type into our compact `TerrainSlot` index.
@@ -1649,69 +1738,213 @@ pub const TerrainGenerator = struct {
             .{ .typ = self.blocks.oak_log, .data = @backingInt(voxel.Neighbor.pos_y) },
             .{ .typ = self.blocks.spruce_log, .data = @backingInt(voxel.Neighbor.pos_x) },
             .{ .typ = self.blocks.spruce_log, .data = @backingInt(voxel.Neighbor.pos_y) },
+            voxel.Block.fromType(self.blocks.pine_log),
+            voxel.Block.fromType(self.blocks.pine_leaves),
+            voxel.Block.fromType(self.blocks.maple_leaves),
+            voxel.Block.fromType(self.blocks.dead_log),
+            voxel.Block.fromType(self.blocks.mossy_stone),
+            voxel.Block.fromType(self.blocks.flower_meadow),
+            voxel.Block.fromType(self.blocks.fern),
+            voxel.Block.fromType(self.blocks.reed),
+            .{ .typ = self.blocks.birch_log, .data = @backingInt(voxel.Neighbor.pos_x) },
+            .{ .typ = self.blocks.birch_log, .data = @backingInt(voxel.Neighbor.pos_y) },
+            .{ .typ = self.blocks.pine_log, .data = @backingInt(voxel.Neighbor.pos_x) },
+            .{ .typ = self.blocks.pine_log, .data = @backingInt(voxel.Neighbor.pos_y) },
         };
+    }
+
+    /// Above this height the snow stays all year, in meters: the colder the country, the lower.
+    fn snowLine(climate: ClimateSample) f32 {
+        return 66.0 + 110.0 * (climate.temperature - 0.33);
+    }
+
+    /// No tree stands above this height, in meters.
+    fn treeLine(climate: ClimateSample) f32 {
+        return @min(snowLine(climate) - 14.0, 74.0);
+    }
+
+    /// From 0 to 1: how well trees grow at the height of a column.
+    fn belowTreeLine(column: *const ColumnSample) f32 {
+        return clamp01((treeLine(column.climate) - metersAt(column.surface_height)) / 16.0);
+    }
+
+    /// What lies on a mountain about the tree line and higher: rock and scree in patches, most of them where the snow
+    /// begins, and null between them.
+    fn bareRock(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        x_m: f32,
+        y_m: f32,
+    ) ?TerrainSlot {
+        const height_m: f32 = metersAt(column.surface_height);
+        const over_m: f32 = height_m - treeLine(column.climate) + 12.0;
+        if (over_m &lt;= 0.0) {
+            return null;
+        }
+        const in_snow: f32 = clamp01((height_m - snowLine(column.climate)) / 18.0);
+        const share: f32 = 0.60 * clamp01(over_m / 24.0) - 0.26 * in_snow;
+        // Turned against the axes, along which the blocks lie and the hills run.
+        const along_m: f32 = 0.8 * x_m + 0.6 * y_m;
+        const across_m: f32 = 0.8 * y_m - 0.6 * x_m;
+        const patch: f32 = sampleFbm2D(self.world_seed ^ 0x20C4_BA2E, along_m, across_m, 21.0, 2);
+        if (patch &lt; share) {
+            return if (patch &lt; share - 0.10) .stone else .scree_gravel;
+        }
+        return null;
     }
 
     /// What lies on top of a column of ground whose height is known, and under that. `slope` is how much the ground
     /// rises or falls over the two voxels around it, along x and y together.
     fn coverGround(
         self: *const TerrainGenerator,
-        height: ColumnHeightResult,
-        climate: ClimateSample,
-        biome: *const BiomeParameters,
+        column: *const ColumnSample,
         slope: i32,
         world_x: i32,
         world_y: i32,
         voxel_size: u31,
     ) GroundColumn {
-        const surface_z: i32 = height.surface_height;
-        const top: TerrainSlot = if (height.is_stream)
+        const surface_z: i32 = column.surface_height;
+        const x_m: f32 = metersAt(world_x);
+        const y_m: f32 = metersAt(world_y);
+        const biome: *const BiomeParameters = &amp;column.biome;
+        const from_shore_m: f32 = column.imprint.from_shore_m;
+        const step: i32 = voxel_size;
+        const is_high: bool = surface_z &gt;= inBlocks(24);
+        const is_wall: bool = is_high and slope &gt;= 5 * step;
+        const is_loose: bool = surface_z &gt;= inBlocks(22) and slope &gt;= 4 * step;
+
+        var rng: SpatialRng = .fromSeed2D(self.world_seed ^ 0x5C0F_FE21, world_x, world_y);
+        const grain: f32 = rng.nextFloatSigned();
+        const has_snow: bool = metersAt(surface_z) &gt; snowLine(column.climate) + 3.0 * grain;
+        // A strip of sand and pebbles runs along the shore of a lake, here wider, there not at all.
+        const patches: f32 = if (from_shore_m &lt; 8.0)
+            sampleSmoothNoise2D(self.world_seed ^ 0x57A2_D001, x_m, y_m, 19.0)
+        else
+            0.0;
+        const is_strand: bool = from_shore_m &gt; 0.0 and from_shore_m &lt; 7.0 * patches - 2.2 + 0.5 * grain;
+
+        const top: TerrainSlot = if (column.is_stream)
             .river_pebbles
+        else if (from_shore_m &lt;= 0.0 and surface_z &lt;= column.water_level_z)
+            (if (patches + 0.1 * grain &gt; 0.5) .river_pebbles else .sand)
         else if (surface_z &lt; self.sea_level_z)
             .sand
-        else if (surface_z &gt;= inBlocks(24) and slope &gt;= 7 * @as(i32, voxel_size))
+        else if (is_wall)
             .stone
-        else if (surface_z &gt;= inBlocks(22) and slope &gt;= 4 * @as(i32, voxel_size))
+        else if (is_loose)
             .scree_gravel
+        else if (is_strand)
+            (if (patches + 0.1 * grain &gt; 0.62) .river_pebbles else .sand)
+        else if (self.bareRock(column, x_m, y_m)) |rock|
+            rock
+        else if (has_snow)
+            .snow
+        else if (voxel_size == 1 and self.isFlowery(column, x_m, y_m, rng.nextFloat01()))
+            .flower_meadow
         else
             self.slotForBlockType(biome.top_block_type);
-        const subsoil: TerrainSlot = if (height.is_stream)
-            .river_pebbles
-        else if (top == .scree_gravel)
-            .scree_gravel
-        else
-            self.slotForBlockType(biome.subsoil_block_type);
+        const subsoil: TerrainSlot = switch (top) {
+            .river_pebbles, .scree_gravel, .stone =&gt; top,
+            else =&gt; self.slotForBlockType(biome.subsoil_block_type),
+        };
         const has_overhang: bool = voxel_size == 1 and
-            !height.is_stream and
+            !column.is_stream and
+            from_shore_m &gt; 6.0 and
             slope &gt;= 6 and
             surface_z &gt;= inBlocks(10) and
             surface_z &lt;= inBlocks(84) and
-            sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, metersAt(world_x), metersAt(world_y), 44.0) &gt; 0.77;
+            sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, x_m, y_m, 44.0) &gt; 0.77;
 
-        // Too far away for single trees, the woods are one roof of crowns, as high and as uneven as the trees near by.
-        var crowns_z: i32 = surface_z;
-        const is_dry: bool = !height.is_stream and surface_z &gt; height.water_level_z;
-        if (voxel_size &gt; coarsest_trees and is_dry and biome.tree_chance &gt; 0.0) {
-            const x_m: f32 = metersAt(world_x);
-            const y_m: f32 = metersAt(world_y);
-            const woods: f32 = self.woodsOver(biome.kind, climate.vegetation, surface_z, x_m, y_m);
-            var rng: SpatialRng = .fromSeed2D(self.world_seed ^ plant_seed, world_x, world_y);
-            const height_m: f32 = 4.0 + 5.0 * rng.nextFloat01();
-            // A voxel is drawn if its lower side is under this height: half a voxel evens out what that takes away.
-            if (woods * woods &gt; rng.nextFloat01()) {
-                crowns_z += floori(i32, height_m * voxel.blocks_per_m) + voxel_size / 2;
-            }
-        }
-        return .{
+        var ground: GroundColumn = .{
             .surface_z = surface_z,
-            .water_z = height.water_level_z,
-            .crowns_z = crowns_z,
+            .water_z = column.water_level_z,
+            .cover_z = surface_z,
+            .cover = .air,
             .subsoil_depth = biome.subsoil_depth,
             .top = top,
             .subsoil = subsoil,
-            .crowns = if (isSpruceLand(biome.kind, climate.temperature, surface_z)) .spruce_leaves else .oak_leaves,
             .has_overhang = has_overhang,
         };
+        if (voxel_size &gt; coarsest_trees) {
+            self.coverWithCrowns(column, x_m, y_m, voxel_size, &amp;rng, &amp;ground);
+        } else if (voxel_size == 1) {
+            self.coverWithLowGrowth(column, x_m, y_m, &amp;rng, &amp;ground);
+        }
+        return ground;
+    }
+
+    /// Too far away for single trees, the woods are one roof of crowns, as high, as uneven and as mixed as the trees
+    /// near by.
+    fn coverWithCrowns(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        x_m: f32,
+        y_m: f32,
+        voxel_size: u31,
+        rng: *SpatialRng,
+        out_ground: *GroundColumn,
+    ) void {
+        if (column.isWet() or column.biome.tree_chance &lt;= 0.0) {
+            return;
+        }
+        const woods: f32 = self.woodsAt(column, x_m, y_m);
+        if (woods * woods &lt;= rng.nextFloat01()) {
+            return;
+        }
+        const crown: flora.Plant = .{
+            .kind = self.treeKindAt(column, x_m, y_m, 0.05 + 0.9 * rng.nextFloat01()),
+            .foot = .{ 0, 0, 0 },
+            .length_m = 0.0,
+            .form = 0.0,
+        };
+        // A voxel is drawn if its lower side is under this height: half a voxel evens out what that takes away.
+        const height_m: f32 = 7.5 + 3.0 * self.ageAt(x_m, y_m) + 3.0 * rng.nextFloat01();
+        out_ground.cover = leavesOf(crown);
+        out_ground.cover_z += floori(i32, height_m * voxel.blocks_per_m) + voxel_size / 2;
+    }
+
+    /// Ferns grow in patches in the shade of the woods, and reeds along the shores of the lakes.
+    fn coverWithLowGrowth(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        x_m: f32,
+        y_m: f32,
+        rng: *SpatialRng,
+        out_ground: *GroundColumn,
+    ) void {
+        const imprint: landmarks.Imprint = column.imprint;
+        if (imprint.from_shore_m &gt; -1.5 and imprint.from_shore_m &lt; 0.7 and imprint.openness &lt;= 0.0) {
+            const reeds: f32 = sampleSmoothNoise2D(self.world_seed ^ 0x2EED_0001, x_m, y_m, 12.0);
+            if (reeds &gt; 0.5 and rng.nextFloat01() &lt; 0.5) {
+                out_ground.cover = .reed;
+                const foot_z: i32 = @max(column.surface_height, column.water_level_z);
+                out_ground.cover_z = foot_z + 2 + _i32(rng.nextIntBounded(4));
+            }
+            return;
+        }
+        if (out_ground.top != .grass or column.isWet()) {
+            return;
+        }
+        const ferns: f32 = sampleSmoothNoise2D(self.world_seed ^ 0xFE2A_0001, x_m, y_m, 6.5);
+        if (ferns &gt; 0.62 and rng.nextFloat01() &lt; fern_chance * self.woodsAt(column, x_m, y_m)) {
+            out_ground.cover = .fern;
+            out_ground.cover_z = column.surface_height + 1;
+        }
+    }
+
+    /// Whether flowers grow between the grass at a place: here and there in the open. `roll` is a number from 0 to 1.
+    fn isFlowery(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        x_m: f32,
+        y_m: f32,
+        roll: f32,
+    ) bool {
+        if (roll &gt;= flower_chance or column.biome.top_block_type != self.blocks.grass) {
+            return false;
+        }
+        const patch: f32 = sampleFbm2D(self.world_seed ^ 0xF10E_E201, x_m, y_m, 17.0, 2);
+        return roll &lt; flower_chance * clamp01((patch - 0.46) / 0.24) and self.woodsAt(column, x_m, y_m) &lt; 0.35;
     }
 
     /// Packs a chunk's voxels, in the order of `voxel.LocalBlockPos`, into `out_chunk`.
@@ -1758,35 +1991,70 @@ pub const TerrainGenerator = struct {
         x_m: f32,
         y_m: f32,
     ) f32 {
-        return self.woodsOver(column.biome.kind, column.climate.vegetation, column.surface_height, x_m, y_m);
-    }
-
-    fn woodsOver(
-        self: *const TerrainGenerator,
-        biome: BiomeKind,
-        vegetation: f32,
-        surface_z: i32,
-        x_m: f32,
-        y_m: f32,
-    ) f32 {
-        const thickest: f32 = switch (biome) {
+        const thickest: f32 = switch (column.biome.kind) {
             .forest, .plains =&gt; 1.0,
             .snow_tundra =&gt; 0.75,
-            .alpine_peaks =&gt; 0.45,
+            .alpine_peaks =&gt; 0.60,
             .ocean, .beach, .desert =&gt; return 0.0,
         };
-        const from_edge: f32 = clamp01((vegetation - 0.31) / 0.05);
-        const below_tree_line: f32 = clamp01((62.0 - metersAt(surface_z)) / 16.0);
+        const from_edge: f32 = clamp01((column.climate.vegetation - 0.31) / 0.05);
         const glade: f32 = sampleSmoothNoise2D(self.world_seed ^ 0x61AD_E001, x_m, y_m, 46.0);
-        const outside_glade: f32 = clamp01((0.78 - glade) / 0.08);
-        return thickest * from_edge * below_tree_line * outside_glade;
+        // No glade opens beside a lake: the clearing there is enough.
+        const outside_glade: f32 = @max(clamp01((0.78 - glade) / 0.08), column.imprint.valley);
+        return thickest * from_edge * belowTreeLine(column) * outside_glade * (1.0 - column.imprint.openness);
     }
 
-    /// How likely a thicket or a young spruce is in a square meter around here, were it in the thickest woods: they
-    /// grow in patches, with ways between them.
+    /// How old the woods are around a place, from 0 to 1. Old trees are tall and stand far apart.
+    fn ageAt(self: *const TerrainGenerator, x_m: f32, y_m: f32) f32 {
+        return smoothStep(0.30, 0.70, sampleSmoothNoise2D(self.world_seed ^ 0xA6E0_0F01, x_m, y_m, 84.0));
+    }
+
+    /// Which kind of tree grows at a place. Every kind has groves of its own, and a few trees stray into those of
+    /// another. `stray` is a number from 0 to 1 that each tree has for itself.
+    fn treeKindAt(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        x_m: f32,
+        y_m: f32,
+        stray: f32,
+    ) flora.Kind {
+        if (stray &lt; 0.025) {
+            return .dead_tree;
+        }
+        const off_middle: f32 = stray - 0.5;
+        const grove: f32 = sampleSmoothNoise2D(self.world_seed ^ 0xB12C_4001, x_m, y_m, 64.0) + 0.16 * off_middle;
+        const has_needles: bool = isNeedleLand(
+            column.biome.kind,
+            column.climate.temperature + 0.03 * off_middle,
+            metersAt(column.surface_height) + 7.0 * off_middle,
+        );
+        if (has_needles) {
+            if (stray &gt; 0.965) {
+                return .birch;
+            }
+            return if (grove &gt; 0.62) .pine else .spruce;
+        }
+        if (column.imprint.from_shore_m &lt; 9.0 and stray &gt; 0.35) {
+            return .willow;
+        }
+        if (stray &gt; 0.95) {
+            return .spruce;
+        }
+        if (grove &gt; 0.58) {
+            return .birch;
+        }
+        if (grove &lt; 0.36) {
+            return .pine;
+        }
+        const is_red: bool = sampleSmoothNoise2D(self.world_seed ^ 0x3A91_E001, x_m, y_m, 26.0) &gt; 0.60;
+        return if (is_red) .maple else .oak;
+    }
+
+    /// How likely a thicket or a young spruce is in a square meter around here, were it in the thickest woods. They
+    /// grow in clumps a few meters wide, and one walks around those.
     fn undergrowthChance(self: *const TerrainGenerator, x_m: f32, y_m: f32) f32 {
-        const patch: f32 = sampleSmoothNoise2D(self.world_seed ^ 0x7B1C_4E75, x_m, y_m, 17.0);
-        return thickest_undergrowth * clamp01((patch - 0.34) / 0.22);
+        const clump: f32 = sampleSmoothNoise2D(self.world_seed ^ 0x7B1C_4E75, x_m, y_m, 9.0);
+        return lerpF32(scattered_undergrowth, thickest_undergrowth, clamp01((clump - 0.66) / 0.10));
     }
 
     /// Whether the ground around this column rises or falls by four meters or more over two, along x and y together.
@@ -1796,6 +2064,33 @@ pub const TerrainGenerator = struct {
         const along_y: i32 = self.sampleColumn(world_x, world_y + inBlocks(1)).surface_height -
             self.sampleColumn(world_x, world_y - inBlocks(1)).surface_height;
         return @abs(along_x) + @abs(along_y) &gt;= inBlocks(4);
+    }
+
+    /// What may grow low in a square meter, as far as its roll from 0 to 1 tells: the highest rolls are for what stands
+    /// alone, the lowest for the clumps.
+    fn lowKindFor(
+        self: *const TerrainGenerator,
+        x_m: f32,
+        y_m: f32,
+        roll: f32,
+    ) ?flora.Kind {
+        const from_top: f32 = 1.0 - roll;
+        if (from_top &lt;= bush_chance) {
+            return .bush;
+        }
+        const from_bushes: f32 = from_top - bush_chance;
+        if (from_bushes &lt;= log_chance) {
+            return .fallen_log;
+        }
+        const from_logs: f32 = from_bushes - log_chance;
+        if (from_logs &lt;= boulder_chance) {
+            // Most boulders lie in groups.
+            const rocks: f32 = sampleSmoothNoise2D(self.world_seed ^ 0xB0D1_DE21, x_m, y_m, 23.0);
+            const share: f32 = lerpF32(0.08, 1.0, clamp01((rocks - 0.64) / 0.12));
+            return if (from_logs &lt;= boulder_chance * share) .boulder else null;
+        }
+        const is_in_clump: bool = roll &lt; thickest_undergrowth and roll &lt; self.undergrowthChance(x_m, y_m);
+        return if (is_in_clump) .thicket else null;
     }
 
     /// What grows in the square meter (`cell_x`, `cell_y`), if anything does. Without `undergrowth` only trees count.
@@ -1809,8 +2104,6 @@ pub const TerrainGenerator = struct {
         var rng: SpatialRng = .fromSeed2D(self.world_seed ^ plant_seed, cell_x, cell_y);
         const tree_roll: f32 = rng.nextFloat01();
         const low_roll: f32 = rng.nextFloat01();
-        const size: f32 = rng.nextFloat01();
-        const form: f32 = rng.nextFloat01();
         const world_x: i32 = cell_x * voxel.blocks_per_m + voxel.blocks_per_m / 2;
         const world_y: i32 = cell_y * voxel.blocks_per_m + voxel.blocks_per_m / 2;
         const x_m: f32 = metersAt(world_x);
@@ -1818,20 +2111,16 @@ pub const TerrainGenerator = struct {
 
         // Most square meters are settled here, before their climate is worked out.
         const may_be_tree: bool = tree_roll &lt; thickest_trees and !self.isCrowdedOut(cell_x, cell_y, tree_roll);
-        const may_be_bush: bool = undergrowth and low_roll &gt;= 1.0 - bush_chance;
-        const may_be_log: bool = undergrowth and !may_be_bush and low_roll &gt;= 1.0 - bush_chance - log_chance;
-        const low_chance: f32 = if (undergrowth and low_roll &lt; thickest_undergrowth)
-            self.undergrowthChance(x_m, y_m)
-        else
-            0.0;
-        if (!may_be_tree and !may_be_bush and !may_be_log and low_roll &gt;= low_chance) {
+        const low_kind: ?flora.Kind = if (undergrowth) self.lowKindFor(x_m, y_m, low_roll) else null;
+        if (!may_be_tree and low_kind == null) {
             return null;
         }
 
         const column: ColumnSample = self.sampleColumn(world_x, world_y);
         const surface_z: i32 = column.surface_height;
-        const is_wet: bool = column.is_stream or surface_z &lt;= column.water_level_z;
-        if (is_wet or column.biome.tree_chance &lt;= 0.0) {
+        // Nothing grows in the water, nor on the first step out of a lake.
+        const is_strand: bool = column.imprint.from_shore_m &gt; 0.0 and column.imprint.from_shore_m &lt; 1.6;
+        if (column.isWet() or is_strand or column.biome.tree_chance &lt;= 0.0) {
             return null;
         }
         // Steep slopes of scree stay bare and open.
@@ -1840,66 +2129,144 @@ pub const TerrainGenerator = struct {
         }
         const foot: [3]i32 = .{ world_x, world_y, surface_z + 1 };
         const woods: f32 = self.woodsAt(&amp;column, x_m, y_m);
-        const is_spruce_land: bool = isSpruceLand(column.biome.kind, column.climate.temperature, surface_z);
-        const is_among_birches: bool = !is_spruce_land and
-            sampleSmoothNoise2D(self.world_seed ^ 0xB12C_4001, x_m, y_m, 72.0) &gt; 0.54;
-
-        const tree_chance: f32 = lerpF32(column.biome.tree_chance, thickest_trees, woods * woods);
-        if (may_be_tree and tree_roll &lt; tree_chance) {
-            // Few trees are much higher than the rest.
-            const height: f32 = size * size;
-            if (is_spruce_land) {
-                return .{ .kind = .spruce, .foot = foot, .length_m = 6.5 + 5.0 * height, .form = form };
+        if (may_be_tree) {
+            if (self.treeIn(&amp;column, foot, woods, tree_roll, &amp;rng)) |tree| {
+                return tree;
             }
-            if (is_among_birches) {
-                return .{ .kind = .birch, .foot = foot, .length_m = 6.0 + 3.0 * size, .form = form };
-            }
-            return .{ .kind = .oak, .foot = foot, .length_m = 4.5 + 3.5 * height, .form = form };
         }
+        const is_low_chosen: bool = switch (low_kind orelse return null) {
+            .thicket =&gt; low_roll &lt; self.undergrowthChance(x_m, y_m) * woods,
+            .bush =&gt; surface_z &lt; inBlocks(36) and (column.biome.kind == .forest or column.biome.kind == .plains),
+            .fallen_log =&gt; column.biome.kind == .forest and
+                column.imprint.openness &lt;= 0.0 and
+                belowTreeLine(&amp;column) &gt; 0.2,
+            .boulder =&gt; column.imprint.openness &lt;= 0.0,
+            else =&gt; false,
+        };
+        return if (is_low_chosen) self.lowPlantIn(&amp;column, foot, woods, low_kind.?, &amp;rng) else null;
+    }
 
-        const is_forest: bool = column.biome.kind == .forest;
-        if (may_be_log and is_forest) {
-            const lies_along_x: bool = rng.nextBits(1) == 0;
-            const length_m: f32 = 3.0 + size;
-            const to_far_end: i32 = @floor((length_m - 1.0) * voxel.blocks_per_m);
-            const far_end: ColumnSample = self.sampleColumn(
-                world_x + (if (lies_along_x) to_far_end else 0),
-                world_y + (if (lies_along_x) 0 else to_far_end),
-            );
-            const rise: i32 = far_end.surface_height - surface_z;
-            const is_far_end_wet: bool = far_end.is_stream or far_end.surface_height &lt;= far_end.water_level_z;
-            if (is_far_end_wet or @abs(rise) &gt; inBlocks(1)) {
-                return null;
-            }
-            return .{
-                .kind = .fallen_log,
+    /// The tree whose roll came to `roll`, if the woods are thick enough for it there.
+    fn treeIn(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        foot: [3]i32,
+        woods: f32,
+        roll: f32,
+        rng: *SpatialRng,
+    ) ?flora.Plant {
+        const x_m: f32 = metersAt(foot[0]);
+        const y_m: f32 = metersAt(foot[1]);
+        const age: f32 = self.ageAt(x_m, y_m);
+        const scattered: f32 = column.biome.tree_chance * belowTreeLine(column) * (1.0 - column.imprint.openness);
+        const chance: f32 = lerpF32(scattered, thickest_trees * lerpF32(1.0, 0.5, age), woods * woods);
+        if (roll &gt;= chance) {
+            return null;
+        }
+        const size: f32 = rng.nextFloat01();
+        const form: f32 = rng.nextFloat01();
+        const kind: flora.Kind = self.treeKindAt(column, x_m, y_m, rng.nextFloat01());
+        const sizes: TreeSizes = .of(kind);
+        const tallness: f32 = clamp01(0.10 + 0.62 * age + 0.5 * (size - 0.5));
+        const length_m: f32 = lerpF32(sizes.lowest_m, sizes.highest_m, tallness);
+        const bare_m: f32 = sizes.bare_m + sizes.bare_share * length_m;
+        // The branches of one tree in ten hang in the way.
+        const hangs_low: bool = rng.nextFloat01() &lt; 0.1;
+        return .{
+            .kind = kind,
+            .foot = foot,
+            .length_m = length_m,
+            .form = form,
+            .bare_m = if (hangs_low) 0.35 * bare_m else bare_m,
+            .is_thick = length_m &gt; sizes.thick_from_m,
+        };
+    }
+
+    /// A plant without a trunk that stands: a bush, a boulder, a fallen log, or for `.thicket` a thicket or a young
+    /// spruce. Null where the ground does not take a log.
+    fn lowPlantIn(
+        self: *const TerrainGenerator,
+        column: *const ColumnSample,
+        foot: [3]i32,
+        woods: f32,
+        low_kind: flora.Kind,
+        rng: *SpatialRng,
+    ) ?flora.Plant {
+        const size: f32 = rng.nextFloat01();
+        const form: f32 = rng.nextFloat01();
+        const x_m: f32 = metersAt(foot[0]);
+        const y_m: f32 = metersAt(foot[1]);
+        const among: flora.Kind = self.treeKindAt(column, x_m, y_m, 0.5);
+        switch (low_kind) {
+            .bush =&gt; return .{ .kind = .bush, .foot = foot, .length_m = 0.0, .form = form },
+            .boulder =&gt; return .{
+                .kind = .boulder,
                 .foot = foot,
-                .length_m = length_m,
+                // Most of them are small.
+                .length_m = 0.45 + 1.0 * size * size,
                 .form = form,
-                .lies_along_x = lies_along_x,
-                .rise_m = metersAt(rise),
-            };
+                .is_mossy = woods &gt; 0.45,
+            },
+            .fallen_log =&gt; {
+                const lies_along_x: bool = rng.nextBits(1) == 0;
+                const length_m: f32 = 3.0 + size;
+                return self.logOn(foot, length_m, lies_along_x, form, among);
+            },
+            else =&gt; {
+                // Under spruces grow young ones, and here and there one stands among other trees too.
+                const is_young_spruce: bool = form &gt; (if (among == .spruce) @as(f32, 0.30) else 0.88);
+                return .{
+                    .kind = if (is_young_spruce) .young_spruce else .thicket,
+                    .foot = foot,
+                    .length_m = if (is_young_spruce) 1.4 + 2.0 * size else 1.2 + 1.1 * size,
+                    .form = form,
+                    .among = among,
+                };
+            },
         }
+    }
 
-        const is_bush_land: bool = (is_forest or column.biome.kind == .plains) and surface_z &lt; inBlocks(36);
-        if (may_be_bush and is_bush_land) {
-            return .{ .kind = .bush, .foot = foot, .length_m = 0.0, .form = form };
+    /// The log that lies with one end on `foot`, or null where the ground falls or rises too much along it or is wet.
+    fn logOn(
+        self: *const TerrainGenerator,
+        foot: [3]i32,
+        length_m: f32,
+        lies_along_x: bool,
+        form: f32,
+        among: flora.Kind,
+    ) ?flora.Plant {
+        const to_far_end: i32 = @floor((length_m - 1.0) * voxel.blocks_per_m);
+        const far_end: ColumnSample = self.sampleColumn(
+            foot[0] + (if (lies_along_x) to_far_end else 0),
+            foot[1] + (if (lies_along_x) 0 else to_far_end),
+        );
+        const rise: i32 = far_end.surface_height + 1 - foot[2];
+        if (far_end.isWet() or @abs(rise) &gt; inBlocks(1)) {
+            return null;
         }
-        if (low_roll &lt; low_chance * woods) {
-            // Under spruces grow young ones, and here and there one stands among oaks and birches too.
-            const is_young_spruce: bool = form &gt; (if (is_spruce_land) @as(f32, 0.30) else 0.88);
-            if (is_young_spruce) {
-                return .{ .kind = .young_spruce, .foot = foot, .length_m = 1.4 + 2.0 * size, .form = form };
-            }
-            return .{
-                .kind = .thicket,
-                .foot = foot,
-                .length_m = 1.2 + 1.1 * size,
-                .form = form,
-                .is_among_birches = is_among_birches,
-            };
+        return .{
+            .kind = .fallen_log,
+            .foot = foot,
+            .length_m = length_m,
+            .form = form,
+            .is_thick = form &gt; 0.5,
+            .lies_along_x = lies_along_x,
+            .rise_m = metersAt(rise),
+            .among = among,
+        };
+    }
+
+    /// The log to sit on in a landmark's clearing, of a tree that grows near by.
+    pub fn logInClearing(self: *const TerrainGenerator, landmark: *const landmarks.Landmark) ?flora.Plant {
+        if (!landmark.hasLake()) {
+            return null;
         }
-        return null;
+        const x: i32 = @floor(landmark.seat[0] * voxel.blocks_per_m);
+        const y: i32 = @floor(landmark.seat[1] * voxel.blocks_per_m);
+        const column: ColumnSample = self.sampleColumn(x, y);
+        const foot: [3]i32 = .{ x, y, column.surface_height + 1 };
+        const among: flora.Kind = self.treeKindAt(&amp;column, landmark.seat[0], landmark.seat[1], 0.5);
+        return self.logOn(foot, landmarks.seat_length_m, landmark.seat_along_x, 1.0, among);
     }
 
     /// The tree in whose trunk `block` grew, whether it still stands or not; null for any other place.
@@ -1938,7 +2305,7 @@ pub const TerrainGenerator = struct {
     }
 
     /// Collects the plants that reach into a column or into the voxels just beyond its walls, in an order that is the
-    /// same for every column.
+    /// same for every column. The log of a clearing comes last.
     fn gatherPlants(
         self: *const TerrainGenerator,
         allocator: Allocator,
@@ -1966,16 +2333,32 @@ pub const TerrainGenerator = struct {
             var cell_y: i32 = first_y;
             while (cell_y &lt;= last_y) : (cell_y += 1) {
                 const plant: flora.Plant = self.plantAt(cell_x, cell_y, undergrowth) orelse continue;
-                const range: VoxelRange = voxelsAround(plant, column_pos.voxel_size);
-                const is_near: bool = range.first[0] &lt; past_voxel_x and
-                    range.past[0] &gt; first_voxel_x and
-                    range.first[1] &lt; past_voxel_y and
-                    range.past[1] &gt; first_voxel_y;
-                if (is_near) {
+                if (reachesInto(plant, column_pos)) {
                     try out_plants.append(allocator, plant);
                 }
             }
         }
+        if (undergrowth) {
+            // A landmark lies far inside its cell, and a column this fine is narrow: no other cell's comes near it.
+            const cell: [2]i32 = landmarks.cellOf(.{ metersAt(column_pos.world_x), metersAt(column_pos.world_y) });
+            const landmark: landmarks.Landmark = self.landmarkIn(cell[0], cell[1]) orelse return;
+            const log: flora.Plant = self.logInClearing(&amp;landmark) orelse return;
+            if (reachesInto(log, column_pos)) {
+                try out_plants.append(allocator, log);
+            }
+        }
+    }
+
+    /// Whether a plant may have a part in a column or in the voxels just beyond its walls.
+    fn reachesInto(plant: flora.Plant, column_pos: voxel.ChunkPosition) bool {
+        const step: i32 = column_pos.voxel_size;
+        const first_x: i32 = @divExact(column_pos.world_x, step) - 1;
+        const first_y: i32 = @divExact(column_pos.world_y, step) - 1;
+        const range: VoxelRange = voxelsAround(plant, column_pos.voxel_size);
+        return range.first[0] &lt; first_x + voxel.chunk_size + 2 and
+            range.past[0] &gt; first_x and
+            range.first[1] &lt; first_y + voxel.chunk_size + 2 and
+            range.past[1] &gt; first_y;
     }
 };</code></pre>
 </details>
@@ -2345,10 +2728,9 @@ pub const ServerWorld = struct {
         @memcpy(record.name_buf[0..clamped_len], player_name[0..clamped_len]);
         record.name_len = @intCast(clamped_len);
 
-        // Two meters above the ground, or the sea, at the world's corner.
-        const spawn_column: terrain.ColumnSample = self.terrain_generator.sampleColumn(0, 0);
-        const surface: i32 = @max(spawn_column.surface_height, self.terrain_generator.sea_level_z);
-        record.position = .{ 0.5, 0.5, voxel.heightOf(surface + 1) + 2.0 };
+        // Two meters above the ground where every trail starts.
+        const feet_m: [3]f64 = voxel.floorOf(trailhead.findStart(&amp;self.terrain_generator).feet);
+        record.position = .{ feet_m[0], feet_m[1], feet_m[2] + 2.0 };
 
         try self.players.append(self.allocator, record);
         self.next_player_id += 1;
@@ -2547,8 +2929,7 @@ pub const ServerWorld = struct {
     }
 
     /// Place or break a block at `(world_x, world_y, world_z)`.
-    /// Called for each block that an edit meets (`apply`), and by `setBlocks` and `trailhead.makeReady`. Beyond writing
-    /// the voxel, this also:
+    /// Called for each block that an edit meets (`apply`), and by `setBlocks`. Beyond writing the voxel, this also:
     ///   1. Clears any orphaned block entity (like a sign) if the block type changed.
     ///   2. Immediately computes neighbor-dependent rotation bits (like fence rails) on the new block.
     ///   3. Schedules a next-tick update only for adjacent blocks that actually care about neighbors.
@@ -2715,7 +3096,7 @@ pub const ServerWorld = struct {
         const lowest: i32 = terrain.blocksAround(tree).low[2];
         const top: i32 = terrain.topOfTrunk(tree)[2];
 
-        // A trunk is three blocks wide at most, and none is as tall as this.
+        // A trunk is two blocks wide at most, its foot in the corner, and none is as tall as this.
         const most_layers: usize = 48;
         const Wood = enum { none, loose, held };
         var trunk: [most_layers][9]Wood = @splat(@splat(.none));
@@ -4840,7 +5221,7 @@ pub fn renderUiFrame(
 
 <p>A naive voxel renderer allocates four full vertex structs (position, normal, UV, tint, sky light, torch RGB, AO &mdash; roughly 36 bytes per vertex, 144 bytes per quad) inside per-chunk vertex buffers and issues one draw call per chunk from the CPU. At 115,000+ visible faces across 49 chunks around spawn, that burns 16+ MB just for the spawn basin and explodes past 200 MB at moderate render distance &mdash; right into WebGPU's 128 MB default storage-buffer ceiling.</p>
 
-<p>In Stage C3 we replace classic vertex buffers with Cubyz's <b>8-byte vertex-pulled quad representation</b>, pair it with a <b>15 MiB free-list GPU face arena</b> (13&times; smaller than upstream Cubyz's 208 MiB static startup buffer), synthesize a <b>28-layer 16&times;16 procedural pixel-art <code>Sampler2DArray</code></b> uploaded in a single coalesced batch, and drive visibility through a portable <b><code>kompute</code> GPU/CPU frustum culler</b> writing 16-byte <code>DrawIndirectArgs</code> directly into a borrowed <code>STORAGE | INDIRECT</code> buffer.</p>
+<p>In Stage C3 we replace classic vertex buffers with Cubyz's <b>8-byte vertex-pulled quad representation</b>, pair it with a <b>15 MiB free-list GPU face arena</b> (13&times; smaller than upstream Cubyz's 208 MiB static startup buffer), synthesize a <b>37-layer 16&times;16 procedural pixel-art <code>Sampler2DArray</code></b> uploaded in a single coalesced batch, and drive visibility through a portable <b><code>kompute</code> GPU/CPU frustum culler</b> writing 16-byte <code>DrawIndirectArgs</code> directly into a borrowed <code>STORAGE | INDIRECT</code> buffer.</p>
 
 <h3 id="packed-meshing">4.1 Eight-Byte Quads, Sky+Torch BFS Lighting &amp; Anisotropy-Free AO</h3>
 
@@ -4891,7 +5272,7 @@ pub fn renderUiFrame(
 
   <rect x="448" y="136" width="352" height="92" rx="8" fill="#0b1220" stroke="#f472b6" stroke-width="1.8"/>
   <text x="624" y="159" fill="#fce7f3" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">chunk_opaque_fs + Sky Dome + Outline</text>
-  <text x="624" y="177" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">group 1: 28-layer 16&times;16 Sampler2DArray + mip levels</text>
+  <text x="624" y="177" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">group 1: 37-layer 16&times;16 Sampler2DArray + mip levels</text>
   <text x="624" y="194" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">group 2: Sun, Sky Ambient, Biome Tint &amp; Horizon Fog</text>
   <text x="624" y="211" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Depth24Plus .less + Sky .always + Outline .less_equal</text>
 </svg>
@@ -4911,7 +5292,7 @@ pub fn renderUiFrame(
 ///   bits 15..17 (3): face direction (`voxel.Neighbor` 0..5: +Z,-Z,+X,-X,+Y,-Y)
 ///   bits 18..25 (8): 4 x 2-bit per-corner ambient occlusion (0 = open, 3 = darkened corner)
 ///   bits 26..29 (4): sky light level (0..15)
-///   bits 30..31 (2): biome tint kind (`FaceTintKind`)
+///   bits 30..31 (2): tint kind (`FaceTintKind`)
 ///
 /// word1:
 ///   bits  0.. 7 (8): `BlockTextureLayer` index (0..255)
@@ -5477,7 +5858,7 @@ pub const GpuFaceArena = struct {
 <p>All three 3D passes (<code>sky_dome</code>, <code>chunk_opaque</code>, <code>block_selection</code>) run inside <code>zimr</code>'s single <code>depth24_plus</code> render pass with zero vertex buffers, using <code>z.WgpuBackend.setPipelineHandle</code> and <code>invalidateBindGroups</code> so 2D immediate-mode HUD/UI composites seamlessly on top without a pass split:</p>
 
 <ul>
-  <li><b><code>chunk_opaque_vs.zig</code> &amp; <code>chunk_opaque_fs.zig</code>:</b> Pulls <code>FaceData</code> from group 0 binding 1 and per-chunk floating-origin-relative <code>(origin, voxel_scale)</code> from group 0 binding 2, unpacks the 6 CCW face bases matching <code>meshing.faceBasis</code>, samples the 28-layer procedural 16&times;16 <code>Sampler2DArray</code> at group 1, and blends biome grass/foliage tints, sun+sky+torch lighting, corner AO, and the distance fog that all outdoor shaders share.</li>
+  <li><b><code>chunk_opaque_vs.zig</code> &amp; <code>chunk_opaque_fs.zig</code>:</b> Pulls <code>FaceData</code> from group 0 binding 1 and per-chunk floating-origin-relative <code>(origin, voxel_scale)</code> from group 0 binding 2, unpacks the 6 CCW face bases matching <code>meshing.faceBasis</code>, samples the 37-layer procedural 16&times;16 <code>Sampler2DArray</code> at group 1, makes all that grows a little fresher or drier from place to place (<code>growth_tone.zig</code>), and blends sun+sky+torch lighting, corner AO, and the distance fog that all outdoor shaders share.</li>
   <li><b><code>sky_dome_{vs,fs}.zig</code>:</b> Fullscreen zero-VBO triangle at <code>z = 0.9999</code> (<code>DepthMode.always</code>, no depth write) computing per-pixel 3D Z-up view rays for Rayleigh sky gradient, solar disc + warm halo, drifting procedural blocky clouds, and twilight stars.</li>
   <li><b><code>block_selection_{vs,fs}.zig</code>:</b> Zero-VBO 36-vertex inflated cube around the voxel returned by <code>VoxelPhysicsWorld.pickTargetBlock</code>, drawn with <code>DepthMode.less_equal_no_write</code> and alpha blending.</li>
 </ul>
@@ -5696,16 +6077,17 @@ pub const GpuFaceArena = struct {
     const sd11: f32 = io_in.sun_shadow(vec2(clamp01(su + half_t), clamp01(sv + half_t)))[0];
 
     // ------------------------------------------------------------------------
-    // Albedo &amp; biome tinting
+    // The picture's color, and the tone that what grows has at this place. No water comes here.
     // ------------------------------------------------------------------------
     var albedo: Vec3 = vec3(tex_col[0], tex_col[1], tex_col[2]);
-    const tint_kind: f32 = uv_lt[3];
-    if (tint_kind &gt; 0.5 and tint_kind &lt; 1.5) {
-        albedo = vec3(albedo[0] * 0.56, albedo[1] * 0.88, albedo[2] * 0.40);
-    } else if (tint_kind &gt;= 1.5 and tint_kind &lt; 2.5) {
-        albedo = vec3(albedo[0] * 0.42, albedo[1] * 0.78, albedo[2] * 0.34);
-    } else if (tint_kind &gt;= 2.5) {
-        albedo = vec3(albedo[0] * 0.24, albedo[1] * 0.58, albedo[2] * 0.92);
+    const grows: bool = uv_lt[3] &gt; 0.5;
+    if (grows) {
+        const place: Vec2 = vec2(
+            world_pos[0] + io_in.u.origin_in_turn[0],
+            world_pos[1] + io_in.u.origin_in_turn[1],
+        );
+        const tone: Vec3 = growth_tone.toneAt(place);
+        albedo = vec3(albedo[0] * tone[0], albedo[1] * tone[1], albedo[2] * tone[2]);
     }
 
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
@@ -6023,8 +6405,9 @@ pub fn cornerBeyondEdges(
 
 <ul>
   <li><b>Zero collision memory &amp; instant edits:</b> Mining or placing a block updates <code>ServerWorld</code> and takes effect in physics on the very next substep with zero mesh rebuilds or BVH churn.</li>
-  <li><b>Full cubes + sub-voxel stairs &amp; fences:</b> Standard solid blocks emit a single unit box fast path; chiseled stairs and connecting fences call <code>voxel.blockCollisionBoxes</code> (from Stage C0) using a stack <code>FixedBufferAllocator</code>.</li>
+  <li><b>Full cubes + sub-voxel stairs &amp; fences:</b> Standard solid blocks emit a single unit box fast path; chiseled stairs and connecting fences call <code>voxel.blockCollisionBoxes</code> (from Stage C0) using a stack <code>FixedBufferAllocator</code>. Ground that can be carved takes the fast path too, as long as nobody has carved it: its blocks once counted as carved, always, and each seam of a meadow slowed a runner for a tick.</li>
   <li><b>6-bit <code>active_face_mask</code> seam clamping:</b> Adjacent solid voxels share internal faces; without edge filtering, a capsule sliding across a flat floor snags on tiny horizontal impulses at block seams (the classic "ghost vertex" bug). Setting each neighbor's solid bit in <code>VoxelFaceMask</code> lets <code>clampVoxelContactNormal</code> zero out normal components pointing into blocked internal faces before impulse resolution.</li>
+  <li><b>No walls of air beside an opening (<code>isSeenPastNeighbor</code>):</b> The player's capsule is just under five blocks tall and one wide, and at first it could not enter a gap of that size. The block beside the lintel shares one side with the lintel and its bottom with the jamb, so all it has near the body is an edge inside the solid, and yet it gave a contact that points straight out of the wall. A contact whose nearest point lies beyond a side that the block shares with a solid neighbor is now left out: the neighbor is nearer and gives its own. Only a body that is stuck in the solid gets them all, since it needs each box that can push it out.</li>
   <li><b>True Euclidean distance-GJK fix (<code>gjkCores</code>):</b> While testing stair climbing in Z-up, we caught and fixed a subtle pre-existing bug in <code>gjkCores</code> where a boolean-GJK early exit (<code>dot(support.w, search_dir) &lt; 0</code>) stopped separated rounded capsules before converging to the true closest face. Switching to exact distance-progress termination (<code>closest_dist_sq + dot(support.w, search_dir) &lt;= 1e-5 * max(closest_dist_sq, 1.0)</code>) made stair climbing and shape sweeps rock-solid.</li>
 </ul>
 
@@ -6037,8 +6420,8 @@ pub fn cornerBeyondEdges(
   </defs>
   <rect x="20" y="20" width="232" height="84" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.8"/>
   <text x="136" y="42" fill="#e0f2fe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">CharacterVirtual (Z-up)</text>
-  <text x="136" y="60" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Capsule r=0.30 h=1.76 m</text>
-  <text x="136" y="76" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Step-up 0.56 m &middot; EyeSpring</text>
+  <text x="136" y="60" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Capsule r=0.14 h=1.62 m</text>
+  <text x="136" y="76" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Step-up 0.45 m &middot; EyeSpring</text>
   <text x="136" y="92" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Crouch ledge-guard &middot; Buoyancy</text>
 
   <line x1="252" y1="62" x2="294" y2="62" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c3p-arr)"/>
@@ -6224,8 +6607,9 @@ fn queryVoxelGridAabb(
                 return 0;
             }
             const uniform_spec: voxel.BlockSpec = block_registry.blockSpec(uniform_block.typ);
+            const has_no_body: bool = !uniform_spec.collides or uniform_spec.is_fluid;
             // Uniform solid full-cube chunk has all 6 neighbors identical -&gt; zero exposed faces.
-            if (!uniform_spec.collides or uniform_spec.is_fluid or isFullSolidCubeSpec(uniform_spec)) {
+            if (has_no_body or isFullSolidCubeBlock(block_registry, uniform_block)) {
                 return 0;
             }
         }
@@ -6366,7 +6750,7 @@ fn queryVoxelGridAabb(
 <p>In an unbounded voxel world, standard 32-bit floats lose millimeter precision past 100 km from the origin. <code>VoxelPhysicsWorld</code> keeps an integer <code>floating_origin: [3]i32</code> in whole meters, moved in steps of 32 m: 96 blocks, or three chunks. Whenever the player drifts more than 256 m from local zero, <code>maybeRebaseOrigin</code> shifts <code>floating_origin</code> by whole steps and calls <code>World.rebaseOrigin</code> and <code>CharacterVirtual.rebaseOrigin</code> in lockstep &mdash; keeping both physics and GPU chunk transforms inside <code>[-256, +256]</code> meters forever.</p>
 
 <ul>
-  <li><b>Z-up locomotion &amp; feel:</b> <code>VoxelPhysicsWorld.stepSimulation</code> drives <code>characterExtendedUpdate</code> at 60 Hz with <code>up = (0, 0, 1)</code>, 0.56 m automatic stair step-up smoothed by a critically damped <code>EyeSpring</code>, crouch ledge-guarding via <code>characterHasGroundAt</code>, surface-aware grip/bounce from per-voxel friction and restitution, creative flight (<code>F</code>), and 4-point volume-weighted water buoyancy.</li>
+  <li><b>Z-up locomotion &amp; feel:</b> <code>VoxelPhysicsWorld.stepSimulation</code> drives <code>characterExtendedUpdate</code> at 60 Hz with <code>up = (0, 0, 1)</code>, an automatic step up of 0.45 m, one block and a bit, smoothed by a critically damped <code>EyeSpring</code> that is the stiffer the farther the eye lies behind, crouch ledge-guarding via <code>characterHasGroundAt</code>, surface-aware grip/bounce from per-voxel friction and restitution, creative flight (<code>H</code>), and 4-point volume-weighted water buoyancy. Whoever is in the water and heads for a bank of up to two blocks climbs out over it (<code>riseToBank</code>), and whoever is caught in the ground, by a <code>/tp</code> or by a block that was set down where they stand, comes out by the shorter way (<code>heightInTheOpen</code>).</li>
   <li><b>Zero-drift block picking:</b> <code>pickTargetBlock</code> casts a 3D Amanatides-Woo DDA ray straight through <code>zimrphysics.castRayClosest</code> against the exact same <code>Shape.voxel_grid</code> callback &mdash; guaranteeing what your crosshair highlights matches collision geometry to the millimeter.</li>
 </ul>
 
@@ -6473,6 +6857,14 @@ pub fn stepSimulation(
         self.player.linear_velocity = vec(0.0, 0.0, 0.0);
     }
 
+    // Whoever is caught in the ground, by a `/tp` or by a block that somebody else has set down, comes out of it.
+    const middle_m: [3]f64 = self.worldPositionF64();
+    const half_height_m: f32 = player_stand_half_height + player_radius + player_skin_m;
+    if (self.heightInTheOpen(middle_m, half_height_m)) |free_z_m| {
+        self.player.position[2] += @floatCast(free_z_m - middle_m[2]);
+        self.player.linear_velocity = vec(0.0, 0.0, 0.0);
+    }
+
     const target_crouch: f32 = if (input.crouch_held and !self.flying) 1.0 else 0.0;
     self.crouch_blend += (target_crouch - self.crouch_blend) * clamp(delta_seconds * 14.0, 0.0, 1.0);
 
@@ -6493,6 +6885,12 @@ pub fn stepSimulation(
     const was_grounded: bool = self.player.ground_state == .on_ground;
     const was_supported: bool = self.player.isSupported();
     const jumps: bool = self.canJump() and (input.jump_pressed or input.jump_held);
+    const wants_out: bool = wish_length &gt; 0.1 and !input.crouch_held and !self.flying;
+    const bank_rise_m: f32 = if (wants_out)
+        self.riseToBank(world, wish_x / @min(wish_length, 1.0), wish_y / @min(wish_length, 1.0))
+    else
+        0.0;
+    const climbs_out: bool = bank_rise_m &gt; 0.0;
 
     if (self.flying) {
         const fly_speed: f32 = if (input.sprint_held) 28.0 else 13.0;
@@ -6560,6 +6958,12 @@ pub fn stepSimulation(
                 vel_z += gravity_z * delta_seconds;
             }
         }
+        if (climbs_out) {
+            // Up along the bank, slower at the end, and a hand's width over its edge.
+            const most_speed: f32 = 3.6;
+            const climb_speed: f32 = @min(most_speed, sqrt(-2.0 * gravity_z * (bank_rise_m + 0.1)));
+            vel_z = @max(vel_z, climb_speed);
+        }
 
         // Crouch ledge-guard: when grounded and crouching, cancel axis or diagonal steps off drops.
         if (was_grounded and input.crouch_held and (vel_x != 0.0 or vel_y != 0.0)) {
@@ -6582,7 +6986,7 @@ pub fn stepSimulation(
 
         const pre_step_vel_z: f32 = vel_z;
         self.player.linear_velocity = vec(vel_x, vel_y, vel_z);
-        const stick_down_z: f32 = if (self.in_water) 0.0 else -player_step_height;
+        const stick_down_z: f32 = if (self.in_water or climbs_out) 0.0 else -player_step_height;
         const ext_settings: phys.ExtendedUpdateSettings = .{
             .stick_to_floor_step_down = vec(0.0, 0.0, stick_down_z),
             .walk_stairs_step_up = vec(0.0, 0.0, player_step_height),
@@ -6607,7 +7011,7 @@ pub fn stepSimulation(
         // The feet take the blocks one by one, up and down; the eye glides after them. In a jump and in a fall it
         // goes with the body, but for what an edge lifts the feet over it.
         const rise: f32 = self.player.position[2] - prev_z;
-        const is_on_foot: bool = !jumps and (was_supported or self.player.isSupported());
+        const is_on_foot: bool = !jumps and !climbs_out and (was_supported or self.player.isSupported());
         self.eye_spring.absorb(if (is_on_foot) rise else @max(rise - vel_z * delta_seconds, 0.0));
     }
     if (self.player.ground_state == .on_ground) {
@@ -6634,6 +7038,7 @@ pub fn stepSimulation(
     self.eye_spring.update(delta_seconds);
     self.keepEyeUnderCeiling();
     try self.holdBodiesWithoutLand();
+    try self.freeCaughtBodies();
     try phys.step(&amp;self.phys_world, delta_seconds);
     _ = self.maybeRebaseOrigin();
 }</code></pre>
@@ -7120,7 +7525,7 @@ fn appendPivotedLimbBox(
             origin[1] + pivot_rotated[1] + limb_rotated[1],
             origin[2] + pivot_rotated[2] + limb_rotated[2],
         },
-        half_extents,
+        basis.scaled(half_extents),
         basis.quatWithPitch(limb_pitch),
         color_rgb,
         texture_layer,
@@ -8030,8 +8435,10 @@ pub const ItemIconSlot = enum(u8) {
     rabbit_snare = 42,
     fish_trap = 43,
     machete = 44,
+    pine_log = 45,
+    dead_log = 46,
 
-    pub const slot_count: u32 = 45;
+    pub const slot_count: u32 = 47;
     pub const atlas_cols: u32 = 8;
     pub const atlas_rows: u32 = 6;
 };</code></pre>
@@ -8166,7 +8573,7 @@ fn bakeIsometricCube(
   <rect x="18" y="126" width="188" height="82" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
   <text x="112" y="148" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">zimr.jobs Workers</text>
   <text x="112" y="166" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">cubyz_kernels.wasm</text>
-  <text x="112" y="182" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">76.0 KiB, 0 imports</text>
+  <text x="112" y="182" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">99.8 KiB, 0 imports</text>
   <text x="112" y="198" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">NO SharedArrayBuffer</text>
 
   <rect x="218" y="126" width="188" height="82" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.8"/>
@@ -8188,7 +8595,7 @@ fn bakeIsometricCube(
   <text x="710" y="198" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">cubyz-server --listen</text>
 
   <rect x="18" y="226" width="784" height="48" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.4"/>
-  <text x="410" y="246" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">Single Zig Codebase -&gt; WebGPU (3.5 MiB WASM + 76.0 KiB Worker) | Linux | Windows | Static cubyz-server</text>
+  <text x="410" y="246" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">Single Zig Codebase -&gt; WebGPU (3.5 MiB WASM + 99.8 KiB Worker) | Linux | Windows | Static cubyz-server</text>
   <text x="410" y="263" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Zero external libraries, zero COOP/COEP headers, identical cross-play protocol over RFC 6455 binary frames</text>
 </svg>
 <figcaption>Stage C5 runtime topology: heavy voxel generation and meshing run inside zero-import Web Workers (or native threads), worlds persist to OPFS/IndexedDB and portable <code>.cubyzsave</code> files, audio is synthesized in pure Zig, and browsers connect directly to native <code>cubyz-server --listen</code> over encrypted binary WebSockets.</figcaption>
@@ -8202,7 +8609,7 @@ fn bakeIsometricCube(
 
 <ol>
   <li>Into the main Cubyz binary so <code>kernels.registry.submit</code> type-checks the POD header struct at comptime.</li>
-  <li>Into a standalone freestanding WebAssembly module (<code>cubyz_kernels.wasm</code>, measured at <b>77,837 bytes / 76.0 KiB</b> with <b>zero WASM import section</b>) embedded into the page and instantiated with <code>{}</code> inside browser Web Workers using zero-copy <code>ArrayBuffer</code> transfers.</li>
+  <li>Into a standalone freestanding WebAssembly module (<code>cubyz_kernels.wasm</code>, measured at <b>102,185 bytes / 99.8 KiB</b> with <b>zero WASM import section</b>) embedded into the page and instantiated with <code>{}</code> inside browser Web Workers using zero-copy <code>ArrayBuffer</code> transfers.</li>
 </ol>
 
 <p>A job builds a whole column of chunks (<code>column_kernel.buildColumn</code>): all the layers that show its ground, each with its light and its faces, and at full detail with its blocks. The seed tells the job what its neighbors' blocks are, so a column lands finished: no border faces are drawn first and taken away later, and the main thread only copies. Where a world opens, <code>Land.buildAtOnce</code> builds the nine columns around the player on the spot; then <code>ClientApp.streamLand</code> keeps up to eight jobs in flight for the columns that <code>streaming.zig</code> asks for next, and puts at most two in their place per frame. Land that somebody has changed is not built from the seed alone: <code>Land.settle</code> puts the saved chunks in their place and has <code>MeshStorage.rebuildChunk</code> mesh those again, with the blocks that really stand around them.</p>
@@ -9323,8 +9730,8 @@ pub fn spawnMinecartOnLoop(
   <text x="24" y="68" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5">Core .zig files</text>
   <rect x="200" y="53" width="440" height="16" rx="4" fill="#f87171" fill-opacity="0.85"/>
   <text x="648" y="65" fill="#fca5a5" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">261 files (62.7k LOC)</text>
-  <rect x="200" y="73" width="22" height="16" rx="4" fill="#34d399"/>
-  <text x="230" y="85" fill="#6ee7b7" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">13 core files (17.8k LOC, 20&times; fewer files)</text>
+  <rect x="200" y="73" width="51" height="16" rx="4" fill="#34d399"/>
+  <text x="259" y="85" fill="#6ee7b7" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">30 core files (44.8k LOC with their tests, 9&times; fewer files)</text>
 
   <!-- Row 2: Mutable module globals -->
   <text x="24" y="122" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5">Module globals</text>
@@ -9352,26 +9759,26 @@ pub fn spawnMinecartOnLoop(
 
 <table>
 <tr><th>Dimension</th><th>Upstream Cubyz (<code>6d806b3</code>)</th><th><code>zimr</code> Cubyz Port (<code>examples/cubyz/</code>)</th></tr>
-<tr><td>Core Zig layout</td><td>261 files in <code>src/</code> (62,662 LOC; 275 total / 64,857 LOC)</td><td><b>13 flat core files (20,619 LOC)</b></td></tr>
-<tr><td>Shaders</td><td>52 GLSL / SPIR-V files (2,561 LOC), OpenGL 4.6</td><td><b>30 pure-Zig shader &amp; IO files (1,752 LOC)</b> compiled at build time to Vulkan SPIR-V &amp; <code>naga</code>-validated WGSL</td></tr>
+<tr><td>Core Zig layout</td><td>261 files in <code>src/</code> (62,662 LOC; 275 total / 64,857 LOC)</td><td><b>30 flat core files (44,824 LOC, their unit tests included)</b></td></tr>
+<tr><td>Shaders</td><td>52 GLSL / SPIR-V files (2,561 LOC), OpenGL 4.6</td><td><b>41 pure-Zig shader &amp; IO files (2,837 LOC)</b> compiled at build time to Vulkan SPIR-V &amp; <code>naga</code>-validated WGSL</td></tr>
 <tr><td>Mutable module globals</td><td>503</td><td><b>0</b> (plus <b>0</b> <code>lint:off</code> suppressions)</td></tr>
 <tr><td>External C/C++ libraries</td><td>16 (<code>Cubyz-Libs</code>: GLFW, FreeType, HarfBuzz, libdeflate, Miniaudio, stb, ...)</td><td><b>0</b> (<code>link_libc = false</code>, <code>link_libcpp = false</code>; <code>ldd cubyz-server</code> &rarr; <code>not a dynamic executable</code>)</td></tr>
 <tr><td>GPU terrain arenas</td><td>~208 MiB fixed chunk/node buffers</td><td><b>17.3 MiB</b> (15.3 MiB opaque + 2 MiB transparent 8-byte face arenas)</td></tr>
 <tr><td>Physics engine</td><td>Custom AABB player sweeps only</td><td><b>Full <code>zimrphysics</code></b> (<code>Shape.voxel_grid</code>, <code>CharacterVirtual</code>, floating origin, 60 Hz <code>PhysicsBubblePool</code>, tumbling drops, collapsing <code>Shape.compound</code>, <code>PathConstraint</code> rail minecart, buoyant boat, ragdoll, explosions, <code>F9</code> inspector)</td></tr>
-<tr><td>WebGPU / WASM release</td><td>None (desktop OpenGL only)</td><td><b>3.48 MiB</b> <code>cubyz.wasm</code> + <b>76.0 KiB</b> zero-import <code>cubyz_kernels.wasm</code> Web Worker (zero COOP/COEP) + <b>6.31 MiB</b> single-file <code>standalone/cubyz.html</code></td></tr>
-<tr><td>Desktop &amp; server releases</td><td>Desktop OpenGL binaries + external shared libs</td><td>Linux Vulkan <b>21.95 MiB</b>, Windows Vulkan cross-compiled <b>4.89 MiB</b> (<code>cubyz.exe</code>), static headless server <b>9.84 MiB</b> (<code>cubyz-server</code>)</td></tr>
+<tr><td>WebGPU / WASM release</td><td>None (desktop OpenGL only)</td><td><b>3.51 MiB</b> <code>cubyz.wasm</code> + <b>99.8 KiB</b> zero-import <code>cubyz_kernels.wasm</code> Web Worker (zero COOP/COEP) + <b>6.38 MiB</b> single-file <code>standalone/cubyz.html</code></td></tr>
+<tr><td>Desktop &amp; server releases</td><td>Desktop OpenGL binaries + external shared libs</td><td>Linux Vulkan <b>24.63 MiB</b> with its debug symbols, Windows Vulkan <b>5.58 MiB</b> (<code>cubyz.exe</code>), headless server <b>2.20 MiB</b> (<code>cubyz-server.exe</code>)</td></tr>
 </table>
 
-<p>Every CPU benchmark below is reproducible in a single command via <code>cubyz-server --bench</code> (compiled in <code>ReleaseSafe</code> with zero C dependencies), centered deterministically on dry forested land + underground caves (<code>land_xy=(-304, 304)</code>, surface <code>z=9</code>) rather than empty ocean:</p>
+<p>Every CPU benchmark below is reproducible in a single command via <code>cubyz-server --bench</code> (compiled in <code>ReleaseSafe</code> with zero C dependencies), around the block <code>(-1257, -1081, 67)</code>, where the trail of the default seed starts: a clearing in the woods beside a lake, with caves below. Each number is the median of three runs of Dec 24:</p>
 
 <table>
 <tr><th>Benchmark (<code>cubyz-server --bench</code>, ReleaseSafe)</th><th>Measured Result</th><th>Notes</th></tr>
-<tr><td><code>terrain_gen_64_chunks</code></td><td><b>75.0 ms</b> (<b>1.17 ms / chunk</b>)</td><td>64 &times; 32&sup3; chunks (<b>2,097,152 voxels</b>) via 2D/3D noise lattices + dense stack staging (<b>4.05&times;</b> over baseline)</td></tr>
-<tr><td><code>palette_deflate_64</code></td><td><b>13.8 ms</b> (<b>0.22 ms / chunk</b>)</td><td><b>8,388,608 B &rarr; 33,924 B</b> (<b>247.2&times;</b> pure-Zig palette + DEFLATE compression; 530 B/chunk average)</td></tr>
-<tr><td><code>light_and_mesh_64</code></td><td><b>100.0 ms</b> (<b>1.56 ms / chunk</b>)</td><td>Padded 34&sup3; cache + sky/torch RGB BFS lighting + 4-corner smooth AO emitting <b>307,952 opaque + 36,309 transparent</b> 8-byte quads (<b>3.14&times;</b> over baseline)</td></tr>
-<tr><td><code>physics_sandbox_13b</code></td><td><b>42 &mu;s / step</b> (7.57 ms / 180 ticks)</td><td><b>0.25%</b> of 16.67 ms 60 Hz budget; peak <b>59 contacts</b>, <b>11</b> rigid bodies cleanly asleep while minecart &amp; boat stay active</td></tr>
-<tr><td><code>physics_stack_100b</code></td><td><b>643 &mu;s / step</b> (77.3 ms / 120 ticks)</td><td><b>3.86%</b> of 16.67 ms 60 Hz budget; 100 dynamic boxes stacked 4 high on <code>Shape.voxel_grid</code> with peak <b>645 contacts</b></td></tr>
-<tr><td><code>net_mldsa44_smoke</code></td><td><b>7.82 ms</b> end-to-end</td><td>Full <code>X25519</code> + <code>ChaCha20-Poly1305</code> + post-quantum <code>MLDSA44</code> handshake, chunk stream, edits, <code>.region</code> save &amp; cold reload (<b>5,139 encrypted bytes</b>)</td></tr>
+<tr><td><code>terrain_gen_64_chunks</code></td><td><b>78.9 ms</b> (<b>1.23 ms / chunk</b>)</td><td>64 &times; 32&sup3; chunks (<b>2,097,152 voxels</b>) via 2D/3D noise lattices + dense stack staging, with the valley's landmarks, its undergrowth and seven kinds of trees</td></tr>
+<tr><td><code>palette_deflate_64</code></td><td><b>9.1 ms</b> (<b>0.14 ms / chunk</b>)</td><td><b>8,388,608 B &rarr; 38,422 B</b> (<b>218.3&times;</b> pure-Zig palette + DEFLATE compression; 600 B/chunk average)</td></tr>
+<tr><td><code>light_and_mesh_64</code></td><td><b>100.8 ms</b> (<b>1.58 ms / chunk</b>)</td><td>Padded 34&sup3; cache + sky/torch RGB BFS lighting + 4-corner smooth AO emitting <b>64,256 opaque + 139 transparent</b> 8-byte quads: equal faces are merged into rectangles, and leaves draw no faces between each other</td></tr>
+<tr><td><code>physics_sandbox_13b</code></td><td><b>98 &mu;s / step</b> (17.7 ms / 180 ticks)</td><td><b>0.6%</b> of 16.67 ms 60 Hz budget; peak <b>251 contacts</b>, for a body of a meter now lies on nine cubes of a third of a meter; <b>4</b> bodies asleep after three seconds</td></tr>
+<tr><td><code>physics_stack_100b</code></td><td><b>903 &mu;s / step</b> (108.4 ms / 120 ticks)</td><td><b>5.4%</b> of 16.67 ms 60 Hz budget; 100 dynamic boxes stacked 4 high on <code>Shape.voxel_grid</code> with peak <b>1,520 contacts</b></td></tr>
+<tr><td><code>net_mldsa44_smoke</code></td><td><b>9.8 ms</b> end-to-end</td><td>Full <code>X25519</code> + <code>ChaCha20-Poly1305</code> + post-quantum <code>MLDSA44</code> handshake, chunk stream, edits, <code>.region</code> save &amp; cold reload (<b>4,429 encrypted bytes</b>)</td></tr>
 </table>
 
 <details class="src-fold" data-src="examples/cubyz/cubyz.zig" data-decl="pub fn runReleaseBenchmarks(">
@@ -9401,10 +9808,8 @@ pub fn runReleaseBenchmarks(
     }
 
     const terrain_gen: terrain.TerrainGenerator = .init(0x5A17_C0B12, &amp;assets.blocks);
-    const land_xy: [2]i32 = trailhead.findStart(&amp;terrain_gen);
-    const land_surface_z: i32 = terrain_gen.sampleColumn(land_xy[0], land_xy[1]).surface_height;
-    const land_chunk: voxel.ChunkPosition =
-        .fromWorldPos(.{ land_xy[0], land_xy[1], land_surface_z }, .lod_1);
+    const land_block: [3]i32 = trailhead.findStart(&amp;terrain_gen).feet;
+    const land_chunk: voxel.ChunkPosition = .fromWorldPos(land_block, .lod_1);
 
     const gen_start_ts: Io.Timestamp = Io.Clock.now(.awake, io);
     for (&amp;chunks, 0..) |*chunk, which| {
@@ -9462,8 +9867,8 @@ pub fn runReleaseBenchmarks(
         const steps: [3]i32 = .{ _i32(which % 3) - 1, _i32((which / 3) % 4) - 1, _i32(which / 12) - 1 };
         _ = try session.world.getOrGenerateChunk(&amp;session.vfs, land_chunk.beside(steps));
     }
-    const land_m: [3]f64 = voxel.middleOf(.{ land_xy[0], land_xy[1], land_surface_z });
-    const spawn_z: f64 = voxel.heightOf(land_surface_z + 1) + 2.0;
+    const land_m: [3]f64 = voxel.floorOf(land_block);
+    const spawn_z: f64 = land_m[2] + 2.0;
     const spawn_m: [3]f64 = .{ land_m[0], land_m[1], spawn_z };
     var sandbox_phys: physics.VoxelPhysicsWorld = try .init(allocator, &amp;session.world, spawn_m);
     defer sandbox_phys.deinit();
@@ -9549,9 +9954,9 @@ pub fn runReleaseBenchmarks(
             "  physics_stack_100b:    {d} us / {d} steps ({d} us/step, peak {d} contacts, 60 Hz budget = 16667 us)\n" ++
             "  net_mldsa44_smoke:     {d} us ({d} encrypted bytes, stream_ok={} reload_ok={})\n",
         .{
-            land_xy[0],
-            land_xy[1],
-            land_surface_z,
+            land_block[0],
+            land_block[1],
+            land_block[2],
             gen_us,
             gen_us / chunk_count,
             comp_us,
@@ -10258,11 +10663,11 @@ pub const P2pReassembler = struct {
 };</code></pre>
 </details>
 
-<h3 id="outfirst-clearing">9.6 The Clearing: Thick Woods, a Machete &amp; an Eye for the Shade</h3>
+<h3 id="outfirst-clearing">9.6 The Clearing: Woods to Walk In, a Machete &amp; an Eye for the Shade</h3>
 
-<p>This is what a day in Outfirst Trails is about: one stands in forest too thick to walk through, cuts a way into it, clears a small place, and has a fire burning there before dark. Seven pieces make it work: woods that are in the way, a start in the middle of them, a blade that goes through them, trees that fall, eyes that can read the shade, smoke that does not hide the fire, and a picture that a phone can draw.</p>
+<p>This is what a day in Outfirst Trails is about: one walks from the shore of a lake into the forest, clears a small place in it, and has a fire burning there before dark. Seven pieces make it work: woods one can walk in, a start from which all of it can be seen, a blade that goes through what grows, trees that fall, eyes that can read the shade, smoke that does not hide the fire, and a picture that a phone can draw.</p>
 
-<p><b>Woods that are in the way.</b> <code>TerrainGenerator.woodsAt</code> says for any place how thick the woods are, from 0 to 1, out of the climate and a slow noise. The trees stand closer the thicker the woods, and between them grow two plants that reach down to the ground: the <b>thicket</b>, an egg of leaves with bulges on it, and the <b>young spruce</b>, a cone of two or three rings of branches. Both are solid. Where they stand close, nobody gets through, and one has to cut. Like every plant, each is a rule in meters that is asked for the middle of a voxel, so it needs no model and no picture of its own.</p>
+<p><b>Woods one can walk in.</b> <code>TerrainGenerator.woodsAt</code> says for any place how thick the woods are, from 0 to 1, out of the climate and a slow noise, and <code>ageAt</code> how old they are. The trees stand closer the thicker the woods, and farther apart the older and taller they are. A trunk is one block wide, that of a tall tree two by two in its lower part, and a body is just under one block wide and five tall: under nine trees in ten it finds room. The ground carries ferns, boulders with moss and fallen logs, and in clumps the two plants that reach down to it: the <b>thicket</b>, an egg of leaves with bulges on it, and the <b>young spruce</b>, a cone of two or three rings of branches. Both are solid, so one walks around such a clump or cuts a way through it. A test floods four pieces of land, 64 m wide, from their middles: more than 70 % of the dry ground is free, and more than 95 % of that can be reached. Like every plant, each is a rule in meters that is asked for the middle of a voxel, so it needs no model and no picture of its own.</p>
 
 <details class="src-fold" data-src="examples/cubyz/flora.zig" data-decl="fn isInYoungSpruce(">
   <summary><code>isInYoungSpruce</code> &mdash; the whole shape of a young spruce</summary>
@@ -10280,49 +10685,26 @@ fn isInYoungSpruce(plant: Plant, place: Vec3) bool {
 }</code></pre>
 </details>
 
-<p><b>From afar</b> no single tree can be told apart: a crown is no wider than a voxel there. So the levels whose voxels are wider than 8/3 m have no trees at all: <code>coverGround</code> lays a roof of crowns over the wooded ground, four to nine meters up, uneven from voxel to voxel, and with more gaps the thinner the woods are.</p>
+<p><b>From afar</b> no single tree can be told apart: a crown is no wider than a voxel there. So the levels whose voxels are wider than 8/3 m have no trees at all: <code>coverWithCrowns</code> lays a roof of crowns over the wooded ground, 7 to 14 m up, as old and as mixed as the trees near by, uneven from voxel to voxel, and with more gaps the thinner the woods are.</p>
 
-<p><b>A start in the middle of them.</b> <code>trailhead.findStart</code> walks in rings of 8 m around the world's middle and asks the generator alone; no chunk has to be there yet. It takes the first dry spot in woods of full thickness that has two meters by two of bare ground, no branch lower than two meters, and at least 32 thickets and young spruces within seven meters. The first look then goes along the line on which the nearest trunk stands farthest away, so that the day does not begin with a face full of bark.</p>
+<p><b>A start from which all of it can be seen.</b> <code>trailhead.findStart</code> asks the generator alone; no chunk has to be there yet. It takes the landmark nearest to the middle of the world that has a lake, a mountain and a clearing, in a country that is neither cold nor hot. In the clearing it takes the first spot, meter by meter outward from the middle, that is dry and has no log and no branch within a meter and a half. The first look goes over the lake to the peak, and the woods stand behind.</p>
 
-<details class="src-fold" data-src="examples/cubyz/trailhead.zig" data-decl="pub fn findFirstLook(">
-  <summary><code>findFirstLook</code> &mdash; the direction in which the nearest trunk is farthest away</summary>
-  <pre><code class="zig">/// Which way a hiker at `start` looks first, as the yaw of the view: along the line on which the nearest trunk stands
-/// farthest away. What the machete clears does not count.
-pub fn findFirstLook(generator: *const terrain.TerrainGenerator, start: [2]i32) f32 {
-    const look_count: usize = 24;
-    const reach_m: i32 = 10;
-    var free_m: [look_count]f32 = @splat(reach_m);
-    const side: i32 = 2 * reach_m + 1;
-    var which: i32 = 0;
-    while (which &lt; side * side) : (which += 1) {
-        const x_m: i32 = @divFloor(start[0], voxel.blocks_per_m) - reach_m + @rem(which, side);
-        const y_m: i32 = @divFloor(start[1], voxel.blocks_per_m) - reach_m + @divFloor(which, side);
-        const plant: flora.Plant = generator.plantAt(x_m, y_m, true) orelse continue;
-        if (!plant.kind.isTree() and plant.kind != .fallen_log) {
-            continue;
-        }
-        const east_m: f32 = _f32(plant.foot[0] - start[0]) * voxel.block_m;
-        const north_m: f32 = _f32(plant.foot[1] - start[1]) * voxel.block_m;
-        for (&amp;free_m, 0..) |*free, look| {
-            const yaw: f32 = _f32(look) * 2.0 * pi / look_count;
-            const ahead_m: f32 = east_m * @sin(yaw) + north_m * @cos(yaw);
-            const aside_m: f32 = @abs(east_m * @cos(yaw) - north_m * @sin(yaw));
-            if (ahead_m &gt; 0.0 and aside_m &lt; 1.2) {
-                free.* = @min(free.*, ahead_m);
-            }
-        }
-    }
-    var best: usize = 0;
-    for (free_m, 0..) |free, look| {
-        if (free &gt; free_m[best]) {
-            best = look;
-        }
-    }
-    return _f32(best) * 2.0 * pi / look_count;
+<details class="src-fold" data-src="examples/cubyz/trailhead.zig" data-decl="pub fn findStart(">
+  <summary><code>findStart</code> &mdash; a free spot in a clearing, and the look over the lake</summary>
+  <pre><code class="zig">/// Where a new trail starts, and which way the hiker looks: over the lake to the mountain.
+pub fn findStart(generator: *const terrain.TerrainGenerator) Start {
+    const landmark: landmarks.Landmark = nearestPlace(generator) orelse {
+        // No landmark for miles, which hardly ever happens: any dry place then.
+        return .{ .feet = feetOn(generator, standNear(generator, .{ 0, 0 }, null, 200) orelse .{ 0, 0 }) };
+    };
+    const middle: [2]i32 = blockAt(landmark.clearing);
+    const column: [2]i32 = standNear(generator, middle, generator.logInClearing(&amp;landmark), 8) orelse middle;
+    const to_peak: Vec2 = landmark.peak - middleOf(column);
+    return .{ .feet = feetOn(generator, column), .look_yaw = atan2Rad(to_peak[0], to_peak[1]) };
 }</code></pre>
 </details>
 
-<p><b>A blade that goes through them.</b> The pickaxe takes one cube with a stroke and a hand sets one down. The machete is for growth: its stroke takes all leaves and bushes in a ball five cubes wide around the one it hits, and nothing else. Held down it goes on, almost three swings a second, but only as long as it meets growth: at first it went on through whatever stood in its way, and every sweep left holes in the trunks. All three are an <code>Edit</code>, a box and what happens to the blocks in it. The host applies it, the others get the same few bytes, and each of them comes to the same land.</p>
+<p><b>A blade that goes through what grows.</b> The pickaxe takes one cube with a stroke and a hand sets one down. The machete is for growth: its stroke takes all leaves and bushes in a ball five cubes wide around the one it hits, and nothing else. Held down it goes on, almost three swings a second, but only as long as it meets growth: at first it went on through whatever stood in its way, and every sweep left holes in the trunks. All three are an <code>Edit</code>, a box and what happens to the blocks in it. The host applies it, the others get the same few bytes, and each of them comes to the same land.</p>
 
 <details class="src-fold" data-src="examples/cubyz/world_sim.zig" data-decl="pub const Edit =">
   <summary><code>Edit</code> &mdash; a stroke, a block set down, or a swath, as one small message</summary>
@@ -10403,7 +10785,7 @@ pub fn looseTreeAt(self: *const ServerWorld, hit: [3]i32) ?[3]i32 {
     const lowest: i32 = terrain.blocksAround(tree).low[2];
     const top: i32 = terrain.topOfTrunk(tree)[2];
 
-    // A trunk is three blocks wide at most, and none is as tall as this.
+    // A trunk is two blocks wide at most, its foot in the corner, and none is as tall as this.
     const most_layers: usize = 48;
     const Wood = enum { none, loose, held };
     var trunk: [most_layers][9]Wood = @splat(@splat(.none));
@@ -10469,7 +10851,7 @@ pub fn looseTreeAt(self: *const ServerWorld, hit: [3]i32) ?[3]i32 {
 }</code></pre>
 </details>
 
-<p>From then on the tree is a picture: the same cubes, all turned by one angle around the edge of the stump. That angle follows the simplest rule there is for something that tips over, a rod that stands on its end: the farther it leans, the faster it goes, and a tall one takes longer than a short one. It falls away from whoever cut it, or beside, where the trunks around leave a gap. A rigid body would have hung in the nearest crown, and in thick woods there is always one. Where the trunk meets the ground it opens the growth beneath it with swaths like those of the machete, and breaks up into logs, branches and twigs. They are damp, the logs most of all: a fresh one burns only once a fire has dried it.</p>
+<p>From then on the tree is a picture: the same cubes, all turned by one angle around the edge of the stump. That angle follows the simplest rule there is for something that tips over, a rod that stands on its end: the farther it leans, the faster it goes, and a tall one takes longer than a short one. It falls away from whoever cut it, or beside, where the trunks around leave a gap. A rigid body would have hung in the nearest crown, and in thick woods there is always one. Where the trunk meets the ground it opens the growth beneath it with swaths like those of the machete, and breaks up into logs, branches and twigs. They are damp, the logs most of all: a fresh one burns only once a fire has dried it. The wood of a dead tree is dry and burns at once.</p>
 
 <details class="src-fold" data-src="examples/cubyz/felling.zig" data-decl="pub fn step(">
   <summary><code>Fall.step</code> &mdash; a rod that tips over, at the same pace at any frame rate</summary>
@@ -10595,7 +10977,7 @@ const Puff = struct {
 };</code></pre>
 </details>
 
-<p><b>A picture that a phone can draw.</b> Around a player in the woods lie more than a million faces, and a GPU works on the six vertices of each one before it finds out that the face points away. A phone feels that most. The mesher leaves the faces of a chunk one direction after the other, so <code>runsOf</code> leaves out whole directions: from beyond the corner of a chunk only three of the six can be seen, from anywhere outside it five at most, and never more than three face the sun. On a phone the nearest chunks also go first, so that most of what they hide is never shaded; on a desktop the GPU writes its own list of draws and takes every direction. And the sun's shadow map, once drawn from all the land around in every frame, is kept until something has changed.</p>
+<p><b>A picture that a phone can draw.</b> Around a player in the woods lie about a million faces, and a GPU works on the six vertices of each one before it finds out that the face points away. A phone feels that most. The mesher leaves the faces of a chunk one direction after the other, so <code>runsOf</code> leaves out whole directions: from beyond the corner of a chunk only three of the six can be seen, from anywhere outside it five at most, and never more than three face the sun. On a phone the nearest chunks also go first, so that most of what they hide is never shaded; on a desktop the GPU writes its own list of draws and takes every direction. And the sun's shadow map, once drawn from all the land around in every frame, is kept until something has changed.</p>
 
 <details class="src-fold" data-src="examples/cubyz/land_draws.zig" data-decl="pub fn runsOf(">
   <summary><code>runsOf</code> &mdash; the wanted directions of a chunk, in at most three draws</summary>
@@ -10645,7 +11027,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -10726,27 +11108,58 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>Kind</code></td><td>—</td></tr>
-<tr><td><code>Part</code></td><td>—</td></tr>
+<tr><td><code>Part</code></td><td>A boulder is all wood here, and rock where it is built.</td></tr>
 <tr><td><code>Plant</code></td><td>One plant in the world.</td></tr>
 <tr><td><code>Box</code></td><td>A box around a plant, in meters from the middle of its foot's lower side.</td></tr>
 <tr><td><code>widest_crown_m</code></td><td>How far to each side a tree reaches from its trunk at most.</td></tr>
 <tr><td><code>longest_log_m</code></td><td>The longest a log lies.</td></tr>
-<tr><td><code>widest_growth_m</code></td><td>How far to each side a thicket, a young spruce or a bush reaches at most.</td></tr>
+<tr><td><code>widest_growth_m</code></td><td>How far to each side a thicket, a young spruce, a bush or a boulder reaches at most.</td></tr>
 <tr><td><code>boxOf</code></td><td>The box that holds the middles of all voxels of side <code>voxel_m</code> in which the plant has a part.</td></tr>
 <tr><td><code>boxInTheWay</code></td><td>The box around what of a plant is in the way of somebody who walks: the trunk of a tree, and all of anything lower.</td></tr>
+<tr><td><code>isThickAt</code></td><td>Whether the trunk is two blocks wide at this height, and not one.</td></tr>
 <tr><td><code>partAt</code></td><td>What the plant has at <code>place</code>, in meters from the middle of its foot's lower side: the middle of a voxel of side <code>voxel_m</code>.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/noise.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>metersAt</code></td><td>Where the least corner of a block lies along one axis, in meters.</td></tr>
+<tr><td><code>SpatialRng</code></td><td>Deterministic 48-bit LCG seeded from world coordinates via SplitMix64 avalanche mixing.</td></tr>
+<tr><td><code>lerpF32</code></td><td>Plain linear interpolation used across 2D and 3D lattice blending.</td></tr>
+<tr><td><code>ChunkNoiseLattice3D</code></td><td>Smooth 3D value noise over a box of voxels, for the caves and the ore veins (<code>InsideNoise</code>), with its lattice corners hashed once.</td></tr>
+<tr><td><code>sampleSmoothNoise2D</code></td><td>Single-point smooth 2D value noise in <code>[0.0, 1.0]</code> with quintic interpolation.</td></tr>
+<tr><td><code>map_side</code></td><td>How many columns of voxels the maps of a chunk hold along each side: its own 32 and two more at both ends, so that the slopes are known just beyond its walls too.</td></tr>
+<tr><td><code>ColumnMap</code></td><td>One value for each of these columns: the chunk's own column (x, y) at [x + 2][y + 2].</td></tr>
+<tr><td><code>fillColumnMap</code></td><td>Fills <code>out_values</code> with the noise at the least corner of every column in and around the chunk at <code>chunk_pos</code>: bit for bit what <code>sampleFbm2D</code> or <code>sampleRidged2D</code> give there, with the lattice corners hashed once for all of them.</td></tr>
+<tr><td><code>sampleFbm2D</code></td><td>Single-point multi-octave fractal Brownian motion in <code>[0.0, 1.0]</code>.</td></tr>
+<tr><td><code>sampleRidged2D</code></td><td>Single-point ridged multifractal noise in <code>[0.0, 1.0]</code> for sharp alpine ridgelines.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/landmarks.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>cell_m</code></td><td>How wide a cell is.</td></tr>
+<tr><td><code>seat_length_m</code></td><td>How long the log in a clearing is.</td></tr>
+<tr><td><code>outline_seed</code></td><td>The noises that give a landmark its outlines, as <code>noise.sampleFbm2D</code> and <code>noise.sampleRidged2D</code> take them.</td></tr>
+<tr><td><code>outline_wavelength_m</code></td><td>—</td></tr>
+<tr><td><code>outline_octaves</code></td><td>—</td></tr>
+<tr><td><code>ridge_seed</code></td><td>—</td></tr>
+<tr><td><code>ridge_wavelength_m</code></td><td>—</td></tr>
+<tr><td><code>ridge_octaves</code></td><td>—</td></tr>
+<tr><td><code>Waves</code></td><td>What the noises are at one column, from -1 to 1 the first three, from 0 to 1 the last.</td></tr>
+<tr><td><code>Imprint</code></td><td>What a landmark makes of one column of the land.</td></tr>
+<tr><td><code>Landmark</code></td><td>—</td></tr>
+<tr><td><code>waterLevelIn</code></td><td>The highest block of a lake's water in land that is <code>natural_m</code> high.</td></tr>
+<tr><td><code>cellOf</code></td><td>The cell that holds <code>place</code>, in meters.</td></tr>
+<tr><td><code>inCell</code></td><td>The landmark of a cell, or null where there is none.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/terrain.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
-<tr><td><code>SpatialRng</code></td><td>Deterministic 48-bit LCG seeded from world coordinates via SplitMix64 avalanche mixing.</td></tr>
-<tr><td><code>sampleSmoothNoise2D</code></td><td>Single-point smooth 2D value noise in <code>[0.0, 1.0]</code> with quintic interpolation.</td></tr>
-<tr><td><code>sampleFbm2D</code></td><td>Single-point multi-octave fractal Brownian motion in <code>[0.0, 1.0]</code>.</td></tr>
-<tr><td><code>sampleRidged2D</code></td><td>Single-point ridged multifractal noise in <code>[0.0, 1.0]</code> for sharp alpine ridgelines.</td></tr>
 <tr><td><code>ClimateSample</code></td><td>Five continuous climate axes evaluated per <code>(x, y)</code> column to pick a biome smoothly.</td></tr>
 <tr><td><code>BiomeKind</code></td><td>Seven surface biomes rendered in the HUD (<code>game_ui.zig</code>) and used to pick surface blocks and trees.</td></tr>
-<tr><td><code>BiomeParameters</code></td><td>Surface shaping and block-cover rules for one <code>BiomeKind</code>: heights in meters, the subsoil in blocks.</td></tr>
+<tr><td><code>BiomeParameters</code></td><td>What covers the land of one <code>BiomeKind</code>.</td></tr>
 <tr><td><code>ColumnSample</code></td><td>Result of evaluating a single <code>(world_x, world_y)</code> column of blocks via <code>TerrainGenerator.sampleColumn</code>.</td></tr>
 <tr><td><code>TerrainSlot</code></td><td>What there is in a voxel of untouched land: a place in <code>TerrainGenerator.palette</code>.</td></tr>
 <tr><td><code>terrain_palette_len</code></td><td>—</td></tr>
@@ -10804,10 +11217,8 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <p><strong><code>examples/cubyz/trailhead.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
-<tr><td><code>MadeReady</code></td><td>The blocks that were changed, for the meshes to be built again.</td></tr>
-<tr><td><code>findStart</code></td><td>The column of blocks a new trail starts on.</td></tr>
-<tr><td><code>findFirstLook</code></td><td>Which way a hiker at <code>start</code> looks first, as the yaw of the view: along the line on which the nearest trunk stands farthest away.</td></tr>
-<tr><td><code>makeReady</code></td><td>Digs a spring and lays a fallen log near <code>start</code>, each on the first place that has room for it.</td></tr>
+<tr><td><code>Start</code></td><td>—</td></tr>
+<tr><td><code>findStart</code></td><td>Where a new trail starts, and which way the hiker looks: over the lake to the mountain.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/felling.zig</code></strong></p>
@@ -10891,10 +11302,10 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>BlockTextureLayer</code></td><td>Texture-array layer indices shared between <code>meshing.zig</code> (which packs layer IDs into <code>FaceData</code>), <code>entities_fx.zig</code> (which textures dynamic drops and crates), and <code>renderer.zig</code> (which generates the matching 16x16 procedural <code>Sampler2DArray</code>).</td></tr>
 <tr><td><code>ItemIconSlot</code></td><td>Slot positions inside the 8x4 baked 64x64 isometric icon atlas generated by <code>renderer.BlockIconBaker</code> and sampled by <code>game_ui.zig</code> for hotbar, backpack, and recipe icons.</td></tr>
 <tr><td><code>iconSlotForStack</code></td><td>Map any inventory <code>ItemStack</code> to its baked 3D icon slot in the <code>BlockIconBaker</code> atlas.</td></tr>
-<tr><td><code>FaceTintKind</code></td><td>Biome tint tag packed into bits 30..31 of <code>FaceData.word0</code> and applied in <code>chunk_opaque_fs.zig</code>.</td></tr>
+<tr><td><code>FaceTintKind</code></td><td>Whether a face shows its picture's own colors, packed into bits 30..31 of <code>FaceData.word0</code>.</td></tr>
 <tr><td><code>FaceData</code></td><td>Compact 8-byte (<code>2 x u32</code>) quad descriptor pulled straight from GPU storage buffers by <code>shaders/chunk_opaque_vs.zig</code> with zero vertex buffers -- supports greedy merged rectangles up to 16x16 voxels with hardware <code>.repeat</code> texture tiling at zero extra bytes per face.</td></tr>
-<tr><td><code>FaceAppearance</code></td><td>Visual recipe for one <code>(block_type, face_direction)</code> pair: texture array layer, biome tint, and shader animation flag.</td></tr>
-<tr><td><code>appearanceForBlockFace</code></td><td>Decide which procedural texture layer, biome tint, and animation flag a block face uses (e.g.</td></tr>
+<tr><td><code>FaceAppearance</code></td><td>Visual recipe for one <code>(block_type, face_direction)</code> pair: texture array layer, tint, and shader animation flag.</td></tr>
+<tr><td><code>appearanceForBlockFace</code></td><td>Decide which procedural texture layer, tint, and animation flag a block face uses (e.g.</td></tr>
 <tr><td><code>Light</code></td><td>Light in one voxel: the sky's, then a torch's red, green and blue, each from 0 to <code>whole_light</code>.</td></tr>
 <tr><td><code>whole_light</code></td><td>The sun at noon.</td></tr>
 <tr><td><code>dark</code></td><td>—</td></tr>
@@ -10944,7 +11355,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>default_transparent_arena_capacity</code></td><td>Default transparent face arena capacity: 262,144 faces * 8 bytes = 2 MiB for water &amp; glass.</td></tr>
 <tr><td><code>ArenaSpan</code></td><td>Contiguous range <code>[offset, offset + count)</code> inside a <code>GpuFaceArena</code>, measured in 8-byte <code>FaceData</code> quads.</td></tr>
 <tr><td><code>GpuFaceArena</code></td><td>Coalescing free-list suballocator over one large GPU <code>STORAGE | COPY_DST</code> face buffer.</td></tr>
-<tr><td><code>BlockTextureArray</code></td><td>The blocks' pictures: 28 layers of 16x16 RGBA8 pixel art, painted by code and uploaded once at startup, each with its smaller copies for far faces (<code>texture_levels.zig</code>).</td></tr>
+<tr><td><code>BlockTextureArray</code></td><td>The blocks' pictures: 36 layers of 16x16 RGBA8 pixel art, painted by code and uploaded once at startup, each with its smaller copies for far faces (<code>texture_levels.zig</code>).</td></tr>
 <tr><td><code>BlockIconBaker</code></td><td>512x256 (8x4 grid of 64x64) 3D isometric pixel-art block and item icon atlas baked once at startup from <code>BlockTextureArray</code>'s layers and registered with <code>frame.gl</code> so <code>game_ui.zig</code>'s hotbar and inventory slots display crisp 3D cubes, torches, fences, ingots, and forged pickaxes.</td></tr>
 <tr><td><code>AtmospherePalette</code></td><td>Smooth day/sunset/night lighting and sky gradient shared by the sky dome, terrain fog, water, and entity shaders so distant hills melt seamlessly into the horizon at every time of day.</td></tr>
 <tr><td><code>evaluateAtmosphere</code></td><td>Evaluate sun direction, directional/ambient light colors, and sky gradient for <code>day_phase</code> in <code>[0, 1]</code> (<code>0.25 = sunrise, 0.50 = noon, 0.75 = sunset, 0.0 = midnight</code>).</td></tr>
@@ -10961,7 +11372,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <p><strong><code>examples/cubyz/physics.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
-<tr><td><code>player_radius</code></td><td>The player's capsule, 1.76 m tall and 0.60 m wide, beside blocks a third of a meter high (<code>voxel.blocks_per_m</code>), gravity, and how far from the floating origin the player may go before it moves along.</td></tr>
+<tr><td><code>player_radius</code></td><td>The player's capsule, and how far from the floating origin the player may go before it moves along.</td></tr>
 <tr><td><code>player_stand_half_height</code></td><td>—</td></tr>
 <tr><td><code>player_eye_offset_z</code></td><td>—</td></tr>
 <tr><td><code>camera_near_m</code></td><td>The world's picture begins this far before the eye: the camera shows nothing nearer (<code>WorldRenderer.renderWorld</code>).</td></tr>
@@ -11009,7 +11420,9 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>boxVisualForFace</code></td><td>The tint and the layer of the picture that <code>block_type</code> has on this side, for drawing it as a box: a trunk has bark around and rings on top.</td></tr>
 <tr><td><code>boxVisualForBlock</code></td><td>Resolve the albedo tint RGB and texture-array layer for drawing <code>block_type</code> as a 3D box.</td></tr>
 <tr><td><code>findGroundSurfaceZ</code></td><td>The height of the ground at (<code>x</code>, <code>y</code>), looked for from 10 m above <code>hint_z</code> to 16 m below it, all in meters.</td></tr>
-<tr><td><code>findItemIdForBlock</code></td><td>Map a broken world <code>block_type</code> to the collectible item ID it drops (ores yield coal or metal ingots, grass drops dirt, smooth stone drops cobblestone, and everything else matches its placeable item spec).</td></tr>
+<tr><td><code>findItemIdForBlock</code></td><td>Map a broken world <code>block_type</code> to the collectible item ID it drops (ores yield coal or metal ingots, grass drops dirt, stone drops cobblestone, ferns and reeds their fibers, and everything else matches its placeable item spec).</td></tr>
+<tr><td><code>player_middle_m</code></td><td>How high the middle of a player's body is above the ground, in meters: half of what <code>physics.zig</code> lets walk through the world, and the skin under the feet.</td></tr>
+<tr><td><code>person_scale</code></td><td>What the figure of a person is multiplied by, across, front to back and up: its parts are given for somebody 1.85 m tall and 0.86 m wide over the arms.</td></tr>
 <tr><td><code>YawTrigBasis</code></td><td>Precomputed Z-up yaw trig values shared across all 8..12 body and limb boxes of one mob, or the 3..6 of one trap.</td></tr>
 <tr><td><code>max_remote_hikers</code></td><td>Maximum concurrent remote co-op hikers rendered in 16-player star P2P sessions.</td></tr>
 <tr><td><code>RemoteHikerAvatar</code></td><td>Live smoothed state for one remote co-op hiker synced over Channel 0 P2P snapshots.</td></tr>
