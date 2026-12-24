@@ -1669,6 +1669,8 @@ const TrainerArgs = struct {
     @"--course-apart": f32 = (robot_stream.Together{}).begins_again_apart_metres,
     @"--course-gives-way": f32 = (robot_stream.Together{}).gives_way_seconds,
     @"--course-saves": f32 = (robot_stream.Together{}).saves_himself_apart_metres,
+    @"--course-saves-from": f32 = 0,
+    @"--course-saves-steps": u32 = 0,
     @"--course-start-time": f32 = 0,
     @"--course-steps": u32 = 0,
     @"--course-noise": f32 = 1,
@@ -1787,6 +1789,14 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
             .description = "with a judgement by the course: he saves himself once his bodies are farther than this " ++
                 "from his leader's, both hips put together, in metres (robot_stream.Together): from noise, its " ++
                 "sites given; inf, never",
+        },
+        .@"--course-saves-from" = .{
+            .description = "with a judgement by the course: the flow time at which a chunk that he saves himself " ++
+                "with begins, 0 to 1 - 0, from the noise alone; above it, so much of his leader's chunk is mixed in",
+        },
+        .@"--course-saves-steps" = .{
+            .description = "with a judgement by the course: in how many steps a chunk that he saves himself with is " ++
+                "made - the recipe's play_steps where it is 0",
         },
         .@"--course-start-time" = .{
             .description = "with a judgement by the course: the flow time at which a chunk that he is handed " ++
@@ -3261,6 +3271,9 @@ const RunCourse = struct {
         /// Where a chunk that he is handed begins, and in how many steps it is made: the recipe's own where 0.
         start_time: f32 = 0,
         steps: u32 = 0,
+        /// The same of a chunk that he saves himself with (`robot_course.Judged.saving`).
+        saves_from: f32 = 0,
+        saves_steps: u32 = 0,
         /// How much of the noise a chunk begins from that is not handed to him (`ActorSettings.noise_share`).
         noise_share: f32 = 1,
     };
@@ -3315,6 +3328,12 @@ const RunCourse = struct {
         }
         judged.from_noise.noise_share *= watch.noise_share;
         judged.alone.noise_share *= watch.noise_share;
+        var saving: dynaflow_learner.ActorSettings = judged.from_noise;
+        saving.sampler.start_time = watch.saves_from;
+        if (watch.saves_steps > 0) {
+            saving.sampler.steps = watch.saves_steps;
+        }
+        judged.saving = saving;
         const ways: []const u8 = if (watch.ways.len > 0) watch.ways else course.ways;
         if (course.rows.items.len == 0) {
             try course.rows.appendSlice(gpa, robot_course.Reading.csv_header);
@@ -19113,6 +19132,8 @@ pub fn main(init: std.process.Init) !u8 {
         },
         .start_time = arguments.@"--course-start-time",
         .steps = arguments.@"--course-steps",
+        .saves_from = arguments.@"--course-saves-from",
+        .saves_steps = arguments.@"--course-saves-steps",
         .noise_share = arguments.@"--course-noise",
     };
     RunCourse.refuseUnknown(io, robot_course.Way, course_watch.ways, "--course-ways") catch

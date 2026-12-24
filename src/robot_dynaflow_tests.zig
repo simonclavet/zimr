@@ -7437,6 +7437,17 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
     const saved: robot_course.Reading = try robot_course.judge(gpa, careful, &minutes, .answered, null, four, null);
     try expect(saved.seconds_saving_himself > 0.8 * saved.seconds_watched);
     try expect(!std.meta.eql(saved.bodies_apart, seldom.bodies_apart));
+    // How he does it is the judgement's to say; where it says nothing, as he follows from noise.
+    var told_how: robot_course.Judged = careful;
+    told_how.saving = judged.following;
+    var told_nothing: robot_course.Judged = careful;
+    told_nothing.from_noise = judged.following;
+    const as_told: robot_course.Reading = try robot_course.judge(gpa, told_how, &minutes, .answered, null, four, null);
+    const by_default: robot_course.Reading =
+        try robot_course.judge(gpa, told_nothing, &minutes, .answered, null, four, null);
+    try expect(as_told.seconds_saving_himself > 0.8 * as_told.seconds_watched);
+    try expect(!std.meta.eql(as_told.bodies_apart, saved.bodies_apart));
+    try expect(std.meta.eql(as_told.bodies_apart, by_default.bodies_apart));
     const from_noise_anyway: robot_course.Reading =
         try robot_course.judge(gpa, careful, &minutes, .from_noise, null, four, null);
     try expectEqual(@as(f64, 0), from_noise_anyway.seconds_saving_himself);

@@ -552,6 +552,8 @@ pub const Judged = struct {
     following: learner.ActorSettings,
     from_noise: learner.ActorSettings,
     alone: learner.ActorSettings,
+    /// How he saves himself (`Together.savesHimself`); null: as he follows from noise.
+    saving: ?learner.ActorSettings = null,
     imaginer: ?*const Imaginer = null,
     /// How he and a leader who answers him keep together (`Way.isAnswered`).
     together: Together = .{},
@@ -2347,7 +2349,7 @@ pub fn judge(
             .from_noise => judged.from_noise,
             .alone => judged.alone,
         };
-        var saving: learner.ActorSettings = judged.from_noise;
+        var saving: learner.ActorSettings = judged.saving orelse judged.from_noise;
         for ([_]*learner.ActorSettings{ &settings, &saving }) |own_settings| {
             // What is asked is read where the motion that answers it stands, as in training; and each draws his own
             // noise.
