@@ -55,7 +55,9 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualDeep = std.testing.expectEqualDeep;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectEqualStrings = std.testing.expectEqualStrings;
 const endsWith = std.mem.endsWith;
+const splitScalar = std.mem.splitScalar;
 const copyForwards = std.mem.copyForwards;
 
 const Vec = zm.Vec;
@@ -603,6 +605,21 @@ pub const Way = enum {
         return way == .answered or way == .imagined;
     }
 };
+
+/// THE FIRST OF `names`, commas between them, THAT IS NONE OF `Named`'s, a `Way` or a `Stick`; null where each is one,
+/// or no name is given. Whoever judges by names refuses it: its trials would be left out without a word.
+pub fn firstUnknown(comptime Named: type, names: []const u8) ?[]const u8 {
+    if (names.len == 0) {
+        return null;
+    }
+    var each: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, names, ',');
+    return while (each.next()) |name| {
+        const is_known: bool = std.meta.stringToEnum(Named, name) != null;
+        if (!is_known) {
+            break name;
+        }
+    } else null;
+}
 
 /// A SHOVE to every character at once, `at_seconds` into the minute: `speed` of it added to all of him, one way after
 /// another round the circle from `way_rad`. He may be down for `up_again_seconds` after it.
@@ -2367,6 +2384,20 @@ pub fn judge(
 // ------------------------------------------------------------------------------------------------------------------
 // TESTS
 // ------------------------------------------------------------------------------------------------------------------
+
+test "robot_course: a way or a player that there is none of is found among the names given" {
+    try expect(firstUnknown(Way, "") == null);
+    for (std.enums.values(Way)) |way| {
+        try expect(firstUnknown(Way, @tagName(way)) == null);
+    }
+    try expect(firstUnknown(Way, "answered,imagined,from_noise") == null);
+    try expect(firstUnknown(Stick, "gentle,standing") == null);
+    try expectEqualStrings("from_noises", firstUnknown(Way, "answered,from_noises,alone").?);
+    // A player is no way; and a space after a comma, or nothing after it, is no name either.
+    try expectEqualStrings("gentle", firstUnknown(Way, "answered,gentle").?);
+    try expectEqualStrings(" imagined", firstUnknown(Way, "answered, imagined").?);
+    try expectEqualStrings("", firstUnknown(Stick, "gentle,").?);
+}
 
 test "robot_course: a stick changes its mind only where a chunk begins, and asks each character his own" {
     const gpa: Allocator = testing_allocator;

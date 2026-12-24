@@ -1166,8 +1166,8 @@ THE WHOLE
      AND WHAT THE REVIEWS FOUND, none of it in the night's way:
         the judge: `course.csv` begins again with a run that is carried on, and does not say which rows were shoved; a
           stick that turns a little counts as newly asked at every tenth of a second; the dance's small steps are
-          counted with the walk's; "his steps are short" is said of every dance; a step longer than 2 m reads 2.00;
-          a way misspelt in `course_ways` drops its trials without a word
+          counted with the walk's; "his steps are short" is said of every dance; a step longer than 2 m reads 2.00.
+          (Mended at 22:14, the night's trainer built before it: a way misspelt in `course_ways` was dropped.)
         the trainer: a run judged again by another build measures other boxes for the joints than its policy learnt in;
           `going_on` with an imaginer ends the run (no recipe has it: it can go, with `answerStrayed`)
         the stream: in training a leader begins again 0.3 m off, at play 0.5

@@ -3177,8 +3177,32 @@ const RunCourse = struct {
         .{ .stick = .lying, .way = .imagined },
     };
 
+    /// NO TRIAL IS LEFT OUT WITHOUT A WORD: a run that names a way or a player there is none of, in its recipe or on
+    /// its command line (`where`), is said and refused.
+    fn refuseUnknown(
+        io: Io,
+        comptime Named: type,
+        names: []const u8,
+        where: []const u8,
+    ) error{RunRefused}!void {
+        const unknown: []const u8 = robot_course.firstUnknown(Named, names) orelse return;
+        const known: []const u8 = comptime known: {
+            var list: []const u8 = "";
+            for (std.enums.values(Named)) |one| {
+                list = list ++ " " ++ @tagName(one);
+            }
+            break :known list;
+        };
+        say(io, "geno_trainer: refused: {s}: there is no \"{s}\"; there are, commas between them:{s}", .{
+            where,
+            unknown,
+            known,
+        });
+        return error.RunRefused;
+    }
+
     /// `characters` of each player, on `thread_count` of `io`'s threads, played by `motions` - which, like the
-    /// `imaginer`, stay where they are.
+    /// `imaginer`, stay where they are. Refused where `ways`, the recipe's, names one there is none of.
     fn init(
         gpa: Allocator,
         io: Io,
@@ -3189,6 +3213,7 @@ const RunCourse = struct {
         chunk_frames: u32,
         thread_count: u32,
     ) !RunCourse {
+        try refuseUnknown(io, robot_course.Way, ways, "task.stream.course_ways");
         const started_ms: f64 = wgpu.nowMs();
         var minutes: std.EnumArray(robot_course.Stick, robot_course.Minutes) = .initUndefined();
         var made: usize = 0;
@@ -19039,6 +19064,10 @@ pub fn main(init: std.process.Init) !u8 {
         .steps = arguments.@"--course-steps",
         .noise_share = arguments.@"--course-noise",
     };
+    RunCourse.refuseUnknown(io, robot_course.Way, course_watch.ways, "--course-ways") catch
+        return Exit.refused.code();
+    RunCourse.refuseUnknown(io, robot_course.Stick, course_watch.sticks, "--course-sticks") catch
+        return Exit.refused.code();
     // The run's policy judged by its course, no device.
     if (arguments.@"--judge-course") {
         const saved: SavedDynaFlowPolicy = .{
