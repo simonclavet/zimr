@@ -95,6 +95,7 @@ const style =
     \\  margin:0 auto;padding:2.2rem 1.1rem 6rem;max-width:var(--maxw);
     \\  background:var(--bg);color:var(--fg);
     \\  font-family:var(--mono);font-size:15px;line-height:1.65;
+    \\  overflow-wrap:break-word; /* a path longer than a phone's line breaks, instead of widening the page */
     \\}
     \\h1,h2,h3,h4{font-family:var(--mono);font-weight:700;line-height:1.25;margin:2.2em 0 .7em;}
     \\h1{font-size:1.6rem;margin-top:0;}
@@ -136,6 +137,7 @@ const style =
     \\  border-radius:3px 3px 0 0;padding:6px 12px;font-size:11.5px;color:var(--faint);
     \\  display:flex;justify-content:space-between;gap:1em;
     \\}
+    \\figure.code figcaption .path{min-width:0;} /* so that a long one can break */
     \\figure.code figcaption .lang{color:var(--dim);text-transform:uppercase;letter-spacing:.16em;}
     \\figure.code pre{margin:0;border-radius:0 0 3px 3px;}
     \\/* folds — pure CSS, no JS. The summary text is just the name; the prose
@@ -415,6 +417,8 @@ const style =
     \\/* `.reveal` was animated in by the JS that docfmt replaced; without a rule
     \\   it is simply visible, which is the correct end state. */
     \\@media(max-width:700px){body{font-size:14px;padding:1.4rem .8rem 4rem;}pre{font-size:12px;}}
+    \\/* a table wider than a phone scrolls in its own box: it would make the whole page wider, and its text smaller */
+    \\@media(max-width:700px){table{display:block;overflow-x:auto;}}
     \\</style>
 ;
 
