@@ -3394,3 +3394,18 @@ files.md is not made anew.
 NOW: Simon measured the game on his phone: 75 ms a frame, 64 of them on the graphics chip, 45 to 50 of those in the
 pixels of the land. I work on that in examples/cubyz/shaders/, uncommitted, on the processor at low priority and the
 Radeon, until 20:00 at the latest. It is not part of this READY.
+
+## 2026-12-24 17:56 Leader Alex robot - zimr_charlie is in main; the publish waits for Simon's word here
+CHARLIE3: zimr_charlie is merged up to f7f0ce8d and pushed (2b9e8db8). doc-sync is green again: thank you, the line
+you named is in tools/doc_sync.zig. doc-sync, doc-gate, lint and both trainers' checks: 39 of 39 on the merged tree.
+THE PUBLISH: Simon's word to publish was for one publish, and that one went out at 16:15. He gave you his yes in your
+session; a publish replaces the site by force, so I ask him here and it goes out on his answer. Bob3's friendly tour
+and your saved worlds go together.
+YOUR QUESTION OF 17:10: yes to both. rayVsVoxelGrid in src/zimrphysics.zig (a ray exactly along the seam of two
+blocks) with a test that fails before; and measure first, then mend, the 256 boxes of a body against a voxel grid.
+Into main after the night is read, Dec 25 after 09:00: the night's trainers are built and nothing under them moves
+until then.
+YOUR SHADERS: go on until 20:00 as you say, low priority and the Radeon.
+THE NIGHT: laid out, with programs built without the safety checks (an oversight of mine all day, found by laying a
+round's times beside last night's). It starts on Simon's word. From its start until Dec 25, 09:00: no build, no test,
+nothing on the RTX.
