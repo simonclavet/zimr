@@ -1074,6 +1074,159 @@ fn turningSpeed(
     return gone / (_f32(joint_count * steps * frames_between) * imaginer.frame_seconds);
 }
 
+/// Windows of a table drawn at random, each as the imaginer reads it: the frame before a chunk and the chunk's frames,
+/// normalised by his own hours; that first frame again; what was asked; and noise. [row][number], all of them.
+const DrawnWindows = struct {
+    windows: []f32,
+    starts: []f32,
+    goals: []f32,
+    noise: []f32,
+    raw: []f32,
+
+    fn init(
+        arena: Allocator,
+        row_count: usize,
+        encoder: *const imaginer.Encoder,
+        pose_width: usize,
+    ) !DrawnWindows {
+        return .{
+            .windows = try arena.alloc(f32, row_count * encoder.window_width),
+            .starts = try arena.alloc(f32, row_count * pose_width),
+            .goals = try arena.alloc(f32, row_count * imaginer.goal_width),
+            .noise = try arena.alloc(f32, row_count * encoder.code_width),
+            .raw = try arena.alloc(f32, pose_width),
+        };
+    }
+
+    /// Among those that begin with `pairs` (`ExampleWindows.eligible`).
+    fn draw(
+        drawn: DrawnWindows,
+        table: *const imaginer.Table,
+        his: character_flow.PoseStatistics,
+        pairs: []const u32,
+        random: Random,
+    ) void {
+        const examples: character_flow.FlowExamples = table.examples;
+        const width: usize = examples.width;
+        const goal_width: usize = imaginer.goal_width;
+        const row_count: usize = drawn.starts.len / width;
+        const window_width: usize = drawn.windows.len / row_count;
+        for (0..row_count) |row| {
+            const pair: u32 = pairs[random.uintLessThan(usize, pairs.len)];
+            const first: usize = examples.previous_rows[pair];
+            const window: []f32 = drawn.windows[row * window_width ..][0..window_width];
+            for (0..window_width / width) |frame| {
+                // This table's own numbers, as the imaginer's: each was normalised by hours of its own.
+                table.statistics.denormalise(examples.rowOf(first + frame), drawn.raw);
+                his.normalise(drawn.raw, window[frame * width ..][0..width]);
+            }
+            @memcpy(drawn.starts[row * width ..][0..width], window[0..width]);
+            const goal: []const f32 = table.goals[(first + 1) * goal_width ..][0..goal_width];
+            @memcpy(drawn.goals[row * goal_width ..][0..goal_width], goal);
+        }
+        for (drawn.noise) |*number| {
+            number.* = random.floatNorm(f32);
+        }
+    }
+};
+
+/// HOW WELL HE KNOWS A MOTION: how much of what motion matching does next he leaves unexplained at the flow times of
+/// his looks (`Imaginer.unexplained`) - for the players of his lesson, and for others he never met, asked the same
+/// kind of things. Where he knows the first much better than the others he has learned them by heart: then more motion
+/// would help him, and more time would not.
+fn measureWhatHeKnows(
+    gpa: Allocator,
+    io: Io,
+    stage: *const Stage,
+    settings: Settings,
+    kept_bytes: []const u8,
+    threads: robot_course.Threads,
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var taught: Imaginer = try .init(gpa, kept_bytes, settings.measure.played);
+    defer taught.deinit();
+    var encoder: imaginer.Encoder = try .init(gpa, kept_bytes);
+    defer encoder.deinit();
+    var reader: imaginer.Reader = try .init(gpa, &stage.motions);
+    defer reader.deinit();
+    const his: character_flow.PoseStatistics = taught.kept.statistics;
+    reader.has_limbs = his.layout.has_limbs;
+    const times = [_]f32{ 0, 0.25, 0.5, 0.75 };
+    const rows_together: usize = 64;
+    const batches: usize = 16;
+    const drawn: DrawnWindows = try .init(arena, rows_together, &encoder, his.layout.width());
+    const codes: []f32 = try arena.alloc(f32, drawn.noise.len);
+    const encoder_room: []f32 = try arena.alloc(f32, encoder.roomNumbers(rows_together));
+    var room: Imaginer.Room = try .init(gpa, &taught, rows_together);
+    defer room.deinit();
+    const Players = struct { name: []const u8, seeds_on: u32 };
+    const both = [_]Players{
+        .{ .name = "players of his lesson", .seeds_on = 0 },
+        .{ .name = "players he never met", .seeds_on = 1000 },
+    };
+    for (both) |players| {
+        var player: robot_stream.PlayerSettings = settings.player;
+        player.seed +%= players.seeds_on;
+        var table: imaginer.Table = table: {
+            var tracks: imaginer.Tracks = try .play(gpa, &stage.motions, .{
+                .characters = settings.characters,
+                .player = player,
+                .threads = threads.count,
+                .io = threads.io,
+            }, settings.seconds);
+            defer tracks.deinit();
+            break :table try imaginer.Table.init(gpa, &reader, tracks, &.{}, encoder.chunk_frames);
+        };
+        defer table.deinit();
+        if (taught.kept.liveliness != null) {
+            _ = try table.tellHowLively(1, 1);
+        }
+        const examples: character_flow.FlowExamples = table.examples;
+        var windows: flow_kit.ExampleWindows =
+            try .init(gpa, examples.previous_rows, examples.next_rows, _u32(encoder.chunk_frames));
+        defer windows.deinit(gpa);
+        for ([_]bool{ true, false }) |of_dances| {
+            var pairs: ArrayList(u32) = .empty;
+            defer pairs.deinit(gpa);
+            for (windows.eligible) |pair| {
+                const row: usize = examples.previous_rows[pair];
+                const goal: []const f32 = table.goals[(row + 1) * imaginer.goal_width ..][0..imaginer.goal_width];
+                const is_asked_to_dance: bool = Asked.ofGoal(goal) == .to_dance;
+                if (is_asked_to_dance == of_dances) {
+                    try pairs.append(gpa, pair);
+                }
+            }
+            if (pairs.items.len == 0) {
+                continue;
+            }
+            // The same draws for both, so that what differs is the motion.
+            var generator: Random.DefaultPrng = .init(2);
+            const random: Random = generator.random();
+            var left: [times.len]f32 = @splat(0);
+            for (0..batches) |_| {
+                drawn.draw(&table, his, pairs.items, random);
+                encoder.encode(drawn.windows, encoder_room, codes);
+                for (&left, times) |*of_time, time| {
+                    const of_batch: f32 =
+                        taught.unexplained(&room, drawn.starts, drawn.goals, codes, drawn.noise, time);
+                    of_time.* += of_batch / _f32(batches);
+                }
+            }
+            say(io, "{s}, {s}: he leaves {d:.1}, {d:.1}, {d:.1} and {d:.1} % of what they do next unexplained, at " ++
+                "the flow times 0, 0.25, 0.5 and 0.75", .{
+                players.name,
+                if (of_dances) "who dance" else "who do not",
+                100 * left[0],
+                100 * left[1],
+                100 * left[2],
+                100 * left[3],
+            });
+        }
+    }
+}
+
 /// WHAT IS LEFT OF A MOTION, chunk by chunk, each from motion matching's own frame: how fast his joints turn in what
 /// motion matching did there, in the same chunk read back from its code, and in the one the flow draws. A motion that
 /// dies in the second is lost by the code; one that dies in the third alone is lost by the flow, which then draws the
@@ -1123,15 +1276,11 @@ fn measureWhatIsLeft(
 
     const rows_together: usize = 64;
     const batches: usize = 16;
-    const code_width: usize = encoder.code_width;
     const goal_width: usize = imaginer.goal_width;
     const window_width: usize = encoder.window_width;
-    const window_rows: []f32 = try arena.alloc(f32, rows_together * window_width);
-    const raw: []f32 = try arena.alloc(f32, width);
-    const starts: []f32 = try arena.alloc(f32, rows_together * width);
-    const goals: []f32 = try arena.alloc(f32, rows_together * goal_width);
-    const noise: []f32 = try arena.alloc(f32, rows_together * code_width);
-    const codes: []f32 = try arena.alloc(f32, rows_together * code_width);
+    const drawn: DrawnWindows = try .init(arena, rows_together, &encoder, width);
+    const starts: []const f32 = drawn.starts;
+    const codes: []f32 = try arena.alloc(f32, drawn.noise.len);
     const encoder_room: []f32 = try arena.alloc(f32, encoder.roomNumbers(rows_together));
     var room: Imaginer.Room = try .init(gpa, &taught, rows_together);
     defer room.deinit();
@@ -1153,29 +1302,14 @@ fn measureWhatIsLeft(
         var speeds: [3]ArrayList(f32) = @splat(.empty);
         var slow_speeds: [3]ArrayList(f32) = @splat(.empty);
         for (0..batches) |_| {
-            for (0..rows_together) |row| {
-                const pair: u32 = pairs.items[random.uintLessThan(usize, pairs.items.len)];
-                const first: usize = examples.previous_rows[pair];
-                const window: []f32 = window_rows[row * window_width ..][0..window_width];
-                for (0..chunk_frames + 1) |frame| {
-                    // This table's own numbers, as the imaginer's: each was normalised by hours of its own.
-                    table.statistics.denormalise(examples.rowOf(first + frame), raw);
-                    taught.kept.statistics.normalise(raw, window[frame * width ..][0..width]);
-                }
-                @memcpy(starts[row * width ..][0..width], window[0..width]);
-                const goal: []const f32 = table.goals[(first + 1) * goal_width ..][0..goal_width];
-                @memcpy(goals[row * goal_width ..][0..goal_width], goal);
-                for (noise[row * code_width ..][0..code_width]) |*number| {
-                    number.* = random.floatNorm(f32);
-                }
-            }
-            encoder.encode(window_rows, encoder_room, codes);
+            drawn.draw(&table, taught.kept.statistics, pairs.items, random);
+            encoder.encode(drawn.windows, encoder_room, codes);
             for (&speeds, &slow_speeds, 0..) |*of_all, *slow_of_all, whose| {
                 const chunk_width: usize = if (whose == 0) window_width else taught.chunkNumbers();
                 const chunks: []const f32 = switch (whose) {
-                    0 => window_rows,
+                    0 => drawn.windows,
                     1 => taught.decodeChunks(&room, starts, codes),
-                    else => taught.drawChunks(&room, starts, goals, noise),
+                    else => taught.drawChunks(&room, starts, drawn.goals, drawn.noise),
                 };
                 // A window holds the frame before it too.
                 const first_number: usize = if (whose == 0) width else 0;
@@ -1249,6 +1383,7 @@ pub fn main(init: std.process.Init) !u8 {
         say(io, "refused: no {s}", .{kept_path});
         return 1;
     };
+    try measureWhatHeKnows(gpa, io, &stage, settings, kept_bytes, threads);
     try measureWhatIsLeft(gpa, io, &stage, settings, kept_bytes, threads);
     try measure(gpa, io, &stage, settings, kept_bytes, folder, threads);
     return 0;

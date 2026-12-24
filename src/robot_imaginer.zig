@@ -2065,11 +2065,7 @@ pub const Imaginer = struct {
             noise.len == row_count * code_width;
         assertf(fits, @src(), "{d} rows in a room for {d}", .{ row_count, room.most_rows });
         // A row of the flow's: the code on its way, the frame, what is asked, the time.
-        const input_width: usize = imaginer.flow.shape.input_width;
-        for (0..row_count) |row| {
-            const input: []f32 = room.inputs[row * input_width ..][0..input_width];
-            @memcpy(input[code_width..][0..pose_width], starts[row * pose_width ..][0..pose_width]);
-        }
+        imaginer.putStarts(room, starts);
         imaginer.putGoals(room, row_count, goals);
         const points: []f32 = room.points[0 .. row_count * code_width];
         for (points, noise, 0..) |*point, unit, place| {
@@ -2099,6 +2095,42 @@ pub const Imaginer = struct {
             point.* = held * codes.scales[number] + codes.offsets[number];
         }
         return imaginer.decodeChunks(room, starts, points);
+    }
+
+    /// HOW MUCH OF CODES HE LEAVES UNEXPLAINED, seen through `noise` as they are at the flow time `time`: `codes` as an
+    /// `Encoder` writes them, [row][number], of the chunks that go on from `starts`. Of every number, what lies between
+    /// the clean code he takes this for and the code itself, over that number's own spread, squared; the mean of them
+    /// all. Who knows a motion leaves nothing, and who knows no more than what codes are like at large leaves 1.
+    pub fn unexplained(
+        imaginer: *const Imaginer,
+        room: *Room,
+        starts: []const f32,
+        goals: []const f32,
+        codes: []const f32,
+        noise: []const f32,
+        time: f32,
+    ) f32 {
+        const numbers: Kept.CodeNumbers = imaginer.kept.codes;
+        const code_width: usize = numbers.offsets.len;
+        const row_count: usize = codes.len / code_width;
+        assertf(row_count <= room.most_rows, @src(), "{d} rows in a room for {d}", .{ row_count, room.most_rows });
+        const points: []f32 = room.points[0..codes.len];
+        const clean: []f32 = room.halfway[0..codes.len];
+        for (points, clean, codes, noise, 0..) |*point, *its_clean, code, unit, place| {
+            const number: usize = place % code_width;
+            its_clean.* = (code - numbers.offsets[number]) / numbers.scales[number];
+            point.* = (1 - time) * numbers.spreads[number] * unit + time * its_clean.*;
+        }
+        imaginer.putStarts(room, starts);
+        imaginer.putGoals(room, row_count, goals);
+        imaginer.look(room, row_count, goals, points, time);
+        var squares: f64 = 0;
+        for (points, clean, room.velocities[0..codes.len], 0..) |point, its_clean, velocity, place| {
+            const taken_for: f32 = point + (1 - time) * velocity;
+            const off: f32 = (taken_for - its_clean) / numbers.spreads[place % code_width];
+            squares += off * off;
+        }
+        return @floatCast(squares / _f64(codes.len));
     }
 
     /// THE FLOW's VELOCITIES at `points`, the codes on their way at `time`, into `room.velocities`: what the network
@@ -2133,6 +2165,17 @@ pub const Imaginer = struct {
         for (velocities, points, 0..) |*velocity, point, place| {
             const answer: f32 = spreads[place % code_width] * velocity.*;
             velocity.* = imaginer.answers.velocityAt(answer, point, time);
+        }
+    }
+
+    /// The frame that each row's chunk goes on from, into the flow's inputs.
+    fn putStarts(imaginer: *const Imaginer, room: *Room, starts: []const f32) void {
+        const input_width: usize = imaginer.flow.shape.input_width;
+        const code_width: usize = imaginer.flow.shape.output_width;
+        const pose_width: usize = imaginer.kept.statistics.layout.width();
+        for (0..starts.len / pose_width) |row| {
+            const input: []f32 = room.inputs[row * input_width ..][0..input_width];
+            @memcpy(input[code_width..][0..pose_width], starts[row * pose_width ..][0..pose_width]);
         }
     }
 
@@ -3288,6 +3331,52 @@ test "robot_imaginer: begun on a body he goes on from it, and what lay between i
         fastest_turn = @max(fastest_turn, @abs(speed));
     }
     try expect(fastest_turn > 1 and fastest_turn < 10.01);
+}
+
+test "robot_imaginer: who has learned nothing leaves the noise that is left unexplained, or every code whole" {
+    // An untaught flow answers 0. Said of a velocity: he takes what he sees for the code, and is off by the noise that
+    // is left in it. Said of a clean code: he takes every code for the mean one, whatever he sees.
+    const gpa: Allocator = testing_allocator;
+    const made: *robot_stream.TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    var imaginer: Imaginer = try .initUntaught(gpa, &made.stage);
+    defer imaginer.deinit();
+    const code_width: usize = 4;
+    const row_count: usize = 3;
+    const offsets = [code_width]f32{ 1, -2, 0.5, 3 };
+    const scales = [code_width]f32{ 2, 0.5, 1, 4 };
+    const spreads = [code_width]f32{ 0.5, 1, 1.5, 0.25 };
+    imaginer.kept.codes.offsets = &offsets;
+    imaginer.kept.codes.scales = &scales;
+    imaginer.kept.codes.spreads = &spreads;
+    var generator: Random.DefaultPrng = .init(3);
+    const random: Random = generator.random();
+    var codes: [row_count * code_width]f32 = undefined;
+    var noise: [row_count * code_width]f32 = undefined;
+    var noise_from_code: f32 = 0;
+    var code_from_mean: f32 = 0;
+    for (&codes, &noise, 0..) |*code, *of_noise, place| {
+        const number: usize = place % code_width;
+        const unit: f32 = random.floatNorm(f32);
+        of_noise.* = random.floatNorm(f32);
+        code.* = offsets[number] + scales[number] * spreads[number] * unit;
+        noise_from_code += (of_noise.* - unit) * (of_noise.* - unit) / _f32(codes.len);
+        code_from_mean += unit * unit / _f32(codes.len);
+    }
+    const starts: []f32 = try gpa.alloc(f32, row_count * imaginer.kept.statistics.layout.width());
+    defer gpa.free(starts);
+    @memset(starts, 0);
+    const goals: [row_count * goal_width]f32 = @splat(0);
+    var room: Imaginer.Room = try .init(gpa, &imaginer, row_count);
+    defer room.deinit();
+    for ([_]f32{ 0, 0.25, 0.75 }) |time| {
+        imaginer.answers = .velocity;
+        const takes_what_he_sees: f32 = imaginer.unexplained(&room, starts, &goals, &codes, &noise, time);
+        try expectApproxEqAbs((1 - time) * (1 - time) * noise_from_code, takes_what_he_sees, 1e-5);
+        imaginer.answers = .clean;
+        const takes_the_mean: f32 = imaginer.unexplained(&room, starts, &goals, &codes, &noise, time);
+        try expectApproxEqAbs(code_from_mean, takes_the_mean, 1e-5);
+    }
 }
 
 test "robot_imaginer: an imaginer of zeros goes on as he went, two of the stream's frames at a time" {
