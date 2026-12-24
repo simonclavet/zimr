@@ -518,7 +518,9 @@ pub const Params = extern struct {
     denoise_step: u32 = 1,
     /// `0` = read `denoise_ping` / write `denoise_pong`; `1` = read `denoise_pong` / write `denoise_ping`.
     denoise_src_is_pong: u32 = 0,
-    _pad_denoise_0: u32 = 0,
+    /// `0` = a pixel keeps every sample it has. More = something moved since the last picture, with the camera where it
+    /// was: a pixel keeps at most so many of its older samples, and none of another surface (`keepHistory`).
+    history_limit: u32 = 0,
 
     /// Base `u32` offset in `Buffers.prim_meta` for the packed RGBA8 2D texture atlas.
     tex_atlas_base: u32 = declared_layout.tex_atlas_base,
@@ -2004,6 +2006,48 @@ pub fn writePrimaryGbuffer(
     }
 }
 
+/// True in the pictures that write the G-buffer: the first one, and each one while something moves. Their rays go
+/// through the middle of the pixel, so that two such pictures see the same point of what stands still.
+inline fn isGbufferSample() bool {
+    return P.sample_count <= 1 or P.clear_accum != 0 or P.history_limit != 0;
+}
+
+/// How many older samples a pixel keeps at most while the surface it sees moves: enough to calm the noise, and few
+/// enough that it reads as the blur of the motion.
+pub const moving_history_limit: f32 = 3.0;
+
+/// WHILE SOMETHING MOVES, THINS OUT A PIXEL'S OLDER SAMPLES before this picture's is added, by what the pixel sees now
+/// and what the G-buffer says it saw in the last picture: `P.history_limit` of them at most where the surface stands
+/// still, `moving_history_limit` where the same thing has moved or turned a little, none where another thing came or
+/// went. The light on a still wall then follows what moves a few pictures late.
+pub fn keepHistory(
+    pixel_index: u32,
+    shade_n: Vec,
+    hit_t: f32,
+    mat_kind: u32,
+) void {
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const seen_kind: u32 = b_display[g_base + 2] >> 24;
+    var kept_limit: f32 = 0.0;
+    if (seen_kind == mat_kind) {
+        const both_are_sky: bool = mat_kind == gbuf_sky_tag;
+        const turned: f32 = dot3(decodeOctahedralNormal(b_display[g_base + 0]), shade_n);
+        const moved: f32 = @abs(orderedU32ToFloat(b_display[g_base + 1]) - hit_t);
+        const stands_still: bool = turned > 0.9999 and moved < 1.0e-4 * hit_t;
+        const is_same_thing: bool = turned > 0.5 and moved < 0.05 * hit_t;
+        if (both_are_sky or stands_still) {
+            kept_limit = _f32(P.history_limit);
+        } else if (is_same_thing) {
+            kept_limit = @min(_f32(P.history_limit), moving_history_limit);
+        }
+    }
+    const samples: Vec = b_accum[pixel_index];
+    if (samples[3] > kept_limit) {
+        const kept_share: f32 = kept_limit / samples[3];
+        b_accum[pixel_index] = samples * splat(kept_share);
+    }
+}
+
 /// Wavefront Stage 1: generate one primary camera ray per active tile pixel (R2 QMC jittered
 /// + optional thin-lens Depth of Field in Path GI mode, unjittered in Direct/Debug modes)
 /// and initialize per-pixel Wavefront path state in the tails of `b_accum` and `b_display`.
@@ -2032,7 +2076,7 @@ pub fn wfInitRays(id: u32) void {
     var ray_dir: Vec = vec(0.0, 0.0, -1.0);
     if (is_path_mode) {
         rng = seedPixelRng(pixel_x, pixel_y, P.sample_count);
-        const lock_gbuf_sample: bool = P.sample_count <= 1 or P.clear_accum != 0;
+        const lock_gbuf_sample: bool = isGbufferSample();
         const aa_qmc: Vec = r2Sample(pixel_x, pixel_y, P.sample_count, 0x243F_6A88);
         const jitter_x: f32 = if (lock_gbuf_sample) 0.00137 else (aa_qmc[0] - 0.5);
         const jitter_y: f32 = if (lock_gbuf_sample) -0.00193 else (aa_qmc[1] - 0.5);
@@ -2222,9 +2266,12 @@ pub fn wfShadeBounce(id: u32) void {
     const sun_dir: Vec = normalize3(vec(P.sun_dir_x, P.sun_dir_y, P.sun_dir_z));
 
     const hit_flag: u32 = b_display[u_base + wf_u32_hit_flag];
-    const write_gbuf: bool = bounce == 0 and (P.sample_count <= 1 or P.clear_accum != 0);
+    const write_gbuf: bool = bounce == 0 and isGbufferSample();
     if (hit_flag == 0) {
         if (write_gbuf) {
+            if (P.history_limit != 0) {
+                keepHistory(pixel_index, vec(0.0, 1.0, 0.0), 1.0e5, gbuf_sky_tag);
+            }
             writePrimaryGbuffer(pixel_index, 0, vec(0.0, 1.0, 0.0), 1.0e5, vec(0.0, 0.0, 0.0), gbuf_sky_tag);
         }
         var miss_contrib: Vec = throughput * evalPathMissSky(ray_dir, sun_dir, prev_was_specular);
@@ -2328,6 +2375,9 @@ pub fn wfShadeBounce(id: u32) void {
     }
 
     if (write_gbuf) {
+        if (P.history_limit != 0) {
+            keepHistory(pixel_index, hit_n.shade_n, hit.t, gbuf_kind);
+        }
         writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, eff_albedo, gbuf_kind);
     }
     const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);

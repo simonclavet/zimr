@@ -96,6 +96,7 @@
   <li><a href="#principled-gltf">Principled glTF Metallic-Roughness BSDF &amp; Studio Lighting</a></li>
   <li><a href="#beer-lambert-glass">Volumetric Beer-Lambert Glass Absorption</a></li>
   <li><a href="#showcase-benchmarks">Curated Showcase Scenes &amp; Measured Results</a></li>
+  <li><a href="#box-of-toys">A Box of Toys: Bodies to Grab and Throw in the Cornell Box</a></li>
   </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
@@ -533,7 +534,9 @@ pub const Params = extern struct {
     denoise_step: u32 = 1,
     /// `0` = read `denoise_ping` / write `denoise_pong`; `1` = read `denoise_pong` / write `denoise_ping`.
     denoise_src_is_pong: u32 = 0,
-    _pad_denoise_0: u32 = 0,
+    /// `0` = a pixel keeps every sample it has. More = something moved since the last picture, with the camera where it
+    /// was: a pixel keeps at most so many of its older samples, and none of another surface (`keepHistory`).
+    history_limit: u32 = 0,
 
     /// Base `u32` offset in `Buffers.prim_meta` for the packed RGBA8 2D texture atlas.
     tex_atlas_base: u32 = declared_layout.tex_atlas_base,
@@ -5622,7 +5625,7 @@ pub fn wfInitRays(id: u32) void {
     var ray_dir: Vec = vec(0.0, 0.0, -1.0);
     if (is_path_mode) {
         rng = seedPixelRng(pixel_x, pixel_y, P.sample_count);
-        const lock_gbuf_sample: bool = P.sample_count &lt;= 1 or P.clear_accum != 0;
+        const lock_gbuf_sample: bool = isGbufferSample();
         const aa_qmc: Vec = r2Sample(pixel_x, pixel_y, P.sample_count, 0x243F_6A88);
         const jitter_x: f32 = if (lock_gbuf_sample) 0.00137 else (aa_qmc[0] - 0.5);
         const jitter_y: f32 = if (lock_gbuf_sample) -0.00193 else (aa_qmc[1] - 0.5);
@@ -5692,9 +5695,12 @@ pub fn wfShadeBounce(id: u32) void {
     const sun_dir: Vec = normalize3(vec(P.sun_dir_x, P.sun_dir_y, P.sun_dir_z));
 
     const hit_flag: u32 = b_display[u_base + wf_u32_hit_flag];
-    const write_gbuf: bool = bounce == 0 and (P.sample_count &lt;= 1 or P.clear_accum != 0);
+    const write_gbuf: bool = bounce == 0 and isGbufferSample();
     if (hit_flag == 0) {
         if (write_gbuf) {
+            if (P.history_limit != 0) {
+                keepHistory(pixel_index, vec(0.0, 1.0, 0.0), 1.0e5, gbuf_sky_tag);
+            }
             writePrimaryGbuffer(pixel_index, 0, vec(0.0, 1.0, 0.0), 1.0e5, vec(0.0, 0.0, 0.0), gbuf_sky_tag);
         }
         var miss_contrib: Vec = throughput * evalPathMissSky(ray_dir, sun_dir, prev_was_specular);
@@ -5798,6 +5804,9 @@ pub fn wfShadeBounce(id: u32) void {
     }
 
     if (write_gbuf) {
+        if (P.history_limit != 0) {
+            keepHistory(pixel_index, hit_n.shade_n, hit.t, gbuf_kind);
+        }
         writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, eff_albedo, gbuf_kind);
     }
     const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
@@ -8992,10 +9001,180 @@ pub fn volumetricGlass(
 
 <p>Even on <b>135,000 triangles</b> with 10-bounce volumetric glass refraction and textured cloth, <code>QBVH8</code> shrinks node storage by <b>2.26&times;</b> over <code>BVH2</code> (2.04 MB vs. 4.60 MB), visits just <b>6.3 wide nodes and 2.8 triangle tests per ray</b>, compiles all <b>15/15</b> WGSL kernels cleanly in Chrome Dawn (<code>8</code> storage buffers, <code>0</code> errors), and achieves <b><code>0/255</code> bit-identical GPU&harr;CPU parity</b> on both native Vulkan and browser WebGPU.</p>
 
+<h3 id="box-of-toys">10.5 A Box of Toys: Bodies to Grab and Throw in the Cornell Box</h3>
+
+<p>Key <code>X</code> opens a Cornell box to play in. The damaged helmet, a bunny of aqua glass, a mirror ball, a glass ball, a gold ring and two blocks are bodies of <code>zimrphysics</code>: press on one to lift it by that very point, let go to throw it, turn the wheel or close two fingers to push it back. The light answers at once, in the mirrors, through the glass and on the walls. Three parts meet here, and each knows little of the others.</p>
+
+<p><b>The picture&rsquo;s part is a scene of two levels</b> (section 6). The room and the seven toys are eight meshes with a tree each, 91,659 triangles in all, built once. When toys move, only the eight instances and the tree above them change: one wide node, 608 bytes to upload, fitted and packed in 1.5 microseconds on the processor. Moving a bunny of 69,000 triangles costs no more than moving a cube.</p>
+
+<details class="src-fold" data-src="examples/zimr_raytracer_v2/zimr_raytracer_v2.zig" data-decl="fn stepToys(">
+  <summary><code>stepToys</code> &mdash; from the clock to the picture: the physics advances, the instances follow, the top tree is refitted</summary>
+  <pre><code class="zig">/// Moves the toys by the time that has passed since the last picture. If any of them moved, the picture keeps only its
+/// newest samples (`rk.keepHistory`); once all are at rest it gathers them all again, and clears.
+fn stepToys(s: *State) void {
+    const box: *toys.ToyBox = if (s.toy_box) |*box| box else return;
+    const scene: *TwoLevelScene = if (s.two_level) |*scene| scene else return;
+    if (s.envelope != .realtime) {
+        return; // the video's picture and the still take many frames: nothing moves meanwhile
+    }
+    s.picture_time = lerp(s.picture_time, box.time_owed, 0.1);
+    box.advance() catch |err| {
+        log.err("zimr_raytracer_v2: the toys cannot move: {s}", .{@errorName(err)});
+    };
+    const has_moved: bool = box.placeInstances(scene.instances[0..toys.mesh_count]);
+    if (has_moved) {
+        discardParityProbe(s);
+        refitOnProcessor(s, scene);
+        if (s.trail_time &gt; 0.0) {
+            const pictures: f32 = @round(s.trail_time / @max(s.picture_time, 1.0e-3));
+            s.history_limit = @trunc(clamp(pictures, 2.0, 32.0));
+        } else {
+            resetAccumulation(s);
+        }
+    } else if (s.history_limit != 0) {
+        s.sample_count = @min(s.sample_count, s.history_limit);
+        s.history_limit = 0;
+    }
+}</code></pre>
+</details>
+
+<p><b>The physics&rsquo; part starts from the same triangles, so that what collides is what is drawn.</b> The engine only knows how two <em>convex</em> shapes touch, and the smallest convex solid around a bunny spans from its ears to its tail: a ball would rest on air there. So the helmet and the bunny are cut into a dozen convex pieces when the scene loads. The cutting works as a tree&rsquo;s builder does (section 3): the surface is dropped into slabs, and of all planes across x, y and z the one that takes the most empty space away cuts a piece in two. The pieces&rsquo; surface then lies 0.9 mm from the bunny&rsquo;s own on average, 9 mm at worst, on a bunny 62 cm long.</p>
+
+<details class="src-fold" data-src="examples/zimr_raytracer_v2/convex_pieces.zig" data-decl="pub fn cutIntoPieces(">
+  <summary><code>cutIntoPieces</code> &mdash; a closed surface becomes at most a dozen convex solids</summary>
+  <pre><code class="zig">/// Cuts the solid of the closed surface `surface` into at most `most_pieces` convex pieces, and returns the corners of
+/// each. The surface pokes out of the pieces by no more than about `tolerance`.
+pub fn cutIntoPieces(
+    gpa: Allocator,
+    surface: []const Triangle,
+    most_pieces: usize,
+    tolerance: f32,
+) Allocator.Error![]Corners {
+    var pieces: ArrayList(Piece) = .empty;
+    defer {
+        for (pieces.items) |*piece| {
+            piece.deinit(gpa);
+        }
+        pieces.deinit(gpa);
+    }
+    try pieces.ensureTotalCapacity(gpa, @max(most_pieces, 1));
+    pieces.appendAssumeCapacity(.{});
+    try pieces.items[0].surface.appendSlice(gpa, surface);
+    const stride: usize = (surface.len + most_looked_at - 1) / most_looked_at;
+    var next: usize = 0;
+    while (next &lt; surface.len) : (next += stride) {
+        try pieces.items[0].sample.append(gpa, surface[next]);
+    }
+    pieces.items[0].measure();
+    const least_volume_saved: f32 = least_saving * pieces.items[0].volume;
+
+    while (pieces.items.len &lt; most_pieces) {
+        var chosen: ?*Piece = null;
+        var most_saved: f32 = least_volume_saved;
+        for (pieces.items) |*piece| {
+            const saved: f32 = if (piece.best_cut) |cut| cut.volume_saved else 0.0;
+            if (saved &gt; most_saved) {
+                most_saved = saved;
+                chosen = piece;
+            }
+        }
+        const below: *Piece = chosen orelse break;
+        var whole: Piece = below.*;
+        defer whole.deinit(gpa);
+        const cut: Cut = whole.best_cut.?;
+        below.* = .{};
+        const above: *Piece = pieces.addOneAssumeCapacity();
+        above.* = .{};
+        try split(gpa, whole.surface.items, cut, &amp;below.surface, &amp;above.surface);
+        try split(gpa, whole.sample.items, cut, &amp;below.sample, &amp;above.sample);
+        below.measure();
+        above.measure();
+    }
+
+    var solids: ArrayList(Corners) = .empty;
+    errdefer solids.deinit(gpa);
+    for (pieces.items) |piece| {
+        const corners: Corners = try closeCorners(gpa, @ptrCast(piece.surface.items), tolerance);
+        if (corners.count &gt; 0) {
+            try solids.append(gpa, corners);
+        }
+    }
+    return solids.toOwnedSlice(gpa);
+}</code></pre>
+</details>
+
+<p>The hand does not carry the body, it corrects the speed of the one point it holds, by an impulse there. The rest follows from the body&rsquo;s own mass: lifted by an ear, the bunny swings and hangs.</p>
+
+<details class="src-fold" data-src="examples/zimr_raytracer_v2/toy_box.zig" data-decl="fn pull(">
+  <summary><code>ToyBox.pull</code> &mdash; the impulse that gives the held point the speed the hand wants</summary>
+  <pre><code class="zig">/// The hand's part of a step, before the world's: changes the speed of the grip towards the goal. The world adds
+/// gravity after it, which holds the grip 3 mm under the goal.
+fn pull(box: *ToyBox, step_time: f32) !void {
+    const hand: Hand = box.hand orelse return;
+    const index: zp.BodyIndex = box.toys.getPtrConst(hand.toy).body.index();
+    const pose: Pose = box.poseOf(hand.toy);
+    const lever: Vec = rotate(pose.rot, hand.grip);
+    const grip: Vec = pose.pos + lever;
+
+    const wanted_velocity: Vec = atMost((hand.goal - grip) * splat(pull_stiffness), pull_speed);
+    const velocity: Vec = box.world.getPointVelocity(index, grip);
+    const velocity_change: Vec = atMost(wanted_velocity - velocity, pull_acceleration * step_time);
+
+    // What an impulse at the grip does to the grip's own speed: it pushes the toy, and turns it about its middle.
+    const motion: *zp.Motion = &amp;box.world.motion[index];
+    const lever_matrix: Mat3 = .skew(lever);
+    const spin: Mat3 = spinResponse(&amp;box.world.bodies.data[index], motion);
+    const response: Mat3 = Mat3.diagonal(motion.inv_mass).add(lever_matrix.mul(spin).mul(lever_matrix).scale(-1.0));
+    const impulse_for: Mat3 = response.inverse() orelse return;
+    const impulse: Vec = impulse_for.mulVec(velocity_change);
+    try box.world.addImpulseAtPosition(box.gpa, index, impulse, grip);
+    motion.ang_vel *= splat(@exp(-pull_spin_damping * step_time));
+}</code></pre>
+</details>
+
+<p><b>The third part keeps the picture clean while things move.</b> A path tracer clears its noise by averaging many samples, and an average of pictures of a scene that has changed is wrong. Starting over at each step is right and noisy: one sample a pixel, for as long as a ball still rolls. But most of what the camera sees has not moved. So while the camera stands still, each pixel compares the surface it sees with the one in the G-buffer, and decides for itself how much of its past to keep.</p>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn keepHistory(">
+  <summary><code>keepHistory</code> &mdash; all of the last moments where the surface stands still, a little where it moved, nothing where another came</summary>
+  <pre><code class="zig">/// WHILE SOMETHING MOVES, THINS OUT A PIXEL'S OLDER SAMPLES before this picture's is added, by what the pixel sees now
+/// and what the G-buffer says it saw in the last picture: `P.history_limit` of them at most where the surface stands
+/// still, `moving_history_limit` where the same thing has moved or turned a little, none where another thing came or
+/// went. The light on a still wall then follows what moves a few pictures late.
+pub fn keepHistory(
+    pixel_index: u32,
+    shade_n: Vec,
+    hit_t: f32,
+    mat_kind: u32,
+) void {
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const seen_kind: u32 = b_display[g_base + 2] &gt;&gt; 24;
+    var kept_limit: f32 = 0.0;
+    if (seen_kind == mat_kind) {
+        const both_are_sky: bool = mat_kind == gbuf_sky_tag;
+        const turned: f32 = dot3(decodeOctahedralNormal(b_display[g_base + 0]), shade_n);
+        const moved: f32 = @abs(orderedU32ToFloat(b_display[g_base + 1]) - hit_t);
+        const stands_still: bool = turned &gt; 0.9999 and moved &lt; 1.0e-4 * hit_t;
+        const is_same_thing: bool = turned &gt; 0.5 and moved &lt; 0.05 * hit_t;
+        if (both_are_sky or stands_still) {
+            kept_limit = _f32(P.history_limit);
+        } else if (is_same_thing) {
+            kept_limit = @min(_f32(P.history_limit), moving_history_limit);
+        }
+    }
+    const samples: Vec = b_accum[pixel_index];
+    if (samples[3] &gt; kept_limit) {
+        const kept_share: f32 = kept_limit / samples[3];
+        b_accum[pixel_index] = samples * splat(kept_share);
+    }
+}</code></pre>
+</details>
+
+<p>The past it keeps is counted in time, not in pictures: 0.2 s by default, twelve pictures at 60 a second. The price is that a shadow, or the color a toy throws on a wall, trails the toy by about as much. The panel&rsquo;s <em>Trail</em> slider moves between the two evils, and at 0 every picture starts over. Once everything is at rest the limit goes, and the samples gather as in any other scene.</p>
+
 <h2 id="reference">11. API Reference</h2>
 <p>Generated automatically from the shipped source files by <code>zig build doc-folds</code>.</p>
 
-<!--doc-folds:ref src/bvtree.zig src/gpu/rt_kernels.zig src/raytracer.zig examples/zimr_raytracer_v2/zimr_raytracer_v2.zig-->
+<!--doc-folds:ref src/bvtree.zig src/gpu/rt_kernels.zig src/raytracer.zig examples/zimr_raytracer_v2/zimr_raytracer_v2.zig examples/zimr_raytracer_v2/two_level_scene.zig examples/zimr_raytracer_v2/toy_box.zig examples/zimr_raytracer_v2/convex_pieces.zig-->
 <p><strong><code>src/bvtree.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -9236,6 +9415,8 @@ pub fn volumetricGlass(
 <tr><td><code>HitNormals</code></td><td>Geometric and shading normal pair resolved at a triangle hit.</td></tr>
 <tr><td><code>resolveHitNormals</code></td><td>Resolve face-forward geometric normal and optional smooth octahedral vertex normal at <code>hit</code> for incoming direction <code>ray_dir</code>.</td></tr>
 <tr><td><code>writePrimaryGbuffer</code></td><td>Write persistent primary-hit G-buffer features (<code>oct_normal</code>, <code>ordered_depth</code>, <code>albedo|tag</code>) into <code>b_display[P.gbuf_base + pixel_index * 3]</code> for the G-buffer SVGF wavelet denoiser.</td></tr>
+<tr><td><code>moving_history_limit</code></td><td>How many older samples a pixel keeps at most while the surface it sees moves: enough to calm the noise, and few enough that it reads as the blur of the motion.</td></tr>
+<tr><td><code>keepHistory</code></td><td>WHILE SOMETHING MOVES, THINS OUT A PIXEL'S OLDER SAMPLES before this picture's is added, by what the pixel sees now and what the G-buffer says it saw in the last picture: <code>P.history_limit</code> of them at most where the surface stands still, <code>moving_history_limit</code> where the same thing has moved or turned a little, none where another thing came or went.</td></tr>
 <tr><td><code>wfInitRays</code></td><td>Wavefront Stage 1: generate one primary camera ray per active tile pixel (R2 QMC jittered + optional thin-lens Depth of Field in Path GI mode, unjittered in Direct/Debug modes) and initialize per-pixel Wavefront path state in the tails of <code>b_accum</code> and <code>b_display</code>.</td></tr>
 <tr><td><code>wfTraceBvh2</code></td><td>Wavefront closest-hit traversal kernel for 32-byte binary <code>BVH2</code> trees.</td></tr>
 <tr><td><code>wfTraceQbvh8</code></td><td>Wavefront closest-hit traversal kernel for 96-byte 8-wide quantized <code>QBVH8</code> trees.</td></tr>
@@ -9299,6 +9480,39 @@ pub fn volumetricGlass(
 <tr><td><code>buildParams</code></td><td>Build the compute <code>Params</code> for the current camera pose, scene, tile, and controls, over buffers laid out as <code>layout</code> says.</td></tr>
 <tr><td><code>runCpuSelfCheck</code></td><td>Run <code>renderTestPattern</code> + <code>tonemapDisplay</code> on the CPU twin over an 8x8 probe to verify sky-on-top orientation, opaque alpha, zero NaN guards, and counters.</td></tr>
 <tr><td><code>app</code></td><td>Descriptor-only app: runs standalone (web / native / headless) and inside the launcher.</td></tr>
+</table>
+
+<p><strong><code>examples/zimr_raytracer_v2/two_level_scene.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>nodeWords</code></td><td>The 32-bit words of one packed node.</td></tr>
+<tr><td><code>TwoLevelScene</code></td><td>—</td></tr>
+</table>
+
+<p><strong><code>examples/zimr_raytracer_v2/toy_box.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>Toy</code></td><td>What can be moved.</td></tr>
+<tr><td><code>mesh_count</code></td><td>The meshes of the picture, each placed by one instance of the same number: the room is the first, the toys follow.</td></tr>
+<tr><td><code>meshOf</code></td><td>—</td></tr>
+<tr><td><code>toyOf</code></td><td>The toy an instance places, or null for the room.</td></tr>
+<tr><td><code>Paint</code></td><td>The materials the triangles name, by their numbers.</td></tr>
+<tr><td><code>first_helmet_material</code></td><td>—</td></tr>
+<tr><td><code>helmet_size</code></td><td>The longest side of the helmet and of the bunny, in metres.</td></tr>
+<tr><td><code>bunny_size</code></td><td>—</td></tr>
+<tr><td><code>buildMeshes</code></td><td>The triangles of every mesh, by its number.</td></tr>
+<tr><td><code>ToyBox</code></td><td>—</td></tr>
+</table>
+
+<p><strong><code>examples/zimr_raytracer_v2/convex_pieces.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>most_corners</code></td><td>The most corners a piece can have.</td></tr>
+<tr><td><code>Corners</code></td><td>The corners of a convex piece.</td></tr>
+<tr><td><code>hullVolume</code></td><td>The volume of the smallest convex solid around <code>corners</code>, to a thousandth: 0 when they all lie in one plane.</td></tr>
+<tr><td><code>closeCorners</code></td><td>The corners of a convex solid close around <code>points</code>: it grows by the point that lies farthest outside, until none lies more than <code>tolerance</code> above a face or it has as many corners as one can have.</td></tr>
+<tr><td><code>Triangle</code></td><td>A triangle of the solid's surface, by its corners.</td></tr>
+<tr><td><code>cutIntoPieces</code></td><td>Cuts the solid of the closed surface <code>surface</code> into at most <code>most_pieces</code> convex pieces, and returns the corners of each.</td></tr>
 </table>
 <!--doc-folds:ref-end-->
 

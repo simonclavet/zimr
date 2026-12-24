@@ -6,14 +6,19 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const bufPrint = std.fmt.bufPrint;
+const concat = std.mem.concat;
 const panic = std.debug.panic;
 const log = std.log;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const ArrayList = std.ArrayList;
+const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const z = @import("zimr");
 const zm = @import("zm");
 const rt = @import("raytracer");
+const toys = @import("toy_box.zig");
+const two_level_scene = @import("two_level_scene.zig");
+const TwoLevelScene = two_level_scene.TwoLevelScene;
 const bvh = z.bvtree;
 const rk = rt.rk;
 
@@ -22,12 +27,16 @@ const Vec2 = zm.Vec2;
 const vec = zm.vec;
 const splat = zm.splat;
 const sqrt = zm.sqrt;
+const length2 = zm.length2;
+const normalize3 = zm.normalize3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _u32 = zm._u32;
 const clamp = zm.clamp;
+const lerp = zm.lerp;
 const clamp01 = zm.clamp01;
 const Color = zm.Color;
+const Ray = zm.Ray;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const rt_assets = @import("assets");
@@ -78,6 +87,13 @@ pub const SceneId = enum(u32) {
     instanced_garden = 7,
     sky_diagnostic = 8,
     custom_mesh = 9,
+    /// The Cornell box with things in it to grab and throw: bodies of the physics engine (`toy_box.zig`).
+    toy_box = 10,
+
+    /// Whether the scene is made of meshes placed by instances (`two_level_scene.zig`).
+    fn isTwoLevel(scene: SceneId) bool {
+        return scene == .instanced_garden or scene == .toy_box;
+    }
 };
 
 /// Material presets selectable for `Stanford Bunny` and user-dropped `.obj`/`.glb`/`.stl` meshes.
@@ -122,7 +138,49 @@ const CustomMaterialPreset = enum(u32) {
     }
 };
 
-const garden_blas_count: usize = 3;
+/// Cornell's box: its walls, its lamp and its two blocks, then the two balls.
+const cornell_materials = [_]rk.Material{
+    .{ .albedo = vec(0.78, 0.77, 0.74) }, // 0: white matte walls / floor / ceiling
+    .{ .albedo = vec(0.72, 0.14, 0.12) }, // 1: red left wall (GI color bleed)
+    .{ .albedo = vec(0.14, 0.62, 0.18) }, // 2: green right wall (GI color bleed)
+    .{ .kind = rk.material_emissive, .emission = vec(14.0, 12.6, 10.4) }, // 3: ceiling area light
+    .{ .albedo = vec(0.82, 0.80, 0.76) }, // 4: tall matte block
+    .{ .albedo = vec(0.76, 0.78, 0.82) }, // 5: short matte block
+    .{ .albedo = vec(0.98, 0.99, 1.00), .kind = rk.material_dielectric, .ior = 1.5, .roughness = 0.0 }, // 6: glass
+    .{ .albedo = vec(0.92, 0.94, 0.96), .kind = rk.material_metal, .roughness = 0.03 }, // 7: polished chrome
+};
+
+/// The garden's: diffuse, brushed metal, and refractive crystals.
+const garden_materials = [_]rk.Material{
+    .{ .albedo = vec(0.62, 0.60, 0.56), .kind = rk.material_diffuse }, // 0: warm slate-stone plinth
+    .{ .albedo = vec(0.88, 0.42, 0.28), .kind = rk.material_metal, .roughness = 0.20 }, // 1: brushed copper
+    .{ .albedo = vec(0.58, 0.96, 0.78), .kind = rk.material_dielectric, .ior = 1.58, .roughness = 0.03 }, // 2: emerald
+    .{ .albedo = vec(0.56, 0.78, 0.99), .kind = rk.material_dielectric, .ior = 1.62, .roughness = 0.04 }, // 3: cobalt
+    .{ .albedo = vec(0.96, 0.78, 0.30), .kind = rk.material_metal, .roughness = 0.08 }, // 4: polished gold hero
+    .{ .albedo = vec(0.64, 0.34, 0.78), .kind = rk.material_diffuse }, // 5: matte amethyst ceramic
+};
+
+/// The toys', by the numbers of `toys.Paint`: Cornell's, then two of their own. The helmet's follow (`buildToys`).
+const toy_materials = cornell_materials ++ [_]rk.Material{
+    .volumetricGlass(vec(0.40, 0.86, 0.88), 0.30, 1.5, 0.0), // 8: aqua glass, deeper where it is thicker
+    .{ .albedo = vec(0.95, 0.76, 0.30), .kind = rk.material_metal, .roughness = 0.10 }, // 9: gold
+};
+comptime {
+    if (toy_materials.len != toys.first_helmet_material) {
+        @compileError("a material for every one of toys.Paint, and no more");
+    }
+}
+
+const slat_materials = [_]rk.Material{
+    .{ .albedo = vec(0.70, 0.72, 0.76) },
+    .{ .albedo = vec(0.84, 0.34, 0.20) }, // 1: dense coral cubes
+    .{ .albedo = vec(0.20, 0.62, 0.45) },
+    .{ .albedo = vec(0.95, 0.85, 0.55) },
+    .{ .albedo = vec(0.24, 0.52, 0.78), .kind = rk.material_metal, .roughness = 0.25 }, // 4: steel blades
+    .{ .albedo = vec(0.86, 0.64, 0.24), .kind = rk.material_metal, .roughness = 0.20 }, // 5: gold blades
+};
+
+const grid_materials = [_]rk.Material{.{ .albedo = vec(0.22, 0.36, 0.56), .kind = rk.material_diffuse }};
 
 /// Snapshot of every camera degree of freedom (including pan `target`) used to
 /// detect motion and reset progressive accumulation cleanly.
@@ -263,19 +321,21 @@ const State = struct {
     dragon_fetch_handle: u32 = 0,
     dragon_fetch_fallback: bool = false,
 
-    // Two-level TLAS + shared BLAS state for `.instanced_garden`.
-    blas2_trees: ?[garden_blas_count]bvh.Bvh2 = null,
-    blas8_trees: ?[garden_blas_count]bvh.Qbvh8 = null,
-    tlas2_tree: ?bvh.TlasBvh2 = null,
-    tlas8_tree: ?bvh.TlasQbvh8 = null,
-    garden_instances: ?[]bvh.Instance = null,
-    blas2_roots: [garden_blas_count]u32 = @splat(bvh.invalid_id),
-    blas8_roots: [garden_blas_count]u32 = @splat(bvh.invalid_id),
-    tlas_refit_scratch: ?[]bvh.Bounds3 = null,
-    tlas_node_upload: ?[]u32 = null,
-    tlas_inst_upload: ?[]Vec = null,
-    effective_tri_count: u32 = 0,
-    stored_tri_count: u32 = 0,
+    /// The trees of `.instanced_garden` and `.toy_box`: shared meshes, placed by instances.
+    two_level: ?TwoLevelScene = null,
+    /// The bodies of `.toy_box`. They stay where they are while its trees are built again at another quality.
+    toy_box: ?toys.ToyBox = null,
+    /// How far apart the two fingers were that move what the hand holds nearer or farther; 0 while there are none.
+    hand_spread: f32 = 0.0,
+    /// The bar says how it works until the first toy is lifted.
+    has_lifted_a_toy: bool = false,
+    /// While toys move, the picture keeps its samples of the last so many seconds where nothing moved: less noise, and
+    /// shadows that trail so much behind. At 0 every picture starts over.
+    trail_time: f32 = 0.2,
+    /// The time from one picture to the next, evened out over the last ten or so.
+    picture_time: f32 = 1.0 / 60.0,
+    /// How many older samples a pixel may keep in this picture (`rk.Params.history_limit`): 0 when nothing moved.
+    history_limit: u32 = 0,
 
     bvh2_stats: bvh.BuildStats = .{},
     qbvh8_stats: bvh.BuildStats = .{},
@@ -320,7 +380,7 @@ const State = struct {
     mobile_last_vp_w: f32 = 0.0,
     mobile_last_vp_h: f32 = 0.0,
     mobile_drag_frames: u8 = 0,
-    mobile_panel_open: bool = false,
+    is_drawer_open: bool = false,
     viewport_w: f32 = 960.0,
     viewport_h: f32 = 540.0,
 
@@ -414,6 +474,13 @@ fn defaultCameraForScene(scene: SceneId) z.OrbitCamera {
             cam.pitch = 0.26;
             break :blk cam;
         },
+        .toy_box => blk: {
+            // The whole room, from a little above: the floor then shows how far back a toy stands.
+            var cam: z.OrbitCamera = .init(vec(0.0, 0.96, 0.0), 3.75);
+            cam.yaw = 0.0;
+            cam.pitch = 0.10;
+            break :blk cam;
+        },
     };
 }
 
@@ -430,6 +497,9 @@ fn cameraForViewport(scene: SceneId, narrow: bool, upright: bool) z.OrbitCamera 
             cam.yaw = 0.0;
             cam.pitch = 0.02;
             cam.distance = if (upright) 4.95 else 3.65;
+        },
+        .toy_box => {
+            cam.distance = if (upright) 4.95 else 3.75;
         },
         .damaged_helmet => {
             cam.target = vec(0.0, 0.92, 0.0);
@@ -507,6 +577,7 @@ fn defaultHeatmapScaleForScene(scene: SceneId) f32 {
         .instanced_garden => 48.0,
         .sky_diagnostic => 32.0,
         .custom_mesh => 56.0,
+        .toy_box => 48.0,
     };
 }
 
@@ -563,6 +634,7 @@ fn sceneLabel(scene: SceneId) [:0]const u8 {
         .instanced_garden => "Garden 48k",
         .sky_diagnostic => "Sky / Floor",
         .custom_mesh => "Custom Mesh",
+        .toy_box => "Toys 92k",
     };
 }
 
@@ -574,14 +646,6 @@ fn resizeBuffers(s: *State, budget: rk.RenderBudget) !void {
     }
     try rt.resizePipe(&s.pipe, budget);
     s.budget = budget;
-    const layout: rk.GpuArenaLayout = .compute(budget);
-    log.info("zimr_raytracer_v2: {s} at {d}x{d}, {d} triangles: {d:.1} MiB of GPU buffers", .{
-        sceneLabel(s.scene),
-        budget.width,
-        budget.height,
-        budget.triangles,
-        _f64(layout.byteCount()) / (1024.0 * 1024.0),
-    });
 }
 
 /// Gives the buffers the size of a scene of one mesh, before it is uploaded: room for either of its trees, since a key
@@ -635,63 +699,24 @@ fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
         return;
     }
 
-    if (s.scene == .instanced_garden) {
-        switch (s.node_format) {
-            .bvh2 => {
-                const tlas: *const bvh.TlasBvh2 = if (s.tlas2_tree) |*t| t else return;
-                const blases: *const [garden_blas_count]bvh.Bvh2 = if (s.blas2_trees) |*b| b else return;
-                const layout: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelBvh2Layout(tlas, blases);
-                const node_words: []u32 = try s.gpa.alloc(u32, layout.total_nodes * bvh.bvh2_node_words);
-                defer s.gpa.free(node_words);
-                const prim_words: []u32 = try s.gpa.alloc(u32, layout.total_prims * bvh.tri_vertex_words);
-                defer s.gpa.free(prim_words);
-                const meta_words: []u32 = try s.gpa.alloc(u32, layout.total_prims * bvh.tri_meta_words);
-                defer s.gpa.free(meta_words);
-                const inst_vec4s: []Vec = try s.gpa.alloc(Vec, layout.instance_count * bvh.instance_vec4s);
-                defer s.gpa.free(inst_vec4s);
-                bvh.packTwoLevelBvh2Gpu(
-                    tlas,
-                    blases,
-                    node_words,
-                    prim_words,
-                    meta_words,
-                    inst_vec4s,
-                    &s.blas2_roots,
-                );
-                uploadNodes(s, node_words, s.bvh2_refit_schedule.order);
-                uploadBothBackends(&s.pipe, .prims, prim_words);
-                uploadBothBackends(&s.pipe, .prim_meta, meta_words);
-                uploadBothBackends(&s.pipe, .instances, inst_vec4s);
-                s.uploaded_node_count = _u32(layout.total_nodes);
-            },
-            .qbvh8 => {
-                const tlas: *const bvh.TlasQbvh8 = if (s.tlas8_tree) |*t| t else return;
-                const blases: *const [garden_blas_count]bvh.Qbvh8 = if (s.blas8_trees) |*b| b else return;
-                const layout: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelQbvh8Layout(tlas, blases);
-                const node_words: []u32 = try s.gpa.alloc(u32, layout.total_nodes * bvh.qbvh8_node_words);
-                defer s.gpa.free(node_words);
-                const prim_words: []u32 = try s.gpa.alloc(u32, layout.total_prims * bvh.tri_vertex_words);
-                defer s.gpa.free(prim_words);
-                const meta_words: []u32 = try s.gpa.alloc(u32, layout.total_prims * bvh.tri_meta_words);
-                defer s.gpa.free(meta_words);
-                const inst_vec4s: []Vec = try s.gpa.alloc(Vec, layout.instance_count * bvh.instance_vec4s);
-                defer s.gpa.free(inst_vec4s);
-                bvh.packTwoLevelQbvh8Gpu(
-                    tlas,
-                    blases,
-                    node_words,
-                    prim_words,
-                    meta_words,
-                    inst_vec4s,
-                    &s.blas8_roots,
-                );
-                uploadNodes(s, node_words, s.qbvh8_refit_schedule.order);
-                uploadBothBackends(&s.pipe, .prims, prim_words);
-                uploadBothBackends(&s.pipe, .prim_meta, meta_words);
-                uploadBothBackends(&s.pipe, .instances, inst_vec4s);
-                s.uploaded_node_count = _u32(layout.total_nodes);
-            },
-        }
+    if (s.two_level) |*two_level| {
+        const layout: bvh.TwoLevelGpuLayout = two_level.layout(s.node_format);
+        const node_words: []u32 = try s.gpa.alloc(u32, layout.total_nodes * two_level_scene.nodeWords(s.node_format));
+        defer s.gpa.free(node_words);
+        const prim_words: []u32 = try s.gpa.alloc(u32, layout.total_prims * bvh.tri_vertex_words);
+        defer s.gpa.free(prim_words);
+        const meta_words: []u32 = try s.gpa.alloc(u32, layout.total_prims * bvh.tri_meta_words);
+        defer s.gpa.free(meta_words);
+        two_level.pack(s.node_format, node_words, prim_words, meta_words);
+        const refit_order: []const u32 = switch (s.node_format) {
+            .bvh2 => s.bvh2_refit_schedule.order,
+            .qbvh8 => s.qbvh8_refit_schedule.order,
+        };
+        uploadNodes(s, node_words, refit_order);
+        uploadBothBackends(&s.pipe, .prims, prim_words);
+        uploadBothBackends(&s.pipe, .prim_meta, meta_words);
+        uploadBothBackends(&s.pipe, .instances, two_level.packed_instances);
+        s.uploaded_node_count = _u32(layout.total_nodes);
         return;
     }
 
@@ -751,46 +776,17 @@ fn freeSceneTrees(s: *State) void {
         s.gpa.free(old_buf);
         s.refit_scratch = null;
     }
-    if (s.tlas2_tree) |*old_tlas| {
-        old_tlas.deinit(s.gpa);
-        s.tlas2_tree = null;
+    if (s.two_level) |*old_scene| {
+        old_scene.deinit(s.gpa);
+        s.two_level = null;
     }
-    if (s.tlas8_tree) |*old_tlas| {
-        old_tlas.deinit(s.gpa);
-        s.tlas8_tree = null;
+}
+
+fn freeToyBox(s: *State) void {
+    if (s.toy_box) |*old_box| {
+        old_box.deinit();
+        s.toy_box = null;
     }
-    if (s.blas2_trees) |*old_blases| {
-        for (old_blases) |*tree| {
-            tree.deinit(s.gpa);
-        }
-        s.blas2_trees = null;
-    }
-    if (s.blas8_trees) |*old_blases| {
-        for (old_blases) |*tree| {
-            tree.deinit(s.gpa);
-        }
-        s.blas8_trees = null;
-    }
-    if (s.garden_instances) |old_insts| {
-        s.gpa.free(old_insts);
-        s.garden_instances = null;
-    }
-    if (s.tlas_refit_scratch) |old_scratch| {
-        s.gpa.free(old_scratch);
-        s.tlas_refit_scratch = null;
-    }
-    if (s.tlas_node_upload) |old_nodes| {
-        s.gpa.free(old_nodes);
-        s.tlas_node_upload = null;
-    }
-    if (s.tlas_inst_upload) |old_insts| {
-        s.gpa.free(old_insts);
-        s.tlas_inst_upload = null;
-    }
-    s.blas2_roots = @splat(bvh.invalid_id);
-    s.blas8_roots = @splat(bvh.invalid_id);
-    s.effective_tri_count = 0;
-    s.stored_tri_count = 0;
 }
 
 fn appendStudioFloor(
@@ -913,6 +909,100 @@ fn uploadImportedMaterialsAndAtlas(
     uploadBothBackendsAt(&s.pipe, .prim_meta, layout.tex_atlas_base, loaded.atlas_pixels);
 }
 
+/// Uploads a scene's materials to both backends, each at its place in `materials`.
+fn uploadMaterials(s: *State, materials: []const rk.Material) Allocator.Error!void {
+    const material_vectors: []Vec = try s.gpa.alloc(Vec, materials.len * rk.material_vec4s);
+    defer s.gpa.free(material_vectors);
+    for (materials, 0..) |material, number| {
+        const packed_material: [rk.material_vec4s]Vec = material.pack();
+        @memcpy(material_vectors[number * rk.material_vec4s ..][0..rk.material_vec4s], &packed_material);
+    }
+    uploadBothBackends(&s.pipe, .materials, material_vectors);
+}
+
+/// Builds a scene of two levels from its meshes and where they stand, and gives the buffers its size, `atlas_rows` rows
+/// of textures included.
+fn buildTwoLevel(
+    s: *State,
+    meshes: []const []const bvh.Triangle,
+    instances: []const bvh.Instance,
+    atlas_rows: u32,
+) !void {
+    var scene: TwoLevelScene = try .init(s.gpa, meshes, instances, .{ .quality = s.build_quality });
+    errdefer scene.deinit(s.gpa);
+    var bvh2_schedule: bvh.RefitSchedule = try bvh.buildRefitSchedule(s.gpa, scene.tlas2.nodes);
+    errdefer bvh2_schedule.deinit(s.gpa);
+    var qbvh8_schedule: bvh.RefitSchedule = try bvh.buildQbvh8RefitSchedule(s.gpa, scene.tlas8.nodes);
+    errdefer qbvh8_schedule.deinit(s.gpa);
+
+    const bvh2_layout: bvh.TwoLevelGpuLayout = scene.layout(.bvh2);
+    const qbvh8_layout: bvh.TwoLevelGpuLayout = scene.layout(.qbvh8);
+    try resizeBuffers(s, .{
+        .width = s.budget.width,
+        .height = s.budget.height,
+        .node_words = _u32(@max(
+            bvh2_layout.total_nodes * bvh.bvh2_node_words + bvh2_schedule.order.len,
+            qbvh8_layout.total_nodes * bvh.qbvh8_node_words + qbvh8_schedule.order.len,
+        )),
+        .triangles = _u32(@max(bvh2_layout.total_prims, qbvh8_layout.total_prims)),
+        .instances = _u32(instances.len),
+        .atlas_rows = atlas_rows,
+    });
+
+    s.bvh2_stats = scene.stats(.bvh2);
+    s.qbvh8_stats = scene.stats(.qbvh8);
+    s.two_level = scene;
+    s.bvh2_refit_schedule = bvh2_schedule;
+    s.qbvh8_refit_schedule = qbvh8_schedule;
+}
+
+/// A garden of rings and crystals on a plinth: three meshes, placed 146 times.
+fn buildGarden(s: *State) !void {
+    const torus: []bvh.Triangle = try bvh.buildTorusMesh(s.gpa, 0.72, 0.24, 24, 12, 1);
+    defer s.gpa.free(torus);
+    const crystal: []bvh.Triangle = try bvh.buildCrystalSpireMesh(s.gpa, 2);
+    defer s.gpa.free(crystal);
+    const platform: []bvh.Triangle = try bvh.buildGroundPlatformMesh(s.gpa, 6.8, 0);
+    defer s.gpa.free(platform);
+    const instances: []bvh.Instance = try bvh.buildInstancedGardenInstances(s.gpa, s.anim_phase);
+    defer s.gpa.free(instances);
+    try buildTwoLevel(s, &.{ torus, crystal, platform }, instances, 0);
+    try uploadMaterials(s, &garden_materials);
+}
+
+/// The Cornell box with the helmet, a bunny of glass and five solids, each where the physics engine has it.
+fn buildToys(s: *State) !void {
+    var helmet: rt.LoadedScene = try rt.loadSceneFromBytes(
+        s.gpa,
+        damaged_helmet_glb,
+        "damaged_helmet.glb",
+        rk.max_tris,
+        toys.first_helmet_material,
+    );
+    defer helmet.deinit(s.gpa);
+    _ = helmet.normalizeToStage(toys.helmet_size, 0.0);
+    var bunny: rt.LoadedScene = try rt.loadSceneFromBytes(s.gpa, bunny_obj, "bunny.obj", rk.max_tris, 0);
+    defer bunny.deinit(s.gpa);
+    _ = bunny.normalizeToStage(toys.bunny_size, 0.0);
+    for (bunny.tris) |*triangle| {
+        triangle.material_id = @backingInt(toys.Paint.aqua_glass);
+    }
+
+    var arena: ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    const meshes: [toys.mesh_count][]const bvh.Triangle =
+        try toys.buildMeshes(arena.allocator(), helmet.tris, bunny.tris);
+    if (s.toy_box == null) {
+        s.toy_box = try toys.ToyBox.init(s.gpa, &meshes);
+    }
+    const instances: [toys.mesh_count]bvh.Instance = s.toy_box.?.makeInstances();
+    try buildTwoLevel(s, &meshes, &instances, helmet.atlas_used_rows);
+
+    try uploadMaterials(s, try concat(arena.allocator(), rk.Material, &.{ &toy_materials, helmet.materials }));
+    const layout: rk.GpuArenaLayout = .compute(s.budget);
+    uploadBothBackendsAt(&s.pipe, .prim_meta, layout.tex_atlas_base, helmet.atlas_pixels);
+}
+
 /// Builds the chosen scene and both its trees, `BVH2` and `QBVH8`, at the active `build_quality` (`LOW`, `MEDIUM` or
 /// `HIGH`); gives the buffers its size and uploads its materials and textures. The trees go into `s` last, once nothing
 /// can fail any more: until then an error frees them here, and from then on `freeSceneTrees` does.
@@ -921,139 +1011,15 @@ fn buildScene(s: *State, scene: SceneId) !void {
         return resizeBuffers(s, .{ .width = s.budget.width, .height = s.budget.height });
     }
 
-    const cfg: bvh.BuildConfig = .{ .quality = s.build_quality };
-    var mat_table: [8 * rk.material_vec4s]Vec = @splat(vec(0.0, 0.0, 0.0));
-
     if (scene == .instanced_garden) {
-        const torus: []bvh.Triangle = try bvh.buildTorusMesh(s.gpa, 0.72, 0.24, 24, 12, 1);
-        defer s.gpa.free(torus);
-        const crystal: []bvh.Triangle = try bvh.buildCrystalSpireMesh(s.gpa, 2);
-        defer s.gpa.free(crystal);
-        const platform: []bvh.Triangle = try bvh.buildGroundPlatformMesh(s.gpa, 6.8, 0);
-        defer s.gpa.free(platform);
-        const meshes = [garden_blas_count][]const bvh.Triangle{ torus, crystal, platform };
-
-        var blas2: [garden_blas_count]bvh.Bvh2 = undefined;
-        var built2: usize = 0;
-        errdefer for (blas2[0..built2]) |*t| {
-            t.deinit(s.gpa);
-        };
-        for (meshes, 0..) |m, idx| {
-            blas2[idx] = try bvh.buildBvh2(s.gpa, m, cfg);
-            built2 += 1;
-        }
-
-        var blas8: [garden_blas_count]bvh.Qbvh8 = undefined;
-        var built8: usize = 0;
-        errdefer for (blas8[0..built8]) |*t| {
-            t.deinit(s.gpa);
-        };
-        for (meshes, 0..) |m, idx| {
-            blas8[idx] = try bvh.buildQbvh8(s.gpa, m, cfg);
-            built8 += 1;
-        }
-
-        const instances: []bvh.Instance = try bvh.buildInstancedGardenInstances(s.gpa, s.anim_phase);
-        errdefer s.gpa.free(instances);
-
-        var tlas2: bvh.TlasBvh2 = try bvh.buildTlasBvh2(s.gpa, &blas2, instances, cfg);
-        errdefer tlas2.deinit(s.gpa);
-        var tlas8: bvh.TlasQbvh8 = try bvh.buildTlasQbvh8(s.gpa, &blas8, instances, cfg);
-        errdefer tlas8.deinit(s.gpa);
-
-        const scratch8: []bvh.Bounds3 = try s.gpa.alloc(bvh.Bounds3, tlas8.nodes.len);
-        errdefer s.gpa.free(scratch8);
-        const max_tlas_words: usize = @max(
-            tlas2.nodes.len * bvh.bvh2_node_words,
-            tlas8.nodes.len * bvh.qbvh8_node_words,
-        );
-        const node_upload: []u32 = try s.gpa.alloc(u32, max_tlas_words);
-        errdefer s.gpa.free(node_upload);
-        const inst_upload: []Vec = try s.gpa.alloc(Vec, instances.len * bvh.instance_vec4s);
-        errdefer s.gpa.free(inst_upload);
-
-        // Physically based material palette showcasing diffuse, brushed metal, and refractive crystals.
-        const garden_mats = [_]rk.Material{
-            .{ .albedo = vec(0.62, 0.60, 0.56), .kind = rk.material_diffuse }, // 0: warm slate-stone plinth
-            .{ .albedo = vec(0.88, 0.42, 0.28), .kind = rk.material_metal, .roughness = 0.20 }, // 1: brushed copper
-            .{
-                .albedo = vec(0.58, 0.96, 0.78),
-                .kind = rk.material_dielectric,
-                .ior = 1.58,
-                .roughness = 0.03,
-            }, // 2: emerald crystal glass
-            .{
-                .albedo = vec(0.56, 0.78, 0.99),
-                .kind = rk.material_dielectric,
-                .ior = 1.62,
-                .roughness = 0.04,
-            }, // 3: cobalt sapphire glass
-            .{ .albedo = vec(0.96, 0.78, 0.30), .kind = rk.material_metal, .roughness = 0.08 }, // 4: polished gold hero
-            .{ .albedo = vec(0.64, 0.34, 0.78), .kind = rk.material_diffuse }, // 5: matte amethyst ceramic
-        };
-        for (garden_mats, 0..) |mat, mat_idx| {
-            const packed_mat: [rk.material_vec4s]Vec = mat.pack();
-            const base: usize = mat_idx * rk.material_vec4s;
-            @memcpy(mat_table[base .. base + rk.material_vec4s], &packed_mat);
-        }
-
-        var eff_tris: u32 = 0;
-        for (instances) |inst| {
-            eff_tris += _u32(meshes[inst.blas_index].len);
-        }
-        const stored_tris: u32 = _u32(torus.len + crystal.len + platform.len);
-        const lay2: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelBvh2Layout(&tlas2, &blas2);
-        const lay8: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelQbvh8Layout(&tlas8, &blas8);
-
-        s.bvh2_stats = .{
-            .node_count = _u32(lay2.total_nodes),
-            .bvh_bytes = lay2.total_nodes * bvh.bvh2_node_words * 4 +
-                lay2.instance_count * bvh.instance_vec4s * 16,
-            .max_depth = tlas2.stats.max_depth,
-            .sah_cost = tlas2.stats.sah_cost,
-            .duplication_factor = 1.0,
-        };
-        s.qbvh8_stats = .{
-            .node_count = _u32(lay8.total_nodes),
-            .bvh_bytes = lay8.total_nodes * bvh.qbvh8_node_words * 4 +
-                lay8.instance_count * bvh.instance_vec4s * 16,
-            .max_depth = tlas8.stats.max_depth,
-            .sah_cost = tlas8.stats.sah_cost,
-            .duplication_factor = 1.0,
-        };
-
-        var bvh2_sched: bvh.RefitSchedule = try bvh.buildRefitSchedule(s.gpa, tlas2.nodes);
-        errdefer bvh2_sched.deinit(s.gpa);
-        var qbvh8_sched: bvh.RefitSchedule = try bvh.buildQbvh8RefitSchedule(s.gpa, tlas8.nodes);
-        errdefer qbvh8_sched.deinit(s.gpa);
-
-        try resizeBuffers(s, .{
-            .width = s.budget.width,
-            .height = s.budget.height,
-            .node_words = _u32(@max(
-                lay2.total_nodes * bvh.bvh2_node_words + bvh2_sched.order.len,
-                lay8.total_nodes * bvh.qbvh8_node_words + qbvh8_sched.order.len,
-            )),
-            .triangles = _u32(@max(lay2.total_prims, lay8.total_prims)),
-            .instances = _u32(@max(lay2.instance_count, lay8.instance_count)),
-        });
-        uploadBothBackends(&s.pipe, .materials, &mat_table);
-
-        s.blas2_trees = blas2;
-        s.blas8_trees = blas8;
-        s.tlas2_tree = tlas2;
-        s.tlas8_tree = tlas8;
-        s.garden_instances = instances;
-        s.tlas_refit_scratch = scratch8;
-        s.tlas_node_upload = node_upload;
-        s.tlas_inst_upload = inst_upload;
-        s.bvh2_refit_schedule = bvh2_sched;
-        s.qbvh8_refit_schedule = qbvh8_sched;
-        s.effective_tri_count = eff_tris;
-        s.stored_tri_count = stored_tris;
-        return;
+        return buildGarden(s);
+    }
+    if (scene == .toy_box) {
+        return buildToys(s);
     }
 
+    const cfg: bvh.BuildConfig = .{ .quality = s.build_quality };
+    var materials: []const rk.Material = &.{};
     var bvh2_tree: bvh.Bvh2 = undefined;
     var qbvh8_tree: bvh.Qbvh8 = undefined;
 
@@ -1064,30 +1030,7 @@ fn buildScene(s: *State, scene: SceneId) !void {
         errdefer bvh2_tree.deinit(s.gpa);
         qbvh8_tree = try bvh.buildQbvh8(s.gpa, tris, cfg);
 
-        const cornell_mats = [_]rk.Material{
-            .{ .albedo = vec(0.78, 0.77, 0.74) }, // 0: white matte walls / floor / ceiling
-            .{ .albedo = vec(0.72, 0.14, 0.12) }, // 1: red left wall (GI color bleed)
-            .{ .albedo = vec(0.14, 0.62, 0.18) }, // 2: green right wall (GI color bleed)
-            .{ .kind = rk.material_emissive, .emission = vec(14.0, 12.6, 10.4) }, // 3: ceiling area light
-            .{ .albedo = vec(0.82, 0.80, 0.76) }, // 4: tall matte block
-            .{ .albedo = vec(0.76, 0.78, 0.82) }, // 5: short matte block
-            .{
-                .albedo = vec(0.98, 0.99, 1.00),
-                .kind = rk.material_dielectric,
-                .ior = 1.5,
-                .roughness = 0.0,
-            }, // 6: clear crown-glass sphere on short block
-            .{
-                .albedo = vec(0.92, 0.94, 0.96),
-                .kind = rk.material_metal,
-                .roughness = 0.03,
-            }, // 7: polished chrome mirror sphere on floor
-        };
-        for (cornell_mats, 0..) |mat, mat_idx| {
-            const packed_mat: [rk.material_vec4s]Vec = mat.pack();
-            const base: usize = mat_idx * rk.material_vec4s;
-            @memcpy(mat_table[base .. base + rk.material_vec4s], &packed_mat);
-        }
+        materials = &cornell_materials;
     } else if (scene == .damaged_helmet or
         scene == .barn_lamp or
         scene == .stanford_bunny or
@@ -1206,11 +1149,7 @@ fn buildScene(s: *State, scene: SceneId) !void {
         s.grid_prim_upload = prim_upload;
         s.refit_scratch = scratch_bounds;
 
-        const grid_mat: [rk.material_vec4s]Vec = (rk.Material{
-            .albedo = vec(0.22, 0.36, 0.56),
-            .kind = rk.material_diffuse,
-        }).pack();
-        @memcpy(mat_table[0..rk.material_vec4s], &grid_mat);
+        materials = &grid_materials;
     } else {
         const slats: []bvh.Triangle = try bvh.buildDiagonalSlatsMesh(s.gpa);
         defer s.gpa.free(slats);
@@ -1218,19 +1157,7 @@ fn buildScene(s: *State, scene: SceneId) !void {
         errdefer bvh2_tree.deinit(s.gpa);
         qbvh8_tree = try bvh.buildQbvh8(s.gpa, slats, cfg);
 
-        const slat_mats = [_]rk.Material{
-            .{ .albedo = vec(0.70, 0.72, 0.76) },
-            .{ .albedo = vec(0.84, 0.34, 0.20) }, // 1: dense coral cubes
-            .{ .albedo = vec(0.20, 0.62, 0.45) },
-            .{ .albedo = vec(0.95, 0.85, 0.55) },
-            .{ .albedo = vec(0.24, 0.52, 0.78), .kind = rk.material_metal, .roughness = 0.25 }, // 4: steel blades
-            .{ .albedo = vec(0.86, 0.64, 0.24), .kind = rk.material_metal, .roughness = 0.20 }, // 5: gold blades
-        };
-        for (slat_mats, 0..) |mat, mat_idx| {
-            const packed_mat: [rk.material_vec4s]Vec = mat.pack();
-            const base: usize = mat_idx * rk.material_vec4s;
-            @memcpy(mat_table[base .. base + rk.material_vec4s], &packed_mat);
-        }
+        materials = &slat_materials;
     }
     errdefer bvh2_tree.deinit(s.gpa);
     errdefer qbvh8_tree.deinit(s.gpa);
@@ -1241,7 +1168,7 @@ fn buildScene(s: *State, scene: SceneId) !void {
     errdefer qbvh8_sched.deinit(s.gpa);
 
     try resizeForMesh(s, &bvh2_tree, bvh2_sched.order, &qbvh8_tree, qbvh8_sched.order, 0);
-    uploadBothBackends(&s.pipe, .materials, &mat_table);
+    try uploadMaterials(s, materials);
     s.bvh2_stats = bvh2_tree.stats;
     s.qbvh8_stats = qbvh8_tree.stats;
     s.bvh2_tree = bvh2_tree;
@@ -1253,6 +1180,9 @@ fn buildScene(s: *State, scene: SceneId) !void {
 /// Shows `scene`: builds it (`buildScene`) and uploads the active one of its two trees.
 fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
     freeSceneTrees(s);
+    if (scene != .toy_box) {
+        freeToyBox(s);
+    }
     if (s.parity_probe) |*probe| {
         probe.request.discard();
         s.parity_probe = null;
@@ -1266,7 +1196,10 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
         s.heatmap_scale = defaultHeatmapScaleForScene(scene);
         s.anim_phase = 0.0;
         if (s.envelope == .realtime) {
-            const is_glass_scene: bool = scene == .barn_lamp or scene == .stanford_bunny or scene == .amber_dragon;
+            const is_glass_scene: bool = switch (scene) {
+                .barn_lamp, .stanford_bunny, .amber_dragon, .toy_box => true,
+                else => false,
+            };
             s.max_bounces = if (s.mobile_rt_mode)
                 (if (is_glass_scene) 5 else mobile_default_bounces)
             else
@@ -1480,6 +1413,7 @@ fn sceneFileTag(scene: SceneId) []const u8 {
         .instanced_garden => "garden",
         .sky_diagnostic => "sky",
         .custom_mesh => "mesh",
+        .toy_box => "toys",
     };
 }
 
@@ -1521,7 +1455,7 @@ pub fn buildParams(
     layout: rk.GpuArenaLayout,
 ) rk.Params {
     const light_kind: u32 = switch (scene) {
-        .cornell_box => rk.light_indoor_point,
+        .cornell_box, .toy_box => rk.light_indoor_point,
         .damaged_helmet, .barn_lamp, .stanford_bunny, .amber_dragon, .custom_mesh => rk.light_studio,
         .crack_stress_grid, .diagonal_slats, .instanced_garden, .sky_diagnostic => rk.light_directional_sky,
     };
@@ -1550,7 +1484,7 @@ pub fn buildParams(
         .node_count = node_count,
         .light_kind = light_kind,
         .enable_shadows = if (enable_shadows) 1 else 0,
-        .tlas_enabled = if (scene == .instanced_garden) 1 else 0,
+        .tlas_enabled = if (scene.isTwoLevel()) 1 else 0,
         .integrator_mode = integrator_mode,
         .light_half_extent = 0.32,
         .firefly_clamp = 6.0,
@@ -1680,6 +1614,7 @@ fn deinit(gpa: Allocator, s: *State) void {
         gpa.free(dragon_bytes);
     }
     freeSceneTrees(s);
+    freeToyBox(s);
     s.draw_image.deinit();
     s.pipe.deinit();
     s.ui_host.deinit();
@@ -1754,6 +1689,7 @@ fn switchScene(f: *z.Frame, s: *State, scene: SceneId) void {
         requestDragonScene(f, s);
         return;
     }
+    z.setMouseCursor(f.input, .default); // over a toy it is a hand (`stepHand`)
     loadScene(s, scene, true) catch |err| {
         log.err("zimr_raytracer_v2: failed to load scene: {s}", .{@errorName(err)});
     };
@@ -1761,6 +1697,7 @@ fn switchScene(f: *z.Frame, s: *State, scene: SceneId) void {
 
 fn resetAccumulation(s: *State) void {
     s.sample_count = 0;
+    s.history_limit = 0;
     s.tile_cursor = 0;
     s.rt_tile_cursor = 0;
     s.render_elapsed_s = 0.0;
@@ -1776,16 +1713,8 @@ fn syncCpuTreesToCurrentAnim(s: *State) void {
         return;
     }
     if (s.scene == .instanced_garden) {
-        const instances: []bvh.Instance = s.garden_instances orelse return;
-        const blases2: *const [garden_blas_count]bvh.Bvh2 = if (s.blas2_trees) |*b| b else return;
-        const blases8: *const [garden_blas_count]bvh.Qbvh8 = if (s.blas8_trees) |*b| b else return;
-        if (s.tlas2_tree) |*t2| {
-            bvh.refitTlasBvh2(t2, blases2, instances);
-        }
-        if (s.tlas8_tree) |*t8| {
-            if (s.tlas_refit_scratch) |scratch| {
-                bvh.refitTlasQbvh8(t8, blases8, instances, scratch);
-            }
+        if (s.two_level) |*garden| {
+            garden.refit();
         }
     } else if (s.scene == .crack_stress_grid) {
         const grid: *const bvh.DisplacedGrid = if (s.grid_mesh) |*g| g else return;
@@ -1963,6 +1892,7 @@ fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
     const key_r: KbK = .r;
     const key_h: KbK = .h;
     const key_t: KbK = .t;
+    const key_x: KbK = .x;
     const fewer_bounces: KbK = .left_bracket;
     const more_bounces: KbK = .right_bracket;
 
@@ -1986,6 +1916,8 @@ fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
         switchScene(f, s, .sky_diagnostic);
     } else if (z.isKeyPressed(f.input, key_0)) {
         switchScene(f, s, .custom_mesh);
+    } else if (z.isKeyPressed(f.input, key_x)) {
+        switchScene(f, s, .toy_box);
     } else if (z.isKeyPressed(f.input, key_a)) {
         s.animate_refit = !s.animate_refit;
     } else if (z.isKeyPressed(f.input, key_b)) {
@@ -2028,7 +1960,121 @@ fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
     }
 }
 
+/// Gives up on the parity check in flight: the scene it was asked for is about to change.
+fn discardParityProbe(s: *State) void {
+    if (s.parity_probe) |*probe| {
+        probe.request.discard();
+        s.parity_probe = null;
+    }
+}
+
+/// Fits the TLAS to where the instances of `scene` stand now and uploads what that changes: its few nodes and the
+/// instances. The meshes' own trees and their triangles stay as they are.
+fn refitOnProcessor(s: *State, scene: *TwoLevelScene) void {
+    scene.refit();
+    uploadBothBackends(&s.pipe, .nodes, scene.packTop(s.node_format));
+    uploadBothBackends(&s.pipe, .instances, scene.packed_instances);
+}
+
+/// Moves the toys by the time that has passed since the last picture. If any of them moved, the picture keeps only its
+/// newest samples (`rk.keepHistory`); once all are at rest it gathers them all again, and clears.
+fn stepToys(s: *State) void {
+    const box: *toys.ToyBox = if (s.toy_box) |*box| box else return;
+    const scene: *TwoLevelScene = if (s.two_level) |*scene| scene else return;
+    if (s.envelope != .realtime) {
+        return; // the video's picture and the still take many frames: nothing moves meanwhile
+    }
+    s.picture_time = lerp(s.picture_time, box.time_owed, 0.1);
+    box.advance() catch |err| {
+        log.err("zimr_raytracer_v2: the toys cannot move: {s}", .{@errorName(err)});
+    };
+    const has_moved: bool = box.placeInstances(scene.instances[0..toys.mesh_count]);
+    if (has_moved) {
+        discardParityProbe(s);
+        refitOnProcessor(s, scene);
+        if (s.trail_time > 0.0) {
+            const pictures: f32 = @round(s.trail_time / @max(s.picture_time, 1.0e-3));
+            s.history_limit = @trunc(clamp(pictures, 2.0, 32.0));
+        } else {
+            resetAccumulation(s);
+        }
+    } else if (s.history_limit != 0) {
+        s.sample_count = @min(s.sample_count, s.history_limit);
+        s.history_limit = 0;
+    }
+}
+
+/// The line of sight through the pointer, or through the first finger when there are several. The picture fills the
+/// window, whatever the shape of either.
+fn pointerRay(f: *z.Frame, s: *const State) Ray {
+    const place: Vec2 = if (z.getTouchPointCount(f.input) > 0)
+        z.getTouchPosition(f.input, 0)
+    else
+        z.getMousePosition(f.input);
+    const picture_size: Vec2 = .{ _f32(s.render_w), _f32(s.render_h) };
+    const pixel: Vec2 = place / Vec2{ f.window.widthf(), f.window.heightf() } * picture_size;
+    return z.getScreenToWorldRay(pixel, s.cam.camera(orbit_opts), picture_size[0], picture_size[1]);
+}
+
+/// How many times farther from the eye the hand goes in this frame: with the wheel, or with two fingers that close.
+fn handReach(f: *z.Frame, s: *State) f32 {
+    const by_wheel: f32 = @exp(0.12 * z.getMouseWheelMove(f.input));
+    const spread_before: f32 = s.hand_spread;
+    s.hand_spread = if (z.getTouchPointCount(f.input) >= 2)
+        length2(z.getTouchPosition(f.input, 0) - z.getTouchPosition(f.input, 1))
+    else
+        0.0;
+    const is_pinching: bool = spread_before > 0.0 and s.hand_spread > 0.0;
+    return if (is_pinching) by_wheel * spread_before / s.hand_spread else by_wheel;
+}
+
+/// What the pointer does to the toys: pressed on one, it takes it by that point and carries it until it lifts. True
+/// while it holds one: the camera then stays where it is.
+fn stepHand(f: *z.Frame, s: *State, is_over_panel: bool) bool {
+    const box: *toys.ToyBox = if (s.toy_box) |*box| box else return false;
+    const scene: *const TwoLevelScene = if (s.two_level) |*scene| scene else return false;
+    const finger_count: i32 = z.getTouchPointCount(f.input);
+    const is_down: bool = finger_count > 0 or z.isMouseButtonDown(f.input, .left);
+    const can_move: bool = s.envelope == .realtime;
+    if (!is_down or !can_move) {
+        box.letGo();
+    }
+
+    const ray: Ray = pointerRay(f, s);
+    const forward: Vec = normalize3(s.cam.target - s.cam.eye());
+    const reach: f32 = handReach(f, s);
+    if (box.hand != null) {
+        box.moveHand(ray.position, forward, ray.direction, reach);
+        return true;
+    }
+
+    const hit: ?bvh.Hit = if (is_over_panel or !can_move) null else scene.firstHit(ray.position, ray.direction);
+    const toy: ?toys.Toy = if (hit) |first| toys.toyOf(first.instance_id) else null;
+    z.setMouseCursor(f.input, if (toy == null) .default else .pointing_hand);
+    // A second finger is the camera's: the first may well be over a toy by then.
+    const is_grabbing: bool = toy != null and finger_count <= 1 and z.isMouseButtonPressed(f.input, .left);
+    if (is_grabbing) {
+        const grip: Vec = ray.position + ray.direction * splat(hit.?.t);
+        box.grab(toy.?, grip, ray.position, forward);
+        s.has_lifted_a_toy = true;
+    }
+    return is_grabbing;
+}
+
+/// Puts the toys back where they were at first.
+fn tidyToys(s: *State) void {
+    if (s.toy_box) |*box| {
+        box.tidy() catch |err| {
+            log.err("zimr_raytracer_v2: the toys cannot go back: {s}", .{@errorName(err)});
+        };
+    }
+}
+
 fn stepLiveRefit(s: *State) void {
+    if (s.toy_box != null) {
+        stepToys(s);
+        return;
+    }
     if (!s.animate_refit or s.envelope != .realtime) {
         return;
     }
@@ -2040,65 +2086,21 @@ fn stepLiveRefit(s: *State) void {
     if (use_gpu_refit_now and !rt.prepareGpuRefit(&s.pipe, s.node_format)) {
         return;
     }
-    // Mutating `.instances` or `.prims` invalidates any in-flight static-frame parity probe.
-    if (s.parity_probe) |*probe| {
-        probe.request.discard();
-        s.parity_probe = null;
-    }
-
+    discardParityProbe(s);
     if (s.scene == .instanced_garden) {
-        const instances: []bvh.Instance = s.garden_instances orelse return;
-        const blases2: *const [garden_blas_count]bvh.Bvh2 = if (s.blas2_trees) |*b| b else return;
-        const blases8: *const [garden_blas_count]bvh.Qbvh8 = if (s.blas8_trees) |*b| b else return;
-        const node_upload: []u32 = s.tlas_node_upload orelse return;
-        const inst_upload: []Vec = s.tlas_inst_upload orelse return;
-
+        const garden: *TwoLevelScene = if (s.two_level) |*scene| scene else return;
         s.anim_phase += 0.04;
-        bvh.updateInstancedGardenTransforms(instances, s.anim_phase);
-
+        bvh.updateInstancedGardenTransforms(garden.instances, s.anim_phase);
         if (use_gpu_refit_now) {
-            // Pure GPU bottom-up TLAS refit (both BVH2 and QBVH8!): upload ONLY the 146
-            // transformed `GpuInstance`s (zero CPU TLAS refit, 0 B node upload, single
-            // Vulkan push-constant batch natively).
+            // Only the 146 moved instances go to the GPU, which fits the TLAS to them itself: no refit on the processor
+            // and no node uploaded (a single batch of push constants natively).
+            uploadBothBackends(&s.pipe, .instances, garden.packInstances(s.node_format));
             switch (s.node_format) {
-                .bvh2 => {
-                    const t2: *bvh.TlasBvh2 = if (s.tlas2_tree) |*t| t else return;
-                    bvh.packTlasInstancesUpdateBvh2Gpu(t2, instances, &s.blas2_roots, inst_upload);
-                    uploadBothBackends(&s.pipe, .instances, inst_upload);
-                    rt.dispatchGpuBvh2Refit(&s.pipe, active_sched, s.refit_table_offset, true);
-                },
-                .qbvh8 => {
-                    const t8: *bvh.TlasQbvh8 = if (s.tlas8_tree) |*t| t else return;
-                    bvh.packTlasInstancesUpdateQbvh8Gpu(t8, instances, &s.blas8_roots, inst_upload);
-                    uploadBothBackends(&s.pipe, .instances, inst_upload);
-                    rt.dispatchGpuQbvh8Refit(&s.pipe, active_sched, s.refit_table_offset, true);
-                },
+                .bvh2 => rt.dispatchGpuBvh2Refit(&s.pipe, active_sched, s.refit_table_offset, true),
+                .qbvh8 => rt.dispatchGpuQbvh8Refit(&s.pipe, active_sched, s.refit_table_offset, true),
             }
-            resetAccumulation(s);
-            return;
-        }
-
-        // CPU incremental TLAS refit: overwrites ONLY the TLAS prefix + instance buffer,
-        // touching ZERO shared BLAS nodes and ZERO triangle buffers with zero allocations.
-        switch (s.node_format) {
-            .bvh2 => {
-                const t2: *bvh.TlasBvh2 = if (s.tlas2_tree) |*t| t else return;
-                bvh.refitTlasBvh2(t2, blases2, instances);
-                const tlas_words: []u32 = node_upload[0 .. t2.nodes.len * bvh.bvh2_node_words];
-                bvh.packTlasUpdateBvh2Gpu(t2, &s.blas2_roots, tlas_words, inst_upload);
-                uploadBothBackends(&s.pipe, .nodes, tlas_words);
-                uploadBothBackends(&s.pipe, .instances, inst_upload);
-            },
-            .qbvh8 => {
-                const t8: *bvh.TlasQbvh8 = if (s.tlas8_tree) |*t| t else return;
-                if (s.tlas_refit_scratch) |scratch| {
-                    bvh.refitTlasQbvh8(t8, blases8, instances, scratch);
-                }
-                const tlas_words: []u32 = node_upload[0 .. t8.nodes.len * bvh.qbvh8_node_words];
-                bvh.packTlasUpdateQbvh8Gpu(t8, &s.blas8_roots, tlas_words, inst_upload);
-                uploadBothBackends(&s.pipe, .nodes, tlas_words);
-                uploadBothBackends(&s.pipe, .instances, inst_upload);
-            },
+        } else {
+            refitOnProcessor(s, garden);
         }
         resetAccumulation(s);
         return;
@@ -2301,6 +2303,10 @@ fn drawPanelContents(
     if (radioBtn(u, "9:Sky", s.scene == .sky_diagnostic)) {
         switchScene(f, s, .sky_diagnostic);
     }
+    u.sameLine(.{});
+    if (radioBtn(u, "X:Toys", s.scene == .toy_box)) {
+        switchScene(f, s, .toy_box);
+    }
     if (s.custom_scene != null) {
         u.sameLine(.{});
         if (radioBtn(u, "0:Mesh", s.scene == .custom_mesh)) {
@@ -2465,6 +2471,13 @@ fn drawPanelContents(
             s.custom_mat_preset = @fromBackingInt(@intCast(next_m));
             uploadActivePresetMaterialsOnly(s);
         }
+    } else if (s.scene == .toy_box) {
+        u.sameLine(.{});
+        if (u.button("Tidy", .{})) {
+            tidyToys(s);
+        }
+        u.text("Drag a toy to lift it, let go to throw it.", .{});
+        u.text("{s}", .{if (s.mobile_rt_mode) "Two fingers: nearer, farther." else "Wheel: nearer, farther."});
     }
 
     _ = u.checkbox("SmoothN[N]", &s.use_smooth_normals);
@@ -2485,6 +2498,9 @@ fn drawPanelContents(
         if (u.slider("Bounces", &bounces_i32, .{ .min = 1, .max = most_bounces, .fmt = "{d}" })) {
             s.max_bounces = @intCast(bounces_i32);
         }
+    }
+    if (s.scene == .toy_box) {
+        _ = u.slider("Trail", &s.trail_time, .{ .min = 0.0, .max = 0.6, .fmt = "{d:.2} s" });
     }
 
     // Pure-Zig PNG export + `.obj` / `.glb` / `.stl` file drop-in controls.
@@ -2524,17 +2540,12 @@ fn drawPanelContents(
     const active_kb: f32 = _f32(active_stats.bvh_bytes) / 1024.0;
     const bvh2_kb: f32 = _f32(s.bvh2_stats.bvh_bytes) / 1024.0;
     const qbvh8_kb: f32 = _f32(s.qbvh8_stats.bvh_bytes) / 1024.0;
-    if (s.scene == .instanced_garden) {
-        const inst_count: usize = if (s.garden_instances) |insts| insts.len else 0;
-        const ratio: f32 = if (s.stored_tri_count > 0)
-            _f32(s.effective_tri_count) / _f32(s.stored_tri_count)
-        else
-            1.0;
+    if (s.two_level) |*scene| {
         u.text("Inst: {d} ({d} eff / {d} stored = {d:.0}x)", .{
-            inst_count,
-            s.effective_tri_count,
-            s.stored_tri_count,
-            ratio,
+            scene.instances.len,
+            scene.seen_triangles,
+            scene.stored_triangles,
+            _f32(scene.seen_triangles) / _f32(scene.stored_triangles),
         });
     } else {
         u.text("Tree: {d}n {d:.1}KB d{d} SAH {d:.1} {d:.2}x", .{
@@ -2545,6 +2556,8 @@ fn drawPanelContents(
             active_stats.duplication_factor,
         });
     }
+    const layout: rk.GpuArenaLayout = .compute(s.budget);
+    u.text("GPU buffers: {d:.1} MiB", .{_f64(layout.byteCount()) / (1024.0 * 1024.0)});
     u.text("BVH2 {d}n/{d:.1}KB vs QBVH8 {d}n/{d:.1}KB", .{
         s.bvh2_stats.node_count,
         bvh2_kb,
@@ -2644,7 +2657,11 @@ fn update(f: *z.Frame, s: *State) void {
         const pre_h: u32 = if (s.use_gpu) s.render_h else @min(s.render_h, cpu_preview_max_h);
         handleHotkeys(f, s, pre_w, pre_h);
     }
-    _ = s.cam.update(f, u.wantCaptureMouse(), orbit_opts);
+    const is_holding_a_toy: bool = stepHand(f, s, u.wantCaptureMouse());
+    _ = s.cam.update(f, u.wantCaptureMouse() or is_holding_a_toy, orbit_opts);
+    if (s.toy_box) |*box| {
+        box.wait(f.time.raw_delta_time);
+    }
 
     // Poll lazy Dragon fetch, user-dropped `.obj`/`.glb`/`.stl` meshes, and async GPU readbacks.
     pollDragonFetch(f, s);
@@ -2793,6 +2810,7 @@ fn update(f: *z.Frame, s: *State) void {
                 .compute(s.budget),
             );
             params.stats_stride_mask = gpu_stats_stride;
+            params.history_limit = s.history_limit;
             dispatchActiveFrame(&s.pipe, s.scene, params, s.node_format, is_path_mode);
             s.sample_count = dispatch_sample;
 
@@ -2801,9 +2819,10 @@ fn update(f: *z.Frame, s: *State) void {
                     s.gpu_wait_ms = 0.0;
                     s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
                 }
+                const is_at_rest: bool = !s.animate_refit and (if (s.toy_box) |*box| box.isAtRest() else true);
                 const should_probe_parity: bool = !s.parity_checked and
                     s.parity_probe == null and
-                    !s.animate_refit and
+                    is_at_rest and
                     is_first_pass and
                     active_w >= parity_probe_width;
                 if (should_probe_parity) {
@@ -2872,6 +2891,7 @@ fn update(f: *z.Frame, s: *State) void {
                 .compute(s.budget),
             );
             tile_params.stats_stride_mask = gpu_stats_stride;
+            tile_params.history_limit = s.history_limit;
             const paint_raw_tile: bool = !need_denoise or is_first_pass;
             dispatchActiveTile(&s.pipe, s.scene, tile_params, s.node_format, is_path_mode, paint_raw_tile);
 
@@ -3057,11 +3077,13 @@ fn update(f: *z.Frame, s: *State) void {
     var drew_picker: bool = false;
     var drew_save: bool = false;
 
-    if (is_compact_ui) {
+    const has_drawer: bool = is_compact_ui or s.scene == .toy_box;
+    if (has_drawer) {
         // Mobile / compact layout (both portrait AND landscape phones): compact top
         // status pill + viewport-clamped scrollable drawer so the ray-traced viewport
         // stays unobstructed and touch-orbitable, and every control is reachable via
-        // the vertical scrollbar in any orientation.
+        // the vertical scrollbar in any orientation. The room of the toys has it on every
+        // screen: all of the room is there to throw them in.
         u.setNextWindowPos(.{ 6, 6 }, .{});
         u.setNextWindowSize(.{ @max(vw - 12.0, 180.0), 40 }, .{});
         if (u.window("##rt_mobile_bar", .{
@@ -3073,16 +3095,31 @@ fn update(f: *z.Frame, s: *State) void {
             },
         })) |bar| {
             defer bar.close();
-            if (radioBtn(u, if (s.mobile_panel_open) "Hide" else "Menu", s.mobile_panel_open)) {
-                s.mobile_panel_open = !s.mobile_panel_open;
+            if (radioBtn(u, if (s.is_drawer_open) "Hide" else "Menu", s.is_drawer_open)) {
+                s.is_drawer_open = !s.is_drawer_open;
             }
             u.sameLine(.{});
             if (u.button("Cam", .{})) {
                 s.cam = cameraForViewport(s.scene, true, is_upright);
             }
             u.sameLine(.{});
+            const is_with_toys: bool = s.scene == .toy_box;
+            if (is_with_toys) {
+                if (u.button("Tidy", .{})) {
+                    tidyToys(s);
+                }
+            } else if (u.button("Toys", .{})) {
+                switchScene(f, s, .toy_box);
+            }
+            u.sameLine(.{});
             if (compile_status) |msg| {
                 u.text("{s}", .{msg});
+            } else if (is_with_toys and !s.has_lifted_a_toy) {
+                const hint: []const u8 = if (is_narrow)
+                    "Drag a toy, throw it"
+                else
+                    "Drag a toy to lift it, let go to throw it. Wheel: nearer, farther.";
+                u.text("{s}", .{hint});
             } else if (s.last_gpu_ms > 0.5 and s.use_gpu) {
                 u.text("Spp {d} | {s} | {d}x{d} | {d:.0}ms", .{
                     s.sample_count,
@@ -3100,7 +3137,7 @@ fn update(f: *z.Frame, s: *State) void {
                 });
             }
         }
-        if (s.mobile_panel_open) {
+        if (s.is_drawer_open) {
             const max_drawer_w: f32 = @max(vw - 12.0, 180.0);
             const max_drawer_h: f32 = @max(vh - 58.0, 120.0);
             const drawer_w: f32 = if (is_upright) max_drawer_w else @min(436.0, max_drawer_w);

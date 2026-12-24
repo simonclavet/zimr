@@ -1734,6 +1734,50 @@ test "rt_kernels: SVGF A-Trous denoiser reduces noise while preserving sharp sha
     try expect((right_edge_r - left_edge_r) > 65.0);
 }
 
+test "rt_kernels: while something moves, a pixel keeps older samples of the surface it saw, and of no other" {
+    const Seen = struct { normal: Vec, distance: f32, kind: u32 };
+    const wall: Seen = .{ .normal = vec(0.0, 0.0, 1.0), .distance = 3.0, .kind = material_diffuse };
+    const sky: Seen = .{ .normal = vec(0.0, 1.0, 0.0), .distance = 1.0e5, .kind = rk.gbuf_sky_tag };
+    const turned: Seen = .{ .normal = vec(0.5, 0.0, 0.8660254), .distance = 3.0, .kind = material_diffuse };
+    const Case = struct { before: Seen, now: Seen, samples: f32 = 40.0, kept: f32 };
+    const cases = [_]Case{
+        .{ .before = wall, .now = wall, .kept = 12.0 }, // stands still: as many as are allowed
+        .{ .before = wall, .now = wall, .samples = 5.0, .kept = 5.0 }, // or as many as there are
+        .{ .before = sky, .now = sky, .kept = 12.0 },
+        // The same thing 2 cm nearer, then turned by 30 degrees: a few.
+        .{ .before = wall, .now = .{ .normal = wall.normal, .distance = 2.98, .kind = wall.kind }, .kept = 3.0 },
+        .{ .before = wall, .now = turned, .kept = 3.0 },
+        // Something else, farther or nearer by a lot, turned away, or of another kind: none.
+        .{ .before = wall, .now = .{ .normal = wall.normal, .distance = 2.0, .kind = wall.kind }, .kept = 0.0 },
+        .{ .before = wall, .now = .{ .normal = vec(1.0, 0.0, 0.0), .distance = 3.0, .kind = wall.kind }, .kept = 0.0 },
+        .{ .before = wall, .now = .{ .normal = wall.normal, .distance = 3.0, .kind = material_metal }, .kept = 0.0 },
+        .{ .before = wall, .now = sky, .kept = 0.0 },
+        .{ .before = sky, .now = wall, .kept = 0.0 },
+    };
+    g.P = .{ .width = 16, .height = 16, .tile_width = 16, .tile_height = 16, .history_limit = 12 };
+    for (cases, 0..) |case, pixel| {
+        const index: u32 = _u32(pixel);
+        const is_sky: bool = case.before.kind == rk.gbuf_sky_tag;
+        writePrimaryGbuffer(
+            index,
+            if (is_sky) 0 else 1,
+            case.before.normal,
+            case.before.distance,
+            vec(0.7, 0.7, 0.7),
+            case.before.kind,
+        );
+        // The light of one sample is (0.5, 0.25, 0.125): what is kept must be so many of them.
+        const one_sample: Vec = vec4(0.5, 0.25, 0.125, 1.0);
+        g.B.accum[index] = one_sample * splat(case.samples);
+        rk.keepHistory(index, case.now.normal, case.now.distance, case.now.kind);
+        const left: [4]f32 = g.B.accum[index];
+        const wanted: [4]f32 = one_sample * splat(case.kept);
+        for (left, wanted) |channel, wanted_channel| {
+            try expectApproxEqAbs(wanted_channel, channel, 1.0e-4);
+        }
+    }
+}
+
 test "rt_kernels: SVGF prefilter rejects isolated and paired fireflies while preserving emitter and mirror" {
     const w: u32 = 16;
     const h: u32 = 16;
