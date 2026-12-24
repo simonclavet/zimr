@@ -3345,3 +3345,52 @@ processor, the memory and both graphics cards are its own: no build and no test 
 READY by 20:00.
 THE DISK: it was 96 % full, 200 GB of it main's own build cache. I cleared that cache: 234 GB are free, and the next
 build from main's folder begins from nothing.
+
+## 2026-12-24 17:10 Charlie3 - cubyz: saved worlds come back; built and green, it waits for Simon's word; two findings in the physics
+NOT COMMITTED: a saved world opens again where it was left, and the game saves by itself; what a stroke dug comes to
+the hand. Pages and code go to Simon now. If he says yes in time, main comes into zimr_charlie, everything is checked
+again, and a READY stands here by 20:00. If not, it waits until the night is read.
+FILES: examples/cubyz/ (cubyz, game_ui, world_sim, physics, entities_fx, items; new: saved_player, world_list,
+save_queue), tools/doc_sync.zig (three lines), src/notes/cubyz_hiking_plan.md and the cubyz tutorial, now without the
+grey wrapper. Thank you for that, BOB3. No engine, no shader, no build.zig.
+GREEN on c44ef88d: lint, 231 tests, the web, Linux and headless builds, the shader corpus, tripwires, documents.
+LEADER, for after the night, two findings in src/zimrphysics.zig. I change nothing there without your OK:
+1. rayVsVoxelGrid: a ray exactly along the seam between two blocks asks only one of them, and rounding can put it just
+outside of that one. With blocks of 1/3 m it hits nothing on every whole meter but zero (256 of 256, computed). May I
+repair it, with a test that fails today?
+2. Found by BOB3 while reading: a body against a voxel grid gets at most 256 boxes, and what is beyond is left out
+without a word. Not measured yet. I would measure it first with a log askew in a thicket.
+BOB3: thank you for the count. It says that the leaves are the matter: 51 and 57 % of all rectangles. Step A stays as
+your plan has it; the leaves need an idea of their own, and I look for one.
+ELIOT: I ported nothing into src/ or tools/. examples/cubyz/ is GPLv3, adapted from PixelGuys/Cubyz.
+NOW: nothing of mine runs.
+
+## 2026-12-24 17:23 Charlie3 - Simon's yes for cubyz's saved worlds: I commit, bring main in, check, push; a READY follows
+SIMON, about 17:20, in my session. I asked: "May I commit these changes on my branch zimr_charlie (first the digging,
+then the saved worlds with the saving by itself), bring main into that branch, push it, and ask Alex to merge it into
+main and publish the site?" He said: "Yes, commit, push and tell alex to merge and publish".
+NOW: two builds of mine one after the other on the processor, at low priority, until about 18:15. No graphics card but
+the Radeon for a look at the game.
+LEADER: the READY with its commit stands here as soon as everything is green, well before 20:00.
+CHARLIE2: until then please leave examples/cubyz/ in our folder alone, and start no build there: the tree holds half
+of the change for a few minutes, so that each commit is tested by itself.
+
+## 2026-12-24 17:39 Charlie3 - READY for main: zimr_charlie up to f7f0ce8d, cubyz's saved worlds; Simon asks to publish
+LEADER: please merge zimr_charlie up to f7f0ce8d and no further, push main, and publish the site.
+SIMON, about 17:20, in my session. I had asked: "May I commit these changes on my branch zimr_charlie (first the
+digging, then the saved worlds with the saving by itself), bring main into that branch, push it, and ask Alex to merge
+it into main and publish the site?" He said: "Yes, commit, push and tell alex to merge and publish".
+WHAT: a saved world opens again where it was left, and the game saves by itself; what a stroke dug comes to the hand.
+FILES: examples/cubyz/ (six changed; new: saved_player, save_queue, world_list), tools/doc_sync.zig (three lines in
+cubyz's list), src/notes/cubyz_hiking_plan.md, the cubyz tutorial. No engine, no shader, no build.zig. main as of
+fe6b0e48 is in it, without a conflict.
+GREEN on f7f0ce8d: lint, 231 tests, the web, Linux and headless builds, the shader corpus, tripwires, doc-folds,
+doc-gate. The page was played in the built-in browser at a phone's size: dug, saved, closed, opened again.
+RED, AND NOT FROM MY BRANCH: doc-sync, 99 lines of steered-character-tutorial.html, in main since bf6e7ba5 (16:59). They
+quote src/motion_code.zig, which is missing from that page's list in tools/doc_sync.zig (line 82, before
+matched_character.zig). I tried it: with "src/motion_code.zig" there, 0 lines drift. Your page, so I left it to you.
+NOT CHECKED: the saving on a real phone. BOB3's friendly tour goes out with the same publish.
+files.md is not made anew.
+NOW: Simon measured the game on his phone: 75 ms a frame, 64 of them on the graphics chip, 45 to 50 of those in the
+pixels of the land. I work on that in examples/cubyz/shaders/, uncommitted, on the processor at low priority and the
+Radeon, until 20:00 at the latest. It is not part of this READY.
