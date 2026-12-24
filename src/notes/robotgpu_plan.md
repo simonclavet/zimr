@@ -1125,6 +1125,9 @@ THE WHOLE
      equal rounds: made from noise, his steps are 0.28 of his leader's after 2,880 rounds of last night's recipe, which
      draws a third near 1 and tells him every site one time in seven, and 0.52 after 2,160 of tonight's; 720 rounds of
      tonight's on last night's policy took them from 0.52 to 0.75 up to 0.81 to 0.94. IT STAYS.
+     THE TWO RULES OF k BEGIN IN THE SECOND RUN ONLY. From nothing, a pose 12 cm off is where he nearly always is (578
+     chunks of 746 in the dry run): three of four would have been made from noise, in the fifty minutes in which he is
+     to learn to follow. The first run is the afternoon's again, whose policy is known.
      BIG CHUNKS, VARIETY AND PRECISION ARE THE IMAGINER'S. Three questions put to the processor, the first one alone:
      1. PLAYED LONGER BEFORE HE DRAWS AGAIN, IN MORE LOOKS OR FEWER? Nothing gained, so the seams are not what costs:
         frames of 16 played, looks       6, 4   9, 4   12, 4   15, 4   9, 2   9, 8   15, 8   motion matching

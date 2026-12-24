@@ -75,7 +75,10 @@ last night's network, 48 minutes further on this recipe's idea (`n42_follower`).
 
 ## Changed in the evening (Dec 23, 20:00), before the run
 
-Both recipes: `saves_himself_apart_metres = 0.12`, `answers_apart_metres = 0.18`, and judged `from_noise` besides.
+The second recipe: `saves_himself_apart_metres = 0.12`, `answers_apart_metres = 0.18`; both judged `from_noise` besides.
+(The first had the two rules too until 21:10. From nothing a pose 12 cm off is the common case, and three chunks of
+four would have been made from noise in the run where he learns to follow: it is the afternoon's again, whose policy is
+known.)
 The judge plays by the same two rules (`robot_stream.Together`), and motion matching's stand is held since this
 afternoon. Behind both leaders the policy of n42 now falls about every five and seven minutes over all the sticks but
 the shoved stand: it meets most of the bars above already. Read the night beside those numbers, not only the bars.
