@@ -120,6 +120,9 @@ const Settings = struct {
         imaginer: []const u8 = "",
         count: usize = 12_288,
         characters: usize = 128,
+        /// Every so many minutes of the flow's lesson HE HIMSELF, as he then is, is answered as many times, and those
+        /// answers take the place of the last (`Renewal`). 0: never.
+        renewed_every_minutes: f32 = 0,
     };
 
     /// HIS OWN FRAMES AS STARTS (`character_flow_kit.RebuiltStarts`): `share` of the flow's windows begin on one of
@@ -365,6 +368,143 @@ fn leaveDances(goals: []const f32, batch: []TimescaledWindow) void {
     }
 }
 
+/// Motion matching's answers from where `he` comes to by himself, the `time`-th that a run asks for: by players whom
+/// the tracks do not follow, others every time, asking the same.
+fn answersTo(
+    gpa: Allocator,
+    io: Io,
+    motions: *const GenoMotions,
+    he: *const Imaginer,
+    settings: Settings,
+    threads: u32,
+    time: u32,
+) !imaginer.Answers {
+    const asked: Settings.OwnAnswers = settings.own_answers;
+    var player: robot_stream.PlayerSettings = settings.player;
+    player.seed +%= 2000 * (1 + time);
+    const options: robot_stream.Stream.Options = .{
+        .characters = asked.characters,
+        .player = player,
+        .threads = threads,
+        .io = io,
+    };
+    return imaginer.answerImaginer(gpa, motions, he, options, settings.chunkFrames(), asked.count);
+}
+
+/// WHAT IS KEPT OF HIM beside his networks' weights, which are read from the device as they are when he is written: at
+/// the end of his lesson, and in the middle of it to play (`Renewal`).
+const Keeper = struct {
+    pipe: *Pipe,
+    networks: *const Networks,
+    statistics: character_flow.PoseStatistics,
+    pose_weights: []const f32,
+    codes: flow_kit.LatentStatistics,
+    by_hand: ?ByHand,
+    chunk_frames: u32,
+    liveliness: ?Liveliness.Ranks,
+
+    /// His file's bytes: the caller's to free.
+    fn encode(keeper: Keeper, gpa: Allocator) ![]u8 {
+        const autoencoder: *const ChunkAutoencoder = &keeper.networks.autoencoder;
+        const flow: *const ChunkCodeFlow = &keeper.networks.flow;
+        const codes: flow_kit.LatentStatistics = keeper.codes;
+        // Both networks' weights, each at its place of one array that reaches past both.
+        const autoencoder_start: u32 = autoencoder.encoder.paramsStart();
+        const autoencoder_end: u32 = autoencoder.decoder.paramsEnd();
+        const flow_start: u32 = flow.network.params_start;
+        const flow_end: u32 = flow_start + flow.network.parameter_count;
+        const weights: []f32 = try gpa.alloc(f32, @max(autoencoder_end, flow_end));
+        defer gpa.free(weights);
+        try autoencoder.readWeights(gpa, keeper.pipe, weights);
+        try flow.readWeights(gpa, keeper.pipe, weights);
+        const flow_shape: FlowCounts = flow.weightShape().counts();
+        const kept: Kept = .{
+            .statistics = keeper.statistics,
+            .pose_weights = keeper.pose_weights,
+            .codes = .{
+                .offsets = codes.offsets,
+                .scales = codes.scales,
+                .spreads = codes.spreads,
+                .lowest = codes.lowest,
+                .highest = codes.highest,
+            },
+            .code = if (keeper.by_hand) |written| .{ .written = .{
+                .chunk_frames = keeper.chunk_frames,
+                .rows = written.code.rows,
+                .sizes = written.code.sizes,
+                .body = written.body,
+            } } else .{ .learned = .{
+                .shape = &autoencoder.weightShape(),
+                .numbers = weights[autoencoder_start..autoencoder_end],
+            } },
+            .flow = .{ .shape = &flow_shape, .numbers = weights[flow_start..flow_end] },
+            .liveliness = keeper.liveliness,
+        };
+        return kept.encode(gpa);
+    }
+};
+
+/// HE IS CORRECTED WHERE HE HIMSELF COMES TO, IN THE MIDDLE OF HIS LESSON (`OwnAnswers.renewed_every_minutes`). From
+/// motion matching's own frames every chunk he draws is whole; what he loses he loses chunk after chunk, in places that
+/// nobody showed him what to do in, and as he learns those places change (plan 4.28 k). So he is kept and plays as he
+/// now is, motion matching says from where he then stands what it would do, and that is learned instead of the last.
+/// The device waits meanwhile: a minute or two.
+const Renewal = struct {
+    gpa: Allocator,
+    io: Io,
+    motions: *const GenoMotions,
+    reader: *const imaginer.Reader,
+    folder: []const u8,
+    settings: Settings,
+    threads: u32,
+    table: *imaginer.Table,
+    keeper: Keeper,
+
+    /// `renewals` were made, `taught_ms` of the lesson are over and `left_ms` are to come: none is made that he has not
+    /// half as long to learn from.
+    fn isDue(
+        renewal: Renewal,
+        renewals: u32,
+        taught_ms: f64,
+        left_ms: f64,
+    ) bool {
+        const every_ms: f64 = 60_000 * _f64(renewal.settings.own_answers.renewed_every_minutes);
+        return taught_ms >= every_ms * _f64(renewals + 1) and left_ms >= 0.5 * every_ms;
+    }
+
+    /// The `time`-th, from 1.
+    fn answer(renewal: Renewal, time: u32) !void {
+        const gpa: Allocator = renewal.gpa;
+        const settings: Settings = renewal.settings;
+        const keeper: Keeper = renewal.keeper;
+        const started_ms: f64 = wgpu.nowMs();
+        const kept_bytes: []const u8 = try keeper.encode(gpa);
+        defer gpa.free(kept_bytes);
+        // Kept as he is, too: a lesson that is broken off leaves him.
+        const kept_path: []const u8 = try join(gpa, &.{ renewal.folder, kept_file });
+        defer gpa.free(kept_path);
+        try writeWhole(gpa, renewal.io, kept_path, kept_bytes);
+        var he: Imaginer = try .init(gpa, kept_bytes, settings.measure.played);
+        defer he.deinit();
+        var answers: imaginer.Answers =
+            try answersTo(gpa, renewal.io, renewal.motions, &he, settings, renewal.threads, time);
+        defer answers.deinit();
+
+        const table: *imaginer.Table = renewal.table;
+        const first_row: usize = table.last_set_row;
+        try table.answerAnew(renewal.reader, &answers, settings.chunkFrames());
+        var generator: Random.DefaultPrng = .init(1 + time);
+        table.tellRows(first_row, settings.liveliness_told_share, generator.random());
+        const frames: []const f32 = table.examples.normalised[first_row * table.examples.width ..];
+        keeper.networks.autoencoder.uploadFrames(keeper.pipe, first_row, frames);
+        keeper.networks.flow.uploadGoals(keeper.pipe, first_row, table.goals[first_row * imaginer.goal_width ..]);
+        say(renewal.io, "answered anew where he now comes to: {d} times, in {d:.0} s", .{
+            answers.count,
+            (wgpu.nowMs() - started_ms) / 1000,
+        });
+    }
+};
+
 /// ONE NETWORK TAUGHT AFTER THE OTHER, each for the minutes it is given: batches of windows drawn from the table, some
 /// pushed off the motion (`Funnel`), the rate falling to nothing at the end.
 const Lesson = struct {
@@ -382,6 +522,8 @@ const Lesson = struct {
     answers_share: f32,
     answers_first_share: f32,
     first_answer_row: usize,
+    /// The flow's lesson alone: null, his answers stay what they were.
+    renewal: ?Renewal = null,
 
     const Which = enum { autoencoder, flow };
 
@@ -431,6 +573,9 @@ const Lesson = struct {
         const budget_ms: f64 = 60_000 * _f64(minutes);
         const started_ms: f64 = wgpu.nowMs();
         var next_line_ms: f64 = started_ms;
+        // How often he was answered anew, and for how long he was not taught meanwhile.
+        var renewals: u32 = 0;
+        var answering_ms: f64 = 0;
         var update: u32 = 0;
         while (update < planned.*) {
             windows.drawTimescaled(random, 0, batch);
@@ -463,7 +608,7 @@ const Lesson = struct {
                 },
             };
             const now_ms: f64 = wgpu.nowMs();
-            const update_ms: f64 = (now_ms - started_ms) / _f64(update);
+            const update_ms: f64 = (now_ms - started_ms - answering_ms) / _f64(update);
             const left_ms: f64 = @max(budget_ms - (now_ms - started_ms), 0);
             const more: u32 = @trunc(@min(left_ms / update_ms, 1.0e8));
             planned.* = update + more;
@@ -477,6 +622,12 @@ const Lesson = struct {
                     update_ms,
                     loss,
                 });
+            }
+            const renewal: Renewal = lesson.renewal orelse continue;
+            if (renewal.isDue(renewals, now_ms - started_ms, left_ms)) {
+                renewals += 1;
+                try renewal.answer(renewals);
+                answering_ms += wgpu.nowMs() - now_ms;
             }
         }
     }
@@ -558,6 +709,16 @@ fn holdAgainstDevice(
         codes_apart = @max(codes_apart, @abs(own - devices));
     }
     say(io, "and writes the codes that it writes, to {e:.1}", .{codes_apart});
+    // And its table is this one: what is asked in the last rows, which he may have been answered anew in.
+    const rows_read: usize = @min(table.examples.frame_count, 1000);
+    const first_row: usize = table.examples.frame_count - rows_read;
+    const devices_goals: []f32 = try arena.alloc(f32, rows_read * goal_width);
+    try networks.flow.readGoals(gpa, pipe, first_row, devices_goals);
+    var goals_apart: f32 = 0;
+    for (devices_goals, table.goals[first_row * goal_width ..]) |devices, own| {
+        goals_apart = @max(goals_apart, @abs(devices - own));
+    }
+    say(io, "and has the table's goals in its last {d} rows, to {e:.1}", .{ rows_read, goals_apart });
 }
 
 /// What motion matching answered a policy's bodies with, of the file the settings name; null where they name none.
@@ -595,6 +756,11 @@ fn answerItself(
 ) !?imaginer.Answers {
     const asked: Settings.OwnAnswers = settings.own_answers;
     if (asked.imaginer.len == 0) {
+        const are_to_be_renewed: bool = asked.renewed_every_minutes > 0;
+        if (are_to_be_renewed) {
+            say(io, "refused: own_answers: renewed ones take the place of the first, and no imaginer is named", .{});
+            return error.NoAnswers;
+        }
         return null;
     }
     const started_ms: f64 = wgpu.nowMs();
@@ -608,17 +774,7 @@ fn answerItself(
     };
     var before: Imaginer = try .init(gpa, bytes, settings.measure.played);
     defer before.deinit();
-    // Players the tracks do not follow, asking the same.
-    var player: robot_stream.PlayerSettings = settings.player;
-    player.seed +%= 2000;
-    const options: robot_stream.Stream.Options = .{
-        .characters = asked.characters,
-        .player = player,
-        .threads = threads,
-        .io = io,
-    };
-    const answers: imaginer.Answers =
-        try imaginer.answerImaginer(gpa, motions, &before, options, settings.chunkFrames(), asked.count);
+    const answers: imaginer.Answers = try answersTo(gpa, io, motions, &before, settings, threads, 0);
     say(io, "{d} of motion matching's answers from where he comes to by himself, in {d:.0} s: {s}", .{
         answers.count,
         (wgpu.nowMs() - started_ms) / 1000,
@@ -844,41 +1000,33 @@ fn teach(
             chunk_rows.len,
         });
     }
-    try flow_lesson.teach(.flow, settings.flow_minutes);
-
-    // Kept: both networks' weights, each at its place of one array that reaches past both.
-    const autoencoder_start: u32 = autoencoder.encoder.paramsStart();
-    const autoencoder_end: u32 = autoencoder.decoder.paramsEnd();
-    const flow_start: u32 = flow.network.params_start;
-    const flow_end: u32 = flow_start + flow.network.parameter_count;
-    const weights: []f32 = try gpa.alloc(f32, @max(autoencoder_end, flow_end));
-    defer gpa.free(weights);
-    try autoencoder.readWeights(gpa, pipe, weights);
-    try flow.readWeights(gpa, pipe, weights);
-    const flow_shape: FlowCounts = flow.weightShape().counts();
-    const kept: Kept = .{
+    const keeper: Keeper = .{
+        .pipe = pipe,
+        .networks = &networks,
         .statistics = table.statistics,
         .pose_weights = pose_weights,
-        .codes = .{
-            .offsets = codes.offsets,
-            .scales = codes.scales,
-            .spreads = codes.spreads,
-            .lowest = codes.lowest,
-            .highest = codes.highest,
-        },
-        .code = if (by_hand) |written| .{ .written = .{
-            .chunk_frames = chunk_frames,
-            .rows = written.code.rows,
-            .sizes = written.code.sizes,
-            .body = written.body,
-        } } else .{ .learned = .{
-            .shape = &autoencoder.weightShape(),
-            .numbers = weights[autoencoder_start..autoencoder_end],
-        } },
-        .flow = .{ .shape = &flow_shape, .numbers = weights[flow_start..flow_end] },
+        .codes = codes,
+        .by_hand = by_hand,
+        .chunk_frames = chunk_frames,
         .liveliness = liveliness,
     };
-    const kept_bytes: []u8 = try kept.encode(gpa);
+    const is_answered_anew: bool = settings.own_answers.renewed_every_minutes > 0;
+    if (is_answered_anew) {
+        flow_lesson.renewal = .{
+            .gpa = gpa,
+            .io = io,
+            .motions = motions,
+            .reader = reader,
+            .folder = folder,
+            .settings = settings,
+            .threads = threads,
+            .table = &table,
+            .keeper = keeper,
+        };
+    }
+    try flow_lesson.teach(.flow, settings.flow_minutes);
+
+    const kept_bytes: []u8 = try keeper.encode(gpa);
     defer gpa.free(kept_bytes);
     const kept_path: []const u8 = try join(arena, &.{ folder, kept_file });
     try writeWhole(gpa, io, kept_path, kept_bytes);

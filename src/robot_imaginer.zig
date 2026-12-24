@@ -794,6 +794,8 @@ pub const Table = struct {
     /// The first row of an answer's, and how many of them are where he was answered: the row count and 0 without any.
     first_answer_row: usize,
     body_count: usize,
+    /// The first row of the last set of answers, which `answerAnew` writes over: the row count without any.
+    last_set_row: usize,
 
     /// WHAT A PREPARED TAKE WAS MADE OF: a track, or answer `answer` of a set. `from` is the first of its frames that
     /// is learned from.
@@ -803,6 +805,73 @@ pub const Table = struct {
         from: usize = edge_frames,
         answers: ?*const Answers = null,
         answer: usize = 0,
+
+        /// Answers `first` to `end` of `set`, that one left out, added to `sources`.
+        fn addAnswers(
+            gpa: Allocator,
+            set: *const Answers,
+            first: usize,
+            end: usize,
+            sources: *ArrayList(Source),
+        ) !void {
+            for (first..end) |answer| {
+                try sources.append(gpa, .{
+                    .coordinates = set.posesAt(answer),
+                    .inputs = set.inputsAt(answer),
+                    .from = set.body_frame,
+                    .answers = set,
+                    .answer = answer,
+                });
+            }
+        }
+    };
+
+    /// THE SOURCES PREPARED, and the stretches of each that are asked one thing (`cutTrack`), source after source: a
+    /// row of the table for every frame of theirs.
+    const Stretches = struct {
+        sources: []const Source,
+        /// A range points at its take: none of them moves.
+        prepared: ArrayList(PreparedTake) = .empty,
+        ranges: ArrayList(TakeRange) = .empty,
+
+        fn init(
+            gpa: Allocator,
+            reader: *const Reader,
+            sources: []const Source,
+            chunk_frames: usize,
+        ) !Stretches {
+            var stretches: Stretches = .{ .sources = sources };
+            errdefer stretches.deinit(gpa);
+            try stretches.prepared.ensureTotalCapacityPrecise(gpa, sources.len);
+            for (sources) |source| {
+                const one: PreparedTake = try reader.prepare(gpa, source.coordinates, track_preparation);
+                stretches.prepared.appendAssumeCapacity(one);
+            }
+            for (stretches.prepared.items, sources) |*one, source| {
+                try cutTrack(gpa, one, source.inputs, source.from, chunk_frames, &stretches.ranges);
+            }
+            return stretches;
+        }
+
+        fn deinit(stretches: *Stretches, gpa: Allocator) void {
+            for (stretches.prepared.items) |*one| {
+                one.deinit(gpa);
+            }
+            stretches.prepared.deinit(gpa);
+            stretches.ranges.deinit(gpa);
+            stretches.* = undefined;
+        }
+
+        fn sourceOf(stretches: Stretches, range: TakeRange) Source {
+            const bytes_before: usize = @intFromPtr(range.prepared) - @intFromPtr(stretches.prepared.items.ptr);
+            return stretches.sources[bytes_before / @sizeOf(PreparedTake)];
+        }
+
+        /// A range that begins where he was answered.
+        fn isAnAnswer(stretches: Stretches, range: TakeRange) bool {
+            const source: Source = stretches.sourceOf(range);
+            return source.answers != null and range.first == source.from;
+        }
     };
 
     /// Of `tracks`, and of every set of `answers`.
@@ -821,60 +890,117 @@ pub const Table = struct {
             try sources.append(gpa, .{ .coordinates = coordinates, .inputs = tracks.inputsOf(track_index) });
         }
         for (answers) |*set| {
-            for (0..set.count) |answer| {
-                try sources.append(gpa, .{
-                    .coordinates = set.posesAt(answer),
-                    .inputs = set.inputsAt(answer),
-                    .from = set.body_frame,
-                    .answers = set,
-                    .answer = answer,
-                });
-            }
+            try Source.addAnswers(gpa, set, 0, set.count, &sources);
         }
-        const prepared: []PreparedTake = try gpa.alloc(PreparedTake, sources.items.len);
-        defer gpa.free(prepared);
-        var prepared_count: usize = 0;
-        defer for (prepared[0..prepared_count]) |*one| {
-            one.deinit(gpa);
-        };
-        for (prepared, sources.items) |*one, source| {
-            one.* = try reader.prepare(gpa, source.coordinates, track_preparation);
-            prepared_count += 1;
-        }
-        // [source][frame]
-        var arena_state: ArenaAllocator = .init(gpa);
-        defer arena_state.deinit();
-        const arena: Allocator = arena_state.allocator();
-        const lively: [][]f32 = try arena.alloc([]f32, prepared.len);
-        for (lively, prepared) |*of_frames, one| {
-            of_frames.* = try arena.alloc(f32, one.frame_count);
-            try Liveliness.ofTake(gpa, one, chunk_frames, of_frames.*);
-        }
-        var ranges: ArrayList(TakeRange) = .empty;
-        defer ranges.deinit(gpa);
-        for (prepared, sources.items) |*one, source| {
-            try cutTrack(gpa, one, source.inputs, source.from, chunk_frames, &ranges);
-        }
-        var statistics: PoseStatistics = try .ofRanges(gpa, ranges.items);
+        var stretches: Stretches = try .init(gpa, reader, sources.items, chunk_frames);
+        defer stretches.deinit(gpa);
+        const ranges: []const TakeRange = stretches.ranges.items;
+        var statistics: PoseStatistics = try .ofRanges(gpa, ranges);
         errdefer statistics.deinit(gpa);
-        var examples: FlowExamples = try .ofRanges(gpa, statistics, ranges.items);
+        var examples: FlowExamples = try .ofRanges(gpa, statistics, ranges);
         errdefer examples.deinit(gpa);
         const goals: []f32 = try gpa.alloc(f32, examples.frame_count * goal_width);
         errdefer gpa.free(goals);
         const liveliness: []f32 = try gpa.alloc(f32, examples.frame_count);
         errdefer gpa.free(liveliness);
+        var table: Table = .{
+            .gpa = gpa,
+            .skeleton = try character_flow.copySkeleton(gpa, stretches.prepared.items[0].skeleton),
+            .statistics = statistics,
+            .examples = examples,
+            .goals = goals,
+            .liveliness = liveliness,
+            .first_answer_row = examples.frame_count,
+            .body_count = 0,
+            .last_set_row = examples.frame_count,
+        };
+        errdefer table.skeleton.deinit(gpa);
         var row: usize = 0;
-        var first_answer_row: usize = 0;
-        var body_count: usize = 0;
+        var last_set: ?*const Answers = null;
+        for (ranges) |range| {
+            const source: Source = stretches.sourceOf(range);
+            const begins_a_set: bool = source.answers != null and source.answers != last_set;
+            if (begins_a_set) {
+                table.first_answer_row = @min(table.first_answer_row, row);
+                table.last_set_row = row;
+                last_set = source.answers;
+            }
+            table.body_count += @intFromBool(stretches.isAnAnswer(range));
+            row += range.count;
+        }
+        try table.writeBeside(reader, stretches, chunk_frames, 0);
+        return table;
+    }
+
+    /// THE LAST SET OF ANSWERS GIVEN ANEW: `answers`, as many and as long, in its rows, by the numbers that the table
+    /// was normalised by. A lesson goes on with them as it is, for it knows its windows by their rows, and every answer
+    /// has as many. Nobody is told how lively he dances there (`tellRows`).
+    pub fn answerAnew(
+        table: *Table,
+        reader: *const Reader,
+        answers: *const Answers,
+        chunk_frames: usize,
+    ) !void {
+        const gpa: Allocator = table.gpa;
+        const examples: FlowExamples = table.examples;
+        // Some at a time: a prepared take is many times as large as its rows.
+        const answers_together: usize = 1024;
+        var sources: ArrayList(Source) = .empty;
+        defer sources.deinit(gpa);
+        var row: usize = table.last_set_row;
+        var first: usize = 0;
+        while (first < answers.count) : (first += answers_together) {
+            sources.clearRetainingCapacity();
+            const end: usize = @min(first + answers_together, answers.count);
+            try Source.addAnswers(gpa, answers, first, end, &sources);
+            var stretches: Stretches = try .init(gpa, reader, sources.items, chunk_frames);
+            defer stretches.deinit(gpa);
+            var anew: FlowExamples = try .ofRanges(gpa, table.statistics, stretches.ranges.items);
+            defer anew.deinit(gpa);
+            const have_room: bool = row + anew.frame_count <= examples.frame_count;
+            assertf(have_room, @src(), "{d} answers for a set's {d} rows", .{
+                answers.count,
+                examples.frame_count - table.last_set_row,
+            });
+            @memcpy(examples.normalised[row * examples.width ..][0..anew.normalised.len], anew.normalised);
+            try table.writeBeside(reader, stretches, chunk_frames, row);
+            row += anew.frame_count;
+        }
+        assertf(row == examples.frame_count, @src(), "{d} answers' rows for a set's {d}", .{
+            row - table.last_set_row,
+            examples.frame_count - table.last_set_row,
+        });
+    }
+
+    /// WHAT STANDS BESIDE EACH FRAME of `stretches`, whose normalised frames are the table's rows from `first_row` on:
+    /// its goal, how lively the chunk is that begins with it, and the simulation bone's step to it. The first of an
+    /// answer is the frame where he was answered, as he had it (`Answers.readStart`).
+    fn writeBeside(
+        table: *Table,
+        reader: *const Reader,
+        stretches: Stretches,
+        chunk_frames: usize,
+        first_row: usize,
+    ) !void {
+        const gpa: Allocator = table.gpa;
+        const examples: FlowExamples = table.examples;
+        const goals: []f32 = table.goals;
         var place: PoseFrame = try .init(gpa, reader.boneCount());
         defer place.deinit(gpa);
-        for (ranges.items) |range| {
-            const bytes_before: usize = @intFromPtr(range.prepared) - @intFromPtr(prepared.ptr);
-            const source_index: usize = bytes_before / @sizeOf(PreparedTake);
-            const source: Source = sources.items[source_index];
-            @memcpy(liveliness[row..][0..range.count], lively[source_index][range.first..][0..range.count]);
-            const is_a_tracks: bool = source.answers == null;
-            first_answer_row = if (is_a_tracks) row + range.count else first_answer_row;
+        // How lively the chunk is that begins with each frame of the take at hand: its ranges are together.
+        var lively: ArrayList(f32) = .empty;
+        defer lively.deinit(gpa);
+        var lively_take: ?*const PreparedTake = null;
+        var row: usize = first_row;
+        for (stretches.ranges.items) |range| {
+            const source: Source = stretches.sourceOf(range);
+            const is_another_take: bool = lively_take != range.prepared;
+            if (is_another_take) {
+                try lively.resize(gpa, range.prepared.frame_count);
+                try Liveliness.ofTake(gpa, range.prepared.*, chunk_frames, lively.items);
+                lively_take = range.prepared;
+            }
+            @memcpy(table.liveliness[row..][0..range.count], lively.items[range.first..][0..range.count]);
             const inputs: []const CharacterInput = source.inputs;
             for (range.first..range.first + range.count) |frame| {
                 // The goal of a range's first frame is nobody's: no chunk begins with it.
@@ -883,35 +1009,23 @@ pub const Table = struct {
                 writeGoal(inputs[frame], facing, null, goals[row * goal_width ..][0..goal_width]);
                 row += 1;
             }
-            const first_row: usize = row - range.count;
-            const rows: []f32 = examples.normalised[first_row * examples.width ..][0 .. range.count * examples.width];
+            const range_row: usize = row - range.count;
+            const rows: []f32 = examples.normalised[range_row * examples.width ..][0 .. range.count * examples.width];
             var before: RootPlace = rootPlaceOf(range.prepared.*, range.first);
-            const begins_where_answered: bool = !is_a_tracks and range.first == source.from;
-            if (begins_where_answered) {
+            if (stretches.isAnAnswer(range)) {
                 const set: *const Answers = source.answers.?;
                 const first_numbers: []f32 = rows[0..examples.width];
-                before = try set.readStart(gpa, reader, statistics, source.answer, first_numbers, &place);
-                const next_goal: *[goal_width]f32 = goals[(first_row + 1) * goal_width ..][0..goal_width];
+                before = try set.readStart(gpa, reader, table.statistics, source.answer, first_numbers, &place);
+                const next_goal: *[goal_width]f32 = goals[(range_row + 1) * goal_width ..][0..goal_width];
                 writeGoal(inputs[range.first + 1], before.rotation, null, next_goal);
-                body_count += 1;
             }
             for (1..range.count) |step| {
                 const after: RootPlace = rootPlaceOf(range.prepared.*, range.first + step);
                 const frame_numbers: []f32 = rows[step * examples.width ..][0..examples.width];
-                character_flow.writeRootStep(statistics, before, after, frame_numbers);
+                character_flow.writeRootStep(table.statistics, before, after, frame_numbers);
                 before = after;
             }
         }
-        return .{
-            .gpa = gpa,
-            .skeleton = try character_flow.copySkeleton(gpa, prepared[0].skeleton),
-            .statistics = statistics,
-            .examples = examples,
-            .goals = goals,
-            .liveliness = liveliness,
-            .first_answer_row = first_answer_row,
-            .body_count = body_count,
-        };
     }
 
     /// WHO DANCES IS TOLD HOW LIVELY (`Liveliness`), at `share` of the rows where that is asked, each drawn by itself:
@@ -919,23 +1033,33 @@ pub const Table = struct {
     /// told at play; null where nobody dances.
     pub fn tellHowLively(table: *Table, share: f32, seed: u64) !?Liveliness.Ranks {
         const gpa: Allocator = table.gpa;
+        var generator: Random.DefaultPrng = .init(seed);
+        table.tellRows(0, share, generator.random());
         var of_dances: ArrayList(f32) = .empty;
         defer of_dances.deinit(gpa);
-        var generator: Random.DefaultPrng = .init(seed);
-        const random: Random = generator.random();
-        for (table.liveliness, 0..) |lively, row| {
+        for (table.liveliness[0..table.first_answer_row], 0..) |lively, row| {
+            if (isToDance(table.goals[row * goal_width ..][0..goal_width])) {
+                try of_dances.append(gpa, lively);
+            }
+        }
+        return if (of_dances.items.len > 0) Liveliness.ranksAmong(of_dances.items) else null;
+    }
+
+    /// The rows from `first_row` on alone: those of the answers given anew (`answerAnew`).
+    pub fn tellRows(
+        table: *Table,
+        first_row: usize,
+        share: f32,
+        random: Random,
+    ) void {
+        for (table.liveliness[first_row..], first_row..) |lively, row| {
             const goal: *[goal_width]f32 = table.goals[row * goal_width ..][0..goal_width];
             if (!isToDance(goal)) {
                 continue;
             }
-            const is_a_tracks: bool = row < table.first_answer_row;
-            if (is_a_tracks) {
-                try of_dances.append(gpa, lively);
-            }
             const is_told: bool = random.float(f32) < share;
             goal[untold_goal_width..].* = if (is_told) .{ lively, 1 } else untold_liveliness;
         }
-        return if (of_dances.items.len > 0) Liveliness.ranksAmong(of_dances.items) else null;
     }
 
     /// Of a goal: its action is to dance (`character_input.numbersInto`).
@@ -3056,6 +3180,16 @@ test "robot_imaginer: who dances is told how lively, and at play it wanders amon
     try expectApproxEqAbs(@as(f32, 0.5), _f32(told) / _f32(dance_rows), 0.07);
     try expectApproxEqAbs(@as(f32, 0.5), _f32(under_the_middle) / _f32(dance_rows), 0.01);
     try expect(std.sort.isSorted(f32, &ranks, {}, std.sort.asc(f32)) and ranks[0] < ranks[32]);
+    // Told from the middle on, nobody: the rows before it are as they were.
+    const middle_row: usize = table.examples.frame_count / 2;
+    const goals_before: []const f32 = try gpa.dupe(f32, table.goals[0 .. middle_row * goal_width]);
+    defer gpa.free(goals_before);
+    var telling: Random.DefaultPrng = .init(1);
+    table.tellRows(middle_row, 0, telling.random());
+    try expectEqualSlices(f32, goals_before, table.goals[0 .. middle_row * goal_width]);
+    for (middle_row..table.examples.frame_count) |row| {
+        try expectEqual(untold_liveliness, table.goals[(row + 1) * goal_width - liveliness_numbers ..][0..2].*);
+    }
 
     var asked: Crowd.Settings = .{ .characters = 2, .code_width = 4, .played_frames = 9, .liveliness = ranks };
     for ([_]?f32{ null, 0.5 }) |dance_rank| {
@@ -4129,12 +4263,77 @@ test "robot_imaginer: one answer in four is asked what the next character is" {
     }
 }
 
+/// THE LAST ROWS OF `table` ARE `answers`, an imaginer's own: from the frame that he had, the rows after it take him
+/// along motion matching's answer, from where he was.
+fn holdAgainstAnswers(
+    gpa: Allocator,
+    stage: *const GenoMotions,
+    table: Table,
+    answers: Answers,
+    chunk_frames: usize,
+) !void {
+    const width: usize = stage.coordinateCount();
+    const body: usize = answers.body_frame;
+    const examples: FlowExamples = table.examples;
+    const statistics: PoseStatistics = table.statistics;
+    const rows_an_answer: usize = answers.frame_count - body - Table.edge_frames;
+    const alone: Crowd.Settings = .{ .characters = 1, .code_width = 4, .played_frames = chunk_frames };
+    var crowd: Crowd = try .init(gpa, stage, &statistics, alone);
+    defer crowd.deinit();
+    const written: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(written);
+    const his_frame: []f32 = try gpa.alloc(f32, examples.width);
+    defer gpa.free(his_frame);
+    const lowest: []const f32 = statistics.lowest;
+    const highest: []const f32 = statistics.highest;
+    var farthest: f32 = 0;
+    var farthest_from_him: f32 = 0;
+    var held_numbers: usize = 0;
+    for (0..answers.count) |answer| {
+        const row: usize = table.last_set_row + answer * rows_an_answer;
+        // His frame is the row's, but where a number of it is past any the table holds.
+        statistics.normalise(answers.ownFrameOf(answer), his_frame);
+        for (his_frame, examples.rowOf(row), lowest, highest) |own, read, low, high| {
+            const is_held: bool = (own < low and read == low) or (own > high and read == high);
+            held_numbers += @intFromBool(is_held);
+            farthest_from_him = if (is_held) farthest_from_him else @max(farthest_from_him, @abs(read - own));
+        }
+        // It is he himself: played as a frame, his body is the one that was answered.
+        crowd.forgetChunks();
+        crowd.gather(&.{answers.inputsAt(answer)[0]});
+        statistics.normalise(answers.ownFrameOf(answer), crowd.chunkOf(0)[0..examples.width]);
+        crowd.step(0, written);
+        for (answers.poseAt(answer, body)[7..], written[7..]) |held, own| {
+            try expectApproxEqAbs(held, own, 2.0e-3);
+        }
+        const place: *PoseFrame = &crowd.places[0];
+        place.local_positions[0] = answers.own_places[answer].position;
+        place.local_rotations[0] = answers.own_places[answer].rotation;
+        crowd.forgetChunks();
+        crowd.gather(&.{answers.inputsAt(answer)[0]});
+        try expectEqualSlices(f32, table.goals[(row + 1) * goal_width ..][0..goal_width], crowd.goals);
+        const window: []const f32 = examples.normalised[(row + 1) * examples.width ..];
+        @memcpy(crowd.chunkOf(0), window[0 .. chunk_frames * examples.width]);
+        for (body + 1..body + chunk_frames + 1) |frame| {
+            crowd.step(0, written);
+            farthest = @max(farthest, try farthestBody(gpa, stage.model, answers.poseAt(answer, frame), written));
+        }
+    }
+    report.print("\n  his numbers {e:.1} apart, {d} of {d} held; no joint strays {d:.1} mm from the answer\n", .{
+        farthest_from_him,
+        held_numbers,
+        answers.count * examples.width,
+        farthest * 1000,
+    });
+    const few_are_held: bool = 20 * held_numbers < answers.count * examples.width;
+    try expect(farthest_from_him < 1.0e-3 and few_are_held and farthest < 0.002);
+}
+
 test "robot_imaginer: answered where he comes to by himself, his chunk from there is motion matching's" {
     const gpa: Allocator = testing_allocator;
     const made: *robot_stream.TestStage = try .init(gpa);
     defer made.deinit(gpa);
     const stage: *const GenoMotions = &made.stage;
-    const width: usize = stage.coordinateCount();
     var imaginer: Imaginer = try .initUntaught(gpa, stage);
     defer imaginer.deinit();
     const travels: robot_stream.PlayerSettings = .{ .floor_share = 0, .dance_share = 0 };
@@ -4187,57 +4386,20 @@ test "robot_imaginer: answered where he comes to by himself, his chunk from ther
     const rows_an_answer: usize = answers.frame_count - body - Table.edge_frames;
     try expectEqual(examples.frame_count, table.first_answer_row + answers.count * rows_an_answer);
 
-    // From his frame, the table's rows after it take him along motion matching's answer, from where he was.
-    const alone: Crowd.Settings = .{ .characters = 1, .code_width = 4, .played_frames = chunk_frames };
-    var crowd: Crowd = try .init(gpa, stage, &table.statistics, alone);
-    defer crowd.deinit();
-    const written: []f32 = try gpa.alloc(f32, width);
-    defer gpa.free(written);
-    const his_frame: []f32 = try gpa.alloc(f32, examples.width);
-    defer gpa.free(his_frame);
-    const lowest: []const f32 = table.statistics.lowest;
-    const highest: []const f32 = table.statistics.highest;
-    var farthest: f32 = 0;
-    var farthest_from_him: f32 = 0;
-    var held_numbers: usize = 0;
-    for (0..answers.count) |answer| {
-        const row: usize = table.first_answer_row + answer * rows_an_answer;
-        // His frame is the row's, but where a number of it is past any the table holds.
-        table.statistics.normalise(answers.ownFrameOf(answer), his_frame);
-        for (his_frame, examples.rowOf(row), lowest, highest) |own, read, low, high| {
-            const is_held: bool = (own < low and read == low) or (own > high and read == high);
-            held_numbers += @intFromBool(is_held);
-            farthest_from_him = if (is_held) farthest_from_him else @max(farthest_from_him, @abs(read - own));
-        }
-        // It is he himself: played as a frame, his body is the one that was answered.
-        crowd.forgetChunks();
-        crowd.gather(&.{answers.inputsAt(answer)[0]});
-        table.statistics.normalise(answers.ownFrameOf(answer), crowd.chunkOf(0)[0..examples.width]);
-        crowd.step(0, written);
-        for (answers.poseAt(answer, body)[7..], written[7..]) |held, own| {
-            try expectApproxEqAbs(held, own, 2.0e-3);
-        }
-        const place: *PoseFrame = &crowd.places[0];
-        place.local_positions[0] = answers.own_places[answer].position;
-        place.local_rotations[0] = answers.own_places[answer].rotation;
-        crowd.forgetChunks();
-        crowd.gather(&.{answers.inputsAt(answer)[0]});
-        try expectEqualSlices(f32, table.goals[(row + 1) * goal_width ..][0..goal_width], crowd.goals);
-        const window: []const f32 = examples.normalised[(row + 1) * examples.width ..];
-        @memcpy(crowd.chunkOf(0), window[0 .. chunk_frames * examples.width]);
-        for (body + 1..body + chunk_frames + 1) |frame| {
-            crowd.step(0, written);
-            farthest = @max(farthest, try farthestBody(gpa, stage.model, answers.poseAt(answer, frame), written));
-        }
-    }
-    report.print("\n  his numbers {e:.1} apart, {d} of {d} held; no joint strays {d:.1} mm from the answer\n", .{
-        farthest_from_him,
-        held_numbers,
-        answers.count * examples.width,
-        farthest * 1000,
-    });
-    const few_are_held: bool = 20 * held_numbers < answers.count * examples.width;
-    try expect(farthest_from_him < 1.0e-3 and few_are_held and farthest < 0.002);
+    try holdAgainstAnswers(gpa, stage, table, answers, chunk_frames);
+
+    // Answered anew, as other players of his: the rows hold those answers, and the tracks' rows are what they were.
+    var asking_others: Stream.Options = options;
+    asking_others.player.seed +%= 1;
+    var others: Answers = try answerImaginer(gpa, stage, &imaginer, asking_others, chunk_frames, answers.most);
+    defer others.deinit();
+    const tracks_numbers: []const f32 = examples.normalised[0 .. table.last_set_row * examples.width];
+    const tracks_before: []const f32 = try gpa.dupe(f32, tracks_numbers);
+    defer gpa.free(tracks_before);
+    try expectEqual(table.first_answer_row, table.last_set_row);
+    try table.answerAnew(&reader, &others, chunk_frames);
+    try expectEqualSlices(f32, tracks_before, tracks_numbers);
+    try holdAgainstAnswers(gpa, stage, table, others, chunk_frames);
 }
 
 test "robot_imaginer: the same led stream on one thread and on three, to the bit" {

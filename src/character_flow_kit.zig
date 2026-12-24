@@ -118,6 +118,7 @@ const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _u32 = zm._u32;
 const inf = zm.inf;
 const clamp = zm.clamp;
 const log2Int = zm.log2Int;
@@ -3960,9 +3961,30 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             pipe.uploadAt(.adam_m, params_start, own_params);
             pipe.uploadAt(.adam_v, params_start, own_params);
             pipe.uploadAt(.acts, autoencoder.optimizer.largest_second_moments_at, own_params);
-            pipe.uploadAt(.acts, autoencoder.frames_at, normalised_frames);
+            autoencoder.uploadFrames(pipe, 0, normalised_frames);
             try autoencoder.uploadPoseStatistics(gpa, pipe, statistics, weights);
             autoencoder.updates = 0;
+        }
+
+        /// THE EXAMPLES' ROWS FROM `first_row` ON, onto `pipe`: whole frames, normalised as the others are. A lesson
+        /// whose last rows are given anew goes on with them.
+        pub fn uploadFrames(
+            autoencoder: Self,
+            pipe: *Pipe,
+            first_row: usize,
+            normalised_frames: []const f32,
+        ) void {
+            const pose_width: usize = autoencoder.pose_width;
+            const row_count: usize = normalised_frames.len / pose_width;
+            const fits: bool = row_count * pose_width == normalised_frames.len and
+                first_row + row_count <= autoencoder.frame_count;
+            assertf(fits, @src(), "{d} numbers from row {d} of {d}, frames of {d}", .{
+                normalised_frames.len,
+                first_row,
+                autoencoder.frame_count,
+                pose_width,
+            });
+            pipe.uploadAt(.acts, autoencoder.frames_at + first_row * pose_width, normalised_frames);
         }
 
         /// THE POSE's NUMBERS BESIDE THE WEIGHTS, onto `pipe`: every number's spread - what a decoded change is
@@ -4940,10 +4962,43 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             pipe.uploadAt(.adam_m, network.params_start, own_params);
             pipe.uploadAt(.adam_v, network.params_start, own_params);
             pipe.uploadAt(.acts, optimizer.largest_second_moments_at, own_params);
-            pipe.uploadAt(.acts, code_flow.goals_at, goals);
+            code_flow.uploadGoals(pipe, 0, goals);
             code_flow.uploadSampling(pipe, spreads, lowest, highest);
             code_flow.updates = 0;
             code_flow.updates_before = 0;
+        }
+
+        /// THE GOALS OF THE EXAMPLES' ROWS FROM `first_row` ON, onto `pipe`, beside their frames
+        /// (`ChunkAutoencoder.uploadFrames`).
+        pub fn uploadGoals(
+            code_flow: Self,
+            pipe: *Pipe,
+            first_row: usize,
+            goals: []const f32,
+        ) void {
+            const width: usize = code_flow.goalWidth();
+            const row_count: usize = goals.len / width;
+            const fits: bool = row_count * width == goals.len and first_row + row_count <= code_flow.frame_count;
+            assertf(fits, @src(), "{d} numbers from row {d} of {d}, goals of {d}", .{
+                goals.len,
+                first_row,
+                code_flow.frame_count,
+                width,
+            });
+            pipe.uploadAt(.acts, code_flow.goals_at + first_row * width, goals);
+        }
+
+        /// The goals of `out_goals`' rows from `first_row` on, as they stand on the device.
+        pub fn readGoals(
+            code_flow: Self,
+            gpa: Allocator,
+            pipe: *Pipe,
+            first_row: usize,
+            out_goals: []f32,
+        ) !void {
+            const at: u32 = _u32(code_flow.goals_at + first_row * code_flow.goalWidth());
+            var request: Pipe.RangeRequest(.acts) = try pipe.requestRange(gpa, .acts, at, _u32(out_goals.len));
+            request.wait(out_goals);
         }
 
         /// WHAT SAMPLING READS BESIDE THE WEIGHTS, onto `pipe`: every code number's spread - the source's scale and
