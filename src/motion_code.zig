@@ -31,7 +31,8 @@
 //! Sound is coded so (Opus: "gain and shape"): whatever is lost of a band's shape, it is as loud as it was.
 //!
 //! READ BACK (`Player.play`), a code is a motion he can do: his way added up from where he is, the pose put on it, each
-//! toe where its velocities lead - at rest while it is down - and the leg reaching for it, each hand likewise.
+//! toe where its velocities lead - on the floor, at rest, while it is down (`nextToe`) - and the leg reaching for it,
+//! each hand likewise.
 
 const std = @import("std");
 const zm = @import("zm");
@@ -41,6 +42,7 @@ const motion_matching = @import("motion_matching.zig");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const ArrayList = std.ArrayList;
+const sortSlice = std.mem.sort;
 const LegJoints = motion_matching.LegJoints;
 const LimbEnds = character_flow.LimbEnds;
 const PoseLayout = character_flow.PoseLayout;
@@ -69,6 +71,7 @@ const fromTwoAxis = zm.fromTwoAxis;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const lerp = zm.lerp;
+const smoothStep = zm.smoothStep;
 const cosRad = zm.cosRad;
 const acosRad = zm.acosRad;
 const pi = zm.pi;
@@ -153,6 +156,70 @@ pub const Limbs = struct {
             .toes = .{ limbs.legs[0].toe, limbs.legs[1].toe },
             .hands = .{ limbs.arms[0].hand, limbs.arms[1].hand },
         };
+    }
+};
+
+/// THE BODY a code is played on: a prepared skeleton, by each bone's parent, its legs and arms, and how high over the
+/// floor its left and its right toe are where he stands on them.
+pub const Body = struct {
+    parents: []const i32,
+    limbs: Limbs,
+    toes_stand_at: [2]f32,
+
+    /// His whose `frames` are, normalised by `statistics`, [frame][number]: a toe stands at the middle of the heights
+    /// that it is at while it is down and he is on his feet. `parents` stays the caller's.
+    pub fn init(
+        gpa: Allocator,
+        statistics: PoseStatistics,
+        parents: []const i32,
+        limbs: Limbs,
+        frames: []const f32,
+    ) !Body {
+        const pose_width: usize = statistics.layout.width();
+        const frame_count: usize = frames.len / pose_width;
+        const most_read: usize = 100_000;
+        const one_in: usize = @max(frame_count / most_read, 1);
+        const hips_height: usize = statistics.layout.rangeOf(.hips_position).first + 1;
+        const contacts: usize = statistics.layout.rangeOf(.contacts).first;
+        const toe_places: usize = statistics.layout.rangeOf(.toe_places).first;
+        const numbers: []f32 = try gpa.alloc(f32, pose_width);
+        defer gpa.free(numbers);
+        var heights: [2]ArrayList(f32) = @splat(.empty);
+        defer for (&heights) |*of_side| {
+            of_side.deinit(gpa);
+        };
+        var body: Body = .{ .parents = parents, .limbs = limbs, .toes_stand_at = undefined };
+        var frame: usize = 0;
+        while (frame < frame_count) : (frame += one_in) {
+            statistics.denormalise(frames[frame * pose_width ..][0..pose_width], numbers);
+            if (body.onHisFeet(statistics, numbers[hips_height]) < 1) {
+                continue;
+            }
+            for (&heights, 0..) |*of_side, side| {
+                const is_down: bool = numbers[contacts + side] > 0.5;
+                if (is_down) {
+                    try of_side.append(gpa, numbers[toe_places + 3 * side + 1]);
+                }
+            }
+        }
+        for (&body.toes_stand_at, &heights) |*stands_at, *of_side| {
+            if (of_side.items.len == 0) {
+                return error.NeverOnHisFeet;
+            }
+            sortSlice(f32, of_side.items, {}, std.sort.asc(f32));
+            stands_at.* = of_side.items[of_side.items.len / 2];
+        }
+        return body;
+    }
+
+    /// HOW MUCH HE IS ON HIS FEET, 0 to 1, by how high his hips are: wholly from six tenths of a leg's length, and not
+    /// at all under four, where he sits or lies and his toes are anywhere.
+    fn onHisFeet(body: Body, statistics: PoseStatistics, hips_height: f32) f32 {
+        const leg: LegJoints = body.limbs.legs[0];
+        const thigh: f32 = length3(statistics.reference_positions[leg.shin]);
+        const shin: f32 = length3(statistics.reference_positions[leg.foot]);
+        const leg_length: f32 = thigh + shin;
+        return smoothStep(0.4 * leg_length, 0.6 * leg_length, hips_height);
     }
 };
 
@@ -603,25 +670,46 @@ pub fn giveBack(
 // A CODE AS A MOTION HE CAN DO
 // ------------------------------------------------------------------------------------------------------------------
 
+/// THE FLOOR UNDER A TOE: how high over it the toe is where he stands on it, and how much that counts
+/// (`Body.onHisFeet`).
+const Footing = struct { stands_at: f32, counts: f32 };
+
 /// WHERE A TOE IS NEXT, from where it was. Down, it stays. In the air it takes the `step` that was drawn for it, and on
 /// the way comes nearer to where the drawn pose has it, by no more than a share of that step. Left more than a hand's
 /// breadth behind by the body, it is let go.
+///
+/// AND THE FLOOR IS WHERE IT IS, whatever was drawn: a toe that is down near it comes to stand on it, to within a
+/// centimetre, and none goes under. Only a chunk's changes are drawn, and without a floor their errors add up: after a
+/// quarter of an hour's lesson his toes stood anywhere from 2 to 9 cm over it, and the takes' at 3 to 5 (Dec 24).
 fn nextToe(
     was_at: Vec,
     drawn_at: Vec,
     step: Vec,
     is_down: bool,
+    footing: Footing,
 ) Vec {
     const catches_up_by: f32 = 0.3;
     const most_behind: f32 = 0.08;
+    const near_the_floor: f32 = 0.1;
+    const stands_within: f32 = 0.01;
+    const comes_down_by: f32 = 0.4;
     const gone_to: Vec = if (is_down) was_at else was_at + step;
-    const behind: Vec = drawn_at - gone_to;
-    const gap: f32 = length3(behind);
-    if (gap < 1.0e-6) {
-        return gone_to;
+    const comes_to_stand: bool = is_down and was_at[1] < footing.stands_at + near_the_floor;
+    var behind: Vec = drawn_at - gone_to;
+    if (comes_to_stand) {
+        // How high the pose was drawn is no reason to leave the floor.
+        behind[1] *= 1 - footing.counts;
     }
+    const gap: f32 = length3(behind);
     const caught_up: f32 = if (is_down) 0 else @min(gap, catches_up_by * length3(step));
-    return gone_to + splat(@max(caught_up, gap - most_behind) / gap) * behind;
+    const share: f32 = if (gap > 1.0e-6) @max(caught_up, gap - most_behind) / gap else 0;
+    var next: Vec = gone_to + splat(share) * behind;
+    if (comes_to_stand) {
+        const too_high: f32 = @max(next[1] - (footing.stands_at + stands_within), 0);
+        next[1] -= footing.counts * comes_down_by * too_high;
+    }
+    next[1] = @max(next[1], footing.counts * (footing.stands_at - stands_within));
+    return next;
 }
 
 /// THE ANGLE between the sides `first` and `second` of a triangle, the third across from it.
@@ -697,8 +785,7 @@ pub const Player = struct {
     arena: ArenaAllocator,
     code: *const MotionCode,
     statistics: *const PoseStatistics,
-    parents: []const i32,
-    limbs: Limbs,
+    body: Body,
     settings: Settings,
     /// A code's numbers, as they are brought to their sizes.
     numbers: []f32,
@@ -728,17 +815,16 @@ pub const Player = struct {
         gpa: Allocator,
         code: *const MotionCode,
         statistics: *const PoseStatistics,
-        parents: []const i32,
-        limbs: Limbs,
+        body: Body,
         settings: Settings,
     ) !Player {
         const bone_count: usize = statistics.layout.bone_count;
         const is_usable: bool = settings.played_frames >= 1 and settings.played_frames < code.chunk_frames and
-            parents.len == bone_count and code.sizes.len <= 64;
+            body.parents.len == bone_count and code.sizes.len <= 64;
         assertf(is_usable, @src(), "{d} frames played of a chunk of {d}, {d} parents for {d} bones, {d} sizes", .{
             settings.played_frames,
             code.chunk_frames,
-            parents.len,
+            body.parents.len,
             bone_count,
             code.sizes.len,
         });
@@ -746,7 +832,8 @@ pub const Player = struct {
         errdefer arena_state.deinit();
         const arena: Allocator = arena_state.allocator();
         const frame_count: usize = settings.played_frames + 2;
-        const own_parents: []const i32 = try arena.dupe(i32, parents);
+        var own_body: Body = body;
+        own_body.parents = try arena.dupe(i32, body.parents);
         const numbers: []f32 = try arena.alloc(f32, code.width());
         const frames: []f32 = try arena.alloc(f32, frame_count * statistics.layout.width());
         const local_positions: []Vec = try arena.alloc(Vec, frame_count * bone_count);
@@ -759,8 +846,7 @@ pub const Player = struct {
             .arena = arena_state,
             .code = code,
             .statistics = statistics,
-            .parents = own_parents,
-            .limbs = limbs,
+            .body = own_body,
             .settings = settings,
             .numbers = numbers,
             .frames = frames,
@@ -855,6 +941,7 @@ pub const Player = struct {
     /// joints as drawn, then each toe and each hand reached for.
     fn placePoses(player: *Player) void {
         const statistics: *const PoseStatistics = player.statistics;
+        const body: Body = player.body;
         const layout: PoseLayout = statistics.layout;
         const bone_count: usize = layout.bone_count;
         const seconds: Vec = splat(statistics.frame_seconds);
@@ -888,7 +975,7 @@ pub const Player = struct {
                 turn.* = fromTwoAxis(numbers[rotations + 6 * bone ..][0..6].*);
             }
             const pose: SkeletonPose = .{
-                .parents = player.parents,
+                .parents = body.parents,
                 .local_positions = positions,
                 .local_rotations = turns,
                 .global_positions = player.global_positions,
@@ -901,24 +988,26 @@ pub const Player = struct {
                 pose.global_positions,
                 pose.global_rotations,
             );
-            for (player.limbs.legs, &toes_go_to, 0..) |leg, *toe_at, side| {
+            const on_his_feet: f32 = body.onHisFeet(statistics.*, positions[1][1]);
+            for (body.limbs.legs, &toes_go_to, 0..) |leg, *toe_at, side| {
                 const drawn_at: Vec = pose.global_positions[leg.toe];
                 if (has_one_before) {
                     const velocity: Vec = rotate(facing_before, loadVec(numbers, toe_velocities + 3 * side));
                     const is_down: bool = numbers[contacts + side] > 0.5;
-                    toe_at.* = nextToe(toe_at.*, drawn_at, seconds * velocity, is_down);
+                    const footing: Footing = .{ .stands_at = body.toes_stand_at[side], .counts = on_his_feet };
+                    toe_at.* = nextToe(toe_at.*, drawn_at, seconds * velocity, is_down, footing);
                     _ = motion_matching.solveLegIk(pose, leg, toe_at.*);
                 } else {
                     toe_at.* = drawn_at;
                 }
             }
-            for (player.limbs.arms, 0..) |arm, side| {
+            for (body.limbs.arms, 0..) |arm, side| {
                 if (has_one_before) {
                     const hand_at: Vec = loadVec(numbers, hand_places + 3 * side);
                     reachWithArm(pose, arm, root_at + rotate(facing, hand_at));
                 }
             }
-            for (player.limbs.legs, player.limbs.arms, 0..) |leg, arm, side| {
+            for (body.limbs.legs, body.limbs.arms, 0..) |leg, arm, side| {
                 player.toes[frame][side] = pose.global_positions[leg.toe];
                 player.hands[frame][side] = pose.global_positions[arm.hand];
             }
@@ -992,7 +1081,7 @@ const RootPlace = character_flow.RootPlace;
 /// normalised, [frame][number], each with the step that led to it.
 const TestMotion = struct {
     prepared: PreparedTake,
-    limbs: Limbs,
+    body: Body,
     statistics: PoseStatistics,
     frames: []f32,
 
@@ -1030,7 +1119,8 @@ const TestMotion = struct {
                 character_flow.writeRootStep(statistics, before, placeOf(prepared, frame), of_frame);
             }
         }
-        return .{ .prepared = prepared, .limbs = limbs, .statistics = statistics, .frames = frames };
+        const body: Body = try .init(gpa, statistics, prepared.skeleton.parents, limbs, frames);
+        return .{ .prepared = prepared, .body = body, .statistics = statistics, .frames = frames };
     }
 
     fn deinit(motion: *TestMotion, gpa: Allocator) void {
@@ -1043,6 +1133,11 @@ const TestMotion = struct {
     fn placeOf(prepared: PreparedTake, frame: usize) RootPlace {
         const at: usize = prepared.at(frame, 0);
         return .{ .position = prepared.local_positions[at], .rotation = prepared.local_rotations[at] };
+    }
+
+    /// The code of its chunks, 16 frames each.
+    fn code(motion: TestMotion, gpa: Allocator) !MotionCode {
+        return MotionCode.init(gpa, motion.statistics, motion.prepared.skeleton, motion.body.limbs, .{});
     }
 
     /// `count` frames from `first`.
@@ -1134,10 +1229,9 @@ test "motion_code: a motion written in the code and read back is the motion" {
     for (trials) |trial| {
         var motion: TestMotion = try .init(gpa, trial.capture);
         defer motion.deinit(gpa);
-        var code: MotionCode = try .init(gpa, motion.statistics, motion.prepared.skeleton, motion.limbs, .{});
+        var code: MotionCode = try motion.code(gpa);
         defer code.deinit();
-        const parents: []const i32 = motion.prepared.skeleton.parents;
-        var player: Player = try .init(gpa, &code, &motion.statistics, parents, motion.limbs, .{});
+        var player: Player = try .init(gpa, &code, &motion.statistics, motion.body, .{});
         defer player.deinit();
         const pose_width: usize = motion.statistics.layout.width();
         const numbers: []f32 = try gpa.alloc(f32, code.width());
@@ -1146,7 +1240,7 @@ test "motion_code: a motion written in the code and read back is the motion" {
         defer gpa.free(played);
         var arena_state: ArenaAllocator = .init(gpa);
         defer arena_state.deinit();
-        const ends: LimbEnds = motion.limbs.ends();
+        const ends: LimbEnds = motion.body.limbs.ends();
         var off: f64 = 0;
         var farthest_off: f32 = 0;
         var led_off: f64 = 0;
@@ -1193,7 +1287,7 @@ test "motion_code: a motion written in the code and read back is the motion" {
             chunk_count += 1;
         }
         const played_count: f64 = @floatFromInt(chunk_count * player.settings.played_frames);
-        const bone_count: f64 = @floatFromInt(parents.len);
+        const bone_count: f64 = @floatFromInt(motion.body.parents.len);
         const mean_off: f64 = off / (played_count * bone_count);
         const mean_led_off: f64 = led_off / (2 * played_count);
         report.print("\n  {s}: {d} chunks of {d} numbers; {d:.1} mm off, {d:.0} at most; toes {d:.1}, " ++
@@ -1227,7 +1321,7 @@ test "motion_code: a network's plain layer with its weights reads a code as it i
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    const code: MotionCode = try .init(arena, motion.statistics, motion.prepared.skeleton, motion.limbs, .{});
+    const code: MotionCode = try motion.code(arena);
     const pose_width: usize = motion.statistics.layout.width();
     const code_width: usize = code.width();
     const output_width: usize = code.chunk_frames * pose_width;
@@ -1237,9 +1331,8 @@ test "motion_code: a network's plain layer with its weights reads a code as it i
     const decoder_weights: []f32 = try arena.alloc(f32, (pose_width + code_width) * output_width);
     const decoder_biases: []f32 = try arena.alloc(f32, output_width);
     code.writeDecoder(motion.statistics, decoder_weights, decoder_biases);
-    const parents: []const i32 = motion.prepared.skeleton.parents;
     const as_the_layer: Player.Settings = .{ .played_frames = code.chunk_frames - 1, .reaches = false };
-    var player: Player = try .init(arena, &code, &motion.statistics, parents, motion.limbs, as_the_layer);
+    var player: Player = try .init(arena, &code, &motion.statistics, motion.body, as_the_layer);
     const played: []f32 = try arena.alloc(f32, as_the_layer.played_frames * pose_width);
     player.play(window[0..pose_width], numbers, played);
     var frames_off: f32 = 0;
@@ -1267,7 +1360,7 @@ test "motion_code: the mean of two ways to go on is slower than either, and is g
     const gpa: Allocator = testing_allocator;
     var motion: TestMotion = try .init(gpa, assets.dance1);
     defer motion.deinit(gpa);
-    var code: MotionCode = try .init(gpa, motion.statistics, motion.prepared.skeleton, motion.limbs, .{});
+    var code: MotionCode = try motion.code(gpa);
     defer code.deinit();
     const width: usize = code.width();
     const all: []f32 = try gpa.alloc(f32, 3 * width);
@@ -1322,24 +1415,96 @@ test "motion_code: the mean of two ways to go on is slower than either, and is g
     }
 }
 
+test "motion_code: a toe that is down comes to stand on the floor, none goes under it, and who lies is left alone" {
+    const stands_at: f32 = 0.03;
+    const within: f32 = 0.011;
+    // 1. A toe said to be down, 6 cm too high, or where it stands, or under the floor: after the frames that a chunk
+    //    plays it stands, and has not moved over the floor. Lying, it is where it was.
+    for ([_]f32{ 0.09, 0.03, -0.01 }) |height| {
+        const was_at: Vec = vec(0.4, height, -0.2);
+        const drawn_at: Vec = vec(0.42, height, -0.2);
+        var standing: Vec = was_at;
+        var lying: Vec = was_at;
+        for (0..9) |_| {
+            standing = nextToe(standing, drawn_at, splat(0), true, .{ .stands_at = stands_at, .counts = 1 });
+            lying = nextToe(lying, drawn_at, splat(0), true, .{ .stands_at = stands_at, .counts = 0 });
+        }
+        try expectApproxEqAbs(stands_at, standing[1], within);
+        try expect(standing[0] == was_at[0] and standing[2] == was_at[2]);
+        try expectApproxEqAbs(@max(height, 0), lying[1], 1.0e-6);
+    }
+    // 2. One that is drawn down through the floor, a metre a second, stops on it.
+    var falling: Vec = vec(0, 0.12, 0);
+    for (0..9) |_| {
+        const step: Vec = vec(0.02, -0.033, 0);
+        falling = nextToe(falling, falling + step, step, false, .{ .stands_at = stands_at, .counts = 1 });
+    }
+    try expectApproxEqAbs(stands_at, falling[1], within);
+    try expectApproxEqAbs(@as(f32, 0.18), falling[0], 1.0e-4);
+    // 3. One that stands stays, though the pose is drawn 10 cm over it.
+    const stands: Vec = vec(0.4, stands_at, -0.2);
+    const drawn_over: Vec = stands + vec(0, 0.1, 0);
+    const held: Vec = nextToe(stands, drawn_over, splat(0), true, .{ .stands_at = stands_at, .counts = 1 });
+    try expect(@reduce(.And, held == stands));
+
+    // 4. Where a body's toes stand is where they are in the first frame of a fall, in which he stands: also of one who
+    //    lies on the floor ten times as long as he did.
+    const gpa: Allocator = testing_allocator;
+    var fall: TestMotion = try .init(gpa, assets.fall_and_get_up);
+    defer fall.deinit(gpa);
+    const layout: PoseLayout = fall.statistics.layout;
+    const pose_width: usize = layout.width();
+    const hips_height: usize = layout.rangeOf(.hips_position).first + 1;
+    const toe_places: usize = layout.rangeOf(.toe_places).first;
+    const numbers: []f32 = try gpa.alloc(f32, 2 * pose_width);
+    defer gpa.free(numbers);
+    const at_first: []f32 = numbers[0..pose_width];
+    const now: []f32 = numbers[pose_width..];
+    fall.statistics.denormalise(fall.window(0, 1), at_first);
+    var frames: ArrayList(f32) = .empty;
+    defer frames.deinit(gpa);
+    try frames.appendSlice(gpa, fall.frames);
+    var lowest_hips: f32 = 1;
+    for (0..fall.prepared.frame_count) |frame| {
+        fall.statistics.denormalise(fall.window(frame, 1), now);
+        lowest_hips = @min(lowest_hips, now[hips_height]);
+        const lies: bool = now[hips_height] < 0.3;
+        if (lies) {
+            for (0..9) |_| {
+                try frames.appendSlice(gpa, fall.window(frame, 1));
+            }
+        }
+    }
+    try expect(frames.items.len > 3 * fall.frames.len);
+    const mostly_lies: Body =
+        try .init(gpa, fall.statistics, fall.body.parents, fall.body.limbs, frames.items);
+    for ([_]Body{ fall.body, mostly_lies }) |body| {
+        for (body.toes_stand_at, 0..) |toe_stands_at, side| {
+            try expectApproxEqAbs(at_first[toe_places + 3 * side + 1], toe_stands_at, 0.01);
+        }
+    }
+    try expect(fall.body.onHisFeet(fall.statistics, at_first[hips_height]) == 1);
+    try expect(fall.body.onHisFeet(fall.statistics, lowest_hips) == 0);
+}
+
 test "motion_code: a foot said to be down stays, and no knee nor elbow turns over, however badly he is drawn" {
     // Chunks of a run, each number of their codes put off by a share of how much it varies: a tenth, as a fair flow
     // does, and a fifth, as a poor one. The feet's contacts are said well. Read back:
-    // 1. A toe that is down does not move, but for a body that has left it more than a hand's breadth behind.
+    // 1. A toe that is down does not move over the floor, but for a body that has left it more than a hand's breadth
+    //    behind; and none is under the floor.
     // 2. A knee bends forwards, and an elbow to the side it was drawn bent to.
     const gpa: Allocator = testing_allocator;
     var motion: TestMotion = try .init(gpa, assets.run);
     defer motion.deinit(gpa);
-    var code: MotionCode = try .init(gpa, motion.statistics, motion.prepared.skeleton, motion.limbs, .{});
+    var code: MotionCode = try motion.code(gpa);
     defer code.deinit();
     const layout: PoseLayout = motion.statistics.layout;
     const pose_width: usize = layout.width();
     const width: usize = code.width();
-    const parents: []const i32 = motion.prepared.skeleton.parents;
-    var reaching: Player = try .init(gpa, &code, &motion.statistics, parents, motion.limbs, .{ .energy = null });
+    var reaching: Player = try .init(gpa, &code, &motion.statistics, motion.body, .{ .energy = null });
     defer reaching.deinit();
     // The same with nothing reached for: how his elbows were drawn.
-    var drawn: Player = try .init(gpa, &code, &motion.statistics, parents, motion.limbs, .{ .reaches = false });
+    var drawn: Player = try .init(gpa, &code, &motion.statistics, motion.body, .{ .reaches = false });
     defer drawn.deinit();
     const played_count: usize = reaching.settings.played_frames;
     const played: []f32 = try gpa.alloc(f32, played_count * pose_width);
@@ -1373,6 +1538,7 @@ test "motion_code: a foot said to be down stays, and no knee nor elbow turns ove
     for ([_]f32{ 0.1, 0.2 }) |off_by| {
         var down: usize = 0;
         var moved_while_down: usize = 0;
+        var lowest: f32 = 1;
         var knees: usize = 0;
         var elbows: usize = 0;
         var knees_over: usize = 0;
@@ -1394,15 +1560,17 @@ test "motion_code: a foot said to be down stays, and no knee nor elbow turns ove
                 for (reaching.toes[frame], reaching.toes[frame - 1], 0..) |toe, toe_before, side| {
                     const is_down: bool = of_frame[contacts + side] == 1;
                     if (is_down) {
+                        const moved: Vec = toe - toe_before;
                         down += 1;
-                        moved_while_down += @intFromBool(length3(toe - toe_before) > 0.002);
+                        moved_while_down += @intFromBool(length3(vec(moved[0], 0, moved[2])) > 0.002);
                     }
+                    lowest = @min(lowest, toe[1] - motion.body.toes_stand_at[side]);
                 }
                 const at: usize = frame * layout.bone_count;
                 const positions: []const Vec = reaching.local_positions[at..][0..layout.bone_count];
                 const turns: []const Quat = reaching.local_rotations[at..][0..layout.bone_count];
                 // Each in the frame of the bone above the joint.
-                for (motion.limbs.legs) |leg| {
+                for (motion.body.limbs.legs) |leg| {
                     const thigh: Vec = normalize3(positions[leg.shin]);
                     const shin: Vec = rotate(turns[leg.shin], normalize3(positions[leg.foot]));
                     const bend: Vec = cross(shin, thigh);
@@ -1411,7 +1579,7 @@ test "motion_code: a foot said to be down stays, and no knee nor elbow turns ove
                         knees_over += @intFromBool(dot3(bend, leg.knee_axis) < 0);
                     }
                 }
-                for (motion.limbs.arms) |arm| {
+                for (motion.body.limbs.arms) |arm| {
                     const upper: Vec = normalize3(positions[arm.lower]);
                     const hand: Vec = normalize3(positions[arm.hand]);
                     const axes: [6]f32 = drawn.frameOf(frame)[rotations + 6 * (arm.lower - 1) ..][0..6].*;
@@ -1425,11 +1593,12 @@ test "motion_code: a foot said to be down stays, and no knee nor elbow turns ove
                 }
             }
         }
-        report.print("\n  off by {d:.1}: a toe down {d} times, moved {d}; {d} bent knees, {d} over; " ++
-            "{d} elbows, {d}\n", .{
+        report.print("\n  off by {d:.1}: a toe down {d} times, moved {d}, the lowest {d:.1} cm from where it " ++
+            "stands; {d} bent knees, {d} over; {d} elbows, {d}\n", .{
             off_by,
             down,
             moved_while_down,
+            100 * lowest,
             knees,
             knees_over,
             elbows,
@@ -1437,6 +1606,7 @@ test "motion_code: a foot said to be down stays, and no knee nor elbow turns ove
         });
         try expect(down > 400 and knees > 400 and elbows > 400);
         try expect(knees_over == 0 and elbows_over == 0);
+        try expect(lowest > -0.0101);
         const is_fair: bool = off_by < 0.15;
         if (is_fair) {
             try expect(moved_while_down * 30 < down);

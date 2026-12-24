@@ -56,6 +56,7 @@ const FlowGoal = character_flow.FlowGoal;
 const GenoMotions = robot_stream.GenoMotions;
 const HostNetwork = kit_host.HostNetwork;
 const HostSkipNetwork = kit_host.HostSkipNetwork;
+const Body = motion_code.Body;
 const Limbs = motion_code.Limbs;
 const MotionCode = motion_code.MotionCode;
 const NetworkFile = kit_mlp.NetworkFile;
@@ -1045,21 +1046,20 @@ const AutoencoderShape = struct {
 };
 
 /// A CODE WRITTEN BY HAND AS A FILE HOLDS IT: what each of its numbers is (`motion_code.MotionCode`), and the body it
-/// is played on - a prepared take's skeleton, by each bone's parent, and its legs and arms.
+/// is played on.
 pub const WrittenCode = struct {
     chunk_frames: u32,
     rows: []const motion_code.Row,
     sizes: []const motion_code.Size,
-    parents: []const i32,
-    limbs: Limbs,
+    body: Body,
 
     const rows_block: []const u8 = "motion_code";
     const sizes_block: []const u8 = "motion_code_sizes";
     const parents_block: []const u8 = "skeleton_parents";
     const limbs_block: []const u8 = "skeleton_limbs";
     const row_numbers: usize = 5;
-    /// Of a side: the leg's five joints and its knee's axis, then the arm's four joints.
-    const limb_numbers: usize = 12;
+    /// Of a side: the leg's five joints and its knee's axis, the arm's four joints, and how high the toe stands.
+    const limb_numbers: usize = 13;
 
     /// Its blocks, in `arena`.
     fn blocks(written: WrittenCode, arena: Allocator) ![4]NetworkFile.Block {
@@ -1077,21 +1077,23 @@ pub const WrittenCode = struct {
         for (written.sizes, 0..) |size, place| {
             sizes[2 * place ..][0..2].* = .{ _f32(size.first), _f32(size.count) };
         }
-        const parents: []f32 = try arena.alloc(f32, written.parents.len);
-        for (parents, written.parents) |*number, parent| {
+        const body: Body = written.body;
+        const parents: []f32 = try arena.alloc(f32, body.parents.len);
+        for (parents, body.parents) |*number, parent| {
             number.* = _f32(parent);
         }
         const limbs: []f32 = try arena.alloc(f32, 2 * limb_numbers);
-        for (written.limbs.legs, written.limbs.arms, 0..) |leg, arm, side| {
+        for (body.limbs.legs, body.limbs.arms, body.toes_stand_at, 0..) |leg, arm, toe_stands_at, side| {
             limbs[side * limb_numbers ..][0..limb_numbers].* = .{
                 _f32(leg.hips),  _f32(leg.thigh),  _f32(leg.shin),   _f32(leg.foot),
                 _f32(leg.toe),   leg.knee_axis[0], leg.knee_axis[1], leg.knee_axis[2],
                 _f32(arm.blade), _f32(arm.upper),  _f32(arm.lower),  _f32(arm.hand),
+                toe_stands_at,
             };
         }
         const rows_shape: []const u32 = try arena.dupe(u32, &.{ @intCast(written.rows.len), written.chunk_frames });
         const sizes_shape: []const u32 = try arena.dupe(u32, &.{ @intCast(written.sizes.len), 2 });
-        const parents_shape: []const u32 = try arena.dupe(u32, &.{@intCast(written.parents.len)});
+        const parents_shape: []const u32 = try arena.dupe(u32, &.{@intCast(body.parents.len)});
         const limbs_shape: []const u32 = try arena.dupe(u32, &.{ 2, limb_numbers });
         return .{
             .{ .name = rows_block, .shape = rows_shape, .numbers = rows },
@@ -1133,8 +1135,8 @@ pub const WrittenCode = struct {
         for (parents, parent_block.numbers) |*parent, number| {
             parent.* = @trunc(number);
         }
-        var limbs: Limbs = undefined;
-        for (&limbs.legs, &limbs.arms, 0..) |*leg, *arm, side| {
+        var body: Body = .{ .parents = parents, .limbs = undefined, .toes_stand_at = undefined };
+        for (&body.limbs.legs, &body.limbs.arms, &body.toes_stand_at, 0..) |*leg, *arm, *toe_stands_at, side| {
             const numbers: []const f32 = limb_block.rowOf(side);
             leg.* = .{
                 .hips = @trunc(numbers[0]),
@@ -1150,14 +1152,9 @@ pub const WrittenCode = struct {
                 .lower = @trunc(numbers[10]),
                 .hand = @trunc(numbers[11]),
             };
+            toe_stands_at.* = numbers[12];
         }
-        return .{
-            .chunk_frames = row_block.shape[1],
-            .rows = rows,
-            .sizes = sizes,
-            .parents = parents,
-            .limbs = limbs,
-        };
+        return .{ .chunk_frames = row_block.shape[1], .rows = rows, .sizes = sizes, .body = body };
     }
 
     /// Whether its numbers are all of a frame laid out so, and of this chunk; its body's bones all there, each after
@@ -1170,12 +1167,12 @@ pub const WrittenCode = struct {
                 return false;
             }
         }
-        for (written.parents, 0..) |parent, bone| {
+        for (written.body.parents, 0..) |parent, bone| {
             if (parent >= _i32(bone)) {
                 return false;
             }
         }
-        for (written.limbs.legs, written.limbs.arms) |leg, arm| {
+        for (written.body.limbs.legs, written.body.limbs.arms) |leg, arm| {
             const joints = [_]usize{
                 leg.hips,  leg.thigh, leg.shin,  leg.foot, leg.toe,
                 arm.blade, arm.upper, arm.lower, arm.hand,
@@ -1189,21 +1186,16 @@ pub const WrittenCode = struct {
                 return false;
             }
         }
-        return written.parents.len == bone_count and written.chunk_frames >= 2;
+        return written.body.parents.len == bone_count and written.chunk_frames >= 2;
     }
 
     /// All of it copied into `arena`.
     fn copy(written: WrittenCode, arena: Allocator) !WrittenCode {
         const rows: []const motion_code.Row = try arena.dupe(motion_code.Row, written.rows);
         const sizes: []const motion_code.Size = try arena.dupe(motion_code.Size, written.sizes);
-        const parents: []const i32 = try arena.dupe(i32, written.parents);
-        return .{
-            .chunk_frames = written.chunk_frames,
-            .rows = rows,
-            .sizes = sizes,
-            .parents = parents,
-            .limbs = written.limbs,
-        };
+        var body: Body = written.body;
+        body.parents = try arena.dupe(i32, written.body.parents);
+        return .{ .chunk_frames = written.chunk_frames, .rows = rows, .sizes = sizes, .body = body };
     }
 };
 
@@ -1987,8 +1979,7 @@ pub const Imaginer = struct {
                         .reaches = imaginer.settings.reaches,
                     };
                     const statistics: *const PoseStatistics = &imaginer.kept.statistics;
-                    const limbs: Limbs = written.limbs;
-                    player = try motion_code.Player.init(gpa, code, statistics, written.parents, limbs, played);
+                    player = try motion_code.Player.init(gpa, code, statistics, written.body, played);
                 },
             }
             return .{
@@ -3401,6 +3392,7 @@ test "robot_imaginer: a code written by hand goes through his file, his flow and
     const limbs: Limbs = try reader.limbsOf(table.skeleton);
     var code: MotionCode = try .init(gpa, statistics, table.skeleton, limbs, .{ .chunk_frames = chunk_frames });
     defer code.deinit();
+    const body: Body = try .init(gpa, statistics, table.skeleton.parents, limbs, examples.normalised);
 
     const played: Imaginer.Settings = .{};
     var windows: character_flow_kit.ExampleWindows =
@@ -3471,8 +3463,7 @@ test "robot_imaginer: a code written by hand goes through his file, his flow and
                 .chunk_frames = chunk_frames,
                 .rows = code.rows,
                 .sizes = code.sizes,
-                .parents = table.skeleton.parents,
-                .limbs = limbs,
+                .body = body,
             } },
             .flow = .{
                 .shape = &.{ code_width, pose_width, asked_width, hidden_width, 2, 1, 0, 0, 0, as_kept, 1 },
@@ -3501,6 +3492,14 @@ test "robot_imaginer: a code written by hand goes through his file, his flow and
         const written: []f32 = try arena.alloc(f32, code_width);
         encoder.encode(window, &.{}, written);
         try expectEqualSlices(f32, middle, written);
+
+        // Each row is played by its own code: the take's, and one of zeros, by which he goes nowhere.
+        const two_codes: []f32 = try arena.alloc(f32, 2 * code_width);
+        @memcpy(two_codes[0..code_width], middle);
+        @memset(two_codes[code_width..], 0);
+        const two: []const f32 = imaginer.decodeChunks(&room, starts[0 .. 2 * pose_width], two_codes);
+        try expect(meanApart(two[0..take.len], take) < 0.2 * stayed);
+        try expect(meanApart(two[take.len..], take) > 0.5 * stayed);
 
         var crowd: Crowd = try imaginer.makeCrowd(gpa, stage, 1, 1);
         defer crowd.deinit();
