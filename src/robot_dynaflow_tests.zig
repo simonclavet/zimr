@@ -3966,6 +3966,29 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
         all_go_on.going_on = going_on;
         try expect(startsWith(u8, all_go_on.problem().?, "learner.supertrack.dynaflow.going_on: a share"));
     }
+    // The learning rate falls, once it has begun to, and not to nothing.
+    var falling: dynaflow_trainer.Recipe = .{ .enabled = true, .policy_rate_fall = .{ .to_hours = 10 } };
+    try expect(falling.problem() == null);
+    const refused_falls = [_]learner.RateFall{
+        .{ .from_hours = 2, .to_hours = 1 },
+        .{ .from_hours = -1, .to_hours = 1 },
+        .{ .to_hours = nan(f32) },
+        .{ .to_hours = 10, .to_share = 0 },
+        .{ .to_hours = 10, .to_share = 1.5 },
+    };
+    for (refused_falls) |rate_fall| {
+        falling.policy_rate_fall = rate_fall;
+        const named: []const u8 = "learner.supertrack.dynaflow.policy_rate_fall:";
+        try expect(startsWith(u8, falling.problem().?, named));
+    }
+    // Whoever has to save himself rehearses it: with a distance from which he has to.
+    var saving: dynaflow_trainer.Recipe = .{ .enabled = true, .rehearsal = .{ .saving_steps = 5 } };
+    try expect(startsWith(u8, saving.problem().?, "learner.supertrack.dynaflow.rehearsal.saving_steps:"));
+    saving.draws.time_per_chunk = true;
+    saving.draws.saves_himself_apart_metres = 0.12;
+    try expect(saving.problem() == null);
+    saving.rehearsal.following_steps = 0;
+    try expect(startsWith(u8, saving.problem().?, "learner.supertrack.dynaflow.rehearsal.following_steps:"));
     // Of those who rehearse, a share that follows.
     var some_follow: dynaflow_trainer.Recipe = .{ .enabled = true, .rehearsal = .{ .share = 0.5 } };
     some_follow.rehearsal.following_share = 1;
@@ -4758,6 +4781,36 @@ test "robot_dynaflow_learner: the order in training - the reference's own future
     try expect(!fleet.slideWithPush(0, third, 0.05));
 }
 
+test "robot_dynaflow_learner: the policy's rate falls over the training's hours, and the regression takes it" {
+    // THE SHARE LEFT, from 1 to a fifth between the hours 2 and 10: whole before, halfway at 6, a fifth from 10 on; and
+    // as the cosine has it at 4, 0.2 + 0.8 (1 + cos(pi/4)) / 2. With no hours given, whole always.
+    const fall: learner.RateFall = .{ .from_hours = 2, .to_hours = 10, .to_share = 0.2 };
+    const hours = [_]f32{ 0, 2, 4, 6, 10, 50 };
+    const wanted_shares = [_]f32{ 1, 1, 0.8828427, 0.6, 0.2, 0.2 };
+    for (hours, wanted_shares) |at, wanted| {
+        try expectApproxEqAbs(wanted, fall.at(at), 1.0e-6);
+        try expectEqual(1, (learner.RateFall{}).at(at));
+    }
+    // A LEARNER ON THE DANCE, its rate 1e-3: its network's own, the one its steps are taken at, once the round is over.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena_state.allocator(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var options: learner.Options = DanceLearning.options;
+    options.policy.rate = 1.0e-3;
+    options.rate_fall = fall;
+    const Learner: type = learner.Learner(zn_mlp);
+    const own: *Learner = try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    for (hours, wanted_shares) |at, wanted| {
+        learning.fleet.training_hours = at;
+        _ = try own.learnRound();
+        try expectApproxEqAbs(1.0e-3 * wanted, own.policy.network.spec.rate, 1.0e-9);
+    }
+}
+
 test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's row, his order, on two threads (4.11)" {
     // THE DRAW: of 4,000 characters at a share of 0.4, half of it in one step, 60% do not rehearse, a fifth play in
     // one step and a fifth in five. THE ORDER A PLAYER GIVES: a path with travel alone.
@@ -4793,8 +4846,10 @@ test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's ro
     try expect(danced.asPlayed().path == null and danced.asPlayed().style == .dance);
     try expect(travelled.asPlayed().path != null and travelled.asPlayed().style == .travel);
     // THE CHUNKS: two characters commanded by pose on the dance, its frames from 200 on labelled travel, on two
-    // threads, every one of them rehearsing - in three steps; with another learner, in one; and with a third all of
-    // them following, in one. After a round, so that the acting weights are no longer the slow average's, each
+    // threads, every one of them rehearsing - in three steps; with another learner, in one; with a third all of them
+    // following, in one; and with a fourth, in three. A fifth's rehearse nothing but saving themselves, in three steps,
+    // told every site and the whole order, any distance at all being one to do it at.
+    // After a round, so that the acting weights are no longer the slow average's, each
     // character's next chunk is made apart as the judge's actor makes a player's: a sampler of the test's own from the
     // window's noise - a quarter of it in one step - no site given, or every site where he follows, the order a player
     // would give. The round's row, choices and flow time are those, to the bit.
@@ -4820,20 +4875,34 @@ test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's ro
     var ordered_to: std.EnumArray(dynaflow.Style, u32) = .initFill(0);
     const site_masks: []dynaflow.SiteMask = try arena.alloc(dynaflow.SiteMask, options.times_ahead.len);
     @memset(site_masks, dynaflow.every_site);
-    const Case = struct { one_step_share: f32, following_share: f32, steps: u32 };
+    const Case = struct { one_step_share: f32, following_share: f32, steps: u32, is_saving: bool = false };
     const cases = [_]Case{
         .{ .one_step_share = 0, .following_share = 0, .steps = 3 },
         .{ .one_step_share = 1, .following_share = 0, .steps = 1 },
         .{ .one_step_share = 0, .following_share = 1, .steps = 1 },
+        .{ .one_step_share = 0, .following_share = 1, .steps = 3 },
+        .{ .one_step_share = 0, .following_share = 1, .steps = 3, .is_saving = true },
     };
     for (cases) |case| {
         options.rehearsal = .{
-            .share = 1,
+            .share = if (case.is_saving) 0 else 1,
             .one_step_share = case.one_step_share,
             .steps = 3,
             .one_step_noise = 0.25,
             .following_share = case.following_share,
+            .following_steps = case.steps,
+            .saving_steps = if (case.is_saving) case.steps else 0,
         };
+        if (case.is_saving) {
+            fleet.options.measures_quality = true;
+            options.draws.time_per_chunk = true;
+            options.draws.saves_himself_apart_metres = 1.0e-6;
+            options.draws.mask_draw = .{ .none_given = 0, .every_given = 1 };
+            options.draws.order_draw = .{ .enabled = true, .style = 1, .path = 1 };
+            // One of them among the frames he dances in, the other among those he travels in.
+            fleet.startAt(0, 0, 120);
+            fleet.startAt(1, 0, 300);
+        }
         const steps: u32 = case.steps;
         var pipe: compute_host.Compute(zn_mlp) = .initCpu();
         const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
@@ -4853,6 +4922,7 @@ test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's ro
         const wanted_choices: []f32 = try arena.alloc(f32, 2 * layout.outputWidth());
         const window_rng: zn.Rng = own.rng.split(0);
         for (0..2) |character| {
+            try expect(!case.is_saving or fleet.poseApart(character) > options.draws.saves_himself_apart_metres);
             dynaflow.WindowDraw.noiseInto(window_rng, own.window_number, @intCast(character), 0, noise);
             for (noise) |*number| {
                 number.* *= if (steps == 1) 0.25 else 1;
@@ -4890,7 +4960,10 @@ test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's ro
             @memcpy(wanted_rows[character * layout.inputWidth() ..][0..layout.inputWidth()], sampler.row);
         }
         const measures: learner.RoundMeasures = try own.learnRound();
-        try expect(measures.rehearsed_chunks == measures.chunks and measures.failed_rehearsals == 0);
+        // Whole windows are rehearsed, or his saving himself alone.
+        try expectEqual(if (case.is_saving) 0 else measures.chunks, measures.rehearsed_chunks);
+        try expect(measures.saving_chunks >= @as(u32, if (case.is_saving) 2 else 0));
+        try expectEqual(0, measures.failed_rehearsals);
         for (0..2) |chunk| {
             const character: usize = own.chunk_characters[chunk];
             try expectEqual(_f32(steps - 1) / _f32(steps), own.chunk_times[chunk]);

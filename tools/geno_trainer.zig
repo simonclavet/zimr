@@ -17364,8 +17364,22 @@ fn runDynaFlow(
                     "was cut there", .{measures.pieces_cut});
             }
             if (dynaflow_run.recipe.draws.saves_himself_apart_metres < inf(f32)) {
+                const saving_steps: u32 = dynaflow_run.recipe.rehearsal.saving_steps;
+                const how: []const u8 = if (saving_steps > 0)
+                    "and were made from noise, as at play"
+                else
+                    "and drew from the whole range of flow times";
                 say(io, "geno_trainer: {d} of the {d} chunks this round began with the pose off its reference's, " ++
-                    "and drew from the whole range of flow times", .{ measures.saving_chunks, measures.chunks });
+                    "{s}", .{
+                    measures.saving_chunks,
+                    measures.chunks,
+                    how,
+                });
+            }
+            if (dynaflow_run.recipe.policy_rate_fall.to_hours > 0) {
+                say(io, "geno_trainer: the policy's learning rate, {e:.2} this round", .{
+                    dynaflow_run.chunk_learner.policyRate(),
+                });
             }
             say(io, "geno_trainer: round {d}'s time - rows {d:.0} ms, policy {d:.0} ms, physics {d:.0} ms, the walk " ++
                 "back {d:.0} ms, regression {d:.0} ms", .{

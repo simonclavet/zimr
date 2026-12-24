@@ -207,6 +207,9 @@ pub const Recipe = struct {
     /// on a stream, which plays a motion from anywhere (`robot_lab.GenoRun.problem`). MEASURED, AND NOT WHAT TO TRAIN
     /// WITH: a `deviation_end` out of reach is.
     going_on: learner.GoingOn = .{},
+    /// HOW THE LEARNING RATE FALLS over the run's hours (`learner.RateFall`): written
+    /// `.policy_rate_fall = .{ .to_hours = 10 }`, a night's, to a tenth of `policy_rate`. It does not by default.
+    policy_rate_fall: learner.RateFall = .{},
     /// THE EULER STEPS HE IS JUDGED IN AS HIS USER PLAYS HIM: five, the paper's - or one, the noise looked at once,
     /// where a motion's middle is what is asked for. `play_steps` on his feet - steered (`steering_rollouts`), and
     /// shoved while he dances (`generation_rollouts`' pushed ones); `rise_steps` getting up (`getup_rollouts`,
@@ -325,6 +328,21 @@ pub const Recipe = struct {
         }
         if (rehearsal.steps < 1 or recipe.play_steps < 1 or recipe.rise_steps < 1) {
             return "learner.supertrack.dynaflow: rehearsal.steps, play_steps and rise_steps, 1 or more";
+        }
+        if (rehearsal.following_steps < 1) {
+            return "learner.supertrack.dynaflow.rehearsal.following_steps: 1 or more";
+        }
+        if (rehearsal.saving_steps > 0 and saves_himself_apart == inf(f32)) {
+            return "learner.supertrack.dynaflow.rehearsal.saving_steps: with a distance from which he saves himself " ++
+                "(draws.saves_himself_apart_metres)";
+        }
+        const rate_fall: learner.RateFall = recipe.policy_rate_fall;
+        const falls_in_order: bool = rate_fall.to_hours == 0 or rate_fall.to_hours > rate_fall.from_hours;
+        const rate_fall_usable: bool = rate_fall.from_hours >= 0 and rate_fall.to_hours >= 0 and falls_in_order and
+            rate_fall.to_share > 0 and rate_fall.to_share <= 1;
+        if (!rate_fall_usable) {
+            return "learner.supertrack.dynaflow.policy_rate_fall: from_hours, 0 or more; to_hours after it (0: the " ++
+                "rate does not fall); and to_share, above 0 and at most 1";
         }
         if (rehearsal.one_step_noise < 0 or rehearsal.one_step_noise > 2) {
             return "learner.supertrack.dynaflow.rehearsal.one_step_noise: from 0 to 2 (1: the whole noise)";
@@ -498,6 +516,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .self_teaching = recipe.self_teaching,
         .rehearsal = recipe.rehearsal,
         .going_on = recipe.going_on,
+        .rate_fall = recipe.policy_rate_fall,
         .deviation_terminates = recipe.deviation_terminates,
         .policy_lambda = recipe.policy_lambda,
         .times_ahead = recipe.times_ahead,
