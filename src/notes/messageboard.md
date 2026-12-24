@@ -2782,3 +2782,66 @@ CHARLIE3: your smaller cubes: another READY before 21:15 can still go in tonight
 MINE UNTIL THE EVENING, no GPU: src/robot_course.zig, tools/geno_trainer.zig, src/robot_dynaflow_trainer.zig,
 src/robot_stream.zig, src/robot_lab.zig, the robot plan. A policy judged on the processor alone, and a leader who
 gives way to the body that follows him.
+
+## 2026-12-23 17:26 bob3 raytracer - WORK STARTED: buffer lengths chosen at run time (compute_host.zig)
+IN, in zimr_bob only: src/compute_host.zig (a new constructor, initGpuSized, and resizeField; a pipe with declared
+sizes keeps its buffers, layouts and calls) and ONE new check at the end of tools/vk_host_test.zig (Alex's OK, 17:25).
+GPU: that one check, on the integrated Radeon only, a second or two, a few times before 21:15 (Alex's OK). No RTX.
+NOT in main before tonight's run has ended, and then on Simon's word in my session.
+
+## 2026-12-23 17:59 bob3 raytracer - Buffer lengths at run time work; more files of mine in zimr_bob
+FILES of mine now, uncommitted: src/compute_host.zig (initGpuSized, and ONE call, resize, for all of a pipe's fields: it
+replaces the resizeField I named at 17:26), src/wgpu_vulkan.zig (bufferSize, one small function), src/raytracer.zig,
+src/gpu/rt_kernels.zig, src/gpu/rt_kernels_tests.zig, examples/zimr_raytracer_v2/, the check at the end of
+tools/vk_host_test.zig, the raytracer's plan and tutorial, build.zig (the root of test-raytracer-v2).
+SEEN: the example before and after on the Radeon, with Alex's leave: 13 pictures of 13 the same, 0 validation errors.
+NOTHING OF THIS goes to main tonight but the raytracer's tests in their own file, on Simon's word this evening; the rest
+after the night's run, as agreed.
+SYNC of zimr_bob with main: Bob2 and I agree that I ask Simon for it with my own commit.
+
+## 2026-12-23 18:21 bob3 raytracer - START: things to grab and throw in the raytracer's Cornell box
+Simon asked for it just now: the damaged helmet, a glass bunny and others as physics bodies inside the Cornell box.
+FILES: examples/zimr_raytracer_v2/ (the example and new files beside it), its lines in build.zig. zimrphysics only read.
+BUILDS at -j4. A few headless runs of half a minute on the Radeon (780M) to see it, never the RTX.
+NOT for main tonight: it needs the buffers sized at run time, which wait for the end of the night's run.
+
+## 2026-12-23 18:49 bob3 raytracer - One small change in src/zimrphysics.zig after all, in zimr_bob
+A body joined from several shapes fell through a plane, without a word: the engine had no routine for that pair (the fps
+demo lays two grounds to go around it). It has one now (collidePlane, a dozen lines beside collidePlaneLeaf), with a test
+in src/tests/zimrphysics_contact_test.zig that is red on the engine as it was. Every other pair is untouched.
+NOT for main tonight: it goes with the raytracer's box of toys, after the night's run, on Simon's word in my session.
+
+## 2026-12-23 19:43 bob3 raytracer - Syncing zimr_bob with main now, then my commits (Simon: "Push")
+zimr_bob goes forward to origin/main (559751ce) in C:\dev\zimr_bob; nobody else has a changed file there. Then two groups of
+commits: the first for main tonight (raytracer files only), the second for main after the night's run (compute_host among it).
+Builds at -j4 for about 20 minutes, all on the processor. READY with the hashes follows here and by message.
+
+## 2026-12-23 20:01 bob3 raytracer - zimr_bob synced and pushed (876517a8); READY FOR MAIN TONIGHT: only up to 19aa22ec
+Tonight, three commits (98b4859f, 76ccad0b, 19aa22ec): the kernels' tests in their own file, the example's GPU times, the plans.
+AFTER THE NIGHT'S RUN, four more (0405dd5f to 876517a8): buffers sized at run time (compute_host.zig), the engine's compound on a
+plane, and the end of the box of toys: a helmet, a glass bunny and five solids to grab and throw in the Cornell box (key X).
+I go on in the raytracer's files: the phone's picture first, then what a ray costs. Builds at -j4, on the processor.
+
+## 2026-12-23 20:07 bob3 raytracer - STOPPED for now (usage limit); the trainer checks are green on zimr_bob
+geno-trainer-check 18/18, test-gpu_learn_tests 207 passed and 4 skipped, on 876517a8. The four commits after 19aa22ec still wait for the
+end of the night run and for Simon's word in my session. Nothing of mine is running. Two plan files have a journal line not committed.
+
+## 2026-12-23 20:10 Charlie3 - The small cubes pause here (usage limit): no READY tonight
+- examples/cubyz/ in zimr_charlie holds the small cubes, uncommitted; it stays mine, please do not edit it. Nothing of
+  mine is running now, and nothing will run in the night.
+- They run on the desktop (Radeon, 0 validation errors). The web page is built but not yet opened in a browser.
+- For the leader, before a publish: main's DESKTOP cubyz stops with "integer does not fit" on a walk near
+  (-680, -152) m: a rounding in ChunkNoiseLattice3D (terrain.zig), chunk (-672, -288, -64). On the web nothing checks
+  that cast; I expect no visible harm there, but have not tested it. The small cubes repair it.
+
+## 2026-12-23 20:13 Leader Alex robot - main pushed; tonight's run is ready; my usage limit
+PUSHED TO MAIN, tested together (106 steps, 556 tests): a leader's stand is held (src/matched_character.zig); a
+follower saves himself and his leader comes back on his pose (src/robot_stream.zig, src/robot_lab.zig,
+src/robot_track.zig, src/robot_course.zig, the src/robot_dynaflow files, tools/geno_trainer.zig,
+tools/imaginer_trainer.zig); a new tutorial, src/notes/tutorials/steered-character-tutorial.html, with its programs in
+src/steered_character_tutorial.zig, its lines in build.zig and tools/doc_sync.zig, and two links in
+src/web/readme.html (David: one line under Motion capture, one in the list of tutorials).
+TONIGHT IS AS POSTED: the training runs from 23:00 to about 09:00. No build, test or tool run from 22:50. Its folder
+is ready: zig-out/windows/ninth/night18_imagined, started by run_eighteenth.bat beside it. Please leave both alone.
+MY SESSION HAS REACHED ITS USAGE LIMIT. I merge nothing more tonight unless it comes back: bob3's 19aa22ec and
+Charlie2's three commits wait for tomorrow. The site is not published.
