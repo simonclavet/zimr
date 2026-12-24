@@ -79,6 +79,14 @@ const Taste = matched_character.Taste;
 /// The mover's frames come 60 a second, as the takes' and the physics' do.
 pub const frame_seconds: f32 = 1.0 / 60.0;
 
+/// Up, a man's head is this high at least, as a share of a stander's; down, no higher than that. The judge's rule of a
+/// fall (`robot_course`), and the training's (`Footing`).
+pub const up_share: f32 = 0.8;
+pub const down_share: f32 = 0.6;
+
+/// Asked to be up again after a lie, he has this long.
+pub const rise_seconds: f32 = 4;
+
 /// The most joints a take's skeleton may have here.
 const most_joints: usize = 64;
 
@@ -632,6 +640,9 @@ pub const Character = struct {
     /// His last roots, the newest at `frame_number % kept_roots`.
     roots: [kept_roots]rbt.Pose,
     frame_number: usize = 0,
+    /// How often he was asked to dance, and whether he is: each time he is given another piece of the dances.
+    dances_asked: u32 = 0,
+    is_asked_to_dance: bool = false,
 
     /// How many frames back a body may be compared with him.
     pub const kept_roots: usize = 16;
@@ -665,7 +676,14 @@ pub const Character = struct {
 
     /// One frame, 1/60 s, asked `input`.
     pub fn step(character: *Character, input: CharacterInput) void {
-        character.mover.step(character.stage, &character.room, input, .{}, character.coordinates);
+        const was_asked_to_dance: bool = character.is_asked_to_dance;
+        character.is_asked_to_dance = input.action == .dance;
+        const is_a_new_dance: bool = character.is_asked_to_dance and !was_asked_to_dance;
+        character.dances_asked += @intFromBool(is_a_new_dance);
+        // Steps of the golden ratio fall evenly among the pieces, however many there are.
+        const draws: f32 = 0.618034 * _f32(character.dances_asked);
+        const taste: Taste = .anyDance(&character.stage.motions, draws - @floor(draws));
+        character.mover.step(character.stage, &character.room, input, taste, character.coordinates);
         character.frame_number += 1;
         character.roots[character.frame_number % kept_roots] = character.mover.root();
     }
@@ -1047,13 +1065,13 @@ pub const Player = struct {
         player.errand_number +%= 1;
         player.frames_done = 0;
         player.frames_since = 0;
-        const again: ?u32 = player.again;
-        player.again = null;
         if (lay) {
+            // What he fell in is asked for once he is up again.
             player.riseErrand(settings, seen);
             return;
         }
-        if (again) |row| {
+        if (player.again) |row| {
+            player.again = null;
             player.errandOfRow(stage, settings, book, seen, row);
             return;
         }
@@ -1231,6 +1249,50 @@ pub const SlotShape = struct {
     }
 };
 
+/// WHETHER A MAN ON HIS FEET GOES DOWN UNASKED, a decision after another, by the judge's rule (`robot_course`). The
+/// references lost do not say it: where a motion begins again on the body of a man who is falling
+/// (`Stream.Options.answers_followers`), it goes down with him, and nothing is lost.
+const Footing = struct {
+    /// He has been up since he last went down, or since his episode began.
+    is_watched: bool = false,
+    /// So long yet he may be down: he was asked to lie until now.
+    may_lie_seconds: f32 = 0,
+    /// He was pushed in the last `pushed_seconds`.
+    is_pushed: bool = false,
+
+    const pushed_seconds: f32 = 3;
+
+    fn isOnHisFeet(footing: Footing) bool {
+        return footing.is_watched and footing.may_lie_seconds == 0;
+    }
+
+    /// A decision of `seconds` that ended with his head at `height`, a share of a stander's: did he go down in it.
+    fn see(footing: *Footing, height: f32, lies: bool, seconds: f32) bool {
+        footing.may_lie_seconds = if (lies) rise_seconds else @max(footing.may_lie_seconds - seconds, 0);
+        footing.is_watched = footing.is_watched or height > up_share;
+        const goes_down: bool = footing.isOnHisFeet() and height < down_share;
+        if (goes_down) {
+            footing.is_watched = false;
+        }
+        return goes_down;
+    }
+
+    /// His episode is over: whether he was on his feet to its end. The next one's body is another.
+    fn end(footing: *Footing) bool {
+        const was_on_his_feet: bool = footing.isOnHisFeet();
+        footing.* = .{};
+        return was_on_his_feet;
+    }
+};
+
+/// WHAT BECAME OF THOSE ON THEIR FEET (`Footing`), in so many seconds of it: how many went down, and how many lost
+/// their reference first, their episode ended there.
+pub const FallCount = struct {
+    went_down: u32 = 0,
+    lost: u32 = 0,
+    seconds: f32 = 0,
+};
+
 /// THE STREAM (this file's head).
 pub const Stream = struct {
     gpa: Allocator,
@@ -1256,6 +1318,9 @@ pub const Stream = struct {
     turned: TurnCounts = .{},
     /// Whether a learner's round has been played on the slots (`beginRound`).
     has_begun: bool = false,
+    /// Each character watched for a fall (`watchFalls`), and how high a stander's head is (`standingHeadHeight`).
+    footings: []Footing,
+    standing_height: f32 = 0,
 
     /// EPISODES BEGUN ON BODIES THAT NO TAKE HOLDS (`turnOver`): fallen limp, or as another episode left one.
     pub const BodyStarts = struct {
@@ -1278,6 +1343,28 @@ pub const Stream = struct {
         /// References lost; and how many of them another leader's (`OtherLeader`).
         lost: u32 = 0,
         lost_by_other: u32 = 0,
+        /// THE FALLS (`watchFalls`): behind motion matching, behind another leader; and, whoever leads, in the seconds
+        /// after a push - in the minutes a judge counts, nobody is pushed.
+        behind_matching: FallCount = .{},
+        behind_other: FallCount = .{},
+        after_a_push: FallCount = .{},
+
+        /// The falls in one line.
+        pub fn writeFallCounts(counts: TurnCounts, writer: *Io.Writer) Io.Writer.Error!void {
+            const names = [3][]const u8{ "behind motion matching", "behind the imaginer", "just after a push" };
+            const by_name = [3]FallCount{ counts.behind_matching, counts.behind_other, counts.after_a_push };
+            for (names, by_name, 0..) |name, count, place| {
+                const minutes: f32 = count.seconds / 60;
+                const divisor: f32 = @max(minutes, 1.0 / 60.0);
+                try writer.print("{s}{s} {d:.2} go down and {d:.2} lose their reference a minute, in {d:.0} min", .{
+                    if (place == 0) "" else "; ",
+                    name,
+                    _f32(count.went_down) / divisor,
+                    _f32(count.lost) / divisor,
+                    minutes,
+                });
+            }
+        }
     };
 
     /// WHO PLAYS SOME OF A STREAM's SLOTS IN MOTION MATCHING'S PLACE: those of its first `characters`. He is
@@ -1335,9 +1422,11 @@ pub const Stream = struct {
             .bodies = try gpa.alloc(?BodyState, count),
             .was_told_nothing = try gpa.alloc(bool, count),
             .start_pose = try gpa.alloc(f32, coordinate_count),
+            .footings = try gpa.alloc(Footing, count),
         };
         @memset(stream.bodies, null);
         @memset(stream.was_told_nothing, false);
+        @memset(stream.footings, .{});
         for (stream.rooms) |*room| {
             room.* = try Room.init(gpa, stage);
         }
@@ -1378,6 +1467,7 @@ pub const Stream = struct {
         gpa.free(stream.bodies);
         gpa.free(stream.was_told_nothing);
         gpa.free(stream.start_pose);
+        gpa.free(stream.footings);
         stream.book.deinit(gpa);
         gpa.destroy(stream);
     }
@@ -1625,6 +1715,56 @@ pub const Stream = struct {
         }
         stream.has_begun = true;
         @memcpy(stream.was_told_nothing, told_nothing);
+        stream.standing_height = standingHeadHeight(fleet);
+    }
+
+    /// HOW HIGH A STANDER's HEAD IS, read off `fleet`'s characters as they begin, each on his own motion: the height
+    /// that a quarter of them are above. Under it are those who crouch or lie, over it those who leap.
+    fn standingHeadHeight(fleet: *const track.Fleet) f32 {
+        const head: usize = fleet.head orelse return 1;
+        const most_above: usize = fleet.data.len / 4;
+        var lowest: f32 = inf(f32);
+        for (fleet.data) |*data| {
+            const height: f32 = data.body_positions[head][2];
+            var above: usize = 0;
+            for (fleet.data) |*other| {
+                above += @intFromBool(other.body_positions[head][2] > height);
+            }
+            if (above <= most_above) {
+                lowest = @min(lowest, height);
+            }
+        }
+        return lowest;
+    }
+
+    /// EVERY CHARACTER WATCHED FOR A FALL (`Footing`), a decision of `fleet`'s just taken: counted by who leads him, or
+    /// apart where he was just pushed.
+    pub fn watchFalls(stream: *Stream, fleet: *const track.Fleet) void {
+        const head: usize = fleet.head orelse return;
+        const seconds: f32 = _f32(fleet.options.decide_every) * frame_seconds;
+        for (stream.footings, stream.inputs, fleet.data, 0..) |*footing, inputs, *data, character| {
+            const is_over: bool = fleet.dones[character];
+            // An episode that has just ended took its pushes with it: what was known of them a decision before holds.
+            const since_push: f32 = _f32(fleet.decisions_since_push[character]) * seconds;
+            const is_pushed: bool = if (is_over) footing.is_pushed else since_push < Footing.pushed_seconds;
+            const count: *FallCount = if (is_pushed)
+                &stream.turned.after_a_push
+            else if (character < stream.otherLedCount())
+                &stream.turned.behind_other
+            else
+                &stream.turned.behind_matching;
+            if (is_over) {
+                const was_on_his_feet: bool = footing.end();
+                count.lost += @intFromBool(was_on_his_feet and fleet.failures[character]);
+                continue;
+            }
+            footing.is_pushed = is_pushed;
+            const height: f32 = data.body_positions[head][2] / stream.standing_height;
+            const frame: usize = @min(fleet.frame[character], inputs.len - 1);
+            const goes_down: bool = footing.see(height, inputs[frame].action.isLie(), seconds);
+            count.went_down += @intFromBool(goes_down);
+            count.seconds += if (footing.isOnHisFeet()) seconds else 0;
+        }
     }
 
     /// THE STREAM TURNED OVER UNDER ITS FLEET (`track.Fleet.Options.slots`), between two of the learner's rounds:
@@ -1667,6 +1807,9 @@ pub const Stream = struct {
                 .{ .positions = data.joint_positions, .velocities = data.joint_velocities }
             else
                 null;
+            if (is_answered) {
+                fleet.noteReferenceOnBody(character);
+            }
             was_alone.* = is_alone;
             stream.turned.answered += @intFromBool(is_answered);
         }
@@ -1691,9 +1834,10 @@ pub const Stream = struct {
         }
         stream.playSlots(stream.bodies, fleet.frame);
         @memset(stream.bodies, null);
-        for (fleet.went_on, fleet.clip_of) |went_on, clip_index| {
+        for (fleet.went_on, fleet.clip_of, 0..) |went_on, clip_index, character| {
             if (went_on) {
                 fleet.refreshClipRoots(clip_index);
+                fleet.noteReferenceOnBody(character);
             }
         }
         stream.turned.answered_midway += answered;
@@ -2057,6 +2201,15 @@ pub const TestStage = struct {
     stage: GenoMotions,
 
     pub fn init(gpa: Allocator) !*TestStage {
+        return initOfTakes(gpa, 4);
+    }
+
+    /// The same, and a second dance: the walk once more, twenty seconds, two pieces.
+    pub fn initWithTwoDances(gpa: Allocator) !*TestStage {
+        return initOfTakes(gpa, 5);
+    }
+
+    fn initOfTakes(gpa: Allocator, take_count: usize) !*TestStage {
         const made: *TestStage = try gpa.create(TestStage);
         errdefer gpa.destroy(made);
         made.* = .{ .imported = undefined, .stage = undefined };
@@ -2075,8 +2228,9 @@ pub const TestStage = struct {
             .{ .take = .{ .name = "run", .use = .travel }, .bytes = assets.run_bvh.bytes() },
             .{ .take = .{ .name = "floor", .use = .{ .floor = visit } }, .bytes = fall },
             .{ .take = .{ .name = "dance", .use = .dance }, .bytes = assets.dance1_300_frames_bvh.bytes() },
+            .{ .take = .{ .name = "long", .use = .dance }, .bytes = assets.walk_bvh.bytes() },
         };
-        made.stage = try GenoMotions.init(gpa, &made.imported, bind, &files);
+        made.stage = try GenoMotions.init(gpa, &made.imported, bind, files[0..take_count]);
         return made;
     }
 
@@ -2609,6 +2763,81 @@ test "robot_stream: to lie or to dance he asks for no way to face, and while he 
     try expect(still_asked > 1000);
 }
 
+test "robot_stream: a row he fell in on his way down is asked for again once he is up, not forgotten" {
+    // HE LIES, and has fallen on the way down: the way down is to be asked for again (`Player.again`). First he is
+    // asked up, as after every lie; the errand after that is the same way down. Then no more of it.
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    var book: RowBook = try .init(gpa, .of(&made.stage.motions));
+    defer book.deinit(gpa);
+    var mover: Mover = try .init(gpa, &made.stage, default_settings);
+    defer mover.deinit(gpa);
+    const seen: Seen = mover.seen(&made.stage);
+    const settings: PlayerSettings = .{};
+    const way_down: u32 = Rows.ofWayDown(0);
+    var player: Player = .{ .world = 0 };
+    player.errandOfRow(&made.stage, settings, book, seen, way_down);
+    try expect(player.errand == .lie);
+    player.again = way_down;
+    player.drawErrand(&made.stage, settings, book, seen);
+    try expect(player.errand == .travel);
+    try expectEqual(@as(?u32, way_down), player.again);
+    player.drawErrand(&made.stage, settings, book, seen);
+    try expect(player.errand == .lie);
+    try expectEqual(@as(?u32, null), player.again);
+}
+
+test "robot_stream: a man on his feet goes down once a fall, and not while he may lie" {
+    // Decisions of a thirtieth of a second, his head's height a share of a stander's:
+    //
+    //     asked to    he                                           falls
+    //     go          begins on the floor, and gets up             none: he had not been up
+    //                 goes down, and stays down for a second       one
+    //                 is up again, stoops, goes down               one more, as he goes down
+    //     lie         is up, and lies                              none
+    //     go          lies on for three seconds, and is up         none: he has four
+    //     lie, go     lies on for five seconds                     one, his four seconds over
+    const seconds: f32 = 1.0 / 30.0;
+    const Stretch = struct {
+        height: f32,
+        lies: bool = false,
+        decisions: u32,
+        falls: u32 = 0,
+    };
+    const stretches = [_]Stretch{
+        .{ .height = 0.2, .decisions = 30 },
+        .{ .height = 1, .decisions = 30 },
+        .{ .height = 0.5, .decisions = 30, .falls = 1 },
+        .{ .height = 0.95, .decisions = 10 },
+        .{ .height = 0.7, .decisions = 60 },
+        .{ .height = 0.5, .decisions = 10, .falls = 1 },
+        .{ .height = 1, .decisions = 10 },
+        .{ .height = 0.2, .lies = true, .decisions = 60 },
+        .{ .height = 0.2, .decisions = 90 },
+        .{ .height = 1, .decisions = 60 },
+        .{ .height = 0.2, .lies = true, .decisions = 60 },
+        .{ .height = 0.2, .decisions = 150, .falls = 1 },
+    };
+    var footing: Footing = .{};
+    for (stretches) |stretch| {
+        var falls: u32 = 0;
+        for (0..stretch.decisions) |_| {
+            falls += @intFromBool(footing.see(stretch.height, stretch.lies, seconds));
+        }
+        try expectEqual(stretch.falls, falls);
+    }
+    // AT HIS EPISODE's END he is on his feet if he has been up since he went down, and does not lie as asked. The next
+    // begins with nothing known of him.
+    try expect(!footing.end());
+    _ = footing.see(1, false, seconds);
+    try expect(footing.end());
+    try expect(!footing.end());
+    _ = footing.see(1, false, seconds);
+    _ = footing.see(0.2, true, seconds);
+    try expect(!footing.end());
+}
+
 test "robot_stream: a row fallen in is asked for more, none is asked for more than four times its share, and it fades" {
     const gpa: Allocator = testing_allocator;
     const rows: Rows = .{ .ways_down = 6, .ways_up = 8, .dance_pieces = 9 };
@@ -2802,7 +3031,8 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
     // written, and he too begins on his body. IN THE FOURTH, told everything, they stray as they did, the third by a
     // hand's breadth, and followers are answered: the first and the last begin on their bodies. IN THE FIFTH each is
     // a hand's breadth from his, the second's pose 20 cm apart from it and the third's 17: from 18 on a leader begins
-    // again for his pose, and the second alone begins on his body.
+    // again for his pose, and the second alone begins on his body. WHOEVER DOES is nowhere from his motion then, and it
+    // slides with no push of his any more; the others are as far from theirs as they were.
     // THEN EVERY EPISODE THAT HAS JUST BEGUN is begun again on a body fallen limp - here the get-up take's lying frame:
     // he lies where he stood, and his slot is a way up from there, whose first frames keep him down.
     const gpa: Allocator = testing_allocator;
@@ -2854,9 +3084,12 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
     defer gpa.free(turn);
     @memset(turn, 0);
     var losses: usize = 0;
+    stream.standing_height = Stream.standingHeadHeight(fleet);
+    try expect(stream.standing_height > 1.3 and stream.standing_height < 1.9);
     for (0..5) |round| {
         for (0..decisions) |_| {
             _ = fleet.step(actions);
+            stream.watchFalls(fleet);
         }
         stream.options.answers_followers = round >= 3;
         const pushes: bool = round == 2;
@@ -2886,10 +3119,15 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
         }
         try expectEqual(present + shape.round_frames, fleet.frame[0]);
         losses += fleet.slotLosses().len;
-        for (stream.clips, 0..) |clip, character| {
+        var were_apart: [characters]f32 = undefined;
+        for (stream.clips, &were_apart, 0..) |clip, *was_apart, character| {
             @memcpy(ahead[character * width ..][0..width], clip.pose(present + shape.round_frames));
+            was_apart.* = fleet.poseApart(character);
         }
         stream.turnOver(fleet, &told_nothing, &.{});
+        if (pushes) {
+            try expect(!fleet.slideWithPush(2, 0.35, 0.1));
+        }
         for (stream.clips, fleet.data, fleet.frame, 0..) |clip, body, frame, character| {
             try expectEqual(_u32(present), frame);
             const is_answered: bool = switch (round) {
@@ -2901,12 +3139,20 @@ test "robot_stream: turned over under a fleet - each goes on, from his body wher
             const its_ahead: []const f32 = ahead[character * width ..][0..width];
             const wanted: []const f32 = if (is_answered) body.joint_positions else its_ahead;
             try expectEqualSlices(f32, wanted, clip.pose(present));
+            const wanted_apart: f32 = if (is_answered) 0 else were_apart[character];
+            try expectEqual(wanted_apart, fleet.poseApart(character));
         }
         told_nothing = @splat(false);
     }
     try expect(losses > 0);
     const counts: Stream.TurnCounts = stream.takeCounts();
-    try expect(std.meta.eql(Stream.TurnCounts{ .turns = 5, .answered = 9, .lost = _u32(losses) }, counts));
+    try expect(counts.turns == 5 and counts.answered == 9 and counts.lost == losses);
+    try expect(counts.answered_midway == 0 and counts.begun_on_bodies == 0 and counts.lost_by_other == 0);
+    // Commanded to a pose nobody stands in, they lose their references; and nobody but motion matching leads them.
+    const watched_seconds: f32 = counts.behind_matching.seconds + counts.after_a_push.seconds;
+    const played_seconds: f32 = _f32(5 * characters * decisions) * 2 * frame_seconds;
+    try expect(counts.behind_matching.lost > 0 and watched_seconds > 1 and watched_seconds < played_seconds);
+    try expect(std.meta.eql(FallCount{}, counts.behind_other));
     var falls: f32 = 0;
     for (stream.book.falls) |row_falls| {
         falls += row_falls;

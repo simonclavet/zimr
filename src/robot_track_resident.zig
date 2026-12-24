@@ -387,7 +387,7 @@ pub const LabelTarget = enum(u8) {
 };
 
 /// THE SIMULATOR's GRADIENT AS THE POLICY's TEACHER (`robot_track_gradient`; `nablamimic_plan.md`, N4a): NablaMimic's
-/// update on the CPU's fleet. With it on, a round is
+/// update. With it on, a round is
 ///
 ///     acting      the fleet's `Options.collect` decisions are one window, every character's kept as the fleet steps
 ///                 (`Resident.act`)
@@ -397,8 +397,9 @@ pub const LabelTarget = enum(u8) {
 ///                 (`Resident.trainOnSimulatorGradient`)
 ///
 /// and nothing else trains: the world model is not updated and gives the policy nothing. The characters act on the
-/// CPU's fleet - a device's simulator has no backward yet (N3). The objective's discount is the policy's
-/// (`Options.policy_discount`); the decision's blend is the learner's filters'.
+/// CPU's fleet, or on the device, which walks its window back itself (robotgpu_plan.md v8, C3d) - with no penalty in
+/// the objective and no critic there. The objective's discount is the policy's (`Options.policy_discount`); the
+/// decision's blend is the learner's filters'.
 pub const SimulatorGradient = struct {
     enabled: bool = false,
     /// NablaPO's per-sample clip (`robot_track_gradient.Options.clip_ratio`).
@@ -2588,10 +2589,10 @@ pub fn Resident(comptime M: type) type {
         critic_arena: ArenaAllocator,
         critic_updates: u32,
         /// Where the learner's parameters end. Everything it keeps lies in [0, `params_end`) of the parameter buffer,
-        /// in the order it is placed: the world model, the policy (by the kit), then the critic's heads and the flow's
-        /// network (by the extras' layout, `buildExtras`). The readback reaches it and the state file saves that
-        /// range, both from this one number - so a block placed later is read back and saved without anyone having to
-        /// remember to add it.
+        /// in the order it is placed: the world model and the policy, their slow averages (by the kit), the world
+        /// model's running statistics (`placeWorldStatistics`), then the critic's heads and the flow's network (by the
+        /// extras' layout, `buildExtras`). The readback reaches it and the state file saves that range, both from this
+        /// one number - so a block placed later is read back and saved without anyone having to remember to add it.
         params_end: u32,
         /// The critic's parameters (its online and target heads): their first float and their count, placed straight
         /// after the world model's running statistics - a count of 0 without a critic.
@@ -5176,8 +5177,8 @@ pub fn Resident(comptime M: type) type {
             assertf(has_hidden_width, @src(), "flow.hidden_width must be above 0 with hidden layers", .{});
             const correlation_time_valid: bool = settings.noise_correlation_seconds >= 0;
             assertf(correlation_time_valid, @src(), "flow.noise_correlation_seconds must not be negative", .{});
-            // A student never acts, learns by FlowDPG alone and takes no step of its own (`robot_lab` refuses each
-            // by name).
+            // A student is not the actor - it acts in its lane alone (`FlowSettings.lane_share`) -, learns by FlowDPG
+            // and takes no step of its own.
             const student_settings_valid: bool = !settings.student or
                 (options.actor != .flow and settings.flow_dpg and settings.fpo_rows == 0);
             assertf(student_settings_valid, @src(), "flow.student: not the actor, flow_dpg on, fpo_rows 0", .{});

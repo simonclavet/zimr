@@ -211,6 +211,8 @@ pub const simulation_bone_name: []const u8 = "Simulation";
 ///     local_velocities                      their changes a second (central differences, `velocitiesOverFrames`)
 ///     local_angular_velocities              the rotations' changes a second, each in its parent's frame
 ///     contacts                              two numbers a frame, 1 or 0: the left toe's, then the right's
+///     limbs                                 where his toes and hands are, and how his toes go: `limb_numbers` a frame,
+///                                           once `addLimbs` has read them; none before
 pub const PreparedTake = struct {
     skeleton: Skeleton,
     frame_count: usize,
@@ -220,6 +222,7 @@ pub const PreparedTake = struct {
     local_velocities: []Vec,
     local_angular_velocities: []Vec,
     contacts: []f32,
+    limbs: []f32 = &.{},
 
     /// Where bone `bone` of frame `frame` is in the arrays (bone 0 the simulation bone).
     pub fn at(prepared: PreparedTake, frame: usize, bone: usize) usize {
@@ -234,6 +237,7 @@ pub const PreparedTake = struct {
         gpa.free(prepared.local_velocities);
         gpa.free(prepared.local_angular_velocities);
         gpa.free(prepared.contacts);
+        gpa.free(prepared.limbs);
         prepared.* = undefined;
     }
 };
@@ -261,6 +265,12 @@ fn scaledAngleAxis(rotation: Quat) Vec {
     }
     const half_angle_over_length: f32 = atan2Rad(vector_length, rotation[3]) / vector_length;
     return splat(2 * half_angle_over_length) * vector_part;
+}
+
+/// THE TURN FROM ROTATION `before` TO `after`, as a scaled angle-axis, by the shorter way round: in the frame the two
+/// are expressed in, applied on the left.
+pub fn turnBetween(before: Quat, after: Quat) Vec {
+    return scaledAngleAxis(shorterWayRound(qmul(after, conjugate(before))));
 }
 
 /// THE ROTATION THAT TURNS DIRECTION `from` ONTO DIRECTION `to` by the shortest arc (the reference's `quat.between`,
@@ -1318,6 +1328,13 @@ pub fn prepareTake(gpa: Allocator, take: Take, preparation: Preparation) !Prepar
 ///     hips_velocity           the hips' local velocity                                                     3
 ///     angular_velocities      every bone's local angular velocity but the simulation bone's                3 a bone
 ///     contacts                the left toe's contact, then the right's: 1 down, 0 up                       2
+///
+/// And, in a layout that has them (`PoseLayout.has_limbs`), what `addLimbs` reads, the left limb's before the right's:
+///
+///     toe_places              the toes' places, seen from the simulation bone                              6
+///     toe_velocities          their velocities in the world, seen from the simulation bone of the frame    6
+///                             before: a foot that stands has none
+///     hand_places             the hands' places, seen from the simulation bone                             6
 pub const PoseKind = enum(u8) {
     root_velocity,
     root_angular_velocity,
@@ -1326,6 +1343,9 @@ pub const PoseKind = enum(u8) {
     hips_velocity,
     angular_velocities,
     contacts,
+    toe_places,
+    toe_velocities,
+    hand_places,
 };
 
 /// Where a kind's numbers lie in a pose vector: the first, and how many.
@@ -1335,13 +1355,19 @@ pub const PoseRange = struct {
 };
 
 /// THE POSE VECTOR's LAYOUT for a prepared skeleton of `bone_count` bones, the simulation bone first: 14 + 9 (B - 1)
-/// numbers - for Geno's 35 joints and the simulation bone, 329.
+/// numbers - for Geno's 35 joints and the simulation bone, 329 - and the limbs' 18 where it has them.
 pub const PoseLayout = struct {
     bone_count: usize,
+    has_limbs: bool = false,
 
     pub fn ofSkeleton(skeleton: Skeleton) PoseLayout {
         const layout: PoseLayout = .{ .bone_count = skeleton.jointCount() };
         return layout;
+    }
+
+    /// A prepared take's: with the limbs' numbers where they were read (`addLimbs`).
+    pub fn ofTake(prepared: PreparedTake) PoseLayout {
+        return .{ .bone_count = prepared.skeleton.jointCount(), .has_limbs = prepared.limbs.len > 0 };
     }
 
     /// How many numbers of `kind` the vector holds.
@@ -1352,6 +1378,7 @@ pub const PoseLayout = struct {
             .rotations => 6 * bones_after_the_root,
             .angular_velocities => 3 * bones_after_the_root,
             .contacts => 2,
+            .toe_places, .toe_velocities, .hand_places => if (layout.has_limbs) 6 else 0,
         };
     }
 
@@ -1368,10 +1395,10 @@ pub const PoseLayout = struct {
         return range;
     }
 
-    /// The vector's length: the contacts are its last numbers.
+    /// The vector's length: the hands' places are its last numbers, or without the limbs the contacts.
     pub fn width(layout: PoseLayout) usize {
-        const contacts: PoseRange = layout.rangeOf(.contacts);
-        return contacts.first + contacts.count;
+        const last: PoseRange = layout.rangeOf(.hand_places);
+        return last.first + last.count;
     }
 };
 
@@ -1470,13 +1497,67 @@ fn storeVecAt(numbers: []f32, first: usize, value: Vec) void {
     numbers[first + 2] = value[2];
 }
 
+/// WHAT HIS FEET AND HANDS ARE, as joints of a prepared skeleton: the left one, then the right.
+pub const LimbEnds = struct {
+    toes: [2]usize,
+    hands: [2]usize,
+};
+
+/// The numbers a frame has for them (`PoseKind`): the toes' places, the toes' velocities, the hands' places.
+pub const limb_numbers: usize = 18;
+
+/// WHERE HIS FEET AND HANDS ARE in every frame of a prepared take, AND HOW HIS FEET GO OVER THE FLOOR, read by its
+/// kinematics into `limbs` (`PoseKind`), from `gpa`.
+///
+/// A TOE's VELOCITY IS IN THE WORLD: none while the foot stands, however he moves over it. It is what brought the toe
+/// from the frame before to this one, turned as the simulation bone was in the frame before: from there, step on step,
+/// it leads to where the toe is. The first frame has the second's.
+pub fn addLimbs(prepared: *PreparedTake, gpa: Allocator, ends: LimbEnds) !void {
+    const skeleton: Skeleton = prepared.skeleton;
+    const bone_count: usize = skeleton.jointCount();
+    const numbers: []f32 = try gpa.alloc(f32, prepared.frame_count * limb_numbers);
+    errdefer gpa.free(numbers);
+    const positions: []Vec = try gpa.alloc(Vec, bone_count);
+    defer gpa.free(positions);
+    const rotations: []Quat = try gpa.alloc(Quat, bone_count);
+    defer gpa.free(rotations);
+    const a_second: Vec = splat(1 / prepared.frame_seconds);
+    var toes_before: [2]Vec = @splat(splat(0));
+    var facing_before: Quat = quat_identity;
+    for (0..prepared.frame_count) |frame| {
+        const first: usize = prepared.at(frame, 0);
+        forwardKinematics(
+            skeleton.parents,
+            prepared.local_positions[first..][0..bone_count],
+            prepared.local_rotations[first..][0..bone_count],
+            positions,
+            rotations,
+        );
+        const into_his_frame: Quat = conjugate(rotations[0]);
+        const of_frame: []f32 = numbers[frame * limb_numbers ..][0..limb_numbers];
+        for (ends.toes, ends.hands, &toes_before, 0..) |toe, hand, *toe_before, side| {
+            const step: Vec = positions[toe] - toe_before.*;
+            storeVecAt(of_frame, 3 * side, rotate(into_his_frame, positions[toe] - positions[0]));
+            storeVecAt(of_frame, 6 + 3 * side, rotate(conjugate(facing_before), step * a_second));
+            storeVecAt(of_frame, 12 + 3 * side, rotate(into_his_frame, positions[hand] - positions[0]));
+            toe_before.* = positions[toe];
+        }
+        facing_before = rotations[0];
+    }
+    if (prepared.frame_count > 1) {
+        @memcpy(numbers[6..12], numbers[limb_numbers + 6 ..][0..6]);
+    }
+    gpa.free(prepared.limbs);
+    prepared.limbs = numbers;
+}
+
 /// FRAME `frame` OF A PREPARED TAKE AS ITS POSE VECTOR (`PoseLayout`, unnormalised), into `out_pose`: the simulation
 /// bone's velocity and angular velocity turned into its own frame (the reference's `quat.inv_mul_vec`), the hips' local
 /// position, every bone after the simulation bone's local rotation as two axes (`zm.twoAxis`: where it turns x and y -
-/// continuous, and free of a quaternion's sign), the hips' local velocity, every such bone's angular velocity, then the
-/// two contacts.
+/// continuous, and free of a quaternion's sign), the hips' local velocity, every such bone's angular velocity, the two
+/// contacts, then the limbs' numbers where the take has them.
 pub fn writePoseVector(prepared: PreparedTake, frame: usize, out_pose: []f32) void {
-    const layout: PoseLayout = .ofSkeleton(prepared.skeleton);
+    const layout: PoseLayout = .ofTake(prepared);
     assertf(out_pose.len == layout.width(), @src(), "writePoseVector: {d} numbers for a pose of {d}", .{
         out_pose.len,
         layout.width(),
@@ -1503,6 +1584,10 @@ pub fn writePoseVector(prepared: PreparedTake, frame: usize, out_pose: []f32) vo
     const contacts: PoseRange = layout.rangeOf(.contacts);
     out_pose[contacts.first] = prepared.contacts[2 * frame];
     out_pose[contacts.first + 1] = prepared.contacts[2 * frame + 1];
+    if (layout.has_limbs) {
+        const limbs: []f32 = out_pose[layout.rangeOf(.toe_places).first..][0..limb_numbers];
+        @memcpy(limbs, prepared.limbs[frame * limb_numbers ..][0..limb_numbers]);
+    }
 }
 
 /// A STRETCH OF A PREPARED TAKE the flow learns from: frames [first, first + count) of `prepared` - a cut of a take
@@ -1548,7 +1633,7 @@ pub const PoseStatistics = struct {
     pub fn ofRanges(gpa: Allocator, ranges: []const TakeRange) !PoseStatistics {
         assertf(ranges.len > 0, @src(), "PoseStatistics.ofRanges: no range", .{});
         const first_take: *const PreparedTake = ranges[0].prepared;
-        const layout: PoseLayout = .ofSkeleton(first_take.skeleton);
+        const layout: PoseLayout = .ofTake(first_take.*);
         const width: usize = layout.width();
         const bone_count: usize = layout.bone_count;
         var frame_count: usize = 0;
@@ -1622,6 +1707,9 @@ pub const PoseStatistics = struct {
         errdefer gpa.free(scales);
         for (std.enums.values(PoseKind)) |kind| {
             const range: PoseRange = layout.rangeOf(kind);
+            if (range.count == 0) {
+                continue;
+            }
             const kind_deviations: []const f32 = deviations[range.first..][0..range.count];
             var deviation_sum: f32 = 0;
             for (kind_deviations) |deviation| {
@@ -1744,7 +1832,7 @@ pub const PoseStatistics = struct {
 /// THE ROTATION OF A SCALED ANGLE-AXIS `turn` (the reference's `quat.from_scaled_angle_axis`): about its direction, by
 /// its length - the quaternion (sin(a / 2) n, cos(a / 2)) with a = |turn| and n its direction; for a turn shorter than
 /// 1e-8 the limit (turn / 2, 1), made unit.
-fn rotationOfScaledAngleAxis(turn: Vec) Quat {
+pub fn rotationOfScaledAngleAxis(turn: Vec) Quat {
     const angle: f32 = length3(turn);
     const smallest_angle: f32 = 1.0e-8;
     if (angle < smallest_angle) {
@@ -4765,6 +4853,11 @@ test "PoseStatistics: every normalised number centred, its deviation its spread 
     }
     for (std.enums.values(PoseKind)) |kind| {
         const kind_range: PoseRange = statistics.layout.rangeOf(kind);
+        // The limbs' numbers are not in this layout.
+        const has_the_kind: bool = kind_range.count > 0;
+        if (!has_the_kind) {
+            continue;
+        }
         var spread_sum: f64 = 0;
         for (statistics.spreads[kind_range.first..][0..kind_range.count]) |spread| {
             spread_sum += spread;

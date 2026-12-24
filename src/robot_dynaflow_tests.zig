@@ -2088,6 +2088,38 @@ test "robot_dynaflow_learner: who is off his reference draws his chunk from the 
     try expect(Drawn.belowTracking(own) > any_distance.saving_chunks / 2);
 }
 
+test "robot_dynaflow_learner: an episode begun between two rounds begins from its own command, and pays no rate" {
+    // Two characters commanded by pose. After a round the first is begun anew elsewhere on the dance, as a stream
+    // begins an episode on a fallen body: in the next round its first choice is blended into the command of the pose it
+    // was put in, and has none before it. The second goes on from the last it gave.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *Learner =
+        try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, DanceLearning.options);
+    defer own.deinit();
+    const first: learner.RoundMeasures = try own.learnRound();
+    try expectEqual(0, first.ended);
+    fleet.startAt(0, 0, 300);
+    const of_its_pose: []const f32 = try arena.dupe(f32, fleet.actionBefore(0));
+    const last_given: []const f32 = try arena.dupe(f32, fleet.actionBefore(1));
+    var most_apart: f32 = 0;
+    for (of_its_pose, own.given[0..of_its_pose.len]) |wanted, was| {
+        most_apart = @max(most_apart, @abs(wanted - was));
+    }
+    try expect(most_apart > 0.01);
+    _ = try own.learnRound();
+    const records: []const track.DecisionRecord = own.window.records;
+    try expectEqualSlices(f32, of_its_pose, records[own.window.rowOf(0, 0)].given_before);
+    try expectEqualSlices(f32, last_given, records[own.window.rowOf(0, 1)].given_before);
+    try expectEqualSlices(bool, &.{ false, true }, own.terms.has_window_before);
+}
+
 test "robot_dynaflow_learner: a chunk's own exploration - its first choice alone, one draw held, root H (12.6)" {
     // One choice of six numbers, each at its own spread, on one character's stream, at decision 7 - place 2 of a
     // chunk of three begun at decision 5. Each draw is counted by its decision and its number, so the expected numbers
@@ -2505,6 +2537,214 @@ test "robot_dynaflow_learner: the sampler - a step from t0 = 0.99 is the policy 
     report.print("\n  DF7 sampler: tracking equals today's row's to the bit; generation's largest choice {d:.4}", .{
         largest,
     });
+}
+
+test "robot_dynaflow: how much of his leader's pose is under his choice, by the flow time (v10's 4.26)" {
+    const lean: dynaflow.Lean = .while_following;
+    try expect(lean.isOn() and lean.isUsable());
+    // Nothing at any of the five looks of a motion made from noise, nor at 0.9; half of it halfway; then all of it.
+    for ([_]f32{ 0, 0.2, 0.4, 0.6, 0.8, 0.9 }) |time| {
+        try expect(lean.weightAt(time) == 0);
+    }
+    const halfway: f32 = 0.925;
+    try expect(@abs(lean.weightAt(halfway) - 0.5) < 1.0e-4);
+    for ([_]f32{ dynaflow.tracking_regime_from, 0.99, 1 }) |time| {
+        try expect(lean.weightAt(time) == 1);
+    }
+    // By default never, and two times in the wrong order are no lean.
+    const never: dynaflow.Lean = .{};
+    try expect(!never.isOn() and never.isUsable() and never.weightAt(1) == 0);
+    const backwards: dynaflow.Lean = .{ .from = 0.95, .whole_from = 0.9 };
+    try expect(!backwards.isUsable());
+}
+
+/// THE CLIP's POSE AT FRAME `frame` AS A COMMAND, read from the clip itself: what a leader playing it frame by frame
+/// is at that moment (`rbt.poseCommandsOf`).
+fn clipCommands(learning: *const DanceLearning, frame: u32, out_commands: []f32) void {
+    const fleet: *const track.Fleet = learning.fleet;
+    const clip: *const dance.Clip = &learning.task.clip;
+    const root_len: usize = clip.nq - fleet.m.coordinate_count;
+    const pose: []const f32 = clip.pose(frame)[root_len..];
+    rbt.poseCommandsOf(fleet.m, fleet.rotation_boxes, fleet.options.action_scale, pose, out_commands);
+}
+
+test "robot_dynaflow_learner: leaning, a policy that answers nothing gives his leader's pose, on time (v10's 4.26)" {
+    // A policy of zero weights answers zeros to every row. LED (one look at 0.99) and leaning, what it gives through
+    // the decision's filter, a quarter of the way to each choice, is the leader's own pose one, two and three
+    // decisions on, read here from the clip: whole and on time, where a quarter of the way to that pose itself would
+    // come late. The stiffnesses get nothing. FROM THE NOISE (five looks) nothing is under his choice, and nothing
+    // where the layout does not lean: the zeros that were answered.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const m: *const rbt.Model = fleet.m;
+    const times_ahead = [_]u32{4};
+    const upright: dynaflow.ChunkLayout = .{
+        .decisions = 3,
+        .feature_count = track.localSize(m.body_count),
+        .condition_width = dynaflow.conditionWidth(&times_ahead),
+        .action_width = fleet.action_width,
+    };
+    var leaning: dynaflow.ChunkLayout = upright;
+    leaning.lean = .while_following;
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    const Sampler: type = learner.ChunkSampler;
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var policy: Policy = try .init(testing_allocator, &pipe, leaning, .{ .hidden = 16, .rows = 8 });
+    defer policy.deinit();
+    const weights: []f32 = try arena.alloc(f32, policy.mirror.len);
+    @memset(weights, 0);
+    policy.setWeights(weights);
+    const noise: []f32 = try arena.alloc(f32, leaning.chunkWidth());
+    @memset(noise, 0.5);
+    const condition: []f32 = try arena.alloc(f32, leaning.condition_width);
+    @memset(condition, 0);
+    // Character 0 stands at frame 120 and a decision is two frames: the clip's poses there, and at the three
+    // decisions' ends.
+    const joint_numbers: usize = rbt.actionSize(m);
+    const led: []f32 = try arena.alloc(f32, 4 * joint_numbers);
+    for (0..4) |decision| {
+        const frame: u32 = 120 + 2 * _u32(decision);
+        clipCommands(&learning, frame, led[decision * joint_numbers ..][0..joint_numbers]);
+    }
+    const given: []f32 = try arena.alloc(f32, leaning.action_width);
+    @memset(given, 0);
+    @memcpy(given[0..joint_numbers], led[0..joint_numbers]);
+    const chunk: []f32 = try arena.alloc(f32, leaning.outputWidth());
+    var follower: Sampler = try .init(arena, fleet, learning.rule, leaning, .{});
+    try follower.chunkFor(fleet, &policy.host, policy.mirror, 0, noise, condition, given, chunk);
+    const filter: f32 = follower.settings.shares.offsets;
+    try expect(filter == 0.25);
+    var farthest: f32 = 0;
+    var farthest_moved: f32 = 0;
+    for (0..3) |decision| {
+        const choices: []const f32 = chunk[decision * leaning.action_width ..][0..leaning.action_width];
+        const pose: []const f32 = led[(decision + 1) * joint_numbers ..][0..joint_numbers];
+        for (given[0..joint_numbers], choices[0..joint_numbers], pose, 0..) |*number, choice, command, joint_number| {
+            number.* = rbt.givenAtDecision(choice, number.*, filter);
+            farthest = @max(farthest, @abs(number.* - command));
+            farthest_moved = @max(farthest_moved, @abs(command - led[joint_number]));
+        }
+        for (choices[joint_numbers..]) |stiffness| {
+            try expect(stiffness == 0);
+        }
+    }
+    report.print("\n  a policy that answers nothing: {e:.2} from his leader's pose, which moved {d:.3}", .{
+        farthest,
+        farthest_moved,
+    });
+    try expect(farthest_moved > 1.0e-2);
+    try expect(farthest < 1.0e-4);
+    // From the noise, and without a lean.
+    var from_noise: Sampler = try .init(arena, fleet, learning.rule, leaning, .{ .start_time = 0, .steps = 5 });
+    var alone: Sampler = try .init(arena, fleet, learning.rule, upright, .{});
+    for ([_]*Sampler{ &from_noise, &alone }) |sampler| {
+        @memset(chunk, 1);
+        try sampler.chunkFor(fleet, &policy.host, policy.mirror, 0, noise, condition, given, chunk);
+        for (chunk) |choice| {
+            try expect(choice == 0);
+        }
+    }
+}
+
+test "robot_dynaflow_learner: leaning, his choices hold his leader's pose and his lesson does not (v10's 4.26)" {
+    // One round of two characters, every chunk at a flow time of its own, half of them tracking's. EACH CHUNK's
+    // CHOICES less what the network answers its row, made again with the weights the round acted with, are what the
+    // clip says is under them: P + 3 (P - the P before), a quarter being the filter's share, in the tracking regime;
+    // nothing below 0.9. THE LESSON: every row of the last batch aims at its chunk's label less that.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var options: learner.Options = DanceLearning.options;
+    options.window_chunks = 3;
+    options.lean = .while_following;
+    options.draws = .{ .time_draw = .{ .tracking_share = .{ .share = 0.5 } }, .time_per_chunk = true };
+    const own: *Learner = try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    const acting: []f32 = try arena.dupe(f32, own.policy.mirror);
+    _ = try own.learnRound();
+    const layout: dynaflow.ChunkLayout = own.layout;
+    const width: usize = layout.action_width;
+    const input_width: usize = layout.inputWidth();
+    const output_width: usize = layout.outputWidth();
+    const joint_numbers: usize = rbt.actionSize(learning.fleet.m);
+    const answer: []f32 = try arena.alloc(f32, output_width);
+    const before: []f32 = try arena.alloc(f32, joint_numbers);
+    const after: []f32 = try arena.alloc(f32, joint_numbers);
+    const under: []f32 = try arena.alloc(f32, own.chunk_count * output_width);
+    @memset(under, 0);
+    var following: u32 = 0;
+    var from_noise: u32 = 0;
+    var farthest: f32 = 0;
+    for (0..own.chunk_count) |chunk| {
+        const time: f32 = own.chunk_times[chunk];
+        const is_following: bool = time >= dynaflow.tracking_regime_from;
+        const is_from_noise: bool = time <= 0.9;
+        if (!is_following and !is_from_noise) {
+            // Between the two, a share of it: the first test's.
+            continue;
+        }
+        following += @intFromBool(is_following);
+        from_noise += @intFromBool(is_from_noise);
+        const start_frame: u32 = if (own.chunk_characters[chunk] == 0) 120 else 300;
+        const first_frame: u32 = start_frame + 2 * own.chunk_firsts[chunk];
+        const chunk_under: []f32 = under[chunk * output_width ..][0..output_width];
+        if (is_following) {
+            for (0..layout.decisions) |place| {
+                const frame: u32 = first_frame + 2 * _u32(place);
+                clipCommands(&learning, frame, before);
+                clipCommands(&learning, frame + 2, after);
+                for (chunk_under[place * width ..][0..joint_numbers], before, after) |*number, pose_before, pose| {
+                    number.* = pose + 3 * (pose - pose_before);
+                }
+            }
+        }
+        own.policy.act(acting, own.rows[chunk * input_width ..][0..input_width], answer);
+        const choices: []const f32 = own.outputs[chunk * output_width ..][0..output_width];
+        for (choices, answer, chunk_under) |choice, answered, expected| {
+            farthest = @max(farthest, @abs(choice - answered - expected));
+        }
+    }
+    try expect(following > 0 and from_noise > 0);
+    try expect(farthest < 1.0e-4);
+    var taught_rows: u32 = 0;
+    var farthest_target: f32 = 0;
+    for (0..options.policy.rows) |batch_row| {
+        const inputs: []const f32 = own.batch_inputs[batch_row * input_width ..][0..input_width];
+        const chunk: usize = for (0..own.chunk_count) |candidate| {
+            if (eql(f32, inputs, own.rows[candidate * input_width ..][0..input_width])) {
+                break candidate;
+            }
+        } else return error.TestUnexpectedResult;
+        const time: f32 = own.chunk_times[chunk];
+        const is_checked: bool = time >= dynaflow.tracking_regime_from or time <= 0.9;
+        if (!is_checked) {
+            continue;
+        }
+        taught_rows += 1;
+        const targets: []const f32 = own.batch_targets[batch_row * output_width ..][0..output_width];
+        const labels: []const f32 = own.labels[chunk * output_width ..][0..output_width];
+        for (targets, labels, under[chunk * output_width ..][0..output_width]) |target, label, expected| {
+            farthest_target = @max(farthest_target, @abs(target - (label - expected)));
+        }
+    }
+    report.print("\n  leaning: {d} chunks following and {d} from noise, {e:.2} from the clip's; {d} rows taught, " ++
+        "{e:.2} from theirs", .{
+        following,
+        from_noise,
+        farthest,
+        taught_rows,
+        farthest_target,
+    });
+    try expect(taught_rows > 0);
+    try expect(farthest_target < 1.0e-4);
 }
 
 /// A CHUNK ROLLED BY HAND on a copy of its own of character `character` of `fleet` (`track.CharacterApart`), as a
@@ -3934,6 +4174,29 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
         all_go_on.going_on = going_on;
         try expect(startsWith(u8, all_go_on.problem().?, "learner.supertrack.dynaflow.going_on: a share"));
     }
+    // The learning rate falls, once it has begun to, and not to nothing.
+    var falling: dynaflow_trainer.Recipe = .{ .enabled = true, .policy_rate_fall = .{ .to_hours = 10 } };
+    try expect(falling.problem() == null);
+    const refused_falls = [_]learner.RateFall{
+        .{ .from_hours = 2, .to_hours = 1 },
+        .{ .from_hours = -1, .to_hours = 1 },
+        .{ .to_hours = nan(f32) },
+        .{ .to_hours = 10, .to_share = 0 },
+        .{ .to_hours = 10, .to_share = 1.5 },
+    };
+    for (refused_falls) |rate_fall| {
+        falling.policy_rate_fall = rate_fall;
+        const named: []const u8 = "learner.supertrack.dynaflow.policy_rate_fall:";
+        try expect(startsWith(u8, falling.problem().?, named));
+    }
+    // Whoever has to save himself rehearses it: with a distance from which he has to.
+    var saving: dynaflow_trainer.Recipe = .{ .enabled = true, .rehearsal = .{ .saving_steps = 5 } };
+    try expect(startsWith(u8, saving.problem().?, "learner.supertrack.dynaflow.rehearsal.saving_steps:"));
+    saving.draws.time_per_chunk = true;
+    saving.draws.saves_himself_apart_metres = 0.12;
+    try expect(saving.problem() == null);
+    saving.rehearsal.following_steps = 0;
+    try expect(startsWith(u8, saving.problem().?, "learner.supertrack.dynaflow.rehearsal.following_steps:"));
     // Of those who rehearse, a share that follows.
     var some_follow: dynaflow_trainer.Recipe = .{ .enabled = true, .rehearsal = .{ .share = 0.5 } };
     some_follow.rehearsal.following_share = 1;
@@ -4024,6 +4287,10 @@ test "robot_dynaflow_trainer: a run carried on from its file - its rounds, its p
     // bit - the draws' counter was carried - and the times are not the first window's. Before it, a file WITHOUT
     // progress - the policy's own two blocks, what another run's start file is - gives null and leaves the run as it
     // was.
+    //
+    // THE PUSHES (`KeptPushes`): two fifths open, begun a quarter of an hour in, as the first run's file says - and
+    // still waiting for their take-off, where it says so. A file with progress and no word of them, as they were
+    // written to Dec 24, leaves them as the fleet has them.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -4075,8 +4342,14 @@ test "robot_dynaflow_trainer: a run carried on from its file - its rounds, its p
     const first_window_times: []f32 = try arena.dupe(f32, first.chunk_learner.flow_times);
     try expect(first_window_times.len == characters);
     _ = try first.learnRound();
+    const started_top: rbt.PushTop = learning.fleet.push_top;
+    learning.fleet.push_top = .startingWith(4, 20);
+    const waiting_bytes: []u8 = try first.encodePolicy(testing_allocator, 1.5);
+    defer testing_allocator.free(waiting_bytes);
+    learning.fleet.push_top = .resumedAt(0.4, 0.25);
     const file_bytes: []u8 = try first.encodePolicy(testing_allocator, 1.5);
     defer testing_allocator.free(file_bytes);
+    learning.fleet.push_top = started_top;
     var second: Run = (try Run.init(
         testing_allocator,
         &second_pipe,
@@ -4096,8 +4369,28 @@ test "robot_dynaflow_trainer: a run carried on from its file - its rounds, its p
     try expect(without_progress == null);
     try expect(second.rounds == 0 and second.decisions == 0 and second.chunk_learner.window_number == 0);
     try expectEqualSlices(f32, fresh_weights, second.chunk_learner.policy.mirror);
+    // A FILE OF BEFORE THE PUSHES WERE KEPT, and one of a run whose pushes wait.
+    const file_shape: [8]u32 = first.chunk_learner.policy.fileShape(.tracker);
+    const policy_blocks: [2]kit_mlp.NetworkFile.Block = first.chunk_learner.policy.fileBlocks(&file_shape);
+    const older_progress = [4]f32{ 2, 1.5, 16, 0 };
+    const older_bytes: []u8 = try kit_mlp.NetworkFile.encode(testing_allocator, &.{
+        policy_blocks[0],
+        policy_blocks[1],
+        .{
+            .name = dynaflow_trainer.Progress.block_name,
+            .shape = &dynaflow_trainer.Progress.shape,
+            .numbers = &older_progress,
+        },
+    });
+    defer testing_allocator.free(older_bytes);
+    const older: ?dynaflow_trainer.Progress = try second.carryOn(testing_allocator, older_bytes);
+    try expect(older != null and std.meta.eql(started_top, learning.fleet.push_top));
+    _ = try second.carryOn(testing_allocator, waiting_bytes);
+    try expect(!learning.fleet.pushesHaveBegun() and learning.fleet.pushTopShare() == 0);
     // THE RUN's OWN FILE: carried on.
     const carried: ?dynaflow_trainer.Progress = try second.carryOn(testing_allocator, file_bytes);
+    try expectEqual(rbt.PushTop.resumedAt(0.4, 0.25), learning.fleet.push_top);
+    learning.fleet.push_top = started_top;
     const progress: dynaflow_trainer.Progress = carried orelse return error.TestUnexpectedResult;
     try expect(progress.rounds == 2 and progress.training_minutes == 1.5);
     try expect(second.rounds == first.rounds and second.decisions == first.decisions and first.rounds == 2);
@@ -4350,6 +4643,81 @@ test "robot_dynaflow_trainer: a policy's file says what its rows mean - its norm
         feature_count,
         difference.?,
     });
+}
+
+test "robot_dynaflow_trainer: a policy that leans on its leader's pose says so, in its file and its player's (4.26)" {
+    // Two runs of one recipe, one of them leaning (`Recipe.leans_on_leader`): each reads its own file, and neither
+    // the other's, refused by the rule's layout - the same weights would be played with a pose under them, or
+    // without. A player made from the leaning run's file leans as it did; one from the other's does not. And the
+    // recipe refuses what a lean cannot be put under.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const Run: type = dynaflow_trainer.Run(zn_mlp);
+    const model: *rbt.Model = &learning.task.imported.model;
+    const judge_task: track.Task = robot_geno.tracking_task;
+    const upright_recipe: dynaflow_trainer.Recipe = .{ .enabled = true, .command = .pose };
+    var leaning_recipe: dynaflow_trainer.Recipe = upright_recipe;
+    leaning_recipe.leans_on_leader = true;
+    try expect(leaning_recipe.problem() == null);
+    var upright_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var leaning_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var upright: Run = (try Run.init(
+        testing_allocator,
+        &upright_pipe,
+        model,
+        learning.fleet,
+        learning.rule.normalizer,
+        judge_task,
+        upright_recipe,
+        small_shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer upright.deinit();
+    var leaning: Run = (try Run.init(
+        testing_allocator,
+        &leaning_pipe,
+        model,
+        learning.fleet,
+        learning.rule.normalizer,
+        judge_task,
+        leaning_recipe,
+        small_shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer leaning.deinit();
+    const upright_file: []u8 = try upright.encodePolicy(testing_allocator, 0.5);
+    defer testing_allocator.free(upright_file);
+    const leaning_file: []u8 = try leaning.encodePolicy(testing_allocator, 0.5);
+    defer testing_allocator.free(leaning_file);
+    const Side = struct { run: *Run, own_file: []const u8, other_file: []const u8, lean: dynaflow.Lean };
+    const sides = [2]Side{
+        .{ .run = &upright, .own_file = upright_file, .other_file = leaning_file, .lean = .{} },
+        .{ .run = &leaning, .own_file = leaning_file, .other_file = upright_file, .lean = .while_following },
+    };
+    for (sides) |side| {
+        const run: *Run = side.run;
+        try run.readPolicy(testing_allocator, side.own_file);
+        const difference: ?[]const u8 = try run.meaningProblem(testing_allocator, side.other_file);
+        try expect(startsWith(u8, difference.?, "the rule's layout: whether he leans"));
+        try expectError(error.PolicyMeaningDiffers, run.readPolicy(testing_allocator, side.other_file));
+        const player_file: []u8 = try run.encodePlayer(testing_allocator);
+        defer testing_allocator.free(player_file);
+        var player: dynaflow_trainer.Player = try .read(testing_allocator, player_file);
+        defer player.deinit(testing_allocator);
+        const played: dynaflow.Lean = player.layout.lean;
+        try expect(played.from == side.lean.from and played.whole_from == side.lean.whole_from);
+        // The lean's two numbers stand before the times ahead in the file: those are read past them.
+        try expectEqualSlices(u32, run.chunk_learner.options.times_ahead, player.times_ahead);
+    }
+    var tracker: dynaflow_trainer.Recipe = leaning_recipe;
+    tracker.command = .tracker;
+    const by_offsets: []const u8 = "learner.supertrack.dynaflow.leans_on_leader: commanded by pose";
+    try expect(startsWith(u8, tracker.problem().?, by_offsets));
+    var jumping: dynaflow_trainer.Recipe = leaning_recipe;
+    jumping.shortcut.share = 0.5;
+    const with_own_targets: []const u8 = "learner.supertrack.dynaflow.leans_on_leader: with no chunk aimed";
+    try expect(startsWith(u8, jumping.problem().?, with_own_targets));
 }
 
 test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the bit, and so does a page that rises" {
@@ -4726,6 +5094,67 @@ test "robot_dynaflow_learner: the order in training - the reference's own future
     try expect(!fleet.slideWithPush(0, third, 0.05));
 }
 
+test "robot_dynaflow_learner: the policy's rate falls over the training's hours, and the regression takes it" {
+    // THE SHARE LEFT, from 1 to a fifth between the hours 2 and 10: whole before, halfway at 6, a fifth from 10 on; and
+    // as the cosine has it at 4, 0.2 + 0.8 (1 + cos(pi/4)) / 2. With no hours given, whole always.
+    const fall: learner.RateFall = .{ .from_hours = 2, .to_hours = 10, .to_share = 0.2 };
+    const hours = [_]f32{ 0, 2, 4, 6, 10, 50 };
+    const wanted_shares = [_]f32{ 1, 1, 0.8828427, 0.6, 0.2, 0.2 };
+    for (hours, wanted_shares) |at, wanted| {
+        try expectApproxEqAbs(wanted, fall.at(at), 1.0e-6);
+        try expectEqual(1, (learner.RateFall{}).at(at));
+    }
+    // A LEARNER ON THE DANCE, its rate 1e-3: its network's own, the one its steps are taken at, once the round is over.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena_state.allocator(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var options: learner.Options = DanceLearning.options;
+    options.policy.rate = 1.0e-3;
+    options.rate_fall = fall;
+    const Learner: type = learner.Learner(zn_mlp);
+    const own: *Learner = try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    for (hours, wanted_shares) |at, wanted| {
+        learning.fleet.training_hours = at;
+        _ = try own.learnRound();
+        try expectApproxEqAbs(1.0e-3 * wanted, own.policy.network.spec.rate, 1.0e-9);
+    }
+}
+
+test "robot_dynaflow_learner: the round's last chunks are played, and left out of its lesson (v10's D31)" {
+    // The same round of three chunks of two characters: every chunk taught, the last left out, the last two. Six
+    // chunks are played each time and aimed at the same targets, to the bit: what the last ones caused is still
+    // answered for by those before. The lesson draws from the six, from the four begun before the seventh decision,
+    // from the two begun with the round.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var targets: [3][]f32 = undefined;
+    for ([_]u32{ 6, 4, 2 }, [_]u32{ 9, 6, 3 }, 0..) |taught_count, taught_before, untaught_chunks| {
+        var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+        defer learning.deinit();
+        var options: learner.Options = DanceLearning.options;
+        options.window_chunks = 3;
+        options.untaught_chunks = _u32(untaught_chunks);
+        var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+        const own: *learner.Learner(zn_mlp) =
+            try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, options);
+        defer own.deinit();
+        const measures: learner.RoundMeasures = try own.learnRound();
+        try expectEqual(@as(u32, 6), measures.chunks);
+        try expectEqual(taught_count, own.draw_count);
+        for (own.draw_order[0..own.draw_count]) |chunk| {
+            try expect(own.chunk_firsts[chunk] < taught_before);
+        }
+        targets[untaught_chunks] = try arena.dupe(f32, own.window.targets);
+    }
+    try expect(eql(u8, sliceAsBytes(targets[0]), sliceAsBytes(targets[1])));
+    try expect(eql(u8, sliceAsBytes(targets[0]), sliceAsBytes(targets[2])));
+}
+
 test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's row, his order, on two threads (4.11)" {
     // THE DRAW: of 4,000 characters at a share of 0.4, half of it in one step, 60% do not rehearse, a fifth play in
     // one step and a fifth in five. THE ORDER A PLAYER GIVES: a path with travel alone.
@@ -4761,8 +5190,10 @@ test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's ro
     try expect(danced.asPlayed().path == null and danced.asPlayed().style == .dance);
     try expect(travelled.asPlayed().path != null and travelled.asPlayed().style == .travel);
     // THE CHUNKS: two characters commanded by pose on the dance, its frames from 200 on labelled travel, on two
-    // threads, every one of them rehearsing - in three steps; with another learner, in one; and with a third all of
-    // them following, in one. After a round, so that the acting weights are no longer the slow average's, each
+    // threads, every one of them rehearsing - in three steps; with another learner, in one; with a third all of them
+    // following, in one; and with a fourth, in three. A fifth's rehearse nothing but saving themselves, in three steps,
+    // told every site and the whole order, any distance at all being one to do it at.
+    // After a round, so that the acting weights are no longer the slow average's, each
     // character's next chunk is made apart as the judge's actor makes a player's: a sampler of the test's own from the
     // window's noise - a quarter of it in one step - no site given, or every site where he follows, the order a player
     // would give. The round's row, choices and flow time are those, to the bit.
@@ -4788,20 +5219,34 @@ test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's ro
     var ordered_to: std.EnumArray(dynaflow.Style, u32) = .initFill(0);
     const site_masks: []dynaflow.SiteMask = try arena.alloc(dynaflow.SiteMask, options.times_ahead.len);
     @memset(site_masks, dynaflow.every_site);
-    const Case = struct { one_step_share: f32, following_share: f32, steps: u32 };
+    const Case = struct { one_step_share: f32, following_share: f32, steps: u32, is_saving: bool = false };
     const cases = [_]Case{
         .{ .one_step_share = 0, .following_share = 0, .steps = 3 },
         .{ .one_step_share = 1, .following_share = 0, .steps = 1 },
         .{ .one_step_share = 0, .following_share = 1, .steps = 1 },
+        .{ .one_step_share = 0, .following_share = 1, .steps = 3 },
+        .{ .one_step_share = 0, .following_share = 1, .steps = 3, .is_saving = true },
     };
     for (cases) |case| {
         options.rehearsal = .{
-            .share = 1,
+            .share = if (case.is_saving) 0 else 1,
             .one_step_share = case.one_step_share,
             .steps = 3,
             .one_step_noise = 0.25,
             .following_share = case.following_share,
+            .following_steps = case.steps,
+            .saving_steps = if (case.is_saving) case.steps else 0,
         };
+        if (case.is_saving) {
+            fleet.options.measures_quality = true;
+            options.draws.time_per_chunk = true;
+            options.draws.saves_himself_apart_metres = 1.0e-6;
+            options.draws.mask_draw = .{ .none_given = 0, .every_given = 1 };
+            options.draws.order_draw = .{ .enabled = true, .style = 1, .path = 1 };
+            // One of them among the frames he dances in, the other among those he travels in.
+            fleet.startAt(0, 0, 120);
+            fleet.startAt(1, 0, 300);
+        }
         const steps: u32 = case.steps;
         var pipe: compute_host.Compute(zn_mlp) = .initCpu();
         const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
@@ -4821,6 +5266,7 @@ test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's ro
         const wanted_choices: []f32 = try arena.alloc(f32, 2 * layout.outputWidth());
         const window_rng: zn.Rng = own.rng.split(0);
         for (0..2) |character| {
+            try expect(!case.is_saving or fleet.poseApart(character) > options.draws.saves_himself_apart_metres);
             dynaflow.WindowDraw.noiseInto(window_rng, own.window_number, @intCast(character), 0, noise);
             for (noise) |*number| {
                 number.* *= if (steps == 1) 0.25 else 1;
@@ -4858,7 +5304,10 @@ test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's ro
             @memcpy(wanted_rows[character * layout.inputWidth() ..][0..layout.inputWidth()], sampler.row);
         }
         const measures: learner.RoundMeasures = try own.learnRound();
-        try expect(measures.rehearsed_chunks == measures.chunks and measures.failed_rehearsals == 0);
+        // Whole windows are rehearsed, or his saving himself alone.
+        try expectEqual(if (case.is_saving) 0 else measures.chunks, measures.rehearsed_chunks);
+        try expect(measures.saving_chunks >= @as(u32, if (case.is_saving) 2 else 0));
+        try expectEqual(0, measures.failed_rehearsals);
         for (0..2) |chunk| {
             const character: usize = own.chunk_characters[chunk];
             try expectEqual(_f32(steps - 1) / _f32(steps), own.chunk_times[chunk]);
@@ -6988,6 +7437,17 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
     const saved: robot_course.Reading = try robot_course.judge(gpa, careful, &minutes, .answered, null, four, null);
     try expect(saved.seconds_saving_himself > 0.8 * saved.seconds_watched);
     try expect(!std.meta.eql(saved.bodies_apart, seldom.bodies_apart));
+    // How he does it is the judgement's to say; where it says nothing, as he follows from noise.
+    var told_how: robot_course.Judged = careful;
+    told_how.saving = judged.following;
+    var told_nothing: robot_course.Judged = careful;
+    told_nothing.from_noise = judged.following;
+    const as_told: robot_course.Reading = try robot_course.judge(gpa, told_how, &minutes, .answered, null, four, null);
+    const by_default: robot_course.Reading =
+        try robot_course.judge(gpa, told_nothing, &minutes, .answered, null, four, null);
+    try expect(as_told.seconds_saving_himself > 0.8 * as_told.seconds_watched);
+    try expect(!std.meta.eql(as_told.bodies_apart, saved.bodies_apart));
+    try expect(std.meta.eql(as_told.bodies_apart, by_default.bodies_apart));
     const from_noise_anyway: robot_course.Reading =
         try robot_course.judge(gpa, careful, &minutes, .from_noise, null, four, null);
     try expectEqual(@as(f64, 0), from_noise_anyway.seconds_saving_himself);

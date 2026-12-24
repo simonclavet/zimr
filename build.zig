@@ -12088,6 +12088,9 @@ pub fn build(b: *std.Build) void {
             // flomo's motion matching, native to zimr (`src/notes/motion_matching_plan.md`): its closure is `zm` and
             // `zn`, the codecs and character_flow - shader-free, so its tests run in seconds here.
             "src/motion_matching.zig",
+            // Half a second of motion as a few hundred numbers written by hand, and played back: its closure is motion
+            // matching's (`src/notes/robotgpu_plan.md`, 4.28).
+            "src/motion_code.zig",
             // What gameplay asks of a character, and the numbers a policy reads of it (`src/notes/robotgpu_plan.md`,
             // 4.5): its closure is `zm` alone.
             "src/character_input.zig",

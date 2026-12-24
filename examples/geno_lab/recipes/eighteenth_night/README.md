@@ -88,6 +88,31 @@ last night's network, 48 minutes further on this recipe's idea (`n42_follower`).
    TRAINER, which stays beside its queue: a pose command is a place in the joints' boxes, measured on the stream it was
    trained on.
 
+## What it showed (read on Dec 24)
+
+The run went from 22:27 to 09:06: `01_follow` until 23:20, then 16,004 rounds of `02_steered`. A run of smaller steps
+followed, which Simon ended after its first ten minutes. Falls a minute over all the judge's sticks but the shoved
+stand:
+
+| led by | round 2,160 | 6,480 | 12,960 | 15,120 | 16,004 | yesterday's best (`n42_follower`) |
+| --- | --- | --- | --- | --- | --- | --- |
+| motion matching | .59 | .32 | .39 | .34 | .46 | .20 |
+| the imaginer | .40 | .30 | .24 | .29 | .40 | .14 |
+| himself, from noise | .74 | .45 | .27 | .37 | .45 | .09 |
+| all three | .57 | .35 | .30 | .33 | .43 | .15 |
+
+- **Nothing was gained for good after round 6,480**, and yesterday's policy stays the better one. The bars met: gentle
+  steps 0.97 of motion matching's behind it and 0.87 behind the imaginer; told to dance, he hardly ever stands still.
+  Not met: every bar that counts falls.
+- **Smaller steps of learning did not help**: all three at 0.40 after those ten minutes, where 0.22 was the bar.
+- **The imagined walk is a walk, the imagined dance is not a dance.** `01_precise`, alone: gentle steps of 1.20 m
+  against 1.34, 86 % of the way asked against 95. In a dance his hands and feet go at 0.34 m/s beside his hips, motion
+  matching's at 0.78, and he hardly moves for a quarter of it. `01_pulled_back`, the noon's, was slower still: 0.27.
+- **Why the dance dies** (robotgpu_plan.md 4.28): seven eighths of the speed is lost by the autoencoder, which gives
+  back 0.84 of how fast the joints turn; each chunk goes on from the last one's frame, so what is lost adds up; and the
+  mean of two motions that go different ways is slow. The nineteenth night's code of a motion is written by hand, says
+  how much movement there is in it, and is given it back at play.
+
 ## Changed in the evening (Dec 23, 20:00), before the run
 
 The second recipe: `saves_himself_apart_metres = 0.12`, `answers_apart_metres = 0.18`; both judged `from_noise` besides.

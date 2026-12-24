@@ -1300,6 +1300,50 @@ pub const InputDraw = struct {
 /// toy's width (zimrrl's DynaFlow `time_feature_width`).
 pub const time_feature_width: usize = 6;
 
+/// THE FLOW TIME FROM WHICH A DECISION IS TRACKING's (4.11): where `zn.FlowTimeDraw`'s tracking share begins, and
+/// below the judge's t0 (0.99).
+pub const tracking_regime_from: f32 = 0.95;
+
+/// HIS LEADER's OWN POSE UNDER THE POLICY's CHOICE (robotgpu_plan.md v10's 4.26): how much of it, by the flow time.
+/// Near the motion's end of the flow a chunk is his leader's own, handed to him to follow. Of the bodies he is shown, a
+/// policy commanding by pose has to make the joints' angles again, every pose a lesson of its own; and through the
+/// decision's filter it has to choose four times the way still to go. With his leader's pose under his choice he adds a
+/// few degrees to it, as a tracker does, which learned in a sixth of the rounds (N14-2). Near the noise the motion is
+/// his own to make, and nothing is under his choice. The default never leans.
+pub const Lean = struct {
+    /// The flow time up to which a choice stands alone.
+    from: f32 = 1,
+    /// The flow time from which the whole of his leader's pose is under it.
+    whole_from: f32 = 1,
+
+    /// WHILE HE FOLLOWS: none of it up to 0.9, which no look of a motion made from noise reaches (the last of five is
+    /// at 0.8), and all of it where the tracking regime begins.
+    pub const while_following: Lean = .{ .from = 0.9, .whole_from = tracking_regime_from };
+
+    /// Whether some flow time has any of it.
+    pub fn isOn(lean: Lean) bool {
+        return lean.from < 1;
+    }
+
+    /// Whether the two times are a lean's: the one before the other, or both 1, which is never.
+    pub fn isUsable(lean: Lean) bool {
+        const is_off: bool = lean.from == 1 and lean.whole_from == 1;
+        const opens_along_a_line: bool = lean.from >= 0 and lean.from < lean.whole_from and lean.whole_from <= 1;
+        return is_off or opens_along_a_line;
+    }
+
+    /// THE SHARE OF HIS LEADER's POSE UNDER A CHOICE made at flow time `time`: along the line between the two times.
+    pub fn weightAt(lean: Lean, time: f32) f32 {
+        if (time <= lean.from) {
+            return 0;
+        }
+        if (time >= lean.whole_from) {
+            return 1;
+        }
+        return (time - lean.from) / (lean.whole_from - lean.from);
+    }
+};
+
 /// WHERE EACH PART OF THE CHUNK POLICY's ROW LIES (5.3). At a chunk's first decision the policy reads one row and
 /// writes the chunk's H choices, one a decision (`outputWidth`):
 ///
@@ -1321,6 +1365,8 @@ pub const ChunkLayout = struct {
     condition_width: usize,
     /// A decision's choice (`track.actionWidth`); the action before has as many.
     action_width: usize,
+    /// How much of his leader's own pose is under the choices, by the flow time: no part of the row.
+    lean: Lean = .{},
 
     /// X_t's numbers, and X_1's: H blocks.
     pub fn chunkWidth(layout: ChunkLayout) usize {
@@ -1357,6 +1403,69 @@ pub const ChunkLayout = struct {
         return layout.decisions * layout.action_width;
     }
 };
+
+/// CHARACTER `character`'s LEADER's POSE `steps_on` PHYSICS STEPS ON, AS A COMMAND: what holds each joint where his
+/// leader will have it (`rbt.poseCommandsOf`), into `out_commands`, a number per actuated dof. The pose is made in
+/// `scratch`'s reference.
+fn leaderCommandsInto(
+    fleet: *const track.Fleet,
+    character: usize,
+    steps_on: u32,
+    scratch: BlockScratch,
+    out_commands: []f32,
+) void {
+    const clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
+    const clock: rbt.ReferenceClock = fleet.clockAhead(character, steps_on);
+    fleet.referenceOfClock(clip, clock, scratch.reference);
+    const pose: []const f32 = scratch.reference.data.joint_positions;
+    rbt.poseCommandsOf(fleet.m, fleet.rotation_boxes, fleet.options.action_scale, pose, out_commands);
+}
+
+/// WHAT IS UNDER THE CHOICES OF A CHUNK, character `character`'s, commanded by pose: `weight` of his leader's own pose
+/// (`Lean.weightAt`), decision by decision into `out_lean` (`ChunkLayout.outputWidth`), added to what the policy
+/// answers. With P_j his leader's pose j decisions on as a command (`rbt.poseCommandsOf`), and s the share of the way
+/// to a choice that the decision's filter goes (`filter`, `track.DecisionShares.offsets`):
+///
+///     lean_j  = P_j + (1 - s) / s (P_j - P_(j-1))
+///     given_j = s (answer_j + lean_j) + (1 - s) given_(j-1)
+///             = P_j + s answer_j + (1 - s) (given_(j-1) - P_(j-1))
+///
+/// The filter then blends what he adds to his leader's pose, and the pose passes whole and on time, as it does under a
+/// tracker's offsets. The limbs' stiffnesses, of which a leader has none, get nothing. The fleet is only read;
+/// `scratch` is written, its features the pose of the decision before.
+pub fn leanInto(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    layout: ChunkLayout,
+    filter: f32,
+    weight: f32,
+    scratch: BlockScratch,
+    out_lean: []f32,
+) void {
+    const joint_numbers: usize = rbt.actionSize(fleet.m);
+    const sizes_fit: bool = out_lean.len == layout.outputWidth() and layout.action_width >= joint_numbers and
+        scratch.raw_features.len >= joint_numbers;
+    assertf(sizes_fit and filter > 0, @src(), "a lean of {d} numbers under {d} choices, {d} joints' numbers, their " ++
+        "filter's share {d}", .{ out_lean.len, layout.decisions, joint_numbers, filter });
+    @memset(out_lean, 0);
+    if (weight == 0) {
+        return;
+    }
+    const pose_before: []f32 = scratch.raw_features[0..joint_numbers];
+    leaderCommandsInto(fleet, character, 0, scratch, pose_before);
+    const lead: f32 = (1 - filter) / filter;
+    for (0..layout.decisions) |decision| {
+        const lean: []f32 = out_lean[decision * layout.action_width ..][0..joint_numbers];
+        const decisions_on: u32 = @intCast(decision + 1);
+        leaderCommandsInto(fleet, character, decisions_on * rule.decision_steps, scratch, lean);
+        for (lean, pose_before) |*number, *before| {
+            const pose: f32 = number.*;
+            number.* = weight * (pose + lead * (pose - before.*));
+            before.* = pose;
+        }
+    }
+}
 
 /// X_1 WHOLE (5.1) for character `character`: its blocks, block j the reference j decisions on (`targetBlock`), every
 /// block's root seen from `viewer` - the character's root at the chunk's first decision - into `out_chunk`, a whole
@@ -2026,10 +2135,6 @@ pub const ChunkTerms = struct {
         return earned;
     }
 };
-
-/// THE FLOW TIME FROM WHICH A DECISION IS TRACKING's (4.11): where `zn.FlowTimeDraw`'s tracking share begins, and
-/// below the judge's t0 (0.99).
-pub const tracking_regime_from: f32 = 0.95;
 
 /// A WINDOW's TERMS, READ APART (5.5; section 9's "the squared error under survival"). A round's mean T says little:
 /// under U(0, 1) nineteen windows in twenty are generation's, and l has no bound - a character far from its

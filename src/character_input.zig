@@ -90,7 +90,18 @@ pub const CharacterInput = struct {
     /// The same thing asked twice may differ by the rounding of the turn that placed it (`robot_dynaflow`'s
     /// `placedInput`): a millimetre a second, or a thousandth of a radian, asks for nothing new.
     pub fn asksAnew(self: CharacterInput, before: CharacterInput) bool {
-        const least_change: f32 = 1.0e-3;
+        return self.asksElseBy(before, 1.0e-3);
+    }
+
+    /// WHETHER IT ASKS FOR SO MUCH ELSE THAN `before` that what was begun for that is not worth going on with. A thumb
+    /// never holds a stick quite still, and a camera that turns turns what its keys ask: each asks anew at every frame.
+    pub fn asksMuchElse(self: CharacterInput, before: CharacterInput) bool {
+        return self.asksElseBy(before, 0.2);
+    }
+
+    /// Another action; or a velocity, or a way to face, farther than `least_change` from `before`'s - in m/s, and, near
+    /// enough, in radians.
+    fn asksElseBy(self: CharacterInput, before: CharacterInput, least_change: f32) bool {
         const asks_another_action: bool = self.action != before.action;
         const asks_another_velocity: bool = distance(self.velocity, before.velocity) > least_change;
         const aim_now: ?Vec = if (self.aim_direction) |aim| alongGround(aim) else null;
@@ -289,6 +300,22 @@ test "asksAnew: another velocity, another way to face or another action, and nev
         try expect(other.asksAnew(walk));
     }
     try expect(walk_aimed.asksAnew(.{ .velocity = vec(0, 0, 1.4), .aim_direction = vec(2, 0, 0.01) }));
+}
+
+test "asksMuchElse: a stick that trembles asks for nothing else, one that is pushed elsewhere does" {
+    const walk: CharacterInput = .{ .velocity = vec(0, 0, 1.4), .aim_direction = vec(1, 0, 0) };
+    const trembles: CharacterInput = .{ .velocity = vec(0.1, 0, 1.3), .aim_direction = vec(3, 0, 0.3) };
+    try expect(trembles.asksAnew(walk) and !trembles.asksMuchElse(walk));
+    // Each part alone, both ways round.
+    const others = [_]CharacterInput{
+        .{ .velocity = vec(0.3, 0, 1.4), .aim_direction = vec(1, 0, 0) },
+        .{ .velocity = vec(0, 0, 1.4), .aim_direction = vec(1, 0, 0.3) },
+        .{ .velocity = vec(0, 0, 1.4) },
+        .{ .velocity = vec(0, 0, 1.4), .aim_direction = vec(1, 0, 0), .action = .dance },
+    };
+    for (others) |other| {
+        try expect(other.asksMuchElse(walk) and walk.asksMuchElse(other));
+    }
 }
 
 test "numbersInto: the velocity ahead and to his left, whichever way he faces" {

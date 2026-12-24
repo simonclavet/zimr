@@ -1,0 +1,116 @@
+// FROM 09:00 TO NOON (Dec 24; robotgpu_plan.md 4.26) - SMALLER STEPS
+// "If there is a chance that the result can be better, keep it running until noon" (Simon, Dec 24). The night's recipe,
+// `02_steered.zon`, from the night's last policy, and what is changed:
+//   SMALLER STEPS     a third of the night's learning rate (`policy_rate`), an hour and a quarter.
+//                     DynaFlow+'s nights so far kept one learning rate to their end, and the policy swung from one
+//                     judgement to the next (4.16). NablaMimic lowers its own to a tenth: large steps find the way,
+//                     small ones settle on it
+//   HIS PUSHES AT FULL STRENGTH FROM THE START   a run's hours begin at 0 again, and its pushes would open over four of
+//                     them: open in six minutes (`full_hours`), as he had them since the night's fourth hour
+//   JUDGED AT ITS END ALONE   a judgement takes five minutes and a half of three hours; the policies kept every 500
+//                     rounds can be judged later, on the processor
+.{
+    .task = .{
+        .motion = .one_minute,
+        .stream = .{
+            .folder = "../../lafan_stream_dances",
+            .imaginer = "../../night18_imagined/imaginer.znet",
+            // Half the characters led by the imaginer, half by motion matching: he is judged behind both.
+            .imagined_share = 0.5,
+            .course_ways = "answered,imagined,from_noise",
+            // Whoever follows and has strayed gets his leader back before the next round, as at play.
+            .answers_followers = true,
+            .answers_apart_metres = 0.18,
+            .player = .{ .dance_share = 0.08, .long_stand_share = 0.3 },
+            // A fifth of the episodes begun on a fallen body, half of them on one another episode left; never more than
+            // a quarter of the characters at once.
+            .body_starts = .{ .share = 0.2, .left_share = 0.5, .most_at_once = 0.25 },
+            .limp_falls = 256,
+            .measured_rounds = 3,
+            .course_characters = 32,
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true },
+            .dynaflow = .{
+                .enabled = true,
+                .command = .pose,
+                // The reference takes each push too, absorbed over a third of a second.
+                .push_absorb_seconds = 0.35,
+                // Nobody is put back for having strayed: only a fall ends an episode, or its ten seconds.
+                .deviation_end = 100,
+                .start_from = "../../night18_imagined/02_steered/chunk_policy.znet",
+                .play_steps = 5,
+                .rise_steps = 5,
+                // A reference lost on his feet is no failure of a push.
+                .brake_counts_falls = true,
+                .judge_generation = true,
+                .generation_rollouts = 32,
+                .getup_rollouts = 32,
+                .getup_fall_rollouts = 32,
+                .steering_rollouts = 16,
+                .floor_terms = true,
+                .objective = .by_regime,
+                .chunk_exploration = .first_decision,
+                .draws = .{
+                    .saves_himself_apart_metres = 0.12,
+                    // Eight chunks of ten handed to him whole, as his leader hands them at play.
+                    .time_draw = .{ .tracking_share = .{ .share = 0.8 } },
+                    .time_per_chunk = true,
+                    .mask_draw = .{ .none_given = 0.1, .every_given = 0.8 },
+                    .input_draw = .{ .enabled = true, .path_behind = 0.5 },
+                },
+            },
+            .teacher = .{},
+            .phases = .{},
+            // Half N4a's exploration (21's; 31's rule).
+            .sigma = 0.05,
+            // A third of the night's 2.83e-4.
+            .policy_rate = 9.4e-5,
+            .policy_average_decay = 0.995,
+            .characters = 256,
+            .physics = .cpu_fleet,
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // The fall's leash from the standing frames: lying down is part of the motion.
+            .metres_from = .standing_frames,
+            .collect = 32,
+            .rows = 1024,
+            .policy_hidden = 1024,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            .pushes = .{
+                .rate_per_second = 0.2,
+                .speed_min = 0.5,
+                .speed_max = 4,
+                .full_hours = 0.1,
+                // Watched as long as a shove takes to put a body down, not the brake's own 2 s (`brake_counts_falls`).
+                .brake = .{ .come_back_bar = 0.6, .watch_seconds = 1.2 },
+            },
+            // A slot is written again every round: nothing starts, blends or weighs by a clip's frame.
+            .blends = .{},
+            .curriculum = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{
+        .stop_after_training_rounds = 0,
+        .stop_after_hours = 1.25,
+        .save_minutes = 2,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 100000 },
+        // The recovery probe, while tracking: a nudge, a push that needs a step, then two harder.
+        .probe = .{},
+    },
+}

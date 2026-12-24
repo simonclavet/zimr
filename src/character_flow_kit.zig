@@ -107,10 +107,12 @@ const zn = @import("zn");
 const kit_mlp = @import("kit_mlp.zig");
 const compute_host = @import("compute_host.zig");
 const character_flow = @import("character_flow.zig");
+const motion_code = @import("motion_code.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const Random = std.Random;
+const MotionCode = motion_code.MotionCode;
 const sort = sortSlice;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
@@ -467,7 +469,7 @@ pub const FunnelSettings = struct {
 ///
 /// so a near partner may be reached and a far one only leaned toward: every push a step toward a pose the table holds,
 /// its size spread evenly up to the most. Sizes are read in the pushed numbers alone (the kernels' `TimescaleColumn`:
-/// never the simulation bone's travel, never a contact), each weighed as the autoencoders weigh it
+/// never the simulation bone's travel nor a toe's, never a contact), each weighed as the autoencoders weigh it
 /// (`character_flow.writePoseWeights`) - a hip's difference counts as the hips' do, an end joint's barely - and the
 /// most is `most_steps` of the takes' own steps, the mean distance from a frame to the next. Memory: the weights with
 /// the `gpa` given to `init`, freed by `deinit`; the examples' table is borrowed and must outlive the funnel.
@@ -509,7 +511,12 @@ pub const Funnel = struct {
         });
         const push_weights: []f32 = try gpa.alloc(f32, width);
         @memcpy(push_weights, weights);
-        const never_pushed = [3]character_flow.PoseKind{ .root_velocity, .root_angular_velocity, .contacts };
+        const never_pushed = [4]character_flow.PoseKind{
+            .root_velocity,
+            .root_angular_velocity,
+            .toe_velocities,
+            .contacts,
+        };
         for (never_pushed) |kind| {
             const range: character_flow.PoseRange = layout.rangeOf(kind);
             @memset(push_weights[range.first..][0..range.count], 0);
@@ -595,6 +602,95 @@ pub const Funnel = struct {
             const reach: f32 = @min(funnel.most_distance / way, 1);
             window.push_row = _f32(partner);
             window.push_share = drawn * reach;
+        }
+    }
+};
+
+/// HIS OWN FRAMES AS STARTS. At play a chunk begins on the last frame played of the chunk before it, read back from a
+/// code - and a code gives a motion back a little slower and smaller than it was. A flow taught from the takes' frames
+/// alone reads such a frame as what it would be in them, the beginning of a pause, and goes on slower still: a motion
+/// that nothing asks for dies down from chunk to chunk (the imagined dance of Dec 24, robotgpu_plan.md 4.26). So a
+/// share of the flow's windows begin on frames that its own code gave back, and go on as the takes did from there,
+/// what lies between eased away as a push is (`Funnel`; the kernels' `timescalePush`).
+///
+///     the frames     a chunk's last played, of `chunk_rows` spread evenly over the table, made once the code is
+///                    learned (`ChunkAutoencoder.rebuildSpareRows`) and kept in the table's spare rows
+///     a window       the takes' frame there, pushed the whole of the way to the one given back
+///
+/// Memory: `chunk_rows` with the `gpa` given to `init`, freed by `deinit`.
+pub const RebuiltStarts = struct {
+    /// The share of a batch's windows that begin on one.
+    share: f32,
+    /// How many frames of a chunk are played before the next begins.
+    played_frames: u32,
+    /// [start]: the table's row that its chunk came after.
+    chunk_rows: []u32,
+    /// The table's row that holds the first of them; the others follow.
+    first_spare_row: u32,
+
+    /// `count` of them, or as many as there are: each where a stretch of the table holds a chunk's played frames and
+    /// the whole of the next chunk.
+    pub fn init(
+        gpa: Allocator,
+        examples: character_flow.FlowExamples,
+        chunk_frames: u32,
+        played_frames: u32,
+        count: u32,
+        share: f32,
+    ) !RebuiltStarts {
+        const is_usable: bool = share > 0 and share <= 1 and count > 0 and played_frames >= 1 and
+            played_frames <= chunk_frames;
+        assertf(is_usable, @src(), "{d} of the windows on {d} frames, {d} played of a chunk of {d}", .{
+            share,
+            count,
+            played_frames,
+            chunk_frames,
+        });
+        const previous_rows: []const u32 = examples.previous_rows;
+        var windows: ExampleWindows =
+            try .init(gpa, previous_rows, examples.next_rows, played_frames + chunk_frames);
+        defer windows.deinit(gpa);
+        const found: u64 = windows.eligible.len;
+        assertf(found > 0, @src(), "no stretch of the table holds a chunk's {d} played frames and {d} more", .{
+            played_frames,
+            chunk_frames,
+        });
+        const chunk_rows: []u32 = try gpa.alloc(u32, @intCast(@min(count, found)));
+        for (chunk_rows, 0..) |*chunk_row, start| {
+            const place: usize = @intCast(@as(u64, start) * found / chunk_rows.len);
+            chunk_row.* = previous_rows[windows.eligible[place]];
+        }
+        return .{
+            .share = share,
+            .played_frames = played_frames,
+            .chunk_rows = chunk_rows,
+            .first_spare_row = @intCast(examples.frame_count),
+        };
+    }
+
+    pub fn deinit(starts: *RebuiltStarts, gpa: Allocator) void {
+        gpa.free(starts.chunk_rows);
+        starts.* = undefined;
+    }
+
+    /// `share` of a batch's `windows` made to begin on one, wherever they were drawn and however pushed.
+    pub fn beginWindows(
+        starts: RebuiltStarts,
+        random: Random,
+        windows: []TimescaledWindow,
+    ) void {
+        for (windows) |*window| {
+            const begins_on_one: bool = random.float(f32) < starts.share;
+            if (!begins_on_one) {
+                continue;
+            }
+            const start: usize = random.uintLessThan(usize, starts.chunk_rows.len);
+            window.* = .{
+                .first_row = _f32(starts.chunk_rows[start] + starts.played_frames),
+                .speed = 1,
+                .push_row = _f32(starts.first_spare_row + start),
+                .push_share = 1,
+            };
         }
     }
 };
@@ -1542,10 +1638,11 @@ pub fn PoseAutoencoder(comptime M: type) type {
 
         /// THE POSE's NUMBERS AS THE DATA AT ANOTHER SPEED READS THEM (`timescale_rows`): each number's reading, the
         /// kernels' `TimescaleColumn` for its kind - a velocity made as fast as the motion, the simulation bone's
-        /// velocity and turn so too but never pushed (`travel`: where the body goes is the motion's own), a contact
-        /// the nearer frame's, every other number read between the frames - as a float of its value, into
-        /// `out_readings`; and each velocity's offset over its scale (`statistics`'), what a normalised velocity
-        /// moves by when its velocity is multiplied - 0 for every other number - into `out_velocity_offsets`.
+        /// velocity and turn so too but never pushed (`travel`: where the body goes is the motion's own, and how his
+        /// toes go over the floor), a contact the nearer frame's, every other number read between the frames - as a
+        /// float of its value, into `out_readings`; and each velocity's offset over its scale (`statistics`'), what a
+        /// normalised velocity moves by when its velocity is multiplied - 0 for every other number - into
+        /// `out_velocity_offsets`.
         pub fn writeTimescaleReadings(
             statistics: character_flow.PoseStatistics,
             out_readings: []f32,
@@ -1560,9 +1657,9 @@ pub fn PoseAutoencoder(comptime M: type) type {
             });
             for (std.enums.values(character_flow.PoseKind)) |kind| {
                 const reading: M.TimescaleColumn = switch (kind) {
-                    .root_velocity, .root_angular_velocity => .travel,
+                    .root_velocity, .root_angular_velocity, .toe_velocities => .travel,
                     .hips_velocity, .angular_velocities => .velocity,
-                    .hips_position, .rotations => .interpolated,
+                    .hips_position, .rotations, .toe_places, .hand_places => .interpolated,
                     .contacts => .nearest,
                 };
                 const is_velocity: bool = reading == .velocity or reading == .travel;
@@ -1952,6 +2049,34 @@ pub fn PoseAutoencoder(comptime M: type) type {
 // THE FLOW
 // ------------------------------------------------------------------------------------------------------------------
 
+/// WHAT A FLOW's NETWORK ANSWERS (`KinematicFlowSettings.answers`; the chunk code's flow alone), as the kernels say it
+/// (`zn_mlp.FlowAnswer`): the velocity, from the noise to the code - or the clean code itself, its error its own or
+/// weighed as a velocity's.
+pub const FlowAnswers = enum(u32) {
+    velocity,
+    clean,
+    clean_sharp,
+
+    /// The logit-normal that the times of `clean_sharp` are drawn from (Cohan and van de Panne, "Less Noise, More
+    /// Motion", 2026): half of them under 0.31, nearer the noise than the code.
+    const sharp_time_location: f32 = -0.8;
+    const sharp_time_scale: f32 = 0.8;
+
+    /// THE VELOCITY THAT AN ANSWER SAYS at `point` of the path at `time`, on the host (`zn_mlp.flow_sample_step`):
+    /// itself; or, of a clean code, the way there over the time that is left.
+    pub fn velocityAt(
+        answers: FlowAnswers,
+        answer: f32,
+        point: f32,
+        time: f32,
+    ) f32 {
+        return switch (answers) {
+            .velocity => answer,
+            .clean, .clean_sharp => (answer - point) / (1 - time),
+        };
+    }
+};
+
 /// HOW THE KINEMATIC FLOW IS SHAPED AND TRAINED - the reference's numbers (train.py; the annex's D8), and its form:
 ///
 ///     the network     `SkipCatMLP` `depth` x `hidden_width`: 10 x 1,024 (`kit_mlp.KitSkipNetwork`)
@@ -2001,6 +2126,11 @@ pub fn PoseAutoencoder(comptime M: type) type {
 ///                     a flow that a stick steers (`robot_imaginer`; the chunk code's flow alone). A row whose goal is
 ///                     dropped is asked nothing, so that `goal_guidance` pulls toward the stick as it does toward a
 ///                     rise
+///     the answer      `answers` - the velocity, the reference's flow. Or the clean code itself (`FlowAnswers`): for a
+///                     code as wide as the network, whose noise it could not carry through (the chunk code's flow
+///                     alone, never with a shortcut or a mean flow)
+///     the reading     `unit_inputs` - off: a code's number is read as large as it is. On, each at one size, for a
+///                     code whose numbers are far from alike: one written by hand (`motion_code`), in metres
 ///
 /// THE FORM, each the reference's at 1, 1 and off:
 ///
@@ -2040,6 +2170,8 @@ pub const KinematicFlowSettings = struct {
     goal_gain_most: f32 = 8,
     goal_gain_power: f32 = 1,
     goal_input_numbers: u32 = 0,
+    answers: FlowAnswers = .velocity,
+    unit_inputs: bool = false,
 
     /// The most numbers a goal may hold: the room a dropped goal's zeros, and the host's kept goal, are given.
     pub const most_goal_width: u32 = 32;
@@ -2395,6 +2527,12 @@ pub fn rolloutRoomFrames(frame_count: u32, chunk_frames: u32) u32 {
     return 1 + rolloutChunks(frame_count, chunk_frames) * chunk_frames;
 }
 
+/// WHAT A NUMBER OF A CODE IS READ TIMES, its spread `spread`, on the host (`zn_mlp.flowInputScale`): 1, or where the
+/// flow reads every number at one size (`KinematicFlowSettings.unit_inputs`) one over the spread.
+pub fn inputScaleHost(unit_inputs: bool, spread: f32) f32 {
+    return if (unit_inputs and spread > 0) 1 / spread else 1;
+}
+
 /// THE PATH's POINT AS THE NETWORK READS IT at `time`, on the host (the kernels' `flowPathScale`): times
 /// 1 / sqrt(t^2 + (1 - t)^2) where the path is scaled (`KinematicFlowSettings.path_scaling`) - a blend of noise and
 /// data, each of the spreads' size, is smaller between them, and the scale gives it one size at every time - else 1.
@@ -2443,8 +2581,9 @@ pub const KinematicFlowShape = struct {
 /// WHAT A CHUNK CODE FLOW's WEIGHTS ARE LAID OUT FOR AND READ BY, each count by its name (`ChunkCodeFlow.weightShape`):
 /// the code's width, the pose's, the goal's - the network reads a code, the frame before, the goal and the time, and
 /// writes the code - its hidden width and depth, whether its path is scaled, its shortcut's levels (0 for none),
-/// whether it is a mean flow, and whether the goal's gain is a column (each switch 0 or 1). A file keeps it as its
-/// counts, in this order (`counts`).
+/// whether it is a mean flow, whether the goal's gain is a column (each switch 0 or 1), what the network answers
+/// (`FlowAnswers`), and whether it reads every number of a code at one size. A file keeps it as its counts, in this
+/// order (`counts`).
 pub const CodeFlowShape = struct {
     code_width: u32,
     pose_width: u32,
@@ -2455,6 +2594,8 @@ pub const CodeFlowShape = struct {
     shortcut_levels: u32,
     mean_flow: u32,
     goal_gain_column: u32,
+    answers: u32,
+    unit_inputs: u32,
 
     /// How many counts a file keeps.
     pub const count: usize = @typeInfo(CodeFlowShape).@"struct".field_names.len;
@@ -2518,8 +2659,12 @@ pub fn KinematicFlow(comptime M: type) type {
         /// In params: the root mean square of the last batch's errors, for the log, and the statistic's room.
         loss_at: u32,
         loss_partials: kit_mlp.StatisticPartials,
-        /// Updates taken so far.
+        /// Updates taken since the optimiser's moments were set to zero (`upload`): Adam's own count.
         updates: u32 = 0,
+        /// THE UPDATES AN EARLIER START TOOK (`goOnFrom`; robotgpu_plan.md E9): the schedule and the draws count them,
+        /// the optimiser does not - its moments began at zero with this start, and its bias correction counts the
+        /// steps since.
+        updates_before: u32 = 0,
 
         /// The goal's numbers in a row (`character_flow.FlowGoal`: the rise goal's, then the state asked), as the
         /// kernels lay them (`flow_goal_width`).
@@ -2755,6 +2900,7 @@ pub fn KinematicFlow(comptime M: type) type {
             }
             pipe.uploadAt(.acts, kinematic_flow.timescaled_previous_rows_at, table);
             kinematic_flow.updates = 0;
+            kinematic_flow.updates_before = 0;
         }
 
         /// WHAT SAMPLING READS BESIDE THE WEIGHTS, onto `pipe`: every number's spread - the source's scale and the
@@ -2894,6 +3040,22 @@ pub fn KinematicFlow(comptime M: type) type {
             pipe.params.flow_path_scaling = @intFromBool(settings.path_scaling);
         }
 
+        /// THE FLOW GOES ON WHERE AN EARLIER START ENDED, `update` updates into its schedule: called after `upload`,
+        /// which begins a schedule from nothing.
+        pub fn goOnFrom(kinematic_flow: *Self, update: u32) void {
+            kinematic_flow.updates_before = update;
+        }
+
+        /// THE UPDATE THE SCHEDULE STANDS AT, from 1: an earlier start's and this one's together.
+        pub fn scheduleUpdate(kinematic_flow: Self) u32 {
+            return kinematic_flow.updates_before + kinematic_flow.updates;
+        }
+
+        /// The learning rate the last update was taken at - the flow's own word, for the log.
+        pub fn lastRate(kinematic_flow: Self) f32 {
+            return kinematic_flow.settings.rateAt(kinematic_flow.scheduleUpdate());
+        }
+
         /// THE UPDATE ITSELF, recorded onto `pipe` in the caller's recording (`trainStep`, `trainStepTimescaled`):
         /// the training rows under the update's own seed from `frame_rows` (`flow_reference_rows` - each a chunk with
         /// its first frame's rise goal, or none for the settings' share of them), the network's forward pass, the
@@ -2909,7 +3071,7 @@ pub fn KinematicFlow(comptime M: type) type {
             const settings: KinematicFlowSettings = kinematic_flow.settings;
             const rows: u32 = settings.batch_rows;
             kinematic_flow.updates += 1;
-            const update: u32 = kinematic_flow.updates;
+            const update: u32 = kinematic_flow.scheduleUpdate();
             const network: kit_mlp.KitSkipNetwork = kinematic_flow.network;
             const frame_width: u32 = kinematic_flow.frame_width;
             const input_width: u32 = inputWidth(frame_width, settings.chunk_frames);
@@ -2953,7 +3115,7 @@ pub fn KinematicFlow(comptime M: type) type {
                 .learning_rate = settings.rateAt(update),
                 .weight_decay = settings.weight_decay,
             };
-            optimizer.step(M, pipe, adam_settings, update);
+            optimizer.step(M, pipe, adam_settings, kinematic_flow.updates);
         }
 
         /// THE LAST UPDATE's LOSS, for the log: the root of the mean square of its errors over its rows and its chunks'
@@ -3044,7 +3206,7 @@ pub fn KinematicFlow(comptime M: type) type {
             return .{ kinematic_flow.frame_width, settings.hidden_width, settings.depth };
         }
 
-        /// The weights of the goalless network (`goallessShape`): the goal's two inputs fewer in every layer.
+        /// The weights of the goalless network (`goallessShape`): the goal's inputs fewer in every layer.
         pub fn goallessWeightCount(kinematic_flow: Self) u32 {
             return kit_mlp.KitSkipNetwork.parameterCountOf(kinematic_flow.goallessShape());
         }
@@ -3475,6 +3637,39 @@ pub fn KinematicFlow(comptime M: type) type {
 /// chunk as it is (`ChunkAutoencoder`, `ChunkCodeFlow`).
 pub const FlowSpace = enum { frame_latent, chunk_code };
 
+/// A CODE WRITTEN BY HAND (`motion_code.MotionCode`), as the kit is told of it: how many cosines its numbers are sums
+/// with, and how many of its last numbers are the lengths of others.
+pub const CodeByHand = struct { cosines: u32, sizes: u32 };
+
+/// ONE OF ITS NUMBERS THAT IS A SUM, as the kernels read it (`zn_mlp.code_cosines`): over a chunk, one of a frame's
+/// normalised numbers, `column` - or, where `changes` is 1 and not 0, how much it changed since the frame before -
+/// times the cosine `cosine`, all of it times `factor`, and `bias` more. The first three are exact integers.
+const CodeRow = extern struct {
+    column: f32,
+    cosine: f32,
+    changes: f32,
+    factor: f32,
+    bias: f32,
+
+    fn floatsOf(rows: []const CodeRow) []const f32 {
+        const floats: [*]const f32 = @ptrCast(rows.ptr);
+        return floats[0 .. rows.len * (@sizeOf(CodeRow) / @sizeOf(f32))];
+    }
+};
+
+/// AND ONE THAT IS THE LENGTH OF OTHERS, as the kernels read it (`zn_mlp.code_sizes`): of the `count` numbers from
+/// `first`, all together, times `weight`. The two counts are exact integers.
+const CodeSize = extern struct {
+    first: f32,
+    count: f32,
+    weight: f32,
+
+    fn floatsOf(sizes: []const CodeSize) []const f32 {
+        const floats: [*]const f32 = @ptrCast(sizes.ptr);
+        return floats[0 .. sizes.len * (@sizeOf(CodeSize) / @sizeOf(f32))];
+    }
+};
+
 /// HOW THE CHUNK AUTOENCODER IS SHAPED AND TRAINED (`ChunkAutoencoder`, this file's head, "THE CHUNK CODE"): a window
 /// of a frame x_0 and the `chunk_frames` frames after it, the chunk compressed into a code of `code_width` numbers
 /// given the frame before it:
@@ -3494,6 +3689,10 @@ pub const FlowSpace = enum { frame_latent, chunk_code };
 /// encoded alone. DART's motion primitive (Zhao, Li and Tang 2024: a history of two frames, eight frames after them,
 /// a code of 256) is the same split, its networks transformers and its code a variational one; here the history is
 /// one frame, the pose vector holding its velocities already.
+///
+/// A CODE WRITTEN BY HAND, `by_hand`, is no network's: its numbers are sums and lengths that two kernels take of a
+/// window (`CodeRow`, `CodeSize`), and one plain layer whose weights are given reads it back (`uploadByHand`). Nothing
+/// of it is trained, and the layers' counts and widths are not looked at.
 pub const ChunkCodeSettings = struct {
     code_width: u32 = 128,
     chunk_frames: u32 = 8,
@@ -3507,6 +3706,19 @@ pub const ChunkCodeSettings = struct {
     frame_change_weight: f32 = 15,
     code_weight: f32 = 0.01,
     seed: u32 = 2,
+    by_hand: ?CodeByHand = null,
+
+    /// These settings for a code written by hand: its frames, its width, and what it is made of.
+    pub fn ofCode(settings: ChunkCodeSettings, code: MotionCode) ChunkCodeSettings {
+        var of_code: ChunkCodeSettings = settings;
+        of_code.chunk_frames = @intCast(code.chunk_frames);
+        of_code.code_width = @intCast(code.width());
+        of_code.by_hand = .{
+            .cosines = @intCast(code.cosines.values.len / code.chunk_frames),
+            .sizes = @intCast(code.sizes.len),
+        };
+        return of_code;
+    }
 
     /// The learning rate at update `update` (from 1): linear to zero over `training_steps` (`linearRate`).
     pub fn rateAt(settings: ChunkCodeSettings, update: u32) f32 {
@@ -3542,6 +3754,8 @@ pub fn ChunkAutoencoder(comptime M: type) type {
         settings: ChunkCodeSettings,
         pose_width: u32,
         frame_count: u32,
+        /// Rows of the frames' table after the examples', kept free for frames made later (`rebuildSpareRows`).
+        spare_rows: u32,
         encoder: Network,
         decoder: Network,
         /// The networks' passes over a batch's windows, `batch_windows` rows each: the encoder's a fit (its inputs
@@ -3575,6 +3789,11 @@ pub fn ChunkAutoencoder(comptime M: type) type {
         code_offsets_at: u32,
         normalising_scales_at: u32,
         normalising_offsets_at: u32,
+        /// In acts, of a code written by hand (`uploadByHand`): what its numbers are sums of (`CodeRow`), the cosines
+        /// they are taken with, [cosine][frame], and what its sizes are the lengths of (`CodeSize`).
+        code_rows_at: u32,
+        cosines_at: u32,
+        sizes_at: u32,
         /// In dacts: the gradient at the decoder's outputs; each (window, number)'s share of the loss, the chunk's
         /// numbers then the code's - what the log's loss is summed from; the gradient at the encoder's outputs.
         reconstruction_gradient_at: u32,
@@ -3605,11 +3824,27 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             pose_width: u32,
             settings: ChunkCodeSettings,
         ) !Self {
-            const shape_is_valid: bool = settings.chunk_frames >= 1 and settings.code_width >= 1 and
-                settings.hidden_layers >= 1 and settings.hidden_width >= 1 and settings.batch_windows >= 1;
-            assertf(shape_is_valid, @src(), "a chunk of {d}, a code of {d}, {d} layers of {d}, {d} windows", .{
+            return initWithSpareRows(arena, layout, frame_count, 0, pose_width, settings);
+        }
+
+        /// As `init`, with room for `spare_rows` frames more after the table's.
+        pub fn initWithSpareRows(
+            arena: Allocator,
+            layout: *kit_mlp.KitLayout,
+            frame_count: u32,
+            spare_rows: u32,
+            pose_width: u32,
+            settings: ChunkCodeSettings,
+        ) !Self {
+            const by_hand: CodeByHand = settings.by_hand orelse .{ .cosines = 0, .sizes = 0 };
+            const is_by_hand: bool = settings.by_hand != null;
+            const has_its_layers: bool = settings.hidden_layers >= 1 and settings.hidden_width >= 1;
+            const shape_is_valid: bool = settings.chunk_frames >= 1 and settings.code_width > by_hand.sizes and
+                settings.batch_windows >= 1 and (is_by_hand or has_its_layers);
+            assertf(shape_is_valid, @src(), "a chunk of {d}, a code of {d} and {d}, {d} layers of {d}, {d} windows", .{
                 settings.chunk_frames,
                 settings.code_width,
+                by_hand.sizes,
                 settings.hidden_layers,
                 settings.hidden_width,
                 settings.batch_windows,
@@ -3618,9 +3853,12 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             const window_width: u32 = settings.windowWidth(pose_width);
             const chunk_width: u32 = settings.chunkWidth(pose_width);
             const decoder_input_width: u32 = settings.decoderInputWidth(pose_width);
-            const hidden_widths: []u32 = try arena.alloc(u32, settings.hidden_layers);
+            const hidden_widths: []u32 = try arena.alloc(u32, if (is_by_hand) 0 else settings.hidden_layers);
             @memset(hidden_widths, settings.hidden_width);
-            const encoder: Network = try .initDense(arena, layout, window_width, hidden_widths, code_width, .elu);
+            // A code written by hand has no encoder. What stands for it never runs: its outputs are the codes' room.
+            const encoder_input_width: u32 = if (is_by_hand) 1 else window_width;
+            const encoder: Network =
+                try .initDense(arena, layout, encoder_input_width, hidden_widths, code_width, .elu);
             const decoder: Network =
                 try .initDense(arena, layout, decoder_input_width, hidden_widths, chunk_width, .elu);
             const params_start: u32 = encoder.paramsStart();
@@ -3629,7 +3867,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             const rows: u32 = settings.batch_windows;
             const encoder_pass: Network.Application = try encoder.fitApplication(arena, layout, rows);
             const decoder_pass: Network.Application = try decoder.application(arena, layout, rows);
-            const frames_at: u32 = layout.reserveActs(frame_count * pose_width);
+            const frames_at: u32 = layout.reserveActs((frame_count + spare_rows) * pose_width);
             const spreads_at: u32 = layout.reserveActs(pose_width);
             const weights_at: u32 = layout.reserveActs(pose_width);
             const readings_at: u32 = layout.reserveActs(pose_width);
@@ -3643,6 +3881,10 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             const code_offsets_at: u32 = layout.reserveActs(code_width);
             const normalising_scales_at: u32 = layout.reserveActs(code_width);
             const normalising_offsets_at: u32 = layout.reserveActs(code_width);
+            const sum_count: u32 = if (is_by_hand) code_width - by_hand.sizes else 0;
+            const code_rows_at: u32 = layout.reserveActs(sum_count * (@sizeOf(CodeRow) / @sizeOf(f32)));
+            const cosines_at: u32 = layout.reserveActs(by_hand.cosines * settings.chunk_frames);
+            const sizes_at: u32 = layout.reserveActs(by_hand.sizes * (@sizeOf(CodeSize) / @sizeOf(f32)));
             const reconstruction_gradient_at: u32 = layout.reserveDacts(rows * chunk_width);
             const terms_at: u32 = layout.reserveDacts(rows * (chunk_width + code_width));
             const code_gradient_at: u32 = layout.reserveDacts(rows * code_width);
@@ -3654,6 +3896,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 .settings = settings,
                 .pose_width = pose_width,
                 .frame_count = frame_count,
+                .spare_rows = spare_rows,
                 .encoder = encoder,
                 .decoder = decoder,
                 .encoder_pass = encoder_pass,
@@ -3672,6 +3915,9 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 .code_offsets_at = code_offsets_at,
                 .normalising_scales_at = normalising_scales_at,
                 .normalising_offsets_at = normalising_offsets_at,
+                .code_rows_at = code_rows_at,
+                .cosines_at = cosines_at,
+                .sizes_at = sizes_at,
                 .reconstruction_gradient_at = reconstruction_gradient_at,
                 .terms_at = terms_at,
                 .code_gradient_at = code_gradient_at,
@@ -3827,6 +4073,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             batch_windows: []const TimescaledWindow,
         ) void {
             const settings: ChunkCodeSettings = autoencoder.settings;
+            assertf(settings.by_hand == null, @src(), "a code written by hand is never trained", .{});
             const rows: u32 = settings.batch_windows;
             assertf(batch_windows.len == rows, @src(), "{d} windows for a batch of {d}", .{ batch_windows.len, rows });
             pipe.uploadAt(.acts, autoencoder.windows_at, TimescaledWindow.floatsOf(batch_windows));
@@ -3959,6 +4206,98 @@ pub fn ChunkAutoencoder(comptime M: type) type {
             pipe.uploadAt(.params, autoencoder.encoder.paramsStart(), weights);
         }
 
+        /// A CODE WRITTEN BY HAND PUT ON THE DEVICE (`ChunkCodeSettings.ofCode`), for frames normalised by
+        /// `statistics`: what its numbers are sums of and the cosines they are taken with, what its sizes are the
+        /// lengths of, and the one layer that reads it back (`MotionCode.writeDecoder`).
+        pub fn uploadByHand(
+            autoencoder: Self,
+            gpa: Allocator,
+            pipe: *Pipe,
+            code: MotionCode,
+            statistics: character_flow.PoseStatistics,
+        ) !void {
+            const settings: ChunkCodeSettings = autoencoder.settings;
+            const is_its_own: bool = std.meta.eql(settings, settings.ofCode(code)) and
+                statistics.layout.width() == autoencoder.pose_width;
+            assertf(is_its_own, @src(), "a code of {d} numbers and {d} frames, room for one of {d} and {d}", .{
+                code.width(),
+                code.chunk_frames,
+                settings.code_width,
+                settings.chunk_frames,
+            });
+            const rows: []CodeRow = try gpa.alloc(CodeRow, code.rows.len);
+            defer gpa.free(rows);
+            for (rows, code.rows) |*row, of_code| {
+                const sum: MotionCode.Sum = code.sumOf(statistics, of_code);
+                row.* = .{
+                    .column = _f32(of_code.column),
+                    .cosine = _f32(of_code.cosine),
+                    .changes = if (of_code.reading == .change) 1 else 0,
+                    .factor = sum.factor,
+                    .bias = sum.bias,
+                };
+            }
+            const sizes: []CodeSize = try gpa.alloc(CodeSize, code.sizes.len);
+            defer gpa.free(sizes);
+            for (sizes, code.sizes) |*size, of_code| {
+                size.* = .{
+                    .first = _f32(of_code.first),
+                    .count = _f32(of_code.count),
+                    .weight = motion_code.size_weight,
+                };
+            }
+            const chunk_width: usize = settings.chunkWidth(autoencoder.pose_width);
+            const weight_count: usize = settings.decoderInputWidth(autoencoder.pose_width) * chunk_width;
+            const decoder: []f32 = try gpa.alloc(f32, weight_count + chunk_width);
+            defer gpa.free(decoder);
+            code.writeDecoder(statistics, decoder[0..weight_count], decoder[weight_count..]);
+            pipe.uploadAt(.acts, autoencoder.code_rows_at, CodeRow.floatsOf(rows));
+            pipe.uploadAt(.acts, autoencoder.cosines_at, code.cosines.values);
+            pipe.uploadAt(.acts, autoencoder.sizes_at, CodeSize.floatsOf(sizes));
+            pipe.uploadAt(.params, autoencoder.decoder.paramsStart(), decoder);
+        }
+
+        /// THE CODES OF `row_count` WINDOWS, their rows at acts `window_rows_at`, recorded onto `pipe`, where the
+        /// encoder's pass leaves its outputs: that pass, or of a code written by hand its sums and then its sizes.
+        fn recordEncoded(
+            autoencoder: Self,
+            pipe: *Pipe,
+            row_count: u32,
+            window_rows_at: u32,
+        ) void {
+            const settings: ChunkCodeSettings = autoencoder.settings;
+            const by_hand: CodeByHand = settings.by_hand orelse {
+                autoencoder.encoder_pass.forwardRows(pipe, row_count, window_rows_at, 0);
+                return;
+            };
+            const codes_at: u32 = autoencoder.encoder_pass.outputsOffset();
+            const sum_count: u32 = settings.code_width - by_hand.sizes;
+            pipe.params = .{
+                .rows = row_count,
+                .in_dim = autoencoder.pose_width,
+                .out_dim = settings.code_width,
+                .count = sum_count,
+                .stride = settings.windowWidth(autoencoder.pose_width),
+                .flow_chunk_frames = settings.chunk_frames,
+                .x_off = window_rows_at,
+                .t_off = autoencoder.code_rows_at,
+                .u_off = autoencoder.cosines_at,
+                .y_off = codes_at,
+            };
+            pipe.run("code_cosines", row_count * sum_count);
+            if (by_hand.sizes == 0) {
+                return;
+            }
+            pipe.params = .{
+                .rows = row_count,
+                .in_dim = settings.code_width,
+                .count = by_hand.sizes,
+                .x_off = codes_at,
+                .t_off = autoencoder.sizes_at,
+            };
+            pipe.run("code_sizes", row_count * by_hand.sizes);
+        }
+
         /// WINDOWS AT THE DATA's SPEED ENCODED, for the codes' statistics (`LatentStatistics.ofLatents`): a window
         /// from each of `first_rows` - a table row each, its chunk the rows after it in its range
         /// (`ExampleWindows.eligible`) - through the encoder a pass's windows at a time, each pass's codes read back
@@ -3993,12 +4332,81 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 pipe.uploadAt(.acts, autoencoder.windows_at, window_floats);
                 pipe.beginRecording();
                 autoencoder.recordWindowRows(pipe, autoencoder.windows_at, 0, pass_count, autoencoder.window_rows_at);
-                autoencoder.encoder_pass.forwardRows(pipe, pass_count, autoencoder.window_rows_at, 0);
+                autoencoder.recordEncoded(pipe, pass_count, autoencoder.window_rows_at);
                 pipe.submitRecording();
                 const pass_codes: []f32 = out_codes[first_window * code_width ..][0 .. pass_count * code_width];
                 const pass_floats: u32 = pass_count * code_width;
                 var request: Pipe.RangeRequest(.acts) = try pipe.requestRange(gpa, .acts, codes_at, pass_floats);
                 request.wait(pass_codes);
+            }
+        }
+
+        /// FRAMES AS THE CODE GIVES THEM BACK, into the table's spare rows, the first after its last frame
+        /// (`RebuiltStarts`): of the window at the data's speed from each of `chunk_rows`, encoded and decoded, the
+        /// chunk's frame `frame` - from 1, the one after the window's first - as a sampled chunk holds it, x_0 + s d
+        /// clipped into the takes' own range. `normalised_frames` is the table and `statistics` its pose's. Memory: a
+        /// pass's windows, their decoded chunks and those frames with `gpa`, freed before the return.
+        pub fn rebuildSpareRows(
+            autoencoder: Self,
+            gpa: Allocator,
+            pipe: *Pipe,
+            normalised_frames: []const f32,
+            statistics: character_flow.PoseStatistics,
+            chunk_rows: []const u32,
+            frame: u32,
+        ) !void {
+            const settings: ChunkCodeSettings = autoencoder.settings;
+            const is_of_the_chunk: bool = frame >= 1 and frame <= settings.chunk_frames;
+            const fits: bool = is_of_the_chunk and chunk_rows.len <= autoencoder.spare_rows;
+            assertf(fits, @src(), "{d} frames for {d} spare rows, each a chunk of {d}'s frame {d}", .{
+                chunk_rows.len,
+                autoencoder.spare_rows,
+                settings.chunk_frames,
+                frame,
+            });
+            const pose_width: usize = autoencoder.pose_width;
+            const chunk_width: usize = settings.chunkWidth(autoencoder.pose_width);
+            const pass_windows: u32 = settings.batch_windows;
+            const host_windows: []TimescaledWindow = try gpa.alloc(TimescaledWindow, pass_windows);
+            defer gpa.free(host_windows);
+            const decoded: []f32 = try gpa.alloc(f32, pass_windows * chunk_width);
+            defer gpa.free(decoded);
+            const rebuilt: []f32 = try gpa.alloc(f32, pass_windows * pose_width);
+            defer gpa.free(rebuilt);
+            const windows_at: u32 = autoencoder.windows_at;
+            const window_rows_at: u32 = autoencoder.window_rows_at;
+            const decoded_at: u32 = autoencoder.decoder_pass.outputsOffset();
+            const spare_rows_at: usize = autoencoder.frames_at + autoencoder.frame_count * pose_width;
+            var first_window: usize = 0;
+            while (first_window < chunk_rows.len) : (first_window += pass_windows) {
+                const pass_count: u32 = @intCast(@min(pass_windows, chunk_rows.len - first_window));
+                const pass_rows: []const u32 = chunk_rows[first_window..][0..pass_count];
+                for (host_windows[0..pass_count], pass_rows) |*window, chunk_row| {
+                    window.* = .{ .first_row = _f32(chunk_row), .speed = 1 };
+                }
+                pipe.uploadAt(.acts, windows_at, TimescaledWindow.floatsOf(host_windows[0..pass_count]));
+                pipe.beginRecording();
+                autoencoder.recordWindowRows(pipe, windows_at, 0, pass_count, window_rows_at);
+                autoencoder.recordEncoded(pipe, pass_count, window_rows_at);
+                autoencoder.recordDecoderInputs(pipe, pass_count, window_rows_at);
+                autoencoder.decoder_pass.forwardRows(pipe, pass_count, autoencoder.decoder_inputs_at, 0);
+                pipe.submitRecording();
+                const pass_floats: usize = pass_count * chunk_width;
+                var request: Pipe.RangeRequest(.acts) =
+                    try pipe.requestRange(gpa, .acts, decoded_at, @intCast(pass_floats));
+                request.wait(decoded[0..pass_floats]);
+                for (pass_rows, 0..) |chunk_row, row| {
+                    const before: []const f32 = normalised_frames[chunk_row * pose_width ..][0..pose_width];
+                    const change_at: usize = row * chunk_width + (frame - 1) * pose_width;
+                    const changes: []const f32 = decoded[change_at..][0..pose_width];
+                    const given_back: []f32 = rebuilt[row * pose_width ..][0..pose_width];
+                    for (given_back, before, statistics.spreads, changes) |*number, was, spread, change| {
+                        number.* = was + spread * change;
+                    }
+                    statistics.clipNormalised(given_back);
+                }
+                const put_at: usize = spare_rows_at + first_window * pose_width;
+                pipe.uploadAt(.acts, @intCast(put_at), rebuilt[0 .. pass_count * pose_width]);
             }
         }
 
@@ -4056,7 +4464,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
                 const pass_count: u32 = @min(pass_windows, window_count - first_window);
                 const pass_rows_at: u32 = out_window_rows_at + first_window * window_width;
                 autoencoder.recordWindowRows(pipe, windows_at, first_window, pass_count, pass_rows_at);
-                autoencoder.encoder_pass.forwardRows(pipe, pass_count, pass_rows_at, 0);
+                autoencoder.recordEncoded(pipe, pass_count, pass_rows_at);
                 pipe.params = .{
                     .rows = pass_count,
                     .in_dim = code_width,
@@ -4194,6 +4602,7 @@ pub fn ChunkAutoencoder(comptime M: type) type {
 ///                 shortcut_levels,               the shortcut: a step column in every row, the batch's last rows
 ///                 shortcut_share,                taught by the averaged network's half steps (`averaged`,
 ///                 shortcut_target_follow         `recordShortcutTargets`)
+///                 answers, unit_inputs           what the network answers, and how it reads a code
 ///     not read    chunk_frames                   the chunk is the autoencoder's (`ChunkCodeSettings`)
 ///                 projection_frames              a code is drawn as itself, a projection of one
 ///
@@ -4266,8 +4675,28 @@ pub fn ChunkCodeFlow(comptime M: type) type {
         /// without one.
         noises_at: u32 = 0,
         noise_rows: u32 = 0,
-        /// Updates taken so far.
+        /// Updates taken since the optimiser's moments were set to zero (`upload`): Adam's own count.
         updates: u32 = 0,
+        /// THE UPDATES AN EARLIER START TOOK (`goOnFrom`; robotgpu_plan.md E9): the schedule and the draws count them,
+        /// the optimiser does not - its moments began at zero with this start, and its bias correction counts the
+        /// steps since.
+        updates_before: u32 = 0,
+
+        /// THE FLOW GOES ON WHERE AN EARLIER START ENDED, `update` updates into its schedule: called after `upload`,
+        /// which begins a schedule from nothing.
+        pub fn goOnFrom(code_flow: *Self, update: u32) void {
+            code_flow.updates_before = update;
+        }
+
+        /// THE UPDATE THE SCHEDULE STANDS AT, from 1: an earlier start's and this one's together.
+        pub fn scheduleUpdate(code_flow: Self) u32 {
+            return code_flow.updates_before + code_flow.updates;
+        }
+
+        /// The learning rate the last update was taken at - the flow's own word, for the log.
+        pub fn lastRate(code_flow: Self) f32 {
+            return code_flow.settings.rateAt(code_flow.scheduleUpdate());
+        }
 
         /// The goal's numbers in a row (`KinematicFlowSettings.goalWidth`), as the kernels lay them
         /// (`zn_mlp.flowGoalWidth`).
@@ -4385,6 +4814,12 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             const both_columns: bool = settings.isShortcut() and settings.mean_flow;
             const levels: u32 = settings.shortcut_levels;
             assertf(!both_columns, @src(), "a flow of {d} shortcut levels and a mean flow", .{levels});
+            // Both are taught by velocities, of codes read as they are.
+            const is_plain: bool = settings.answers == .velocity and !settings.unit_inputs;
+            assertf(is_plain or !settings.hasStepColumn(), @src(), "a step's flow that answers {t}, unit inputs {}", .{
+                settings.answers,
+                settings.unit_inputs,
+            });
             const has_tangent: bool = purpose == .training and settings.mean_flow;
             const direction_rows: u32 = if (has_tangent) settings.meanFlowJumpRows(rows) else 0;
             if (has_tangent) {
@@ -4508,6 +4943,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             pipe.uploadAt(.acts, code_flow.goals_at, goals);
             code_flow.uploadSampling(pipe, spreads, lowest, highest);
             code_flow.updates = 0;
+            code_flow.updates_before = 0;
         }
 
         /// WHAT SAMPLING READS BESIDE THE WEIGHTS, onto `pipe`: every code number's spread - the source's scale and
@@ -4564,7 +5000,8 @@ pub fn ChunkCodeFlow(comptime M: type) type {
 
         /// THE KERNELS' PARAMETERS FOR A FLOW OVER CODES, set on `pipe` after the rest of a kernel's: a code is one
         /// sample (a chunk of one, a projection of one), drawn after a pose (`flow_condition_width`), its path scaled
-        /// as the settings say; a shortcut's levels, and the first of a batch's consistency rows (`firstShortcutRow`);
+        /// as the settings say; what the network answers and how it reads a code, with the times of a clean code
+        /// answered sharply; a shortcut's levels, and the first of a batch's consistency rows (`firstShortcutRow`);
         /// a mean flow's jump rows, its times' logit-normal and its loss's floor (`zn_mlp.meanFlowRow`); the share of
         /// training rows whose goal is dropped (`zn_mlp.flowGoalDropped`); the goal's gain as a column and the law its
         /// training rows draw it from (`zn_mlp.goalGainColumn`); and, where the flow has a table of paired noise, the
@@ -4577,10 +5014,20 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             pipe.params.flow_condition_width = code_flow.pose_width;
             pipe.params.flow_shortcut_levels = settings.shortcut_levels;
             pipe.params.flow_shortcut_first_row = code_flow.firstShortcutRow();
+            const answer: M.FlowAnswer = switch (settings.answers) {
+                .velocity => .velocity,
+                .clean => .clean,
+                .clean_sharp => .clean_sharp,
+            };
+            const is_sharp: bool = answer == .clean_sharp;
+            pipe.params.flow_answer = @backingInt(answer);
+            pipe.params.flow_unit_inputs = @intFromBool(settings.unit_inputs);
             pipe.params.flow_mean = @intFromBool(settings.mean_flow);
             pipe.params.flow_mean_jump_rows = settings.meanFlowJumpRows(settings.batch_rows);
-            pipe.params.flow_mean_time_location = settings.mean_flow_time_location;
-            pipe.params.flow_mean_time_scale = settings.mean_flow_time_scale;
+            pipe.params.flow_mean_time_location =
+                if (is_sharp) FlowAnswers.sharp_time_location else settings.mean_flow_time_location;
+            pipe.params.flow_mean_time_scale =
+                if (is_sharp) FlowAnswers.sharp_time_scale else settings.mean_flow_time_scale;
             pipe.params.flow_mean_loss_floor = settings.mean_flow_loss_floor;
             pipe.params.flow_goal_drop = settings.goal_drop_share;
             pipe.params.flow_goal_input_numbers = settings.goal_input_numbers;
@@ -4761,7 +5208,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
             assertf(batch_windows.len == rows, @src(), "{d} windows for a batch of {d}", .{ batch_windows.len, rows });
             pipe.uploadAt(.acts, code_flow.windows_at, TimescaledWindow.floatsOf(batch_windows));
             code_flow.updates += 1;
-            const update: u32 = code_flow.updates;
+            const update: u32 = code_flow.scheduleUpdate();
             const network: kit_mlp.KitSkipNetwork = code_flow.network;
             const code_width: u32 = code_flow.code_width;
             const pose_width: u32 = code_flow.pose_width;
@@ -4809,6 +5256,8 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                     .in_dim = code_width,
                     .x_off = network.outputs_at,
                     .l_off = code_flow.code_spreads_at,
+                    .y_off = code_flow.input_rows_at,
+                    .stride = input_width,
                     .dy_off = code_flow.targets_at,
                     .dx_off = network.outputs_gradient_at,
                 };
@@ -4820,7 +5269,7 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                 .learning_rate = settings.rateAt(update),
                 .weight_decay = settings.weight_decay,
             };
-            optimizer.step(M, pipe, adam_settings, update);
+            optimizer.step(M, pipe, adam_settings, code_flow.updates);
             if (code_flow.averaged) |averaged| {
                 pipe.params = .{
                     .count = network.parameter_count,
@@ -4890,6 +5339,8 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                 .shortcut_levels = settings.shortcut_levels,
                 .mean_flow = @intFromBool(settings.mean_flow),
                 .goal_gain_column = @intFromBool(settings.goal_gain_column),
+                .answers = @backingInt(settings.answers),
+                .unit_inputs = @intFromBool(settings.unit_inputs),
             };
         }
 
@@ -5285,11 +5736,13 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                 scratch.input[time_column + 2] = 1 - 1 / code_flow.settings.goal_guidance;
             }
             const guidance: f32 = code_flow.settings.passGuidance();
+            const answers: FlowAnswers = code_flow.settings.answers;
+            const unit_inputs: bool = code_flow.settings.unit_inputs;
             for (0..steps) |step| {
                 const time: f32 = _f32(step) * step_share;
                 const path_scale: f32 = pathScaleHost(code_flow.settings.path_scaling, time);
-                for (scratch.input[0..code_width], scratch.points) |*read, point| {
-                    read.* = path_scale * point;
+                for (scratch.input[0..code_width], scratch.points, spreads) |*read, point, spread| {
+                    read.* = path_scale * point * inputScaleHost(unit_inputs, spread);
                 }
                 scratch.input[time_column] = time;
                 sampleVelocityHost(
@@ -5303,8 +5756,8 @@ pub fn ChunkCodeFlow(comptime M: type) type {
                     scratch.free_velocity,
                     scratch.velocity,
                 );
-                for (scratch.points, scratch.velocity, spreads) |*point, velocity, spread| {
-                    point.* += step_share * spread * velocity;
+                for (scratch.points, scratch.velocity, spreads) |*point, answer, spread| {
+                    point.* += step_share * answers.velocityAt(spread * answer, point.*, time);
                 }
             }
             const lowest: []const f32 = code_statistics.lowest;

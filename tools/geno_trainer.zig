@@ -1669,6 +1669,8 @@ const TrainerArgs = struct {
     @"--course-apart": f32 = (robot_stream.Together{}).begins_again_apart_metres,
     @"--course-gives-way": f32 = (robot_stream.Together{}).gives_way_seconds,
     @"--course-saves": f32 = (robot_stream.Together{}).saves_himself_apart_metres,
+    @"--course-saves-from": f32 = 0,
+    @"--course-saves-steps": u32 = 0,
     @"--course-start-time": f32 = 0,
     @"--course-steps": u32 = 0,
     @"--course-noise": f32 = 1,
@@ -1692,8 +1694,9 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
         },
         .@"--gradient-probe" = .{
             .description = "measure the simulator's exact action gradient on the run folder's SuperTrack policy, on " ++
-                "the CPU (nablamimic_plan.md, N2): windows of 1, 8, 20 and 64 decisions, their norms and tails; " ++
-                "nothing trained, no device; gradient_probe.csv and .txt written beside the run",
+                "the CPU, and beside it its world model's, on the device, where the folder holds the networks " ++
+                "(nablamimic_plan.md, N2): windows of 1, 8, 20 and 64 decisions, their norms and tails; nothing " ++
+                "trained; gradient_probe.csv and .txt written beside the run",
         },
         .@"--report" = .{
             .description = "read every run folder in this folder - a night's runs - and write their report, " ++
@@ -1787,6 +1790,14 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
             .description = "with a judgement by the course: he saves himself once his bodies are farther than this " ++
                 "from his leader's, both hips put together, in metres (robot_stream.Together): from noise, its " ++
                 "sites given; inf, never",
+        },
+        .@"--course-saves-from" = .{
+            .description = "with a judgement by the course: the flow time at which a chunk that he saves himself " ++
+                "with begins, 0 to 1 - 0, from the noise alone; above it, so much of his leader's chunk is mixed in",
+        },
+        .@"--course-saves-steps" = .{
+            .description = "with a judgement by the course: in how many steps a chunk that he saves himself with is " ++
+                "made - the recipe's play_steps where it is 0",
         },
         .@"--course-start-time" = .{
             .description = "with a judgement by the course: the flow time at which a chunk that he is handed " ++
@@ -3086,13 +3097,15 @@ const RunStream = struct {
         });
     }
 
-    /// The stream as the learner asks it in the middle of a round, for those who stray and go on.
+    /// The stream as the learner asks it in the middle of a round, for those who stray and go on - after every
+    /// decision, so that it watches them for a fall there too.
     fn answerer(run_stream: *const RunStream) dynaflow_learner.Answerer {
         return .{ .context = run_stream.stream, .answerFn = answerStrayed };
     }
 
     fn answerStrayed(context: *anyopaque, fleet: *track.Fleet) void {
         const stream: *robot_stream.Stream = @ptrCast(@alignCast(context));
+        stream.watchFalls(fleet);
         stream.answerStrayed(fleet);
     }
 
@@ -3114,6 +3127,11 @@ const RunStream = struct {
             _f32(counts.lost_by_other) / turns,
             falls.buffered(),
         });
+        var fall_counts_buffer: [400]u8 = undefined;
+        var fall_counts: Io.Writer = .fixed(&fall_counts_buffer);
+        // lint:off catch-suppression: a line cut short says what fits
+        counts.writeFallCounts(&fall_counts) catch {};
+        say(io, "geno_trainer: of those on their feet - {s}", .{fall_counts.buffered()});
     }
 };
 
@@ -3254,6 +3272,9 @@ const RunCourse = struct {
         /// Where a chunk that he is handed begins, and in how many steps it is made: the recipe's own where 0.
         start_time: f32 = 0,
         steps: u32 = 0,
+        /// The same of a chunk that he saves himself with (`robot_course.Judged.saving`).
+        saves_from: f32 = 0,
+        saves_steps: u32 = 0,
         /// How much of the noise a chunk begins from that is not handed to him (`ActorSettings.noise_share`).
         noise_share: f32 = 1,
     };
@@ -3308,6 +3329,12 @@ const RunCourse = struct {
         }
         judged.from_noise.noise_share *= watch.noise_share;
         judged.alone.noise_share *= watch.noise_share;
+        var saving: dynaflow_learner.ActorSettings = judged.from_noise;
+        saving.sampler.start_time = watch.saves_from;
+        if (watch.saves_steps > 0) {
+            saving.sampler.steps = watch.saves_steps;
+        }
+        judged.saving = saving;
         const ways: []const u8 = if (watch.ways.len > 0) watch.ways else course.ways;
         if (course.rows.items.len == 0) {
             try course.rows.appendSlice(gpa, robot_course.Reading.csv_header);
@@ -3351,7 +3378,7 @@ const RunCourse = struct {
             }
             say(io, "judged at iteration {d}, {s}", .{ iteration, line.buffered() });
             try rows.writer.print("{d},{d:.2},", .{ iteration, training_minutes });
-            try reading.writeRow(&rows.writer, trial.stick, trial.way);
+            try reading.writeRow(&rows.writer, trial.stick, trial.way, trial.shove);
         }
         say(io, "geno_trainer: the course judged in {d:.1} s", .{(wgpu.nowMs() - started_ms) / 1000});
         if (folder) |named| {
@@ -5180,8 +5207,12 @@ const FrameLatentNetworks = struct {
         return networks.kinematic_flow.readLoss(gpa, pipe);
     }
 
-    fn flowRateAt(networks: FrameLatentNetworks, update: u32) f32 {
-        return networks.kinematic_flow.settings.rateAt(update);
+    fn lastFlowRate(networks: FrameLatentNetworks) f32 {
+        return networks.kinematic_flow.lastRate();
+    }
+
+    fn goOnFrom(networks: *FrameLatentNetworks, update: u32) void {
+        networks.kinematic_flow.goOnFrom(update);
     }
 
     fn flowSteps(networks: FrameLatentNetworks) u32 {
@@ -5552,8 +5583,12 @@ const ChunkCodeNetworks = struct {
         return networks.code_flow.readLoss(gpa, pipe);
     }
 
-    fn flowRateAt(networks: ChunkCodeNetworks, update: u32) f32 {
-        return networks.code_flow.settings.rateAt(update);
+    fn lastFlowRate(networks: ChunkCodeNetworks) f32 {
+        return networks.code_flow.lastRate();
+    }
+
+    fn goOnFrom(networks: *ChunkCodeNetworks, update: u32) void {
+        networks.code_flow.goOnFrom(update);
     }
 
     fn flowSteps(networks: ChunkCodeNetworks) u32 {
@@ -5930,10 +5965,19 @@ const FlowNetworks = union(z.character_flow_kit.FlowSpace) {
         };
     }
 
-    fn flowRateAt(networks: *const FlowNetworks, update: u32) f32 {
+    /// The learning rate the flow's last update was taken at, as the flow itself counts (`lastRate`).
+    fn lastFlowRate(networks: *const FlowNetworks) f32 {
         return switch (networks.*) {
-            inline else => |*space| space.flowRateAt(update),
+            inline else => |*space| space.lastFlowRate(),
         };
+    }
+
+    /// The flow goes on where an earlier start ended, `update` updates into its schedule (E9): its rate and its draws
+    /// from there. After `uploadFlow`, which begins a schedule from nothing.
+    fn goOnFrom(networks: *FlowNetworks, update: u32) void {
+        switch (networks.*) {
+            inline else => |*space| space.goOnFrom(update),
+        }
     }
 
     fn flowSteps(networks: *const FlowNetworks) u32 {
@@ -6588,7 +6632,7 @@ fn trainFlowUpdates(
             continue;
         }
         const loss: f32 = try networks.readFlowLoss(gpa, pipe);
-        const rate: f32 = networks.flowRateAt(update);
+        const rate: f32 = networks.lastFlowRate();
         const now_ms: f64 = wgpu.nowMs();
         const elapsed_ms: f64 = now_ms - phase_started_ms;
         try log_file.addLine(gpa, io, update, elapsed_ms, loss, rate);
@@ -9267,6 +9311,8 @@ fn runFlowPhase(
     defer gpa.free(flow_goals);
     try networks.uploadFlow(gpa, pipe, flow_goals);
     networks.setFlowSteps(updates);
+    // Where an earlier start left its schedule, or 0 (E9).
+    networks.goOnFrom(first_update);
     // The file's flow in place of the untrained one.
     if (starts_from_a_file) {
         try networks.readFlowFile(gpa, io, pipe, start_bytes, start_path);
@@ -16665,6 +16711,29 @@ fn readReturnsBack(
     }
 }
 
+/// THE COURSE's ROWS READ BACK for a carried-on run (`RunCourse.judge`): the folder's course.csv through `last_round`
+/// (`lab.appendRowsThrough`), and said where it is left - one of another build's columns, under whose names these rows
+/// would not belong. Memory: the file's bytes in an arena of `gpa`, freed before the return.
+fn readCourseBack(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    last_round: u64,
+    rows: *ArrayList(u8),
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const course_path: []const u8 = try pathIn(arena, folder, RunCourse.course_file_name);
+    const saved_rows: []const u8 = try readWhole(arena, io, course_path, RunFile.most_bytes) orelse return;
+    const has_these_columns: bool = startsWith(u8, saved_rows, robot_course.Reading.csv_header);
+    if (!has_these_columns) {
+        say(io, "geno_trainer: {s} has other columns than this build's, and begins again", .{course_path});
+        return;
+    }
+    try lab.appendRowsThrough(gpa, saved_rows, last_round, rows);
+}
+
 /// A DYNAFLOW+ RUN CARRIED ON FROM ITS FOLDER (`robot_dynaflow_trainer.Run.carryOn`), at the run's start: where the
 /// folder holds the run's own policy file with its progress, the policy, the rounds and the draws' counter become the
 /// file's, and where the run stood is returned and said - with what is not carried. Null where the folder holds no
@@ -16721,11 +16790,13 @@ fn carryDynaFlowOn(
     else
         "";
     say(io, "geno_trainer: carried on from round {d}, {d:.1} minutes trained - the chunk policy and its slow " ++
-        "average the folder's{s}, the next window's draws an uninterrupted run's. NOT carried: the optimisers' " ++
-        "moments; the fleet's episodes - every character starts on its reference", .{
+        "average the folder's{s}, the pushes up to {d:.1} m/s, the next window's draws an uninterrupted run's. NOT " ++
+        "carried: the optimisers' moments; the fleet's episodes - every character starts on its reference; what a " ++
+        "stream has counted as fallen in", .{
         progress.rounds,
         progress.training_minutes,
         critic_said,
+        dynaflow_run.chunk_learner.fleet.pushTopSpeed(),
     });
     return progress;
 }
@@ -17172,6 +17243,15 @@ fn runDynaFlow(
         settings.dynaflow.judge_start_time,
         settings.dynaflow.judge_steps,
     });
+    if (options.untaught_chunks > 0) {
+        say(io, "geno_trainer: the last {d} chunks of a round are played and left out of its lesson", .{
+            options.untaught_chunks,
+        });
+    }
+    if (options.lean.isOn()) {
+        say(io, "geno_trainer: he adds to his leader's own pose: none of it under his choice up to flow time {d}, " ++
+            "all of it from {d}", .{ options.lean.from, options.lean.whole_from });
+    }
     var judgements: ArrayList(u8) = .empty;
     defer judgements.deinit(gpa);
     try judgements.appendSlice(gpa, lab.JudgeLog.header);
@@ -17194,6 +17274,9 @@ fn runDynaFlow(
         try readDynaFlowLogsBack(gpa, io, folder, progress.rounds, &judgements, &recoveries);
         try readGenerationsBack(gpa, io, folder, progress.rounds, &generations);
         try readReturnsBack(gpa, io, folder, progress.rounds, &returns);
+        if (run_course) |*course| {
+            try readCourseBack(gpa, io, folder, progress.rounds, &course.rows);
+        }
         const already_done: bool = controls.stop_after_training_rounds > 0 and
             progress.rounds >= controls.stop_after_training_rounds;
         if (already_done) {
@@ -17364,8 +17447,22 @@ fn runDynaFlow(
                     "was cut there", .{measures.pieces_cut});
             }
             if (dynaflow_run.recipe.draws.saves_himself_apart_metres < inf(f32)) {
+                const saving_steps: u32 = dynaflow_run.recipe.rehearsal.saving_steps;
+                const how: []const u8 = if (saving_steps > 0)
+                    "and were made from noise, as at play"
+                else
+                    "and drew from the whole range of flow times";
                 say(io, "geno_trainer: {d} of the {d} chunks this round began with the pose off its reference's, " ++
-                    "and drew from the whole range of flow times", .{ measures.saving_chunks, measures.chunks });
+                    "{s}", .{
+                    measures.saving_chunks,
+                    measures.chunks,
+                    how,
+                });
+            }
+            if (dynaflow_run.recipe.policy_rate_fall.to_hours > 0) {
+                say(io, "geno_trainer: the policy's learning rate, {e:.2} this round", .{
+                    dynaflow_run.chunk_learner.policyRate(),
+                });
             }
             say(io, "geno_trainer: round {d}'s time - rows {d:.0} ms, policy {d:.0} ms, physics {d:.0} ms, the walk " ++
                 "back {d:.0} ms, regression {d:.0} ms", .{
@@ -19062,6 +19159,8 @@ pub fn main(init: std.process.Init) !u8 {
         },
         .start_time = arguments.@"--course-start-time",
         .steps = arguments.@"--course-steps",
+        .saves_from = arguments.@"--course-saves-from",
+        .saves_steps = arguments.@"--course-saves-steps",
         .noise_share = arguments.@"--course-noise",
     };
     RunCourse.refuseUnknown(io, robot_course.Way, course_watch.ways, "--course-ways") catch

@@ -1,5 +1,10 @@
 # THE TRACKER TRAINED ON THE SIMULATOR's OWN GRADIENT - plan v1 (Dec 8), FINAL
 
+AS OF DEC 24: the gradient learner of N4a is what trains every night since Dec 9, under DynaFlow+ since Dec 17. The
+critic (D6) is built and was tried on the fourteenth night at a round's end, where it lost; at every step it has never
+run. N3b, the device's adjoint, and N4's learner on it are not begun (D29). What is open of all this is
+`robotgpu_plan.md` v10's 4.26 i; what follows is the plan as it was written, to Dec 18.
+
 STATUS: FINAL (Simon, Dec 8: "Agree, plan final" - all six decisions, D1-D6, section 5). STARTED Dec 8, 21:10
 (Simon: "Go. Proceed carefully, review as you go. Take your time"; "focus on nablamimic for the next 2 hours"). N0,
 N1a, N1b, N1c, N1d DONE; N2 DONE Dec 9 - the simulator's gradient on the ninth night B's states, and the world model's
