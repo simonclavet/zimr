@@ -2919,6 +2919,7 @@ const RunStream = struct {
             .player = player,
             .body_starts = recipe.body_starts,
             .answers_followers = recipe.answers_followers,
+            .answers_apart_metres = recipe.answers_apart_metres,
             .other_leader = if (run_stream.leaders) |*leaders| leaders.asOtherLeader() else null,
             .threads = thread_count,
             .io = io,
@@ -17337,6 +17338,10 @@ fn runDynaFlow(
                 say(io, "geno_trainer: {d} times this round a character was told something new, and its walk back " ++
                     "was cut there", .{measures.pieces_cut});
             }
+            if (dynaflow_run.recipe.draws.saves_himself_apart_metres < inf(f32)) {
+                say(io, "geno_trainer: {d} of the {d} chunks this round began with the pose off its reference's, " ++
+                    "and drew from the whole range of flow times", .{ measures.saving_chunks, measures.chunks });
+            }
             say(io, "geno_trainer: round {d}'s time - rows {d:.0} ms, policy {d:.0} ms, physics {d:.0} ms, the walk " ++
                 "back {d:.0} ms, regression {d:.0} ms", .{
                 iteration,
@@ -17688,6 +17693,10 @@ fn runSuperTrack(
     // DynaFlow+'s action form, where its switch is on (`robot_dynaflow_trainer.Recipe.command`; dynaflow_plan.md 5.3a).
     if (settings.dynaflow.enabled) {
         fleet_options.command = settings.dynaflow.command;
+        // How far each pose is from its reference's, where the learner or the stream goes by it.
+        const saves_apart: f32 = settings.dynaflow.draws.saves_himself_apart_metres;
+        const answers_apart: f32 = run.task.stream.answers_apart_metres;
+        fleet_options.measures_quality = @min(saves_apart, answers_apart) < inf(f32);
         // Its deviation end, where the recipe sets one (`Recipe.deviation_end`): the root that far from its reference's
         // ends an episode, beside SuperMimic's fall (`track.Task.drift_end`).
         const ends_at_a_deviation: bool = settings.dynaflow.deviation_end > 0;

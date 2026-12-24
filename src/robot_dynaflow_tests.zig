@@ -2011,6 +2011,83 @@ test "robot_dynaflow_learner: the objective by regime - each row the kernels' wh
     });
 }
 
+test "robot_dynaflow_learner: who is off his reference draws his chunk from the whole range, as he plays it" {
+    // Two characters on Geno's dance, every chunk's flow time tracking's (0.95 and up), six chunks a round. FAR OFF, a
+    // kilometre, nobody saves himself, and every chunk is tracking's. As that round ends the two poses are apart from
+    // their references' by different amounts, and he is to save himself from HALFWAY between them on: the farther one's
+    // next chunk draws from the whole range, the nearer one's is tracking's. ANY DISTANCE AT ALL, and every chunk is
+    // drawn so, but those that begin an episode: a pose just put on its reference is not apart from it.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    fleet.options.measures_quality = true;
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var options: learner.Options = DanceLearning.options;
+    options.window_chunks = 6;
+    options.draws = .{
+        .time_draw = .{ .tracking_share = .{ .share = 1 } },
+        .time_per_chunk = true,
+        .saves_himself_apart_metres = 1000,
+    };
+    const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    const Drawn = struct {
+        /// How many of the round's chunks were drawn below tracking's regime.
+        fn belowTracking(round_of: *const Learner) u32 {
+            var count: u32 = 0;
+            for (round_of.chunk_times[0..round_of.chunk_count]) |flow_time| {
+                count += @intFromBool(flow_time < dynaflow.tracking_regime_from);
+            }
+            return count;
+        }
+    };
+    const far_off: learner.RoundMeasures = try own.learnRound();
+    try expectEqual(0, far_off.saving_chunks);
+    try expectEqual(0, Drawn.belowTracking(own));
+
+    const apart = [2]f32{ fleet.poseApart(0), fleet.poseApart(1) };
+    report.print("\n  the two poses {d:.4} and {d:.4} m from their references'", .{ apart[0], apart[1] });
+    const farther: u32 = @intFromBool(apart[1] > apart[0]);
+    try expect(@min(apart[0], apart[1]) > 0 and apart[0] != apart[1]);
+    own.options.draws.saves_himself_apart_metres = 0.5 * (apart[0] + apart[1]);
+    const halfway: learner.RoundMeasures = try own.learnRound();
+    var first_times: [2]f32 = @splat(-1);
+    for (own.chunk_characters[0..own.chunk_count], own.chunk_times[0..own.chunk_count]) |character, flow_time| {
+        const is_first: bool = first_times[character] < 0;
+        if (is_first) {
+            first_times[character] = flow_time;
+        }
+    }
+    report.print("\n  their next chunks' flow times {d:.4} and {d:.4}; {d} of {d} chunks saved in", .{
+        first_times[0],
+        first_times[1],
+        halfway.saving_chunks,
+        halfway.chunks,
+    });
+    try expect(first_times[farther] < dynaflow.tracking_regime_from);
+    try expect(first_times[1 - farther] >= dynaflow.tracking_regime_from);
+    try expect(halfway.saving_chunks >= 1);
+
+    fleet.startAt(0, 0, 120);
+    fleet.startAt(1, 0, 300);
+    own.options.draws.saves_himself_apart_metres = 1.0e-6;
+    const any_distance: learner.RoundMeasures = try own.learnRound();
+    const begun: u32 = 2 + any_distance.ended;
+    report.print("\n  at any distance {d} of {d} chunks saved in, {d} of them drawn below tracking's; {d} ended", .{
+        any_distance.saving_chunks,
+        any_distance.chunks,
+        Drawn.belowTracking(own),
+        any_distance.ended,
+    });
+    try expectEqual(any_distance.chunks - begun, any_distance.saving_chunks);
+    try expect(Drawn.belowTracking(own) > any_distance.saving_chunks / 2);
+}
+
 test "robot_dynaflow_learner: a chunk's own exploration - its first choice alone, one draw held, root H (12.6)" {
     // One choice of six numbers, each at its own spread, on one character's stream, at decision 7 - place 2 of a
     // chunk of three begun at decision 5. Each draw is counted by its decision and its number, so the expected numbers

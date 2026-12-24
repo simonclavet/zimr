@@ -83,6 +83,7 @@ const Vec = zm.Vec;
 const Quat = zm.Quat;
 const dot3 = zm.dot3;
 const isFinite = zm.isFinite;
+const inf = zm.inf;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const splat = zm.splat;
@@ -1526,6 +1527,11 @@ pub const WindowDraw = struct {
     /// Whether each chunk of a window draws a flow time of its own (`chunkFlowTime`), in place of the window's one
     /// that its chunks share (5.4, the paper's): each chunk then trains at a noise of its own, as each is sampled.
     time_per_chunk: bool = false,
+    /// HE IS TRAINED TO SAVE HIMSELF AS HE DOES AT PLAY (`robot_stream.Together.saves_himself_apart_metres`): a chunk
+    /// that begins with his pose farther than this from his reference's - both hips put together, the root mean square
+    /// over the bodies, in metres - draws its flow time from the whole range, as a chunk is made from noise, whatever
+    /// share of the others is tracking's. Infinite: none does. With `time_per_chunk`.
+    saves_himself_apart_metres: f32 = inf(f32),
 
     /// The streams of a window's draws, one a kind.
     pub const Stream = enum(u32) { flow_time, mask, noise, order, path_behind };
@@ -1562,16 +1568,24 @@ pub const WindowDraw = struct {
         return rule.time_draw.draw(streamOf(rng, .flow_time, window), character);
     }
 
-    /// Character `character`'s flow time for its chunk `chunk` of window `window` (`time_per_chunk`): a stream of
-    /// the character's own in the window's, its chunks' counters.
+    /// Whether a chunk that begins with his pose `apart_metres` from his reference's is one in which he saves himself.
+    pub fn savesHimself(rule: WindowDraw, apart_metres: f32) bool {
+        return apart_metres > rule.saves_himself_apart_metres;
+    }
+
+    /// Character `character`'s flow time for its chunk `chunk` of window `window` (`time_per_chunk`), in which he may
+    /// save himself: a stream of the character's own in the window's, its chunks' counters.
     pub fn chunkFlowTime(
         rule: WindowDraw,
         rng: zn.Rng,
         window: u32,
         character: u32,
         chunk: u32,
+        saves_himself: bool,
     ) f32 {
-        return rule.time_draw.draw(streamOf(rng, .flow_time, window).split(character), chunk);
+        const whole_range: zn.FlowTimeDraw(f32) = .uniform;
+        const time_draw: zn.FlowTimeDraw(f32) = if (saves_himself) whole_range else rule.time_draw;
+        return time_draw.draw(streamOf(rng, .flow_time, window).split(character), chunk);
     }
 
     /// Character `character`'s condition mask in window `window`.

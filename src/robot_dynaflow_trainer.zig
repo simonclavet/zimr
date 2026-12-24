@@ -244,6 +244,14 @@ pub const Recipe = struct {
         if (recipe.cuts_at_new_input and !recipe.draws.input_draw.enabled) {
             return "learner.supertrack.dynaflow.cuts_at_new_input: with the input told (draws.input_draw)";
         }
+        const saves_himself_apart: f32 = recipe.draws.saves_himself_apart_metres;
+        if (!(saves_himself_apart > 0)) {
+            return "learner.supertrack.dynaflow.draws.saves_himself_apart_metres: a distance in metres, above 0";
+        }
+        if (saves_himself_apart < inf(f32) and !recipe.draws.time_per_chunk) {
+            return "learner.supertrack.dynaflow.draws.saves_himself_apart_metres: with a flow time for every chunk " ++
+                "(draws.time_per_chunk)";
+        }
         if (recipe.brake_counts_falls and recipe.deviation_end == 0) {
             return "learner.supertrack.dynaflow.brake_counts_falls: with a deviation end (deviation_end above 0)";
         }
