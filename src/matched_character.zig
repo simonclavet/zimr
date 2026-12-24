@@ -383,6 +383,9 @@ pub const Postures = struct {
 /// The most ways down, ways up, or pieces of dance.
 pub const most_ways: usize = 64;
 
+/// One weight each, all alike: for whoever draws among them all.
+const all_alike: [most_ways]f32 = @splat(1);
+
 // ------------------------------------------------------------------------------------------------------------------
 // WHAT HE CAN DO
 // ------------------------------------------------------------------------------------------------------------------
@@ -705,6 +708,12 @@ pub const Taste = struct {
     dance_pieces: []const f32 = &.{},
     /// What they are drawn by, from 0 up to 1.
     draw: f32 = 0,
+
+    /// ANY DANCE: every piece alike, `draw` picking among those that fit him. Without it he takes the piece that fits
+    /// best, and from standing that is always the same one.
+    pub fn anyDance(motions: *const Motions, draw: f32) Taste {
+        return .{ .dance_pieces = all_alike[0..motions.dance_piece_count], .draw = draw };
+    }
 };
 
 /// HOW HE GOES FROM ONE THING TO THE NEXT.
@@ -1650,6 +1659,14 @@ test "matched_character: of two dances he dances the one drawn, to its own end, 
         character.answerBody(&motions, &heap, body.asBody(), asked);
         try expectEqual(Doing.dancing, character.doing);
         try expectEqual(drawn.take, motions.danceOfPiece(character.way).take);
+    }
+    // Any dance: of three pieces that all fit, a third of the draws each.
+    for ([_]f32{ 0.1, 0.5, 0.9 }, 0..) |draw, piece| {
+        var character: MatchedCharacter = try .init(gpa, &motions, .{ .fits_within = 100 });
+        defer character.deinit(gpa);
+        character.step(&motions, &heap, asked, .anyDance(&motions, draw), step_seconds);
+        try expectEqual(Doing.dancing, character.doing);
+        try expectEqual(piece, character.way);
     }
 }
 

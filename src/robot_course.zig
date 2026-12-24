@@ -149,7 +149,7 @@ pub const Stick = enum {
     wild,
     /// A second of standing, then straight on at a run: what a shove is judged in.
     running,
-    /// A second of standing, then the dance.
+    /// A second of standing, then a dance: each character a piece of the dances of his own (`Minutes.playFromQueue`).
     dancing,
     /// Twenty seconds of standing, once the stick is let go of: after two seconds of walking, or, every other
     /// character, never touched. What the lab asks before anything else, and longer than any other stick does.
@@ -527,11 +527,14 @@ pub const Minutes = struct {
             for (taken.first..taken.end) |character| {
                 const clip: *dance.Clip = &minutes.clips[character];
                 const mover: *Mover = &movers[character];
+                // The piece that fits best is the same for all who stand alike: one minute of one dance, 32 times over.
+                const draw: f32 = (_f32(character) + 0.5) / _f32(minutes.clips.len);
+                const taste: matched_character.Taste = .anyDance(&stage.motions, draw);
                 for (0..settling_frames) |_| {
                     mover.step(stage, room, .{}, .{}, clip.targets[0..clip.nq]);
                 }
                 for (minutes.inputs[character], 0..) |input, frame| {
-                    mover.step(stage, room, input, .{}, clip.targets[frame * clip.nq ..][0..clip.nq]);
+                    mover.step(stage, room, input, taste, clip.targets[frame * clip.nq ..][0..clip.nq]);
                     minutes.doings[character][frame] = mover.matched.doing;
                 }
             }
@@ -2998,6 +3001,31 @@ test "robot_course: minutes are read as a judged character's: the same going twi
     try expect(still.lacks().eql(.initMany(&.{ .short_steps, .slow })));
     // Standing on his feet, as he does, a body can: his centre of mass is where a body's is.
     try expectEqual(@as(f64, 0), still.gait.impossibleShare());
+}
+
+test "robot_course: asked to dance, each dances a piece of his own, and the same one at every judgement" {
+    // Three pieces, and each fits: of six characters two dance each, and a second later they are still alike.
+    const gpa: Allocator = testing_allocator;
+    const made: *robot_stream.TestStage = try .initWithTwoDances(gpa);
+    defer made.deinit(gpa);
+    var goes: matched_character.Settings = robot_stream.default_settings;
+    goes.fits_within = 100;
+    var minutes: Minutes = try .init(gpa, &made.stage, .dancing, .{ .characters = 6, .character = goes });
+    defer minutes.deinit();
+    var again: Minutes = try .init(gpa, &made.stage, .dancing, .{ .characters = 6, .character = goes });
+    defer again.deinit();
+    const second: usize = @round(1 / frame_seconds);
+    // The joints alone: where he stands and which way he faces are the root's seven numbers.
+    const first_joint: usize = (SlotShape.present + 1 + 2 * second) * minutes.clips[0].nq + 7;
+    const joint_count: usize = minutes.clips[0].nq - 7;
+    for (minutes.clips, again.clips, 0..) |clip, played_again, character| {
+        const joints: []const f32 = clip.targets[first_joint..][0..joint_count];
+        try expect(eql(f32, joints, played_again.targets[first_joint..][0..joint_count]));
+        for (minutes.clips[0..character], 0..) |other, before_him| {
+            const is_his_piece: bool = before_him / 2 == character / 2;
+            try expectEqual(is_his_piece, eql(f32, joints, other.targets[first_joint..][0..joint_count]));
+        }
+    }
 }
 
 test "robot_course: a spread's median is the middle one's half centimetre" {

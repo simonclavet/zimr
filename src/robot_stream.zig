@@ -640,6 +640,9 @@ pub const Character = struct {
     /// His last roots, the newest at `frame_number % kept_roots`.
     roots: [kept_roots]rbt.Pose,
     frame_number: usize = 0,
+    /// How often he was asked to dance, and whether he is: each time he is given another piece of the dances.
+    dances_asked: u32 = 0,
+    is_asked_to_dance: bool = false,
 
     /// How many frames back a body may be compared with him.
     pub const kept_roots: usize = 16;
@@ -673,7 +676,14 @@ pub const Character = struct {
 
     /// One frame, 1/60 s, asked `input`.
     pub fn step(character: *Character, input: CharacterInput) void {
-        character.mover.step(character.stage, &character.room, input, .{}, character.coordinates);
+        const was_asked_to_dance: bool = character.is_asked_to_dance;
+        character.is_asked_to_dance = input.action == .dance;
+        const is_a_new_dance: bool = character.is_asked_to_dance and !was_asked_to_dance;
+        character.dances_asked += @intFromBool(is_a_new_dance);
+        // Steps of the golden ratio fall evenly among the pieces, however many there are.
+        const draws: f32 = 0.618034 * _f32(character.dances_asked);
+        const taste: Taste = .anyDance(&character.stage.motions, draws - @floor(draws));
+        character.mover.step(character.stage, &character.room, input, taste, character.coordinates);
         character.frame_number += 1;
         character.roots[character.frame_number % kept_roots] = character.mover.root();
     }
@@ -2191,6 +2201,15 @@ pub const TestStage = struct {
     stage: GenoMotions,
 
     pub fn init(gpa: Allocator) !*TestStage {
+        return initOfTakes(gpa, 4);
+    }
+
+    /// The same, and a second dance: the walk once more, twenty seconds, two pieces.
+    pub fn initWithTwoDances(gpa: Allocator) !*TestStage {
+        return initOfTakes(gpa, 5);
+    }
+
+    fn initOfTakes(gpa: Allocator, take_count: usize) !*TestStage {
         const made: *TestStage = try gpa.create(TestStage);
         errdefer gpa.destroy(made);
         made.* = .{ .imported = undefined, .stage = undefined };
@@ -2209,8 +2228,9 @@ pub const TestStage = struct {
             .{ .take = .{ .name = "run", .use = .travel }, .bytes = assets.run_bvh.bytes() },
             .{ .take = .{ .name = "floor", .use = .{ .floor = visit } }, .bytes = fall },
             .{ .take = .{ .name = "dance", .use = .dance }, .bytes = assets.dance1_300_frames_bvh.bytes() },
+            .{ .take = .{ .name = "long", .use = .dance }, .bytes = assets.walk_bvh.bytes() },
         };
-        made.stage = try GenoMotions.init(gpa, &made.imported, bind, &files);
+        made.stage = try GenoMotions.init(gpa, &made.imported, bind, files[0..take_count]);
         return made;
     }
 
