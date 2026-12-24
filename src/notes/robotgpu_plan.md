@@ -2290,3 +2290,18 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   Simon sent the paper of 4.29: its measure is taken for tonight, its reference for the follower after the night.
   TWO IDEAS OF MINE WERE WRONG, each found so in a few minutes: that he had learned his hours by heart, and that his
   dice kept his dance on one spot.
+- Dec 24, 15:45 to 18:00: THE LAST CHANGES BEFORE THE NIGHT. (1) THE FEET (c919adcb). What Simon had been told at 15:41
+  was wrong: that the feet slide because the steps fall short, and that a fifth more movement mends it. A foot that
+  stands never slid more than motion matching's, 3.3 cm a stay for 3.2. Four fifths of the "sliding" were feet that
+  swing and pass too low, each pulled down to the height of the drawn pose. One line, and the toes near the floor go
+  from 42 to 16 cm/s, and the body in physics, which never saw this imaginer, falls 32 times for 51 in 162 minutes.
+  The fifth more movement is out of the code again. (2) CORRECTED ALL THROUGH HIS LESSON (be273425): every twenty
+  minutes he plays, and motion matching answers from where he then stands. (3) THE SITE was published at 16:15, on
+  Simon's word of 12:25. (4) THE WHOLE NIGHT REHEARSED, 16:30 to 17:08, by its own batch files: two lessons of the five
+  did not fit the card's buffers and do now; the choice of the leader was too strict where the distances are tiny.
+  (5) THE TRAINERS WERE BUILT WITH THE SAFETY CHECKS, all day: a third of the night's rounds would have been lost to it.
+  Found by laying a round's times beside last night's, mended by a build option that my notes had lost
+  (-Dtrainer-fast=true); a trainer with the checks says so now. The card's own priority classes were tried for the
+  lesson beside the follower and change nothing that stands out of the scatter (2.2 to 2.6 s a round).
+  Merged: zimr_bob up to eb634f4b (the raytracer's friendly tour), zimr_charlie up to f7f0ce8d (cubyz's saved worlds).
+  TO REMEMBER: compare a new program's round, part by part, with the last night's before anything else is asked of it.
