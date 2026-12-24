@@ -29,7 +29,7 @@ pushes (up to 4 m/s as they are borne, over four hours) and the fallen bodies ar
 | he rehearsed playing alone, from noise, and learned its middle | no rehearsal |
 | motion matching led everybody | the imaginer leads half |
 | a minute and a half of one dance | nine minutes of five |
-| who strayed half a metre went on beside a motion he had lost | his leader begins again from his body, as at play |
+| who strayed half a metre went on beside a motion he had lost | his leader begins again from his body, as at play (0.3 m off as a round ends; at play, half a metre) |
 
 ## The bars, set before the run
 
@@ -104,6 +104,13 @@ Simon, 20:46: "Maybe we need big chunks and enough variety and precision so that
 walking with real big steps." The follower's chunk is the paper's, a tenth of a second; it is the imaginer who draws the
 steps. So three are taught tonight, one after the other, on what the follower leaves free of the card
 (`imaginers_eighteenth.bat`, `imaginers/`; robotgpu_plan.md 4.25 m). The first of today still leads him.
+
+Their trainer is the one repaired at 21:25, after its code was read through (`imaginer_trainer_n18.exe`):
+
+- one window in six begins exactly where he was answered, as each of his chunks does at play; it was one in twenty
+  (`answers_first_share`);
+- a half-risen body is answered as one on its way up, whatever the body before it was doing;
+- his file is written before the last check on the card.
 
 | | what it is to show | about |
 | --- | --- | --- |

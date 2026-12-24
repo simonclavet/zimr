@@ -1149,9 +1149,30 @@ THE WHOLE
      None leads tonight: a policy trained behind motion matching alone follows an imaginer as well (last night's: 0.188
      falls a minute behind him, 0.168 behind motion matching), so the best of them can lead tonight's follower tomorrow.
      THE FOLLOWER LOSES NOTHING BY IT: 500 rounds took 18.9 minutes with an imaginer taught beside him, 19.1 without.
+     REHEARSED AT 21:14, THE LAUNCHER ITSELF, in ten minutes: his two runs, the card's logger, the imaginers one after
+     the other. His rounds took 1.9 s beside a teaching imaginer; the card held 7.0 GB of its 8, and 2.1 GB of RAM were
+     free - 0.5 for the minute and a half in which an imaginer's table is made: nothing else may run at night. Started
+     from another program's shell instead of Explorer, the two `start` lines of the launcher start nothing and say
+     nothing.
+     THE DAY'S CODE READ THROUGH BY THREE REVIEWS (21:10): nothing stops or spoils the night. Mended in the imaginer:
+        his chunks begin, at play, on a frame of his own: the lesson had one window in twenty begin so, and has one in
+          six now (`answers_first_share`)
+        one mover answers all his drifted bodies, and took each for lying down if the one before was: half-risen bodies
+          were answered as walkers
+        his file is written before the last check on the card, not after it
   n  FOR ANOTHER DAY, from the evening: sites farther ahead than 0.13 s, so that he leans before a turn; the asks of l
      given more often; a leader that leans into its changes; motion matching with `max_acceleration = 4` (steps 2 to
      13 % longer); an imaginer taught on the follower's own simulated motion.
+     AND WHAT THE REVIEWS FOUND, none of it in the night's way:
+        the judge: `course.csv` begins again with a run that is carried on, and does not say which rows were shoved; a
+          stick that turns a little counts as newly asked at every tenth of a second; the dance's small steps are
+          counted with the walk's; "his steps are short" is said of every dance; a step longer than 2 m reads 2.00;
+          a way misspelt in `course_ways` drops its trials without a word
+        the trainer: a run judged again by another build measures other boxes for the joints than its policy learnt in;
+          `going_on` with an imaginer ends the run (no recipe has it: it can go, with `answerStrayed`)
+        the stream: in training a leader begins again 0.3 m off, at play 0.5
+        the imaginer: the first frame after a new wish already holds half of the step after it; the noise of the check
+          against the card is bfloat16's rounding, up to 0.1, and nothing judges it
 
 ## 5. The day
 
