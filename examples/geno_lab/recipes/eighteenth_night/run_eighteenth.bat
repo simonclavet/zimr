@@ -13,6 +13,8 @@ rem Recipes and README, the bars in it: examples\geno_lab\recipes\eighteenth_nig
 rem ReleaseFast (-Dtrainer-fast=true), the recipes dry-run on it. The network that leads half of the characters:
 rem night18_imagined\imaginer.znet. The takes the stream plays: lafan_stream_dances, beside the night's folder. The
 rem GPU's state every five minutes beside it (night18_gpu_log.csv). Plugged in, THE LID OPEN.
+rem STARTED THROUGH EXPLORER (a double click, or explorer.exe and this file's path): from another program's shell
+rem the two `start` lines below say nothing and start nothing (Dec 23), and only the follower would run.
 setlocal
 cd /d "%~dp0"
 rem The validation layer off: installed, it checks every call and slows the training several times over.
