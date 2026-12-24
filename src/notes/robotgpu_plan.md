@@ -1754,10 +1754,14 @@ THE WHOLE
      TOLD TO BE LIVELY HE TRAVELS AGAIN, without a new lesson: the long lesson's file, its dances asked for at 0.95 of
      how lively motion matching's are (0 the calmest, 1 the liveliest) instead of anywhere between: his hips 0.50 m/s
      for 0.33, his feet going 30 cm or more 1.13 times a second for 0.58; by the measure of 4.29 c 0.15 for 0.18.
-     AND FEET THAT GO A LITTLE FARTHER DRAG LESS. Everything he does made a fifth larger than he says (`strength` 1.2):
-     his toes slide 32 cm/s for 42 on the gentle stick (the bar: 37), 34 for 64 in a run. A step as long as he said, but
-     a little beside its way, does not get as far; the foot comes down short and is dragged after the body. His hands
-     want none of it (the dance 1.31 m/s for matching's 1.02), so his toes have a number of their own now (`of_toes`).
+     THE FOOT THAT SWINGS WAS PULLED DOWN (aa1a5416). Read again, his standing feet never slid more than motion
+     matching's: 3.3 cm in a stay, for 3.2. Four fifths of "his toes' centimetres" were SWINGING feet that passed under
+     2.5 cm: a toe's height was pulled to that of the drawn pose, an average's, whose knees bend too little. Its height
+     is its own now. Toes on the gentle stick 16 cm/s for 42 (31), in a run 12 for 64 (22); the tops of his swings 9.6
+     cm for 9.2 (9.5), in a run 21.6 for 19.5 (21.2). THE BODY BEHIND HIM FALLS A THIRD LESS: 32 times for 51 behind the
+     whole lesson's, 26 for 42 behind the quarter hour's (01_precise 33), dancing at 0.89 and 0.94 of matching.
+     (Here stood another reason, told to Simon at 15:41 and wrong: that his steps fell short and dragged the feet. Made
+     longer alone, the toes were as before, 43 cm/s for 42. Everything made a fifth larger had helped by lifting them.)
      TRIED AT PLAY AND LEFT OUT. His body moved so that the standing leg reaches its foot: toes 40 cm/s for 45, but 35 %
      of a dance's moments no body could do, for 20. Eight looks for four: nothing. Two looks a step, the second from
      halfway: his way 81 % for 79 in the first second, the rest the same. Pushed away from what he does when nothing is
@@ -1773,11 +1777,12 @@ THE WHOLE
      policy before it is the night's.
      THE RATE DOES NOT FALL: the noon's first run was at 0.40 after ten minutes, its bar 0.22.
      THE IMAGINERS beside him, each from nothing and 100 minutes. The first is the afternoon's with one thing more, the
-     one that k points at: HE IS CORRECTED WHERE HE COMES TO, BY HIMSELF AS HE THEN IS. After a quarter of an hour and
-     every twenty minutes after it he plays; motion matching says from where he then stands what it would do; and those
-     answers take the place of the last ones in his lesson. Then 02_long, chunks of a second; 03_from_bodies, a quarter
-     of the lesson from bodies as physics left them; 04_small, for the page; 05_sharper. A lesson of twice the time is
-     out: the afternoon has answered it. 04_one_size of g is out: it was not proven by day.
+     one that k points at: HE IS CORRECTED WHERE HE COMES TO, BY HIMSELF AS HE THEN IS (63fae98f). Every twenty minutes
+     he plays; motion matching says from where he then stands what it would do; and those answers take the place of the
+     last ones in his lesson. The first ones are the afternoon's. Then 02_long, chunks of a second; 03_from_bodies, with
+     answers from bodies as physics left them besides; 04_small, for the page; 05_sharper: all four corrected as the
+     first is. A lesson of twice the time is out: the afternoon has answered it. 04_one_size of g is out: it was not
+     proven by day.
      WHO LEADS THE LAST PIECE is chosen by a script at 07:30, by 4.29 c's measure: the night's first or the afternoon's.
 
 4.29 HIS OWN MOTION, CLEANED: FMP (Dec 24, 15:50). Simon, 15:17, of https://arxiv.org/html/2611.38630v1: "study deeply
