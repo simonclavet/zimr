@@ -47,7 +47,9 @@ const shader_introspect = @import("shader_introspect.zig");
 const jobs = @import("jobs.zig");
 const zm = @import("zm");
 const _f32 = zm._f32;
+const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
+const Vec3 = zm.Vec3;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const panicf = zm.panicf;
@@ -440,6 +442,26 @@ fn dispatchGrid(workgroups: u32) DispatchGrid {
     const rows: u32 = @divCeil(workgroups, max_workgroups_per_dimension);
     const grid: DispatchGrid = .{ .x = max_workgroups_per_dimension, .y = rows };
     return grid;
+}
+
+/// The bytes one element of a storage array takes on a GPU: a vector's numbers without a gap, a vector of three as much
+/// as one of four. Any other type is laid out alike on both sides.
+fn gpuSizeOf(comptime Element: type) usize {
+    return switch (@typeInfo(Element)) {
+        .vector => |vector| (if (vector.len == 3) 4 else vector.len) * @sizeOf(vector.child),
+        else => @sizeOf(Element),
+    };
+}
+
+test "compute_host: a vector takes the same bytes here as on a GPU" {
+    try expectEqual(@as(usize, 8), gpuSizeOf(Vec2));
+    try expectEqual(@as(usize, 16), gpuSizeOf(Vec3));
+    try expectEqual(@as(usize, 16), gpuSizeOf(Vec));
+    try expectEqual(@as(usize, 4), gpuSizeOf(u32));
+    // What `initGpu` refuses to compile without. Zig's own x86-64 backend fails it for two f32; LLVM passes.
+    inline for (.{ Vec2, @Vector(2, u32), Vec3, Vec }) |Element| {
+        try expectEqual(gpuSizeOf(Element), @sizeOf(Element));
+    }
 }
 
 test "compute_host: a module's entry points are read from SPIR-V and from WGSL" {
@@ -1455,6 +1477,20 @@ pub fn Compute(comptime M: type) type {
                             "`[N]Vec2` ones), or reuse a buffer whose live range does not overlap.",
                         .{field_count},
                     ));
+                }
+                // An upload sends the CPU's bytes as they are, so both sides must agree on the size of an element.
+                for (buffer_field_names) |name| {
+                    const Element: type = ElemOf(@field(Field, name));
+                    if (@sizeOf(Element) != gpuSizeOf(Element)) {
+                        @compileError(std.fmt.comptimePrint(
+                            "Compute(" ++ @typeName(M) ++ ").initGpu: an element of `" ++ name ++ "` (" ++
+                                @typeName(Element) ++ ") takes {d} bytes in this program and {d} on the GPU, so " ++
+                                "every upload would land in the wrong places. Zig's own x86-64 backend, Debug's " ++
+                                "choice on Linux, stores vectors so: compile with LLVM (`.use_llvm = true`, or " ++
+                                "`-fllvm`), as build.zig does for every example with kernels.",
+                            .{ @sizeOf(Element), gpuSizeOf(Element) },
+                        ));
+                    }
                 }
             }
             assertf(@sizeOf(Buffers) > 0, @src(), "initGpu: Buffers has zero size", .{});

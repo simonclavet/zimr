@@ -3741,6 +3741,28 @@ fn installWindowsApp(
     return install;
 }
 
+/// Whether the program rooted at `app_mod` runs compute kernels: its own, or those of a module it imports, as the
+/// launcher does its flagships'.
+fn runsKernels(app_mod: *Module) bool {
+    if (app_mod.import_table.contains("kompute")) {
+        return true;
+    }
+    for (app_mod.import_table.values()) |imported| {
+        if (imported.import_table.contains("kompute")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Who compiles the native program rooted at `app_mod`: LLVM when it runs compute kernels, else Zig's choice (null).
+/// Zig's own x86-64 backend, Debug's choice on Linux, stores a vector of two f32 in 16 bytes where every GPU reads 8:
+/// what such a program sends to its kernels lands in the wrong places, and `Compute.initGpu` refuses to compile there.
+/// LLVM stores it as the GPU does. A program without kernels keeps the backend that compiles it in a tenth of the time.
+fn nativeAppLlvm(app_mod: *Module) ?bool {
+    return if (runsKernels(app_mod)) true else null;
+}
+
 /// A native program for the context's target - Windows, or the build's own machine for a headless run - rooted as the
 /// web's `appExe` roots the app's wasm: an own-frame app's module IS the program (its `main` drives its frames), any
 /// other is the browser build's own runner with `app_mod` as its app. Not yet installed (`installWindowsApp`).
@@ -3751,8 +3773,9 @@ fn nativeAppExe(
     own_frame: bool,
 ) *Compile {
     const b: *std.Build = ctx.b;
+    const use_llvm: ?bool = nativeAppLlvm(app_mod);
     if (own_frame) {
-        return b.addExecutable(.{ .name = name, .root_module = app_mod });
+        return b.addExecutable(.{ .name = name, .root_module = app_mod, .use_llvm = use_llvm });
     }
     const runner_mod: *Module = b.createModule(.{
         .root_source_file = b.path("src/wgpu_runner.zig"),
@@ -3763,7 +3786,7 @@ fn nativeAppExe(
     runner_mod.addImport("zm", ctx.zimrmath_mod);
     runner_mod.addImport("shader_interface", ctx.shader_interface_mod);
     runner_mod.addImport("user_app", app_mod);
-    return b.addExecutable(.{ .name = name, .root_module = runner_mod });
+    return b.addExecutable(.{ .name = name, .root_module = runner_mod, .use_llvm = use_llvm });
 }
 
 /// `nativeAppExe`'s program compiled as an object and not linked (`platforms-check`): every line of the engine and the
@@ -3783,7 +3806,7 @@ fn nativeAppObject(
     runner_mod.addImport("zm", ctx.zimrmath_mod);
     runner_mod.addImport("shader_interface", ctx.shader_interface_mod);
     runner_mod.addImport("user_app", app_mod);
-    return b.addObject(.{ .name = name, .root_module = runner_mod });
+    return b.addObject(.{ .name = name, .root_module = runner_mod, .use_llvm = nativeAppLlvm(app_mod) });
 }
 
 /// The launcher's roster names each flagship in its own source, as an `@import("ex_<name>")`, and the build's list
