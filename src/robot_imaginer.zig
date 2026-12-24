@@ -1421,7 +1421,7 @@ pub const Crowd = struct {
         for (inputs, 0..) |asked, character| {
             const input: CharacterInput = asked orelse continue;
             const has_played_his: bool = crowd.played[character] >= crowd.settings.played_frames;
-            const goes_on: bool = !has_played_his and !input.asksAnew(crowd.asked[character]);
+            const goes_on: bool = !has_played_his and !input.asksMuchElse(crowd.asked[character]);
             if (goes_on) {
                 continue;
             }
@@ -2779,6 +2779,15 @@ test "robot_imaginer: a body is read as the frame its track has there, and he go
             try expectEqualSlices(f32, crowd.nowOf(1), crowd.starts[0..examples.width]);
             crowd.asked[1] = .{};
             crowd.played[1] = played;
+            // Under a stick that trembles he goes on; what small pushes add up to is another wish.
+            const trembles: CharacterInput = .{ .velocity = ahead.velocity * splat(1.1) };
+            const pushed_on: CharacterInput = .{ .velocity = ahead.velocity * splat(1.2) };
+            crowd.gather(&.{ trembles, .{} });
+            try expectEqual(@as(usize, 0), crowd.rows.items.len);
+            crowd.gather(&.{ pushed_on, .{} });
+            try expectEqualSlices(u32, &.{0}, crowd.rows.items);
+            crowd.asked[0] = ahead;
+            crowd.played[0] = played;
         }
         for (0..2) |character| {
             crowd.step(character, written);

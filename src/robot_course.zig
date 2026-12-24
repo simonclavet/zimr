@@ -58,6 +58,7 @@ const expectEqualDeep = std.testing.expectEqualDeep;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const endsWith = std.mem.endsWith;
+const startsWith = std.mem.startsWith;
 const splitScalar = std.mem.splitScalar;
 const copyForwards = std.mem.copyForwards;
 
@@ -709,11 +710,12 @@ const half_sole_metres: f32 = 0.04;
 /// A push farther than this outside of the feet, in metres, is one that no body could have made.
 const most_outside_metres: f32 = 0.1;
 
-/// HOW FAR SOMETHING WAS, decision after decision: a count for every half centimetre, the last those farther.
+/// HOW FAR SOMETHING WAS, decision after decision: a count for every half centimetre up to four metres, for a sprint's
+/// step is over two; the last those farther.
 const Spread = struct {
     counts: [bin_count]u32 = @splat(0),
 
-    const bin_count: usize = 400;
+    const bin_count: usize = 800;
     const bin_metres: f32 = 0.005;
 
     fn see(spread: *Spread, metres: f32) void {
@@ -867,10 +869,11 @@ pub const GaitBodies = struct {
 /// HOW A FIGURE GOES, which a count of those who stay up cannot see: one who shuffles, or only stands, seldom falls.
 /// Read from where its bodies are and nothing else (`GaitReader`), so that whatever plays it is read alike.
 pub const Gait = struct {
-    /// ITS STEPS, asked to go somewhere or to dance: how far a foot goes over the floor in one swing, and how high it
-    /// is lifted of it.
+    /// ITS STEPS, asked to go somewhere: how far a foot goes over the floor in one swing, and how high it is lifted of
+    /// it. And how far as it dances, which is less.
     step_lengths: Spread = .{},
     step_lifts: Spread = .{},
+    dance_step_lengths: Spread = .{},
     /// ITS SPEED the way it is asked to go: in the first second after it was asked, and from then on.
     at_first: Going = .{},
     going: Going = .{},
@@ -915,7 +918,14 @@ pub const Gait = struct {
     }
 
     fn add(gait: *Gait, other: Gait) void {
-        inline for (.{ "step_lengths", "step_lifts", "at_first", "going", "pushes_outside" }) |name| {
+        inline for (.{
+            "step_lengths",
+            "step_lifts",
+            "dance_step_lengths",
+            "at_first",
+            "going",
+            "pushes_outside",
+        }) |name| {
             @field(gait, name).add(@field(other, name));
         }
         inline for (.{ "metres_slid", "seconds_on_toes", "danced_moments", "still_moments" }) |name| {
@@ -929,9 +939,10 @@ const AskedFor = struct {
     input: CharacterInput = .{},
     seconds: f32 = 0,
 
-    /// `seconds` on, `input` is asked.
+    /// `seconds` on, `input` is asked. A jump makes it new: a stick that turns a little at every moment, as the
+    /// course's does, goes on asking for one thing.
     fn see(asked: *AskedFor, input: CharacterInput, seconds: f32) void {
-        const is_new: bool = input.asksAnew(asked.input);
+        const is_new: bool = input.asksMuchElse(asked.input);
         asked.* = .{ .input = input, .seconds = if (is_new) 0 else asked.seconds + seconds };
     }
 
@@ -1038,7 +1049,6 @@ const GaitReader = struct {
         asked: AskedFor,
         seconds: f32,
     ) void {
-        const counts: bool = asked.isTakenUp() and (asked.isToGo() or asked.isToDance());
         for (&reader.swings, before.feet, now.feet) |*swing, foot_before, foot_now| {
             const speed: f32 = overFloor(foot_before, foot_now) / seconds;
             const swings_on: bool = speed >= least_swing_speed;
@@ -1053,9 +1063,12 @@ const GaitReader = struct {
             }
             const gone: f32 = overFloor(swing.from, foot_before);
             const was_a_step: bool = swing.moments >= least_swing_moments and gone > least_step_metres;
-            if (was_a_step and counts) {
+            const counts: bool = was_a_step and asked.isTakenUp();
+            if (counts and asked.isToGo()) {
                 gait.step_lengths.see(gone);
                 gait.step_lifts.see(swing.highest - @min(swing.from[2], foot_before[2]));
+            } else if (counts and asked.isToDance()) {
+                gait.dance_step_lengths.see(gone);
             }
             swing.moments = 0;
         }
@@ -1315,13 +1328,14 @@ pub const Reading = struct {
     }
 
     /// The columns of `writeRow`, after the round and the minutes trained that whoever keeps the file writes first.
-    pub const csv_header: []const u8 = "iteration,minutes,stick,way,characters,fell,bent,strayed,seconds_watched," ++
-        "seconds_a_fall," ++
+    /// `shoved_at`: how hard everyone was shoved, in m/s; 0, nobody was.
+    pub const csv_header: []const u8 = "iteration,minutes,stick,way,shoved_at,characters,fell,bent,strayed," ++
+        "seconds_watched,seconds_a_fall," ++
         "bodies_apart_cm,root_apart_cm,asked_to_lie,lay,rose,speed_share,turned_away_deg,travelling_limbs," ++
         "dancing_limbs,up_at_the_end,answers,standing_speed,floored,got_up,seconds_to_rise,at_first_share," ++
         "matched_at_first_share,going_share,matched_going_share,step_cm,matched_step_cm,lift_cm,matched_lift_cm," ++
-        "slide_cm_s,matched_slide_cm_s,still_share,matched_still_share,impossible_share,matched_impossible_share," ++
-        "lacks\n";
+        "slide_cm_s,matched_slide_cm_s,dance_step_cm,matched_dance_step_cm,still_share,matched_still_share," ++
+        "impossible_share,matched_impossible_share,lacks\n";
 
     /// What was read as a row of a file (`csv_header`).
     pub fn writeRow(
@@ -1329,10 +1343,13 @@ pub const Reading = struct {
         writer: *Io.Writer,
         stick: Stick,
         way: Way,
+        shove: ?Shove,
     ) Io.Writer.Error!void {
-        try writer.print("{s},{s},{d},{d},{d},{d},{d:.1},{d:.2},{d:.2},{d:.2},", .{
+        const shoved_at: f32 = if (shove) |one| one.speed else 0;
+        try writer.print("{s},{s},{d},{d},{d},{d},{d},{d:.1},{d:.2},{d:.2},{d:.2},", .{
             @tagName(stick),
             @tagName(way),
+            shoved_at,
             reading.characters,
             reading.fell,
             reading.bent,
@@ -1365,13 +1382,17 @@ pub const Reading = struct {
             own.going.share(),
             matched.going.share(),
         });
-        try writer.print("{d:.1},{d:.1},{d:.1},{d:.1},{d:.1},{d:.1},{d:.3},{d:.3},{d:.3},{d:.3},", .{
+        try writer.print("{d:.1},{d:.1},{d:.1},{d:.1},{d:.1},{d:.1},", .{
             100 * own.step_lengths.median(),
             100 * matched.step_lengths.median(),
             100 * own.step_lifts.median(),
             100 * matched.step_lifts.median(),
             100 * own.slideSpeed(),
             100 * matched.slideSpeed(),
+        });
+        try writer.print("{d:.1},{d:.1},{d:.3},{d:.3},{d:.3},{d:.3},", .{
+            100 * own.dance_step_lengths.median(),
+            100 * matched.dance_step_lengths.median(),
             own.stillShare(),
             matched.stillShare(),
             own.impossibleShare(),
@@ -1417,7 +1438,10 @@ pub const Reading = struct {
             });
         }
         if (matched.danced_moments > 0) {
-            try writer.print("; hardly moving in {d:.0}% of the dance, it in {d:.0}%", .{
+            try writer.print("; dancing, steps of {d:.2} m, motion matching's of {d:.2} (medians); hardly moving in " ++
+                "{d:.0}% of the dance, it in {d:.0}%", .{
+                own.dance_step_lengths.median(),
+                matched.dance_step_lengths.median(),
                 100 * own.stillShare(),
                 100 * matched.stillShare(),
             });
@@ -2703,6 +2727,7 @@ fn readingOf(number: u32) Reading {
     const gait: Gait = .{
         .step_lengths = spread,
         .step_lifts = spread,
+        .dance_step_lengths = spread,
         .metres_slid = _f64(number),
         .seconds_on_toes = _f64(number),
         .danced_moments = number,
@@ -2748,6 +2773,19 @@ test "robot_course: a follower had strayed when he was half a metre from his pla
     try expect(!straying.hadStrayed());
     straying.see(1);
     try expect(straying.hadStrayed());
+}
+
+test "robot_course: a stick that turns all along asks for one thing, and one that jumps for another" {
+    // Round a circle of 4 m at 3 m/s, as on the course: 7.5 cm/s at every moment, and never the same twice.
+    const moment_seconds: f32 = 1.0 / 30.0;
+    var asked: AskedFor = .{};
+    for (0..60) |moment| {
+        const way_rad: f32 = 0.75 * moment_seconds * _f32(moment);
+        asked.see(.{ .velocity = vec(3 * @sin(way_rad), 0, 3 * @cos(way_rad)) }, moment_seconds);
+    }
+    try expect(asked.isTakenUp() and asked.isToGo());
+    asked.see(.{ .velocity = vec(0, 0, -3) }, moment_seconds);
+    try expect(!asked.isTakenUp());
 }
 
 test "robot_course: a gait's steps, speed, sliding toes and still dance, off a figure of points" {
@@ -2828,9 +2866,11 @@ test "robot_course: a gait's steps, speed, sliding toes and still dance, off a f
         try expectApproxEqAbs(@as(f64, 0.8), gait.at_first.share(), 1.0e-3);
     }
 
-    // Dancing, his steps count as well. He moves while he steps, or waves; on his feet with his hands hanging, never.
+    // Dancing, his steps count as well, apart from a walk's. He moves while he steps, or waves; on his feet with his
+    // hands hanging, never.
     const dances: Gait = walker.read(to_dance);
-    try expectEqual(walks.step_lengths, dances.step_lengths);
+    try expectEqual(walks.step_lengths, dances.dance_step_lengths);
+    try expectEqual([2]Spread{ .{}, .{} }, [2]Spread{ dances.step_lengths, walks.dance_step_lengths });
     try expectEqual([2]u32{ 299, 0 }, [2]u32{ dances.danced_moments, dances.still_moments });
     const waver: Figure = .{ .walks = false, .waves = true };
     try expect(waver.read(to_dance).stillShare() < 0.1);
@@ -2922,8 +2962,9 @@ test "robot_course: what a character lacks of motion matching's going, each lack
         // The last of a row's columns, and as many of those as the header names.
         line.clearRetainingCapacity();
         try line.writer.writeAll("0,0,");
-        try lacking.writeRow(&line.writer, .course, .alone);
+        try lacking.writeRow(&line.writer, .course, .alone, .{ .speed = 6 });
         const row: []const u8 = line.written();
+        try expect(startsWith(u8, row, "0,0,course,alone,6,"));
         try expect(endsWith(u8, row[0 .. row.len - 1], @tagName(lack)));
         try expectEqual(std.mem.countScalar(u8, Reading.csv_header, ','), std.mem.countScalar(u8, row, ','));
     }
@@ -2969,6 +3010,10 @@ test "robot_course: a spread's median is the middle one's half centimetre" {
     try expectApproxEqAbs(@as(f32, 0.0525), spread.ofShare(0.8), 1.0e-6);
     try expectEqual(@as(f64, 0.6), spread.shareOver(0.03));
     try expectEqual(@as(f64, 0), (Spread{}).shareOver(0));
+    // A sprint's step is told from a run's.
+    var sprint: Spread = .{};
+    sprint.see(2.602);
+    try expectApproxEqAbs(@as(f32, 2.6025), sprint.median(), 1.0e-6);
 }
 
 test "robot_course: minutes imagined begin as motion matching's, and are the same on any number of threads" {

@@ -3377,7 +3377,7 @@ const RunCourse = struct {
             }
             say(io, "judged at iteration {d}, {s}", .{ iteration, line.buffered() });
             try rows.writer.print("{d},{d:.2},", .{ iteration, training_minutes });
-            try reading.writeRow(&rows.writer, trial.stick, trial.way);
+            try reading.writeRow(&rows.writer, trial.stick, trial.way, trial.shove);
         }
         say(io, "geno_trainer: the course judged in {d:.1} s", .{(wgpu.nowMs() - started_ms) / 1000});
         if (folder) |named| {
@@ -16710,6 +16710,29 @@ fn readReturnsBack(
     }
 }
 
+/// THE COURSE's ROWS READ BACK for a carried-on run (`RunCourse.judge`): the folder's course.csv through `last_round`
+/// (`lab.appendRowsThrough`), and said where it is left - one of another build's columns, under whose names these rows
+/// would not belong. Memory: the file's bytes in an arena of `gpa`, freed before the return.
+fn readCourseBack(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    last_round: u64,
+    rows: *ArrayList(u8),
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const course_path: []const u8 = try pathIn(arena, folder, RunCourse.course_file_name);
+    const saved_rows: []const u8 = try readWhole(arena, io, course_path, RunFile.most_bytes) orelse return;
+    const has_these_columns: bool = startsWith(u8, saved_rows, robot_course.Reading.csv_header);
+    if (!has_these_columns) {
+        say(io, "geno_trainer: {s} has other columns than this build's, and begins again", .{course_path});
+        return;
+    }
+    try lab.appendRowsThrough(gpa, saved_rows, last_round, rows);
+}
+
 /// A DYNAFLOW+ RUN CARRIED ON FROM ITS FOLDER (`robot_dynaflow_trainer.Run.carryOn`), at the run's start: where the
 /// folder holds the run's own policy file with its progress, the policy, the rounds and the draws' counter become the
 /// file's, and where the run stood is returned and said - with what is not carried. Null where the folder holds no
@@ -17250,6 +17273,9 @@ fn runDynaFlow(
         try readDynaFlowLogsBack(gpa, io, folder, progress.rounds, &judgements, &recoveries);
         try readGenerationsBack(gpa, io, folder, progress.rounds, &generations);
         try readReturnsBack(gpa, io, folder, progress.rounds, &returns);
+        if (run_course) |*course| {
+            try readCourseBack(gpa, io, folder, progress.rounds, &course.rows);
+        }
         const already_done: bool = controls.stop_after_training_rounds > 0 and
             progress.rounds >= controls.stop_after_training_rounds;
         if (already_done) {
