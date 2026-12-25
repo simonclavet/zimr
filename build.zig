@@ -3130,6 +3130,9 @@ const HostTestKernel = struct {
     import_name: []const u8,
     source: []const u8,
     entry: []const u8,
+    /// The root of the module with its CPU twin, where that is another file: kernels that share a file have their twins
+    /// in one module, as a file belongs to one module only.
+    twin: ?[]const u8 = null,
     wants_zimrnum: bool = false,
     wants_zimrrl: bool = false,
     /// The kernel imports robot.zig (`ShaderPipeline.KernelModules.robot`).
@@ -3154,7 +3157,18 @@ const host_test_kernels = [_]HostTestKernel{
     .{ .import_name = "zn_mlp", .source = "src/gpu/zn_mlp.zig", .entry = "dense_fwd", .wants_robot = true },
     .{ .import_name = "sort_min", .source = "examples/sort_smoke/sort_min.zig", .entry = "clearGrid" },
     .{ .import_name = "fluid", .source = "examples/fluid_sort/sort_kernels.zig", .entry = "accelerate" },
-    .{ .import_name = "life", .source = "examples/particle_life/life_kernels.zig", .entry = "live" },
+    .{
+        .import_name = "life",
+        .source = "examples/particle_life/life_kernels.zig",
+        .entry = "live",
+        .twin = "examples/particle_life/life_twins.zig",
+    },
+    .{
+        .import_name = "life_3d",
+        .source = "examples/particle_life/life_kernels_3d.zig",
+        .entry = "live",
+        .twin = "examples/particle_life/life_twins.zig",
+    },
     .{
         .import_name = "zn_binary",
         .source = "src/gpu/zn_binary.zig",
@@ -3239,6 +3253,7 @@ fn addVulkanHostTest(
     test_mod.addImport("zn_conformance", conformance_mod);
     // zimrnum itself, for the checks that compare with its CPU functions (the robotgpu probe's Cholesky).
     test_mod.addImport("zn", numerics.zimrnum);
+    var twins: StringHashMap(*Module) = .empty;
     for (host_test_kernels) |kernel| {
         const kernel_source: LazyPath = b.path(kernel.source);
         // The kernel's own sizes file, or the run's in its place (`-Dhost-test-sizes`).
@@ -3260,7 +3275,10 @@ fn addVulkanHostTest(
             inputs.shader_pipeline.addComputeOutputWithModules(kernel_source, kernel.entry, kernel_modules).spv;
         const spirv_import_name: []const u8 = b.fmt("{s}_spv", .{kernel.import_name});
         test_mod.addAnonymousImport(spirv_import_name, .{ .root_source_file = kernel_spirv });
-        const kernel_mod: *Module = b.createModule(.{ .root_source_file = kernel_source });
+        const twin_source: []const u8 = kernel.twin orelse kernel.source;
+        const kernel_mod: *Module =
+            twins.get(twin_source) orelse b.createModule(.{ .root_source_file = b.path(twin_source) });
+        twins.put(b.allocator, twin_source, kernel_mod) catch @panic("OOM");
         kernel_mod.addImport("kompute", numerics.kompute);
         kernel_mod.addImport("zm", inputs.zimrmath_mod);
         if (kernel.wants_zimrnum) {
@@ -8102,7 +8120,8 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    // readme.html's demo loader, installed beside it: Zig made JavaScript by c2js (`demoLoaderJs`).
+    // The demo loader of readme.html and of the tutorials with a live demo, installed beside them: Zig made
+    // JavaScript by c2js (`demoLoaderJs`).
     const demo_loader_js: LazyPath = demoLoaderJs(b, c2js_exe);
     const demo_loader_install: *InstallFile = b.addInstallFileWithDir(demo_loader_js, web_install, "demo_loader.js");
     b.getInstallStep().dependOn(&demo_loader_install.step);

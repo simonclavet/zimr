@@ -5092,6 +5092,8 @@ pub const GroupState = struct {
     /// Saved row-height tracker - group widgets shouldn't inherit
     /// the row state from outside the group.
     saved_line_height: f32,
+    /// Where lines began outside the group: inside, they begin where the group does.
+    saved_indent_x: f32,
 };
 
 /// Per-popup persistent state stored in `UiContext.popup_open`.
@@ -19907,12 +19909,17 @@ pub const Ui = struct {
             .saved_cursor_pos = at,
             .saved_cursor_max = w.layout.cursor_max,
             .saved_line_height = w.layout.line_height,
+            .saved_indent_x = w.layout.indent_x,
         };
         self.ctx.group_stack.append(state) catch assertUnreachable(@src(), "OOM", .{});
         // Reset row-level state inside the group so a sameLine
         // outside the group doesn't accidentally cross into it.
         w.layout.line_height = 0;
         w.layout.cursor_pos = at;
+        // Each of its lines begins where the group does, not at the window's edge, and it measures its own extent, not
+        // the window's so far: a group can stand beside something wider or higher.
+        w.layout.indent_x = at[0] - w.layout.origin[0] + w.scroll_x;
+        w.layout.cursor_max = at;
     }
 
     /// Close the matching `beginGroup`. Computes the group's
@@ -19924,8 +19931,8 @@ pub const Ui = struct {
         const state: GroupState = self.ctx.group_stack.pop() orelse return;
 
         // Group rect: from the saved top-left to the max we extended
-        // to. Use cursor_max which records the bottom-right of any
-        // widget submitted during the group's lifetime.
+        // to. cursor_max records the bottom-right of any widget
+        // submitted during the group's lifetime, and of nothing else.
         const min_corner: Vec2 = state.saved_cursor_pos;
         const max_corner: Vec2 = w.layout.cursor_max;
         const rect: Rectangle = .{
@@ -19943,9 +19950,13 @@ pub const Ui = struct {
         w.layout.last_item_hovered = pointInRect(self.ctx.input.mouse_pos, rect);
         markItemPost(self.ctx, w, false);
 
-        // Restore row state to what was set BEFORE the group, then
-        // advance the parent cursor so subsequent widgets sit BELOW
-        // the group rect.
+        // Restore the layout to what was set BEFORE the group, then
+        // advance the parent cursor from the group's top-left past its
+        // rect, so subsequent widgets sit right BELOW it, or beside it
+        // after a sameLine.
+        w.layout.cursor_pos = min_corner;
+        w.layout.cursor_max = @max(state.saved_cursor_max, max_corner);
+        w.layout.indent_x = state.saved_indent_x;
         w.layout.line_height = state.saved_line_height;
         advanceLayout(
             w,
@@ -38783,6 +38794,50 @@ test " beginGroup/endGroup record group bounding rect" {
     try expect(w.layout.last_item_rect.width >= 80);
     try expect(w.layout.last_item_rect.height >= 40);
     handle.close();
+}
+
+test "beginGroup: beside a widget its lines stay together, and what follows comes right below both" {
+    var ctx: UiContext = .{
+        .gpa = testing_allocator,
+        .frame_arena = FrameArena.init(testing_allocator, ui_frame_arena_ceiling, "ui"),
+        .canvas_w = 800,
+        .canvas_h = 600,
+    };
+    defer ctx.deinit();
+    var gl_dummy: Gl = .{};
+    const shapes_dummy: shapes2d.ShapesTextureState = .{};
+    const font_dummy: text2d.FontCache = .{};
+    const ui: Ui = ctx.beginFrameRaw(.{}, null, 800, 600, &gl_dummy, &shapes_dummy, &font_dummy);
+    const handle: WindowHandle = ui.window("group_test", .{}) orelse unreachable;
+    defer handle.close();
+    const layout: *LayoutScope = &handle.win.layout;
+    const gap: Vec2 = ctx.style.item_spacing;
+
+    // A group of two lines, 50 wide, beside a widget higher than both.
+    const start: Vec2 = layout.cursor_pos;
+    ui.dummy(.{ 100, 90 });
+    ui.sameLine(.{});
+    ui.beginGroup();
+    const corner: Vec2 = layout.cursor_pos;
+    try expectEqual(start + Vec2{ 100 + gap[0], 0 }, corner);
+    ui.dummy(.{ 30, 20 });
+    try expectEqual(corner + Vec2{ 0, 20 + gap[1] }, layout.cursor_pos);
+    ui.dummy(.{ 50, 20 });
+    ui.endGroup();
+    const extent: Rectangle = .{ .x = corner[0], .y = corner[1], .width = 50, .height = 40 + gap[1] };
+    try expectEqual(extent, layout.last_item_rect);
+    try expectEqual(start + Vec2{ 0, 90 + gap[1] }, layout.cursor_pos);
+    try expectEqual(start + Vec2{ 100 + gap[0] + 50, 90 }, layout.cursor_max);
+
+    // Alone on its line, a group is as high as it is, and the next one can stand beside it.
+    const second: Vec2 = layout.cursor_pos;
+    ui.beginGroup();
+    ui.dummy(.{ 40, 20 });
+    ui.dummy(.{ 40, 20 });
+    ui.endGroup();
+    try expectEqual(second + Vec2{ 0, 40 + 2 * gap[1] }, layout.cursor_pos);
+    ui.sameLine(.{});
+    try expectEqual(second + Vec2{ 40 + gap[0], 0 }, layout.cursor_pos);
 }
 
 // ============================================================================

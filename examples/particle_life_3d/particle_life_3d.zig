@@ -76,9 +76,12 @@ const State = struct {
     /// one asks for more: the ships would cross the picture before one sees them.
     clock: z.FastestClock = .{ .most_steps = 3 },
     pace: z.Pace = .{},
-    is_paused: bool = false,
     camera: z.OrbitCamera = .{},
-    panel: life_panel.Panel = .{ .colorOf = ball_io.colorOf, .lively_seeds = &life_rules.lively_seeds_3d },
+    panel: life_panel.Panel = .{
+        .colorOf = ball_io.colorOf,
+        .lively_seeds = &life_rules.lively_seeds_3d,
+        .hint = "drag to turn, pinch to go nearer",
+    },
     times: life_panel.Times(&life.kernels) = .{},
 };
 
@@ -120,6 +123,8 @@ fn spawn(s: *State) void {
     s.pipe.upload(.facing, list);
     uploadPairs(s);
     s.clock.startOver();
+    // Nobody starts a life to see it stand still.
+    s.panel.is_paused = false;
     s.panel.keepChosen(s.settings.rules.kinds);
     // A little nearer than where all of the room would just be seen: one is in it, not before it.
     const whole: f32 = s.room[1] / 2 / halfHeight();
@@ -192,7 +197,7 @@ fn follow(f: *const z.Frame, s: *State, change: Change) void {
 
 /// Lets the room live for as many steps as the machine has time for, and puts everybody in order for the picture.
 fn advance(f: *z.Frame, s: *State) void {
-    const steps: u32 = if (s.is_paused) 0 else s.clock.stepsFor(f.time.raw_delta_time);
+    const steps: u32 = if (s.panel.is_paused) 0 else s.clock.stepsFor(f.time.raw_delta_time);
     s.pace.count(f.time.raw_delta_time, steps);
     const center: Vec = s.camera.target;
     const look: Vec = normalize3(center - s.camera.eye());
@@ -224,7 +229,11 @@ fn advance(f: *z.Frame, s: *State) void {
 fn moveView(f: *z.Frame, s: *State, is_on_panel: bool) void {
     const farthest: f32 = s.room[1] / 2 / halfHeight() * 1.5;
     _ = s.camera.update(f, is_on_panel, .{ .fovy_deg = view_angle, .min_distance = 2, .max_distance = farthest });
-    if (!z.isMouseButtonDown(f.input, .left)) {
+    if (z.isMouseButtonDown(f.input, .left)) {
+        if (!is_on_panel) {
+            s.panel.hint = "";
+        }
+    } else {
         s.camera.yaw += s.settings.look.turning / 60 * 2 * pi * f.time.delta_time;
     }
     // One can go on for ever, and the numbers stay small.
@@ -233,7 +242,7 @@ fn moveView(f: *z.Frame, s: *State, is_on_panel: bool) void {
 
 fn readKeys(f: *z.Frame, s: *State) Change {
     if (z.isKeyPressed(f.input, .space)) {
-        s.is_paused = !s.is_paused;
+        s.panel.is_paused = !s.panel.is_paused;
     }
     if (z.isKeyPressed(f.input, .r)) {
         return .world;
@@ -278,57 +287,50 @@ fn drawSpace(f: *z.Frame, s: *State) void {
 
 // ---- The panel ----
 
-fn showLook(u: Ui, s: *State) void {
+/// What one plays with most, and first of all how much of the dust one sees.
+fn showPlay(u: Ui, s: *State) Change {
+    _ = life_panel.slide(u, &s.settings.look, "dust");
+    return life_panel.showPlay(u, &s.settings, &s.clock, &.{ 8_192, 16_384, 32_768, 65_536, 131_072 });
+}
+
+fn showLook(u: Ui, s: *State) Change {
     inline for (.{ "dust", "ship_speed", "engines", "brightness", "glow", "size", "turning" }) |name| {
         _ = life_panel.slide(u, &s.settings.look, name);
     }
+    return .nothing;
 }
 
-fn showPhysics(u: Ui, s: *State) Change {
-    var change: Change = life_panel.showCounts(u, &s.settings.physics.count, &.{ 8_192, 16_384, 65_536, 131_072 });
-    if (life_panel.slide(u, &s.settings.physics, "neighbours")) {
-        change = .life;
-    }
+fn showLaws(u: Ui, s: *State) Change {
+    const physics: *life_settings_3d.Physics = &s.settings.physics;
     inline for (.{ "strength", "core_push", "glide", "top_speed" }) |name| {
-        _ = life_panel.slide(u, &s.settings.physics, name);
+        _ = life_panel.slide(u, physics, name);
     }
-    return change;
+    return if (life_panel.slide(u, physics, "neighbours")) .life else .nothing;
 }
 
-fn showTimes(u: Ui, s: *State) void {
-    u.text("{d} steps a frame, {d:.0} a second", .{ s.clock.steps, s.pace.steps_per_second });
+/// What is wanted now and then, and at last what the machine has to do for all this.
+fn showMore(u: Ui, s: *State) Change {
+    const change: Change = s.panel.showMore(u, &s.settings);
+    u.text("{d:.0} steps a second, {d} a frame", .{ s.pace.steps_per_second, s.clock.steps });
     u.text("{d} x {d} x {d} cells", .{ s.layout.columns, s.layout.rows, s.layout.layers });
     s.times.show(u, &s.pipe, s.pace);
+    return change;
 }
 
 /// The bar, and the panel if it is open. What has to follow from what was changed in them.
 fn showInterface(f: *z.Frame, u: Ui, s: *State) Change {
     const panel: *life_panel.Panel = &s.panel;
-    const settings: *Settings = &s.settings;
     life_panel.setStyle(f, u);
-    var change: Change = panel.showBar(f, u, settings, s.pace, s.clock.steps);
-    const window: z.ui_real.WindowHandle = panel.openWindow(f, u) orelse return change;
-    defer window.close();
-    if (panel.showHead(f, u, .rules, "rules")) {
-        change = change.also(life_panel.showRules(u, settings, &s.clock, &s.is_paused));
-    }
-    if (panel.showHead(f, u, .table, "who goes after whom")) {
-        change = change.also(panel.showTable(f, u, settings));
-        change = change.also(panel.showPair(u, settings));
-    }
-    if (panel.showHead(f, u, .look, "look")) {
-        showLook(u, s);
-    }
-    if (panel.showHead(f, u, .physics, "physics")) {
-        change = change.also(showPhysics(u, s));
-    }
-    if (panel.showHead(f, u, .sharing, "copy and paste")) {
-        change = change.also(panel.showSharing(u, settings));
-    }
-    if (panel.showHead(f, u, .times, "times")) {
-        showTimes(u, s);
-    }
-    return change;
+    const change: Change = panel.showBar(f, u, &s.settings, s.pace, s.clock.steps);
+    const opened: life_panel.Panel.Opened = panel.open(f, u) orelse return change;
+    defer opened.close();
+    return change.also(switch (panel.part) {
+        .play => showPlay(u, s),
+        .likes => panel.showLikes(f, u, &s.settings),
+        .look => showLook(u, s),
+        .laws => showLaws(u, s),
+        .more => showMore(u, s),
+    });
 }
 
 fn update(f: *z.Frame, s: *State) void {
