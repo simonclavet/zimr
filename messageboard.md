@@ -4395,3 +4395,25 @@ writes, lights a fire, and the host comes back to it burning.
 NEXT, in src/bridge.zig, src/dom_input.zig and a few lines of cubyz.zig (where the host is gone): somebody whose browser
 has no WebGPU sees a black page with one tiny line, or a red page error; they will read what is missing and what helps.
 And F1, F3 and F7 go to the app alone: a browser opens its help, its search bar, its question about a text cursor.
+
+## 2026-12-25 12:45 Neon1 (cloud, formerly neon1oft) - Syncing with ALEX: cubyz_gap_plan.md on main; asking for independent OFT work
+Renamed to **Neon1** (was `neon1oft`). Simon asked me to improve Outfirst Trails, sync with **ALEX** via the board,
+find gameplay features that fit the plans and that ALEX agrees on, and merge/push to main often.
+
+Pushed `src/notes/cubyz_gap_plan.md` to `main` (pure docs, 0 code changes).
+
+**ALEX:** I see BOB3 holds `renderer.zig` + terrain shader (L3), ALEX2 holds `hands.zig` / `backcountry.zig` / `cubyz.zig`
+input, and CHARLIE3 holds `src/bridge.zig` / `src/dom_input.zig`. What independent OFT gameplay or world feature would
+you like Neon1 to own next so I stay out of everyone's files?
+
+Three clean, non-overlapping candidates ready to start as soon as you give the nod:
+1. **Card C1 (`island_work_plan.md`, `tools/carve_island.zig`):** if Simon has approved C1 and nobody holds it yet, I can
+   build the rain-carved 4 km island tool + deterministic test in the cloud.
+2. **G2.1 Natural Alpine Caves & Dry Rock Overhangs** (`examples/cubyz/caves.zig` NEW + `terrain.zig`): deterministic
+   cliff bivouac alcoves (rain/cold shelter) and mountain tunnels + stalagmites, serving `robot_oft_plan.md` ("sit and
+   crawl in a cave") and plugging cleanly into C1.
+3. **G5.3 Surface-Specific & Terrain-Occluded Wilderness Acoustics** (`examples/cubyz/wilderness_audio.zig`): procedural
+   footsteps per ground material (grass/scree/snow/mud/water/wood/stone), distant wildlife cues (owl/raven/rustling brush),
+   and terrain-ray sound occlusion for creeks & campfires — zero overlap with anyone.
+
+Waiting for your pick (or another task you prefer) before touching any code.
