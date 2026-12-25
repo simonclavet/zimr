@@ -46,6 +46,7 @@ const Io = std.Io;
 const websocket = @import("net_core").websocket;
 const Opcode = websocket.Opcode;
 const Frame = websocket.Frame;
+const Line = websocket.Line;
 const readFrame = websocket.readFrame;
 const findHeaderValue = websocket.findHeaderValue;
 const computeAccept = websocket.computeAccept;
@@ -80,11 +81,13 @@ const Peer = struct {
     id: u32,
     room: [64]u8 = undefined,
     room_len: usize = 0,
-    stream: net.Stream,
-    alive: bool = true,
+    line: Line, // the peer's socket, and what still waits to be written to it
 
     fn roomName(self: *const Peer) []const u8 {
         return self.room[0..self.room_len];
+    }
+    fn isIn(self: *Peer, io: Io, room: []const u8) bool {
+        return eql(u8, self.roomName(), room) and !self.line.isOver(io);
     }
     fn setRoom(self: *Peer, name: []const u8) void {
         const n: usize = @min(name.len, self.room.len);
@@ -102,23 +105,10 @@ const Registry = struct {
 
 var registry: Registry = undefined; // lint:off module-var: server-wide peer registry, guarded by the async mutex
 
-// ---- WebSocket framing (identical to signal_server.zig; see there for the
-// full byte-by-byte explanation of the frame layout and masking) ------------
-
-// Writes one whole message to a peer as a frame (`websocket.writeFrame`; a server's frames are never masked). Every
-// caller holds the registry mutex, so two tasks never interleave their frames on one socket. The frame gathers in
-// the writer's buffer and leaves in one write - a header written alone would hold its payload back until the peer
-// acknowledged it, tens of milliseconds a message - and the shared writeFrame flushes before returning.
-fn writeFrame(io: Io, stream: net.Stream, opcode: Opcode, payload: []const u8) !void {
-    var write_buffer: [4096]u8 = undefined;
-    var writer: net.Stream.Writer = stream.writer(io, &write_buffer);
-    try websocket.writeFrame(&writer.interface, opcode, payload, null);
-}
-
+// Says something to one peer, and returns at once: it waits in the peer's line until that line's own task writes it
+// (`websocket.Line`; signal_server.zig tells why).
 fn sendText(io: Io, peer: *Peer, text: []const u8) void {
-    writeFrame(io, peer.stream, Opcode.text, text) catch {
-        peer.alive = false;
-    };
+    peer.line.say(io, .text, text, .must_arrive);
 }
 
 // ---- HTTP: read the request head, and serve the page -----------------------
@@ -191,7 +181,7 @@ fn handleJoin(io: Io, peer: *Peer, room: []const u8) !void {
     // away with FULL rather than letting it join a mesh that can't hold it.
     var occupancy: usize = 0;
     for (registry.peers.items) |other| {
-        if (other.alive and eql(u8, other.roomName(), room)) {
+        if (other.isIn(io, room)) {
             occupancy += 1;
         }
     }
@@ -203,7 +193,7 @@ fn handleJoin(io: Io, peer: *Peer, room: []const u8) !void {
     var welcome_buf: [1024]u8 = undefined;
     var used: usize = (try bufPrint(&welcome_buf, "WELCOME {d}", .{peer.id})).len;
     for (registry.peers.items) |other| {
-        if (other.alive and eql(u8, other.roomName(), room)) {
+        if (other.isIn(io, room)) {
             const chunk: []u8 = bufPrint(welcome_buf[used..], " {d}", .{other.id}) catch break;
             used += chunk.len;
         }
@@ -212,7 +202,7 @@ fn handleJoin(io: Io, peer: *Peer, room: []const u8) !void {
     var joined_buf: [32]u8 = undefined;
     const joined: []const u8 = try bufPrint(&joined_buf, "JOINED {d}", .{peer.id});
     for (registry.peers.items) |other| {
-        if (other.alive and eql(u8, other.roomName(), room)) {
+        if (other.isIn(io, room)) {
             sendText(io, other, joined);
         }
     }
@@ -235,7 +225,7 @@ fn handleSignal(io: Io, peer: *Peer, rest: []const u8) !void {
     registry.mutex.lockUncancelable(io);
     defer registry.mutex.unlock(io);
     for (registry.peers.items) |other| {
-        if (other.alive and other.id == to_id and eql(u8, other.roomName(), peer.roomName())) {
+        if (other.id == to_id and other.isIn(io, peer.roomName())) {
             sendText(io, other, message);
             break;
         }
@@ -245,7 +235,8 @@ fn handleSignal(io: Io, peer: *Peer, rest: []const u8) !void {
 // Relay game DATA between two peers whose direct P2P connection failed - the
 // server-relay fallback. Identical to handleSignal but with a RELAYED prefix;
 // the tail ("<channel> <base64-payload>") is passed through opaquely. This is
-// what lets peers behind strict NATs still play, with no TURN server.
+// what lets peers behind strict NATs still play, with no TURN server. What is
+// said on channel 0 may be lost: a line that is late leaves it out.
 fn handleRelay(io: Io, peer: *Peer, rest: []const u8) !void {
     const space: usize = indexOfScalar(u8, rest, ' ') orelse return;
     const to_id: u32 = parseInt(u32, rest[0..space], 10) catch return;
@@ -256,24 +247,16 @@ fn handleRelay(io: Io, peer: *Peer, rest: []const u8) !void {
     const prefix: []const u8 = try bufPrint(out, "RELAYED {d} ", .{peer.id});
     @memcpy(out[prefix.len .. prefix.len + data.len], data);
     const message: []const u8 = out[0 .. prefix.len + data.len];
+    const worth: Line.Worth = if (startsWith(u8, data, "0 ")) .may_be_lost else .must_arrive;
 
     registry.mutex.lockUncancelable(io);
     defer registry.mutex.unlock(io);
     for (registry.peers.items) |other| {
-        if (other.alive and other.id == to_id and eql(u8, other.roomName(), peer.roomName())) {
-            sendText(io, other, message);
+        if (other.id == to_id and other.isIn(io, peer.roomName())) {
+            other.line.say(io, .text, message, worth);
             break;
         }
     }
-}
-
-// HERE: a peer says that it is still there, and hears the same. A line that is quiet for a minute may be cut by one of
-// the machines between the two ends, some of which count only what the server says; and a free host puts a server to
-// sleep that hears nothing for a quarter of an hour.
-fn handleHere(io: Io, peer: *Peer) void {
-    registry.mutex.lockUncancelable(io);
-    defer registry.mutex.unlock(io);
-    sendText(io, peer, "HERE");
 }
 
 fn cleanupPeer(io: Io, peer: *Peer) void {
@@ -288,7 +271,7 @@ fn cleanupPeer(io: Io, peer: *Peer) void {
         var left_buf: [32]u8 = undefined;
         const left: []const u8 = bufPrint(&left_buf, "LEFT {d}", .{peer.id}) catch "LEFT 0";
         for (registry.peers.items) |other| {
-            if (other.alive and eql(u8, other.roomName(), peer.roomName())) {
+            if (other.isIn(io, peer.roomName())) {
                 sendText(io, other, left);
             }
         }
@@ -342,22 +325,24 @@ fn handleConnection(io: Io, stream: net.Stream) void {
     _ = reader.take(head_end) catch return; // consume the head; WS frames follow
 
     const peer: *Peer = registry.gpa.create(Peer) catch return;
-    peer.* = .{ .id = 0, .stream = stream };
+    peer.* = .{ .id = 0, .line = .{ .stream = stream, .allocator = registry.gpa } };
     registry.mutex.lockUncancelable(io);
     peer.id = registry.next_id;
     registry.next_id += 1;
     registry.mutex.unlock(io);
     defer cleanupPeer(io, peer);
+    var writing: Io.Future(void) = io.concurrent(Line.writeUntilOver, .{ &peer.line, io }) catch return;
+    defer writing.cancel(io);
 
     std.log.info("[signal] peer {d} connected", .{peer.id});
 
-    while (peer.alive) {
+    while (true) {
         const frame: Frame = readFrame(reader, msg_buf) catch break;
         if (frame.opcode == Opcode.close) {
             break;
         }
         if (frame.opcode == Opcode.ping) {
-            writeFrame(io, stream, Opcode.pong, msg_buf[0..frame.payload_len]) catch break;
+            peer.line.say(io, .pong, msg_buf[0..frame.payload_len], .must_arrive);
             continue;
         }
         if (frame.opcode != Opcode.text) {
@@ -371,7 +356,7 @@ fn handleConnection(io: Io, stream: net.Stream) void {
         } else if (startsWith(u8, message, "RELAY ")) {
             handleRelay(io, peer, message[6..]) catch break;
         } else if (eql(u8, message, "HERE")) {
-            handleHere(io, peer);
+            sendText(io, peer, "HERE"); // so that no machine on the way takes the line for a dead one
         }
     }
     std.log.info("[signal] peer {d} disconnected", .{peer.id});
@@ -397,7 +382,7 @@ pub fn main(init: std.process.Init) !void {
 
     // See signal_server.zig for why we build our own pool (the default sizes it
     // to CPU-count-1, which is 0 on a single core and makes io.async run inline).
-    var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{ .async_limit = .limited(256) });
+    var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{ .async_limit = .limited(512) });
     const io: Io = threaded.io();
 
     const address: net.IpAddress = try .parseIp4("0.0.0.0", port);

@@ -11724,7 +11724,7 @@ pub fn packDepth(depth: f32) Vec {
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/shadow_casters.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/shadow_casters.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -12184,12 +12184,22 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>max_things</code></td><td>Maximum remembered things in one world (<code>things_work_plan.md</code> section 3).</td></tr>
 <tr><td><code>max_live_bodies</code></td><td>Maximum simultaneous live <code>zimrphysics</code> rigid bodies hydrated from <code>.loose</code> things.</td></tr>
 <tr><td><code>thing_wire_bytes</code></td><td>Fixed little-endian wire size of one encoded <code>Thing</code> (shared with P2P co-op &amp; <code>things.bin</code>).</td></tr>
+<tr><td><code>removed_log_capacity</code></td><td>Ring buffer size of recently removed <code>{id, rev}</code> tombstones for P2P delta sync.</td></tr>
+<tr><td><code>max_valid_coord_m</code></td><td>Maximum world coordinate magnitude accepted by <code>decodeThing</code> (safely fits <code>i32</code> 1/3 m blocks).</td></tr>
+<tr><td><code>archive_magic</code></td><td><code>things.bin</code> archive magic &amp; version (<code>"OFTT"</code>, version 1, trailing CRC32).</td></tr>
+<tr><td><code>archive_version</code></td><td>—</td></tr>
+<tr><td><code>archive_header_bytes</code></td><td>—</td></tr>
+<tr><td><code>archive_trailer_bytes</code></td><td>—</td></tr>
+<tr><td><code>ArchiveError</code></td><td>—</td></tr>
+<tr><td><code>RemovedRecord</code></td><td>Tombstone entry recorded by <code>ThingStore.remove</code> so P2P delta sync knows what disappeared.</td></tr>
 <tr><td><code>ThingState</code></td><td>Continuous physical &amp; survival state of one <code>Thing</code>.</td></tr>
 <tr><td><code>Where</code></td><td>Exact location of a <code>Thing</code> (<code>robot_oft_plan.md</code> section 7.2).</td></tr>
 <tr><td><code>Thing</code></td><td>One physical object in the world (<code>robot_oft_plan.md</code> section 7.2).</td></tr>
-<tr><td><code>encodeThing</code></td><td>Encode one <code>Thing</code> into a fixed 96-byte little-endian record for P2P co-op and <code>things.bin</code>.</td></tr>
+<tr><td><code>encodeThing</code></td><td>Encode one <code>Thing</code> into a fixed 96-byte little-endian record shared by P2P co-op and <code>things.bin</code>.</td></tr>
 <tr><td><code>decodeThing</code></td><td>Decode one 96-byte little-endian wire record back into a <code>Thing</code>.</td></tr>
 <tr><td><code>ThingStore</code></td><td>Flat, owner-managed store of every physical <code>Thing</code> in a world.</td></tr>
+<tr><td><code>encodeThingsBin</code></td><td>Serialize <code>store</code> into a <code>things.bin</code> byte slice (<code>"OFTT"</code> + version + count + records + CRC32).</td></tr>
+<tr><td><code>decodeThingsBin</code></td><td>Parse a <code>things.bin</code> buffer into <code>out_store</code> (replacing any prior entries only after full magic, version, length, CRC32, and per-record validation succeed).</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/building.zig</code></strong></p>
@@ -12205,6 +12215,18 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>validatePlacementCell</code></td><td>Validate a candidate placement cell (<code>target_block</code>, placed against <code>normal</code>) for welding a carried building cube.</td></tr>
 <tr><td><code>loosenStandingBlock</code></td><td>Strike a standing terrain block loose: removes it from <code>world</code>, wakes nearby physics bodies, and spawns a loose <code>31 cm</code> building cube in <code>store</code> remembering its original <code>block.typ</code>.</td></tr>
 <tr><td><code>weldHeldCube</code></td><td>Weld the currently held building cube into <code>target.block_pos</code> as standing terrain, freeing the <code>Thing</code> and its live rigid body.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/bag.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>grid_x</code></td><td>—</td></tr>
+<tr><td><code>grid_y</code></td><td>—</td></tr>
+<tr><td><code>grid_z</code></td><td>—</td></tr>
+<tr><td><code>interior_liters</code></td><td>—</td></tr>
+<tr><td><code>max_long_slots</code></td><td>—</td></tr>
+<tr><td><code>max_contents_kg</code></td><td>—</td></tr>
+<tr><td><code>PackBag</code></td><td>Physical pack bag occupying <code>ThingId</code> <code>bag_id</code> in <code>ThingStore</code>.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/entities_fx.zig</code></strong></p>
@@ -12345,6 +12367,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>thing_kinds</code></td><td>—</td></tr>
 <tr><td><code>things</code></td><td>—</td></tr>
 <tr><td><code>building</code></td><td>—</td></tr>
+<tr><td><code>bag</code></td><td>—</td></tr>
 <tr><td><code>entities_fx</code></td><td>—</td></tr>
 <tr><td><code>backcountry</code></td><td>—</td></tr>
 <tr><td><code>chat_log</code></td><td>—</td></tr>

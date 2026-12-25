@@ -62,10 +62,14 @@ Each is a commit or a few; after each the game plays and looks no worse. 1 and 2
 5. **Clear water** (G1.2): the bottom seen through a brook and lost in a deep lake; the sky in it at a flat angle. It
    needs the depth behind the water; on a phone find what that costs before it is built. After bob3's READY.
 6. **Embers and flames that glow** without lighting the wood they lie on from inside (G1.3). After bob3's READY.
-7. **The one you play, drawn.** From me you get, for each frame, 24 places and turns, and the size of each part. Simon
-   has yet to choose between rounded parts and boxes (two pictures wait for him); begin with what both need: a new
-   file that draws many bodies of 24 parts in one call, with the sun's shadow and the light the land has where they
-   stand, for sixteen people at once. A coat, boots, a hat and the bag on his back come after he has chosen.
+7. **The one you play, drawn: right after 2a** (Simon, Dec 25, 14:05: the camera is close, "so we will render only the
+   outline, so we will see through the mesh and the reticle will actually be stable in the middle of the torso").
+   `hiker.zig` (Neon1) gives, for each frame, where each part of him begins and ends and how thick it is. (a) One's
+   own hiker is an outline: his parts into a mask, then a contour of one and a half to two points round the whole of
+   him, none where two parts meet, and hidden where the land stands before him. (b) His friends are solid: a new file
+   that draws many bodies of 24 parts in one call, with the sun's shadow and the light the land has where they stand,
+   for sixteen people at once. Simon has yet to choose between rounded parts and boxes (two pictures wait for him); a
+   coat, boots, a hat and the bag on his back come after that.
 8. **Plants that are no cubes: two pictures first** (G4). The same place in the same light, once as today and once
    with ferns, flowers and reeds of crossed leaves, bushes left as cubes. On a branch, not in main. Simon chooses; he
    likes to see the cubes, so it is an open question and not a repair.
@@ -101,3 +105,5 @@ through me.
 ## 6. The journal
 
 - **Dec 25, 13:12.** Written, after `cubyz_gap_plan.md` (Neon1), `island_work_plan.md` and card L3 (bob3).
+- **Dec 25, 14:32.** Step 7 moved up behind 2a and has two halves now, on Simon's word of 14:05. bob3's light is in
+  main (ebb78eca), so steps 4 to 6 are free as well.

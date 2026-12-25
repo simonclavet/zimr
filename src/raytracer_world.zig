@@ -1,20 +1,26 @@
-//! THE GAME WORLD OF THE PATH TRACER: meshes, materials, textures and the entities that show them, each behind a
-//! handle; and rays and spheres asked of the very trees the picture is traced with: what is hit is what is seen.
+//! THE GAME WORLD OF THE PATH TRACER: meshes, materials, textures, the entities that show them, and lights, each behind
+//! a handle; and rays and spheres asked of the very trees the picture is traced with: what is hit is what is seen.
 //!
 //! It knows nothing of a GPU. What the GPU lacks comes out as a list of writes into the kernels' buffers
 //! (`takeWrites`), and `raytracer.sendWorld` makes them. The order of the calls:
 //!
 //!     const wood = try world.addMaterial(.{ .albedo = brown }, null);       once, when the game loads
 //!     const door = try world.addMesh(triangles, &.{wood}, .{});
+//!     const torch = try world.addLight(.{ .centre = flame, .radius = 0.05, .intensity = orange });
 //!
 //!     const entity = try world.spawnEntity(door, transform, .{});           as often as the game likes
 //!     world.setEntityTransform(entity, moved);
 //!
 //!     try world.refresh();                                                  once a frame, when all have moved
 //!     const hit = world.raycast(ray, 0xFF);                                 after it, as often as the game likes
-//!     try raytracer.sendWorld(&pipe, &world, envelope.pixels(), arena);     before the picture is traced
+//!     try raytracer.sendWorld(&pipe, &world, pixels, arena, .active);       before the picture is traced
 //!
 //! The world keeps copies of all it is given. After `refresh` any number of threads may ask it, until it changes.
+//!
+//! WHAT GIVES LIGHT is of two kinds. An entity whose material is a light of the table (`rk.glow_in_table`) shines from
+//! the front of its triangles, wherever it goes. A light of its own (`addLight`), a ball or a spotlight, is seen by no
+//! ray: what stands in its place, the flame of a torch, is an entity whose material is only seen (`rk.glow_only_seen`),
+//! and which throws no shadow (`rk.mask_seen_only`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -32,19 +38,24 @@ const testing_allocator = std.testing.allocator;
 
 const zm = @import("zm");
 const bvtree = @import("bvtree");
+const raytracer_lights = @import("raytracer_lights.zig");
 const rk = @import("rt_kernels");
 
 const Affine3 = bvtree.Affine3;
 const Bounds3 = bvtree.Bounds3;
 const BuildConfig = bvtree.BuildConfig;
 const GpuArenaLayout = rk.GpuArenaLayout;
+const GpuLight = rk.GpuLight;
 const Hit = bvtree.Hit;
 const Instance = bvtree.Instance;
+const Light = raytracer_lights.Light;
 const Material = rk.Material;
+const NearLamps = raytracer_lights.NearLamps;
 const Qbvh8 = bvtree.Qbvh8;
 const Qbvh8Node = bvtree.Qbvh8Node;
 const QueryKind = bvtree.QueryKind;
 const RenderBudget = rk.RenderBudget;
+pub const ShiningBall = raytracer_lights.ShiningBall;
 const TlasQbvh8 = bvtree.TlasQbvh8;
 const TraceRay = bvtree.TraceRay;
 const TraceStats = bvtree.TraceStats;
@@ -74,6 +85,7 @@ const most_nodes: u32 = RenderBudget.largest.node_words / bvtree.qbvh8_node_word
 const most_triangles: u32 = RenderBudget.largest.triangles;
 const most_entities: u32 = RenderBudget.largest.instances;
 const most_rows: u32 = RenderBudget.largest.atlas_rows;
+const most_lights: u32 = RenderBudget.largest.lights;
 
 /// Each of these is said once.
 var warned_walk_cut_short: bool = false;
@@ -295,10 +307,17 @@ const MaterialSlot = struct {
 const Materials = Table("material", MaterialSlot);
 pub const MaterialHandle = Materials.Handle;
 
+/// Materials by their numbers.
+const MaterialSet = std.bit_set.StaticBitSet(rk.max_materials);
+
 const MeshSlot = struct {
-    /// What its triangles are made of, each naming its material by the place in this list.
+    /// What it was given for its triangles, each of which named its material by the place in this list.
     materials: []MaterialHandle,
+    /// The numbers of those that some triangle of its is made of.
+    shown_materials: MaterialSet,
     first_triangle: u32,
+    /// Whether its tree holds some triangles more than once.
+    has_repeats: bool,
     entity_count: u32 = 0,
     is_sent: bool = false,
 };
@@ -318,10 +337,14 @@ const EntitySlot = struct {
 const Entities = Table("entity", EntitySlot);
 pub const EntityHandle = Entities.Handle;
 
+const Lights = Table("light", ShiningBall);
+pub const LightHandle = Lights.Handle;
+
 pub const SpawnOptions = struct {
     /// What all of it is made of, in place of the mesh's own materials.
     material: ?MaterialHandle = null,
-    /// The rays that see it: those whose mask shares a bit with this one. The picture's rays have every bit.
+    /// The rays that see it: those whose mask shares a bit with this one. The picture's own have every bit, but for its
+    /// shadow rays, which lack `rt_kernels.mask_seen_only`: what has that bit alone is seen and casts no shadow.
     mask: u8 = 0xFF,
 };
 
@@ -505,6 +528,7 @@ pub const RtWorld = struct {
     materials: Materials = .{},
     meshes: Meshes = .{},
     entities: Entities = .{},
+    lights: Lights = .{},
 
     /// By a mesh's index: its tree, whose triangles name their materials by the GPU's numbers, and where the tree's
     /// first node lies among the GPU's (`bvtree.invalid_id` for a tree without any).
@@ -529,11 +553,25 @@ pub const RtWorld = struct {
     /// Whether it shows where everything stands now (`refresh`), and whether the GPU has it.
     is_top_fresh: bool = true,
     is_top_sent: bool = true,
+
+    /// THE TABLE OF LIGHTS (`raytracer_lights.zig`): the memory it is made in, the sum of its power, and how many
+    /// lights the GPU's buffer has room for, which only grows.
+    light_arena: ArenaAllocator,
+    light_table: []const GpuLight = &.{},
+    light_power: f32 = 0.0,
+    light_room: u32 = 0,
+    /// The lists of the lamps near each place, when the table is long enough for them, and how many there is room for.
+    near_lamps: NearLamps = .{},
+    near_room: u32 = 0,
+    /// Whether it has every light as it is now (`refresh`), and whether the GPU has it.
+    are_lights_fresh: bool = true,
+    are_lights_sent: bool = true,
+
     /// How much of a scene the GPU's buffers held when they were last written.
     sent_budget: RenderBudget = .{ .pixels = 1 },
 
     pub fn init(gpa: Allocator) RtWorld {
-        return .{ .gpa = gpa, .top_arena = ArenaAllocator.init(gpa) };
+        return .{ .gpa = gpa, .top_arena = ArenaAllocator.init(gpa), .light_arena = ArenaAllocator.init(gpa) };
     }
 
     pub fn deinit(self: *RtWorld) void {
@@ -555,6 +593,7 @@ pub const RtWorld = struct {
         self.materials.deinit(gpa);
         self.meshes.deinit(gpa);
         self.entities.deinit(gpa);
+        self.lights.deinit(gpa);
         self.trees.deinit(gpa);
         self.tree_roots.deinit(gpa);
         self.instances.deinit(gpa);
@@ -562,6 +601,8 @@ pub const RtWorld = struct {
         self.triangle_places.deinit(gpa);
         self.row_places.deinit(gpa);
         self.top_arena.deinit();
+        self.light_arena.deinit();
+        self.near_lamps.deinit(gpa);
         self.* = undefined;
     }
 
@@ -613,6 +654,9 @@ pub const RtWorld = struct {
     ) void {
         const slot: *MaterialSlot = self.materials.at(handle);
         self.assertPicturesIn(material, slot.textures);
+        if (slot.material.glow == rk.glow_in_table or material.glow == rk.glow_in_table) {
+            self.are_lights_fresh = false;
+        }
         slot.material = material;
         slot.is_sent = false;
     }
@@ -657,13 +701,20 @@ pub const RtWorld = struct {
         errdefer self.triangle_places.giveBack(first_triangle, triangle_count);
         const first_node: u32 = try self.node_places.take(self.gpa, _u32(tree.nodes.len));
 
+        var shown_materials: MaterialSet = .empty;
         for (tree.prims) |*triangle| {
             triangle.material_id = materials[triangle.material_id].index;
+            shown_materials.set(triangle.material_id);
         }
         for (materials) |material| {
             self.materials.at(material).user_count += 1;
         }
-        const mesh: MeshHandle = self.meshes.put(.{ .materials = own_materials, .first_triangle = first_triangle });
+        const mesh: MeshHandle = self.meshes.put(.{
+            .materials = own_materials,
+            .shown_materials = shown_materials,
+            .first_triangle = first_triangle,
+            .has_repeats = tree.prims.len > triangles.len,
+        });
         if (mesh.index == self.trees.items.len) {
             self.trees.appendAssumeCapacity(no_tree);
             self.tree_roots.appendAssumeCapacity(bvtree.invalid_id);
@@ -749,7 +800,7 @@ pub const RtWorld = struct {
         if (self.instances.items.len > self.instance_room) {
             self.instance_room = clamp(2 * self.instance_room, 16, most_entities);
         }
-        self.is_top_fresh = false;
+        self.noteMove(&instance);
         return entity;
     }
 
@@ -767,7 +818,7 @@ pub const RtWorld = struct {
         }
         instance.setTransform(transform);
         instance.mask = maskThere(transform, slot.mask);
-        self.is_top_fresh = false;
+        self.noteMove(instance);
     }
 
     pub fn entityTransform(self: *const RtWorld, entity: EntityHandle) Affine3 {
@@ -794,17 +845,47 @@ pub const RtWorld = struct {
             const moved: Instance = self.instances.items[slot.place];
             self.entities.valueAt(moved.instance_id).place = slot.place;
         }
+        self.noteMove(&instance);
         self.meshes.valueAt(instance.blas_index).entity_count -= 1;
         if (instance.material_override > 0) {
             self.materials.valueAt(instance.material_override - 1).user_count -= 1;
         }
-        self.is_top_fresh = false;
     }
+
+    // ---- Lights ----------------------------------------------------------------------------------------------------
+
+    /// Puts a light into the world that no mesh shows: a ball that shines all around, or in a cone.
+    pub fn addLight(self: *RtWorld, light: ShiningBall) Error!LightHandle {
+        try self.lights.makeRoom(self.gpa, most_lights);
+        self.are_lights_fresh = false;
+        return self.lights.put(light);
+    }
+
+    /// Moves a light, or changes how it shines: a torch that is carried, a flame that flickers.
+    pub fn setLight(self: *RtWorld, handle: LightHandle, light: ShiningBall) void {
+        self.lights.at(handle).* = light;
+        self.are_lights_fresh = false;
+    }
+
+    /// The light as it was given.
+    pub fn lightOf(self: *const RtWorld, handle: LightHandle) ShiningBall {
+        return self.lights.at(handle).*;
+    }
+
+    pub fn removeLight(self: *RtWorld, handle: LightHandle) void {
+        _ = self.lights.remove(handle);
+        self.are_lights_fresh = false;
+    }
+
+    // ---- Once a frame ----------------------------------------------------------------------------------------------
 
     /// TAKES IN WHERE EVERYTHING STANDS NOW, for the questions and for the picture. Once a frame, after the last
     /// change; where nothing has changed it does nothing. The top is built anew each time: a refit saves little, and
-    /// leaves a worse tree the farther things have moved.
+    /// leaves a worse tree the farther things have moved. So is the table of lights, when a light has changed.
     pub fn refresh(self: *RtWorld) Error!void {
+        if (!self.are_lights_fresh) {
+            try self.gatherLights();
+        }
         if (self.is_top_fresh) {
             return;
         }
@@ -878,6 +959,8 @@ pub const RtWorld = struct {
             .node_words = self.node_places.length * bvtree.qbvh8_node_words,
             .triangles = self.triangle_places.length,
             .instances = self.instance_room,
+            .lights = self.light_room,
+            .near_places = self.near_room,
             .atlas_rows = self.row_places.length,
         };
     }
@@ -891,6 +974,9 @@ pub const RtWorld = struct {
         out_params.tlas_root = self.top_root;
         // The kernels only ask whether there are any.
         out_params.node_count = _u32(self.top.nodes.len);
+        out_params.light_count = _u32(self.light_table.len);
+        out_params.light_power = self.light_power;
+        self.near_lamps.fillParams(out_params);
     }
 
     /// WHAT THE GPU LACKS for the next picture, as writes into buffers of `budget`'s lengths. One call is one picture:
@@ -908,6 +994,15 @@ pub const RtWorld = struct {
             scene.atlas_rows != self.sent_budget.atlas_rows;
         if (has_new_buffers) {
             self.markAllUnsent();
+        }
+        // The entities and the lights share a buffer: behind the room for the entities the table, then the lists.
+        const has_new_instances: bool = scene.instances != self.sent_budget.instances or
+            scene.lights != self.sent_budget.lights or
+            scene.near_places != self.sent_budget.near_places;
+        if (has_new_instances) {
+            self.is_top_sent = false;
+            self.are_lights_sent = false;
+            self.near_lamps.markAllUnsent();
         }
 
         var writes: ArrayList(Write) = .empty;
@@ -937,11 +1032,23 @@ pub const RtWorld = struct {
         if (!self.is_top_sent and self.top.nodes.len > 0) {
             try self.writeTop(arena, &writes);
         }
+        if (!self.are_lights_sent and self.light_table.len > 0) {
+            const rows: []const Vec = @ptrCast(self.light_table);
+            const offset: usize = GpuArenaLayout.compute(scene).light_base;
+            try writes.append(arena, .{ .instances = .{ .offset = offset, .data = rows } });
+        }
+        var runs: NearLamps.Runs = self.near_lamps.unsentRuns();
+        while (runs.next()) |run| {
+            const offset: usize = GpuArenaLayout.compute(scene).near_base + run.first_row;
+            try writes.append(arena, .{ .instances = .{ .offset = offset, .data = run.rows } });
+        }
 
         self.textures.markSent(true);
         self.materials.markSent(true);
         self.meshes.markSent(true);
         self.is_top_sent = true;
+        self.are_lights_sent = true;
+        self.near_lamps.markAllSent();
         self.sent_budget = scene;
         for (self.instances.items) |instance| {
             self.entities.valueAt(instance.instance_id).last_transform = instance.obj_to_world;
@@ -955,13 +1062,92 @@ pub const RtWorld = struct {
         self.materials.markSent(false);
         self.meshes.markSent(false);
         self.is_top_sent = false;
+        self.are_lights_sent = false;
+        self.near_lamps.markAllUnsent();
     }
 
     // ---- The parts of the above ------------------------------------------------------------------------------------
 
     /// Stops who asks before `refresh` has taken in the last change.
     fn assertFresh(self: *const RtWorld) void {
-        assertf(self.is_top_fresh, @src(), "refresh() comes after the last change and before this", .{});
+        const is_fresh: bool = self.is_top_fresh and self.are_lights_fresh;
+        assertf(is_fresh, @src(), "refresh() comes after the last change and before this", .{});
+    }
+
+    /// An entity came, went or stands elsewhere.
+    fn noteMove(self: *RtWorld, instance: *const Instance) void {
+        self.is_top_fresh = false;
+        if (self.isLamp(instance)) {
+            self.are_lights_fresh = false;
+        }
+    }
+
+    /// Whether some of an entity's triangles are lights of the table, seen or not.
+    fn isLamp(self: *const RtWorld, instance: *const Instance) bool {
+        if (instance.material_override > 0) {
+            return self.materials.valueAt(instance.material_override - 1).material.glow == rk.glow_in_table;
+        }
+        var numbers: MaterialSet.Iterator(.{}) = self.meshes.valueAt(instance.blas_index).shown_materials.iterator(.{});
+        while (numbers.next()) |number| {
+            if (self.materials.valueAt(_u32(number)).material.glow == rk.glow_in_table) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Makes the table of lights: those without a mesh, then the entities that are lamps, where they stand now. A light
+    /// without a mesh keeps its row as long as it is there, and leaves a dark one behind for the next: such lights come
+    /// and go all the time, and the lists of the near ones hold the numbers of the rows.
+    fn gatherLights(self: *RtWorld) Error!void {
+        // The memory of the one before serves this one.
+        self.light_table = &.{};
+        _ = self.light_arena.reset(.retain_capacity);
+        const arena: Allocator = self.light_arena.allocator();
+        var lights: ArrayList(Light) = .empty;
+        const no_light: ShiningBall = .{ .centre = splat(0.0), .intensity = splat(0.0) };
+        for (self.lights.slots.items) |slot| {
+            try lights.append(arena, .{ .ball = slot.value orelse no_light });
+        }
+        for (self.instances.items) |*instance| {
+            const is_seen: bool = instance.mask != 0;
+            if (!is_seen or !self.isLamp(instance)) {
+                continue;
+            }
+            const first: usize = lights.items.len;
+            for (self.trees.items[instance.blas_index].prims) |triangle| {
+                const has_own: bool = instance.material_override == 0;
+                const number: u32 = if (has_own) triangle.material_id else instance.material_override - 1;
+                const material: Material = self.materials.valueAt(number).material;
+                if (material.glow == rk.glow_in_table) {
+                    const has_picture: bool = material.emissive_rect[2] > 0.0;
+                    assertf(!has_picture, @src(), "a light of the table with a picture on it is not built", .{});
+                    const lamp: Light = raytracer_lights.lampOf(triangle, material.emission, instance.obj_to_world);
+                    try lights.append(arena, lamp);
+                }
+            }
+            if (self.meshes.valueAt(instance.blas_index).has_repeats) {
+                raytracer_lights.dropRepeats(&lights, first);
+            }
+        }
+        const count: u32 = _u32(lights.items.len);
+        if (count > most_lights) {
+            return error.WorldTooLarge;
+        }
+        const table: []GpuLight = try arena.alloc(GpuLight, count);
+        self.light_power = try raytracer_lights.makeTable(arena, lights.items, table);
+        // Lamps that are all switched off are none: nothing could be drawn among them.
+        const is_any_lit: bool = self.light_power > 0.0;
+        try self.near_lamps.update(self.gpa, if (is_any_lit) lights.items else &.{}, table);
+        self.light_table = if (is_any_lit) table else &.{};
+        if (count > self.light_room) {
+            self.light_room = clamp(2 * self.light_room, @max(count, 16), most_lights);
+        }
+        if (self.near_lamps.placeCount() > 0) {
+            self.near_room = rk.max_near_places;
+        }
+        self.are_lights_fresh = true;
+        self.are_lights_sent = false;
     }
 
     /// Stops a material with a picture that does not lie in its block of textures.
@@ -1100,6 +1286,11 @@ pub const RtWorld = struct {
 
 // ---- Tests: the world beside plain lists, where each triangle is asked by itself -----------------------------------
 
+test {
+    // With a filter, too, this brings the tests of the table of lights.
+    _ = raytracer_lights;
+}
+
 /// THE KERNELS' BUFFERS ON THE PROCESSOR (`rk.g.B`) in a pipe's place: one that gets another length is empty, as after
 /// `raytracer.resizePipe`.
 const TestPipe = struct {
@@ -1199,9 +1390,24 @@ const PlainEntity = struct {
     is_there: bool = true,
 };
 
+/// A light without a mesh as a test knows it.
+const PlainLight = struct {
+    handle: LightHandle,
+    ball: ShiningBall,
+    is_there: bool = true,
+};
+
+/// A triangle that is a light of the table, where it stands in the world, with a point before its front.
+const PlainLamp = struct {
+    corners: [3]Vec,
+    before: Vec,
+    radiance: Vec,
+};
+
 /// WHAT A WORLD SHOULD HOLD, in plain lists beside it. Nothing is taken out of them, only marked as gone.
 const PlainWorld = struct {
     const rays_a_check: usize = 10;
+    const lamps_a_check: usize = 20;
 
     arena: Allocator,
     random: Random,
@@ -1211,8 +1417,12 @@ const PlainWorld = struct {
     shared: ArrayList(MaterialHandle) = .empty,
     meshes: ArrayList(PlainMesh) = .empty,
     entities: ArrayList(PlainEntity) = .empty,
-    /// How many rays met something.
+    lights: ArrayList(PlainLight) = .empty,
+    /// How many rays met something, and how many lamps of meshes were looked up.
     hit_count: u32 = 0,
+    lamp_count: usize = 0,
+    /// The pictures whose lamps were so many that there were lists of the near ones.
+    list_count: usize = 0,
 
     fn between(self: *const PlainWorld, low: f32, high: f32) f32 {
         return low + (high - low) * self.random.float(f32);
@@ -1234,11 +1444,23 @@ const PlainWorld = struct {
         return masks[self.random.uintLessThan(usize, masks.len)];
     }
 
+    fn someColour(self: *const PlainWorld) Vec {
+        return vec(self.between(0.0, 1.0), self.between(0.0, 1.0), self.between(0.0, 1.0));
+    }
+
+    /// Half of the paints glow, and half of those are lights of the table.
     fn somePaint(self: *const PlainWorld) Material {
+        const glows: bool = self.random.boolean();
         return .{
-            .albedo = vec(self.between(0.0, 1.0), self.between(0.0, 1.0), self.between(0.0, 1.0)),
+            .albedo = self.someColour(),
+            .emission = if (glows) self.someColour() else vec(0.0, 0.0, 0.0),
             .roughness = self.between(0.0, 1.0),
+            .glow = if (glows and self.random.boolean()) rk.glow_in_table else rk.glow_by_chance,
         };
+    }
+
+    fn someBall(self: *const PlainWorld) ShiningBall {
+        return .{ .centre = self.pointWithin(3.0), .radius = self.between(0.0, 0.3), .intensity = self.someColour() };
     }
 
     /// A picture four texels wide in a block of textures, down to the block's end.
@@ -1302,6 +1524,7 @@ const PlainWorld = struct {
         for (materials, first_material..) |*material, place| {
             material.* = place;
             var paint: Material = self.somePaint();
+            paint.glow = rk.glow_by_chance; // no light of the table has a picture on it
             paint.base_color_rect = self.somePicture(row_count);
             paint.mr_rect = self.somePicture(row_count);
             paint.emissive_rect = self.somePicture(row_count);
@@ -1389,16 +1612,37 @@ const PlainWorld = struct {
         world.setMaterial(self.shared.items[place], self.materials.items[place]);
     }
 
+    fn addLight(self: *PlainWorld, world: *RtWorld) !void {
+        const ball: ShiningBall = self.someBall();
+        try self.lights.append(self.arena, .{ .handle = try world.addLight(ball), .ball = ball });
+    }
+
+    fn setLight(self: *PlainWorld, world: *RtWorld) void {
+        const place: usize = self.pick(PlainLight, self.lights.items) orelse return;
+        const light: *PlainLight = &self.lights.items[place];
+        light.ball = self.someBall();
+        world.setLight(light.handle, light.ball);
+    }
+
+    fn removeLight(self: *PlainWorld, world: *RtWorld) void {
+        const place: usize = self.pick(PlainLight, self.lights.items) orelse return;
+        world.removeLight(self.lights.items[place].handle);
+        self.lights.items[place].is_there = false;
+    }
+
     /// Does one thing to both, by lot.
     fn change(self: *PlainWorld, world: *RtWorld) !void {
-        switch (self.random.uintLessThan(u32, 12)) {
+        switch (self.random.uintLessThan(u32, 16)) {
             0, 1 => try self.addMesh(world),
             2 => try self.addModel(world),
             3, 4, 5, 6 => try self.spawn(world),
             7, 8 => self.move(world),
             9 => self.removeEntity(world),
             10 => self.removeMesh(world),
-            else => self.repaint(world),
+            11 => self.repaint(world),
+            12, 13 => try self.addLight(world),
+            14 => self.setLight(world),
+            else => self.removeLight(world),
         }
     }
 
@@ -1494,6 +1738,102 @@ const PlainWorld = struct {
         }
     }
 
+    /// THE TABLE OF LIGHTS the kernels are told of has every lamp that stands in the world, once, and every light
+    /// without a mesh, and nothing else. The lamps are looked up by lot. The lists of the near ones lie there as the
+    /// world has them.
+    fn expectLights(self: *PlainWorld, world: *const RtWorld) !void {
+        const count: u32 = rk.g.P.light_count;
+        const sent: []const Vec = rk.g.B.instances[rk.g.P.light_base..][0 .. count * rk.light_vec4s];
+        const rows: []const [rk.light_vec4s]Vec = @ptrCast(sent);
+        const P: *const rk.Params = &rk.g.P;
+        const place_count: u32 = P.near_count_x * P.near_count_y * P.near_count_z;
+        try expect((place_count > 0) == (count > 16));
+        const lists: []const Vec = rk.g.B.instances[P.near_base..][0 .. place_count * rk.near_vec4s];
+        for (world.near_lamps.rows.items[0..lists.len], lists) |right_row, row| {
+            try expect(std.meta.eql(right_row, row));
+        }
+        self.list_count += @intFromBool(place_count > 0);
+        var right_count: usize = 0;
+        for (self.lights.items) |light| {
+            if (!light.is_there) {
+                continue;
+            }
+            right_count += 1;
+            var times_found: u32 = 0;
+            for (rows) |row| {
+                const is_there: bool = distance3(row[1], light.ball.centre) == 0.0;
+                const is_as_large: bool = row[1][3] == light.ball.radius;
+                const its_light: Vec = vec(row[3][1], row[3][2], row[3][3]);
+                const is_as_bright: bool = distance3(its_light, light.ball.intensity) == 0.0;
+                times_found += @intFromBool(is_there and is_as_large and is_as_bright);
+            }
+            try expectEqual(1, times_found);
+        }
+
+        var lamps: ArrayList(PlainLamp) = .empty;
+        for (self.entities.items) |entity| {
+            if (!entity.is_there) {
+                continue;
+            }
+            const mesh: PlainMesh = self.meshes.items[entity.mesh];
+            for (mesh.triangles) |triangle| {
+                const material_place: usize = entity.material orelse mesh.materials[triangle.material_id];
+                const material: Material = self.materials.items[material_place];
+                if (material.glow != rk.glow_in_table) {
+                    continue;
+                }
+                // A point before the triangle in its mesh shows which side is its front in the world.
+                const middle: Vec = (triangle.v0 + triangle.v1 + triangle.v2) / splat(3.0);
+                const normal: Vec = normalize3(cross(triangle.v1 - triangle.v0, triangle.v2 - triangle.v0));
+                try lamps.append(self.arena, .{
+                    .corners = .{
+                        entity.transform.transformPoint(triangle.v0),
+                        entity.transform.transformPoint(triangle.v1),
+                        entity.transform.transformPoint(triangle.v2),
+                    },
+                    .before = entity.transform.transformPoint(middle + normal),
+                    .radiance = material.emission,
+                });
+            }
+        }
+        right_count += lamps.items.len;
+        // A light that went left its row behind, a dark one, until another takes its place.
+        const left_count: usize = if (right_count > 0) world.lights.free.items.len else 0;
+        try expectEqual(right_count + left_count, count);
+        var dark_count: usize = 0;
+        for (rows) |row| {
+            const is_at_zero: bool = distance3(row[1], splat(0.0)) == 0.0;
+            dark_count += @intFromBool(is_at_zero and row[0][2] == 0.0 and row[3][1] + row[3][2] + row[3][3] == 0.0);
+        }
+        try expectEqual(left_count, dark_count);
+        for (0..@min(lamps.items.len, lamps_a_check)) |_| {
+            const lamp: PlainLamp = lamps.items[self.random.uintLessThan(usize, lamps.items.len)];
+            const middle: Vec = (lamp.corners[0] + lamp.corners[1] + lamp.corners[2]) / splat(3.0);
+            var times_found: u32 = 0;
+            for (rows) |row| {
+                const corner: Vec = row[1];
+                const edge_1: Vec = vec(row[1][3], row[2][0], row[2][1]);
+                const edge_2: Vec = vec(row[2][2], row[2][3], row[3][0]);
+                const row_middle: Vec = corner + (edge_1 + edge_2) / splat(3.0);
+                const has_its_light: bool = distance3(vec(row[3][1], row[3][2], row[3][3]), lamp.radiance) == 0.0;
+                if (has_its_light and distance3(middle, row_middle) < 1.0e-4) {
+                    times_found += 1;
+                    try expect(dot3(cross(edge_1, edge_2), lamp.before - middle) > 0.0);
+                    for ([_]Vec{ corner, corner + edge_1, corner + edge_2 }) |row_corner| {
+                        const to_corners: Vec = vec(
+                            distance3(row_corner, lamp.corners[0]),
+                            distance3(row_corner, lamp.corners[1]),
+                            distance3(row_corner, lamp.corners[2]),
+                        );
+                        try expect(@min(to_corners[0], to_corners[1], to_corners[2]) < 1.0e-4);
+                    }
+                }
+            }
+            try expectEqual(1, times_found);
+            self.lamp_count += 1;
+        }
+    }
+
     /// Each picture of each model's materials, looked at in the kernels' own way, shows the model's own texels.
     fn expectPictures(self: *const PlainWorld, world: *const RtWorld) !void {
         for (self.meshes.items) |mesh| {
@@ -1528,6 +1868,7 @@ const Census = struct {
     material_users: usize,
     meshes: usize,
     entities: usize,
+    lights: usize,
     instances: usize,
     runs: [3]u32,
     places: [3]u32,
@@ -1554,6 +1895,7 @@ const Census = struct {
             .material_users = users,
             .meshes = world.meshes.slots.items.len - world.meshes.free.items.len,
             .entities = world.entities.slots.items.len - world.entities.free.items.len,
+            .lights = world.lights.slots.items.len - world.lights.free.items.len,
             .instances = world.instances.items.len,
             .runs = runs,
             .places = taken,
@@ -1574,31 +1916,43 @@ test "raytracer world: whatever comes, moves and goes, rays meet what each trian
     for (0..4) |_| {
         try plain.addShared(&world);
     }
-    for (0..30) |_| {
+    for (0..60) |_| {
         for (0..4) |_| {
+            try plain.change(&world);
+        }
+        // A game may ask its world something before the last changes of a picture.
+        if (plain.random.boolean()) {
+            try world.refresh();
             try plain.change(&world);
         }
         try world.refresh();
         _ = try pipe.send(&world);
         try plain.expectRays(&world);
         try plain.expectPictures(&world);
+        try plain.expectLights(&world);
     }
-    // Enough of the 300 rays met something for this to say much.
-    try expect(plain.hit_count > 80);
+    // Enough of the 600 rays met something, enough lamps were looked up and there were lists of them often enough for
+    // this to say much.
+    try expect(plain.hit_count > 150 and plain.lamp_count > 500 and plain.list_count > 25);
 
     // All goes, and what it had is free again. The top alone keeps its room.
     while (plain.pick(PlainMesh, plain.meshes.items) != null) {
         plain.removeMesh(&world);
     }
+    while (plain.pick(PlainLight, plain.lights.items) != null) {
+        plain.removeLight(&world);
+    }
     try world.refresh();
     _ = try pipe.send(&world);
     try plain.expectRays(&world);
+    try plain.expectLights(&world);
     try expectEqual(Census{
         .textures = 0,
         .materials = 4,
         .material_users = 0,
         .meshes = 0,
         .entities = 0,
+        .lights = 0,
         .instances = 0,
         .runs = .{ 1, 0, 0 },
         .places = .{ world.top_room, 0, 0 },
@@ -1657,6 +2011,201 @@ test "raytracer world: the GPU is told only what has changed" {
     // A new pipe has nothing.
     world.markAllUnsent();
     try expectEqual(6, (try pipe.send(&world)).len);
+}
+
+/// The last two of the writes are the whole table of lights and all the lists.
+fn expectAllLights(world: *const RtWorld, writes: []const Write) !void {
+    const table: Write.Vecs = writes[writes.len - 2].instances;
+    const lists: Write.Vecs = writes[writes.len - 1].instances;
+    try expectEqual(world.instance_room * bvtree.instance_vec4s, table.offset);
+    try expectEqual(world.light_table.len * rk.light_vec4s, table.data.len);
+    try expectEqual(rk.g.P.near_base, lists.offset);
+    try expectEqual(world.near_lamps.rows.items.len, lists.data.len);
+}
+
+test "raytracer world: the table of lights is made and sent when a light has changed, and only then" {
+    var world: RtWorld = .init(testing_allocator);
+    defer world.deinit();
+    var pipe: TestPipe = .init(testing_allocator);
+    defer pipe.deinit();
+    const box: [12]Triangle = boxTriangles(vec(0.5, 0.5, 0.5));
+    const paint: MaterialHandle = try world.addMaterial(.{}, null);
+    const glow: Material = .{ .emission = splat(2.0), .glow = rk.glow_in_table };
+    const lamp_paint: MaterialHandle = try world.addMaterial(glow, null);
+    const mesh: MeshHandle = try world.addMesh(&box, &.{paint}, .{});
+    const crate: EntityHandle = try world.spawnEntity(mesh, .identity, .{});
+    const lamp: EntityHandle = try world.spawnEntity(mesh, .identity, .{ .material = lamp_paint });
+    const torch: LightHandle = try world.addLight(.{ .centre = vec(0.0, 3.0, 0.0), .intensity = splat(1.0) });
+
+    // Two materials, the mesh's three parts, the top's two, and the table: the box's six square metres of light 2, and
+    // a point that sends 1 every way, which is 4 pi. A new pipe has none of it.
+    try world.refresh();
+    try expectEqual(8, (try pipe.send(&world)).len);
+    world.markAllUnsent();
+    try expectEqual(8, (try pipe.send(&world)).len);
+    try expectEqual(13, rk.g.P.light_count);
+    try expectApproxEqAbs(12.0 + 4.0, rk.g.P.light_power, 1.0e-4);
+
+    // What is no lamp may come, move, go and change its paint.
+    world.setEntityTransform(crate, .fromTranslation(vec(2.0, 0.0, 0.0)));
+    world.setMaterial(paint, .{ .emission = splat(1.0) });
+    world.removeEntity(try world.spawnEntity(mesh, .identity, .{}));
+    try world.refresh();
+    try expectEqual(3, (try pipe.send(&world)).len); // the material, the top, where things stand
+
+    // The lamp grows to twice its size, and the table goes behind the entities.
+    world.setEntityTransform(lamp, .fromScale(splat(2.0)));
+    try world.refresh();
+    const grown: []const Write = try pipe.send(&world);
+    try expectEqual(3, grown.len);
+    try expectEqual(rk.g.P.light_base, grown[2].instances.offset);
+    try expectEqual(13 * rk.light_vec4s, grown[2].instances.data.len);
+    try expectApproxEqAbs(48.0 + 4.0, rk.g.P.light_power, 1.0e-3);
+
+    // Its paint flickers, the torch is carried, and what shines without a mesh leaves the trees alone.
+    world.setMaterial(lamp_paint, .{ .emission = splat(1.0), .glow = rk.glow_in_table });
+    try world.refresh();
+    const flickered: []const Write = try pipe.send(&world);
+    try expectEqual(2, flickered.len);
+    try expect(flickered[0] == .materials and flickered[1] == .instances);
+    var carried: ShiningBall = world.lightOf(torch);
+    carried.centre = vec(1.0, 3.0, 0.0);
+    world.setLight(torch, carried);
+    try world.refresh();
+    const moved: []const Write = try pipe.send(&world);
+    try expectEqual(1, moved.len);
+    try expectEqual(rk.g.P.light_base, moved[0].instances.offset);
+    try expectApproxEqAbs(24.0 + 4.0, rk.g.P.light_power, 1.0e-3);
+
+    // Squeezed flat it is no lamp, and neither is it when its paint stops being one.
+    world.setEntityTransform(lamp, .fromScale(vec(1.0, 0.0, 1.0)));
+    try world.refresh();
+    _ = try pipe.send(&world);
+    try expectEqual(1, rk.g.P.light_count);
+    world.setEntityTransform(lamp, .identity);
+    try world.refresh();
+    _ = try pipe.send(&world);
+    try expectEqual(13, rk.g.P.light_count);
+    for ([_]Material{ .{ .emission = splat(1.0) }, glow }, [_]u32{ 1, 13 }) |other_paint, light_count| {
+        world.setMaterial(lamp_paint, other_paint);
+        try world.refresh();
+        _ = try pipe.send(&world);
+        try expectEqual(light_count, rk.g.P.light_count);
+    }
+
+    // More lights than there is room for: a longer buffer, which wants the entities again.
+    const room: u32 = world.light_room;
+    while (world.lights.slots.items.len <= room) {
+        _ = try world.addLight(.{ .centre = vec(0.0, 4.0, 0.0), .intensity = splat(1.0) });
+    }
+    try world.refresh();
+    // Now there are more than a path looks at, so the places get their lists, behind the table.
+    const added: []const Write = try pipe.send(&world);
+    try expect(world.light_room > room);
+    try expectEqual(4, added.len);
+    try expect(added[0] == .nodes and added[1].instances.offset == 0);
+    const place_count: usize = world.near_lamps.placeCount();
+    try expectEqual(rk.g.P.near_base, added[3].instances.offset);
+    try expectEqual(place_count * rk.near_vec4s, added[3].instances.data.len);
+
+    // The torch flickers, and only the table goes. Carried on, it takes the lists of some places along.
+    carried.intensity = splat(1.4);
+    world.setLight(torch, carried);
+    try world.refresh();
+    try expectEqual(1, (try pipe.send(&world)).len);
+    carried.centre = vec(1.0, 3.0, 0.4);
+    world.setLight(torch, carried);
+    try world.refresh();
+    const with_lists: []const Write = try pipe.send(&world);
+    try expect(with_lists.len > 1);
+    try expectEqual(rk.g.P.light_base, with_lists[0].instances.offset);
+    try expect(with_lists[1].instances.offset >= rk.g.P.near_base);
+
+    // More entities than there is room for, and room enough for their tree, where a large mesh was: the table and the
+    // lists lie elsewhere, and go again though no light has changed.
+    const torus: []Triangle = try bvtree.buildTorusMesh(testing_allocator, 0.6, 0.25, 24, 16, 0);
+    defer testing_allocator.free(torus);
+    world.removeMesh(try world.addMesh(torus, &.{paint}, .{}));
+    try world.refresh();
+    _ = try pipe.send(&world);
+    const node_words: u32 = world.budget(1).node_words;
+    const entity_room: u32 = world.instance_room;
+    for (0..entity_room) |_| {
+        _ = try world.spawnEntity(mesh, .identity, .{});
+    }
+    try world.refresh();
+    const spawned: []const Write = try pipe.send(&world);
+    try expect(world.instance_room > entity_room);
+    try expectEqual(node_words, world.budget(1).node_words);
+    try expectEqual(4, spawned.len); // the top's two, the table, the lists
+    try expectAllLights(&world, spawned);
+    // And a new pipe has none of it, whatever another one was sent.
+    world.markAllUnsent();
+    try expectAllLights(&world, try pipe.send(&world));
+
+    // All are switched off: there is no light to draw, and no table and no list to send.
+    for (0..world.lights.slots.items.len) |index| {
+        world.setLight(world.lights.handleAt(_u32(index)), .{ .centre = splat(0.0), .intensity = splat(0.0) });
+    }
+    world.setMaterial(lamp_paint, .{ .glow = rk.glow_in_table });
+    try world.refresh();
+    const dark: []const Write = try pipe.send(&world);
+    try expectEqual(1, dark.len);
+    try expect(dark[0] == .materials);
+    try expectEqual(0, rk.g.P.light_count);
+    try expectEqual(0, rk.g.P.near_count_x);
+}
+
+test "raytracer world: the first light that is lit makes room for the lists, and where things stand goes again" {
+    var world: RtWorld = .init(testing_allocator);
+    defer world.deinit();
+    var pipe: TestPipe = .init(testing_allocator);
+    defer pipe.deinit();
+    const box: [12]Triangle = boxTriangles(vec(0.5, 0.5, 0.5));
+    const paint: MaterialHandle = try world.addMaterial(.{}, null);
+    _ = try world.spawnEntity(try world.addMesh(&box, &.{paint}, .{}), .identity, .{});
+    var ball: ShiningBall = .{ .centre = vec(0.0, 3.0, 0.0), .intensity = splat(0.0) };
+    const first: LightHandle = try world.addLight(ball);
+    for (0..19) |_| {
+        _ = try world.addLight(ball);
+    }
+    try world.refresh();
+    _ = try pipe.send(&world);
+    try expectEqual(0, rk.g.P.light_count);
+
+    const light_room: u32 = world.light_room;
+    ball.intensity = splat(1.0);
+    world.setLight(first, ball);
+    try world.refresh();
+    const lit: []const Write = try pipe.send(&world);
+    try expectEqual(light_room, world.light_room);
+    try expectEqual(20, rk.g.P.light_count);
+    try expectEqual(4, lit.len); // the top's two, the table, the lists
+    try expectEqual(0, lit[1].instances.offset);
+}
+
+test "raytracer world: a lamp whose triangles are split between the leaves of its tree shines once" {
+    const slats: []Triangle = try bvtree.buildDiagonalSlatsMesh(testing_allocator);
+    defer testing_allocator.free(slats);
+    var world: RtWorld = .init(testing_allocator);
+    defer world.deinit();
+    const glow: Material = .{ .emission = splat(1.0), .glow = rk.glow_in_table };
+    const paint: MaterialHandle = try world.addMaterial(glow, null);
+    for (slats) |*slat| {
+        slat.material_id = 0;
+    }
+    const mesh: MeshHandle = try world.addMesh(slats, &.{paint}, .{ .quality = .high });
+    try expect(world.trees.items[mesh.index].prims.len > slats.len);
+    var area: f32 = 0.0;
+    for (slats) |slat| {
+        area += 0.5 * length3(cross(slat.v1 - slat.v0, slat.v2 - slat.v0));
+    }
+    for (1..3) |entity_count| {
+        _ = try world.spawnEntity(mesh, .fromTranslation(vec(_f32(entity_count), 0.0, 0.0)), .{});
+        try world.refresh();
+        try expectEqual(entity_count * slats.len, world.light_table.len);
+        try expectApproxEqAbs(_f32(entity_count) * area, world.light_power, 1.0e-3 * area);
+    }
 }
 
 test "raytracer world: an old handle never names what stands in its place now" {
@@ -1944,7 +2493,8 @@ test "raytracer world: a world in motion asks for no memory" {
     var world: RtWorld = .init(counting.allocator());
     defer world.deinit();
     const box: [12]Triangle = boxTriangles(vec(0.5, 0.5, 0.5));
-    const paint: MaterialHandle = try world.addMaterial(.{}, null);
+    // All of it glows, so the table of lights moves with it.
+    const paint: MaterialHandle = try world.addMaterial(.{ .emission = splat(1.0), .glow = rk.glow_in_table }, null);
     const mesh: MeshHandle = try world.addMesh(&box, &.{paint}, .{});
     var prng: DefaultPrng = .init(9);
     var arena_state: ArenaAllocator = .init(testing_allocator);
@@ -1971,6 +2521,7 @@ test "raytracer world: a world in motion asks for no memory" {
     }
     try expect(calls_when_warm > 0);
     try expectEqual(calls_when_warm, counting.alloc_index + counting.resize_index);
+    try expectEqual(entities.len * box.len, world.light_table.len);
 }
 
 /// A short story with everything in it that asks for memory.
@@ -1983,6 +2534,9 @@ fn tellShortStory(gpa: Allocator) !void {
     const paint: MaterialHandle = try world.addMaterial(.{}, null);
     const mesh: MeshHandle = try world.addMesh(&box, &.{paint}, .{});
     const model: MeshHandle = try world.addModel(&box, &.{ .{ .base_color_rect = picture }, .{} }, &texels, .{});
+    const lamp: MaterialHandle = try world.addMaterial(.{ .emission = splat(1.0), .glow = rk.glow_in_table }, null);
+    _ = try world.spawnEntity(mesh, .fromTranslation(vec(0.0, 9.0, 0.0)), .{ .material = lamp });
+    _ = try world.addLight(.{ .centre = splat(0.0), .intensity = splat(1.0) });
     for (0..20) |index| {
         const shown: MeshHandle = if (index % 2 == 0) mesh else model;
         _ = try world.spawnEntity(shown, .fromTranslation(vec(_f32(index), 0.0, 0.0)), .{});

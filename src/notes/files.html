@@ -10,14 +10,14 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-25 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1149 .zig files, 1,097,366 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1152 .zig files, 1,103,009 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
-<p>The <code>src/*.zig</code> module import graph: <strong>179 modules, 926 edges, 0 cycles</strong> (284 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
+<p>The <code>src/*.zig</code> module import graph: <strong>180 modules, 928 edges, 0 cycles</strong> (285 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
 <li><strong>L0</strong> (30): <code>asset_pipeline</code>, <code>cli</code>, <code>frame_pacer</code>, <code>glyph_atlas</code>, <code>gpu_abi</code>, <code>host</code>, <code>jobs_abi</code>, <code>leakwatch</code>, <code>net_core</code>, <code>page_audio</code>, <code>physics_common</code>, <code>robot_geno_shapes</code>, <code>robotgpu_program</code>, <code>robotgpu_sizes</code>, <code>robotgpu_sizes_bench</code>, <code>robotgpu_sizes_page</code>, <code>robotgpu_sizes_portable</code>, <code>robotgpu_sizes_test</code>, <code>robotgpu_sizes_window</code>, <code>serialize</code>, <code>shader_codegen</code>, <code>spv2wgsl</code>, <code>spv_vulkan</code>, <code>test_report</code>, <code>test_runner</code>, <code>vk</code>, <code>wgpu_runner</code>, <code>wgsl_reflect</code>, <code>win32</code>, <code>zimrmath</code></li>
-<li><strong>L1</strong> (36): <code>alsa</code>, <code>bvh_synth</code>, <code>bvtree</code>, <code>character_input</code>, <code>command_line</code>, <code>easings</code>, <code>entities</code>, <code>fastest_clock</code>, <code>fixed_clock</code>, <code>forest_light_fires</code>, <code>forest_light_land</code>, <code>frame_arena</code>, <code>jobs_worker</code>, <code>kompute</code>, <code>memwatch</code>, <code>native_os</code>, <code>net_typed</code>, <code>plot_core</code>, <code>profiler</code>, <code>raster_pixel</code>, <code>raytracer_view</code>, <code>raytracer_world</code>, <code>robot</code>, <code>robot_bmpc</code>, <code>robot_critic</code>, <code>robot_scene</code>, <code>robotgpu</code>, <code>robotgpu_host</code>, <code>shader_builtins</code>, <code>shader_connect</code>, <code>shader_interface</code>, <code>utils</code>, <code>vk_hello</code>, <code>web</code>, <code>zimrnum</code>, <code>zimrrl</code></li>
-<li><strong>L2</strong> (8): <code>forest_light_past</code>, <code>raster</code>, <code>raytracer</code>, <code>robotgpu_tests</code>, <code>types</code>, <code>x11</code>, <code>zimrphysics</code>, <code>zimrphysics2d</code></li>
-<li><strong>L3</strong> (6): <code>dom_input</code>, <code>draw2d</code>, <code>forest_light</code>, <code>forest_light_tests</code>, <code>native_window</code>, <code>raster_shader</code></li>
+<li><strong>L1</strong> (36): <code>alsa</code>, <code>bvh_synth</code>, <code>bvtree</code>, <code>character_input</code>, <code>command_line</code>, <code>easings</code>, <code>entities</code>, <code>fastest_clock</code>, <code>fixed_clock</code>, <code>forest_light_fires</code>, <code>forest_light_land</code>, <code>frame_arena</code>, <code>jobs_worker</code>, <code>kompute</code>, <code>memwatch</code>, <code>native_os</code>, <code>net_typed</code>, <code>plot_core</code>, <code>profiler</code>, <code>raster_pixel</code>, <code>raytracer_lights</code>, <code>raytracer_view</code>, <code>robot</code>, <code>robot_bmpc</code>, <code>robot_critic</code>, <code>robot_scene</code>, <code>robotgpu</code>, <code>robotgpu_host</code>, <code>shader_builtins</code>, <code>shader_connect</code>, <code>shader_interface</code>, <code>utils</code>, <code>vk_hello</code>, <code>web</code>, <code>zimrnum</code>, <code>zimrrl</code></li>
+<li><strong>L2</strong> (8): <code>forest_light_past</code>, <code>raster</code>, <code>raytracer_world</code>, <code>robotgpu_tests</code>, <code>types</code>, <code>x11</code>, <code>zimrphysics</code>, <code>zimrphysics2d</code></li>
+<li><strong>L3</strong> (7): <code>dom_input</code>, <code>draw2d</code>, <code>forest_light</code>, <code>forest_light_tests</code>, <code>native_window</code>, <code>raster_shader</code>, <code>raytracer</code></li>
 <li><strong>L4</strong> (5): <code>bridge</code>, <code>native_input</code>, <code>platform</code>, <code>plot</code>, <code>wgpu_vulkan</code></li>
 <li><strong>L5</strong> (5): <code>codecs</code>, <code>native_loop</code>, <code>net</code>, <code>runtime</code>, <code>wgpu</code></li>
 <li><strong>L6</strong> (8): <code>bind_group_cache</code>, <code>character_flow</code>, <code>errors</code>, <code>jobs</code>, <code>shader_introspect</code>, <code>shapes2d</code>, <code>sound</code>, <code>urdf</code></li>
@@ -38,7 +38,7 @@
 </ul>
 <p><strong>Out-degree hubs:</strong> <code>zimr</code> (88), <code>tests</code> (50), <code>robot_tests</code> (39), <code>wgpu_app</code> (31), <code>robot_lab</code> (24), <code>robot_dynaflow_tests</code> (21), <code>gpu_learn_tests</code> (17), <code>draw3d</code> (16)</p>
 <h2>Dependency graph</h2>
-<p>Transitive reduction of the src import DAG (926 direct <code>@import</code> edges reduced to 284 covering edges; an edge already implied by a longer path is dropped). Top-to-bottom: an importer points down to what it directly needs.</p>
+<p>Transitive reduction of the src import DAG (928 direct <code>@import</code> edges reduced to 285 covering edges; an edge already implied by a longer path is dropped). Top-to-bottom: an importer points down to what it directly needs.</p>
 <pre><code class="mermaid">graph TD
   alsa --&gt; zimrmath
   audio_worklet --&gt; sound
@@ -141,8 +141,9 @@
   raster_shader --&gt; raster
   raytracer --&gt; raytracer_view
   raytracer --&gt; raytracer_world
+  raytracer_lights --&gt; zimrmath
   raytracer_view --&gt; zimrmath
-  raytracer_world --&gt; zimrmath
+  raytracer_world --&gt; raytracer_lights
   renderer_2d --&gt; glyph_atlas
   renderer_2d --&gt; memwatch
   renderer_2d --&gt; shader_runtime_wgpu
@@ -368,7 +369,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>build.zig</code></h3>
 <p>The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.</p>
-<p><em>13,595 lines · 149 fns</em></p>
+<p><em>13,627 lines · 149 fns</em></p>
 <p><strong>Deps:</strong> <code>../X.zig</code>, <code>../shader_interface.zig</code>, <code>../spv2wgsl.zig</code>, <code>../x.zig</code>, <code>default_shapes_vs.zig</code>, <code>math.zig</code>, <code>src/asset_pipeline.zig</code>, <code>src/gpu/zn_mlp_kernels.zig</code>, <code>src/robotgpu_program.zig</code>, <code>src/shader_codegen.zig</code>, <code>tools/abi_check_c.zig</code>, <code>tools/fs_space.zig</code>, <code>ui.zig</code>, <code>x.zig</code>, <code>zimr.zig</code>, <code>zn_matmul.zig</code>, <code>zn_mlp_kernel_lists.zig</code>, <code>&lt;basename&gt;</code> (module), <code>&lt;name&gt;_externs</code> (module), <code>assets</code> (module), <code>build.zig.zon</code> (module), <code>build_options</code> (module), <code>ex_&lt;name&gt;</code> (module), <code>io</code> (module), <code>kernels</code> (module), <code>math</code> (module), <code>shader_interface</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>build.zig.zon</code></h3>
@@ -459,7 +460,7 @@
 <p><strong>Dependents:</strong> <code>src/memwatch.zig</code>, <code>src/tests.zig</code>, <code>src/wgpu_app.zig</code></p>
 <h3><code>src/net_core.zig</code></h3>
 <p>lint:alias net_core src/net.zig - the P2P session layer. This is the friendly front door to the whole multiplayer stack: you call <code>connect(url, room)</code>, then each frame you drain <code>poll()</code> for events (peers joining/leaving, messages) and use <code>broadcast()</code> / <code>sendTo()</code> to talk. Everything underneath - the WebSocket signaling handshake and the WebRTC offer/answer/ICE dance - is handled for you, for every peer in the…</p>
-<p><em>L0 · 2,952 lines · 135 fns · 16 tests</em></p>
+<p><em>L0 · 3,143 lines · 143 fns · 18 tests</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/net.zig</code>, <code>src/platform/linux.zig</code>, <code>src/platform/windows.zig</code>, <code>src/tests.zig</code></p>
 <h3><code>src/page_audio.zig</code></h3>
@@ -667,15 +668,15 @@
 <p><em>L1 · 1,465 lines · 22 fns · 34 tests</em></p>
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/raster.zig</code>, <code>src/raster_shader.zig</code>, <code>src/tests.zig</code></p>
+<h3><code>src/raytracer_lights.zig</code></h3>
+<p>THE TABLE OF LIGHTS the path tracer picks its lamps from (<code>rt_kernels.wfPickLight</code>), made on the processor whenever a light came, went, moved or changed.</p>
+<p><em>L1 · 1,037 lines · 33 fns · 7 tests</em></p>
+<p><strong>Deps:</strong> <code>bvtree</code> (module), <code>rt_kernels</code> (module), <code>zm</code> (module)</p>
+<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/raytracer_world.zig</code></p>
 <h3><code>src/raytracer_view.zig</code></h3>
 <p>WHERE A PICTURE LIES ON THE WINDOW, how many pixels it has each way, which ray goes through each of them, and how it is cut into tiles.</p>
 <p><em>L1 · 534 lines · 19 fns · 6 tests</em></p>
 <p><strong>Deps:</strong> <code>zimr</code> (module), <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/raytracer.zig</code></p>
-<h3><code>src/raytracer_world.zig</code></h3>
-<p>THE GAME WORLD OF THE PATH TRACER: meshes, materials, textures and the entities that show them, each behind a handle; and rays and spheres asked of the very trees the picture is traced with: what is hit is what is seen.</p>
-<p><em>L1 · 2,088 lines · 83 fns · 12 tests</em></p>
-<p><strong>Deps:</strong> <code>bvtree</code> (module), <code>rt_kernels</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/raytracer.zig</code></p>
 <h3><code>src/robot.zig</code></h3>
 <p>robot.zig - reduced-coordinate articulated-body dynamics, in the style of MuJoCo.</p>
@@ -757,11 +758,11 @@
 <p><em>L2 · 7,319 lines · 96 fns · 157 tests</em></p>
 <p><strong>Deps:</strong> <code>src/entities.zig</code>, <code>src/raster_pixel.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/raster_shader.zig</code>, <code>src/renderer_trait.zig</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/sw_adapter.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/tests.zig</code>, <code>src/ui.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/zimr.zig</code></p>
-<h3><code>src/raytracer.zig</code></h3>
-<p>src/raytracer.zig - Reusable host driver for <code>zimr</code>'s pure-Zig Embree-class GPU compute path tracer (<code>src/bvtree.zig</code> + <code>src/gpu/rt_kernels.zig</code>).</p>
-<p><em>L2 · 1,622 lines · 49 fns</em></p>
-<p><strong>Deps:</strong> <code>src/raytracer_view.zig</code>, <code>src/raytracer_world.zig</code>, <code>bvtree</code> (module), <code>raytracer</code> (module), <code>rt_kernels</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
+<h3><code>src/raytracer_world.zig</code></h3>
+<p>THE GAME WORLD OF THE PATH TRACER: meshes, materials, textures, the entities that show them, and lights, each behind a handle; and rays and spheres asked of the very trees the picture is traced with: what is hit is what is seen.</p>
+<p><em>L2 · 2,642 lines · 97 fns · 16 tests</em></p>
+<p><strong>Deps:</strong> <code>src/raytracer_lights.zig</code>, <code>bvtree</code> (module), <code>rt_kernels</code> (module), <code>zm</code> (module)</p>
+<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/raytracer.zig</code></p>
 <h3><code>src/robotgpu_tests.zig</code></h3>
 <p>robotgpu_tests.zig - the tests of robotgpu.zig, a test-fast root importing it by path. Every test takes its counts from three real robots (<code>Fixtures</code>), and packing is checked through the accessors the kernels use, on the CPU twin's own arenas.</p>
 <p><em>L2 · 4,016 lines · 82 fns · 43 tests</em></p>
@@ -817,6 +818,11 @@
 <p><em>L3 · 1,831 lines · 40 fns · 15 tests</em></p>
 <p><strong>Deps:</strong> <code>src/raster.zig</code>, <code>src/raster_pixel.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/shader_runtime_wgpu.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/tests.zig</code>, <code>src/tests/cpu_shadowmap_test.zig</code>, <code>src/zimr.zig</code></p>
+<h3><code>src/raytracer.zig</code></h3>
+<p>src/raytracer.zig - Reusable host driver for <code>zimr</code>'s pure-Zig Embree-class GPU compute path tracer (<code>src/bvtree.zig</code> + <code>src/gpu/rt_kernels.zig</code>).</p>
+<p><em>L3 · 1,653 lines · 49 fns</em></p>
+<p><strong>Deps:</strong> <code>src/raytracer_view.zig</code>, <code>src/raytracer_world.zig</code>, <code>bvtree</code> (module), <code>raytracer</code> (module), <code>rt_kernels</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
+<p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/bridge.zig</code></h3>
 <p>The browser runtime for the wgpu path: WASI shim, DOM/input glue, the WebGPU bridge (integer-registry handle protocol, encoder ops incl. copyTextureToBuffer), audio, and zimrRun boot. Bundled per-example and inlined by the standalone baker.</p>
 <p><em>L4 · 8,311 lines · 611 fns</em></p>
@@ -1344,13 +1350,13 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/gpu/rt_kernels.zig</code></h3>
 <p>src/gpu/rt_kernels.zig - dual-target GPU compute ray-tracing &amp; BVTree refit kernels (WebGPU WGSL, native Vulkan SPIR-V, and CPU twin from ONE Zig source). Traversal and intersection algorithms adapted from Intel Embree (Apache-2.0, Copyright Intel Corporation); see <code>LICENSE</code> at the repository root for full attribution.</p>
-<p><em>3,755 lines · 95 fns</em></p>
+<p><em>4,354 lines · 109 fns</em></p>
 <p><strong>Deps:</strong> <code>bvtree</code> (module), <code>kompute</code> (module), <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/gpu/rt_kernels_tests.zig</code></p>
+<p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/gpu/rt_kernels_tests.zig</code></h3>
 <p>src/gpu/rt_kernels_tests.zig - the tests of <code>rt_kernels.zig</code>, and the root of <code>zbuild test-raytracer-v2</code>.</p>
-<p><em>2,479 lines · 5 fns · 24 tests</em></p>
-<p><strong>Deps:</strong> <code>src/gpu/rt_kernels.zig</code>, <code>zm</code> (module)</p>
+<p><em>3,277 lines · 16 fns · 37 tests</em></p>
+<p><strong>Deps:</strong> <code>raytracer_lights</code> (module), <code>rt_kernels</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/gpu/voxel_ray.zig</code></h3>
 <p>Rays through a world of cubes: the copy of the cubes that a ray reads, and its walk through them. One source for the browser, the native GPU and the processor; it reaches the copy only through the functions its user hands it, so a compute kernel, a fragment shader and a test can all use it.</p>
@@ -1689,7 +1695,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/deploy-render.md</code></h3>
 <p>Note: What runs on Render and Netlify</p>
-<p><em>145 lines</em></p>
+<p><em>146 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/deprefix_plan.md</code></h3>
@@ -1744,12 +1750,12 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/files.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>37,353 lines</em></p>
+<p><em>37,338 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/files.md</code></h3>
 <p>Note: zimr file atlas</p>
-<p><em>59,576 lines</em></p>
+<p><em>59,552 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/first_run_handover.md</code></h3>
@@ -1974,7 +1980,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/picture_work_plan.md</code></h3>
 <p>Note: The game's picture: a work plan of its own (Dec 25, 2026)</p>
-<p><em>104 lines</em></p>
+<p><em>110 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/platform_api.md</code></h3>
@@ -2024,7 +2030,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/raytracer_v3_game_and_studio_plan.md</code></h3>
 <p>Note: <code>zimr</code> Ray Tracer v3 — 60 fps Game Engine &amp; 10-Second Studio Renderer Plan</p>
-<p><em>674 lines</em></p>
+<p><em>732 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/reach_plan.md</code></h3>
@@ -2074,7 +2080,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/robot_oft_plan.md</code></h3>
 <p>Note: Robot oft - our simulated character in Outfirst Trails</p>
-<p><em>1,459 lines</em></p>
+<p><em>1,466 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/robot_port_plan.md</code></h3>
@@ -2394,7 +2400,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/cubyz-voxel-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>12,381 lines</em></p>
+<p><em>12,404 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/debug-reload-tutorial.md</code></h3>
@@ -2444,7 +2450,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/p2p-signaling-tutorial.md</code></h3>
 <p>Note: Building P2P Multiplayer in zimr — Part 1: The Signaling Server</p>
-<p><em>643 lines</em></p>
+<p><em>668 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/tutorials/particle-life-tutorial.html</code></h3>
@@ -2459,7 +2465,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/tutorials/raytracer-v2-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>10,707 lines</em></p>
+<p><em>11,116 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/resource-tutorial.md</code></h3>
@@ -3607,7 +3613,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/web/readme.html</code></h3>
 <p>The dark-brutalist project landing page; README.md links here. Installed into zig-out/web and carried by dist.</p>
-<p><em>1,570 lines</em></p>
+<p><em>1,572 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/web/readmev2.html</code></h3>
@@ -3971,6 +3977,11 @@
 <p><em>6,178 lines · 122 fns · 28 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/wilderness_audio.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/bounced_light.zig</code>, <code>examples/cubyz/bounced_light_sources.zig</code>, <code>examples/cubyz/building.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
+<h3><code>examples/cubyz/bag.zig</code></h3>
+<p>Physical Carried Pack Bag (<code>examples/cubyz/bag.zig</code>)</p>
+<p><em>428 lines · 12 fns · 1 tests</em></p>
+<p><strong>Deps:</strong> <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/thing_kinds.zig</code>, <code>examples/cubyz/things.zig</code>, <code>zm</code> (module)</p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code></p>
 <h3><code>examples/cubyz/bounced_light.zig</code></h3>
 <p>examples/cubyz/bounced_light.zig - THE LIGHT THAT BOUNCES: what the sun, the moon, the sky and the fires shine on shines back, and so there is light under the crowns and around the corner of a rock.</p>
 <p><em>230 lines · 6 fns</em></p>
@@ -4008,8 +4019,8 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/land.zig</code></p>
 <h3><code>examples/cubyz/cubyz.zig</code></h3>
 <p>Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server &amp; Benchmarks (examples/cubyz/cubyz.zig)</p>
-<p><em>5,431 lines · 113 fns · 10 tests</em></p>
-<p><strong>Deps:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/bounced_light_sources.zig</code>, <code>examples/cubyz/building.zig</code>, <code>examples/cubyz/chat_log.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz_compute.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/flora.zig</code>, <code>examples/cubyz/frame_costs.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/save_queue.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/shaders/block_size.zig</code>, <code>examples/cubyz/shaders/closed_seams.zig</code>, <code>examples/cubyz/shaders/crisp_texels.zig</code>, <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>examples/cubyz/shaders/shadow_map.zig</code>, <code>examples/cubyz/shaders/thing_shadow.zig</code>, <code>examples/cubyz/shadow_casters.zig</code>, <code>examples/cubyz/streaming.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/texture_levels.zig</code>, <code>examples/cubyz/thing_kinds.zig</code>, <code>examples/cubyz/things.zig</code>, <code>examples/cubyz/touch_controls.zig</code>, <code>examples/cubyz/trailhead.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/wilderness_audio.zig</code>, <code>examples/cubyz/world_list.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_menu_bg_io</code> (module), <code>cubyz_opts</code> (module), <code>cubyz_trivial_vs_io</code> (module), <code>kompute</code> (module), <code>net_core</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
+<p><em>5,433 lines · 113 fns · 10 tests</em></p>
+<p><strong>Deps:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bag.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/bounced_light_sources.zig</code>, <code>examples/cubyz/building.zig</code>, <code>examples/cubyz/chat_log.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz_compute.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/flora.zig</code>, <code>examples/cubyz/frame_costs.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/save_queue.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/shaders/block_size.zig</code>, <code>examples/cubyz/shaders/closed_seams.zig</code>, <code>examples/cubyz/shaders/crisp_texels.zig</code>, <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>examples/cubyz/shaders/shadow_map.zig</code>, <code>examples/cubyz/shaders/thing_shadow.zig</code>, <code>examples/cubyz/shadow_casters.zig</code>, <code>examples/cubyz/streaming.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/texture_levels.zig</code>, <code>examples/cubyz/thing_kinds.zig</code>, <code>examples/cubyz/things.zig</code>, <code>examples/cubyz/touch_controls.zig</code>, <code>examples/cubyz/trailhead.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/wilderness_audio.zig</code>, <code>examples/cubyz/world_list.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_menu_bg_io</code> (module), <code>cubyz_opts</code> (module), <code>cubyz_trivial_vs_io</code> (module), <code>kompute</code> (module), <code>net_core</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>examples/cubyz/cubyz_compute.zig</code></h3>
 <p>Cubyz GPU/CPU Frustum Culling &amp; DrawIndirect Builder (examples/cubyz/cubyz_compute.zig)</p>
@@ -4093,9 +4104,9 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/landmarks.zig</code>, <code>examples/cubyz/terrain.zig</code></p>
 <h3><code>examples/cubyz/physics.zig</code></h3>
 <p>Cubyz Native 3D Voxel Physics, Player Controller &amp; Rigid-Body Sandbox (examples/cubyz/physics.zig)</p>
-<p><em>4,303 lines · 81 fns · 21 tests</em></p>
+<p><em>4,333 lines · 82 fns · 21 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_opts</code> (module), <code>zimr</code> (module), <code>zimrphysics</code> (module), <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/building.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/things.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bag.zig</code>, <code>examples/cubyz/building.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/things.zig</code></p>
 <h3><code>examples/cubyz/renderer.zig</code></h3>
 <p>Cubyz 3D Voxel World Renderer (examples/cubyz/renderer.zig)</p>
 <p><em>4,481 lines · 82 fns</em></p>
@@ -4395,12 +4406,12 @@
 <p>Unified Physical Thing Kind Table (<code>examples/cubyz/thing_kinds.zig</code>)</p>
 <p><em>582 lines · 3 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/voxel.zig</code>, <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/cubyz/building.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/things.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/bag.zig</code>, <code>examples/cubyz/building.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/things.zig</code></p>
 <h3><code>examples/cubyz/things.zig</code></h3>
-<p>Unified Physical Thing Registry &amp; Body Lifecycle (<code>examples/cubyz/things.zig</code>)</p>
-<p><em>800 lines · 24 fns · 4 tests</em></p>
+<p>Unified Physical Thing Registry, Body Lifecycle, Wire Codec &amp; <code>things.bin</code> (<code>examples/cubyz/things.zig</code>)</p>
+<p><em>1,213 lines · 34 fns · 5 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/thing_kinds.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/cubyz/building.zig</code>, <code>examples/cubyz/cubyz.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/bag.zig</code>, <code>examples/cubyz/building.zig</code>, <code>examples/cubyz/cubyz.zig</code></p>
 <h3><code>examples/cubyz/touch_controls.zig</code></h3>
 <p>Thumb controls for a touch screen, in the manner of <code>examples/fps_playground</code>: a stick wherever the left thumb lands, the view under the right thumb, and round buttons on the right thumb's arc. <code>cubyz.zig</code> reads the fingers once a frame while the player walks (<code>TouchControls.read</code>), and <code>game_ui.zig</code> draws what <code>Layout</code> places, so what is seen is what answers.</p>
 <p><em>704 lines · 21 fns · 13 tests</em></p>
@@ -35633,13 +35644,23 @@
 <p><strong>Dependents:</strong> <code>examples/zimr_raytracer_v2/toy_box.zig</code></p>
 <h3><code>examples/zimr_raytracer_v2/gpu_times.script</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>679 lines</em></p>
+<p><em>694 lines</em></p>
+<p><strong>Deps:</strong> —</p>
+<p><strong>Dependents:</strong> —</p>
+<h3><code>examples/zimr_raytracer_v2/house.script</code></h3>
+<p>(no description yet — add a //! header or a dict entry)</p>
+<p><em>60 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/zimr_raytracer_v2/panels.zig</code></h3>
 <p>WHERE THE BAR AND THE DRAWER LIE on the window, and the part of it they leave free, which the realtime camera looks through: the picture then stands in the middle of what can be seen. All in points, from the window's top left corner.</p>
 <p><em>170 lines · 5 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>zimr</code> (module), <code>zm</code> (module)</p>
+<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>examples/zimr_raytracer_v2/zimr_raytracer_v2.zig</code></p>
+<h3><code>examples/zimr_raytracer_v2/torchlit_house.zig</code></h3>
+<p>A HOUSE LIT BY TORCHES: 36 rooms, each with six torches on its walls, and a lantern in every fourth. From any one place most of its lights are behind a wall, which is what makes many lamps hard.</p>
+<p><em>1,245 lines · 52 fns · 7 tests</em></p>
+<p><strong>Deps:</strong> <code>raytracer</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>examples/zimr_raytracer_v2/zimr_raytracer_v2.zig</code></p>
 <h3><code>examples/zimr_raytracer_v2/toy_box.zig</code></h3>
 <p>THE TOY BOX: a damaged helmet, a glass bunny and five solids in the Cornell box, as bodies of the physics engine, with a hand to lift and throw them by. It knows nothing of the picture: the example gives it each toy's triangles, tells it what the pointer does, and asks where the toys are.</p>
@@ -35653,8 +35674,8 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>examples/zimr_raytracer_v2/zimr_raytracer_v2.zig</code></p>
 <h3><code>examples/zimr_raytracer_v2/zimr_raytracer_v2.zig</code></h3>
 <p>examples/zimr_raytracer_v2/zimr_raytracer_v2.zig - Interactive showcase &amp; benchmark studio driving <code>zimr</code>'s promoted Embree-class <code>z.bvtree</code> + <code>raytracer</code> GPU compute path tracer across <code>BVH2</code>/<code>QBVH8</code>, <code>LOW</code>/<code>MEDIUM</code>/<code>HIGH</code>/<code>REFIT</code>, two-branch GPU Refit (Vulkan PushConstants vs WebGPU Uniform), and 3 envelopes.</p>
-<p><em>3,175 lines · 91 fns</em></p>
-<p><strong>Deps:</strong> <code>examples/zimr_raytracer_v2/panels.zig</code>, <code>examples/zimr_raytracer_v2/toy_box.zig</code>, <code>examples/zimr_raytracer_v2/two_level_scene.zig</code>, <code>assets</code> (module), <code>raytracer</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
+<p><em>3,475 lines · 104 fns</em></p>
+<p><strong>Deps:</strong> <code>examples/zimr_raytracer_v2/panels.zig</code>, <code>examples/zimr_raytracer_v2/torchlit_house.zig</code>, <code>examples/zimr_raytracer_v2/toy_box.zig</code>, <code>examples/zimr_raytracer_v2/two_level_scene.zig</code>, <code>assets</code> (module), <code>raytracer</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/zimrnum_field/zimrnum_field.zig</code></h3>
 <p>zimrnum_field - a scalar field built with zimrnum, computed twice, drawn three times.</p>
@@ -36470,7 +36491,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/doc_sync.zig</code></h3>
 <p>doc_sync - check that the code shown in a tutorial is the code that actually ships.</p>
-<p><em>500 lines · 5 fns · 1 tests</em></p>
+<p><em>504 lines · 5 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/docfmt.zig</code></h3>
@@ -36621,7 +36642,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>tools/render_server.zig</code></h3>
 <p>============================================================================ render_server.zig - the signaling server, packaged to deploy on a host ============================================================================</p>
-<p><em>412 lines · 15 fns</em></p>
+<p><em>397 lines · 14 fns</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module), <code>net_core</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>tools/serve.zig</code></h3>
@@ -36636,7 +36657,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/signal_server.zig</code></h3>
 <p>============================================================================ signal_server.zig - a tiny WebSocket "signaling" server for zimr multiplayer ============================================================================</p>
-<p><em>555 lines · 13 fns</em></p>
+<p><em>549 lines · 12 fns</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module), <code>net_core</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>tools/sound_capture_check.zig</code></h3>

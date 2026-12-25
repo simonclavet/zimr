@@ -9724,6 +9724,7 @@ pub fn build(b: *std.Build) void {
                     "wfShadowBvh2",
                     "wfShadowQbvh8",
                     "wfShadeBounce",
+                    "wfPickLight",
                     "wfShadeDebug",
                     "wfAccumulate",
                     "wfDenoisePrefilter",
@@ -11360,7 +11361,8 @@ pub fn build(b: *std.Build) void {
     // test-raytracer-v2: fast host tests of src/gpu/rt_kernels.zig, which are in a file of their own beside it
     // (rt_kernels_tests.zig, which no GPU build compiles), and of src/bvtree.zig (BVTree builders,
     // watertightness oracles, path tracer, GPU bounds reduction & refit) - only zm, bvtree, and kompute. And of the
-    // example's own files that need no picture: its scenes of two levels, and its box of toys, on the physics engine.
+    // example's own files that need no picture: its scenes of two levels, its box of toys, on the physics engine, and
+    // its house of torches.
     {
         const rt_kompute_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/kompute.zig"),
@@ -11374,14 +11376,30 @@ pub fn build(b: *std.Build) void {
             .optimize = .Debug,
         });
         rt_bvtree_mod.addImport("zm", zimrmath_mod);
+        const rt_kernels_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_kernels_mod.addImport("zm", zimrmath_mod);
+        rt_kernels_mod.addImport("kompute", rt_kompute_mod);
+        rt_kernels_mod.addImport("bvtree", rt_bvtree_mod);
+        const rt_lights_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/raytracer_lights.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_lights_mod.addImport("zm", zimrmath_mod);
+        rt_lights_mod.addImport("bvtree", rt_bvtree_mod);
+        rt_lights_mod.addImport("rt_kernels", rt_kernels_mod);
         const rt_test_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/gpu/rt_kernels_tests.zig"),
             .target = native_target,
             .optimize = .Debug,
         });
         rt_test_mod.addImport("zm", zimrmath_mod);
-        rt_test_mod.addImport("kompute", rt_kompute_mod);
-        rt_test_mod.addImport("bvtree", rt_bvtree_mod);
+        rt_test_mod.addImport("rt_kernels", rt_kernels_mod);
+        rt_test_mod.addImport("raytracer_lights", rt_lights_mod);
         const rt_test: *Compile = b.addTest(.{ .root_module = rt_test_mod });
         if (test_filter) |f| {
             rt_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
@@ -11401,15 +11419,8 @@ pub fn build(b: *std.Build) void {
         );
         rt_test_step.dependOn(&rt_test_run.step);
         rt_test_step.dependOn(&bvh_test_run.step);
-        // The game world, whose tests ask the kernels' own buffers on the processor, too.
-        const rt_kernels_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-        });
-        rt_kernels_mod.addImport("zm", zimrmath_mod);
-        rt_kernels_mod.addImport("kompute", rt_kompute_mod);
-        rt_kernels_mod.addImport("bvtree", rt_bvtree_mod);
+        // The game world, whose tests ask the kernels' own buffers on the processor, too. It brings the tests of the
+        // table of lights (src/raytracer_lights.zig).
         const world_test_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/raytracer_world.zig"),
             .target = native_target,
@@ -11423,12 +11434,32 @@ pub fn build(b: *std.Build) void {
             world_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
         }
         rt_test_step.dependOn(&b.addRunArtifact(world_test).step);
-        // The box of toys brings the tests of the convex pieces it is made of.
+        // The example's files, over the engine and its tree module. The house stands on the game world; the box of toys
+        // brings the tests of the convex pieces it is made of.
+        const engine_bvtree_mod: *Module = zimr_native_mod.import_table.get("bvtree").?;
+        const example_kernels_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        example_kernels_mod.addImport("zm", zimrmath_mod);
+        example_kernels_mod.addImport("kompute", rt_kompute_mod);
+        example_kernels_mod.addImport("bvtree", engine_bvtree_mod);
+        const example_raytracer_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/raytracer.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        example_raytracer_mod.addImport("zimr", zimr_native_mod);
+        example_raytracer_mod.addImport("zm", zimrmath_mod);
+        example_raytracer_mod.addImport("bvtree", engine_bvtree_mod);
+        example_raytracer_mod.addImport("rt_kernels", example_kernels_mod);
         for ([_][]const u8{
             "src/raytracer_view.zig",
             "examples/zimr_raytracer_v2/panels.zig",
             "examples/zimr_raytracer_v2/two_level_scene.zig",
             "examples/zimr_raytracer_v2/toy_box.zig",
+            "examples/zimr_raytracer_v2/torchlit_house.zig",
         }) |path| {
             const example_test_mod: *Module = b.createModule(.{
                 .root_source_file = b.path(path),
@@ -11437,6 +11468,7 @@ pub fn build(b: *std.Build) void {
             });
             example_test_mod.addImport("zm", zimrmath_mod);
             example_test_mod.addImport("zimr", zimr_native_mod);
+            example_test_mod.addImport("raytracer", example_raytracer_mod);
             const example_test: *Compile = b.addTest(.{ .root_module = example_test_mod });
             if (test_filter) |f| {
                 example_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");

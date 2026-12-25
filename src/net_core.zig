@@ -45,6 +45,7 @@ const asBytes = std.mem.asBytes;
 const indexOf = std.mem.indexOf;
 const readInt = std.mem.readInt;
 const writeInt = std.mem.writeInt;
+const swap = std.mem.swap;
 
 /// Friends-only scale. Supports up to 16 players per room (full mesh or host-star topology).
 pub const max_peers: usize = 16;
@@ -398,6 +399,115 @@ pub const websocket = struct {
         try writer.writeAll("\r\n\r\n");
         try writer.flush();
     }
+
+    /// A server's end of one connection: its socket, and what still waits to be written to it. Whoever has something
+    /// to say leaves it here (`say`) and goes on; a task of the line's own writes it (`writeUntilOver`). For a write
+    /// can take minutes: a phone that has fallen asleep reads nothing, and once the buffers on the way to it are full,
+    /// the next write stands still until the system gives the connection up. A server that wrote by itself, holding
+    /// the lock that all its rooms need, stood still with it, for everybody.
+    pub const Line = struct {
+        stream: Io.net.Stream,
+        allocator: Allocator,
+        /// Guards what follows.
+        lock: Io.Mutex = .init,
+        /// Whole frames, one behind the other, which the writing task has not taken yet.
+        waiting: ArrayList(u8) = .empty,
+        /// The connection has ended, or was given up: nothing is said on it any more.
+        is_over: bool = false,
+        /// Set whenever something waits, and at the end: it wakes the writing task.
+        has_work: Io.Event = .unset,
+
+        /// With more than this waiting, a line is late: what may be lost is left out.
+        const late_from: usize = 64 * 1024;
+        /// With more than this waiting, a line is given up.
+        const most_waiting: usize = 4 * 1024 * 1024;
+
+        /// What becomes of a message when the line is late. Where somebody stands, told many times a second, may be
+        /// lost, for the next message says it again; anything else must arrive.
+        pub const Worth = enum { must_arrive, may_be_lost };
+
+        /// Leaves one message for the writing task, as a frame of its own, and returns at once.
+        pub fn say(
+            line: *Line,
+            io: Io,
+            opcode: Opcode,
+            payload: []const u8,
+            worth: Worth,
+        ) void {
+            line.lock.lockUncancelable(io);
+            defer line.lock.unlock(io);
+            const is_late: bool = line.waiting.items.len > late_from;
+            if (line.is_over or (is_late and worth == .may_be_lost)) {
+                return;
+            }
+            var frames: Io.Writer.Allocating = .fromArrayList(line.allocator, &line.waiting);
+            const is_kept: bool = if (bufferFrame(&frames.writer, opcode, payload, null)) true else |_| false;
+            line.waiting = frames.toArrayList();
+            if (!is_kept or line.waiting.items.len > most_waiting) {
+                line.end(io);
+                return;
+            }
+            line.has_work.set(io);
+        }
+
+        /// Whether the connection has ended, or was given up.
+        pub fn isOver(line: *Line, io: Io) bool {
+            line.lock.lockUncancelable(io);
+            defer line.lock.unlock(io);
+            return line.is_over;
+        }
+
+        /// Ends the connection, and forgets what still waits: the writing task stops, and a read that waits for the
+        /// other end comes back with nothing. (On Windows it goes on waiting until the other end closes, too.)
+        pub fn hangUp(line: *Line, io: Io) void {
+            line.lock.lockUncancelable(io);
+            defer line.lock.unlock(io);
+            line.end(io);
+        }
+
+        /// What `hangUp` does, for whoever holds the lock already.
+        fn end(line: *Line, io: Io) void {
+            if (line.is_over) {
+                return;
+            }
+            line.is_over = true;
+            line.waiting.clearAndFree(line.allocator);
+            // lint:off catch-suppression: a connection that has ended by itself cannot be shut down, and needs not be
+            line.stream.shutdown(io, .both) catch {};
+            line.has_work.set(io);
+        }
+
+        /// The line's writing task: writes what waits, all of it in one go, until the connection ends. It is the only
+        /// one that writes, so two messages never mix on the wire.
+        pub fn writeUntilOver(line: *Line, io: Io) void {
+            var writer: Io.net.Stream.Writer = line.stream.writer(io, &.{});
+            var taken: ArrayList(u8) = .empty;
+            defer taken.deinit(line.allocator);
+            while (line.takeWaiting(io, &taken)) {
+                writer.interface.writeAll(taken.items) catch break;
+            }
+            line.hangUp(io);
+        }
+
+        /// Waits until something waits to be written, and takes all of it. False once the line is over. The event is
+        /// reset before the look, so what is said meanwhile sets it again and is never missed.
+        fn takeWaiting(line: *Line, io: Io, taken: *ArrayList(u8)) bool {
+            taken.clearRetainingCapacity();
+            while (true) {
+                line.has_work.wait(io) catch return false;
+                line.has_work.reset();
+                line.lock.lockUncancelable(io);
+                defer line.lock.unlock(io);
+                if (line.is_over) {
+                    return false;
+                }
+                if (line.waiting.items.len > 0) {
+                    swap(ArrayList(u8), taken, &line.waiting);
+                    return true;
+                }
+            }
+        }
+    };
 };
 
 /// A WebSocket client for native platforms, over `std.Io`'s sockets and the protocol above (`websocket`): what the
@@ -2948,4 +3058,85 @@ test "websocket: server handshake parser and response match RFC 6455" {
     var writer: std.Io.Writer = .fixed(&response_buf);
     try websocket.writeServerHandshake(&writer, key);
     try expect(native_websocket.isAcceptedAnswer(writer.buffered(), key));
+}
+
+/// The two ends of one connection on this machine: the server's, and the friend's.
+const TwoEnds = struct {
+    listener: std.Io.net.Server,
+    friend: std.Io.net.Stream,
+    server: std.Io.net.Stream,
+
+    fn open(io: std.Io) !TwoEnds {
+        const any_port: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+        var listener: std.Io.net.Server = try any_port.listen(io, .{});
+        errdefer listener.deinit(io);
+        const friend: std.Io.net.Stream = try listener.socket.address.connect(io, .{ .mode = .stream });
+        errdefer friend.close(io);
+        return .{ .server = try listener.accept(io), .listener = listener, .friend = friend };
+    }
+
+    fn close(ends: *TwoEnds, io: std.Io) void {
+        ends.server.close(io);
+        ends.friend.close(io);
+        ends.listener.deinit(io);
+    }
+};
+
+test "websocket.Line: a line that is late leaves out what may be lost, and the rest arrives in its order" {
+    const io: std.Io = std.testing.io;
+    var ends: TwoEnds = try .open(io);
+    defer ends.close(io);
+    var line: websocket.Line = .{ .stream = ends.server, .allocator = testing_allocator };
+
+    // Nobody writes yet, so all of it waits.
+    const large: [websocket.Line.late_from]u8 = @splat('x');
+    line.say(io, .text, "I stand here", .may_be_lost);
+    line.say(io, .text, &large, .must_arrive);
+    line.say(io, .text, "now I stand there", .may_be_lost);
+    line.say(io, .pong, "the tree fell", .must_arrive);
+
+    var writing: std.Io.Future(void) = try io.concurrent(websocket.Line.writeUntilOver, .{ &line, io });
+    defer writing.cancel(io);
+    var read_buffer: [1024]u8 = undefined;
+    var reader: std.Io.net.Stream.Reader = ends.friend.reader(io, &read_buffer);
+    var heard: [large.len]u8 = undefined;
+    for ([_][]const u8{ "I stand here", &large, "the tree fell", "I stand here now", "and now there" }, 0..) |said, n| {
+        if (n >= 3) {
+            // The line has caught up: there is time for everything again.
+            line.say(io, .text, said, .may_be_lost);
+        }
+        const frame: websocket.Frame = try websocket.readFrame(&reader.interface, &heard);
+        try expectEqualStrings(said, heard[0..frame.payload_len]);
+    }
+}
+
+test "websocket.Line: a friend who reads nothing holds nobody up, and is given up in the end" {
+    const io: std.Io = std.testing.io;
+    var ends: TwoEnds = try .open(io);
+    defer ends.close(io);
+    var line: websocket.Line = .{ .stream = ends.server, .allocator = testing_allocator };
+    var writing: std.Io.Future(void) = try io.concurrent(websocket.Line.writeUntilOver, .{ &line, io });
+    defer writing.cancel(io);
+
+    // Far more than fits on the way to the friend: whoever wrote it by themselves would wait here for ever.
+    const words: [8000]u8 = @splat('w');
+    var said: u32 = 0;
+    while (!line.isOver(io) and said < 10_000) {
+        line.say(io, .text, &words, .must_arrive);
+        said += 1;
+    }
+    try expect(line.isOver(io));
+    line.say(io, .text, &words, .must_arrive);
+    try expectEqual(@as(usize, 0), line.waiting.items.len);
+
+    // The friend wakes up, hears what was on the way, and then that the line has ended.
+    var read_buffer: [1024]u8 = undefined;
+    var reader: std.Io.net.Stream.Reader = ends.friend.reader(io, &read_buffer);
+    var heard: [words.len]u8 = undefined;
+    var messages: u32 = 0;
+    while (websocket.readFrame(&reader.interface, &heard)) |frame| {
+        try expectEqualSlices(u8, &words, heard[0..frame.payload_len]);
+        messages += 1;
+    } else |_| {}
+    try expect(messages < said);
 }

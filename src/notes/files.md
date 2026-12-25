@@ -2,15 +2,15 @@
 
 *Generated 2026-12-25 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1149 .zig files, 1,097,366 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1152 .zig files, 1,103,009 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
-The `src/*.zig` module import graph: **179 modules, 926 edges, 0 cycles** (284 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: `L0` imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the *src (core)* section.
+The `src/*.zig` module import graph: **180 modules, 928 edges, 0 cycles** (285 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: `L0` imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the *src (core)* section.
 - **L0** (30): `asset_pipeline`, `cli`, `frame_pacer`, `glyph_atlas`, `gpu_abi`, `host`, `jobs_abi`, `leakwatch`, `net_core`, `page_audio`, `physics_common`, `robot_geno_shapes`, `robotgpu_program`, `robotgpu_sizes`, `robotgpu_sizes_bench`, `robotgpu_sizes_page`, `robotgpu_sizes_portable`, `robotgpu_sizes_test`, `robotgpu_sizes_window`, `serialize`, `shader_codegen`, `spv2wgsl`, `spv_vulkan`, `test_report`, `test_runner`, `vk`, `wgpu_runner`, `wgsl_reflect`, `win32`, `zimrmath`
-- **L1** (36): `alsa`, `bvh_synth`, `bvtree`, `character_input`, `command_line`, `easings`, `entities`, `fastest_clock`, `fixed_clock`, `forest_light_fires`, `forest_light_land`, `frame_arena`, `jobs_worker`, `kompute`, `memwatch`, `native_os`, `net_typed`, `plot_core`, `profiler`, `raster_pixel`, `raytracer_view`, `raytracer_world`, `robot`, `robot_bmpc`, `robot_critic`, `robot_scene`, `robotgpu`, `robotgpu_host`, `shader_builtins`, `shader_connect`, `shader_interface`, `utils`, `vk_hello`, `web`, `zimrnum`, `zimrrl`
-- **L2** (8): `forest_light_past`, `raster`, `raytracer`, `robotgpu_tests`, `types`, `x11`, `zimrphysics`, `zimrphysics2d`
-- **L3** (6): `dom_input`, `draw2d`, `forest_light`, `forest_light_tests`, `native_window`, `raster_shader`
+- **L1** (36): `alsa`, `bvh_synth`, `bvtree`, `character_input`, `command_line`, `easings`, `entities`, `fastest_clock`, `fixed_clock`, `forest_light_fires`, `forest_light_land`, `frame_arena`, `jobs_worker`, `kompute`, `memwatch`, `native_os`, `net_typed`, `plot_core`, `profiler`, `raster_pixel`, `raytracer_lights`, `raytracer_view`, `robot`, `robot_bmpc`, `robot_critic`, `robot_scene`, `robotgpu`, `robotgpu_host`, `shader_builtins`, `shader_connect`, `shader_interface`, `utils`, `vk_hello`, `web`, `zimrnum`, `zimrrl`
+- **L2** (8): `forest_light_past`, `raster`, `raytracer_world`, `robotgpu_tests`, `types`, `x11`, `zimrphysics`, `zimrphysics2d`
+- **L3** (7): `dom_input`, `draw2d`, `forest_light`, `forest_light_tests`, `native_window`, `raster_shader`, `raytracer`
 - **L4** (5): `bridge`, `native_input`, `platform`, `plot`, `wgpu_vulkan`
 - **L5** (5): `codecs`, `native_loop`, `net`, `runtime`, `wgpu`
 - **L6** (8): `bind_group_cache`, `character_flow`, `errors`, `jobs`, `shader_introspect`, `shapes2d`, `sound`, `urdf`
@@ -33,7 +33,7 @@ The `src/*.zig` module import graph: **179 modules, 926 edges, 0 cycles** (284 e
 
 
 ## Dependency graph
-Transitive reduction of the src import DAG (926 direct `@import` edges reduced to 284 covering edges; an edge already implied by a longer path is dropped). Top-to-bottom: an importer points down to what it directly needs.
+Transitive reduction of the src import DAG (928 direct `@import` edges reduced to 285 covering edges; an edge already implied by a longer path is dropped). Top-to-bottom: an importer points down to what it directly needs.
 
 ```mermaid
 graph TD
@@ -138,8 +138,9 @@ graph TD
   raster_shader --> raster
   raytracer --> raytracer_view
   raytracer --> raytracer_world
+  raytracer_lights --> zimrmath
   raytracer_view --> zimrmath
-  raytracer_world --> zimrmath
+  raytracer_world --> raytracer_lights
   renderer_2d --> glyph_atlas
   renderer_2d --> memwatch
   renderer_2d --> shader_runtime_wgpu
@@ -391,7 +392,7 @@ Project license.
 
 The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.
 
-*13,595 lines · 149 fns*  
+*13,627 lines · 149 fns*  
 **Deps:** `../X.zig`, `../shader_interface.zig`, `../spv2wgsl.zig`, `../x.zig`, `default_shapes_vs.zig`, `math.zig`, `src/asset_pipeline.zig`, `src/gpu/zn_mlp_kernels.zig`, `src/robotgpu_program.zig`, `src/shader_codegen.zig`, `tools/abi_check_c.zig`, `tools/fs_space.zig`, `ui.zig`, `x.zig`, `zimr.zig`, `zn_matmul.zig`, `zn_mlp_kernel_lists.zig`, `<basename>` (module), `<name>_externs` (module), `assets` (module), `build.zig.zon` (module), `build_options` (module), `ex_<name>` (module), `io` (module), `kernels` (module), `math` (module), `shader_interface` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -538,7 +539,7 @@ lint:alias leakwatch LeakWatch - an allocator wrapper that says WHERE a leak cam
 
 lint:alias net_core src/net.zig - the P2P session layer. This is the friendly front door to the whole multiplayer stack: you call `connect(url, room)`, then each frame you drain `poll()` for events (peers joining/leaving, messages) and use `broadcast()` / `sendTo()` to talk. Everything underneath - the WebSocket signaling handshake and the WebRTC offer/answer/ICE dance - is handled for you, for every peer in the…
 
-*L0 · 2,952 lines · 135 fns · 16 tests*  
+*L0 · 3,143 lines · 143 fns · 18 tests*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`, `src/net.zig`, `src/platform/linux.zig`, `src/platform/windows.zig`, `src/tests.zig`
 
@@ -870,20 +871,20 @@ Pixel-level primitives for the software rasterizer: blending, format packing/unp
 **Deps:** `zm` (module)  
 **Dependents:** `src/raster.zig`, `src/raster_shader.zig`, `src/tests.zig`
 
+### `src/raytracer_lights.zig`
+
+THE TABLE OF LIGHTS the path tracer picks its lamps from (`rt_kernels.wfPickLight`), made on the processor whenever a light came, went, moved or changed.
+
+*L1 · 1,037 lines · 33 fns · 7 tests*  
+**Deps:** `bvtree` (module), `rt_kernels` (module), `zm` (module)  
+**Dependents:** `build.zig (wired)`, `src/raytracer_world.zig`
+
 ### `src/raytracer_view.zig`
 
 WHERE A PICTURE LIES ON THE WINDOW, how many pixels it has each way, which ray goes through each of them, and how it is cut into tiles.
 
 *L1 · 534 lines · 19 fns · 6 tests*  
 **Deps:** `zimr` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`, `src/raytracer.zig`
-
-### `src/raytracer_world.zig`
-
-THE GAME WORLD OF THE PATH TRACER: meshes, materials, textures and the entities that show them, each behind a handle; and rays and spheres asked of the very trees the picture is traced with: what is hit is what is seen.
-
-*L1 · 2,088 lines · 83 fns · 12 tests*  
-**Deps:** `bvtree` (module), `rt_kernels` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/raytracer.zig`
 
 ### `src/robot.zig`
@@ -1014,13 +1015,13 @@ lint:alias raster src/raster.zig - software rasterizer.
 **Deps:** `src/entities.zig`, `src/raster_pixel.zig`, `zm` (module)  
 **Dependents:** `src/raster_shader.zig`, `src/renderer_trait.zig`, `src/shader_runtime_wgpu.zig`, `src/sw_adapter.zig`, `src/sw_runtime.zig`, `src/tests.zig`, `src/ui.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/zimr.zig`
 
-### `src/raytracer.zig`
+### `src/raytracer_world.zig`
 
-src/raytracer.zig - Reusable host driver for `zimr`'s pure-Zig Embree-class GPU compute path tracer (`src/bvtree.zig` + `src/gpu/rt_kernels.zig`).
+THE GAME WORLD OF THE PATH TRACER: meshes, materials, textures, the entities that show them, and lights, each behind a handle; and rays and spheres asked of the very trees the picture is traced with: what is hit is what is seen.
 
-*L2 · 1,622 lines · 49 fns*  
-**Deps:** `src/raytracer_view.zig`, `src/raytracer_world.zig`, `bvtree` (module), `raytracer` (module), `rt_kernels` (module), `zimr` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`
+*L2 · 2,642 lines · 97 fns · 16 tests*  
+**Deps:** `src/raytracer_lights.zig`, `bvtree` (module), `rt_kernels` (module), `zm` (module)  
+**Dependents:** `build.zig (wired)`, `src/raytracer.zig`
 
 ### `src/robotgpu_tests.zig`
 
@@ -1109,6 +1110,14 @@ lint:alias raster_shader src/raster_shader.zig - run zimr fragment shaders on th
 *L3 · 1,831 lines · 40 fns · 15 tests*  
 **Deps:** `src/raster.zig`, `src/raster_pixel.zig`, `zm` (module)  
 **Dependents:** `src/shader_runtime_wgpu.zig`, `src/sw_runtime.zig`, `src/tests.zig`, `src/tests/cpu_shadowmap_test.zig`, `src/zimr.zig`
+
+### `src/raytracer.zig`
+
+src/raytracer.zig - Reusable host driver for `zimr`'s pure-Zig Embree-class GPU compute path tracer (`src/bvtree.zig` + `src/gpu/rt_kernels.zig`).
+
+*L3 · 1,653 lines · 49 fns*  
+**Deps:** `src/raytracer_view.zig`, `src/raytracer_world.zig`, `bvtree` (module), `raytracer` (module), `rt_kernels` (module), `zimr` (module), `zm` (module)  
+**Dependents:** `build.zig (wired)`
 
 ### `src/bridge.zig`
 
@@ -1954,16 +1963,16 @@ robotgpu_probe.zig - the first kernels of robotgpu: the native features its plan
 
 src/gpu/rt_kernels.zig - dual-target GPU compute ray-tracing & BVTree refit kernels (WebGPU WGSL, native Vulkan SPIR-V, and CPU twin from ONE Zig source). Traversal and intersection algorithms adapted from Intel Embree (Apache-2.0, Copyright Intel Corporation); see `LICENSE` at the repository root for full attribution.
 
-*3,755 lines · 95 fns*  
+*4,354 lines · 109 fns*  
 **Deps:** `bvtree` (module), `kompute` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`, `src/gpu/rt_kernels_tests.zig`
+**Dependents:** `build.zig (wired)`
 
 ### `src/gpu/rt_kernels_tests.zig`
 
 src/gpu/rt_kernels_tests.zig - the tests of `rt_kernels.zig`, and the root of `zbuild test-raytracer-v2`.
 
-*2,479 lines · 5 fns · 24 tests*  
-**Deps:** `src/gpu/rt_kernels.zig`, `zm` (module)  
+*3,277 lines · 16 fns · 37 tests*  
+**Deps:** `raytracer_lights` (module), `rt_kernels` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `src/gpu/voxel_ray.zig`
@@ -2506,7 +2515,7 @@ Note: shaders_deferred_render port — MRT arc plan
 
 Note: What runs on Render and Netlify
 
-*145 lines*  
+*146 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2594,7 +2603,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,353 lines*  
+*37,338 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2602,7 +2611,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,576 lines*  
+*59,552 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2962,7 +2971,7 @@ Note: physics_demo.md — represent every Jolt sample in the zimrphysics demo
 
 Note: The game's picture: a work plan of its own (Dec 25, 2026)
 
-*104 lines*  
+*110 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3042,7 +3051,7 @@ Note: > **ACTIVE.** Port plan: **182 DONE / 7 TODO / 28 N/A** of 217. Clusters l
 
 Note: `zimr` Ray Tracer v3 — 60 fps Game Engine & 10-Second Studio Renderer Plan
 
-*674 lines*  
+*732 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3122,7 +3131,7 @@ Note: ★★★ RETARGETING A MOCAP TAKE ONTO A ROBOT — where we are, and wher
 
 Note: Robot oft - our simulated character in Outfirst Trails
 
-*1,459 lines*  
+*1,466 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3634,7 +3643,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*12,381 lines*  
+*12,404 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3714,7 +3723,7 @@ Note: Tutorial — Mandelbrot, end-to-end
 
 Note: Building P2P Multiplayer in zimr — Part 1: The Signaling Server
 
-*643 lines*  
+*668 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3738,7 +3747,7 @@ Note: How the software renderer works — a tour
 
 (no description yet — add a //! header or a dict entry)
 
-*10,707 lines*  
+*11,116 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -5579,7 +5588,7 @@ Gallery metadata (names, descriptions, stars, filters) consumed by the wgpu gall
 
 The dark-brutalist project landing page; README.md links here. Installed into zig-out/web and carried by dist.
 
-*1,570 lines*  
+*1,572 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -6162,6 +6171,14 @@ Outfirst Trails Backcountry Simulation (`examples/cubyz/backcountry.zig`)
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/renderer.zig`
 
+### `examples/cubyz/bag.zig`
+
+Physical Carried Pack Bag (`examples/cubyz/bag.zig`)
+
+*428 lines · 12 fns · 1 tests*  
+**Deps:** `examples/cubyz/physics.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`
+
 ### `examples/cubyz/bounced_light.zig`
 
 examples/cubyz/bounced_light.zig - THE LIGHT THAT BOUNCES: what the sun, the moon, the sky and the fires shine on shines back, and so there is light under the crowns and around the corner of a rock.
@@ -6222,8 +6239,8 @@ A column of untouched land on its way from the seed to the world (`examples/cuby
 
 Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server & Benchmarks (examples/cubyz/cubyz.zig)
 
-*5,431 lines · 113 fns · 10 tests*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
+*5,433 lines · 113 fns · 10 tests*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `examples/cubyz/cubyz_compute.zig`
@@ -6358,9 +6375,9 @@ The noises that the land is made of (`examples/cubyz/noise.zig`): smooth random 
 
 Cubyz Native 3D Voxel Physics, Player Controller & Rigid-Body Sandbox (examples/cubyz/physics.zig)
 
-*4,303 lines · 81 fns · 21 tests*  
+*4,333 lines · 82 fns · 21 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `zimr` (module), `zimrphysics` (module), `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/things.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/things.zig`
 
 ### `examples/cubyz/renderer.zig`
 
@@ -6840,15 +6857,15 @@ Unified Physical Thing Kind Table (`examples/cubyz/thing_kinds.zig`)
 
 *582 lines · 3 fns · 2 tests*  
 **Deps:** `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/things.zig`
+**Dependents:** `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/things.zig`
 
 ### `examples/cubyz/things.zig`
 
-Unified Physical Thing Registry & Body Lifecycle (`examples/cubyz/things.zig`)
+Unified Physical Thing Registry, Body Lifecycle, Wire Codec & `things.bin` (`examples/cubyz/things.zig`)
 
-*800 lines · 24 fns · 4 tests*  
+*1,213 lines · 34 fns · 5 tests*  
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`
+**Dependents:** `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/touch_controls.zig`
 
@@ -56822,7 +56839,15 @@ A SOLID CUT INTO CONVEX PIECES, for the physics, which only knows how two convex
 
 (no description yet — add a //! header or a dict entry)
 
-*679 lines*  
+*694 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/zimr_raytracer_v2/house.script`
+
+(no description yet — add a //! header or a dict entry)
+
+*60 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -56832,6 +56857,14 @@ WHERE THE BAR AND THE DRAWER LIE on the window, and the part of it they leave fr
 
 *170 lines · 5 fns · 2 tests*  
 **Deps:** `zimr` (module), `zm` (module)  
+**Dependents:** `build.zig (wired)`, `examples/zimr_raytracer_v2/zimr_raytracer_v2.zig`
+
+### `examples/zimr_raytracer_v2/torchlit_house.zig`
+
+A HOUSE LIT BY TORCHES: 36 rooms, each with six torches on its walls, and a lantern in every fourth. From any one place most of its lights are behind a wall, which is what makes many lamps hard.
+
+*1,245 lines · 52 fns · 7 tests*  
+**Deps:** `raytracer` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`, `examples/zimr_raytracer_v2/zimr_raytracer_v2.zig`
 
 ### `examples/zimr_raytracer_v2/toy_box.zig`
@@ -56854,8 +56887,8 @@ A SCENE OF TWO LEVELS: a few meshes, each with a tree of its own (a BLAS), place
 
 examples/zimr_raytracer_v2/zimr_raytracer_v2.zig - Interactive showcase & benchmark studio driving `zimr`'s promoted Embree-class `z.bvtree` + `raytracer` GPU compute path tracer across `BVH2`/`QBVH8`, `LOW`/`MEDIUM`/`HIGH`/`REFIT`, two-branch GPU Refit (Vulkan PushConstants vs WebGPU Uniform), and 3 envelopes.
 
-*3,175 lines · 91 fns*  
-**Deps:** `examples/zimr_raytracer_v2/panels.zig`, `examples/zimr_raytracer_v2/toy_box.zig`, `examples/zimr_raytracer_v2/two_level_scene.zig`, `assets` (module), `raytracer` (module), `zimr` (module), `zm` (module)  
+*3,475 lines · 104 fns*  
+**Deps:** `examples/zimr_raytracer_v2/panels.zig`, `examples/zimr_raytracer_v2/torchlit_house.zig`, `examples/zimr_raytracer_v2/toy_box.zig`, `examples/zimr_raytracer_v2/two_level_scene.zig`, `assets` (module), `raytracer` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
 ### `examples/zimrnum_field/zimrnum_field.zig`
@@ -58164,7 +58197,7 @@ doc_gate - the build's check that every published page follows the shared docume
 
 doc_sync - check that the code shown in a tutorial is the code that actually ships.
 
-*500 lines · 5 fns · 1 tests*  
+*504 lines · 5 fns · 1 tests*  
 **Deps:** `cli` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -58405,7 +58438,7 @@ rename_pub_fn - rename a top-level function within its defining file.
 
 ============================================================================ render_server.zig - the signaling server, packaged to deploy on a host ============================================================================
 
-*412 lines · 15 fns*  
+*397 lines · 14 fns*  
 **Deps:** `cli` (module), `net_core` (module)  
 **Dependents:** —
 
@@ -58429,7 +58462,7 @@ share_card - the picture a link to zimr shows in a chat (`og:image`): twelve of 
 
 ============================================================================ signal_server.zig - a tiny WebSocket "signaling" server for zimr multiplayer ============================================================================
 
-*555 lines · 13 fns*  
+*549 lines · 12 fns*  
 **Deps:** `cli` (module), `net_core` (module)  
 **Dependents:** —
 
