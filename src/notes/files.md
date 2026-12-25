@@ -2,7 +2,7 @@
 
 *Generated 2026-12-25 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1173 .zig files, 1,116,270 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1174 .zig files, 1,117,063 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -543,7 +543,7 @@ lint:alias leakwatch LeakWatch - an allocator wrapper that says WHERE a leak cam
 
 lint:alias net_core src/net.zig - the P2P session layer. This is the friendly front door to the whole multiplayer stack: you call `connect(url, room)`, then each frame you drain `poll()` for events (peers joining/leaving, messages) and use `broadcast()` / `sendTo()` to talk. Everything underneath - the WebSocket signaling handshake and the WebRTC offer/answer/ICE dance - is handled for you, for every peer in the…
 
-*L0 · 3,143 lines · 143 fns · 18 tests*  
+*L0 · 3,255 lines · 147 fns · 18 tests*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`, `src/net.zig`, `src/platform/linux.zig`, `src/platform/windows.zig`, `src/tests.zig`
 
@@ -1191,7 +1191,7 @@ THE NATIVE LOOP - what the browser does for a zimr program, done by the program 
 
 lint:alias net ============================================================================ zimr networking -- peer-to-peer multiplayer for the browser, all in Zig ============================================================================
 
-*L5 · 346 lines · 7 fns*  
+*L5 · 356 lines · 7 fns*  
 **Deps:** `src/net_core.zig`, `src/net_typed.zig`, `src/platform.zig`, `src/web.zig`  
 **Dependents:** `src/zimr.zig`
 
@@ -2479,7 +2479,7 @@ Note: Outfirst Trails — Upstream Cubyz Gap-Bridging Plan
 
 Note: Outfirst Trails — Master Engineering & Game Design Plan
 
-*1,015 lines*  
+*1,030 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2535,7 +2535,7 @@ Note: shaders_deferred_render port — MRT arc plan
 
 Note: What runs on Render and Netlify
 
-*146 lines*  
+*153 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3671,7 +3671,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*12,618 lines*  
+*12,709 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3751,7 +3751,7 @@ Note: Tutorial — Mandelbrot, end-to-end
 
 Note: Building P2P Multiplayer in zimr — Part 1: The Signaling Server
 
-*668 lines*  
+*669 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6203,7 +6203,7 @@ cubicmap - raylib's `models_cubicmap_rendering`, the zimr way.
 
 Outfirst Trails Backcountry Simulation (`examples/cubyz/backcountry.zig`)
 
-*6,203 lines · 124 fns · 28 tests*  
+*6,215 lines · 124 fns · 28 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/renderer.zig`
 
@@ -6291,8 +6291,8 @@ A column of untouched land on its way from the seed to the world (`examples/cuby
 
 Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server & Benchmarks (examples/cubyz/cubyz.zig)
 
-*5,542 lines · 122 fns · 10 tests*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/buttons.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
+*5,650 lines · 128 fns · 10 tests*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/buttons.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `examples/cubyz/cubyz_compute.zig`
@@ -6307,8 +6307,8 @@ Cubyz GPU/CPU Frustum Culling & DrawIndirect Builder (examples/cubyz/cubyz_compu
 
 Cubyz 3D Entities, Break Particles, 3D Signs & Held Viewmodel (examples/cubyz/entities_fx.zig)
 
-*2,544 lines · 51 fns · 4 tests*  
-**Deps:** `examples/cubyz/hands.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
+*2,558 lines · 53 fns · 4 tests*  
+**Deps:** `examples/cubyz/hands.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/shadow_casters.zig`
 
 ### `examples/cubyz/eye_adaptation.zig`
@@ -6355,8 +6355,8 @@ examples/cubyz/frame_costs.zig - what the parts of a frame cost on a device, mea
 
 Cubyz Game UI, HUD, Inventory, Crafting, Chat & Debug Overlays (examples/cubyz/game_ui.zig)
 
-*2,847 lines · 54 fns*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `zimr` (module), `zm` (module)  
+*2,905 lines · 57 fns*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `zimr` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/hands.zig`
@@ -6427,8 +6427,8 @@ Voxel face meshing, sky + torch RGB lighting solver, and CPU mesh cache (`exampl
 
 Encrypted multiplayer wire protocol and cryptographic player identity (`examples/cubyz/net_protocol.zig`).
 
-*2,466 lines · 80 fns · 9 tests*  
-**Deps:** `examples/cubyz/items.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `net_core` (module), `zimr` (module)  
+*2,467 lines · 80 fns · 9 tests*  
+**Deps:** `examples/cubyz/items.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `net_core` (module), `zimr` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`
 
 ### `examples/cubyz/noise.zig`
@@ -6446,6 +6446,14 @@ Cubyz Native 3D Voxel Physics, Player Controller & Rigid-Body Sandbox (examples/
 *4,333 lines · 82 fns · 21 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `zimr` (module), `zimrphysics` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/things.zig`
+
+### `examples/cubyz/player_names.zig`
+
+examples/cubyz/player_names.zig - who is who among friends: the names that players start with, what becomes of a name that somebody types, and where a friend's name stands on the screen.
+
+*447 lines · 11 fns · 7 tests*  
+**Deps:** `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/net_protocol.zig`
 
 ### `examples/cubyz/renderer.zig`
 
@@ -54907,7 +54915,7 @@ native_plot_png - a small, native, pure-Zig program that renders a publication-q
 
 net_cursors - the payoff demo: a shared 2D canvas where everyone in the room sees everyone else's mouse cursor moving in real time, and clicks send a ripple that all peers see. This is the "invite friends to a local game" goal in its simplest form.
 
-*380 lines · 16 fns*  
+*381 lines · 16 fns*  
 **Deps:** `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -58393,7 +58401,7 @@ doc_gate - the build's check that every published page follows the shared docume
 
 doc_sync - check that the code shown in a tutorial is the code that actually ships.
 
-*526 lines · 5 fns · 1 tests*  
+*527 lines · 5 fns · 1 tests*  
 **Deps:** `cli` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -58634,7 +58642,7 @@ rename_pub_fn - rename a top-level function within its defining file.
 
 ============================================================================ render_server.zig - the signaling server, packaged to deploy on a host ============================================================================
 
-*397 lines · 14 fns*  
+*407 lines · 14 fns*  
 **Deps:** `cli` (module), `net_core` (module)  
 **Dependents:** —
 
@@ -58658,7 +58666,7 @@ share_card - the picture a link to zimr shows in a chat (`og:image`): twelve of 
 
 ============================================================================ signal_server.zig - a tiny WebSocket "signaling" server for zimr multiplayer ============================================================================
 
-*549 lines · 12 fns*  
+*568 lines · 12 fns*  
 **Deps:** `cli` (module), `net_core` (module)  
 **Dependents:** —
 
