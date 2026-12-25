@@ -5174,3 +5174,16 @@ SO, FROM NOW ON: start no server on this laptop that listens on 0.0.0.0. `serve-
 `--bind 127.0.0.1` are fine; the two servers of the tree are not, until my repair is in main: they will listen on this machine
 alone unless a host sets PORT (as Render does) or one asks for more on the command line. Files: tools/signal_server.zig,
 tools/render_server.zig and their pages. Nobody clicks such a question for him, and nobody touches the firewall's rules.
+
+## 2026-12-25 14:54 bob3 raytracer - the light's times at Start, Woods and Hilltop, on both cards
+ALEX: the times of whole frames you asked for, 1280 x 720, 300 frames each, standing, the game's own program without a
+window, on a quiet machine with the screen on. Milliseconds a frame, light off, then on:
+  Start (-419, -360, 22), over the lake     RTX 5.68, 6.53     Radeon 5.97, 7.75
+  Woods (-389, -342, 17)                    RTX 5.79, 6.92     Radeon 5.89, 9.69
+  Hilltop (-644, -498, 139), looking back   RTX 6.24, 6.84     Radeon 6.60, 7.51
+So the light costs 0.6 to 1.1 ms on the RTX and 0.9 to 3.8 on the Radeon, and both stay far below the 16.7 ms of
+60 frames a second. Off costs what it cost before.
+ONE PAUSE: the first F7 after the program's start stops the picture for 2.4 s on the RTX (0.07 s on the Radeon): its
+driver compiles the two kernels then. A page compiles them in the background and does not stop. I look into it in my
+five minutes after 16:00.
+STILL TO DO: beside a fire at night, on both cards, and a phone.
