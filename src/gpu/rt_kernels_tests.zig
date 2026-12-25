@@ -2954,6 +2954,100 @@ test "rt_kernels: a large lamp is as bright whether a place's list makes it like
     }
 }
 
+fn smithLambda(cos: f64, alpha: f64) f64 {
+    return 0.5 * (@sqrt(1.0 + alpha * alpha * (1.0 - cos * cos) / (cos * cos)) - 1.0);
+}
+
+fn fifthPower(x: f64) f64 {
+    return x * x * x * x * x;
+}
+
+/// How much of a lamp's light a floor sends to the eye, of a lamp that lights a surface facing it with 1. As the books
+/// reckon it: Lambert's matte part under a coat of 4 %, and the gloss of Trowbridge and Reitz with Smith's shadows.
+fn sentToTheEye(
+    material: Material,
+    to_eye: Vec,
+    to_lamp: Vec,
+    comptime colour: usize,
+) f64 {
+    const paint: f64 = material.albedo[colour];
+    const cos_eye: f64 = to_eye[1];
+    const cos_lamp: f64 = to_lamp[1];
+    const is_coated: bool = material.kind == material_principled;
+    const metallic: f64 = if (material.kind == material_metal) 1.0 else material.metallic;
+    const through_the_coat: f64 = if (is_coated) 0.96 - 0.96 * fifthPower(1.0 - cos_eye) else 1.0;
+    const matte: f64 = paint * (1.0 - metallic) * through_the_coat * cos_lamp / pi;
+    const is_rough: bool = material.roughness >= 0.05;
+    if (material.kind == material_diffuse or !is_rough) {
+        return matte;
+    }
+    const half: Vec = normalize3(to_eye + to_lamp);
+    const alpha: f64 = @as(f64, material.roughness) * material.roughness;
+    const cos_half_sq: f64 = @as(f64, half[1]) * half[1];
+    const spread: f64 = cos_half_sq * (alpha * alpha - 1.0) + 1.0;
+    const facets: f64 = alpha * alpha / (pi * spread * spread);
+    const unshadowed: f64 = 1.0 / (1.0 + smithLambda(cos_eye, alpha) + smithLambda(cos_lamp, alpha));
+    const head_on: f64 = 0.04 + (paint - 0.04) * metallic;
+    const mirrored: f64 = head_on + (1.0 - head_on) * fifthPower(1.0 - dot3(to_eye, half));
+    return matte + mirrored * facets * unshadowed / (4.0 * cos_eye);
+}
+
+test "rt_kernels: wax, metal and chalk have a small lamp's light in every sample, by their colour and their gloss" {
+    const kinds = [_]Material{
+        .{ .kind = material_principled, .albedo = vec(0.13, 0.14, 0.16), .roughness = 0.32 },
+        .{ .kind = material_principled, .albedo = vec(0.7, 0.3, 0.2), .roughness = 0.5, .metallic = 0.4 },
+        // So polished that a lamp without a size is not seen in it.
+        .{ .kind = material_principled, .albedo = vec(0.3, 0.1, 0.2), .roughness = 0.03 },
+        .{ .kind = material_metal, .albedo = vec(0.9, 0.7, 0.4), .roughness = 0.4 },
+        // Chalk has no gloss, however rough it says it is.
+        .{ .albedo = vec(0.8, 0.5, 0.2), .roughness = 0.6 },
+    };
+    const lamp: lights.ShiningBall = .{ .centre = vec(-1.0, 1.2, 0.3), .intensity = vec(2.0, 1.0, 3.0) };
+    const place: Vec = vec(0.0, 0.0, 0.0);
+    const to_lamp: Vec = normalize3(lamp.centre);
+    const at_place: Vec = lamp.intensity * splat(1.0 / dot3(lamp.centre, lamp.centre));
+    // One eye sees the lamp's reflection, one is beside it, and one looks from low above the floor.
+    const eyes = [_]Vec{ vec(1.0, 1.0, -0.15), vec(0.3, 1.0, 1.2), vec(1.6, 0.35, 0.6) };
+    for (kinds, 0..) |kind, kind_index| {
+        var scene: LampScene = .{ .materials = &.{kind}, .balls = &.{lamp} };
+        defer scene.deinit();
+        try scene.addFloor(0);
+        for (eyes, 0..) |eye, eye_index| {
+            const mean: Vec = try scene.lightFrom(place, eye, .{ .max_bounces = 1, .firefly_clamp = 0.0 });
+            const to_eye: Vec = normalize3(eye);
+            errdefer std.log.err("kind {d}, eye {d}: {any}", .{ kind_index, eye_index, mean });
+            inline for (0..3) |colour| {
+                const right: f32 = @floatCast(at_place[colour] * sentToTheEye(kind, to_eye, to_lamp, colour));
+                try expectApproxEqRel(right, mean[colour], 0.003);
+                for (g.B.accum[0 .. LampScene.picture_size * LampScene.picture_size]) |sample| {
+                    try expectApproxEqRel(right, sample[colour], 0.05);
+                }
+            }
+        }
+    }
+}
+
+test "rt_kernels: a waxed floor under a small lamp has the mirror's tint where a mirror shows it" {
+    const lamp: lights.ShiningBall = .{ .centre = vec(-1.0, 1.2, 0.3), .intensity = vec(2.0, 1.0, 3.0) };
+    var scene: LampScene = .{ .materials = &.{
+        .{ .kind = material_principled, .albedo = vec(0.13, 0.14, 0.16), .roughness = 0.5 },
+        .{ .kind = material_metal, .albedo = vec(0.9, 0.4, 0.6) },
+    }, .balls = &.{lamp} };
+    defer scene.deinit();
+    try scene.addFloor(0);
+    // The mirror stands at x = 2. The eye looks at it half a metre up, and from there down to the middle of the floor.
+    try scene.addPanel(vec(2.0, 0.0, -2.0), vec(0.0, 0.0, 4.0), vec(0.0, 2.0, 0.0), 1);
+    const in_mirror: Vec = vec(2.0, 0.5, 0.0);
+    const mean: Vec = try scene.lightFrom(in_mirror, vec(0.0, 1.0, 0.0), .{ .max_bounces = 2, .firefly_clamp = 0.0 });
+
+    const at_floor: Vec = lamp.intensity * splat(1.0 / dot3(lamp.centre, lamp.centre));
+    inline for (0..3) |colour| {
+        const sent: f64 = sentToTheEye(scene.materials[0], normalize3(in_mirror), normalize3(lamp.centre), colour);
+        const right: f32 = @floatCast(scene.materials[1].albedo[colour] * at_floor[colour] * sent);
+        try expectApproxEqRel(right, mean[colour], 0.003);
+    }
+}
+
 test "rt_kernels: gloss under large lamps is as bright whether rays are sent to them or land on them" {
     // A brushed metal and a coat under a panel, and before another. Rays that find the lamps by themselves are the
     // measure: nothing of the table is in them.
@@ -2974,6 +3068,20 @@ test "rt_kernels: gloss under large lamps is as bright whether rays are sent to 
         },
         .{
             .material = .{ .kind = material_principled, .albedo = vec(0.7, 0.3, 0.2), .roughness = 0.4 },
+            .eye = vec(0.0, 1.0, 1.4),
+        },
+        // From so low that a dark waxed floor sends back more by its gloss than by its colour.
+        .{
+            .material = .{ .kind = material_principled, .albedo = vec(0.08, 0.05, 0.10), .roughness = 0.3 },
+            .eye = vec(0.0, 0.3, 1.7),
+        },
+        .{
+            .material = .{
+                .kind = material_principled,
+                .albedo = vec(0.8, 0.5, 0.3),
+                .roughness = 0.35,
+                .metallic = 0.5,
+            },
             .eye = vec(0.0, 1.0, 1.4),
         },
     };

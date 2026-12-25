@@ -6338,6 +6338,15 @@ pub fn wfShadeBounce(id: u32) void {
     var spec_weight: f32 = 1.0;
     var diff_albedo: Vec = eff_albedo;
     var gbuf_kind: u32 = mat.kind;
+    // A coat and what lies under it both have the light of the table's lamps, whichever of the two the path goes on by.
+    // How often it goes on by that one is part of the chance that its next ray lands on a lamp.
+    var lamp_surface: LampSurface = .{
+        .color = eff_albedo,
+        .metallic = if (mat.kind == material_metal) 1.0 else 0.0,
+        .matte_part = if (mat.kind == material_diffuse) 1.0 else 0.0,
+        .gloss_chance = if (mat.kind == material_metal) 1.0 else 0.0,
+    };
+    var lobe_chance: f32 = 1.0;
 
     if (mat.kind == material_principled) {
         const emit_lum: f32 = luminance3(eff_emissive);
@@ -6356,12 +6365,17 @@ pub fn wfShadeBounce(id: u32) void {
         const omc2: f32 = omc * omc;
         const fresnel_d: f32 = 0.04 + 0.96 * (omc2 * omc2 * omc);
         const p_spec: f32 = clamp(eff_metallic + (1.0 - eff_metallic) * fresnel_d, 0.05, 1.0);
+        lamp_surface.metallic = eff_metallic;
+        lamp_surface.matte_part = (1.0 - eff_metallic) * (1.0 - fresnel_d);
+        lamp_surface.gloss_chance = p_spec;
         if (randF32(&amp;rng) &lt; p_spec) {
             active_kind = material_metal;
+            lobe_chance = p_spec;
             spec_f0 = lerp(vec(0.04, 0.04, 0.04), eff_albedo, eff_metallic);
             spec_weight = 1.0 / p_spec;
         } else {
             active_kind = material_diffuse;
+            lobe_chance = 1.0 - p_spec;
             const diff_scale: f32 = ((1.0 - eff_metallic) * (1.0 - fresnel_d)) / @max(1.0 - p_spec, 1.0e-4);
             diff_albedo = eff_albedo * splat(diff_scale);
         }
@@ -6386,16 +6400,18 @@ pub fn wfShadeBounce(id: u32) void {
     var has_shadow: bool = false;
     var alive: bool = true;
 
-    const is_gloss: bool = active_kind == material_metal and clamp01(eff_roughness) &gt;= 0.05;
-    const wants_lamp: bool = (is_gloss or active_kind == material_diffuse) and
-        P.light_count != 0 and
+    const has_table: bool = P.light_count != 0;
+    const path_chance: f32 = if (has_table) lobe_chance else 1.0;
+    // A gloss that is nearly a mirror shows the lamps by itself.
+    const has_gloss: bool = lamp_surface.gloss_chance &gt; 0.0 and clamp01(eff_roughness) &gt;= 0.05;
+    const wants_lamp: bool = (has_gloss or lamp_surface.matte_part &gt; 0.0) and
+        has_table and
         P.enable_shadows != 0 and
         P.light_kind != light_furnace;
     if (wants_lamp) {
         const r_clamped: f32 = clamp01(eff_roughness);
-        const paint: Vec = if (is_gloss) splat(spec_weight) else diff_albedo;
-        const alpha: f32 = if (is_gloss) r_clamped * r_clamped else 0.0;
-        leaveNoteForLamps(u_base, v_base, shadow_origin, hit_n, -ray_dir, throughput * paint, alpha, spec_f0);
+        const alpha: f32 = if (has_gloss) r_clamped * r_clamped else 0.0;
+        leaveNoteForLamps(u_base, v_base, shadow_origin, hit_n, -ray_dir, throughput, alpha, lamp_surface);
     }
 
     if (active_kind == material_emissive) {
@@ -6475,7 +6491,7 @@ pub fn wfShadeBounce(id: u32) void {
                             const brdf_cos: Vec = fresnel * splat((d_val * g2 * spec_weight) / (4.0 * n_dot_v));
                             const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                             const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
-                            const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
+                            const pdf_bsdf: f32 = path_chance * (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
                             const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                             const lamp_mat: Material = loadMaterial(P.lamp_material);
                             nee_contrib = throughput * brdf_cos * lamp_mat.emission * splat(mis_w / pdf_nee);
@@ -6541,7 +6557,7 @@ pub fn wfShadeBounce(id: u32) void {
                 throughput = throughput * fresnel * splat(g_ratio * spec_weight);
                 next_origin = shadow_origin;
                 next_dir = wi;
-                next_bsdf_pdf = (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
+                next_bsdf_pdf = path_chance * (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
                 prev_was_specular = !use_metal_nee;
             } else {
                 alive = false;
@@ -6630,7 +6646,7 @@ pub fn wfShadeBounce(id: u32) void {
                     const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                     const clamped_dist_sq: f32 = @max(dist_sq, 0.04);
                     const pdf_nee: f32 = clamped_dist_sq / (area * light_cos);
-                    const pdf_bsdf: f32 = n_dot_l * inv_pi;
+                    const pdf_bsdf: f32 = path_chance * n_dot_l * inv_pi;
                     const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                     const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
                     const lamp_mat: Material = loadMaterial(P.lamp_material);
@@ -6682,7 +6698,7 @@ pub fn wfShadeBounce(id: u32) void {
         }
         next_origin = shadow_origin;
         next_dir = scatter_dir;
-        next_bsdf_pdf = @max(dot3(hit_n.shade_n, scatter_dir), 1.0e-4) * inv_pi;
+        next_bsdf_pdf = path_chance * @max(dot3(hit_n.shade_n, scatter_dir), 1.0e-4) * inv_pi;
         prev_was_specular = false;
     }
 
@@ -6748,7 +6764,7 @@ pub fn wfShadeBounce(id: u32) void {
         (if (prev_was_specular) wf_flag_prev_specular else 0) |
         (if (has_shadow) wf_flag_has_shadow else 0) |
         (if (wants_lamp) wf_flag_wants_lamp else 0) |
-        (if (wants_lamp and (has_bounces_left or is_gloss)) wf_flag_shares_lamps else 0) |
+        (if (wants_lamp and has_bounces_left) wf_flag_shares_lamps else 0) |
         (next_bounce &lt;&lt; wf_bounce_shift) |
         (next_counted &lt;&lt; wf_counted_shift);
     b_display[u_base + wf_u32_flags] = next_flags;
@@ -10480,19 +10496,16 @@ pub fn wfPickLight(id: u32) void {
     const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
     const from_pack: Vec = b_accum[v_base + wf_vec_shadow_origin];
     const from: Vec = vec(from_pack[0], from_pack[1], from_pack[2]);
-    const paint_pack: Vec = b_accum[v_base + wf_vec_lamp_paint];
-    const paint: Vec = vec(paint_pack[0], paint_pack[1], paint_pack[2]);
-    const alpha: f32 = paint_pack[3];
-    const is_gloss: bool = alpha &gt; 0.0;
+    const throughput_pack: Vec = b_accum[v_base + wf_vec_lamp_paint];
+    const throughput: Vec = vec(throughput_pack[0], throughput_pack[1], throughput_pack[2]);
+    const alpha: f32 = throughput_pack[3];
+    const has_gloss: bool = alpha &gt; 0.0;
     const shade_n: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_shade_n]);
     const geom_n: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_geom_n]);
     const wo: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_wo]);
-    const gloss_rg: u32 = b_display[u_base + wf_u32_lamp_gloss_rg];
-    const gloss: Vec = vec(
-        unpackUnorm16(gloss_rg),
-        unpackUnorm16(gloss_rg &gt;&gt; 16),
-        unpackUnorm16(b_display[u_base + wf_u32_lamp_gloss_b]),
-    );
+    const surface: LampSurface = loadLampSurface(u_base);
+    const matte: Vec = surface.color * splat(surface.matte_part * 0.318309886);
+    const gloss: Vec = lerp(vec(0.04, 0.04, 0.04), surface.color, surface.metallic);
     const n_dot_v: f32 = @max(dot3(wo, shade_n), 1.0e-4);
     const lambda_v: f32 = ggxLambda(n_dot_v, alpha);
 
@@ -10542,23 +10555,24 @@ pub fn wfPickLight(id: u32) void {
 
         const n_dot_l: f32 = dot3(shade_n, look.dir);
         if (n_dot_l &gt; 0.0 and dot3(geom_n, look.dir) &gt; 0.0) {
-            // What the surface sends on to the eye of the light from there, and its own chance to send a ray there.
-            var sent_on: Vec = splat(n_dot_l * 0.318309886);
-            var scatter_chance: f32 = n_dot_l * 0.318309886;
-            if (is_gloss) {
+            // What the surface sends on to the eye of the light from there: by its matte part, and by its gloss. On a
+            // large lamp the path's next ray may land by itself, and each part leaves it the share of its own chance.
+            const is_large: bool = look.chance &gt; 0.0;
+            const pick_chance: f32 = look.chance * looks_worth;
+            const matte_chance: f32 = (1.0 - surface.gloss_chance) * n_dot_l * 0.318309886;
+            const matte_share: f32 = if (shares and is_large) misPowerWeight(pick_chance, matte_chance) else 1.0;
+            var sent_on: Vec = matte * splat(n_dot_l * matte_share);
+            if (has_gloss) {
                 const h_vec: Vec = normalize3(wo + look.dir);
                 const n_dot_h: f32 = @max(dot3(shade_n, h_vec), 1.0e-4);
                 const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
                 const d_over_4v: f32 = ggxD(n_dot_h, alpha) / (4.0 * n_dot_v);
-                sent_on = schlickFresnelVec(gloss, v_dot_h) *
-                    splat(d_over_4v / (1.0 + lambda_v + ggxLambda(n_dot_l, alpha)));
-                scatter_chance = d_over_4v / (1.0 + lambda_v);
+                const gloss_chance: f32 = surface.gloss_chance * d_over_4v / (1.0 + lambda_v);
+                const gloss_share: f32 = if (is_large) misPowerWeight(pick_chance, gloss_chance) else 1.0;
+                sent_on += schlickFresnelVec(gloss, v_dot_h) *
+                    splat(gloss_share * d_over_4v / (1.0 + lambda_v + ggxLambda(n_dot_l, alpha)));
             }
-            const share: f32 = if (shares and look.chance &gt; 0.0)
-                misPowerWeight(look.chance * looks_worth, scatter_chance)
-            else
-                1.0;
-            const brings: Vec = paint * sent_on * look.light * splat(share / looks_f);
+            const brings: Vec = throughput * sent_on * look.light * splat(1.0 / looks_f);
             const weight: f32 = luminance3(brings);
             weight_sum += weight;
             if (randF32(&amp;rng) * weight_sum &lt; weight) {
@@ -10633,6 +10647,8 @@ pub fn makeTable(
 <p>A flickering flame is another lamp in each picture, so the table is made anew each time: some 30 microseconds of the processor&rsquo;s time for the whole house, and 19 KB to send. Nothing else of the house is touched. It is an <code>RtWorld</code>: meshes that are built once, entities that show them, lamps, and a list of what the graphics card does not have yet.</p>
 
 <p><b>The flame you see is not the lamp that shines.</b> The flame is a mesh of 240 triangles in three colors. In the table a ball of 4 cm stands for it, which has one row and is easy to look at. Both would light the wall twice over, so the flame&rsquo;s material is only seen: by the eye, and in mirrors. And since the ball lies inside the flame, the flame must not stand in its light: its instance has a mask that shadow rays pass by.</p>
+
+<p><b>Wax and color at once.</b> A waxed tile sends light on in two ways: through the wax and back from its color, in all directions, and off the wax itself, like a weak mirror. The path has to go on by one of the two, and it draws lots: one time in twenty it is the wax, and then it counts twenty times. Were the lamps asked in the same way, the reflection of a torch in the floor would be a handful of bright dots. So a look does not care what the lot said. It adds up what the lamp brings by both.</p>
 
 <p><b>Near lamps come first.</b> Brightness alone is a poor guide in a house. The torch that lights the wall beside it is one lamp of 234, so 16 looks find it for one path in 13, and all the others see that wall far too dark. So the space around the lamps is cut into cubes, 1.4 m wide here, and each cube has a small table of its own, with the 32 lamps that are worth most there: their power over the square of their distance. Twelve of the 16 looks go to the table of the cube the path stands in, and now nine paths in ten find that torch. The other four still go to the big table, for a strong lamp far away that no small one holds. Key <code>J</code> switches the small tables off: hold still, and watch how long the walls around the torches take to clear.</p>
 
@@ -10821,7 +10837,7 @@ fn makeList(self: *NearLamps, place: u32, strongest: *const Strongest) void {
 <tr><td><code>max_height</code></td><td>—</td></tr>
 <tr><td><code>max_pixels</code></td><td>—</td></tr>
 <tr><td><code>wf_max_tile_pixels</code></td><td>Maximum pixels per Wavefront tile dispatch, whatever the tile's shape.</td></tr>
-<tr><td><code>wf_vec_stride</code></td><td><code>Vec</code> slots per Wavefront tile pixel in <code>Buffers.accum[P.wf_vec_base + tid * 8]</code>: - <code>0</code>: active ray origin <code>(x, y, z, t_near)</code> - <code>1</code>: active ray dir <code>(x, y, z, t_far)</code> - <code>2</code>: hit geometric normal <code>(nx, ny, nz, t)</code> before shade; <code>shadow_contrib</code> <code>(r, g, b, 0)</code> after shade - <code>3</code>: hit barycentrics <code>(u, v, 0, 0)</code> - <code>4</code>: path throughput <code>(r, g, b, prev_bsdf_pdf)</code> (<code>.w</code> carries MIS BSDF PDF across bounces) - <code>5</code>: accumulated sample radiance <code>(r, g, b, 0)</code> - <code>6</code>: NEE / direct shadow ray origin <code>(x, y, z, t_near)</code> - <code>7</code>: NEE / direct shadow ray dir <code>(x, y, z, t_far)</code> While a path waits for <code>wfPickLight</code>, slot <code>3</code> holds what its surface does with light: <code>(r, g, b, alpha)</code>, the paint times the throughput, and the roughness of a metal's or a coat's gloss (<code>0</code> = matte).</td></tr>
+<tr><td><code>wf_vec_stride</code></td><td><code>Vec</code> slots per Wavefront tile pixel in <code>Buffers.accum[P.wf_vec_base + tid * 8]</code>: - <code>0</code>: active ray origin <code>(x, y, z, t_near)</code> - <code>1</code>: active ray dir <code>(x, y, z, t_far)</code> - <code>2</code>: hit geometric normal <code>(nx, ny, nz, t)</code> before shade; <code>shadow_contrib</code> <code>(r, g, b, 0)</code> after shade - <code>3</code>: hit barycentrics <code>(u, v, 0, 0)</code> - <code>4</code>: path throughput <code>(r, g, b, prev_bsdf_pdf)</code> (<code>.w</code> carries MIS BSDF PDF across bounces) - <code>5</code>: accumulated sample radiance <code>(r, g, b, 0)</code> - <code>6</code>: NEE / direct shadow ray origin <code>(x, y, z, t_near)</code> - <code>7</code>: NEE / direct shadow ray dir <code>(x, y, z, t_far)</code> While a path waits for <code>wfPickLight</code>, slot <code>3</code> holds <code>(r, g, b, alpha)</code>: the throughput with which it came to its surface, and the roughness of that surface's gloss (<code>0</code> = none that lamps are looked at for).</td></tr>
 <tr><td><code>wf_vec_ray_origin</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_ray_dir</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_hit_or_shadow_contrib</code></td><td>—</td></tr>
@@ -10831,7 +10847,7 @@ fn makeList(self: *NearLamps, place: u32, strongest: *const Strongest) void {
 <tr><td><code>wf_vec_radiance</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_shadow_origin</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_shadow_dir</code></td><td>—</td></tr>
-<tr><td><code>wf_u32_stride</code></td><td><code>u32</code> slots per Wavefront tile pixel in <code>Buffers.display[P.wf_u32_base + tid * 8]</code>: - <code>0</code>: winning <code>tri_index</code> - <code>1</code>: winning <code>instance_idx</code> (<code>bvh.invalid_id</code> for single-level hits) - <code>2</code>: per-pixel RNG state (<code>u32</code>, zero float FTZ / NaN-quieting hazard) - <code>3</code>: packed path flags (<code>alive | prev_specular&lt;&lt;1 | has_shadow&lt;&lt;2 | wants_lamp&lt;&lt;3 | shares_lamps&lt;&lt;4 | bounce&lt;&lt;8</code>) - <code>4</code>: primary-ray <code>node_steps</code> (for <code>Nodes</code> debug heatmap) - <code>5</code>: primary-ray <code>tri_tests</code> (for <code>Tris</code> debug heatmap) - <code>6</code>: hit flag (<code>1</code> = hit, <code>0</code> = miss) - <code>7</code>: free (32-byte aligned) While a path waits for <code>wfPickLight</code>, the words of its last hit hold the surface it stands on, packed: <code>0</code> the shading normal, <code>1</code> the triangle's, <code>4</code> the way back along the ray, <code>5</code> and <code>6</code> the colour of its gloss.</td></tr>
+<tr><td><code>wf_u32_stride</code></td><td><code>u32</code> slots per Wavefront tile pixel in <code>Buffers.display[P.wf_u32_base + tid * 8]</code>: - <code>0</code>: winning <code>tri_index</code> - <code>1</code>: winning <code>instance_idx</code> (<code>bvh.invalid_id</code> for single-level hits) - <code>2</code>: per-pixel RNG state (<code>u32</code>, zero float FTZ / NaN-quieting hazard) - <code>3</code>: packed path flags (<code>alive | prev_specular&lt;&lt;1 | has_shadow&lt;&lt;2 | wants_lamp&lt;&lt;3 | shares_lamps&lt;&lt;4 | bounce&lt;&lt;8</code>) - <code>4</code>: primary-ray <code>node_steps</code> (for <code>Nodes</code> debug heatmap) - <code>5</code>: primary-ray <code>tri_tests</code> (for <code>Tris</code> debug heatmap) - <code>6</code>: hit flag (<code>1</code> = hit, <code>0</code> = miss) - <code>7</code>: free (32-byte aligned) While a path waits for <code>wfPickLight</code>, the words of its last hit hold the surface it stands on, packed: <code>0</code> the shading normal, <code>1</code> the triangle's, <code>4</code> the way back along the ray, <code>5</code> to <code>7</code> its <code>LampSurface</code>.</td></tr>
 <tr><td><code>wf_u32_tri_index</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_instance_idx</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_rng</code></td><td>—</td></tr>
@@ -10842,8 +10858,9 @@ fn makeList(self: *NearLamps, place: u32, strongest: *const Strongest) void {
 <tr><td><code>wf_u32_lamp_shade_n</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_lamp_geom_n</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_lamp_wo</code></td><td>—</td></tr>
-<tr><td><code>wf_u32_lamp_gloss_rg</code></td><td>—</td></tr>
-<tr><td><code>wf_u32_lamp_gloss_b</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_red_green</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_blue_metallic</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_matte_gloss</code></td><td>—</td></tr>
 <tr><td><code>wf_flag_alive</code></td><td>—</td></tr>
 <tr><td><code>wf_flag_prev_specular</code></td><td>—</td></tr>
 <tr><td><code>wf_flag_has_shadow</code></td><td>—</td></tr>

@@ -3307,6 +3307,7 @@ fn update(f: *z.Frame, s: *State) void {
             s.parity_ok = max_diff <= 2;
             s.parity_checked = true;
             s.parity_probe = null;
+            log.info("GPU<->CPU parity: {s} (diff {d}/255)", .{ if (s.parity_ok) "PASS" else "FAIL", max_diff });
         }
     }
 

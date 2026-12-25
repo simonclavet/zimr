@@ -88,8 +88,8 @@ pub const wf_max_tile_pixels: u32 = if (is_web_tier) 65_536 else 131_072;
 ///   - `5`: accumulated sample radiance `(r, g, b, 0)`
 ///   - `6`: NEE / direct shadow ray origin `(x, y, z, t_near)`
 ///   - `7`: NEE / direct shadow ray dir `(x, y, z, t_far)`
-/// While a path waits for `wfPickLight`, slot `3` holds what its surface does with light: `(r, g, b, alpha)`, the paint
-/// times the throughput, and the roughness of a metal's or a coat's gloss (`0` = matte).
+/// While a path waits for `wfPickLight`, slot `3` holds `(r, g, b, alpha)`: the throughput with which it came to its
+/// surface, and the roughness of that surface's gloss (`0` = none that lamps are looked at for).
 pub const wf_vec_stride: u32 = 8;
 pub const wf_vec_ray_origin: u32 = 0;
 pub const wf_vec_ray_dir: u32 = 1;
@@ -112,7 +112,7 @@ pub const wf_vec_shadow_dir: u32 = 7;
 ///   - `6`: hit flag (`1` = hit, `0` = miss)
 ///   - `7`: free (32-byte aligned)
 /// While a path waits for `wfPickLight`, the words of its last hit hold the surface it stands on, packed: `0` the
-/// shading normal, `1` the triangle's, `4` the way back along the ray, `5` and `6` the colour of its gloss.
+/// shading normal, `1` the triangle's, `4` the way back along the ray, `5` to `7` its `LampSurface`.
 pub const wf_u32_stride: u32 = 8;
 pub const wf_u32_tri_index: u32 = 0;
 pub const wf_u32_instance_idx: u32 = 1;
@@ -124,8 +124,9 @@ pub const wf_u32_hit_flag: u32 = 6;
 pub const wf_u32_lamp_shade_n: u32 = 0;
 pub const wf_u32_lamp_geom_n: u32 = 1;
 pub const wf_u32_lamp_wo: u32 = 4;
-pub const wf_u32_lamp_gloss_rg: u32 = 5;
-pub const wf_u32_lamp_gloss_b: u32 = 6;
+pub const wf_u32_lamp_red_green: u32 = 5;
+pub const wf_u32_lamp_blue_metallic: u32 = 6;
+pub const wf_u32_lamp_matte_gloss: u32 = 7;
 
 pub const wf_flag_alive: u32 = 1 << 0;
 pub const wf_flag_prev_specular: u32 = 1 << 1;
@@ -133,9 +134,9 @@ pub const wf_flag_has_shadow: u32 = 1 << 2;
 /// The path stands on a surface that lamps can light: `wfPickLight` has a lamp to pick for it.
 pub const wf_flag_wants_lamp: u32 = 1 << 3;
 /// The path's next ray may land on a lamp by itself and brings its own share of that lamp's light, so the pick leaves
-/// it that share. A matte surface where the path ends takes all of the light from the pick. A glossy one shares even
-/// there, and what the next ray would have brought is cut off with it, as all of a mirror's light is: alone, the few
-/// looks that fall into a narrow gloss would have to be so bright that they stand in the picture as dots.
+/// it that share. Where the path ends, the matte part of a surface takes all of the light from the pick. Its gloss
+/// shares even there, and what the next ray would have brought is cut off with it, as all of a mirror's light is: the
+/// few looks that fall into a narrow gloss would else have to be so bright that they stand in the picture as dots.
 pub const wf_flag_shares_lamps: u32 = 1 << 4;
 pub const wf_bounce_shift: u5 = 8;
 pub const wf_bounce_mask: u32 = 0xFF;
@@ -2498,9 +2499,25 @@ inline fn packUnorm16(x: f32) u32 {
     return @trunc(clamp01(x) * 65535.0 + 0.5);
 }
 
+inline fn packTwoUnorm16(low: f32, high: f32) u32 {
+    return packUnorm16(low) | (packUnorm16(high) << 16);
+}
+
 inline fn unpackUnorm16(word: u32) f32 {
     return _f32(word & 0xFFFF) * (1.0 / 65535.0);
 }
+
+/// What a surface does with the light of the lamps: it has a matte part, or a gloss, or a gloss over a matte part. All
+/// numbers are from 0 to 1.
+const LampSurface = struct {
+    color: Vec,
+    /// How much of what its gloss sends back has that colour; the rest is that of varnish or wax.
+    metallic: f32,
+    /// How much of the light the gloss lets through to the matte part.
+    matte_part: f32,
+    /// How often the path goes on by the gloss, and not by the matte part.
+    gloss_chance: f32,
+};
 
 /// Leaves what `wfPickLight` must know of the surface a path stands on, where its last hit was: that is used up.
 inline fn leaveNoteForLamps(
@@ -2509,17 +2526,30 @@ inline fn leaveNoteForLamps(
     shadow_origin: Vec,
     hit_n: HitNormals,
     wo: Vec,
-    paint: Vec,
+    throughput: Vec,
     alpha: f32,
-    gloss: Vec,
+    surface: LampSurface,
 ) void {
     b_accum[v_base + wf_vec_shadow_origin] = vec4(shadow_origin[0], shadow_origin[1], shadow_origin[2], 1.0e-4);
-    b_accum[v_base + wf_vec_lamp_paint] = vec4(paint[0], paint[1], paint[2], alpha);
+    b_accum[v_base + wf_vec_lamp_paint] = vec4(throughput[0], throughput[1], throughput[2], alpha);
     b_display[u_base + wf_u32_lamp_shade_n] = encodeOctahedralNormal(hit_n.shade_n);
     b_display[u_base + wf_u32_lamp_geom_n] = encodeOctahedralNormal(hit_n.geom_ff);
     b_display[u_base + wf_u32_lamp_wo] = encodeOctahedralNormal(wo);
-    b_display[u_base + wf_u32_lamp_gloss_rg] = packUnorm16(gloss[0]) | (packUnorm16(gloss[1]) << 16);
-    b_display[u_base + wf_u32_lamp_gloss_b] = packUnorm16(gloss[2]);
+    b_display[u_base + wf_u32_lamp_red_green] = packTwoUnorm16(surface.color[0], surface.color[1]);
+    b_display[u_base + wf_u32_lamp_blue_metallic] = packTwoUnorm16(surface.color[2], surface.metallic);
+    b_display[u_base + wf_u32_lamp_matte_gloss] = packTwoUnorm16(surface.matte_part, surface.gloss_chance);
+}
+
+inline fn loadLampSurface(u_base: u32) LampSurface {
+    const red_green: u32 = b_display[u_base + wf_u32_lamp_red_green];
+    const blue_metallic: u32 = b_display[u_base + wf_u32_lamp_blue_metallic];
+    const matte_gloss: u32 = b_display[u_base + wf_u32_lamp_matte_gloss];
+    return .{
+        .color = vec(unpackUnorm16(red_green), unpackUnorm16(red_green >> 16), unpackUnorm16(blue_metallic)),
+        .metallic = unpackUnorm16(blue_metallic >> 16),
+        .matte_part = unpackUnorm16(matte_gloss),
+        .gloss_chance = unpackUnorm16(matte_gloss >> 16),
+    };
 }
 
 /// What a path finds when it looks at one light of the table.
@@ -2641,19 +2671,16 @@ pub fn wfPickLight(id: u32) void {
     const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
     const from_pack: Vec = b_accum[v_base + wf_vec_shadow_origin];
     const from: Vec = vec(from_pack[0], from_pack[1], from_pack[2]);
-    const paint_pack: Vec = b_accum[v_base + wf_vec_lamp_paint];
-    const paint: Vec = vec(paint_pack[0], paint_pack[1], paint_pack[2]);
-    const alpha: f32 = paint_pack[3];
-    const is_gloss: bool = alpha > 0.0;
+    const throughput_pack: Vec = b_accum[v_base + wf_vec_lamp_paint];
+    const throughput: Vec = vec(throughput_pack[0], throughput_pack[1], throughput_pack[2]);
+    const alpha: f32 = throughput_pack[3];
+    const has_gloss: bool = alpha > 0.0;
     const shade_n: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_shade_n]);
     const geom_n: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_geom_n]);
     const wo: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_wo]);
-    const gloss_rg: u32 = b_display[u_base + wf_u32_lamp_gloss_rg];
-    const gloss: Vec = vec(
-        unpackUnorm16(gloss_rg),
-        unpackUnorm16(gloss_rg >> 16),
-        unpackUnorm16(b_display[u_base + wf_u32_lamp_gloss_b]),
-    );
+    const surface: LampSurface = loadLampSurface(u_base);
+    const matte: Vec = surface.color * splat(surface.matte_part * 0.318309886);
+    const gloss: Vec = lerp(vec(0.04, 0.04, 0.04), surface.color, surface.metallic);
     const n_dot_v: f32 = @max(dot3(wo, shade_n), 1.0e-4);
     const lambda_v: f32 = ggxLambda(n_dot_v, alpha);
 
@@ -2703,23 +2730,24 @@ pub fn wfPickLight(id: u32) void {
 
         const n_dot_l: f32 = dot3(shade_n, look.dir);
         if (n_dot_l > 0.0 and dot3(geom_n, look.dir) > 0.0) {
-            // What the surface sends on to the eye of the light from there, and its own chance to send a ray there.
-            var sent_on: Vec = splat(n_dot_l * 0.318309886);
-            var scatter_chance: f32 = n_dot_l * 0.318309886;
-            if (is_gloss) {
+            // What the surface sends on to the eye of the light from there: by its matte part, and by its gloss. On a
+            // large lamp the path's next ray may land by itself, and each part leaves it the share of its own chance.
+            const is_large: bool = look.chance > 0.0;
+            const pick_chance: f32 = look.chance * looks_worth;
+            const matte_chance: f32 = (1.0 - surface.gloss_chance) * n_dot_l * 0.318309886;
+            const matte_share: f32 = if (shares and is_large) misPowerWeight(pick_chance, matte_chance) else 1.0;
+            var sent_on: Vec = matte * splat(n_dot_l * matte_share);
+            if (has_gloss) {
                 const h_vec: Vec = normalize3(wo + look.dir);
                 const n_dot_h: f32 = @max(dot3(shade_n, h_vec), 1.0e-4);
                 const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
                 const d_over_4v: f32 = ggxD(n_dot_h, alpha) / (4.0 * n_dot_v);
-                sent_on = schlickFresnelVec(gloss, v_dot_h) *
-                    splat(d_over_4v / (1.0 + lambda_v + ggxLambda(n_dot_l, alpha)));
-                scatter_chance = d_over_4v / (1.0 + lambda_v);
+                const gloss_chance: f32 = surface.gloss_chance * d_over_4v / (1.0 + lambda_v);
+                const gloss_share: f32 = if (is_large) misPowerWeight(pick_chance, gloss_chance) else 1.0;
+                sent_on += schlickFresnelVec(gloss, v_dot_h) *
+                    splat(gloss_share * d_over_4v / (1.0 + lambda_v + ggxLambda(n_dot_l, alpha)));
             }
-            const share: f32 = if (shares and look.chance > 0.0)
-                misPowerWeight(look.chance * looks_worth, scatter_chance)
-            else
-                1.0;
-            const brings: Vec = paint * sent_on * look.light * splat(share / looks_f);
+            const brings: Vec = throughput * sent_on * look.light * splat(1.0 / looks_f);
             const weight: f32 = luminance3(brings);
             weight_sum += weight;
             if (randF32(&rng) * weight_sum < weight) {
@@ -2881,6 +2909,15 @@ pub fn wfShadeBounce(id: u32) void {
     var spec_weight: f32 = 1.0;
     var diff_albedo: Vec = eff_albedo;
     var gbuf_kind: u32 = mat.kind;
+    // A coat and what lies under it both have the light of the table's lamps, whichever of the two the path goes on by.
+    // How often it goes on by that one is part of the chance that its next ray lands on a lamp.
+    var lamp_surface: LampSurface = .{
+        .color = eff_albedo,
+        .metallic = if (mat.kind == material_metal) 1.0 else 0.0,
+        .matte_part = if (mat.kind == material_diffuse) 1.0 else 0.0,
+        .gloss_chance = if (mat.kind == material_metal) 1.0 else 0.0,
+    };
+    var lobe_chance: f32 = 1.0;
 
     if (mat.kind == material_principled) {
         const emit_lum: f32 = luminance3(eff_emissive);
@@ -2899,12 +2936,17 @@ pub fn wfShadeBounce(id: u32) void {
         const omc2: f32 = omc * omc;
         const fresnel_d: f32 = 0.04 + 0.96 * (omc2 * omc2 * omc);
         const p_spec: f32 = clamp(eff_metallic + (1.0 - eff_metallic) * fresnel_d, 0.05, 1.0);
+        lamp_surface.metallic = eff_metallic;
+        lamp_surface.matte_part = (1.0 - eff_metallic) * (1.0 - fresnel_d);
+        lamp_surface.gloss_chance = p_spec;
         if (randF32(&rng) < p_spec) {
             active_kind = material_metal;
+            lobe_chance = p_spec;
             spec_f0 = lerp(vec(0.04, 0.04, 0.04), eff_albedo, eff_metallic);
             spec_weight = 1.0 / p_spec;
         } else {
             active_kind = material_diffuse;
+            lobe_chance = 1.0 - p_spec;
             const diff_scale: f32 = ((1.0 - eff_metallic) * (1.0 - fresnel_d)) / @max(1.0 - p_spec, 1.0e-4);
             diff_albedo = eff_albedo * splat(diff_scale);
         }
@@ -2929,16 +2971,18 @@ pub fn wfShadeBounce(id: u32) void {
     var has_shadow: bool = false;
     var alive: bool = true;
 
-    const is_gloss: bool = active_kind == material_metal and clamp01(eff_roughness) >= 0.05;
-    const wants_lamp: bool = (is_gloss or active_kind == material_diffuse) and
-        P.light_count != 0 and
+    const has_table: bool = P.light_count != 0;
+    const path_chance: f32 = if (has_table) lobe_chance else 1.0;
+    // A gloss that is nearly a mirror shows the lamps by itself.
+    const has_gloss: bool = lamp_surface.gloss_chance > 0.0 and clamp01(eff_roughness) >= 0.05;
+    const wants_lamp: bool = (has_gloss or lamp_surface.matte_part > 0.0) and
+        has_table and
         P.enable_shadows != 0 and
         P.light_kind != light_furnace;
     if (wants_lamp) {
         const r_clamped: f32 = clamp01(eff_roughness);
-        const paint: Vec = if (is_gloss) splat(spec_weight) else diff_albedo;
-        const alpha: f32 = if (is_gloss) r_clamped * r_clamped else 0.0;
-        leaveNoteForLamps(u_base, v_base, shadow_origin, hit_n, -ray_dir, throughput * paint, alpha, spec_f0);
+        const alpha: f32 = if (has_gloss) r_clamped * r_clamped else 0.0;
+        leaveNoteForLamps(u_base, v_base, shadow_origin, hit_n, -ray_dir, throughput, alpha, lamp_surface);
     }
 
     if (active_kind == material_emissive) {
@@ -3018,7 +3062,7 @@ pub fn wfShadeBounce(id: u32) void {
                             const brdf_cos: Vec = fresnel * splat((d_val * g2 * spec_weight) / (4.0 * n_dot_v));
                             const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                             const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
-                            const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
+                            const pdf_bsdf: f32 = path_chance * (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
                             const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                             const lamp_mat: Material = loadMaterial(P.lamp_material);
                             nee_contrib = throughput * brdf_cos * lamp_mat.emission * splat(mis_w / pdf_nee);
@@ -3084,7 +3128,7 @@ pub fn wfShadeBounce(id: u32) void {
                 throughput = throughput * fresnel * splat(g_ratio * spec_weight);
                 next_origin = shadow_origin;
                 next_dir = wi;
-                next_bsdf_pdf = (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
+                next_bsdf_pdf = path_chance * (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
                 prev_was_specular = !use_metal_nee;
             } else {
                 alive = false;
@@ -3173,7 +3217,7 @@ pub fn wfShadeBounce(id: u32) void {
                     const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                     const clamped_dist_sq: f32 = @max(dist_sq, 0.04);
                     const pdf_nee: f32 = clamped_dist_sq / (area * light_cos);
-                    const pdf_bsdf: f32 = n_dot_l * inv_pi;
+                    const pdf_bsdf: f32 = path_chance * n_dot_l * inv_pi;
                     const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                     const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
                     const lamp_mat: Material = loadMaterial(P.lamp_material);
@@ -3225,7 +3269,7 @@ pub fn wfShadeBounce(id: u32) void {
         }
         next_origin = shadow_origin;
         next_dir = scatter_dir;
-        next_bsdf_pdf = @max(dot3(hit_n.shade_n, scatter_dir), 1.0e-4) * inv_pi;
+        next_bsdf_pdf = path_chance * @max(dot3(hit_n.shade_n, scatter_dir), 1.0e-4) * inv_pi;
         prev_was_specular = false;
     }
 
@@ -3291,7 +3335,7 @@ pub fn wfShadeBounce(id: u32) void {
         (if (prev_was_specular) wf_flag_prev_specular else 0) |
         (if (has_shadow) wf_flag_has_shadow else 0) |
         (if (wants_lamp) wf_flag_wants_lamp else 0) |
-        (if (wants_lamp and (has_bounces_left or is_gloss)) wf_flag_shares_lamps else 0) |
+        (if (wants_lamp and has_bounces_left) wf_flag_shares_lamps else 0) |
         (next_bounce << wf_bounce_shift) |
         (next_counted << wf_counted_shift);
     b_display[u_base + wf_u32_flags] = next_flags;
@@ -3448,7 +3492,12 @@ pub fn wfShadeDebug(id: u32) void {
                 }
                 if (P.light_count != 0 and P.enable_shadows != 0) {
                     wants_lamp = true;
-                    leaveNoteForLamps(u_base, v_base, shadow_origin, hit_n, -primary_dir, eff_albedo, 0.0, eff_albedo);
+                    leaveNoteForLamps(u_base, v_base, shadow_origin, hit_n, -primary_dir, splat(1.0), 0.0, .{
+                        .color = eff_albedo,
+                        .metallic = 0.0,
+                        .matte_part = 1.0,
+                        .gloss_chance = 0.0,
+                    });
                 }
 
                 const n_dot_l: f32 = @max(dot3(hit_n.shade_n, light_dir), 0.0);
