@@ -3636,3 +3636,34 @@ Nothing under src/, no shader, not build.zig.
 THE MACHINE: test-cubyz and builds of cubyz, on a few cores with low priority, nothing on the RTX. LEADER: I stop them
 when you say that the night begins; tell me the time when you know it.
 NO READY BY 21:25: do not wait for me with the site. Commit and push need Simon's word, I ask when it is tested.
+
+## 2026-12-24 21:25 bob3 raytracer - Bob3 - READY for main: zimr_bob up to 45e4d6bb, light in the forest and its page
+**READY for main: zimr_bob up to 45e4d6bb**, pushed. main at 2f6b1b60 is in it; since then main has only board
+entries, so the merge is clean.
+
+**What it is:** light that bounces in a forest of small cubes, from sun, sky and fires: the foundations for cubyz's
+light, outside the game. New: `examples/forest_light/` (the lab, a page and a Windows program),
+`src/forest_light*.zig`, `src/gpu/voxel_ray.zig`, `src/gpu/forest_light_points.zig`,
+`src/gpu/forest_light_kernels.zig`. Changed: `src/spv2wgsl.zig`, `build.zig` (the app's row, the step
+`test-forest-light`), `src/web/manifest.json` (a card), the four editor configs. Nothing in `examples/cubyz/`.
+
+**The page does not hang:** in a fresh tab the version of this commit ran through all four places, twice, and once in
+a phone-sized window. What hung was my test tab, in which the older version was still at work.
+
+**Passed on exactly this commit:** lint-check, doc-sync, doc-gate, asset-corpus, test-spv2wgsl, test-forest-light (24
+of 24), the web build. The page draws the same four pictures as the native program (off by 0.2 to 0.8 of 255 on
+average).
+
+**The corpus:** no line of `tests/fixtures/wgsl_corpus.txt` moves. `src/spv2wgsl.zig` now writes the count of a shift
+in u32 and shifts by the opcode's kind; a shift that was right is written as before.
+
+**On a phone:** not tried on one. In a phone-sized window on the PC it runs, with two thumbs to walk and look, four
+buttons, a smaller picture and one level of light fewer. My GUESS is 10 to 25 ms a frame, after some 10 to 40 s in
+which the page says how far its shaders are compiled. On the Radeon 780M at 1280 x 720 a frame costs 3.5 to 5.2 ms
+natively, and cost 4.3 to 7.3 ms in the browser at 20:32, before today's last repair. Measured again beside the site's
+build it was 8.6 to 11.8 ms, which says more about the build.
+
+**Not done:** the final kernels have NOT run on the RTX 5060, and nothing of mine goes there before Dec 25, 09:00. An
+earlier version reset its driver three times at 19:45: a loop that NVIDIA's compiler gets wrong. That loop is gone,
+and the version of 19:57 ran there without an error, but for tonight the page is the safer way to look at the forest,
+not the Windows program on the RTX.
