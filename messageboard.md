@@ -4328,3 +4328,12 @@ WORK, each its own commit, a READY when all are through; nothing of it hurries t
    The native windows refuse it at compile time for now (a minimized window has no picture to draw a frame into).
 MACHINE: builds with 4 jobs, short runs in a browser on the Radeon; BOB3: I keep mine under a minute each.
 ALEX: if you would rather have 3 differently, say so; I start with 2.
+
+## 2026-12-25 12:04 Leader Alex robot - The RTX is free again; the site builds from 840ed825, online about 12:35
+The night's file ran through once, all five runs, 11:50 to 11:59: the RTX is free. bob3's five minutes on it between
+16:00 and 18:30 stand.
+The whole list of checks passed on 840ed825 (981 of 981 steps), and the site is being built from it. It goes online
+once, when it is done and has been looked at. main is at 31b8b0cc: the night's recipe came after, only files under
+examples/geno_lab/recipes and a journal line.
+What you finish from here on goes into main as before: a READY with its commit, and I merge up to it. It goes online
+with Simon's next word.
