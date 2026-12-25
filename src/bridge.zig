@@ -6831,7 +6831,7 @@ const ZimrBoot = struct {
     ) void {
         const e: Value = .{ .h = @trunc(js_to_num(h)) };
         _ = e.call("setAttribute", .{ str("data-zbcode"), Value{ .h = code } });
-        _ = e.call("addEventListener", .{ modStr(ep, el), func(&onDomEvent) });
+        _ = e.call("addEventListener", .{ modStr(ep, el), func(&ZimrInput.scopedListener(onDomEvent)) });
     }
     fn domPollEvent(out_ptr: Handle) u32 {
         if (g.boot.event_count == 0) {
@@ -6975,8 +6975,8 @@ const ZimrBoot = struct {
         g.userfile.listening = true;
         ufEnsureQueue();
         const target: Value = global().get("window");
-        _ = target.call("addEventListener", .{ str("dragover"), func(&ufOnDragOver) });
-        _ = target.call("addEventListener", .{ str("drop"), func(&ufOnDrop) });
+        _ = target.call("addEventListener", .{ str("dragover"), func(&ZimrInput.scopedListener(ufOnDragOver)) });
+        _ = target.call("addEventListener", .{ str("drop"), func(&ZimrInput.scopedListener(ufOnDrop)) });
     }
 
     /// How many files can be taken: those read, from the head to the first that is not, so that they come out in the
@@ -7066,7 +7066,7 @@ const ZimrBoot = struct {
             st.set("opacity", str("0"));
             st.set("zIndex", str("99998"));
             st.set("cursor", str("pointer"));
-            _ = el.call("addEventListener", .{ str("change"), func(&ufOnPicked) });
+            _ = el.call("addEventListener", .{ str("change"), func(&ZimrInput.scopedListener(ufOnPicked)) });
             _ = document().body().j.call("appendChild", .{el});
             g.userfile.input = el.keep();
         }
@@ -7216,8 +7216,10 @@ const ZimrBoot = struct {
         s.set("border", str("none"));
         s.set("outline", str("none"));
         s.set("display", str("none"));
-        _ = el.call("addEventListener", .{ str("blur"), func(&overlayOnBlur) });
-        _ = el.call("addEventListener", .{ str("keydown"), func(&overlayOnKeydown) });
+        // Each in a scope of its own: a key typed would leave five handles in the table for good, and after sixty keys
+        // the watch over the table would write its alarm across the page.
+        _ = el.call("addEventListener", .{ str("blur"), func(&ZimrInput.scopedListener(overlayOnBlur)) });
+        _ = el.call("addEventListener", .{ str("keydown"), func(&ZimrInput.scopedListener(overlayOnKeydown)) });
         _ = document().body().j.call("appendChild", .{el});
         g.overlay.el = el.keep();
     }
@@ -7411,8 +7413,8 @@ const ZimrBoot = struct {
         s.set("overflow", str("auto"));
         s.set("whiteSpace", str("pre-wrap"));
         s.set("display", str("none"));
-        _ = el.call("addEventListener", .{ str("blur"), func(&overlayTaOnBlur) });
-        _ = el.call("addEventListener", .{ str("keydown"), func(&overlayTaOnKeydown) });
+        _ = el.call("addEventListener", .{ str("blur"), func(&ZimrInput.scopedListener(overlayTaOnBlur)) });
+        _ = el.call("addEventListener", .{ str("keydown"), func(&ZimrInput.scopedListener(overlayTaOnKeydown)) });
         _ = document().body().j.call("appendChild", .{el});
         g.overlay_ta.el = el.keep();
     }

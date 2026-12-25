@@ -175,9 +175,17 @@ fn choosePage(path: []const u8) []const u8 {
 // ---- signaling handlers (identical to signal_server.zig) -------------------
 
 fn handleJoin(io: Io, peer: *Peer, room: []const u8) !void {
-    peer.setRoom(room);
     registry.mutex.lockUncancelable(io);
     defer registry.mutex.unlock(io);
+
+    // A peer stays in its room for as long as it is connected. One that asked again would stand in the list twice and
+    // be taken out once as it leaves: the list would keep a pointer to memory that is gone.
+    for (registry.peers.items) |other| {
+        if (other == peer) {
+            return;
+        }
+    }
+    peer.setRoom(room);
 
     // Room cap: count who's already here. If the room is full, turn this peer
     // away with FULL rather than letting it join a mesh that can't hold it.
@@ -257,6 +265,15 @@ fn handleRelay(io: Io, peer: *Peer, rest: []const u8) !void {
             break;
         }
     }
+}
+
+// HERE: a peer says that it is still there, and hears the same. A line that is quiet for a minute may be cut by one of
+// the machines between the two ends, some of which count only what the server says; and a free host puts a server to
+// sleep that hears nothing for a quarter of an hour.
+fn handleHere(io: Io, peer: *Peer) void {
+    registry.mutex.lockUncancelable(io);
+    defer registry.mutex.unlock(io);
+    sendText(io, peer, "HERE");
 }
 
 fn cleanupPeer(io: Io, peer: *Peer) void {
@@ -353,6 +370,8 @@ fn handleConnection(io: Io, stream: net.Stream) void {
             handleSignal(io, peer, message[7..]) catch break;
         } else if (startsWith(u8, message, "RELAY ")) {
             handleRelay(io, peer, message[6..]) catch break;
+        } else if (eql(u8, message, "HERE")) {
+            handleHere(io, peer);
         }
     }
     std.log.info("[signal] peer {d} disconnected", .{peer.id});

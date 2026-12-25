@@ -21,6 +21,7 @@ const items = @import("items.zig");
 const terrain = @import("terrain.zig");
 const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
+const net_protocol = @import("net_protocol.zig");
 const physics = @import("physics.zig");
 const backcountry = @import("backcountry.zig");
 const chat_log = @import("chat_log.zig");
@@ -183,6 +184,8 @@ pub const LiveWorldView = struct {
     remote_status: []const u8 = "Offline",
     p2p_active: bool = false,
     p2p_is_host: bool = false,
+    /// The server has answered.
+    p2p_is_ready: bool = false,
     p2p_code: []const u8 = "",
     p2p_player_count: usize = 1,
     p2p_status: []const u8 = "Solo",
@@ -557,6 +560,10 @@ pub const UiState = struct {
 
     // Chat + Slash commands.
     chat_open: bool = false,
+    /// The frames the line to write in has been on the screen since the chat was opened.
+    chat_frames_open: u8 = 0,
+    /// Escape was pressed in this frame: the chat closes as soon as its line has been drawn.
+    chat_is_left: bool = false,
     chat_input_buf: [140]u8 = @splat(0),
     chat_input_len: usize = 0,
     chat: chat_log.ChatLog = .{},
@@ -643,10 +650,7 @@ pub const UiState = struct {
 
         copyIntoBuf(&state.new_world_name_buf, &state.new_world_name_len, "New Frontier");
         copyIntoBuf(&state.new_world_seed_buf, &state.new_world_seed_len, "20261221");
-        var origin_buf: [128]u8 = undefined;
-        const origin_url: []const u8 = z.net.ws.originUrl(&origin_buf);
-        const default_signal: []const u8 = if (origin_url.len > 0) origin_url else "ws://127.0.0.1:7777";
-        copyIntoBuf(&state.p2p_signal_url_buf, &state.p2p_signal_url_len, default_signal);
+        copyIntoBuf(&state.p2p_signal_url_buf, &state.p2p_signal_url_len, net_protocol.public_signal_server);
         copyIntoBuf(&state.server_addr_buf, &state.server_addr_len, "ws://127.0.0.1:47649");
         copyIntoBuf(&state.player_name_buf, &state.player_name_len, "Explorer");
         copyIntoBuf(&state.account_phrase_buf, &state.account_phrase_len, "zimr-pure-zig-voxel-key");
@@ -957,6 +961,12 @@ pub fn applyTheme(ui: Ui, state: *const UiState, atlas: *const UiSkinAtlas) void
     ui.ctx.style.skin = if (state.settings.use_9slice_skin) &atlas.skin else null;
 }
 
+/// Opens the chat, with a line to write in.
+fn openChat(state: *UiState) void {
+    state.chat_open = true;
+    state.chat_frames_open = 0;
+}
+
 /// Process global UI hotkeys every frame before drawing menus (`Esc`, `I`/`Tab`/`E`, `T`, `F3`, `F8`,
 /// `F9`, hotbar `1..9`, and mouse wheel hotbar scrolling). Called at the start of `renderUiFrame`.
 /// When aiming directly at a backcountry pickup (`view.has_e_interact`), `E` is left to world pickup
@@ -989,7 +999,9 @@ pub fn handleShortcuts(
         switch (state.screen) {
             .in_game => {
                 if (state.chat_open) {
-                    state.chat_open = false;
+                    // Not at once: at the same key its line lets go of the keyboard, but only where it is drawn. A
+                    // chat gone before that kept the keyboard, and no key reached the game any more.
+                    state.chat_is_left = true;
                 } else {
                     state.screen = .pause;
                 }
@@ -1014,7 +1026,7 @@ pub fn handleShortcuts(
             return;
         }
         if (z.isKeyPressed(frame.input, .t)) {
-            state.chat_open = true;
+            openChat(state);
             return;
         }
         // Hotbar 1..9 keys + mouse wheel.
@@ -1620,6 +1632,12 @@ fn drawChatInput(
     view: LiveWorldView,
     chat_width: f32,
 ) void {
+    // One writes at once, without a click. The line takes the keyboard in its second frame: in the first the `t` that
+    // opened the chat is still to be read. On a touch screen a finger on the line brings the keyboard up.
+    if (state.chat_frames_open == 1 and view.thumbs == null) {
+        ui.setKeyboardFocusHere();
+    }
+    state.chat_frames_open +|= 1;
     const submitted_enter: bool = ui.inputText("##chat_in", &state.chat_input_buf, &state.chat_input_len, .{
         .width = chat_width - 96.0,
         .hint = "/seed, /stats, /time, /tp ...",
@@ -1630,7 +1648,10 @@ fn drawChatInput(
     const is_empty: bool = state.chat_input_len == 0;
     const send_label: []const u8 = if (is_empty and view.thumbs != null) "Close" else "Send";
     const clicked_send: bool = ui.button(send_label, .{ .size = .{ 64, 28 } });
-    if (submitted_enter or clicked_send) {
+    if (state.chat_is_left) {
+        state.chat_is_left = false;
+        state.chat_open = false;
+    } else if (submitted_enter or clicked_send) {
         submitChatLine(state, view);
     }
 }
@@ -1639,6 +1660,18 @@ fn drawChatInput(
 const touch_font_size: f32 = 14.0;
 /// What the column of small buttons takes of an upright screen's width.
 const touch_small_column: f32 = 64.0;
+
+/// Who plays with whom: the code for one's friends, once the server knows it.
+fn coopLine(view: LiveWorldView, room: []u8) []const u8 {
+    if (view.p2p_is_host and !view.p2p_is_ready) {
+        return bufPrint(room, "#ffd264{s}##", .{view.p2p_status}) catch "Co-op";
+    }
+    return bufPrint(room, "{s}: #ffd264{s}## ({d}/16)", .{
+        if (view.p2p_is_host) "#78e09aHosting##" else "#7cd6ffCo-op##",
+        view.p2p_code,
+        view.p2p_player_count,
+    }) catch "Co-op";
+}
 
 /// The day and the place on a touch screen: two lines, and one more for each other thing there is to say.
 fn touchBannerSize(state: *const UiState, view: LiveWorldView, canvas_w: f32) Vec2 {
@@ -1859,12 +1892,7 @@ fn drawInGameHud(
         }
         if (view.p2p_active) {
             var p2p_hud_buf: [144]u8 = undefined;
-            const p2p_hud: []const u8 = bufPrint(&p2p_hud_buf, "{s}: #ffd264{s}## ({d}/16)", .{
-                if (view.p2p_is_host) "#78e09aHosting##" else "#7cd6ffCo-op##",
-                view.p2p_code,
-                view.p2p_player_count,
-            }) catch "Co-op active";
-            ui.richText(p2p_hud);
+            ui.richText(coopLine(view, &p2p_hud_buf));
         } else if (view.thumbs) |thumbs| {
             if (!thumbs.isLearned()) {
                 ui.richText("#b8cbe0Left thumb: walk, right: look##");
@@ -2178,7 +2206,7 @@ fn drawPauseModal(
         if (is_touch) {
             if (ui.button("Chat, Commands", .{ .size = .{ half_width, 36 } })) {
                 state.screen = .in_game;
-                state.chat_open = true;
+                openChat(state);
             }
             ui.sameLine(.{});
             if (ui.button("Edit Sign", .{ .size = .{ half_width, 36 } })) {
@@ -2187,12 +2215,7 @@ fn drawPauseModal(
         }
         if (view.p2p_active) {
             var host_buf: [144]u8 = undefined;
-            const host_line: []const u8 = bufPrint(&host_buf, "{s}: #ffd264{s}## ({d}/16)", .{
-                if (view.p2p_is_host) "#78e09aHosting##" else "#7cd6ffCo-op##",
-                view.p2p_code,
-                view.p2p_player_count,
-            }) catch "Co-op active";
-            ui.richText(host_line);
+            ui.richText(coopLine(view, &host_buf));
             if (ui.button("Copy Join Code", .{ .size = .{ half_width, 34 } })) {
                 action = .copy_p2p_code;
             }

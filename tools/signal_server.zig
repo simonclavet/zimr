@@ -40,12 +40,17 @@
 //!   client -> server:
 //!       JOIN <room>                     "put me in this room"
 //!       SIGNAL <to-peer-id> <raw...>    "relay this blob to that peer"
+//!       RELAY <to-peer-id> <raw...>     "the same for game data: there is no direct way"
+//!       HERE                            "I am still here"
 //!
 //!   server -> client:
 //!       WELCOME <your-id> <peer-ids...> "you're in; here's who's already here"
 //!       JOINED <new-peer-id>            "someone new just joined your room"
 //!       LEFT <peer-id>                  "someone in your room disconnected"
 //!       FROM <from-peer-id> <raw...>    "peer X sent you this blob"
+//!       RELAYED <from-peer-id> <raw...> "peer X sent you this game data"
+//!       FULL                            "that room holds no more"
+//!       HERE                            "so am I"
 //!
 //! Every peer gets a small integer id (1, 2, 3, ...) the moment it connects.
 //! Peers address each other by that id when they SIGNAL.
@@ -192,10 +197,25 @@ fn sendText(io: Io, peer: *Peer, text: []const u8) void {
 // the browser we really do speak WebSocket, and after our "101 Switching
 // Protocols" reply, both sides stop speaking HTTP and start exchanging frames.
 
+// What somebody reads who opens the server's address in a browser. A hosting
+// platform asks the same way whether the server is up. A few words are enough:
+// a free host counts every byte that goes out.
+fn answerVisitor(io: Io, stream: net.Stream) !void {
+    const words: []const u8 = "The discovery server is awake.\n";
+    var answer_buf: [192]u8 = undefined;
+    const answer: []const u8 = try bufPrint(&answer_buf, "HTTP/1.1 200 OK\r\n" ++
+        "Content-Type: text/plain; charset=utf-8\r\n" ++
+        "Content-Length: {d}\r\n" ++
+        "Connection: close\r\n\r\n{s}", .{ words.len, words });
+    var writer: net.Stream.Writer = stream.writer(io, &.{});
+    try writer.interface.writeAll(answer);
+    try writer.interface.flush();
+}
+
 // Do the whole handshake on a freshly-accepted connection. Returns true if we
-// successfully upgraded to WebSocket, false if the request was malformed or the
-// peer hung up early. After this returns true, `reader` is positioned exactly at
-// the first WebSocket frame.
+// successfully upgraded to WebSocket, false if the peer hung up early or only
+// looked in (`answerVisitor`). After this returns true, `reader` is positioned
+// exactly at the first WebSocket frame.
 fn handshake(io: Io, reader: *Io.Reader, stream: net.Stream) !bool {
     // Read until the blank line ("\r\n\r\n") that ends the HTTP headers
     // (`websocket.readHead`, shared with the engine's native client); a peer that
@@ -205,7 +225,10 @@ fn handshake(io: Io, reader: *Io.Reader, stream: net.Stream) !bool {
     const head_all: []const u8 = reader.buffered();
 
     // Find the key the browser sent. No key => not a real WebSocket request.
-    const key: []const u8 = findHeaderValue(head_all[0..head_end], "sec-websocket-key") orelse return false;
+    const key: []const u8 = findHeaderValue(head_all[0..head_end], "sec-websocket-key") orelse {
+        try answerVisitor(io, stream);
+        return false;
+    };
 
     // Build and send the "101 Switching Protocols" response with our accept.
     var accept_buf: [40]u8 = undefined;
@@ -240,9 +263,17 @@ fn handshake(io: Io, reader: *Io.Reader, stream: net.Stream) !bool {
 // no two broadcasts interleave on a socket. The cost is that broadcasts are
 // serialized server-wide, which for a friends-only discovery server is nothing.
 fn handleJoin(io: Io, peer: *Peer, room: []const u8) !void {
-    peer.setRoom(room);
     registry.mutex.lockUncancelable(io);
     defer registry.mutex.unlock(io);
+
+    // A peer stays in its room for as long as it is connected. One that asked again would stand in the list twice and
+    // be taken out once as it leaves: the list would keep a pointer to memory that is gone.
+    for (registry.peers.items) |other| {
+        if (other == peer) {
+            return;
+        }
+    }
+    peer.setRoom(room);
 
     // Room cap: count who's already in this room. If it's full, turn the newcomer
     // away with FULL instead of letting it join a mesh that can't hold it.
@@ -340,6 +371,15 @@ fn handleRelay(io: Io, peer: *Peer, rest: []const u8) !void {
             break;
         }
     }
+}
+
+// HERE: a peer says that it is still there, and hears the same. A line that is quiet for a minute may be cut by one of
+// the machines between the two ends, some of which count only what the server says; and a free host puts a server to
+// sleep that hears nothing for a quarter of an hour.
+fn handleHere(io: Io, peer: *Peer) void {
+    registry.mutex.lockUncancelable(io);
+    defer registry.mutex.unlock(io);
+    sendText(io, peer, "HERE");
 }
 
 // Tear a peer down when its connection ends: pull it out of the registry, tell
@@ -444,6 +484,8 @@ fn handleConnection(io: Io, stream: net.Stream) void {
             handleSignal(io, peer, message[7..]) catch break;
         } else if (startsWith(u8, message, "RELAY ")) {
             handleRelay(io, peer, message[6..]) catch break;
+        } else if (eql(u8, message, "HERE")) {
+            handleHere(io, peer);
         }
         // Unknown verbs are silently ignored - be liberal in what you accept.
     }
