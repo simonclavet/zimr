@@ -66,6 +66,9 @@ pub const SessionConfig = struct {
 const sdp_cap: usize = 16384; // SDP offers/answers run a few KB; ICE candidates are tiny
 const cq_cap: usize = max_peers * 2 + 16; // control events queued between poll() calls
 const reconnect_cooldown: u32 = 30; // poll-calls between reconnect attempts (~0.5s @ 60fps)
+/// A session in a room says after this many poll-calls that it is still there (`Session.sayHere`): every 20 seconds at
+/// 60 frames a second, every four minutes at 5.
+const here_every: u32 = 1200;
 
 pub const ChannelRef = struct { peer: u32, channel: u8 };
 
@@ -1216,6 +1219,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
             url_len: usize,
             want_connected: bool, // true from connect() until disconnect()
             reconnect_wait: u32, // poll-calls left before the next reconnect attempt
+            polls_since_here: u32, // poll-calls since we last said that we are still there
             host_id: u32, // lowest active id (incl us) = the room host; 0 = unknown
             topology: Topology, // .mesh (default) or .star (host-only links, no host migration)
 
@@ -1241,6 +1245,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     .url_len = 0,
                     .want_connected = false,
                     .reconnect_wait = 0,
+                    .polls_since_here = 0,
                     .host_id = 0,
                     .topology = config.topology,
                 };
@@ -1291,10 +1296,11 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.control = ControlQueue.init();
             }
 
-            // The signaling socket dropped (Render slept, network changed, ...). Our
-            // peers are effectively gone until we re-handshake, so close those
-            // connections, tell the game they left, and schedule a reconnect. We
-            // come back with a fresh id and rebuild the mesh from the new WELCOME.
+            // The signaling socket dropped (Render slept, network changed, ...). We come
+            // back with a fresh id and rebuild the mesh from the new WELCOME, so close our
+            // connections, tell the game they left, and schedule a reconnect. The direct
+            // ones would still work: they go because nobody could tell under the new ids
+            // whose they are. (To keep them is wish E15 of cubyz_hiking_plan.md.)
             fn dropForReconnect(self: *Session) void {
                 var i: usize = 0;
                 while (i < self.peer_count) : (i += 1) {
@@ -1315,6 +1321,19 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.my_id = 0;
                 self.host_id = 0;
                 self.reconnect_wait = reconnect_cooldown;
+            }
+
+            // Peers with a direct connection have nothing to tell the server, nor has one who
+            // waits alone for a friend. But a line on which nothing is said for a minute may
+            // be cut on its way, and a free host puts a server to sleep that hears nothing for
+            // a quarter of an hour; the room goes with either. So each says now and then that
+            // it is there, and the server says the same. (An older server passes over it.)
+            fn sayHere(self: *Session) void {
+                self.polls_since_here += 1;
+                if (self.polls_since_here >= here_every) {
+                    self.polls_since_here = 0;
+                    ws.send(self.sock, "HERE");
+                }
             }
 
             /// Our peer id, or 0 before the server has assigned one.
@@ -1429,6 +1448,10 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     const jmsg: []const u8 = bufPrint(&jb, "JOIN {s}", .{room}) catch "JOIN room";
                     ws.send(self.sock, jmsg);
                     self.joined = true;
+                    self.polls_since_here = 0;
+                }
+                if (self.joined) {
+                    self.sayHere();
                 }
 
                 // 1. Anything already queued?
@@ -2643,6 +2666,117 @@ pub const WebSocketServer = struct {
         }
     }
 };
+
+test "a session in a room says now and then that it is still there, also while nobody else is" {
+    // The test is the server: what the session sends is counted here.
+    const Line = struct {
+        const Handle = u32;
+        const State = enum { connecting, open, closed };
+        const Seen = struct { state: State = .connecting, joins: u32 = 0, words: u32 = 0, answer: []const u8 = "" };
+        // lint:off module-var: a stand-in for a transport has no other place for what a test sees of it
+        var seen: Seen = .{};
+
+        fn open(url: []const u8) Handle {
+            return @intFromBool(url.len > 0);
+        }
+
+        fn state(handle: Handle) State {
+            return if (handle == 0) .closed else seen.state;
+        }
+
+        fn send(handle: Handle, bytes: []const u8) void {
+            if (handle != 0 and startsWith(u8, bytes, "JOIN ")) {
+                seen.joins += 1;
+                seen.answer = "WELCOME 1";
+            } else if (handle != 0 and eql(u8, bytes, "HERE")) {
+                seen.words += 1;
+                seen.answer = "HERE";
+            }
+        }
+
+        fn poll(handle: Handle, out: []u8) ?[]const u8 {
+            if (handle == 0 or seen.answer.len == 0) {
+                return null;
+            }
+            defer seen.answer = "";
+            return bufPrint(out, "{s}", .{seen.answer}) catch null;
+        }
+
+        fn close(handle: Handle) void {
+            _ = handle;
+        }
+    };
+    // No direct connections, as in the native programs.
+    const NoDirectLine = struct {
+        const Handle = u32;
+        const Kind = enum { none, local_offer, local_answer, local_ice, channel_open, data, state };
+        const Happened = struct { kind: Kind, channel: u8, payload: []const u8 };
+
+        fn create() Handle {
+            return 0;
+        }
+
+        fn createOffer(handle: Handle) void {
+            _ = handle;
+        }
+
+        fn setRemote(handle: Handle, is_offer: bool, sdp: []const u8) void {
+            _ = .{ handle, is_offer, sdp };
+        }
+
+        fn addIce(handle: Handle, candidate: []const u8) void {
+            _ = .{ handle, candidate };
+        }
+
+        fn send(handle: Handle, channel: u8, bytes: []const u8) void {
+            _ = .{ handle, channel, bytes };
+        }
+
+        fn poll(handle: Handle, out: []u8) ?Happened {
+            _ = .{ handle, out };
+            return null;
+        }
+
+        fn close(handle: Handle) void {
+            _ = handle;
+        }
+    };
+    var session: Net(Line, NoDirectLine).Session = .initWithConfig(.{ .topology = .star });
+    var buffer: [64]u8 = undefined;
+    session.connect("ws://127.0.0.1:7777", "brave-otter-42");
+
+    // While the server still wakes up there is nobody to say it to.
+    for (0..3 * here_every) |_| {
+        try expect(session.poll(&buffer) == null);
+    }
+    try expectEqual(@as(u32, 0), Line.seen.joins + Line.seen.words);
+
+    // The game hears its number and who is host, and nothing of what is only said to stay in touch.
+    var events: u32 = 0;
+    Line.seen.state = .open;
+    for (0..3 * here_every) |_| {
+        events += @intFromBool(session.poll(&buffer) != null);
+    }
+    try expect(session.isReady() and session.activePeerCount() == 0);
+    try expectEqual(@as(u32, 2), events);
+    try expectEqual(@as(u32, 1), Line.seen.joins);
+    try expectEqual(@as(u32, 3), Line.seen.words);
+    // Even at five frames a second it comes in time for a server that waits a quarter of an hour.
+    try expect(here_every / 5 < 15 * 60);
+
+    // Once the line has dropped there is nobody to say it to, until the session is in the room again.
+    Line.seen.state = .closed;
+    for (0..2 * here_every) |_| {
+        _ = session.poll(&buffer);
+    }
+    try expectEqual(@as(u32, 3), Line.seen.words);
+    Line.seen.state = .open;
+    for (0..here_every + 2 * reconnect_cooldown) |_| {
+        _ = session.poll(&buffer);
+    }
+    try expectEqual(@as(u32, 2), Line.seen.joins);
+    try expectEqual(@as(u32, 4), Line.seen.words);
+}
 
 test "LocalChannelPair: bidirectional FIFO roundtrip, capacity guard, and zero leaks" {
     var channel: LocalChannelPair = try .init(testing_allocator, 2);

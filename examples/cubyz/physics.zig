@@ -1301,6 +1301,47 @@ pub const VoxelPhysicsWorld = struct {
         }
     }
 
+    /// Whether a loose body has come to rest, on land that is there.
+    pub fn liesStill(self: *const VoxelPhysicsWorld, entity_id: u32) bool {
+        const pose: DynamicBodyPose = self.findDynamicBodyPose(entity_id) orelse return false;
+        return pose.asleep and self.phys_world.bodies.data[pose.body_index].motion_type != .static;
+    }
+
+    /// Puts a loose body at `place_m`, turned by `rot` and at rest, unless both of its ends are within `near_m` of
+    /// there already. Called where another game knows better where it lies (`BackcountryState.followHost`).
+    pub fn putBodyAt(
+        self: *VoxelPhysicsWorld,
+        entity_id: u32,
+        place_m: [3]f64,
+        rot: Quat,
+        near_m: f32,
+    ) void {
+        const place: Vec = self.worldToLocal(place_m);
+        for (self.dynamic_bodies.items) |entry| {
+            const body_index: phys.BodyIndex = entry.handle.index();
+            const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
+            if (entry.entity_id != entity_id or !body.in_broadphase) {
+                continue;
+            }
+            const half_length: Vec = vec(entry.half_extent[0], 0.0, 0.0);
+            var farthest_m: f32 = 0.0;
+            for ([_]f32{ -1.0, 1.0 }) |end| {
+                const is_at: Vec = body.com_pos + rotate(body.rot, half_length * splat(end));
+                const goes_to: Vec = place + rotate(rot, half_length * splat(end));
+                farthest_m = @max(farthest_m, length3(goes_to - is_at));
+            }
+            if (farthest_m <= near_m) {
+                return;
+            }
+            self.phys_world.motion[body_index].lin_vel = splat(0.0);
+            self.phys_world.motion[body_index].ang_vel = splat(0.0);
+            self.phys_world.setTransform(self.allocator, body_index, place, rot) catch |err| {
+                std.log.warn("cubyz body stays where it is: {s}", .{@errorName(err)});
+            };
+            return;
+        }
+    }
+
     /// Query the live double-precision world pose and quaternion of a dynamic rigid body by
     /// `entity_id`. Called by `backcountry.zig` to sync firewood transforms and resolve local flames.
     pub fn findDynamicBodyPose(self: *const VoxelPhysicsWorld, entity_id: u32) ?DynamicBodyPose {

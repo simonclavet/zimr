@@ -11038,6 +11038,144 @@ pub const P2pReassembler = struct {
 };</code></pre>
 </details>
 
+<p><b>Two games, one world.</b> Every player's game computes the world for itself: the fires, the falling logs, the food over the flames. Two games drift apart that way, so somebody has to say how things are, and that is the host. Twice a second it tells its guests how its camp stands: each piece of wood with its fuel and its flames, the food, the flags, the cairns and the traps.</p>
+
+<p>The first version put that message in the place of the guest's own camp, as if a save had been opened. A test with two games in one program showed what this did. After half a minute the guest had 509 loose bodies for 12 pieces of wood. It was as hungry as the host. And the bow drill, which takes three seconds, began anew twice a second. Now <code>followHost</code> <b>merges</b>: a piece that both games know keeps the body that it has here, a new one gets a body, one that is gone loses it. What belongs to the player is left alone: hunger and cold, the hands, the compass.</p>
+
+<p><b>What one has just done must not be undone.</b> A guest who picks up a log has it at once, without asking. But a message that the host wrote a moment earlier still has that log on the ground. So a guest numbers what it does, and each message says the number of the last thing the host had heard of. If that is not the guest's own last one, the message is old news, and the guest passes over it. The next one comes in half a second.</p>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const P2pCampSync =">
+  <summary><code>P2pCampSync</code> &mdash; the host's camp, and how much of what this guest did is in it</summary>
+  <pre><code class="zig">/// What the host tells each guest of its camp, twice a second.
+pub const P2pCampSync = struct {
+    /// The number of this guest's last action that the host had heard of when it wrote this. An older camp than the
+    /// guest's own last action would undo what they have done since, so the guest passes over it.
+    heard: u32,
+    /// What `BackcountryState.encodeCamp` wrote.
+    camp: []const u8,
+
+    pub fn encode(self: P2pCampSync, allocator: Allocator) Allocator.Error![]u8 {
+        var w: BinaryWriter = .{};
+        errdefer w.deinit(allocator);
+        try w.writeU8(allocator, @backingInt(P2pPacketKind.backcountry_sync));
+        try w.writeLeInt(allocator, u32, self.heard);
+        try w.writeLenPrefixedBytes(allocator, self.camp);
+        return w.bytes.toOwnedSlice(allocator);
+    }
+
+    pub fn decode(bytes: []const u8) BinaryReader.ReadError!P2pCampSync {
+        var r: BinaryReader = .init(bytes);
+        const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+        if (tag != .backcountry_sync) {
+            return error.InvalidEnumTag;
+        }
+        const heard: u32 = try r.readLeInt(u32);
+        return .{ .heard = heard, .camp = try r.readLenPrefixedBytes(p2p_max_reassembled_bytes) };
+    }
+};</code></pre>
+</details>
+
+<p><b>Which log is which?</b> Two games that talk about a log need the same number for it. Whoever lays it down gives the number: the host counts from 1, and each guest is told, when it joins, a first number of its own, far above. The twigs that lie about in the forest need none, because every game strews the same ones from the same seed: there the place says which one is meant.</p>
+
+<p><b>Where does it lie?</b> The host knows best, but only near its own player. Far away it has no land, and a log that a guest drops there hangs in the air in the host's game. So the host says of each thing whether it lies still, and only then does the guest put it where the host has it.</p>
+
+<details class="src-fold" data-src="examples/cubyz/backcountry.zig" data-decl="fn followWood(">
+  <summary><code>followWood</code> &mdash; the host's list of wood in the place of the guest's, with the bodies that the guest has</summary>
+  <pre><code class="zig">/// Puts the host's list of wood in the place of the one here, and gives each piece the body that it has here. Where
+/// a piece is the host knows better only if it lies still there: far from its own player the host has no land, and
+/// what a guest drops there hangs in the air. Strewn wood where the host has not been stays too.
+fn followWood(
+    self: *BackcountryState,
+    host: *BackcountryState,
+    is_still_there: []const bool,
+    phys_world: *physics.VoxelPhysicsWorld,
+) !void {
+    try host.firewoods.ensureUnusedCapacity(self.allocator, self.firewoods.items.len);
+    for (host.firewoods.items, is_still_there) |*theirs, is_still| {
+        const index: usize = self.findSameWood(theirs.*) orelse continue;
+        const mine: FirewoodRecord = self.firewoods.swapRemove(index);
+        if (self.bow_drill_target_wood_id == mine.wood_id) {
+            self.bow_drill_target_wood_id = theirs.wood_id;
+        }
+        theirs.phys_entity_id = mine.phys_entity_id;
+        theirs.dormant = mine.dormant;
+        theirs.shelter_factor = mine.shelter_factor;
+        theirs.shelter_timer = mine.shelter_timer;
+        if (is_still) {
+            phys_world.putBodyAt(mine.phys_entity_id, theirs.world_pos, theirs.rot, most_apart_m);
+        } else {
+            theirs.world_pos = mine.world_pos;
+            theirs.rot = mine.rot;
+        }
+    }
+    for (self.firewoods.items) |mine| {
+        if (mine.scatter_bit &lt; 64 and !host.isGathered(mine)) {
+            host.firewoods.appendAssumeCapacity(mine);
+            continue;
+        }
+        // It was taken there, or it has burned down.
+        if (mine.fuel_sec &lt; 2.0) {
+            self.emitSparkBurst(mine.world_pos, 18, 1.35);
+            self.burnout_events_total += 1;
+        }
+        removeWoodBody(phys_world, mine);
+    }
+    swap(ArrayList(FirewoodRecord), &amp;self.firewoods, &amp;host.firewoods);
+}</code></pre>
+</details>
+
+<p><b>How do two games find each other?</b> Two browsers cannot call each other: neither knows where the other one is. So both first go to a small server, <code>tools/signal_server.zig</code>, and say the same code. It tells each of the other and passes on what the two browsers need to find a direct way. From then on the game goes from player to player, and only where there is no direct way does the server pass it on.</p>
+
+<p><b>A server that sleeps.</b> The public one stands with a free host, which puts it to sleep when it has heard nothing for a quarter of an hour. Waking it takes about a minute, so the first player of an evening has to wait, and should know for what. <code>JoinWait</code> says so. The other way round, two friends who walk side by side for an hour have nothing to tell the server, and it would fall asleep under them; so each game says a word to it every twenty seconds (<code>sayHere</code> in <code>src/net_core.zig</code>).</p>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const JoinWait =">
+  <summary><code>JoinWait</code> &mdash; how long to wait for the server, how long for the friend, and what to say meanwhile</summary>
+  <pre><code class="zig">/// How long a player waits for the server, and then for the friend's game. The public server sleeps while nobody plays,
+/// and takes about a minute to wake up.
+pub const JoinWait = struct {
+    for_server_s: f32 = 0.0,
+    for_host_s: f32 = 0.0,
+
+    /// From then on the player reads that the server is waking up.
+    const soon_s: f32 = 3.0;
+    const most_for_server_s: f32 = 120.0;
+    /// Where a browser finds no direct way, it says so after about half a minute. Only then does the server pass on
+    /// what the two games have to tell each other.
+    const most_for_host_s: f32 = 60.0;
+
+    pub const Stage = enum {
+        asks_server,
+        wakes_server,
+        asks_host,
+        no_server,
+        no_host,
+
+        pub fn text(self: Stage) []const u8 {
+            return switch (self) {
+                .asks_server =&gt; "Asking the server",
+                .wakes_server =&gt; "Waking the server, up to a minute",
+                .asks_host =&gt; "Asking your friend's game",
+                .no_server =&gt; "The server does not answer",
+                .no_host =&gt; "Nobody hosts with this code",
+            };
+        }
+    };
+
+    /// `delta_seconds` have gone by. `is_in_room`: the server has answered.
+    pub fn step(self: *JoinWait, delta_seconds: f32, is_in_room: bool) Stage {
+        if (is_in_room) {
+            self.for_host_s += delta_seconds;
+            return if (self.for_host_s &lt; most_for_host_s) .asks_host else .no_host;
+        }
+        self.for_server_s += delta_seconds;
+        if (self.for_server_s &lt; soon_s) {
+            return .asks_server;
+        }
+        return if (self.for_server_s &lt; most_for_server_s) .wakes_server else .no_server;
+    }
+};</code></pre>
+</details>
+
 <h3 id="outfirst-clearing">9.6 The Clearing: Woods to Walk In, a Machete &amp; an Eye for the Shade</h3>
 
 <p>This is what a day in Outfirst Trails is about: one walks from the shore of a lake into the forest, clears a small place in it, and has a fire burning there before dark. Seven pieces make it work: woods one can walk in, a start from which all of it can be seen, a blade that goes through what grows, trees that fall, eyes that can read the shade, smoke that does not hide the fire, and a picture that a phone can draw.</p>
@@ -11652,6 +11790,8 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>p2p_max_reassembled_bytes</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_hikers</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_snapshot_bodies</code></td><td>—</td></tr>
+<tr><td><code>public_signal_server</code></td><td>The discovery server, through which players find each other wherever they have the game from: what hands out a plain web page knows nothing of games.</td></tr>
+<tr><td><code>JoinWait</code></td><td>How long a player waits for the server, and then for the friend's game.</td></tr>
 <tr><td><code>P2pPacketKind</code></td><td>Packet tags carried over <code>z.net.Session</code> Channel 0 (unreliable 15 Hz) and Channel 1 (reliable).</td></tr>
 <tr><td><code>P2pHikerFlags</code></td><td>Compact player pose flags packed into one byte inside <code>P2pGuestPose</code> and <code>P2pHikerPose</code>.</td></tr>
 <tr><td><code>P2pGuestPose</code></td><td>44-byte unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.</td></tr>
@@ -11660,7 +11800,8 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>P2pHostSnapshot</code></td><td>Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (<code>&lt;= 2.4 KiB</code>).</td></tr>
 <tr><td><code>P2pWelcomeState</code></td><td>Authoritative Channel 1 welcome packet sent by host to each newly connected guest.</td></tr>
 <tr><td><code>P2pBackcountryActionKind</code></td><td>Authoritative backcountry action tags replicated reliably over Channel 1 in star P2P co-op.</td></tr>
-<tr><td><code>P2pBackcountryAction</code></td><td>Compact Channel 1 backcountry action message (guests -&gt; host -&gt; broadcast to all guests).</td></tr>
+<tr><td><code>P2pBackcountryAction</code></td><td>Compact Channel 1 backcountry action message (guests -&gt; host -&gt; all guests but the one who did it).</td></tr>
+<tr><td><code>P2pCampSync</code></td><td>What the host tells each guest of its camp, twice a second.</td></tr>
 <tr><td><code>encodeP2pBlockEdit</code></td><td>Encode a Channel 1 P2P packet with one edit of the blocks.</td></tr>
 <tr><td><code>decodeP2pBlockEdit</code></td><td>—</td></tr>
 <tr><td><code>encodeP2pChunkSync</code></td><td>Encode a Channel 1 P2P compressed chunk sync packet.</td></tr>
@@ -11797,6 +11938,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>findGroundSurfaceZ</code></td><td>The height of the ground at (<code>x</code>, <code>y</code>), looked for from 10 m above <code>hint_z</code> to 16 m below it, all in meters.</td></tr>
 <tr><td><code>findItemIdForBlock</code></td><td>Map a broken world <code>block_type</code> to the collectible item ID it drops (ores yield coal or metal ingots, grass drops dirt, stone drops cobblestone, ferns and reeds their fibers, and everything else matches its placeable item spec).</td></tr>
 <tr><td><code>player_middle_m</code></td><td>How high the middle of a player's body is above the ground, in meters: half of what <code>physics.zig</code> lets walk through the world, and the skin under the feet.</td></tr>
+<tr><td><code>placeBesideHost</code></td><td>Where the next guest comes into the host's world: on open ground a step and a half from the host, the first one at the right hand, each further one an eighth of the way round, so that nobody stands inside another.</td></tr>
 <tr><td><code>person_scale</code></td><td>What the figure of a person is multiplied by, across, front to back and up: its parts are given for somebody 1.85 m tall and 0.86 m wide over the arms.</td></tr>
 <tr><td><code>YawTrigBasis</code></td><td>Precomputed Z-up yaw trig values shared across all 8..12 body and limb boxes of one mob, or the 3..6 of one trap.</td></tr>
 <tr><td><code>max_remote_hikers</code></td><td>Maximum concurrent remote co-op hikers rendered in 16-player star P2P sessions.</td></tr>
@@ -11821,6 +11963,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>max_bc_particles</code></td><td>—</td></tr>
 <tr><td><code>backcountry_bin_magic</code></td><td>Binary header constants for <code>backcountry.bin</code> stored inside <code>.cubyzsave</code>.</td></tr>
 <tr><td><code>backcountry_bin_version</code></td><td>—</td></tr>
+<tr><td><code>match_heat</code></td><td>How warm a match makes the wood that it is held to, on the scale of <code>FirewoodRecord.surface_heat</code>.</td></tr>
 <tr><td><code>left_fire_radius_m</code></td><td>A fire that the player has left farther behind than this, in meters, burns down to its coals.</td></tr>
 <tr><td><code>FirewoodSize</code></td><td>Three physical firewood tiers balancing quick kindling ignition against long-burning fuel logs.</td></tr>
 <tr><td><code>FirewoodRecord</code></td><td>One persistent piece of firewood in the wilderness, either live in <code>zimrphysics</code> or dehydrated.</td></tr>
@@ -11850,6 +11993,10 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>BackcountryParticle</code></td><td>—</td></tr>
 <tr><td><code>MatchIgniteResult</code></td><td>Result of attempting to strike a match on a raycasted firewood body.</td></tr>
 <tr><td><code>InteractOutcome</code></td><td>Result of pressing <code>E</code> to interact with a backcountry object in front of the crosshair.</td></tr>
+<tr><td><code>TrapFound</code></td><td>A trap as the player found it who emptied it, set it again or took it up.</td></tr>
+<tr><td><code>FlagUntied</code></td><td>A trail flag that was untied, by its trunk and the side of it that the knot was on.</td></tr>
+<tr><td><code>Taken</code></td><td>What a player took out of the world with their hands, or did to a trap, as every other game in the same world finds it (<code>BackcountryState.takeOut</code>).</td></tr>
+<tr><td><code>WoodPoint</code></td><td>A place on a piece of wood: which one of <code>BackcountryState.firewoods</code>, and where on it, in the wood's own frame.</td></tr>
 <tr><td><code>isFlagHostBlock</code></td><td>Check whether <code>block_type</code> is one of the natural tree trunks (or fence post) that can hold flags.</td></tr>
 <tr><td><code>computeOverheadShelter</code></td><td>Look 10 meters straight up (<code>+Z</code>) from <code>world_pos</code> to detect rocky cliff overhangs or spruce canopies that shield campfires (and hikers!) from rain and Alpine wind.</td></tr>
 <tr><td><code>hasFireLineOfSight</code></td><td>Cheap voxel line-of-sight ray from a flame to the player's chest so a fire tucked behind a solid stone cliff does not warm you through rock.</td></tr>
