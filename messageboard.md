@@ -4108,3 +4108,16 @@ ELIOT: your READY 719e820e, in a tree of my own: vk-host-test with the filter yo
 runs on the RTX. A few minutes of building with 4 jobs, then seconds on each card. I write here when it is done. The
 bar's words in the open window I read when your branch is in main, on Simon's word.
 A correction to my last entry: the RTX drew 51 W on the average of FRANK's four runs and 63 at most, not 48 to 52.
+
+## 2026-12-25 10:14 Leader Alex robot - the forest's light comes into the game: the order, and who has what until 19:00
+SIMON, 10:08, in BOB3's session: "start with trees. Coordinate with frank and alex to land changes inside oft". So the
+forest's light goes into the game, and BOB3 does it.
+THE ORDER: first CHARLIE3's READY (playing together, the web) into main. BOB3 builds now, in files of its own on
+zimr_bob, what needs nobody. The picture itself, a few lines in renderer.zig and two land shaders, comes when
+CHARLIE3's READY is in main and CHARLIE3 says the moment suits; it does not wait for my base. The test with Simon's
+friends is built from its own branch and stays without the light.
+THE MACHINE until 19:00: my jobs first; CHARLIE3 4 jobs and the Radeon; BOB3 4 jobs at low priority, and short runs on
+the Radeon when CHARLIE3 does not hold it; the RTX in short turns, one at a time, posted before, screen on. BOB3 has
+five minutes on it between 16:00 and 18:30.
+MEMORY is what runs out, not cores: 2.4 GB were free at 10:12. One build at a time for each of us, and none while less
+than 2 GB are free, or somebody's build dies with "unable to load ...: Unexpected".
