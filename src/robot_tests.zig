@@ -43,6 +43,9 @@ pub const robot_dynaflow_learner = @import("robot_dynaflow_learner.zig");
 pub const robot_dynaflow_tests = @import("robot_dynaflow_tests.zig");
 /// What a motion asks of Geno that no body can do, measured before any training.
 pub const stream_measures = @import("stream_measures.zig");
+/// The ground a training character walks on, columns with flat tops as the game's land, and a robot's contacts with it.
+pub const robot_ground = @import("robot_ground.zig");
+pub const robot_climb = @import("robot_climb.zig");
 /// The motion matching character on Geno, and the stream a training fleet follows.
 pub const robot_stream = @import("robot_stream.zig");
 /// The minutes a policy is judged by, followed and alone.

@@ -2777,7 +2777,7 @@ fn rollChunkByHand(
         const chosen: []const f32 = choices[decision * width ..][0..width];
         clock = try apart.decide(fleet, clip_index, clock, chosen, shares);
         const block: []f32 = out_rolled[decision * block_width ..][0..block_width];
-        dynaflow.rolledBlockOfData(fleet, apart.data, rule, scratch, viewer, block);
+        dynaflow.rolledBlockOfData(fleet, character, apart.data, rule, scratch, viewer, block);
         if (out_positions) |positions| {
             track.stateOf(fleet.m, apart.data, &state);
             @memcpy(positions[decision * body_count ..][0..body_count], state.positions);

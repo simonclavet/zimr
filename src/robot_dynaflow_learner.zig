@@ -716,7 +716,8 @@ pub const ChunkSampler = struct {
             const chosen: []const f32 = sampler.chunk[decision * width ..][0..width];
             clock = try sampler.apart.decide(fleet, clip_index, clock, chosen, sampler.settings.shares);
             const block: []f32 = sampler.rolled[decision * block_width ..][0..block_width];
-            dynaflow.rolledBlockOfData(fleet, sampler.apart.data, sampler.rule, sampler.scratch, viewer, block);
+            const data: *const rbt.Data = sampler.apart.data;
+            dynaflow.rolledBlockOfData(fleet, character, data, sampler.rule, sampler.scratch, viewer, block);
             sampler.keepRolledPositions(decision);
         }
         sampler.look_aheads += 1;
@@ -781,9 +782,10 @@ pub const ChunkSampler = struct {
             if (rolled_view) |view| {
                 const block: []f32 = view.blocks[decision * block_width ..][0..block_width];
                 const data: *const rbt.Data = sampler.apart.data;
-                dynaflow.rolledBlockOfData(fleet, data, sampler.rule, sampler.scratch, view.viewer, block);
+                dynaflow.rolledBlockOfData(fleet, character, data, sampler.rule, sampler.scratch, view.viewer, block);
             }
             track.stateOf(fleet.m, sampler.apart.data, simulated);
+            fleet.readOverGround(character, simulated);
             sampler.keepRolledPositions(decision);
             track.exemptFromContact(simulated, fleet.contact_exempt);
             fleet.referenceOfClock(clip, clock, reference);
@@ -1584,7 +1586,7 @@ pub fn Learner(comptime M: type) type {
                 @tagName(fleet.options.heading),
                 fleet.options.keeps_path,
             });
-            const has_inputs: bool = told != .input or options.input_book.holdsClipsOf(fleet);
+            const has_inputs: bool = !told.readsInput() or options.input_book.holdsClipsOf(fleet);
             assertf(has_inputs, @src(), "a policy told the input, and a clip of its fleet's {d} without one a frame", .{
                 fleet.clips.len,
             });
@@ -2678,14 +2680,20 @@ pub fn Learner(comptime M: type) type {
                     dynaflow.orderInto(order, characterFrame(fleet, character), after_sites);
                 },
                 // THE INPUT: what its reference answers, and the path behind its own body where this window gives it.
-                .input => {
+                // And the ground before it.
+                .input, .input_on_ground => {
                     const book: dynaflow.InputBook = self.options.input_book;
                     const gives_sites: bool = dynaflow.givesASite(self.masks[character]);
                     const input: CharacterInput =
                         dynaflow.referenceInput(fleet, character, self.rule, times_ahead, book, gives_sites);
                     const behind: ?dynaflow.Path =
                         if (self.paths_given[character]) dynaflow.pathBehind(fleet, character) else null;
-                    dynaflow.inputInto(input, behind, characterFrame(fleet, character), after_sites);
+                    const frame: rbt.Pose = characterFrame(fleet, character);
+                    dynaflow.inputInto(input, behind, frame, after_sites[0..dynaflow.input_width]);
+                    const sees_ground: bool = after_sites.len > dynaflow.input_width;
+                    if (sees_ground) {
+                        dynaflow.groundInto(fleet, character, frame, after_sites[dynaflow.input_width..]);
+                    }
                     // Told something new: what comes from here on is not answered for by what he chose before.
                     const told_before: CharacterInput = self.told_inputs[character];
                     self.told_inputs[character] = input;
@@ -3105,7 +3113,7 @@ pub const ChunkActor = struct {
             @tagName(fleet.options.heading),
             fleet.options.keeps_path,
         });
-        if (told.? == .input) {
+        if (told.?.readsInput()) {
             const has_inputs: bool = switch (settings.inputs) {
                 .none => true,
                 .reference => |book| book.holdsClipsOf(fleet),
@@ -3246,6 +3254,7 @@ pub const ChunkActor = struct {
     /// chunk is zeros, counted failed.
     fn drawChunk(self: *Self, fleet: *track.Fleet, character: usize) void {
         const played: Played = self.played;
+        fleet.takeLevel(character);
         const width: usize = played.layout.action_width;
         const drawn: u32 = @intCast(character);
         const sites_width: usize = dynaflow.conditionWidth(self.settings.times_ahead);
@@ -3271,7 +3280,7 @@ pub const ChunkActor = struct {
                 };
                 dynaflow.orderInto(order, characterFrame(fleet, character), after_sites);
             },
-            .input => {
+            .input, .input_on_ground => {
                 const gives_sites: bool = dynaflow.givesASite(self.settings.site_mask);
                 const input: CharacterInput = switch (self.settings.inputs) {
                     .none => .{},
@@ -3287,7 +3296,12 @@ pub const ChunkActor = struct {
                 };
                 const behind: ?dynaflow.Path =
                     if (self.settings.path_behind) dynaflow.pathBehind(fleet, character) else null;
-                dynaflow.inputInto(input, behind, characterFrame(fleet, character), after_sites);
+                const frame: rbt.Pose = characterFrame(fleet, character);
+                dynaflow.inputInto(input, behind, frame, after_sites[0..dynaflow.input_width]);
+                const sees_ground: bool = after_sites.len > dynaflow.input_width;
+                if (sees_ground) {
+                    dynaflow.groundInto(fleet, character, frame, after_sites[dynaflow.input_width..]);
+                }
             },
         }
         const chunk: []f32 = rowOf(self.chunks, character, played.layout.outputWidth());

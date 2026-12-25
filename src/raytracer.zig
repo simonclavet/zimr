@@ -113,6 +113,14 @@ pub fn resizePipe(pipe: *Pipe, budget: rk.RenderBudget) !void {
     try pipe.resize(fieldLengths(.compute(budget)));
 }
 
+/// Which copies of the buffers get what is sent (`sendWorld`).
+pub const Sides = enum {
+    /// The one the pipe draws with (`Pipe.backend`).
+    active,
+    /// The processor's twin as well, which holds less: it can then draw the same picture, as a check.
+    both,
+};
+
 /// GIVES THE PIPE WHAT IT LACKS OF A GAME WORLD, for a picture of at most `pixels` pixels: only what has changed, or
 /// everything when the world has outgrown a buffer. Once a frame, after `world.refresh` and before the frame draws or
 /// dispatches anything; `world.fillParams` then tells the kernels where things lie. A pipe that is new, or that showed
@@ -123,8 +131,12 @@ pub fn sendWorld(
     world: *RtWorld,
     pixels: u32,
     arena: Allocator,
+    sides: Sides,
 ) !void {
     const budget: rk.RenderBudget = world.budget(pixels);
+    if (sides == .both and !budget.fits(.twin)) {
+        return error.BudgetTooLarge;
+    }
     const lengths: Pipe.FieldLengths = fieldLengths(.compute(budget));
     var has_these_lengths: bool = true;
     inline for (comptime std.enums.values(Pipe.Field)) |field| {
@@ -133,11 +145,20 @@ pub fn sendWorld(
     if (!has_these_lengths) {
         try resizePipe(pipe, budget);
     }
-    for (try world.takeWrites(arena)) |write| {
-        switch (write) {
-            inline else => |part, field| {
-                pipe.uploadAt(@field(Pipe.Field, @tagName(field)), part.offset, part.data);
-            },
+    const writes: []const rt_world.Write = try world.takeWrites(arena);
+    const active_side: @TypeOf(pipe.backend) = pipe.backend;
+    defer pipe.backend = active_side;
+    for ([2]@TypeOf(pipe.backend){ .gpu, .cpu }) |side| {
+        if (side != active_side and sides == .active) {
+            continue;
+        }
+        pipe.backend = side;
+        for (writes) |write| {
+            switch (write) {
+                inline else => |part, field| {
+                    pipe.uploadAt(@field(Pipe.Field, @tagName(field)), part.offset, part.data);
+                },
+            }
         }
     }
 }
@@ -465,27 +486,31 @@ pub fn prepareWavefrontKernels(
     node_format: bvtree.NodeFormat,
     is_path_mode: bool,
     enable_shadows: bool,
+    has_lights: bool,
     enable_denoise: bool,
 ) ?[:0]const u8 {
     if (!pipe.prepareKernel("tonemapDisplay")) {
-        return "Compiling display (1/8)...";
+        return "Compiling display (1/9)...";
     }
     if (!pipe.prepareKernel("wfInitRays")) {
-        return "Compiling ray gen (2/8)...";
+        return "Compiling ray gen (2/9)...";
     }
     const trace_ready: bool = switch (node_format) {
         .qbvh8 => pipe.prepareKernel("wfTraceQbvh8"),
         .bvh2 => pipe.prepareKernel("wfTraceBvh2"),
     };
     if (!trace_ready) {
-        return "Compiling BVH trace (3/8)...";
+        return "Compiling BVH trace (3/9)...";
     }
     const shade_ready: bool = if (is_path_mode)
         pipe.prepareKernel("wfShadeBounce")
     else
         pipe.prepareKernel("wfShadeDebug");
     if (!shade_ready) {
-        return "Compiling BSDF shade (4/8)...";
+        return "Compiling BSDF shade (4/9)...";
+    }
+    if (enable_shadows and has_lights and !pipe.prepareKernel("wfPickLight")) {
+        return "Compiling the pick of a light (5/9)...";
     }
     if (enable_shadows) {
         const shadow_ready: bool = switch (node_format) {
@@ -493,18 +518,18 @@ pub fn prepareWavefrontKernels(
             .bvh2 => pipe.prepareKernel("wfShadowBvh2"),
         };
         if (!shadow_ready) {
-            return "Compiling shadow trace (5/8)...";
+            return "Compiling shadow trace (6/9)...";
         }
     }
     if (!pipe.prepareKernel("wfAccumulate")) {
-        return "Compiling accumulate (6/8)...";
+        return "Compiling accumulate (7/9)...";
     }
     if (enable_denoise) {
         if (!pipe.prepareKernel("wfDenoisePrefilter")) {
-            return "Compiling firefly filter (7/8)...";
+            return "Compiling firefly filter (8/9)...";
         }
         if (!pipe.prepareKernel("wfDenoiseAtrous")) {
-            return "Compiling SVGF denoiser (8/8)...";
+            return "Compiling SVGF denoiser (9/9)...";
         }
     }
     return null;
@@ -616,6 +641,9 @@ pub fn dispatchWavefrontSample(
         while (pass < passes) : (pass += 1) {
             runWavefrontTrace(pipe, node_format, tile_pixels);
             pipe.run("wfShadeBounce", tile_pixels);
+            if (run_shadows and params.light_count != 0) {
+                pipe.run("wfPickLight", tile_pixels);
+            }
             if (run_shadows) {
                 runWavefrontShadow(pipe, node_format, tile_pixels);
             }
@@ -624,6 +652,9 @@ pub fn dispatchWavefrontSample(
         runWavefrontTrace(pipe, node_format, tile_pixels);
         pipe.run("wfShadeDebug", tile_pixels);
         if (params.debug_view == rk.debug_shaded and params.enable_shadows != 0) {
+            if (params.light_count != 0) {
+                pipe.run("wfPickLight", tile_pixels);
+            }
             runWavefrontShadow(pipe, node_format, tile_pixels);
         }
     }

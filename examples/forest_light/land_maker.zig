@@ -100,7 +100,7 @@ pub const LandMaker = struct {
             var colors: [vr.blocks_per_chunk]u32 = undefined;
             maker.forest.fillChunk(ring, chunk, maker.materials);
             forest_file.describeChunk(maker.materials, maker.kinds, &colors);
-            try land.setChunk(ring, chunk, maker.kinds, &colors);
+            _ = try land.setChunk(ring, chunk, maker.kinds, &colors);
             if (land.recordOf(ring, chunk)) |record| {
                 sink.putLooks(record, maker.materials);
             }

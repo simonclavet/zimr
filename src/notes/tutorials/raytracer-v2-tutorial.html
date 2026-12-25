@@ -403,6 +403,8 @@
   <tr><td>View: Nodes</td><td><kbd>V</kbd></td><td>how hard each dot works</td></tr>
   <tr><td>DoF</td><td><kbd>B</kbd></td><td>the lens</td></tr>
   <tr><td>Toys</td><td><kbd>X</kbd></td><td>the box of toys: drag one, and let go to throw it</td></tr>
+  <tr><td>House</td><td><kbd>L</kbd></td><td>36 rooms and 216 torches: touch a torch and it goes out, touch a floor and you go there</td></tr>
+  <tr><td>Near lamps, in the house</td><td><kbd>J</kbd></td><td>the walls around the torches get grainy: each dot no longer knows which lamps are near</td></tr>
   <tr><td>SmoothN</td><td><kbd>N</kbd></td><td>the flat triangles of the toys&rsquo; balls</td></tr>
 </table>
 
@@ -501,6 +503,7 @@
   <li><a href="#beer-lambert-glass">Volumetric Beer-Lambert Glass Absorption</a></li>
   <li><a href="#showcase-benchmarks">Curated Showcase Scenes &amp; Measured Results</a></li>
   <li><a href="#box-of-toys">A Box of Toys: Bodies to Grab and Throw in the Cornell Box</a></li>
+  <li><a href="#torchlit-house">A House of 216 Torches: Which Lamp to Ask</a></li>
   </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
@@ -669,6 +672,10 @@ pub const RenderBudget = struct {
     /// split into pieces once a piece.
     triangles: u32 = 0,
     instances: u32 = 0,
+    /// The lights of the table (`GpuLight`): a glowing triangle, a ball or a spotlight each.
+    lights: u32 = 0,
+    /// The places that have a list of the lamps near them, `near_vec4s` `Vec`s each.
+    near_places: u32 = 0,
     /// The texture atlas's rows, `tex_atlas_width` texels each.
     atlas_rows: u32 = 0,
 
@@ -678,6 +685,8 @@ pub const RenderBudget = struct {
         .node_words = 4_000_000 * 2 * bvh.bvh2_node_words,
         .triangles = 4_000_000,
         .instances = 65_536,
+        .lights = 65_536,
+        .near_places = max_near_places,
         .atlas_rows = 8192,
     };
 
@@ -687,6 +696,8 @@ pub const RenderBudget = struct {
         .node_words = max_node_words,
         .triangles = max_tris,
         .instances = max_instances,
+        .lights = max_lights,
+        .near_places = max_near_places,
         .atlas_rows = tex_atlas_height,
     };
 
@@ -696,6 +707,8 @@ pub const RenderBudget = struct {
             self.node_words &lt;= most.node_words and
             self.triangles &lt;= most.triangles and
             self.instances &lt;= most.instances and
+            self.lights &lt;= most.lights and
+            self.near_places &lt;= most.near_places and
             self.atlas_rows &lt;= most.atlas_rows;
     }
 };</code></pre>
@@ -715,6 +728,9 @@ pub const RenderBudget = struct {
 ///                 gbuf_base           the G-buffer, 4 words a pixel
 ///     prim_meta   0                   the triangles' words, 8 each
 ///                 tex_atlas_base      the texture atlas, a word a texel
+///     instances   0                   the instances, 4 `Vec`s each
+///                 light_base          the table of lights, 5 `Vec`s each
+///                 near_base           the lists of the lamps near each place, 33 `Vec`s each
 ///
 /// The materials and the counters are always as many: some 28 KB.
 pub const GpuArenaLayout = struct {
@@ -732,6 +748,8 @@ pub const GpuArenaLayout = struct {
     gbuf_base: u32,
     denoise_pong_base: u32,
     tex_atlas_base: u32,
+    light_base: u32,
+    near_base: u32,
 
     pub fn compute(budget: RenderBudget) GpuArenaLayout {
         const pixels: u32 = budget.pixels;
@@ -740,13 +758,15 @@ pub const GpuArenaLayout = struct {
         const rays_or_plane: u32 = @max(tile_pixels * wf_vec_stride, pixels);
         const paths_words: u32 = tile_pixels * wf_u32_stride;
         const triangle_words: u32 = budget.triangles * bvh.tri_meta_words;
+        const instance_vecs: u32 = @max(budget.instances, 1) * bvh.instance_vec4s;
+        const light_vecs: u32 = budget.lights * light_vec4s;
         return .{
             // No field is empty: an empty scene keeps room for one triangle, one instance and one node. And the nodes
             // are whole fours of words, as the kernels read them.
             .nodes = (@max(budget.node_words, bvh.qbvh8_node_words) + 3) / 4 * 4,
             .prims = @max(budget.triangles, 1) * bvh.tri_vertex_words,
             .prim_meta = @max(triangle_words, bvh.tri_meta_words) + budget.atlas_rows * tex_atlas_width,
-            .instances = @max(budget.instances, 1) * bvh.instance_vec4s,
+            .instances = instance_vecs + light_vecs + budget.near_places * near_vec4s,
             .materials = max_materials * material_vec4s,
             .accum = pixels + rays_or_plane + pixels,
             .display = pixels + paths_words + pixels * gbuf_u32_stride,
@@ -756,6 +776,8 @@ pub const GpuArenaLayout = struct {
             .gbuf_base = pixels + paths_words,
             .denoise_pong_base = pixels + rays_or_plane,
             .tex_atlas_base = @max(triangle_words, bvh.tri_meta_words),
+            .light_base = instance_vecs,
+            .near_base = instance_vecs + light_vecs,
         };
     }
 
@@ -816,7 +838,8 @@ pub const Buffers = struct {
     prims: [declared_layout.prims]u32,
     /// Per-triangle metadata (8 words/tri: IDs, smooth normals, Q4.11 UVs), then the packed RGBA8 2D texture atlas.
     prim_meta: [declared_layout.prim_meta]u32,
-    /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance).
+    /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance), then the table of lights (`GpuLight`), then
+    /// the lists of the lamps near each place.
     instances: [declared_layout.instances]Vec,
     /// Material table (7 `Vec` per material: PBR factors, Beer-Lambert sigma_a, and 3 atlas rects).
     materials: [declared_layout.materials]Vec,
@@ -951,6 +974,37 @@ pub const Params = extern struct {
     /// The number of the material the ceiling lamp is made of (`light_indoor_point`): the light it gives.
     lamp_material: u32 = 3,
 
+    /// The table of lights: where it begins in `Buffers.instances`, how many lights it has, and the sum of their power,
+    /// as `raytracer_lights.makeTable` counts it. With 0 lights there is no table, and nothing asks for one.
+    light_base: u32 = declared_layout.light_base,
+    light_count: u32 = 0,
+    light_power: f32 = 0.0,
+    /// How many lights of the table a path looks at before it sends one of them its shadow ray, at its first hit and at
+    /// the later ones. The light is the same on average whatever they are; more looks take away noise. In a room of a
+    /// house of 36 rooms and 216 torches the variance of a sample is 1.7 times the square of the pixel's light with 16
+    /// looks (the median of the pixels), 1.9 with 8, 2.1 with 4, 3.1 with 2, and 17 with one, which goes by the lamps'
+    /// power alone.
+    light_looks: u32 = 16,
+
+    light_looks_later: u32 = 16,
+    /// What a ray sees that leaves the scene, with `light_lamps_only`.
+    background_r: f32 = 0.0,
+    background_g: f32 = 0.0,
+    background_b: f32 = 0.0,
+
+    /// The places with a list of the lamps near them (`raytracer_lights.NearLamps`), cubes in rows: the lowest corner
+    /// of them all, the length of their sides, how many there are along each axis, and where their lists begin in
+    /// `Buffers.instances`. With 0 along x there are none, and every look goes by the lamps' power.
+    near_low_x: f32 = 0.0,
+    near_low_y: f32 = 0.0,
+    near_low_z: f32 = 0.0,
+    near_size: f32 = 1.0,
+
+    near_count_x: u32 = 0,
+    near_count_y: u32 = 0,
+    near_count_z: u32 = 0,
+    near_base: u32 = declared_layout.near_base,
+
     /// Tells the kernels where the parts of the buffers begin.
     pub fn setLayout(self: *Params, layout: GpuArenaLayout) void {
         self.wf_vec_base = layout.wf_vec_base;
@@ -958,6 +1012,8 @@ pub const Params = extern struct {
         self.gbuf_base = layout.gbuf_base;
         self.denoise_pong_base = layout.denoise_pong_base;
         self.tex_atlas_base = layout.tex_atlas_base;
+        self.light_base = layout.light_base;
+        self.near_base = layout.near_base;
     }
 };</code></pre>
 </details>
@@ -2620,6 +2676,7 @@ pub fn traceBvh2Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
+    var turn: u32 = 0;
     var keep_traversing: bool = stack_top &gt; 0;
     while (keep_traversing) {
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
@@ -2775,7 +2832,12 @@ pub fn traceBvh2Gpu(
             }
         }
 
-        keep_traversing = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        turn += 1;
+        const has_more_to_visit: bool = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        keep_traversing = has_more_to_visit and turn &lt; max_walk_turns;
+    }
+    if (turn == max_walk_turns) {
+        result.stack_overflows += 1;
     }
 
     return result;
@@ -3638,6 +3700,7 @@ pub fn traceQbvh8Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
+    var turn: u32 = 0;
     var keep_traversing: bool = stack_top &gt; 0;
     while (keep_traversing) {
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
@@ -3806,7 +3869,12 @@ pub fn traceQbvh8Gpu(
             }
         }
 
-        keep_traversing = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        turn += 1;
+        const has_more_to_visit: bool = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        keep_traversing = has_more_to_visit and turn &lt; max_walk_turns;
+    }
+    if (turn == max_walk_turns) {
+        result.stack_overflows += 1;
     }
 
     return result;
@@ -5488,6 +5556,7 @@ pub fn traceBvh2Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
+    var turn: u32 = 0;
     var keep_traversing: bool = stack_top &gt; 0;
     while (keep_traversing) {
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
@@ -5643,7 +5712,12 @@ pub fn traceBvh2Gpu(
             }
         }
 
-        keep_traversing = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        turn += 1;
+        const has_more_to_visit: bool = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        keep_traversing = has_more_to_visit and turn &lt; max_walk_turns;
+    }
+    if (turn == max_walk_turns) {
+        result.stack_overflows += 1;
     }
 
     return result;
@@ -6248,17 +6322,39 @@ pub fn wfShadeBounce(id: u32) void {
         eff_emissive = eff_emissive * sampleAtlasBilinear(mat.emissive_rect, hit_uv, true);
     }
 
+    const lamp_share: f32 = shareOfLampLandedOn(
+        mat.glow,
+        hit_n.front_face,
+        luminance3(eff_emissive),
+        ray_origin,
+        hit_pos,
+        hit.t,
+        dot3(-ray_dir, hit_n.geom_ff),
+        prev_was_specular,
+        prev_bsdf_pdf,
+        bounce,
+    );
+
     var bounce_contrib: Vec = vec(0.0, 0.0, 0.0);
     var active_kind: u32 = mat.kind;
     var spec_f0: Vec = eff_albedo;
     var spec_weight: f32 = 1.0;
     var diff_albedo: Vec = eff_albedo;
     var gbuf_kind: u32 = mat.kind;
+    // A coat and what lies under it both have the light of the table's lamps, whichever of the two the path goes on by.
+    // How often it goes on by that one is part of the chance that its next ray lands on a lamp.
+    var lamp_surface: LampSurface = .{
+        .color = eff_albedo,
+        .metallic = if (mat.kind == material_metal) 1.0 else 0.0,
+        .matte_part = if (mat.kind == material_diffuse) 1.0 else 0.0,
+        .gloss_chance = if (mat.kind == material_metal) 1.0 else 0.0,
+    };
+    var lobe_chance: f32 = 1.0;
 
     if (mat.kind == material_principled) {
         const emit_lum: f32 = luminance3(eff_emissive);
         if (emit_lum &gt; 1.0e-5) {
-            bounce_contrib = throughput * eff_emissive;
+            bounce_contrib = throughput * eff_emissive * splat(lamp_share);
         }
         gbuf_kind = if (emit_lum &gt; 0.25)
             material_emissive
@@ -6272,12 +6368,17 @@ pub fn wfShadeBounce(id: u32) void {
         const omc2: f32 = omc * omc;
         const fresnel_d: f32 = 0.04 + 0.96 * (omc2 * omc2 * omc);
         const p_spec: f32 = clamp(eff_metallic + (1.0 - eff_metallic) * fresnel_d, 0.05, 1.0);
+        lamp_surface.metallic = eff_metallic;
+        lamp_surface.matte_part = (1.0 - eff_metallic) * (1.0 - fresnel_d);
+        lamp_surface.gloss_chance = p_spec;
         if (randF32(&amp;rng) &lt; p_spec) {
             active_kind = material_metal;
+            lobe_chance = p_spec;
             spec_f0 = lerp(vec(0.04, 0.04, 0.04), eff_albedo, eff_metallic);
             spec_weight = 1.0 / p_spec;
         } else {
             active_kind = material_diffuse;
+            lobe_chance = 1.0 - p_spec;
             const diff_scale: f32 = ((1.0 - eff_metallic) * (1.0 - fresnel_d)) / @max(1.0 - p_spec, 1.0e-4);
             diff_albedo = eff_albedo * splat(diff_scale);
         }
@@ -6302,12 +6403,27 @@ pub fn wfShadeBounce(id: u32) void {
     var has_shadow: bool = false;
     var alive: bool = true;
 
+    const has_table: bool = P.light_count != 0;
+    const path_chance: f32 = if (has_table) lobe_chance else 1.0;
+    // A gloss that is nearly a mirror shows the lamps by itself.
+    const has_gloss: bool = lamp_surface.gloss_chance &gt; 0.0 and clamp01(eff_roughness) &gt;= 0.05;
+    const wants_lamp: bool = (has_gloss or lamp_surface.matte_part &gt; 0.0) and
+        has_table and
+        P.enable_shadows != 0 and
+        P.light_kind != light_furnace;
+    if (wants_lamp) {
+        const r_clamped: f32 = clamp01(eff_roughness);
+        const alpha: f32 = if (has_gloss) r_clamped * r_clamped else 0.0;
+        leaveNoteForLamps(u_base, v_base, shadow_origin, hit_n, -ray_dir, throughput, alpha, lamp_surface);
+    }
+
     if (active_kind == material_emissive) {
         const direct_hit: bool = prev_was_specular or
             P.enable_shadows == 0 or
-            P.light_kind != light_indoor_point;
+            P.light_kind != light_indoor_point or
+            mat.glow != glow_by_chance;
         if (direct_hit) {
-            bounce_contrib = throughput * eff_emissive;
+            bounce_contrib = throughput * eff_emissive * splat(lamp_share);
         } else {
             // Veach Power-Heuristic MIS weight for a diffuse or rough-metal BSDF ray
             // hitting the horizontal ceiling area light (matches NEE PDF identically).
@@ -6378,7 +6494,7 @@ pub fn wfShadeBounce(id: u32) void {
                             const brdf_cos: Vec = fresnel * splat((d_val * g2 * spec_weight) / (4.0 * n_dot_v));
                             const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                             const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
-                            const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
+                            const pdf_bsdf: f32 = path_chance * (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
                             const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                             const lamp_mat: Material = loadMaterial(P.lamp_material);
                             nee_contrib = throughput * brdf_cos * lamp_mat.emission * splat(mis_w / pdf_nee);
@@ -6387,7 +6503,7 @@ pub fn wfShadeBounce(id: u32) void {
                             has_shadow = true;
                         }
                     }
-                } else {
+                } else if (P.light_kind != light_lamps_only) {
                     const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
                     const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&amp;rng) * splat(key_jitter));
                     const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
@@ -6444,7 +6560,7 @@ pub fn wfShadeBounce(id: u32) void {
                 throughput = throughput * fresnel * splat(g_ratio * spec_weight);
                 next_origin = shadow_origin;
                 next_dir = wi;
-                next_bsdf_pdf = (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
+                next_bsdf_pdf = path_chance * (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
                 prev_was_specular = !use_metal_nee;
             } else {
                 alive = false;
@@ -6533,7 +6649,7 @@ pub fn wfShadeBounce(id: u32) void {
                     const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                     const clamped_dist_sq: f32 = @max(dist_sq, 0.04);
                     const pdf_nee: f32 = clamped_dist_sq / (area * light_cos);
-                    const pdf_bsdf: f32 = n_dot_l * inv_pi;
+                    const pdf_bsdf: f32 = path_chance * n_dot_l * inv_pi;
                     const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                     const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
                     const lamp_mat: Material = loadMaterial(P.lamp_material);
@@ -6543,7 +6659,7 @@ pub fn wfShadeBounce(id: u32) void {
                     shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
                     has_shadow = true;
                 }
-            } else {
+            } else if (P.light_kind != light_lamps_only) {
                 // Soft outdoor sun disc or studio softbox key NEE (penumbra via angular jitter).
                 const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
                 const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&amp;rng) * splat(key_jitter));
@@ -6585,7 +6701,7 @@ pub fn wfShadeBounce(id: u32) void {
         }
         next_origin = shadow_origin;
         next_dir = scatter_dir;
-        next_bsdf_pdf = @max(dot3(hit_n.shade_n, scatter_dir), 1.0e-4) * inv_pi;
+        next_bsdf_pdf = path_chance * @max(dot3(hit_n.shade_n, scatter_dir), 1.0e-4) * inv_pi;
         prev_was_specular = false;
     }
 
@@ -6595,7 +6711,8 @@ pub fn wfShadeBounce(id: u32) void {
     const counted: u32 = (flags &gt;&gt; wf_counted_shift) &amp; wf_bounce_mask;
     const is_looked_through: bool = active_kind == material_dielectric and counted == 0;
     const next_counted: u32 = if (is_looked_through) counted else counted + 1;
-    if (next_counted &gt;= @max(P.max_bounces, 1)) {
+    const has_bounces_left: bool = next_counted &lt; @max(P.max_bounces, 1);
+    if (!has_bounces_left) {
         alive = false;
     }
 
@@ -6649,6 +6766,8 @@ pub fn wfShadeBounce(id: u32) void {
     const next_flags: u32 = (if (alive) wf_flag_alive else 0) |
         (if (prev_was_specular) wf_flag_prev_specular else 0) |
         (if (has_shadow) wf_flag_has_shadow else 0) |
+        (if (wants_lamp) wf_flag_wants_lamp else 0) |
+        (if (wants_lamp and has_bounces_left) wf_flag_shares_lamps else 0) |
         (next_bounce &lt;&lt; wf_bounce_shift) |
         (next_counted &lt;&lt; wf_counted_shift);
     b_display[u_base + wf_u32_flags] = next_flags;
@@ -6739,6 +6858,9 @@ pub fn dispatchWavefrontSample(
         while (pass &lt; passes) : (pass += 1) {
             runWavefrontTrace(pipe, node_format, tile_pixels);
             pipe.run("wfShadeBounce", tile_pixels);
+            if (run_shadows and params.light_count != 0) {
+                pipe.run("wfPickLight", tile_pixels);
+            }
             if (run_shadows) {
                 runWavefrontShadow(pipe, node_format, tile_pixels);
             }
@@ -6747,6 +6869,9 @@ pub fn dispatchWavefrontSample(
         runWavefrontTrace(pipe, node_format, tile_pixels);
         pipe.run("wfShadeDebug", tile_pixels);
         if (params.debug_view == rk.debug_shaded and params.enable_shadows != 0) {
+            if (params.light_count != 0) {
+                pipe.run("wfPickLight", tile_pixels);
+            }
             runWavefrontShadow(pipe, node_format, tile_pixels);
         }
     }
@@ -8006,6 +8131,8 @@ inline fn dispatchTrace(
 ) GpuHit {
     // Shadow rays always test both sides so thin single-sided walls cast shadows.
     const cull: bvh.BackfaceCull = if (comptime query_kind == .closest) cfg.cull_primary else .none;
+    const all: u32 = bvh.default_instance_mask;
+    const mask: u32 = if (comptime query_kind == .closest) all else all &amp; ~mask_seen_only;
     return switch (node_format) {
         .bvh2 =&gt; traceBvh2Gpu(
             query_kind,
@@ -8014,7 +8141,7 @@ inline fn dispatchTrace(
             cfg.root_idx,
             cfg.node_count,
             cfg.tlas_enabled,
-            bvh.default_instance_mask,
+            mask,
             ray,
         ),
         .qbvh8 =&gt; traceQbvh8Gpu(
@@ -8024,7 +8151,7 @@ inline fn dispatchTrace(
             cfg.root_idx,
             cfg.node_count,
             cfg.tlas_enabled,
-            bvh.default_instance_mask,
+            mask,
             ray,
         ),
     };
@@ -10187,8 +10314,7 @@ pub fn volumetricGlass(
 
 <details class="src-fold" data-src="examples/zimr_raytracer_v2/zimr_raytracer_v2.zig" data-decl="fn stepToys(">
   <summary><code>stepToys</code> &mdash; from the clock to the picture: the physics advances, the instances follow, the top tree is refitted</summary>
-  <pre><code class="zig">/// Moves the toys by the time that has passed since the last picture. If any of them moved, the picture keeps only its
-/// newest samples (`rk.keepHistory`); once all are at rest it gathers them all again, and clears.
+  <pre><code class="zig">/// Moves the toys by the time that has passed since the last picture.
 fn stepToys(s: *State) void {
     const box: *toys.ToyBox = if (s.toy_box) |*box| box else return;
     const scene: *TwoLevelScene = if (s.two_level) |*scene| scene else return;
@@ -10202,16 +10328,8 @@ fn stepToys(s: *State) void {
     if (has_moved) {
         discardParityProbe(s);
         refitOnProcessor(s, scene);
-        if (s.trail_time &gt; 0.0) {
-            const pictures: f32 = @round(s.trail_time / @max(s.picture_time, 1.0e-3));
-            s.history_limit = @trunc(clamp(pictures, 2.0, 32.0));
-        } else {
-            resetAccumulation(s);
-        }
-    } else if (s.history_limit != 0) {
-        s.sample_count = @min(s.sample_count, s.history_limit);
-        s.history_limit = 0;
     }
+    trailSamples(s, has_moved);
 }</code></pre>
 </details>
 
@@ -10348,10 +10466,236 @@ pub fn keepHistory(
 
 <p>The past it keeps is counted in time, not in pictures: 0.2 s by default, twelve pictures at 60 a second. The price is that a shadow, or the color a toy throws on a wall, trails the toy by about as much. The panel&rsquo;s <em>Trail</em> slider moves between the two evils, and at 0 every picture starts over. Once everything is at rest the limit goes, and the samples gather as in any other scene.</p>
 
+<h3 id="torchlit-house">10.6 A House of 216 Torches: Which Lamp to Ask</h3>
+
+<p>Key <code>L</code> opens a house of 36 rooms. 216 torches burn in it, and nine lanterns hang from its ceilings. Touch a torch and it goes out, touch it again and it burns; touch any other place and the camera goes there. The button <em>Above</em> lifts the camera over the walls, and the roof comes off.</p>
+
+<p>In the scenes before this one, a shadow ray had one lamp to go to. Here it has 234, for a lantern counts twice, once for each of its triangles. To ask them all takes 234 rays at every stop of every path. To ask one of them at random is right on average and useless in practice: nearly always it is a torch behind five walls.</p>
+
+<p><b>So each path looks at several lamps, and asks one.</b> To <em>look</em> costs no ray, only a little arithmetic: what would this lamp bring to the eye by way of this surface, if nothing stood between? To <em>ask</em> costs a shadow ray through the whole house. At each stop <code>wfPickLight</code> looks at 16 lamps and keeps one by lot, each with a chance in proportion to what it would bring. The one it keeps then brings the sum of what all 16 would. That is exact on average, however many it looks at (it is known as resampling, and Talbot described it in 2005). More looks only take noise away: in this house, 16 instead of 1 leave a twentieth of the variance in what the eye sees directly.</p>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn wfPickLight(">
+  <summary><code>wfPickLight</code> &mdash; looks at several lamps of the table, and keeps the one the shadow ray goes to</summary>
+  <pre><code class="zig">/// Wavefront Stage 3c, in a scene with a table of lights only: picks the one light a path sends its shadow ray to.
+///
+/// The path looks at several lights, and at one point of each: a quarter of them drawn from all there are, by nothing
+/// but their power, and the others from the list of those near the place where it stands. It reckons what each would
+/// bring to the eye if nothing stood in between, and keeps one of them, in proportion (Talbot's resampling, where
+/// ReSTIR begins). What the shading asked for itself, a ray to the sun, is one more to choose from. The one that is
+/// kept brings the sum of what all of them would, which makes up for the others: on average the light is exact, however
+/// few it looks at and whatever the lists say. More looks and better lists take away noise.
+pub fn wfPickLight(id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (P.tile_width == 0 or id &gt;= tile_pixel_count) {
+        return;
+    }
+
+    const u_base: u32 = P.wf_u32_base + id * wf_u32_stride;
+    const flags: u32 = b_display[u_base + wf_u32_flags];
+    if ((flags &amp; wf_flag_wants_lamp) == 0) {
+        return;
+    }
+
+    const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
+    const from_pack: Vec = b_accum[v_base + wf_vec_shadow_origin];
+    const from: Vec = vec(from_pack[0], from_pack[1], from_pack[2]);
+    const throughput_pack: Vec = b_accum[v_base + wf_vec_lamp_paint];
+    const throughput: Vec = vec(throughput_pack[0], throughput_pack[1], throughput_pack[2]);
+    const alpha: f32 = throughput_pack[3];
+    const has_gloss: bool = alpha &gt; 0.0;
+    const shade_n: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_shade_n]);
+    const geom_n: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_geom_n]);
+    const wo: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_wo]);
+    const surface: LampSurface = loadLampSurface(u_base);
+    const matte: Vec = surface.color * splat(surface.matte_part * 0.318309886);
+    const gloss: Vec = lerp(vec(0.04, 0.04, 0.04), surface.color, surface.metallic);
+    const n_dot_v: f32 = @max(dot3(wo, shade_n), 1.0e-4);
+    const lambda_v: f32 = ggxLambda(n_dot_v, alpha);
+
+    // The shading has counted this hit already.
+    const bounce: u32 = ((flags &gt;&gt; wf_bounce_shift) &amp; wf_bounce_mask) - 1;
+    const looks: u32 = lampLooks(bounce);
+    const looks_f: f32 = _f32(looks);
+    const looks_worth: f32 = worthOfLooks(looks);
+    const shares: bool = (flags &amp; wf_flag_shares_lamps) != 0;
+    const near: NearPlace = nearPlace(from);
+    var rng: u32 = b_display[u_base + wf_u32_rng];
+
+    var kept: Vec = vec(0.0, 0.0, 0.0);
+    var kept_dir: Vec = vec(0.0, 1.0, 0.0);
+    var kept_t_far: f32 = 0.0;
+    var kept_weight: f32 = 0.0;
+    var weight_sum: f32 = 0.0;
+    if ((flags &amp; wf_flag_has_shadow) != 0) {
+        const asked_for: Vec = b_accum[v_base + wf_vec_hit_or_shadow_contrib];
+        const asked_dir: Vec = b_accum[v_base + wf_vec_shadow_dir];
+        kept = vec(asked_for[0], asked_for[1], asked_for[2]);
+        kept_dir = vec(asked_dir[0], asked_dir[1], asked_dir[2]);
+        kept_t_far = asked_dir[3];
+        kept_weight = luminance3(kept);
+        weight_sum = kept_weight;
+    }
+
+    // The looks spread evenly over the table and over the lights' points: from a random start, in steps of the R3
+    // sequence (Roberts 2018), as whole numbers that wrap around.
+    var draw: u32 = nextRngU32(&amp;rng);
+    var along: u32 = nextRngU32(&amp;rng);
+    var across: u32 = nextRngU32(&amp;rng);
+    var look_index: u32 = 0;
+    while (look_index &lt; looks) : (look_index += 1) {
+        const look: LampLook = lookAtLamp(
+            from,
+            near,
+            look_index,
+            looks,
+            draw,
+            _f32(along &gt;&gt; 8) * (1.0 / 16_777_216.0),
+            _f32(across &gt;&gt; 8) * (1.0 / 16_777_216.0),
+        );
+        draw +%= 3_518_319_155;
+        along +%= 2_882_110_345;
+        across +%= 2_360_945_575;
+
+        const n_dot_l: f32 = dot3(shade_n, look.dir);
+        if (n_dot_l &gt; 0.0 and dot3(geom_n, look.dir) &gt; 0.0) {
+            // What the surface sends on to the eye of the light from there: by its matte part, and by its gloss. On a
+            // large lamp the path's next ray may land by itself, and each part leaves it the share of its own chance.
+            const is_large: bool = look.chance &gt; 0.0;
+            const pick_chance: f32 = look.chance * looks_worth;
+            const matte_chance: f32 = (1.0 - surface.gloss_chance) * n_dot_l * 0.318309886;
+            const matte_share: f32 = if (shares and is_large) misPowerWeight(pick_chance, matte_chance) else 1.0;
+            var sent_on: Vec = matte * splat(n_dot_l * matte_share);
+            if (has_gloss) {
+                const h_vec: Vec = normalize3(wo + look.dir);
+                const n_dot_h: f32 = @max(dot3(shade_n, h_vec), 1.0e-4);
+                const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
+                const d_over_4v: f32 = ggxD(n_dot_h, alpha) / (4.0 * n_dot_v);
+                const gloss_chance: f32 = surface.gloss_chance * d_over_4v / (1.0 + lambda_v);
+                const gloss_share: f32 = if (is_large) misPowerWeight(pick_chance, gloss_chance) else 1.0;
+                sent_on += schlickFresnelVec(gloss, v_dot_h) *
+                    splat(gloss_share * d_over_4v / (1.0 + lambda_v + ggxLambda(n_dot_l, alpha)));
+            }
+            const brings: Vec = throughput * sent_on * look.light * splat(1.0 / looks_f);
+            const weight: f32 = luminance3(brings);
+            weight_sum += weight;
+            if (randF32(&amp;rng) * weight_sum &lt; weight) {
+                kept = brings;
+                kept_dir = look.dir;
+                kept_t_far = @max(look.distance - 2.0e-3, 1.0e-4);
+                kept_weight = weight;
+            }
+        }
+    }
+
+    b_display[u_base + wf_u32_rng] = rng;
+    var next_flags: u32 = flags &amp; ~(wf_flag_wants_lamp | wf_flag_shares_lamps | wf_flag_has_shadow);
+    if (kept_weight &gt; 0.0) {
+        var light: Vec = kept * splat(weight_sum / kept_weight);
+        if (bounce &gt; 0 and P.firefly_clamp &gt; 0.0) {
+            light = vec(
+                @min(light[0], P.firefly_clamp),
+                @min(light[1], P.firefly_clamp),
+                @min(light[2], P.firefly_clamp),
+            );
+        }
+        b_accum[v_base + wf_vec_hit_or_shadow_contrib] = vec4(light[0], light[1], light[2], 0.0);
+        b_accum[v_base + wf_vec_shadow_dir] = vec4(kept_dir[0], kept_dir[1], kept_dir[2], kept_t_far);
+        next_flags |= wf_flag_has_shadow;
+    }
+    b_display[u_base + wf_u32_flags] = next_flags;
+}</code></pre>
+</details>
+
+<p><b>The 16 are not drawn evenly.</b> A lamp should be looked at as often as it is bright, and to find it must take no search. An <em>alias table</em> does both (Walker, 1977). It has as many rows as there are lamps, and all rows are equally likely. Each belongs to one lamp, which shares it with a second, brighter one, and a threshold says how much of the row is whose. One random number then does everything: its whole part names the row, and its fraction falls on one side of the threshold or the other. That takes two reads, for ten lamps or for ten thousand.</p>
+
+<details class="src-fold" data-src="src/raytracer_lights.zig" data-decl="pub fn makeTable(">
+  <summary><code>makeTable</code> &mdash; the weak lamps&rsquo; rows are filled up by the strong ones</summary>
+  <pre><code class="zig">/// Makes the table of `lights`, as many rows as there are lights, and gives back the sum of their power
+/// (`Params.light_power`). With no light in any of them it is 0, and the kernels must be told that there are none.
+pub fn makeTable(
+    scratch: Allocator,
+    lights: []const Light,
+    table: []GpuLight,
+) Allocator.Error!f32 {
+    assertf(lights.len == table.len, @src(), "{d} lights for a table of {d} rows", .{ lights.len, table.len });
+    const count: usize = lights.len;
+    const parts: []f64 = try scratch.alloc(f64, count);
+    defer scratch.free(parts);
+    const others: []u32 = try scratch.alloc(u32, count);
+    defer scratch.free(others);
+    const waiting: []u32 = try scratch.alloc(u32, count);
+    defer scratch.free(waiting);
+
+    var sum: f64 = 0.0;
+    for (lights, parts) |light, *part| {
+        part.* = power(light);
+        sum += part.*;
+    }
+    const over_sum: f64 = if (sum &gt; 0.0) 1.0 / sum else 0.0;
+    for (lights, table, parts) |light, *row, *part| {
+        const chance: f32 = @floatCast(part.* * over_sum);
+        row.* = pack(light);
+        row.rows[0][2] = if (light == .triangle) chance else -chance;
+        part.* *= over_sum * _f64(count);
+    }
+    shareRows(parts, others, waiting);
+    for (table, parts, others) |*row, part, other| {
+        row.rows[0][0] = @floatCast(part);
+        row.rows[0][1] = _f32(other);
+    }
+    return @floatCast(sum);
+}</code></pre>
+</details>
+
+<p>A flickering flame is another lamp in each picture, so the table is made anew each time: some 30 microseconds of the processor&rsquo;s time for the whole house, and 19 KB to send. Nothing else of the house is touched. It is an <code>RtWorld</code>: meshes that are built once, entities that show them, lamps, and a list of what the graphics card does not have yet.</p>
+
+<p><b>The flame you see is not the lamp that shines.</b> The flame is a mesh of 240 triangles in three colors. In the table a ball of 4 cm stands for it, which has one row and is easy to look at. Both would light the wall twice over, so the flame&rsquo;s material is only seen: by the eye, and in mirrors. And since the ball lies inside the flame, the flame must not stand in its light: its instance has a mask that shadow rays pass by.</p>
+
+<p><b>Wax and color at once.</b> A waxed tile sends light on in two ways: through the wax and back from its color, in all directions, and off the wax itself, like a weak mirror. The path has to go on by one of the two, and it draws lots: one time in twenty it is the wax, and then it counts twenty times. Were the lamps asked in the same way, the reflection of a torch in the floor would be a handful of bright dots. So a look does not care what the lot said. It adds up what the lamp brings by both.</p>
+
+<p><b>Near lamps come first.</b> Brightness alone is a poor guide in a house. The torch that lights the wall beside it is one lamp of 234, so 16 looks find it for one path in 13, and all the others see that wall far too dark. So the space around the lamps is cut into cubes, 1.4 m wide here, and each cube has a small table of its own, with the 32 lamps that are worth most there: their power over the square of their distance. Twelve of the 16 looks go to the table of the cube the path stands in, and now nine paths in ten find that torch. The other four still go to the big table, for a strong lamp far away that no small one holds. Key <code>J</code> switches the small tables off: hold still, and watch how long the walls around the torches take to clear.</p>
+
+<details class="src-fold" data-src="src/raytracer_lights.zig" data-decl="fn makeList(">
+  <summary><code>makeList</code> &mdash; the small table of one cube, from the lamps that are worth most there</summary>
+  <pre><code class="zig">/// Makes the list of one place anew, from the lights that are worth most there.
+fn makeList(self: *NearLamps, place: u32, strongest: *const Strongest) void {
+    const worths: []const f32 = &amp;strongest.worths;
+    const numbers: []const u32 = &amp;strongest.numbers;
+    var count: usize = rk.near_lamps;
+    while (count &gt; 0 and worths[count - 1] &lt;= worths[count] * (1.0 + least_gap)) {
+        count -= 1;
+    }
+    // Halfway between the last one in the list and the first one that is not. The unlit ones are not kept out.
+    const next: f32 = worths[count];
+    const cut: f32 = if (count == 0 or next == 0.0) next else 0.5 * (worths[count - 1] + next);
+
+    var sum: f64 = 0.0;
+    for (worths[0..count]) |worth| {
+        sum += worth;
+    }
+    const over_sum: f64 = if (sum &gt; 0.0) 1.0 / sum else 0.0;
+    var parts: [rk.near_lamps]f64 = @splat(0.0);
+    for (parts[0..count], worths[0..count]) |*part, worth| {
+        part.* = worth * over_sum * _f64(rk.near_lamps);
+    }
+    var others: [rk.near_lamps]u32 = undefined;
+    var waiting: [rk.near_lamps]u32 = undefined;
+    shareRows(&amp;parts, &amp;others, &amp;waiting);
+
+    const rows: []Vec = self.rows.items[@as(usize, place) * rk.near_vec4s ..][0..rk.near_vec4s];
+    rows[0] = vec4(cut, @floatCast(over_sum), 0.0, 0.0);
+    for (rows[1..], parts, others, numbers[0..rk.near_lamps]) |*row, part, other, number| {
+        row.* = vec4(@floatCast(part), _f32(numbers[other]), _f32(number), 0.0);
+    }
+}</code></pre>
+</details>
+
+<p><b>A list may be out of date, and the light is still exact.</b> Whatever a look finds is divided by the chance of having looked there. Both the list and the kernel work that chance out from the same numbers: where the lamp stood and how strong it was <em>when the list was made</em>. So a flame may flicker and sway, and no list changes until it is twice or half as strong, or a tenth of a cube away. When you put a torch out, some 260 of the 1,728 lists are made anew, in about a millisecond.</p>
+
 <h2 id="reference">11. API Reference</h2>
 <p>Generated automatically from the shipped source files by <code>zig build doc-folds</code>.</p>
 
-<!--doc-folds:ref src/bvtree.zig src/gpu/rt_kernels.zig src/raytracer.zig examples/zimr_raytracer_v2/zimr_raytracer_v2.zig examples/zimr_raytracer_v2/two_level_scene.zig examples/zimr_raytracer_v2/toy_box.zig examples/zimr_raytracer_v2/convex_pieces.zig-->
+<!--doc-folds:ref src/bvtree.zig src/gpu/rt_kernels.zig src/raytracer.zig src/raytracer_world.zig src/raytracer_lights.zig examples/zimr_raytracer_v2/zimr_raytracer_v2.zig examples/zimr_raytracer_v2/two_level_scene.zig examples/zimr_raytracer_v2/toy_box.zig examples/zimr_raytracer_v2/torchlit_house.zig examples/zimr_raytracer_v2/convex_pieces.zig-->
 <p><strong><code>src/bvtree.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -10496,16 +10840,17 @@ pub fn keepHistory(
 <tr><td><code>max_height</code></td><td>—</td></tr>
 <tr><td><code>max_pixels</code></td><td>—</td></tr>
 <tr><td><code>wf_max_tile_pixels</code></td><td>Maximum pixels per Wavefront tile dispatch, whatever the tile's shape.</td></tr>
-<tr><td><code>wf_vec_stride</code></td><td><code>Vec</code> slots per Wavefront tile pixel in <code>Buffers.accum[P.wf_vec_base + tid * 8]</code>: - <code>0</code>: active ray origin <code>(x, y, z, t_near)</code> - <code>1</code>: active ray dir <code>(x, y, z, t_far)</code> - <code>2</code>: hit geometric normal <code>(nx, ny, nz, t)</code> before shade; <code>shadow_contrib</code> <code>(r, g, b, 0)</code> after shade - <code>3</code>: hit barycentrics <code>(u, v, 0, 0)</code> - <code>4</code>: path throughput <code>(r, g, b, prev_bsdf_pdf)</code> (<code>.w</code> carries MIS BSDF PDF across bounces) - <code>5</code>: accumulated sample radiance <code>(r, g, b, 0)</code> - <code>6</code>: NEE / direct shadow ray origin <code>(x, y, z, t_near)</code> - <code>7</code>: NEE / direct shadow ray dir <code>(x, y, z, t_far)</code></td></tr>
+<tr><td><code>wf_vec_stride</code></td><td><code>Vec</code> slots per Wavefront tile pixel in <code>Buffers.accum[P.wf_vec_base + tid * 8]</code>: - <code>0</code>: active ray origin <code>(x, y, z, t_near)</code> - <code>1</code>: active ray dir <code>(x, y, z, t_far)</code> - <code>2</code>: hit geometric normal <code>(nx, ny, nz, t)</code> before shade; <code>shadow_contrib</code> <code>(r, g, b, 0)</code> after shade - <code>3</code>: hit barycentrics <code>(u, v, 0, 0)</code> - <code>4</code>: path throughput <code>(r, g, b, prev_bsdf_pdf)</code> (<code>.w</code> carries MIS BSDF PDF across bounces) - <code>5</code>: accumulated sample radiance <code>(r, g, b, 0)</code> - <code>6</code>: NEE / direct shadow ray origin <code>(x, y, z, t_near)</code> - <code>7</code>: NEE / direct shadow ray dir <code>(x, y, z, t_far)</code> While a path waits for <code>wfPickLight</code>, slot <code>3</code> holds <code>(r, g, b, alpha)</code>: the throughput with which it came to its surface, and the roughness of that surface's gloss (<code>0</code> = none that lamps are looked at for).</td></tr>
 <tr><td><code>wf_vec_ray_origin</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_ray_dir</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_hit_or_shadow_contrib</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_hit_uv</code></td><td>—</td></tr>
+<tr><td><code>wf_vec_lamp_paint</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_throughput</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_radiance</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_shadow_origin</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_shadow_dir</code></td><td>—</td></tr>
-<tr><td><code>wf_u32_stride</code></td><td><code>u32</code> slots per Wavefront tile pixel in <code>Buffers.display[P.wf_u32_base + tid * 8]</code>: - <code>0</code>: winning <code>tri_index</code> - <code>1</code>: winning <code>instance_idx</code> (<code>bvh.invalid_id</code> for single-level hits) - <code>2</code>: per-pixel RNG state (<code>u32</code>, zero float FTZ / NaN-quieting hazard) - <code>3</code>: packed path flags (<code>alive | prev_specular&lt;&lt;1 | has_shadow&lt;&lt;2 | bounce&lt;&lt;8</code>) - <code>4</code>: primary-ray <code>node_steps</code> (for <code>Nodes</code> debug heatmap) - <code>5</code>: primary-ray <code>tri_tests</code> (for <code>Tris</code> debug heatmap) - <code>6</code>: hit flag (<code>1</code> = hit, <code>0</code> = miss) - <code>7</code>: reserved padding (32-byte aligned)</td></tr>
+<tr><td><code>wf_u32_stride</code></td><td><code>u32</code> slots per Wavefront tile pixel in <code>Buffers.display[P.wf_u32_base + tid * 8]</code>: - <code>0</code>: winning <code>tri_index</code> - <code>1</code>: winning <code>instance_idx</code> (<code>bvh.invalid_id</code> for single-level hits) - <code>2</code>: per-pixel RNG state (<code>u32</code>, zero float FTZ / NaN-quieting hazard) - <code>3</code>: packed path flags (<code>alive | prev_specular&lt;&lt;1 | has_shadow&lt;&lt;2 | wants_lamp&lt;&lt;3 | shares_lamps&lt;&lt;4 | bounce&lt;&lt;8</code>) - <code>4</code>: primary-ray <code>node_steps</code> (for <code>Nodes</code> debug heatmap) - <code>5</code>: primary-ray <code>tri_tests</code> (for <code>Tris</code> debug heatmap) - <code>6</code>: hit flag (<code>1</code> = hit, <code>0</code> = miss) - <code>7</code>: free (32-byte aligned) While a path waits for <code>wfPickLight</code>, the words of its last hit hold the surface it stands on, packed: <code>0</code> the shading normal, <code>1</code> the triangle's, <code>4</code> the way back along the ray, <code>5</code> to <code>7</code> its <code>LampSurface</code>.</td></tr>
 <tr><td><code>wf_u32_tri_index</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_instance_idx</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_rng</code></td><td>—</td></tr>
@@ -10513,21 +10858,35 @@ pub fn keepHistory(
 <tr><td><code>wf_u32_node_steps</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_tri_tests</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_hit_flag</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_shade_n</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_geom_n</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_wo</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_red_green</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_blue_metallic</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_matte_gloss</code></td><td>—</td></tr>
 <tr><td><code>wf_flag_alive</code></td><td>—</td></tr>
 <tr><td><code>wf_flag_prev_specular</code></td><td>—</td></tr>
 <tr><td><code>wf_flag_has_shadow</code></td><td>—</td></tr>
+<tr><td><code>wf_flag_wants_lamp</code></td><td>The path stands on a surface that lamps can light: <code>wfPickLight</code> has a lamp to pick for it.</td></tr>
+<tr><td><code>wf_flag_shares_lamps</code></td><td>The path's next ray may land on a lamp by itself and brings its own share of that lamp's light, so the pick leaves it that share.</td></tr>
 <tr><td><code>wf_bounce_shift</code></td><td>—</td></tr>
 <tr><td><code>wf_bounce_mask</code></td><td>—</td></tr>
 <tr><td><code>wf_counted_shift</code></td><td>Where a path keeps how many of its hits counted as bounces: all but the glass it looks through (<code>Params.glass_passes</code>).</td></tr>
 <tr><td><code>gbuf_u32_stride</code></td><td>Per-pixel persistent G-buffer stride (<code>4 u32</code> words/pixel in <code>Buffers.display[P.gbuf_base + px * 4]</code>): - <code>0</code>: packed octahedral world shading normal (<code>zm.encodeOctahedralNormal</code>, <code>0</code> on sky miss) - <code>1</code>: primary hit distance (<code>zm.floatToOrderedU32(t)</code>, <code>0xFFFF_FFFF</code> on sky miss) - <code>2</code>: packed linear albedo RGB8 (<code>bits 0..23</code>) + material class tag (<code>bits 24..31</code>: <code>0..3</code> or <code>255 = sky</code>) - <code>3</code>: how many samples went through other points of the pixel than its middle (<code>bits 16..31</code>), and how many of those met another surface there (<code>bits 0..15</code>): <code>countFirstHit</code></td></tr>
 <tr><td><code>gbuf_sky_tag</code></td><td>—</td></tr>
 <tr><td><code>gpu_stack_capacity</code></td><td>Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64) cuts mobile private-memory/register pressure by 25% while covering multi-million triangle <code>BVH2</code> and two-level <code>QBVH8</code> trees with zero overflows.</td></tr>
+<tr><td><code>max_walk_turns</code></td><td>How many turns a ray's walk may take, one for every node, leaf or instance it comes to.</td></tr>
 <tr><td><code>max_tris</code></td><td>The largest scene the CPU twin's arrays hold (<code>RenderBudget.twin</code>).</td></tr>
 <tr><td><code>max_node_words</code></td><td>Worst-case BVH2 holds <code>2 * max_tris</code> nodes (8 words/node); the same budget holds <code>max_tris * 2 / 3</code> QBVH8 nodes (24 words/node) - generous for both.</td></tr>
 <tr><td><code>tex_atlas_width</code></td><td>Packed RGBA8 2D texture atlas, appended to <code>b_prim_meta</code> right after the triangles' words so textured PBR scenes keep the strict &lt;= 8 GPU storage buffer budget on every device.</td></tr>
 <tr><td><code>tex_atlas_height</code></td><td>—</td></tr>
 <tr><td><code>tex_atlas_pixels</code></td><td>—</td></tr>
 <tr><td><code>max_instances</code></td><td>—</td></tr>
+<tr><td><code>max_lights</code></td><td>The lights the CPU twin's arrays hold, <code>light_vec4s</code> <code>Vec</code>s each (<code>GpuLight</code>).</td></tr>
+<tr><td><code>light_vec4s</code></td><td>—</td></tr>
+<tr><td><code>max_near_places</code></td><td>THE LAMPS NEAR EACH PLACE (<code>raytracer_lights.NearLamps</code>): how many places there are at most, how many lamps the list of one holds, and its <code>Vec</code>s, one for each lamp and one before them.</td></tr>
+<tr><td><code>near_lamps</code></td><td>—</td></tr>
+<tr><td><code>near_vec4s</code></td><td>—</td></tr>
 <tr><td><code>max_materials</code></td><td>—</td></tr>
 <tr><td><code>material_vec4s</code></td><td>—</td></tr>
 <tr><td><code>stats_word_count</code></td><td>—</td></tr>
@@ -10568,9 +10927,15 @@ pub fn keepHistory(
 <tr><td><code>light_indoor_point</code></td><td>—</td></tr>
 <tr><td><code>light_furnace</code></td><td>Uniform unit <code>(1, 1, 1)</code> sky dome with zero direct lights (white-furnace test).</td></tr>
 <tr><td><code>light_studio</code></td><td>Dark studio cyclorama with warm key softbox, cool rim softbox, and directional key NEE.</td></tr>
+<tr><td><code>light_lamps_only</code></td><td>The lights of the table alone (<code>Params.light_count</code>), before a plain background (<code>Params.background_r</code>).</td></tr>
+<tr><td><code>mask_seen_only</code></td><td>WHAT IS SEEN AND CASTS NO SHADOW: an instance whose mask is this bit alone.</td></tr>
+<tr><td><code>glow_by_chance</code></td><td>What a glowing material does for the light of its scene (<code>Material.glow</code>).</td></tr>
+<tr><td><code>glow_in_table</code></td><td>Its triangles are lights of the table, where shadow rays are sent to them.</td></tr>
+<tr><td><code>glow_only_seen</code></td><td>Another light of the table stands for it, a ball for the flame of a torch: it is seen, by the eye and in mirrors, and gives no light of its own.</td></tr>
 <tr><td><code>integrator_path_trace</code></td><td>Integrator modes selected by <code>Params.integrator_mode</code>.</td></tr>
 <tr><td><code>integrator_direct</code></td><td>—</td></tr>
-<tr><td><code>Material</code></td><td>Plain material description packed into 7 <code>Vec</code> slots in <code>Buffers.materials</code>: - <code>w0</code>: <code>(albedo.rgb, kind)</code> - <code>w1</code>: <code>(emission.rgb, roughness)</code> - <code>w2</code>: <code>(ior, metallic, transmission, 0)</code> - <code>w3</code>: <code>(sigma_a.rgb, has_volume)</code> - Beer-Lambert absorption <code>(1/m)</code> for volumetric glass - <code>w4</code>: <code>base_color_rect</code> <code>(x_px, y_px, w_px, h_px)</code> in <code>b_prim_meta[tex_atlas_base..]</code> - <code>w5</code>: <code>mr_rect</code> <code>(x_px, y_px, w_px, h_px)</code> (glTF <code>G = roughness</code>, <code>B = metallic</code>) - <code>w6</code>: <code>emissive_rect</code> <code>(x_px, y_px, w_px, h_px)</code> (sRGB emissive RGB)</td></tr>
+<tr><td><code>Material</code></td><td>Plain material description packed into 7 <code>Vec</code> slots in <code>Buffers.materials</code>: - <code>w0</code>: <code>(albedo.rgb, kind)</code> - <code>w1</code>: <code>(emission.rgb, roughness)</code> - <code>w2</code>: <code>(ior, metallic, transmission, glow)</code> - <code>w3</code>: <code>(sigma_a.rgb, has_volume)</code> - Beer-Lambert absorption <code>(1/m)</code> for volumetric glass - <code>w4</code>: <code>base_color_rect</code> <code>(x_px, y_px, w_px, h_px)</code> in <code>b_prim_meta[tex_atlas_base..]</code> - <code>w5</code>: <code>mr_rect</code> <code>(x_px, y_px, w_px, h_px)</code> (glTF <code>G = roughness</code>, <code>B = metallic</code>) - <code>w6</code>: <code>emissive_rect</code> <code>(x_px, y_px, w_px, h_px)</code> (sRGB emissive RGB)</td></tr>
+<tr><td><code>GpuLight</code></td><td>One light of the table, <code>light_vec4s</code> <code>Vec</code>s at <code>Params.light_base</code> in <code>Buffers.instances</code>.</td></tr>
 <tr><td><code>config</code></td><td>Range-based readback (<code>requestRange</code>) avoids allocating a full <code>Buffers</code> CPU mirror (saving WASM heap on mobile browsers and RAM on native desktop).</td></tr>
 <tr><td><code>Buffers</code></td><td>All GPU storage buffers for <code>zimr_raytracer_v2</code> - strictly &lt;= 8 fields so native Vulkan (which binds every field per kernel) and stock WebGPU devices (<code>maxStorageBuffersPerShaderStage = 8</code>) both bind cleanly.</td></tr>
 <tr><td><code>Params</code></td><td>Scalar-only uniform block (<code>@sizeOf(Params) % 16 == 0</code>, checked at comptime).</td></tr>
@@ -10602,6 +10967,7 @@ pub fn keepHistory(
 <tr><td><code>wfTraceQbvh8</code></td><td>Wavefront closest-hit traversal kernel for 96-byte 8-wide quantized <code>QBVH8</code> trees.</td></tr>
 <tr><td><code>wfShadowBvh2</code></td><td>Wavefront any-hit <code>.occluded</code> shadow traversal kernel for 32-byte <code>BVH2</code> trees.</td></tr>
 <tr><td><code>wfShadowQbvh8</code></td><td>Wavefront any-hit <code>.occluded</code> shadow traversal kernel for 96-byte <code>QBVH8</code> trees.</td></tr>
+<tr><td><code>wfPickLight</code></td><td>Wavefront Stage 3c, in a scene with a table of lights only: picks the one light a path sends its shadow ray to.</td></tr>
 <tr><td><code>wfShadeBounce</code></td><td>Wavefront Stage 3 (Path GI material evaluation): evaluate all four physical BSDFs (<code>material_emissive</code>, Heitz GGX VNDF <code>material_metal</code> + MIS NEE, <code>material_dielectric</code>, and <code>material_diffuse</code> + R2 QMC / Veach Power-Heuristic MIS NEE), write the persistent primary-hit G-buffer on <code>bounce == 0</code>, and apply Russian Roulette with zero BVH traversal code in the shader.</td></tr>
 <tr><td><code>wfShadeDebug</code></td><td>Wavefront Stage 3b (Direct lighting &amp; 6 diagnostic views): shade primary hit for <code>Nodes</code>, <code>Tris</code>, <code>Norm</code>, <code>Bary</code>, <code>Depth</code>, <code>PrimID</code>, or single-bounce <code>Direct</code> lighting (queuing a shadow ray for <code>wfShadowBvh2</code> / <code>wfShadowQbvh8</code> when <code>enable_shadows != 0</code>).</td></tr>
 <tr><td><code>wfAccumulate</code></td><td>Wavefront Stage 5: sanitize each tile pixel's completed sample radiance (NaN/Inf guard + optional firefly clamp) and accumulate it into <code>b_accum[pixel_index]</code> with per-pixel <code>.w</code>.</td></tr>
@@ -10613,9 +10979,9 @@ pub fn keepHistory(
 <tr><td><code>refitBvh2LevelPushed</code></td><td>Native Vulkan push-constant (<code>Pipe.runPushed</code>) fast path for bottom-up <code>BVH2</code> refit.</td></tr>
 <tr><td><code>refitQbvh8Level</code></td><td>Portable WebGPU + Vulkan level-parallel GPU bottom-up <code>QBVH8</code> refit kernel.</td></tr>
 <tr><td><code>refitQbvh8LevelPushed</code></td><td>Native Vulkan push-constant (<code>Pipe.runPushed</code>) fast path for bottom-up <code>QBVH8</code> refit.</td></tr>
-<tr><td><code>portable_kernels</code></td><td>Portable WebGPU + Vulkan kernel list (all 15 entries translated by <code>spv2wgsl</code>).</td></tr>
+<tr><td><code>portable_kernels</code></td><td>Portable WebGPU + Vulkan kernel list (all 16 entries translated by <code>spv2wgsl</code>).</td></tr>
 <tr><td><code>native_kernels</code></td><td>Native-only Vulkan fast-path entries (never translated to WebGPU WGSL).</td></tr>
-<tr><td><code>kernels</code></td><td>Active kernel list consumed by <code>z.Compute(@This())</code>: 15 portable kernels on WebGPU, plus native-only push-constant refit kernels on desktop Vulkan builds.</td></tr>
+<tr><td><code>kernels</code></td><td>Active kernel list consumed by <code>z.Compute(@This())</code>: 16 portable kernels on WebGPU, plus native-only push-constant refit kernels on desktop Vulkan builds.</td></tr>
 </table>
 
 <p><strong><code>src/raytracer.zig</code></strong></p>
@@ -10631,6 +10997,7 @@ pub fn keepHistory(
 <tr><td><code>kernel_specs</code></td><td>Comptime-built shader table (<code>@embedFile(name ++ "_wgsl")</code>) for every active entry of <code>rt_kernels</code>: 15 portable Wavefront + SVGF denoiser + utility WGSL entries on WebGPU, plus native-only <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> SPIR-V on desktop.</td></tr>
 <tr><td><code>initPipe</code></td><td>THE PATH TRACER'S PIPE ON A GPU, its buffers as long as <code>budget</code> asks (<code>Compute.initGpuSized</code>), its kernels compiled when they are first needed (<code>prepareWavefrontKernels</code>).</td></tr>
 <tr><td><code>resizePipe</code></td><td>GIVES THE PIPE THE BUFFERS <code>budget</code> ASKS FOR; nothing compiles again.</td></tr>
+<tr><td><code>Sides</code></td><td>Which copies of the buffers get what is sent (<code>sendWorld</code>).</td></tr>
 <tr><td><code>sendWorld</code></td><td>GIVES THE PIPE WHAT IT LACKS OF A GAME WORLD, for a picture of at most <code>pixels</code> pixels: only what has changed, or everything when the world has outgrown a buffer.</td></tr>
 <tr><td><code>usesNativePushRefit</code></td><td>True on desktop Vulkan builds where <code>dispatchGpuBvh2Refit</code> / <code>dispatchGpuQbvh8Refit</code> stream all bottom-up tree levels inside ONE <code>Pipe.beginBatch()</code> ..</td></tr>
 <tr><td><code>RenderEnvelope</code></td><td>Three target rendering workflows sharing the exact same Wavefront compute pipeline: - <code>.realtime</code>: interactive 60 fps progressive path tracing (auto-tiled Wavefront dispatch) - <code>.offline_video</code>: ~1 s/frame TDR-safe tile-chunked render (32 spp, 6 bounces) - <code>.hero_still</code>: high-spp TDR-safe tile-chunked still (256 spp, 8 bounces + auto PNG)</td></tr>
@@ -10654,6 +11021,36 @@ pub fn keepHistory(
 <tr><td><code>PngExporter</code></td><td>Non-blocking pure-Zig PNG exporter built on <code>Pipe.requestRange(.display)</code> + <code>z.codecs.png.encode</code> + <code>z.userfile.offerDownload</code> (identical API on Web &amp; Native).</td></tr>
 <tr><td><code>LoadedScene</code></td><td>Complete CPU-side imported 3D scene ready for <code>BVTree</code> building and GPU upload: world-space triangles (with smooth normals, Q4.11 UVs, and per-primitive material IDs), physically based <code>Material</code> descriptors, and shelf-packed RGBA8 2D texture atlas rows.</td></tr>
 <tr><td><code>loadSceneFromBytes</code></td><td>Load a complete multi-material textured <code>.glb</code> / <code>.gltf</code>, <code>.obj</code>, or <code>.stl</code> scene into world-space <code>bvtree.Triangle</code>s, physically based <code>rk.Material</code>s (mapped starting at <code>material_offset</code>), and a shelf-packed RGBA8 2D texture atlas.</td></tr>
+</table>
+
+<p><strong><code>src/raytracer_world.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>ShiningBall</code></td><td>—</td></tr>
+<tr><td><code>Error</code></td><td>Why something does not go into the world: there is no memory, or a buffer would be longer than any may be.</td></tr>
+<tr><td><code>TexturesHandle</code></td><td>—</td></tr>
+<tr><td><code>MaterialHandle</code></td><td>—</td></tr>
+<tr><td><code>MeshHandle</code></td><td>—</td></tr>
+<tr><td><code>EntityHandle</code></td><td>—</td></tr>
+<tr><td><code>LightHandle</code></td><td>—</td></tr>
+<tr><td><code>SpawnOptions</code></td><td>—</td></tr>
+<tr><td><code>RayHit</code></td><td>What a ray meets first.</td></tr>
+<tr><td><code>Write</code></td><td>ONE WRITE into the kernels' buffers: <code>data</code> goes into the field it is named for, from the element <code>offset</code> on.</td></tr>
+<tr><td><code>RtWorld</code></td><td>The world, as the head of this file tells it.</td></tr>
+</table>
+
+<p><strong><code>src/raytracer_lights.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>GlowingTriangle</code></td><td>A triangle of the scene that glows.</td></tr>
+<tr><td><code>Cone</code></td><td>The cone of a spotlight: all of the light up to <code>inner_turns</code> from its axis, none from <code>outer_turns</code> on.</td></tr>
+<tr><td><code>ShiningBall</code></td><td>A small ball that shines, evenly all around or in a cone.</td></tr>
+<tr><td><code>Light</code></td><td>One light, as the processor knows it.</td></tr>
+<tr><td><code>power</code></td><td>All the light it gives off, in every direction together, over pi.</td></tr>
+<tr><td><code>makeTable</code></td><td>Makes the table of <code>lights</code>, as many rows as there are lights, and gives back the sum of their power (<code>Params.light_power</code>).</td></tr>
+<tr><td><code>NearLamps</code></td><td>THE LAMPS NEAR EACH PLACE.</td></tr>
+<tr><td><code>lampOf</code></td><td>The lamp that a glowing triangle of a mesh is, where <code>placed</code> puts the mesh.</td></tr>
+<tr><td><code>dropRepeats</code></td><td>Drops all but one of the triangles that are the same, among those from <code>first</code> on, and puts them in order.</td></tr>
 </table>
 
 <p><strong><code>examples/zimr_raytracer_v2/zimr_raytracer_v2.zig</code></strong></p>
@@ -10689,6 +11086,21 @@ pub fn keepHistory(
 <tr><td><code>bunny_size</code></td><td>—</td></tr>
 <tr><td><code>buildMeshes</code></td><td>The triangles of every mesh, by its number.</td></tr>
 <tr><td><code>ToyBox</code></td><td>—</td></tr>
+</table>
+
+<p><strong><code>examples/zimr_raytracer_v2/torchlit_house.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>room_count</code></td><td>—</td></tr>
+<tr><td><code>torch_count</code></td><td>—</td></tr>
+<tr><td><code>wall_height</code></td><td>—</td></tr>
+<tr><td><code>isAbove</code></td><td>Whether an eye stands higher than the walls.</td></tr>
+<tr><td><code>insideRoom</code></td><td>The nearest place inside a room, at arm's length from its walls, and higher than all that stands on its floor.</td></tr>
+<tr><td><code>first_view</code></td><td>What the camera shows first: a corner of a room, and doors into others on both sides of it.</td></tr>
+<tr><td><code>fovyDeg</code></td><td>THE ANGLE THE EYE SEES, from the top of the view to its bottom.</td></tr>
+<tr><td><code>Walk</code></td><td>Where the camera is on its way to, a little nearer each picture.</td></tr>
+<tr><td><code>Pointed</code></td><td>What a finger on the picture points at.</td></tr>
+<tr><td><code>House</code></td><td>—</td></tr>
 </table>
 
 <p><strong><code>examples/zimr_raytracer_v2/convex_pieces.zig</code></strong></p>

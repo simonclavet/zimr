@@ -26,6 +26,7 @@ const land_file = @import("forest_light_land.zig");
 const past_file = @import("forest_light_past.zig");
 
 const Kind = vr.Kind;
+const CubeBox = land_file.CubeBox;
 const Land = land_file.Land;
 const Meeting = vr.Meeting;
 const Past = past_file.Past;
@@ -42,6 +43,8 @@ const normalize3 = zm.normalize3;
 const splat = zm.splat;
 const vec = zm.vec;
 const clamp = zm.clamp;
+const max = zm.max;
+const min = zm.min;
 const cosTurns = zm.cosTurns;
 const sinTurns = zm.sinTurns;
 const sqrt = zm.sqrt;
@@ -101,7 +104,7 @@ fn fill(
                         }
                     }
                 }
-                try land.setChunk(ring, .{ .x = chunk_x, .y = chunk_y, .z = chunk_z }, kinds, &colors);
+                _ = try land.setChunk(ring, .{ .x = chunk_x, .y = chunk_y, .z = chunk_z }, kinds, &colors);
             }
         }
     }
@@ -866,32 +869,91 @@ test "the copy sends what changed, gives records back, and says when it is full"
     @memset(kinds, .open);
     land.writes.clearRetainingCapacity();
     // All open: a word in the table, no record.
-    try land.setChunk(0, .{ .x = 1, .y = 2, .z = 3 }, kinds, &colors);
+    try expectEqual(null, try land.setChunk(0, .{ .x = 1, .y = 2, .z = 3 }, kinds, &colors));
     try expectEqual(1, land.writes.items.len);
     try expectEqual(0, land.recordCount());
     // Two with a cube in them, and no room for a third.
     kinds[5] = .solid;
     land.writes.clearRetainingCapacity();
-    try land.setChunk(0, .{ .x = 1, .y = 2, .z = 3 }, kinds, &colors);
+    _ = try land.setChunk(0, .{ .x = 1, .y = 2, .z = 3 }, kinds, &colors);
     // The record, the chunk's word, and the roof, which is higher now.
     try expectEqual(3, land.writes.items.len);
     try expectEqual(vr.record_words, land.writes.items[0].count);
     try expectEqual(vr.header_roof, land.writes.items[2].first);
     try expectEqual(4 * 32, @as(i32, @bitCast(land.words[vr.header_roof])));
-    try land.setChunk(0, .{ .x = 2, .y = 2, .z = 3 }, kinds, &colors);
+    // The same once more: nothing to send.
+    land.writes.clearRetainingCapacity();
+    try expectEqual(null, try land.setChunk(0, .{ .x = 1, .y = 2, .z = 3 }, kinds, &colors));
+    try expectEqual(0, land.writes.items.len);
+    _ = try land.setChunk(0, .{ .x = 2, .y = 2, .z = 3 }, kinds, &colors);
     try expectError(error.LandFull, land.setChunk(0, .{ .x = 3, .y = 2, .z = 3 }, kinds, &colors));
     try expectEqual(vr.entry_absent, land.entry(0, .{ .x = 3, .y = 2, .z = 3 }));
     // One that changes keeps its record; one that becomes solid gives it back; one that goes gives it back too.
     const record: u32 = land.entry(0, .{ .x = 1, .y = 2, .z = 3 });
     kinds[6] = .leaves;
-    try land.setChunk(0, .{ .x = 1, .y = 2, .z = 3 }, kinds, &colors);
+    _ = try land.setChunk(0, .{ .x = 1, .y = 2, .z = 3 }, kinds, &colors);
     try expectEqual(record, land.entry(0, .{ .x = 1, .y = 2, .z = 3 }));
     @memset(kinds, .solid);
-    try land.setChunk(0, .{ .x = 1, .y = 2, .z = 3 }, kinds, &colors);
+    _ = try land.setChunk(0, .{ .x = 1, .y = 2, .z = 3 }, kinds, &colors);
     try expectEqual(1, land.recordCount());
     try land.moveWindow(0, .{ .x = 4, .y = 0, .z = 0 });
     try expectEqual(0, land.recordCount());
     try expectEqual(vr.entry_absent, land.entry(0, .{ .x = 17, .y = 2, .z = 3 }));
+}
+
+/// The cube at a place in a chunk's list of kinds (`vr.kindIndex`), where `corner` is the chunk's lowest cube.
+fn cubeAtIndex(corner: Place, index: usize) Place {
+    const row: usize = index / vr.chunk_side;
+    return .{
+        .x = corner.x + _i32(index % vr.chunk_side),
+        .y = corner.y + _i32(row % vr.chunk_side),
+        .z = corner.z + _i32(row / vr.chunk_side),
+    };
+}
+
+test "a chunk that changes says where, whatever it was before and is now" {
+    var land: Land = try .init(testing_allocator, .{ .ring_count = 1, .most_records = 1 });
+    defer land.deinit();
+    const colors: [vr.blocks_per_chunk]u32 = testColors();
+    const kinds: *[vr.cubes_per_chunk]Kind = try testing_allocator.create([vr.cubes_per_chunk]Kind);
+    defer testing_allocator.destroy(kinds);
+    const chunk: Place = .{ .x = 1, .y = 2, .z = 3 };
+    const corner: Place = .{ .x = 32, .y = 64, .z = 96 };
+    var random_state: Random.DefaultPrng = .init(0xB0C5);
+    const random: Random = random_state.random();
+
+    // It comes: nobody has seen it otherwise.
+    @memset(kinds, .solid);
+    try expectEqual(null, try land.setChunk(0, chunk, kinds, &colors));
+    var rounds_alike: u32 = 0;
+    for (0..60) |round| {
+        // Some cubes become something else; now and then all of them do.
+        const old: [vr.cubes_per_chunk]Kind = kinds.*;
+        if (round % 10 == 9) {
+            @memset(kinds, if (round % 20 == 9) .open else .solid);
+        } else {
+            for (0..1 + round % 4) |_| {
+                kinds[random.uintLessThan(usize, vr.cubes_per_chunk)] = random.enumValue(Kind);
+            }
+        }
+        var expected: ?CubeBox = null;
+        for (old, kinds, 0..) |was, is, index| {
+            if (was != is) {
+                const cube: Place = cubeAtIndex(corner, index);
+                const alone: CubeBox = .{ .low = cube, .high = cube };
+                expected = if (expected) |box| box.with(alone) else alone;
+            }
+        }
+        rounds_alike += @intFromBool(expected == null);
+        try expectEqual(expected, try land.setChunk(0, chunk, kinds, &colors));
+        for (kinds, 0..) |kind, index| {
+            try expectEqual(kind, land.kindAt(0, cubeAtIndex(corner, index)).?);
+        }
+    }
+    try expect(rounds_alike > 0 and rounds_alike < 30);
+    // Gone, and back: a chunk that comes.
+    try land.forgetChunk(0, chunk);
+    try expectEqual(null, try land.setChunk(0, chunk, kinds, &colors));
 }
 
 // ---- The points of light, on the processor ----
@@ -946,19 +1008,19 @@ fn turnPoints(turns: u32) void {
 }
 
 const TestPointReader = struct {
-    pub inline fn pointWord(index: u32) u32 {
+    pub inline fn pointWord(_: TestPointReader, index: u32) u32 {
         return kernels.g.B.points[index];
     }
 
-    pub inline fn eye() Vec {
+    pub inline fn eye(_: TestPointReader) Vec {
         return eyeOfKernels();
     }
 
-    pub inline fn firstLevel() u32 {
+    pub inline fn firstLevel(_: TestPointReader) u32 {
         return kernels.g.P.first_level;
     }
 
-    pub inline fn levelCount() u32 {
+    pub inline fn levelCount(_: TestPointReader) u32 {
         return kernels.g.P.level_count;
     }
 };
@@ -1007,6 +1069,166 @@ test "every block of a window has its own point, on both sides of 0" {
             try expectEqual(0.0, lp.pointsAround(_u32(level), eye - vec(0.0, 0.0, 11.0 * spacing), eye).level_share);
             try expect(lp.pointsAround(_u32(level), eye + vec(0.0, 0.0, 12.0 * spacing), eye).level_share == 1.0);
         }
+    }
+}
+
+/// Points that a test fills by hand, and how much of the sun comes to the faces along x, y and z at each of them.
+const hand_sun_shares: Vec = vec(0.25, 0.5, 1.0);
+const HandPoints = struct {
+    words: []u32,
+    level_count: u32,
+    eye_at: Vec,
+
+    fn init(level_count: u32, eye_at: Vec) !HandPoints {
+        const words: []u32 =
+            try testing_allocator.alloc(u32, level_count * lp.points_per_level * lp.point_words);
+        @memset(words, 0);
+        return .{ .words = words, .level_count = level_count, .eye_at = eye_at };
+    }
+
+    fn deinit(points: HandPoints) void {
+        testing_allocator.free(points.words);
+    }
+
+    pub inline fn pointWord(points: HandPoints, index: u32) u32 {
+        return points.words[index];
+    }
+
+    pub inline fn eye(points: HandPoints) Vec {
+        return points.eye_at;
+    }
+
+    pub inline fn firstLevel(_: HandPoints) u32 {
+        return 0;
+    }
+
+    pub inline fn levelCount(points: HandPoints) u32 {
+        return points.level_count;
+    }
+
+    /// Lets all points of a level whose blocks lie `z` high know the light on the faces that look along `side`.
+    fn setLayer(
+        points: HandPoints,
+        level: u32,
+        z: i32,
+        side: u32,
+        light: f32,
+    ) void {
+        const first: Place = lp.firstBlock(level, points.eye_at);
+        for (0..lp.points_per_level) |point| {
+            const block: Place = lp.blockOf(_u32(point), first);
+            if (block.z == z) {
+                const start: usize = lp.Points(HandPoints).startOf(points, level, block);
+                points.words[start + lp.word_identity] = lp.identityOf(block);
+                points.words[start + lp.word_sky + side] = lp.packLight(splat(light), 0.5);
+                points.words[start + lp.word_sun_shares] = lp.packShares(hand_sun_shares, 0.5);
+            }
+        }
+    }
+};
+
+test "a thing in the grass has the ground's light, and none it meets on its way up through the air is a step" {
+    const level_count: u32 = 4;
+    const points: HandPoints = try .init(level_count, vec(0.5, 0.5, 4.0));
+    defer points.deinit();
+    // Over a plain only the lowest points know something. Each level has another light, which shows whose it is.
+    for (0..level_count) |level| {
+        points.setLayer(_u32(level), 0, vr.side_up, 1.0 + _f32(level));
+    }
+    const Reader = lp.Points(HandPoints);
+    const up: Vec = vec(0.0, 0.0, 1.0);
+    const on_ground: Vec = vec(0.2, 0.7, 0.0);
+    try expectEqual(1.0, Reader.gather(points, on_ground, vr.side_up).sky[1]);
+    var before: lp.Gathered = Reader.gatherTurned(points, on_ground, up);
+    try expectEqual(1.0, before.sky[1]);
+    try expectEqual(0.0, before.far_share);
+    // Its middle goes up a hundredth of a cube at a time. No point is more than one and a half blocks above the ground.
+    var height: f32 = 0.0;
+    while (height < 12.5) : (height += 0.01) {
+        const now: lp.Gathered = Reader.gatherTurned(points, on_ground + up * splat(height), up);
+        if (now.weight > 0.0) {
+            try expect(now.sky[1] >= before.sky[1] - 1.0e-4 and now.sky[1] <= before.sky[1] + 0.03);
+            // A block's points know the ground's light as long as half of them are the lowest: one block high.
+            const finest: f32 = @floor(@log2(max(height, 1.0)));
+            try expect(now.sky[1] >= min(1.0 + finest, 4.0) - 1.0e-3);
+        }
+        try expect(now.far_share >= before.far_share - 1.0e-4 and now.far_share <= before.far_share + 0.01);
+        before = now;
+    }
+    try expectEqual(1.0, before.far_share);
+    try expectEqual(0.0, before.weight);
+    // Nothing looks down there.
+    try expectEqual(1.0, Reader.gatherTurned(points, on_ground, -up).far_share);
+}
+
+/// Between two places a hand's breadth apart the light changes by a little at most. Farther away it is only more.
+fn expectNoStep(before: lp.Gathered, now: lp.Gathered) !void {
+    const most_change: f32 = 0.06;
+    if (before.weight > 0.0 and now.weight > 0.0) {
+        try expect(now.sky[1] >= before.sky[1] - 1.0e-4 and now.sky[1] <= before.sky[1] + most_change);
+    }
+    // Below a thousandth no coarser level is asked for the rest.
+    try expect(now.far_share >= before.far_share - 0.0011 and now.far_share <= before.far_share + most_change);
+}
+
+test "away from the eye the light goes over from level to level without a step, on the land and on a thing" {
+    const level_count: u32 = 4;
+    const points: HandPoints = try .init(level_count, vec(0.5, 0.5, 4.0));
+    defer points.deinit();
+    for (0..level_count) |level| {
+        points.setLayer(_u32(level), 0, vr.side_up, 1.0 + _f32(level));
+    }
+    const Reader = lp.Points(HandPoints);
+    const up: Vec = vec(0.0, 0.0, 1.0);
+    const nearest: Vec = vec(0.5, 0.7, 0.0);
+    var land_before: lp.Gathered = Reader.gather(points, nearest, vr.side_up);
+    var thing_before: lp.Gathered = Reader.gatherTurned(points, nearest, up);
+    try expectEqual(1.0, land_before.sky[1]);
+    try expectEqual(1.0, thing_before.sky[1]);
+    // Where the points have found no surface that looks down, the place is not far away for that.
+    try expectEqual(0.0, Reader.gather(points, nearest, vr.side_down).far_share);
+    var away: f32 = 0.05;
+    while (away < 260.0) : (away += 0.05) {
+        const place: Vec = nearest + vec(away, 0.0, 0.0);
+        const land: lp.Gathered = Reader.gather(points, place, vr.side_up);
+        const thing: lp.Gathered = Reader.gatherTurned(points, place, up);
+        try expectNoStep(land_before, land);
+        try expectNoStep(thing_before, thing);
+        land_before = land;
+        thing_before = thing;
+    }
+    try expectEqual(1.0, land_before.far_share);
+    try expectEqual(1.0, thing_before.far_share);
+}
+
+test "a thing that lies any way has of each side it looks to the square of its part" {
+    const points: HandPoints = try .init(1, vec(0.5, 0.5, 4.0));
+    defer points.deinit();
+    const lights: [6]f32 = .{ 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };
+    for (0..lp.level_height) |layer| {
+        for (lights, 0..) |light, side| {
+            points.setLayer(0, _i32(layer) - 7, _u32(side), light);
+        }
+    }
+    var prng: DefaultPrng = .init(77);
+    const random: Random = prng.random();
+    for (0..300) |_| {
+        const normal: Vec = normalize3(vec(
+            random.float(f32) * 2.0 - 1.0,
+            random.float(f32) * 2.0 - 1.0,
+            random.float(f32) * 2.0 - 1.0,
+        ));
+        var light: f32 = 0.0;
+        var sun_share: f32 = 0.0;
+        inline for (0..3) |axis| {
+            const part: f32 = normal[axis] * normal[axis];
+            light += part * lights[2 * axis + @as(usize, @intFromBool(normal[axis] < 0.0))];
+            sun_share += part * hand_sun_shares[axis];
+        }
+        const near: lp.Gathered = lp.Points(HandPoints).gatherTurned(points, vec(1.3, -2.2, 3.9), normal);
+        try expectApproxEqRel(light, near.sky[1], 0.006);
+        try expectApproxEqAbs(sun_share, near.sun_share, 0.003);
+        try expect(near.far_share < 0.003);
     }
 }
 
@@ -1059,13 +1281,13 @@ test "a cube alone in the air gets the sky's light on each of its sides" {
     for (0..6) |side| {
         const normal: Vec = vr.sideNormal(_u32(side));
         const on_face: Vec = vec(3.5, 2.5, 1.5) + normal * splat(0.5);
-        const near: lp.Gathered = TestPoints.gatherNearest(on_face, _u32(side));
+        const near: lp.Gathered = TestPoints.gatherNearest(.{}, on_face, _u32(side));
         try expectEqual(1.0, near.weight);
         // Each turn rounds the mean by chance to a 256th or a 512th: a few of those add up.
         try expectApproxEqAbs(skyByHand(asF64(normal)), _f64(near.sky[1]), 0.02);
         try expect(near.fire[0] < 1.0e-6);
         // The smooth reading is the same: only one of the points around the face's middle knows anything.
-        try expectApproxEqAbs(near.sky[1], TestPoints.gather(on_face, _u32(side)).sky[1], 0.005);
+        try expectApproxEqAbs(near.sky[1], TestPoints.gather(.{}, on_face, _u32(side)).sky[1], 0.005);
     }
 }
 
@@ -1085,14 +1307,14 @@ test "a point of a coarse level keeps what it knows of a face through the turns 
     kernels.g.P.sun_z = 1.0;
     _ = listAllPoints();
     turnPoints(64);
-    const fine: lp.Gathered = TestPoints.gatherNearest(on_top, vr.side_up);
+    const fine: lp.Gathered = TestPoints.gatherNearest(.{}, on_top, vr.side_up);
     try expectEqual(1.0, fine.sun_share);
     useLand(&land, vec(3.5, 2.5, 1.5));
     kernels.g.P.sun_z = 1.0;
     kernels.g.P.first_level = 2;
     _ = listAllPoints();
     turnPoints(256);
-    const coarse: lp.Gathered = TestPoints.gatherNearest(on_top, vr.side_up);
+    const coarse: lp.Gathered = TestPoints.gatherNearest(.{}, on_top, vr.side_up);
     try expectEqual(1.0, coarse.weight);
     try expectEqual(1.0, coarse.sun_share);
     try expectApproxEqRel(fine.sky[1], coarse.sky[1], 0.12);
@@ -1207,7 +1429,7 @@ test "a point knows the share of the sun that leaves let through" {
         .{ .x = 24.5, .share = 0.0 },
     };
     for (shares) |wanted| {
-        const near: lp.Gathered = TestPoints.gatherNearest(vec(wanted.x, 4.5, 1.0), vr.side_up);
+        const near: lp.Gathered = TestPoints.gatherNearest(.{}, vec(wanted.x, 4.5, 1.0), vr.side_up);
         try expectEqual(1.0, near.weight);
         try expectApproxEqAbs(wanted.share, near.sun_share, 0.002);
     }
@@ -1281,7 +1503,7 @@ test "when the eye moves on, points keep the light of the blocks that stay, and 
     while (point < lp.points_per_level) : (point += 1) {
         const block: Place = lp.blockOf(point, first);
         const at: Vec = vec(_f32(block.x) + 0.5, _f32(block.y) + 0.5, _f32(block.z));
-        const near: lp.Gathered = TestPoints.gatherNearest(at, vr.side_up);
+        const near: lp.Gathered = TestPoints.gatherNearest(.{}, at, vr.side_up);
         const is_new: bool = block.x >= old_first.x + _i32(lp.level_width);
         if (is_new) {
             try expectEqual(0.0, near.weight);
@@ -1770,7 +1992,7 @@ fn lightInRoom() Vec {
             vec(a, b, -3.0), vec(a, b, 4.0),
         };
         for (places, [6]u32{ 0, 1, 2, 3, 4, 5 }) |place, side| {
-            const near: lp.Gathered = TestPoints.gatherNearest(place, side);
+            const near: lp.Gathered = TestPoints.gatherNearest(.{}, place, side);
             sum += near.sky * splat(near.weight);
             count += near.weight;
         }

@@ -2,29 +2,39 @@
 //!
 //! The kernels run here on the processor, one invocation after another: against brute force over every triangle,
 //! against each other (`.bvh2` and `.qbvh8` must draw the same pixels), against the builders' own bounds (`bvtree`),
-//! and against the light that must be neither made nor lost (the white furnaces). `runWavefrontTileCpu` and
-//! `runDenoiseAndTonemapCpu` run a whole tile that way, in the order `raytracer.zig` dispatches it.
+//! against the light that must be neither made nor lost (the white furnaces), and lamps against closed formulas.
+//! `runWavefrontTileCpu` and `runDenoiseAndTonemapCpu` run a whole tile that way, in the order `raytracer.zig`
+//! dispatches it.
 
 const std = @import("std");
 const zm = @import("zm");
-const rk = @import("rt_kernels.zig");
+const lights = @import("raytracer_lights");
+const rk = @import("rt_kernels");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const Random = std.Random;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const testing_allocator = std.testing.allocator;
+const zeroes = std.mem.zeroes;
 
 const Camera3D = zm.Camera3D;
 const RayCamera = zm.RayCamera;
 const Vec = zm.Vec;
+const angle3 = zm.angle3;
+const cosTurns = zm.cosTurns;
+const cross = zm.cross;
 const dot3 = zm.dot3;
 const inf = zm.inf;
+const length3 = zm.length3;
 const normalize3 = zm.normalize3;
 const orderedU32ToFloat = zm.orderedU32ToFloat;
+const pi = zm.pi;
+const pow = zm.pow;
 const splat = zm.splat;
 const vec = zm.vec;
 const vec4 = zm.vec4;
@@ -59,6 +69,7 @@ const debug_shaded = rk.debug_shaded;
 const light_directional_sky = rk.light_directional_sky;
 const light_indoor_point = rk.light_indoor_point;
 const light_furnace = rk.light_furnace;
+const light_lamps_only = rk.light_lamps_only;
 const integrator_path_trace = rk.integrator_path_trace;
 const integrator_direct = rk.integrator_direct;
 const Material = rk.Material;
@@ -88,6 +99,7 @@ const wfTraceQbvh8 = rk.wfTraceQbvh8;
 const wfShadowBvh2 = rk.wfShadowBvh2;
 const wfShadowQbvh8 = rk.wfShadowQbvh8;
 const wfShadeBounce = rk.wfShadeBounce;
+const wfPickLight = rk.wfPickLight;
 const wfShadeDebug = rk.wfShadeDebug;
 const wfAccumulate = rk.wfAccumulate;
 const wfDenoisePrefilter = rk.wfDenoisePrefilter;
@@ -145,7 +157,7 @@ fn runDenoiseAndTonemapCpu(base_params: Params) void {
 }
 
 /// CPU-twin test driver matching `raytracer.dispatchWavefrontTile`: executes
-/// `wfInitRays` -> (`wfTrace*` -> `wfShadeBounce`/`wfShadeDebug` -> optional `wfShadow*`)
+/// `wfInitRays` -> (`wfTrace*` -> `wfShadeBounce`/`wfShadeDebug` -> optional `wfPickLight` and `wfShadow*`)
 /// -> `wfAccumulate` -> optional SVGF denoise + `tonemapDisplay` across all tile pixels.
 fn runWavefrontTileCpu(
     comptime node_format: bvh.NodeFormat,
@@ -188,6 +200,12 @@ fn runWavefrontTileCpu(
                 while (tid < total_pixels) : (tid += 1) {
                     wfShadeBounce(tid);
                 }
+                if (run_shadows and step_params.light_count != 0) {
+                    tid = 0;
+                    while (tid < total_pixels) : (tid += 1) {
+                        wfPickLight(tid);
+                    }
+                }
                 if (run_shadows) {
                     tid = 0;
                     while (tid < total_pixels) : (tid += 1) {
@@ -213,6 +231,12 @@ fn runWavefrontTileCpu(
                 wfShadeDebug(tid);
             }
             if (step_params.debug_view == debug_shaded and step_params.enable_shadows != 0) {
+                if (step_params.light_count != 0) {
+                    tid = 0;
+                    while (tid < total_pixels) : (tid += 1) {
+                        wfPickLight(tid);
+                    }
+                }
                 tid = 0;
                 while (tid < total_pixels) : (tid += 1) {
                     if (node_format == .qbvh8) {
@@ -255,7 +279,10 @@ test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p an
     try expectEqual(@as(u32, 9_600_000), desktop.nodes);
     try expectEqual(@as(u32, 5_400_000), desktop.prims);
     try expectEqual(@as(u32, 4_800_000 + 4_194_304), desktop.prim_meta);
-    try expectEqual(@as(u32, 32_768), desktop.instances);
+    // 8,192 entities, then 4,096 lights, then the lists of 2,048 places.
+    try expectEqual(@as(u32, 32_768), desktop.light_base);
+    try expectEqual(@as(u32, 32_768 + 20_480), desktop.near_base);
+    try expectEqual(@as(u32, 32_768 + 20_480 + 67_584), desktop.instances);
     try expectEqual(@as(u32, 921_600 + 1_048_576 + 921_600), desktop.accum);
     try expectEqual(@as(u32, 921_600 + 1_048_576 + 3_686_400), desktop.display);
     try expectEqual(@as(u32, 1_970_176), desktop.denoise_pong_base);
@@ -297,7 +324,7 @@ test "rt_kernels: RenderBudget.fits judges the picture and each part of a scene 
     try expect(!RenderBudget.largest.fits(twin));
     const picture_alone: RenderBudget = .{ .pixels = 1280 * 720 };
     try expect(picture_alone.fits(twin));
-    inline for (.{ "pixels", "node_words", "triangles", "instances", "atlas_rows" }) |part| {
+    inline for (.{ "pixels", "node_words", "triangles", "instances", "lights", "near_places", "atlas_rows" }) |part| {
         var heavier: RenderBudget = twin;
         @field(heavier, part) += 1;
         try expect(!heavier.fits(twin));
@@ -770,6 +797,45 @@ test "rt_kernels: traceQbvh8Gpu slips through no shared edge, and opens no more 
     try expect(node_steps <= processor_steps + processor_steps / 100);
 }
 
+test "rt_kernels: a walk that would never end is stopped at its limit, and counted" {
+    // The inner node of each tree is its own child: a ray that meets its box comes back to it for ever.
+    const around: bvh.Bounds3 = .{ .lower = splat(-1.0), .upper = splat(1.0) };
+    const far_away: bvh.Bounds3 = .{ .lower = splat(50.0), .upper = splat(51.0) };
+    const two_wide_tree = [_]bvh.Bvh2Node{ .packInternal(around, 0), .packLeaf(far_away, 0, 1, false) };
+    var eight_wide_node: bvh.Qbvh8Node = zeroes(bvh.Qbvh8Node);
+    eight_wide_node.origin_x = -1.0;
+    eight_wide_node.origin_y = -1.0;
+    eight_wide_node.origin_z = -1.0;
+    eight_wide_node.scale_x = 2.0 / 255.0;
+    eight_wide_node.scale_y = 2.0 / 255.0;
+    eight_wide_node.scale_z = 2.0 / 255.0;
+    eight_wide_node.meta_lo = bvh.encodeQbvh8InternalMeta(0);
+    eight_wide_node.qhi_x_lo = 0xFF;
+    eight_wide_node.qhi_y_lo = 0xFF;
+    eight_wide_node.qhi_z_lo = 0xFF;
+
+    const ray: bvh.TraceRay = .{
+        .origin = vec(0.1, 0.2, 5.0),
+        .dir = vec(0.0, 0.0, -1.0),
+        .t_near = 0.0,
+        .t_far = 1.0e5,
+    };
+    const mask: u32 = bvh.default_instance_mask;
+    inline for (.{ bvh.QueryKind.closest, bvh.QueryKind.occluded }) |query_kind| {
+        for (two_wide_tree, 0..) |node, node_idx| {
+            g.B.nodes[node_idx * bvh.bvh2_node_words ..][0..bvh.bvh2_node_words].* = node.toWords();
+        }
+        const in_two_wide: GpuHit = traceBvh2Gpu(query_kind, .robust_pluecker, .none, 0, 2, false, mask, ray);
+        g.B.nodes[0..bvh.qbvh8_node_words].* = eight_wide_node.toWords();
+        const in_eight_wide: GpuHit = traceQbvh8Gpu(query_kind, .robust_pluecker, .none, 0, 1, false, mask, ray);
+        for ([_]GpuHit{ in_two_wide, in_eight_wide }) |walk| {
+            try expect(!walk.hit);
+            try expectEqual(rk.max_walk_turns, walk.node_steps);
+            try expectEqual(@as(u32, 1), walk.stack_overflows);
+        }
+    }
+}
+
 test "rt_kernels: two-level TLAS/BLAS GPU traversal matches world-space oracle and BVH2/QBVH8 pixel parity" {
     const gpa: Allocator = testing_allocator;
 
@@ -1178,30 +1244,39 @@ test "rt_kernels: white furnace energy conservation across diffuse, metal, and d
     _ = total_pixels;
 }
 
+/// Makes the picture one of `size` by `size` pixels from `position` towards `target`.
+fn aim(
+    out_params: *Params,
+    position: Vec,
+    target: Vec,
+    fovy_deg: f32,
+    size: u32,
+) void {
+    const camera: Camera3D = .{ .position = position, .target = target, .fovy_deg = fovy_deg };
+    const rays: RayCamera = camera.rayBasis(_f32(size), _f32(size));
+    const top_left: Vec = rays.px00 + rays.pdv * splat(_f32(size - 1));
+    out_params.cam_origin_x = rays.origin[0];
+    out_params.cam_origin_y = rays.origin[1];
+    out_params.cam_origin_z = rays.origin[2];
+    out_params.viewport_top_left_x = top_left[0];
+    out_params.viewport_top_left_y = top_left[1];
+    out_params.viewport_top_left_z = top_left[2];
+    out_params.pixel_step_right_x = rays.pdu[0];
+    out_params.pixel_step_right_y = rays.pdu[1];
+    out_params.pixel_step_right_z = rays.pdu[2];
+    out_params.pixel_step_down_x = -rays.pdv[0];
+    out_params.pixel_step_down_y = -rays.pdv[1];
+    out_params.pixel_step_down_z = -rays.pdv[2];
+    out_params.width = size;
+    out_params.height = size;
+    out_params.tile_width = size;
+    out_params.tile_height = size;
+}
+
 /// A picture of 12 by 12 pixels from `position` towards `target`, with a light of 1 all around: a path that gets out
 /// brings that 1 back, less what the surfaces on its way have kept.
 fn furnaceView(position: Vec, target: Vec, node_count: usize) Params {
-    const size: u32 = 12;
-    const camera: Camera3D = .{ .position = position, .target = target, .fovy_deg = 45.0 };
-    const rays: RayCamera = camera.rayBasis(_f32(size), _f32(size));
-    const top_left: Vec = rays.px00 + rays.pdv * splat(_f32(size - 1));
-    return .{
-        .cam_origin_x = rays.origin[0],
-        .cam_origin_y = rays.origin[1],
-        .cam_origin_z = rays.origin[2],
-        .viewport_top_left_x = top_left[0],
-        .viewport_top_left_y = top_left[1],
-        .viewport_top_left_z = top_left[2],
-        .pixel_step_right_x = rays.pdu[0],
-        .pixel_step_right_y = rays.pdu[1],
-        .pixel_step_right_z = rays.pdu[2],
-        .pixel_step_down_x = -rays.pdv[0],
-        .pixel_step_down_y = -rays.pdv[1],
-        .pixel_step_down_z = -rays.pdv[2],
-        .width = size,
-        .height = size,
-        .tile_width = size,
-        .tile_height = size,
+    var view: Params = .{
         .sample_count = 1,
         .samples_per_frame = 16,
         .node_count = _u32(node_count),
@@ -1211,6 +1286,8 @@ fn furnaceView(position: Vec, target: Vec, node_count: usize) Params {
         .firefly_clamp = 0.0,
         .clear_accum = 1,
     };
+    aim(&view, position, target, 45.0, 12);
+    return view;
 }
 
 test "rt_kernels: the glass a path looks through costs it no bounce, and no other path goes on longer for it" {
@@ -2475,4 +2552,725 @@ test "rt_kernels: bilinear 2D texture atlas, Principled PBR white-furnace, and B
     try expect(g_r > 0.55);
     try expect(g_r > g_b * 3.0);
     try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+}
+
+/// A SMALL SCENE WITH LAMPS, and what a look at one place of it brings to the eye.
+const LampScene = struct {
+    /// A triangle's `material_id` is a place in this list.
+    materials: []const Material,
+    triangles: ArrayList(bvh.Triangle) = .empty,
+    balls: []const lights.ShiningBall = &.{},
+    light_kind: u32 = light_lamps_only,
+    /// Whether each place has a list of the lamps near it. With few of them there are none all the same.
+    has_lists: bool = true,
+    near: lights.NearLamps = .{},
+
+    /// `lightFrom` takes the mean over a picture of so many pixels each way.
+    const picture_size: u32 = 12;
+
+    fn deinit(self: *LampScene) void {
+        self.triangles.deinit(testing_allocator);
+        self.near.deinit(testing_allocator);
+    }
+
+    /// Two triangles from `corner` along two edges. Their front is the side `cross(edge_1, edge_2)` points to.
+    fn addPanel(
+        self: *LampScene,
+        corner: Vec,
+        edge_1: Vec,
+        edge_2: Vec,
+        material_id: u32,
+    ) !void {
+        const far_corner: Vec = corner + edge_1 + edge_2;
+        const halves = [_][2]Vec{ .{ corner + edge_1, far_corner }, .{ far_corner, corner + edge_2 } };
+        for (halves) |ends| {
+            const prim_id: u32 = _u32(self.triangles.items.len);
+            try self.triangles.append(testing_allocator, .{
+                .v0 = corner,
+                .v1 = ends[0],
+                .v2 = ends[1],
+                .prim_id = prim_id,
+                .material_id = material_id,
+            });
+        }
+    }
+
+    /// A floor of 10 by 10 m around the middle, at the height 0.
+    fn addFloor(self: *LampScene, material_id: u32) !void {
+        try self.addPanel(vec(-5.0, 0.0, -5.0), vec(0.0, 0.0, 10.0), vec(10.0, 0.0, 0.0), material_id);
+    }
+
+    /// The light that reaches `eye` from `place`: the mean over a picture so narrow that every pixel shows that place.
+    /// `settings` says how it is looked for.
+    fn lightFrom(self: *LampScene, place: Vec, eye: Vec, settings: Params) !Vec {
+        const gpa: Allocator = testing_allocator;
+        var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, self.triangles.items, .{});
+        defer tree.deinit(gpa);
+        tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+        var view: Params = settings;
+        view.node_count = _u32(tree.nodes.len);
+        return self.lightThrough(.qbvh8, place, eye, view);
+    }
+
+    /// The same, through trees that lie in their buffers already.
+    fn lightThrough(
+        self: *LampScene,
+        comptime node_format: bvh.NodeFormat,
+        place: Vec,
+        eye: Vec,
+        settings: Params,
+    ) !Vec {
+        const gpa: Allocator = testing_allocator;
+        for (self.materials, 0..) |material, index| {
+            const rows: [material_vec4s]Vec = material.pack();
+            @memcpy(g.B.materials[index * material_vec4s ..][0..material_vec4s], &rows);
+        }
+
+        var lamps: ArrayList(lights.Light) = .empty;
+        defer lamps.deinit(gpa);
+        for (self.triangles.items) |triangle| {
+            const material: Material = self.materials[triangle.material_id];
+            if (material.glow == rk.glow_in_table) {
+                try lamps.append(gpa, lights.lampOf(triangle, material.emission, .identity));
+            }
+        }
+        for (self.balls) |ball| {
+            try lamps.append(gpa, .{ .ball = ball });
+        }
+        const table: []rk.GpuLight = try gpa.alloc(rk.GpuLight, lamps.items.len);
+        defer gpa.free(table);
+
+        var view: Params = settings;
+        view.sample_count = 1;
+        view.clear_accum = 1;
+        view.light_kind = self.light_kind;
+        view.light_count = _u32(table.len);
+        view.light_power = try lights.makeTable(gpa, lamps.items, table);
+        if (self.has_lists) {
+            try self.near.update(gpa, lamps.items, table);
+            const rows: []const Vec = self.near.rows.items;
+            @memcpy(g.B.instances[view.near_base..][0..rows.len], rows);
+            self.near.fillParams(&view);
+        }
+        for (table, 0..) |light, index| {
+            @memcpy(g.B.instances[view.light_base + index * rk.light_vec4s ..][0..rk.light_vec4s], &light.rows);
+        }
+        aim(&view, eye, place, 0.2, picture_size);
+        @memset(&g.B.stats, 0);
+        runWavefrontTileCpu(node_format, view, false);
+
+        try expectEqual(0, g.B.stats[stat_nan_guards]);
+        var sum: Vec = splat(0.0);
+        for (g.B.accum[0 .. picture_size * picture_size]) |samples| {
+            sum += samples / splat(samples[3]);
+        }
+        return sum / splat(_f32(picture_size * picture_size));
+    }
+};
+
+/// How much of a light of 1 a white matte surface sends back that sees a glowing polygon, all of it above the surface
+/// (Lambert, 1760).
+fn lambertPolygon(place: Vec, normal: Vec, corners: []const Vec) f32 {
+    var sum: f32 = 0.0;
+    for (corners, 0..) |corner, index| {
+        const from: Vec = corner - place;
+        const to: Vec = corners[(index + 1) % corners.len] - place;
+        sum += angle3(from, to) * dot3(normalize3(cross(from, to)), normal);
+    }
+    return @abs(sum) / (2.0 * pi);
+}
+
+test "rt_kernels: glowing panels light a matte floor as Lambert's formula says, however their light is found" {
+    var scene: LampScene = .{ .materials = &.{
+        .{ .albedo = vec(1.0, 1.0, 1.0) },
+        .{ .kind = material_emissive, .emission = vec(3.0, 2.0, 1.0), .glow = rk.glow_in_table },
+        .{ .kind = material_emissive, .emission = vec(0.2, 0.3, 0.9), .glow = rk.glow_in_table },
+    } };
+    defer scene.deinit();
+    try scene.addFloor(0);
+    // One of 2.4 by 2 m, so near above the floor that many of the rays that go on land on it, and a weak one that
+    // stands beside.
+    try scene.addPanel(vec(-1.2, 1.2, -1.0), vec(2.4, 0.0, 0.0), vec(0.0, 0.0, 2.0), 1);
+    try scene.addPanel(vec(1.4, 0.5, -0.4), vec(0.0, 0.0, 0.5), vec(0.0, 0.4, 0.0), 2);
+    const above = [_]Vec{ vec(-1.2, 1.2, -1.0), vec(1.2, 1.2, -1.0), vec(1.2, 1.2, 1.0), vec(-1.2, 1.2, 1.0) };
+    const beside = [_]Vec{ vec(1.4, 0.5, -0.4), vec(1.4, 0.5, 0.1), vec(1.4, 0.9, 0.1), vec(1.4, 0.9, -0.4) };
+
+    const place: Vec = vec(0.3, 0.0, 0.2);
+    const up: Vec = vec(0.0, 1.0, 0.0);
+    const from_above: f32 = lambertPolygon(place, up, &above);
+    const from_beside: f32 = lambertPolygon(place, up, &beside);
+    const light_above: Vec = scene.materials[1].emission * splat(from_above);
+    const light_beside: Vec = scene.materials[2].emission * splat(from_beside);
+    const right: Vec = light_above + light_beside;
+
+    // With one bounce the pick brings all of the light. With two it shares it with the rays that go on from the floor.
+    const Case = struct { bounces: u32, looks: u32, samples: u32 };
+    const cases = [_]Case{
+        .{ .bounces = 1, .looks = 1, .samples = 64 },
+        .{ .bounces = 1, .looks = 16, .samples = 16 },
+        .{ .bounces = 2, .looks = 1, .samples = 64 },
+        .{ .bounces = 2, .looks = 16, .samples = 16 },
+    };
+    for (cases) |case| {
+        const light: Vec = try scene.lightFrom(place, vec(1.5, 1.0, 1.5), .{
+            .samples_per_frame = case.samples,
+            .max_bounces = case.bounces,
+            .light_looks = case.looks,
+            .firefly_clamp = 0.0,
+        });
+        errdefer std.log.err("{any}: a light of {any}, not of {any}", .{ case, light, right });
+        inline for (0..3) |colour| {
+            try expectApproxEqRel(right[colour], light[colour], 0.02);
+        }
+    }
+}
+
+test "rt_kernels: a point, a ball and a spotlight light a floor as their formulas say, in the direct view too" {
+    var scene: LampScene = .{ .materials = &.{.{ .albedo = vec(0.8, 0.5, 1.0) }} };
+    defer scene.deinit();
+    try scene.addFloor(0);
+
+    const place: Vec = vec(0.3, 0.0, 0.2);
+    const centre: Vec = vec(-0.4, 1.1, 0.5);
+    const intensity: Vec = vec(2.0, 1.0, 3.0);
+    const axis: Vec = vec(0.1, -1.0, -0.1);
+    const spotlight: lights.Cone = .{ .axis = axis, .inner_turns = 0.02, .outer_turns = 0.10 };
+    const to_centre: Vec = centre - place;
+    const distance: f32 = length3(to_centre);
+
+    // Seen from outside, a ball lights a surface as a point in its middle does (Newton's theorem of shells). The
+    // spotlight's light falls between its two angles with the square of the cosine's way from the one to the other.
+    const from_point: f32 = to_centre[1] / (distance * distance * distance * pi);
+    const cos_place: f32 = -dot3(normalize3(axis), to_centre) / distance;
+    const cos_inner: f32 = cosTurns(0.02);
+    const cos_outer: f32 = cosTurns(0.10);
+    const into_cone: f32 = (cos_place - cos_outer) / (cos_inner - cos_outer);
+    // The place lies between the two angles.
+    try expect(into_cone > 0.2 and into_cone < 0.8);
+
+    const Case = struct { ball: lights.ShiningBall, right: f32 };
+    const cases = [_]Case{
+        .{ .ball = .{ .centre = centre, .intensity = intensity }, .right = from_point },
+        .{ .ball = .{ .centre = centre, .intensity = intensity, .radius = 0.25 }, .right = from_point },
+        .{
+            .ball = .{ .centre = centre, .intensity = intensity, .radius = 0.25, .cone = spotlight },
+            .right = from_point * into_cone * into_cone,
+        },
+    };
+    // A second light, far away and weak.
+    const far_ball: lights.ShiningBall = .{ .centre = vec(2.0, 2.0, 2.0), .intensity = intensity * splat(0.25) };
+    const to_far: Vec = far_ball.centre - place;
+    const far_distance: f32 = length3(to_far);
+    const from_far: f32 = 0.25 * to_far[1] / (far_distance * far_distance * far_distance * pi);
+
+    for (cases, 0..) |case, index| {
+        const balls = [_]lights.ShiningBall{ case.ball, far_ball };
+        scene.balls = &balls;
+        const right: Vec = scene.materials[0].albedo * intensity * splat(case.right + from_far);
+        for ([_]u32{ integrator_path_trace, integrator_direct }) |integrator| {
+            // The direct view takes one path a pixel, and adds a dim light of its own from everywhere.
+            const is_direct: bool = integrator == integrator_direct;
+            const light: Vec = try scene.lightFrom(place, vec(1.5, 1.0, 1.5), .{
+                .samples_per_frame = if (is_direct) 1 else 16,
+                .light_looks = if (is_direct) 256 else 16,
+                .max_bounces = 1,
+                .integrator_mode = integrator,
+                .firefly_clamp = 0.0,
+            });
+            const from_everywhere: Vec = if (is_direct) scene.materials[0].albedo * splat(0.03) else splat(0.0);
+            const from_lights: Vec = light - from_everywhere;
+            errdefer std.log.err("case {d}, direct {}: {any}, not {any}", .{ index, is_direct, from_lights, right });
+            inline for (0..3) |colour| {
+                try expectApproxEqRel(right[colour], from_lights[colour], 0.02);
+            }
+        }
+    }
+}
+
+test "rt_kernels: fifty lamps light a floor as their formulas say, with lists of the near ones and without" {
+    var prng: Random.DefaultPrng = .init(0x50);
+    const random: Random = prng.random();
+    var scene: LampScene = .{ .materials = &.{
+        .{ .albedo = vec(1.0, 1.0, 1.0) },
+        .{ .kind = material_emissive, .emission = vec(9.0, 6.0, 3.0), .glow = rk.glow_in_table },
+        .{ .kind = material_emissive, .emission = vec(0.3, 0.6, 1.5), .glow = rk.glow_in_table },
+    } };
+    defer scene.deinit();
+    try scene.addFloor(0);
+
+    // Nine glowing panels in a plane above everything else, so that none stands in the light of another, and 40 balls
+    // and points below them, some of them just above the floor. A ball stands in nobody's light.
+    const up: Vec = vec(0.0, 1.0, 0.0);
+    var panels: [9][4]Vec = undefined;
+    for (&panels, 0..) |*panel, index| {
+        const corner: Vec = vec(_f32(index % 3) * 3.3 - 4.5, 2.4, _f32(index / 3) * 3.3 - 4.5);
+        const wide: Vec = vec(0.2 + random.float(f32), 0.0, 0.0);
+        const deep: Vec = vec(0.0, 0.0, 0.2 + random.float(f32));
+        panel.* = .{ corner, corner + wide, corner + wide + deep, corner + deep };
+        try scene.addPanel(corner, wide, deep, _u32(1 + index % 2));
+    }
+    var balls: [40]lights.ShiningBall = undefined;
+    for (&balls) |*ball| {
+        const height: f32 = 0.15 + 1.8 * random.float(f32) * random.float(f32);
+        ball.* = .{
+            .centre = vec(9.0 * random.float(f32) - 4.5, height, 9.0 * random.float(f32) - 4.5),
+            .radius = if (random.boolean()) 0.0 else 0.1,
+            .intensity = vec(random.float(f32), random.float(f32), random.float(f32)) * splat(2.0 * random.float(f32)),
+        };
+    }
+    scene.balls = &balls;
+
+    // The middle, beside a lamp, a border between two cubes, and a corner of the floor: with lamps near and far.
+    const beside: Vec = vec(balls[7].centre[0] + 0.1, 0.0, balls[7].centre[2]);
+    for ([_]Vec{ vec(0.1, 0.0, 0.2), beside, vec(-3.0, 0.0, 1.0), vec(4.9, 0.0, -4.9) }) |place| {
+        var right: Vec = splat(0.0);
+        for (panels, 0..) |panel, index| {
+            right += scene.materials[1 + index % 2].emission * splat(lambertPolygon(place, up, &panel));
+        }
+        for (balls) |ball| {
+            const to_centre: Vec = ball.centre - place;
+            const distance: f32 = length3(to_centre);
+            right += ball.intensity * splat(to_centre[1] / (distance * distance * distance * pi));
+        }
+        for ([_]bool{ true, false }) |has_lists| {
+            scene.has_lists = has_lists;
+            for ([_]u32{ 1, 2 }) |bounces| {
+                const light: Vec = try scene.lightFrom(place, place + vec(0.6, 1.0, 0.5), .{
+                    .samples_per_frame = if (has_lists) 128 else 512,
+                    .max_bounces = bounces,
+                    .firefly_clamp = 0.0,
+                });
+                errdefer std.log.err("lists {}, {d} bounces, at {any}: {any}, not {any}", .{
+                    has_lists,
+                    bounces,
+                    place,
+                    light,
+                    right,
+                });
+                inline for (0..3) |colour| {
+                    try expectApproxEqRel(right[colour], light[colour], 0.02);
+                }
+            }
+        }
+    }
+}
+
+/// A spotlight that shines straight up. No floor below it gets any of its light.
+fn uplight(centre: Vec, strength: f32) lights.ShiningBall {
+    const cone: lights.Cone = .{ .axis = vec(0.0, 1.0, 0.0), .inner_turns = 0.05, .outer_turns = 0.2 };
+    return .{ .centre = centre, .intensity = splat(strength), .cone = cone };
+}
+
+test "rt_kernels: a lamp at the end of a place's list, and one that just missed it, give all of their light" {
+    var prng: Random.DefaultPrng = .init(0x1A5);
+    const random: Random = prng.random();
+    var scene: LampScene = .{ .materials = &.{.{ .albedo = vec(1.0, 1.0, 1.0) }} };
+    defer scene.deinit();
+    try scene.addFloor(0);
+
+    // The strongest ones near the place light nothing there. What light there is comes from twelve lamps that are
+    // weaker, each a little more so than the one before: the list ends in the middle of them. The last two are far
+    // away, so that the cubes are large and the rest is in one.
+    const uplight_count: usize = 28;
+    const place: Vec = vec(0.6, 0.0, 0.6);
+    var balls: [uplight_count + 14]lights.ShiningBall = undefined;
+    for (&balls, 0..) |*ball, index| {
+        const height: f32 = 0.3 + 0.6 * random.float(f32);
+        const centre: Vec = vec(0.2 + 0.8 * random.float(f32), height, 0.2 + 0.8 * random.float(f32));
+        if (index < uplight_count) {
+            ball.* = uplight(centre, 40.0);
+        } else {
+            const strength: f32 = pow(0.96, _f32(index - uplight_count));
+            ball.* = .{ .centre = centre, .intensity = splat(strength) };
+        }
+    }
+    balls[uplight_count + 12] = .{ .centre = vec(-4.5, 0.6, -4.5), .intensity = splat(0.01) };
+    balls[uplight_count + 13] = .{ .centre = vec(4.5, 0.6, 4.5), .intensity = splat(0.01) };
+    scene.balls = &balls;
+
+    var right: f32 = 0.0;
+    for (balls[uplight_count..]) |ball| {
+        const to_centre: Vec = ball.centre - place;
+        const distance: f32 = length3(to_centre);
+        right += ball.intensity[0] * to_centre[1] / (distance * distance * distance * pi);
+    }
+    const light: Vec = try scene.lightFrom(place, place + vec(0.6, 1.0, 0.5), .{
+        .samples_per_frame = 128,
+        .max_bounces = 1,
+        .firefly_clamp = 0.0,
+    });
+    errdefer std.log.err("a light of {d}, not of {d}", .{ light[0], right });
+
+    // Some of the twelve are in the list of this place, and some are not.
+    const at: Vec = @floor((place - scene.near.low) / splat(scene.near.size));
+    const counts: [3]u32 = scene.near.counts;
+    const number: u32 = @trunc(at[0] + _f32(counts[0]) * (at[1] + _f32(counts[1]) * at[2]));
+    var listed_count: u32 = 0;
+    for (scene.near.rows.items[number * rk.near_vec4s ..][1..rk.near_vec4s]) |row| {
+        listed_count += @intFromBool(row[2] >= uplight_count);
+    }
+    try expect(listed_count >= 3 and listed_count <= 9);
+    try expectApproxEqRel(right, light[0], 0.02);
+}
+
+test "rt_kernels: a large lamp is as bright whether a place's list makes it likely or not" {
+    var prng: Random.DefaultPrng = .init(0xB16);
+    const random: Random = prng.random();
+    var scene: LampScene = .{ .materials = &.{
+        .{ .albedo = vec(1.0, 1.0, 1.0) },
+        .{ .kind = material_emissive, .emission = vec(3.0, 2.0, 1.0), .glow = rk.glow_in_table },
+    } };
+    defer scene.deinit();
+    try scene.addFloor(0);
+    const corner: Vec = vec(1.2, 1.1, -0.8);
+    const wide: Vec = vec(1.6, 0.0, 0.0);
+    const deep: Vec = vec(0.0, 0.0, 1.6);
+    try scene.addPanel(corner, wide, deep, 1);
+    const panel = [_]Vec{ corner, corner + wide, corner + wide + deep, corner + deep };
+
+    // Forty strong lamps in a heap, four metres from the panel, that light nothing.
+    var balls: [40]lights.ShiningBall = undefined;
+    for (&balls) |*ball| {
+        const height: f32 = 0.1 + 0.4 * random.float(f32);
+        ball.* = uplight(vec(random.float(f32) - 2.5, height, random.float(f32) - 0.5), 10.0);
+    }
+    scene.balls = &balls;
+
+    // Under the panel its list holds little else, and among the heap it is one of the least. The pick finds a part of
+    // its light and the rays that go on find the rest, and both must reckon alike how likely the pick was: when they do
+    // not, one place or another is wrong by 14 to 70 %.
+    const up: Vec = vec(0.0, 1.0, 0.0);
+    for ([_]Vec{ vec(1.9, 0.0, 0.1), vec(0.3, 0.0, 0.0), vec(-1.0, 0.0, 0.2), vec(-2.0, 0.0, 0.0) }) |place| {
+        const right: Vec = scene.materials[1].emission * splat(lambertPolygon(place, up, &panel));
+        const light: Vec = try scene.lightFrom(place, place + vec(-0.6, 0.7, 0.5), .{
+            .samples_per_frame = 256,
+            .max_bounces = 2,
+            .firefly_clamp = 0.0,
+        });
+        errdefer std.log.err("at {any}: {any}, not {any}", .{ place, light, right });
+        inline for (0..3) |colour| {
+            try expectApproxEqRel(right[colour], light[colour], 0.05);
+        }
+    }
+}
+
+fn smithLambda(cos: f64, alpha: f64) f64 {
+    return 0.5 * (@sqrt(1.0 + alpha * alpha * (1.0 - cos * cos) / (cos * cos)) - 1.0);
+}
+
+fn fifthPower(x: f64) f64 {
+    return x * x * x * x * x;
+}
+
+/// How much of a lamp's light a floor sends to the eye, of a lamp that lights a surface facing it with 1. As the books
+/// reckon it: Lambert's matte part under a coat of 4 %, and the gloss of Trowbridge and Reitz with Smith's shadows.
+fn sentToTheEye(
+    material: Material,
+    to_eye: Vec,
+    to_lamp: Vec,
+    comptime colour: usize,
+) f64 {
+    const paint: f64 = material.albedo[colour];
+    const cos_eye: f64 = to_eye[1];
+    const cos_lamp: f64 = to_lamp[1];
+    const is_coated: bool = material.kind == material_principled;
+    const metallic: f64 = if (material.kind == material_metal) 1.0 else material.metallic;
+    const through_the_coat: f64 = if (is_coated) 0.96 - 0.96 * fifthPower(1.0 - cos_eye) else 1.0;
+    const matte: f64 = paint * (1.0 - metallic) * through_the_coat * cos_lamp / pi;
+    const is_rough: bool = material.roughness >= 0.05;
+    if (material.kind == material_diffuse or !is_rough) {
+        return matte;
+    }
+    const half: Vec = normalize3(to_eye + to_lamp);
+    const alpha: f64 = @as(f64, material.roughness) * material.roughness;
+    const cos_half_sq: f64 = @as(f64, half[1]) * half[1];
+    const spread: f64 = cos_half_sq * (alpha * alpha - 1.0) + 1.0;
+    const facets: f64 = alpha * alpha / (pi * spread * spread);
+    const unshadowed: f64 = 1.0 / (1.0 + smithLambda(cos_eye, alpha) + smithLambda(cos_lamp, alpha));
+    const head_on: f64 = 0.04 + (paint - 0.04) * metallic;
+    const mirrored: f64 = head_on + (1.0 - head_on) * fifthPower(1.0 - dot3(to_eye, half));
+    return matte + mirrored * facets * unshadowed / (4.0 * cos_eye);
+}
+
+test "rt_kernels: wax, metal and chalk have a small lamp's light in every sample, by their colour and their gloss" {
+    const kinds = [_]Material{
+        .{ .kind = material_principled, .albedo = vec(0.13, 0.14, 0.16), .roughness = 0.32 },
+        .{ .kind = material_principled, .albedo = vec(0.7, 0.3, 0.2), .roughness = 0.5, .metallic = 0.4 },
+        // So polished that a lamp without a size is not seen in it.
+        .{ .kind = material_principled, .albedo = vec(0.3, 0.1, 0.2), .roughness = 0.03 },
+        .{ .kind = material_metal, .albedo = vec(0.9, 0.7, 0.4), .roughness = 0.4 },
+        // Chalk has no gloss, however rough it says it is.
+        .{ .albedo = vec(0.8, 0.5, 0.2), .roughness = 0.6 },
+    };
+    const lamp: lights.ShiningBall = .{ .centre = vec(-1.0, 1.2, 0.3), .intensity = vec(2.0, 1.0, 3.0) };
+    const place: Vec = vec(0.0, 0.0, 0.0);
+    const to_lamp: Vec = normalize3(lamp.centre);
+    const at_place: Vec = lamp.intensity * splat(1.0 / dot3(lamp.centre, lamp.centre));
+    // One eye sees the lamp's reflection, one is beside it, and one looks from low above the floor.
+    const eyes = [_]Vec{ vec(1.0, 1.0, -0.15), vec(0.3, 1.0, 1.2), vec(1.6, 0.35, 0.6) };
+    for (kinds, 0..) |kind, kind_index| {
+        var scene: LampScene = .{ .materials = &.{kind}, .balls = &.{lamp} };
+        defer scene.deinit();
+        try scene.addFloor(0);
+        for (eyes, 0..) |eye, eye_index| {
+            const mean: Vec = try scene.lightFrom(place, eye, .{ .max_bounces = 1, .firefly_clamp = 0.0 });
+            const to_eye: Vec = normalize3(eye);
+            errdefer std.log.err("kind {d}, eye {d}: {any}", .{ kind_index, eye_index, mean });
+            inline for (0..3) |colour| {
+                const right: f32 = @floatCast(at_place[colour] * sentToTheEye(kind, to_eye, to_lamp, colour));
+                try expectApproxEqRel(right, mean[colour], 0.003);
+                for (g.B.accum[0 .. LampScene.picture_size * LampScene.picture_size]) |sample| {
+                    try expectApproxEqRel(right, sample[colour], 0.05);
+                }
+            }
+        }
+    }
+}
+
+test "rt_kernels: a waxed floor under a small lamp has the mirror's tint where a mirror shows it" {
+    const lamp: lights.ShiningBall = .{ .centre = vec(-1.0, 1.2, 0.3), .intensity = vec(2.0, 1.0, 3.0) };
+    var scene: LampScene = .{ .materials = &.{
+        .{ .kind = material_principled, .albedo = vec(0.13, 0.14, 0.16), .roughness = 0.5 },
+        .{ .kind = material_metal, .albedo = vec(0.9, 0.4, 0.6) },
+    }, .balls = &.{lamp} };
+    defer scene.deinit();
+    try scene.addFloor(0);
+    // The mirror stands at x = 2. The eye looks at it half a metre up, and from there down to the middle of the floor.
+    try scene.addPanel(vec(2.0, 0.0, -2.0), vec(0.0, 0.0, 4.0), vec(0.0, 2.0, 0.0), 1);
+    const in_mirror: Vec = vec(2.0, 0.5, 0.0);
+    const mean: Vec = try scene.lightFrom(in_mirror, vec(0.0, 1.0, 0.0), .{ .max_bounces = 2, .firefly_clamp = 0.0 });
+
+    const at_floor: Vec = lamp.intensity * splat(1.0 / dot3(lamp.centre, lamp.centre));
+    inline for (0..3) |colour| {
+        const sent: f64 = sentToTheEye(scene.materials[0], normalize3(in_mirror), normalize3(lamp.centre), colour);
+        const right: f32 = @floatCast(scene.materials[1].albedo[colour] * at_floor[colour] * sent);
+        try expectApproxEqRel(right, mean[colour], 0.003);
+    }
+}
+
+test "rt_kernels: gloss under large lamps is as bright whether rays are sent to them or land on them" {
+    // A brushed metal and a coat under a panel, and before another. Rays that find the lamps by themselves are the
+    // measure: nothing of the table is in them.
+    const Case = struct { material: Material, eye: Vec };
+    const cases = [_]Case{
+        .{
+            .material = .{ .kind = material_metal, .albedo = vec(0.9, 0.7, 0.4), .roughness = 0.12 },
+            .eye = vec(0.0, 1.0, 1.4),
+        },
+        .{
+            .material = .{ .kind = material_metal, .albedo = vec(0.9, 0.7, 0.4), .roughness = 0.3 },
+            .eye = vec(0.0, 1.0, 1.4),
+        },
+        // Looked at from low above the floor.
+        .{
+            .material = .{ .kind = material_metal, .albedo = vec(0.9, 0.7, 0.4), .roughness = 0.9 },
+            .eye = vec(0.0, 0.3, 1.7),
+        },
+        .{
+            .material = .{ .kind = material_principled, .albedo = vec(0.7, 0.3, 0.2), .roughness = 0.4 },
+            .eye = vec(0.0, 1.0, 1.4),
+        },
+        // From so low that a dark waxed floor sends back more by its gloss than by its colour.
+        .{
+            .material = .{ .kind = material_principled, .albedo = vec(0.08, 0.05, 0.10), .roughness = 0.3 },
+            .eye = vec(0.0, 0.3, 1.7),
+        },
+        .{
+            .material = .{
+                .kind = material_principled,
+                .albedo = vec(0.8, 0.5, 0.3),
+                .roughness = 0.35,
+                .metallic = 0.5,
+            },
+            .eye = vec(0.0, 1.0, 1.4),
+        },
+    };
+    for (cases, 0..) |case, index| {
+        var scene: LampScene = .{ .materials = &.{
+            case.material,
+            .{ .kind = material_emissive, .emission = vec(3.0, 2.0, 1.0), .glow = rk.glow_in_table },
+            .{ .kind = material_emissive, .emission = vec(0.2, 0.3, 0.9), .glow = rk.glow_in_table },
+        } };
+        defer scene.deinit();
+        try scene.addFloor(0);
+        // Large and near, or too few rays would land on them.
+        try scene.addPanel(vec(-2.0, 1.1, -2.5), vec(4.0, 0.0, 0.0), vec(0.0, 0.0, 2.8), 1);
+        try scene.addPanel(vec(-3.0, 0.0, -1.5), vec(6.0, 0.0, 0.0), vec(0.0, 1.0, 0.0), 2);
+        const place: Vec = vec(0.0, 0.0, 0.0);
+        const found: Vec = try scene.lightFrom(place, case.eye, .{
+            .samples_per_frame = 256,
+            .max_bounces = 2,
+            .enable_shadows = 0,
+            .firefly_clamp = 0.0,
+        });
+        for ([_]u32{ 1, 16 }) |looks| {
+            const picked: Vec = try scene.lightFrom(place, case.eye, .{
+                .samples_per_frame = 64,
+                .max_bounces = 2,
+                .light_looks = looks,
+                .firefly_clamp = 0.0,
+            });
+            errdefer std.log.err("case {d}, {d} looks: {any}, not {any}", .{ index, looks, picked, found });
+            inline for (0..3) |colour| {
+                try expectApproxEqRel(found[colour], picked[colour], 0.02);
+            }
+        }
+
+        // Where a path ends the next ray's share is lost, but no pick is brighter than the lamp: none stands out as a
+        // dot.
+        _ = try scene.lightFrom(place, case.eye, .{ .max_bounces = 1, .firefly_clamp = 0.0 });
+        for (g.B.accum[0 .. LampScene.picture_size * LampScene.picture_size]) |sample| {
+            try expect(sample[3] == 1.0 and sample[0] < scene.materials[1].emission[0]);
+        }
+    }
+}
+
+test "rt_kernels: a lamp of the table is dark from behind, and a flame that is only seen gives no light" {
+    var scene: LampScene = .{ .materials = &.{
+        .{ .albedo = vec(1.0, 1.0, 1.0) },
+        .{ .kind = material_emissive, .emission = vec(3.0, 2.0, 1.0), .glow = rk.glow_in_table },
+        .{ .kind = material_emissive, .emission = vec(5.0, 4.0, 2.0), .glow = rk.glow_only_seen },
+        .{ .kind = material_metal, .albedo = vec(1.0, 1.0, 1.0), .roughness = 0.0 },
+    } };
+    defer scene.deinit();
+    try scene.addFloor(0);
+    // A lamp and a flame one metre above the floor, both facing down, and a mirror on the floor between them.
+    try scene.addPanel(vec(-0.5, 1.0, -0.5), vec(1.0, 0.0, 0.0), vec(0.0, 0.0, 1.0), 1);
+    try scene.addPanel(vec(2.0, 1.0, -0.5), vec(1.0, 0.0, 0.0), vec(0.0, 0.0, 1.0), 2);
+    try scene.addPanel(vec(1.0, 0.001, -0.5), vec(0.0, 0.0, 1.0), vec(1.0, 0.0, 0.0), 3);
+    const lamp_corners = [_]Vec{ vec(-0.5, 1.0, -0.5), vec(0.5, 1.0, -0.5), vec(0.5, 1.0, 0.5), vec(-0.5, 1.0, 0.5) };
+    const lamp_light: Vec = scene.materials[1].emission;
+    const flame_light: Vec = scene.materials[2].emission;
+    const below_flame: Vec = vec(2.4, 0.0, 0.1);
+    const lamp_on_floor: f32 = lambertPolygon(below_flame, vec(0.0, 1.0, 0.0), &lamp_corners);
+
+    const Case = struct { place: Vec, eye: Vec, right: Vec };
+    const cases = [_]Case{
+        // The lamp from below and from above.
+        .{ .place = vec(0.1, 1.0, 0.1), .eye = vec(0.3, 0.2, 0.2), .right = lamp_light },
+        .{ .place = vec(0.1, 1.0, 0.1), .eye = vec(0.3, 1.8, 0.2), .right = splat(0.0) },
+        // The flame itself, and in the mirror.
+        .{ .place = vec(2.4, 1.0, 0.1), .eye = vec(2.2, 0.2, 0.2), .right = flame_light },
+        .{ .place = vec(1.9, 0.0, 0.1), .eye = vec(1.4, 1.0, 0.1), .right = flame_light },
+        // The floor below the flame has the lamp's light alone, though paths that go on from there land on the flame.
+        .{ .place = below_flame, .eye = vec(2.4, 0.8, 1.2), .right = lamp_light * splat(lamp_on_floor) },
+    };
+    for (cases, 0..) |case, index| {
+        const settings: Params = .{ .samples_per_frame = 16, .max_bounces = 3, .firefly_clamp = 0.0 };
+        const light: Vec = try scene.lightFrom(case.place, case.eye, settings);
+        errdefer std.log.err("case {d}: {any}, not {any}", .{ index, light, case.right });
+        inline for (0..3) |colour| {
+            try expectApproxEqAbs(case.right[colour], light[colour], 0.02 * case.right[colour]);
+        }
+    }
+}
+
+test "rt_kernels: what is only seen throws no shadow, whichever trees the rays go through" {
+    // A bright plate one metre above a floor, a lamp one metre above the plate.
+    const gpa: Allocator = testing_allocator;
+    var scene: LampScene = .{ .materials = &.{
+        .{ .albedo = vec(1.0, 1.0, 1.0) },
+        .{ .kind = material_emissive, .emission = vec(5.0, 4.0, 2.0), .glow = rk.glow_only_seen },
+    } };
+    defer scene.deinit();
+    scene.balls = &.{.{ .centre = vec(0.0, 2.0, 0.0), .intensity = splat(4.0) }};
+    try scene.addFloor(0);
+    try scene.addPanel(vec(-0.5, 1.0, -0.5), vec(1.0, 0.0, 0.0), vec(0.0, 0.0, 1.0), 1);
+    const below_plate: Vec = splat(0.0);
+    const lamp_on_floor: f32 = 4.0 / (2.0 * 2.0 * pi);
+
+    // Each of the two is a mesh of its own.
+    const meshes = [2][]const bvh.Triangle{ scene.triangles.items[0..2], scene.triangles.items[2..4] };
+    var trees2: [2]bvh.Bvh2 = undefined;
+    var trees8: [2]bvh.Qbvh8 = undefined;
+    for (meshes, &trees2, &trees8) |mesh, *tree2, *tree8| {
+        tree2.* = try bvh.buildBvh2(gpa, mesh, .{});
+        tree8.* = try bvh.buildQbvh8(gpa, mesh, .{});
+    }
+    defer for (&trees2, &trees8) |*tree2, *tree8| {
+        tree2.deinit(gpa);
+        tree8.deinit(gpa);
+    };
+
+    const Case = struct { mask: u32, has_shadow: bool };
+    const cases = [_]Case{
+        .{ .mask = bvh.default_instance_mask, .has_shadow = true },
+        .{ .mask = rk.mask_seen_only, .has_shadow = false },
+        .{ .mask = bvh.default_instance_mask & ~rk.mask_seen_only, .has_shadow = true },
+    };
+    for (cases) |case| {
+        const instances = [2]bvh.Instance{
+            bvh.Instance.init(.identity, 0, 0, 0, bvh.default_instance_mask),
+            bvh.Instance.init(.identity, 1, 1, 0, case.mask),
+        };
+        inline for ([_]bvh.NodeFormat{ .bvh2, .qbvh8 }) |node_format| {
+            var roots: [2]u32 = undefined;
+            var settings: Params = .{ .max_bounces = 1, .firefly_clamp = 0.0, .tlas_enabled = 1 };
+            if (node_format == .bvh2) {
+                var top: bvh.TlasBvh2 = try bvh.buildTlasBvh2(gpa, &trees2, &instances, .{});
+                defer top.deinit(gpa);
+                const b: *rk.Buffers = &g.B;
+                bvh.packTwoLevelBvh2Gpu(&top, &trees2, &b.nodes, &b.prims, &b.prim_meta, &b.instances, &roots);
+                settings.node_count = _u32(bvh.measureTwoLevelBvh2Layout(&top, &trees2).total_nodes);
+            } else {
+                var top: bvh.TlasQbvh8 = try bvh.buildTlasQbvh8(gpa, &trees8, &instances, .{});
+                defer top.deinit(gpa);
+                const b: *rk.Buffers = &g.B;
+                bvh.packTwoLevelQbvh8Gpu(&top, &trees8, &b.nodes, &b.prims, &b.prim_meta, &b.instances, &roots);
+                settings.node_count = _u32(bvh.measureTwoLevelQbvh8Layout(&top, &trees8).total_nodes);
+            }
+            const plate: Vec = try scene.lightThrough(node_format, vec(0.1, 1.0, 0.1), vec(0.3, 0.2, 0.2), settings);
+            const below: Vec = try scene.lightThrough(node_format, below_plate, vec(1.5, 0.3, 0.2), settings);
+            errdefer std.log.err("{any}, {any}: the plate {any}, below it {any}", .{ node_format, case, plate, below });
+            try expectApproxEqRel(scene.materials[1].emission[0], plate[0], 1.0e-4);
+            try expectApproxEqAbs(if (case.has_shadow) 0.0 else lamp_on_floor, below[0], 0.01);
+        }
+    }
+}
+
+test "rt_kernels: the sun and a lamp of the table together bring what each of them brings alone" {
+    // The shading asks for a ray to the sun, and the pick chooses between it and the lamp.
+    const kinds = [_]Material{
+        .{ .albedo = vec(0.8, 0.8, 0.8) },
+        .{ .kind = material_metal, .albedo = vec(0.9, 0.9, 0.9), .roughness = 0.5 },
+    };
+    for (kinds) |kind| {
+        var scene: LampScene = .{ .materials = &.{kind} };
+        defer scene.deinit();
+        try scene.addFloor(0);
+        const place: Vec = vec(0.0, 0.0, 0.0);
+        const eye: Vec = vec(-1.5, 1.0, -1.0);
+        const settings: Params = .{ .samples_per_frame = 64, .max_bounces = 1, .firefly_clamp = 0.0 };
+        const ball: lights.ShiningBall = .{ .centre = vec(0.6, 1.2, 0.3), .intensity = splat(4.0) };
+
+        scene.light_kind = light_directional_sky;
+        const from_sun: Vec = try scene.lightFrom(place, eye, settings);
+        scene.balls = &.{ball};
+        const from_both: Vec = try scene.lightFrom(place, eye, settings);
+        scene.light_kind = light_lamps_only;
+        const from_lamp: Vec = try scene.lightFrom(place, eye, settings);
+        errdefer std.log.err("both {any}, the sun {any}, the lamp {any}", .{ from_both, from_sun, from_lamp });
+        inline for (0..3) |colour| {
+            try expect(from_sun[colour] > 0.3 and from_lamp[colour] > 0.3);
+            try expectApproxEqRel(from_sun[colour] + from_lamp[colour], from_both[colour], 0.01);
+        }
+    }
+}
+
+test "rt_kernels: close to a torch no light is clamped away" {
+    // Two torches of one power, one of them close. A path that looks at one light alone brings twice the light of the
+    // place, far above `firefly_clamp`, or next to nothing.
+    var scene: LampScene = .{ .materials = &.{.{ .albedo = vec(1.0, 1.0, 1.0) }} };
+    defer scene.deinit();
+    try scene.addFloor(0);
+    const height: f32 = 0.1;
+    scene.balls = &.{
+        .{ .centre = vec(0.0, height, 0.0), .intensity = splat(0.6) },
+        .{ .centre = vec(4.0, height, 4.0), .intensity = splat(0.6) },
+    };
+    const settings: Params = .{ .samples_per_frame = 64, .max_bounces = 1, .light_looks = 1 };
+    const light: Vec = try scene.lightFrom(vec(0.0, 0.0, 0.0), vec(0.5, 0.3, 0.5), settings);
+    const right: f32 = 0.6 / (height * height * pi);
+    try expect(2.0 * right > 1.5 * settings.firefly_clamp);
+    try expectApproxEqRel(right, light[0], 0.04);
 }

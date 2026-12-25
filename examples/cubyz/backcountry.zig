@@ -2606,15 +2606,13 @@ pub const BackcountryState = struct {
         }
     }
 
-    /// Place a woodland Rabbit Snare on a solid grass/dirt/snow top face, caching habitat score once.
-    pub fn placeRabbitSnare(
-        self: *BackcountryState,
+    /// Whether a Rabbit Snare can stand on `base_block`: on a solid grass/dirt/snow top face, a meter from any other
+    /// trap.
+    pub fn canSetSnare(
+        self: *const BackcountryState,
         world: *const world_sim.ServerWorld,
         base_block: [3]i32,
         normal: [3]i32,
-        facing_yaw: f32,
-        world_time_sec: f64,
-        owner_peer_id: u32,
     ) bool {
         if (self.traps.items.len >= max_traps or normal[2] <= 0) {
             return false;
@@ -2629,9 +2627,24 @@ pub const BackcountryState = struct {
         }
         const trap_pos: [3]i32 = .{ base_block[0], base_block[1], base_block[2] + 1 };
         const above: voxel.Block = world.getLoadedBlock(trap_pos[0], trap_pos[1], trap_pos[2]) orelse return false;
-        if (!above.isAir() or self.isTrapNear(trap_pos)) {
+        return above.isAir() and !self.isTrapNear(trap_pos);
+    }
+
+    /// Place a woodland Rabbit Snare where one can stand (`canSetSnare`), caching habitat score once.
+    pub fn placeRabbitSnare(
+        self: *BackcountryState,
+        world: *const world_sim.ServerWorld,
+        base_block: [3]i32,
+        normal: [3]i32,
+        facing_yaw: f32,
+        world_time_sec: f64,
+        owner_peer_id: u32,
+    ) bool {
+        if (!self.canSetSnare(world, base_block, normal)) {
             return false;
         }
+        const bb: voxel.BuiltInBlocks = world.block_registry.built_ins;
+        const trap_pos: [3]i32 = .{ base_block[0], base_block[1], base_block[2] + 1 };
 
         // Rabbits like trees, something to hide under, and grass, within three meters and a half of the trap.
         const reach: i32 = 10;
@@ -2707,22 +2720,20 @@ pub const BackcountryState = struct {
         return false;
     }
 
-    /// Submerge a Wicker Fish Trap inside shallow stream/lake water resting on a solid riverbed.
-    pub fn placeFishTrap(
-        self: *BackcountryState,
+    /// Where a Wicker Fish Trap comes to lie that is let go where the player aims: on the solid bed of a shallow
+    /// stream/lake, a meter from any other trap. Null where it cannot.
+    pub fn fishTrapPlace(
+        self: *const BackcountryState,
         world: *const world_sim.ServerWorld,
         hit_block: [3]i32,
         place_block: [3]i32,
-        facing_yaw: f32,
-        world_time_sec: f64,
-        owner_peer_id: u32,
-    ) bool {
+    ) ?[3]i32 {
         if (self.traps.items.len >= max_traps) {
-            return false;
+            return null;
         }
         const bb: voxel.BuiltInBlocks = world.block_registry.built_ins;
         const hit_blk: voxel.Block = world.getLoadedBlock(hit_block[0], hit_block[1], hit_block[2]) orelse
-            return false;
+            return null;
         const place_blk: voxel.Block = world.getLoadedBlock(place_block[0], place_block[1], place_block[2]) orelse
             voxel.Block.air;
 
@@ -2732,21 +2743,35 @@ pub const BackcountryState = struct {
         else if (hit_blk.typ == bb.water)
             hit_block
         else
-            return false;
+            return null;
 
         // It sinks to the bed, through a meter of water at most.
         var bed_blk: voxel.Block = .air;
         for (0..voxel.blocks_per_m) |_| {
-            bed_blk = world.getLoadedBlock(trap_pos[0], trap_pos[1], trap_pos[2] - 1) orelse return false;
+            bed_blk = world.getLoadedBlock(trap_pos[0], trap_pos[1], trap_pos[2] - 1) orelse return null;
             if (bed_blk.typ != bb.water) {
                 break;
             }
             trap_pos[2] -= 1;
         }
         const bed_spec: voxel.BlockSpec = world.block_registry.blockSpec(bed_blk.typ);
-        if (!bed_spec.collides or bed_spec.is_fluid or self.isTrapNear(trap_pos)) {
+        return if (!bed_spec.collides or bed_spec.is_fluid or self.isTrapNear(trap_pos)) null else trap_pos;
+    }
+
+    /// Submerge a Wicker Fish Trap where one can lie (`fishTrapPlace`).
+    pub fn placeFishTrap(
+        self: *BackcountryState,
+        world: *const world_sim.ServerWorld,
+        hit_block: [3]i32,
+        place_block: [3]i32,
+        facing_yaw: f32,
+        world_time_sec: f64,
+        owner_peer_id: u32,
+    ) bool {
+        const trap_pos: [3]i32 = self.fishTrapPlace(world, hit_block, place_block) orelse return false;
+        const bb: voxel.BuiltInBlocks = world.block_registry.built_ins;
+        const bed_blk: voxel.Block = world.getLoadedBlock(trap_pos[0], trap_pos[1], trap_pos[2] - 1) orelse
             return false;
-        }
 
         const score: f32 = if (bed_blk.typ == bb.river_pebbles)
             0.92
@@ -3207,7 +3232,7 @@ pub const BackcountryState = struct {
                     return .{
                         .text = bufPrint(
                             out_buf,
-                            "[RMB] Tie {s} Trail Flag  ([R] Color)",
+                            "[Hold RMB] Tie {s} Trail Flag  ([R] Color)",
                             .{self.active_flag_color.label()},
                         ) catch "Tie Flag",
                         .has_e_action = false,
@@ -3217,10 +3242,10 @@ pub const BackcountryState = struct {
                     return .{ .text = "[RMB] Stack Stone Cairn / Drop Stone", .has_e_action = false };
                 }
                 if (held_id == bi.rabbit_snare and tb.normal[2] > 0) {
-                    return .{ .text = "[RMB] Set Rabbit Snare (Woodland Run)", .has_e_action = false };
+                    return .{ .text = "[Hold RMB] Set Rabbit Snare (Woodland Run)", .has_e_action = false };
                 }
                 if (held_id == bi.fish_trap) {
-                    return .{ .text = "[RMB] Set Wicker Fish Trap in Stream", .has_e_action = false };
+                    return .{ .text = "[Hold RMB] Set Wicker Fish Trap in Stream", .has_e_action = false };
                 }
             }
         }
@@ -3239,7 +3264,7 @@ pub const BackcountryState = struct {
             }
             if (id == bi.cooked_rabbit or id == bi.cooked_trout or id == bi.charred_meat or id == bi.wild_berries) {
                 return .{
-                    .text = bufPrint(out_buf, "[RMB] Eat {s}", .{
+                    .text = bufPrint(out_buf, "[Hold RMB] Eat {s}", .{
                         item_registry.specOf(id).display_name,
                     }) catch "Eat",
                     .has_e_action = false,

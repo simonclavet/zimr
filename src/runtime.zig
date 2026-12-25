@@ -1349,6 +1349,8 @@ pub const input = struct {
         id: i32 = -1,
         x: f32 = 0,
         y: f32 = 0,
+        /// Where it came down. On a slow frame it may be far from there by the time anybody asks.
+        landing: Vec2 = .{ 0, 0 },
         /// It landed after the last `endFrame`: no frame has seen it yet.
         has_just_landed: bool = false,
         /// It has lifted since, and stays in the list for the one frame that sees it (`pushTouchUp`).
@@ -1362,6 +1364,9 @@ pub const input = struct {
         points: [max_touch_points]TouchPoint = @splat(.{}),
         /// Number of currently-down fingers (0..MAX_TOUCH_POINTS).
         count: usize = 0,
+        /// The fingers that lifted since the last `endFrame`, where they lifted (`fingersLifted`).
+        lifted: [max_touch_points]TouchPoint = @splat(.{}),
+        lifted_count: usize = 0,
     };
 
     /// Input subsystem state.  Owned by `Runtime` (or constructed
@@ -1677,7 +1682,7 @@ pub const input = struct {
         x: f32,
         y: f32,
     ) void {
-        const landed: TouchPoint = .{ .id = id, .x = x, .y = y, .has_just_landed = true };
+        const landed: TouchPoint = .{ .id = id, .x = x, .y = y, .landing = .{ x, y }, .has_just_landed = true };
         // Reject if already tracked (browser shouldn't send dup but
         // Safari has been known to). One that has lifted and still waits for its frame is down again, where it lands.
         for (state.touch.points[0..state.touch.count]) |*p| {
@@ -1720,6 +1725,10 @@ pub const input = struct {
         for (state.touch.points[0..state.touch.count], 0..) |*p, index| {
             if (p.id != id) {
                 continue;
+            }
+            if (state.touch.lifted_count < max_touch_points) {
+                state.touch.lifted[state.touch.lifted_count] = p.*;
+                state.touch.lifted_count += 1;
             }
             if (p.has_just_landed) {
                 p.has_lifted = true;
@@ -1783,6 +1792,7 @@ pub const input = struct {
         @memset(&state.mouse.released_this_frame, 0);
 
         // Every finger in the list has been seen by a frame now; those that have lifted meanwhile go.
+        state.touch.lifted_count = 0;
         var touches_left: usize = state.touch.count;
         while (touches_left > 0) {
             touches_left -= 1;
@@ -2347,6 +2357,36 @@ pub const input = struct {
     /// frame, which count in this one.
     pub fn getTouchPointCount(state: *const InputState) i32 {
         return @intCast(state.touch.count);
+    }
+
+    /// The fingers on the glass in the order they landed, with where each came down. One that landed and lifted again
+    /// since the last frame is still among them (`TouchPoint.has_lifted`).
+    pub fn fingersDown(state: *const InputState) []const TouchPoint {
+        return state.touch.points[0..state.touch.count];
+    }
+
+    /// The fingers that lifted since the last frame, as they were when they did.
+    pub fn fingersLifted(state: *const InputState) []const TouchPoint {
+        return state.touch.lifted[0..state.touch.lifted_count];
+    }
+
+    test "touch: a finger is known by where it landed, and for one frame by where it lifted" {
+        var state: InputState = .{};
+        pushTouchDown(&state, 7, 10, 20);
+        pushTouchMove(&state, 7, 60, 20);
+        try expectEqual(Vec2{ 10, 20 }, fingersDown(&state)[0].landing);
+        try expectEqual(@as(f32, 60), fingersDown(&state)[0].x);
+        endFrame(&state);
+        try expectEqual(@as(usize, 0), fingersLifted(&state).len);
+        // It moves on and lifts between two frames.
+        pushTouchMove(&state, 7, 90, 25);
+        pushTouchUp(&state, 7);
+        try expectEqual(@as(usize, 0), fingersDown(&state).len);
+        const gone: TouchPoint = fingersLifted(&state)[0];
+        try expectEqual(@as(i32, 7), gone.id);
+        try expectEqual(Vec2{ 90, 25 }, Vec2{ gone.x, gone.y });
+        endFrame(&state);
+        try expectEqual(@as(usize, 0), fingersLifted(&state).len);
     }
 
     test "touch: single finger down -> count=1, getTouch returns coords" {
@@ -2920,6 +2960,16 @@ pub const input = struct {
         // Crossed threshold this read - promote and return.
         state.mouse.drag_started[idx] = true;
         return .{ dx, dy };
+    }
+
+    /// Where the pointer was when `button` last went down (Dear ImGui's `MouseClickedPos`), or at the last
+    /// `resetMouseDragDelta` since. A frame sees a press and all that the pointer did after it at once: on a slow one
+    /// `getMousePosition` may be far from what was pressed.
+    pub fn getMousePressPosition(
+        state: *const InputState,
+        button: @import("types.zig").MouseButton,
+    ) Vec2 {
+        return state.mouse.press_position[@intCast(@backingInt(button))];
     }
 
     /// Reset the press-position anchor for `button` to the current

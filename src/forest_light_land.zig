@@ -4,7 +4,7 @@
 //!
 //!     var land = try Land.init(gpa, .{ .ring_count = 6, .most_records = 1024 });
 //!     land.moveWindow(ring, first_chunk);              the 16 x 16 x 32 chunks a ring's table covers from now on
-//!     try land.setChunk(ring, chunk, kinds, colors);   a chunk came, or it changed
+//!     const changed = try land.setChunk(ring, chunk, kinds, colors);   a chunk came, or it changed: where?
 //!     land.forgetChunk(ring, chunk);                   it is gone, or another ring draws the land there now
 //!     for (land.writes.items) |write| ...              what to send, once a frame
 //!     land.writes.clearRetainingCapacity();
@@ -19,10 +19,13 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const eql = std.mem.eql;
 
 const zm = @import("zm");
 const kernels = @import("forest_light_kernels");
-const vr = kernels.voxel_ray;
+/// The rings, the chunks and their records.
+pub const voxel_ray = kernels.voxel_ray;
+const vr = voxel_ray;
 
 const Kind = vr.Kind;
 const Place = vr.Place;
@@ -39,6 +42,28 @@ pub const Write = struct {
 pub const Error = Allocator.Error || error{
     /// Every record is taken: the chunk stays what it was.
     LandFull,
+};
+
+/// Some cubes of a ring, from `low` to `high`, both among them.
+pub const CubeBox = struct {
+    low: Place,
+    high: Place,
+
+    /// The two boxes in one.
+    pub fn with(box: CubeBox, other: CubeBox) CubeBox {
+        return .{
+            .low = .{
+                .x = @min(box.low.x, other.low.x),
+                .y = @min(box.low.y, other.low.y),
+                .z = @min(box.low.z, other.low.z),
+            },
+            .high = .{
+                .x = @max(box.high.x, other.high.x),
+                .y = @max(box.high.y, other.high.y),
+                .z = @max(box.high.z, other.high.z),
+            },
+        };
+    }
 };
 
 /// The roof of a land that has nothing in it.
@@ -301,36 +326,77 @@ pub const Land = struct {
     }
 
     /// A chunk came, or it changed. `colors` has a colour for each block of 4 x 4 x 4 cubes, by `vr.blockIndex`.
+    /// Returns the box around the cubes that are not what they were: null where none is, and for a chunk that came.
     pub fn setChunk(
         land: *Land,
         ring: u32,
         chunk: Place,
         kinds: *const [vr.cubes_per_chunk]Kind,
         colors: *const [vr.blocks_per_chunk]u32,
-    ) Error!void {
+    ) Error!?CubeBox {
         const old_entry: u32 = land.entry(ring, chunk);
-        // The words are packed where they will stay when the chunk has a record already, else in the next free one:
-        // it is taken only if the chunk needs it.
         const has_record: bool = old_entry >= vr.entry_first_record;
+        var record: [vr.record_words]u32 = undefined;
+        vr.packChunk(kinds, &record);
+        @memcpy(record[vr.record_colors..], colors);
+        const difference: ?CubeBox = land.differenceFrom(old_entry, chunk, &record);
+        if (vr.wholeOf(kinds)) |whole| {
+            try land.setWhole(ring, chunk, whole);
+            return difference;
+        }
         if (!has_record and land.free_records.items.len == 0) {
-            const whole: u32 = vr.wholeOf(kinds) orelse return error.LandFull;
-            return land.setWhole(ring, chunk, whole);
+            return error.LandFull;
         }
         const record_at: u32 = if (has_record)
             old_entry
         else
             land.size.recordsStart() + land.free_records.getLast() * vr.record_words;
-        const record: *[vr.record_words]u32 = land.words[record_at..][0..vr.record_words];
-        if (vr.wholeOf(kinds)) |whole| {
-            return land.setWhole(ring, chunk, whole);
+        const kept: *[vr.record_words]u32 = land.words[record_at..][0..vr.record_words];
+        if (!has_record or !eql(u32, kept, &record)) {
+            try land.writes.append(land.gpa, .{ .first = record_at, .count = vr.record_words });
+            kept.* = record;
         }
-        try land.writes.append(land.gpa, .{ .first = record_at, .count = vr.record_words });
-        vr.packChunk(kinds, record);
-        @memcpy(record[vr.record_colors..][0..vr.blocks_per_chunk], colors);
         if (!has_record) {
             _ = land.free_records.pop();
             try land.setEntry(ring, chunk, record_at);
         }
+        return difference;
+    }
+
+    /// The box around the cubes of a chunk that `record` has otherwise than the copy, where `old_entry` is what its
+    /// table says of the chunk.
+    fn differenceFrom(
+        land: *const Land,
+        old_entry: u32,
+        chunk: Place,
+        record: *const [vr.record_words]u32,
+    ) ?CubeBox {
+        if (old_entry == vr.entry_absent) {
+            return null;
+        }
+        var found: ?CubeBox = null;
+        for (0..vr.blocks_per_chunk) |block| {
+            var differs: u64 = 0;
+            for (0..4) |number| {
+                const at: u32 = vr.record_blocks + 4 * _u32(block) + _u32(number);
+                const old: u32 = if (old_entry >= vr.entry_first_record)
+                    land.words[old_entry + at]
+                else if (old_entry == vr.entry_solid and number < 2) 0xFFFF_FFFF else 0;
+                differs |= @as(u64, old ^ record[at]) << @as(u6, @intCast(32 * (number & 1)));
+            }
+            const corner: [3]u32 = vr.blockCorner(_u32(block));
+            while (differs != 0) : (differs &= differs - 1) {
+                const bit: u32 = @ctz(differs);
+                const cube: Place = .{
+                    .x = chunk.x * _i32(vr.chunk_side) + _i32(corner[0] + (bit & 3)),
+                    .y = chunk.y * _i32(vr.chunk_side) + _i32(corner[1] + ((bit >> 2) & 3)),
+                    .z = chunk.z * _i32(vr.chunk_side) + _i32(corner[2] + (bit >> 4)),
+                };
+                const alone: CubeBox = .{ .low = cube, .high = cube };
+                found = if (found) |box| box.with(alone) else alone;
+            }
+        }
+        return found;
     }
 
     /// How many chunks have a record.

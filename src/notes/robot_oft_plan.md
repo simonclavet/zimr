@@ -2,7 +2,8 @@
 
 **Status:** draft 4, Dec 24: Simon's answers of 22:15 worked in, and the work cut into parts, as he asked at 22:51.
 Nothing of it is built. What is still open stands in section 4, each with a proposal; since Dec 25, 07:25 he answers
-them one at a time. Section 7 starts on Dec 25, after the night (09:00), on his word.
+them one at a time. **What the game is changed on Dec 25, 14:44 (R12, R28 to R30): nobody dies, nobody sleeps, and by
+the fire one plays with puzzles.** Section 7 starts on Dec 25, after the night (09:00), on his word.
 **What it joins:** the character of `robotgpu_plan.md` (4.27 the follower, 4.28 the generators of motion) and the game
 of `cubyz_hiking_plan.md` (oft: Outfirst Trails). Where the two older plans say otherwise, this one counts.
 **Words used here:** *he* is the character, a body of 24 parts that moves by the strength of his joints. *The leader*
@@ -65,7 +66,7 @@ Fixed by the three:
 | R9 | The left mouse button takes hold, the right one uses. This may change; perhaps it goes as in Teardown (5.7). |
 | R10 | Several players in one world, 4 at first and 16 some day - **but nothing that needs two.** |
 | R11 | No hunting, no fishing, no fighting, no way to hit each other. Food comes from traps, for rabbits and for fish, and from berries. |
-| R12 | One dies of hunger, of cold or of a fall, and of nothing else. Death is for good; perhaps there is an easy mode. Hunger and cold take very long: the game is easy and peaceful. |
+| R12 | **Nobody dies, of anything** (Dec 25, 14:44; before, one died of hunger, cold or a fall, for good). Hunger and cold are two lines of text and nothing else: *you are hungry*, *you are cold* (5.12). |
 | R13 | We never put anything into the world that is not nature's. Only players do. |
 | R14 | Animals are rare. One gets a glimpse and they run. Who is very patient may see one get caught. |
 | R15 | One sees very far. |
@@ -81,6 +82,9 @@ Fixed by the three:
 | R25 | **Tools and traps are made by recipe, out of things laid on top of each other,** the machete first. *Stranded Deep* is the closest model (Dec 25, 5.5). |
 | R26 | **Space is the limit, and weight slows him.** The bag holds 60 liters, four long things go outside it. With 15 kg he keeps nine tenths of his speed, with 30 kg three quarters. Weight never makes him fall (Dec 25, 5.5). |
 | R27 | **Players talk with their own voices, and point with the arm.** No gestures on keys (Dec 25, 5.7, 5.8, `voice_work_plan.md`). |
+| R28 | **"A casual puzzle game disguised as a hiking game disguised as a survival game"** (Dec 25, 14:44). At first it looks like a simple survival game; then it becomes the place where friends spend an evening together. No stress: the most peaceful game there is. As it goes on it gets more abstract. |
+| R29 | **Puzzles by the fire.** What one finds in the world are puzzles: go puzzles first, out of our own go game, then other kinds. One solves them at night, while the food cooks. Solving one gives nothing (Dec 25, 5.15). |
+| R30 | **Nobody sleeps.** The night lasts its four minutes, and the fire is where one spends it (Dec 25). |
 
 Still true of what he said before: *"The game is about clearing a small area of thick forest to make a fire."* (Dec
 23) *"It should be possible to walk in the forest easily"*, and a start beside a lake, a forest, a clearing and a
@@ -104,15 +108,17 @@ away over the woods.
 
 In the morning you go round the traps you set last night. One has a rabbit, two are empty. A friend has gathered wood
 and berries meanwhile. Rain comes; you crawl into the hut that the two of you built, cube by cube, out of dirt and
-trunks, and sit there. In the evening you strike sparks from a flint into dry grass and cook, and put the food down
-where anyone can take it. After a few days the traps stay empty. You put the flint and a handful of dry grass into the
-bag, put the bag on your back, and go on toward the mountain; the hut stays, for whoever comes by. You go through the
-wood on the way you cut yourself, with the machete you made on the first morning, up the scree on hands and feet, over
-the rocks. For one second there was a deer. High up it is cold and nothing grows that burns: who wants to reach the
-top carries wood.
+trunks, and sit there. In the evening you strike sparks from a flint into dry grass, and the food hangs over the fire.
+While it cooks, somebody takes out of the bag what lay under a root that morning, and puts it down in the light: a go
+puzzle. Three heads bend over it, one says "no, not there", and nobody is in a hurry. Solving it gives nothing. Then
+you put the food down where anyone can take it. After a few days the traps stay empty. You put the flint and a handful
+of dry grass into the bag, put the bag on your back, and go on toward the mountain; the hut stays, for whoever comes
+by. You go through the wood on the way you cut yourself, with the machete you made on the first morning, up the scree
+on hands and feet, over the rocks. For one second there was a deer. High up it is cold and nothing grows that burns:
+who wants to reach the top carries wood.
 
 Hardly a word was on the screen: the name of the stone you reached for, and once *you are hungry*. There was no music,
-nothing was counted, and he never fell without a reason.
+nothing was counted, nobody could lose, and he never fell without a reason.
 
 ---
 
@@ -140,9 +146,8 @@ points: one feels it in his legs - he is faster there and gets less tired, most 
 fall more often off the trail (R6). The land can do it already: a cube can lose any of its eight corners, with exact
 collision (`voxel.zig`, `stairSubBlockBit`), and a 33 cm step cut once is two steps of 17 cm, a house's stair.
 
-**4. His body says what words said.** Tired: his joints really get weaker, he bends and steps lower. Cold: he shivers
-and pulls his arms in. Hungry: he holds his belly and goes slower. By the fire it comes back. Since Dec 25 a line of
-text says it to you too (R4); his body says it first, and it is what your friends see.
+**4. His body says what words said.** *Out since Dec 25, 14:44: "Just the text you are cold and you are hungry are
+enough".* So he does not shiver, holds no belly, and hunger makes nobody slower.
 
 **7. A rope.** It pulls the bag up a rock, makes a rail along a steep place, binds a raft.
 
@@ -154,6 +159,8 @@ and rolls down the hill. It pushes him aside; it never kills (R12).
 
 **12. The camera is a friend who walks behind.** It comes closer in thick woods, looks over the shoulder when a hand
 is out and down into the bag when it is open, and rises where the view opens. Leaves between it and him thin out.
+*Since Dec 25, 14:05 (answer 12):* it stays close behind him, he himself is only an outline that one looks through,
+and the middle of the screen lies steady in the middle of his chest.
 
 **13. Light one wants to walk to.** A lantern that swings on the bag, fires that shine through the trunks (bob3's
 light that bounces), his long shadow.
@@ -164,9 +171,9 @@ New, out of his answers:
 coarsest cubes, with the mountain that is everybody's since Dec 25 (R20). That takes a moment. The opening words (R4)
 stand under it. While one looks, the land nearer by fills in; the words fade, and one is there. No menu, no cut.
 
-**16. He looks after himself at an edge.** Walking, he stops before a drop that could kill him; only who keeps
-pressing, or runs, goes over. It is no wall: his own legs stop. With death for good, nobody should die of a slipped
-thumb.
+**16. He looks after himself at an edge.** Walking, he stops before a deep drop; only who keeps pressing, or runs,
+goes over. It is no wall: his own legs stop. A fall hurts nobody (R12), but a slipped thumb should not cost the whole
+way up again.
 
 **17. The rabbit comes if you sit still.** Traps catch by the clock while nobody is near. But who sits down in cover
 and does not move for some minutes sees a rabbit come out of the ferns, and perhaps go into the trap.
@@ -175,8 +182,23 @@ and does not move for some minutes sees a rabbit come out of the ferns, and perh
 and the stick, nothing else. The next night begins some of its episodes exactly there. So what goes wrong in play by
 day is what he learns by night, until R6 is true.
 
-*My choice for the first version one can play:* **3, 1, 4, 10, 15, 16**, with 12 as far as they need it, and **18**
-from the first evening on.
+New, out of his words of Dec 25, 14:44:
+
+**19. The go puzzle lies in the world as nature could have made it:** a flat slab of slate whose cracks run across
+each other like the lines of a board, with dark and light pebbles in it. So R13 holds, nothing man-made stands in the
+woods before a player makes it, and the disguise holds as well: one picks up an odd stone, and only by the fire does
+one see what it is. *This is question 11 now.*
+
+**20. Everybody at the fire plays the same puzzle.** It lies on the ground between them, each sees every pebble, and
+whoever wants to sets the next one. Whoever sits down in front of it has it large before the eyes. A wrong move is
+taken back by a click, and nobody is told that it was wrong before the stones show it.
+
+**21. It gets stranger the higher one goes.** Near the shore one finds go, easy ones; on the slopes other kinds; under
+the top the hardest and the oddest. So the way up is also the way into the puzzles, without a number or a level
+anywhere.
+
+*My choice for the first version one can play:* **3, 1, 10, 15, 16, 19, 20**, with 12 as far as they need it, and
+**18** from the first evening on.
 
 ---
 
@@ -208,20 +230,21 @@ from the first evening on.
 | 9 | How does one see what a click will take? | *"text show what you are aiming at. I want to limit text as much as possible, except for important ux like that. There will be text saying "you are hungry" for example. But at first we say "stay warm at night, eat berries, place rabbits snares and fish traps. Cook food on fire. Try to climb this mountain. Good luck" And with some tutorials for buttons, crafting, that is the only instruction the player will see. No complicated menus, inventory, story. No music, just sound effects."* (R4, 5.7) |
 | 10 | What does one hear, and where may words stand? | The same words answer it: no music, just sound effects; words only as in R4, and behind Escape. |
 | 11 | How do players tell each other something? | *"A and C. Voice will be hard to do in pure zig, in web and native, but i think we can do it"*: he points, and one hears the others' own voices; no gestures on keys (R27, 5.8, `voice_work_plan.md`). |
+| 12 | From where does one see him, and where does one aim? | *"Our game will be third person, but the camera will be close so the player mesh takes a lot of room on the screen. So we will render only the outline, so we will see through the mesh and the reticle will actually be stable in the middle of the torso. Start preparing the 3c work for that. Maybe immediately bring in the motion matching system into the game. Alex will integrate walking ragdoll dynaflow when ready."* (to Neon1, 14:05; idea 12, 7.2) That the friends are drawn solid is our reading of it. |
+| 13 | Can one sleep? And, not asked any more: what is left when somebody dies, and what is the easy mode? | *"No sleep. We will add activities to play around the fire: our go game will become useful. I am thinking that our game at first looks like a basic survival game, but then will transform into a hang out place for friends. It will become more abstract. We will find in the world collectibles that will actually be go puzzles to solve during the night while food cooks. And other types of puzzles. So it is a casual puzzle game disguised as a hiking game disguised as a survival game. Solving puzzles gives nothing, but since there is nothing better to do next to the fire, players will do it. Without any stress. So the most peaceful game. Actually remove dying completely. Just the text you are cold and you are hungry are enough"* (R12, R28 to R30, 5.12, 5.15) |
 
 ### Open, and needed in the days after
 
 | | Question | My answer |
 |---|---|---|
-| 9 | **How does he look?** | To be seen, not said: two pictures of him in the woods, on Dec 25. My favourite is his own 21 shapes, round and a little too thick, in a coat of the player's color, with big boots and a hat: then one sees exactly what touches what. The other is a figure of boxes, like the land. |
-| 10 | **What is left when somebody dies, and what is the easy mode?** | The world stays, with everything anybody built. His body and his bag lie where he fell, and whoever finds them may take what is in it. He begins again as another hiker, at the lake, or on another shore of the island: another country, another way up. The easy mode is one switch among the settings, off at first: there he wakes at the last fire, with everything. |
-| 11 | **Can one sleep?** | Yes: he lies down in a shelter or by the fire. When everybody lies, the night goes by in half a minute. Who would rather sit at the fire stays awake, and then it lasts its four minutes. |
-| 12 | **What does he do in water?** It stops nothing today, the lake is 3 to 6 m deep, and one does not drown (R12). | He wades in up to his hips; there his legs stop, as at an edge (idea 16). He never learned to swim, and LAFAN1 has nobody who does. |
-| 13 | **What does he eat, when is it used up, and how long can he sprint?** | Berries at once. Rabbit and fish only cooked: raw, he does not bite. Nothing is poisonous, and there is no thirst. A rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7: four friends need one or two rabbits a day. Around a camp of two it is used up in about two hours and back after seven. He sprints for half a minute at 4.5 m/s, then breathes hard for a minute and goes slower; one hears and sees it, there is no bar. |
+| 21 | **What is a puzzle, when one finds it?** "We will find in the world collectibles that will actually be go puzzles" (answer 13), and we put nothing into the world that is not nature's (R13). | As nature could have made it: a flat slab of slate, its cracks the lines, dark and light pebbles in it (idea 19). The other two: a small wooden board that somebody left there, which breaks R13; or something that plainly does not belong there, a smooth black cube that opens by the fire. |
+| 9 | **How do the others look to him?** One's own hiker is an outline (answer 12). | To be seen, not said: two pictures of him in the woods, on Dec 25. My favourite is his own 21 shapes, round and a little too thick, in a coat of the player's color, with big boots and a hat: then one sees exactly what touches what. The other is a figure of boxes, like the land. |
+| 12 | **What does he do in water?** It stops nothing today, the lake is 3 to 6 m deep, and nobody drowns (R12). | He wades in up to his hips; there his legs stop, as at an edge (idea 16). He never learned to swim, and LAFAN1 has nobody who does. |
 | 16 | **What happens on the top?** | Nothing is said. One sees the whole island, and the sea around it. What one leaves up there stays, and from then on it stands on the mountain in the picture that loads. |
 | 17 | **Where do players meet, and whose world is it?** The published page cannot bring anybody together today. *Simon has taken this up with Charlie3 himself (Dec 25, 08:17, as Charlie3 reports: the simplest free way, for a test with a few people, the game on Netlify). It is decided there and not asked here again.* | On the small server that Simon already has on Render (`deploy-render.md`): its address goes into the page. The world lies on the device of whoever began it. When that one leaves, the others' game stops, and the same link opens it again later. A world that lives on without its owner comes after that. |
-| 19 | **May the dance leave the lesson?** Simon asked for it, but the game has none, and a night is short. | Yes, from Dec 26, when crawling, sitting and steps come in. Tonight's network keeps it, for the lab's page. |
-| 20 | **Which of the ideas do you like that you have not spoken about?** Section 3: 1, 4, 7, 9, 11, 12, 13, 15, 16, 17, 18. | First 1 (the trail makes him faster), 4 (his body shows hunger and cold), 15 (the picture that loads is this mountain), 16 (he stops at an edge), 12 (the camera), 18 (a fall becomes a lesson). Then 9, 17, 13. Then 7, 11. |
+| 22 | **Which other puzzles?** | Kinds that need no words, look like things one finds, and are played with the hands: stones one slides until the big one is free; sticks to be moved until the figure is right; blocks that make one cube when they are put together well. Two of them, after go is good. |
+| 19 | **Does he dance by the fire?** Until Dec 25, 14:44 my answer was that the dance leaves the lesson, since the game had none. A place where friends spend their evenings changes that. | Yes: one button, and he dances as long as he is near a fire. The lesson keeps it; it costs a share of every night. |
+| 20 | **Which of the ideas do you like that you have not spoken about?** Section 3: 1, 7, 9, 11, 12, 13, 15, 16, 17, 18, 20, 21. | First 1 (the trail makes him faster), 20 (everybody at the fire plays the same puzzle), 15 (the picture that loads is this mountain), 16 (he stops at an edge), 12 (the camera), 18 (a fall becomes a lesson). Then 9, 17, 13. Then 7, 11. |
 
 ---
 
@@ -531,8 +554,8 @@ for minutes, so a click takes it and a click lays it down.
   reach it: *flint*, *branch*, *berries*. No box, no button, no number, and nothing at all while one aims at nothing.
   Since two branches have the same name, the one that is meant also gets a little brighter, and he turns his head to
   it.
-- *When something is wrong with him:* one line at the bottom for five seconds, as it begins and once more when it gets
-  serious: *you are hungry*, *you are cold*, *you are tired*; then *you are starving*, *you are freezing*.
+- *When something is wrong with him:* one line at the bottom for five seconds: *you are hungry*, *you are cold*. These
+  two and no others (Dec 25, 14:44).
 - *The microphone* has a small sign at the edge of the screen for as long as it is open: a picture and no word.
 - *The opening words,* as Simon wrote them, stand under the picture of the mountain while the game loads, and go with
   his first step: *Stay warm at night. Eat berries. Place rabbit snares and fish traps. Cook food on fire. Try to
@@ -550,8 +573,7 @@ put it into the bag (the bag).
   walk; and the fine land is loaded around each player's own device only, so nobody else could compute him.
 - The others get his pose, 15 to 20 times a second, about 140 bytes, and show it a tenth of a second late.
 - **Nobody can hurt anybody.** Two bodies stop each other, but what one player's body, tool or thrown thing can push
-  another with is capped below what makes him take a step. Without the cap a shove beside a cliff would kill (R11,
-  R12).
+  another with is capped below what makes him take a step. Without the cap one could throw a friend off a cliff (R11).
 - **Nothing belongs to anybody.** For the computers one device at a time moves a loose thing: that of whoever touched
   it last; it tells the others where it lies. The player never notices. If two take hold of the same log, the first
   one has it.
@@ -693,27 +715,24 @@ Simon's answer to question 2 (section 4), and what follows from it. The numbers 
 
 ### 5.12 Hunger, cold and falling
 
-Proposed numbers, to be played with. They are counted in minutes of play and not in days, since the day's length is a
-setting (R21): whoever makes the days longer shall not starve sooner or later for it.
+Nobody dies (R12). Hunger and cold say a word and do nothing else. When they say it, in minutes of play and not in
+days, since the day's length is a setting (R21); numbers of mine, to be played with:
 
-| | From well to dead | What one sees long before | The words |
+| | The words | When they come | When they go |
 |---|---|---|---|
-| hunger | two hours without any food | after 40 minutes he goes slower and holds his belly | *you are hungry* after 40 minutes, *you are starving* after 90 |
-| cold | in the lowland 20 minutes of night without a fire or a roof, five nights of 4 minutes; on the snow half of that | he shivers from the first minute of the night on | *you are cold* with the first shiver, *you are freezing* when a quarter is left |
-| a fall | only when his hips or his head hit the ground faster than 12 m/s, a drop of some 7 m | he stops at the edge by himself (idea 16) | - |
+| hunger | *you are hungry* | after 40 minutes without food, and again every 20 | with the first bite |
+| cold | *you are cold* | after a minute of night, or of snow, without a fire or a roof, and again every 5 | by a fire, or under a roof |
 
-- **Food** (question 13): a rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7. So four
-  friends need one or two rabbits a day. Raw meat he does not eat. Around a camp of two it is used up in about two
-  hours, and back after seven.
-- **Breath** (question 13): he sprints for half a minute, then breathes hard for a minute. It is part of his strength
-  and is heard; it kills nobody.
+- **Food:** a rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7. Raw meat he does not eat.
+  Around a camp of two it is used up in about two hours, and back after seven: that is what makes a camp move (R16).
+- **A fall,** from however high: he lies a moment, gets up, and walks stiffly for a while. What he carried lies where
+  it fell. The nights have to teach him to get up from anything, since nothing else brings him back.
+- **Breath:** he sprints for half a minute, then breathes hard and goes slower for a while; one hears it.
 - **Weight** (R26): with 15 kg he goes at nine tenths of his speed, with 30 kg at three quarters, with 55 at half, and
-  in between by a straight line. It kills nobody and trips nobody.
-- Any smaller fall: he lies a moment, gets up, and walks stiffly for a while.
-- Today one freezes after 2 minutes away from the fire at night and starves after 35. Both go.
-- **A death must never be our mistake.** A hole in the land or a bad contact can throw him; so a fall counts only when
-  he really went down through that much air, and the game keeps his last three seconds so that we can look at them
-  (idea 18).
+  in between by a straight line. It trips nobody.
+- **Nobody may be stuck.** Where nobody dies, a hole one cannot leave is the worst that can happen. He digs himself a
+  stair, or climbs; and for a hole in the land or a bad contact there is one line behind Escape, *back to the fire*,
+  which puts him beside the last fire he sat at, with everything he carries. (Mine; Simon has not spoken of it.)
 
 ### 5.13 If it is ever sold
 
@@ -737,6 +756,29 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
   with a force that can be switched on.
 
 - **One player's device computes everybody:** the others would feel their own legs a tenth of a second late.
+
+### 5.15 The puzzles by the fire
+
+What there is already: `examples/goban`, our own go game. It knows the rules, reads problems ("capture this stone",
+"save this one"), knows how hard each is, and plays the other side by searching. Of the 1,328 problems it can play,
+**456 are free for us to use** (299 of Go Game Guru's, with its permission; 157 out of a book of 1812); for the other
+872, out of a living author's book, no permission is recorded. The game takes the 456 only: at one or two an evening
+they last for years, and nothing has to be replaced should it ever be sold (R18).
+
+How it would go (mine, to be asked one by one):
+
+- **One finds it** on the way, rarely: about one an hour of walking, off the trail more often than on it. It is a
+  thing like any other: it has a weight, lies in the bag, can be put down, thrown and given away.
+- **One lays it down by the fire and sits in front of it.** Then it fills the screen, large enough for a thumb on a
+  phone, and the fire goes on burning around it. Whoever stands up is back in the world at once.
+- **Everybody who sits there plays** (idea 20). The other side answers by itself.
+- **When it is solved,** nothing comes: no sound of triumph, no point, no counter. The pebbles stay as they are. It
+  can be taken along, left there, or given to a friend.
+- **By day it cannot be read:** the lines show only in the light of a fire. So nobody sits down with it at noon, and
+  the evening has something of its own.
+
+**One file,** `puzzles.zig`: what a puzzle is (its kind, its state, whose turn), and the go of `examples/goban` behind
+it, without that app's screens. It needs neither a graphics card nor him: a task of its own (card P1).
 
 ---
 
@@ -762,7 +804,7 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 | W16 | A change to his body's code spoils a night | the training's files stay with Alex; a check to the last bit for each change there; none of them after 17:00 |
 | W17 | The account's limits run out: all agents, here and in the cloud, draw on the same ones | looked at every morning and evening, and Simon is told before they get short. A night needs no agent once it runs |
 | W18 | The force hides what he cannot do, or he hangs in it like a puppet | he is judged without it only; how hard it pulls is counted at every trial, and shown to us |
-| W19 | The island is always the same: who has climbed it once knows the way | several ways, each another kind of climb; another shore to start from after a death (question 10); what players leave changes their copy |
+| W19 | The island is always the same: who has climbed it once knows the way | several ways, each another kind of climb; the puzzles lie elsewhere in every new world (idea 19); what players leave changes their copy |
 | W20 | The rule of the land is changed after people have built on it | the island is settled before anybody keeps a world; from then on a change of a cube is a change for everybody, and needs Simon's word |
 | W21 | Nobody finds out how things are made, since hardly anything is written | what belongs together glows; the tutorial makes the first tool with him; the test with a few friends shows whether that is enough |
 
@@ -812,7 +854,8 @@ things, C is the world.
 | `building.zig` | a block hit loose, the cube in his arms, the place it would take, setting it fast | B2 |
 | `making.zig` | the recipes, a table; what goes with what, where its place is; the cord that makes one thing of them | B2 |
 | `fire.zig` | taken out of `backcountry.zig`, on things; flint and dry grass | B2 |
-| `food.zig`, `needs.zig`, `animals.zig` | traps, berries, what the land still has; hunger, cold, breath, a fall, death; a glimpse of a deer | B3 |
+| `food.zig`, `needs.zig`, `animals.zig` | traps, berries, what the land still has; the two lines, *hungry* and *cold*; a glimpse of a deer | B3 |
+| `puzzles.zig` | what one finds and plays by the fire (5.15) | P1 |
 | `together.zig` | what players' devices tell each other | C2 |
 | `first_minutes.zig`, `trodden.zig` | the picture that loads and the lesson of the buttons; ground that remembers feet | C3 |
 | `trial.zig` | a program without a picture: hours of play, counted | A1; all use it |
@@ -844,8 +887,8 @@ Three rules keep it so:
 - **What happens is written down, not called out.** Each part adds to one list: what, where, how loud. The sound plays
   it, `together.zig` sends it, the animals hear it, and nobody opens another's file for that. Today's hands call
   sounds in 19 places, texts in 15 and the other players in 6.
-- **The picture is told, it does not ask.** `renderer.zig` gets one record a frame - boxes, lamps, camera, sky, how
-  cold he is - instead of asking five files while it draws.
+- **The picture is told, it does not ask.** `renderer.zig` gets one record a frame - boxes, lamps, camera, sky -
+  instead of asking five files while it draws.
 
 What of today's code goes where, declaration by declaration, is in Charlie3's tables; they come into `src/notes` with
 the base, since an agent in the cloud sees only what is pushed.
@@ -884,9 +927,8 @@ pub const Asked = struct {
     height: Wish.Height = .upright,
     /// Where the left and the right hand shall be. Null: free.
     hands: [2]?[3]f64 = .{ null, null },
-    /// From 1 down to 0: what hunger, cold and a hard fall have left of his strength.
+    /// From 1 down to 0: what a long sprint and a hard fall have left of his strength.
     strength: f32 = 1,
-    shiver: f32 = 0,
 };
 
 /// One thing that is not the land: a twig, a stone, a bag, a cube, a caught rabbit.
@@ -917,9 +959,9 @@ pub const Thing = struct {
 
 What `hiker.zig` offers the others: `ask(asked)`; `step(world)`, sixty times a second; `partPlace(part)` for each of
 his 24 parts; `doing()`: on his feet, crawling, sitting, falling, lying, getting up; `closeHand(hand, thing)` and
-`openHand(hand)`; `putAt(place, facing)`, for the start, an opened world, waking after death and coming to a friend;
-`feet()`, `velocity()`, `isOnGround()` and `depthInWater()`, which some 65 places ask of the capsule today. A thing's
-number is the one the repair of playing together brings: a range of its own for each device, in 32 bits.
+`openHand(hand)`; `putAt(place, facing)`, for the start, an opened world, going back to the fire and coming to a
+friend; `feet()`, `velocity()`, `isOnGround()` and `depthInWater()`, which some 65 places ask of the capsule today. A
+thing's number is the one the repair of playing together brings: a range of its own for each device, in 32 bits.
 
 **The order of a frame:**
 
@@ -946,7 +988,7 @@ Three rows go forward at once, and they meet only in the main file:
 | 1 | **N1**, the next lesson: the real floor, the real stick | the cave mouths; **B1** one list of things; **a cube one carries and builds with** (B2, step 2) | what the hands do takes its time; playing together; **L3** the light |
 | 2 | **A1** the body; **L0** the base, at a quiet hour | **B1** things are saved, the bag; **making** (B2, step 3) | **L1** the cut: what the new things replace goes as soon as they are in |
 | 3 | **A2** in the valley, and his hands; **N2** crawling, sitting, loads | **B2** fire and cooking on things | **C2** together; **L2** the picture; mist and clear water |
-| 4 | **A3** low and steep; **N3** climbing, and hands | **B3** food, hunger, cold, death | **C3** the first minutes, and the trail |
+| 4 | **A3** low and steep; **N3** climbing, and hands | **B3** food, and the two lines of text; **P1** the puzzles by the fire | **C3** the first minutes, and the trail |
 | whom Simon gives it to | **C1** the island | | |
 
 **Why so:** what one takes in the hand is the heart of the game and needs neither a graphics card nor him; it can be
@@ -975,10 +1017,11 @@ What a part needs before it can start:
 | B1 | 4, 5, 6: given | nothing |
 | C1 | 2: given | the base, and L1's first three commits |
 | A2 | 1, 5, 14, 15: given | L1, A1, B1 |
-| B2 | 11, for how one sleeps in the hut | B1; Alex2's hands |
+| B2 | none | B1; Alex2's hands |
 | C2 | 17: between Simon and Charlie3 | A1, B1 |
 | L2 | 14: given; 9 | L1; for the far view C1 |
-| A3, B3, C3 | 18: given; 10, 12, 13, 16, 20 | the part before it in its row; for A3 the nights |
+| P1 | 21 | nothing; for the thing in the world, B1 |
+| A3, B3, C3 | 18: given; 12, 16, 20 | the part before it in its row; for A3 the nights |
 
 - **Lines 1 and 2** wait for no answer any more.
 - **Line 3** starts when L1 with its moves, A1 and B1 are in main and the game still plays. That is the one point
@@ -1307,11 +1350,15 @@ They get their steps when the second column has shown what is right; this is wha
   first. Then, each when its night has passed the trial: slopes, the cubes themselves, sitting, crawling into a hut
   and into a cave, climbing with the hands, perhaps a jump. *Good when* he goes every way to the top of the island by
   himself, in a trial without a picture.
-- **B3. Food, hunger, cold, death.** Traps for rabbits and fish as things (made as in 5.5), and nothing is caught
-  while somebody near them moves (idea 17); berries; what the land still has; hunger, cold and breath by 5.12's table,
-  seen on his body (idea 4); a hard fall, with its last three seconds kept (idea 18); death and beginning again
-  (question 10); a deer, a fox, a rabbit. *Good when* a test lives ten days by the clock: who eats and has a fire
-  lives on; who has neither dies when 5.12 says, and was warned a day before.
+- **B3. Food, and the two lines of text.** Traps for rabbits and fish as things (made as in 5.5), and nothing is
+  caught while somebody near them moves (idea 17); berries; what the land still has; *you are hungry* and *you are
+  cold* by 5.12's table, and nothing more of either; a deer, a fox, a rabbit. *Good when* a test lives ten days by the
+  clock and sees each line come when 5.12 says and go with the first bite or by the fire, and nothing else about him
+  change.
+- **P1. The puzzles by the fire** (5.15). First the go of `examples/goban` as a file without a screen: a problem read,
+  a stone set, the other side's answer, taken back, solved or not. Then the thing in the world, the list of things
+  carrying its state; then sitting down in front of it. *Good when* a test plays ten problems to their end, right and
+  wrong, and two programs that sit at one fire see the same stones.
 - **C3. The first minutes, and the trail.** The mountain while it loads, with the opening words (idea 15, R4); the
   tutorials: four buttons and the machete, once each; no menu but behind Escape; to sit down is to save (idea 9);
   ground that gets flat where one walks and a step where one cuts one (idea 1), timed first; steps and touches that
@@ -1456,3 +1503,19 @@ on your own branch. Your leader is Alex: ask and report on the board.
   tasks", then "Neon1 on gameplay and Neon2 on graphics. Use them extensively". Network: Charlie3. World: Eliot.
   Graphics: Neon2, with a plan of its own, `picture_work_plan.md`, and bob3 for the light. Simon's yes to N1, the
   lesson on uneven ground, came at 13:02.
+- **Dec 25, 14:05 and 14:08.** Simon to Neon1: third person, the camera close, one's own hiker only an outline (answer
+  12); to me: "Merge work from everybody as soon as ready, publish. Neon1 will bring in motion matching". So the
+  steered character of the lab comes into the game first (`hiker.zig`, one door), its feet laid on the cubes by
+  `robot_climb.zig`, and the walking body takes its place behind the same door once its night is good.
+- **Dec 25, 14:44.** Question 10 of the list, whether one can sleep: "No sleep. We will add activities to play around
+  the fire: our go game will become useful. I am thinking that our game at first looks like a basic survival game, but
+  then will transform into a hang out place for friends. It will become more abstract. We will find in the world
+  collectibles that will actually be go puzzles to solve during the night while food cooks. And other types of
+  puzzles. So it is a casual puzzle game disguised as a hiking game disguised as a survival game. Solving puzzles
+  gives nothing, but since there is nothing better to do next to the fire, players will do it. Without any stress. So
+  the most peaceful game. Actually remove dying completely. Just the text you are cold and you are hungry are enough"
+  So the game is another one than this morning: nobody dies, nobody sleeps, hunger and cold are two lines of text, and
+  the evening by the fire has puzzles. Two questions fall away with it, death with its easy mode, and what food does;
+  two come: what a puzzle is when one finds it (question 21), and which other kinds there are (22); and the dance (19)
+  is asked the other way round. Counted for it: 456 of our go problems are free to use. Worked in: R12, R28 to R30,
+  section 2, ideas 4, 16 and 19 to 21, 5.7, 5.8, 5.12, 5.15, W19, 7.2, 7.3, the cards B3 and P1.

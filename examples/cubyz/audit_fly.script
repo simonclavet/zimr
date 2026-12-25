@@ -1,9 +1,43 @@
 // Aerial audit: fly up 40 m, look at the horizon, then down at the chunk rings, then toward the sea.
 .{ .move = .{ .x = 640, .y = 100 } }
 .{ .advance = 240 }
-.{ .key_down = .f }
+// Flying is a cheat: Esc, Settings, Controls, the box "Dev Cheats", and Esc twice, back into the world.
+.{ .key_down = .escape }
 .{ .advance = 1 }
-.{ .key_up = .f }
+.{ .key_up = .escape }
+.{ .advance = 5 }
+.{ .move = .{ .x = 636, .y = 398 } }
+.{ .advance = 2 }
+.{ .press = .left }
+.{ .advance = 1 }
+.{ .release = .left }
+.{ .advance = 5 }
+.{ .move = .{ .x = 714, .y = 194 } }
+.{ .advance = 2 }
+.{ .press = .left }
+.{ .advance = 1 }
+.{ .release = .left }
+.{ .advance = 5 }
+.{ .move = .{ .x = 380, .y = 289 } }
+.{ .advance = 2 }
+.{ .press = .left }
+.{ .advance = 1 }
+.{ .release = .left }
+.{ .advance = 5 }
+.{ .key_down = .escape }
+.{ .advance = 1 }
+.{ .key_up = .escape }
+.{ .advance = 5 }
+.{ .key_down = .escape }
+.{ .advance = 1 }
+.{ .key_up = .escape }
+.{ .advance = 5 }
+.{ .move = .{ .x = 640, .y = 100 } }
+.{ .advance = 2 }
+// Up into the air.
+.{ .key_down = .h }
+.{ .advance = 1 }
+.{ .key_up = .h }
 .{ .key_down = .space }
 .{ .advance = 150 }
 .{ .key_up = .space }

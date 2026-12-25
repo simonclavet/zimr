@@ -17,6 +17,7 @@
 //!   - `wfTraceBvh2` / `wfTraceQbvh8`: pure `.closest` traversal (one ray per thread, zero shading)
 //!   - `wfShadowBvh2` / `wfShadowQbvh8`: pure `.occluded` any-hit NEE/direct shadow traversal
 //!   - `wfShadeBounce`: 4 physical BSDFs (Emissive, Metal, Dielectric Glass, Diffuse + NEE) & RR
+//!   - `wfPickLight`: out of a table of many lights, the one a path sends its shadow ray to (scenes with a table only)
 //!   - `wfShadeDebug`: single-bounce direct lighting & 6 diagnostic views (Nodes/Tris/Norm/Bary/Depth/PrimID)
 //!   - `wfAccumulate`: NaN/Inf sanitizer + firefly clamp + per-pixel HDR accumulation
 //!   - `wfDenoisePrefilter`: G-buffer-aware 3x3 top-3 firefly rejection + albedo demodulation
@@ -31,6 +32,7 @@
 const builtin = @import("builtin");
 const k = @import("kompute");
 const zm = @import("zm");
+const sincosTurns = zm.sincosTurns;
 pub const bvtree = @import("bvtree");
 pub const bvh = bvtree;
 
@@ -86,11 +88,14 @@ pub const wf_max_tile_pixels: u32 = if (is_web_tier) 65_536 else 131_072;
 ///   - `5`: accumulated sample radiance `(r, g, b, 0)`
 ///   - `6`: NEE / direct shadow ray origin `(x, y, z, t_near)`
 ///   - `7`: NEE / direct shadow ray dir `(x, y, z, t_far)`
+/// While a path waits for `wfPickLight`, slot `3` holds `(r, g, b, alpha)`: the throughput with which it came to its
+/// surface, and the roughness of that surface's gloss (`0` = none that lamps are looked at for).
 pub const wf_vec_stride: u32 = 8;
 pub const wf_vec_ray_origin: u32 = 0;
 pub const wf_vec_ray_dir: u32 = 1;
 pub const wf_vec_hit_or_shadow_contrib: u32 = 2;
 pub const wf_vec_hit_uv: u32 = 3;
+pub const wf_vec_lamp_paint: u32 = 3;
 pub const wf_vec_throughput: u32 = 4;
 pub const wf_vec_radiance: u32 = 5;
 pub const wf_vec_shadow_origin: u32 = 6;
@@ -100,11 +105,14 @@ pub const wf_vec_shadow_dir: u32 = 7;
 ///   - `0`: winning `tri_index`
 ///   - `1`: winning `instance_idx` (`bvh.invalid_id` for single-level hits)
 ///   - `2`: per-pixel RNG state (`u32`, zero float FTZ / NaN-quieting hazard)
-///   - `3`: packed path flags (`alive | prev_specular<<1 | has_shadow<<2 | bounce<<8`)
+///   - `3`: packed path flags
+///     (`alive | prev_specular<<1 | has_shadow<<2 | wants_lamp<<3 | shares_lamps<<4 | bounce<<8`)
 ///   - `4`: primary-ray `node_steps` (for `Nodes` debug heatmap)
 ///   - `5`: primary-ray `tri_tests` (for `Tris` debug heatmap)
 ///   - `6`: hit flag (`1` = hit, `0` = miss)
-///   - `7`: reserved padding (32-byte aligned)
+///   - `7`: free (32-byte aligned)
+/// While a path waits for `wfPickLight`, the words of its last hit hold the surface it stands on, packed: `0` the
+/// shading normal, `1` the triangle's, `4` the way back along the ray, `5` to `7` its `LampSurface`.
 pub const wf_u32_stride: u32 = 8;
 pub const wf_u32_tri_index: u32 = 0;
 pub const wf_u32_instance_idx: u32 = 1;
@@ -113,10 +121,23 @@ pub const wf_u32_flags: u32 = 3;
 pub const wf_u32_node_steps: u32 = 4;
 pub const wf_u32_tri_tests: u32 = 5;
 pub const wf_u32_hit_flag: u32 = 6;
+pub const wf_u32_lamp_shade_n: u32 = 0;
+pub const wf_u32_lamp_geom_n: u32 = 1;
+pub const wf_u32_lamp_wo: u32 = 4;
+pub const wf_u32_lamp_red_green: u32 = 5;
+pub const wf_u32_lamp_blue_metallic: u32 = 6;
+pub const wf_u32_lamp_matte_gloss: u32 = 7;
 
 pub const wf_flag_alive: u32 = 1 << 0;
 pub const wf_flag_prev_specular: u32 = 1 << 1;
 pub const wf_flag_has_shadow: u32 = 1 << 2;
+/// The path stands on a surface that lamps can light: `wfPickLight` has a lamp to pick for it.
+pub const wf_flag_wants_lamp: u32 = 1 << 3;
+/// The path's next ray may land on a lamp by itself and brings its own share of that lamp's light, so the pick leaves
+/// it that share. Where the path ends, the matte part of a surface takes all of the light from the pick. Its gloss
+/// shares even there, and what the next ray would have brought is cut off with it, as all of a mirror's light is: the
+/// few looks that fall into a narrow gloss would else have to be so bright that they stand in the picture as dots.
+pub const wf_flag_shares_lamps: u32 = 1 << 4;
 pub const wf_bounce_shift: u5 = 8;
 pub const wf_bounce_mask: u32 = 0xFF;
 /// Where a path keeps how many of its hits counted as bounces: all but the glass it looks through
@@ -137,6 +158,17 @@ pub const gbuf_sky_tag: u32 = 255;
 /// triangle `BVH2` and two-level `QBVH8` trees with zero overflows.
 pub const gpu_stack_capacity: usize = 48;
 
+/// How many turns a ray's walk may take, one for every node, leaf or instance it comes to. The hardest rays of the
+/// example's scenes take 107 in an eight-wide tree and 150 in a two-wide one. The limit is there for a compiler that
+/// gets a loop wrong: without it such a ray never ends, and after two seconds the driver takes the GPU away from the
+/// program. A ray that runs into it is counted with those whose stack was full (`GpuHit.stack_overflows`).
+///
+/// THE SHAPE OF THE WALKS' LOOPS was found on real cards. One flag stands alone in the head, the turn is counted in the
+/// body, and only the counter is asked afterwards. NVIDIA's compiler (driver 596.13) got it wrong with a flag beside
+/// the counter in the head, read after the end. With the counter in the head and a `break` for a ray that is done, its
+/// code was right and a picture took 10 to 12 % longer.
+pub const max_walk_turns: u32 = 768;
+
 /// The largest scene the CPU twin's arrays hold (`RenderBudget.twin`).
 pub const max_tris: u32 = if (is_web_tier) 140_000 else 600_000;
 /// Worst-case BVH2 holds `2 * max_tris` nodes (8 words/node); the same budget
@@ -148,6 +180,14 @@ pub const tex_atlas_width: u32 = if (is_web_tier) 1024 else 2048;
 pub const tex_atlas_height: u32 = if (is_web_tier) 1024 else 2048;
 pub const tex_atlas_pixels: u32 = tex_atlas_width * tex_atlas_height;
 pub const max_instances: u32 = if (is_web_tier) 2048 else 8192;
+/// The lights the CPU twin's arrays hold, `light_vec4s` `Vec`s each (`GpuLight`).
+pub const max_lights: u32 = 4096;
+pub const light_vec4s: u32 = 5;
+/// THE LAMPS NEAR EACH PLACE (`raytracer_lights.NearLamps`): how many places there are at most, how many lamps the list
+/// of one holds, and its `Vec`s, one for each lamp and one before them.
+pub const max_near_places: u32 = 2048;
+pub const near_lamps: u32 = 32;
+pub const near_vec4s: u32 = 1 + near_lamps;
 pub const max_materials: u32 = 256;
 pub const material_vec4s: u32 = 7;
 pub const stats_word_count: u32 = 16;
@@ -163,6 +203,10 @@ pub const RenderBudget = struct {
     /// split into pieces once a piece.
     triangles: u32 = 0,
     instances: u32 = 0,
+    /// The lights of the table (`GpuLight`): a glowing triangle, a ball or a spotlight each.
+    lights: u32 = 0,
+    /// The places that have a list of the lamps near them, `near_vec4s` `Vec`s each.
+    near_places: u32 = 0,
     /// The texture atlas's rows, `tex_atlas_width` texels each.
     atlas_rows: u32 = 0,
 
@@ -172,6 +216,8 @@ pub const RenderBudget = struct {
         .node_words = 4_000_000 * 2 * bvh.bvh2_node_words,
         .triangles = 4_000_000,
         .instances = 65_536,
+        .lights = 65_536,
+        .near_places = max_near_places,
         .atlas_rows = 8192,
     };
 
@@ -181,6 +227,8 @@ pub const RenderBudget = struct {
         .node_words = max_node_words,
         .triangles = max_tris,
         .instances = max_instances,
+        .lights = max_lights,
+        .near_places = max_near_places,
         .atlas_rows = tex_atlas_height,
     };
 
@@ -190,6 +238,8 @@ pub const RenderBudget = struct {
             self.node_words <= most.node_words and
             self.triangles <= most.triangles and
             self.instances <= most.instances and
+            self.lights <= most.lights and
+            self.near_places <= most.near_places and
             self.atlas_rows <= most.atlas_rows;
     }
 };
@@ -206,6 +256,9 @@ pub const RenderBudget = struct {
 ///                 gbuf_base           the G-buffer, 4 words a pixel
 ///     prim_meta   0                   the triangles' words, 8 each
 ///                 tex_atlas_base      the texture atlas, a word a texel
+///     instances   0                   the instances, 4 `Vec`s each
+///                 light_base          the table of lights, 5 `Vec`s each
+///                 near_base           the lists of the lamps near each place, 33 `Vec`s each
 ///
 /// The materials and the counters are always as many: some 28 KB.
 pub const GpuArenaLayout = struct {
@@ -223,6 +276,8 @@ pub const GpuArenaLayout = struct {
     gbuf_base: u32,
     denoise_pong_base: u32,
     tex_atlas_base: u32,
+    light_base: u32,
+    near_base: u32,
 
     pub fn compute(budget: RenderBudget) GpuArenaLayout {
         const pixels: u32 = budget.pixels;
@@ -231,13 +286,15 @@ pub const GpuArenaLayout = struct {
         const rays_or_plane: u32 = @max(tile_pixels * wf_vec_stride, pixels);
         const paths_words: u32 = tile_pixels * wf_u32_stride;
         const triangle_words: u32 = budget.triangles * bvh.tri_meta_words;
+        const instance_vecs: u32 = @max(budget.instances, 1) * bvh.instance_vec4s;
+        const light_vecs: u32 = budget.lights * light_vec4s;
         return .{
             // No field is empty: an empty scene keeps room for one triangle, one instance and one node. And the nodes
             // are whole fours of words, as the kernels read them.
             .nodes = (@max(budget.node_words, bvh.qbvh8_node_words) + 3) / 4 * 4,
             .prims = @max(budget.triangles, 1) * bvh.tri_vertex_words,
             .prim_meta = @max(triangle_words, bvh.tri_meta_words) + budget.atlas_rows * tex_atlas_width,
-            .instances = @max(budget.instances, 1) * bvh.instance_vec4s,
+            .instances = instance_vecs + light_vecs + budget.near_places * near_vec4s,
             .materials = max_materials * material_vec4s,
             .accum = pixels + rays_or_plane + pixels,
             .display = pixels + paths_words + pixels * gbuf_u32_stride,
@@ -247,6 +304,8 @@ pub const GpuArenaLayout = struct {
             .gbuf_base = pixels + paths_words,
             .denoise_pong_base = pixels + rays_or_plane,
             .tex_atlas_base = @max(triangle_words, bvh.tri_meta_words),
+            .light_base = instance_vecs,
+            .near_base = instance_vecs + light_vecs,
         };
     }
 
@@ -314,6 +373,21 @@ pub const light_indoor_point: u32 = 1;
 pub const light_furnace: u32 = 2;
 /// Dark studio cyclorama with warm key softbox, cool rim softbox, and directional key NEE.
 pub const light_studio: u32 = 3;
+/// The lights of the table alone (`Params.light_count`), before a plain background (`Params.background_r`).
+pub const light_lamps_only: u32 = 4;
+
+/// WHAT IS SEEN AND CASTS NO SHADOW: an instance whose mask is this bit alone. The rays that look have every bit, the
+/// shadow rays all but this one. The flame of a torch is such a thing: the ball that shines for it lies inside it.
+pub const mask_seen_only: u32 = 1 << 0;
+
+/// What a glowing material does for the light of its scene (`Material.glow`).
+/// It lights whatever rays happen to land on it, from either side. A small one is found by few, so its light is noisy.
+pub const glow_by_chance: u32 = 0;
+/// Its triangles are lights of the table, where shadow rays are sent to them. It shines from its front only.
+pub const glow_in_table: u32 = 1;
+/// Another light of the table stands for it, a ball for the flame of a torch: it is seen, by the eye and in mirrors,
+/// and gives no light of its own.
+pub const glow_only_seen: u32 = 2;
 
 /// Integrator modes selected by `Params.integrator_mode`.
 pub const integrator_path_trace: u32 = 0;
@@ -322,7 +396,7 @@ pub const integrator_direct: u32 = 1;
 /// Plain material description packed into 7 `Vec` slots in `Buffers.materials`:
 ///   - `w0`: `(albedo.rgb, kind)`
 ///   - `w1`: `(emission.rgb, roughness)`
-///   - `w2`: `(ior, metallic, transmission, 0)`
+///   - `w2`: `(ior, metallic, transmission, glow)`
 ///   - `w3`: `(sigma_a.rgb, has_volume)` - Beer-Lambert absorption `(1/m)` for volumetric glass
 ///   - `w4`: `base_color_rect` `(x_px, y_px, w_px, h_px)` in `b_prim_meta[tex_atlas_base..]`
 ///   - `w5`: `mr_rect` `(x_px, y_px, w_px, h_px)` (glTF `G = roughness`, `B = metallic`)
@@ -335,6 +409,7 @@ pub const Material = struct {
     ior: f32 = 1.5,
     metallic: f32 = 0.0,
     transmission: f32 = 0.0,
+    glow: u32 = glow_by_chance,
     sigma_a: Vec = vec(0.0, 0.0, 0.0),
     has_volume: bool = false,
     base_color_rect: Vec = vec4(0.0, 0.0, 0.0, 0.0),
@@ -368,13 +443,30 @@ pub const Material = struct {
         return .{
             vec4(self.albedo[0], self.albedo[1], self.albedo[2], _f32(self.kind)),
             vec4(self.emission[0], self.emission[1], self.emission[2], self.roughness),
-            vec4(self.ior, self.metallic, self.transmission, 0.0),
+            vec4(self.ior, self.metallic, self.transmission, _f32(self.glow)),
             vec4(self.sigma_a[0], self.sigma_a[1], self.sigma_a[2], if (self.has_volume) 1.0 else 0.0),
             self.base_color_rect,
             self.mr_rect,
             self.emissive_rect,
         };
     }
+};
+
+/// One light of the table, `light_vec4s` `Vec`s at `Params.light_base` in `Buffers.instances`. The three rows in the
+/// middle are the light's own. The first is the table's and says which light a random number draws
+/// (`raytracer_lights.makeTable`), the last is what the lists of the lamps near each place have of it.
+///   - `r0`: `(threshold, the other light, chance, 0)`. A random number that falls on this row draws this light when
+///     its fraction is under the threshold, and the other one when it is not. The chance is how often one draw finds
+///     this light, in all rows together, and its sign says what the light is: `+` a triangle, `-` a ball.
+///   - A glowing triangle: `(corner.xyz, edge_1.x)`, `(edge_1.yz, edge_2.xy)`, `(edge_2.z, radiance.rgb)`. It shines
+///     to where `cross(edge_1, edge_2)` points.
+///   - A ball that shines: `(centre.xyz, radius)`, `(axis.xyz, cone_scale)`, `(cone_offset, intensity.rgb)`. Along a
+///     direction at the angle `a` from its axis it gives `clamp01(cos(a) * cone_scale + cone_offset)^2` of its
+///     intensity: all of it with a scale of 0 and an offset of 1, and a spotlight's cone otherwise.
+///   - `r4`: `(middle.xyz, power)`, as they were when the lists were made (`raytracer_lights.NearLamps`): a flame that
+///     is carried about and flickers has others by now.
+pub const GpuLight = struct {
+    rows: [light_vec4s]Vec,
 };
 
 /// Range-based readback (`requestRange`) avoids allocating a full `Buffers` CPU mirror
@@ -402,7 +494,8 @@ pub const Buffers = struct {
     prims: [declared_layout.prims]u32,
     /// Per-triangle metadata (8 words/tri: IDs, smooth normals, Q4.11 UVs), then the packed RGBA8 2D texture atlas.
     prim_meta: [declared_layout.prim_meta]u32,
-    /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance).
+    /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance), then the table of lights (`GpuLight`), then
+    /// the lists of the lamps near each place.
     instances: [declared_layout.instances]Vec,
     /// Material table (7 `Vec` per material: PBR factors, Beer-Lambert sigma_a, and 3 atlas rects).
     materials: [declared_layout.materials]Vec,
@@ -534,6 +627,37 @@ pub const Params = extern struct {
     /// The number of the material the ceiling lamp is made of (`light_indoor_point`): the light it gives.
     lamp_material: u32 = 3,
 
+    /// The table of lights: where it begins in `Buffers.instances`, how many lights it has, and the sum of their power,
+    /// as `raytracer_lights.makeTable` counts it. With 0 lights there is no table, and nothing asks for one.
+    light_base: u32 = declared_layout.light_base,
+    light_count: u32 = 0,
+    light_power: f32 = 0.0,
+    /// How many lights of the table a path looks at before it sends one of them its shadow ray, at its first hit and at
+    /// the later ones. The light is the same on average whatever they are; more looks take away noise. In a room of a
+    /// house of 36 rooms and 216 torches the variance of a sample is 1.7 times the square of the pixel's light with 16
+    /// looks (the median of the pixels), 1.9 with 8, 2.1 with 4, 3.1 with 2, and 17 with one, which goes by the lamps'
+    /// power alone.
+    light_looks: u32 = 16,
+
+    light_looks_later: u32 = 16,
+    /// What a ray sees that leaves the scene, with `light_lamps_only`.
+    background_r: f32 = 0.0,
+    background_g: f32 = 0.0,
+    background_b: f32 = 0.0,
+
+    /// The places with a list of the lamps near them (`raytracer_lights.NearLamps`), cubes in rows: the lowest corner
+    /// of them all, the length of their sides, how many there are along each axis, and where their lists begin in
+    /// `Buffers.instances`. With 0 along x there are none, and every look goes by the lamps' power.
+    near_low_x: f32 = 0.0,
+    near_low_y: f32 = 0.0,
+    near_low_z: f32 = 0.0,
+    near_size: f32 = 1.0,
+
+    near_count_x: u32 = 0,
+    near_count_y: u32 = 0,
+    near_count_z: u32 = 0,
+    near_base: u32 = declared_layout.near_base,
+
     /// Tells the kernels where the parts of the buffers begin.
     pub fn setLayout(self: *Params, layout: GpuArenaLayout) void {
         self.wf_vec_base = layout.wf_vec_base;
@@ -541,6 +665,8 @@ pub const Params = extern struct {
         self.gbuf_base = layout.gbuf_base;
         self.denoise_pong_base = layout.denoise_pong_base;
         self.tex_atlas_base = layout.tex_atlas_base;
+        self.light_base = layout.light_base;
+        self.near_base = layout.near_base;
     }
 };
 
@@ -725,6 +851,7 @@ fn loadMaterial(material_id: u32) Material {
         .ior = w2[0],
         .metallic = w2[1],
         .transmission = w2[2],
+        .glow = @trunc(clamp(w2[3] + 0.5, 0.0, 2.0)),
         .sigma_a = vec(w3[0], w3[1], w3[2]),
         .has_volume = w3[3] > 0.5,
         .base_color_rect = b_materials[base + 4],
@@ -1173,6 +1300,7 @@ pub fn traceBvh2Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
+    var turn: u32 = 0;
     var keep_traversing: bool = stack_top > 0;
     while (keep_traversing) {
         if (!in_blas and pending_inst_next < pending_inst_end) {
@@ -1328,7 +1456,12 @@ pub fn traceBvh2Gpu(
             }
         }
 
-        keep_traversing = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+        turn += 1;
+        const has_more_to_visit: bool = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+        keep_traversing = has_more_to_visit and turn < max_walk_turns;
+    }
+    if (turn == max_walk_turns) {
+        result.stack_overflows += 1;
     }
 
     return result;
@@ -1385,6 +1518,7 @@ pub fn traceQbvh8Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
+    var turn: u32 = 0;
     var keep_traversing: bool = stack_top > 0;
     while (keep_traversing) {
         if (!in_blas and pending_inst_next < pending_inst_end) {
@@ -1553,7 +1687,12 @@ pub fn traceQbvh8Gpu(
             }
         }
 
-        keep_traversing = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+        turn += 1;
+        const has_more_to_visit: bool = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+        keep_traversing = has_more_to_visit and turn < max_walk_turns;
+    }
+    if (turn == max_walk_turns) {
+        result.stack_overflows += 1;
     }
 
     return result;
@@ -1595,6 +1734,8 @@ inline fn dispatchTrace(
 ) GpuHit {
     // Shadow rays always test both sides so thin single-sided walls cast shadows.
     const cull: bvh.BackfaceCull = if (comptime query_kind == .closest) cfg.cull_primary else .none;
+    const all: u32 = bvh.default_instance_mask;
+    const mask: u32 = if (comptime query_kind == .closest) all else all & ~mask_seen_only;
     return switch (node_format) {
         .bvh2 => traceBvh2Gpu(
             query_kind,
@@ -1603,7 +1744,7 @@ inline fn dispatchTrace(
             cfg.root_idx,
             cfg.node_count,
             cfg.tlas_enabled,
-            bvh.default_instance_mask,
+            mask,
             ray,
         ),
         .qbvh8 => traceQbvh8Gpu(
@@ -1613,7 +1754,7 @@ inline fn dispatchTrace(
             cfg.root_idx,
             cfg.node_count,
             cfg.tlas_enabled,
-            bvh.default_instance_mask,
+            mask,
             ray,
         ),
     };
@@ -1840,6 +1981,8 @@ inline fn evalPathMissSky(ray_dir: Vec, sun_dir: Vec, prev_was_specular: bool) V
         vec(0.015, 0.018, 0.024)
     else if (P.light_kind == light_studio)
         studioSkyColor(ray_dir, sun_dir, prev_was_specular or P.enable_shadows == 0)
+    else if (P.light_kind == light_lamps_only)
+        vec(P.background_r, P.background_g, P.background_b)
     else if (prev_was_specular or P.enable_shadows == 0)
         outdoorSkyColor(ray_dir, sun_dir)
     else
@@ -2246,6 +2389,398 @@ inline fn luminance3(c: Vec) f32 {
     return @max(c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722, 0.0);
 }
 
+/// How many lights of the table a path looks at from its hit number `bounce` (0 is what the eye sees).
+inline fn lampLooks(bounce: u32) u32 {
+    return @max(if (bounce == 0) P.light_looks else P.light_looks_later, 1);
+}
+
+/// How many rays sent to a lamp the pick out of `looks` is worth, when its light is shared with the rays that land on
+/// lamps by themselves. More than one, for it is picked out of many, and fewer than there were looks. Their root leaves
+/// the least noise: it was tried against 1 and against all of them in rooms of matte, metal and coated walls.
+inline fn worthOfLooks(looks: u32) f32 {
+    return sqrt(_f32(looks));
+}
+
+/// A place of the world, with the list of the lamps near it (`raytracer_lights.NearLamps`).
+const NearPlace = struct {
+    /// Its lowest corner.
+    low: Vec,
+    /// Where its list begins in `Buffers.instances`.
+    base: u32,
+    /// The list holds the lamps worth more than this here, each as often as its worth over their sum says.
+    cut: f32,
+    /// One over that sum. `0` stands for a place without a list.
+    over_sum: f32,
+};
+
+/// The place that `from` lies in, or the nearest one.
+inline fn nearPlace(from: Vec) NearPlace {
+    if (P.near_count_x == 0) {
+        return .{ .low = vec(0.0, 0.0, 0.0), .base = 0, .cut = 0.0, .over_sum = 0.0 };
+    }
+    const lowest: Vec = vec(P.near_low_x, P.near_low_y, P.near_low_z);
+    const at: Vec = (from - lowest) * splat(1.0 / P.near_size);
+    const last: f32 = _f32(max_near_places - 1);
+    const along_x: u32 = @trunc(clamp(at[0], 0.0, last));
+    const along_y: u32 = @trunc(clamp(at[1], 0.0, last));
+    const along_z: u32 = @trunc(clamp(at[2], 0.0, last));
+    // The whole numbers have the last word: whatever a card makes of a number that is none, it reads in the lists.
+    const x: u32 = @min(along_x, P.near_count_x - 1);
+    const y: u32 = @min(along_y, P.near_count_y - 1);
+    const z: u32 = @min(along_z, P.near_count_z - 1);
+    const base: u32 = P.near_base + (x + P.near_count_x * (y + P.near_count_y * z)) * near_vec4s;
+    const head: Vec = b_instances[base];
+    return .{
+        .low = lowest + vec(_f32(x), _f32(y), _f32(z)) * splat(P.near_size),
+        .base = base,
+        .cut = head[0],
+        .over_sum = head[1],
+    };
+}
+
+/// What a lamp of power 1 at `lamp` is worth in the cube with the lowest corner `low`: one over the square of its
+/// distance from it, and not more than a lamp has that stands 0.4 of the cube's side away. The lists are made with it,
+/// and the kernels reckon the lamps' chances with it.
+pub inline fn worthOfNearness(low: Vec, size: f32, lamp: Vec) f32 {
+    const past: Vec = @max(low - lamp, lamp - low - splat(size));
+    const gap: Vec = @max(past, splat(0.0));
+    return 1.0 / (dot3(gap, gap) + 0.16 * size * size);
+}
+
+/// How many of `looks` go to the whole table, by the lamps' power alone: the others go to the list of the place. They
+/// find what no list holds, a strong lamp far away.
+inline fn wideLooks(near: NearPlace, looks: u32) u32 {
+    return if (near.over_sum > 0.0) @max(looks / 4, 1) else looks;
+}
+
+/// How many times likelier a point of a glowing triangle is to be looked at than by the triangle's power alone, as the
+/// two ways to find a lamp share its light by it. It stands for the chance the list really gives and is near it, and
+/// it can be told from the point alone: a ray that landed there does not know which lamp of the table it has met.
+inline fn gainOfNearness(near: NearPlace, looks: u32, point: Vec) f32 {
+    const wide: f32 = _f32(wideLooks(near, looks)) / _f32(looks);
+    const gain: f32 = P.light_power * near.over_sum * worthOfNearness(near.low, P.near_size, point);
+    return wide + (1.0 - wide) * gain;
+}
+
+/// How much of a lamp's light a ray brings that lands on it by itself, `1` being all of it.
+///
+/// A lamp of the table is found in two ways: a path's shadow ray is sent to it, and its next ray may land on it. Each
+/// way brings the share its chance has in the two together (Veach's power heuristic), so nothing is counted twice, and
+/// each brings most where it is the better of the two. Of a lamp's size nothing must be known here: the table draws a
+/// lamp by its power and a point of it evenly, so a square metre is drawn as often as it is bright.
+inline fn shareOfLampLandedOn(
+    glow: u32,
+    front_face: bool,
+    emission_luminance: f32,
+    from: Vec,
+    point: Vec,
+    t: f32,
+    cos_at_lamp: f32,
+    prev_was_specular: bool,
+    prev_bsdf_pdf: f32,
+    bounce: u32,
+) f32 {
+    const nobody_sent_a_ray: bool = prev_was_specular or P.enable_shadows == 0 or P.light_count == 0;
+    if (glow == glow_by_chance) {
+        return 1.0;
+    }
+    if (glow == glow_only_seen) {
+        return if (nobody_sent_a_ray) 1.0 else 0.0;
+    }
+    if (!front_face) {
+        return 0.0;
+    }
+    if (nobody_sent_a_ray) {
+        return 1.0;
+    }
+    const looks: u32 = lampLooks(bounce - 1);
+    const by_power: f32 = emission_luminance / P.light_power * t * t / @max(cos_at_lamp, 1.0e-6);
+    const chance_a_look: f32 = by_power * gainOfNearness(nearPlace(from), looks, point);
+    return misPowerWeight(prev_bsdf_pdf, chance_a_look * worthOfLooks(looks));
+}
+
+inline fn packUnorm16(x: f32) u32 {
+    return @trunc(clamp01(x) * 65535.0 + 0.5);
+}
+
+inline fn packTwoUnorm16(low: f32, high: f32) u32 {
+    return packUnorm16(low) | (packUnorm16(high) << 16);
+}
+
+inline fn unpackUnorm16(word: u32) f32 {
+    return _f32(word & 0xFFFF) * (1.0 / 65535.0);
+}
+
+/// What a surface does with the light of the lamps: it has a matte part, or a gloss, or a gloss over a matte part. All
+/// numbers are from 0 to 1.
+const LampSurface = struct {
+    color: Vec,
+    /// How much of what its gloss sends back has that colour; the rest is that of varnish or wax.
+    metallic: f32,
+    /// How much of the light the gloss lets through to the matte part.
+    matte_part: f32,
+    /// How often the path goes on by the gloss, and not by the matte part.
+    gloss_chance: f32,
+};
+
+/// Leaves what `wfPickLight` must know of the surface a path stands on, where its last hit was: that is used up.
+inline fn leaveNoteForLamps(
+    u_base: u32,
+    v_base: u32,
+    shadow_origin: Vec,
+    hit_n: HitNormals,
+    wo: Vec,
+    throughput: Vec,
+    alpha: f32,
+    surface: LampSurface,
+) void {
+    b_accum[v_base + wf_vec_shadow_origin] = vec4(shadow_origin[0], shadow_origin[1], shadow_origin[2], 1.0e-4);
+    b_accum[v_base + wf_vec_lamp_paint] = vec4(throughput[0], throughput[1], throughput[2], alpha);
+    b_display[u_base + wf_u32_lamp_shade_n] = encodeOctahedralNormal(hit_n.shade_n);
+    b_display[u_base + wf_u32_lamp_geom_n] = encodeOctahedralNormal(hit_n.geom_ff);
+    b_display[u_base + wf_u32_lamp_wo] = encodeOctahedralNormal(wo);
+    b_display[u_base + wf_u32_lamp_red_green] = packTwoUnorm16(surface.color[0], surface.color[1]);
+    b_display[u_base + wf_u32_lamp_blue_metallic] = packTwoUnorm16(surface.color[2], surface.metallic);
+    b_display[u_base + wf_u32_lamp_matte_gloss] = packTwoUnorm16(surface.matte_part, surface.gloss_chance);
+}
+
+inline fn loadLampSurface(u_base: u32) LampSurface {
+    const red_green: u32 = b_display[u_base + wf_u32_lamp_red_green];
+    const blue_metallic: u32 = b_display[u_base + wf_u32_lamp_blue_metallic];
+    const matte_gloss: u32 = b_display[u_base + wf_u32_lamp_matte_gloss];
+    return .{
+        .color = vec(unpackUnorm16(red_green), unpackUnorm16(red_green >> 16), unpackUnorm16(blue_metallic)),
+        .metallic = unpackUnorm16(blue_metallic >> 16),
+        .matte_part = unpackUnorm16(matte_gloss),
+        .gloss_chance = unpackUnorm16(matte_gloss >> 16),
+    };
+}
+
+/// What a path finds when it looks at one light of the table.
+const LampLook = struct {
+    /// From the surface to a point of the light: a unit vector, and how far the point is.
+    dir: Vec,
+    distance: f32,
+    /// The light that comes from there when nothing stands between, over the chance of having looked there.
+    light: Vec,
+    /// The chance of a triangle's point for each unit of solid angle, as both ways to find it reckon it
+    /// (`gainOfNearness`); `0` for a ball, on which no ray lands by itself.
+    chance: f32,
+};
+
+/// Looks at one light of the table and one point of it, as seen from `from`. `draw` draws the light, any `u32` as good
+/// as another: the first looks from the whole table (`wideLooks`), the others from the list of the place. `along` and
+/// `across` draw the point, both `[0, 1)`.
+inline fn lookAtLamp(
+    from: Vec,
+    near: NearPlace,
+    look_index: u32,
+    looks: u32,
+    draw: u32,
+    along: f32,
+    across: f32,
+) LampLook {
+    const wide_looks: u32 = wideLooks(near, looks);
+    const is_wide: bool = look_index < wide_looks;
+    // `draw / 2^32 * count`, in halves of 16 bits so that nothing is lost: its whole part is a row of the table, each
+    // as likely as the next, and what is left over decides between the row's two lights.
+    const count: u32 = if (is_wide) P.light_count else near_lamps;
+    const low: u32 = (draw & 0xFFFF) * count;
+    const row: u32 = ((draw >> 16) * count + (low >> 16)) >> 16;
+    const left_over: f32 = _f32(draw *% count) * (1.0 / 4_294_967_296.0);
+    const row_base: u32 = if (is_wide) P.light_base + row * light_vec4s else near.base + 1 + row;
+    const drawn: Vec = b_instances[row_base];
+    const first: u32 = if (is_wide) row else @trunc(drawn[2]);
+    const light: u32 = if (left_over < drawn[0]) first else @trunc(drawn[1]);
+
+    const base: u32 = P.light_base + light * light_vec4s;
+    const r0: Vec = b_instances[base];
+    const r1: Vec = b_instances[base + 1];
+    const r2: Vec = b_instances[base + 2];
+    const r3: Vec = b_instances[base + 3];
+    const r4: Vec = b_instances[base + 4];
+    const is_triangle: bool = r0[2] > 0.0;
+    // A triangle's first corner, or a ball's centre.
+    const corner: Vec = vec(r1[0], r1[1], r1[2]);
+    var point: Vec = corner;
+    // The light's surface at the point: `towards` is the cosine there, times its area over the chance of the point.
+    var facing: Vec = vec(0.0, 0.0, 0.0);
+    var facing_scale: f32 = 1.0;
+    if (is_triangle) {
+        const edge_1: Vec = vec(r1[3], r2[0], r2[1]);
+        const edge_2: Vec = vec(r2[2], r2[3], r3[0]);
+        const root: f32 = sqrt(along);
+        point = corner + edge_1 * splat(1.0 - root) + edge_2 * splat(across * root);
+        // As long as twice the triangle's area.
+        facing = cross(edge_1, edge_2);
+        facing_scale = 0.5;
+    } else {
+        // A point of the ball's half that is turned to the surface, near its middle more often than at its rim.
+        const to_surface: Vec = from - corner;
+        const axis: Vec = to_surface * splat(1.0 / sqrt(@max(dot3(to_surface, to_surface), 1.0e-12)));
+        const turn: zm.SinCos(f32) = sincosTurns(across);
+        const height: f32 = 1.0 - 2.0 * along;
+        const ring: f32 = 2.0 * sqrt(along * (1.0 - along));
+        const leaning: Vec = axis + vec(ring * turn.cos, ring * turn.sin, height);
+        const leaning_sq: f32 = dot3(leaning, leaning);
+        facing = if (leaning_sq > 1.0e-6) leaning * splat(1.0 / sqrt(leaning_sq)) else axis;
+        point = corner + facing * splat(r1[3]);
+        const cone: f32 = clamp01(dot3(vec(r2[0], r2[1], r2[2]), axis) * r2[3] + r3[0]);
+        facing_scale = cone * cone / @max(dot3(facing, axis), 1.0e-4);
+    }
+
+    // How often one look finds this light: by its power, and by what it is worth in this place if the list has it.
+    const wide: f32 = _f32(wide_looks) / _f32(looks);
+    const by_power: f32 = @max(@abs(r0[2]), 1.0e-20);
+    const worth: f32 = r4[3] * worthOfNearness(near.low, P.near_size, vec(r4[0], r4[1], r4[2]));
+    const by_list: f32 = if (worth > near.cut) worth * near.over_sum else 0.0;
+    const pick_chance: f32 = wide * by_power + (1.0 - wide) * by_list;
+
+    const to_point: Vec = point - from;
+    const distance_sq: f32 = @max(dot3(to_point, to_point), 1.0e-8);
+    const distance: f32 = sqrt(distance_sq);
+    const dir: Vec = to_point * splat(1.0 / distance);
+    const towards: f32 = @max(-dot3(facing, dir), 0.0) * facing_scale;
+    const over_chance: f32 = towards / (pick_chance * distance_sq);
+    const over_chance_by_power: f32 = towards / (by_power * distance_sq);
+    const shared_chance: f32 = gainOfNearness(near, looks, point) / @max(over_chance_by_power, 1.0e-20);
+    return .{
+        .dir = dir,
+        .distance = distance,
+        .light = vec(r3[1], r3[2], r3[3]) * splat(over_chance),
+        .chance = if (is_triangle) shared_chance else 0.0,
+    };
+}
+
+/// Wavefront Stage 3c, in a scene with a table of lights only: picks the one light a path sends its shadow ray to.
+///
+/// The path looks at several lights, and at one point of each: a quarter of them drawn from all there are, by nothing
+/// but their power, and the others from the list of those near the place where it stands. It reckons what each would
+/// bring to the eye if nothing stood in between, and keeps one of them, in proportion (Talbot's resampling, where
+/// ReSTIR begins). What the shading asked for itself, a ray to the sun, is one more to choose from. The one that is
+/// kept brings the sum of what all of them would, which makes up for the others: on average the light is exact, however
+/// few it looks at and whatever the lists say. More looks and better lists take away noise.
+pub fn wfPickLight(id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (P.tile_width == 0 or id >= tile_pixel_count) {
+        return;
+    }
+
+    const u_base: u32 = P.wf_u32_base + id * wf_u32_stride;
+    const flags: u32 = b_display[u_base + wf_u32_flags];
+    if ((flags & wf_flag_wants_lamp) == 0) {
+        return;
+    }
+
+    const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
+    const from_pack: Vec = b_accum[v_base + wf_vec_shadow_origin];
+    const from: Vec = vec(from_pack[0], from_pack[1], from_pack[2]);
+    const throughput_pack: Vec = b_accum[v_base + wf_vec_lamp_paint];
+    const throughput: Vec = vec(throughput_pack[0], throughput_pack[1], throughput_pack[2]);
+    const alpha: f32 = throughput_pack[3];
+    const has_gloss: bool = alpha > 0.0;
+    const shade_n: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_shade_n]);
+    const geom_n: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_geom_n]);
+    const wo: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_wo]);
+    const surface: LampSurface = loadLampSurface(u_base);
+    const matte: Vec = surface.color * splat(surface.matte_part * 0.318309886);
+    const gloss: Vec = lerp(vec(0.04, 0.04, 0.04), surface.color, surface.metallic);
+    const n_dot_v: f32 = @max(dot3(wo, shade_n), 1.0e-4);
+    const lambda_v: f32 = ggxLambda(n_dot_v, alpha);
+
+    // The shading has counted this hit already.
+    const bounce: u32 = ((flags >> wf_bounce_shift) & wf_bounce_mask) - 1;
+    const looks: u32 = lampLooks(bounce);
+    const looks_f: f32 = _f32(looks);
+    const looks_worth: f32 = worthOfLooks(looks);
+    const shares: bool = (flags & wf_flag_shares_lamps) != 0;
+    const near: NearPlace = nearPlace(from);
+    var rng: u32 = b_display[u_base + wf_u32_rng];
+
+    var kept: Vec = vec(0.0, 0.0, 0.0);
+    var kept_dir: Vec = vec(0.0, 1.0, 0.0);
+    var kept_t_far: f32 = 0.0;
+    var kept_weight: f32 = 0.0;
+    var weight_sum: f32 = 0.0;
+    if ((flags & wf_flag_has_shadow) != 0) {
+        const asked_for: Vec = b_accum[v_base + wf_vec_hit_or_shadow_contrib];
+        const asked_dir: Vec = b_accum[v_base + wf_vec_shadow_dir];
+        kept = vec(asked_for[0], asked_for[1], asked_for[2]);
+        kept_dir = vec(asked_dir[0], asked_dir[1], asked_dir[2]);
+        kept_t_far = asked_dir[3];
+        kept_weight = luminance3(kept);
+        weight_sum = kept_weight;
+    }
+
+    // The looks spread evenly over the table and over the lights' points: from a random start, in steps of the R3
+    // sequence (Roberts 2018), as whole numbers that wrap around.
+    var draw: u32 = nextRngU32(&rng);
+    var along: u32 = nextRngU32(&rng);
+    var across: u32 = nextRngU32(&rng);
+    var look_index: u32 = 0;
+    while (look_index < looks) : (look_index += 1) {
+        const look: LampLook = lookAtLamp(
+            from,
+            near,
+            look_index,
+            looks,
+            draw,
+            _f32(along >> 8) * (1.0 / 16_777_216.0),
+            _f32(across >> 8) * (1.0 / 16_777_216.0),
+        );
+        draw +%= 3_518_319_155;
+        along +%= 2_882_110_345;
+        across +%= 2_360_945_575;
+
+        const n_dot_l: f32 = dot3(shade_n, look.dir);
+        if (n_dot_l > 0.0 and dot3(geom_n, look.dir) > 0.0) {
+            // What the surface sends on to the eye of the light from there: by its matte part, and by its gloss. On a
+            // large lamp the path's next ray may land by itself, and each part leaves it the share of its own chance.
+            const is_large: bool = look.chance > 0.0;
+            const pick_chance: f32 = look.chance * looks_worth;
+            const matte_chance: f32 = (1.0 - surface.gloss_chance) * n_dot_l * 0.318309886;
+            const matte_share: f32 = if (shares and is_large) misPowerWeight(pick_chance, matte_chance) else 1.0;
+            var sent_on: Vec = matte * splat(n_dot_l * matte_share);
+            if (has_gloss) {
+                const h_vec: Vec = normalize3(wo + look.dir);
+                const n_dot_h: f32 = @max(dot3(shade_n, h_vec), 1.0e-4);
+                const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
+                const d_over_4v: f32 = ggxD(n_dot_h, alpha) / (4.0 * n_dot_v);
+                const gloss_chance: f32 = surface.gloss_chance * d_over_4v / (1.0 + lambda_v);
+                const gloss_share: f32 = if (is_large) misPowerWeight(pick_chance, gloss_chance) else 1.0;
+                sent_on += schlickFresnelVec(gloss, v_dot_h) *
+                    splat(gloss_share * d_over_4v / (1.0 + lambda_v + ggxLambda(n_dot_l, alpha)));
+            }
+            const brings: Vec = throughput * sent_on * look.light * splat(1.0 / looks_f);
+            const weight: f32 = luminance3(brings);
+            weight_sum += weight;
+            if (randF32(&rng) * weight_sum < weight) {
+                kept = brings;
+                kept_dir = look.dir;
+                kept_t_far = @max(look.distance - 2.0e-3, 1.0e-4);
+                kept_weight = weight;
+            }
+        }
+    }
+
+    b_display[u_base + wf_u32_rng] = rng;
+    var next_flags: u32 = flags & ~(wf_flag_wants_lamp | wf_flag_shares_lamps | wf_flag_has_shadow);
+    if (kept_weight > 0.0) {
+        var light: Vec = kept * splat(weight_sum / kept_weight);
+        if (bounce > 0 and P.firefly_clamp > 0.0) {
+            light = vec(
+                @min(light[0], P.firefly_clamp),
+                @min(light[1], P.firefly_clamp),
+                @min(light[2], P.firefly_clamp),
+            );
+        }
+        b_accum[v_base + wf_vec_hit_or_shadow_contrib] = vec4(light[0], light[1], light[2], 0.0);
+        b_accum[v_base + wf_vec_shadow_dir] = vec4(kept_dir[0], kept_dir[1], kept_dir[2], kept_t_far);
+        next_flags |= wf_flag_has_shadow;
+    }
+    b_display[u_base + wf_u32_flags] = next_flags;
+}
+
 /// Wavefront Stage 3 (Path GI material evaluation): evaluate all four physical BSDFs
 /// (`material_emissive`, Heitz GGX VNDF `material_metal` + MIS NEE, `material_dielectric`,
 /// and `material_diffuse` + R2 QMC / Veach Power-Heuristic MIS NEE), write the persistent
@@ -2359,17 +2894,39 @@ pub fn wfShadeBounce(id: u32) void {
         eff_emissive = eff_emissive * sampleAtlasBilinear(mat.emissive_rect, hit_uv, true);
     }
 
+    const lamp_share: f32 = shareOfLampLandedOn(
+        mat.glow,
+        hit_n.front_face,
+        luminance3(eff_emissive),
+        ray_origin,
+        hit_pos,
+        hit.t,
+        dot3(-ray_dir, hit_n.geom_ff),
+        prev_was_specular,
+        prev_bsdf_pdf,
+        bounce,
+    );
+
     var bounce_contrib: Vec = vec(0.0, 0.0, 0.0);
     var active_kind: u32 = mat.kind;
     var spec_f0: Vec = eff_albedo;
     var spec_weight: f32 = 1.0;
     var diff_albedo: Vec = eff_albedo;
     var gbuf_kind: u32 = mat.kind;
+    // A coat and what lies under it both have the light of the table's lamps, whichever of the two the path goes on by.
+    // How often it goes on by that one is part of the chance that its next ray lands on a lamp.
+    var lamp_surface: LampSurface = .{
+        .color = eff_albedo,
+        .metallic = if (mat.kind == material_metal) 1.0 else 0.0,
+        .matte_part = if (mat.kind == material_diffuse) 1.0 else 0.0,
+        .gloss_chance = if (mat.kind == material_metal) 1.0 else 0.0,
+    };
+    var lobe_chance: f32 = 1.0;
 
     if (mat.kind == material_principled) {
         const emit_lum: f32 = luminance3(eff_emissive);
         if (emit_lum > 1.0e-5) {
-            bounce_contrib = throughput * eff_emissive;
+            bounce_contrib = throughput * eff_emissive * splat(lamp_share);
         }
         gbuf_kind = if (emit_lum > 0.25)
             material_emissive
@@ -2383,12 +2940,17 @@ pub fn wfShadeBounce(id: u32) void {
         const omc2: f32 = omc * omc;
         const fresnel_d: f32 = 0.04 + 0.96 * (omc2 * omc2 * omc);
         const p_spec: f32 = clamp(eff_metallic + (1.0 - eff_metallic) * fresnel_d, 0.05, 1.0);
+        lamp_surface.metallic = eff_metallic;
+        lamp_surface.matte_part = (1.0 - eff_metallic) * (1.0 - fresnel_d);
+        lamp_surface.gloss_chance = p_spec;
         if (randF32(&rng) < p_spec) {
             active_kind = material_metal;
+            lobe_chance = p_spec;
             spec_f0 = lerp(vec(0.04, 0.04, 0.04), eff_albedo, eff_metallic);
             spec_weight = 1.0 / p_spec;
         } else {
             active_kind = material_diffuse;
+            lobe_chance = 1.0 - p_spec;
             const diff_scale: f32 = ((1.0 - eff_metallic) * (1.0 - fresnel_d)) / @max(1.0 - p_spec, 1.0e-4);
             diff_albedo = eff_albedo * splat(diff_scale);
         }
@@ -2413,12 +2975,27 @@ pub fn wfShadeBounce(id: u32) void {
     var has_shadow: bool = false;
     var alive: bool = true;
 
+    const has_table: bool = P.light_count != 0;
+    const path_chance: f32 = if (has_table) lobe_chance else 1.0;
+    // A gloss that is nearly a mirror shows the lamps by itself.
+    const has_gloss: bool = lamp_surface.gloss_chance > 0.0 and clamp01(eff_roughness) >= 0.05;
+    const wants_lamp: bool = (has_gloss or lamp_surface.matte_part > 0.0) and
+        has_table and
+        P.enable_shadows != 0 and
+        P.light_kind != light_furnace;
+    if (wants_lamp) {
+        const r_clamped: f32 = clamp01(eff_roughness);
+        const alpha: f32 = if (has_gloss) r_clamped * r_clamped else 0.0;
+        leaveNoteForLamps(u_base, v_base, shadow_origin, hit_n, -ray_dir, throughput, alpha, lamp_surface);
+    }
+
     if (active_kind == material_emissive) {
         const direct_hit: bool = prev_was_specular or
             P.enable_shadows == 0 or
-            P.light_kind != light_indoor_point;
+            P.light_kind != light_indoor_point or
+            mat.glow != glow_by_chance;
         if (direct_hit) {
-            bounce_contrib = throughput * eff_emissive;
+            bounce_contrib = throughput * eff_emissive * splat(lamp_share);
         } else {
             // Veach Power-Heuristic MIS weight for a diffuse or rough-metal BSDF ray
             // hitting the horizontal ceiling area light (matches NEE PDF identically).
@@ -2489,7 +3066,7 @@ pub fn wfShadeBounce(id: u32) void {
                             const brdf_cos: Vec = fresnel * splat((d_val * g2 * spec_weight) / (4.0 * n_dot_v));
                             const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                             const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
-                            const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
+                            const pdf_bsdf: f32 = path_chance * (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
                             const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                             const lamp_mat: Material = loadMaterial(P.lamp_material);
                             nee_contrib = throughput * brdf_cos * lamp_mat.emission * splat(mis_w / pdf_nee);
@@ -2498,7 +3075,7 @@ pub fn wfShadeBounce(id: u32) void {
                             has_shadow = true;
                         }
                     }
-                } else {
+                } else if (P.light_kind != light_lamps_only) {
                     const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
                     const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&rng) * splat(key_jitter));
                     const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
@@ -2555,7 +3132,7 @@ pub fn wfShadeBounce(id: u32) void {
                 throughput = throughput * fresnel * splat(g_ratio * spec_weight);
                 next_origin = shadow_origin;
                 next_dir = wi;
-                next_bsdf_pdf = (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
+                next_bsdf_pdf = path_chance * (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
                 prev_was_specular = !use_metal_nee;
             } else {
                 alive = false;
@@ -2644,7 +3221,7 @@ pub fn wfShadeBounce(id: u32) void {
                     const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                     const clamped_dist_sq: f32 = @max(dist_sq, 0.04);
                     const pdf_nee: f32 = clamped_dist_sq / (area * light_cos);
-                    const pdf_bsdf: f32 = n_dot_l * inv_pi;
+                    const pdf_bsdf: f32 = path_chance * n_dot_l * inv_pi;
                     const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                     const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
                     const lamp_mat: Material = loadMaterial(P.lamp_material);
@@ -2654,7 +3231,7 @@ pub fn wfShadeBounce(id: u32) void {
                     shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
                     has_shadow = true;
                 }
-            } else {
+            } else if (P.light_kind != light_lamps_only) {
                 // Soft outdoor sun disc or studio softbox key NEE (penumbra via angular jitter).
                 const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
                 const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&rng) * splat(key_jitter));
@@ -2696,7 +3273,7 @@ pub fn wfShadeBounce(id: u32) void {
         }
         next_origin = shadow_origin;
         next_dir = scatter_dir;
-        next_bsdf_pdf = @max(dot3(hit_n.shade_n, scatter_dir), 1.0e-4) * inv_pi;
+        next_bsdf_pdf = path_chance * @max(dot3(hit_n.shade_n, scatter_dir), 1.0e-4) * inv_pi;
         prev_was_specular = false;
     }
 
@@ -2706,7 +3283,8 @@ pub fn wfShadeBounce(id: u32) void {
     const counted: u32 = (flags >> wf_counted_shift) & wf_bounce_mask;
     const is_looked_through: bool = active_kind == material_dielectric and counted == 0;
     const next_counted: u32 = if (is_looked_through) counted else counted + 1;
-    if (next_counted >= @max(P.max_bounces, 1)) {
+    const has_bounces_left: bool = next_counted < @max(P.max_bounces, 1);
+    if (!has_bounces_left) {
         alive = false;
     }
 
@@ -2760,6 +3338,8 @@ pub fn wfShadeBounce(id: u32) void {
     const next_flags: u32 = (if (alive) wf_flag_alive else 0) |
         (if (prev_was_specular) wf_flag_prev_specular else 0) |
         (if (has_shadow) wf_flag_has_shadow else 0) |
+        (if (wants_lamp) wf_flag_wants_lamp else 0) |
+        (if (wants_lamp and has_bounces_left) wf_flag_shares_lamps else 0) |
         (next_bounce << wf_bounce_shift) |
         (next_counted << wf_counted_shift);
     b_display[u_base + wf_u32_flags] = next_flags;
@@ -2798,6 +3378,7 @@ pub fn wfShadeDebug(id: u32) void {
 
     var radiance: Vec = vec(0.0, 0.0, 0.0);
     var has_shadow: bool = false;
+    var wants_lamp: bool = false;
 
     if (P.debug_view == debug_node_heatmap) {
         const denom: f32 = @max(P.heatmap_scale, 1.0);
@@ -2812,6 +3393,8 @@ pub fn wfShadeDebug(id: u32) void {
                 vec(0.03, 0.035, 0.045)
             else if (P.light_kind == light_studio)
                 studioSkyColor(primary_dir, sun_dir, true)
+            else if (P.light_kind == light_lamps_only)
+                vec(P.background_r, P.background_g, P.background_b)
             else
                 outdoorSkyColor(primary_dir, sun_dir);
         } else {
@@ -2907,11 +3490,23 @@ pub fn wfShadeDebug(id: u32) void {
                     direct_scale = 1.65;
                     ambient_light = vec(0.22, 0.25, 0.31) *
                         splat(0.35 + 0.35 * clamp01(hit_n.shade_n[1] * 0.5 + 0.5));
+                } else if (P.light_kind == light_lamps_only) {
+                    direct_scale = 0.0;
+                    ambient_light = splat(0.03);
+                }
+                if (P.light_count != 0 and P.enable_shadows != 0) {
+                    wants_lamp = true;
+                    leaveNoteForLamps(u_base, v_base, shadow_origin, hit_n, -primary_dir, splat(1.0), 0.0, .{
+                        .color = eff_albedo,
+                        .metallic = 0.0,
+                        .matte_part = 1.0,
+                        .gloss_chance = 0.0,
+                    });
                 }
 
                 const n_dot_l: f32 = @max(dot3(hit_n.shade_n, light_dir), 0.0);
                 radiance = eff_albedo * ambient_light + eff_emissive;
-                if (n_dot_l > 0.0) {
+                if (n_dot_l * direct_scale > 0.0) {
                     const direct_contrib: Vec = eff_albedo * direct_tint * splat(n_dot_l * direct_scale);
                     if (P.enable_shadows != 0) {
                         b_accum[v_base + wf_vec_hit_or_shadow_contrib] = vec4(
@@ -2942,7 +3537,10 @@ pub fn wfShadeDebug(id: u32) void {
     }
 
     b_accum[v_base + wf_vec_radiance] = vec4(radiance[0], radiance[1], radiance[2], 0.0);
-    b_display[u_base + wf_u32_flags] = if (has_shadow) wf_flag_has_shadow else 0;
+    // The hit is counted, as `wfShadeBounce` counts one before `wfPickLight` comes.
+    b_display[u_base + wf_u32_flags] = (if (has_shadow) wf_flag_has_shadow else 0) |
+        (if (wants_lamp) wf_flag_wants_lamp else 0) |
+        (@as(u32, 1) << wf_bounce_shift);
 }
 
 /// Wavefront Stage 5: sanitize each tile pixel's completed sample radiance (NaN/Inf guard
@@ -2964,7 +3562,11 @@ pub fn wfAccumulate(id: u32) void {
     const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
     const raw_radiance: Vec = b_accum[v_base + wf_vec_radiance];
     const is_path_mode: bool = P.debug_view == debug_shaded and P.integrator_mode == integrator_path_trace;
-    const sample_clamp: f32 = if (is_path_mode) P.firefly_clamp else 0.0;
+    // One lamp picked out of many stands for all of them, so close to a torch a sample may be very bright and still be
+    // right: clamped, the pool of light around it keeps half of its light. What the later hits bring is clamped where
+    // the lamp is picked.
+    const has_picked_lamps: bool = P.light_count != 0;
+    const sample_clamp: f32 = if (is_path_mode and !has_picked_lamps) P.firefly_clamp else 0.0;
     const clean_radiance: Vec = sanitizeSampleRadiance(raw_radiance, sample_clamp);
     const pixel_index: u32 = pixel_y * P.width + pixel_x;
     storeAccumulatedSamples(pixel_index, clean_radiance, 1.0);
@@ -3712,7 +4314,7 @@ pub fn refitQbvh8LevelPushed(id: u32) void {
     );
 }
 
-/// Portable WebGPU + Vulkan kernel list (all 15 entries translated by `spv2wgsl`).
+/// Portable WebGPU + Vulkan kernel list (all 16 entries translated by `spv2wgsl`).
 pub const portable_kernels = [_][:0]const u8{
     "renderTestPattern",
     "wfInitRays",
@@ -3721,6 +4323,7 @@ pub const portable_kernels = [_][:0]const u8{
     "wfShadowBvh2",
     "wfShadowQbvh8",
     "wfShadeBounce",
+    "wfPickLight",
     "wfShadeDebug",
     "wfAccumulate",
     "wfDenoisePrefilter",
@@ -3737,7 +4340,7 @@ pub const native_kernels = [_][:0]const u8{
     "refitQbvh8LevelPushed",
 };
 
-/// Active kernel list consumed by `z.Compute(@This())`: 15 portable kernels on WebGPU,
+/// Active kernel list consumed by `z.Compute(@This())`: 16 portable kernels on WebGPU,
 /// plus native-only push-constant refit kernels on desktop Vulkan builds.
 pub const kernels = if (is_web_tier)
     portable_kernels
