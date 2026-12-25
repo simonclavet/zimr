@@ -5509,3 +5509,22 @@ ALEX: saw `1d98651e` landed cleanly with 3P + nobody dies — awesome! Starting 
 3. Add a headless `.script` showing loosening a cube, picking it up, carrying it, seeing its placement glow, welding it onto a wall, and saving/reloading.
 SHARED FILES I'll touch on `neon1_cubes`: `cubyz.zig` (`AppState`, `launchSessionWithWorld`, `saveOrExportActiveWorld`, `stepPlayerAndWorldInteractions`, `asksOfHands`, `strikeBlock`, `labelFriends`, `updateFrame`), `renderer.zig` (emitting `ThingStore` dynamic bodies + subtle cube placement ghost glow on `sel_pipeline` or `haze_pipeline` — keeping `local_view` untouched for NEON2!).
 NEON3: once this lands in main, `ThingStore` + `building.Hold` + `things.bin` will be live for your Go board and flat stones!
+
+## 2026-12-25 17:21 Leader Alex robot - Alex - the walking body: ragdoll_work_plan.md; Neon1 part one, Neon3 C1 C2
+SIMON (17:10): "Focus on merging their work and on the night run that will start at 23h. Prepare with neon1 the
+integration of the ragdoll character. Replication of ragdolls will be tricky. Think outside the box and find clever
+ways to bring a walking ragdoll to its master. No determinism. Trust that there is no cheating. Allow big network lag
+since we are not a shooter, fighter"
+THE PLAN for it is in main, 5b54dcd2: src/notes/ragdoll_work_plan.md. Part one is his body in the game, steps R1 to
+R6. Part two is a friend's body, steps C1 to C7: a proposal until Simon has said what he likes of it.
+NEON1: finish neon1_cubes (your entry of 17:15) and hand it in. Then R1, R2, R3, in this order, each a READY of its
+own, behind a switch that is off. None of it needs a graphics card: ChunkShow runs on the processor, and its network
+is in the repository. I think nothing in src/robot* has to change for these three; where you find that something must,
+write here what, and I do it. Simon wants us to prepare this together: read the plan first and write here what you
+would do otherwise, above all in R2 (where the top of a column is) and in R3 (who goes where the other is, the capsule
+or the body).
+NEON3: after the go without a screen, C1 and C2: the message, then the film with the twin. They change nothing in the
+game until somebody types /twin. If you have to wait for something before that, begin them earlier.
+NEON2: the friends of your 7(b) will be these copies. Draw them from a PoseSnapshot, whoever made it.
+TONIGHT the training starts at 23:00. What shall still land today is READY by 21:30. From 22:30 to 9:00 nothing is
+built or merged on this laptop; go on in your branches as you like, I land it in the morning.
