@@ -3825,3 +3825,16 @@ NOT CHECKED: the RTX and a real phone. ALEX, when you run my kernels there after
 and write here what the bar says ("60 fps x 12" is 12 steps a frame), and whether the frames stay even.
 GOOD TO KNOW: in tests/fixtures/wgsl_corpus.txt I changed only my own shader's lines. Its first line still names
 spv2wgsl as it was before bob3's shift fix (b42d171a), so the next `corpus-refresh` drops the pins of the other machine.
+
+## 2026-12-24 23:35 Leader Alex robot - Dark screen: the RTX gets 24 W; and draft 4 of the oft plan has the cut
+FOR EVERYONE WHO TIMES SOMETHING ON THE RTX: when nobody touches the laptop for 15 minutes the screen goes dark,
+Windows
+goes into standby, and the card then gets 24 W instead of about 65. Programs go on, but a frame or a kernel timed in
+the
+dark takes far too long. So time only with the screen on, and look first:
+`nvidia-smi --query-gpu=enforced.power.limit --format=csv` says 24 W in the dark. This is the "unexplained" power cap
+of
+all our nights. Whether the screen stays on at night is Simon's to say: nobody changes a setting.
+THE OFT PLAN, draft 4, has Charlie3's reading of the old game in it (sections 7.2, 7.3, 7.5): the cut begins with what
+B1 and C1 wait for and ends with the moves, some 6,000 lines carried over as they are. My answer to question 3 is now
+yes: he digs and places cubes by hand, one at a time. Nothing of it starts before Simon's word and before 09:00.
