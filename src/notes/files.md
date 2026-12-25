@@ -2623,7 +2623,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,579 lines*  
+*37,578 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2631,7 +2631,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,936 lines*  
+*59,933 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -59219,7 +59219,7 @@ Phase 5b dogfood: the headless smoke-test LOGIC in Zig, compiled to wasm32 and t
 
 (no description yet — add a //! header or a dict entry)
 
-*250 lines*  
+*255 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
