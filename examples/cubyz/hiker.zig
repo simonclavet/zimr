@@ -23,16 +23,21 @@
 const std = @import("std");
 const endsWith = std.mem.endsWith;
 const startsWith = std.mem.startsWith;
+const pdq = std.sort.pdq;
 const zm = @import("zm");
 const cubyz_opts = @import("cubyz_opts");
+const voxel = @import("voxel.zig");
 const world_sim = @import("world_sim.zig");
 const physics = @import("physics.zig");
 const buttons = @import("buttons.zig");
+const entities_fx = @import("entities_fx.zig");
 
 const has_matched_character: bool = cubyz_opts.enable_client;
 const mm = if (has_matched_character) @import("zimr").motion_matching else void;
 const mc = if (has_matched_character) @import("zimr").matched_character else void;
 const ci = if (has_matched_character) @import("zimr").character_input else void;
+const rg = if (has_matched_character) @import("zimr").robot_ground else void;
+const rc = if (has_matched_character) @import("zimr").robot_climb else void;
 
 const Allocator = std.mem.Allocator;
 const Quat = zm.Quat;
@@ -41,17 +46,21 @@ const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _i32 = zm._i32;
 const _usize = zm._usize;
 const atan2Rad = zm.atan2Rad;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const conjugate = zm.conjugate;
 const cosRad = zm.cosRad;
+const dot3 = zm.dot3;
 const exp = zm.exp;
 const length3 = zm.length3;
+const normalize3 = zm.normalize3;
 const pi = zm.pi;
 const qmul = zm.qmul;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
+const quatFromTo = zm.quatFromTo;
 const quat_identity = zm.quat_identity;
 const rotate = zm.rotate;
 const sinRad = zm.sinRad;
@@ -457,15 +466,134 @@ pub fn emitSegmentsFromPose(
     return out[0..count];
 }
 
+/// Maximum skeleton joints supported by `robot_climb.Climber.laySkeleton` scratch arrays.
+const max_climb_joints: usize = 64;
+/// Side bits of the wrapping `robot_ground.Field` sampled around the hiker (`1 << 5` = 32 columns).
+const climb_field_bits: u5 = 5;
+const climb_field_side: usize = @as(usize, 1) << climb_field_bits;
+const climb_field_mask: i32 = @as(i32, 1 << climb_field_bits) - 1;
+
+/// Find the highest solid non-fluid voxel top near `feet_bz` in column `(bx, by)`, scanning downward
+/// from just above the hiker's waist so cave roofs and tree canopies never pull feet upward.
+fn sampleGroundColumnTopZ(
+    world: *const world_sim.ServerWorld,
+    bx: i32,
+    by: i32,
+    feet_bz: i32,
+    fallback_z: f64,
+) f64 {
+    var bz: i32 = feet_bz + 4;
+    const min_bz: i32 = feet_bz - 8;
+    while (bz >= min_bz) : (bz -= 1) {
+        const block: voxel.Block = world.getLoadedBlock(bx, by, bz) orelse continue;
+        if (block.isAir()) {
+            continue;
+        }
+        const spec: voxel.BlockSpec = world.block_registry.blockSpec(block.typ);
+        if (spec.collides and !spec.is_fluid) {
+            return voxel.heightOf(bz + 1);
+        }
+    }
+    return fallback_z;
+}
+
+/// Shortest unit quaternion rotating Z-up `+Z` onto unit `axis_unit` (handles `-Z` safely).
+fn quatFromZAxis(axis_unit: Vec) Quat {
+    const z_axis: Vec = vec(0.0, 0.0, 1.0);
+    if (dot3(z_axis, axis_unit) < -0.9999) {
+        return .{ 1.0, 0.0, 0.0, 0.0 };
+    }
+    return quatFromTo(z_axis, axis_unit);
+}
+
+fn isLocalBoxFartherFrom(
+    eye: Vec3,
+    a: entities_fx.OrientedBoxInstance,
+    b: entities_fx.OrientedBoxInstance,
+) bool {
+    const dax: f32 = a.center_pad[0] - eye[0];
+    const day: f32 = a.center_pad[1] - eye[1];
+    const daz: f32 = a.center_pad[2] - eye[2];
+    const dbx: f32 = b.center_pad[0] - eye[0];
+    const dby: f32 = b.center_pad[1] - eye[1];
+    const dbz: f32 = b.center_pad[2] - eye[2];
+    return (dax * dax + day * day + daz * daz) > (dbx * dbx + dby * dby + dbz * dbz);
+}
+
+/// Emit translucent see-through silhouette capsules for the local close-3P hiker into `out_boxes`
+/// (drawn in `renderer.zig`'s alpha-blended `haze_pipeline` pass until Neon2's Step 7a mask+contour
+/// dark-ink/thin-light-rim pass consumes the same `segments` slice directly).
+pub fn emitLocalOutlineProxyBoxes(
+    segments: []const OutlineSegment,
+    floating_origin: [3]i32,
+    eye_local: Vec3,
+    outline_alpha: f32,
+    out_boxes: []entities_fx.OrientedBoxInstance,
+    io_count: *usize,
+) void {
+    if (segments.len == 0 or outline_alpha <= 0.01) {
+        return;
+    }
+    const first: usize = io_count.*;
+    const clamped_alpha: f32 = clamp01(outline_alpha);
+    for (segments) |seg| {
+        if (io_count.* >= out_boxes.len) {
+            break;
+        }
+        const ep: LocalEndpoints = seg.toLocalEndpoints(floating_origin);
+        const dx: f32 = ep.to[0] - ep.from[0];
+        const dy: f32 = ep.to[1] - ep.from[1];
+        const dz: f32 = ep.to[2] - ep.from[2];
+        const seg_len: f32 = sqrt(dx * dx + dy * dy + dz * dz);
+        if (seg_len < 1.0e-4) {
+            continue;
+        }
+        const mid: [3]f32 = .{
+            (ep.from[0] + ep.to[0]) * 0.5,
+            (ep.from[1] + ep.to[1]) * 0.5,
+            (ep.from[2] + ep.to[2]) * 0.5,
+        };
+        const axis_unit: Vec = normalize3(vec(dx, dy, dz));
+        const q: Quat = quatFromZAxis(axis_unit);
+        const radius: f32 = @min(seg.radius_m * 0.68, seg_len * 0.55 + 0.032);
+        const half_len: f32 = seg_len * 0.50 + radius * 0.24;
+        // Balanced cool slate-mist silhouette: reads against dark pine woods and bright sky alike
+        // while keeping the torso interior see-through around the centered reticle.
+        const is_torso: bool = seg.part == .pelvis or seg.part == .spine or seg.part == .chest;
+        const base_cover: f32 = if (is_torso) 0.16 else 0.26;
+        const cover: f32 = clamp01(base_cover * clamped_alpha);
+        var box: entities_fx.OrientedBoxInstance = .fromQuatEmissive(
+            mid,
+            .{ radius, radius, half_len },
+            .{ q[0], q[1], q[2], q[3] },
+            .{ 0.44, 0.50, 0.58 },
+            -1.0,
+            0.24,
+        );
+        box.center_pad[3] = 1.0 - cover;
+        out_boxes[io_count.*] = box;
+        io_count.* += 1;
+    }
+    if (io_count.* > first + 1) {
+        pdq(entities_fx.OrientedBoxInstance, out_boxes[first..io_count.*], eye_local, isLocalBoxFartherFrom);
+    }
+}
+
 /// Matched-character runtime owned inside `Hiker` when compiled for client builds.
-/// Wraps `zimr.matched_character.Motions` + `MatchedCharacter` so standing holds steady,
-/// travel/turn/lie/get-up share one input (`CharacterInput`), and off-thread jobs can hand
-/// completed `Motions` straight in via `installMotions`.
+/// Wraps `zimr.matched_character.Motions` + `MatchedCharacter` + `zimr.robot_climb.Climber` so
+/// standing holds steady, travel/turn share one input (`CharacterInput`), off-thread jobs hand
+/// completed `Motions` straight in via `installMotions`, and feet step cleanly onto voxel columns.
 const MotionState = if (has_matched_character) struct {
     motions: ?mc.Motions = null,
     character: ?mc.MatchedCharacter = null,
     search_heap: mm.SearchHeap = .{ .lower_bounds = &.{}, .nodes = &.{} },
+    origin_col: [2]i32 = .{ 0, 0 },
     origin_world: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    climber: rc.Climber = .{},
+    ground_heights: [climb_field_side * climb_field_side]f32 = @splat(0.0),
+    laid_positions: [max_climb_joints]Vec = @splat(vec(0.0, 0.0, 0.0)),
+    laid_rotations: [max_climb_joints]Quat = @splat(quat_identity),
+    has_laid_pose: bool = false,
     needs_snap: bool = true,
 
     fn deinit(self: *MotionState, gpa: Allocator) void {
@@ -479,10 +607,22 @@ const MotionState = if (has_matched_character) struct {
             m.deinit();
             self.motions = null;
         }
+        self.has_laid_pose = false;
     }
 
     fn snapOrigin(self: *MotionState, feet_world: [3]f64) void {
-        self.origin_world = feet_world;
+        const col_x: i32 = @floor(feet_world[0] * _f64(voxel.blocks_per_m));
+        const col_y: i32 = @floor(feet_world[1] * _f64(voxel.blocks_per_m));
+        const base_z: f64 = @floor(feet_world[2]);
+        self.origin_col = .{ col_x, col_y };
+        self.origin_world = .{
+            _f64(col_x) * _f64(voxel.block_m),
+            _f64(col_y) * _f64(voxel.block_m),
+            base_z,
+        };
+        const rel_z: f32 = @floatCast(feet_world[2] - base_z);
+        self.climber = .{ .hips = .atRest(rel_z), .feet = @splat(.atRest(rel_z)) };
+        self.has_laid_pose = false;
         self.needs_snap = true;
     }
 
@@ -506,16 +646,15 @@ const MotionState = if (has_matched_character) struct {
 
         var settings: mc.Settings = .{};
         settings.controller.mirrors = owned_motions.database.hasMirrorImages();
-        settings.controller.steering.velocity_share = 0.85;
-        settings.controller.steering.turning_share = 0.85;
+        settings.controller.steering.velocity_share = 1.0;
+        settings.controller.steering.turning_share = 1.0;
         const new_char: mc.MatchedCharacter = try .init(gpa, &owned_motions, settings);
 
         self.deinit(gpa);
         self.motions = owned_motions;
         self.search_heap = new_heap;
         self.character = new_char;
-        self.origin_world = feet_world;
-        self.needs_snap = true;
+        self.snapOrigin(feet_world);
     }
 
     /// Synchronous convenience loader for travel takes (tests / fallback).
@@ -545,6 +684,8 @@ const MotionState = if (has_matched_character) struct {
         self: *MotionState,
         feet_world: [3]f64,
         ground_z: f64,
+        on_ground: bool,
+        world_opt: ?*const world_sim.ServerWorld,
         facing_xy: Vec2,
         asked: buttons.Asked,
         dt: f32,
@@ -557,11 +698,10 @@ const MotionState = if (has_matched_character) struct {
         const dx_orig: f64 = feet_world[0] - self.origin_world[0];
         const dy_orig: f64 = feet_world[1] - self.origin_world[1];
         const dz_orig: f64 = ground_z - self.origin_world[2];
-        if (dx_orig * dx_orig + dy_orig * dy_orig + dz_orig * dz_orig >
-            mm_reanchor_distance_m * mm_reanchor_distance_m)
+        if (dx_orig * dx_orig + dy_orig * dy_orig > mm_reanchor_distance_m * mm_reanchor_distance_m or
+            @abs(dz_orig) > 16.0)
         {
-            self.origin_world = .{ feet_world[0], feet_world[1], ground_z };
-            self.needs_snap = true;
+            self.snapOrigin(feet_world);
         }
 
         const rel_zup: Vec = vec(
@@ -577,10 +717,10 @@ const MotionState = if (has_matched_character) struct {
             0.0,
             target_yup[2] - ctrl.anchor_position[2],
         ));
-        const pull_share: f32 = if (self.needs_snap or anchor_err > 1.5)
+        const pull_share: f32 = if (self.needs_snap or anchor_err > 0.35)
             1.0
         else
-            clamp01(1.0 - exp(-10.0 * dt));
+            clamp01(1.0 - exp(-28.0 * dt));
 
         ctrl.pullAnchor(.{
             .position = target_yup,
@@ -600,6 +740,66 @@ const MotionState = if (has_matched_character) struct {
         ch.step(motions, &self.search_heap, input, .{}, dt);
 
         const first_take: mm.PreparedTake = motions.database.takes.items[0];
+        const joint_count: usize = first_take.skeleton.parents.len;
+        if (joint_count <= max_climb_joints and dt > 0.0) {
+            var places: [max_climb_joints]Vec = undefined;
+            var turns: [max_climb_joints]Quat = undefined;
+            @memcpy(places[0..joint_count], first_take.skeleton.offsets[0..joint_count]);
+            @memcpy(turns[0..joint_count], ctrl.local_rotations[0..joint_count]);
+            places[0] = ctrl.global_positions[0];
+            turns[0] = ctrl.global_rotations[0];
+
+            const rel_ground_z: f32 = @floatCast(ground_z - self.origin_world[2]);
+            var ground: rg.Ground = .{
+                .field = .{ .side_bits = climb_field_bits, .heights = &self.ground_heights },
+                .place = .{ .steepness = 0.0, .base = rel_ground_z },
+            };
+            if (world_opt) |world| {
+                if (on_ground) {
+                    const feet_cell: [3]i32 = voxel.blockAt(feet_world);
+                    const min_rel: f32 = rel_ground_z - 1.5;
+                    const max_rel: f32 = rel_ground_z + 1.0;
+                    const half_side: i32 = _i32(climb_field_side / 2);
+                    var dy: i32 = -half_side;
+                    while (dy < half_side) : (dy += 1) {
+                        const by: i32 = feet_cell[1] + dy;
+                        const row_offset: usize = _usize(by & climb_field_mask) * climb_field_side;
+                        var dx: i32 = -half_side;
+                        while (dx < half_side) : (dx += 1) {
+                            const bx: i32 = feet_cell[0] + dx;
+                            const top_z: f64 = sampleGroundColumnTopZ(world, bx, by, feet_cell[2], ground_z);
+                            const raw_rel: f32 = @floatCast(top_z - self.origin_world[2]);
+                            const col_rel: f32 = clamp(raw_rel, min_rel, max_rel);
+                            const col_idx: usize = @intCast(bx & climb_field_mask);
+                            self.ground_heights[row_offset + col_idx] = col_rel;
+                        }
+                    }
+                    ground.place = .{ .shift = self.origin_col, .steepness = 1.0, .zero = 0.0, .base = 0.0 };
+                }
+            }
+            const climb_skeleton: rc.Skeleton = .{
+                .parents = first_take.skeleton.parents,
+                .legs = first_take.roles.legs,
+            };
+            self.climber.laySkeleton(
+                climb_skeleton,
+                ground,
+                dt,
+                places[0..joint_count],
+                turns[0..joint_count],
+                self.laid_positions[0..joint_count],
+                self.laid_rotations[0..joint_count],
+            );
+            self.has_laid_pose = true;
+            const chest_zup: Vec = yUpToZUp(self.laid_positions[first_take.roles.chest]);
+            return .{
+                self.origin_world[0] + _f64(chest_zup[0]),
+                self.origin_world[1] + _f64(chest_zup[1]),
+                self.origin_world[2] + _f64(chest_zup[2]),
+            };
+        }
+
+        self.has_laid_pose = false;
         const chest_yup: Vec = ctrl.global_positions[first_take.roles.chest];
         const chest_zup: Vec = yUpToZUp(chest_yup);
         return .{
@@ -620,6 +820,16 @@ const MotionState = if (has_matched_character) struct {
         const first_take: mm.PreparedTake = motions.database.takes.items[0];
         const names: []const []const u8 = first_take.skeleton.names;
         const roles: mm.TakeRoles = first_take.roles;
+        const joint_count: usize = first_take.skeleton.parents.len;
+        const pos_slice: []const Vec = if (self.has_laid_pose)
+            self.laid_positions[0..joint_count]
+        else
+            ctrl.global_positions;
+        const rot_slice: []const Quat = if (self.has_laid_pose)
+            self.laid_rotations[0..joint_count]
+        else
+            ctrl.global_rotations;
+        const base_z: f64 = if (self.has_laid_pose) self.origin_world[2] else ground_z;
 
         var pose: PoseSnapshot = .{ .doing = doing_state };
         var filled: [pose_part_count]bool = @splat(false);
@@ -659,27 +869,27 @@ const MotionState = if (has_matched_character) struct {
         for (role_map) |rm| {
             pose.parts[rm.idx] = writeJoint(
                 self.origin_world,
-                ground_z,
-                ctrl.global_positions[rm.joint],
-                ctrl.global_rotations[rm.joint],
+                base_z,
+                pos_slice[rm.joint],
+                rot_slice[rm.joint],
             );
             filled[rm.idx] = true;
         }
         if (roles.hands[0]) |lh| {
             pose.parts[7] = writeJoint(
                 self.origin_world,
-                ground_z,
-                ctrl.global_positions[lh],
-                ctrl.global_rotations[lh],
+                base_z,
+                pos_slice[lh],
+                rot_slice[lh],
             );
             filled[7] = true;
         }
         if (roles.hands[1]) |rh| {
             pose.parts[10] = writeJoint(
                 self.origin_world,
-                ground_z,
-                ctrl.global_positions[rh],
-                ctrl.global_rotations[rh],
+                base_z,
+                pos_slice[rh],
+                rot_slice[rh],
             );
             filled[10] = true;
         }
@@ -691,9 +901,9 @@ const MotionState = if (has_matched_character) struct {
             if (!filled[p_idx]) {
                 pose.parts[p_idx] = writeJoint(
                     self.origin_world,
-                    ground_z,
-                    ctrl.global_positions[j_idx],
-                    ctrl.global_rotations[j_idx],
+                    base_z,
+                    pos_slice[j_idx],
+                    rot_slice[j_idx],
                 );
                 filled[p_idx] = true;
             }
@@ -720,14 +930,19 @@ const MotionState = if (has_matched_character) struct {
         const first_take: mm.PreparedTake = motions.database.takes.items[0];
         const parents: []const i32 = first_take.skeleton.parents;
         const names: []const []const u8 = first_take.skeleton.names;
+        const pos_slice: []const Vec = if (self.has_laid_pose)
+            self.laid_positions[0..parents.len]
+        else
+            ctrl.global_positions;
+        const base_z: f64 = if (self.has_laid_pose) self.origin_world[2] else ground_z;
         var count: usize = 0;
 
         for (parents, 0..) |parent_idx, joint_idx| {
             if (parent_idx < 0 or count >= out.len) {
                 continue;
             }
-            const p_from_yup: Vec = ctrl.global_positions[_usize(parent_idx)];
-            const p_to_yup: Vec = ctrl.global_positions[joint_idx];
+            const p_from_yup: Vec = pos_slice[_usize(parent_idx)];
+            const p_to_yup: Vec = pos_slice[joint_idx];
             if (length3(p_to_yup - p_from_yup) < 0.03) {
                 continue;
             }
@@ -738,15 +953,51 @@ const MotionState = if (has_matched_character) struct {
                 .from_world = .{
                     self.origin_world[0] + _f64(p_from_zup[0]),
                     self.origin_world[1] + _f64(p_from_zup[1]),
-                    ground_z + _f64(p_from_zup[2]),
+                    base_z + _f64(p_from_zup[2]),
                 },
                 .to_world = .{
                     self.origin_world[0] + _f64(p_to_zup[0]),
                     self.origin_world[1] + _f64(p_to_zup[1]),
-                    ground_z + _f64(p_to_zup[2]),
+                    base_z + _f64(p_to_zup[2]),
                 },
                 .radius_m = radiusForPart(part),
                 .part = part,
+            };
+            count += 1;
+        }
+        // BVH/LAFAN1 skeletons terminate at the `Head` joint (mid-skull); extend one crown capsule
+        // along the neck->head axis so the full skull silhouette reads cleanly above the shoulders.
+        if (count < out.len) {
+            const head_idx: usize = first_take.roles.head;
+            const head_parent: i32 = parents[head_idx];
+            const head_yup: Vec = pos_slice[head_idx];
+            const neck_yup: Vec = if (head_parent >= 0)
+                pos_slice[_usize(head_parent)]
+            else
+                head_yup - vec(0.0, 0.1, 0.0);
+            const stem: Vec = head_yup - neck_yup;
+            const stem_len: f32 = length3(stem);
+            const crown_dir_yup: Vec = if (stem_len > 0.01) normalize3(stem) else vec(0.0, 1.0, 0.0);
+            const crown_yup: Vec = head_yup + vec(
+                crown_dir_yup[0] * 0.15,
+                crown_dir_yup[1] * 0.15,
+                crown_dir_yup[2] * 0.15,
+            );
+            const head_zup: Vec = yUpToZUp(head_yup);
+            const crown_zup: Vec = yUpToZUp(crown_yup);
+            out[count] = .{
+                .from_world = .{
+                    self.origin_world[0] + _f64(head_zup[0]),
+                    self.origin_world[1] + _f64(head_zup[1]),
+                    base_z + _f64(head_zup[2]),
+                },
+                .to_world = .{
+                    self.origin_world[0] + _f64(crown_zup[0]),
+                    self.origin_world[1] + _f64(crown_zup[1]),
+                    base_z + _f64(crown_zup[2]),
+                },
+                .radius_m = radiusForPart(.head),
+                .part = .head,
             };
             count += 1;
         }
@@ -785,6 +1036,8 @@ const MotionState = if (has_matched_character) struct {
         self: *MotionState,
         feet_world: [3]f64,
         ground_z: f64,
+        on_ground: bool,
+        world_opt: ?*const world_sim.ServerWorld,
         facing_xy: Vec2,
         asked: buttons.Asked,
         dt: f32,
@@ -792,6 +1045,8 @@ const MotionState = if (has_matched_character) struct {
         _ = self;
         _ = feet_world;
         _ = ground_z;
+        _ = on_ground;
+        _ = world_opt;
         _ = facing_xy;
         _ = asked;
         _ = dt;
@@ -826,11 +1081,11 @@ pub const Hiker = struct {
     allocator: Allocator,
     asked: buttons.Asked = .{},
     feet_world: [3]f64 = .{ 0.0, 0.0, 0.0 },
-    /// Smoothed ground elevation under the hips until `src/robot_climb.zig` lays feet on terrain.
+    /// Smoothed ground elevation under the hips (used for procedural poses and airborne fallback).
     smoothed_ground_z: f64 = 0.0,
     vel_world: [3]f32 = .{ 0.0, 0.0, 0.0 },
     facing_xy: Vec2 = .{ 0.0, 1.0 },
-    torso_world: [3]f64 = .{ 0.0, 0.0, 1.18 },
+    torso_world: [3]f64 = .{ 0.0, 0.0, 1.08 },
     on_ground: bool = true,
     water_depth_m: f32 = 0.0,
     doing_state: Doing = .standing,
@@ -859,7 +1114,7 @@ pub const Hiker = struct {
             .torso_world = .{
                 spawn_feet_world[0],
                 spawn_feet_world[1],
-                spawn_feet_world[2] + 1.18,
+                spawn_feet_world[2] + 1.08,
             },
         };
         hiker.motion.snapOrigin(spawn_feet_world);
@@ -901,10 +1156,9 @@ pub const Hiker = struct {
         if (self.external_pose != null) {
             return .external_pose;
         }
-        if (self.hasMotionMatching() and
-            self.asked.height != .crawling and
-            self.asked.height != .sitting)
-        {
+        // Starter LAFAN1 takes cover upright walk/strafe/run; lowered stances use procedural poses
+        // until crouch/crawl/sit takes arrive so the torso stays centered on the lowered reticle.
+        if (self.hasMotionMatching() and self.asked.height == .upright) {
             return .matched_character;
         }
         return .procedural;
@@ -974,7 +1228,7 @@ pub const Hiker = struct {
         self.motion.snapOrigin(feet_world);
     }
 
-    /// Full section 7.2 door step: drives `phys_world` from `self.asked`, then updates pose.
+    /// Full section 7.2 door step: drives `phys_world` from `self.asked`, then updates pose on `world`.
     pub fn step(
         self: *Hiker,
         phys_world: *physics.VoxelPhysicsWorld,
@@ -983,13 +1237,25 @@ pub const Hiker = struct {
     ) !void {
         const input: physics.PlayerInput = self.buildPhysicsInput(phys_world.yaw_rad);
         try phys_world.stepSimulation(world, input, dt);
-        self.syncFromPhysics(phys_world, dt);
+        self.syncFromPhysicsOnWorld(phys_world, world, dt);
     }
 
-    /// Sync hiker state and advance matched character / procedural pose after `phys_world` stepped.
+    /// Sync hiker state and advance matched character / procedural pose after `phys_world` stepped
+    /// (flat-floor fallback without terrain column sampling).
     pub fn syncFromPhysics(
         self: *Hiker,
         phys_world: *const physics.VoxelPhysicsWorld,
+        dt: f32,
+    ) void {
+        self.syncFromPhysicsOnWorld(phys_world, null, dt);
+    }
+
+    /// Sync hiker state and advance matched character / procedural pose after `phys_world` stepped,
+    /// laying feet onto `world`'s voxel columns via `zimr.robot_climb.Climber.laySkeleton`.
+    pub fn syncFromPhysicsOnWorld(
+        self: *Hiker,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        world: ?*const world_sim.ServerWorld,
         dt: f32,
     ) void {
         const center_world: [3]f64 = phys_world.worldPositionF64();
@@ -1005,7 +1271,7 @@ pub const Hiker = struct {
         };
         const grounded: bool = phys_world.player.ground_state == .on_ground;
         const water_depth: f32 = phys_world.submersion_fraction * capsule_total_height_m;
-        self.stepPose(feet_pos, vel, grounded, water_depth, dt);
+        self.stepPoseOnWorld(feet_pos, vel, grounded, water_depth, world, dt);
     }
 
     /// Advance animation, facing, smoothed hip ground height, and `Doing` state directly from
@@ -1018,13 +1284,25 @@ pub const Hiker = struct {
         water_depth_m: f32,
         dt: f32,
     ) void {
+        self.stepPoseOnWorld(feet_world, vel_world, on_ground, water_depth_m, null, dt);
+    }
+
+    /// Advance animation and lay matched-character feet onto `world_opt`'s voxel steps when present.
+    pub fn stepPoseOnWorld(
+        self: *Hiker,
+        feet_world: [3]f64,
+        vel_world: [3]f32,
+        on_ground: bool,
+        water_depth_m: f32,
+        world_opt: ?*const world_sim.ServerWorld,
+        dt: f32,
+    ) void {
         const safe_dt: f32 = clamp(dt, 0.0, 0.1);
         self.feet_world = feet_world;
         self.vel_world = vel_world;
         self.on_ground = on_ground;
         self.water_depth_m = @max(water_depth_m, 0.0);
 
-        // Smooth ground height under hips until `src/robot_climb.zig` lays feet onto uneven cubes.
         const dz_ground: f64 = feet_world[2] - self.smoothed_ground_z;
         if (@abs(dz_ground) > 0.6 or !on_ground) {
             self.smoothed_ground_z = feet_world[2];
@@ -1075,6 +1353,8 @@ pub const Hiker = struct {
             if (self.motion.step(
                 self.feet_world,
                 self.smoothed_ground_z,
+                on_ground,
+                world_opt,
                 self.facing_xy,
                 self.asked,
                 safe_dt,
@@ -1165,8 +1445,8 @@ pub const Hiker = struct {
 
     /// Nominal torso height above feet for the current blended posture.
     fn currentTorsoHeight(self: *const Hiker) f32 {
-        return 1.18 * (1.0 - self.crouch_blend - self.crawl_blend - self.sit_blend) +
-            0.86 * self.crouch_blend +
+        return 1.08 * (1.0 - self.crouch_blend - self.crawl_blend - self.sit_blend) +
+            0.82 * self.crouch_blend +
             0.44 * self.crawl_blend +
             0.70 * self.sit_blend;
     }

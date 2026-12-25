@@ -9041,6 +9041,12 @@ pub fn build(b: *std.Build) void {
             .name = "cubyz",
             .title = "Outfirst Trails - Pure-Zig Wilderness Voxel Survival (zimr)",
             .shaders = &.{"trivial_vs"},
+            .assets = &.{
+                "starter_walk_from_3s",
+                "starter_walk_from_45s",
+                "starter_run_from_15s",
+                "starter_run_from_120s",
+            },
             .job_kernels = true,
             .compute_kernels = &.{
                 .{

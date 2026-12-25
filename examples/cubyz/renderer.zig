@@ -41,6 +41,8 @@ const land_draws = @import("land_draws.zig");
 const shadow_casters = @import("shadow_casters.zig");
 const texture_levels = @import("texture_levels.zig");
 const growth_tone = @import("shaders/growth_tone.zig");
+const camera = @import("camera.zig");
+const hiker = @import("hiker.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
@@ -3650,6 +3652,15 @@ pub const WorldRenderer = struct {
     ///
     /// `changes` is how the frame differs while the costs of its parts are measured (`frame_costs.zig`).
     ///
+    /// Optional close third-person camera override and local hiker silhouette segments passed to
+    /// `WorldRenderer.renderWorld`. When non-null, renders from `camera` and skips the 1P held
+    /// viewmodel; Neon2's Step 7a dark-ink/thin-light-rim outline pass hooks directly onto
+    /// `hiker_segments` and `camera.outline_alpha`.
+    pub const LocalViewOverride = struct {
+        camera: camera.CameraFrame,
+        hiker_segments: []const hiker.OutlineSegment = &.{},
+    };
+
     /// Called once per frame by `ClientApp.updateFrame` (`cubyz.zig`) whenever a 3D world is active.
     pub fn renderWorld(
         self: *WorldRenderer,
@@ -3670,6 +3681,7 @@ pub const WorldRenderer = struct {
         eye: *const eye_adaptation.EyeAdaptation,
         bounced_light_wish: ?BouncedLightWish,
         changes: frame_costs.Changes,
+        local_view: ?LocalViewOverride,
     ) void {
         if (self.is_bounced_old) {
             self.dropBouncedPicture();
@@ -3687,8 +3699,15 @@ pub const WorldRenderer = struct {
         const target_height: u32 = @max(trunci(u32, window_height * scale), 1);
         self.ensureHdrTargets(frame, target_width, target_height);
 
-        const eye_pos3: Vec3 = phys_world.eyePositionLocal();
-        const look_forward3: Vec3 = phys_world.lookForward();
+        const floating_origin: [3]i32 = phys_world.floating_origin;
+        const eye_pos3: Vec3 = if (local_view) |view|
+            view.camera.eyeLocal(floating_origin)
+        else
+            phys_world.eyePositionLocal();
+        const look_forward3: Vec3 = if (local_view) |view|
+            view.camera.look_dir
+        else
+            phys_world.lookForward();
         const eye_pos: Vec = vec(eye_pos3[0], eye_pos3[1], eye_pos3[2]);
         const look_forward: Vec = vec(look_forward3[0], look_forward3[1], look_forward3[2]);
         const world_up: Vec = vec(0.0, 0.0, 1.0);
@@ -3704,7 +3723,6 @@ pub const WorldRenderer = struct {
         const view_axis: Vec = vec4(look_forward3[0], look_forward3[1], look_forward3[2], pixel_at_one_metre);
 
         // Detect whether the camera eye is currently submerged inside a fluid voxel.
-        const floating_origin: [3]i32 = phys_world.floating_origin;
         const eye_place: [3]i32 = voxel.blockAtLocal(floating_origin, eye_pos3);
         const eye_block: voxel.Block = world.getLoadedBlock(eye_place[0], eye_place[1], eye_place[2]) orelse
             voxel.Block.air;
@@ -3816,6 +3834,18 @@ pub const WorldRenderer = struct {
         bc.emitTier3Particles(phys_world, self.staging_world_boxes, &world_box_count_usize);
         const solid_box_count: u32 = @intCast(world_box_count_usize);
         bc.emitHaze(phys_world, eye_pos3, self.staging_world_boxes, &world_box_count_usize);
+        if (local_view) |view| {
+            // Temporary translucent silhouette capsules until Neon2's Step 7a mask+contour dark-ink/light-rim
+            // outline pass consumes `view.hiker_segments` and `view.camera.outline_alpha` directly.
+            hiker.emitLocalOutlineProxyBoxes(
+                view.hiker_segments,
+                floating_origin,
+                eye_pos3,
+                view.camera.outline_alpha,
+                self.staging_world_boxes,
+                &world_box_count_usize,
+            );
+        }
         const world_box_count: u32 = @intCast(world_box_count_usize);
         if (world_box_count > 0) {
             z.wgpu.queueWriteBuffer(
@@ -3831,7 +3861,7 @@ pub const WorldRenderer = struct {
             .match_flare_t = clamp01(bc.match_flare_timer / 0.55),
             .bow_drill_t = clamp01(bc.bow_drill_progress / 3.0),
         };
-        const held_box_count: u32 = fx.buildHeldItemInstances(
+        const held_box_count: u32 = if (local_view != null) 0 else fx.buildHeldItemInstances(
             world.block_registry,
             world.item_registry,
             held_stack,
@@ -3917,11 +3947,12 @@ pub const WorldRenderer = struct {
             .base_item => |id| id == world.item_registry.built_ins.torch,
             else => false,
         };
+        const hand_anchor3: Vec3 = phys_world.eyePositionLocal();
         if (bc.match_flare_timer > 0.0 and fire_light_count < backcountry.max_clustered_fire_lights) {
             const flare_t: f32 = clamp01(bc.match_flare_timer / 0.55);
-            const hand_x: f32 = eye_pos3[0] + look_forward3[0] * 0.55;
-            const hand_y: f32 = eye_pos3[1] + look_forward3[1] * 0.55;
-            const hand_z: f32 = eye_pos3[2] + look_forward3[2] * 0.55 - 0.12;
+            const hand_x: f32 = hand_anchor3[0] + look_forward3[0] * 0.55;
+            const hand_y: f32 = hand_anchor3[1] + look_forward3[1] * 0.55;
+            const hand_z: f32 = hand_anchor3[2] + look_forward3[2] * 0.55 - 0.12;
             clustered_lights[fire_light_count] = .{
                 .local_pos = .{ hand_x, hand_y, hand_z },
                 .radius_m = 4.8,
@@ -3931,9 +3962,9 @@ pub const WorldRenderer = struct {
             fire_light_count += 1;
         } else if (holding_torch and fire_light_count < backcountry.max_clustered_fire_lights) {
             const flick: f32 = 1.0 + 0.06 * sinRad(frame.time.time * 16.5);
-            const hand_x: f32 = eye_pos3[0] + look_forward3[0] * 0.65;
-            const hand_y: f32 = eye_pos3[1] + look_forward3[1] * 0.65;
-            const hand_z: f32 = eye_pos3[2] + look_forward3[2] * 0.65 - 0.08;
+            const hand_x: f32 = hand_anchor3[0] + look_forward3[0] * 0.65;
+            const hand_y: f32 = hand_anchor3[1] + look_forward3[1] * 0.65;
+            const hand_z: f32 = hand_anchor3[2] + look_forward3[2] * 0.65 - 0.08;
             clustered_lights[fire_light_count] = .{
                 .local_pos = .{ hand_x, hand_y, hand_z },
                 .radius_m = 10.0,
