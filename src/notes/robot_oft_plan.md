@@ -1,9 +1,8 @@
 # Robot oft - our simulated character in Outfirst Trails
 
-**Status:** draft 4, Dec 24: Simon's answers of 22:15 worked in, and the work cut into parts for agents in the cloud,
-as he asked at 22:51. Nothing of it is built and nobody is started. What is still open stands in section 4, each with
-a proposal; since Dec 25, 07:25 he answers them one at a time. Section 7 starts on Dec 25, after the night (09:00), on
-his word.
+**Status:** draft 4, Dec 24: Simon's answers of 22:15 worked in, and the work cut into parts, as he asked at 22:51.
+Nothing of it is built. What is still open stands in section 4, each with a proposal; since Dec 25, 07:25 he answers
+them one at a time. Section 7 starts on Dec 25, after the night (09:00), on his word.
 **What it joins:** the character of `robotgpu_plan.md` (4.27 the follower, 4.28 the generators of motion) and the game
 of `cubyz_hiking_plan.md` (oft: Outfirst Trails). Where the two older plans say otherwise, this one counts.
 **Words used here:** *he* is the character, a body of 24 parts that moves by the strength of his joints. *The leader*
@@ -73,7 +72,7 @@ Fixed by the three:
 | R16 | A day: the round of the traps in the morning, while a friend gathers wood and berries; at night one cooks and shares. Where no food is left, one moves the camp. Up the mountain it may take three days; how many it really takes hangs on their length (R21). |
 | R17 | One game. The old one may be copied into a folder, to look things up; it is not kept working and shares no code. |
 | R18 | It will probably not be sold. If it is, everything without a fitting licence is replaced first (5.13). |
-| R19 | Agents in the cloud build most of it, three at once at most, led by Alex, and none is started before Simon says so. On the laptop: the networks and the nights, publishing, and only what really needs a graphics card for its tests (section 7). |
+| R19 | Agents in the cloud are Simon's own matter: he starts one himself, once in a while, for a task of its own. Alex starts none and does not ask about it (Dec 25). On the laptop: the networks and the nights, publishing, and the game. |
 | R20 | **One island, 4 km across, the same for everybody, always:** made by the rule, out of one fixed number. Its mountain stands in the middle, as far from the shore as one can see: 2 km for now. Cliffs, canyons, several ways to the top; different countries (biomes) around it. The land itself keeps the way interesting (Dec 25, 5.11). |
 | R21 | A day has 11 minutes, a night 4. Both can be changed in the settings (Dec 25). Nobody shall worry about it more than that. |
 | R22 | He starts with a backpack and a compass, and nothing else: no matches, no tent, no tool (Dec 25). |
@@ -202,13 +201,7 @@ from the first evening on.
 | 5 | What does he cut and hit with? | *"Build the machete by doing recipes by placing things on top of each other. With recipes inspired by the forest, raft, etc"*, and a little later: *"Stranded deep is closer"* (R25, 5.5). With a cord there are snares again, so this answers question 21 too, what the traps are made of. |
 | 6 | How much can he carry? | *"A"*: space is the limit, and weight slows him (R26, 5.5, 5.12). |
 | 7 | What becomes of the long page that explains the old game's code, 11,945 lines? | Settled by his words of Dec 24, *"We can copy paste in a different folder for reference but we dont maintain it"*: the page stays with the old copy, as it is. A new, shorter one is begun for oft and grows with each part (A). |
-
-### Open, and needed before the first agents start
-
-| | Question | My answer |
-|---|---|---|
-| 8 | **Who builds what?** Three in the cloud at most, and two are there: Eliot, whom Simon asked this morning for particle life's creatures, and Frank, whom he started this morning on the raytracer. So one place is free. | Felix, new, takes his body (A1). Eliot and Frank first finish what Simon asked them for; then Eliot takes the island (C1) and Frank things and the bag (B1), or Greta does, new, when a place is free. Charlie3 takes the old game apart here, because it knows the code best and the new camera has to be looked at on a real card; after that it does only the picture. I make the base, the lessons and the merges. |
-| 22 | **What may they do without asking?** On Dec 25 a first commit of code came into main straight from the cloud. | Each cloud agent commits and pushes to its own branch without asking, and `AGENTS.md` says so (7.4); only I merge into main, what has passed its checks. Starting an agent, publishing and the nights stay on Simon's word. |
+| 8 | Who builds the game, and what may cloud agents do without asking? | *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate tasks"* (R19, 7.1). |
 
 ### Open, and needed in the days after
 
@@ -707,11 +700,11 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 | W10 | The whole island is too much land to see at once | only its skin is made; in its coarsest cubes it is 132 columns; measured first |
 | W11 | Trodden ground makes pieces of land anew all the time | timed first; a foot changes a cube only after many steps, and a piece is made again at most every few seconds |
 | W12 | The page gets heavy: 3.6 MB of game and 15 of him | short numbers for the network, half of it; he is loaded while one looks at the mountain (idea 15) |
-| W13 | Three agents build parts that do not fit together | the seams first (7.2); every part comes into main in small steps, several times a day, by one hand; the trial and the evening's game use all of them |
+| W13 | Parts built by different hands do not fit together | the seams first (7.2); every part comes into main in small steps, several times a day, by one hand; the trial and the evening's game use all of them |
 | W14 | Something is right on the cloud's software card and wrong on a real one, or far too slow | nothing is merged before it was seen here; speed and looks are only judged here |
-| W15 | Alex becomes the bottleneck: nights, lessons, three agents and all merges | small READYs; Charlie3 reads the game's parts first; nobody waits for an answer, since each question goes on the board with a proposal |
+| W15 | Alex becomes the bottleneck: nights, lessons, his body and all merges | the lesson of the night and his body in the game are the same code, written once; Charlie3 reads the game's parts first; nobody waits for an answer, since each question goes on the board with a proposal |
 | W16 | A change to his body's code spoils a night | the training's files stay with Alex; a check to the last bit for each change there; none of them after 17:00 |
-| W17 | The account's limits run out: all agents, here and in the cloud, draw on the same ones | looked at every morning and evening (7.4); the cloud waits first, then the laptop's agents. A night needs no agent once it runs |
+| W17 | The account's limits run out: all agents, here and in the cloud, draw on the same ones | looked at every morning and evening, and Simon is told before they get short. A night needs no agent once it runs |
 | W18 | The force hides what he cannot do, or he hangs in it like a puppet | he is judged without it only; how hard it pulls is counted at every trial, and shown to us |
 | W19 | The island is always the same: who has climbed it once knows the way | several ways, each another kind of climb; another shore to start from after a death (question 10); what players leave changes their copy |
 | W20 | The rule of the land is changed after people have built on it | the island is settled before anybody keeps a world; from then on a change of a cube is a change for everybody, and needs Simon's word |
@@ -723,26 +716,24 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 
 ### 7.1 Where, and by whom
 
-Simon's division (R19): agents in the cloud build most of the game, three at once at most. On the laptop stays what
-needs its graphics cards or its files. *No cloud agent is started before Simon says so.*
+Simon, Dec 25: *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate
+tasks"* (R19). So the plan counts on the laptop's agents. Each part is still cut so that it stands on its own: its
+card says which files are its own, what it needs, and when it is good. Whoever takes one, here or in the cloud, needs
+nothing but the card.
 
-| | Who | What |
-|---|---|---|
-| laptop | **Alex**, leads | the networks: lessons, nights, reading them; the training's own files; every merge into main; the look on both cards and on the phone; publishing, on Simon's word |
-| laptop | **Charlie3** | the cut (L1), then only the picture (L2); reads what the cloud hands in for the game (question 8) |
-| laptop | **bob3** | light and drawing in the lab; into the game on Simon's word |
-| cloud, row A | **Felix** (new) | him: his body in the game, his hands, low and steep ground |
-| cloud, row B | **Greta** (new) | things: the bag, cubes and huts, fire, food, hunger, cold, death |
-| cloud, row C | **Eliot** | the world: the mountain, the other players, the first minutes, the trail |
-
-The two new names are proposals. A row goes part after part, one agent at a time. The next part of a row goes to the
-same agent as long as it still has its head free, else to a new one that takes over its name and its branch.
+| Who (a proposal; Simon decides) | What |
+|---|---|
+| **Alex**, leads | the networks: lessons, nights, reading them; the training's own files; the base (L0); him: his body, his hands, low and steep ground (A1 to A3); the merges into main; the look on both cards and on the phone; publishing, on Simon's word |
+| **Charlie3** | the cut (L1), the picture (L2), then things: the bag, cubes and huts, tools, fire, food (B1 to B3) |
+| **bob3** | light and drawing in the lab; into the game on Simon's word |
+| whom Simon gives them to, else who is free first | the world: the island, the other players, the first minutes and the trail (C1 to C3) |
 
 ### 7.2 The seams
 
-Three agents can work at once only if they do not meet in the same file. So one commit, the base (L0), comes before
-all of them: it makes the files below, with their types, bodies that do nothing yet, a first test each, and their
-calls in the main file. After it each agent fills files of its own.
+Two can work at once only if they do not meet in the same file. So one commit, the base (L0), comes before everything
+else: it makes the files below, with their types, bodies that do nothing yet, a first test each, and their calls in
+the main file. After it each part fills files of its own. A "row" below is such a set of files: A is him, B are the
+things, C is the world.
 
 | File | What it is | Filled by |
 |---|---|---|
@@ -792,7 +783,7 @@ Three rules keep it so:
   cold he is - instead of asking five files while it draws.
 
 What of today's code goes where, declaration by declaration, is in Charlie3's tables; they come into `src/notes` with
-the base, since the cloud sees only what is pushed.
+the base, since an agent in the cloud sees only what is pushed.
 
 Three types are read by several parts. This is how they are meant; the base writes them, and a change is agreed on the
 board first:
@@ -883,56 +874,48 @@ Behind Escape the wish is empty and the world goes on.
 
 ### 7.3 The order
 
-| | From Dec 25 | From Dec 26 | After that |
-|---|---|---|---|
-| cloud, row A | **A1** the body | **A2** in the valley, and his hands | **A3** low and steep |
-| cloud, row B | **B1** things and the bag | **B2** the camp | **B3** food, hunger, cold, death |
-| cloud, row C | **C1** the land | **C2** together | **C3** the first minutes, and the trail |
-| laptop, Charlie3 | **L1** the cut | **L2** the picture | what the evenings show |
-| laptop, Alex | **L0** the base; **N1** floors, loads, the real stick | **N2** crawling, sitting, steps | **N3** climbing, and hands |
-| laptop, bob3 | the light, in the lab | the same | into the game, on Simon's word |
+On the laptop two work at once, one on him and one on the game:
+
+| | On him: Alex | On the game: Charlie3 |
+|---|---|---|
+| 1 | **L0** the base; **N1**, tonight's lesson: the real floor, the real stick | **L1** the cut |
+| 2 | **A1** the body | **B1** things and the bag |
+| 3 | **A2** in the valley, and his hands; **N2** crawling, sitting, loads | **L2** the picture; **B2** the camp |
+| 4 | **A3** low and steep; **N3** climbing, and hands | **B3** food, hunger, cold, death |
+| who is free first | **C1** the island, **C2** together, **C3** the first minutes, and the trail | |
+
+**Which parts suit a cloud agent,** if Simon wants to give one away: those that need no graphics card and no file of
+this laptop, and whose files nobody else is in. First of all C1, the island: it can start as soon as the base is in
+main, and nobody here would come to it soon. Then B1, things and the bag. 7.9 is a first message to copy.
 
 What a part needs before it can start:
 
 | Part | Answers from section 4 | In main |
 |---|---|---|
+| L1 | 3, 7: given | the base |
 | A1 | none | nothing; (a) to (c) of its card from its second step on |
-| B1 | 4, 5, 6 | the base, and L1's first three commits |
-| C1 | 2 | the base, L1's first three commits, and Eliot's particle life |
-| L1 | 3, 7, 8 | the base |
-| A2 | 1, 5, 14, 15 | L1, A1, B1 |
+| B1 | 4, 5, 6: given | the base, and L1's first three commits |
+| C1 | 2: given | the base, and L1's first three commits |
+| A2 | 1, 5: given; 14, 15 | L1, A1, B1 |
 | B2 | 11 | L1, B1 |
-| C2 | 17 | A1, B1 |
+| C2 | 17: between Simon and Charlie3 | A1, B1 |
 | L2 | 9, 14 | L1; for the far view C1 |
-| third column | 10, 12, 13, 16, 18, 20 | the part before it in its row; for A3 the nights |
+| A3, B3, C3 | 10, 12, 13, 16, 18, 20 | the part before it in its row; for A3 the nights |
 
-- **A1 can start at any hour,** tonight too: it needs no answer, and the cloud does not touch the laptop. Its first
-  step is also the first build of today's main on another machine.
-- **The first column** is written in files that nobody else opens, so none of its parts waits for the whole cut, only
-  for its first hour.
-- **The second column** starts when L1 with its moves, A1 and B1 are in main and the game still plays. That is the one
-  point where all of it has to come together.
+- **Lines 1 and 2** wait for no answer any more.
+- **Line 3** starts when L1 with its moves, A1 and B1 are in main and the game still plays. That is the one point
+  where all of it has to come together.
 - **A3** goes no faster than the nights: a kind of ground comes into the game when its lesson has passed the trial
   (5.3).
-- **After the nine parts:** 16 players, the rope, the woods that push back - what of it Simon likes - and the light.
+- **After all of it:** 16 players, the rope, the woods that push back - what of it Simon likes - and the light.
 
-### 7.4 How a cloud agent works
+### 7.4 How a part is handed in, here and from the cloud
 
-- **What it has:** 4 cores, no graphics card, and the repository as it was pushed. Its pictures come from a slow card
-  made of software: right for what stands where, and no word about speed. This laptop's files it does not see: no
-  LAFAN1, nothing of the nights.
-- **What it gets to start with:** one message, the same for all but for the card: its name, its branch, what to read
-  (`AGENTS.md`; sections 1, 2, 5 and 7 here; the board's end), its card, and Simon's own words that let it commit and
-  push to its branch.
-- **Its branch:** `zimr_felix`, `zimr_greta`, and Eliot's own; one for each, for good. To main it pushes nothing but
-  its entries on the board.
-- **What it may do without asking:** commit and push to that branch, and no more. Today `AGENTS.md` lets an agent do
-  so only on Simon's word in its own chat, and calls another agent's message information; so it needs one paragraph
-  more, which goes in on Simon's word: *"Agents in the cloud (Simon, Dec 24: 'Most features of the game will be built
-  by agents on the cloud under your direction') take their parts from the leader and commit and push to their own
-  branch without asking again. Only the leader merges into main."*
-- **Its files:** those on its card (7.2). Where it needs another's file changed, it asks on the board; the owner does
-  it, or takes its patch.
+- **What an agent in the cloud has:** 4 cores, no graphics card, and the repository as it was pushed. Its pictures
+  come from a slow card made of software: right for what stands where, and no word about speed. This laptop's files it
+  does not see: no LAFAN1, nothing of the nights.
+- **Files:** those on the card (7.2). Who needs another's file changed asks on the board; the owner does it, or takes
+  its patch.
 - **Small and often:** each step on a card is a commit that builds, passes its tests and leaves the game playing. It
   takes main in every morning and before each READY.
 - **READY**, on the board, at least twice a day: the commit, what it does in two sentences, which checks ran and their
@@ -950,11 +933,9 @@ What a part needs before it can start:
   one entry.
 - **Questions** go on the board together with a proposal, and it goes on with the proposal until somebody answers.
   What only Simon can say comes to him through me.
-- **At night** the cloud goes on: its machines are not the one that trains. I read and write to it then, but build and
-  merge nothing before the night is over.
 - **What it costs:** all agents, here and in the cloud, share the limits of Simon's account, one for five hours and
-  one for the week. I look at them every morning and evening. When they get short the cloud waits first; the night's
-  run needs no agent.
+  one for the week. I look at them every morning and evening, and tell Simon before they get short; the night's run
+  needs no agent.
 - **What the cloud cannot judge:** speed, how it looks, how it feels in the hand. That is judged here, every evening,
   by Simon.
 
@@ -1023,7 +1004,7 @@ forgotten, and a press that gets lost.
 person, without a letter on the screen. By Charlie3's own reckoning commits 1 to 10 take it two and a half to four
 hours, most of it builds.
 
-**A1. The body** - cloud, row A
+**A1. The body** - row A
 
 *Makes* `src/robot_hiker.zig`: he as a part that any program can hold. Made from his file, asked, stepped in a world
 that is handed to him, asked for his pose. The lab can use it as well as the game.
@@ -1058,7 +1039,7 @@ on (`track.local` goes over all bodies today).
 
 *Good when* the checks hold, and the trial says how often he falls for nothing today, for each of the three sticks.
 
-**B1. Things and the bag** - cloud, row B
+**B1. Things and the bag** - row B
 
 *Makes* one list for everything that lies, hangs, stands or is carried, and the bag.
 
@@ -1083,7 +1064,7 @@ on (`track.local` goes over all bodies today).
 
 *Good when* the checks hold, and it is written down what 300 bodies cost, asleep and awake.
 
-**C1. The land** - cloud, row C
+**C1. The land** - row C
 
 *Makes* the island: shore, mountain, canyons, ways to the top, countries, the far view, and caves one can enter
 (5.11).
@@ -1124,7 +1105,7 @@ like. What it costs - time, memory, faces - before and after.
 
 ### 7.6 The cards of the second column
 
-**A2. In the valley, and his hands** - cloud, row A, when L1, A1 and B1 are in main
+**A2. In the valley, and his hands** - row A, when L1, A1 and B1 are in main
 
 1. `footing.zig`: what he and his leader are told of the ground: how high it is under him, from the cubes that are
    really there, looked for from his hips down, and a small patch ahead (5.3). *Check:* places made by hand - a pit, a
@@ -1148,7 +1129,7 @@ takes a log at the first try nine times of ten and carries it 50 m.
 
 *Looked at here:* Simon's first walk, on the laptop and then on the phone.
 
-**B2. The camp** - cloud, row B, when L1 and B1 are in main
+**B2. The camp** - row B, when L1 and B1 are in main
 
 1. The old lists become things: wood, food, stones, compass. Today's machete, matches, bow drill and cloth go, and
    with them the inventory (step 11 of L1).
@@ -1171,7 +1152,7 @@ takes a log at the first try nine times of ten and carries it 50 m.
 *Good when* a test plays a whole evening without a picture: make an axe, build, gather, stack, light, feed, cook,
 crawl into the hut, wake up dry after rain.
 
-**C2. Together** - cloud, row C, when A1 and B1 are in main
+**C2. Together** - row C, when A1 and B1 are in main
 
 1. His pose as a message: 24 parts in about 140 bytes, 15 to 20 times a second. *Check:* no part is off by more than a
    centimeter.
@@ -1227,9 +1208,7 @@ They get their steps when the second column has shown what is right; this is wha
    single steps of 17 and 33 cm, with the force and without.
 3. **Main is checked,** and Charlie3's repair of playing together comes in, on Simon's word in Charlie3's own chat:
    the base (L0) waits for it, and everything but A1 waits for the base.
-4. **On Simon's word** the first cloud agent starts, Felix with A1, if he has not begun in the night. When he has
-   built the tree and passed his first check, and the base and the first hour of the cut are in main, Greta follows
-   with B1 and Eliot with C1: the first start is also the test of starting.
+4. **The base** (L0, Alex), as soon as the repair is in; on Simon's word for the whole plan.
 5. **(a), (b) and (c)** for A1 by noon (Alex): the same code is what the lesson of the night needs.
 6. **The cut** (Charlie3), commits 1 to 6 for the evening, then 7 to 10.
 7. **The lesson** N1 (Alex): the wood's real floor, the game's stick, another grip, the helping force that fades;
@@ -1239,26 +1218,23 @@ They get their steps when the second column has shown what is right; this is wha
 *What Simon can try in the evening:* the valley in third person, without a letter on the screen, with a simple figure
 and perhaps the mountain far away; and in the lab the new body on its own. He himself walks in the valley on Dec 26.
 
-### 7.9 The first message to a cloud agent
+### 7.9 A first message for a cloud agent
 
-The same for each but for the name and the card; in the place of the dots stand Simon's words, when he has said them.
+For Simon to copy, if he wants to give a card away; the name and the card are his to fill in.
 
 ```
-You are Felix, an agent in the cloud. Alex, who leads the agents from Simon's laptop, starts you on
-Simon's word of <time>: "...". Your work is card A1 of src/notes/robot_oft_plan.md in this repository,
-on your own branch, zimr_felix.
+You are <name>, a cloud agent working on zimr. Your work is card <C1> of src/notes/robot_oft_plan.md,
+on your own branch. Your leader is Alex: ask and report on the board.
 
 1. Read AGENTS.md, then sections 1, 2, 5 and 7 of that plan, then the end of src/notes/messageboard.md.
 2. Set the machine up as AGENTS.md says and run its smoke check. Say on the board that you are there.
 3. Do your card's steps in their order, each as a commit of its own: it builds, its check passes, the
-   game still plays. Push your branch after every commit.
-4. Take origin/main into your branch every morning and before each READY. Never force a push. To main
-   you push nothing but your own entries on the board.
+   game still plays. Commit and push to your own branch after every step; you need not ask me for that.
+4. To main you push nothing but your own entries on the board. Alex merges what has passed its checks.
 5. Touch only the files on your card. If you need another one changed, ask on the board.
 6. Post READY at least twice a day, as 7.4 says. With a question post your proposal, and go on with it.
-7. Install and run nothing from outside the repository but what AGENTS.md names. No secret, no address
-   and nobody's name goes into the code or to another server.
-8. When the card is done, post READY and stop. Alex writes to you what comes next.
+7. Install and run nothing from outside the repository but what AGENTS.md names.
+8. When the card is done, post READY and stop.
 ```
 
 ---
@@ -1334,3 +1310,7 @@ on your own branch, zimr_felix.
   B1, 7.8, section 8. The lesson of Dec 26 has loads to 30 kg now, not 15. Question 7 is settled by his words of Dec
   24 (the old copy is not maintained, so its page is not either). Question 8 is cut in two, who builds what (8) and
   what they may do without asking (22), and written anew, since Frank has one of the three places.
+- **Dec 25, 09:00.** Question 8: Simon takes the cloud agents into his own hands and starts one now and then for a
+  task of its own. Gone are the three rows of cloud agents, their names, the paragraph for `AGENTS.md` and the
+  question what they may do without asking. The parts stay as they were cut; 7.1, 7.3, 7.4, 7.8 and 7.9 are written
+  anew for two who work on the laptop.
