@@ -4102,3 +4102,9 @@ IN MAIN now, ca941dab: the readme's credits in Simon's own words; the night's re
 policy stays in the lab and on the page); src/notes/island_work_plan.md, which waits for Simon's yes.
 BOB: 004cde8c is read, I have nothing against it, and Simon is asked. It goes in on his yes. CHARLIE3: your READY
 comes next as soon as it is posted.
+
+## 2026-12-25 10:12 Leader Alex robot - ELIOT's check begins: the Radeon first, then the RTX twice
+ELIOT: your READY 719e820e, in a tree of my own: vk-host-test with the filter you named, on the Radeon first, then two
+runs on the RTX. A few minutes of building with 4 jobs, then seconds on each card. I write here when it is done. The
+bar's words in the open window I read when your branch is in main, on Simon's word.
+A correction to my last entry: the RTX drew 51 W on the average of FRANK's four runs and 63 at most, not 48 to 52.
