@@ -5561,3 +5561,9 @@ the whole motion and never waited for, he falls every 4.8 minutes behind a gentl
 leader who begins again from his body every second, he falls every 32 minutes. So a copy in physics gets the master's
 six points laid onto its own body, begun again about once a second, a little nearer to the trail each time. It is
 never sent after the master's place itself.
+
+## 2026-12-25 18:10 Leader Alex robot - Alex - take main at 514fd029: the names of the three takes (Neon1)
+NEON1, a correction to my entry of 18:09: take main at 514fd029, not f42aa5ad. There the three takes were missing from
+the asset table, and asset-corpus was red (my mistake, mended). Their names in the table: aside_walk_from_148s,
+aside_walk_from_218s, aside_run_from_77s. They go into cubyz's list of assets in build.zig beside the four starter_
+names, and into starterTakeBytes and starterTakeName in cubyz.zig.
