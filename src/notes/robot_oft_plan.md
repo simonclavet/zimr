@@ -179,6 +179,9 @@ from the first evening on.
 | Q1 | **How real is the ground on the first day?** He has never walked on uneven ground. (a) Real at once: he falls all the time until the nights have taught him. (b) At first his body walks as on a flat floor, and the hills are only in the picture; trunks, stones, logs and pushes are real. Each night then gives him a piece of the real ground, and only what he can walk on without falling (5.3). | b. It is the only way to keep R6 from the first day, and it needs no force. |
 | Q9 | **How long is a day, and how far is the mountain?** Today a day has 20 minutes, 5 of them night, and the mountain stands 110 m high just behind the lake. | A day of 40 minutes, 10 of them night. The top 2.5 km from the lake and 500 m above it. A fit hiker who does nothing but walk is up there in about 70 minutes; with traps, wood and camps that is three days, two hours of play. |
 | Q10 | **What is left when somebody dies?** | The world stays, with everything anybody built. His body and his bag lie where he fell, and whoever finds them may take what is in it. He begins again as another hiker, at the lake. In easy mode he wakes at the last fire. |
+| Q11 | **What does he do in water?** It stops nothing today, the lake is 3 to 6 m deep, and one does not drown (R12). | He wades in up to his hips; there his legs stop, as at an edge (idea 16). He never learned to swim, and LAFAN1 has nobody who does. |
+| Q12 | **What becomes of the game's old tutorial?** It has 11,945 lines and quotes the code that goes now. | It stays as it is, with the old copy. A new, shorter one is begun for oft and grows with each step. |
+| Q13 | **Where do players meet?** The published page cannot bring anybody together today. | On the small server that Simon already has on Render, as `deploy-render.md` says: its address goes into the page. |
 | Q7 | **How does he look?** | To be seen, not said: tomorrow two pictures of him in the woods. My favourite is his own 21 shapes, round and a little too thick, in a coat of the player's color, with big boots and a hat: then one sees exactly what touches what. The other is a figure of boxes, like the land. |
 
 ---
@@ -197,8 +200,10 @@ from the first evening on.
 - Cubes fine enough to stand on are loaded 32 to 53 m around *this device's* player only.
 - Today's hiker is no body of the world but a sliding capsule, 1.62 m high and 0.56 m wide, 60 steps a second. He
   walks 5.4 m/s, runs 8.8, jumps 1.9 m, and things fall with 24 m/s2.
-- Loose things are single boxes: a twig 0.45 kg, a branch 1.85, a log 5.6, a stone 4.2, a dug cube 2.0; room for 512.
-  No joints are used. The machete, matches, flags, compass and snares have no body at all, only a number.
+- Loose things are single boxes: a twig 0.45 kg, a branch 1.85, a log 5.6, a stone 4.2, a dug cube 2.0. The game
+  remembers 512 pieces of wood and gives 96 of them a body at once. On a long walk the strewn sticks fill that list,
+  and the wood somebody laid down at an old camp is forgotten; Charlie3 repairs it. No joints are used. The machete,
+  matches, flags, compass and snares have no body at all, only a number.
 - Things on the ground are saved only if they are wood or food.
 - "The inventory" is named by 584 lines in 11 files; about 1,200 lines go and 1,300 are written anew. 46 messages
   teach the game by text today.
@@ -207,11 +212,17 @@ from the first evening on.
 - The engine reads gamepads; the game does not yet.
 - A frame on Simon's phone, at night in the woods: 8.3 ms on the processor, of which **5.2 are menus and text**.
   Without them about 13 of 16.7 ms are free there, and about 14 on the laptop.
-- Players are pictures without a body: 42 bytes, 15 times a second. What a guest picks up is told to nobody. *Loose
-  things between players must be designed afresh.*
-- Natural caves are there. Snares for rabbits and traps for fish are there, and catch by the clock, also far away, but
-  only while no player is within 24 m (18 for fish). There is no tent.
-- One sees 973 m by default, 486 m at the lowest setting and 1.9 km at the highest.
+- Players are pictures without a body: 42 bytes, 15 times a second. What a guest picks up is told to nobody;
+  Charlie3's repair, built but not yet in main, tells it and gives each thing one number in all games. *Who moves a
+  thing must still be designed* (5.8).
+- On the published page nobody can join anybody: it looks at its own address for a server where players meet, and that
+  one only hands out files (Q13).
+- A look passes through a thing made of several parts (`zimrphysics.zig`: "not implemented yet"). So nobody could look
+  at a bag, an axe or a tent and take it. A repair of some 20 lines comes first.
+- Natural caves are there, but 3 m of ground lie over them everywhere: none opens to the air. What one can enter today
+  are shelters in steep slopes, 3 m high. Snares for rabbits and traps for fish are there, and catch by the clock,
+  also far away, but only while no player is within 24 m (18 for fish). There is no tent.
+- One sees 973 m by default, on every device, 486 m at the lowest setting and 1.9 km at the highest.
 
 **The character** (a reader and Alex, at 2f6b1b60):
 - 24 parts, 21 shapes, 60 kg, 1.65 m, 75 ways to move; 60 steps a second and 9.81, one step for each step of the game.
@@ -264,7 +275,8 @@ What stands in the way today, each a piece of work of its own (the reader's list
 own with a flat box in it, and steps it by himself - the game must hand in its world and step it once for all; a world
 tells only one listener what touches, so two bodies in one world silence each other; his floor and the world's
 contacts are either or, never both; his network looks at *every* body of his model, so the things he has taken on must
-be left out of what he sees; the game moves its origin every 256 m, and he has to move along.
+be left out of what he sees; the game moves its origin every 256 m, and he has to move along; and his shapes would
+carry the layer of the land, so that a look from behind him takes his back for a cube - he needs a layer of his own.
 
 ### 5.3 The ground: he gets what he can walk on
 
@@ -285,6 +297,11 @@ to 30 degrees, which he has never met either. So the land comes to him in parts,
 - G1 is honest about one thing: on a hill he feels no hill. It is no force on him: his floor is another one than the
   eye's. Everything else that touches him is real. What stands less than 45 cm over his floor belongs to the floor
   (the old hiker's step); what is higher is a thing he can walk into, and before G4 he goes around it.
+- The height that is taken out is that of the cubes that are really there, looked for from his hips down, not that of
+  the rule the land is made by: else he would walk on air over a pit and on the roof of a shelter.
+- The land is not told who asks it what is solid. So it is laid into the world two or three times, each time for
+  another layer: ground and trunks; leaves, which slow him and let him through; and for his legs the ground without
+  what stands less than 45 cm over his floor. No copy of the land is needed.
 - His floor keeps the friction he learned on until the lesson of the 25th has taught him others.
 - A cliff is not smoothed: where the land falls faster than one to one over more than two meters, his floor drops too,
   and he really falls. That fall has a reason.
@@ -405,7 +422,11 @@ take a stick (take hold), put it into the bag (the bag), light the fire (use).
   it last; it tells the others where it lies. The player never notices. If two take hold of the same log, the first
   one has it.
 - The land's changes, cut and trodden cubes, go through the host, in order.
-- 4 players first. For 16, those who are far away are sent once or twice a second instead of twenty times.
+- 4 players first. For 16, those who are far away are sent once or twice a second instead of twenty times, and a camp
+  sends only what changed: today the host sends all of it twice a second, some 77 KB a second to each guest when its
+  list is full.
+- **Where players meet** (Q13): a small server brings them together, after that they talk to each other directly.
+  `tools/render_server.zig` is made for it.
 
 ### 5.9 What a frame may cost
 
@@ -451,10 +472,16 @@ This is what it will need then, written by bob3:
 ### 5.11 The land: far, high, and nobody's
 
 - **The mountain** (Q9) grows from 110 to about 500 m and moves from behind the lake to 2.5 km away. From the shore it
-  then stands 11 degrees high, over the trees across the water: one always knows where one is going.
+  then stands 11 degrees high, over the trees across the water: one always knows where one is going. It needs a coarse
+  grid of its own: today each square kilometer has one landmark, all of it within 335 m of its middle. The trees,
+  which end at 74 m at the latest, and the snow, which begins at 66 m, have to rise with it.
 - **The view** has to reach past it: 3.5 km instead of 1.9. The land is drawn in rings of ever coarser cubes, the
-  coarsest now 10.7 m wide; one more ring of 21 m cubes does it, in the same proportion as the rings before it. What
-  it costs is measured before it is promised, on the phone too.
+  coarsest now 10.7 m wide; one more ring of 21 m cubes does it, in the same proportion as the rings before it. The
+  haze has to get thinner: today's would hide half of a mountain 2.5 km away. What all this costs is measured before
+  it is promised, on the phone too.
+- **Caves that open** (R8): a small change of the rule the land is made by.
+- **Worlds saved until then do not open any more.** A land comes out of one number, and only what somebody changed is
+  saved: another rule is another land.
 - **Light on the far land** (bob3's idea of tonight, not built; it stays in the lab like the rest of 5.10): the light
   near one fades out 160 m from the eye. Beyond that the land is only heights, and three numbers for each place are
   enough: how high the shadow reaches there, how open the sky is, what the land around throws back. The game would
@@ -527,7 +554,8 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 | W8 | The camera sees only leaves | idea 12, tried in the thickest wood first |
 | W9 | Too many lessons for a night of eleven hours | one or two new ones a night; the dance leaves on Simon's word; a move that is not learned yet is not in the game |
 | W10 | The mountain is too much land | only its skin is made; far away it is a few hundred coarse chunks; measured first |
-| W11 | The page gets heavy: 3.6 MB of game and 15 of him | short numbers for the network, half of it; he is loaded while one looks at the mountain (idea 15) |
+| W11 | Trodden ground makes pieces of land anew all the time | timed first; a foot changes a cube only after many steps, and a piece is made again at most every few seconds |
+| W12 | The page gets heavy: 3.6 MB of game and 15 of him | short numbers for the network, half of it; he is loaded while one looks at the mountain (idea 15) |
 
 ---
 
@@ -542,16 +570,18 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 3. **He as a part that any program can hold** (Alex): made from his files, told the stick, stepped in a world that is
    handed to him, asked for his pose. 5.2's list of what stands in the way is this step's list. The lab and the game
    use the same part.
-4. **Meanwhile the game gets simple** (Charlie3). The old one is copied once to `C:\dev\cubyz_before_oft`, outside the
-   repository, where nothing builds it; the commit it was taken from is written here. Then in place: 9.81 and a
-   person's speeds, the inventory and all text out, animals and hiker away from the start, a camera behind the old
-   capsule. So the game can be looked at before he is in it. *The folder's name* changes from `cubyz` to `oft` on an
-   evening when nobody has work open in it.
+4. **Meanwhile the game gets simple** (Charlie3), once the co-op repair is in main, since it touches the same files.
+   The old one is copied once to `C:\dev\cubyz_before_oft`, outside the repository, where nothing builds it; the
+   commit it was taken from is written here. Then in place, each its own commit: 9.81 and a person's speeds; a camera
+   behind the old capsule; animals, hiker and sign away; the texts; and last the inventory, together with the bodies
+   for machete and matches (step 6), so that the game never stands without tools. So it can be looked at before he is
+   in it. Title, worlds, settings and the way to join stay behind Escape until idea 9 is decided. *The folder's name*
+   changes from `cubyz` to `oft` on an evening when nobody has work open in it.
 5. **He walks in the valley** (Alex with Charlie3), G1: first without a picture, from the clearing to the lake and
    into the wood, his falls counted; then on the screen, with his shadow. *The first thing Simon tries, on the laptop
    and then on the phone - and the two pictures of how he may look (Q7).*
-6. **He touches things** (Alex): taking on and letting go; then the left button. Charlie3 gives machete and matches a
-   body.
+6. **He touches things** (Alex): taking on and letting go; then the left button. Charlie3 makes a look meet things of
+   several parts, and gives machete and matches a body.
 7. **The bag** (Charlie3, on 6).
 8. **Several players** (Eliot, in the cloud): 5.8's messages, tested with two programs and a bad net; walking alone at
    first, then things.
@@ -622,3 +652,5 @@ trunk, and nothing of him is inside it.
   Changed most: he must not fall for no reason (5.3's rule, 5.4's four means, section 8), no force in the hands (5.5),
   nothing for two (idea 5 out), a single game (step 4 of the day), death and its numbers (5.12), a far and high
   mountain (5.11). Counted for it: what LAFAN1 has of the moves he named (5.6). Teardown's buttons looked up (5.7).
+- **Dec 24, 22:43 to 22:55.** Charlie3 read draft 3 against the game's code and found what it cannot do yet; bob3 had
+  an idea for the light on the far land. Worked in: 5.1, 5.2, 5.3, 5.8, 5.11, Q11 to Q13, steps 4 and 6 of the day.
