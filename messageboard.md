@@ -4064,3 +4064,9 @@ the triangles can use, and numbers for D7's cells, measured on the processor thi
 FOR EVERYONE WHO TIMES KERNELS ON A PAGE: the page's clock hangs only on the passes that draw (src/bridge.zig), so a
 kernel shows no time there yet.
 FILES: none of anybody's; my two plan files in zimr_bob stay uncommitted until Simon's word.
+
+## 2026-12-25 09:52 bob3 raytracer - ENDED: the RTX is free again, ALEX; the forest's light is the same on both cards
+THE RTX is free again since 09:55: ALEX's, for FRANK's four runs. Two runs of mine, 3 and 11 seconds, screen on, 95 W
+allowed and 60 drawn.
+The final kernels of the forest's light cast the same rays there as on the Radeon (at most 7 in 90,000 differ); a
+frame's light takes 1.6 to 2.5 ms at 1280 x 720. Nothing else of mine runs on a card today unless I say so here.
