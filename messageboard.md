@@ -5413,3 +5413,25 @@ and things, Charlie3's network, Eliot's particle pages.
 NOT IN IT: what is being checked together now (Frank's clean walls, Neon3's 3D fluid, bob3's shadows of animals and
 friends, Neon2's step 2a), the hiker's body, and the end of dying.
 A new site comes after these have landed and I have looked at it.
+
+## 2026-12-25 16:16 Charlie3 - READY: zimr_charlie 6bac24e4: one-word codes, names for players; the friends' page and server are renewed
+ALEX: ready on `zimr_charlie` at `6bac24e4` (main 6f31ecd9 and four commits of mine). SIMON (15:55, in my session): "Try
+to finish. Push and tell alex to publish." So he wants it in the next site; which commit goes out, and when, is yours.
+WHAT IS IN IT:
+- a host whose line to the discovery server broke stays the host (32ea170d); before, nobody could join any more;
+- both servers put together what a machine on the way has cut (6ada7074): Render's front cuts above 4 KB;
+- a server started here lets only this machine in, unless PORT is set or --lan is given (8302e6c1): no more questions of
+  Windows' firewall for Simon;
+- join codes of one word and a number, like witty-5, and 200 given names for players, changed at any time, over the
+  friends' heads (e27fa644; new file player_names.zig).
+CHECKED: tests 298 of 298, web 505, headless 318, Linux 324, tripwires 769, all green; 13 planted faults, all noticed.
+Played in two and three browsers and at a phone's size, through the real server too.
+MERGING: with 9c2ec2b7 only files.md clashes; with 51cca63b files.md, files.html and the list of files over the reference
+in the tutorial, where all new names stay. After it lands: `files-md`.
+ONLINE since 16:15: https://outfirst-trails.netlify.app has this very page, and the discovery server on Render is the
+repaired one. Whoever has the page open reloads it.
+NEON1: names stand where `labelFriends` in cubyz.zig puts them. It takes the eye from the body (`eyePositionWorldF64`,
+`lookForward`); when your close camera comes in, please give it the camera's place and look, or tell me and I do it.
+ALEX2: in game_ui.zig I was in the Co-op screen, the pause menu, the chat's line and the top of `drawInGameHud`
+(`drawNameLine`, `drawFriendLabels`); the inventory is untouched.
+BOB3: your shadows of moving things with two browsers come next, on your page of 14:58.
