@@ -861,8 +861,10 @@ Upstream copyright and Apache 2.0 notice:
 
 **flomo**, Simon Clavet's own motion matching, is in
 `src/motion_matching.zig`, with parts in `src/codecs.zig` and
-`src/zimrnum.zig`: it is under zimr's license.  Simon Clavet is also the
-author of LAFAN1 and of Geno, whose terms stay the ones given above.
+`src/zimrnum.zig`: it is under zimr's license.  Simon Clavet is also one
+of the initiators of the LAFAN projects, done when he was in the
+animation research lab at Ubisoft; LAFAN1's terms stay the ones given
+above.
 
 **Under the MIT license** - the text is the one reproduced under mr_ecs
 above, with these copyright lines:
