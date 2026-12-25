@@ -170,9 +170,10 @@ m.lockUncancelable(io);    // or: try m.lock(io)
 defer m.unlock(io);
 ```
 
-The async mutex is the star of §6. Unlike a spinlock, it's **safe to hold across
-an await** — waiters *suspend* instead of busy-spinning, so you can hold it while
-you do a socket write (which awaits) without deadlocking a cooperative scheduler.
+The async mutex is half of §6. Unlike a spinlock, it's **safe to hold across an
+await** — waiters *suspend* instead of busy-spinning, so nothing deadlocks. Safe
+is not the same as wise: §6 tells what happened when this server held it while it
+wrote to a socket.
 
 ### The backend
 
@@ -299,15 +300,15 @@ const Peer = struct {
     id: u32,                     // 1, 2, 3, ... assigned on connect
     room: [64]u8 = undefined,    // room name, inline (no allocation)
     room_len: usize = 0,
-    stream: net.Stream,          // the socket
-    alive: bool = true,          // flipped false when a write to it fails
+    line: Line,                  // the socket, and what still waits to be written to it (§6)
 };
 ```
 
 The room name is a fixed 64-byte inline buffer rather than an allocated slice —
 room names are short, and inlining means one less thing to alloc/free per peer.
-`alive` is a soft-delete flag: the instant a write to a peer fails, we mark it
-dead, and its own read loop tears it down on the next lap.
+`line` is a `websocket.Line` from `net_core.zig`. When its connection breaks, or is
+given up, it is *over*: nothing is said on it any more, and the peer's own read
+loop tears the peer down.
 
 A **room** isn't a data structure at all — it's just "every peer whose
 `roomName()` matches." To broadcast to a room, we scan the peer list and match on
@@ -318,7 +319,7 @@ All peers live in one shared **registry**:
 
 ```zig
 const Registry = struct {
-    mutex: Io.Mutex = .init,             // guards everything + serializes writes
+    mutex: Io.Mutex = .init,             // guards who is in which room
     gpa: Allocator,
     peers: std.ArrayList(*Peer) = .empty,
     next_id: u32 = 1,
@@ -372,25 +373,26 @@ rather than smashing memory.
 `writeFrame` is the mirror. It builds the 2/4/10-byte header - then the 4-byte
 masking key when a client writes, for a client masks every frame and a server none -
 writes it, writes the payload (masked through a small buffer, the caller's bytes left
-as they were), and **flushes**. The server passes no mask. The server's writer has a
-buffer, so header and payload leave the machine in one write: written apart, the payload
-would wait for the browser to acknowledge the header, as TCP holds back a small write
-while an earlier one is unacknowledged (Nagle's algorithm) and the other end delays its
-acknowledgements - tens of milliseconds on every message. `sendText` wraps it so callers
-don't have to handle "what if that peer just vanished" — a failed write simply
-marks the peer dead:
+as they were), and **flushes**. The server passes no mask, and gathers whole frames in
+a buffer first (`bufferFrame`), so header and payload leave the machine in one write:
+written apart, the payload would wait for the browser to acknowledge the header, as TCP
+holds back a small write while an earlier one is unacknowledged (Nagle's algorithm) and
+the other end delays its acknowledgements - tens of milliseconds on every message.
+
+Whoever has something to say to a peer never writes, though. `sendText` leaves the words
+in the peer's line and returns; a task of the line's own writes them (§6). So no caller
+has to think about "what if that peer just vanished":
 
 ```zig
 fn sendText(io: Io, peer: *Peer, text: []const u8) void {
-    writeFrame(io, peer.stream, Opcode.text, text) catch {
-        peer.alive = false;
-    };
+    peer.line.say(io, .text, text, .must_arrive);
 }
 ```
 
 ### 5.4 The connection lifecycle
 
-Each connection is one `io.async` green thread running `handleConnection`:
+Each connection is an `io.async` green thread running `handleConnection`, and a second one
+that writes:
 
 1. Allocate the read + message buffers **on the heap** (green-thread stacks are
    modest; keeping ~36 KB of buffers off the stack matters when many connections
@@ -401,47 +403,70 @@ Each connection is one `io.async` green thread running `handleConnection`:
    here — two connections could grab ids simultaneously).
 5. `defer cleanupPeer(...)` so no matter how the loop exits, the peer is removed
    from the registry, its room is told it `LEFT`, and it's freed.
-6. Loop: read a frame, dispatch on the verb (`JOIN` / `SIGNAL`), answer pings,
-   stop on close/EOF.
+6. Start the task that writes to this peer (`Line.writeUntilOver`), and `defer` its
+   end, which so comes before the clean-up.
+7. Loop: read a frame, dispatch on the verb (`JOIN` / `SIGNAL` / `RELAY`), answer
+   pings, stop on close/EOF.
 
 `handleJoin`, `handleSignal`, and `cleanupPeer` each take the registry mutex for
 their duration. That's the subject of the next section.
 
 ---
 
-## 6. Concurrency: one async mutex, and why it's safe across a write
+## 6. Concurrency: one lock for who is where, one writer for every socket
 
-The whole concurrency design rests on one invariant:
+The whole concurrency design rests on two rules:
 
 > **Two tasks must never be halfway through writing to the *same* socket at
 > once.** Their frames would interleave into garbage.
+>
+> **Nobody waits for somebody else's socket.**
 
-Everything else is either naturally safe or falls out of protecting that.
+At first this server knew only the first rule, and kept it in the simplest way
+there is: one async `Io.Mutex` that every socket write took. An async mutex may be
+held across an await, so nothing deadlocked, every check passed, and this section
+ended with the remark that a slow peer could stall the others, a refinement for
+later, "unnecessary now".
 
-Our solution is minimal: **a single async `Io.Mutex` that every socket write
-takes.** `handleJoin`, `handleSignal`, and `cleanupPeer` all lock it, do their
-reads-of-the-registry and their writes-to-sockets, and unlock. Because it's one
-lock for all writes, no two writes to any socket can overlap.
+It became necessary with the relay. When two players find no direct way to each
+other, the server carries the game itself, many messages a second. Now let one of
+them hold a phone, and let the phone fall asleep. Its connection stays open, and
+nobody reads from it any more. The system takes what is written to it until its
+buffers are full, and the next write *waits*: until the phone wakes up, or until TCP
+gives the connection up, which can take a quarter of an hour. That write was holding
+the lock. A test with three clients showed what followed: two seconds after one of
+them had stopped reading, the other one heard nothing any more, and a fourth, who only
+wanted into a room of their own, never got an answer. One sleeping phone, and the
+server stood still for everybody.
 
-The subtle part: those functions **hold the lock across the socket writes**, and
-a socket write is an `await`. With an ordinary spinlock in a cooperative
-scheduler, that's an instant deadlock — the holder suspends mid-write, another
-task tries to lock, spins forever (never yielding), and the holder never resumes.
+So now every peer's socket belongs to a `Line` (`websocket.Line` in
+`src/net_core.zig`), and saying something means leaving it there:
 
-An **async mutex** fixes exactly this: a task that can't get the lock **suspends**
-(and lets the scheduler run the holder) instead of spinning. So holding it across
-an await is fine and intended. The only cost is that broadcasts are serialized
-server-wide — one at a time. For a friends-only discovery server, that's free.
+```zig
+peer.line.say(io, .text, message, .must_arrive);
+```
 
-Two more things fall out of holding the lock across the whole operation:
+- **`say` only copies.** The frame joins the line's buffer, under a small lock of
+  the line's own that is held for the length of a copy and never across a write.
+- **One task per line writes** (`writeUntilOver`). It sleeps until something waits,
+  takes all of it, and writes it in one go. It is the only one that ever writes to
+  that socket, which keeps the first rule without another thought.
+- **A line that is late leaves out what may be lost.** Channel 0 of a game carries
+  things like where somebody stands, told many times a second. With more than 64 KB
+  waiting they are left out (`.may_be_lost`): the next message says it anew, and the
+  phone that wakes up hears of now, not of a minute ago.
+- **A line that is far too late is given up.** With more than 4 MB waiting it is over:
+  the socket is shut down, which ends the peer's read loop, which tears the peer down
+  and tells the room `LEFT`. Whoever wakes up finds the line closed, and joins again.
 
-- **The peer list can't change mid-broadcast.** Since `handleJoin` /
-  `cleanupPeer` also mutate the list under the same lock, iterating it during a
-  broadcast is safe — no realloc-under-your-feet, no shifting indices.
-- **No peer is freed while someone's writing to it.** `cleanupPeer` removes the
-  peer from the list *and* frees it under the lock, so a broadcast (also under
-  the lock) can never be mid-write to a socket that's about to be freed. No
-  use-after-free.
+The registry's mutex is still there, for what it is good at:
+
+- **The peer list can't change mid-broadcast.** `handleJoin` and `cleanupPeer` change
+  the list under the same lock under which everybody else goes through it — no
+  realloc-under-your-feet, no shifting indices.
+- **No peer is freed while someone talks to it.** Its writing task ends first; then
+  `cleanupPeer` takes it out of the list under the lock, and from there on nobody can
+  find it.
 
 What *doesn't* need the lock: **reads**. Each connection reads only its own
 socket, so there's no cross-task contention on reads. And reading a socket while
@@ -450,9 +475,9 @@ are independent. So the read loop runs lock-free, which is exactly what you want
 since that's where every task spends ~all its time (parked, awaiting the next
 message).
 
-This is deliberately the *simple* correct design. A higher-throughput version
-would use per-peer write locks plus a snapshot-and-refcount scheme so a slow peer
-can't stall broadcasts to others — noted as a future refinement, unnecessary now.
+**The generalizable lesson:** a lock that is held while something is written to the
+outside makes everybody as slow as the slowest reader out there, and some readers
+have stopped reading.
 
 ---
 
@@ -503,13 +528,13 @@ using `init.io`:
 ```zig
 var threaded: std.Io.Threaded = std.Io.Threaded.init(
     std.heap.smp_allocator,
-    .{ .async_limit = .limited(256) },   // 256 worker threads, not cpu_count-1
+    .{ .async_limit = .limited(512) },   // 512 worker threads, not cpu_count-1
 );
 const io: Io = threaded.io();
 ```
 
-Now each connection gets its own green thread and the accept loop stays free.
-256 is far more than a friends-only server needs; the threads are almost always
+Now each connection gets its own green threads and the accept loop stays free.
+512 is far more than a friends-only server needs; the threads are almost always
 parked on a socket, not burning CPU. After this one change, the full sequential
 relay passed.
 
