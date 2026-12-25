@@ -325,15 +325,15 @@ What it needs from the game, written by bob3:
   cover. For that the light gets the two ends and the radius of each capsule, every frame; a log and the bag the same
   way. The lantern that swings comes after that.
 - **What it costs the graphics card** at 1280 x 720: 3.5 to 5.2 ms on the laptop's small card, 1.4 to 2.4 on its large
-  one (an earlier version). On a phone it is not measured; bob3 guesses 10 to 25 ms, so a phone gets the simpler form,
-  with fewer points a frame.
+  one (an earlier version). That is the light alone; writing depth and faces comes on top and is not measured. On a
+  phone nothing is measured; bob3 guesses 10 to 25 ms, so a phone gets the simpler form, with fewer points a frame.
 - **If he should see the ground** (G2 and G3): the same copy, walked by the processor, can answer "how high is the
   ground here". Offered, not measured. All of this is under zimr's own license.
 
 ### 5.11 Ways that were weighed and left
 
 - **A ragdoll in the game's own engine** (`robot_maximal.zig`): everything in one engine, but another body than the
-  one that was trained; he would have to learn again, and the training on the graphics card knows only `robot.zig`.
+  one that was trained; he would have to learn again, and his lessons know only `robot.zig`.
 - **A picture of him over the old capsule**, as most games do: against R1. It stays the way far friends are drawn.
 - **All loose things in his equations, always:** the simplest rule, and exact; but each point where things touch costs
   a row as long as the whole model, the cost grows with the square of their number, and the valley has hundreds.
