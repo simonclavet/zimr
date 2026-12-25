@@ -122,7 +122,13 @@ push that no body could give (25 %, for 22), and of a dance too (24 %, for 9).
 
 ## What the judge's lines do not say
 
-The eighteenth night's README has them, under the same heading.
+The eighteenth night's README has them, under the same heading. One more, of this night alone:
+
+- **THE FIVE IMAGINERS DID NOT GET THE SAME NIGHT.** At 23:15:32 nobody had touched the laptop for a quarter of an hour,
+  the screen went dark, Windows went into standby, and from then on the card got 24 W instead of 64. An update of the
+  imaginer took 50 ms before and 86 ms after. So `01_corrected` makes about 97,000 updates, and each of the four after
+  it, if nobody wakes the laptop, about 64,000: where it beats them, that alone may be why. The follower does not feel
+  it, 2.2 s a round before and after. `night19_gpu_log.csv` says which hours were dark: 24 W.
 
 ## Read
 

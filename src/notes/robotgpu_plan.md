@@ -2052,7 +2052,7 @@ down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
   * THE STREAM IS JERKY WHERE IT BLENDS. Measured at 11:00: no sharper than the takes (2.8).
   * THE MACHINE: 15 GB of memory, one large build at a time. The database is small now: about 40 MB for the running
     (1,330 bytes a frame, by Bob's count), where the 73 minutes would have been 350. Windows Update is not paused, and
-    the GPU's power cap is still unexplained.
+    the GPU's power cap is still unexplained (it is since Dec 24: the dark screen, see the journal).
   * DEC 23: TWO TRAININGS ON ONE CARD. 4.1 and 2.9 GB of its 8, tried for an hour and a half this afternoon, not for
     ten. If the card's power cap comes back, both slow down; if one of them fails, the other goes on.
   * THE DAY IS SHORT. The ladder is the answer: at any hour there is a rung to start from.
@@ -2317,3 +2317,12 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   Its first minutes: a round takes 2.1 s beside the first imaginer's lesson (1.94 s of it are its five parts at round
   104), as in the rehearsal; the lesson makes an update in 52 ms, about 114,000 in its 100 minutes. 2.1 GB of memory
   free, 41 of 51 GB promised.
+- Dec 24, 23:15 to 23:45: THE CARD's POWER CAP IS EXPLAINED; this plan has called it unexplained since Dec 18. When
+  nobody touches the laptop for 15 minutes the screen goes dark and Windows goes into "Modern Standby". Programs go on,
+  but the card then gets 24 W instead of some 65. Seen tonight: standby from 23:15:32, 64 W in the card's log at 23:12,
+  24 W at 23:17. Checked against Windows' own record of standby (Kernel-Power, events 506 and 507) and the card's logs
+  of nights 12 to 19, at work: in standby 436 of 438 readings were held back by the power limit, awake none of 121.
+  WHAT IT COSTS: the imaginer makes an update in 86 ms instead of 50; the follower beside it is as fast as before, 2.2 s
+  a round, and why is not measured. So the night's five imaginers are not equal: its README says so. Night 12 went from
+  dark to bright and back with its run alive. TO DECIDE BY SIMON, since the settings are his: the screen stays on while
+  the charger is in. TO REMEMBER: runs are compared only with the same light, and a frame is timed with the screen on.
