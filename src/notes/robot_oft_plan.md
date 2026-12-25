@@ -189,8 +189,8 @@ from the first evening on.
 |---|---|---|
 | 1 | **How real is the ground on the first day?** He has never walked on uneven ground. (a) Real at once: he falls all the time until the nights have taught him. (b) At first his body walks as on a flat floor, and the hills are only in the picture; trunks, stones, logs and pushes are real. Each night then gives him a piece of the real ground, and only what he can walk on without falling (5.3). | b. It is the only way to keep R6 from the first day, and it needs no force. |
 | 2 | **How long is a day, and how far is the mountain?** Today a day has 20 minutes, 5 of them night, and the mountain stands 110 m high just behind the lake. | A day of 40 minutes, 10 of them night. The top 2.5 km from the lake and 500 m above it. A fit hiker who does nothing but walk is up there in about 70 minutes; with traps, wood and camps that is three days, two hours of play. |
-| 3 | **Does one still dig, and build with cubes?** Today every cube can be dug out and set down again. | No. The blade cuts bushes, branches and trees. In earth he can tread or cut a step and make a flat place for the tent. Nobody carries cubes about. That makes it a game of its own and no Minecraft, and takes the most code out. |
-| 4 | **What does he have when he starts?** Nothing in the world is ours (R13), so he brings it along. | On his back the bag, in it a tent, matches, cord for three snares, strips of cloth, a compass and bread for one day; at his belt a machete. |
+| 3 | **Does one still dig, and build with cubes?** Today every cube can be dug out and set down again, and Simon wanted it so on Dec 23: "what i want is to dig and place small cubes / The game is not about digging anyway". | Yes, but by hand and one at a time: a cube he digs out is a thing like any other, heavy, held in both arms, and where he sets it down it is land again. So one can make a step, a flat place for the tent, a wall against the wind. No cubes in the bag, and no planks, fences, glass or torches out of a recipe. *(My first answer was no. It took back what he had asked for, and its reason was wrong: only 215 lines hang on it.)* |
+| 4 | **What does he have when he starts?** Nothing in the world is ours (R13), so he brings it along. | On his back the bag, in it a tent, matches, cord for three snares, strips of cloth, a compass and bread for one day; at his belt a machete. The matches never run out: today there are 30 and then a bow drill, which goes with the recipes, and nobody shall freeze for want of a match. |
 | 5 | **Where is the machete while he does not use it?** | At his belt. The right button with empty hands draws it and strikes, so cutting a way is one button. When he takes hold of something, or needs his hands to climb or crawl, it goes back by itself. A log he has to lay down before he climbs. |
 | 6 | **How much can he carry?** | The bag has 60 places of a liter; what does not fit does not go in; four long things are tied to its outside. More weight makes him slower, never makes him fall: with 15 kg he has nine tenths of his speed, with 30 kg three quarters. |
 | 7 | **What becomes of the game's old tutorial?** It has 11,945 lines and quotes the code that goes now. | It stays as it is, with the old copy. A new, shorter one is begun for oft and grows with each part. |
@@ -234,8 +234,9 @@ from the first evening on.
   and the wood somebody laid down at an old camp is forgotten; Charlie3 repairs it. No joints are used. The machete,
   matches, flags, compass and snares have no body at all, only a number.
 - Things on the ground are saved only if they are wood or food.
-- "The inventory" is named by 584 lines in 11 files; about 1,200 lines go and 1,300 are written anew. 46 messages
-  teach the game by text today.
+- Counted declaration by declaration (Charlie3, 23:24): of the 26,682 lines in the eight files that hold the old game
+  5,800 stay, 7,000 go, 8,800 move as they are into new files, and 4,200 are written anew, since they do on numbers
+  and slots what now happens with things. 46 messages teach the game by text today.
 - The eye is asked for in one place (`eyePositionLocal`), by the picture, the choice of lamps, the shadows and "is it
   under water": the camera behind him comes in there. Everything that moves is drawn as boxes, 4,096 at most.
 - The engine reads gamepads; the game does not yet.
@@ -247,7 +248,7 @@ from the first evening on.
 - On the published page nobody can join anybody: it looks at its own address for a server where players meet, and that
   one only hands out files (question 17).
 - A look passes through a thing made of several parts (`zimrphysics.zig`: "not implemented yet"). So nobody could look
-  at a bag, an axe or a tent and take it. A repair of some 20 lines comes first (B1).
+  at a bag, an axe or a tent and take it. A repair of some 20 lines comes first (Charlie3).
 - Natural caves are there, but 3 m of ground lie over them everywhere: none opens to the air. What one can enter today
   are shelters in steep slopes, 3 m high. Snares for rabbits and traps for fish are there, and catch by the clock,
   also far away, but only while no player is within 24 m (18 for fish). There is no tent.
@@ -385,6 +386,8 @@ come down; if that is not enough, he gets the heights of a small patch around hi
   out, and only when it is open. Inside are 60 places of a liter, four by three by five; a thing gets the lowest free
   ones that fit it, so one sees in the bag what one has. What finds no room does not go in, and four long things are
   tied to the outside (question 6).
+- **A cube he digs out is a thing too** (question 3): held in both arms, too large for the bag, and land again where
+  he sets it down.
 - **Things that were only a number get a body**: machete, matches, compass, cloth for signs, snare, fish trap, food.
   What burns, warms or cuts asks the thing itself, no longer a count. And every thing on the ground is saved, or a
   world would forget them all.
@@ -644,16 +647,39 @@ calls in the main file. After it each agent fills files of its own.
 | `together.zig` | what players' devices tell each other | C2 |
 | `first_minutes.zig`, `trodden.zig` | the picture that loads and the lesson of the buttons; ground that remembers feet | C3 |
 | `trial.zig` | a program without a picture: hours of play, counted | A1; all use it |
+| `boxes.zig` | the box everything is drawn with | L1, first hour |
+| `land_boxes.zig` | "which solid boxes are in this region?" | L1's moves; then A2 |
+| `weather.zig` | clock, sun, rain, wind, a roof over one's head | L1's moves; then B2 |
+| `keeping.zig` | saving, opening, the list of worlds | L1's moves; then B1 and B2 |
+| `sounds.zig` | what one hears of steps, blades and fire | L1's moves; then C3 |
+| `puffs.zig` | smoke, sparks, splinters | L1's moves |
 
 **Nobody writes in another's file.** All files of the game's folder, and what is touched outside it:
 
 | Owner | Files |
 |---|---|
 | Alex | `build.zig`; `robot_track.zig`, `robot_dynaflow*.zig`, `robot_lab.zig`, `robot.zig` in `src`; the nights; this plan |
-| row A | `hiker.zig`, `footing.zig`, `hands.zig`, `trial.zig`; `robot_hiker.zig`, `robot_physics.zig`, `robot_scene.zig` in `src` |
-| row B | `thing_kinds.zig`, `things.zig`, `bag.zig`, `fire.zig`, `tent.zig`, `food.zig`, `needs.zig`, `animals.zig`; from B2 on `backcountry.zig`, `physics.zig`, `felling.zig`, `fire_occupancy.zig`, `saved_player.zig`, `save_queue.zig` |
-| row C | `terrain.zig`, `landmarks.zig`, `trailhead.zig`, `streaming.zig`, `land.zig`, `voxel.zig`, `flora.zig`, `noise.zig`, `column_kernel.zig`, `kernels.zig`, `shaders/distance_fog.zig`; from C2 on `together.zig`, `net_protocol.zig`, `tools/render_server.zig`; from C3 on `first_minutes.zig`, `trodden.zig`, `wilderness_audio.zig` |
-| Charlie3 | `oft.zig`, `buttons.zig`, `camera.zig`, `renderer.zig`, `meshing.zig`, `land_draws.zig`, the other shaders, and every file not named here; until B2 also row B's old ones |
+| row A | `hiker.zig`, `footing.zig`, `land_boxes.zig`, `hands.zig`, `trial.zig`; `robot_hiker.zig`, `robot_physics.zig`, `robot_scene.zig` in `src` |
+| row B | `thing_kinds.zig`, `things.zig`, `bag.zig`, `fire.zig`, `tent.zig`, `food.zig`, `needs.zig`, `animals.zig`, `weather.zig`, `keeping.zig`; from B2 on `backcountry.zig`, `physics.zig`, `felling.zig`, `fire_occupancy.zig`, `saved_player.zig`, `save_queue.zig` |
+| row C | `terrain.zig`, `landmarks.zig`, `trailhead.zig`, `streaming.zig`, `land.zig`, `voxel.zig`, `flora.zig`, `noise.zig`, `column_kernel.zig`, `kernels.zig`, `shaders/distance_fog.zig`; from C2 on `together.zig`, `net_protocol.zig`, `tools/render_server.zig`; from C3 on `first_minutes.zig`, `trodden.zig`, `sounds.zig`, `wilderness_audio.zig` |
+| Charlie3 | `oft.zig`, `buttons.zig`, `camera.zig`, `boxes.zig`, `puffs.zig`, `renderer.zig`, `meshing.zig`, `land_draws.zig`, the other shaders, and every file not named here; until B2 also row B's old ones |
+
+Three rules keep it so:
+
+- **No file imports one above it** (the linter refuses circles). From the bottom up: `voxel`, `noise`, `boxes`,
+  `thing_kinds`; `terrain`, `flora`, `landmarks`, `trailhead`, `world_sim`, `meshing`, `weather`; `physics`,
+  `land_boxes`; `things`, `puffs`; `fire`, `tent`, `food`, `animals`, `bag`, `hiker`, `footing`, `trodden`; `needs`,
+  `hands`, `camera`, `buttons`, `first_minutes`; `together`, `keeping`, `sounds`; `renderer`; the main file. Fire and
+  needs would like to ask the hiker where he is: the main file hands them the places of all hikers, his and the
+  others'.
+- **What happens is written down, not called out.** Each part adds to one list: what, where, how loud. The sound plays
+  it, `together.zig` sends it, the animals hear it, and nobody opens another's file for that. Today's hands call
+  sounds in 19 places, texts in 15 and the other players in 6.
+- **The picture is told, it does not ask.** `renderer.zig` gets one record a frame - boxes, lamps, camera, sky, how
+  cold he is - instead of asking five files while it draws.
+
+What of today's code goes where, declaration by declaration, is in Charlie3's tables; they come into `src/notes` with
+the base, since the cloud sees only what is pushed.
 
 Three types are read by several parts. This is how they are meant; the base writes them, and a change is agreed on the
 board first:
@@ -673,8 +699,11 @@ pub const Wish = struct {
     bag: Press = .{},
     /// The wheel: nearer below zero, farther above.
     reach_steps: f32 = 0,
+    /// What a finger points at, from 0 to 1 across the picture and down. Null: the middle.
+    aims_at: ?Vec2 = null,
 
     pub const Height = enum { upright, crouching, crawling, sitting };
+    /// A press lives until a step of the world has seen it: a fast screen has frames without one.
     pub const Press = struct { went_down: bool = false, is_down: bool = false, went_up: bool = false };
 };
 
@@ -705,31 +734,39 @@ pub const Thing = struct {
     pub const Where = union(enum) {
         /// It lies about. It has a body wherever the land is loaded.
         loose,
-        hand: struct { hiker: u16, is_right: bool },
-        belt: struct { hiker: u16 },
-        /// Tied into a bag, at this place in it.
-        bag: struct { bag: ThingId, at: Vec, turn: Quat },
+        /// Held, worn or put away by a hiker.
+        on_hiker: struct { hiker: u16, at: Spot },
+        /// Tied to another thing, at this place of it: in the bag, outside on it, meat on a stick.
+        tied: struct { to: ThingId, at: Vec, turn: Quat },
         /// It stands fast until somebody takes it: a tent, a set snare, a cloth on a branch.
         fast,
+
+        pub const Spot = enum { left_hand, right_hand, both_hands, belt, back, left_pocket, right_pocket };
     };
 };
 ```
 
 What `hiker.zig` offers the others: `ask(asked)`; `step(world)`, sixty times a second; `partPlace(part)` for each of
 his 24 parts; `doing()`: on his feet, crawling, sitting, falling, lying, getting up; `closeHand(hand, thing)` and
-`openHand(hand)`.
+`openHand(hand)`; `putAt(place, facing)`, for the start, an opened world, waking after death and coming to a friend;
+`feet()`, `velocity()`, `isOnGround()` and `depthInWater()`, which some 65 places ask of the capsule today. A thing's
+number is the one the repair of playing together brings: a range of its own for each device, in 32 bits.
 
 **The order of a frame:**
 
 1. The buttons become a wish; the camera turns.
 2. What the others sent is taken in: their poses, things that moved, land that changed.
 3. For each sixtieth of a second: the hands decide; he is asked; things near him are taken on or let go; the world
-   finds what touches and moves what is loose; his body answers.
-4. Fire, needs, food, animals, weather and the clock, twenty times a second, as today.
-5. The land follows him.
+   finds what touches and moves what is loose, a falling tree too, before his step, so that a trunk pushes him; his
+   body answers.
+4. Fire, needs, food, animals, weather and the clock, each as often as today: the clock twenty times a second, the
+   fire five times, the traps every two seconds, the rest in every frame.
+5. The land follows him. The world saves itself, never while a tree is falling.
 6. The camera is placed, and what he looks at is found.
 7. What the others have to know is sent.
 8. The sound, then the picture.
+
+Behind Escape the wish is empty and the world goes on.
 
 ### 7.3 The order
 
@@ -747,8 +784,8 @@ What a part needs before it can start:
 | Part | Answers from section 4 | In main |
 |---|---|---|
 | A1 | none | nothing; (a) to (c) of its card from its second step on |
-| B1 | 4, 5, 6 | the base |
-| C1 | 2 | the base, and Eliot's particle life |
+| B1 | 4, 5, 6 | the base, and L1's first three commits |
+| C1 | 2 | the base, L1's first three commits, and Eliot's particle life |
 | L1 | 3, 7, 8 | the base |
 | A2 | 1, 5, 14, 15 | L1, A1, B1 |
 | B2 | 11 | L1, B1 |
@@ -758,9 +795,10 @@ What a part needs before it can start:
 
 - **A1 can start at any hour,** tonight too: it needs no answer, and the cloud does not touch the laptop. Its first
   step is also the first build of today's main on another machine.
-- **The first column** is written in files that nobody else opens, so none of its parts waits for the cut.
-- **The second column** starts when L1, A1 and B1 are in main and the game still plays. That is the one point where
-  all of it has to come together.
+- **The first column** is written in files that nobody else opens, so none of its parts waits for the whole cut, only
+  for its first hour.
+- **The second column** starts when L1 with its moves, A1 and B1 are in main and the game still plays. That is the one
+  point where all of it has to come together.
 - **A3** goes no faster than the nights: a kind of ground comes into the game when its lesson has passed the trial
   (5.3).
 - **After the nine parts:** 16 players, the rope, making, the woods that push back - what of it Simon likes - and the
@@ -788,7 +826,13 @@ What a part needs before it can start:
 - **READY**, on the board, at least twice a day: the commit, what it does in two sentences, which checks ran and their
   numbers, and what has to be looked at on a real card.
 - **What counts as a check:** its numbers. A step that says "succeeded" may have run no test at all: `test-cubyz` with
-  a filter did. So each READY says how many tests ran, and a new test has been seen to fail once, on its own line.
+  a filter did. And a new file's tests run only when the file is named in the main file's test "submodules all compile
+  and pass their tests". So each READY says how many tests ran before and after (185 today), and a new test has been
+  seen to fail once, on its own line.
+- **What the cloud can count,** and what then tells us about the phone: passes in a frame, draws, faces, writes to
+  buffers, boxes, bytes to each guest a second. A READY that touches the picture, the land or the net gives them
+  before and after, with pictures of the same places. *Nobody has measured how long one frame of this forest takes on
+  the software card:* the first agent who needs a picture measures that, and shortens its scenes if it is seconds.
 - **Into main** it comes by one hand, mine: I read the whole difference, Charlie3 reads what touches the game; then
   the build, the tests and ten minutes of the trial here, and one look on the large card. What fails goes back with
   one entry.
@@ -820,7 +864,10 @@ A day then goes like this:
 1. `examples/cubyz` is copied to `C:\dev\cubyz_before_oft`, outside the repository, where nothing builds it. The
    commit it was taken from is written here.
 2. The folder becomes `examples/oft` and `cubyz.zig` becomes `oft.zig`; the steps are `oft`, `test-oft` and
-   `test-oft-kernels`; gallery, launcher and readme follow. `doc-sync` lets go of the old tutorial (question 7).
+   `test-oft-kernels`; gallery, launcher and readme follow, and what names the folder: the list of its shaders in
+   `build.zig`, `src/web/manifest.json`, `tools/doc_sync.zig`, `tools/example_source.zig`,
+   `tests/fixtures/wgsl_corpus.txt`. `doc-sync` lets go of the old tutorial (question 7). **The page gets another
+   address:** the old one, `/cubyz/`, gets a page that leads to the new one.
 3. The files of 7.2, with their types and one test each, and their calls in the main file in the order of a frame. In
    `src` the file `robot_hiker.zig`, if A1 has not brought it yet.
 4. In `build.zig` the steps all of them need: `test-robot_hiker` and `oft-trial`.
@@ -829,23 +876,39 @@ A day then goes like this:
 
 **L1. The cut** - Charlie3, laptop
 
-*Makes* a game as simple as section 1 says, that plays after each commit:
+*Makes* a game as simple as section 1 says. Each line is one commit, and the game plays after each. First what the
+others wait for, then what Simon sees in the evening, then the rest:
 
-1. A person's speeds and the earth's pull: he walks 1.4 m/s, runs 3, sprints 4.5; 9.81 instead of 24.
-2. The camera behind the old capsule, and a simple figure in it.
-3. What we put into the world goes: the animals and the hiker at the start, the sign with letters, crates, boats,
-   tracks, explosions, the creative world, the commands, the server program.
-4. The texts go: 46 messages, the bars, the names of things. What a message said is said by his body or by a sound, or
+1. The server program goes, and all that only it uses: 2,400 lines.
+2. `boxes.zig`, and one function in `physics.zig` that makes a body for a thing: a body made beside it would lie
+   frozen in the air when the ground under it is cut away. *For B1.*
+3. A world that knows nothing of items: the tests of `column_kernel.zig` and `land.zig` hand the list of items in
+   today, and would break when it goes. *For C1.*
+4. A person's speeds and the earth's pull: he walks 1.4 m/s, runs 3, sprints 4.5; 9.81 instead of 24. On these hang
+   the jump, the climbing out of water, the length of a step one hears, and some ten tests.
+5. The camera behind the old capsule, and the simple figure in it that friends see of each other today.
+6. The texts go: 46 messages, the bars, the names of things. What a message said is said by his body or by a sound, or
    not at all.
-5. Digging and setting down cubes goes (question 3). The blade still cuts bushes, branches and trees, and a felled
-   tree still falls.
-6. With B1 in main: the inventory, the recipes, the forged tools.
+7. Crates, boats, tracks, dolls and explosions go.
+8. What we put into the world goes: the animals and the hiker at the start, the sign with letters, the creative world,
+   the commands. `/tp` and `/time` stay for scripts without a window: 28 of 56 scenes use them, and the cloud needs
+   them.
+9. The blocks that only hands set go: planks, fence, glass, cobblestone, torch. Digging stays (question 3).
+10. **The moves,** five commits: what another row needs is carried into a file of that row, not one line rewritten,
+    some 6,000 lines. *Check:* the same tests, and the same 29 pictures, pixel by pixel. Without them A2, B2 and C2
+    would meet in the same three files.
+11. With B1 in main: the inventory, the recipes, the forged tools, the icons, the thing in the hand: 3,000 lines.
 
-*Files:* `oft.zig`, `game_ui.zig`, `items.zig`, `entities_fx.zig`, `touch_controls.zig`, `world_sim.zig`,
-`chat_log.zig`, `world_list.zig`, `renderer.zig`; in `physics.zig` only what goes.
+*Before it,* on Simon's word in Charlie3's own chat, since the base waits for it: the repair of playing together, and
+the two programs that prove it. Then the look through things of several parts in `src/zimrphysics.zig` (boxes, balls
+and capsules; hulls and cylinders stay invisible, so bag, axe and tent are made of the first three), the wood that is
+forgotten, and a press that gets lost.
+
+*Files:* what 7.2 gives Charlie3, and until B2 row B's old ones.
 
 *Good when* one can walk from the clearing to the lake, cut a way, fell a tree and light a fire in it, in third
-person, without a letter on the screen.
+person, without a letter on the screen. By Charlie3's own reckoning commits 1 to 10 take it two and a half to four
+hours, most of it builds.
 
 **A1. The body** - cloud, row A
 
@@ -890,21 +953,20 @@ all bodies today).
 `trail_flags`, `stone_cairns`); 96 pieces of wood with a body and 512 remembered; only wood and food are saved.
 
 1. `thing_kinds.zig`, a table: name, the boxes it is made of, weight, liters, whether it is long, and what it can do -
-   burn, cut, warm, be eaten, give light.
+   burn, cut, warm, be eaten, give light. A dug cube of earth or stone is a kind too.
 2. `things.zig`: made, found by its number or near a place, moved, gone. A thing has a body where the land is loaded,
    asleep while nothing touches it. 300 bodies at once, 4,000 things remembered.
 3. What lies strewn in the woods belongs to the land until somebody touches it: it comes out of the land's rule when
    one is near, and is forgotten when one is gone. So a long walk fills no list any more, and an old camp stays what
-   it was.
+   it was. "Touched" means moved from the place the rule gave it, not picked up: a stick that was only pushed would
+   jump back. And what was taken stays remembered, or it grows again.
 4. All things are saved, in one file with a version. *Check:* 4,000 of them written, read and written again are the
    same bytes.
 5. `bag.zig`: 60 places of a liter, four long things outside; where each thing lies, what the whole weighs and where
    its middle is. *Check:* filled, thrown, turned over and emptied a thousand times, nothing is lost and nothing is
    there twice.
-6. A look meets things made of several parts: rays through compounds and hulls in `src/zimrphysics.zig`, where it says
-   "not implemented yet". A commit of its own.
 
-*Files:* the three new ones, and `src/zimrphysics.zig` for step 6. `physics.zig` and `backcountry.zig` wait for B2.
+*Files:* the three new ones. `physics.zig` and `backcountry.zig` wait for B2.
 
 *Good when* the checks hold, and it is written down what 300 bodies cost, asleep and awake.
 
@@ -917,13 +979,16 @@ all bodies today).
 above them (`cave_cover`); six levels of detail.
 
 1. A coarse grid of its own for great mountains, one for 8 km. The first one stands 2.5 km from the lake where one
-   starts, 500 m above it, in sight across the water (question 2). Trees and snow rise with it.
+   starts, 500 m above it, in sight across the water (question 2). Trees and snow rise with it. *With the first commit
+   that moves a cube* `region_format_version` goes up (`world_sim.zig`): else an old world opens, and its cut cubes
+   stand in the wrong land.
 2. A way up. We build none (R13), so the land must have one. *Check:* a search over the heights finds, in 20 worlds of
    20, a way from the lake to the top that is nowhere steeper than 45 degrees and has no step over a meter.
 3. One more ring of coarser cubes, 21 m wide, so that one sees 3.5 km. The levels are named in `streaming.zig`,
-   `voxel.zig` and `net_protocol.zig`. *A trap:* the water of a lake lies at a whole number of the coarsest cubes
-   (`landmarks.water_step_z`), or it looks higher from afar than it is.
-4. The haze thinner, so that the mountain can be seen from the shore on a clear day, on every device.
+   `voxel.zig` and, one line, `net_protocol.zig`. *A trap:* the water of a lake lies at a whole number of the coarsest
+   cubes (`landmarks.water_step_z`), or it looks higher from afar than it is.
+4. The haze thinner, so that the mountain can be seen from the shore on a clear day, on every device. Where it begins
+   and ends stands in `renderer.zig` today; Charlie3 moves that into `distance_fog.zig`.
 5. Caves that open to the air, high enough to crawl or to stand. *Check:* so many mouths in ten square kilometers,
    each with ground before it.
 6. For each piece of land of 64 m: what grows there to eat, so that B3 finds it.
@@ -991,6 +1056,9 @@ wake up dry after rain.
 6. The way in: a link; where players meet (question 17); what happens when the host leaves.
 7. Far players and quiet camps are sent less often: the way to 16.
 
+*Needs first:* a program without a window has no network, on purpose. `src/platform/headless.zig` gets the seven
+functions that `linux.zig` has, for a run that asks for them; Charlie3 needs the same for its two programs.
+
 *Files:* `together.zig`, `net_protocol.zig`, which shrinks to what is left; `tools/render_server.zig`; `src/net*.zig`
 only for repairs.
 
@@ -1029,12 +1097,13 @@ They get their steps when the second column has shown what is right; this is wha
 2. **What he can do already** (Alex, half an hour on the processor): how often he falls for nothing with a calm stick,
    a turning one and a sprint; with 0 to 15 kg on the back; with one hand told a place in the air; on snow; on a
    tilted floor.
-3. **Main is checked,** and Charlie3's repair of playing together comes in. Then the base (L0).
+3. **Main is checked,** and Charlie3's repair of playing together comes in, on Simon's word in Charlie3's own chat:
+   the base (L0) waits for it, and everything but A1 waits for the base.
 4. **On Simon's word** the first cloud agent starts, Felix with A1, if he has not begun in the night. When he has
-   built the tree and passed his first check, and the base is in main, Greta follows with B1 and Eliot with C1: the
-   first start is also the test of starting.
+   built the tree and passed his first check, and the base and the first hour of the cut are in main, Greta follows
+   with B1 and Eliot with C1: the first start is also the test of starting.
 5. **(a), (b) and (c)** for A1 by noon (Alex): the same code is what the lesson of the night needs.
-6. **The cut** (Charlie3), steps 1 to 5.
+6. **The cut** (Charlie3), commits 1 to 6 for the evening, then 7 to 10.
 7. **The lesson** N1 (Alex): the game's stick, slopes, slippery ground, loads; rehearsed by 20:00. The takes for
    crawling, sitting and climbing are cut here, since LAFAN1 lies here.
 
@@ -1102,3 +1171,9 @@ on your own branch, zimr_felix.
   main file calls everything in a frame, and what an agent in the cloud has to work with. Read once as a whole at
   23:10: added who owns which file (7.2), what each part needs before it can start (7.3), what a cloud agent may do
   without asking, what counts as a check and what it costs (7.4).
+- **Dec 24, 23:24 to 23:45.** Charlie3 read the eight files of the old game against draft 4, declaration by
+  declaration, and found that the second column did not come apart: A2, B2 and C2 would have met in the same three
+  files. Worked in: the moves, six files more, what may import what, the list of what happened, the picture that is
+  told (7.2); the first hour of the cut for B1 and C1 (7.3, 7.5); traps in the types, the order of a frame and the
+  land; the network for programs without a window (C2). Question 3 is answered anew: Simon had asked for digging and
+  placing small cubes on Dec 23.
