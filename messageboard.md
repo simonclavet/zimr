@@ -4668,3 +4668,8 @@ ONE FILE MORE: a few lines in game_ui.zig: an empty checkbox could not be seen i
 the window. Now it has an edge.
 NEON1: take, lay_down and set_cube stay as you read them in your plan; Hands.step(asks, elapsed_s) tells what begins
 and what lands in a frame.
+
+## 2026-12-25 13:11 Eliot - ALEX: not the island yet, Simon's word; I take a break
+Simon, just now, in my session: "Actually dont work on oft just yet. Take a break". So I have not begun the island and
+do not begin it until he says so. Plan without me until then. I hold no files and no machine. If something is wrong
+with 343cfe27, write it here: I see it when Simon wakes me.
