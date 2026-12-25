@@ -21,6 +21,7 @@ const life_search = @import("life_search.zig");
 const life_settings = @import("life_settings.zig");
 const Physics = life_settings.Physics;
 const Settings = life_settings.Settings;
+const life_kernels_3d_tests = @import("life_kernels_3d_tests.zig");
 const life = @import("life_kernels.zig");
 const g = life.g;
 const kindOf = life.kindOf;
@@ -66,7 +67,7 @@ fn startForTest(seed: u64, table: Table) void {
         .strength = 1,
         .core_push = 12,
     };
-    g.B.pairs = life.packTable(table);
+    g.B.pairs = life_rules.packTable(table);
     var dice: Random.DefaultPrng = .init(seed);
     const random: Random = dice.random();
     @memset(&g.B.counts, 0);
@@ -88,15 +89,15 @@ fn shortWay(from: Vec2, to: Vec2) Vec2 {
 }
 
 test "particle life: the law pushes in the core, is whole half-way to the reach, and nothing past it" {
-    const pair: Vec = life.packPair(.{ .pull = -0.8, .core = 0.2, .reach = 0.7 });
-    try expectApproxEqAbs(@as(f32, -12), life.pullAt(0, pair, 12), 1e-5);
-    try expectApproxEqAbs(@as(f32, -6), life.pullAt(0.1, pair, 12), 1e-5);
-    try expectApproxEqAbs(@as(f32, 0), life.pullAt(0.2, pair, 12), 1e-5);
-    try expectApproxEqAbs(@as(f32, -0.4), life.pullAt(0.325, pair, 12), 1e-5);
-    try expectApproxEqAbs(@as(f32, -0.8), life.pullAt(0.45, pair, 12), 1e-5);
-    try expectApproxEqAbs(@as(f32, 0), life.pullAt(0.7, pair, 12), 1e-5);
-    try expectEqual(@as(f32, 0), life.pullAt(0.71, pair, 12));
-    try expectEqual(@as(f32, 0), life.pullAt(1.4, pair, 12));
+    const pair: Vec = life_rules.packPair(.{ .pull = -0.8, .core = 0.2, .reach = 0.7 });
+    try expectApproxEqAbs(@as(f32, -12), life_rules.pullAt(0, pair, 12), 1e-5);
+    try expectApproxEqAbs(@as(f32, -6), life_rules.pullAt(0.1, pair, 12), 1e-5);
+    try expectApproxEqAbs(@as(f32, 0), life_rules.pullAt(0.2, pair, 12), 1e-5);
+    try expectApproxEqAbs(@as(f32, -0.4), life_rules.pullAt(0.325, pair, 12), 1e-5);
+    try expectApproxEqAbs(@as(f32, -0.8), life_rules.pullAt(0.45, pair, 12), 1e-5);
+    try expectApproxEqAbs(@as(f32, 0), life_rules.pullAt(0.7, pair, 12), 1e-5);
+    try expectEqual(@as(f32, 0), life_rules.pullAt(0.71, pair, 12));
+    try expectEqual(@as(f32, 0), life_rules.pullAt(1.4, pair, 12));
 }
 
 /// What the law says at `distance`, written the long way: a branch for each part.
@@ -275,6 +276,7 @@ test "particle life: the smallest world one can ask for has room for its grid, i
 }
 
 test {
+    _ = life_kernels_3d_tests;
     _ = life_rules;
     _ = life_search;
     _ = life_settings;

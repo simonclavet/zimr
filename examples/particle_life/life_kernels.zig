@@ -21,9 +21,10 @@ const dot = zm.dot;
 const length = zm.length;
 const splat2 = zm.splat2;
 const life_rules = @import("life_rules.zig");
-const Pair = life_rules.Pair;
-const Table = life_rules.Table;
 const most_kinds = life_rules.most_kinds;
+/// For whoever has only the kernels.
+pub const packPair = life_rules.packPair;
+const pullAt = life_rules.pullAt;
 
 /// What the buffers have room for.
 pub const most_particles: u32 = 1 << 18;
@@ -135,33 +136,6 @@ pub fn gather(slot: u32) void {
     const move: k.grid.Move = cells.move(slot, gridOf());
     b_sorted[move.to] = b_bodies[move.from];
     b_sorted_velocity[move.to] = b_velocity[move.from];
-}
-
-/// A pair as `pullAt` takes it, ready for a loop that asks it a billion times: the pull, one over the core, the
-/// distance where the pull is whole, and one over the way from there to where it is nothing.
-pub fn packPair(pair: Pair) Vec {
-    const half_way: f32 = (pair.reach - pair.core) / 2;
-    return .{ pair.pull, 1 / pair.core, pair.core + half_way, 1 / half_way };
-}
-
-/// What every kind feels for every other, as `Buffers.pairs` holds it.
-pub fn packTable(table: Table) [most_kinds * most_kinds]Vec {
-    var pairs: [most_kinds * most_kinds]Vec = undefined;
-    for (table, 0..) |row, mine| {
-        for (row, 0..) |pair, other| {
-            pairs[mine * most_kinds + other] = packPair(pair);
-        }
-    }
-    return pairs;
-}
-
-/// How hard a particle goes toward another at `distance`; below zero, away from it. Inside the core everybody pushes,
-/// the closer the harder. From there the pair's own pull grows until half-way to the reach, and is nothing again at the
-/// reach.
-pub fn pullAt(distance: f32, pair: Vec, core_push: f32) f32 {
-    const inside: f32 = @min(distance * pair[1] - 1, 0) * core_push;
-    const outside: f32 = @max(1 - @abs(distance - pair[2]) * pair[3], 0) * pair[0];
-    return inside + outside;
 }
 
 /// The pull of all its neighbours on a particle.

@@ -796,6 +796,20 @@ try world.setLinearVelocity(world.allocator, held.body, velocity + velocity_chan
                 <figcaption>Live: next to the frame rate, how many steps your GPU takes in each frame. Drag to pull the particles together; <b>new rules</b> makes another world. <a href="particle_life/">open &#8599;</a> &middot; <a href="index.html#particle_life">code</a></figcaption>
             </figure>
 
+            <p>
+                The same life in a room, as space would show it. The kinds, the rules and the law are the same files;
+                only the neighbours now come from all sides (<code>k.room_grid</code>). Who hardly moves is dust, a
+                faint light one looks through. Who goes somewhere is solid, lit by a sun, and burns where it pushes. So
+                what one sees first is what travels: the ships. What can be looked through has to be drawn from the back
+                to the front, and the grid that finds the neighbours puts the particles in that order, too, for every
+                picture. Nobody goes faster than the room's speed of light, or one could not follow them.
+            </p>
+
+            <figure class="demo-embed" data-demo="particle_life_3d/">
+                <iframe title="particle_life_3d - ships made of particles, crossing a room of dust, on the GPU"></iframe>
+                <figcaption>Live: one finger turns the view, two go nearer. <b>new rules</b> makes another fleet. <a href="particle_life_3d/">open &#8599;</a> &middot; <a href="index.html#particle_life_3d">code</a></figcaption>
+            </figure>
+
             <h3 id="robot">A robot from MuJoCo's files</h3>
             <p class="tut"><a href="robots.html">Robot dynamics</a> &mdash; articulated-body simulation, built up through <code>src/robot.zig</code>.</p>
             <p class="tut"><a href="mujoco-tutorial.html">MuJoCo and robot.zig</a> &mdash; what MuJoCo's model and data contain, and how each part maps onto the Zig port.</p>
@@ -1307,7 +1321,7 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
             <h2 id="launcher">Every flagship, one page</h2>
 
             <p>
-                The launcher is the big one: thirty-eight flagship examples compiled into one wasm module, each
+                The launcher is the big one: thirty-nine flagship examples compiled into one wasm module, each
                 booting the first time you reach it. Switch with the pill at the bottom of its frame
                 (&#9666;&nbsp;&#9656;), or with Page Up and Page Down. The <a href="index.html">example gallery</a>
                 has every example, each with its source beside it.

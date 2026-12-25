@@ -174,7 +174,7 @@ fn watch(seed: u32, film: Film) void {
     var settings: Settings = usual;
     settings.rules.seed = seed;
     g.P = settings.params(life.layoutOf(film.count, film.size));
-    g.B.pairs = life.packTable(settings.table());
+    g.B.pairs = life_rules.packTable(settings.table());
     settings.scatter(g.B.bodies[0..film.count]);
     @memset(g.B.velocity[0..film.count], .{ 0, 0 });
     @memset(&g.B.counts, 0);
@@ -473,7 +473,7 @@ const Couple = struct {
         var table: Table = @splat(@splat(.{ .pull = couple.own, .core = 0.2, .reach = 1 }));
         table[0][1].pull = couple.after;
         table[1][0].pull = couple.back;
-        g.B.pairs = life.packTable(table);
+        g.B.pairs = life_rules.packTable(table);
         var dice: Random.DefaultPrng = .init(7);
         const random: Random = dice.random();
         for (g.B.bodies[0..count], 0..) |*body, particle| {

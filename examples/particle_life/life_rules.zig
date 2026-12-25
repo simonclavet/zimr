@@ -10,6 +10,7 @@ const expectEqual = std.testing.expectEqual;
 const indexOfScalar = std.mem.indexOfScalar;
 const zm = @import("zm");
 const _f32 = zm._f32;
+const Vec = zm.Vec;
 const clamp = zm.clamp;
 const cosTurns = zm.cosTurns;
 const hash32 = zm.hash32;
@@ -22,13 +23,18 @@ pub const most_kinds: u32 = 8;
 /// all but 5 and 14, and each was looked at. They are for the usual sliders. A life begins with the first.
 pub const lively_seeds = [_]u32{ 5, 1757, 4093, 8846, 9297, 11816, 14, 14779, 3405, 4587, 847, 13987 };
 
-/// The lively seed after this one, round the list, or the one before for a `by` of -1. From a seed that is not on the
-/// list one comes to the first, or to the last.
-pub fn livelySeed(seed: u32, by: i32) u32 {
-    const count: i32 = lively_seeds.len;
+/// The same for a room, where not all of them do as well. Those here, and the sixty seeds with the most promising
+/// tables, have lived in one: these twelve were among the fastest, each has ships of its own, and none makes such a
+/// crowd that a phone gets slow.
+pub const lively_seeds_3d = [_]u32{ 8846, 4587, 847, 13987, 4114, 1757, 13666, 980, 14779, 19985, 4271, 9149 };
+
+/// The seed after this one on a list, and after the last the first, or the one before for a `by` of -1. From a seed
+/// that is not on the list one comes to the first, or to the last.
+pub fn livelySeed(list: []const u32, seed: u32, by: i32) u32 {
+    const count: i32 = @intCast(list.len);
     const outside: i32 = if (by > 0) -1 else count;
-    const place: i32 = if (indexOfScalar(u32, &lively_seeds, seed)) |found| @intCast(found) else outside;
-    return lively_seeds[@intCast(@mod(place + by, count))];
+    const place: i32 = if (indexOfScalar(u32, list, seed)) |found| @intCast(found) else outside;
+    return list[@intCast(@mod(place + by, count))];
 }
 
 /// The two ends of a number: of its slider, and of what a pasted text may ask for.
@@ -102,20 +108,49 @@ pub fn tableOf(rules: Rules) Table {
     return table;
 }
 
-test "life_rules: new rules go round all the lively seeds once, back comes home, and a seed from elsewhere finds them" {
-    var seed: u32 = (Rules{}).seed;
-    for (lively_seeds[1..]) |expected| {
-        const before: u32 = seed;
-        seed = livelySeed(seed, 1);
-        try expectEqual(expected, seed);
-        try expectEqual(before, livelySeed(seed, -1));
+/// A pair as `pullAt` takes it, ready for a loop that asks it a billion times: the pull, one over the core, the
+/// distance where the pull is whole, and one over the way from there to where it is nothing.
+pub fn packPair(pair: Pair) Vec {
+    const half_way: f32 = (pair.reach - pair.core) / 2;
+    return .{ pair.pull, 1 / pair.core, pair.core + half_way, 1 / half_way };
+}
+
+/// What every kind feels for every other, as the kernels hold it.
+pub fn packTable(table: Table) [most_kinds * most_kinds]Vec {
+    var pairs: [most_kinds * most_kinds]Vec = undefined;
+    for (table, 0..) |row, mine| {
+        for (row, 0..) |pair, other| {
+            pairs[mine * most_kinds + other] = packPair(pair);
+        }
     }
-    try expectEqual(lively_seeds[0], livelySeed(seed, 1));
-    try expectEqual(lively_seeds[0], livelySeed(4_000_000_000, 1));
-    try expectEqual(lively_seeds[lively_seeds.len - 1], livelySeed(4_000_000_000, -1));
-    // One seed twice, and the way round would never get past it.
-    for (lively_seeds, 0..) |one, index| {
-        try expectEqual(index, indexOfScalar(u32, &lively_seeds, one));
+    return pairs;
+}
+
+/// How hard a particle goes toward another at `distance`; below zero, away from it. Inside the core everybody pushes,
+/// the closer the harder. From there the pair's own pull grows until half-way to the reach, and is nothing again at the
+/// reach.
+pub fn pullAt(distance: f32, pair: Vec, core_push: f32) f32 {
+    const inside: f32 = @min(distance * pair[1] - 1, 0) * core_push;
+    const outside: f32 = @max(1 - @abs(distance - pair[2]) * pair[3], 0) * pair[0];
+    return inside + outside;
+}
+
+test "life_rules: new rules go round all the lively seeds once, back comes home, and a seed from elsewhere finds them" {
+    for ([_][]const u32{ &lively_seeds, &lively_seeds_3d }) |list| {
+        var seed: u32 = list[0];
+        for (list[1..]) |expected| {
+            const before: u32 = seed;
+            seed = livelySeed(list, seed, 1);
+            try expectEqual(expected, seed);
+            try expectEqual(before, livelySeed(list, seed, -1));
+        }
+        try expectEqual(list[0], livelySeed(list, seed, 1));
+        try expectEqual(list[0], livelySeed(list, 4_000_000_000, 1));
+        try expectEqual(list[list.len - 1], livelySeed(list, 4_000_000_000, -1));
+        // One seed twice, and the way round would never get past it.
+        for (list, 0..) |one, index| {
+            try expectEqual(index, indexOfScalar(u32, list, one));
+        }
     }
 }
 

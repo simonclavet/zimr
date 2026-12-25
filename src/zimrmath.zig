@@ -8838,6 +8838,28 @@ pub fn hsvToRgb3(h: f32, s: f32, v: f32) [3]f32 {
     };
 }
 
+/// The colour at `turn` of a wheel of lights: red at 0, green a third of the way around, blue at two thirds, and their
+/// mixtures between them. Each of the three rises and falls as a cosine does, to the power of 3/2, which keeps
+/// neighbours on the wheel apart. None is ever quite out, so any light can grow to white. The fourth number is 1.
+///
+/// For a few colours as different as can be: `colorWheel(_f32(nth) / _f32(count))`.
+pub fn colorWheel(turn: f32) Vec {
+    var color: Vec = .{ 0, 0, 0, 1 };
+    inline for (0..3) |channel| {
+        const lit: f32 = 0.5 + 0.5 * cosTurns(turn - _f32(channel) / 3.0);
+        color[channel] = lit * @sqrt(lit) + 0.05;
+    }
+    return color;
+}
+
+test "colorWheel: red, green and blue a third of a turn apart, and the same again after a whole turn" {
+    const lights: [3]Vec = .{ .{ 1.05, 0.175, 0.175, 1 }, .{ 0.175, 1.05, 0.175, 1 }, .{ 0.175, 0.175, 1.05, 1 } };
+    for (lights, 0..) |light, third| {
+        try expectVecApproxEqAbs(light, colorWheel(_f32(third) / 3), 1e-4);
+    }
+    try expectVecApproxEqAbs(colorWheel(0.3), colorWheel(1.3), 1e-4);
+}
+
 /// float -> integer T via @floor (toward -inf). The "to pixel" pattern:
 /// `floori(i32, x * scale)` instead of `@floor(x * scale)`.
 pub fn floori(comptime T: type, x: anytype) T {

@@ -314,7 +314,14 @@ It replaces 23 lines, written out three times in the fluid before. What the modu
 5. `layoutFor` makes the layout: cells that divide the world exactly, never more than there is room for. A module whose
    world never changes calls it while compiling, and has the grid as a constant.
 
-`sumCells` is one thread, and a GPU's thread waits long for what it reads: it asks for sixteen counts at a time.
+`sumCells` is one thread, and a GPU's thread waits long for what it reads: it asks for 64 counts at a time.
+
+A row of cells is **cut to the reach**: how far off the row begins says how far along it the circle still comes, for one
+square root a row. In an even crowd, a particle looks at 5.39 of the ground instead of 6.25, 14 % less, and in a room
+at 10.5 of the space instead of 15.6, 33 % less (**computed**, by the code's own rule).
+
+The module is written once for any kind of place (`GridIn`): `k.grid` is the one for a flat world, with `Vec2`, and
+`k.room_grid` the one for a room, with `Vec`.
 
 It is a section of `kompute.zig`, not a file beside it, because the two would import each other (`dag-check`).
 
@@ -538,6 +545,44 @@ them.
 
 ---
 
+### 6.13 The same life in a room: `examples/particle_life_3d/`
+
+Simon, Dec 25: "make a new example particlelife3d, that brings this to 3d. For rendering it will be like a space sim,
+with more passive particles more transparent, so we can see the active ships".
+
+**What the two demos share**, as files of `particle_life`: the law and the rules (`life_rules.zig`), a life as text
+(`life_settings.zig`), the panel with its bar, table and times (`life_panel.zig`, new, and the flat app is 270 lines
+shorter for it). The room's own kernels and settings lie beside them (`life_kernels_3d.zig`, `life_settings_3d.zig`),
+because a file belongs to one module and the launcher has both apps. The app and its two shaders are 705 lines.
+
+**A step** is the flat world's, with `k.room_grid`. 60 neighbours, not 250: a particle then looks at 163 others in a
+phone's room of 16,384, and at 242 with whole rows (**computed**).
+
+**The picture**: who hardly moves is dust, a light that adds up. Who goes somewhere is a ball that hides what is behind
+it. One premultiplied blend does both, and what decides is the particle's own smoothed speed, between 0.3 and 1 of
+`ship_speed`. Each particle knows which way is out of its creature, from where its nearest are: it lights a hundred
+balls as one body, and says who burns, those at the back. One draws from the back to the front, so every picture sorts
+the particles into 8,192 slices, by the same grid module with a single row, in the step's own two buffers. 8 storage
+buffers in all, as many as WebGPU gives.
+
+**A top speed**, `v /= sqrt(1 + v^2 / top^2)` at every step. Without one the fastest ships went 8.7 reaches a second,
+and a phone's room is 8 by 17: they crossed it in one. With weaker pulls (50 instead of 140) most rooms were still
+crumbs after 24 seconds (travel 0.1 to 1.2). Film strips at 2.5, 4, 5 and 12: calm, gentle, lively, and rockets that
+lose a trail of particles. It is 5.
+
+**Three steps a frame at most**, unless one moves the slider: with as many as the machine takes, one would not see a
+ship cross. That is the one place where the room does not follow Simon's "as much as 60fps allows".
+
+**Its seeds** (`life_rules.lively_seeds_3d`): 78 worlds of 8,192 particles for 26 seconds each, by the app's own kernels
+on the processor. Travel above 0.8 reaches a second: 10 of the flat world's 12 favourites, 30 of the other 54 with the
+most promising tables, and 0 of 12 ordinary ones. So the theory of 6.12, which knows nothing of directions, holds in a
+room. The twelve were then picked by eye among the fast ones, without those that end in one dear crowd: 8846, 4587,
+847, 13987, 4114, 1757, 13666, 980, 14779, 19985, 4271, 9149.
+
+Not known yet: how a real GPU likes it. All of it ran on a software one, natively and in a browser.
+
+---
+
 ## 7. The phases
 
 Each landed alone on Eliot's branch, with its checks green; main waits for Simon's word.
@@ -557,11 +602,11 @@ Each landed alone on Eliot's branch, with its checks green; main waits for Simon
 
 ## 8. The files
 
-- New: `examples/particle_life/`, `src/fixed_clock.zig`, `src/light_canvas.zig`, `src/shaders/light_*.zig`,
+- New: `examples/particle_life/`, `examples/particle_life_3d/`, `src/fixed_clock.zig`, `src/light_canvas.zig`, `src/shaders/light_*.zig`,
   `examples/fluid_sort/sort_kernels_tests.zig`, `src/notes/tutorials/particle-life-tutorial.html`
 - Changed: `src/kompute.zig` (the grid), `src/compute_host.zig` (the refusal of D4, `deviceField`,
   `kernelMicroseconds`), `src/draw3d.zig` (the drawer), `src/wgpu_app.zig` (offscreen passes, the interface before the
-  drawing), `src/zimrmath.zig` (the camera, `hash32`, screen colours on the GPU), `tools/vk_host_test.zig`,
+  drawing), `src/zimrmath.zig` (the camera, `hash32`, `colorWheel`, screen colours on the GPU), `tools/vk_host_test.zig`,
   `examples/fluid_sort/`, `build.zig`
 - A change to `src/compute_host.zig` goes into main only with `geno-trainer-check`, `imaginer-trainer-check` and
   `test-compute_host` green on it (the leader, Dec 24).
@@ -666,6 +711,23 @@ other choice, and what changes a look is shown to him, side by side, before it g
   the fourth of its four, which was left over, so that one can follow it.
 - **The panel on his phone** was more than three times as long as its place, and the interface's own check said so right
   over it. In a high window one part is open at a time now.
+- **On real cards** (Dec 25). Alex ran the three GPU tests on a Radeon and on an RTX. The sort is the processor's to the
+  bit on both; after a step the life's places are within 9.5e-7 of the processor's and its velocities within 2.8e-6, the
+  fluid's densities within 6.1e-5.
+- **In a room** (Dec 25; Simon: "After that make a new example particlelife3d, that brings this to 3d. For rendering it
+  will be like a space sim, with more passive particles more transparent, so we can see the active ships"). 6.13 is the
+  design. With the flat world's strength of 50, most rooms were loose crumbs after 24 seconds; 140 makes ships. Then the
+  fastest of them flew 8.7 reaches a second and crossed a phone's room in one, so there is a speed now that nobody
+  reaches. 78 worlds were let live in a room: 10 of the flat twelve travel, 30 of 54 others with promising tables, and
+  none of 12 ordinary ones. 21 mistakes planted: 19 caught, and the last two, velocities taken from another's slot and a
+  liveliness that forgets, by a test written for them. The first pictures were taken after 6 seconds of life, and
+  showed mist: ships need some 15.
+- **Rows cut to the reach** (6.1). In a room a particle looks at 163 others in place of 242, in the flat world at 436 in
+  place of 506. On the software GPU a step of the flat world takes 12 % less time with 65,536 particles, 8 % less with
+  4,096, and the same with 16,384, within what two runs differ by. The water's step takes the same.
+- **Found on the way.** The test of `zm.colorWheel`, moved with it into the math library, had never been compiled: a
+  tuple does not compare with a vector. And a room's least side had a guard that the allowed ranges make needless: it is
+  gone, and a test asks that every allowed room is at least five cells wide.
 
 ---
 
