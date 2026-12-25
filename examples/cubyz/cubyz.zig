@@ -41,6 +41,9 @@ pub const thing_kinds = @import("thing_kinds.zig");
 pub const things = @import("things.zig");
 pub const building = @import("building.zig");
 pub const bag = @import("bag.zig");
+pub const buttons = @import("buttons.zig");
+pub const camera = @import("camera.zig");
+pub const hiker = @import("hiker.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
 pub const chat_log = @import("chat_log.zig");
@@ -59,6 +62,7 @@ pub const save_queue = @import("save_queue.zig");
 pub const world_list = @import("world_list.zig");
 pub const eye_adaptation = @import("eye_adaptation.zig");
 pub const felling = @import("felling.zig");
+pub const hands = @import("hands.zig");
 pub const texture_levels = @import("texture_levels.zig");
 const block_size = @import("shaders/block_size.zig");
 const closed_seams = @import("shaders/closed_seams.zig");
@@ -1350,9 +1354,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         target_block: ?physics.BlockRayTarget = null,
         target_entity: ?physics.EntityRayHit = null,
         touch: touch_controls.TouchControls = .{},
-        /// The buttons that strike and that set down, which go on doing so while they are held.
-        striking: touch_controls.Repeater = .{},
-        building: touch_controls.Repeater = .{},
+        /// What the player's hands are at, and what a blade in them was put to with the press of the button.
+        hands: hands.Hands = .{},
+        blade_put_to: hands.Stuff = .growth,
         /// What was dug last: a hand with a tool in it sets that down again.
         dug_last: items.ItemId = 0,
         /// How much of the sky the eye is used to: the shade of the woods becomes brighter after a moment.
@@ -3485,27 +3489,202 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.falls.forgetGone();
     }
 
-    /// From one stroke, or one block set down, to the next while the button is held, in seconds; and from one swing of
-    /// the machete to the next.
-    const stroke_pace_s: f32 = 0.20;
-    const swing_pace_s: f32 = 0.36;
+    /// What a blow is struck with while `held` is in hand.
+    fn strikerOf(items_reg: *const items.ItemRegistry, held: items.ItemStack) hands.Striker {
+        return switch (held.payload) {
+            .procedural_tool => |tool| .{ .forged = tool },
+            .base_item => |id| if (id == items_reg.built_ins.machete) .machete else .hand,
+            .empty => .hand,
+        };
+    }
 
-    /// Strikes the block at `hit` with what is in hand, here and in the worlds of whoever plays along. The machete
-    /// clears all that grows around there; anything else, and the machete on wood or stone, takes that one block. What
-    /// comes loose flies toward the player.
+    /// The thing that a blow meets before any cube. Neither what a thumb could take beside the line of sight nor what
+    /// comes loose from the digging is in its way.
+    fn thingBeforeBlow(app_state: *const AppState) ?physics.EntityRayHit {
+        const thing: physics.EntityRayHit = app_state.target_entity orelse return null;
+        const is_nearest: bool = if (app_state.target_block) |target| thing.distance <= target.distance else true;
+        return if (is_nearest and !thing.is_beside_ray and thing.kind != .item_drop) thing else null;
+    }
+
+    /// What the cube is made of that a blow meets now. Null where it meets none that can be taken.
+    fn stuffBeforeBlow(app_state: *const AppState, active: *const ServerSession) ?hands.Stuff {
+        const target: physics.BlockRayTarget = app_state.target_block orelse return null;
+        const stroke: world_sim.Edit = active.world.strokeAt(target.hit_block) orelse return null;
+        return if (thingBeforeBlow(app_state) == null) .of(&active.assets.blocks.built_ins, stroke.block.typ) else null;
+    }
+
+    /// Whether a button that is held goes on striking `stuff`. A blade goes on through what grows and leaves wood and
+    /// ground alone, or a way cut through the bushes would dig holes; pressed for them, it goes on with them as well.
+    fn strikesOn(
+        app_state: *const AppState,
+        striker: hands.Striker,
+        stuff: hands.Stuff,
+    ) bool {
+        return striker != .machete or stuff == .growth or stuff == app_state.blade_put_to;
+    }
+
+    /// Whether the player looks at firewood within reach.
+    fn isWoodInReach(app_state: *const AppState) bool {
+        const thing: physics.EntityRayHit = app_state.target_entity orelse return false;
+        return thing.kind.isFirewood() and thing.distance <= physics.hands_reach;
+    }
+
+    /// What USE does with the thing in hand and what is before the eyes now. Null where that is nothing.
+    fn actOfUse(
+        app_state: *const AppState,
+        active: *const ServerSession,
+        held: items.ItemStack,
+    ) ?hands.Act {
+        const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
+        const target: ?physics.BlockRayTarget = app_state.target_block;
+        const id: items.ItemId = switch (held.payload) {
+            .base_item => |id| id,
+            else => return if (target != null) .set_cube else null,
+        };
+        if (id == bi.matches) {
+            return if (isWoodInReach(app_state)) .strike_match else null;
+        }
+        const things_laid_down = [_]items.ItemId{
+            bi.firewood_twig, bi.firewood_branch, bi.firewood_log, bi.raw_rabbit, bi.raw_trout, bi.river_stone,
+        };
+        for (things_laid_down) |thing| {
+            if (id == thing) {
+                return .lay_down;
+            }
+        }
+        if (id == bi.wild_berries) {
+            return .eat_berries;
+        }
+        if (id == bi.cooked_rabbit or id == bi.cooked_trout or id == bi.charred_meat) {
+            return .eat_meal;
+        }
+        const aim: physics.BlockRayTarget = target orelse return null;
+        if (id == bi.brass_compass or id == bi.bow_drill or id == bi.plant_fiber) {
+            return null;
+        }
+        if (id == bi.trail_flag) {
+            const at: [3]i32 = aim.hit_block;
+            const trunk: voxel.Block = active.world.getLoadedBlock(at[0], at[1], at[2]) orelse return null;
+            const holds_flag: bool = aim.normal[2] == 0 and
+                backcountry.isFlagHostBlock(&active.assets.blocks, trunk.typ);
+            return if (aim.distance <= 4.0 and holds_flag) .tie_flag else null;
+        }
+        if (id == bi.rabbit_snare) {
+            const can_stand: bool = app_state.bc.canSetSnare(&active.world, aim.hit_block, aim.normal);
+            return if (aim.distance <= 4.5 and can_stand) .set_trap else null;
+        }
+        if (id == bi.fish_trap) {
+            const place: ?[3]i32 = app_state.bc.fishTrapPlace(&active.world, aim.hit_block, aim.place_block);
+            return if (aim.distance <= 5.0 and place != null) .set_trap else null;
+        }
+        return .set_cube;
+    }
+
+    /// What HIT, USE and TAKE would have the hands do now, with the thing in hand and what is before the eyes.
+    fn asksOfHands(
+        app_state: *const AppState,
+        active: *const ServerSession,
+        player_inventory: ?*const items.Inventory,
+        held: items.ItemStack,
+    ) hands.Asks {
+        const items_reg: *const items.ItemRegistry = &active.assets.items_reg;
+        const held_item_id: ?items.ItemId = switch (held.payload) {
+            .base_item => |id| id,
+            else => null,
+        };
+        var hit: hands.Ask = .{};
+        if (held_item_id == items_reg.built_ins.matches and isWoodInReach(app_state)) {
+            hit.act = .strike_match;
+        } else if (held_item_id != items_reg.built_ins.bow_drill) {
+            // The drill turns for as long as HIT is held (`BackcountryState.stepBowDrill`), and nobody strikes with it.
+            const striker: hands.Striker = strikerOf(items_reg, held);
+            hit.act = .blow(striker.paceS());
+            hit.goes_on = if (stuffBeforeBlow(app_state, active)) |stuff|
+                strikesOn(app_state, striker, stuff)
+            else
+                false;
+        }
+        const slot: usize = @min(app_state.ui_state.selected_hotbar_slot, 8);
+        const has_cube: bool = if (player_inventory) |inventory|
+            inventory.slotToBuildFrom(items_reg, slot, app_state.dug_last) != null
+        else
+            false;
+        const use_act: ?hands.Act = actOfUse(app_state, active, held);
+        return hands.Asks.init(.{
+            .hit = hit,
+            .use = .{ .act = use_act, .goes_on = has_cube and use_act != null and use_act.?.kind == .set_cube },
+            .take = .{ .act = .take },
+        });
+    }
+
+    /// Says why the trap in hand cannot be set where the player aims: with the press, not after the work.
+    fn tellWhyNoTrap(app_state: *AppState, held_item_id: ?items.ItemId) void {
+        const active: *const ServerSession = &(app_state.session orelse return);
+        const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
+        const target: physics.BlockRayTarget = app_state.target_block orelse return;
+        if (held_item_id == bi.rabbit_snare and target.distance <= 4.5 and target.normal[2] > 0) {
+            app_state.ui_state.pushToast(
+                "#d8c088Place snares on flat grass, dirt, or snow in woodland.##",
+                .{ .r = 216, .g = 192, .b = 136, .a = 255 },
+            );
+        }
+        if (held_item_id == bi.fish_trap and target.distance <= 5.0) {
+            app_state.ui_state.pushToast(
+                "#b8cbe0Aim at shallow creek or lake water over a solid bed.##",
+                .{ .r = 164, .g = 186, .b = 208, .a = 255 },
+            );
+        }
+    }
+
+    /// What it sounds like to walk on a block, or to strike it.
+    fn soundOf(kinds: *const voxel.BuiltInBlocks, block_type: u16) wilderness_audio.SfxKind {
+        if (block_type == kinds.snow) {
+            return .step_snow;
+        }
+        return switch (hands.Stuff.of(kinds, block_type)) {
+            .wood => .step_wood,
+            .stone => .step_stone,
+            .growth => .step_grass,
+            .soil => if (block_type == kinds.scree_gravel or block_type == kinds.river_pebbles)
+                .step_stone
+            else
+                .step_grass,
+        };
+    }
+
+    /// Strikes the cube at `target` with what is in hand, here and in the worlds of whoever plays along. The machete
+    /// clears all that grows around there with one swing. Any other cube takes as many blows as it can stand
+    /// (`hands.shareOfBlow`), and one in creative mode. What comes loose flies toward the player.
     fn strikeBlock(
         app_state: *AppState,
         player_inventory: ?*items.Inventory,
-        held_item_id: ?items.ItemId,
-        hit: [3]i32,
+        striker: hands.Striker,
+        is_creative: bool,
+        target: physics.BlockRayTarget,
     ) void {
         const active: *ServerSession = &(app_state.session orelse return);
         const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
         const blocks: *const voxel.BlockRegistry = &active.assets.blocks;
         const items_reg: *const items.ItemRegistry = &active.assets.items_reg;
-        const is_machete: bool = held_item_id == items_reg.built_ins.machete;
-        const swath: ?world_sim.Edit = if (is_machete) active.world.swathAt(hit) else null;
+        const settings: game_ui.ClientSettings = app_state.ui_state.settings;
+        const hit: [3]i32 = target.hit_block;
+        const swath: ?world_sim.Edit = if (striker == .machete) active.world.swathAt(hit) else null;
         const stroke: world_sim.Edit = swath orelse active.world.strokeAt(hit) orelse return;
+        // No two strokes sound quite the same.
+        const pitch: f32 = 0.90 + 0.05 * _f32(app_state.frame_counter % 4);
+        if (swath == null and !is_creative) {
+            const block_type: u16 = stroke.block.typ;
+            const share: f32 = hands.shareOfBlow(striker, blocks, block_type);
+            if (!app_state.fx.marks.strike(hit, block_type, target.normal, share)) {
+                // It still stands: a knock, and a chip or two from the side that was struck.
+                app_state.fx.spawnBlockBreakBurst(blocks, .around(target.place_block, 0), block_type, 2) catch |err| {
+                    std.log.warn("cubyz chips failed: {s}", .{@errorName(err)});
+                };
+                const knock: wilderness_audio.SfxKind = soundOf(&blocks.built_ins, block_type);
+                app_state.voxel_audio.playWildernessSfx(knock, settings, 0.75 * pitch);
+                return;
+            }
+        }
         const taken: u32 = applyEdit(app_state, stroke);
         if (taken == 0) {
             return;
@@ -3515,7 +3694,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             takeFlagsOff(app_state, player_inventory, stroke.box);
             fellLooseTree(app_state, player_inventory, hit, stroke.block.typ);
         }
-        app_state.fx.triggerSwing();
         app_state.fx.spawnBlockBreakBurst(
             blocks,
             stroke.box,
@@ -3524,9 +3702,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         ) catch |err| {
             std.log.warn("cubyz break burst failed: {s}", .{@errorName(err)});
         };
-        // No two strokes sound quite the same.
-        const pitch: f32 = 0.90 + 0.05 * _f32(app_state.frame_counter % 4);
-        const settings: game_ui.ClientSettings = app_state.ui_state.settings;
         if (blocks.built_ins.isGrowth(stroke.block.typ)) {
             app_state.voxel_audio.playWildernessSfx(.leaf_slash, settings, if (swath != null) pitch else pitch + 0.35);
         } else {
@@ -3706,6 +3881,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.touch.layout = touch_controls.Layout.init(screen, .{
             .has_take = app_state.has_take_prompt,
             .has_sink = can_sink,
+            .has_fly = app_state.ui_state.settings.dev_cheats,
         });
     }
 
@@ -3812,6 +3988,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
 
+        // Without the cheats nobody flies: whoever turns them off up there, or comes back to a world saved in flight,
+        // comes down. A fall hurts nobody.
+        const can_fly: bool = app_state.ui_state.settings.dev_cheats;
+        phys_world.flying = phys_world.flying and can_fly;
+
         var move_forward: f32 = 0.0;
         var move_right: f32 = 0.0;
         var input: physics.PlayerInput = .{};
@@ -3840,7 +4021,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .crouch_held = goes_down,
                 .fly_up_held = goes_up,
                 .fly_down_held = goes_down,
-                .toggle_fly_pressed = z.isKeyPressed(frame.input, .h) or thumbs.tapped.contains(.fly),
+                .toggle_fly_pressed = can_fly and
+                    (z.isKeyPressed(frame.input, .h) or thumbs.tapped.contains(.fly)),
             };
         }
 
@@ -3895,26 +4077,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
             const foot: [3]i32 = blockUnderFeet(phys_world);
             const under: voxel.Block = active.world.getLoadedBlock(foot[0], foot[1], foot[2]) orelse .air;
-            const bb: voxel.BuiltInBlocks = active.assets.blocks.built_ins;
-            if (under.typ == bb.snow) {
-                break :blk .step_snow;
-            }
-            if (bb.isTrunk(under.typ) or under.typ == bb.oak_planks or under.typ == bb.oak_fence) {
-                break :blk .step_wood;
-            }
-            if (under.typ == bb.stone or
-                under.typ == bb.mossy_stone or
-                under.typ == bb.cobblestone or
-                under.typ == bb.scree_gravel or
-                under.typ == bb.river_pebbles or
-                under.typ == bb.bedrock or
-                under.typ == bb.coal_ore or
-                under.typ == bb.iron_ore or
-                under.typ == bb.gold_ore)
-            {
-                break :blk .step_stone;
-            }
-            break :blk .step_grass;
+            break :blk soundOf(&active.assets.blocks.built_ins, under.typ);
         };
         if (grounded and !app_state.voxel_audio.was_grounded and pre_step_vel_z < -5.0) {
             app_state.voxel_audio.playWildernessSfx(foot_kind, app_state.ui_state.settings, 0.78);
@@ -3952,6 +4115,42 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         };
         const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
 
+        // One pair of hands: they hear what each button asks for, and tell what begins now and what is done.
+        var news: hands.News = .{};
+        if (playing) {
+            var asks: hands.Asks = asksOfHands(app_state, active, player_inventory, held_stack);
+            const hit: *hands.Ask = asks.getPtr(.hit);
+            hit.is_pressed = hits;
+            hit.is_down = keeps_hitting;
+            const use: *hands.Ask = asks.getPtr(.use);
+            use.is_pressed = uses_item;
+            use.is_down = keeps_using;
+            const take: *hands.Ask = asks.getPtr(.take);
+            take.is_pressed = z.isKeyPressed(frame.input, .e) or thumbs.pressed.contains(.take);
+            take.is_down = z.isKeyDown(frame.input, .e) or thumbs.held.contains(.take);
+            if (uses_item and use.act == null) {
+                tellWhyNoTrap(app_state, held_item_id);
+            }
+            news = app_state.hands.step(asks, delta_seconds);
+        }
+        if (news.begun) |act| {
+            // What has its effect at once swings the arm itself, where it succeeds.
+            if (act.lands_s > 0.0 and !act.needs_holding) {
+                app_state.fx.swingFor(2.0 * act.lands_s);
+            }
+        }
+        const long_work: ?hands.Act.Kind = app_state.hands.longWork();
+        app_state.fx.is_at_work = long_work != null;
+        if (long_work != null and app_state.fx.swing_progress == 0.0) {
+            // A bite, or a turn of the cord, and the next one.
+            app_state.fx.swingFor(0.4);
+            if (long_work == .eat) {
+                const pitch: f32 = 0.92 + 0.06 * _f32(app_state.frame_counter % 4);
+                app_state.voxel_audio.playWildernessSfx(.eat_crunch, app_state.ui_state.settings, pitch);
+            }
+        }
+        const landed: ?hands.Act.Kind = if (news.landed) |act| act.kind else null;
+
         if (playing) {
             // `R` toggles trail-flag color (Orange/Yellow/Blue/Red) or firewood drop alignment.
             if (z.isKeyPressed(frame.input, .r) or turns_held_item) {
@@ -3976,7 +4175,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
 
             // `E` picks up targeted firewood, cooking food, river stone, trail flag, or wild berries.
-            if (z.isKeyPressed(frame.input, .e) or thumbs.pressed.contains(.take)) {
+            if (landed == .take) {
                 if (player_inventory) |inv| {
                     var stripped_bush: ?world_sim.Edit = null;
                     var taken: ?backcountry.Taken = null;
@@ -4087,133 +4286,66 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.bc.bow_drill_progress = 0.0;
             }
 
-            // Held down, the buttons go on striking blocks and setting blocks down, with a tool, a block or nothing in
-            // the hand. All else asks for a press each time.
-            const is_blade: bool = held_item_id == bi.machete;
-            const goes_on: bool = held_stack.isEmpty() or
-                active.assets.items_reg.isTool(held_stack) or
-                active.assets.items_reg.blockOf(held_stack) != null;
-            const strikes: bool = app_state.striking.step(
-                hits,
-                keeps_hitting and goes_on,
-                if (is_blade) swing_pace_s else stroke_pace_s,
-                delta_seconds,
-            );
-            const builds: bool = app_state.building.step(
-                uses_item,
-                keeps_using and goes_on,
-                stroke_pace_s,
-                delta_seconds,
-            );
-            if (strikes) {
-                if (hits) {
-                    app_state.fx.triggerSwing();
+            if (landed == .blow) {
+                const striker: hands.Striker = strikerOf(&active.assets.items_reg, held_stack);
+                const stuff: ?hands.Stuff = stuffBeforeBlow(app_state, active);
+                if (news.is_first) {
+                    app_state.blade_put_to = stuff orelse .growth;
                 }
-                const striking_match_on_wood: bool = hits and
-                    held_item_id == bi.matches and
-                    app_state.target_entity != null and
-                    app_state.target_entity.?.kind.isFirewood() and
-                    app_state.target_entity.?.distance <= physics.hands_reach;
-                if (striking_match_on_wood) {
-                    const hit: physics.EntityRayHit = app_state.target_entity.?;
-                    const res: backcountry.MatchIgniteResult = app_state.bc.igniteWoodAtWorldHit(
-                        phys_world,
-                        hit,
-                        0.34,
-                        0.45,
-                    );
-                    if (res == .ignited or res == .fizzled_wet_or_thick) {
-                        tellOfFire(app_state, hit, res == .ignited);
-                        if (!is_creative) {
-                            if (player_inventory) |inv| {
-                                if (selected_slot < inv.slots.len and inv.slots[selected_slot].count > 0) {
-                                    inv.slots[selected_slot].count -= 1;
-                                    if (inv.slots[selected_slot].count == 0) {
-                                        inv.slots[selected_slot] = items.ItemStack.empty;
-                                    }
-                                }
-                            }
-                        }
+                if (thingBeforeBlow(app_state)) |thing| {
+                    // Only the blow of a press pushes it, or a hand that goes on digging would strew the firewood.
+                    if (news.is_first) {
+                        phys_world.pushTargetedEntity(thing, if (thing.kind.isFirewood()) 18.0 else 180.0);
                         app_state.voxel_audio.playWildernessSfx(
-                            if (res == .ignited) .match_strike else .steam_hiss,
+                            if (thing.kind.isFirewood()) .branch_clatter else .cairn_clink,
                             app_state.ui_state.settings,
-                            if (res == .ignited) 1.04 else 0.96,
+                            0.94,
                         );
-                        if (res == .fizzled_wet_or_thick) {
-                            app_state.ui_state.pushToast("#b8cbe0Too thick or damp -- start with dry twigs.##", .{
-                                .r = 164,
-                                .g = 186,
-                                .b = 208,
-                                .a = 255,
-                            });
-                        }
                     }
-                } else {
-                    // A blow pushes only what the line of sight itself meets: neither what a thumb could take beside it
-                    // nor what comes loose from the digging.
-                    const hit_entity_closer: bool = if (app_state.target_entity) |entity_hit|
-                        !entity_hit.is_beside_ray and
-                            entity_hit.kind != .item_drop and
-                            (if (app_state.target_block) |target| entity_hit.distance <= target.distance else true)
-                    else
-                        false;
-                    if (hit_entity_closer) {
-                        if (hits) {
-                            const push_imp: f32 = if (app_state.target_entity.?.kind.isFirewood()) 18.0 else 180.0;
-                            phys_world.pushTargetedEntity(app_state.target_entity.?, push_imp);
-                            app_state.voxel_audio.playWildernessSfx(
-                                if (app_state.target_entity.?.kind.isFirewood()) .branch_clatter else .cairn_clink,
-                                app_state.ui_state.settings,
-                                0.94,
+                } else if (app_state.target_block) |target| {
+                    // The eyes may have moved on since the arm went out.
+                    if (stuff != null and strikesOn(app_state, striker, stuff.?)) {
+                        strikeBlock(app_state, player_inventory, striker, is_creative, target);
+                    }
+                }
+            } else if (landed != null and landed != .take) {
+                var consumed_item: bool = false;
+
+                if (landed == .set_cube) {
+                    if (app_state.target_block) |target| {
+                        const has_cube: bool =
+                            setBlockDown(app_state, player_inventory, is_creative, target.place_block);
+                        if (!has_cube and news.is_first) {
+                            app_state.ui_state.pushToast(
+                                "#b8cbe0No blocks in the pack to set down.##",
+                                .{ .r = 164, .g = 186, .b = 208, .a = 255 },
                             );
                         }
-                    } else if (app_state.target_block) |target| {
-                        // Held down, a blade goes on through what grows and leaves the wood and the ground alone.
-                        const is_met: bool = hits or !is_blade or active.world.swathAt(target.hit_block) != null;
-                        if (is_met) {
-                            strikeBlock(app_state, player_inventory, held_item_id, target.hit_block);
-                        }
                     }
-                }
-            } else if (builds and !uses_item) {
-                if (app_state.target_block) |target| {
-                    _ = setBlockDown(app_state, player_inventory, is_creative, target.place_block);
-                }
-            } else if (uses_item) {
-                var consumed_item: bool = false;
-                var handled_bc_rmb: bool = false;
-
-                if (held_item_id) |id| {
-                    if (id == bi.matches) {
-                        handled_bc_rmb = true;
-                        if (app_state.target_entity) |hit| {
-                            if (hit.kind.isFirewood() and hit.distance <= physics.hands_reach) {
-                                app_state.fx.triggerSwing();
-                                const res: backcountry.MatchIgniteResult = app_state.bc.igniteWoodAtWorldHit(
-                                    phys_world,
-                                    hit,
-                                    0.34,
-                                    0.45,
+                } else if (landed == .strike_match) {
+                    // The hand may have turned to another thing, and the eyes to another place, since it was struck.
+                    if (held_item_id == bi.matches and isWoodInReach(app_state)) {
+                        const wood: physics.EntityRayHit = app_state.target_entity.?;
+                        const res: backcountry.MatchIgniteResult =
+                            app_state.bc.igniteWoodAtWorldHit(phys_world, wood, 0.34, 0.45);
+                        if (res == .ignited or res == .fizzled_wet_or_thick) {
+                            tellOfFire(app_state, wood, res == .ignited);
+                            consumed_item = true;
+                            app_state.voxel_audio.playWildernessSfx(
+                                if (res == .ignited) .match_strike else .steam_hiss,
+                                app_state.ui_state.settings,
+                                if (res == .ignited) 1.04 else 0.96,
+                            );
+                            if (res == .fizzled_wet_or_thick) {
+                                app_state.ui_state.pushToast(
+                                    "#b8cbe0Too thick or damp -- start with dry twigs.##",
+                                    .{ .r = 164, .g = 186, .b = 208, .a = 255 },
                                 );
-                                if (res == .ignited or res == .fizzled_wet_or_thick) {
-                                    tellOfFire(app_state, hit, res == .ignited);
-                                    consumed_item = true;
-                                    app_state.voxel_audio.playWildernessSfx(
-                                        if (res == .ignited) .match_strike else .steam_hiss,
-                                        app_state.ui_state.settings,
-                                        if (res == .ignited) 1.04 else 0.96,
-                                    );
-                                    if (res == .fizzled_wet_or_thick) {
-                                        app_state.ui_state.pushToast(
-                                            "#b8cbe0Too thick or damp -- start with dry twigs.##",
-                                            .{ .r = 164, .g = 186, .b = 208, .a = 255 },
-                                        );
-                                    }
-                                }
                             }
                         }
-                    } else if (id == bi.firewood_twig or id == bi.firewood_branch or id == bi.firewood_log) {
-                        handled_bc_rmb = true;
+                    }
+                } else if (held_item_id) |id| {
+                    if (id == bi.firewood_twig or id == bi.firewood_branch or id == bi.firewood_log) {
                         app_state.fx.triggerSwing();
                         const size: backcountry.FirewoodSize = if (id == bi.firewood_twig)
                             .twig
@@ -4237,7 +4369,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             );
                         }
                     } else if (id == bi.raw_rabbit or id == bi.raw_trout) {
-                        handled_bc_rmb = true;
                         app_state.fx.triggerSwing();
                         const kind: backcountry.CookingFoodKind = if (id == bi.raw_rabbit) .rabbit else .trout;
                         const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
@@ -4275,8 +4406,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         id == bi.charred_meat or
                         id == bi.wild_berries)
                     {
-                        handled_bc_rmb = true;
-                        app_state.fx.triggerSwing();
                         const relief: f32 = if (id == bi.cooked_rabbit)
                             0.65
                         else if (id == bi.cooked_trout)
@@ -4293,7 +4422,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             1.02,
                         );
                     } else if (id == bi.trail_flag) {
-                        handled_bc_rmb = true;
                         if (app_state.target_block) |target| {
                             if (target.distance <= 4.0 and target.normal[2] == 0) {
                                 const day_num: u16 = @intCast(@min(active.world.world_time_ticks / 24000, 65535));
@@ -4321,7 +4449,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             }
                         }
                     } else if (id == bi.river_stone) {
-                        handled_bc_rmb = true;
                         app_state.fx.triggerSwing();
                         var stacked_cairn: bool = false;
                         if (app_state.target_block) |target| {
@@ -4363,7 +4490,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             } else |_| {}
                         }
                     } else if (id == bi.rabbit_snare) {
-                        handled_bc_rmb = true;
                         if (app_state.target_block) |target| {
                             if (target.distance <= 4.5 and target.normal[2] > 0) {
                                 const now_sec: f64 = backcountry.worldTimeSec(active.world.world_time_ticks);
@@ -4392,16 +4518,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         .block_b = target.normal,
                                         .vec_f32 = .{ phys_world.yaw_rad, 0.0, 0.0 },
                                     });
-                                } else {
-                                    app_state.ui_state.pushToast(
-                                        "#d8c088Place snares on flat grass, dirt, or snow in woodland.##",
-                                        .{ .r = 216, .g = 192, .b = 136, .a = 255 },
-                                    );
                                 }
                             }
                         }
                     } else if (id == bi.fish_trap) {
-                        handled_bc_rmb = true;
                         if (app_state.target_block) |target| {
                             if (target.distance <= 5.0) {
                                 const now_sec: f64 = backcountry.worldTimeSec(active.world.world_time_ticks);
@@ -4430,16 +4550,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         .block_b = target.place_block,
                                         .vec_f32 = .{ phys_world.yaw_rad, 0.0, 0.0 },
                                     });
-                                } else {
-                                    app_state.ui_state.pushToast(
-                                        "#b8cbe0Aim at shallow creek or lake water over a solid bed.##",
-                                        .{ .r = 164, .g = 186, .b = 208, .a = 255 },
-                                    );
                                 }
                             }
                         }
-                    } else if (id == bi.brass_compass or id == bi.bow_drill or id == bi.plant_fiber) {
-                        handled_bc_rmb = true;
                     }
                 }
 
@@ -4453,25 +4566,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         }
                     }
                 }
-
-                if (!handled_bc_rmb) {
-                    if (app_state.target_block) |target| {
-                        if (!setBlockDown(app_state, player_inventory, is_creative, target.place_block)) {
-                            app_state.ui_state.pushToast(
-                                "#b8cbe0No blocks in the pack to set down.##",
-                                .{ .r = 164, .g = 186, .b = 208, .a = 255 },
-                            );
-                        }
-                    }
-                }
             }
         }
 
         app_state.bc.is_guest = app_state.p2p.role == .guest and app_state.p2p.welcome_received;
         app_state.bc.other_count = 0;
-        for (app_state.fx.remote_hikers) |hiker| {
-            if (hiker.active) {
-                app_state.bc.others_m[app_state.bc.other_count] = hiker.world_pos;
+        for (app_state.fx.remote_hikers) |remote_hiker| {
+            if (remote_hiker.active) {
+                app_state.bc.others_m[app_state.bc.other_count] = remote_hiker.world_pos;
                 app_state.bc.other_count += 1;
             }
         }
@@ -4648,6 +4750,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const is_steering: bool = app_state.ui_state.screen == .in_game and !app_state.ui_state.chat_open;
         if (!is_steering and z.isPointerLocked(frame.input)) {
             z.enableCursor(frame.input);
+        }
+        if (!is_steering) {
+            app_state.hands.letGo();
         }
 
         var ambient_targets: wilderness_audio.AmbientMixTargets = .{ .wind_level = 0.25 };
@@ -5024,6 +5129,9 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(things);
     refAllDecls(building);
     refAllDecls(bag);
+    refAllDecls(buttons);
+    refAllDecls(camera);
+    refAllDecls(hiker);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
     refAllDecls(touch_controls);
@@ -5047,6 +5155,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(save_queue);
     refAllDecls(eye_adaptation);
     refAllDecls(felling);
+    refAllDecls(hands);
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
 }

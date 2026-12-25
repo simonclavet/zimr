@@ -24,6 +24,7 @@ const voxel = @import("voxel.zig");
 const items = @import("items.zig");
 const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
+const hands = @import("hands.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -37,6 +38,7 @@ const cosRad = zm.cosRad;
 const lerp = zm.lerp;
 const pi = zm.pi;
 const sinRad = zm.sinRad;
+const splat3 = zm.splat3;
 const _u32 = zm._u32;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -1039,6 +1041,67 @@ pub fn trailJacketColor(peer_id: u32) [3]f32 {
     return palette[@intCast(peer_id % palette.len)];
 }
 
+/// The cracks that blows leave in a cube, as they lie on one of its sides, a character to a texel. A spot is dark once
+/// as many tenths of the cube are gone as its digit says.
+const crack_picture = [_][]const u8{
+    "...9............",
+    "...8.........9..",
+    "....7.......9...",
+    "....6.......8...",
+    ".....5.....7....",
+    ".....44...6.....",
+    "..9....3.5......",
+    "...8...22.......",
+    "....76..1.......",
+    "......5411344...",
+    ".........2...56.",
+    ".........3.....7",
+    "........4.......",
+    "........55......",
+    "..........6.....",
+    "..........7.....",
+};
+
+/// Draws the cracks of a cube that has been struck and still stands, on the side that was struck last: they are all
+/// that tells how many blows it still takes.
+fn appendCracks(
+    mark: hands.Marks.Mark,
+    floating_origin: [3]i32,
+    out_boxes: []OrientedBoxInstance,
+    io_count: *usize,
+) void {
+    const texel_m: f32 = voxel.block_m / _f32(crack_picture.len);
+    const out: Vec3 = .{ _f32(mark.side[0]), _f32(mark.side[1]), _f32(mark.side[2]) };
+    // Upright on a side; on the top and the bottom its upper edge lies to the north.
+    const is_upright: bool = mark.side[2] == 0;
+    const up: Vec3 = if (is_upright) .{ 0.0, 0.0, 1.0 } else .{ 0.0, 1.0, 0.0 };
+    const across: Vec3 = if (is_upright) .{ -out[1], out[0], 0.0 } else .{ 1.0, 0.0, 0.0 };
+    const face: Vec3 = voxel.localMiddleOf(floating_origin, mark.block) + out * splat3(voxel.block_m / 2.0);
+    // They stand out of the cube by four millimeters, so that nothing flickers.
+    const half: Vec3 = @abs(up + across) * splat3(texel_m / 2.0) + @abs(out) * splat3(0.004);
+    const middle: f32 = _f32(crack_picture.len - 1) / 2.0;
+    for (crack_picture, 0..) |row, row_index| {
+        for (row, 0..) |spot, column| {
+            if (spot == '.' or mark.taken * 10.0 < _f32(spot - '0')) {
+                continue;
+            }
+            const right_m: f32 = (_f32(column) - middle) * texel_m;
+            const up_m: f32 = (middle - _f32(row_index)) * texel_m;
+            appendBox(out_boxes, io_count, OrientedBoxInstance.fromYawPitch(
+                face + across * splat3(right_m) + up * splat3(up_m),
+                half,
+                0.0,
+                0.0,
+                .{ 0.035, 0.030, 0.026 },
+                -1.0,
+            ));
+        }
+    }
+}
+
+/// How long the arm swings when the thing has its effect at once, as a cube that is set down, in seconds.
+const quick_swing_s: f32 = 0.22;
+
 /// Explicit, zero-global owner of all client-side animated visuals: roaming meadow wildlife,
 /// 16 remote co-op hiker avatars, block-break particle bursts, and first-person held-item motion.
 ///
@@ -1051,8 +1114,15 @@ pub const WorldFxState = struct {
     particles: ArrayList(VoxelParticle) = .empty,
     remote_hikers: [max_remote_hikers]RemoteHikerAvatar = @splat(.{}),
     swing_progress: f32 = 0.0,
+    swing_s: f32 = quick_swing_s,
     walk_bob_phase: f32 = 0.0,
     walk_bob_blend: f32 = 0.0,
+    /// Whether the hands are at something that takes longer than a blow (`hands.Hands.longWork`), and how near the face
+    /// they hold the thing for it, from 0 to 1.
+    is_at_work: bool = false,
+    work_blend: f32 = 0.0,
+    /// The cubes that have been struck and still stand.
+    marks: hands.Marks = .{},
 
     /// Create an empty FX container seeded from `seed` (never zero, since xorshift32 stalls at 0).
     /// Called once during `ClientApp.initState` in `cubyz.zig`.
@@ -1084,6 +1154,9 @@ pub const WorldFxState = struct {
         self.swing_progress = 0.0;
         self.walk_bob_phase = 0.0;
         self.walk_bob_blend = 0.0;
+        self.is_at_work = false;
+        self.work_blend = 0.0;
+        self.marks = .{};
     }
 
     /// Insert or refresh one remote co-op hiker target pose received from a P2P Channel 0 snapshot.
@@ -1358,9 +1431,15 @@ pub const WorldFxState = struct {
     }
 
     /// Kick off the first-person held-item swing arc (progress runs `0 -> 1` inside `step`).
-    /// Called by `ClientApp.stepPlayerAndWorldInteractions` (`cubyz.zig`) on block breaks/placements.
+    /// Called by `ClientApp.stepPlayerAndWorldInteractions` (`cubyz.zig`) when a thing is set down or used.
     pub fn triggerSwing(self: *WorldFxState) void {
+        self.swingFor(quick_swing_s);
+    }
+
+    /// A swing that lasts `lasts_s` seconds and is farthest out after half of them.
+    pub fn swingFor(self: *WorldFxState, lasts_s: f32) void {
         self.swing_progress = 0.001;
+        self.swing_s = @max(lasts_s, 0.05);
     }
 
     /// Puts two deer, two foxes and another hiker on open ground around the place where a player starts, some of them
@@ -1464,11 +1543,13 @@ pub const WorldFxState = struct {
             self.walk_bob_phase += clamped_dt * (7.2 + player_horiz_speed * 0.65);
         }
         if (self.swing_progress > 0.0) {
-            self.swing_progress += clamped_dt * 4.6;
+            self.swing_progress += clamped_dt / self.swing_s;
             if (self.swing_progress >= 1.0) {
                 self.swing_progress = 0.0;
             }
         }
+        const target_work: f32 = if (self.is_at_work) 1.0 else 0.0;
+        self.work_blend += (target_work - self.work_blend) * clamp01(clamped_dt * 9.0);
 
         // 2. Step articulated voxel mobs patrolling smoothly across dry terrain.
         for (self.mobs.items) |*mob| {
@@ -1640,6 +1721,15 @@ pub const WorldFxState = struct {
             ));
         }
 
+        // 4. What blows have left on cubes that still stand. A fence is thinner than its cube, and cracks would hang in
+        //    the air beside it.
+        for (self.marks.slice()) |mark| {
+            const there: voxel.Block = world.getLoadedBlock(mark.block[0], mark.block[1], mark.block[2]) orelse .air;
+            if (there.typ == mark.block_type and there.typ != world.block_registry.built_ins.oak_fence) {
+                appendCracks(mark, floating_origin, out_boxes, &box_count);
+            }
+        }
+
         return @intCast(box_count);
     }
 
@@ -1666,11 +1756,14 @@ pub const WorldFxState = struct {
         const bob_z: f32 = @abs(sinRad(self.walk_bob_phase)) * 0.020 * self.walk_bob_blend;
         const swing_arc: f32 = if (self.swing_progress > 0.0) sinRad(self.swing_progress * pi) else 0.0;
 
-        const base_x: f32 = 0.44 + bob_x - swing_arc * 0.16;
-        const base_y: f32 = 0.80 + swing_arc * 0.12;
-        const base_z: f32 = -0.34 + bob_z - swing_arc * 0.10;
-        const base_yaw: f32 = -0.52 + swing_arc * 0.42;
-        const base_pitch: f32 = -0.18 - swing_arc * 0.88;
+        // At work on it, the hands hold the thing before the face, and it moves up and down a little.
+        const near: f32 = self.work_blend;
+        const away: f32 = 1.0 - near;
+        const base_x: f32 = 0.44 * away + 0.10 * near + bob_x - swing_arc * 0.16 * away;
+        const base_y: f32 = 0.80 * away + 0.64 * near + swing_arc * (0.12 * away - 0.04 * near);
+        const base_z: f32 = -0.34 * away - 0.24 * near + bob_z + swing_arc * (0.04 * near - 0.10 * away);
+        const base_yaw: f32 = -0.52 + swing_arc * (0.42 * away + 0.06 * near);
+        const base_pitch: f32 = -0.18 - swing_arc * (0.88 * away + 0.16 * near);
         const bi: items.BuiltInItems = item_registry.built_ins;
         const bark_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.spruce_bark));
         const oak_bark_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.oak_bark));
@@ -2322,6 +2415,86 @@ test "WorldFxState spawns particles, updates mobs, and emits held tool boxes" {
         &held_boxes,
     );
     try expectEqual(@as(u32, 5), held_count);
+}
+
+test "an arm's swing takes the time of its blow, and is farthest out halfway" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = .init(testing_allocator, 7, &block_reg, &item_reg);
+    defer world.deinit();
+    for ([_]f32{ quick_swing_s, 0.28, 0.48 }) |lasts_s| {
+        var fx: WorldFxState = .init(testing_allocator, 7);
+        defer fx.deinit();
+        fx.swingFor(lasts_s);
+        var at_s: f32 = 0.0;
+        while (at_s < 0.5 * lasts_s) : (at_s += 0.004) {
+            fx.step(&world, 0.0, true, 0.004);
+        }
+        try expectApproxEqAbs(0.5, fx.swing_progress, 0.03);
+        while (fx.swing_progress > 0.0) : (at_s += 0.004) {
+            fx.step(&world, 0.0, true, 0.004);
+            try expect(at_s < 2.0);
+        }
+        try expectApproxEqAbs(lasts_s, at_s, 0.01);
+    }
+}
+
+test "a cube that was struck shows cracks on that side, more with every blow, and only while it stands there" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    try block_reg.registerBuiltInBlocks();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    try item_reg.registerBuiltInItems(&block_reg);
+    var world: world_sim.ServerWorld = .init(testing_allocator, 1337, &block_reg, &item_reg);
+    defer world.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    const stone: u16 = block_reg.built_ins.stone;
+    const struck: [3]i32 = .{ 9, 10, 11 };
+    try world.setBlocks(&vfs, .around(struck, 0), .{ .typ = stone, .data = 0 });
+    var fx: WorldFxState = .init(testing_allocator, 5);
+    defer fx.deinit();
+    const boxes: []OrientedBoxInstance = try testing_allocator.alloc(OrientedBoxInstance, max_world_boxes);
+    defer testing_allocator.free(boxes);
+    const origin: [3]i32 = .{ 3, 3, 3 };
+    try expectEqual(@as(u32, 0), fx.buildWorldBoxInstances(&world, origin, boxes));
+
+    const middle: [3]f32 = voxel.localMiddleOf(origin, struck);
+    for (voxel.Neighbor.all) |side| {
+        const out: [3]i32 = side.delta();
+        fx.marks = .{};
+        var drawn_before: u32 = 0;
+        for (0..3) |_| {
+            try expect(!fx.marks.strike(struck, stone, out, 0.25));
+            const drawn: u32 = fx.buildWorldBoxInstances(&world, origin, boxes);
+            try expect(drawn > drawn_before);
+            drawn_before = drawn;
+        }
+        for (boxes[0..drawn_before]) |box| {
+            for (0..3) |axis| {
+                const from_middle: f32 = box.center_pad[axis] - middle[axis];
+                if (out[axis] == 0) {
+                    // Within the cube's own side, to the last texel.
+                    try expect(@abs(from_middle) + box.half_pad[axis] < 0.5 * voxel.block_m + 1.0e-4);
+                } else {
+                    // On the side that was struck, and hardly out of it.
+                    try expectApproxEqAbs(_f32(out[axis]) * 0.5 * voxel.block_m, from_middle, 1.0e-4);
+                    try expect(box.half_pad[axis] < 0.01);
+                }
+            }
+        }
+    }
+    // Another block stands there now, and then none.
+    try world.setBlocks(&vfs, .around(struck, 0), .{ .typ = block_reg.built_ins.dirt, .data = 0 });
+    try expectEqual(@as(u32, 0), fx.buildWorldBoxInstances(&world, origin, boxes));
+    try world.setBlocks(&vfs, .around(struck, 0), .air);
+    try expectEqual(@as(u32, 0), fx.buildWorldBoxInstances(&world, origin, boxes));
+    // A new world knows nothing of the old one's cubes.
+    fx.clear();
+    try expectEqual(@as(usize, 0), fx.marks.count);
 }
 
 test "guests come in around the host on open ground, and nobody stands inside another" {

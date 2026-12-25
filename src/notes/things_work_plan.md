@@ -108,7 +108,10 @@ Each is one commit or a few. After each the game builds, plays, and its check ha
 6. **The old lists move over,** each in a commit of its own: stones, then food, then wood with the fire on it, traps
    last. Matches, the bow drill and the old machete go when flint and dry grass light a fire (R24).
 
-After that come food, hunger, cold and death (card B3), when Simon has answered what is still open about them.
+After that comes food (card B3). Since Dec 25, 14:44 nobody dies in this game and nobody sleeps: hunger and cold are
+two lines of text, *you are hungry* and *you are cold*, and do nothing else (`robot_oft_plan.md`, 5.12). And one kind
+of thing comes to the list, a puzzle: found on the way, played by the fire (5.15). It carries its own state, some 100
+bytes, which is saved with it.
 
 **With others in one world:** the land's edits already go to everybody. Loose cubes and things do not until Charlie3
 has their messages (card C2). Until then a friend sees the hole, and then the cube where it was set. Two who set a

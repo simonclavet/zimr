@@ -89,6 +89,7 @@ const floori = zm.floori;
 const isFinite = zm.isFinite;
 const pi = zm.pi;
 const degFromRad = zm.degFromRad;
+const splat2 = zm.splat2;
 const sqrt1_2 = zm.sqrt1_2;
 const tau = zm.tau;
 const assert = zm.assert;
@@ -145,6 +146,7 @@ const BoundedArray = utils.BoundedArray;
 const warnOnce = utils.warnOnce;
 
 const Allocator = std.mem.Allocator;
+const swap = std.mem.swap;
 
 /// Null-terminated copy of `bytes`. Replaces `Allocator.dupeZ`, removed in Zig
 /// 0.17 (allocSentinel + memcpy, per src/notes/zig17_migration.md). Caller owns
@@ -1617,6 +1619,90 @@ pub fn fillSnapshotKeys(
             };
         }
     }
+}
+
+/// Whether the pointer is a finger: it hides what it touches, rolls a little in every tap, and has one button.
+fn isFinger(ctx: *const UiContext) bool {
+    const state: *const runtime.input.InputState = ctx.input_state orelse return false;
+    return runtime.input.pointerKind(state) == .touch;
+}
+
+fn fingerWithId(fingers: []const runtime.input.TouchPoint, id: i32) ?runtime.input.TouchPoint {
+    for (fingers) |finger| {
+        if (finger.id == id) {
+            return finger;
+        }
+    }
+    return null;
+}
+
+/// Fills a snapshot's pointer from the engine's input state, as each frame's snapshot must be: where it is, and what
+/// its left button does.
+///
+/// The frame that sees a press sees the pointer where the press was. At the end of a slow frame a finger is elsewhere,
+/// and it would have pressed whatever lies there. What it did since then comes with the next frame, as in Dear ImGui
+/// (`ConfigInputTrickleEventQueue`).
+///
+/// The engine's mouse goes to whichever finger moved last, and stays pressed until all have lifted. The interface
+/// follows one finger from where it lands to where it lifts: a thumb that rests on the glass neither blocks the other
+/// hand nor tears a drag out of it. Another finger that lands takes over from one that holds nothing.
+pub fn fillSnapshotPointer(
+    snapshot: *InputSnapshot,
+    ctx: *UiContext,
+    state: *const runtime.input.InputState,
+) void {
+    snapshot.mouse_left_down = runtime.input.isMouseButtonDown(state, .left);
+    snapshot.mouse_left_clicked = runtime.input.isMouseButtonPressed(state, .left);
+    snapshot.mouse_left_released = runtime.input.isMouseButtonReleased(state, .left);
+    snapshot.mouse_pos = if (snapshot.mouse_left_clicked)
+        runtime.input.getMousePressPosition(state, .left)
+    else
+        runtime.input.getMousePosition(state);
+
+    const fingers: []const runtime.input.TouchPoint = runtime.input.fingersDown(state);
+    const lifted: []const runtime.input.TouchPoint = runtime.input.fingersLifted(state);
+    // A mouse is in the list of fingers too, and a platform may have no such list: then the engine's mouse is right.
+    const has_fingers: bool = fingers.len > 0 or lifted.len > 0 or ctx.followed_finger != null;
+    if (runtime.input.pointerKind(state) != .touch or !has_fingers) {
+        ctx.followed_finger = null;
+        return;
+    }
+
+    var newest: ?runtime.input.TouchPoint = null;
+    for (fingers) |finger| {
+        if (finger.has_just_landed) {
+            newest = finger;
+        }
+    }
+    // A field one types in is active as well, but no finger holds it.
+    const holds_item: bool = ctx.active_id != 0 and ctx.active_id != ctx.typing_id;
+    const may_change: bool = ctx.followed_finger == null or !holds_item;
+    if (may_change) {
+        if (newest) |finger| {
+            snapshot.mouse_pos = finger.landing;
+            snapshot.mouse_left_clicked = true;
+            snapshot.mouse_left_released = finger.has_lifted;
+            snapshot.mouse_left_down = !finger.has_lifted;
+            ctx.followed_finger = if (finger.has_lifted) null else finger.id;
+            return;
+        }
+    }
+    snapshot.mouse_left_clicked = false;
+    snapshot.mouse_left_released = false;
+    snapshot.mouse_left_down = false;
+    // Where the last finger left it, unless the one that is followed says otherwise.
+    snapshot.mouse_pos = ctx.input.mouse_pos;
+    const id: i32 = ctx.followed_finger orelse return;
+    if (fingerWithId(fingers, id)) |finger| {
+        snapshot.mouse_pos = .{ finger.x, finger.y };
+        snapshot.mouse_left_down = true;
+        return;
+    }
+    if (fingerWithId(lifted, id)) |finger| {
+        snapshot.mouse_pos = .{ finger.x, finger.y };
+    }
+    snapshot.mouse_left_released = true;
+    ctx.followed_finger = null;
 }
 
 pub fn snapshotShiftDown(s: *const InputSnapshot) bool {
@@ -5372,8 +5458,8 @@ pub const TabBarFrame = struct {
 ///                 typed payload. When the user releases the
 ///                 mouse, the phase stays `.active` for the rest
 ///                 of THIS frame so targets can read the payload
-///                 in `acceptDragDropPayload`; cleanup back to
-///                 `.idle` happens at endFrame.
+///                 in `acceptDragDropPayload`; the next frame
+///                 starts `.idle` (`advanceDrag`).
 /// The payload is stored inline in `payload_buf` to keep the
 /// drag-drop path heap-free. 256 bytes is enough for typical
 /// reference types (struct pointers, ids, small POD structs);
@@ -5383,8 +5469,14 @@ pub const DragDropState = struct {
     pub const payload_cap: usize = 256;
     pub const type_name_cap: usize = 96;
     pub const drag_threshold: f32 = 4;
+    /// A finger rolls by some pixels in every tap: phones let it drift by about this much before they call it a drag.
+    pub const finger_drag_threshold: f32 = 10;
 
     phase: Phase = .idle,
+    /// The button came up in the frame that runs, and the next one starts without this drag.
+    is_last_frame: bool = false,
+    /// Where the button came up, while the interface has not been told yet (`advanceDrag`).
+    kept_back_release: ?Vec2 = null,
     /// Widget that originated the drag (last_item_id at the time
     /// `beginDragDropSource` was called).
     source_widget_id: Id = 0,
@@ -6726,6 +6818,8 @@ fn drawTextAtS(
 
 /// Gap between the mouse and a tooltip's corner: tooltips sit at mouse + this on both axes.
 const tooltip_offset: f32 = 16;
+/// Gap between a finger's middle and a tooltip above it: the finger covers about that much.
+const tooltip_finger_gap: f32 = 30;
 
 /// Where a tooltip of `size` goes so that it stays on the canvas. `preferred` is its corner at mouse +
 /// `tooltip_offset`. On an axis where the tooltip would cross the canvas's far edge it flips to the
@@ -6748,11 +6842,24 @@ fn tooltipPlacement(ctx: *const UiContext, preferred: Vec2, size: Vec2) Vec2 {
     return pos;
 }
 
+/// Where a tooltip of `size` goes for a finger, given the corner that `tooltipPlacement` would take. The hand hides
+/// what is below the finger and beside it, so it stands above. Near the top edge there is no room above, and it goes
+/// where a mouse would have it.
+fn tooltipOverFinger(ctx: *const UiContext, preferred: Vec2, size: Vec2) Vec2 {
+    const finger: Vec2 = preferred - splat2(tooltip_offset);
+    const top: f32 = finger[1] - tooltip_finger_gap - size[1];
+    if (top < 0) {
+        return tooltipPlacement(ctx, preferred, size);
+    }
+    const last_left: f32 = @max(0, _f32(ctx.canvas_w) - size[0]);
+    return .{ clamp(finger[0] - 0.5 * size[0], 0, last_left), top };
+}
+
 fn renderTooltip(ctx: *UiContext, t: TooltipData) void {
     const text_size: Vec2 = measureTextS(ctx, t.text());
     const padding: Vec2 = ctx.style.frame_padding;
     const size: Vec2 = .{ text_size[0] + 2 * padding[0], text_size[1] + 2 * padding[1] };
-    const pos: Vec2 = tooltipPlacement(ctx, t.pos, size);
+    const pos: Vec2 = if (isFinger(ctx)) tooltipOverFinger(ctx, t.pos, size) else tooltipPlacement(ctx, t.pos, size);
     const rect = Rectangle{
         .x = pos[0],
         .y = pos[1],
@@ -7272,10 +7379,15 @@ pub const UiContext = struct {
 
     // ---- P3: Long-press -> right-click synthesis
     // Single-touch long-press tracker. Inspected + mutated by
-    // `applyLongPressSynthesis` once per `beginFrame`. Default-zero
+    // `applyLongPressSynthesis`. Default-zero
     // state means "no touch being tracked"; gets initialised on the
     // first frame a single finger is observed down.
+    // No frame calls it: after half a second it would take a slider or a drag
+    // from a finger that rests. An item slot has a long press of its own.
     long_press: LongPressTracker = .{},
+
+    /// The finger the interface follows, by the platform's number for it (`fillSnapshotPointer`).
+    followed_finger: ?i32 = null,
 
     /// Input snapshot for the in-flight frame. Stamped by
     /// `beginFrame`.
@@ -8028,6 +8140,7 @@ pub const UiContext = struct {
         if (self.frame_count == 0) {
             tryAutoLoad(self);
         }
+        advanceDrag(self);
         letGoOfVanishedItem(self);
         self.saw_button_up = !self.input.mouse_left_down;
         self.frame_count += 1;
@@ -8116,44 +8229,6 @@ pub const UiContext = struct {
         self.pending_tooltip = null;
         self.tooltip_active_this_frame = false;
         self.drag_preview_active_this_frame = false;
-
-        // ---- /b: drag-drop state machine
-        // opens drags via.idle->.pending->.active.
-        // needs the payload to remain readable on the frame the user
-        // releases the mouse so targets can accept it during update().
-        // That means.active->.idle cleanup runs at endFrame, NOT here.
-        // Here we only handle.pending: if the user releases before
-        // crossing the drag threshold, cancel; if movement crosses it,
-        // promote to.active.
-        switch (self.drag_drop.phase) {
-            .idle => {},
-            .pending => {
-                if (!self.input.mouse_left_down) {
-                    // Click released before threshold crossed -> cancel.
-                    self.drag_drop.phase = .idle;
-                } else {
-                    const dx: f32 = self.input.mouse_pos[0] - self.drag_drop.drag_start_pos[0];
-                    const dy: f32 = self.input.mouse_pos[1] - self.drag_drop.drag_start_pos[1];
-                    if (dx * dx + dy * dy >= DragDropState.drag_threshold * DragDropState.drag_threshold) {
-                        self.drag_drop.phase = .active;
-                        debugLogPush(
-                            self,
-                            .drag_started,
-                            "source_id={x}",
-                            .{self.drag_drop.source_widget_id},
-                        );
-                    }
-                }
-            },
-            .active => {
-                // Cleanup deferred to endFrame so this frame's target
-                // accepts can read the payload.
-            },
-        }
-        // Reset the per-frame "inside a target scope" pointer; widgets
-        // may set it during this frame's submission via
-        // beginDragDropTarget.
-        self.drag_drop.target_widget_id = 0;
 
         // ---- keyboard nav advance
         // Process Tab from the PREVIOUS frame's submitted nav items.
@@ -8691,6 +8766,54 @@ fn keepTyping(ctx: *UiContext, id: Id) void {
         ctx.typing_id = id;
         ctx.typing_frame = ctx.frame_count;
     }
+}
+
+/// Takes drag and drop one frame further, at the start of a frame, before anything asks for it.
+///
+/// A drag lasts up to the frame that sees the button come up, for the targets read the payload in that one. A flick can
+/// begin and end in the same frame. Its source has not said yet what it carries, and a target drawn before the source
+/// would ask too early. The interface then sees the button come up one frame later, where it did come up.
+fn advanceDrag(ctx: *UiContext) void {
+    const drag: *DragDropState = &ctx.drag_drop;
+    const input: *InputSnapshot = &ctx.input;
+    if (drag.is_last_frame) {
+        drag.* = .{};
+    }
+    drag.target_widget_id = 0;
+    if (drag.kept_back_release) |place| {
+        drag.kept_back_release = null;
+        if (input.mouse_left_clicked) {
+            // The next press is there already. It goes first, and the flick is given up.
+            drag.* = .{};
+            ctx.active_id = 0;
+        } else {
+            input.mouse_pos = place;
+            input.mouse_left_released = true;
+            input.mouse_left_down = false;
+        }
+    }
+    if (drag.phase == .pending) {
+        const is_finger: bool = isFinger(ctx);
+        const threshold: f32 = if (is_finger) DragDropState.finger_drag_threshold else DragDropState.drag_threshold;
+        const moved: Vec2 = input.mouse_pos - drag.drag_start_pos;
+        const has_left: bool = @reduce(.Add, moved * moved) >= threshold * threshold;
+        // A new press has nothing to do with a drag that an earlier one began, in a tap that one slow frame saw whole.
+        const is_same_press: bool = !input.mouse_left_clicked;
+        const was_held: bool = is_same_press and (input.mouse_left_down or input.mouse_left_released);
+        if (has_left and was_held) {
+            drag.phase = .active;
+            debugLogPush(ctx, .drag_started, "source_id={x}", .{drag.source_widget_id});
+            if (input.mouse_left_released) {
+                drag.kept_back_release = input.mouse_pos;
+                input.mouse_left_released = false;
+                input.mouse_left_down = true;
+            }
+        } else if (!is_same_press or !input.mouse_left_down) {
+            drag.phase = .idle;
+        }
+    }
+    const has_come_up: bool = input.mouse_left_released or !input.mouse_left_down;
+    drag.is_last_frame = drag.phase == .active and has_come_up;
 }
 
 /// Takes the keyboard or the mouse back, at the start of a frame, from an item that went away with it. An item lets go
@@ -47021,6 +47144,9 @@ pub const ItemSlotOpts = struct {
     hovered_glow: Color = .{ .r = 255, .g = 224, .b = 128, .a = 72 },
     /// Optional tooltip displayed while hovered.
     tooltip: []const u8 = "",
+    /// What the tooltip says once a finger, which has no right button, has rested here for half a second: if it lifts
+    /// now, that is a right click. Without these words a slow tap is a tap.
+    rested_tooltip: []const u8 = "",
     /// When non-null, enables automatic drag-source + drop-target payload transfer between item slots.
     drag_source_id: ?u32 = null,
     /// Set true to accept drops from other item slots even if this slot is currently empty.
@@ -47031,82 +47157,27 @@ pub const ItemSlotOpts = struct {
 pub const ItemSlotEvent = struct {
     hovered: bool = false,
     left_clicked: bool = false,
+    /// The right button, or a finger that rested here and lifted without dragging (`ItemSlotOpts.rested_tooltip`).
     right_clicked: bool = false,
     shift_clicked: bool = false,
+    /// This slot's item is being dragged.
     drag_started: bool = false,
+    /// The `drag_source_id` of the slot whose item was let go here. An item let go in its own slot was only clicked.
     dropped_from_id: ?u32 = null,
 };
 
-fn itemSlotImpl(
+/// An item as `itemSlot` shows it in a slot of `rect`: its picture, or a shaded cube of its color, or its short name.
+fn drawItemIcon(
     ctx: *UiContext,
-    id_str: []const u8,
+    rect: Rectangle,
     opts: ItemSlotOpts,
-) ItemSlotEvent {
-    const w: *Window = ctx.current_window orelse return .{};
-    const u: Ui = .{ .ctx = ctx };
-    const id: Id = widgetId(ctx, w, id_str);
-    const sz: Vec2 = .{ @max(opts.size, 24.0), @max(opts.size, 24.0) };
-    const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
-    const rect: Rectangle = .{ .x = at[0], .y = at[1], .width = sz[0], .height = sz[1] };
-
-    if (!u.itemAdd(rect, id)) {
-        advanceLayout(w, sz, ctx.style.item_spacing, ctx.style.window_padding[0]);
-        return .{};
-    }
-
-    const r: Ui.ButtonResult = u.buttonBehavior(rect, id, .{});
-    const shift_down: bool = snapshotShiftDown(&ctx.input);
-    const right_clicked: bool = r.hovered and ctx.input.mouse_right_clicked;
-
-    // Background frame: skinned 9-slice or crisp beveled game slot.
-    const skinned_slot: ?NineSlice = if (ctx.style.skin) |skin|
-        (if (opts.selected) (skin.slot_selected orelse skin.slot_bg) else skin.slot_bg)
-    else
-        null;
-    if (skinned_slot) |ns| {
-        drawNineSlice(ctx, rect, ns);
-    } else {
-        const bg_col: Color = if (opts.selected)
-            .{ .r = 58, .g = 66, .b = 80, .a = 240 }
-        else
-            .{ .r = 24, .g = 28, .b = 36, .a = 228 };
-        drawRectFilled(ctx, rect, Color.toWire(bg_col));
-        // Inner bevel shadow along top/left edges for recessed inventory look.
-        const bevel_dark: Color = .{ .r = 10, .g = 12, .b = 16, .a = 210 };
-        drawRectFilled(
-            ctx,
-            .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = 2 },
-            Color.toWire(bevel_dark),
-        );
-        drawRectFilled(
-            ctx,
-            .{ .x = rect.x + 1, .y = rect.y + 1, .width = 2, .height = rect.height - 2 },
-            Color.toWire(bevel_dark),
-        );
-        const border_col: Color = if (opts.selected)
-            .{ .r = 242, .g = 194, .b = 76, .a = 255 }
-        else if (r.hovered)
-            .{ .r = 176, .g = 196, .b = 224, .a = 245 }
-        else
-            ctx.style.border;
-        drawRect(ctx, rect, Color.toWire(border_col));
-        if (opts.selected) {
-            drawRect(ctx, .{
-                .x = rect.x + 1,
-                .y = rect.y + 1,
-                .width = rect.width - 2,
-                .height = rect.height - 2,
-            }, Color.toWire(border_col));
-        }
-    }
-
-    // Icon texture or shaded voxel swatch.
-    const pad: f32 = @max(5.0, sz[0] * 0.13);
+) void {
+    const pad: f32 = @max(5.0, rect.width * 0.13);
     const icon_rect: Rectangle = .{
         .x = rect.x + pad,
         .y = rect.y + pad,
-        .width = sz[0] - 2.0 * pad,
-        .height = sz[1] - 2.0 * pad,
+        .width = rect.width - 2.0 * pad,
+        .height = rect.height - 2.0 * pad,
     };
     if (opts.tex_id != 0) {
         const eff_tint: ColorU32 = multiplyAlpha(Color.toWire(opts.icon_tint), ctx.alpha_mul);
@@ -47153,17 +47224,14 @@ fn itemSlotImpl(
         };
         drawTextAtS(ctx, lbl_pos, opts.fallback_label, Color.toWire(ctx.style.text));
     }
+}
 
-    // Hover glow overlay.
-    if (r.hovered and opts.hovered_glow.a > 0) {
-        drawRectFilled(ctx, .{
-            .x = rect.x + 2,
-            .y = rect.y + 2,
-            .width = rect.width - 4,
-            .height = rect.height - 4,
-        }, Color.toWire(opts.hovered_glow));
-    }
-
+/// What `itemSlot` writes over an item in a slot of `rect`: how worn a tool is, and how many there are.
+fn drawItemBadges(
+    ctx: *UiContext,
+    rect: Rectangle,
+    opts: ItemSlotOpts,
+) void {
     // Durability bar along bottom edge.
     if (opts.durability >= 0.0) {
         const frac: f32 = clamp(opts.durability, 0.0, 1.0);
@@ -47202,6 +47270,125 @@ fn itemSlotImpl(
         };
         drawTextAtS(ctx, badge_pos, count_str, Color.toWire(.{ .r = 255, .g = 252, .b = 240, .a = 255 }));
     }
+}
+
+/// The item one drags, at the pointer and above everything else. A fingertip hides about 25 pixels around the place it
+/// touches: there the item is large, however small its slot, and the finger holds it by its lower edge.
+fn drawCarriedItem(ctx: *UiContext, opts: ItemSlotOpts) void {
+    const is_finger: bool = isFinger(ctx);
+    const side: f32 = if (is_finger) @max(1.4 * opts.size, 72.0) else opts.size;
+    const rise: f32 = if (is_finger) 0.5 * side else 0.0;
+    const rect: Rectangle = .{
+        .x = ctx.input.mouse_pos[0] - 0.5 * side,
+        .y = ctx.input.mouse_pos[1] - 0.5 * side - rise,
+        .width = side,
+        .height = side,
+    };
+    const drawn_into: ?*DrawList = ctx.current_draw_list;
+    ctx.current_draw_list = &ctx.foreground_dl;
+    defer ctx.current_draw_list = drawn_into;
+    drawItemIcon(ctx, rect, opts);
+    drawItemBadges(ctx, rect, opts);
+}
+
+fn itemSlotImpl(
+    ctx: *UiContext,
+    id_str: []const u8,
+    opts: ItemSlotOpts,
+) ItemSlotEvent {
+    const w: *Window = ctx.current_window orelse return .{};
+    const u: Ui = .{ .ctx = ctx };
+    const id: Id = widgetId(ctx, w, id_str);
+    const sz: Vec2 = .{ @max(opts.size, 24.0), @max(opts.size, 24.0) };
+    const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
+    const rect: Rectangle = .{ .x = at[0], .y = at[1], .width = sz[0], .height = sz[1] };
+
+    if (!u.itemAdd(rect, id)) {
+        advanceLayout(w, sz, ctx.style.item_spacing, ctx.style.window_padding[0]);
+        return .{};
+    }
+
+    // Slots lie side by side with a gap between them. Each takes half of it, so that nothing falls between two.
+    const half_gap: Vec2 = splat2(0.5) * ctx.style.item_spacing;
+    const reach: Rectangle = .{
+        .x = rect.x - half_gap[0],
+        .y = rect.y - half_gap[1],
+        .width = rect.width + 2.0 * half_gap[0],
+        .height = rect.height + 2.0 * half_gap[1],
+    };
+    const r: Ui.ButtonResult = u.buttonBehavior(reach, id, .{});
+    const shift_down: bool = snapshotShiftDown(&ctx.input);
+    const is_carried: bool = ctx.drag_drop.phase == .active and ctx.drag_drop.source_widget_id == id;
+    // Since the press on this slot, while it is held and in the frame that sees it end.
+    const pressed_ms: f32 = 1000.0 * (ctx.frame_time_seconds - ctx.active_id_press_time);
+    const may_rest: bool = opts.rested_tooltip.len > 0 and isFinger(ctx) and !is_carried;
+    const has_rested: bool = may_rest and pressed_ms >= touch_long_press_threshold_ms;
+    const is_long_press: bool = r.just_deactivated and r.pressed and has_rested;
+    const right_clicked: bool = is_long_press or (r.hovered and ctx.input.mouse_right_clicked);
+
+    // Background frame: skinned 9-slice or crisp beveled game slot.
+    const skinned_slot: ?NineSlice = if (ctx.style.skin) |skin|
+        (if (opts.selected) (skin.slot_selected orelse skin.slot_bg) else skin.slot_bg)
+    else
+        null;
+    if (skinned_slot) |ns| {
+        drawNineSlice(ctx, rect, ns);
+    } else {
+        const bg_col: Color = if (opts.selected)
+            .{ .r = 58, .g = 66, .b = 80, .a = 240 }
+        else
+            .{ .r = 24, .g = 28, .b = 36, .a = 228 };
+        drawRectFilled(ctx, rect, Color.toWire(bg_col));
+        // Inner bevel shadow along top/left edges for recessed inventory look.
+        const bevel_dark: Color = .{ .r = 10, .g = 12, .b = 16, .a = 210 };
+        drawRectFilled(
+            ctx,
+            .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = 2 },
+            Color.toWire(bevel_dark),
+        );
+        drawRectFilled(
+            ctx,
+            .{ .x = rect.x + 1, .y = rect.y + 1, .width = 2, .height = rect.height - 2 },
+            Color.toWire(bevel_dark),
+        );
+        const border_col: Color = if (opts.selected)
+            .{ .r = 242, .g = 194, .b = 76, .a = 255 }
+        else if (r.hovered)
+            .{ .r = 176, .g = 196, .b = 224, .a = 245 }
+        else
+            ctx.style.border;
+        drawRect(ctx, rect, Color.toWire(border_col));
+        if (opts.selected) {
+            drawRect(ctx, .{
+                .x = rect.x + 1,
+                .y = rect.y + 1,
+                .width = rect.width - 2,
+                .height = rect.height - 2,
+            }, Color.toWire(border_col));
+        }
+    }
+
+    // An item that is carried leaves a shadow of itself in its slot.
+    const alpha_before: f32 = ctx.alpha_mul;
+    if (is_carried) {
+        ctx.alpha_mul = 0.3 * alpha_before;
+    }
+    drawItemIcon(ctx, rect, opts);
+    ctx.alpha_mul = alpha_before;
+
+    // Hover glow overlay.
+    if (r.hovered and opts.hovered_glow.a > 0) {
+        drawRectFilled(ctx, .{
+            .x = rect.x + 2,
+            .y = rect.y + 2,
+            .width = rect.width - 4,
+            .height = rect.height - 4,
+        }, Color.toWire(opts.hovered_glow));
+    }
+
+    if (!is_carried) {
+        drawItemBadges(ctx, rect, opts);
+    }
 
     w.layout.last_item_id = id;
     w.layout.last_item_rect = rect;
@@ -47211,31 +47398,44 @@ fn itemSlotImpl(
 
     var event: ItemSlotEvent = .{
         .hovered = r.hovered,
-        .left_clicked = r.pressed and !shift_down,
+        .left_clicked = r.pressed and !shift_down and !is_long_press,
         .right_clicked = right_clicked,
         .shift_clicked = r.pressed and shift_down,
     };
 
-    // Optional built-in drag-and-drop between item slots.
+    // Optional built-in drag-and-drop between item slots. It asks for the last item's place: the gap is part of it.
+    w.layout.last_item_rect = reach;
     if (opts.drag_source_id) |src_id| {
-        if (u.beginDragDropSource(.{})) {
+        if (u.beginDragDropSource(.{ .source_no_preview = true })) {
             const payload: ItemSlotDragPayload = .{ .source_id = src_id };
             u.setDragDropPayload(ItemSlotDragPayload, &payload);
             event.drag_started = true;
             u.endDragDropSource();
+            drawCarriedItem(ctx, opts);
         }
     }
     if (opts.accept_drops or opts.drag_source_id != null) {
-        if (u.beginDragDropTarget(.{})) {
+        if (u.beginDragDropTarget(.{ .accept_no_draw_default_rect = true })) {
+            // The ring goes around the slot, not around its reach.
+            drawRect(ctx, .{
+                .x = rect.x - 2,
+                .y = rect.y - 2,
+                .width = rect.width + 4,
+                .height = rect.height + 4,
+            }, Color.toWire(ctx.style.button_active));
             if (u.acceptDragDropPayload(ItemSlotDragPayload, .{})) |dropped| {
-                event.dropped_from_id = dropped.source_id;
+                event.dropped_from_id = if (is_carried) null else dropped.source_id;
             }
             u.endDragDropTarget();
         }
     }
+    w.layout.last_item_rect = rect;
 
-    if (r.hovered and opts.tooltip.len > 0) {
-        u.setTooltip("{s}", .{opts.tooltip});
+    const tooltip: []const u8 = if (r.held and has_rested) opts.rested_tooltip else opts.tooltip;
+    // While one carries something, the names of what lies below the pointer would only hide where it can go.
+    const is_quiet: bool = ctx.drag_drop.phase == .active;
+    if (r.hovered and tooltip.len > 0 and !is_quiet) {
+        u.setTooltip("{s}", .{tooltip});
     }
 
     advanceLayout(w, sz, ctx.style.item_spacing, ctx.style.window_padding[0]);
@@ -47734,4 +47934,433 @@ test "stage C2: itemSlot click/right-click/shift-click, statBar smoothing, and g
     }
     ctx.endFrameNoRender();
     try expect(activated);
+}
+
+// ============================================================================
+// Item slots: things carried from one to another, by a mouse and by fingers
+// ============================================================================
+
+/// Eight slots in two rows, and somebody who moves the things in them about. Whatever the mouse and the fingers do goes
+/// through the engine's input state, as in an app: any number of events between two frames.
+const SlotBag = struct {
+    const row_length: usize = 4;
+    const slot_count: usize = 8;
+    const slot_side: f32 = 40;
+    /// The pointer's number on a page: a mouse has 1, fingers count on from there.
+    const mouse_id: i32 = 1;
+    const thumb: i32 = 7;
+    const finger: i32 = 8;
+
+    ctx: UiContext,
+    gl: Gl = .{},
+    shapes: shapes2d.ShapesTextureState = .{},
+    fonts: text2d.FontCache = .{},
+    state: runtime.input.InputState = .{},
+    frame_s: f32 = 1.0 / 60.0,
+    /// What is in each slot; 0 is nothing.
+    things: [slot_count]u32 = .{ 11, 12, 13, 0, 15, 0, 0, 0 },
+    middles: [slot_count]Vec2 = @splat(.{ 0, 0 }),
+    /// The last item's width, asked for after a slot.
+    seen_width: f32 = 0,
+    clicks: [slot_count]u32 = @splat(0),
+    right_clicks: [slot_count]u32 = @splat(0),
+    drop_count: u32 = 0,
+    /// The slot whose thing is on its way, in the last frame.
+    carried: ?usize = null,
+    tooltip_length: usize = 0,
+
+    /// A bag that has been drawn once, so that the slots' places are known.
+    fn init(self: *SlotBag) void {
+        self.* = .{ .ctx = UiContext.init(testing_allocator) };
+        self.frame();
+    }
+
+    fn deinit(self: *SlotBag) void {
+        self.ctx.deinit();
+    }
+
+    /// One frame of an app: it sees everything that happened since the last one.
+    fn frame(self: *SlotBag) void {
+        var snapshot: InputSnapshot = .{ .delta_time = self.frame_s };
+        fillSnapshotPointer(&snapshot, &self.ctx, &self.state);
+        const ui: Ui = self.ctx.beginFrameRaw(
+            snapshot,
+            &self.state,
+            800,
+            600,
+            &self.gl,
+            &self.shapes,
+            &self.fonts,
+        );
+        self.carried = null;
+        {
+            const options: WindowOpts = .{ .initial_pos = .{ 20, 20 }, .initial_size = .{ 400, 300 } };
+            const window: WindowHandle = ui.window("bag", options) orelse unreachable;
+            defer window.close();
+            for (0..slot_count) |index| {
+                if (index % row_length > 0) {
+                    ui.sameLine(.{});
+                }
+                self.drawSlot(ui, window, index);
+            }
+        }
+        self.tooltip_length = if (self.ctx.pending_tooltip) |tooltip| tooltip.text_len else 0;
+        self.ctx.endFrameNoRender();
+        runtime.input.endFrame(&self.state);
+    }
+
+    fn drawSlot(
+        self: *SlotBag,
+        ui: Ui,
+        window: WindowHandle,
+        index: usize,
+    ) void {
+        const thing: u32 = self.things[index];
+        ui.pushIdInt(@intCast(index));
+        defer ui.popId();
+        const event: ItemSlotEvent = ui.itemSlot("slot", .{
+            .size = slot_side,
+            .count = thing,
+            .fallback_color = if (thing != 0) .red else .blank,
+            .tooltip = "a thing",
+            // Only what is there can be split.
+            .rested_tooltip = if (thing != 0) "let go to split" else "",
+            .drag_source_id = if (thing != 0) @intCast(index) else null,
+            .accept_drops = true,
+        });
+        const rect: Rectangle = window.win.layout.last_item_rect;
+        self.middles[index] = .{ rect.x + 0.5 * rect.width, rect.y + 0.5 * rect.height };
+        self.seen_width = rect.width;
+        if (event.dropped_from_id) |from| {
+            swap(u32, &self.things[from], &self.things[index]);
+            self.drop_count += 1;
+        }
+        self.clicks[index] += @intFromBool(event.left_clicked);
+        self.right_clicks[index] += @intFromBool(event.right_clicked);
+        if (event.drag_started) {
+            self.carried = index;
+        }
+    }
+
+    fn land(self: *SlotBag, id: i32, place: Vec2) void {
+        runtime.input.pushPointerKind(&self.state, if (id == mouse_id) .mouse else .touch);
+        runtime.input.pushTouchDown(&self.state, id, place[0], place[1]);
+        runtime.input.pushMouseMove(&self.state, place[0], place[1]);
+        runtime.input.pushMouseButtonDown(&self.state, 0);
+    }
+
+    fn move(self: *SlotBag, id: i32, place: Vec2) void {
+        runtime.input.pushPointerKind(&self.state, if (id == mouse_id) .mouse else .touch);
+        runtime.input.pushTouchMove(&self.state, id, place[0], place[1]);
+        runtime.input.pushMouseMove(&self.state, place[0], place[1]);
+    }
+
+    fn lift(self: *SlotBag, id: i32) void {
+        runtime.input.pushTouchUp(&self.state, id);
+        runtime.input.pushMouseButtonUp(&self.state, 0);
+    }
+
+    /// Presses at `from`, moves to `to` in ten frames, and lets go there.
+    fn drag(
+        self: *SlotBag,
+        id: i32,
+        from: Vec2,
+        to: Vec2,
+    ) void {
+        self.land(id, from);
+        self.frame();
+        for (1..11) |step| {
+            const part: f32 = 0.1 * _f32(step);
+            self.move(id, from + (to - from) * splat2(part));
+            self.frame();
+        }
+        self.lift(id);
+        self.frame();
+        self.frame();
+    }
+};
+
+test "one thing after another goes where it is let go, by mouse and by finger" {
+    for ([_]i32{ SlotBag.mouse_id, SlotBag.finger }) |pointer| {
+        var bag: SlotBag = undefined;
+        bag.init();
+        defer bag.deinit();
+        bag.drag(pointer, bag.middles[0], bag.middles[3]);
+        try expectEqual([8]u32{ 0, 12, 13, 11, 15, 0, 0, 0 }, bag.things);
+        // Up and to the left, where the slot below the pointer is drawn before the one the thing comes from.
+        bag.drag(pointer, bag.middles[4], bag.middles[0]);
+        try expectEqual([8]u32{ 15, 12, 13, 11, 0, 0, 0, 0 }, bag.things);
+        bag.drag(pointer, bag.middles[1], bag.middles[2]);
+        try expectEqual([8]u32{ 15, 13, 12, 11, 0, 0, 0, 0 }, bag.things);
+        // Let go beside the slots, it stays where it was; and nothing is left in the hand for the next one.
+        bag.drag(pointer, bag.middles[1], .{ 700, 500 });
+        bag.drag(pointer, bag.middles[6], bag.middles[7]);
+        try expectEqual([8]u32{ 15, 13, 12, 11, 0, 0, 0, 0 }, bag.things);
+        try expectEqual(@as(u32, 3), bag.drop_count);
+        try expectEqual(@as([8]u32, @splat(0)), bag.clicks);
+    }
+}
+
+test "a tap in which the finger rolls a little is a tap, and the next drag takes its own thing" {
+    var bag: SlotBag = undefined;
+    bag.init();
+    defer bag.deinit();
+    bag.land(SlotBag.finger, bag.middles[2]);
+    bag.frame();
+    bag.move(SlotBag.finger, bag.middles[2] + Vec2{ 5, 4 });
+    bag.frame();
+    try expectEqual(@as(?usize, null), bag.carried);
+    bag.lift(SlotBag.finger);
+    bag.frame();
+    try expectEqual(@as(u32, 1), bag.clicks[2]);
+    bag.drag(SlotBag.finger, bag.middles[0], bag.middles[5]);
+    try expectEqual([8]u32{ 0, 12, 13, 0, 15, 11, 0, 0 }, bag.things);
+    try expectEqual(@as(u32, 1), bag.drop_count);
+    // A slow frame sees it land and lift at once.
+    bag.land(SlotBag.finger, bag.middles[4]);
+    bag.lift(SlotBag.finger);
+    bag.frame();
+    try expectEqual(@as(u32, 1), bag.clicks[4]);
+    try expectEqual(@as(?i32, null), bag.ctx.followed_finger);
+    // A mouse does not roll: this drag is one. Let go in its own slot, the thing was only clicked.
+    bag.land(SlotBag.mouse_id, bag.middles[1]);
+    bag.frame();
+    bag.move(SlotBag.mouse_id, bag.middles[1] + Vec2{ 5, 0 });
+    bag.frame();
+    try expectEqual(@as(?usize, 1), bag.carried);
+    bag.lift(SlotBag.mouse_id);
+    bag.frame();
+    try expectEqual(@as(u32, 1), bag.clicks[1]);
+    try expectEqual(@as(u32, 1), bag.drop_count);
+}
+
+test "a thumb that rests on the glass neither blocks the other hand nor takes its thing" {
+    var bag: SlotBag = undefined;
+    bag.init();
+    defer bag.deinit();
+    // It has walked, and stays where it is while the bag opens.
+    const beside: Vec2 = .{ 40, 560 };
+    bag.land(SlotBag.thumb, beside);
+    bag.frame();
+    bag.drag(SlotBag.finger, bag.middles[0], bag.middles[3]);
+    try expectEqual([8]u32{ 0, 12, 13, 11, 15, 0, 0, 0 }, bag.things);
+    bag.lift(SlotBag.thumb);
+    bag.frame();
+    // It lands in the middle of a drag, on another slot, and trembles there.
+    bag.land(SlotBag.finger, bag.middles[1]);
+    bag.frame();
+    bag.move(SlotBag.finger, bag.middles[5]);
+    bag.frame();
+    bag.land(SlotBag.thumb, bag.middles[2]);
+    bag.frame();
+    bag.move(SlotBag.thumb, bag.middles[2] + Vec2{ 1, 0 });
+    bag.frame();
+    try expectEqual(@as(?usize, 1), bag.carried);
+    bag.move(SlotBag.finger, bag.middles[6]);
+    bag.move(SlotBag.thumb, bag.middles[2]);
+    bag.lift(SlotBag.finger);
+    bag.frame();
+    try expectEqual([8]u32{ 0, 0, 13, 11, 15, 0, 12, 0 }, bag.things);
+}
+
+test "on slow frames a flick takes what it pressed, and drops it where it let go" {
+    const Case = struct { pointer: i32, from: usize, to: usize };
+    // Down and to the right, up and to the left: the slot that receives is drawn after the other, and before it.
+    const cases: [4]Case = .{
+        .{ .pointer = SlotBag.finger, .from = 0, .to = 6 },
+        .{ .pointer = SlotBag.finger, .from = 4, .to = 3 },
+        .{ .pointer = SlotBag.mouse_id, .from = 0, .to = 6 },
+        .{ .pointer = SlotBag.mouse_id, .from = 4, .to = 3 },
+    };
+    for (cases) |case| {
+        var bag: SlotBag = undefined;
+        bag.init();
+        defer bag.deinit();
+        bag.frame_s = 0.07;
+        const thing: u32 = bag.things[case.from];
+        // The frame that sees the press comes when the pointer is halfway. The next one sees it gone.
+        bag.land(case.pointer, bag.middles[case.from]);
+        bag.move(case.pointer, bag.middles[2]);
+        bag.frame();
+        bag.move(case.pointer, bag.middles[case.to]);
+        bag.lift(case.pointer);
+        bag.frame();
+        // By the time it drops, a mouse is elsewhere again.
+        bag.move(case.pointer, bag.middles[7]);
+        bag.frame();
+        try expectEqual(thing, bag.things[case.to]);
+        try expectEqual(@as(u32, 0), bag.things[case.from]);
+        try expectEqual(@as(u32, 13), bag.things[2]);
+        // And the hand is empty again.
+        bag.frame();
+        try expectEqual(@as(?usize, null), bag.carried);
+        try expectEqual(@as(u32, 1), bag.drop_count);
+    }
+}
+
+test "a press that comes right after a flick goes first" {
+    for ([_]bool{ true, false }) |is_on_slot| {
+        var bag: SlotBag = undefined;
+        bag.init();
+        defer bag.deinit();
+        bag.land(SlotBag.finger, bag.middles[0]);
+        bag.frame();
+        bag.move(SlotBag.finger, bag.middles[3]);
+        bag.lift(SlotBag.finger);
+        bag.frame();
+        bag.land(SlotBag.finger, if (is_on_slot) bag.middles[1] else .{ 700, 500 });
+        bag.frame();
+        // Beside the slots it took nothing, and what it lifts on is not clicked either.
+        bag.move(SlotBag.finger, if (is_on_slot) bag.middles[5] else bag.middles[0]);
+        bag.frame();
+        try expectEqual(@as(?usize, if (is_on_slot) 1 else null), bag.carried);
+        bag.lift(SlotBag.finger);
+        bag.frame();
+        const left: [8]u32 = if (is_on_slot) .{ 11, 0, 13, 0, 15, 12, 0, 0 } else .{ 11, 12, 13, 0, 15, 0, 0, 0 };
+        try expectEqual(left, bag.things);
+        try expectEqual(@as([8]u32, @splat(0)), bag.clicks);
+    }
+}
+
+test "a finger takes over from one that rests, also while one types" {
+    var ctx: UiContext = .init(testing_allocator);
+    defer ctx.deinit();
+    var state: runtime.input.InputState = .{};
+    runtime.input.pushPointerKind(&state, .touch);
+    runtime.input.pushTouchDown(&state, 7, 10, 10);
+    var snapshot: InputSnapshot = .{};
+    fillSnapshotPointer(&snapshot, &ctx, &state);
+    try expectEqual(@as(?i32, 7), ctx.followed_finger);
+    runtime.input.endFrame(&state);
+    // An item holds the first finger: the second one waits. A field one types in holds none.
+    ctx.active_id = 5;
+    runtime.input.pushTouchDown(&state, 8, 50, 60);
+    fillSnapshotPointer(&snapshot, &ctx, &state);
+    try expectEqual(@as(?i32, 7), ctx.followed_finger);
+    try expect(snapshot.mouse_left_down and !snapshot.mouse_left_clicked);
+    ctx.typing_id = 5;
+    fillSnapshotPointer(&snapshot, &ctx, &state);
+    try expectEqual(@as(?i32, 8), ctx.followed_finger);
+    try expect(snapshot.mouse_left_clicked);
+    try expectEqual(Vec2{ 50, 60 }, snapshot.mouse_pos);
+}
+
+test "nothing is let go between two slots" {
+    var bag: SlotBag = undefined;
+    bag.init();
+    defer bag.deinit();
+    const gap: f32 = bag.middles[1][0] - bag.middles[0][0] - SlotBag.slot_side;
+    try expect(gap > 3);
+    // Whoever asks for the slot's size does not get the gap as well.
+    try expectEqual(SlotBag.slot_side, bag.seen_width);
+    // Just left of the middle of the gap between the slots 5 and 6, then just right of it.
+    const between: Vec2 = splat2(0.5) * (bag.middles[5] + bag.middles[6]);
+    bag.drag(SlotBag.finger, bag.middles[0], between - Vec2{ 1, 0 });
+    try expectEqual(@as(u32, 11), bag.things[5]);
+    bag.drag(SlotBag.finger, bag.middles[1], between + Vec2{ 1, 0 });
+    try expectEqual(@as(u32, 12), bag.things[6]);
+}
+
+test "a finger that rests on a slot and lifts is its right click, one that goes on drags" {
+    const half_a_second: usize = 31;
+    var bag: SlotBag = undefined;
+    bag.init();
+    defer bag.deinit();
+    bag.land(SlotBag.finger, bag.middles[0]);
+    bag.frame();
+    try expectEqual("a thing".len, bag.tooltip_length);
+    for (0..half_a_second) |_| {
+        // It never rests quite still.
+        bag.move(SlotBag.finger, bag.middles[0] + Vec2{ 3, 2 });
+        bag.frame();
+    }
+    try expectEqual("let go to split".len, bag.tooltip_length);
+    bag.lift(SlotBag.finger);
+    bag.frame();
+    try expectEqual(@as(u32, 1), bag.right_clicks[0]);
+    try expectEqual(@as(u32, 0), bag.clicks[0]);
+
+    bag.land(SlotBag.finger, bag.middles[1]);
+    for (0..2 * half_a_second) |_| {
+        bag.frame();
+    }
+    bag.move(SlotBag.finger, bag.middles[3]);
+    bag.frame();
+    bag.lift(SlotBag.finger);
+    bag.frame();
+    try expectEqual([8]u32{ 11, 0, 13, 12, 15, 0, 0, 0 }, bag.things);
+
+    // It thinks better of it, and brings the thing back.
+    bag.land(SlotBag.finger, bag.middles[4]);
+    for (0..2 * half_a_second) |_| {
+        bag.frame();
+    }
+    bag.move(SlotBag.finger, bag.middles[6]);
+    bag.frame();
+    bag.move(SlotBag.finger, bag.middles[4]);
+    bag.frame();
+    bag.lift(SlotBag.finger);
+    bag.frame();
+    // Where nothing is to be split, a slow tap is a tap.
+    bag.land(SlotBag.finger, bag.middles[7]);
+    for (0..2 * half_a_second) |_| {
+        bag.frame();
+    }
+    bag.lift(SlotBag.finger);
+    bag.frame();
+    try expectEqual(@as(u32, 1), bag.clicks[7]);
+    try expectEqual([8]u32{ 1, 0, 0, 0, 0, 0, 0, 0 }, bag.right_clicks);
+
+    // A mouse has a right button, and may take its time with the left one.
+    bag.land(SlotBag.mouse_id, bag.middles[2]);
+    for (0..2 * half_a_second) |_| {
+        bag.frame();
+    }
+    bag.lift(SlotBag.mouse_id);
+    bag.frame();
+    try expectEqual(@as(u32, 0), bag.right_clicks[2]);
+    try expectEqual(@as(u32, 1), bag.clicks[2]);
+}
+
+test "what one carries is seen at the pointer, and without a word about what lies below" {
+    for ([_]i32{ SlotBag.mouse_id, SlotBag.finger }) |pointer| {
+        var bag: SlotBag = undefined;
+        bag.init();
+        defer bag.deinit();
+        bag.land(pointer, bag.middles[0]);
+        bag.frame();
+        try expectEqual(@as(?usize, null), bag.carried);
+        const place: Vec2 = bag.middles[2];
+        bag.move(pointer, place);
+        bag.frame();
+        try expectEqual(@as(?usize, 0), bag.carried);
+        try expectEqual(@as(usize, 0), bag.tooltip_length);
+        // A mouse has it in the middle. Of a finger's, most stands out above what the fingertip hides.
+        const seen: Rectangle = bag.ctx.foreground_dl.cmds.items[0].rect_filled.rect;
+        try expectApproxEqAbs(place[0], seen.x + 0.5 * seen.width, 1e-3);
+        if (pointer == SlotBag.mouse_id) {
+            try expectApproxEqAbs(place[1], seen.y + 0.5 * seen.height, 1e-3);
+        } else {
+            try expect(place[1] - 25 - seen.y > 0.6 * seen.height);
+        }
+        bag.lift(pointer);
+        bag.frame();
+        bag.frame();
+        try expectEqual(@as(?usize, null), bag.carried);
+    }
+}
+
+test "a tooltip stands above a finger, and beside it only where there is no room above" {
+    var ctx: UiContext = .init(testing_allocator);
+    defer ctx.deinit();
+    ctx.canvas_w = 400;
+    ctx.canvas_h = 300;
+    const size: Vec2 = .{ 100, 20 };
+    const corner: Vec2 = @splat(tooltip_offset);
+    const above: Vec2 = tooltipOverFinger(&ctx, Vec2{ 200, 150 } + corner, size);
+    try expectEqual(Vec2{ 150, 150 - tooltip_finger_gap - 20 }, above);
+    const at_edge: Vec2 = tooltipOverFinger(&ctx, Vec2{ 390, 150 } + corner, size);
+    try expectEqual(@as(f32, 300), at_edge[0]);
+    const at_top: Vec2 = Vec2{ 200, 30 } + corner;
+    try expectEqual(tooltipPlacement(&ctx, at_top, size), tooltipOverFinger(&ctx, at_top, size));
 }
