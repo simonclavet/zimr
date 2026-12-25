@@ -466,17 +466,22 @@ make it more accessible". So everything has its place by how often one wants it,
 | how often | what | where |
 |---|---|---|
 | all the time | another world, the one before, the same from its beginning, a pause | the bar at the top |
-| now and then | the brush or the dust, the speed, how many, the rules' sliders | the panel, `play` |
+| now and then | the brush or the dust, the speed, how many, chase and kinship | the panel, `play` |
 | now and then | who likes whom | `likes` |
-| seldom | the look, the physics | `look`, `laws` |
+| seldom | the look, variety and the physics | `look`, `laws` |
 | once | copy, paste, all as at first, any seed there is, the times | `more` |
 
 - **The bar** is always there: the panel's sign, "<", **new rules**, reset, pause. All five fit in 340 pixels, and on a
   phone they are 44 high. The world's number and the frame rate are words on the picture itself, under the bar or beside
   it, with a line that says what a finger does here, until one has done it.
 - **The panel** is closed at first. It is beside the life in a wide window, under it in a high one, and never takes more
-  than half of that. It shows one part, and is no higher than the part asks for. In a high window the parts' names are
-  at the very bottom, where the thumbs are. They leave the corner free in which a page has its fullscreen button.
+  than 0.55 of that, or 345 pixels. It shows one part, and is no higher than the part asks for. In a high window the
+  parts' names are at the very bottom, where the thumbs are. They leave the corner free in which a page has its
+  fullscreen button.
+- **A line of words** under the rows says what the thing one touches does: "one goes after, the other flees". A finger
+  cannot hover, and a name like "kinship" says nothing to somebody new. The words stand beside the two ends of each
+  number's range, in the settings of both worlds, and more than 34 letters do not compile: a narrow phone has no room
+  for them. The launcher's pill, which lay over every part's last slider, lies over just this line now.
 - The speed and the number of particles are rows of buttons: a finger cannot set a slider that goes from 1 to 64, or
   from 4 thousand to 256.
 - Other rules, and a new start, end a pause. With it, one would see nothing of them, and think the button broken.
@@ -529,12 +534,25 @@ Dec 25: "make the tutorial about particle life start with this embeded demo. The
 discuss the extreme philosophical awesomeness of this"), in the landing page's kind of box, with the landing page's
 loader. Then, from easy to deep:
 
-1. **How a ship is made**, in drawings: what one particle knows, the table, the three things two kinds can do, a rocket.
-2. **What does it mean?** Six old questions, with a drawing each, and a measurement of ours wherever one can be made:
-   who made the ships, what is a ship, why does it not fall asleep, can you know what comes, is it alive, and we.
-3. **How the computer does it**: a friendly tour, without code or formulas.
-4. **The whole course**: every function shown as it is in the source (`tools/doc_folds.zig` copies it, so it cannot
+1. **How a ship is made**, in drawings: one ball, the table, the three things two kinds can do, a rocket.
+2. **What to make of it.** Five old questions with a drawing each, and a measurement of ours wherever one can be made:
+   where is the ship, what keeps it going, a hair to the side, is it alive, thirty-one numbers.
+3. **How the computer does it**: a tour, without code or formulas.
+4. **The full course**: every function shown as it is in the source (`tools/doc_folds.zig` copies it, so it cannot
    drift), measured tables and an API reference.
+
+Simon, 12:28, after he had read the first version: "In the philosophical discussion there is a lot of repetition. Dont
+separate the expert sections. Make it sound less ai. Mix freely intuitive and expert wordings. Dont over explain
+emergence and just let the reader come up with conclusions". So, for 1 to 3:
+
+- A thing is said once.
+- An expert's word stands in the sentence that tells the thing itself, with the number of the chapter behind it as a
+  link, and never in a box of its own.
+- A piece ends with something seen, measured or quoted, or with something to try. What it means is for the reader.
+- No sentence is there for its sound: no moral at the end, no question that answers itself. A drawing asks nothing
+  either.
+- Somebody who has not written it reads it once more before it goes out, and says what comes twice, what sounds like a
+  machine and what tells the reader what to think.
 
 ### 6.12 Which rules make creatures: `zig build life-search`
 
@@ -580,7 +598,7 @@ with more passive particles more transparent, so we can see the active ships".
 **What the two demos share**, as files of `particle_life`: the law and the rules (`life_rules.zig`), a life as text
 (`life_settings.zig`), the panel with its bar, table and times (`life_panel.zig`, new, and the flat app is 270 lines
 shorter for it). The room's own kernels and settings lie beside them (`life_kernels_3d.zig`, `life_settings_3d.zig`),
-because a file belongs to one module and the launcher has both apps. The app and its two shaders are 707 lines.
+because a file belongs to one module and the launcher has both apps. The app and its two shaders are 708 lines.
 
 **A step** is the flat world's, with `k.room_grid`. 60 neighbours, not 250: a particle then looks at 163 others in a
 phone's room of 16,384, and at 242 with whole rows (**computed**).
@@ -773,6 +791,11 @@ other choice, and what changes a look is shown to him, side by side, before it g
     lumps and 53. Without the push, the second run is the first one to the last bit.
   - Of 85 lumps, 34 are still themselves after 10 seconds, 5 after 30. Among some 52 larger ones there are 87 meetings
     and 87 partings in a minute.
+- **The opening, written anew** (Dec 25, 12:28; Simon's words are in 6.11). The discussion has 1,250 words in place of
+  2,200, and the sixteen paragraphs "In the experts' words" are gone: what they held stands in the text. Measured for
+  it, in room 8846 after 40 seconds: at one and the same moment there are 15, 12, 6 or 4 ships under way, by whether
+  balls belong together within 0.15, 0.2, 0.3 or 0.5 of a reach (DBSCAN with 6 neighbours; a ship is 40 balls and more,
+  faster than a reach a second). And the hair's difference grows 3.8-fold a second, from the 5th second to the 13th.
 - **The room on a card beside its twin** (Dec 25; Alex asked for it, after he had run the room on both of his). The
   picture's order is held to what it is for, everybody once and the farthest first, and not to the processor's: within a
   slice who comes first is chance. On the software GPU the places and the velocities are the processor's to the bit.
