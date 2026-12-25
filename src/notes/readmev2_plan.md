@@ -318,6 +318,7 @@ Simon's word:
 | 9 | Two physics engines, one scene | the physics comparison | `physics_sidebyside` | `examples/physics_sidebyside/physics_sidebyside.zig:100-147, 196-197` | 190 |
 | 9b | A world to walk in (Dec 21) | first-person physics | `fps_playground` | `examples/fps_playground/fps_playground.zig` (`Hand.carry`) | 210 |
 | 10 | A fluid on the GPU | the fluid sim | `fluid_sort` | `examples/fluid_sort/sort_kernels.zig:320-377` (`density`, a kernel) | 190 |
+| 10b | Life from thirty-six numbers (Dec 24) | particle life | `particle_life` | `examples/particle_life/life_kernels.zig` (`pullAt`, the law between two particles) | 170 |
 | 11 | A robot from MuJoCo's files | the robot | `quadruped` | `examples/quadruped/quadruped.zig:416-418` and its step | 190 |
 | 12 | Motion capture on a robot | mocap | `geno_dance` | `src/robot.zig`: `captureScale`, `buildPointSamples`, `solvePointCloud` | 190 |
 | 12b | Motion matching (Dec 22) | motion matching | `motion_matching` | `src/motion_matching.zig` (`Controller.step`) | 180 |
@@ -444,7 +445,7 @@ Thirteen ideas, asked for with 3.1's last amendment and agreed whole. Eleven are
 | # | the idea | what it became |
 |---|---|---|
 | 1 | Fullscreen in the caption, not in the picture | The loader puts "fullscreen" before each "open", where the browser has it, and hides a demo's own button and log strip inside its box: the page and the demos are one site, so it reaches into the frame, and no demo's page changes. It replaces D4's "app button". `mandel_sidebyside` and `rt_sidebyside`: the CPU's label out from under the panel; `four_ways`: a layout for wide windows. |
-| 2 | A wall of pictures at the very top | Twenty-four of the gallery's thumbnails under the subtitle, each a link to its section or to the gallery; `docfmt`'s `.wall`. |
+| 2 | A wall of pictures at the very top | Twenty-four of the gallery's thumbnails under the subtitle, each a link to its section or to the gallery; `docfmt`'s `.wall`. Full rows, at six across and at four: a new one takes the place of another. |
 | 3 | What was ported, in one table | First thing under the hood: the original, its modules here and their size, what it is held to. |
 | 4 | A character that learned to move | WAITS for the sixteenth night's run, read on Dec 22. The leader's choice: `geno_lab`. Today that is its "track" mode with the policy N15-1 - one network that walks, runs, dances and gets up after its clips, and takes a push; its "steer" mode is made for tonight's policy. Not "free": it falls after some seconds. |
 | 5 | Coming from raylib, or from Dear ImGui | A section after "An app is a struct": each original line as a comment over ours. D5's exception is one rule of doc_sync: a comment opening with `// raylib: ` or `// ImGui: ` is let through, and every line of ours is still looked up. |
@@ -802,3 +803,10 @@ posted on the board first); the browser check posted on the board, since it runs
   OPEN, for every box: a key pressed in one is not kept from the page (`onKeyDown`, src/bridge.zig, never calls
   preventDefault), so the down arrow may scroll the README while it turns the character. The pane's own keys scroll no
   page at all, so this is read from the code, not seen.
+- **Dec 24, 22:15 - PARTICLE LIFE** (Simon, to Eliot: "Include and describe this example in the readme. And in the
+  laucher."): one section after "A fluid on the GPU": what it is, the law between two particles as its code (`pullAt`),
+  how it runs, `examples/particle_life` as its demo. Its tutorial's line moved there from the fluid's section. In the
+  wall it took the place of `julia_gallery`, the second fractal there, so that the rows stay full; that one is in the
+  gallery as before. The launcher holds the life too, and the page says thirty-eight. doc-sync 424 lines, 0 drifted;
+  doc-gate green. In Chromium on a software GPU, 1,280 and 412 px wide: the box starts, and nothing scrolls sideways.
+  NOT CHECKED: a real phone.

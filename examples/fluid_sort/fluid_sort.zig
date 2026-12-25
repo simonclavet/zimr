@@ -196,7 +196,7 @@ fn pointerOf(f: *z.Frame, s: *const State, is_on_panel: bool) Pointer {
 /// Moves the fluid on by as many steps as the time since the last frame asks for.
 fn advance(f: *z.Frame, s: *State, is_on_panel: bool) void {
     const steps: u32 = if (s.is_paused) 0 else s.clock.stepsFor(f.time.delta_time * s.knobs.speed);
-    s.pace.count(f.time.delta_time, steps);
+    s.pace.count(f.time.raw_delta_time, steps);
     // A phone's accelerometer has all there is to feel in one vector: tilted, it points to the lower side; shaken, it
     // sloshes; lying flat or falling, it is nearly zero, and the fluid floats.
     const felt: Vec2 = if (s.knobs.phone_gravity) z.getDeviceGravity(f.input) else .{ 0, 9.8 };

@@ -87,6 +87,7 @@ pub fn keepPairInRange(pair: *Pair) void {
 /// The pairs that were changed by hand; null where the pair is as the seed has it.
 pub const Changes = [most_kinds][most_kinds]?Pair;
 
+/// All that a life is. As text, it is what one sends to a friend.
 pub const Settings = struct {
     rules: Rules = .{},
     physics: Physics = .{},
@@ -98,6 +99,10 @@ pub const Settings = struct {
     pub const ranges = struct {
         pub const shape: Range = .{ 0.25, 4 };
     };
+
+    /// The least a world measures each way, in reaches: a little more than five cells of the grid, each half a reach.
+    /// In a smaller one, a particle would meet another from both sides at once.
+    const least_side: f32 = 2.6;
 
     /// What every kind feels for every other: the seed's table, and over it what was changed by hand.
     pub fn table(settings: *const Settings) Table {
@@ -113,7 +118,7 @@ pub const Settings = struct {
     /// The world's size, in reaches: as large as its particles ask for, to have as many neighbours as they should.
     pub fn world(settings: *const Settings) Vec2 {
         const area: f32 = _f32(settings.physics.count) * pi / settings.physics.neighbours;
-        const height: f32 = @sqrt(area / settings.shape);
+        const height: f32 = @max(@sqrt(area / settings.shape), least_side / @min(settings.shape, 1));
         return .{ height * settings.shape, height };
     }
 

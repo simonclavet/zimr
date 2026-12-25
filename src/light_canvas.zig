@@ -98,6 +98,7 @@ fn pixelOf(picture: RenderTexture) Vec2 {
     return .{ 1 / _f32(picture.width), 1 / _f32(picture.height) };
 }
 
+/// A picture that adds up what is drawn between `open` and `close`, and that `draw` shows, with a glow and a trail.
 pub const LightCanvas = struct {
     /// What a pipeline that draws into the canvas is made for.
     pub const format: wgpu.TextureFormat = canvas_format;
@@ -111,6 +112,9 @@ pub const LightCanvas = struct {
         /// The time in which the light of an earlier frame fades by half, in seconds. What moves leaves a trail; what
         /// does not looks the same with any, as in a photograph that takes longer.
         trail: f32 = 0,
+        /// How much time went by since the last frame, if it is not the screen's: a world that goes ten times as fast
+        /// lets its trails fade ten times as fast, and they are as long as ever.
+        seconds: ?f32 = null,
     };
 
     /// The light, as large as the window, then its halves, each smaller than the one before.
@@ -203,7 +207,8 @@ pub const LightCanvas = struct {
         }
         canvas.look = look;
         const is_kept: bool = look.trail > 0 and canvas.frames_held > 0;
-        const keep: f32 = if (is_kept) exp2(-f.time.delta_time / look.trail) else 0;
+        const seconds: f32 = look.seconds orelse f.time.delta_time;
+        const keep: f32 = if (is_kept) exp2(-seconds / look.trail) else 0;
         // lint:off scope-balance: `close` ends it
         wgpu_app.beginTextureModeRaw(f.gl, canvas.pictures[0], if (is_kept) null else dark);
         if (is_kept) {

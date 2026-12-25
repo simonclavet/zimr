@@ -20,8 +20,6 @@ pub const Ubo = struct {
     half_light: Vec2,
     /// How bright a light is in its middle.
     brightness: f32,
-    /// How long before the last step the picture is, in seconds. A screen may show more frames than there are steps.
-    behind_seconds: f32,
     /// How many kinds share the wheel of colours.
     kinds: f32,
 };
@@ -29,8 +27,6 @@ pub const Ubo = struct {
 pub const Storage = struct {
     /// Where each particle is (x, y), and its kind: `life_kernels.Buffers.bodies`.
     bodies: shader.StorageBuf(Vec, .read),
-    /// How each particle came there in the last step: `life_kernels.Buffers.velocity`.
-    velocity: shader.StorageBuf(Vec2, .read),
 };
 
 pub const Builtins = struct {

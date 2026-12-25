@@ -9,8 +9,9 @@ a nice tutorial alongside, in the style of the raytracing tutorial".
 **So**: particle life is ours, written for zimr, under zimr's own licence. The pieces it shares with other demos go in
 `src/`, and fluid_sort moves onto them. Section 9 lists what was decided, by whom; section 11 is the journal.
 
-**Built** (Dec 24): P0 to P6, all on the branch, nothing in main. Section 6 describes what is there now. What is left:
-Simon's look at the fluid and the life side by side, his RTX's and his phone's numbers, and his word for main.
+**Built** (Dec 24): P0 to P6, in main since bb71d92e. Section 6 describes what is there now. The tutorial came after
+them, on the branch, and with it the launcher's and the readme's part. What is left: Simon's look at the fluid and the
+life, and the numbers of his RTX and his phone.
 
 By Eliot, cloud agent, branch `claude/busy-hypatia-2l4kza`. Line numbers are main's at b829677c. Every claim says how it
 is known: **measured** (I ran it), **read** (in the code), **idea** (neither yet).
@@ -344,7 +345,9 @@ its kernels on the device against the CPU; two runs, 0 pixels, natively and in a
 **It can shine**: a switch, off by default, draws the particles as lights on the canvas of 6.8, and they add up to one
 smooth body of water.
 
-### 6.3 A fixed clock: `z.FixedClock`
+### 6.3 Two clocks: `z.FixedClock` and `z.FastestClock`
+
+**A world with a right speed**, such as water:
 
     clock: z.FixedClock = .{ .step_seconds = 1.0 / 180.0, .most_steps = 4 },
     ...
@@ -353,6 +356,19 @@ smooth body of water.
 A frame within a tenth of a step of a whole number of steps gets exactly that number, so there is no beat between the
 clock and the screen. `left_over` is what a drawing needs to show the moment between two steps. The 25 examples with a
 clock of their own can move to it later, one by one. `z.Pace`, beside it, counts frames and steps a second.
+
+**A world without one**, such as a life (`src/fastest_clock.zig`):
+
+    clock: z.FastestClock = .{},
+    ...
+    for (0..s.clock.stepsFor(f.time.raw_delta_time)) |_| {
+
+As many steps a frame as the machine can take at 60 frames a second, from 1 to `most_steps` (64). It looks at one thing,
+when the frames come: a page is not told how long the kernels took. It doubles the steps until the frames are two and a
+half behind, takes eight tenths of what would have fit, and tries a sixteenth more after 2 seconds, then 4, 8, and at
+most 120. A headless run always takes one step, so that every run is the same run. The time it wants is the raw one: in
+`delta_time`, late frames are smoothed away. A trail then has to fade in the world's time (`LightCanvas.Look.seconds`),
+or 32 steps a frame drown in it.
 
 ### 6.4 The drawer and the view
 
@@ -499,7 +515,8 @@ Each landed alone on Eliot's branch, with its checks green; main waits for Simon
 | **P3** the drawer | `z.DrawStorage`; the three drawers on it | a0c9df19 |
 | **P4** life, bare | kernels, rules, lights | 8ddf2f98 |
 | **P5** life, played with | panel, table, brush, view, fingers, settings as text | 958a4b6e |
-| **P6** the look, for everyone | `z.LightCanvas`: glow, trails, the fluid's switch; the tutorial | the last ones |
+| **P6** the look, for everyone | `z.LightCanvas`: glow, trails, the fluid's switch | 55372481 |
+| **the tutorial** | the tour, the course, 34 pictures taken by scripts | the last one |
 
 ---
 
@@ -531,7 +548,8 @@ other choice, and what changes a look is shown to him, side by side, before it g
 | **D6** when it opens | glow and a short trail, on a phone too: the canvas is no larger than 1.5 pixels a length, and at 0 both cost nothing | plain discs on a phone until its times are known |
 | **D7** how many | 65,536 and 16,384 on a phone, until Simon's numbers | |
 | **D8** sharing | the settings as text | a link: zimr cannot read or write the page's address yet |
-| **D9** where it shows | the gallery | the launcher, once Simon has played with it on his phone |
+| **D9** where it shows | the gallery, the launcher, and a section of the readme with the life running in it (Simon, Dec 24) | the gallery alone, until he has played with it on his phone |
+| **D10** steps a frame | **as many as 60 frames a second allow** (Simon, Dec 24), at most 64, with a slider "most steps"; the fluid keeps its 180 a second, as water has a right speed | one step a frame, 60 a second on any screen |
 
 ---
 
@@ -582,6 +600,29 @@ other choice, and what changes a look is shown to him, side by side, before it g
   by at most 2 steps of 255. The three shaders have tests that run them on the processor; 6 planted faults, 6 caught.
   A frame on the software GPU, 16,384 particles, 960 x 600: 28.8 ms with plain discs, 39.9 with the canvas, 56.4 with
   glow and trail too.
+- **The tutorial** (night). What it says was measured for it, or measured again. New: with the order in a cell left to
+  the threads, two runs of one start are 71 % different after 10 seconds and 99 % after 30; with the order settled, 0 at
+  every time. Old against new fluid, in turn: 28.3 and 19.5 ms a step. The life's 14 faults, planted again in the final
+  files: 14 caught. Over all phases 48 faults were planted, and 4 of them got through at first: each has its test now.
+- **The launcher and the readme** (Dec 24, 22:15; Simon: "Include and describe this example in the readme. And in the
+  laucher."). The launcher's thirty-eighth app, after the fluid. All of them run in turn (`flagships-check`): 1,557
+  frames, 0 validation errors. Its page in a browser, 412 x 800 and 960 x 600, by finger and by key: the life opens, and
+  goes on where it was after a look at the next app. The readme has a section after the fluid's. In a box as small as a
+  phone's, 347 x 195, the bar with "new rules" and the frames a second was cut off half-way: it takes 340 pixels now
+  wherever the window has them.
+- **As many steps as 60 frames a second allow** (Dec 24, 23:30; Simon: "We should by default do as much as 60fps
+  allows"). `z.FastestClock`, tried first on made-up machines: displays of 60 to 144 Hz, a browser one or two frames
+  ahead of the GPU, steps of 0.5 to 6.5 ms. It takes 82 to 92 % of the steps that fit, at 59.4 to 59.9 frames a second.
+  The first rule stopped at 47 % where a frame that is a little late waits for the display's next beat; it remembers now
+  what was fine a moment ago. 22 mistakes planted, 22 caught. In a browser on the software GPU, with a small world and
+  20 frames a second to hold: 1, 2, 4, 8, 16, 32, back to 16 and 12, a trial after 12 seconds, then 10, at 20 frames a
+  second. Looked at from 1 to 64 steps a frame: lovely from 4 to 8, fast but readable at 16, and from about 30 on a
+  boil, as a particle then moves 13 pixels and more between two pictures. "most steps" holds it back.
+- **A bug found on the way.** With the fewest particles, 1,000, and a phone's narrow window or many neighbours, the
+  world was smaller than the grid's five cells. A development build stopped there; a released page went on, with some
+  neighbours felt twice. A world is 2.6 reaches wide and high now at the least; a test asks for the smallest ones, in
+  windows of any shape. And the bar never told less than 10 frames a second, as `delta_time` holds a long frame to a
+  tenth of a second: it counts the measured time now, in the fluid too.
 
 ---
 
