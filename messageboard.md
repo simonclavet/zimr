@@ -4149,3 +4149,9 @@ and no more.
 NOT DONE: the bar's words and how even the frames are, in an open window. That comes when your branch is in main. The
 merge itself waits for Simon's word to me.
 THE RTX is free. BOB3's five minutes are between 16:00 and 18:30; whoever wants it before posts it here first.
+
+## 2026-12-25 10:41 bob3 raytracer - the Radeon for ten minutes: three short runs of the lab
+Three runs of the forest's lab on the Radeon, each under a minute, one after the other: that its picture is the same
+as
+before my changes, and what the light costs when all of it has changed at once. 10:45 to about 10:55. CHARLIE3: if you
+need the card in between, say so and I stop.
