@@ -10,7 +10,7 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-25 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1141 .zig files, 1,094,069 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1144 .zig files, 1,096,078 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>179 modules, 926 edges, 0 cycles</strong> (284 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -368,7 +368,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>build.zig</code></h3>
 <p>The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.</p>
-<p><em>13,574 lines · 149 fns</em></p>
+<p><em>13,593 lines · 149 fns</em></p>
 <p><strong>Deps:</strong> <code>../X.zig</code>, <code>../shader_interface.zig</code>, <code>../spv2wgsl.zig</code>, <code>../x.zig</code>, <code>default_shapes_vs.zig</code>, <code>math.zig</code>, <code>src/asset_pipeline.zig</code>, <code>src/gpu/zn_mlp_kernels.zig</code>, <code>src/robotgpu_program.zig</code>, <code>src/shader_codegen.zig</code>, <code>tools/abi_check_c.zig</code>, <code>tools/fs_space.zig</code>, <code>ui.zig</code>, <code>x.zig</code>, <code>zimr.zig</code>, <code>zn_matmul.zig</code>, <code>zn_mlp_kernel_lists.zig</code>, <code>&lt;basename&gt;</code> (module), <code>&lt;name&gt;_externs</code> (module), <code>assets</code> (module), <code>build.zig.zon</code> (module), <code>build_options</code> (module), <code>ex_&lt;name&gt;</code> (module), <code>io</code> (module), <code>kernels</code> (module), <code>math</code> (module), <code>shader_interface</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>build.zig.zon</code></h3>
@@ -789,7 +789,7 @@
 <p><strong>Dependents:</strong> <code>src/zimr.zig</code></p>
 <h3><code>src/dom_input.zig</code></h3>
 <p>lint:alias dom_input src/dom_input.zig - the browser's key and mouse-button numbering, translated to raylib's.</p>
-<p><em>L3 · 501 lines · 7 fns · 10 tests</em></p>
+<p><em>L3 · 523 lines · 8 fns · 11 tests</em></p>
 <p><strong>Deps:</strong> <code>src/types.zig</code></p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/bridge.zig</code>, <code>src/native_input.zig</code>, <code>src/tests.zig</code>, <code>src/wgpu_app.zig</code></p>
 <h3><code>src/draw2d.zig</code></h3>
@@ -819,7 +819,7 @@
 <p><strong>Dependents:</strong> <code>src/shader_runtime_wgpu.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/tests.zig</code>, <code>src/tests/cpu_shadowmap_test.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/bridge.zig</code></h3>
 <p>The browser runtime for the wgpu path: WASI shim, DOM/input glue, the WebGPU bridge (integer-registry handle protocol, encoder ops incl. copyTextureToBuffer), audio, and zimrRun boot. Bundled per-example and inlined by the standalone baker.</p>
-<p><em>L4 · 8,236 lines · 610 fns</em></p>
+<p><em>L4 · 8,311 lines · 611 fns</em></p>
 <p><strong>Deps:</strong> <code>src/dom_input.zig</code>, <code>src/page_audio.zig</code>, <code>wz</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/native_input.zig</code></h3>
@@ -1119,7 +1119,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_bake_clip.zig</code>, <code>src/robot_bmpc_dance.zig</code>, <code>src/robot_course.zig</code>, <code>src/robot_dynaflow.zig</code>, <code>src/robot_dynaflow_learner.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_imaginer.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_latent_kit.zig</code>, <code>src/robot_latent_kit_tests.zig</code>, <code>src/robot_policy.zig</code>, <code>src/robot_ppo_track.zig</code>, <code>src/robot_ppo_track_tests.zig</code>, <code>src/robot_st_bench.zig</code>, <code>src/robot_stream.zig</code>, <code>src/robot_tests.zig</code>, <code>src/robot_track_env.zig</code>, <code>src/robot_track_gradient.zig</code>, <code>src/robot_track_resident.zig</code>, <code>src/robot_track_resident_tests.zig</code>, <code>src/robot_world.zig</code>, <code>src/stream_measures.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/ui.zig</code></h3>
 <p>The immediate-mode UI — the Dear ImGui port, and the largest file in the tree. UiContext + Ui frame handles, the full widget set (windows, docking, tables, plots, drag-drop, text editing, multiselect, style editor), the DrawList replay over a generic <code>gl: anytype</code> renderer trait, layout, persistence (typed state storage + disk), and the raster-based screenshot/snapshot pipeline (renderToBytes/renderToPng/snapshotPng). The Gl selector picks WgpuGl in wasm builds and the inert TestGlStub (alias of shapes2d.TestGl) in host-test builds.</p>
-<p><em>L12 · 47,683 lines · 799 fns · 707 tests</em></p>
+<p><em>L12 · 47,738 lines · 799 fns · 708 tests</em></p>
 <p><strong>Deps:</strong> <code>src/codecs.zig</code>, <code>src/draw2d.zig</code>, <code>src/easings.zig</code>, <code>src/frame_arena.zig</code>, <code>src/host.zig</code>, <code>src/platform.zig</code>, <code>src/raster.zig</code>, <code>src/runtime.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sprite.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/utils.zig</code>, <code>src/web.zig</code>, <code>src/wgpu_gl.zig</code>, <code>build_options</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/plot3d.zig</code>, <code>src/plot_ui.zig</code>, <code>src/profiler_ui.zig</code>, <code>src/tests.zig</code>, <code>src/tests/snapshot_regression_test.zig</code>, <code>src/tests/ui_dock_builder_test.zig</code>, <code>src/tests/ui_dock_screenshot_test.zig</code>, <code>src/tests/ui_screenshot_test.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/plot3d.zig</code></h3>
@@ -1744,12 +1744,12 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/files.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>36,687 lines</em></p>
+<p><em>37,313 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/files.md</code></h3>
 <p>Note: zimr file atlas</p>
-<p><em>59,416 lines</em></p>
+<p><em>59,432 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/first_run_handover.md</code></h3>
@@ -1964,7 +1964,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/particle_life_plan.md</code></h3>
 <p>Note: particle life - one neighbour grid for every particle demo, and a better fluid_sort</p>
-<p><em>747 lines</em></p>
+<p><em>820 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/physics_demo.md</code></h3>
@@ -2394,7 +2394,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/cubyz-voxel-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>12,161 lines</em></p>
+<p><em>12,335 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/debug-reload-tutorial.md</code></h3>
@@ -2449,7 +2449,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/tutorials/particle-life-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>3,219 lines</em></p>
+<p><em>3,482 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/raster-tutorial.md</code></h3>
@@ -3592,7 +3592,7 @@
 <h2>src/web</h2>
 <h3><code>src/web/demo_loader.zig</code></h3>
 <p>src/web/demo_loader.zig - the landing page's demo loader: Zig, carried to JavaScript by c2js.</p>
-<p><em>492 lines · 48 fns · 2 tests</em></p>
+<p><em>493 lines · 48 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/web/index.html</code></h3>
@@ -4003,8 +4003,8 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/land.zig</code></p>
 <h3><code>examples/cubyz/cubyz.zig</code></h3>
 <p>Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server &amp; Benchmarks (examples/cubyz/cubyz.zig)</p>
-<p><em>5,416 lines · 113 fns · 10 tests</em></p>
-<p><strong>Deps:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/bounced_light_sources.zig</code>, <code>examples/cubyz/chat_log.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz_compute.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/flora.zig</code>, <code>examples/cubyz/frame_costs.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/save_queue.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/shaders/block_size.zig</code>, <code>examples/cubyz/shaders/closed_seams.zig</code>, <code>examples/cubyz/shaders/crisp_texels.zig</code>, <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>examples/cubyz/shaders/shadow_map.zig</code>, <code>examples/cubyz/streaming.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/texture_levels.zig</code>, <code>examples/cubyz/touch_controls.zig</code>, <code>examples/cubyz/trailhead.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/wilderness_audio.zig</code>, <code>examples/cubyz/world_list.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_menu_bg_io</code> (module), <code>cubyz_opts</code> (module), <code>cubyz_trivial_vs_io</code> (module), <code>kompute</code> (module), <code>net_core</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
+<p><em>5,425 lines · 113 fns · 10 tests</em></p>
+<p><strong>Deps:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/bounced_light_sources.zig</code>, <code>examples/cubyz/chat_log.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz_compute.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/flora.zig</code>, <code>examples/cubyz/frame_costs.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/save_queue.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/shaders/block_size.zig</code>, <code>examples/cubyz/shaders/closed_seams.zig</code>, <code>examples/cubyz/shaders/crisp_texels.zig</code>, <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>examples/cubyz/shaders/shadow_map.zig</code>, <code>examples/cubyz/streaming.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/texture_levels.zig</code>, <code>examples/cubyz/thing_kinds.zig</code>, <code>examples/cubyz/things.zig</code>, <code>examples/cubyz/touch_controls.zig</code>, <code>examples/cubyz/trailhead.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/wilderness_audio.zig</code>, <code>examples/cubyz/world_list.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_menu_bg_io</code> (module), <code>cubyz_opts</code> (module), <code>cubyz_trivial_vs_io</code> (module), <code>kompute</code> (module), <code>net_core</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>examples/cubyz/cubyz_compute.zig</code></h3>
 <p>Cubyz GPU/CPU Frustum Culling &amp; DrawIndirect Builder (examples/cubyz/cubyz_compute.zig)</p>
@@ -4043,14 +4043,14 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
 <h3><code>examples/cubyz/game_ui.zig</code></h3>
 <p>Cubyz Game UI, HUD, Inventory, Crafting, Chat &amp; Debug Overlays (examples/cubyz/game_ui.zig)</p>
-<p><em>2,822 lines · 53 fns</em></p>
+<p><em>2,824 lines · 53 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/chat_log.zig</code>, <code>examples/cubyz/frame_costs.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/touch_controls.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_list.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code></p>
 <h3><code>examples/cubyz/items.zig</code></h3>
 <p>Items, procedural tools, crafting recipes, inventories, drops, and block entities (<code>examples/cubyz/items.zig</code>).</p>
 <p><em>1,250 lines · 49 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/voxel.zig</code>, <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/world_sim.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/things.zig</code>, <code>examples/cubyz/world_sim.zig</code></p>
 <h3><code>examples/cubyz/kernels.zig</code></h3>
 <p>Pure off-main-thread chunk worker kernels (<code>examples/cubyz/kernels.zig</code>).</p>
 <p><em>37 lines · 0 fns · 1 tests</em></p>
@@ -4078,7 +4078,7 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
 <h3><code>examples/cubyz/net_protocol.zig</code></h3>
 <p>Encrypted multiplayer wire protocol and cryptographic player identity (<code>examples/cubyz/net_protocol.zig</code>).</p>
-<p><em>2,465 lines · 80 fns · 9 tests</em></p>
+<p><em>2,466 lines · 80 fns · 9 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_opts</code> (module), <code>net_core</code> (module), <code>zimr</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/game_ui.zig</code></p>
 <h3><code>examples/cubyz/noise.zig</code></h3>
@@ -4088,9 +4088,9 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/landmarks.zig</code>, <code>examples/cubyz/terrain.zig</code></p>
 <h3><code>examples/cubyz/physics.zig</code></h3>
 <p>Cubyz Native 3D Voxel Physics, Player Controller &amp; Rigid-Body Sandbox (examples/cubyz/physics.zig)</p>
-<p><em>4,215 lines · 79 fns · 21 tests</em></p>
+<p><em>4,271 lines · 80 fns · 21 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_opts</code> (module), <code>zimr</code> (module), <code>zimrphysics</code> (module), <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/things.zig</code></p>
 <h3><code>examples/cubyz/renderer.zig</code></h3>
 <p>Cubyz 3D Voxel World Renderer (examples/cubyz/renderer.zig)</p>
 <p><em>4,355 lines · 79 fns</em></p>
@@ -4366,6 +4366,16 @@
 <p><em>127 lines · 2 fns · 4 tests</em></p>
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
+<h3><code>examples/cubyz/thing_kinds.zig</code></h3>
+<p>Unified Physical Thing Kind Table (<code>examples/cubyz/thing_kinds.zig</code>)</p>
+<p><em>582 lines · 3 fns · 2 tests</em></p>
+<p><strong>Deps:</strong> <code>examples/cubyz/voxel.zig</code>, <code>zm</code> (module)</p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/things.zig</code></p>
+<h3><code>examples/cubyz/things.zig</code></h3>
+<p>Unified Physical Thing Registry &amp; Body Lifecycle (<code>examples/cubyz/things.zig</code>)</p>
+<p><em>800 lines · 24 fns · 4 tests</em></p>
+<p><strong>Deps:</strong> <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/thing_kinds.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>zm</code> (module)</p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code></p>
 <h3><code>examples/cubyz/touch_controls.zig</code></h3>
 <p>Thumb controls for a touch screen, in the manner of <code>examples/fps_playground</code>: a stick wherever the left thumb lands, the view under the right thumb, and round buttons on the right thumb's arc. <code>cubyz.zig</code> reads the fingers once a frame while the player walks (<code>TouchControls.read</code>), and <code>game_ui.zig</code> draws what <code>Layout</code> places, so what is seen is what answers.</p>
 <p><em>704 lines · 21 fns · 13 tests</em></p>
@@ -4380,7 +4390,7 @@
 <p>Cubyz Voxel Core (examples/cubyz/voxel.zig)</p>
 <p><em>2,559 lines · 103 fns · 6 tests</em></p>
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/bounced_light_sources.zig</code>, <code>examples/cubyz/caves.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/flora.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/landmarks.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/noise.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/streaming.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/trailhead.zig</code>, <code>examples/cubyz/world_sim.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/bounced_light_sources.zig</code>, <code>examples/cubyz/caves.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/flora.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/landmarks.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/noise.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/streaming.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/thing_kinds.zig</code>, <code>examples/cubyz/things.zig</code>, <code>examples/cubyz/trailhead.zig</code>, <code>examples/cubyz/world_sim.zig</code></p>
 <h3><code>examples/cubyz/wilderness_audio.zig</code></h3>
 <p>Pure-Zig Procedural Wilderness Soundscape (<code>examples/cubyz/wilderness_audio.zig</code>)</p>
 <p><em>656 lines · 13 fns · 1 tests</em></p>
@@ -4395,7 +4405,7 @@
 <p>Authoritative voxel world state, 4x4x4 region storage, and simulation (<code>examples/cubyz/world_sim.zig</code>).</p>
 <p><em>2,174 lines · 57 fns · 11 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/flora.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/trailhead.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/world_list.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/things.zig</code>, <code>examples/cubyz/world_list.zig</code></p>
 <h3><code>examples/damaged_helmet/damaged_helmet.zig</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
 <p><em>135 lines · 3 fns</em></p>
@@ -34300,12 +34310,12 @@
 <p>life_kernels - particle life on the GPU: particles of a few kinds, and for each pair of kinds one number, how much the first goes after the second. That is the whole law. Worms, cells and packs of hunters come by themselves.</p>
 <p><em>204 lines · 8 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/particle_life/life_rules.zig</code>, <code>kompute</code> (module), <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>examples/particle_life/life_kernels_tests.zig</code>, <code>examples/particle_life/life_search.zig</code>, <code>examples/particle_life/life_settings.zig</code>, <code>examples/particle_life/particle_life.zig</code></p>
+<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>examples/particle_life/life_kernels_tests.zig</code>, <code>examples/particle_life/life_search.zig</code>, <code>examples/particle_life/life_settings.zig</code>, <code>examples/particle_life/life_twins.zig</code>, <code>examples/particle_life/particle_life.zig</code></p>
 <h3><code>examples/particle_life/life_kernels_3d.zig</code></h3>
 <p>life_kernels_3d - particle life in a room. Every kind feels for every other what it feels in the flat world, by the same law (<code>life_rules.pullAt</code>), but from all sides.</p>
 <p><em>279 lines · 12 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/particle_life/life_rules.zig</code>, <code>kompute</code> (module), <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>examples/particle_life/life_kernels_3d_tests.zig</code>, <code>examples/particle_life/life_settings_3d.zig</code>, <code>examples/particle_life/particle_life.zig</code></p>
+<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>examples/particle_life/life_kernels_3d_tests.zig</code>, <code>examples/particle_life/life_settings_3d.zig</code>, <code>examples/particle_life/life_twins.zig</code>, <code>examples/particle_life/particle_life.zig</code></p>
 <h3><code>examples/particle_life/life_kernels_3d_tests.zig</code></h3>
 <p>life_kernels_3d_tests - the kernels of the room, run as plain Zig on the processor (<code>zig build test-particle-life</code>). In a file of their own, so that a change of a test makes no GPU program again.</p>
 <p><em>282 lines · 8 fns · 8 tests</em></p>
@@ -34317,15 +34327,15 @@
 <p><strong>Deps:</strong> <code>examples/particle_life/life_kernels.zig</code>, <code>examples/particle_life/life_kernels_3d_tests.zig</code>, <code>examples/particle_life/life_rules.zig</code>, <code>examples/particle_life/life_search.zig</code>, <code>examples/particle_life/life_settings.zig</code>, <code>kompute</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>examples/particle_life/life_panel.zig</code></h3>
-<p>life_panel - what the panels of both worlds have, the flat one's and the room's: the bar, the rules, who goes after whom, and the line of text one sends to a friend.</p>
-<p><em>413 lines · 25 fns</em></p>
+<p>life_panel - what one has in hand in both worlds, the flat one and the room: a bar with what one wants at any moment, and a panel with all the rest, the most useful first. A line in it says what the thing one touches does.</p>
+<p><em>693 lines · 35 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/particle_life/life_rules.zig</code>, <code>examples/particle_life/life_settings.zig</code>, <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/particle_life/particle_life.zig</code></p>
 <h3><code>examples/particle_life/life_rules.zig</code></h3>
 <p>life_rules - what every kind of particle feels for every other: numbers drawn from a seed, and three sliders that say what to make of them.</p>
-<p><em>196 lines · 6 fns · 4 tests</em></p>
+<p><em>197 lines · 6 fns · 4 tests</em></p>
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/particle_life/life_kernels.zig</code>, <code>examples/particle_life/life_kernels_3d.zig</code>, <code>examples/particle_life/life_kernels_3d_tests.zig</code>, <code>examples/particle_life/life_kernels_tests.zig</code>, <code>examples/particle_life/life_panel.zig</code>, <code>examples/particle_life/life_search.zig</code>, <code>examples/particle_life/life_settings.zig</code>, <code>examples/particle_life/life_settings_3d.zig</code>, <code>examples/particle_life/particle_life.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/particle_life/life_kernels.zig</code>, <code>examples/particle_life/life_kernels_3d.zig</code>, <code>examples/particle_life/life_kernels_3d_tests.zig</code>, <code>examples/particle_life/life_kernels_tests.zig</code>, <code>examples/particle_life/life_panel.zig</code>, <code>examples/particle_life/life_search.zig</code>, <code>examples/particle_life/life_settings.zig</code>, <code>examples/particle_life/life_settings_3d.zig</code>, <code>examples/particle_life/life_twins.zig</code>, <code>examples/particle_life/particle_life.zig</code></p>
 <h3><code>examples/particle_life/life_search.zig</code></h3>
 <p>life_search - finds the seeds whose worlds are full of creatures (<code>zig build life-search</code>), for <code>life_rules.lively_seeds</code>.</p>
 <p><em>642 lines · 29 fns · 6 tests</em></p>
@@ -34340,10 +34350,15 @@
 <p>life_settings_3d - everything that makes a life in a room what it is. The rules, and how a life is told as text, are those of the flat world: <code>life_settings.zig</code>.</p>
 <p><em>160 lines · 4 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/particle_life/life_kernels_3d.zig</code>, <code>examples/particle_life/life_rules.zig</code>, <code>examples/particle_life/life_settings.zig</code>, <code>kompute</code> (module), <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/particle_life/life_kernels_3d_tests.zig</code>, <code>examples/particle_life/particle_life.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/particle_life/life_kernels_3d_tests.zig</code>, <code>examples/particle_life/life_twins.zig</code>, <code>examples/particle_life/particle_life.zig</code></p>
+<h3><code>examples/particle_life/life_twins.zig</code></h3>
+<p>life_twins - the kernels of both worlds as one module, for a test that lays what a graphics card writes beside what the processor does (<code>tools/vk_host_test.zig</code>). The two share their rules, and a file belongs to one module only.</p>
+<p><em>7 lines · 0 fns</em></p>
+<p><strong>Deps:</strong> <code>examples/particle_life/life_kernels.zig</code>, <code>examples/particle_life/life_kernels_3d.zig</code>, <code>examples/particle_life/life_rules.zig</code>, <code>examples/particle_life/life_settings_3d.zig</code></p>
+<p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>examples/particle_life/particle_life.zig</code></h3>
 <p>particle_life - a few kinds of particles, and for each pair of kinds one number: how much the first goes after the second. Nothing else is written down, and out of it come worms, cells with a nucleus, and packs of hunters.</p>
-<p><em>468 lines · 22 fns</em></p>
+<p><em>462 lines · 23 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/particle_life/life_kernels.zig</code>, <code>examples/particle_life/life_kernels_3d.zig</code>, <code>examples/particle_life/life_light_vs_io.zig</code>, <code>examples/particle_life/life_panel.zig</code>, <code>examples/particle_life/life_rules.zig</code>, <code>examples/particle_life/life_settings.zig</code>, <code>examples/particle_life/life_settings_3d.zig</code>, <code>kompute</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/particle_life/shaders/life_light_common_io.zig</code></h3>
@@ -34373,7 +34388,7 @@
 <p><strong>Dependents:</strong> <code>examples/particle_life/shaders/life_light_vs.zig</code></p>
 <h3><code>examples/particle_life_3d/particle_life_3d.zig</code></h3>
 <p>particle_life_3d - particle life in a room: the kinds, the rules and the law of the flat world, felt from all sides.</p>
-<p><em>367 lines · 19 fns</em></p>
+<p><em>370 lines · 20 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/particle_life_3d/life_ball_vs_io.zig</code>, <code>kompute</code> (module), <code>particle_life</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/particle_life_3d/shaders/life_ball_common_io.zig</code></h3>
@@ -36425,17 +36440,17 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/doc_gate.zig</code></h3>
 <p>doc_gate - the build's check that every published page follows the shared documentation style.</p>
-<p><em>393 lines · 11 fns · 5 tests</em></p>
+<p><em>394 lines · 11 fns · 5 tests</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/doc_sync.zig</code></h3>
 <p>doc_sync - check that the code shown in a tutorial is the code that actually ships.</p>
-<p><em>490 lines · 5 fns · 1 tests</em></p>
+<p><em>497 lines · 5 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/docfmt.zig</code></h3>
 <p>docfmt - build-time formatter for every published zimr doc page.</p>
-<p><em>1,062 lines · 24 fns · 4 tests</em></p>
+<p><em>1,064 lines · 24 fns · 4 tests</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>tools/example_source.zig</code></p>
 <h3><code>tools/elf_needs.zig</code></h3>
@@ -36671,7 +36686,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/vk_host_test.zig</code></h3>
 <p>THE VULKAN HOST, HEADLESS - the native host driven through <code>wgpu.zig</code> exactly as the engine drives it, but without a window, on whatever Vulkan driver the machine has: a GPU, or Mesa's software driver (lavapipe) where there is none. Every run has the Khronos validation layer on, and passes only with no error and no warning from it - a run without the layer fails, since silence from a layer that is not there…</p>
-<p><em>15,861 lines · 238 fns · 108 tests</em></p>
+<p><em>15,953 lines · 239 fns · 109 tests</em></p>
 <p><strong>Deps:</strong> <code>assets</code> (module), <code>constant_index</code> (module), <code>double_it</code> (module), <code>fluid</code> (module), <code>life</code> (module), <code>robotgpu</code> (module), <code>robotgpu_host</code> (module), <code>robotgpu_probe</code> (module), <code>sort_min</code> (module), <code>vk_host_test_options</code> (module), <code>zimr</code> (module), <code>zm</code> (module), <code>zn</code> (module), <code>zn_binary</code> (module), <code>zn_conformance</code> (module), <code>zn_matmul</code> (module), <code>zn_mlp</code> (module), <code>zn_train</code> (module), <code>zn_unary</code> (module), <code>zrl_binary</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/vk_shader_probe.zig</code></h3>

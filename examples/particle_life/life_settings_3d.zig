@@ -40,12 +40,12 @@ pub const Physics = struct {
     top_speed: f32 = 5,
 
     pub const ranges = struct {
-        pub const count: Range = .{ 4096, 1 << 17 };
-        pub const neighbours: Range = .{ 20, 200 };
-        pub const strength: Range = .{ 0, 500 };
-        pub const core_push: Range = .{ 5, 80 };
-        pub const glide: Range = .{ 0.005, 0.3 };
-        pub const top_speed: Range = .{ 0.5, 12 };
+        pub const count: Range = .{ 4096, 1 << 17, "more of them want a faster card" };
+        pub const neighbours: Range = .{ 20, 200, "how many others each one feels" };
+        pub const strength: Range = .{ 0, 500, "how hard all of them pull" };
+        pub const core_push: Range = .{ 5, 80, "how hard they keep their distance" };
+        pub const glide: Range = .{ 0.005, 0.3, "how long they go on by themselves" };
+        pub const top_speed: Range = .{ 0.5, 12, "nobody is ever faster than this" };
     };
 };
 
@@ -67,13 +67,13 @@ pub const Look = struct {
     turning: f32 = 0.5,
 
     pub const ranges = struct {
-        pub const brightness: Range = .{ 0.2, 5 };
-        pub const dust: Range = .{ 0, 1 };
-        pub const ship_speed: Range = .{ 0.05, 5 };
-        pub const engines: Range = .{ 0, 4 };
-        pub const size: Range = .{ 0.3, 3 };
-        pub const glow: Range = .{ 0, 1 };
-        pub const turning: Range = .{ 0, 5 };
+        pub const brightness: Range = .{ 0.2, 5, "how bright everything is" };
+        pub const dust: Range = .{ 0, 1, "how much you see of the slow ones" };
+        pub const ship_speed: Range = .{ 0.05, 5, "who is faster than this is a ship" };
+        pub const engines: Range = .{ 0, 4, "how bright the engines burn" };
+        pub const size: Range = .{ 0.3, 3, "how large each of them is" };
+        pub const glow: Range = .{ 0, 1, "how much light is around them" };
+        pub const turning: Range = .{ 0, 5, "how fast the view turns by itself" };
     };
 };
 
@@ -87,7 +87,7 @@ pub const Settings = struct {
     changes: Changes = @splat(@splat(null)),
 
     pub const ranges = struct {
-        pub const shape: Range = .{ 0.5, 2 };
+        pub const shape: Range = .{ 0.5, 2, "its width over its height" };
     };
 
     pub fn table(settings: *const Settings) Table {

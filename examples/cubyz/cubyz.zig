@@ -37,6 +37,8 @@ pub const world_sim = @import("world_sim.zig");
 pub const net_protocol = @import("net_protocol.zig");
 pub const meshing = @import("meshing.zig");
 pub const physics = @import("physics.zig");
+pub const thing_kinds = @import("thing_kinds.zig");
+pub const things = @import("things.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
 pub const chat_log = @import("chat_log.zig");
@@ -2499,8 +2501,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
     }
 
-    /// Join a friend's hosted world directly by shareable join code (explicit `.guest` intent with
-    /// Ghost-Room Guard: refuses empty rooms and times out cleanly after 2.5 s if no host responds).
+    /// Join a friend's hosted world by the code that the friend has sent. `net_protocol.JoinWait` says how long this
+    /// waits, and for whom.
     fn startJoinP2pWorld(app_state: *AppState) void {
         const raw_code: []const u8 = trim(
             u8,
@@ -3008,14 +3010,19 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         app_state.p2p.removeGuest(app_state.allocator, pid);
                         app_state.fx.removeRemoteHiker(pid);
                     } else if (app_state.p2p.role == .guest and pid == app_state.p2p.authoritative_host_id) {
-                        // Clean no-host-migration teardown when the host closes their world!
+                        // The host is gone - or our own line to the server broke, which ends the session as well, and
+                        // the friend's world is still there. The code stands in the box: one click leads back in.
+                        const has_line_broken: bool = !sess.isReady();
                         z.enableCursor(frame.input);
                         app_state.p2p.stop(app_state.allocator);
-                        app_state.p2p.setStatus("Host closed the world");
+                        app_state.p2p.setStatus(if (has_line_broken)
+                            "Your line to the server broke. Join again"
+                        else
+                            "Your friend closed the world, or lost the line");
                         tearDownActiveWorld(app_state);
                         app_state.ui_state.active_world_index = null;
-                        app_state.ui_state.screen = .title;
-                        app_state.ui_state.pushToast("#ff9c54Host closed the world.##", .{
+                        app_state.ui_state.screen = .multiplayer;
+                        app_state.ui_state.pushToast("#ff9c54You are out of your friend's world.##", .{
                             .r = 240,
                             .g = 128,
                             .b = 64,
@@ -5009,6 +5016,8 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(net_protocol);
     refAllDecls(meshing);
     refAllDecls(physics);
+    refAllDecls(thing_kinds);
+    refAllDecls(things);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
     refAllDecls(touch_controls);

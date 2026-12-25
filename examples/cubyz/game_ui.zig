@@ -2739,7 +2739,9 @@ fn drawLiveToasts(ui: Ui, state: *const UiState, view: LiveWorldView) void {
     const canvas_w: f32 = _f32(@max(ui.ctx.canvas_w, 1));
     // An upright phone is known by its width before the first touch.
     if (view.thumbs == null and !Ui.isNarrow(canvas_w)) {
-        ui.toastStack(active_entries[0..active_count], .bottom_right, .{ 18, 18 });
+        // A page has its fullscreen button in the corner, 52 pixels large and 10 from the edges: above it.
+        const from_below: f32 = if (comptime z.host.is_browser) 72.0 else 18.0;
+        ui.toastStack(active_entries[0..active_count], .bottom_right, .{ 18, from_below });
         return;
     }
     // On a touch screen the thumbs and the page have the lower corners: under the day and the place, in letters small
