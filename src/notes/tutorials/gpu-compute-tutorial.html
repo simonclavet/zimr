@@ -2300,18 +2300,18 @@ pub fn countCells(particle: u32) void {
 }</code></pre>
 
 <p>The sum turns the counts into each cell's first slot. It is one running total over about 4,400 cells, so one
-invocation does it. It reads sixteen counts at a time: a thread waits long for memory, and waits no longer for sixteen
-numbers than for one.</p>
+invocation does it. It reads sixty-four counts at a time: a thread waits long for memory, and hardly longer for
+sixty-four numbers than for one.</p>
 
 <pre data-src="src/kompute.zig" data-decl="pub fn sumCells(id: u32) void {"><code class="zig">/// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the
-/// last. One thread does it, and a GPU's thread waits long for what it reads: it asks for several counts at
-/// a time, and waits once for all of them.
+/// last. One thread does it, and a GPU's thread waits long for what it reads: it asks for many counts
+/// at a time, and waits once for all of them.
 pub fn sumCells(id: u32) void {
     if (id != 0) {
         return;
     }
     const layout: Layout = M.gridOf();
-    const cells: u32 = layout.columns * layout.rows;
+    const cells: u32 = layout.columns * layout.rows * layout.layers;
     var sum: u32 = 0;
     var first: u32 = 0;
     while (first &lt; cells) : (first += counts_at_a_time) {
@@ -2330,9 +2330,9 @@ pub fn sumCells(id: u32) void {
 <p>Each particle then takes a free slot in its cell, counting back down with an atomic subtraction. When all have a
 slot, the counts are all zero, so no kernel has to clear them:</p>
 
-<pre data-src="src/kompute.zig" data-decl="pub fn placeInCells(particle: u32) void {"><code class="zig">/// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to zero,
-/// so nothing is left to clear before the next step. Who comes before whom is chance here; `move` settles
-/// it.
+<pre data-src="src/kompute.zig" data-decl="pub fn placeInCells(particle: u32) void {"><code class="zig">/// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to
+/// zero, so nothing is left to clear before the next step. Who comes before whom is chance here; `move`
+/// settles it.
 pub fn placeInCells(particle: u32) void {
     const layout: Layout = M.gridOf();
     if (particle &gt;= layout.particle_count) {
@@ -2573,9 +2573,9 @@ stop at the display's refresh rate, while the sub-step's time keeps showing ever
 <p>A frame at 60 frames per second has 16.7 ms for the simulation and the drawing together. The measure is per
 sub-step because a frame may hold several, when the simulation needs a smaller time step.</p>
 
-<p>The fluid of chapter 9 came after this table. Its cells are half as wide, it reads whole rows of them at a time, and
-its eight kernels do what twelve did. Kernel by kernel, against the fluid of the table's last line, both on the same
-processor playing the GPU (four cores, 20,000 particles, the mean of 120 frames):</p>
+<p>The fluid of chapter 9 came after this table. Its cells are half as wide, it reads a row of them at a time, cut to
+where the reach comes, and its eight kernels do what twelve did. Kernel by kernel, against the fluid of the table's last
+line, both on the same processor playing the GPU (four cores, 20,000 particles, the mean of 120 frames):</p>
 
 <pre class="sketch"><code>   microseconds per step                          before    now
    --------------------------------------------   ------   ------

@@ -318,7 +318,7 @@ Simon's word:
 | 9 | Two physics engines, one scene | the physics comparison | `physics_sidebyside` | `examples/physics_sidebyside/physics_sidebyside.zig:100-147, 196-197` | 190 |
 | 9b | A world to walk in (Dec 21) | first-person physics | `fps_playground` | `examples/fps_playground/fps_playground.zig` (`Hand.carry`) | 210 |
 | 10 | A fluid on the GPU | the fluid sim | `fluid_sort` | `examples/fluid_sort/sort_kernels.zig:320-377` (`density`, a kernel) | 190 |
-| 10b | Life from thirty-six numbers (Dec 24) | particle life | `particle_life` | `examples/particle_life/life_kernels.zig` (`pullAt`, the law between two particles) | 170 |
+| 10b | Life from thirty-six numbers (Dec 24) | particle life | `particle_life` | `examples/particle_life/life_rules.zig` (`pullAt`, the law between two particles) | 170 |
 | 11 | A robot from MuJoCo's files | the robot | `quadruped` | `examples/quadruped/quadruped.zig:416-418` and its step | 190 |
 | 12 | Motion capture on a robot | mocap | `geno_dance` | `src/robot.zig`: `captureScale`, `buildPointSamples`, `solvePointCloud` | 190 |
 | 12b | Motion matching (Dec 22) | motion matching | `motion_matching` | `src/motion_matching.zig` (`Controller.step`) | 180 |

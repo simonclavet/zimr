@@ -2877,7 +2877,8 @@ pub const App = struct {
     /// example's, as goban_outposts' are goban's.
     kernel_deps: []const []const u8 = &.{},
     /// Other examples this one imports, each as the module of its name rooted at `examples/<name>/<name>.zig` - as
-    /// go_puzzles_hero imports goban. The gallery's code pane shows each one's file beside the example's own.
+    /// go_puzzles_hero imports goban. They stand before it in the list of apps, so that one without assets gets their
+    /// own modules. The gallery's code pane shows each one's file beside the example's own.
     app_deps: []const []const u8 = &.{},
     /// The page's fullscreen-toggle button, in its bottom-right corner. false for an example whose own interface
     /// sits there, or that has no use for it; the page stays full-canvas either way.
@@ -4042,6 +4043,8 @@ const gallery_shot_recipes = [_]GalleryShotRecipe{
     },
     // particle_life opens on an even mist of lights: its cells and worms take about ten seconds to form.
     .{ .name = "particle_life", .frames = 600 },
+    // The same mist in a room: its first ships leave after ten seconds, too.
+    .{ .name = "particle_life_3d", .frames = 900 },
     // forest_light makes its land in the first forty frames, and its light settles over the next three hundred.
     .{ .name = "forest_light", .frames = 360 },
 };
@@ -4203,11 +4206,12 @@ pub const AppContext = struct {
     /// The files every app can embed, one module a row of `shared_file_rows`, in its order.
     shared_file_mods: [shared_file_rows.len]*Module,
     shader_cache: *StringHashMap(ShaderDep),
-    /// THE COMPUTE KERNELS' MODULES, one per kernel source in this context (`wireComputeKernels`) - as `kompute` is
-    /// one: two apps taking the same kernel file get the same module, so that a page bundling both (the launcher) sees
-    /// the file in one module, not `zn_mlp` and `zn_mlp0`. Each context its own, as its shader cache: a kernel's module
+    /// THE MODULES TWO APPS CAN SHARE, one of each in this context: a compute kernel's, by its source
+    /// (`wireComputeKernels`), and an app's, by its name, for an app made from it (`App.app_deps`). As `kompute` is
+    /// one: two apps taking the same file get the same module, so that a page bundling both (the launcher) sees the
+    /// file in one module, not `zn_mlp` and `zn_mlp0`. Each context its own, as its shader cache: a kernel's module
     /// imports the context's own `robot`, `kompute` and numerics.
-    compute_kernel_cache: *StringHashMap(*Module),
+    module_cache: *StringHashMap(*Module),
     /// Needed to build an example's job-kernel wasm: it is a DIFFERENT target
     /// (wasm32-freestanding, not wasi), so it needs its own module instances - and those
     /// need their own `build_options`: the web's, with no host (`build_opts_kernel` in `build`).
@@ -4344,7 +4348,10 @@ pub const AppContext = struct {
         }
         const dep_mods: []*Module = b.allocator.alloc(*Module, app.app_deps.len) catch @panic("OOM");
         for (app.app_deps, dep_mods) |dep, *dep_mod| {
-            dep_mod.* = ctx.buildUserModShared(dep);
+            // The other app's own module, as this context made it, with its kernels and its shaders. An app with assets
+            // has another one made, which reads this app's.
+            const made_mod: ?*Module = if (app.assets.len == 0) ctx.module_cache.get(dep) else null;
+            dep_mod.* = made_mod orelse ctx.buildUserModShared(dep);
             user_mod.addImport(dep, dep_mod.*);
         }
         if (app.configure) |configure| {
@@ -4360,6 +4367,7 @@ pub const AppContext = struct {
                 dep_mod.addImport("assets", assets);
             }
         }
+        ctx.module_cache.put(b.allocator, app.name, user_mod) catch @panic("OOM");
         return user_mod;
     }
 
@@ -4410,7 +4418,7 @@ pub const AppContext = struct {
             // Exposed here as `@import("<basename>")` so the caller no longer cares where the
             // file sits, which is the entire blocker to moving it.
             //
-            // ONE MODULE PER SOURCE IN A CONTEXT (`compute_kernel_cache`), as `kompute` is one: made fresh for each
+            // ONE MODULE PER SOURCE IN A CONTEXT (`module_cache`), as `kompute` is one: made fresh for each
             // app, two apps taking the same kernel file - zimrnum_fit's and zimrnum_flow's `src/gpu/zn_mlp.zig` -
             // put it in two modules on a page that bundles both, `zn_mlp` and `zn_mlp0`, and the launcher's compile
             // refused it (Dec 20). Keyed by the file and by what the kernel asks to import beside the context's own.
@@ -4430,7 +4438,7 @@ pub const AppContext = struct {
                 @intFromBool(k.wants_bvtree),
                 k.robotgpu_sizes orelse "",
             });
-            const kernel_mod: *Module = ctx.compute_kernel_cache.get(kernel_key) orelse made: {
+            const kernel_mod: *Module = ctx.module_cache.get(kernel_key) orelse made: {
                 const made_mod: *Module = b.createModule(.{ .root_source_file = kernel_src });
                 made_mod.addImport("kompute", ctx.kompute_mod);
                 made_mod.addImport("zm", ctx.zimrmath_mod);
@@ -4451,7 +4459,7 @@ pub const AppContext = struct {
                     const sizes_mod: *Module = b.createModule(.{ .root_source_file = sizes_root });
                     made_mod.addImport("robotgpu_sizes", sizes_mod);
                 }
-                ctx.compute_kernel_cache.put(b.allocator, kernel_key, made_mod) catch @panic("OOM");
+                ctx.module_cache.put(b.allocator, kernel_key, made_mod) catch @panic("OOM");
                 break :made made_mod;
             };
             user_mod.addImport(k.basename, kernel_mod);
@@ -4610,6 +4618,13 @@ fn configureParticleLife(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "life_light_fs", shader_dir);
 }
 
+/// The shaders of particle life in a room, in `examples/particle_life_3d/shaders/`.
+fn configureParticleLife3d(ctx: AppContext, mod: *Module) void {
+    const shader_dir: LazyPath = ctx.b.path("examples/particle_life_3d/shaders");
+    ctx.addShaderDepFrom(mod, "life_ball_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "life_ball_fs", shader_dir);
+}
+
 /// Cubyz GUI client app: wires its custom shaders under `examples/cubyz/shaders/` and turns on
 /// `cubyz_opts.enable_client` (while `cubyz-server` and `test-cubyz` keep it false and stay zero-C).
 fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
@@ -4731,8 +4746,8 @@ fn newShaderCache(b: *std.Build) *StringHashMap(ShaderDep) {
     return cache;
 }
 
-/// A context's empty cache of compute kernels' modules (`AppContext.compute_kernel_cache`).
-fn newComputeKernelCache(b: *std.Build) *StringHashMap(*Module) {
+/// A context's empty cache of the modules its apps share (`AppContext.module_cache`).
+fn newModuleCache(b: *std.Build) *StringHashMap(*Module) {
     const cache: *StringHashMap(*Module) = b.allocator.create(StringHashMap(*Module)) catch @panic("OOM");
     cache.* = StringHashMap(*Module).empty;
     return cache;
@@ -4759,15 +4774,15 @@ fn publishEngine(
     var published: AppContext = ctx;
     published.shader_pipeline = pipeline;
     published.shader_cache = newShaderCache(b);
-    published.compute_kernel_cache = newComputeKernelCache(b);
+    published.module_cache = newModuleCache(b);
     var published_windows: AppContext = windows_ctx;
     published_windows.shader_pipeline = pipeline;
     published_windows.shader_cache = newShaderCache(b);
-    published_windows.compute_kernel_cache = newComputeKernelCache(b);
+    published_windows.module_cache = newModuleCache(b);
     var published_linux: AppContext = linux_ctx;
     published_linux.shader_pipeline = pipeline;
     published_linux.shader_cache = newShaderCache(b);
-    published_linux.compute_kernel_cache = newComputeKernelCache(b);
+    published_linux.module_cache = newModuleCache(b);
     published_engines.append(b.allocator, .{
         .package = b.package,
         .ctx = published,
@@ -4950,13 +4965,13 @@ pub const Project = struct {
         ) orelse hostPlatform();
         var web_ctx: AppContext = engine.ctx;
         web_ctx.shader_cache = newShaderCache(b);
-        web_ctx.compute_kernel_cache = newComputeKernelCache(b);
+        web_ctx.module_cache = newModuleCache(b);
         var windows_ctx: AppContext = engine.windows_ctx;
         windows_ctx.shader_cache = newShaderCache(b);
-        windows_ctx.compute_kernel_cache = newComputeKernelCache(b);
+        windows_ctx.module_cache = newModuleCache(b);
         var linux_ctx: AppContext = engine.linux_ctx;
         linux_ctx.shader_cache = newShaderCache(b);
-        linux_ctx.compute_kernel_cache = newComputeKernelCache(b);
+        linux_ctx.module_cache = newModuleCache(b);
         // Each native platform builds with its own engine; the web and Android (its page in an app) with the web's.
         const ctx: AppContext = switch (platform orelse .web) {
             .windows => windows_ctx,
@@ -7749,7 +7764,7 @@ pub fn build(b: *std.Build) void {
         .optimize = wasm_optimize,
     });
     var shader_cache = StringHashMap(ShaderDep).empty;
-    var compute_kernel_cache: StringHashMap(*Module) = .empty;
+    var module_cache: StringHashMap(*Module) = .empty;
 
     const wgpu_app_ctx: AppContext = .{
         .b = b,
@@ -7773,7 +7788,7 @@ pub fn build(b: *std.Build) void {
         .music_theory_mod = shared_music_theory_mod,
         .shared_file_mods = shared_file_mods,
         .shader_cache = &shader_cache,
-        .compute_kernel_cache = &compute_kernel_cache,
+        .module_cache = &module_cache,
         .build_opts_kernel = build_opts_kernel,
         .build_opts_zm = build_opts_zm,
         .bridge_import_check = bridge_import_check_exe,
@@ -7794,7 +7809,7 @@ pub fn build(b: *std.Build) void {
         .optimize = native_optimize,
     });
     var windows_shader_cache: StringHashMap(ShaderDep) = .empty;
-    var windows_compute_kernel_cache: StringHashMap(*Module) = .empty;
+    var windows_module_cache: StringHashMap(*Module) = .empty;
     var windows_app_ctx: AppContext = wgpu_app_ctx;
     windows_app_ctx.target = windows_target;
     windows_app_ctx.optimize = native_optimize;
@@ -7805,7 +7820,7 @@ pub fn build(b: *std.Build) void {
     windows_app_ctx.zimrnum_mod = windows_numerics.zimrnum;
     windows_app_ctx.zimrrl_mod = windows_numerics.zimrrl;
     windows_app_ctx.shader_cache = &windows_shader_cache;
-    windows_app_ctx.compute_kernel_cache = &windows_compute_kernel_cache;
+    windows_app_ctx.module_cache = &windows_module_cache;
     windows_app_ctx.vulkan_shaders = true;
     windows_app_ctx.native_wgsl_check = native_wgsl_check_exe;
     windows_app_ctx.pdb_void_workaround = pdb_void_workaround_exe;
@@ -7826,7 +7841,7 @@ pub fn build(b: *std.Build) void {
         .optimize = native_optimize,
     });
     var linux_shader_cache: StringHashMap(ShaderDep) = .empty;
-    var linux_compute_kernel_cache: StringHashMap(*Module) = .empty;
+    var linux_module_cache: StringHashMap(*Module) = .empty;
     var linux_app_ctx: AppContext = windows_app_ctx;
     linux_app_ctx.target = linux_target;
     linux_app_ctx.zimr_mod = zimr_linux_mod;
@@ -7836,7 +7851,7 @@ pub fn build(b: *std.Build) void {
     linux_app_ctx.zimrnum_mod = linux_numerics.zimrnum;
     linux_app_ctx.zimrrl_mod = linux_numerics.zimrrl;
     linux_app_ctx.shader_cache = &linux_shader_cache;
-    linux_app_ctx.compute_kernel_cache = &linux_compute_kernel_cache;
+    linux_app_ctx.module_cache = &linux_module_cache;
     linux_app_ctx.pdb_void_workaround = null;
     // A project's build.zig (see `Project`) runs after this function has returned,
     // and reaches the engine through this handle - so it is published ABOVE the
@@ -7884,7 +7899,7 @@ pub fn build(b: *std.Build) void {
         .optimize = native_optimize,
     });
     var headless_shader_cache: StringHashMap(ShaderDep) = .empty;
-    var headless_compute_kernel_cache: StringHashMap(*Module) = .empty;
+    var headless_module_cache: StringHashMap(*Module) = .empty;
     var headless_app_ctx: AppContext = windows_app_ctx;
     headless_app_ctx.target = headless_target;
     headless_app_ctx.zimr_mod = zimr_headless_mod;
@@ -7894,7 +7909,7 @@ pub fn build(b: *std.Build) void {
     headless_app_ctx.zimrnum_mod = headless_numerics.zimrnum;
     headless_app_ctx.zimrrl_mod = headless_numerics.zimrrl;
     headless_app_ctx.shader_cache = &headless_shader_cache;
-    headless_app_ctx.compute_kernel_cache = &headless_compute_kernel_cache;
+    headless_app_ctx.module_cache = &headless_module_cache;
 
     // Build a map: example-name -> list of shader file paths owned
     // by that example.  Done in one pass so longest-prefix-wins
@@ -9620,6 +9635,21 @@ pub fn build(b: *std.Build) void {
             }},
             .configure = configureParticleLife,
         },
+        // The same life in a room, drawn as space is: its rules, its panel and its kernels are particle_life's files.
+        .{
+            .name = "particle_life_3d",
+            .title = "zimr - particle life 3D",
+            .app_deps = &.{"particle_life"},
+            .compute_kernels = &.{.{
+                .basename = "life_kernels_3d",
+                .source_path = "examples/particle_life/life_kernels_3d.zig",
+                .entries = &.{
+                    "countCells",  "sumCells",  "placeInCells",  "gather", "live",
+                    "countSlices", "sumSlices", "placeInSlices",
+                },
+            }},
+            .configure = configureParticleLife3d,
+        },
         // Pure-Zig Embree-class GPU compute ray tracer (plan: src/notes/zimr_raytracer_v2_plan.md).
         .{
             .name = "zimr_raytracer_v2",
@@ -9986,6 +10016,7 @@ pub fn build(b: *std.Build) void {
         "sph_fluid_2d",
         "fluid_sort",
         "particle_life",
+        "particle_life_3d",
         "zimrnum_field",
         "zimrnum_fit",
         "zimrnum_flow",
@@ -10085,7 +10116,7 @@ pub fn build(b: *std.Build) void {
             check_ctx.zimrnum_mod = check_engine.numerics.zimrnum;
             check_ctx.zimrrl_mod = check_engine.numerics.zimrrl;
             check_ctx.shader_cache = check_shader_cache;
-            check_ctx.compute_kernel_cache = newComputeKernelCache(b);
+            check_ctx.module_cache = newModuleCache(b);
             check_ctx.pdb_void_workaround = null;
             const check_launcher_mod: *Module = check_ctx.buildUserModShared("launcher");
             inline for (flagships) |flagship_name| {
@@ -11221,6 +11252,37 @@ pub fn build(b: *std.Build) void {
         }
         const demo_test_step: *Step = steps.check(demo.step, demo.says, .{ .tier = .quick_tests });
         demo_test_step.dependOn(&b.addRunArtifact(demo_test).step);
+    }
+
+    // life-search: which seeds of particle life have the liveliest worlds. Two hundred of them live, on all the cores:
+    // each process takes a few, and one more puts what they found in order.
+    {
+        const search_kompute_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/kompute.zig"),
+            .target = native_target,
+            .optimize = .ReleaseFast,
+        });
+        search_kompute_mod.addImport("zm", zimrmath_mod);
+        const search_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/particle_life/life_search.zig"),
+            .target = native_target,
+            .optimize = .ReleaseFast,
+        });
+        search_mod.addImport("zm", zimrmath_mod);
+        search_mod.addImport("kompute", search_kompute_mod);
+        const search_exe: *Compile = b.addExecutable(.{ .name = "life_search", .root_module = search_mod });
+        const best_run: *Run = b.addRunArtifact(search_exe);
+        best_run.addArg("best");
+        // Two lives each, so that the cores have work to the end.
+        const share_count: u32 = 100;
+        for (0..share_count) |share| {
+            const look_run: *Run = b.addRunArtifact(search_exe);
+            look_run.addArgs(&.{ "look", b.fmt("{d}", .{share}), b.fmt("{d}", .{share_count}) });
+            best_run.addFileArg(look_run.captureStdOut(.{}));
+        }
+        const search_step: *Step =
+            steps.runs("life-search", "Find the seeds of particle life with the liveliest worlds");
+        search_step.dependOn(&best_run.step);
     }
 
     // test-raytracer-v2: fast host tests of src/gpu/rt_kernels.zig, which are in a file of their own beside it

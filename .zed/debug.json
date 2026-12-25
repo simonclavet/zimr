@@ -1684,6 +1684,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: particle-life-3d",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/particle_life_3d/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build particle-life-3d"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: particles",
         "type": "chrome",
         "request": "launch",
@@ -5584,6 +5595,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build particle-life (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: particle-life-3d (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/particle_life_3d.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build particle-life-3d (windows)"
     },
     {
         "adapter": "CodeLLDB",
