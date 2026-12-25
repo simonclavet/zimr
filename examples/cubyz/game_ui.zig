@@ -96,6 +96,8 @@ pub const ClientSettings = struct {
     sfx_volume: f32 = 0.85,
     mouse_sensitivity: f32 = 1.0,
     invert_y: bool = false,
+    /// Whether the player can fly, with the H key and the thumbs' FLY: a help for who builds the game, no part of it.
+    dev_cheats: bool = false,
 };
 
 /// One fading toast notification stored inline in `UiState.toasts` and ticked by `UiState.tick`.
@@ -1473,12 +1475,18 @@ fn drawSettingsScreen(
                 .fmt = "{d:.2}x",
             });
             _ = ui.checkbox("Invert Y Axis", &state.settings.invert_y);
+            _ = ui.checkbox("Dev Cheats", &state.settings.dev_cheats);
             ui.separator();
             ui.richText("#ffd264**Keybinds**##");
             ui.richText("  #90d8ffW A S D## Walk; hold #90d8ffShift## to run");
-            ui.richText("  #90d8ffSpace##   Jump, climb in flight, swim up");
-            ui.richText("  #90d8ffC##       Crouch, sink in flight and in water");
-            ui.richText("  #90d8ffH##       Fly, and land again");
+            if (state.settings.dev_cheats) {
+                ui.richText("  #90d8ffSpace##   Jump, climb in flight, swim up");
+                ui.richText("  #90d8ffC##       Crouch, sink in flight and in water");
+                ui.richText("  #90d8ffH##       Fly, and land again");
+            } else {
+                ui.richText("  #90d8ffSpace##   Jump, swim up");
+                ui.richText("  #90d8ffC##       Crouch, sink in water");
+            }
             ui.richText("  #90d8ffE / I##   Inventory & Crafting Workbench");
             ui.richText("  #90d8ff1 - 9##   Select Hotbar Slot (or Wheel)");
             ui.richText("  #90d8ffT##       Open Chat & Slash Commands");

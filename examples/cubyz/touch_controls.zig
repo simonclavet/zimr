@@ -69,7 +69,7 @@ pub const Role = enum {
     use,
     /// The E key, while there is something to pick up.
     take,
-    /// The H key.
+    /// The H key, for whoever has the settings' dev cheats on.
     fly,
     /// The I key: the backpack.
     pack,
@@ -138,6 +138,8 @@ pub const Layout = struct {
         has_take: bool = false,
         /// The player flies or swims, and can go down.
         has_sink: bool = false,
+        /// The settings let the player fly.
+        has_fly: bool = false,
     };
 
     screen: Vec2 = .{ 0, 0 },
@@ -194,7 +196,9 @@ pub const Layout = struct {
         }
         buttons.set(.menu, .{ .center = first_small, .radius = small });
         buttons.set(.pack, .{ .center = first_small + next_small, .radius = small });
-        buttons.set(.fly, .{ .center = first_small + next_small * splat2(2.0), .radius = small });
+        if (shown.has_fly) {
+            buttons.set(.fly, .{ .center = first_small + next_small * splat2(2.0), .radius = small });
+        }
 
         const stick_radius: f32 = clamp(0.17 * @min(width, height), 50.0, 70.0);
         return .{
@@ -247,39 +251,6 @@ pub const Wishes = struct {
     tapped: EnumSet(Role) = .empty,
     /// The hotbar's slot a finger landed on this frame.
     slot: ?usize = null,
-};
-
-/// A button that acts at once when it goes down, and goes on acting while it stays down.
-pub const Repeater = struct {
-    is_acting: bool = false,
-    wait_s: f32 = 0.0,
-
-    /// Whether it acts in this frame, which came `elapsed_s` after the last one. `pace_s` is the time from one act to
-    /// the next. A button that was down before it was this one's does nothing, and a long frame is one act at most.
-    pub fn step(
-        self: *Repeater,
-        is_pressed: bool,
-        is_held: bool,
-        pace_s: f32,
-        elapsed_s: f32,
-    ) bool {
-        self.is_acting = is_pressed or (self.is_acting and is_held);
-        if (is_pressed) {
-            self.wait_s = pace_s;
-            return true;
-        }
-        if (!self.is_acting) {
-            return false;
-        }
-        self.wait_s -= elapsed_s;
-        if (self.wait_s > 0.0) {
-            return false;
-        }
-        // A long frame is not made up for: the next act is a whole pace away.
-        const until_next_s: f32 = self.wait_s + pace_s;
-        self.wait_s = if (until_next_s > 0.0) until_next_s else pace_s;
-        return true;
-    }
 };
 
 /// The fingers followed from their landing to their lifting, at most one for each role.
@@ -404,6 +375,7 @@ const prompt_keys = [_]PromptKey{
     .{ .key = "[RMB]", .button = "USE:" },
     .{ .key = "[LMB/RMB]", .button = "HIT:" },
     .{ .key = "[Hold LMB]", .button = "Hold HIT:" },
+    .{ .key = "[Hold RMB]", .button = "Hold USE:" },
     .{ .key = "([R] ", .button = "(its slot again: " },
 };
 
@@ -443,7 +415,7 @@ const tested_screens = [_]Vec2{
 };
 
 fn controlsOn(screen: Vec2) TouchControls {
-    return .{ .layout = Layout.init(screen, .{ .has_take = true, .has_sink = true }) };
+    return .{ .layout = Layout.init(screen, .{ .has_take = true, .has_sink = true, .has_fly = true }) };
 }
 
 fn middleOf(controls: *const TouchControls, role: Role) Vec2 {
@@ -461,38 +433,10 @@ fn gapToBox(circle: Circle, lowest: Vec2, highest: Vec2) f32 {
     return length(circle.center - nearest) - circle.radius;
 }
 
-test "a button held down acts at its own pace at any frame rate" {
-    for ([_]f32{ 1.0 / 240.0, 1.0 / 60.0, 1.0 / 17.0 }) |frame_s| {
-        var button: Repeater = .{};
-        // Down since before it was this button's: nothing, however long.
-        for (0..50) |_| {
-            try expect(!button.step(false, true, 0.2, frame_s));
-        }
-        try expect(!button.step(false, false, 0.2, frame_s));
-        // Pressed and held for two seconds and a little: at once, and then every fifth of a second.
-        var acts: u32 = @intFromBool(button.step(true, true, 0.2, frame_s));
-        var held_s: f32 = 0.0;
-        while (held_s < 2.1) : (held_s += frame_s) {
-            acts += @intFromBool(button.step(false, true, 0.2, frame_s));
-        }
-        try expect(acts == 11);
-        try expect(!button.step(false, false, 0.2, 5.0));
-        try expect(!button.step(false, true, 0.2, 5.0));
-    }
-    // One act in a frame of five seconds, and a tap within one frame is one act.
-    var button: Repeater = .{};
-    try expect(button.step(true, true, 0.2, 0.01));
-    try expect(button.step(false, true, 0.2, 5.0));
-    try expect(!button.step(false, true, 0.2, 0.19));
-    try expect(button.step(false, true, 0.2, 0.02));
-    try expect(button.step(true, false, 0.2, 0.01));
-    try expect(!button.step(false, false, 0.2, 5.0));
-}
-
 test "on every phone, held either way, nothing a thumb needs lies over anything else or off the screen" {
     for (tested_screens) |upright| {
         for ([_]Vec2{ upright, .{ upright[1], upright[0] } }) |screen| {
-            const layout: Layout = .init(screen, .{ .has_take = true, .has_sink = true });
+            const layout: Layout = .init(screen, .{ .has_take = true, .has_sink = true, .has_fly = true });
             const bar_low: Vec2 = layout.hotbar.corner;
             const bar_high: Vec2 = bar_low + layout.hotbar.size();
             try expect(bar_low[0] >= 0.0 and bar_high[0] <= screen[0] and bar_high[1] <= screen[1]);
@@ -522,6 +466,22 @@ test "on every phone, held either way, nothing a thumb needs lies over anything 
                     const other: Circle = layout.buttons.get(other_role) orelse continue;
                     try expect(gapBetween(circle, other) > 0.0);
                 }
+            }
+        }
+    }
+}
+
+test "FLY is there only for whoever has the cheats on, and nothing takes its place" {
+    for (tested_screens) |upright| {
+        for ([_]Vec2{ upright, .{ upright[1], upright[0] } }) |screen| {
+            const with_cheats: Layout = .init(screen, .{ .has_fly = true });
+            const without: Layout = .init(screen, .{});
+            const place: Vec2 = with_cheats.buttons.get(.fly).?.center;
+            try expectEqual(Role.fly, with_cheats.roleAt(place));
+            try expect(without.buttons.get(.fly) == null);
+            try expectEqual(Role.look, without.roleAt(place));
+            for ([_]Role{ .menu, .pack, .jump, .hit, .use }) |role| {
+                try expectEqual(with_cheats.buttons.get(role), without.buttons.get(role));
             }
         }
     }
@@ -683,6 +643,7 @@ test "prompts name the thumbs' buttons instead of the keys" {
     try expectEqualStrings("TAKE: Pick up River Stone", promptForThumbs("[E] Pick up River Stone", &buf));
     try expectEqualStrings("HIT: Strike Match on Twig", promptForThumbs("[LMB/RMB] Strike Match on Twig", &buf));
     try expectEqualStrings("Hold HIT: Spin Bow Drill", promptForThumbs("[Hold LMB] Spin Bow Drill", &buf));
+    try expectEqualStrings("Hold USE: Eat Wild Berries", promptForThumbs("[Hold RMB] Eat Wild Berries", &buf));
     try expectEqualStrings(
         "USE: Tie Orange Trail Flag  (its slot again: Color)",
         promptForThumbs("[RMB] Tie Orange Trail Flag  ([R] Color)", &buf),

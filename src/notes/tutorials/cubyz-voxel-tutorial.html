@@ -7557,11 +7557,14 @@ pub fn buildHeldItemInstances(
     const bob_z: f32 = @abs(sinRad(self.walk_bob_phase)) * 0.020 * self.walk_bob_blend;
     const swing_arc: f32 = if (self.swing_progress &gt; 0.0) sinRad(self.swing_progress * pi) else 0.0;
 
-    const base_x: f32 = 0.44 + bob_x - swing_arc * 0.16;
-    const base_y: f32 = 0.80 + swing_arc * 0.12;
-    const base_z: f32 = -0.34 + bob_z - swing_arc * 0.10;
-    const base_yaw: f32 = -0.52 + swing_arc * 0.42;
-    const base_pitch: f32 = -0.18 - swing_arc * 0.88;
+    // At work on it, the hands hold the thing before the face, and it moves up and down a little.
+    const near: f32 = self.work_blend;
+    const away: f32 = 1.0 - near;
+    const base_x: f32 = 0.44 * away + 0.10 * near + bob_x - swing_arc * 0.16 * away;
+    const base_y: f32 = 0.80 * away + 0.64 * near + swing_arc * (0.12 * away - 0.04 * near);
+    const base_z: f32 = -0.34 * away - 0.24 * near + bob_z + swing_arc * (0.04 * near - 0.10 * away);
+    const base_yaw: f32 = -0.52 + swing_arc * (0.42 * away + 0.06 * near);
+    const base_pitch: f32 = -0.18 - swing_arc * (0.88 * away + 0.16 * near);
     const bi: items.BuiltInItems = item_registry.built_ins;
     const bark_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.spruce_bark));
     const oak_bark_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.oak_bark));
@@ -11270,7 +11273,7 @@ pub fn findStart(generator: *const terrain.TerrainGenerator) Start {
 }</code></pre>
 </details>
 
-<p><b>A blade that goes through what grows.</b> The pickaxe takes one cube with a stroke and a hand sets one down. The machete is for growth: its stroke takes all leaves and bushes in a ball five cubes wide around the one it hits, and nothing else. Held down it goes on, almost three swings a second, but only as long as it meets growth: at first it went on through whatever stood in its way, and every sweep left holes in the trunks. All three are an <code>Edit</code>, a box and what happens to the blocks in it. The host applies it, the others get the same few bytes, and each of them comes to the same land.</p>
+<p><b>A blade that goes through what grows.</b> The pickaxe takes one cube at a time and a hand sets one down. The machete is for growth: its swing takes all leaves and bushes in a ball five cubes wide around the one it hits, and nothing else. Held down it goes on through what grows and leaves all else alone, unless it was put to a trunk: at first it went on through whatever stood in its way, and every sweep left holes in the trunks. All three are an <code>Edit</code>, a box and what happens to the blocks in it. The host applies it, the others get the same few bytes, and each of them comes to the same land.</p>
 
 <details class="src-fold" data-src="examples/cubyz/world_sim.zig" data-decl="pub const Edit =">
   <summary><code>Edit</code> &mdash; a stroke, a block set down, or a swath, as one small message</summary>
@@ -11337,6 +11340,88 @@ pub const Edit = struct {
         } else true;
     }
 };</code></pre>
+</details>
+
+<p><b>Hands that take their time.</b> At first a cube went with one stroke, whatever it was made of, five a second while the button was held and as many as a finger could tap. Now there is one pair of hands, and it does one thing at a time. <code>hands.zig</code> gives each act two times: when it has its effect, and when the hands are free again. In every frame the game tells it what the buttons ask for, and does what it answers. A tap that comes up to 0.3 s early waits for its turn, so quick fingers lose next to nothing; and they gain nothing, for a test hammers at eight speeds and gets no further than a button that is held. What an act leaves over of a frame goes to the next one, so the pace is the same at 11 frames a second and at 240. A cube stands for as many blows as it can take: each takes a share of it, and how large a share is up to the tool. The cracks on its side show what is gone.</p>
+
+<details class="src-fold" data-src="examples/cubyz/hands.zig" data-decl="pub const Act =">
+  <summary><code>Act</code> &mdash; what hands do, and its times</summary>
+  <pre><code class="zig">/// One thing the hands do, and its times.
+pub const Act = struct {
+    pub const Kind = enum { blow, strike_match, set_cube, lay_down, take, eat, tie_flag, set_trap };
+
+    kind: Kind,
+    /// From its beginning to its effect, in seconds.
+    lands_s: f32,
+    /// From its beginning until the hands are free again, in seconds.
+    lasts_s: f32,
+    /// Whether it comes to nothing once the button is let go, or once it cannot be done there any more. All that takes
+    /// longer than a blow is like that, so that nobody eats or gives away a thing by a slip of the finger.
+    needs_holding: bool = false,
+
+    pub const strike_match: Act = .{ .kind = .strike_match, .lands_s = 0.30, .lasts_s = 0.75 };
+    /// A cube out of the pack. It lies there at once; the time is what the next one waits.
+    pub const set_cube: Act = .{ .kind = .set_cube, .lands_s = 0.0, .lasts_s = 0.25 };
+    /// A piece of wood, a stone or raw food.
+    pub const lay_down: Act = .{ .kind = .lay_down, .lands_s = 0.0, .lasts_s = 0.35 };
+    pub const take: Act = .{ .kind = .take, .lands_s = 0.0, .lasts_s = 0.25 };
+    pub const eat_meal: Act = .{ .kind = .eat, .lands_s = 1.6, .lasts_s = 1.6, .needs_holding = true };
+    pub const eat_berries: Act = .{ .kind = .eat, .lands_s = 0.8, .lasts_s = 0.8, .needs_holding = true };
+    pub const tie_flag: Act = .{ .kind = .tie_flag, .lands_s = 0.8, .lasts_s = 0.8, .needs_holding = true };
+    pub const set_trap: Act = .{ .kind = .set_trap, .lands_s = 1.5, .lasts_s = 1.5, .needs_holding = true };
+
+    /// A blow that the next one can follow after `pace_s`. It meets what it is aimed at while the arm is farthest out.
+    pub fn blow(pace_s: f32) Act {
+        return .{ .kind = .blow, .lands_s = 0.4 * pace_s, .lasts_s = pace_s };
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/hands.zig" data-decl="pub fn step(">
+  <summary><code>Hands.step</code> &mdash; one frame: what begins, and what has its effect</summary>
+  <pre><code class="zig">/// Goes through a frame that came `elapsed_s` after the last one, with what each button asks for now. One act at
+/// most has its effect in a frame, however long that was.
+pub fn step(self: *Hands, asks: Asks, elapsed_s: f32) News {
+    for (std.enums.values(Button)) |button| {
+        const ask: Ask = asks.get(button);
+        const press: *Press = self.presses.getPtr(button);
+        press.age_s += elapsed_s;
+        if (ask.is_pressed) {
+            press.* = .{ .state = .waits };
+        } else if (!ask.is_down and (press.state == .answered or press.age_s &gt; longest_wait_s)) {
+            press.state = .over;
+        }
+    }
+
+    var news: News = .{};
+    // What the act before has left of this frame. The next one begins with it, so that the pace is the same at any
+    // frame rate.
+    var left_s: f32 = 0.0;
+    if (self.work) |*work| {
+        const ask: Ask = asks.get(work.button);
+        const is_dropped: bool = work.act.needs_holding and
+            !(ask.is_down and std.meta.eql(ask.act, @as(?Act, work.act)));
+        work.age_s += elapsed_s;
+        if (is_dropped) {
+            // Still held, the button begins afresh as soon as it can be done again.
+            self.presses.getPtr(work.button).state = if (ask.is_down) .waits else .over;
+            self.work = null;
+        } else {
+            work.land(&amp;news);
+            if (work.age_s &gt;= work.act.lasts_s) {
+                left_s = work.age_s - work.act.lasts_s;
+                self.work = null;
+            }
+        }
+    }
+    if (self.work == null) {
+        news.begun = self.begin(asks, left_s);
+    }
+    if (self.work) |*work| {
+        work.land(&amp;news);
+    }
+    return news;
+}</code></pre>
 </details>
 
 <p><b>Trees that fall.</b> A tree is no thing of its own: once it stands in the world it is blocks like any other. But the generator still knows which one grew in a square meter and what it has in every place, so nothing has to be kept or searched. When a trunk loses a cube, <code>looseTreeAt</code> looks at the three by three columns it can be made of, marks the wood that touches the ground or something built, and lets that hold go on from cube to cube. If wood is left over above all that is held, the tree has come loose. One <code>Edit</code> takes it out of the world, wood where the rule has wood and leaves where it has leaves, but for the leaves that a tree beside it has in the same place.</p>
@@ -11701,7 +11786,7 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/hands.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -11919,6 +12004,21 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 <tr><td><code>Fall</code></td><td>A tree on its way down, or on the ground.</td></tr>
 <tr><td><code>Falls</code></td><td>All trees that are falling.</td></tr>
 <tr><td><code>wayDown</code></td><td>Which way the tree falls that comes loose at <code>cut</code>, as the yaw of a view: straight away from <code>from</code>, where the player stands, or as near to that as it finds a way between the other trunks.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/hands.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>Button</code></td><td>The buttons that ask something of the hands: the mouse's left one and the thumbs' HIT, its right one and USE, the E key and TAKE.</td></tr>
+<tr><td><code>Act</code></td><td>One thing the hands do, and its times.</td></tr>
+<tr><td><code>Ask</code></td><td>What a button asks of the hands in this frame.</td></tr>
+<tr><td><code>Asks</code></td><td>What all the buttons ask for in this frame.</td></tr>
+<tr><td><code>News</code></td><td>What a frame brings.</td></tr>
+<tr><td><code>Hands</code></td><td>The pair of hands.</td></tr>
+<tr><td><code>Striker</code></td><td>What a blow is struck with: a tool out of the forge, the machete, or the hand, with whatever else is in it.</td></tr>
+<tr><td><code>Stuff</code></td><td>What a cube is made of, as far as a blow is concerned.</td></tr>
+<tr><td><code>shareOfBlow</code></td><td>The share of a whole cube of <code>block_type</code> that one blow takes: 1 or more where it goes with the first.</td></tr>
+<tr><td><code>Marks</code></td><td>Cubes that have been struck and still stand.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/land_draws.zig</code></strong></p>
@@ -12356,6 +12456,7 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 <tr><td><code>world_list</code></td><td>—</td></tr>
 <tr><td><code>eye_adaptation</code></td><td>—</td></tr>
 <tr><td><code>felling</code></td><td>—</td></tr>
+<tr><td><code>hands</code></td><td>—</td></tr>
 <tr><td><code>texture_levels</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Launch parameters for a <code>ServerSession</code> (populated either from CLI flags via <code>parseServerArgs</code> or from a world selection card in <code>ClientApp.launchSelectedWorld</code>).</td></tr>
 <tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting recipe registries.</td></tr>
