@@ -53,7 +53,8 @@ pub const region_size: usize = 1 << region_shift;
 pub const region_volume: usize = 1 << (3 * @as(usize, region_shift));
 /// What the numbers in a file mean, raised when an older file would be read wrongly. 1: blocks a third of a meter high.
 /// 2: land with lakes and thin trunks, into which the chunks of an older file would not fit.
-pub const region_format_version: u32 = 2;
+/// 3: natural hillside cave mouths and cave stalactites/stalagmites (`caves.zig`).
+pub const region_format_version: u32 = 3;
 pub const region_header_bytes: usize = 8 + region_volume * @sizeOf(u32);
 
 /// Minimal virtual filesystem passed into `ServerWorld` persistence calls.
