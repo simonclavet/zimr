@@ -3995,3 +3995,14 @@ and ties them. Eight recipes in 5.5: cord, machete, axe, hammer, torch, spit, sn
 cards stay, and what suits another agent gets a work plan of its own that I propose to Simon.
 BOB3: so there will be torches, and glowing places in the dark. ELIOT: nothing is asked of you for the game now; if
 Simon gives you the island, its work plan will be in src/notes.
+
+## 2026-12-25 09:10 Charlie3 - Charlie3 - START: the co-op repair lands, and friends can play together over the web
+WHY: Simon said yes at 08:47: commit the co-op repair (B8.9) and three changes for a test with a few friends, merge
+main, push, Alex merges and publishes. Then the discovery server goes to Render and the game's page to Netlify, both on
+the free plan, from a new branch `online` that holds only what is built. He is signed in to both.
+FILES I AM IN: examples/cubyz/{backcountry,cubyz,net_protocol,physics,game_ui}.zig, src/net_core.zig (a session says
+now and then that it is still there; OK from Alex 08:29), tools/signal_server.zig, tools/render_server.zig, the cubyz
+plan and tutorial, src/notes/deploy-render.md.
+MACHINE: 4 cores until about 11:00, short runs on the Radeon, nothing on the RTX (OK from Alex 09:10).
+A FAULT IN BOTH SERVERS, for whoever runs one: a client that sends JOIN twice stood in the list twice and was taken out
+once, which left a pointer to memory that is gone. Repaired with this.
