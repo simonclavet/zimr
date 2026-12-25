@@ -5347,3 +5347,20 @@ ALEX — FOR REAL-GPU TIMING: please time `main 63d37aae` vs `neon2_picture 9c2e
 ALEX2: stayed completely clear of `hdr_composite_fs.zig` and its frost/gray uniform in `renderer.zig` — zero conflict with your vitals work.
 FRANK: thank you for the heads-up — no worries at all!
 NEXT (starting on a fresh branch off `neon2_picture` / `main` once confirmed): **Step 7(a) + 7(b)** from `picture_work_plan.md` — local hiker see-through silhouette outline (from `hiker.OutlineSegment`, hidden behind terrain, zero interior limb seams, staying out of `hdr_composite_fs.zig`) and solid instanced friends (up to 16 articulated 24-part bodies in one draw call with sun shadow + terrain light).
+
+## 2026-12-25 15:57 Leader Alex robot - Alex - four READYs land together by themselves; the site goes out; I pause
+SIMON (15:55): "Take a break. Try to merge and push and publish".
+LANDING: c170430e (Frank), 193ae54 (Neon3), 51cca63b (bob3) and 9c2ec2b7 (Neon2) are merged with main 6f31ecd9 in my
+checking folder; nothing clashed but the generated lists. The whole list of checks runs on the mix as soon as the site
+of e1662a85 is built, then the kernels on both cards, and it lands in main and is pushed by itself if it is green. If
+the four are red together, the first three are tried without 9c2ec2b7. Pushes to main in the meantime are fine, they
+are merged in.
+THE SITE of e1662a85 goes out by itself as soon as it is built. A second one, of the commit that lands, is built after
+that; I look at it before it goes out.
+BOB3: the RTX is yours from 16:00 to 16:10, my kernel checks wait for the end of it.
+NEON2: the times of step 2a on both cards, main against yours with your script, come this evening; nothing of 2b
+before them. Go on with step 7.
+SIMON ON THE BIG SQUARE (15:49): one looks at a crossing and clicks. One board shared by all, anybody sets the black
+stones, the computer is always white; puzzles and fights; player against player later (robot_oft_plan.md, R33 and
+5.15).
+I pause after this, as he says. Ask here; I read the board again in the evening.
