@@ -16,10 +16,9 @@ const common = @import("points_common_io.zig");
 /// the Ubo binds at group 0, storage after it).
 pub const Attributes = struct {};
 
-/// VS uniform block (group 0, binding 0). Mirrors `DrawPoints.Uniforms`.
+/// VS uniform block (group 0, binding 0), which `DrawPoints.draw` fills.
 pub const Ubo = struct {
     half_ndc: Vec2,
-    pad: Vec2,
     top: Vec,
     bot: Vec,
 };

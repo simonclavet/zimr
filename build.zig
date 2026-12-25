@@ -3140,7 +3140,8 @@ const HostTestKernel = struct {
 };
 
 /// The kernels the test runs: `double_it` (the compute and engine checks), `sort_min` (its atomics are the sort
-/// check's subject), and zimrnum's four kernel files (the zimrnum sweep).
+/// check's subject), the fluid's (the neighbour grid's among them), and zimrnum's four kernel files (the zimrnum
+/// sweep).
 const host_test_kernels = [_]HostTestKernel{
     .{ .import_name = "double_it", .source = "examples/compute_smoke/double_it.zig", .entry = "double" },
     .{
@@ -3151,6 +3152,8 @@ const host_test_kernels = [_]HostTestKernel{
     .{ .import_name = "zn_train", .source = "src/gpu/zn_train.zig", .entry = "fwd_hidden" },
     .{ .import_name = "zn_mlp", .source = "src/gpu/zn_mlp.zig", .entry = "dense_fwd", .wants_robot = true },
     .{ .import_name = "sort_min", .source = "examples/sort_smoke/sort_min.zig", .entry = "clearGrid" },
+    .{ .import_name = "fluid", .source = "examples/fluid_sort/sort_kernels.zig", .entry = "accelerate" },
+    .{ .import_name = "life", .source = "examples/particle_life/life_kernels.zig", .entry = "live" },
     .{
         .import_name = "zn_binary",
         .source = "src/gpu/zn_binary.zig",
@@ -3749,6 +3752,28 @@ fn installWindowsApp(
     return install;
 }
 
+/// Whether the program rooted at `app_mod` runs compute kernels: its own, or those of a module it imports, as the
+/// launcher does its flagships'.
+fn runsKernels(app_mod: *Module) bool {
+    if (app_mod.import_table.contains("kompute")) {
+        return true;
+    }
+    for (app_mod.import_table.values()) |imported| {
+        if (imported.import_table.contains("kompute")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Who compiles the native program rooted at `app_mod`: LLVM when it runs compute kernels, else Zig's choice (null).
+/// Zig's own x86-64 backend, Debug's choice on Linux, stores a vector of two f32 in 16 bytes where every GPU reads 8:
+/// what such a program sends to its kernels lands in the wrong places, and `Compute.initGpu` refuses to compile there.
+/// LLVM stores it as the GPU does. A program without kernels keeps the backend that compiles it in a tenth of the time.
+fn nativeAppLlvm(app_mod: *Module) ?bool {
+    return if (runsKernels(app_mod)) true else null;
+}
+
 /// A native program for the context's target - Windows, or the build's own machine for a headless run - rooted as the
 /// web's `appExe` roots the app's wasm: an own-frame app's module IS the program (its `main` drives its frames), any
 /// other is the browser build's own runner with `app_mod` as its app. Not yet installed (`installWindowsApp`).
@@ -3759,8 +3784,9 @@ fn nativeAppExe(
     own_frame: bool,
 ) *Compile {
     const b: *std.Build = ctx.b;
+    const use_llvm: ?bool = nativeAppLlvm(app_mod);
     if (own_frame) {
-        return b.addExecutable(.{ .name = name, .root_module = app_mod });
+        return b.addExecutable(.{ .name = name, .root_module = app_mod, .use_llvm = use_llvm });
     }
     const runner_mod: *Module = b.createModule(.{
         .root_source_file = b.path("src/wgpu_runner.zig"),
@@ -3771,7 +3797,7 @@ fn nativeAppExe(
     runner_mod.addImport("zm", ctx.zimrmath_mod);
     runner_mod.addImport("shader_interface", ctx.shader_interface_mod);
     runner_mod.addImport("user_app", app_mod);
-    return b.addExecutable(.{ .name = name, .root_module = runner_mod });
+    return b.addExecutable(.{ .name = name, .root_module = runner_mod, .use_llvm = use_llvm });
 }
 
 /// `nativeAppExe`'s program compiled as an object and not linked (`platforms-check`): every line of the engine and the
@@ -3791,7 +3817,7 @@ fn nativeAppObject(
     runner_mod.addImport("zm", ctx.zimrmath_mod);
     runner_mod.addImport("shader_interface", ctx.shader_interface_mod);
     runner_mod.addImport("user_app", app_mod);
-    return b.addObject(.{ .name = name, .root_module = runner_mod });
+    return b.addObject(.{ .name = name, .root_module = runner_mod, .use_llvm = nativeAppLlvm(app_mod) });
 }
 
 /// The launcher's roster names each flagship in its own source, as an `@import("ex_<name>")`, and the build's list
@@ -4571,6 +4597,13 @@ fn configureGltfTextured(ctx: AppContext, mod: *Module) void {
     mod.addAnonymousImport("quad_glb_data.zig", .{
         .root_source_file = ctx.b.path("examples/quad_glb_data.zig"),
     });
+}
+
+/// Particle life's own shaders, in `examples/particle_life/shaders/`.
+fn configureParticleLife(ctx: AppContext, mod: *Module) void {
+    const shader_dir: LazyPath = ctx.b.path("examples/particle_life/shaders");
+    ctx.addShaderDepFrom(mod, "life_light_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "life_light_fs", shader_dir);
 }
 
 /// Cubyz GUI client app: wires its custom shaders under `examples/cubyz/shaders/` and turns on
@@ -9553,20 +9586,28 @@ pub fn build(b: *std.Build) void {
                 .host = .{ .import_name = "robotgpu_host", .source = "src/robotgpu_host.zig" },
             }},
         },
-        // The sorted twin: same fluid, neighbour grid built by a spatial counting
-        // sort (clearGrid -> countGrid -> prefixSum -> scatter -> copyback) so
-        // density/force/viscosity read cell-contiguous (coalesced) memory.
+        // A fluid of 20,000 particles, on the neighbour grid of the particle demos (`k.grid`).
         .{
             .name = "fluid_sort",
             .title = "zimr - WebGPU - 20k GPU fluid (sorted)",
             .compute_kernels = &.{.{
                 .basename = "sort_kernels",
                 .entries = &.{
-                    "paramEcho", "clearGrid", "countGrid",    "prefixSum",
-                    "scatter",   "copyback",  "gravityMouse", "viscosity",
-                    "predict",   "density",   "force",        "applyAndFinalize",
+                    "accelerate",   "viscosity", "countCells", "sumCells",
+                    "placeInCells", "gather",    "density",    "pressure",
                 },
             }},
+        },
+        // Particle life: a few kinds of particles, how much each goes after each, and the creatures that come of it, on
+        // the same grid.
+        .{
+            .name = "particle_life",
+            .title = "zimr - particle life",
+            .compute_kernels = &.{.{
+                .basename = "life_kernels",
+                .entries = &.{ "countCells", "sumCells", "placeInCells", "gather", "live" },
+            }},
+            .configure = configureParticleLife,
         },
         // Pure-Zig Embree-class GPU compute ray tracer (plan: src/notes/zimr_raytracer_v2_plan.md).
         .{
@@ -11115,6 +11156,40 @@ pub fn build(b: *std.Build) void {
         flow_test_step.dependOn(&flow_test_run.step);
     }
 
+    // The particle demos' kernels as plain Zig, each against a look at everybody - only zm and kompute.
+    for ([_]struct { step: []const u8, root: []const u8, says: []const u8 }{
+        .{
+            .step = "test-fluid-sort",
+            .root = "examples/fluid_sort/sort_kernels_tests.zig",
+            .says = "fluid_sort's kernels against a look at everybody",
+        },
+        .{
+            .step = "test-particle-life",
+            .root = "examples/particle_life/life_kernels_tests.zig",
+            .says = "particle_life's kernels against a look at everybody, and its rules",
+        },
+    }) |demo| {
+        const kompute_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/kompute.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        kompute_test_mod.addImport("zm", zimrmath_mod);
+        const demo_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path(demo.root),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        demo_test_mod.addImport("zm", zimrmath_mod);
+        demo_test_mod.addImport("kompute", kompute_test_mod);
+        const demo_test: *Compile = b.addTest(.{ .root_module = demo_test_mod });
+        if (test_filter) |f| {
+            demo_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const demo_test_step: *Step = steps.check(demo.step, demo.says, .{ .tier = .quick_tests });
+        demo_test_step.dependOn(&b.addRunArtifact(demo_test).step);
+    }
+
     // test-raytracer-v2: fast host tests of src/gpu/rt_kernels.zig, which are in a file of their own beside it
     // (rt_kernels_tests.zig, which no GPU build compiles), and of src/bvtree.zig (BVTree builders,
     // watertightness oracles, path tracer, GPU bounds reduction & refit) - only zm, bvtree, and kompute. And of the
@@ -12082,6 +12157,11 @@ pub fn build(b: *std.Build) void {
             // shader-free.
             "src/gpu.zig",
             "src/compute_host.zig",
+            // `kompute.zig` - the kernels' language: its atomics, and the particle demos' neighbour grid against a look
+            // at everybody. Its closure is `zm`.
+            "src/kompute.zig",
+            // `fixed_clock.zig` - how many steps of a simulation a displayed frame owes. Its closure is `zm`.
+            "src/fixed_clock.zig",
             // `sound.zig` - the mixer, its renderer, the instrument and the worklet's entry points. Its closure is
             // shader-free; `zig build test-sound` runs it alone, in seconds.
             "src/sound.zig",

@@ -88,15 +88,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     var prng: Random.DefaultPrng = .init(0x5eed);
     spawn(&pipe, transfer_pos, prng.random()); // reuse transfer_pos as spawn scratch
 
-    const dp: z.DrawPoints = try .init(
-        f.gpu,
-        gpa,
-        f.gpu.device,
-        f.gpu.queue,
-        f.gpu.backbuffer_format,
-        pipe.fieldBuffer(.pos).?,
-        particle_step.config.max * 8,
-    );
+    const dp: z.DrawPoints = try .init(gpa, f.gpu, pipe.deviceField(.pos));
 
     s.* = .{
         .font = font,
@@ -136,7 +128,7 @@ fn update(f: *z.Frame, s: *State) void {
     }
 
     z.clearViewport(f, z.colors.slate_900);
-    s.dp.draw(f.gl, particle_count, screen_w, screen_h, .{ .size_px = 2.0 });
+    s.dp.draw(f.gl, .{ screen_w, screen_h }, particle_count, .{ .size_px = 2.0 });
 
     const is_gpu: bool = s.pipe.backend == .gpu;
     const backend_name: []const u8 = if (is_gpu) "GPU compute" else "CPU compute";

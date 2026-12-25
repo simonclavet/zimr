@@ -13,7 +13,7 @@ const common = @import("fluid_discs_common_io.zig");
 /// storage buffers. The empty `Attributes` marks this as the vertex stage.
 pub const Attributes = struct {};
 
-/// VS uniform block (group 0, binding 0). Mirrors `draw3d.FluidUniforms`.
+/// VS uniform block (group 0, binding 0), which `FluidDiscs.draw` fills.
 pub const Ubo = struct {
     scale: Vec2,
     offset: Vec2,
@@ -22,9 +22,6 @@ pub const Ubo = struct {
     lo: Vec,
     hi: Vec,
     density_scale: f32,
-    pad0: f32,
-    pad1: f32,
-    pad2: f32,
 };
 
 /// Two read-only storage buffers, bound in group 0 after the Ubo:
