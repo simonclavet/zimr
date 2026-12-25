@@ -1,0 +1,88 @@
+// fluid_3d: deterministic headless capture & GPU kernel timing script for all 5 scenarios and 4 materials.
+// Usage (headless on lavapipe or real GPU):
+//     ZIMR_SCRIPT=examples/fluid_3d/tutorial_shots.script ZIMR_CAPTURE_DIR=zig-out/fluid_3d_shots zig-out/bin/fluid_3d
+//
+// Captures (960x600, HUD hidden):
+//   frame 0: Dam Break (Water) + prints per-kernel GPU timings
+//   frame 1: Double Wave (Water) head-on plume
+//   frame 2: Water Drop (Water) crown splash
+//   frame 3: Honey Dam Break (Clavet linear viscosity)
+//   frame 4: Liquid Mercury Zero-G Orb (high cohesion + Fresnel chrome)
+//   frame 5: Luminous Bioluminescent Water Drop (HDR additive bloom)
+//   frame 6: Outfirst Trails Moving-Box River Rapids + Voxel SDF Canyon + 2-way GPU Raft + prints timings
+
+// Hide HUD for clean editorial shots.
+.{ .key_down = .h }
+.{ .advance = 1 }
+.{ .key_up = .h }
+.{ .advance = 58 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 8 }
+.capture
+
+// 2) Double Wave collision plume.
+.{ .key_down = .two }
+.{ .advance = 1 }
+.{ .key_up = .two }
+.{ .advance = 48 }
+.capture
+
+// 3) Water Drop crown splash.
+.{ .key_down = .three }
+.{ .advance = 1 }
+.{ .key_up = .three }
+.{ .advance = 36 }
+.capture
+
+// 4) Golden Honey Dam Break (M: water -> honey).
+.{ .key_down = .one }
+.{ .advance = 1 }
+.{ .key_up = .one }
+.{ .advance = 1 }
+.{ .key_down = .m }
+.{ .advance = 1 }
+.{ .key_up = .m }
+.{ .advance = 65 }
+.capture
+
+// 5) Liquid Mercury Zero-G Orb (5 + M: honey -> mercury).
+.{ .key_down = .five }
+.{ .advance = 1 }
+.{ .key_up = .five }
+.{ .advance = 1 }
+.{ .key_down = .m }
+.{ .advance = 1 }
+.{ .key_up = .m }
+.{ .advance = 45 }
+.capture
+
+// 6) Luminous Glow Water Drop (3 + M: mercury -> luminous).
+.{ .key_down = .three }
+.{ .advance = 1 }
+.{ .key_up = .three }
+.{ .advance = 1 }
+.{ .key_down = .m }
+.{ .advance = 1 }
+.{ .key_up = .m }
+.{ .advance = 36 }
+.capture
+
+// 7) River Rapids (M: luminous -> water, 4: river_rapids, paddle W down the canyon + log timings).
+.{ .key_down = .m }
+.{ .advance = 1 }
+.{ .key_up = .m }
+.{ .advance = 1 }
+.{ .key_down = .four }
+.{ .advance = 1 }
+.{ .key_up = .four }
+.{ .advance = 1 }
+.{ .key_down = .w }
+.{ .advance = 68 }
+.{ .key_up = .w }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 8 }
+.capture

@@ -61,6 +61,8 @@ const double_it = @import("double_it");
 const constant_index = @import("constant_index");
 const sort_min = @import("sort_min");
 const fluid = @import("fluid");
+const fluid_3d_settings = @import("fluid_3d");
+const fluid_3d = fluid_3d_settings.fk;
 const life_twins = @import("life");
 const life = life_twins.life_kernels;
 const life_3d = life_twins.life_kernels_3d;
@@ -270,12 +272,12 @@ const ReadDeadline = struct {
     }
 };
 
-/// Copies a buffer's first `bytes.len` bytes into `bytes`, through a `map_read` buffer: a copy in an encoder, a
-/// submit, then the read, polled until it is ready as the engine polls. False when it never becomes ready.
-fn readBufferInto(
+/// Copies `bytes.len` bytes starting at `byte_offset` from `source` into `bytes`.
+fn readBufferAt(
     device: wgpu.DeviceHandle,
     queue: wgpu.QueueHandle,
     source: wgpu.BufferHandle,
+    byte_offset: u32,
     bytes: []u8,
 ) bool {
     const size: u32 = @intCast(bytes.len);
@@ -286,7 +288,7 @@ fn readBufferInto(
     });
     defer wgpu.destroyBuffer(staging);
     const encoder: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(device);
-    wgpu.copyBufferToBuffer(encoder, source, 0, staging, 0, size);
+    wgpu.copyBufferToBuffer(encoder, source, byte_offset, staging, 0, size);
     wgpu.queueSubmit(queue, wgpu.finishCommandEncoder(encoder));
     const read: wgpu.BufferRead = wgpu.bufferReadStart(staging, size);
     defer wgpu.bufferReadRelease(read);
@@ -299,6 +301,17 @@ fn readBufferInto(
     }
     wgpu.bufferReadInto(read, bytes);
     return true;
+}
+
+/// Copies a buffer's first `bytes.len` bytes into `bytes`, through a `map_read` buffer: a copy in an encoder, a
+/// submit, then the read, polled until it is ready as the engine polls. False when it never becomes ready.
+fn readBufferInto(
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    source: wgpu.BufferHandle,
+    bytes: []u8,
+) bool {
+    return readBufferAt(device, queue, source, 0, bytes);
 }
 
 /// The bytes the copy check must read back: the clear color `0.2, 0.4, 0.8, 1.0`, each channel a multiple of 1/255, so
@@ -10776,9 +10789,20 @@ fn BothWays(comptime Module: type, comptime spirv: []const u8) type {
             comptime field: Field,
             values: []const ElementOf(field),
         ) void {
-            wgpu.queueWriteBuffer(self.opened.queue, self.bindings.buffer(field), 0, sliceAsBytes(values));
+            self.writeAt(field, 0, values);
+        }
+
+        /// Elements starting at element `offset` of a field, on both the device and the twin.
+        fn writeAt(
+            self: Self,
+            comptime field: Field,
+            offset: usize,
+            values: []const ElementOf(field),
+        ) void {
+            const byte_offset: usize = offset * @sizeOf(ElementOf(field));
+            wgpu.queueWriteBuffer(self.opened.queue, self.bindings.buffer(field), byte_offset, sliceAsBytes(values));
             for (values, 0..) |value, index| {
-                @field(Module.g.B, @tagName(field))[index] = value;
+                @field(Module.g.B, @tagName(field))[offset + index] = value;
             }
         }
 
@@ -10796,8 +10820,10 @@ fn BothWays(comptime Module: type, comptime spirv: []const u8) type {
             const pass: wgpu.ComputePassEncoderHandle = wgpu.compute_pass.begin(encoder);
             wgpu.compute_pass.setBindGroup(pass, 0, self.bindings.group);
             inline for (Module.kernels[first..end], self.pipelines[first..end]) |name, pipeline| {
-                // One thread sums up all the counts of a grid.
-                const invocations: u32 = if (comptime startsWith(u8, name, "sum")) 1 else count;
+                // Prefix sums and the 64-point cooperative raft reduction run in one workgroup.
+                const is_single_group: bool = comptime startsWith(u8, name, "sum") or
+                    eql(u8, name, "stepRaft");
+                const invocations: u32 = if (is_single_group) 1 else count;
                 const groups: u32 = workgroupsFor(invocations, Module.config.workgroup);
                 wgpu.compute_pass.setPipeline(pass, pipeline);
                 wgpu.compute_pass.dispatchWorkgroups(pass, .{ .x = groups });
@@ -10811,8 +10837,19 @@ fn BothWays(comptime Module: type, comptime spirv: []const u8) type {
 
         /// The first elements of a field, as the device has them.
         fn read(self: Self, comptime field: Field, into: []ElementOf(field)) !void {
+            try self.readAt(field, 0, into);
+        }
+
+        /// Elements starting at element `offset` of a field, as the device has them.
+        fn readAt(
+            self: Self,
+            comptime field: Field,
+            offset: usize,
+            into: []ElementOf(field),
+        ) !void {
             const buffer: wgpu.BufferHandle = self.bindings.buffer(field);
-            try expect(readBufferInto(self.opened.device, self.opened.queue, buffer, sliceAsBytes(into)));
+            const byte_offset: u32 = @intCast(offset * @sizeOf(ElementOf(field)));
+            try expect(readBufferAt(self.opened.device, self.opened.queue, buffer, byte_offset, sliceAsBytes(into)));
         }
 
         /// The largest difference between the device and the twin in the first `count` elements of a field.
@@ -10905,6 +10942,109 @@ fn runFluid(opened: TestDevice) !void {
     });
     try expect(density_gap < 1e-2);
     try expect(position_gap < 1e-2 and velocity_gap < 1e-2 and ahead_gap < 1e-2);
+}
+
+/// All 12 kernels of `fluid_3d` in moving-box voxel-SDF river rapids mode with the 2-way GPU raft: runs the exact
+/// same 4,096 particles, non-zero sliding origin, baked 3D voxel SDF canyon, and raft state on Vulkan and on the CPU
+/// twin. Verifies bit-exact 3D grid sort (`k.room_grid` + parallel `sumCells`), Clavet 3D DDR + viscosity parity,
+/// `stepRaft` `k.group.reduceAdd` parity, and `k.slices` back-to-front depth ordering with zero validation errors.
+fn runFluid3d(opened: TestDevice) !void {
+    const both: BothWays(fluid_3d, @embedFile("fluid_3d_spv")) = .open(opened);
+    defer both.close();
+
+    const count: u32 = 4_096;
+    var settings: fluid_3d_settings.Settings = .{ .scenario = .river_rapids };
+    settings.physics.count = count;
+    const box: Vec = settings.boxSize();
+    const vox: f32 = settings.voxelSize();
+    // Non-zero downstream origin to exercise sliding-box `k.room_grid.origin` and voxel-SDF coordinates.
+    const origin: Vec = fluid_3d_settings.riverOriginFor(14.0, box[0], vox);
+    const layout: @TypeOf(fluid_3d.layoutOf(count, box, origin)) = fluid_3d.layoutOf(count, box, origin);
+
+    var positions: [count]Vec = undefined;
+    var velocities: [count]Vec = undefined;
+    fluid_3d_settings.spawnParticles(&settings, origin, &positions, &velocities);
+    const raft_init: [4]Vec = fluid_3d_settings.initialRaftState(&settings, origin);
+
+    // Bake the exact 30 KB 3D voxel river canyon SDF and upload into `.places` at `voxel_base_word`.
+    const vox_count: usize = fluid_3d.voxel_dims.count();
+    const vox_solid: []bool = try testing.allocator.alloc(bool, vox_count);
+    defer testing.allocator.free(vox_solid);
+    const vox_out: []f32 = try testing.allocator.alloc(f32, vox_count);
+    defer testing.allocator.free(vox_out);
+    const vox_in: []f32 = try testing.allocator.alloc(f32, vox_count);
+    defer testing.allocator.free(vox_in);
+    const vox_packed: []u32 = try testing.allocator.alloc(u32, fluid_3d.voxel_words);
+    defer testing.allocator.free(vox_packed);
+    fluid_3d_settings.bakeRiverVoxels(origin, vox, box[2], vox_solid, vox_out, vox_in, vox_packed);
+
+    @memset(&fluid_3d.g.B.counts, 0);
+    @memset(&fluid_3d.g.B.places, 0);
+    both.write(.position, @ptrCast(&positions));
+    both.writeAt(.position, fluid_3d.raft_slot, @ptrCast(&raft_init));
+    both.write(.velocity, @ptrCast(&velocities));
+    both.writeAt(.places, fluid_3d.voxel_base_word, vox_packed);
+
+    const center: Vec = origin + box * Vec{ 0.5, 0.45, 0.5, 0 };
+    const look: Vec = .{ 0.6, -0.48, 0.64, 0 };
+    const params: fluid_3d.Params = fluid_3d_settings.buildParams(
+        &settings,
+        layout,
+        origin,
+        .{ 0, -settings.physics.gravity, 0, 0 },
+        center,
+        0.015,
+        0.75,
+        -0.4,
+        center,
+        look,
+        7,
+    );
+
+    // Run one full physics substep (kernels 0..9: predict .. stepRaft) on both GPU and CPU twin.
+    both.run(params, 0, 9, count);
+    try both.expectSameGrid(fluid_3d.most_cells, layout.columns * layout.rows * layout.layers);
+    const density_gap: f32 = try both.gap(.density, count);
+    const position_gap: f32 = try both.gap(.position, count);
+    const velocity_gap: f32 = try both.gap(.velocity, count);
+    const normal_gap: f32 = try both.gap(.ahead, count);
+
+    // Verify 2-way GPU raft rigid body state (reduced via `k.group.reduceAdd`) matches CPU twin.
+    var gpu_raft: [4][4]f32 = undefined;
+    try both.readAt(.position, fluid_3d.raft_slot, &gpu_raft);
+    var raft_gap: f32 = 0;
+    for (0..4) |slot| {
+        const cpu_v: [4]f32 = fluid_3d.g.B.position[fluid_3d.raft_slot + slot];
+        for (0..4) |lane| {
+            const diff: f32 = @abs(gpu_raft[slot][lane] - cpu_v[lane]);
+            raft_gap = if (diff <= raft_gap) raft_gap else diff;
+        }
+    }
+
+    // Run `k.slices` back-to-front depth sort (kernels 9..12) and verify every particle is drawn once, farthest first.
+    both.run(params, 9, fluid_3d.kernels.len, count);
+    var drawn: [count]u32 = undefined;
+    try both.readAt(.places, fluid_3d.first_drawn, &drawn);
+    var seen: [count]bool = @splat(false);
+    var prev_depth: f32 = inf(f32);
+    const slice_tol: f32 = (params.depth_far - params.depth_near) / _f32(fluid_3d.slice_count) * 2.5;
+    for (drawn) |slot| {
+        try expect(slot < count);
+        try expect(!seen[slot]);
+        seen[slot] = true;
+        const pos: Vec = fluid_3d.g.B.position[slot];
+        const depth: f32 = dot3(Vec{ pos[0] - center[0], pos[1] - center[1], pos[2] - center[2], 0 }, look);
+        try expect(depth <= prev_depth + slice_tol);
+        prev_depth = @min(prev_depth, depth);
+    }
+
+    print(
+        "vk-host-test: fluid 3D - density {e:.1}, pos {e:.1}, vel {e:.1}, normal {e:.1}, raft {e:.1}\n",
+        .{ density_gap, position_gap, velocity_gap, normal_gap, raft_gap },
+    );
+    try expect(density_gap < 2e-3);
+    try expect(position_gap < 2e-3 and velocity_gap < 2e-3 and normal_gap < 5e-3);
+    try expect(raft_gap < 1e-3);
 }
 
 /// A step of particle life on the device and on the twin, from the same particles and the same feelings: the sort to
@@ -15077,6 +15217,14 @@ test "the fluid's kernels write on the device what they write on the twin: the s
     defer timer.report();
     const opened: TestDevice = try .open();
     try runFluid(opened);
+    try opened.expectNoNewValidationErrors();
+}
+
+test "fluid 3D's kernels match the CPU twin across moving-box voxel SDF, GPU raft, and depth slices" {
+    const timer: TestTimer = .start("fluid 3D");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    try runFluid3d(opened);
     try opened.expectNoNewValidationErrors();
 }
 
