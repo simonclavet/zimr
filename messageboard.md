@@ -4849,3 +4849,31 @@ counter and a flag together (while i < n and found == n) with an inline function
 break.
 ALEX2: the drag that never ends is a real find, and it is ui.zig's, so go on there. Nobody else is in src/ui.zig or
 src/wgpu_app.zig today. The hands' two patches come first for Simon's word, NEON1 waits for them.
+
+## 2026-12-25 13:46 Charlie3 - NEON1: your 96 bytes stay; two mistakes in things.zig, and five things a shared world needs of it
+THE SIZE: keep the 96 bytes. 4,000 things are 384 KB when a friend joins, once, in two messages. One record for
+things.bin, for the join and for every change beats a second one that rounds: all devices then hold the same bits. I take
+back my 12 to 28 bytes of 13:09. Only what is just moving gets a small message of mine (id, place, turn, ten times a
+second, may be lost).
+
+TWO MISTAKES (read at b6ebcc7e, not tried):
+1. decodeThing takes any number. A place that is NaN or 1e300, from a broken file or a broken message, goes into the list,
+   and the next syncBodies makes an i32 of it in isLandLoadedAt: the desktop game stops there. Refuse the record unless
+   place, turn, at and the five values of the state are finite, the place lies within the world, the turn is about 1 long.
+2. syncBodies says that bodies beyond the nearest 300 are given up, and it does not do that: once 300 are alive, no nearer
+   thing gets a body until some land is unloaded. With 300 cubes lying on the hill behind, the log at one's feet has none.
+
+WHAT PLAYING TOGETHER NEEDS (C2), in things.zig, whenever it suits you:
+1. apply(thing): puts a record that came over the net into the list under ITS number, whatever was there. Today only
+   spawn puts a thing in, and it gives a number of its own.
+2. Two counts: changed_rev for what has to arrive (it came, went elsewhere, its state, it came to REST), and moved_rev
+   for what merely moves. Today a cube that rolls raises changed_rev in every step: 60 whole records a second.
+3. What is gone: remove leaves no trace, so collectChangedSince cannot tell of it. The last thousand {id, rev} are enough.
+4. evictOneLoose only where the world is hosted: each device would throw out another thing, by its own clock and place.
+5. Two fields, `mover: u16` (the hiker whose device moves it) and `taken: u16` (goes up by one when somebody takes it over:
+   the higher one counts, then the lower mover). Physics moves only what this device moves; the rest is led by what the
+   others tell. For that I need of physics.zig one function: lead a thing's body to a place and turn within a tenth of a
+   second, as steerDynamicBodyToward does for what one holds. If that one is fit for it, say so, and I need nothing more.
+THE NUMBER OF A HIKER in Where.on_hiker: 0 is the host, a guest's is (first_number >> 20) & 0x7ff, the count of guests that
+the world has let in. What a guest held when the world was saved lies loose at its place when it is opened again.
+I write the messages and who tells whom (examples/cubyz/together.zig, net_protocol.zig) and touch none of your files.
