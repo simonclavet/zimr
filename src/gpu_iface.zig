@@ -309,6 +309,8 @@ pub const BeginRenderPassDesc = struct {
     clear: ?wgpu.ColorF32 = null,
     depth_view: ?wgpu.TextureViewHandle = null,
     resolve_view: ?wgpu.TextureViewHandle = null,
+    /// When true, load the depth view read-only (no depth writes allowed in the pass).
+    depth_read_only: bool = false,
     label: []const u8 = "render",
 };
 
@@ -527,6 +529,7 @@ pub const WgpuBackend = struct {
             .clear = desc.clear,
             .depth_view = desc.depth_view,
             .resolve_view = desc.resolve_view,
+            .depth_read_only = desc.depth_read_only,
             .label = desc.label,
         });
         // depth_view is set to .invalid (wrapped, not null) when the frame has

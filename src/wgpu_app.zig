@@ -3855,6 +3855,33 @@ pub fn nextTextureModeRaw(gl: *WgpuGl, rt: WgpuRenderTexture, clear: ?Color) voi
     openRawPass(app, rt, clear);
 }
 
+/// Like `nextTextureModeRaw`, but attaches an external `depth_view` read-only (`depth_load_op = .load`,
+/// `depth_read_only = true`) so an offscreen mask/overlay pass can hardware depth-test against a prior
+/// scene pass's depth buffer without returning to the swapchain. Every pipeline bound inside the pass
+/// must disable depth writes (`.always`, `.less_no_write`, or `.less_equal_no_write`).
+pub fn nextTextureModeRawReadOnlyDepth(
+    gl: *WgpuGl,
+    rt: WgpuRenderTexture,
+    depth_view: ?wgpu.TextureViewHandle,
+    clear: ?Color,
+) void {
+    const app: *App = appOf(gl);
+    Backend.endRenderPass(&app.pass);
+    app.pass = Backend.beginRenderPass(app.frameEncoder(), .{
+        .color_view = rt.color_view,
+        .clear = if (clear) |col| .{
+            .r = _f32(col.r) / 255.0,
+            .g = _f32(col.g) / 255.0,
+            .b = _f32(col.b) / 255.0,
+            .a = _f32(col.a) / 255.0,
+        } else null,
+        .depth_view = depth_view,
+        .depth_read_only = depth_view != null,
+    });
+    app.pass.queue = app.gpu_frame.queue;
+    app.target_size = .{ @max(rt.width, 1), @max(rt.height, 1) };
+}
+
 /// Close a `beginTextureModeRaw` pass and reopen the backbuffer pass (with the
 /// frame's depth target + the 2D renderer re-bound), like `endTextureMode` but
 /// skipping the 2D flush - a raw pass batches nothing.

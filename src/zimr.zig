@@ -939,6 +939,7 @@ pub const beginTextureMode = wgpu_app.beginTextureMode;
 pub const beginTextureModeRaw = wgpu_app.beginTextureModeRaw;
 pub const beginTextureModeMrtRaw = wgpu_app.beginTextureModeMrtRaw;
 pub const nextTextureModeRaw = wgpu_app.nextTextureModeRaw;
+pub const nextTextureModeRawReadOnlyDepth = wgpu_app.nextTextureModeRawReadOnlyDepth;
 pub const endTextureModeRaw = wgpu_app.endTextureModeRaw;
 pub const endTextureMode = wgpu_app.endTextureMode;
 // Text API (N5f) - bake/upload a font, draw + measure via the reusable layout.
