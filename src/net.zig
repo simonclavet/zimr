@@ -171,6 +171,12 @@
 //!     `host_changed` event if your game wants one authoritative peer; ignore it
 //!     entirely (like the cursor demo) if every peer owns its own state.
 //!
+//!   * The host of a star -- where everybody plays in one player's world, that
+//!     player's session is made with `SessionConfig.is_host`, and tells everybody
+//!     in the room so with a `host` signal. The lowest id would not do: when the
+//!     host's line breaks, they come back with a higher one, and for up to 20
+//!     seconds the server still counts their old line, the lowest of all.
+//!
 //!
 //! -- THE API (this file) ------------------------------------------------------
 //!

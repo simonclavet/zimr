@@ -1214,6 +1214,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             return self.code_buf[0..self.code_len];
         }
 
+        /// How many play in this world together. A guest counts once the host has let them in: before that it may be
+        /// somebody who never answers, such as a line that has broken and that the server still counts.
         fn playerCount(self: *const P2pCoopLink) usize {
             if (self.role == .none) {
                 return 1;
@@ -1221,7 +1223,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             if (self.role == .host) {
                 var n: usize = 1;
                 for (self.guests) |g| {
-                    if (g.active) {
+                    if (g.active and g.welcomed) {
                         n += 1;
                     }
                 }
@@ -2459,7 +2461,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             });
             return;
         };
-        sess.* = z.net.Session.initWithConfig(.{ .topology = .star });
+        sess.* = z.net.Session.initWithConfig(.{ .topology = .star, .is_host = true });
 
         sess.connect(resolveP2pSignalUrl(app_state), code);
 

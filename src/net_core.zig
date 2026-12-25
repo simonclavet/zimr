@@ -62,6 +62,10 @@ pub const Topology = enum(u8) {
 /// Configuration passed to `Session.initWithConfig` (defaults to `.mesh` for backward compatibility).
 pub const SessionConfig = struct {
     topology: Topology = .mesh,
+    /// In a star: this end is its middle, the host. It stays the host whatever number the server gives it, and tells
+    /// everybody in the room. Without it, whoever has been in the room the longest is taken for the host - and that may
+    /// be the host's own old line, which broke a moment ago and which the server has not missed yet.
+    is_host: bool = false,
 };
 
 const sdp_cap: usize = 16384; // SDP offers/answers run a few KB; ICE candidates are tiny
@@ -106,6 +110,7 @@ pub const Event = union(enum) {
     /// The room's host changed to this peer id. The host is simply the
     /// lowest-id (longest-present) peer, recomputed as peers come and go - useful
     /// if your game wants one authority. Check `isHost()` for whether it's you.
+    /// In a star it is whoever says so (`SessionConfig.is_host`).
     host_changed: u32,
     /// The room is full (already at `max_peers`); the server turned us away. The
     /// session stops here - try `connect()` with a different room.
@@ -1337,6 +1342,8 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
             polls_since_here: u32, // poll-calls since we last said that we are still there
             host_id: u32, // lowest active id (incl us) = the room host; 0 = unknown
             topology: Topology, // .mesh (default) or .star (host-only links, no host migration)
+            is_declared_host: bool, // in a star: we are its host, whatever our id (SessionConfig.is_host)
+            host_has_spoken: bool, // in a star: the host has told us so; before that, host_id is a guess
 
             pub fn init() Session {
                 return initWithConfig(.{});
@@ -1363,6 +1370,8 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     .polls_since_here = 0,
                     .host_id = 0,
                     .topology = config.topology,
+                    .is_declared_host = config.is_host,
+                    .host_has_spoken = false,
                 };
             }
 
@@ -1388,6 +1397,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.joined = false;
                 self.my_id = 0;
                 self.host_id = 0;
+                self.host_has_spoken = false;
             }
 
             /// Close every connection and the signaling socket, and stop trying to
@@ -1408,6 +1418,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.joined = false;
                 self.my_id = 0;
                 self.host_id = 0;
+                self.host_has_spoken = false;
                 self.control = ControlQueue.init();
             }
 
@@ -1435,6 +1446,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.joined = false;
                 self.my_id = 0;
                 self.host_id = 0;
+                self.host_has_spoken = false;
                 self.reconnect_wait = reconnect_cooldown;
             }
 
@@ -1481,12 +1493,13 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
 
             /// The current host's peer id (the lowest-id peer in the room), or 0
             /// if we don't know yet. The host is a deterministic choice everyone
-            /// agrees on - useful if your game wants a single authority.
+            /// agrees on - useful if your game wants a single authority. In a star
+            /// it is whoever says so (`SessionConfig.is_host`).
             pub fn hostId(self: *const Session) u32 {
                 return self.host_id;
             }
 
-            /// True if WE are the host (the lowest-id peer in the room right now).
+            /// True if WE are the host (see `hostId`).
             pub fn isHost(self: *const Session) bool {
                 return self.my_id != 0 and self.my_id == self.host_id;
             }
@@ -1674,7 +1687,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
             // The host is the lowest-id peer in the room, counting us. Recompute
             // it and, if it changed, queue a host_changed event. Everyone runs the
             // same rule over the same membership, so they agree without any vote.
-            // In `.star` topology, `host_id` is pinned once on WELCOME (no host migration).
+            // In `.star` topology the host stays the same (no host migration): see `followHost`.
             fn recomputeHost(self: *Session) void {
                 if (self.topology == .star) {
                     return;
@@ -1696,6 +1709,33 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                         self.control.push(.{ .kind = .host_changed, .peer = lowest, .channel = 0 });
                     }
                 }
+            }
+
+            // Somebody in our star says that they are its host. Before the host speaks we take
+            // the lowest id for it and wait for that one's offer. When that was wrong - it was
+            // the host's old line, on which nobody answers any more - the guess is given up
+            // here. Whoever spoke first stays the host.
+            fn followHost(self: *Session, id: u32) void {
+                if (self.host_has_spoken) {
+                    return;
+                }
+                self.host_has_spoken = true;
+                if (id == self.host_id) {
+                    return;
+                }
+                const guess: u32 = self.host_id;
+                self.host_id = id;
+                self.control.push(.{ .kind = .host_changed, .peer = id, .channel = 0 });
+                self.removePeer(guess);
+                _ = self.addPeer(id, false);
+            }
+
+            // The host of a star connects to somebody in the room, and says first who it is.
+            fn reachGuest(self: *Session, id: u32) void {
+                if (self.is_declared_host) {
+                    self.signal(id, "host", "-");
+                }
+                _ = self.addPeer(id, true);
             }
 
             fn findPeer(self: *Session, id: u32) ?*Peer {
@@ -1799,21 +1839,23 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                         rest = s.rest;
                     }
                     if (self.topology == .star) {
-                        var lowest: u32 = self.my_id;
+                        // Whose room is it? A host knows. A guest takes the lowest id for the
+                        // host until the host speaks (`followHost`).
+                        var host: u32 = self.my_id;
                         var k: usize = 0;
-                        while (k < existing_count) : (k += 1) {
-                            if (lowest == 0 or existing_ids[k] < lowest) {
-                                lowest = existing_ids[k];
+                        while (k < existing_count and !self.is_declared_host) : (k += 1) {
+                            if (host == 0 or existing_ids[k] < host) {
+                                host = existing_ids[k];
                             }
                         }
-                        if (lowest != 0 and lowest != self.host_id) {
-                            self.host_id = lowest;
-                            self.control.push(.{ .kind = .host_changed, .peer = lowest, .channel = 0 });
+                        if (host != 0 and host != self.host_id) {
+                            self.host_id = host;
+                            self.control.push(.{ .kind = .host_changed, .peer = host, .channel = 0 });
                         }
-                        if (self.my_id != 0 and self.my_id == self.host_id) {
+                        if (self.isHost()) {
                             k = 0;
                             while (k < existing_count) : (k += 1) {
-                                _ = self.addPeer(existing_ids[k], true);
+                                self.reachGuest(existing_ids[k]);
                             }
                         } else if (self.host_id != 0) {
                             _ = self.addPeer(self.host_id, false);
@@ -1830,8 +1872,8 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     const id: u32 = parseInt(u32, splitFirst(msg[7..]).tok, 10) catch 0;
                     if (id != 0) {
                         if (self.topology == .star) {
-                            if (self.my_id != 0 and self.my_id == self.host_id) {
-                                _ = self.addPeer(id, true);
+                            if (self.isHost()) {
+                                self.reachGuest(id);
                             }
                         } else {
                             _ = self.addPeer(id, self.my_id < id);
@@ -1844,12 +1886,17 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     // FROM <from> <kind> <data> - the peer's half of the handshake.
                     const a: Split = splitFirst(msg[5..]); // from id
                     const from: u32 = parseInt(u32, a.tok, 10) catch 0;
-                    if (self.topology == .star and !self.isHost() and from != self.host_id) {
-                        return;
-                    }
                     const b: Split = splitFirst(a.rest); // kind
                     const kind: []const u8 = b.tok;
                     const data: []const u8 = b.rest;
+                    if (self.topology == .star) {
+                        if (eql(u8, kind, "host") and !self.is_declared_host) {
+                            self.followHost(from);
+                        }
+                        if (!self.isHost() and from != self.host_id) {
+                            return;
+                        }
+                    }
                     // An offer - or a peer's saying it relays - may arrive from a peer we haven't added yet
                     // (ordering); adopt it as the answerer so the connection can proceed.
                     var peer: ?*Peer = self.findPeer(from);

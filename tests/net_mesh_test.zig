@@ -51,6 +51,8 @@ const Ev = struct {
 
 const MockSocket = struct {
     used: bool,
+    /// The line broke, and the server has not missed it yet (`mockLoseSocket`).
+    is_lost: bool = false,
     id: u32, // 0 until JOIN assigns one
     room: [64]u8,
     room_len: usize,
@@ -137,7 +139,7 @@ const mock_ws = struct {
     }
 
     pub fn state(h: Handle) State {
-        if (h == 0 or !g_sockets[h - 1].used) {
+        if (h == 0 or !g_sockets[h - 1].used or g_sockets[h - 1].is_lost) {
             return .closed;
         }
         return .open; // mock sockets are open immediately
@@ -239,7 +241,7 @@ const mock_ws = struct {
     }
 
     pub fn close(h: Handle) void {
-        if (h == 0 or !g_sockets[h - 1].used) {
+        if (h == 0 or !g_sockets[h - 1].used or g_sockets[h - 1].is_lost) {
             return;
         }
         const me: *MockSocket = &g_sockets[h - 1];
@@ -388,6 +390,12 @@ fn mockDropSocket(h: u32) void {
         }
     }
     me.used = false;
+}
+
+// A signaling socket breaks, and only its owner knows. The server hears nothing of it at first - Render's front tells
+// it 10 to 20 seconds later - and counts it as in the room until `mockDropSocket`.
+fn mockLoseSocket(h: u32) void {
+    g_sockets[h - 1].is_lost = true;
 }
 
 const TestSession = core.Net(mock_ws, mock_rtc).Session;
@@ -931,4 +939,89 @@ test "star topology supports 16 peers (1 host + 15 guests), O(N) links, and no h
         try expect(sess[i].hostId() == 1);
         try expect(sess[i].activePeerCount() == 0);
     }
+}
+
+/// A host whose line to the server breaks, with the players on both sides from browsers (`TestSession`) or native
+/// programs (`RelayOnlySession`).
+fn loseTheHostsLine(comptime HostSession: type, comptime GuestSession: type) !void {
+    resetMocks();
+    const room: []const u8 = "lost-line-17";
+    var host: HostSession = .initWithConfig(.{ .topology = .star, .is_host = true });
+    var guests: [2]GuestSession = @splat(.initWithConfig(.{ .topology = .star }));
+    const hosts = [_]*HostSession{&host};
+    const pointers = [_]*GuestSession{ &guests[0], &guests[1] };
+    var host_logs = [_]Log{Log.init()};
+    var logs: [2]Log = @splat(Log.init());
+
+    // Its line breaks while the host waits for its friends. The server has not missed it yet.
+    host.connect("mock://s", room);
+    pumpSessions(HostSession, &hosts, &host_logs, 6);
+    try expect(host.isHost() and host.myId() == 1);
+    const lost_socket: u32 = host.sock;
+    mockLoseSocket(lost_socket);
+
+    // Somebody comes in before the host is back, and can only guess that the old line is the host.
+    guests[0].connect("mock://s", room);
+    pumpSessions(GuestSession, pointers[0..1], logs[0..1], 6);
+    try expect(guests[0].hostId() == 1);
+
+    // The host comes back under a new number. Then one more comes in, whom the server tells of both.
+    pumpSessions(HostSession, &hosts, &host_logs, 60);
+    const host_id: u32 = host.myId();
+    try expect(host_id == 3 and host.isHost());
+    guests[1].connect("mock://s", room);
+    for (0..60) |_| {
+        pumpSessions(HostSession, &hosts, &host_logs, 1);
+        pumpSessions(GuestSession, &pointers, &logs, 1);
+    }
+
+    // Both have given up the old line for the host. At last the server misses it too, and that is nothing to anybody.
+    try expect(guests[0].activePeerCount() == 1 and guests[1].activePeerCount() == 1);
+    mockDropSocket(lost_socket);
+    for (0..12) |_| {
+        pumpSessions(HostSession, &hosts, &host_logs, 1);
+        pumpSessions(GuestSession, &pointers, &logs, 1);
+    }
+    try expect(host.activePeerCount() == 2);
+    host.broadcast(1, "welcome-camp");
+    for (&guests) |*guest| {
+        guest.sendTo(guest.hostId(), 1, "here-i-am");
+    }
+    for (0..12) |_| {
+        pumpSessions(HostSession, &hosts, &host_logs, 1);
+        pumpSessions(GuestSession, &pointers, &logs, 1);
+    }
+    for (&guests, &logs) |*guest, *log| {
+        try expect(guest.hostId() == host_id and guest.activePeerCount() == 1);
+        try expect(!log.has(.peer_left, host_id));
+        const from_host: ?[]const u8 = log.message(host_id, 1);
+        try expect(from_host != null and eql(u8, from_host.?, "welcome-camp"));
+        const from_guest: ?[]const u8 = host_logs[0].message(guest.myId(), 1);
+        try expect(from_guest != null and eql(u8, from_guest.?, "here-i-am"));
+    }
+}
+
+test "in a star the host stays the host when its line breaks, also while the server still counts the old one" {
+    try loseTheHostsLine(TestSession, TestSession);
+    try loseTheHostsLine(TestSession, RelayOnlySession);
+    try loseTheHostsLine(RelayOnlySession, TestSession);
+    try loseTheHostsLine(RelayOnlySession, RelayOnlySession);
+}
+
+test "in a star a guest stays with the host who spoke first" {
+    resetMocks();
+    var sessions: [3]TestSession = .{
+        .initWithConfig(.{ .topology = .star, .is_host = true }),
+        .initWithConfig(.{ .topology = .star }),
+        .initWithConfig(.{ .topology = .star, .is_host = true }),
+    };
+    const pointers = [_]*TestSession{ &sessions[0], &sessions[1], &sessions[2] };
+    var logs: [3]Log = @splat(Log.init());
+    for (pointers, 1..) |session, count| {
+        session.connect("mock://s", "two-hosts-22");
+        pump(pointers[0..count], logs[0..count], 24);
+    }
+    try expect(sessions[2].isHost());
+    try expect(sessions[1].hostId() == 1 and sessions[1].activePeerCount() == 1);
+    try expect(!logs[1].has(.peer_left, 1));
 }
