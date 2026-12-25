@@ -2,7 +2,7 @@
 
 *Generated 2026-12-25 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1149 .zig files, 1,103,897 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1152 .zig files, 1,106,537 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -2603,7 +2603,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,338 lines*  
+*37,359 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2611,7 +2611,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,552 lines*  
+*59,585 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3643,7 +3643,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*12,475 lines*  
+*12,549 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -6211,6 +6211,22 @@ Physical Cube Carrying & Shelter Building (`examples/cubyz/building.zig`)
 **Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`
 
+### `examples/cubyz/buttons.zig`
+
+Unified Player Input Seam: Keyboard/Mouse, Gamepad & Touch -> Wish -> Asked (`examples/cubyz/buttons.zig`)
+
+*602 lines · 16 fns · 4 tests*  
+**Deps:** `examples/cubyz/thing_kinds.zig`, `zm` (module)  
+**Dependents:** `examples/cubyz/camera.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/hiker.zig`
+
+### `examples/cubyz/camera.zig`
+
+Close Centered Third-Person Camera with Torso-Stabilized Reticle (`examples/cubyz/camera.zig`)
+
+*571 lines · 14 fns · 3 tests*  
+**Deps:** `examples/cubyz/buttons.zig`, `examples/cubyz/items.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`
+
 ### `examples/cubyz/caves.zig`
 
 Natural Alpine Cave Mouths & Speleothem Decoration (`examples/cubyz/caves.zig`)
@@ -6239,8 +6255,8 @@ A column of untouched land on its way from the seed to the world (`examples/cuby
 
 Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server & Benchmarks (examples/cubyz/cubyz.zig)
 
-*5,532 lines · 122 fns · 10 tests*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
+*5,538 lines · 122 fns · 10 tests*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/buttons.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `examples/cubyz/cubyz_compute.zig`
@@ -6315,13 +6331,21 @@ What the player's hands do, and how long it takes them.
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/voxel.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`
 
+### `examples/cubyz/hiker.zig`
+
+Single Hiker Door: Physics Capsule, MatchedCharacter & Outline Silhouette Skeleton (`examples/cubyz/hiker.zig`)
+
+*1,458 lines · 59 fns · 3 tests*  
+**Deps:** `examples/cubyz/buttons.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `zimr` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`
+
 ### `examples/cubyz/items.zig`
 
 Items, procedural tools, crafting recipes, inventories, drops, and block entities (`examples/cubyz/items.zig`).
 
 *1,250 lines · 49 fns · 2 tests*  
 **Deps:** `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_sim.zig`
 
 ### `examples/cubyz/kernels.zig`
 
@@ -6385,7 +6409,7 @@ Cubyz Native 3D Voxel Physics, Player Controller & Rigid-Body Sandbox (examples/
 
 *4,333 lines · 82 fns · 21 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `zimr` (module), `zimrphysics` (module), `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/things.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/things.zig`
 
 ### `examples/cubyz/renderer.zig`
 
@@ -6833,7 +6857,7 @@ Unified Physical Thing Kind Table (`examples/cubyz/thing_kinds.zig`)
 
 *582 lines · 3 fns · 2 tests*  
 **Deps:** `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/things.zig`
+**Dependents:** `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/buttons.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/things.zig`
 
 ### `examples/cubyz/things.zig`
 
@@ -6865,7 +6889,7 @@ Cubyz Voxel Core (examples/cubyz/voxel.zig)
 
 *2,559 lines · 103 fns · 6 tests*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/caves.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/noise.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/caves.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/noise.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/world_sim.zig`
 
 ### `examples/cubyz/wilderness_audio.zig`
 
@@ -6889,7 +6913,7 @@ Authoritative voxel world state, 4x4x4 region storage, and simulation (`examples
 
 *2,174 lines · 57 fns · 11 tests*  
 **Deps:** `examples/cubyz/flora.zig`, `examples/cubyz/items.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_list.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_list.zig`
 
 ### `examples/damaged_helmet/damaged_helmet.zig`
 
@@ -58173,7 +58197,7 @@ doc_gate - the build's check that every published page follows the shared docume
 
 doc_sync - check that the code shown in a tutorial is the code that actually ships.
 
-*503 lines · 5 fns · 1 tests*  
+*506 lines · 5 fns · 1 tests*  
 **Deps:** `cli` (module)  
 **Dependents:** `build.zig (wired)`
 

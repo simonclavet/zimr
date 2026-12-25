@@ -41,6 +41,9 @@ pub const thing_kinds = @import("thing_kinds.zig");
 pub const things = @import("things.zig");
 pub const building = @import("building.zig");
 pub const bag = @import("bag.zig");
+pub const buttons = @import("buttons.zig");
+pub const camera = @import("camera.zig");
+pub const hiker = @import("hiker.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
 pub const chat_log = @import("chat_log.zig");
@@ -4566,9 +4569,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         app_state.bc.is_guest = app_state.p2p.role == .guest and app_state.p2p.welcome_received;
         app_state.bc.other_count = 0;
-        for (app_state.fx.remote_hikers) |hiker| {
-            if (hiker.active) {
-                app_state.bc.others_m[app_state.bc.other_count] = hiker.world_pos;
+        for (app_state.fx.remote_hikers) |remote_hiker| {
+            if (remote_hiker.active) {
+                app_state.bc.others_m[app_state.bc.other_count] = remote_hiker.world_pos;
                 app_state.bc.other_count += 1;
             }
         }
@@ -5124,6 +5127,9 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(things);
     refAllDecls(building);
     refAllDecls(bag);
+    refAllDecls(buttons);
+    refAllDecls(camera);
+    refAllDecls(hiker);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
     refAllDecls(touch_controls);
