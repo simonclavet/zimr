@@ -9,8 +9,8 @@ a nice tutorial alongside, in the style of the raytracing tutorial".
 **So**: particle life is ours, written for zimr, under zimr's own licence. The pieces it shares with other demos go in
 `src/`, and fluid_sort moves onto them. Section 9 lists what was decided, by whom; section 11 is the journal.
 
-**Built** (Dec 24): P0 to P6, all on the branch, nothing in main. Section 6 describes what is there now. What is left:
-Simon's look at the fluid and the life side by side, his RTX's and his phone's numbers, and his word for main.
+**Built** (Dec 24): P0 to P6, in main since bb71d92e. Section 6 describes what is there now. The tutorial came after
+them, on the branch. What is left: Simon's look at the fluid and the life, and the numbers of his RTX and his phone.
 
 By Eliot, cloud agent, branch `claude/busy-hypatia-2l4kza`. Line numbers are main's at b829677c. Every claim says how it
 is known: **measured** (I ran it), **read** (in the code), **idea** (neither yet).
@@ -499,7 +499,8 @@ Each landed alone on Eliot's branch, with its checks green; main waits for Simon
 | **P3** the drawer | `z.DrawStorage`; the three drawers on it | a0c9df19 |
 | **P4** life, bare | kernels, rules, lights | 8ddf2f98 |
 | **P5** life, played with | panel, table, brush, view, fingers, settings as text | 958a4b6e |
-| **P6** the look, for everyone | `z.LightCanvas`: glow, trails, the fluid's switch; the tutorial | the last ones |
+| **P6** the look, for everyone | `z.LightCanvas`: glow, trails, the fluid's switch | 55372481 |
+| **the tutorial** | the tour, the course, 34 pictures taken by scripts | the last one |
 
 ---
 
@@ -582,6 +583,10 @@ other choice, and what changes a look is shown to him, side by side, before it g
   by at most 2 steps of 255. The three shaders have tests that run them on the processor; 6 planted faults, 6 caught.
   A frame on the software GPU, 16,384 particles, 960 x 600: 28.8 ms with plain discs, 39.9 with the canvas, 56.4 with
   glow and trail too.
+- **The tutorial** (night). What it says was measured for it, or measured again. New: with the order in a cell left to
+  the threads, two runs of one start are 71 % different after 10 seconds and 99 % after 30; with the order settled, 0 at
+  every time. Old against new fluid, in turn: 28.3 and 19.5 ms a step. The life's 14 faults, planted again in the final
+  files: 14 caught. Over all phases 48 faults were planted, and 4 of them got through at first: each has its test now.
 
 ---
 

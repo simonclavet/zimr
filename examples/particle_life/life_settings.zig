@@ -87,6 +87,7 @@ pub fn keepPairInRange(pair: *Pair) void {
 /// The pairs that were changed by hand; null where the pair is as the seed has it.
 pub const Changes = [most_kinds][most_kinds]?Pair;
 
+/// All that a life is. As text, it is what one sends to a friend.
 pub const Settings = struct {
     rules: Rules = .{},
     physics: Physics = .{},

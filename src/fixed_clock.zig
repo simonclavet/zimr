@@ -17,6 +17,7 @@ const expectEqual = std.testing.expectEqual;
 const zm = @import("zm");
 const _f32 = zm._f32;
 
+/// Says how many steps of one length a frame has to take, and keeps the rest of its time for the next.
 pub const FixedClock = struct {
     /// How long one step is, in the world's seconds.
     step_seconds: f32,

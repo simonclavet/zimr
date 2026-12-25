@@ -196,6 +196,28 @@ const pairs = [_]Pair{
         },
     },
     .{
+        .doc = "src/notes/tutorials/particle-life-tutorial.html",
+        .srcs = &.{
+            "src/kompute.zig",
+            "src/fixed_clock.zig",
+            "src/draw3d.zig",
+            "src/zimrmath.zig",
+            "src/light_canvas.zig",
+            "src/shaders/light_shrink_fs.zig",
+            "src/shaders/light_spread_fs.zig",
+            "src/shaders/light_show_fs.zig",
+            "examples/particle_life/life_kernels.zig",
+            "examples/particle_life/life_kernels_tests.zig",
+            "examples/particle_life/life_rules.zig",
+            "examples/particle_life/life_settings.zig",
+            "examples/particle_life/particle_life.zig",
+            "examples/particle_life/shaders/life_light_vs.zig",
+            "examples/particle_life/shaders/life_light_vs_io.zig",
+            "examples/particle_life/shaders/life_light_fs.zig",
+            "examples/fluid_sort/sort_kernels.zig",
+        },
+    },
+    .{
         .doc = "src/notes/tutorials/raytracer-v2-tutorial.html",
         .srcs = &.{
             "src/bvtree.zig",

@@ -98,6 +98,7 @@ fn pixelOf(picture: RenderTexture) Vec2 {
     return .{ 1 / _f32(picture.width), 1 / _f32(picture.height) };
 }
 
+/// A picture that adds up what is drawn between `open` and `close`, and that `draw` shows, with a glow and a trail.
 pub const LightCanvas = struct {
     /// What a pipeline that draws into the canvas is made for.
     pub const format: wgpu.TextureFormat = canvas_format;

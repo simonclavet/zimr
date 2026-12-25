@@ -8034,6 +8034,13 @@ pub fn build(b: *std.Build) void {
             .name = "raytracer-v2-tutorial.html",
             .pictures = "src/notes/tutorials/raytracer_pictures",
         },
+        // Particle life: one-sided forces, the neighbour grid, a clock of its own, drawing from the kernels' buffers,
+        // and light that adds up.
+        .{
+            .source = b.path("src/notes/tutorials/particle-life-tutorial.html"),
+            .name = "particle-life-tutorial.html",
+            .pictures = "src/notes/tutorials/particle_life_pictures",
+        },
         // Cubyz: pure-Zig zero-dependency multiplayer voxel sandbox port.
         .{ .source = b.path("src/notes/tutorials/cubyz-voxel-tutorial.html"), .name = "cubyz-voxel-tutorial.html" },
         // The per-file atlas, generated as HTML by `zig build files-html`.
@@ -10543,6 +10550,7 @@ pub fn build(b: *std.Build) void {
         "src/notes/tutorials/goban_tutorial.html",
         "src/notes/tutorials/zimrnum-tutorial.html",
         "src/notes/tutorials/raytracer-v2-tutorial.html",
+        "src/notes/tutorials/particle-life-tutorial.html",
         "src/notes/tutorials/cubyz-voxel-tutorial.html",
     };
     const doc_folds_step: *Step = steps.writes(
