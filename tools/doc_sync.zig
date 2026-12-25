@@ -79,6 +79,7 @@ const pairs = [_]Pair{
             "src/steered_character_tutorial.zig",
             "src/character_input.zig",
             "src/motion_matching.zig",
+            "src/motion_code.zig",
             "src/matched_character.zig",
             "src/robot_imaginer.zig",
             "src/robot_dynaflow.zig",

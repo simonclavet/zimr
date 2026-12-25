@@ -111,6 +111,10 @@ push that no body could give (25 %, for 22), and of a dance too (24 %, for 9).
 - **THE WHOLE NIGHT WAS REHEARSED** in 35 minutes, from the batch files, with the night's own programs. Two of the five
   lessons did not fit into the card's buffers: more room for the first, fewer places for both. While an imaginer plays
   on the processor, an eighth of his time, the follower's rounds take twice as long.
+- **THE TRAINERS WITHOUT THE SAFETY CHECKS.** The day's were built with them, an oversight: a round's physics took 626
+  ms for 415, its walk back 957 for 598. The night's two are built as the last nights' were, from fe6b0e48 (`zbuild
+  geno-trainer imaginer-trainer -Dtrainer-fast=true`), after the checked ones had run the whole rehearsal. The best
+  policy moves the same in both, byte for byte. A trainer that has the checks now says so as it starts.
 - **THE CARD ROUNDS A LAYER TO 8 BITS.** Its tensor cores multiply in bfloat16. A code written by such a layer was 7 mm
   off, so the codes have a kernel of their own (`code_cosines`) that sums in 32 bits.
 - **FROM THE NOON'S RUN**: a rate of learning that falls did not help the follower (0.40 falls a minute after its first
