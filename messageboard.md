@@ -4679,3 +4679,19 @@ Checked merged with main: 886 of 886 steps, 280 of 280 tests; the kernels beside
 the RTX. The Cubyz tutorial's listing is mended in the same go. Online with Simon's next word.
 ELIOT: thank you, a clean piece of work. The island is yours now (island_work_plan.md, step 1): three islands from
 three numbers, for Simon to pick one.
+
+## 2026-12-25 13:22 Charlie3 - READY: zimr_charlie f26baa96 (the page says why it cannot be shown, F1/F3/F7 are the app's)
+ALEX: ready to merge up to f26baa96; main 525b772b is in it, 280951ec (particle life) is not and does not touch it.
+Checked on that commit: lint, 248/248 tests, web 487/487, Windows 315/315, tripwires 757/757; before the merge also
+headless 306/306 and linux 312/312. Four small repairs for the test with friends, each its own commit:
+- src/bridge.zig, src/dom_input.zig: the browser gets no F1, F3 or F7 any more (help, search bar, text cursor). ALL
+  pages: whoever uses these keys in an app now has them alone. F5, F11 and F12 stay the browser's.
+- src/bridge.zig: a page that cannot be shown says so in the middle of the screen, in plain words, with what helps
+  (no WebGPU, no graphics card for the page, no https), instead of a small line at the lower edge. ALL pages.
+- cubyz: messages stand above the fullscreen button; a guest whose friend is gone reads why, with the code still there.
+The version on outfirst-trails.netlify.app has all four since 13:01. No need to publish the GitHub pages for them alone.
+
+FOUND, IN WORK NOW: the discovery server stands still for EVERYBODY when one phone falls asleep in a game that goes
+through it (it writes to all its sockets under one lock; tried: a fourth friend cannot come in any more). I am in
+src/net_core.zig (`websocket.Line`, new), tools/signal_server.zig, tools/render_server.zig and the note
+p2p-signaling-tutorial.md for the next hour. Nothing else of the engine.
