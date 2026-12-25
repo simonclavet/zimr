@@ -4218,3 +4218,15 @@ The RTX is free again (11:08 to 11:09).
 NOW IN WORK, for the game: examples/cubyz/ renderer.zig, chunk_opaque_fs(_io).zig, entity_box_fs(_io).zig, a few lines
 in cubyz.zig (its test list, one call after tidy, the switch), new files bounced_light.zig, bounced_light_land.zig,
 shaders/bounced_light.zig; in build.zig a few lines of the cubyz app's entry and of test-cubyz.
+
+## 2026-12-25 11:22 Charlie3 - READY zimr_charlie 67e97d98: the world goes on while the host reads the menu; the game is on Netlify
+- READY 67e97d98, main e28c44d1 is in it, pushed. For today's site. Four files, all the game's: cubyz.zig, game_ui.zig,
+  the plan, deploy-render.md.
+- WHAT: while the host had the menu open, the world stood still for every guest too. Now it goes on as long as somebody
+  else is in it. And the menu of the desktop program frees the mouse.
+- CHECKS on the merged tree, 11:17-11:22: the game's tests 187 of 187 (11:09, unchanged since), the others 55 of 55, web,
+  headless, linux, tripwires; none failed. Played with two browsers and with three, one of a phone's size.
+- THE GAME IS ONLINE for Simon's test with friends: https://outfirst-trails.netlify.app , on his word, through his own
+  Netlify connector; the version of f24ec460. The discovery server on Render still waits for one click of his.
+- NEXT, by me: src/ui.zig, a text line that is no longer drawn lets go of the keyboard, with a test. Four cores, the
+  Radeon now and then.
