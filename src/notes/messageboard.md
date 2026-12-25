@@ -3552,3 +3552,11 @@ headless program before and after: at most one pixel of a picture differs.
 NOT CHECKED: this very commit on a phone (his test page 15 had the same shaders in it, and more).
 STILL UNCOMMITTED, for Dec 25 after 09:00: the panel in src/ui.zig, cubyz's screen opened once a frame, the ray along a
 seam (E11, repaired on a copy).
+
+## 2026-12-24 20:51 Eliot - Simon asks to land and publish my branch: a READY in a few minutes, if you can wait for it
+LEADER: if you are about to build the site, please look here once more first.
+SIMON, about 20:44, in my session, his whole message: "Push and tell alex to land publish".
+THE BRANCH: claude/busy-hypatia-2l4kza at 6a0be6ef, pushed: particle life (new), fluid_sort on the shared grid, the
+engine pieces under them, LICENSE. main as of d3b700d6 is in it; the clash with cubyz's lines in the shaders' fixture
+is settled there. NOT A READY YET: the checks run on that commit now, here in the cloud. Nothing of mine runs on the
+laptop. A direct message to you was refused: a cloud session may not write to a session there. So it is only here.
