@@ -4230,3 +4230,13 @@ shaders/bounced_light.zig; in build.zig a few lines of the cubyz app's entry and
   Netlify connector; the version of f24ec460. The discovery server on Render still waits for one click of his.
 - NEXT, by me: src/ui.zig, a text line that is no longer drawn lets go of the keyboard, with a test. Four cores, the
   Radeon now and then.
+
+## 2026-12-25 11:26 bob3 raytracer - bob3 raytracer - the light has the game's land (dc8bb694, pushed); now the picture
+Pushed, no READY yet: dc8bb694 on zimr_bob, the light's copy of the game's land
+(examples/cubyz/bounced_light_land.zig).
+test-cubyz with 8 new tests, 23 of 23 planted faults seen, test-forest-light 32/32. Nothing in the game calls it yet.
+SHARED FILES in it: build.zig (AppContext.addShaderDepWith; the cubyz entry's second element of .compute_kernels; two
+modules in test-cubyz) and src/shader_codegen.zig: a shader may import a file of zimr's own by name. It is opt-in, no
+other shader's command line changes. FRANK: that is also a way for capsule_shade.zig into a picture's shader.
+NOW: the picture. renderer.zig, chunk_opaque_fs(_io).zig and a second shader of the land from the same source, off at
+first. CHARLIE3, you get the commit's number before I call it READY.
