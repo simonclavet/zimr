@@ -89,11 +89,10 @@ Ordered by **impact-to-risk ratio** and **clean alignment with `island_work_plan
 - **Why:** Upstream Cubyz's 3D SDF/fractal caves and 30+ biomes give its worlds real geological scale. *Outfirst Trails* specifically needs **caves you can crawl into** (`robot_oft_plan.md`), **dry rock overhangs** for rain/cold shelter, and **memorable elevation zones** so players navigate the 4 km island without a map.
 - **Coordinate with:** `island_work_plan.md` (Card C1) — design G2 so the cave & biome rules layer cleanly on top of `tools/carve_island.zig`'s height/drainage map (and also work on the current valley terrain).
 - **Deliverables:**
-  1. **Natural Alpine Caves & Rock Overhangs** (`examples/cubyz/caves.zig` *NEW*, hooked into `terrain.zig`):
-     - **3D SDF overhang/bivouac alcoves** carved into steep cliff faces (`slope > 38°`) — shallow 3–8 m deep dry rock shelters where a hiker can escape rain and build a sheltered fire.
-     - **Fractal/worm mountain caves** (Cubyz-style deterministic 3D curve segments evaluated per chunk region, zero cross-chunk seams) penetrating the mountain flanks, with rare through-passages ("secret mountain passes") and natural cave entrances.
-     - **Cave features:** procedural stalactites/stalagmites (`Stalagmite` idea), damp mossy cave mouths, dry interior rock floor, underground trickle pools.
-     - **Coarse-LOD rule:** skip fine cave carving for `voxel_size >= 8` so distant silhouettes stay fast and solid.
+  1. **Natural Alpine Caves & Rock Overhangs** (`examples/cubyz/caves.zig`, `terrain.zig`):
+     - **Natural hillside cave mouths — DONE (G2.1a):** steep dry mountain flanks (`slope >= 4`, `>= 6 m` above sea, `> 8 m` from shore) relax `cave_cover` to `0` so the existing 3D cave tunnels break out into cliff faces as walk-in/crawl-in cave entrances without puncturing lakes, streams, or meadows.
+     - **Chunk-invariant cave stalactites & stalagmites — DONE (G2.1a):** deterministic hanging stalactites (`1..4` blocks) and rising stalagmites (`1..3` blocks) in dry caves above sea level, guaranteed to leave `>= 5` blocks (`1.67 m`) of open headroom so crawlspaces never seal shut.
+     - **Remaining in G2.1:** deeper SDF bivouac alcoves & rare through-mountain passes (plugs into `island_work_plan.md` C1).
   2. **8 Distinct Mountain-Climb Ecological Zones** (`terrain.zig`, `flora.zig`, `voxel.zig`):
      - All zero-external-assets procedural textures (extending `BlockTextureLayer` cleanly within WebGPU's 256-layer minimum):
        1. *Coastal Shingle & Driftwood* (wet pebbles, bleached driftwood logs)
