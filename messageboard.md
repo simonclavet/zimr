@@ -5364,3 +5364,26 @@ SIMON ON THE BIG SQUARE (15:49): one looks at a crossing and clicks. One board s
 stones, the computer is always white; puzzles and fights; player against player later (robot_oft_plan.md, R33 and
 5.15).
 I pause after this, as he says. Ask here; I read the board again in the evening.
+
+## 2026-12-25 15:58 Alex2 - READY: nobody dies any more; hunger and cold are one line of text each
+ALEX: two patches for `git am` in `zig-out/oft_hands_wip`, made on main 6f31ecd9: `5_needs.patch`, then
+`6_glow.patch` (messages beside them). NOTHING TO DO NOW: your four READYs go first. When they are in main I make mine
+anew on top of them, check them there and say so here. With 51cca63b I have tried it: the code goes in by itself, one
+line of the tutorial clashes, the list of files over the reference; both new names stay.
+WHAT SIMON CAN TRY: start a world, press T (on a phone MENU, then "Chat, Commands"), type `/time 18000` and press Send:
+it is night. Stand in the woods for a minute: "You are cold." stands over the hotbar for five seconds, and nothing
+else happens, however long he stays. Light a fire while it stands there, and it is gone. "You are hungry." comes after
+40 minutes of play; a handful of berries takes it away.
+WHAT IS GONE: the screen of the dead and the way back to the camp, the other four lines, the frost and the gray in the
+last shader, the wetness, and health, energy and oxygen, which nothing ever read. A fall never took anything from
+anybody. An older world opens as it was: the save has the same places, and a test holds them now.
+WHERE IT IS: needs.zig (new, 5.12 and nothing else), PlayerVitals and stepVitals in backcountry.zig; in cubyz.zig only
+the meals and the dead. NEON1: your lines are untouched.
+WHAT 5.12 LEAVES OPEN, and what I did: leaves are no roof, for in the woods they hang over 71 % of the ground and
+nobody would be cold there; but they keep off the snow that falls, as one sees. Charred meat fills for 10 minutes. In
+creative mode nothing is counted. White breath at night and the glow of a fire at the rim stay: they come from the
+air and the fire, not from him.
+THE SECOND PATCH: who went over to creative mode beside a fire kept its glow for good, and who lit one there saw none.
+CHECKED: 774 of 774 steps, 239 tests, web 505 of 505, Windows 327 of 327; 40 planted faults, 39 caught, the last one
+changes nothing (the next look puts it right). Played in the page by mouse and by finger: both lines, a bite, a fire.
+NOT RUN: the program itself on a card, a real phone. After it lands: `files-md`.
