@@ -31,6 +31,8 @@ const dynaflow = @import("robot_dynaflow.zig");
 const geno = @import("robot_geno.zig");
 const learner = @import("robot_dynaflow_learner.zig");
 const matched_character = @import("matched_character.zig");
+const robot_climb = @import("robot_climb.zig");
+const robot_ground = @import("robot_ground.zig");
 const robot_imaginer = @import("robot_imaginer.zig");
 const robot_stream = @import("robot_stream.zig");
 const track = @import("robot_track.zig");
@@ -43,6 +45,7 @@ const eql = std.mem.eql;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const Prng = Random.DefaultPrng;
 const ChunkActor = learner.ChunkActor;
+const Climber = robot_climb.Climber;
 const CharacterInput = character_input.CharacterInput;
 const Crowd = robot_imaginer.Crowd;
 const Doing = matched_character.Doing;
@@ -57,6 +60,7 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualDeep = std.testing.expectEqualDeep;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectEqualSlices = std.testing.expectEqualSlices;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const endsWith = std.mem.endsWith;
 const startsWith = std.mem.startsWith;
@@ -567,6 +571,23 @@ pub const Minutes = struct {
 // WHO IS JUDGED, AND WHAT IS READ
 // ------------------------------------------------------------------------------------------------------------------
 
+/// THE LAND SOMEBODY IS JUDGED ON: `field`'s steps, `steepness` times as high as they are. Each begins on a flat place
+/// of his own, and motion matching leads him, which knows of no land: what it plays is laid on the steps
+/// (`robot_climb.Climber`), as in training.
+pub const Land = struct {
+    field: robot_ground.Field,
+    steepness: f32 = 1,
+
+    /// The ground under `character`, whose minute begins at `pose`.
+    fn groundFor(land: Land, character: usize, pose: []const f32) robot_ground.Ground {
+        const here: Vec = vec(pose[0], pose[1], 0);
+        return .{
+            .field = land.field,
+            .place = robot_stream.Stream.placeToBegin(land.field, character, here, land.steepness),
+        };
+    }
+};
+
 /// WHO IS JUDGED: a chunk policy, how it follows - every site given, in the tracking regime or from noise - and how it
 /// plays alone, none given; on fleets made with `options`, its judge's (`robot_dynaflow_trainer.Run.judge_options`).
 /// `imaginer` leads him where an imaginer does (`Way.imagined`); without one he is not judged that way.
@@ -582,6 +603,8 @@ pub const Judged = struct {
     imaginer: ?*const Imaginer = null,
     /// How he and a leader who answers him keep together (`Way.isAnswered`).
     together: Together = .{},
+    /// The steps he is judged on, behind motion matching that begins again from him; null, a flat floor.
+    land: ?Land = null,
 
     /// `following` is how he follows in the tracking regime, and `alone` how he plays by himself: from noise, as he
     /// follows from noise with every site given.
@@ -808,7 +831,13 @@ const BodyMoment = struct {
     /// Its bodies' mean speed beside its root's, in m/s.
     limbs_speed: f32,
 
-    fn of(state: track.State, fleet: *const track.Fleet, head: usize) BodyMoment {
+    /// `state` where the ground's level is `level`.
+    fn of(
+        state: track.State,
+        fleet: *const track.Fleet,
+        head: usize,
+        level: f32,
+    ) BodyMoment {
         const root: usize = fleet.root;
         const root_velocity: Vec = state.velocities[root];
         var speed_sum: f32 = 0;
@@ -816,7 +845,7 @@ const BodyMoment = struct {
             speed_sum += length3(velocity - root_velocity);
         }
         return .{
-            .head_height = state.positions[head][2],
+            .head_height = state.positions[head][2] - level,
             .root_velocity = root_velocity,
             .heading_rad = fleet.headingRad(state.rotations[root]),
             .limbs_speed = speed_sum / _f32(state.velocities.len - 1),
@@ -1205,6 +1234,8 @@ pub const Reading = struct {
     answers: u32 = 0,
     /// WITH A LEADER WHO ANSWERS HIM: for how long he saved himself (`Together.saves_himself_apart_metres`).
     seconds_saving_himself: f64 = 0,
+    /// ON THE LAND: how far the ground's level went up and down under his hips, both ways added up, until he fell.
+    metres_climbed: f64 = 0,
     /// ALONE, OR WITH A LEADER WHO BEGINS AGAIN FROM HIM. Asked to lie down: how many were, how many lay as it was last
     /// asked, and how many were up again in time.
     asked_to_lie: u32 = 0,
@@ -1263,6 +1294,7 @@ pub const Reading = struct {
             "lay",             "rose",                   "going",   "speed_share_sum", "turned_away_sum",
             "up_at_the_end",   "strayed",                "answers", "floored",         "got_up",
             "seconds_to_rise", "seconds_saving_himself", "shoved",  "came_back",       "seconds_to_come_back",
+            "metres_climbed",
         }) |name| {
             @field(reading, name) += @field(other, name);
         }
@@ -1593,6 +1625,10 @@ pub const Reading = struct {
                 const saving_share: f64 = reading.seconds_saving_himself / @max(reading.seconds_watched, 1.0e-9);
                 try writer.print("; saving himself {d:.0}% of the time", .{100 * saving_share});
             }
+        }
+        if (reading.metres_climbed > 0) {
+            const minutes_watched: f64 = @max(reading.seconds_watched, 1.0e-9) / 60;
+            try writer.print("; {d:.1} m up and down a minute", .{reading.metres_climbed / minutes_watched});
         }
         if (way == .following) {
             return reading.writeGait(writer);
@@ -2075,6 +2111,19 @@ const Leader = struct {
         /// What the one who played the minute was doing at each of its frames (`Minutes.doings`): what this one was, at
         /// his first answer - he has played none of it. None after that.
         minute_doings: []const Doing = &.{},
+        /// On the land: what lays his motion on its steps. He himself knows of a flat floor at 0 alone.
+        laid: ?Laid = null,
+    };
+
+    const Laid = struct {
+        ground: robot_ground.Ground,
+        climber: Climber = .{},
+        /// A frame as he plays it on his flat floor, and the one before it.
+        played: []f32,
+        played_before: []f32,
+        /// The body he begins again from, taken down onto that floor.
+        positions: []f32,
+        velocities: []f32,
     };
 
     /// A crowd of one, on his own draws.
@@ -2143,6 +2192,29 @@ const Leader = struct {
         }
     }
 
+    /// LED OVER THE LAND FROM NOW ON: the minute he has played already is laid on `ground`, which is flat where the
+    /// minute begins, and so is all he plays after. Memory: `arena`'s. An imaginer's motion is not laid yet.
+    fn layOn(leader: *Leader, arena: Allocator, ground: robot_ground.Ground) !void {
+        const matched: *Matched = switch (leader.motion) {
+            .matched => |*one| one,
+            .imagined => return error.NoLeaderOnTheLand,
+        };
+        const coordinates: usize = leader.clip.nq;
+        matched.laid = .{
+            .ground = ground,
+            .played = try arena.alloc(f32, coordinates),
+            .played_before = try arena.alloc(f32, coordinates),
+            .positions = try arena.alloc(f32, coordinates),
+            .velocities = try arena.alloc(f32, leader.stage.bodyNumbers() - coordinates),
+        };
+        const laid: *Laid = &matched.laid.?;
+        for (SlotShape.present + 1..leader.played_to + 1) |frame| {
+            const pose: []f32 = leader.poseAt(frame);
+            @memcpy(laid.played, pose);
+            laid.climber.lay(leader.stage.figure(), ground, frame_seconds, laid.played, pose);
+        }
+    }
+
     fn poseAt(leader: *Leader, frame: usize) []f32 {
         return leader.clip.targets[frame * leader.clip.nq ..][0..leader.clip.nq];
     }
@@ -2171,7 +2243,11 @@ const Leader = struct {
                 while (leader.played_to < wanted) {
                     leader.played_to += 1;
                     const pose: []f32 = leader.poseAt(leader.played_to);
-                    matched.mover.step(leader.stage, &matched.room, inputs[leader.played_to], .{}, pose);
+                    const played: []f32 = if (matched.laid) |laid| laid.played else pose;
+                    matched.mover.step(leader.stage, &matched.room, inputs[leader.played_to], .{}, played);
+                    if (matched.laid) |*laid| {
+                        laid.climber.lay(leader.stage.figure(), laid.ground, frame_seconds, played, pose);
+                    }
                     move(pose, leader.moved);
                 }
             },
@@ -2213,7 +2289,24 @@ const Leader = struct {
                     matched.mover.matched.doing = matched.minute_doings[now];
                     matched.minute_doings = &.{};
                 }
-                matched.mover.answerBody(leader.stage, room, positions, velocities, input, before, on_the_body);
+                if (matched.laid) |*laid| {
+                    const figure: robot_climb.Figure = leader.stage.figure();
+                    const body: track.BodyState = .{ .positions = positions, .velocities = velocities };
+                    laid.climber.takeDown(figure, laid.ground, frame_seconds, body, laid.positions, laid.velocities);
+                    matched.mover.answerBody(
+                        leader.stage,
+                        room,
+                        laid.positions,
+                        laid.velocities,
+                        input,
+                        laid.played_before,
+                        laid.played,
+                    );
+                    laid.climber.layAsHeIs(figure, laid.played_before, before);
+                    laid.climber.layAsHeIs(figure, laid.played, on_the_body);
+                } else {
+                    matched.mover.answerBody(leader.stage, room, positions, velocities, input, before, on_the_body);
+                }
             },
             .imagined => |*imagined| {
                 const body: track.BodyState = .{ .positions = positions, .velocities = velocities };
@@ -2258,8 +2351,18 @@ const Seat = struct {
     is_led_up: bool = false,
     /// Since he was shoved, on his feet until then; null: he was not.
     comeback: ?Comeback = null,
+    /// Whether he is on the land (`Judged.land`), and the ground's level under him as he began, or a decision ago.
+    is_on_the_land: bool = false,
+    level: f32 = 0,
     /// What stopped his minute before its end, where something did: no memory left.
     problem: ?anyerror = null,
+
+    /// The level of the ground under `state`'s hips, which its heights are read from: 0 on a flat floor.
+    fn levelUnder(seat: *const Seat, state: track.State) f32 {
+        const fleet: *const track.Fleet = seat.judging.fleet;
+        const ground: robot_ground.Ground = fleet.groundOf(0) orelse return 0;
+        return ground.levelAt(state.positions[fleet.root]);
+    }
 
     /// From the minute's first decision to its end, or his fall. Kept to be watched, he is played on after his fall -
     /// but not behind a leader who goes on without him; nothing of that is read.
@@ -2324,8 +2427,12 @@ const Seat = struct {
             const clock: rbt.ReferenceClock = fleet.clockOf(0);
             fleet.referenceOfClock(clip, clock, &seat.matched);
             track.stateOf(fleet.m, &fleet.data[0], &seat.own);
-            const own: BodyMoment = .of(seat.own, fleet, seat.head);
-            const matched: BodyMoment = .of(seat.matched.state, fleet, seat.head);
+            const level: f32 = seat.levelUnder(seat.own);
+            reading.metres_climbed += if (seat.watched.has_fallen) 0 else @abs(level - seat.level);
+            seat.level = level;
+            const own: BodyMoment = .of(seat.own, fleet, seat.head, level);
+            const his_leaders: track.State = seat.matched.state;
+            const matched: BodyMoment = .of(his_leaders, fleet, seat.head, seat.levelUnder(his_leaders));
             const last_frame: u32 = @intCast(clip.frame_count - 1);
             const input: CharacterInput = inputs[clock.head.clipTime(last_frame).frame];
             if (seat.recorded) |recorded| {
@@ -2356,7 +2463,8 @@ const Seat = struct {
                 continue;
             }
             fleet.referenceOfClock(seat.minute, clock, &seat.unanswered);
-            const unanswered: BodyMoment = .of(seat.unanswered.state, fleet, seat.head);
+            // The minute itself was played on a flat floor at 0, and stays there.
+            const unanswered: BodyMoment = .of(seat.unanswered.state, fleet, seat.head, 0);
             seat.watched.see(reading, input, own, unanswered, seconds);
             if (seat.watched.has_fallen) {
                 seat.noteFall();
@@ -2409,13 +2517,17 @@ const Seat = struct {
         }
     }
 
-    /// His gait beside the one `matched` is of, a decision of `seconds` on.
+    /// His gait beside the one `matched` is of, a decision of `seconds` on. On the land it is not read: a step and a
+    /// sliding toe are told by their heights over one floor.
     fn seeGaits(
         seat: *Seat,
         input: CharacterInput,
         matched: track.State,
         seconds: f32,
     ) void {
+        if (seat.is_on_the_land) {
+            return;
+        }
         const own_places: GaitBodies.Places = seat.gait_bodies.placesOf(seat.own.positions, seat.own.rotations);
         const matched_places: GaitBodies.Places = seat.gait_bodies.placesOf(matched.positions, matched.rotations);
         const reading: *Reading = &seat.reading;
@@ -2479,6 +2591,11 @@ pub fn judge(
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
+    // A leader who gives way is moved over the floor, to where the steps are others.
+    const gives_way_on_the_land: bool = judged.land != null and judged.together.gives_way_seconds > 0;
+    if (gives_way_on_the_land) {
+        return error.GivesWayOnTheLand;
+    }
     const count: usize = minutes.clips.len;
     const head: usize = try track.headBody(judged.options.task.head_body, judged.options.body_names) orelse {
         return error.UnknownHeadBody;
@@ -2506,10 +2623,24 @@ pub fn judge(
         errdefer if (leader) |one| {
             one.deinit();
         };
+        const ground: ?robot_ground.Ground = if (judged.land) |land| on_steps: {
+            const his: robot_ground.Ground = land.groundFor(character, minute.pose(SlotShape.present));
+            const his_leader: *Leader = leader orelse return error.NoLeaderOnTheLand;
+            try his_leader.layOn(arena, his);
+            break :on_steps his;
+        } else null;
+        var options: track.Fleet.Options = judged.options;
+        if (ground) |his| {
+            options.task.ground = his.field;
+        }
         const clip: *const dance.Clip = if (leader) |one| &one.clip else minute;
-        var judging: track.Judging = try .init(gpa, judged.model, clip, judged.options, &first_frame);
+        var judging: track.Judging = try .init(gpa, judged.model, clip, options, &first_frame);
         errdefer judging.deinit();
         const fleet: *track.Fleet = judging.fleet;
+        if (ground) |his| {
+            // It is flat under him, so that he stands as he was put.
+            fleet.ground_places[0] = his.place;
+        }
         var settings: learner.ActorSettings = switch (way) {
             .following, .answered, .imagined => judged.following,
             .from_noise => judged.from_noise,
@@ -2549,6 +2680,8 @@ pub fn judge(
             .minute = minute,
             .unanswered = try track.ReferenceScratch.init(arena, judged.model),
             .recorded = if (recording) |kept| &kept.characters[character] else null,
+            .is_on_the_land = ground != null,
+            .level = if (ground) |his| his.levelAt(begun.body_positions[fleet.root]) else 0,
             .leader = leader,
             .together = judged.together,
             .handed = settings,
@@ -3435,6 +3568,74 @@ test "robot_course: a leader who begins again for the first time was doing what 
         walked_untold += @intFromBool(walks_untold and !walks_told);
     }
     try expect(walked_untold > 1);
+}
+
+test "robot_course: a leader on the land plays what he would on a flat floor, laid on its steps" {
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const made: *robot_stream.TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    var minutes: Minutes = try .init(gpa, stage, .running, .{ .characters = 1 });
+    defer minutes.deinit();
+    const minute: *const dance.Clip = &minutes.clips[0];
+    const inputs: []const CharacterInput = minutes.inputs[0];
+    const hills: robot_ground.Hills = .{ .seed = 2 };
+    const field: robot_ground.Field = .{ .side_bits = hills.side_bits, .heights = try hills.make(arena) };
+    // Where he is begun again: where the land lifts or lowers him the most, or six seconds in on a flat floor.
+    var now: usize = SlotShape.present + 360;
+    var highest: f32 = 0;
+    // On steps of no height he is the leader of the flat floor, to the bit, begun again or not; on whole ones he is
+    // where that one is, higher or lower by the steps.
+    for ([_]f32{ 0, 1 }) |steepness| {
+        const land: Land = .{ .field = field, .steepness = steepness };
+        const ground: robot_ground.Ground = land.groundFor(0, minute.pose(SlotShape.present));
+        const on_the_flat: *Leader = try .init(arena, stage, minute, minutes.doingsOf(0));
+        const on_the_land: *Leader = try .init(arena, stage, minute, minutes.doingsOf(0));
+        try on_the_land.layOn(arena, ground);
+        for (SlotShape.present..minute.frame_count) |frame| {
+            const flat: []const f32 = on_the_flat.poseAt(frame);
+            const laid: []const f32 = on_the_land.poseAt(frame);
+            if (steepness == 0) {
+                try expectEqualSlices(f32, flat, laid);
+                continue;
+            }
+            try expectApproxEqAbs(flat[0], laid[0], 0.001);
+            try expectApproxEqAbs(flat[1], laid[1], 0.001);
+            const lifted: f32 = @abs(laid[2] - flat[2]);
+            const can_go_on: bool = frame + Leader.read_ahead < minute.frame_count;
+            if (can_go_on and lifted > highest) {
+                highest = lifted;
+                now = frame;
+            }
+        }
+        const wanted: usize = now + Leader.read_ahead;
+        const height_after: f32 = on_the_land.poseAt(wanted)[2];
+        // Begun again from the body that stands where he is: he goes on from there, on the land as it is there.
+        var data: rbt.Data = try .init(gpa, stage.model);
+        defer data.deinit();
+        @memcpy(data.joint_positions, on_the_land.poseAt(now));
+        const before: []const f32 = on_the_land.poseAt(now - 1);
+        rbt.differentiatePos(stage.model, data.joint_velocities, before, data.joint_positions, frame_seconds);
+        const body_height: f32 = data.joint_positions[2];
+        try on_the_land.beginFrom(&data, now, inputs);
+        on_the_land.playAhead(now, inputs);
+        try expectEqual(wanted, on_the_land.played_to);
+        try expectApproxEqAbs(body_height, on_the_land.poseAt(now)[2], 0.02);
+        // A quarter of a second on he is about as high as if he had never begun again.
+        try expectApproxEqAbs(height_after, on_the_land.poseAt(wanted)[2], 0.1);
+        if (steepness == 0) {
+            try on_the_flat.beginFrom(&data, now, inputs);
+            on_the_flat.playAhead(now, inputs);
+            for (now - 1..wanted + 1) |frame| {
+                try expectEqualSlices(f32, on_the_flat.poseAt(frame), on_the_land.poseAt(frame));
+            }
+        }
+    }
+    // His minute leads over one of the game's cubes.
+    try expect(highest > 0.9 * robot_ground.column_width);
 }
 
 test "robot_course: a leader is played as far ahead as he is read, and begins again from the body he is given" {
