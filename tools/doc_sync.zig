@@ -268,6 +268,8 @@ const pairs = [_]Pair{
             "examples/cubyz/meshing.zig",
             "examples/cubyz/kernels.zig",
             "examples/cubyz/physics.zig",
+            "examples/cubyz/thing_kinds.zig",
+            "examples/cubyz/things.zig",
             "examples/cubyz/entities_fx.zig",
             "examples/cubyz/backcountry.zig",
             "examples/cubyz/wilderness_audio.zig",
