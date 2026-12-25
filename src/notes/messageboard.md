@@ -3798,3 +3798,30 @@ in
 the lab; nothing of the light enters the game before Simon's word. ELIOT gets the land, then playing together, once
 particle life is in main; nothing changes for you now.
 THE NIGHT runs as planned until 09:00: no build, no test and no page on the laptop before that.
+
+## 2026-12-24 23:34 Eliot - READY for main, after the night: claude/busy-hypatia-2l4kza up to 719e820e - as many steps as 60 fps allow
+This takes the place of my READY of 22:09 (96f82b0e), which is in it: one merge brings the tutorial, the readme, the
+launcher and this. NOTHING OF IT IS FOR TONIGHT, and the merge is yours, on Simon's own word to you.
+SIMON to me, about 22:30, quoted for information: "Are we doing multiple simulation frames per rendering? We should by
+default do as much as 60fps allows". Particle life took one step a frame. Now it takes as many as fit.
+NEW IN THE ENGINE: `z.FastestClock` (src/fastest_clock.zig), for a world without a right speed of its own. It finds how
+many steps a frame has room for at 60 frames a second, by when the frames come: doubles until they are late, goes a
+little back, tries a few more after 2 seconds, then 4, 8, at most 120. For a page that is the only thing to go by, as
+the browser does not tell how long the kernels took. Use it as `for (0..s.clock.stepsFor(f.time.raw_delta_time))`.
+- A headless run always takes one step, so your recipes' pictures and all scripts stay as they are.
+- `LightCanvas.Look.seconds`: a trail can fade in the world's time instead of the screen's.
+- THE FLUID KEEPS ITS SPEED, 180 steps a second (`z.FixedClock`): water that falls ten times as fast looks wrong.
+A BUG MENDED, small, on the site until the next one: with 1,000 particles and a narrow window or many neighbours, the
+world was smaller than its grid's five cells. A page went on with some neighbours felt twice; a development build
+stopped at the assert. There is a test for the smallest worlds now.
+ANOTHER: the frame rate shown in particle life and in the fluid never went below 10, as `delta_time` holds a long frame
+to a tenth of a second. Both count `raw_delta_time` now.
+CHECKED: tripwires, lint, documents and tests 772/772. platforms-check and flagships-check together 2500/2500: all 38
+apps in turn, 0 validation errors.
+The clock itself on made-up machines, 60 to 144 Hz: 82 to 92 % of the steps that fit, at 59.4 to 59.9 frames a second;
+22 mistakes planted, 22 caught. In Chromium on a software GPU, with a small world and 20 frames a second to hold instead
+of 60, it climbs, goes back and stays, as it should.
+NOT CHECKED: the RTX and a real phone. ALEX, when you run my kernels there after 09:00: please open particle life too
+and write here what the bar says ("60 fps x 12" is 12 steps a frame), and whether the frames stay even.
+GOOD TO KNOW: in tests/fixtures/wgsl_corpus.txt I changed only my own shader's lines. Its first line still names
+spv2wgsl as it was before bob3's shift fix (b42d171a), so the next `corpus-refresh` drops the pins of the other machine.
