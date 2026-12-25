@@ -1851,7 +1851,8 @@ THE WHOLE
 4.30 NOT PUT BACK WHEN HE FALLS: STUBBORN (Dec 25, 07:15). Simon, about 07:04: "Study deeply this
   https://arxiv.org/html/2606.12814v2. Maybe some ingredients of this method are what we are missing. Investigate,
   discuss with me. Maybe add to the plan." Yang, Ren, Weng, Liu and Kong (SUSTech), its second version, November 23. A
-  PROPOSAL, but for d 1, their shove as a measure: Simon, 07:25, "Yes for push test". Nothing is built yet.
+  PROPOSAL, but for d 1, their shove as a measure: Simon, 07:25, "Yes for push test". Built and run the same morning:
+  THE BAR IS PASSED, so d 2 falls away.
   a  WHAT IT IS. One policy for a robot of 29 joints that follows a given motion and gets up when it falls. It learns
      by trial and reward. It makes up no motion: there is always a clip to follow. Four ingredients:
         1  A SOFT END. 25 cm too low or too high, or turned by more than 90 degrees, an episode ends only by chance:
@@ -1897,6 +1898,15 @@ THE WHOLE
      1  THEIR SHOVE, AS A MEASURE: 5 m/s in the middle of a dance, four ways, 64 characters, back behind his leader
         within 20 s. Our judge shoves him standing (6 m/s) and running (3), never dancing. One more trial in the
         judge, then minutes on the processor. BAR: 95 %. Reached, this paper has no more to give us on falls.
+        DONE, 09:21 to 09:26 (`Shove.in_a_dance`, `Comeback` in src/robot_course.zig). BACK means: on his feet, within
+        12 cm of his leader's pose for a whole second, and not down since. 12 cm is where he stops following and
+        saves himself; dancing unpushed he is 5.7 to 6.2 cm off.
+                                    04_following, the night's     n42_follower, Dec 23's     nobody pushed (0 m/s)
+          motion matching leads     64 of 64, after 3.6 s         64 of 64, after 3.2 s      64 of 64
+          the imaginer leads        64 of 64, after 3.3 s         63 of 64, after 3.7 s      64 of 64
+        47 to 55 of the 64 go to the floor of it, and are up in 2.3 to 3.2 s. WHAT IT DOES NOT SAY: their clip goes on
+        without the robot, our leader begins again from him, every 1.4 to 1.7 s in these minutes and every 4 without a
+        push. That is how the game plays, and not the same test as theirs.
      2  ONLY IF 1 IS MISSED, HE LIVES THROUGH HIS OWN FALL. One fall in four ends nothing: the lesson's piece ends
         there as now, so a fall keeps its price, but the body goes on and its leader begins again on it. That is also
         how the game will play: nobody puts him back there. It takes the place of the bodies others left, never more
@@ -2411,3 +2421,11 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   on.
   07:25, Simon: "Yes for push test". 4.30 d 1 is built after 09:00, and run on the processor with the night's best
   policy. At the same time he asked for the game's questions one at a time (`robot_oft_plan.md`, section 4).
+- Dec 25, 09:06 to 09:50: THE NIGHT IS READ (recipes/nineteenth_night/README.md, "Read"). It ended by itself at
+  09:06:09. Its best policy, `04_following`, against Dec 23's, the same judge and leaders, 64 characters each: falls a
+  minute behind motion matching 0.21 and 0.20, behind the imaginer 0.36 and 0.23, from noise 0.12 and 0.16; the steps
+  equal. So it is no better, and Dec 23's stays. The last run, 67 minutes with both leaders, made him worse all over.
+  THE PUSH TEST (4.30 d 1) IS PASSED, 64 of 64 behind either leader; that paper has nothing more for us on falls.
+  FOUND ON THE WAY: from noise, told six points of his leader's body, he falls once in 128 minutes behind the gentle
+  stick; handed the whole motion, 22 times, and still 19 with a leader who begins again from him every 1.1 s. So the
+  game leads him by the six points. The falls that are left come from sudden wishes, above all the wild stick.

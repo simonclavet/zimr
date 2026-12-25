@@ -656,6 +656,10 @@ pub const Shove = struct {
 
     /// So hard that nobody stays on his feet: what a character led up from the floor is judged by.
     pub const to_the_floor: Shove = .{ .speed = 6 };
+
+    /// In the middle of a dance, as hard as Stubborn's robot is pushed in one (arXiv 2606.12814; robotgpu_plan.md,
+    /// 4.30). What counts is whether he comes back behind his leader (`Comeback`): he has the rest of the dance for it.
+    pub const in_a_dance: Shove = .{ .speed = 5, .up_again_seconds = 16 };
 };
 
 /// Standing, his head is this high at least, of its height as his minute begins; down, no higher than that.
@@ -676,6 +680,11 @@ const rise_seconds: f32 = robot_stream.rise_seconds;
 
 /// Up after a shove once his head has been up this long: one thrown through the air is not on his feet.
 const held_up_seconds: f32 = 0.5;
+
+/// Back behind his leader after a shove (`Comeback`): his pose no farther from its than this, in metres, for so long on
+/// end. Farther than this he saves himself, and does not follow; unshoved, he dances at half of it.
+const back_apart_metres: f32 = (robot_stream.Together{}).saves_himself_apart_metres;
+const held_back_seconds: f32 = 1;
 
 /// The same velocity asked this long is one he has had the time to take up: from then on it is read how he goes.
 const settled_seconds: f32 = 1.5;
@@ -1185,6 +1194,11 @@ pub const Reading = struct {
     floored: u32 = 0,
     got_up: u32 = 0,
     seconds_to_rise: f64 = 0,
+    /// SHOVED, WITH A LEADER WHO BEGINS AGAIN FROM HIM: how many were on their feet until then, how many of those were
+    /// back behind their leader as the minute ended (`Comeback`), and how long after the shove these had been back.
+    shoved: u32 = 0,
+    came_back: u32 = 0,
+    seconds_to_come_back: f64 = 0,
     /// Going somewhere, as asked for a while (`settled_seconds`): his speed that way over the speed asked, and how far
     /// from it he faces, in radians, summed over so many decisions.
     going: u32 = 0,
@@ -1227,7 +1241,7 @@ pub const Reading = struct {
             "characters",      "fell",                   "bent",    "seconds_watched", "asked_to_lie",
             "lay",             "rose",                   "going",   "speed_share_sum", "turned_away_sum",
             "up_at_the_end",   "strayed",                "answers", "floored",         "got_up",
-            "seconds_to_rise", "seconds_saving_himself",
+            "seconds_to_rise", "seconds_saving_himself", "shoved",  "came_back",       "seconds_to_come_back",
         }) |name| {
             @field(reading, name) += @field(other, name);
         }
@@ -1324,6 +1338,11 @@ pub const Reading = struct {
         return reading.seconds_to_rise / _f64(@max(reading.got_up, 1));
     }
 
+    /// How long after the shove those who came back behind their leader had come back, on average.
+    pub fn secondsToComeBack(reading: Reading) f64 {
+        return reading.seconds_to_come_back / _f64(@max(reading.came_back, 1));
+    }
+
     /// How far from the way he is asked to go he faces, in degrees.
     pub fn turnedAwayDegrees(reading: Reading) f64 {
         const degrees_a_radian: f64 = 180.0 / @as(f64, pi);
@@ -1335,8 +1354,9 @@ pub const Reading = struct {
     pub const csv_header: []const u8 = "iteration,minutes,stick,way,shoved_at,characters,fell,bent,strayed," ++
         "seconds_watched,seconds_a_fall," ++
         "bodies_apart_cm,root_apart_cm,asked_to_lie,lay,rose,speed_share,turned_away_deg,travelling_limbs," ++
-        "dancing_limbs,up_at_the_end,answers,standing_speed,floored,got_up,seconds_to_rise,at_first_share," ++
-        "matched_at_first_share,going_share,matched_going_share,step_cm,matched_step_cm,lift_cm,matched_lift_cm," ++
+        "dancing_limbs,up_at_the_end,answers,standing_speed,floored,got_up,seconds_to_rise," ++
+        "shoved,came_back,seconds_to_come_back,at_first_share,matched_at_first_share,going_share," ++
+        "matched_going_share,step_cm,matched_step_cm,lift_cm,matched_lift_cm," ++
         "slide_cm_s,matched_slide_cm_s,dance_step_cm,matched_dance_step_cm,still_share,matched_still_share," ++
         "impossible_share,matched_impossible_share,lacks\n";
 
@@ -1377,6 +1397,7 @@ pub const Reading = struct {
             reading.got_up,
             reading.secondsToRise(),
         });
+        try writer.print("{d},{d},{d:.2},", .{ reading.shoved, reading.came_back, reading.secondsToComeBack() });
         const own: Gait = reading.gait;
         const matched: Gait = reading.matched_gait;
         try writer.print("{d:.3},{d:.3},{d:.3},{d:.3},", .{
@@ -1541,6 +1562,13 @@ pub const Reading = struct {
                 reading.floored,
                 reading.got_up,
                 reading.secondsToRise(),
+            });
+        }
+        if (reading.shoved > 0) {
+            try writer.print("; {d} of {d} shoved were back behind their leader, {d:.1} s after it on average", .{
+                reading.came_back,
+                reading.shoved,
+                reading.secondsToComeBack(),
             });
         }
         try writer.print("; {d} on their feet at the end", .{reading.up_at_the_end});
@@ -1914,6 +1942,37 @@ const Watched = struct {
     }
 };
 
+/// WHETHER ONE WHO WAS SHOVED IS BACK BEHIND HIS LEADER, a decision after another (`see`): on his feet, his pose on its
+/// (`back_apart_metres`), and it not begun again from him, for `held_back_seconds` on end - a leader who has just stood
+/// himself on a body that falls is on its pose too. Down once more, he is not back any longer.
+const Comeback = struct {
+    seconds_since: f32 = 0,
+    held_for: f32 = 0,
+    /// How long after the shove he had come back; null: he has not, or has gone down since.
+    back_after: ?f32 = null,
+
+    fn see(
+        comeback: *Comeback,
+        own: BodyMoment,
+        standing_height: f32,
+        apart_metres: f32,
+        has_begun_again: bool,
+        seconds: f32,
+    ) void {
+        comeback.seconds_since += seconds;
+        const is_up: bool = own.head_height > up_share * standing_height;
+        const is_down: bool = own.head_height < down_share * standing_height;
+        const follows: bool = is_up and apart_metres <= back_apart_metres and !has_begun_again;
+        comeback.held_for = if (follows) comeback.held_for + seconds else 0;
+        const is_back_now: bool = comeback.back_after == null and comeback.held_for >= held_back_seconds;
+        if (is_down) {
+            comeback.back_after = null;
+        } else if (is_back_now) {
+            comeback.back_after = comeback.seconds_since - comeback.held_for;
+        }
+    }
+};
+
 /// WHETHER HE IS SHOWN A WAY UP FROM WHERE HE LIES, by a leader who begins again from him there, as the lab shows him:
 /// at once when a shove has put him on the floor (`Watched.is_floored`, and not the decision before), and once more
 /// each time he has been led for as long as he has to stand.
@@ -2136,6 +2195,8 @@ const Seat = struct {
     pose_apart: f32 = 0,
     /// Whether he is being led up from the floor a shove put him on.
     is_led_up: bool = false,
+    /// Since he was shoved, on his feet until then; null: he was not.
+    comeback: ?Comeback = null,
     /// What stopped his minute before its end, where something did: no memory left.
     problem: ?anyerror = null,
 
@@ -2166,6 +2227,9 @@ const Seat = struct {
             if (is_shoved_now) {
                 fleet.push(0, shove.?.speed, shove.?.way_rad);
                 seat.watched.shove(shove.?.up_again_seconds);
+                const has_who_answers: bool = way.isAnswered() and !seat.watched.has_fallen;
+                seat.comeback = if (has_who_answers) .{} else null;
+                reading.shoved += @intFromBool(has_who_answers);
             }
             if (seat.leader) |leader| {
                 const played_before: usize = leader.played_to;
@@ -2190,6 +2254,9 @@ const Seat = struct {
                 } else {
                     const is_up: bool = !is_lost and !seat.watched.has_fallen and !seat.watched.is_down;
                     reading.up_at_the_end += @intFromBool(is_up);
+                    if (is_up) {
+                        seat.noteComeback();
+                    }
                 }
                 return;
             }
@@ -2246,6 +2313,9 @@ const Seat = struct {
             const is_shown_up: bool = isShownAWayUp(is_floored, seat.is_led_up, seat.led_for, rise_decisions);
             seat.is_led_up = is_floored;
             const begins_again: bool = way.isAnswered() and (has_lost_it or is_shown_up);
+            if (seat.comeback) |*comeback| {
+                comeback.see(own, seat.watched.standing_height, seat.pose_apart, begins_again, seconds);
+            }
             if (begins_again) {
                 const now: usize = fleet.frame[0];
                 try seat.leader.?.beginFrom(&fleet.data[0], now, inputs);
@@ -2295,6 +2365,14 @@ const Seat = struct {
         if (seat.recorded) |recorded| {
             recorded.noteFall();
         }
+    }
+
+    /// His minute is over and he stands: whether a shove in it is behind him (`Comeback`).
+    fn noteComeback(seat: *Seat) void {
+        const comeback: Comeback = seat.comeback orelse return;
+        const back_after: f32 = comeback.back_after orelse return;
+        seat.reading.came_back += 1;
+        seat.reading.seconds_to_come_back += back_after;
     }
 };
 
@@ -2710,6 +2788,56 @@ test "robot_course: what is read of a character alone - his way, his limbs, his 
     try expectEqual([4]u32{ 1, 1, 0, 1 }, [4]u32{ sleeper.asked_to_lie, sleeper.lay, sleeper.rose, sleeper.fell });
     try expectEqual(@as(u32, 0), sleeper.bent);
     try expectApproxEqAbs(@as(f64, 2 + rise_seconds), sleeper.seconds_watched, 0.1);
+}
+
+test "robot_course: one who was shoved is back once he has followed on his feet for a second, and until he is down" {
+    const decision: f32 = 1.0 / 30.0;
+    const second: usize = 30;
+    const standing: BodyMoment = momentOf(1.6, 0, 90, 0.5);
+    const down: BodyMoment = momentOf(0.3, 0, 90, 0.1);
+    const near: f32 = 0.06;
+    const far: f32 = 0.2;
+
+    // Two seconds on the floor, his pose his leader's: it has begun from him there. Then on his feet, but 20 cm off its
+    // pose for a second, and after that on it: back three seconds after the shove.
+    var comeback: Comeback = .{};
+    for (0..2 * second) |_| {
+        comeback.see(down, 1.6, 0, false, decision);
+    }
+    for (0..second) |_| {
+        comeback.see(standing, 1.6, far, false, decision);
+    }
+    for (0..second - 2) |_| {
+        comeback.see(standing, 1.6, near, false, decision);
+    }
+    try expectEqual(@as(?f32, null), comeback.back_after);
+    for (0..4) |_| {
+        comeback.see(standing, 1.6, near, false, decision);
+    }
+    try expectApproxEqAbs(@as(f32, 3), comeback.back_after.?, 0.05);
+    // Off its pose for a moment, as a dancer is, he stays back, and since the same time however long he follows then.
+    comeback.see(standing, 1.6, far, false, decision);
+    for (0..2 * second) |_| {
+        comeback.see(standing, 1.6, near, false, decision);
+    }
+    try expectApproxEqAbs(@as(f32, 3), comeback.back_after.?, 0.05);
+    // Down once more he is not back, until he has followed again.
+    for (0..second) |_| {
+        comeback.see(down, 1.6, near, false, decision);
+    }
+    try expectEqual(@as(?f32, null), comeback.back_after);
+    for (0..2 * second) |_| {
+        comeback.see(standing, 1.6, near, false, decision);
+    }
+    try expectApproxEqAbs(@as(f32, 7.1), comeback.back_after.?, 0.1);
+
+    // A leader who has to begin again from him twice a second is on his pose each time, and he does not follow it.
+    var led_again: Comeback = .{};
+    for (0..5 * second) |step| {
+        const has_begun_again: bool = step % (second / 2) == 0;
+        led_again.see(standing, 1.6, near, has_begun_again, decision);
+    }
+    try expectEqual(@as(?f32, null), led_again.back_after);
 }
 
 test "robot_course: one on the floor is shown a way up at once, and again once he has had the time; nobody else is" {

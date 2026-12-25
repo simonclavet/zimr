@@ -144,13 +144,53 @@ KNOWN AT 07:15, before the night's end:
 - **The afternoon's imaginer leads the last two runs.** `05_sharper` is nearer to motion matching over all the sticks,
   0.62 of the afternoon's distance, but 1.52 times as far in the dance, where the rule allows 1.5.
 
-The rest after the night, in this order:
+READ AFTER THE NIGHT (it ended by itself at 09:06:09; every run finished, one start each):
 
-1. `night19_first/queue_console.txt`: which of the first two the night went on from, and by what numbers.
-2. The falls and the steps at the end of `02_broad`, then after each of the three last runs: each is one step of Dec
-   23's way, whose numbers are known (`n40`, `n42`). Which of them helped?
-3. `night19_end/queue_console.txt`: who led the two last runs, and how near each imaginer came to motion matching.
-   Then the imaginers beside each other, by the last lines of each `console.txt`: dance, steps, toes.
-4. Steer him: the lab on the laptop, "imagined motion" and "imagined motion in physics".
-5. The page's player file: `geno_trainer_n19 --judge-saved --policy=<the best>.znet --player=<file>`, with the night's
-   own trainer.
+Falls a minute over every player but the one shoved to the floor, 32 characters, each run's own judge:
+
+| run, its best round | motion matching leads | an imaginer leads | from noise |
+|---|---|---|---|
+| `02_broad`, 11,229 | 0.33 | - | 2.24 |
+| `03_own_motion`, 720 | 0.30 | - | 0.28 |
+| `04_following`, 720 | 0.20 | 0.33 | 0.09 |
+| `05_both_leaders`, 720 | 0.26 | 0.32 | 3.99 |
+| `05_both_leaders`, 1,861 | 0.45 | 0.41 | 7.06 |
+
+- **`04_following`'s policy is the night's**, as the rule above foresaw: `05_both_leaders` got worse in every way he is
+  led, and forgot nearly all he knew from noise.
+- **Against Dec 23's best** (`n42_follower/01_from_own`), the same judge and the same leaders for both, 64 characters
+  each (09:25 to 09:43, on the processor):
+
+| | motion matching leads | the imaginer leads | from noise |
+|---|---|---|---|
+| Dec 23's: falls a minute (falls) | 0.20 (60) | **0.23 (69)** | 0.16 (41) |
+| the night's | 0.21 (62) | **0.36 (101)** | 0.12 (31) |
+
+  Equal behind motion matching; behind the imaginer the night's falls half as often again; from noise the difference
+  is no more than chance. THE STEPS ARE EQUAL, 0.99 and 0.97 of motion matching's behind the gentle stick for the
+  night's, 0.99 and 0.96 for Dec 23's: the 0.92 known for Dec 23 came from an older judge. So the night is no better
+  than Dec 23, and Dec 23's policy stays in the lab and on the page.
+- **He falls least when he is only given hints.** Behind the gentle stick, both policies together: 1 fall in 128
+  minutes from noise, told six points of his leader's body, and 22 in 128 when he is handed its whole motion. From
+  noise his leader also begins again from him every second; that is not what does it: handed the whole motion by a
+  leader who does the same (`--course-again=1.1`), he fell 19 times in 128. The price: 9.5 cm off its poses instead of
+  4, steps of 0.86 instead of 0.99. For the game, where a fall without a reason is the worst that can happen, that is
+  the way to lead him.
+- **The falls that are left come from sudden wishes:** behind a leader the wild stick 14 to 33 of 64 minutes, turning
+  about 8 to 21; dancing 1 to 5, standing 0 to 2. From noise 2 and 11, 3 and 6.
+- **Pushed at 5 m/s in the dance** (robotgpu_plan.md, 4.30 d 1): 64 of 64 come back behind either leader; Dec 23's 64
+  and 63.
+- **The five imaginers beside motion matching** (steps 1.67 m; the way in the first second and after it 30 and 80 %;
+  toes 24 cm/s; dance steps 0.33 m; moments no body could do 23 %):
+
+| | steps | way | toes | dance steps | impossible |
+|---|---|---|---|---|---|
+| `01_corrected` | 1.65 | 28/77 | 26 | 0.17 | 25 % |
+| `02_long` | 1.65 | 27/76 | 25 | 0.16 | 27 % |
+| `03_from_bodies` | 1.58 | 26/74 | 28 | 0.13 | 31 % |
+| `04_small` | 1.64 | 26/77 | 24 | 0.17 | 27 % |
+| `05_sharper` | 1.59 | 27/74 | 22 | 0.22 | 27 % |
+
+  The small one is as good as the large ones: it is the size a page can carry.
+
+STILL TO DO: `05_sharper` by hand as the leader; steering him in the lab, with Simon.
