@@ -80,6 +80,7 @@ Fixed by the three:
 | R23 | **Shelters are built of blocks - rock, wood, dirt - as in Minecraft, but with the hands:** a block that is hit loose goes into no inventory. It becomes a cube in the physics; one picks it up, carries it, and where one sets it, it holds fast. That takes longer than in other games, and that is all right (Dec 25, 5.5). |
 | R24 | A fire is started with what one finds: flint and dry grass (Dec 25). |
 | R25 | **Tools and traps are made by recipe, out of things laid on top of each other,** the machete first. *Stranded Deep* is the closest model (Dec 25, 5.5). |
+| R26 | **Space is the limit, and weight slows him.** The bag holds 60 liters, four long things go outside it. With 15 kg he keeps nine tenths of his speed, with 30 kg three quarters. Weight never makes him fall (Dec 25, 5.5). |
 
 Still true of what he said before: *"The game is about clearing a small area of thick forest to make a fire."* (Dec
 23) *"It should be possible to walk in the forest easily"*, and a start beside a lake, a forest, a clearing and a
@@ -199,14 +200,15 @@ from the first evening on.
 | 3 | Does one still dig, and build with cubes? Today every cube can be dug out and set down again, and Simon wanted it so on Dec 23: "what i want is to dig and place small cubes / The game is not about digging anyway". | **Settled by his words of Dec 23: one digs and places small cubes.** How follows from R2: by hand and one at a time. A cube he digs out is a thing like any other, heavy, held in both arms, and where he sets it down it is land again. So one can make a step, a flat place for the tent, a wall against the wind. No cubes in the bag, and no planks, fences, glass or torches out of a recipe. *(My first answer was no. It took back what he had asked for, and its reason was wrong: only 215 lines hang on it.)* |
 | 4 | What does he have when he starts? | *"We have just the backpack and the compass. We find flint or dry grass for starting fires. No matches. No tent. We build shelters by placing rock or wood or dirt blocks like in minecraft. But blocks dont go in inventory when hit. They become a physics cube that we can pick and move around. Welding when placed. To build a shelter you need to pick blocks around and make walls and roof. It is longer to do than in other games and thats ok"* (R22 to R24, 5.5) |
 | 5 | What does he cut and hit with? | *"Build the machete by doing recipes by placing things on top of each other. With recipes inspired by the forest, raft, etc"*, and a little later: *"Stranded deep is closer"* (R25, 5.5). With a cord there are snares again, so this answers question 21 too, what the traps are made of. |
+| 6 | How much can he carry? | *"A"*: space is the limit, and weight slows him (R26, 5.5, 5.12). |
+| 7 | What becomes of the long page that explains the old game's code, 11,945 lines? | Settled by his words of Dec 24, *"We can copy paste in a different folder for reference but we dont maintain it"*: the page stays with the old copy, as it is. A new, shorter one is begun for oft and grows with each part (A). |
 
 ### Open, and needed before the first agents start
 
 | | Question | My answer |
 |---|---|---|
-| 6 | **How much can he carry?** | The bag has 60 places of a liter; what does not fit does not go in; four long things are tied to its outside. A cube never goes into it: that is a load for both arms, wood 8 kg, dirt 15, rock 25. (Real ones would weigh 30, 50 and 95, and nobody could lift rock.) More weight makes him slower, never makes him fall: with 15 kg he has nine tenths of his speed, with 30 kg three quarters. |
-| 7 | **What becomes of the game's old tutorial?** It has 11,945 lines and quotes the code that goes now. | It stays as it is, with the old copy. A new, shorter one is begun for oft and grows with each part. |
-| 8 | **Who does what, and what may they do without asking?** Three in the cloud at most, and two are there already: Eliot, and since Dec 25 Frank, whom Simon started on the raytracer. So one place is free, not two. Charlie3 works on the laptop and knows the game's code best. | Eliot takes the third row (7.3) when particle life is in main. Charlie3 takes the old game apart here, because it knows the code best and the new camera has to be looked at on a real card; after that it does only the picture: camera, how he looks, the far view. Each cloud agent commits and pushes to its own branch without asking, and `AGENTS.md` says so (7.4); I merge into main what has passed its checks. Starting an agent, publishing and the nights stay on Simon's word. |
+| 8 | **Who builds what?** Three in the cloud at most, and two are there: Eliot, whom Simon asked this morning for particle life's creatures, and Frank, whom he started this morning on the raytracer. So one place is free. | Felix, new, takes his body (A1). Eliot and Frank first finish what Simon asked them for; then Eliot takes the island (C1) and Frank things and the bag (B1), or Greta does, new, when a place is free. Charlie3 takes the old game apart here, because it knows the code best and the new camera has to be looked at on a real card; after that it does only the picture. I make the base, the lessons and the merges. |
+| 22 | **What may they do without asking?** On Dec 25 a first commit of code came into main straight from the cloud. | Each cloud agent commits and pushes to its own branch without asking, and `AGENTS.md` says so (7.4); only I merge into main, what has passed its checks. Starting an agent, publishing and the nights stay on Simon's word. |
 
 ### Open, and needed in the days after
 
@@ -358,7 +360,7 @@ and without pushes.
 | | The ground | Learned in the night of |
 |---|---|---|
 | G1 | The wood's floor: flat, with single steps of 17 and 33 cm up and down, roots, twigs; the grip of earth and of snow | Dec 25 |
-| G2 | Hills: stairs of 33 cm, up to one cube up for two forward; up to 15 kg on his back | Dec 26 |
+| G2 | Hills: stairs of 33 cm, up to one cube up for two forward; up to 30 kg on his back | Dec 26 |
 | G3 | Steep land and rocks, with his hands: 45 degrees, and onto and over a meter | Dec 27 |
 
 - The game has no smooth slopes, only cubes. So the tilted floor goes that the lesson of the 25th was to have.
@@ -408,7 +410,7 @@ is not enough, he gets the heights of a small patch around him.
   fingers he does not have. The tie breaks at a person's grip, and what gets caught is torn out of his hand. *The
   spring that pulled the thing the last bit into his hand (draft 2) is out (R7); if he misses, he reaches again.*
 - **A person's strength:** each joint gets a limit, as strong as a person's (the knee about 250 Nm, the shoulder about
-  100). Until he has learned with it, a thing is too heavy by rule: over 25 kg the tie does not hold.
+  100). Until he has learned with it, a thing is too heavy by rule: over 25 kg in his arms the tie does not hold.
 - **Using:** the hand follows a short path - raised, then struck toward what you look at. How heavy the thing is and
   how fast it really goes decides what gives way. It never touches a person (5.8).
 - **Hands he needs himself:** to climb and to crawl he needs both. A tool goes to his belt by itself, small things
@@ -418,14 +420,18 @@ is not enough, he gets the heights of a small patch around him.
   nothing rattles and nothing ever falls out, but the weight and the balance are true. Only a hand takes something
   out, and only when it is open. Inside are 60 places of a liter, four by three by five; a thing gets the lowest free
   ones that fit it, so one sees in the bag what one has. What finds no room does not go in, and four long things are
-  tied to the outside (question 6).
+  tied to the outside. **What it weighs** (R26): his walk gets slower with it, by one rule for all he carries; the
+  leader who goes ahead of him slows down by the same rule, so nothing drags him along. Sixty liters of river stones
+  would be 156 kg: so the bag takes 30 kg at most, and what would make it heavier does not go in either (A).
 - **Building** (R23). *Loose:* a block that is hit often enough becomes a cube in the physics, 33 cm wide: it lies
   there, rolls, can be kicked. A felled trunk breaks up into such cubes too, its branches are firewood. *Carried:* in
-  both arms before the chest, one at a time; it is too large for the bag. *Set:* while he carries one, the place it
-  would take glows a little: in the grid of the land, where he looks, as far as his arms reach, and touching something
-  that is fast. The right button sets it there. From then on it is land again: it holds fast to every neighbour,
-  carries others, keeps out wind and rain, throws shade, is saved like a cut cube and costs nothing more. The left
-  button lets it fall. So a roof is laid over a room cube by cube, each fast to the last.
+  both arms before the chest, one at a time; it is too large for the bag. Wood weighs 8 kg, dirt 15, rock 25 (A): real
+  ones would be 30, 52 and 96, and nobody could lift rock. Who builds lays the bag down first; with a full bag and a
+  cube of rock, 55 kg, he still goes, at half his speed. *Set:* while he carries one, the place it would take glows a
+  little: in the grid of the land, where he looks, as far as his arms reach, and touching something that is fast. The
+  right button sets it there. From then on it is land again: it holds fast to every neighbour, carries others, keeps
+  out wind and rain, throws shade, is saved like a cut cube and costs nothing more. The left button lets it fall. So a
+  roof is laid over a room cube by cube, each fast to the last.
 - **How long that takes:** a hut to lie in, 2 m by 1 m and 1 m high inside, with a hole to crawl through, is about 100
   cubes; against a rock face 70. At 12 seconds a cube, five meters away, that is 20 minutes for one, 5 for four
   friends (reckoned). The hut stays when one moves on: huts and fires mark the way up the mountain, and anybody can
@@ -487,7 +493,7 @@ needs them:
 |---|---|---|
 | Dec 24 | as laid out: his own motions, corrected | nothing, it stays as it is |
 | Dec 25 | **the wood's real floor**, G1 of 5.3, with another grip; **the game's stick** (5.4); **the helping force, which fades** | the cubes as a floor of the lesson: for each point of his body the top or the side of a cube, and the walk back of it; the force's walk back; his heights over the ground under him, and the ground ahead; a leader who steps on cubes; a course made of real play |
-| Dec 26 | **hills**, G2; **loads** on the back to 15 kg; **crawling and sitting** | a load as a force on the chest; the takes cut, "how low" as one more number of the input |
+| Dec 26 | **hills**, G2; **loads** on the back to 30 kg (R26); **crawling and sitting** | a load as a force on the chest; the takes cut, "how low" as one more number of the input |
 | Dec 27 | **climbing** with the hands, 45 degrees and one to three cubes; **hands** at a place he is told, with 0 to 25 kg in them: a cube lifted from the ground, carried before the chest, set as high as his head (R23: without that nobody builds) | boxes under the climbing takes; places for the hands that no motion has |
 | after | **a person's strength**, **weak and strong** (60 to 100 % of it), jumping, falling down a slope | a limit on each joint, and its walk back; one number for each character |
 
@@ -652,7 +658,8 @@ setting (R21): whoever makes the days longer shall not starve sooner or later fo
   hours, and back after seven.
 - **Breath** (question 13): he sprints for half a minute, then breathes hard for a minute. It is part of his strength
   and is heard; it kills nobody.
-- **Weight** (question 6): with 15 kg he walks at nine tenths of his speed, with 30 kg at three quarters.
+- **Weight** (R26): with 15 kg he goes at nine tenths of his speed, with 30 kg at three quarters, with 55 at half, and
+  in between by a straight line. It kills nobody and trips nobody.
 - Any smaller fall: he lies a moment, gets up, and walks stiffly for a while.
 - Today one freezes after 2 minutes away from the fire at night and starves after 35. Both go.
 - **A death must never be our mistake.** A hole in the land or a bad contact can throw him; so a fall counts only when
@@ -971,7 +978,7 @@ A day then goes like this:
 2. The folder becomes `examples/oft` and `cubyz.zig` becomes `oft.zig`; the steps are `oft`, `test-oft` and
    `test-oft-kernels`; gallery, launcher and readme follow, and what names the folder: the list of its shaders in
    `build.zig`, `src/web/manifest.json`, `tools/doc_sync.zig`, `tools/example_source.zig`,
-   `tests/fixtures/wgsl_corpus.txt`. `doc-sync` lets go of the old tutorial (question 7). **The page gets another
+   `tests/fixtures/wgsl_corpus.txt`. `doc-sync` lets go of the old tutorial (answer 7). **The page gets another
    address:** the old one, `/cubyz/`, gets a page that leads to the new one.
 3. The files of 7.2, with their types and one test each, and their calls in the main file in the order of a frame. In
    `src` the file `robot_hiker.zig`, if A1 has not brought it yet.
@@ -1068,9 +1075,9 @@ on (`track.local` goes over all bodies today).
    jump back. And what was taken stays remembered, or it grows again.
 4. All things are saved, in one file with a version. *Check:* 4,000 of them written, read and written again are the
    same bytes.
-5. `bag.zig`: 60 places of a liter, four long things outside; where each thing lies, what the whole weighs and where
-   its middle is. *Check:* filled, thrown, turned over and emptied a thousand times, nothing is lost and nothing is
-   there twice.
+5. `bag.zig`: 60 places of a liter, 30 kg, four long things outside; where each thing lies, what the whole weighs and
+   where its middle is. *Check:* filled, thrown, turned over and emptied a thousand times, nothing is lost and nothing
+   is there twice.
 
 *Files:* the three new ones. `physics.zig` and `backcountry.zig` wait for B2.
 
@@ -1216,7 +1223,7 @@ They get their steps when the second column has shown what is right; this is wha
 
 1. **The night is read** (Alex, from 09:00): which follower and which leader go into the game.
 2. **What he can do already** (Alex, half an hour on the processor): how often he falls for nothing with a calm stick,
-   a turning one and a sprint; with 0 to 15 kg on the back; with one hand told a place in the air; on snow; over
+   a turning one and a sprint; with 0 to 30 kg on the back; with one hand told a place in the air; on snow; over
    single steps of 17 and 33 cm, with the force and without.
 3. **Main is checked,** and Charlie3's repair of playing together comes in, on Simon's word in Charlie3's own chat:
    the base (L0) waits for it, and everything but A1 waits for the base.
@@ -1263,7 +1270,7 @@ on your own branch, zimr_felix.
 | on every ground he has learned, without the helping force, with the stick of real play | 0.95 of the way he makes with it, and less than one fall an hour, over ten hours without a picture and without pushes |
 | after a push, a trip or a slide | up again within 4 s, without a button |
 | from a button to the first motion | a tenth of a second at most |
-| with 15 kg on his back, on a trail | as without, at nine tenths of the speed |
+| with 15 kg on his back, on a trail | falls no more often than without, at nine tenths of the speed; with 30 kg the same, at three quarters |
 | a log of 5.6 kg | taken at the first try nine times of ten, and carried 50 m |
 | the bag | turned over, thrown and fallen with, a thousand times: nothing is lost |
 | a cube | hit loose, picked up, carried 5 m and set in its place in 12 s, nine times of ten at the first try |
@@ -1323,3 +1330,7 @@ on your own branch, zimr_felix.
   model. Looked up for it: the recipes of *The Forest*, *Raft* and the first *Stranded Deep* (a guide and a thread on
   Steam of January 2015: parts dropped on the ground side by side, no menu). Worked in: R25, section 2, idea 8,
   question 21, 5.5, 5.7, W21, `making.zig`, B1 to B3, L1, section 8.
+- **Dec 25, 08:55.** Question 6: *"A"*, space is the limit and weight slows him. Worked in: R26, 5.3, 5.5, 5.6, 5.12,
+  B1, 7.8, section 8. The lesson of Dec 26 has loads to 30 kg now, not 15. Question 7 is settled by his words of Dec
+  24 (the old copy is not maintained, so its page is not either). Question 8 is cut in two, who builds what (8) and
+  what they may do without asking (22), and written anew, since Frank has one of the three places.
