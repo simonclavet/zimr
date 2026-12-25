@@ -669,6 +669,8 @@ pub const RenderBudget = struct {
     /// split into pieces once a piece.
     triangles: u32 = 0,
     instances: u32 = 0,
+    /// The lights of the table (`GpuLight`): a glowing triangle, a ball or a spotlight each.
+    lights: u32 = 0,
     /// The texture atlas's rows, `tex_atlas_width` texels each.
     atlas_rows: u32 = 0,
 
@@ -678,6 +680,7 @@ pub const RenderBudget = struct {
         .node_words = 4_000_000 * 2 * bvh.bvh2_node_words,
         .triangles = 4_000_000,
         .instances = 65_536,
+        .lights = 65_536,
         .atlas_rows = 8192,
     };
 
@@ -687,6 +690,7 @@ pub const RenderBudget = struct {
         .node_words = max_node_words,
         .triangles = max_tris,
         .instances = max_instances,
+        .lights = max_lights,
         .atlas_rows = tex_atlas_height,
     };
 
@@ -696,6 +700,7 @@ pub const RenderBudget = struct {
             self.node_words &lt;= most.node_words and
             self.triangles &lt;= most.triangles and
             self.instances &lt;= most.instances and
+            self.lights &lt;= most.lights and
             self.atlas_rows &lt;= most.atlas_rows;
     }
 };</code></pre>
@@ -715,6 +720,8 @@ pub const RenderBudget = struct {
 ///                 gbuf_base           the G-buffer, 4 words a pixel
 ///     prim_meta   0                   the triangles' words, 8 each
 ///                 tex_atlas_base      the texture atlas, a word a texel
+///     instances   0                   the instances, 4 `Vec`s each
+///                 light_base          the table of lights, 4 `Vec`s each
 ///
 /// The materials and the counters are always as many: some 28 KB.
 pub const GpuArenaLayout = struct {
@@ -732,6 +739,7 @@ pub const GpuArenaLayout = struct {
     gbuf_base: u32,
     denoise_pong_base: u32,
     tex_atlas_base: u32,
+    light_base: u32,
 
     pub fn compute(budget: RenderBudget) GpuArenaLayout {
         const pixels: u32 = budget.pixels;
@@ -740,13 +748,14 @@ pub const GpuArenaLayout = struct {
         const rays_or_plane: u32 = @max(tile_pixels * wf_vec_stride, pixels);
         const paths_words: u32 = tile_pixels * wf_u32_stride;
         const triangle_words: u32 = budget.triangles * bvh.tri_meta_words;
+        const instance_vecs: u32 = @max(budget.instances, 1) * bvh.instance_vec4s;
         return .{
             // No field is empty: an empty scene keeps room for one triangle, one instance and one node. And the nodes
             // are whole fours of words, as the kernels read them.
             .nodes = (@max(budget.node_words, bvh.qbvh8_node_words) + 3) / 4 * 4,
             .prims = @max(budget.triangles, 1) * bvh.tri_vertex_words,
             .prim_meta = @max(triangle_words, bvh.tri_meta_words) + budget.atlas_rows * tex_atlas_width,
-            .instances = @max(budget.instances, 1) * bvh.instance_vec4s,
+            .instances = instance_vecs + budget.lights * light_vec4s,
             .materials = max_materials * material_vec4s,
             .accum = pixels + rays_or_plane + pixels,
             .display = pixels + paths_words + pixels * gbuf_u32_stride,
@@ -756,6 +765,7 @@ pub const GpuArenaLayout = struct {
             .gbuf_base = pixels + paths_words,
             .denoise_pong_base = pixels + rays_or_plane,
             .tex_atlas_base = @max(triangle_words, bvh.tri_meta_words),
+            .light_base = instance_vecs,
         };
     }
 
@@ -816,7 +826,7 @@ pub const Buffers = struct {
     prims: [declared_layout.prims]u32,
     /// Per-triangle metadata (8 words/tri: IDs, smooth normals, Q4.11 UVs), then the packed RGBA8 2D texture atlas.
     prim_meta: [declared_layout.prim_meta]u32,
-    /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance).
+    /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance), then the table of lights (`GpuLight`).
     instances: [declared_layout.instances]Vec,
     /// Material table (7 `Vec` per material: PBR factors, Beer-Lambert sigma_a, and 3 atlas rects).
     materials: [declared_layout.materials]Vec,
@@ -951,6 +961,23 @@ pub const Params = extern struct {
     /// The number of the material the ceiling lamp is made of (`light_indoor_point`): the light it gives.
     lamp_material: u32 = 3,
 
+    /// The table of lights: where it begins in `Buffers.instances`, how many lights it has, and the sum of their power,
+    /// as `raytracer_lights.makeTable` counts it. With 0 lights there is no table, and nothing asks for one.
+    light_base: u32 = declared_layout.light_base,
+    light_count: u32 = 0,
+    light_power: f32 = 0.0,
+    /// How many lights of the table a path looks at before it sends one of them its shadow ray, at its first hit and at
+    /// the later ones. The light is the same on average whatever they are; more looks take away noise. In a house of 36
+    /// rooms and 216 torches 16 looks at the later hits leave a quarter of the noise that 4 do, and what
+    /// `firefly_clamp` takes there falls from 18 to 13 % of the light.
+    light_looks: u32 = 16,
+
+    light_looks_later: u32 = 16,
+    /// What a ray sees that leaves the scene, with `light_lamps_only`.
+    background_r: f32 = 0.0,
+    background_g: f32 = 0.0,
+    background_b: f32 = 0.0,
+
     /// Tells the kernels where the parts of the buffers begin.
     pub fn setLayout(self: *Params, layout: GpuArenaLayout) void {
         self.wf_vec_base = layout.wf_vec_base;
@@ -958,6 +985,7 @@ pub const Params = extern struct {
         self.gbuf_base = layout.gbuf_base;
         self.denoise_pong_base = layout.denoise_pong_base;
         self.tex_atlas_base = layout.tex_atlas_base;
+        self.light_base = layout.light_base;
     }
 };</code></pre>
 </details>
@@ -6263,6 +6291,17 @@ pub fn wfShadeBounce(id: u32) void {
         eff_emissive = eff_emissive * sampleAtlasBilinear(mat.emissive_rect, hit_uv, true);
     }
 
+    const lamp_share: f32 = shareOfLampLandedOn(
+        mat.glow,
+        hit_n.front_face,
+        luminance3(eff_emissive),
+        hit.t,
+        dot3(-ray_dir, hit_n.geom_ff),
+        prev_was_specular,
+        prev_bsdf_pdf,
+        bounce,
+    );
+
     var bounce_contrib: Vec = vec(0.0, 0.0, 0.0);
     var active_kind: u32 = mat.kind;
     var spec_f0: Vec = eff_albedo;
@@ -6273,7 +6312,7 @@ pub fn wfShadeBounce(id: u32) void {
     if (mat.kind == material_principled) {
         const emit_lum: f32 = luminance3(eff_emissive);
         if (emit_lum &gt; 1.0e-5) {
-            bounce_contrib = throughput * eff_emissive;
+            bounce_contrib = throughput * eff_emissive * splat(lamp_share);
         }
         gbuf_kind = if (emit_lum &gt; 0.25)
             material_emissive
@@ -6317,12 +6356,25 @@ pub fn wfShadeBounce(id: u32) void {
     var has_shadow: bool = false;
     var alive: bool = true;
 
+    const is_gloss: bool = active_kind == material_metal and clamp01(eff_roughness) &gt;= 0.05;
+    const wants_lamp: bool = (is_gloss or active_kind == material_diffuse) and
+        P.light_count != 0 and
+        P.enable_shadows != 0 and
+        P.light_kind != light_furnace;
+    if (wants_lamp) {
+        const r_clamped: f32 = clamp01(eff_roughness);
+        const paint: Vec = if (is_gloss) splat(spec_weight) else diff_albedo;
+        const alpha: f32 = if (is_gloss) r_clamped * r_clamped else 0.0;
+        leaveNoteForLamps(u_base, v_base, shadow_origin, hit_n, -ray_dir, throughput * paint, alpha, spec_f0);
+    }
+
     if (active_kind == material_emissive) {
         const direct_hit: bool = prev_was_specular or
             P.enable_shadows == 0 or
-            P.light_kind != light_indoor_point;
+            P.light_kind != light_indoor_point or
+            mat.glow != glow_by_chance;
         if (direct_hit) {
-            bounce_contrib = throughput * eff_emissive;
+            bounce_contrib = throughput * eff_emissive * splat(lamp_share);
         } else {
             // Veach Power-Heuristic MIS weight for a diffuse or rough-metal BSDF ray
             // hitting the horizontal ceiling area light (matches NEE PDF identically).
@@ -6402,7 +6454,7 @@ pub fn wfShadeBounce(id: u32) void {
                             has_shadow = true;
                         }
                     }
-                } else {
+                } else if (P.light_kind != light_lamps_only) {
                     const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
                     const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&amp;rng) * splat(key_jitter));
                     const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
@@ -6558,7 +6610,7 @@ pub fn wfShadeBounce(id: u32) void {
                     shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
                     has_shadow = true;
                 }
-            } else {
+            } else if (P.light_kind != light_lamps_only) {
                 // Soft outdoor sun disc or studio softbox key NEE (penumbra via angular jitter).
                 const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
                 const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&amp;rng) * splat(key_jitter));
@@ -6610,7 +6662,8 @@ pub fn wfShadeBounce(id: u32) void {
     const counted: u32 = (flags &gt;&gt; wf_counted_shift) &amp; wf_bounce_mask;
     const is_looked_through: bool = active_kind == material_dielectric and counted == 0;
     const next_counted: u32 = if (is_looked_through) counted else counted + 1;
-    if (next_counted &gt;= @max(P.max_bounces, 1)) {
+    const has_bounces_left: bool = next_counted &lt; @max(P.max_bounces, 1);
+    if (!has_bounces_left) {
         alive = false;
     }
 
@@ -6664,6 +6717,8 @@ pub fn wfShadeBounce(id: u32) void {
     const next_flags: u32 = (if (alive) wf_flag_alive else 0) |
         (if (prev_was_specular) wf_flag_prev_specular else 0) |
         (if (has_shadow) wf_flag_has_shadow else 0) |
+        (if (wants_lamp) wf_flag_wants_lamp else 0) |
+        (if (wants_lamp and (has_bounces_left or is_gloss)) wf_flag_shares_lamps else 0) |
         (next_bounce &lt;&lt; wf_bounce_shift) |
         (next_counted &lt;&lt; wf_counted_shift);
     b_display[u_base + wf_u32_flags] = next_flags;
@@ -6754,6 +6809,9 @@ pub fn dispatchWavefrontSample(
         while (pass &lt; passes) : (pass += 1) {
             runWavefrontTrace(pipe, node_format, tile_pixels);
             pipe.run("wfShadeBounce", tile_pixels);
+            if (run_shadows and params.light_count != 0) {
+                pipe.run("wfPickLight", tile_pixels);
+            }
             if (run_shadows) {
                 runWavefrontShadow(pipe, node_format, tile_pixels);
             }
@@ -6762,6 +6820,9 @@ pub fn dispatchWavefrontSample(
         runWavefrontTrace(pipe, node_format, tile_pixels);
         pipe.run("wfShadeDebug", tile_pixels);
         if (params.debug_view == rk.debug_shaded and params.enable_shadows != 0) {
+            if (params.light_count != 0) {
+                pipe.run("wfPickLight", tile_pixels);
+            }
             runWavefrontShadow(pipe, node_format, tile_pixels);
         }
     }
@@ -10511,16 +10572,17 @@ pub fn keepHistory(
 <tr><td><code>max_height</code></td><td>—</td></tr>
 <tr><td><code>max_pixels</code></td><td>—</td></tr>
 <tr><td><code>wf_max_tile_pixels</code></td><td>Maximum pixels per Wavefront tile dispatch, whatever the tile's shape.</td></tr>
-<tr><td><code>wf_vec_stride</code></td><td><code>Vec</code> slots per Wavefront tile pixel in <code>Buffers.accum[P.wf_vec_base + tid * 8]</code>: - <code>0</code>: active ray origin <code>(x, y, z, t_near)</code> - <code>1</code>: active ray dir <code>(x, y, z, t_far)</code> - <code>2</code>: hit geometric normal <code>(nx, ny, nz, t)</code> before shade; <code>shadow_contrib</code> <code>(r, g, b, 0)</code> after shade - <code>3</code>: hit barycentrics <code>(u, v, 0, 0)</code> - <code>4</code>: path throughput <code>(r, g, b, prev_bsdf_pdf)</code> (<code>.w</code> carries MIS BSDF PDF across bounces) - <code>5</code>: accumulated sample radiance <code>(r, g, b, 0)</code> - <code>6</code>: NEE / direct shadow ray origin <code>(x, y, z, t_near)</code> - <code>7</code>: NEE / direct shadow ray dir <code>(x, y, z, t_far)</code></td></tr>
+<tr><td><code>wf_vec_stride</code></td><td><code>Vec</code> slots per Wavefront tile pixel in <code>Buffers.accum[P.wf_vec_base + tid * 8]</code>: - <code>0</code>: active ray origin <code>(x, y, z, t_near)</code> - <code>1</code>: active ray dir <code>(x, y, z, t_far)</code> - <code>2</code>: hit geometric normal <code>(nx, ny, nz, t)</code> before shade; <code>shadow_contrib</code> <code>(r, g, b, 0)</code> after shade - <code>3</code>: hit barycentrics <code>(u, v, 0, 0)</code> - <code>4</code>: path throughput <code>(r, g, b, prev_bsdf_pdf)</code> (<code>.w</code> carries MIS BSDF PDF across bounces) - <code>5</code>: accumulated sample radiance <code>(r, g, b, 0)</code> - <code>6</code>: NEE / direct shadow ray origin <code>(x, y, z, t_near)</code> - <code>7</code>: NEE / direct shadow ray dir <code>(x, y, z, t_far)</code> While a path waits for <code>wfPickLight</code>, slot <code>3</code> holds what its surface does with light: <code>(r, g, b, alpha)</code>, the paint times the throughput, and the roughness of a metal's or a coat's gloss (<code>0</code> = matte).</td></tr>
 <tr><td><code>wf_vec_ray_origin</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_ray_dir</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_hit_or_shadow_contrib</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_hit_uv</code></td><td>—</td></tr>
+<tr><td><code>wf_vec_lamp_paint</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_throughput</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_radiance</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_shadow_origin</code></td><td>—</td></tr>
 <tr><td><code>wf_vec_shadow_dir</code></td><td>—</td></tr>
-<tr><td><code>wf_u32_stride</code></td><td><code>u32</code> slots per Wavefront tile pixel in <code>Buffers.display[P.wf_u32_base + tid * 8]</code>: - <code>0</code>: winning <code>tri_index</code> - <code>1</code>: winning <code>instance_idx</code> (<code>bvh.invalid_id</code> for single-level hits) - <code>2</code>: per-pixel RNG state (<code>u32</code>, zero float FTZ / NaN-quieting hazard) - <code>3</code>: packed path flags (<code>alive | prev_specular&lt;&lt;1 | has_shadow&lt;&lt;2 | bounce&lt;&lt;8</code>) - <code>4</code>: primary-ray <code>node_steps</code> (for <code>Nodes</code> debug heatmap) - <code>5</code>: primary-ray <code>tri_tests</code> (for <code>Tris</code> debug heatmap) - <code>6</code>: hit flag (<code>1</code> = hit, <code>0</code> = miss) - <code>7</code>: reserved padding (32-byte aligned)</td></tr>
+<tr><td><code>wf_u32_stride</code></td><td><code>u32</code> slots per Wavefront tile pixel in <code>Buffers.display[P.wf_u32_base + tid * 8]</code>: - <code>0</code>: winning <code>tri_index</code> - <code>1</code>: winning <code>instance_idx</code> (<code>bvh.invalid_id</code> for single-level hits) - <code>2</code>: per-pixel RNG state (<code>u32</code>, zero float FTZ / NaN-quieting hazard) - <code>3</code>: packed path flags (<code>alive | prev_specular&lt;&lt;1 | has_shadow&lt;&lt;2 | wants_lamp&lt;&lt;3 | shares_lamps&lt;&lt;4 | bounce&lt;&lt;8</code>) - <code>4</code>: primary-ray <code>node_steps</code> (for <code>Nodes</code> debug heatmap) - <code>5</code>: primary-ray <code>tri_tests</code> (for <code>Tris</code> debug heatmap) - <code>6</code>: hit flag (<code>1</code> = hit, <code>0</code> = miss) - <code>7</code>: free (32-byte aligned) While a path waits for <code>wfPickLight</code>, the words of its last hit hold the surface it stands on, packed: <code>0</code> the shading normal, <code>1</code> the triangle's, <code>4</code> the way back along the ray, <code>5</code> and <code>6</code> the colour of its gloss.</td></tr>
 <tr><td><code>wf_u32_tri_index</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_instance_idx</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_rng</code></td><td>—</td></tr>
@@ -10528,9 +10590,16 @@ pub fn keepHistory(
 <tr><td><code>wf_u32_node_steps</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_tri_tests</code></td><td>—</td></tr>
 <tr><td><code>wf_u32_hit_flag</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_shade_n</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_geom_n</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_wo</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_gloss_rg</code></td><td>—</td></tr>
+<tr><td><code>wf_u32_lamp_gloss_b</code></td><td>—</td></tr>
 <tr><td><code>wf_flag_alive</code></td><td>—</td></tr>
 <tr><td><code>wf_flag_prev_specular</code></td><td>—</td></tr>
 <tr><td><code>wf_flag_has_shadow</code></td><td>—</td></tr>
+<tr><td><code>wf_flag_wants_lamp</code></td><td>The path stands on a surface that lamps can light: <code>wfPickLight</code> has a lamp to pick for it.</td></tr>
+<tr><td><code>wf_flag_shares_lamps</code></td><td>The path's next ray may land on a lamp by itself and brings its own share of that lamp's light, so the pick leaves it that share.</td></tr>
 <tr><td><code>wf_bounce_shift</code></td><td>—</td></tr>
 <tr><td><code>wf_bounce_mask</code></td><td>—</td></tr>
 <tr><td><code>wf_counted_shift</code></td><td>Where a path keeps how many of its hits counted as bounces: all but the glass it looks through (<code>Params.glass_passes</code>).</td></tr>
@@ -10544,6 +10613,8 @@ pub fn keepHistory(
 <tr><td><code>tex_atlas_height</code></td><td>—</td></tr>
 <tr><td><code>tex_atlas_pixels</code></td><td>—</td></tr>
 <tr><td><code>max_instances</code></td><td>—</td></tr>
+<tr><td><code>max_lights</code></td><td>The lights the CPU twin's arrays hold, <code>light_vec4s</code> <code>Vec</code>s each (<code>GpuLight</code>).</td></tr>
+<tr><td><code>light_vec4s</code></td><td>—</td></tr>
 <tr><td><code>max_materials</code></td><td>—</td></tr>
 <tr><td><code>material_vec4s</code></td><td>—</td></tr>
 <tr><td><code>stats_word_count</code></td><td>—</td></tr>
@@ -10584,9 +10655,14 @@ pub fn keepHistory(
 <tr><td><code>light_indoor_point</code></td><td>—</td></tr>
 <tr><td><code>light_furnace</code></td><td>Uniform unit <code>(1, 1, 1)</code> sky dome with zero direct lights (white-furnace test).</td></tr>
 <tr><td><code>light_studio</code></td><td>Dark studio cyclorama with warm key softbox, cool rim softbox, and directional key NEE.</td></tr>
+<tr><td><code>light_lamps_only</code></td><td>The lights of the table alone (<code>Params.light_count</code>), before a plain background (<code>Params.background_r</code>).</td></tr>
+<tr><td><code>glow_by_chance</code></td><td>What a glowing material does for the light of its scene (<code>Material.glow</code>).</td></tr>
+<tr><td><code>glow_in_table</code></td><td>Its triangles are lights of the table, where shadow rays are sent to them.</td></tr>
+<tr><td><code>glow_only_seen</code></td><td>Another light of the table stands for it, a ball for the flame of a torch: it is seen, by the eye and in mirrors, and gives no light of its own.</td></tr>
 <tr><td><code>integrator_path_trace</code></td><td>Integrator modes selected by <code>Params.integrator_mode</code>.</td></tr>
 <tr><td><code>integrator_direct</code></td><td>—</td></tr>
-<tr><td><code>Material</code></td><td>Plain material description packed into 7 <code>Vec</code> slots in <code>Buffers.materials</code>: - <code>w0</code>: <code>(albedo.rgb, kind)</code> - <code>w1</code>: <code>(emission.rgb, roughness)</code> - <code>w2</code>: <code>(ior, metallic, transmission, 0)</code> - <code>w3</code>: <code>(sigma_a.rgb, has_volume)</code> - Beer-Lambert absorption <code>(1/m)</code> for volumetric glass - <code>w4</code>: <code>base_color_rect</code> <code>(x_px, y_px, w_px, h_px)</code> in <code>b_prim_meta[tex_atlas_base..]</code> - <code>w5</code>: <code>mr_rect</code> <code>(x_px, y_px, w_px, h_px)</code> (glTF <code>G = roughness</code>, <code>B = metallic</code>) - <code>w6</code>: <code>emissive_rect</code> <code>(x_px, y_px, w_px, h_px)</code> (sRGB emissive RGB)</td></tr>
+<tr><td><code>Material</code></td><td>Plain material description packed into 7 <code>Vec</code> slots in <code>Buffers.materials</code>: - <code>w0</code>: <code>(albedo.rgb, kind)</code> - <code>w1</code>: <code>(emission.rgb, roughness)</code> - <code>w2</code>: <code>(ior, metallic, transmission, glow)</code> - <code>w3</code>: <code>(sigma_a.rgb, has_volume)</code> - Beer-Lambert absorption <code>(1/m)</code> for volumetric glass - <code>w4</code>: <code>base_color_rect</code> <code>(x_px, y_px, w_px, h_px)</code> in <code>b_prim_meta[tex_atlas_base..]</code> - <code>w5</code>: <code>mr_rect</code> <code>(x_px, y_px, w_px, h_px)</code> (glTF <code>G = roughness</code>, <code>B = metallic</code>) - <code>w6</code>: <code>emissive_rect</code> <code>(x_px, y_px, w_px, h_px)</code> (sRGB emissive RGB)</td></tr>
+<tr><td><code>GpuLight</code></td><td>One light of the table, <code>light_vec4s</code> <code>Vec</code>s at <code>Params.light_base</code> in <code>Buffers.instances</code>.</td></tr>
 <tr><td><code>config</code></td><td>Range-based readback (<code>requestRange</code>) avoids allocating a full <code>Buffers</code> CPU mirror (saving WASM heap on mobile browsers and RAM on native desktop).</td></tr>
 <tr><td><code>Buffers</code></td><td>All GPU storage buffers for <code>zimr_raytracer_v2</code> - strictly &lt;= 8 fields so native Vulkan (which binds every field per kernel) and stock WebGPU devices (<code>maxStorageBuffersPerShaderStage = 8</code>) both bind cleanly.</td></tr>
 <tr><td><code>Params</code></td><td>Scalar-only uniform block (<code>@sizeOf(Params) % 16 == 0</code>, checked at comptime).</td></tr>
@@ -10618,6 +10694,7 @@ pub fn keepHistory(
 <tr><td><code>wfTraceQbvh8</code></td><td>Wavefront closest-hit traversal kernel for 96-byte 8-wide quantized <code>QBVH8</code> trees.</td></tr>
 <tr><td><code>wfShadowBvh2</code></td><td>Wavefront any-hit <code>.occluded</code> shadow traversal kernel for 32-byte <code>BVH2</code> trees.</td></tr>
 <tr><td><code>wfShadowQbvh8</code></td><td>Wavefront any-hit <code>.occluded</code> shadow traversal kernel for 96-byte <code>QBVH8</code> trees.</td></tr>
+<tr><td><code>wfPickLight</code></td><td>Wavefront Stage 3c, in a scene with a table of lights only: picks the one light a path sends its shadow ray to.</td></tr>
 <tr><td><code>wfShadeBounce</code></td><td>Wavefront Stage 3 (Path GI material evaluation): evaluate all four physical BSDFs (<code>material_emissive</code>, Heitz GGX VNDF <code>material_metal</code> + MIS NEE, <code>material_dielectric</code>, and <code>material_diffuse</code> + R2 QMC / Veach Power-Heuristic MIS NEE), write the persistent primary-hit G-buffer on <code>bounce == 0</code>, and apply Russian Roulette with zero BVH traversal code in the shader.</td></tr>
 <tr><td><code>wfShadeDebug</code></td><td>Wavefront Stage 3b (Direct lighting &amp; 6 diagnostic views): shade primary hit for <code>Nodes</code>, <code>Tris</code>, <code>Norm</code>, <code>Bary</code>, <code>Depth</code>, <code>PrimID</code>, or single-bounce <code>Direct</code> lighting (queuing a shadow ray for <code>wfShadowBvh2</code> / <code>wfShadowQbvh8</code> when <code>enable_shadows != 0</code>).</td></tr>
 <tr><td><code>wfAccumulate</code></td><td>Wavefront Stage 5: sanitize each tile pixel's completed sample radiance (NaN/Inf guard + optional firefly clamp) and accumulate it into <code>b_accum[pixel_index]</code> with per-pixel <code>.w</code>.</td></tr>
@@ -10629,9 +10706,9 @@ pub fn keepHistory(
 <tr><td><code>refitBvh2LevelPushed</code></td><td>Native Vulkan push-constant (<code>Pipe.runPushed</code>) fast path for bottom-up <code>BVH2</code> refit.</td></tr>
 <tr><td><code>refitQbvh8Level</code></td><td>Portable WebGPU + Vulkan level-parallel GPU bottom-up <code>QBVH8</code> refit kernel.</td></tr>
 <tr><td><code>refitQbvh8LevelPushed</code></td><td>Native Vulkan push-constant (<code>Pipe.runPushed</code>) fast path for bottom-up <code>QBVH8</code> refit.</td></tr>
-<tr><td><code>portable_kernels</code></td><td>Portable WebGPU + Vulkan kernel list (all 15 entries translated by <code>spv2wgsl</code>).</td></tr>
+<tr><td><code>portable_kernels</code></td><td>Portable WebGPU + Vulkan kernel list (all 16 entries translated by <code>spv2wgsl</code>).</td></tr>
 <tr><td><code>native_kernels</code></td><td>Native-only Vulkan fast-path entries (never translated to WebGPU WGSL).</td></tr>
-<tr><td><code>kernels</code></td><td>Active kernel list consumed by <code>z.Compute(@This())</code>: 15 portable kernels on WebGPU, plus native-only push-constant refit kernels on desktop Vulkan builds.</td></tr>
+<tr><td><code>kernels</code></td><td>Active kernel list consumed by <code>z.Compute(@This())</code>: 16 portable kernels on WebGPU, plus native-only push-constant refit kernels on desktop Vulkan builds.</td></tr>
 </table>
 
 <p><strong><code>src/raytracer.zig</code></strong></p>

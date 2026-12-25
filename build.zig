@@ -9631,6 +9631,7 @@ pub fn build(b: *std.Build) void {
                     "wfShadowBvh2",
                     "wfShadowQbvh8",
                     "wfShadeBounce",
+                    "wfPickLight",
                     "wfShadeDebug",
                     "wfAccumulate",
                     "wfDenoisePrefilter",
@@ -11231,14 +11232,30 @@ pub fn build(b: *std.Build) void {
             .optimize = .Debug,
         });
         rt_bvtree_mod.addImport("zm", zimrmath_mod);
+        const rt_kernels_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_kernels_mod.addImport("zm", zimrmath_mod);
+        rt_kernels_mod.addImport("kompute", rt_kompute_mod);
+        rt_kernels_mod.addImport("bvtree", rt_bvtree_mod);
+        const rt_lights_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/raytracer_lights.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_lights_mod.addImport("zm", zimrmath_mod);
+        rt_lights_mod.addImport("bvtree", rt_bvtree_mod);
+        rt_lights_mod.addImport("rt_kernels", rt_kernels_mod);
         const rt_test_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/gpu/rt_kernels_tests.zig"),
             .target = native_target,
             .optimize = .Debug,
         });
         rt_test_mod.addImport("zm", zimrmath_mod);
-        rt_test_mod.addImport("kompute", rt_kompute_mod);
-        rt_test_mod.addImport("bvtree", rt_bvtree_mod);
+        rt_test_mod.addImport("rt_kernels", rt_kernels_mod);
+        rt_test_mod.addImport("raytracer_lights", rt_lights_mod);
         const rt_test: *Compile = b.addTest(.{ .root_module = rt_test_mod });
         if (test_filter) |f| {
             rt_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
@@ -11258,15 +11275,8 @@ pub fn build(b: *std.Build) void {
         );
         rt_test_step.dependOn(&rt_test_run.step);
         rt_test_step.dependOn(&bvh_test_run.step);
-        // The game world, whose tests ask the kernels' own buffers on the processor, too.
-        const rt_kernels_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-        });
-        rt_kernels_mod.addImport("zm", zimrmath_mod);
-        rt_kernels_mod.addImport("kompute", rt_kompute_mod);
-        rt_kernels_mod.addImport("bvtree", rt_bvtree_mod);
+        // The game world, whose tests ask the kernels' own buffers on the processor, too. It brings the tests of the
+        // table of lights (src/raytracer_lights.zig).
         const world_test_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/raytracer_world.zig"),
             .target = native_target,

@@ -2264,7 +2264,7 @@ fn prepareActiveWavefront(
         }
         return null;
     }
-    return rt.prepareWavefrontKernels(pipe, node_format, is_path_mode, need_shadows, need_denoise);
+    return rt.prepareWavefrontKernels(pipe, node_format, is_path_mode, need_shadows, false, need_denoise);
 }
 
 fn dispatchActiveFrame(
