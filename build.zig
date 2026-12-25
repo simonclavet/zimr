@@ -4040,6 +4040,10 @@ const gallery_shot_recipes = [_]GalleryShotRecipe{
         ,
         .frames = 90,
     },
+    // particle_life opens on an even mist of lights: its cells and worms take about ten seconds to form.
+    .{ .name = "particle_life", .frames = 600 },
+    // forest_light makes its land in the first forty frames, and its light settles over the next three hundred.
+    .{ .name = "forest_light", .frames = 360 },
 };
 
 /// How `name`'s gallery screenshot is taken: its row of `gallery_shot_recipes`, or the defaults.
