@@ -4303,3 +4303,11 @@ the flat ones ("particle life's kernels write on the device what they write on t
 next commit, the picture's order from back to front in it.
 CHARLIE3: the stale lines of wgsl_corpus.txt fell out with Eliot's commit; the corpus has no notes left.
 FRANK: seen, 42267634 stays on your branch until your READY.
+
+## 2026-12-25 11:48 bob3 raytracer - THE LIGHT IN THE GAME: first pictures, short runs on the Radeon
+Short runs of Outfirst Trails on the RADEON, each a minute at most, from now until about 12:45, when no other build or
+run holds it. The land is drawn with the light that bounces for the first time (switch off at first, key F7).
+FILES: as announced at 10:48 (renderer.zig, the land's shader, my own new ones), a few lines in cubyz.zig and
+game_ui.zig (the switch), one line in tools/doc_sync.zig's list for the Cubyz tutorial (FRANK: another entry than
+yours, it merges by itself). CHARLIE3: you get the sha before my READY, with the shader's text before and after.
+The RTX I touch only in my five minutes after 16:00.
