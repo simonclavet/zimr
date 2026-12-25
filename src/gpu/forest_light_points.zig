@@ -46,9 +46,9 @@ const fade_points: f32 = 6.0;
 
 /// A point's words.
 pub const point_words: u32 = 16;
-/// Which block it was filled for (`identityOf`).
+/// Which block it was filled for (`identityOf`), and whether it is a memory only (`memoryOf`).
 pub const word_identity: u32 = 0;
-/// How often it has cast its rays, counted on without an end.
+/// How often it has cast its rays, counted on without an end; for how many rounds it has been a memory.
 pub const word_turns: u32 = 1;
 /// Six of each, one for a side (`vr.sideNormal`): the light on the surfaces around the point that look that way. 0
 /// says that it has found none; the darkest light is 1.
@@ -162,6 +162,16 @@ pub inline fn identityOf(block: Place) u32 {
     return (x | (y << 11) | (z << 21)) | (1 << 31);
 }
 
+/// The identity of a point right beside which the land has just changed. What it knew is a MEMORY from then on. To the
+/// land it is empty. But when a tree is cut, its wood leaves the land, falls through the air where it stood, and would
+/// be dark there all at once: so whatever is no part of the land still asks a memory (`Points.gatherTurned`).
+pub inline fn memoryOf(identity: u32) u32 {
+    return identity & 0x7FFF_FFFF;
+}
+
+/// For how many rounds a memory lasts, two seconds in a game with 8 frames a round. From round to round it counts less.
+pub const memory_rounds: u32 = 16;
+
 /// The eight points around a place, on one level.
 pub const Around = struct {
     /// The lowest of their blocks, and how far the place is from it to the next, from 0 to 1.
@@ -209,8 +219,8 @@ pub inline fn pointsAround(level: u32, place: Vec, eye: Vec) Around {
 /// nothing of the light on it. On level 0 it is the middle of the open cube before the face.
 pub const before_surface: f32 = 0.5;
 
-/// Which share of the points around a thing has to know something for their level to count in full (`gatherTurned`).
-/// Of a thing that lies on the ground it is half of them, less those too far off to count (`sumOfPoints`).
+/// Which share of the points before a thing has to know something for their level to count in full (`gatherTurned`).
+/// Along the edges of a trunk it is half of them, less those too far off to count (`sumOfPoints`).
 const enough_points: f32 = 0.49;
 
 /// What the points know of the light on a surface: see the top of this file.
@@ -268,15 +278,22 @@ pub fn Points(comptime Reader: type) type {
         }
 
         /// What a block's point knows of the light on a surface that looks along `side`. Its weight is 0 when the
-        /// point was filled for another block, or has found no such surface yet.
+        /// point was filled for another block, or has found no such surface yet. A memory has a smaller one, for who
+        /// asks for memories too.
         inline fn read(
+            comptime with_memories: bool,
             reader: Reader,
             level: u32,
             block: Place,
             side: u32,
         ) Gathered {
             const start: u32 = startOf(reader, level, block);
-            if (reader.pointWord(start + word_identity) != identityOf(block)) {
+            const identity: u32 = reader.pointWord(start + word_identity);
+            var counts: f32 = if (identity == identityOf(block)) 1.0 else 0.0;
+            if (with_memories and identity == memoryOf(identityOf(block))) {
+                counts = 1.0 - _f32(reader.pointWord(start + word_turns)) / _f32(memory_rounds);
+            }
+            if (counts <= 0.0) {
                 return .nothing;
             }
             const sky: u32 = reader.pointWord(start + word_sky + side);
@@ -288,13 +305,14 @@ pub fn Points(comptime Reader: type) type {
                 .fire = unpackLight(reader.pointWord(start + word_fire + side)),
                 .sun_share = unpackShare(reader.pointWord(start + word_sun_shares), side >> 1),
                 .fire_share = unpackShare(reader.pointWord(start + word_fire_shares), side >> 1),
-                .weight = 1.0,
+                .weight = counts,
             };
         }
 
         /// What the eight points around a place know of a side, added up by how near they are. Its weight is the share
         /// of them that knows anything.
         inline fn sumOfPoints(
+            comptime with_memories: bool,
             reader: Reader,
             level: u32,
             around: Around,
@@ -305,7 +323,7 @@ pub fn Points(comptime Reader: type) type {
             while (corner < 8) : (corner += 1) {
                 const weight: f32 = around.cornerWeight(corner);
                 if (weight > 0.002) {
-                    const one: Gathered = read(reader, level, around.cornerBlock(corner), side);
+                    const one: Gathered = read(with_memories, reader, level, around.cornerBlock(corner), side);
                     sum.add(one, weight * one.weight);
                 }
             }
@@ -332,7 +350,7 @@ pub fn Points(comptime Reader: type) type {
                 const around: Around = pointsAround(level, place + before, eye);
                 outer_share = around.level_share;
                 if (around.level_share > 0.0) {
-                    const near: Gathered = sumOfPoints(reader, level, around, side);
+                    const near: Gathered = sumOfPoints(false, reader, level, around, side);
                     if (near.weight > 0.0) {
                         const share: f32 = share_left * around.level_share;
                         all.add(near.mean(), share);
@@ -357,6 +375,9 @@ pub fn Points(comptime Reader: type) type {
         /// counts here by how many of its points know something. The next coarser one, whose points look farther
         /// around, stands in for the rest, and the light changes evenly wherever the thing moves. `far_share` is the
         /// part that none of them knows: straight above a plain there is no face that looks down.
+        ///
+        /// A tree that comes loose must not change its light in that moment. So the points are asked for a place
+        /// before the surface, the same as on the land, and memories count (`memoryOf`).
         pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
             var all: Gathered = .nothing;
             const eye: Vec = reader.eye();
@@ -371,9 +392,10 @@ pub fn Points(comptime Reader: type) type {
                     if (share_left < 0.001) {
                         break;
                     }
-                    const around: Around = pointsAround(level, place, eye);
+                    const before: Vec = normal * splat(before_surface * _f32(spacingOf(level)));
+                    const around: Around = pointsAround(level, place + before, eye);
                     if (around.level_share > 0.0) {
-                        const near: Gathered = sumOfPoints(reader, level, around, side);
+                        const near: Gathered = sumOfPoints(true, reader, level, around, side);
                         if (near.weight > 0.0) {
                             const knows: f32 = min(near.weight / enough_points, 1.0);
                             const share: f32 = share_left * around.level_share * knows;
@@ -401,7 +423,7 @@ pub fn Points(comptime Reader: type) type {
                 const block: Place = blockAt(level, place + before);
                 if (isInWindow(block, firstBlock(level, eye))) {
                     is_beyond = false;
-                    near = read(reader, level, block, side);
+                    near = read(false, reader, level, block, side);
                 }
             }
             near.far_share = if (is_beyond) 1.0 else 0.0;

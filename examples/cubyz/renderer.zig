@@ -38,8 +38,10 @@ const felling = @import("felling.zig");
 const fire_occupancy = @import("fire_occupancy.zig");
 const frame_costs = @import("frame_costs.zig");
 const land_draws = @import("land_draws.zig");
+const shadow_casters = @import("shadow_casters.zig");
 const texture_levels = @import("texture_levels.zig");
 const growth_tone = @import("shaders/growth_tone.zig");
+const thing_shadow = @import("shaders/thing_shadow.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
 const chunk_fs_io = @import("cubyz_chunk_opaque_fs_io");
@@ -49,6 +51,7 @@ const chunk_trans_alpha_fs_io = @import("cubyz_chunk_trans_alpha_fs_io");
 const entity_vs_io = @import("cubyz_entity_box_vs_io");
 const entity_fs_io = @import("cubyz_entity_box_fs_io");
 const entity_bounced_fs_io = @import("cubyz_entity_bounced_fs_io");
+const thing_shadow_fs_io = @import("cubyz_thing_shadow_fs_io");
 const sky_vs_io = @import("cubyz_sky_dome_vs_io");
 const sky_fs_io = @import("cubyz_sky_dome_fs_io");
 const sel_vs_io = @import("cubyz_block_selection_vs_io");
@@ -66,6 +69,7 @@ const chunk_trans_alpha_fs_wgsl = @embedFile("chunk_transparent_alpha_fs.wgsl");
 const entity_vs_wgsl = @embedFile("entity_box_vs.wgsl");
 const entity_fs_wgsl = @embedFile("entity_box_fs.wgsl");
 const entity_bounced_fs_wgsl = @embedFile("entity_bounced_fs.wgsl");
+const thing_shadow_fs_wgsl = @embedFile("thing_shadow_fs.wgsl");
 const sky_vs_wgsl = @embedFile("sky_dome_vs.wgsl");
 const sky_fs_wgsl = @embedFile("sky_dome_fs.wgsl");
 const sel_vs_wgsl = @embedFile("block_selection_vs.wgsl");
@@ -103,6 +107,7 @@ const orthographicRh = zm.orthographicRh;
 const perspectiveFovRh = zm.perspectiveFovRh;
 const pi = zm.pi;
 const roundi = zm.roundi;
+const scaling = zm.scaling;
 const sinRad = zm.sinRad;
 const splat = zm.splat;
 const tanRad = zm.tanRad;
@@ -2143,10 +2148,116 @@ pub const FireOccupancyAtlas = struct {
     }
 };
 
+/// THE SHADOWS OF WHAT MOVES: a map of its own beside the land's, drawn in every frame in which something throws one
+/// (`shaders/thing_shadow.zig`).
+const ThingShadows = struct {
+    map: z.RenderTexture,
+    /// Nothing may read the map before it was drawn or cleared once.
+    is_map_defined: bool = false,
+    vs_res: z.shader.Resources(entity_vs_io),
+    fs_res: z.shader.Resources(thing_shadow_fs_io),
+    pipeline: CustomPipeline,
+
+    comptime {
+        if (thing_shadow.map_depth_m != sun_shadow_depth_m) {
+            @compileError("the shadow maps of the land and of the things in it must be equally deep");
+        }
+    }
+
+    /// `boxes` are those of the picture (`entity_world_buf`).
+    fn init(
+        allocator: Allocator,
+        gpu: *z.GpuFrame,
+        boxes: z.wgpu.BufferHandle,
+    ) !ThingShadows {
+        // Two bytes for a depth, and two for the depth test: a phone feels every megabyte of such a map.
+        var map: z.RenderTexture = .create(gpu.device, .{
+            .width = sun_shadow_resolution,
+            .height = sun_shadow_resolution,
+            .format = .rg8_unorm,
+            .with_depth = true,
+            .depth_format = .depth16_unorm,
+            .nearest_filter = true,
+            .label = "cubyz_thing_shadow",
+        });
+        errdefer map.deinit();
+        var vs_res: z.shader.Resources(entity_vs_io) = try .init(allocator, gpu, .{
+            .initial_ubo = null,
+            .boxes = .{
+                .handle = boxes,
+                .offset = 0,
+                .size = @as(u64, entities_fx.max_world_boxes) * @sizeOf(entities_fx.OrientedBoxInstance),
+            },
+        });
+        errdefer vs_res.deinit();
+        var fs_res: z.shader.Resources(thing_shadow_fs_io) = try .init(allocator, gpu, .{ .initial_ubo = null });
+        errdefer fs_res.deinit();
+        const pipeline: CustomPipeline = try .init(
+            allocator,
+            gpu,
+            entity_vs_wgsl,
+            thing_shadow_fs_wgsl,
+            .{ vs_res.bg_layouts[0], .invalid, fs_res.bg_layouts[2], .invalid },
+            3,
+            .none,
+            .less,
+            .back,
+            .rg8_unorm,
+            .depth16_unorm,
+            "cubyz_thing_shadow",
+        );
+        return .{ .map = map, .vs_res = vs_res, .fs_res = fs_res, .pipeline = pipeline };
+    }
+
+    fn deinit(self: *ThingShadows) void {
+        self.pipeline.deinit();
+        self.fs_res.deinit();
+        self.vs_res.deinit();
+        self.map.deinit();
+        self.* = undefined;
+    }
+
+    /// Draws those of the picture's boxes that throw a shadow. `land_light_vp` is the camera of the land's shadow map
+    /// as it stands. Returns whether anything is in the map.
+    fn draw(
+        self: *ThingShadows,
+        frame: *z.Frame,
+        boxes: []const entities_fx.OrientedBoxInstance,
+        land_light_vp: Mat,
+    ) bool {
+        var runs: [shadow_casters.most_runs]land_draws.Run = undefined;
+        const run_count: usize = shadow_casters.runsOf(boxes, &runs);
+        if (run_count == 0 and self.is_map_defined) {
+            return false;
+        }
+        const larger: f32 = thing_shadow.times_larger;
+        const light_vp: Mat = mulMat(scaling(larger, larger, 1.0), land_light_vp);
+        self.vs_res.writeUbo(.{ .view_proj = light_vp, .camera_pos = vec4(0.0, 0.0, 0.0, 0.0) });
+        self.fs_res.writeUbo(.{ .light_vp = light_vp });
+        z.beginTextureModeRaw(frame.gl, self.map, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
+        const pass: *z.PassState = frame.gl.pass;
+        z.WgpuBackend.setPipelineHandle(pass, self.pipeline.handle);
+        z.WgpuBackend.invalidateBindGroups(pass);
+        self.vs_res.bind(pass);
+        self.fs_res.bind(pass);
+        for (runs[0..run_count]) |run| {
+            z.wgpu.render_pass.draw(pass.pass, .{
+                .vertex_count = 36,
+                .instance_count = run.count,
+                .first_instance = run.first,
+            });
+        }
+        z.endTextureModeRaw(frame.gl);
+        self.is_map_defined = true;
+        return run_count > 0;
+    }
+};
+
 /// THE PICTURE WITH THE LIGHT THAT BOUNCES: that light, and the shaders of the land and of the things in it that read
 /// it. Made when a world first wants it, since it takes some fifty megabytes on the GPU.
 const BouncedPicture = struct {
     light: bounced_light.BouncedLight,
+    thing_shadows: ThingShadows,
     land_res: z.shader.Resources(chunk_bounced_fs_io),
     land_pipeline: CustomPipeline,
     boxes_res: z.shader.Resources(entity_bounced_fs_io),
@@ -2158,6 +2269,7 @@ const BouncedPicture = struct {
         /// The faces and the chunks, and the boxes, as the vertex shaders read them.
         faces_layout: z.wgpu.BindGroupLayoutHandle,
         boxes_layout: z.wgpu.BindGroupLayoutHandle,
+        boxes: z.wgpu.BufferHandle,
         ground_atlas: z.WgpuTexture,
         boxes_atlas: z.WgpuTexture,
         sun_shadow: z.WgpuTexture,
@@ -2173,12 +2285,15 @@ const BouncedPicture = struct {
         const picture_colors: bounced_light.LayerColors = BlockTextureArray.lightColors();
         var light: bounced_light.BouncedLight = try .init(allocator, gpu.device, gpu.queue, &picture_colors, detail);
         errdefer light.deinit();
+        var thing_shadows: ThingShadows = try .init(allocator, gpu, shared.boxes);
+        errdefer thing_shadows.deinit();
 
         var land_res: z.shader.Resources(chunk_bounced_fs_io) = try .init(allocator, gpu, .{
             .initial_ubo = null,
             .block_atlas = shared.ground_atlas,
             .sun_shadow = shared.sun_shadow,
             .fire_occ = shared.fire_occ,
+            .thing_shadow = thing_shadows.map.asTexture(),
             .points = light.points(),
         });
         errdefer land_res.deinit();
@@ -2202,6 +2317,7 @@ const BouncedPicture = struct {
             .initial_ubo = null,
             .block_atlas = shared.boxes_atlas,
             .sun_shadow = shared.sun_shadow,
+            .thing_shadow = thing_shadows.map.asTexture(),
             .points = light.points(),
         });
         errdefer boxes_res.deinit();
@@ -2238,6 +2354,7 @@ const BouncedPicture = struct {
         );
         return .{
             .light = light,
+            .thing_shadows = thing_shadows,
             .land_res = land_res,
             .land_pipeline = land_pipeline,
             .boxes_res = boxes_res,
@@ -2252,6 +2369,7 @@ const BouncedPicture = struct {
         self.boxes_res.deinit();
         self.land_pipeline.deinit();
         self.land_res.deinit();
+        self.thing_shadows.deinit();
         self.light.deinit();
         self.* = undefined;
     }
@@ -3191,6 +3309,7 @@ pub const WorldRenderer = struct {
             self.bounced = BouncedPicture.init(self.allocator, frame.gpu, .{
                 .faces_layout = self.chunk_vs_res.bg_layouts[0],
                 .boxes_layout = self.entity_world_vs_res.bg_layouts[0],
+                .boxes = self.entity_world_buf,
                 .ground_atlas = self.block_atlas.ground_tex,
                 .boxes_atlas = self.block_atlas.boxes_tex,
                 .sun_shadow = self.sun_shadow_rt.asTexture(),
@@ -3929,6 +4048,13 @@ pub const WorldRenderer = struct {
             );
         } else if (self.bounced) |*picture| {
             picture.light.rest();
+        }
+        if (bounced_settings) |*light_settings| {
+            const casters: []const entities_fx.OrientedBoxInstance =
+                if (sun_shadow_active) self.staging_world_boxes[0..solid_box_count] else &.{};
+            const has_thing_shadow: bool =
+                self.bounced.?.thing_shadows.draw(frame, casters, self.shadow_light_vp);
+            light_settings.light_shown[1] = if (has_thing_shadow) 1.0 else 0.0;
         }
 
         self.chunk_vs_res.writeUbo(.{

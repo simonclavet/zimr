@@ -1142,14 +1142,14 @@ test "a thing in the grass has the ground's light, and none it meets on its way 
     var before: lp.Gathered = Reader.gatherTurned(points, on_ground, up);
     try expectEqual(1.0, before.sky[1]);
     try expectEqual(0.0, before.far_share);
-    // Its middle goes up a hundredth of a cube at a time. No point is more than one and a half blocks above the ground.
+    // It goes up a hundredth of a cube at a time. From a block's height on, no point of a level knows the ground.
     var height: f32 = 0.0;
-    while (height < 12.5) : (height += 0.01) {
+    while (height < 8.5) : (height += 0.01) {
         const now: lp.Gathered = Reader.gatherTurned(points, on_ground + up * splat(height), up);
         if (now.weight > 0.0) {
             try expect(now.sky[1] >= before.sky[1] - 1.0e-4 and now.sky[1] <= before.sky[1] + 0.03);
-            // A block's points know the ground's light as long as half of them are the lowest: one block high.
-            const finest: f32 = @floor(@log2(max(height, 1.0)));
+            // A level's points know the ground's light as long as half of them are the lowest: half a block high.
+            const finest: f32 = @floor(@log2(max(2.0 * height, 1.0)));
             try expect(now.sky[1] >= min(1.0 + finest, 4.0) - 1.0e-3);
         }
         try expect(now.far_share >= before.far_share - 1.0e-4 and now.far_share <= before.far_share + 0.01);
@@ -1779,7 +1779,7 @@ test "a change is forgotten where it matters, by how much of a point's view it f
         const off: f32 = @max(beyond[0], @max(beyond[1], beyond[2]));
         if (off <= 0.5) {
             // In it, or right beside it.
-            try expectEqual(0, words[lp.word_identity]);
+            try expectEqual(lp.memoryOf(lp.identityOf(block)), words[lp.word_identity]);
             emptied += 1;
             continue;
         }
@@ -1823,11 +1823,134 @@ test "a change is forgotten where it matters, by how much of a point's view it f
         kernels.g.P.change_count = 0;
         tellOfChange(vec(4.0, 4.0, 4.0), splat(4.0 + width), 0.0);
         _ = listAllPoints();
-        const beside: u32 = lp.pointOf(.{ .x = 1, .y = 1, .z = 1 }) * lp.point_words;
-        const is_kept: bool = kernels.g.B.points[beside + lp.word_identity] != 0;
+        const block: Place = .{ .x = 1, .y = 1, .z = 1 };
+        const beside: u32 = lp.pointOf(block) * lp.point_words;
+        const is_kept: bool = kernels.g.B.points[beside + lp.word_identity] == lp.identityOf(block);
         try expectEqual(width < 2.0, is_kept);
         try expect(kernels.g.B.points[beside + lp.word_turns] < 16);
     }
+}
+
+const tree_height: i32 = 16;
+
+/// A tree in the air, in the chunk at 0: a trunk one cube thick, and leaves with gaps between them.
+fn treeKind(cube: Place) Kind {
+    const across: u32 = @max(@abs(cube.x - 8), @abs(cube.y - 8));
+    const is_leaf: bool = cube.z >= 6 and across <= 3 and @mod(cube.x * 7 + cube.y * 13 + cube.z * 5, 4) != 0;
+    if (cube.z < 0 or cube.z >= tree_height) {
+        return .open;
+    }
+    return if (across == 0) .solid else if (is_leaf) .leaves else .open;
+}
+
+const most_tree_places: usize = 4096;
+
+fn airKind(_: Place) Kind {
+    return .open;
+}
+
+const TreeFace = struct { at: Vec, side: u32 };
+
+/// Places on all the open faces of that tree, four on each. Returns how many there are.
+fn placesOnTree(out: *[most_tree_places]TreeFace) usize {
+    var count: usize = 0;
+    for (0..tree_height * 16 * 16) |number| {
+        const cube: Place = .{ .x = _i32(number % 16), .y = _i32((number / 16) % 16), .z = _i32(number / 256) };
+        const middle: Vec = vec(_f32(cube.x), _f32(cube.y), _f32(cube.z)) + splat(0.5);
+        for (0..6) |side| {
+            const away: Vec = vr.sideNormal(_u32(side));
+            if (treeKind(cube) == .open or treeKind(vr.fineCubeAt(middle + away)) != .open) {
+                continue;
+            }
+            for ([4]Vec{ vec(0.1, 0.2, 0.3), vec(0.8, 0.9, 0.6), vec(0.3, 0.8, 0.9), vec(0.6, 0.1, 0.1) }) |place| {
+                const on_face: Vec = (place - splat(0.5)) * (splat(1.0) - @abs(away)) + away * splat(0.5);
+                out[count] = .{ .at = middle + on_face, .side = _u32(side) };
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+test "a tree that comes loose has the light it had as a part of the land, and what it leaves behind begins anew" {
+    var land: Land = try airLand(1);
+    defer land.deinit();
+    const tree_chunk: Place = .{ .x = 0, .y = 0, .z = 0 };
+    try fill(&land, 0, tree_chunk, tree_chunk, treeKind);
+    useLand(&land, vec(8.5, 8.5, 8.5));
+    _ = listAllPoints();
+    turnPoints(2);
+    const places: *[most_tree_places]TreeFace = try testing_allocator.create([most_tree_places]TreeFace);
+    defer testing_allocator.destroy(places);
+    const before: *[most_tree_places]lp.Gathered = try testing_allocator.create([most_tree_places]lp.Gathered);
+    defer testing_allocator.destroy(before);
+    const place_count: usize = placesOnTree(places);
+    var land_light: f32 = 0.0;
+    var off: f32 = 0.0;
+    var unknown: f32 = 0.0;
+    for (places[0..place_count], before[0..place_count]) |place, *as_thing| {
+        const as_land: lp.Gathered = TestPoints.gather(.{}, place.at, place.side);
+        as_thing.* = TestPoints.gatherTurned(.{}, place.at, vr.sideNormal(place.side));
+        land_light += as_land.sky[1];
+        off += @abs(as_thing.sky[1] - as_land.sky[1]);
+        unknown += as_thing.far_share;
+    }
+    try expect(place_count > 3000);
+    try expect(off < 0.001 * land_light);
+    try expect(unknown < 0.05 * _f32(place_count));
+
+    // The tree is gone from the land. There nobody finds its light any more, but the tree does.
+    try fill(&land, 0, tree_chunk, tree_chunk, airKind);
+    @memcpy(kernels.g.B.land[0..land.words.len], land.words);
+    tellOfChange(vec(4.0, 4.0, 0.0), vec(12.0, 12.0, 16.0), 0.0);
+    _ = listAllPoints();
+    kernels.g.P.change_count = 0;
+    for (places[0..place_count], before[0..place_count]) |place, as_thing| {
+        const now: lp.Gathered = TestPoints.gatherTurned(.{}, place.at, vr.sideNormal(place.side));
+        try expectEqual(as_thing, now);
+        try expectEqual(0.0, TestPoints.gather(.{}, place.at, place.side).weight);
+        try expectEqual(0.0, TestPoints.gatherNearest(.{}, place.at, place.side).weight);
+    }
+    // Nothing is left there to light, so no point takes a turn, and the memory fades without a step.
+    // Right before the middle of a face stands one point, and it alone is asked.
+    const on_trunk: Vec = vec(8.5, 8.0, 5.5);
+    var known: f32 = 1.0;
+    for (1..lp.memory_rounds + 1) |round| {
+        try expectEqual(0, listAllPoints());
+        const now: lp.Gathered = TestPoints.gatherTurned(.{}, on_trunk, vec(0.0, -1.0, 0.0));
+        if (round <= lp.memory_rounds / 2) {
+            try expect(now.far_share < 1.0e-5);
+        }
+        try expect(1.0 - now.far_share < known + 1.0e-5 and 1.0 - now.far_share > known - 0.14);
+        known = 1.0 - now.far_share;
+    }
+    try expectEqual(0.0, known);
+    const trunk_point: u32 = TestPoints.startOf(.{}, 0, lp.blockAt(0, on_trunk + vec(0.0, -0.5, 0.0)));
+    try expectEqual(0, kernels.g.B.points[trunk_point + lp.word_identity]);
+}
+
+test "a point with a face to light begins anew at once, and keeps nothing of what it remembers" {
+    var land: Land = try airLand(1);
+    defer land.deinit();
+    try fill(&land, 0, .{ .x = 0, .y = 0, .z = 0 }, .{ .x = 0, .y = 0, .z = 0 }, oneCubeKind);
+    // The six points around the cube after a turn: first they were empty before it, then they were memories.
+    var after_a_turn: [2][6][lp.point_words]u32 = undefined;
+    for (&after_a_turn, [_]bool{ false, true }) |*points, are_memories| {
+        useLand(&land, vec(3.5, 2.5, 1.5));
+        if (are_memories) {
+            settleAllPoints(3, vec(90.0, 80.0, 70.0));
+            for (0..lp.points_per_level) |point| {
+                const identity: *u32 = &kernels.g.B.points[point * lp.point_words + lp.word_identity];
+                identity.* = lp.memoryOf(identity.*);
+            }
+        }
+        try expectEqual(6, listAllPoints());
+        turnPoints(1);
+        for (points, kernels.g.B.work[kernels.work_list..][0..6]) |*words, point| {
+            words.* = kernels.g.B.points[point * lp.point_words ..][0..lp.point_words].*;
+        }
+    }
+    try expectEqual(after_a_turn[0], after_a_turn[1]);
 }
 
 test "when more points have something to do than there is time for, they take turns, and none is left out" {

@@ -17,9 +17,13 @@ const max = zm.max;
 const splat = zm.splat;
 const sqrt = zm.sqrt;
 const vec = zm.vec;
+const vec2 = zm.vec2;
 const vec3 = zm.vec3;
+const vec4 = zm.vec4;
 const light_points = @import("light_points");
 const block_size = @import("block_size.zig");
+const shadow_map = @import("shadow_map.zig");
+const thing_shadow = @import("thing_shadow.zig");
 
 const Gathered = light_points.Gathered;
 
@@ -92,6 +96,25 @@ pub fn Reading(comptime Io: type) type {
         };
 
         const Points = light_points.Points(Reader);
+
+        /// How much of the sun or the moon comes past the things that are no part of the land. `place` is where the
+        /// land's shadow map has the point; `bias` moves it toward the light, as there.
+        pub fn lightPastThings(io_in: Io, place: shadow_map.MapPlace, bias: f32) f32 {
+            var light_through: f32 = 1.0;
+            if (io_in.u.light_shown[1] > 0.5) {
+                const near: shadow_map.MapPlace = thing_shadow.placeOf(place);
+                const around: thing_shadow.Texels =
+                    thing_shadow.texelsAround(near, io_in.u.sun_shadow_params[1]);
+                const depths: Vec = vec4(
+                    thing_shadow.unpackDepth(io_in.thing_shadowLevel(vec2(around.left, around.upper), 0.0)),
+                    thing_shadow.unpackDepth(io_in.thing_shadowLevel(vec2(around.right, around.upper), 0.0)),
+                    thing_shadow.unpackDepth(io_in.thing_shadowLevel(vec2(around.left, around.lower), 0.0)),
+                    thing_shadow.unpackDepth(io_in.thing_shadowLevel(vec2(around.right, around.lower), 0.0)),
+                );
+                light_through = thing_shadow.lightThrough(near, around, depths, bias);
+            }
+            return light_through;
+        }
 
         /// Where a place of the game lies for the light.
         fn placeOf(io_in: Io, at: Vec3) Vec {

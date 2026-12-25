@@ -6120,6 +6120,12 @@ pub const GpuFaceArena = struct {
         const bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
         sun_vis = shadow_map.lightThrough(map_place, vec4(sd00, sd10, sd01, sd11), bias);
     }
+    // The shadows of what moves lie on the land too, where the sun gets to it at all.
+    const past_things: f32 =
+        if (has_bounced_light and sun_vis &gt; 0.0) BouncedLight.lightPastThings(io_in, map_place, 0.0) else 1.0;
+    if (has_bounced_light) {
+        sun_vis *= past_things;
+    }
 
     // Classic readable voxel face contrast so edges pop even in shadow.
     var face_shade: f32 = 0.84;
@@ -6226,12 +6232,13 @@ pub const GpuFaceArena = struct {
         };
         const has_map: bool = io_in.u.sun_shadow_params[0] &gt; 0.5;
         const near_bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
+        const past_land: f32 = shadow_map.lightThrough(in_the_map, vec4(sd00, sd10, sd01, sd11), near_bias);
         const lit: Vec3 = BouncedLight.litLand(io_in, .{
             .at = world_pos,
             .normal = normal,
             .facing = ndotl_shadow,
             .map_share = if (has_map) map_place.strength else 0.0,
-            .map_light = shadow_map.lightThrough(in_the_map, vec4(sd00, sd10, sd01, sd11), near_bias),
+            .map_light = past_land * past_things,
             .corner_shade = ao,
             .fire = vec3(fire_r * fire_ao, fire_g * fire_ao, fire_b * fire_ao),
             .torch = vec3(bl_r * ao, bl_g * ao, bl_b * ao),
@@ -11750,6 +11757,9 @@ fn litBy(io_in: Io, face: Face, near: Gathered) Vec3 {
 /// counts here by how many of its points know something. The next coarser one, whose points look farther
 /// around, stands in for the rest, and the light changes evenly wherever the thing moves. `far_share` is the
 /// part that none of them knows: straight above a plain there is no face that looks down.
+///
+/// A tree that comes loose must not change its light in that moment. So the points are asked for a place
+/// before the surface, the same as on the land, and memories count (`memoryOf`).
 pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
     var all: Gathered = .nothing;
     const eye: Vec = reader.eye();
@@ -11764,9 +11774,10 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
             if (share_left &lt; 0.001) {
                 break;
             }
-            const around: Around = pointsAround(level, place, eye);
+            const before: Vec = normal * splat(before_surface * _f32(spacingOf(level)));
+            const around: Around = pointsAround(level, place + before, eye);
             if (around.level_share &gt; 0.0) {
-                const near: Gathered = sumOfPoints(reader, level, around, side);
+                const near: Gathered = sumOfPoints(true, reader, level, around, side);
                 if (near.weight &gt; 0.0) {
                     const knows: f32 = min(near.weight / enough_points, 1.0);
                     const share: f32 = share_left * around.level_share * knows;
@@ -11782,11 +11793,23 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 }</code></pre>
 </details>
 
+<p><b>And it throws a shadow.</b> The sun's shadow map rests while nothing changes on the land, so what moves can have no place in it. It has a map of its own, drawn anew in every frame, with nothing but boxes in it: animals, hikers, firewood, a tree on its way to the ground. That map shows the middle 48 m of the other one twice as large, since a stick is thinner than a texel there, and a phone can keep it, for a depth takes two bytes of it, whole steps in the one and what is left in the other.</p>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/thing_shadow.zig" data-decl="pub fn packDepth(">
+  <summary><code>packDepth</code> &mdash; a depth in two bytes, right to two millimeters over 160 m</summary>
+  <pre><code class="zig">/// A depth from 0 to 1 as the map holds it: whole steps in red, and in green what is left of one.
+pub fn packDepth(depth: f32) Vec {
+    const scaled: f32 = depth * steps;
+    const whole: f32 = floor(scaled);
+    return vec4(whole / steps, scaled - whole, 0.0, 1.0);
+}</code></pre>
+</details>
+
 <p><b>Two shaders from one source.</b> The land's shader and that of the things are there twice, each pair made of one file (<code>shaders/land_shader.zig</code>, <code>shaders/entity_shader.zig</code>) by a switch that is known when they are built. One of the two asks the points; the other is the shader from before, not a branch in the new one. The second pair, the copy of the land and the points take some 50 MB of the graphics card's memory, and all of it is made only when somebody switches the light on.</p>
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/hands.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/buttons.zig examples/cubyz/camera.zig examples/cubyz/hiker.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/hands.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/shadow_casters.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/buttons.zig examples/cubyz/camera.zig examples/cubyz/hiker.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -12191,6 +12214,13 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 <tr><td><code>shinesBackWith</code></td><td>What a block that is lit shines back with, for the mean color of its picture as light.</td></tr>
 <tr><td><code>FireLight</code></td><td>A fire as the rays take it.</td></tr>
 <tr><td><code>Fires</code></td><td>THE FIRES FROM FRAME TO FRAME.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/shadow_casters.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>most_runs</code></td><td>More would be more draws than the shadows are worth.</td></tr>
+<tr><td><code>runsOf</code></td><td>Puts the boxes that throw a shadow into runs of neighbors, and returns how many runs those are.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/physics.zig</code></strong></p>

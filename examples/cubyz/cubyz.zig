@@ -69,7 +69,9 @@ const closed_seams = @import("shaders/closed_seams.zig");
 const bounced_light_land = @import("bounced_light_land.zig");
 const bounced_light_sources = @import("bounced_light_sources.zig");
 const land_draws = @import("land_draws.zig");
+const shadow_casters = @import("shadow_casters.zig");
 const shadow_map = @import("shaders/shadow_map.zig");
+const thing_shadow = @import("shaders/thing_shadow.zig");
 const crisp_texels = @import("shaders/crisp_texels.zig");
 const distance_fog = @import("shaders/distance_fog.zig");
 
@@ -5144,7 +5146,9 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(land_draws);
     refAllDecls(bounced_light_land);
     refAllDecls(bounced_light_sources);
+    refAllDecls(shadow_casters);
     refAllDecls(shadow_map);
+    refAllDecls(thing_shadow);
     refAllDecls(trailhead);
     refAllDecls(saved_player);
     refAllDecls(world_list);

@@ -23,6 +23,8 @@ pub const Outputs = struct {
 pub const Samplers = struct {
     block_atlas: shader.Sampler2DArray(.albedo, .{}),
     sun_shadow: shader.Sampler2D(.albedo, .{}),
+    /// The shadows of what is no part of the land (`thing_shadow.zig`).
+    thing_shadow: shader.Sampler2D(.albedo, .{}),
 };
 
 pub const Ubo = struct {
@@ -53,7 +55,8 @@ pub const Ubo = struct {
     /// rgb = the light on a face turned right at the sun, or at the moon by night; as light, no brightness. w = how
     /// bright the fires burn just now, beside their mean.
     straight_light: Vec,
-    /// x = how much of all this is shown: it fades in when a world begins. y, z, w are free.
+    /// x = how much of all this is shown: it fades in when a world begins. y = 1 where something throws a shadow into
+    /// `thing_shadow`, else 0. z and w are free.
     light_shown: Vec,
 };
 
