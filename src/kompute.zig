@@ -853,6 +853,15 @@ fn BoundView(comptime FieldT: type) type {
     return FieldT;
 }
 
+/// What `bindFours` shows a kernel of a field of plain words, `[N]u32`: the same bytes as `[N / 4]@Vector(4, u32)`.
+fn FoursView(comptime FieldT: type) type {
+    const info: std.builtin.Type = @typeInfo(FieldT);
+    if (info != .array or info.array.child != u32 or info.array.len % 4 != 0) {
+        @compileError("g.bindFours(): the field must be a whole number of fours of u32, not " ++ @typeName(FieldT));
+    }
+    return [info.array.len / 4]@Vector(4, u32);
+}
+
 /// True when `FieldT` is a `[N][M]f32` vector buffer that `BoundView` reshapes.
 fn isVecBuffer(comptime FieldT: type) bool {
     return BoundView(FieldT) != FieldT;
@@ -956,6 +965,21 @@ pub fn Globals(comptime Module: type) type {
             return &block.items;
         }
 
+        /// A `Buffers` field of plain words, `[N]u32`, seen four at a time: `fours[i]` is the words 4 i to 4 i + 3, in
+        /// one read. IN PLACE OF `bind`, for a buffer whose records are read whole: a browser's shader checks the place
+        /// of every read by itself, and not every driver gathers neighbouring reads into one. The host still sees plain
+        /// words. A kernel file sees a field one way only, since both ways carry the same name and binding.
+        pub fn bindFours(
+            comptime field: meta.FieldEnum(Module.Buffers),
+        ) *addrspace(.storage_buffer) FoursView(@FieldType(Module.Buffers, @tagName(field))) {
+            const Block = extern struct { items: FoursView(@FieldType(Module.Buffers, @tagName(field))) };
+            const block: *addrspace(.storage_buffer) Block = @extern(*addrspace(.storage_buffer) Block, .{
+                .name = "kbuf_" ++ @tagName(field),
+                .decoration = .{ .descriptor = .{ .set = 0, .binding = bufferBinding(Module.Buffers, field) } },
+            });
+            return &block.items;
+        }
+
         // Read the Params uniform through a module alias.
         // The mirror of `bind`, but for the single `Params` uniform instead of a storage buffer.
         // A lean kernel file aliases it once at module scope:
@@ -1009,6 +1033,14 @@ pub fn Globals(comptime Module: type) type {
                 return @ptrCast(@alignCast(ptr));
             }
             return ptr;
+        }
+
+        /// CPU twin of `bindFours`: the same words, four at a time. The field must be declared `align(16)`, as a vector
+        /// is read from memory; `@alignCast` traps where it is not.
+        pub fn bindFours(
+            comptime field: meta.FieldEnum(Module.Buffers),
+        ) *FoursView(@FieldType(Module.Buffers, @tagName(field))) {
+            return @ptrCast(@alignCast(&@field(B, @tagName(field))));
         }
 
         // The CPU twin of uniform().

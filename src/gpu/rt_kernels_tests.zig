@@ -275,13 +275,14 @@ test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p an
         .triangles = 1_000,
         .atlas_rows = 10,
     });
-    try expectEqual(@as(u32, 12_345), phone.nodes);
+    // The nodes are read four words at a time: 12,345 words need 3,087 fours.
+    try expectEqual(@as(u32, 12_348), phone.nodes);
     try expectEqual(@as(u32, 9_000), phone.prims);
     try expectEqual(@as(u32, 8_000 + 20_480), phone.prim_meta);
     try expectEqual(@as(u32, 115_200 + 921_600 + 115_200), phone.accum);
     try expectEqual(@as(u32, 115_200 + 921_600 + 460_800), phone.display);
     // Bytes: 4 a word (nodes, prims, prim_meta, display, 16 counters), 16 a Vec (1 instance, 256 materials, accum).
-    const phone_words: u64 = 12_345 + 9_000 + 28_480 + 1_497_600 + 16;
+    const phone_words: u64 = 12_348 + 9_000 + 28_480 + 1_497_600 + 16;
     const phone_vecs: u64 = 4 + 1_792 + 1_152_000;
     try expectEqual(phone_words * 4 + phone_vecs * 16, phone.byteCount());
 
@@ -583,6 +584,19 @@ test "rt_kernels: traceBvh2Gpu matches brute-force oracle across all 3 robust mo
     _ = inf;
 }
 
+/// Whether a ray comes to its two nearest triangles at the very same distance, as it does on the edge of two walls.
+/// Either of them is then the nearest, and which one a walk ends with is the last one it happened to test.
+fn meetsTwoAtOnce(tris: []const bvh.Triangle, ray: bvh.TraceRay) bool {
+    const nearest: bvh.Hit = bvh.traceBruteForce(.closest, .robust_pluecker, .none, tris, ray) orelse return false;
+    var count_there: u32 = 0;
+    for (tris) |tri| {
+        if (bvh.intersectTrianglePluecker(.none, ray, tri.verts())) |hit| {
+            count_there += @intFromBool(hit.t == nearest.t);
+        }
+    }
+    return count_there >= 2;
+}
+
 test "rt_kernels: traceQbvh8Gpu and Wavefront QBVH8 match brute-force oracle and BVH2 pixels" {
     const gpa: Allocator = testing_allocator;
     const tris: []bvh.Triangle = try bvh.buildCornellBoxMesh(gpa);
@@ -683,12 +697,77 @@ test "rt_kernels: traceQbvh8Gpu and Wavefront QBVH8 match brute-force oracle and
     qbvh_params.node_format = @backingInt(bvh.NodeFormat.qbvh8);
     qbvh_params.node_count = qbvh_node_count;
     runWavefrontTileCpu(.qbvh8, qbvh_params, true);
+    var tie_count: u32 = 0;
     for (0..total_pixels) |pid| {
-        try expectEqual(bvh2_pixels[pid], g.B.display[pid]);
+        const pixel_ray: bvh.TraceRay = .{
+            .origin = ray_cam.origin,
+            .dir = pixelRayDirection(bvh2_params, _u32(pid % w), _u32(pid / w)),
+            .t_near = 1.0e-4,
+            .t_far = 1.0e5,
+        };
+        if (meetsTwoAtOnce(tris, pixel_ray)) {
+            tie_count += 1;
+        } else {
+            try expectEqual(bvh2_pixels[pid], g.B.display[pid]);
+        }
     }
+    // The camera looks straight down the box, whose four long edges lie on the diagonals of the picture.
+    try expect(tie_count <= 2 * w);
     try expectEqual(total_pixels, g.B.stats[stat_rays]);
     try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
     try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+}
+
+test "rt_kernels: traceQbvh8Gpu slips through no shared edge, and opens no more nodes than the processor's walk" {
+    const gpa: Allocator = testing_allocator;
+    var grid: bvh.DisplacedGrid = try bvh.buildDisplacedGridMesh(gpa, 32, 32, vec(13.73, -7.29, 5.11), 3.5);
+    defer grid.deinit(gpa);
+    var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, grid.tris, .{});
+    defer tree.deinit(gpa);
+    tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+    const node_count: u32 = _u32(tree.nodes.len);
+    const mask: u32 = bvh.default_instance_mask;
+
+    var random_numbers: Random.DefaultPrng = .init(0x2026_1225);
+    const rng: Random = random_numbers.random();
+    var hit_count: u32 = 0;
+    var node_steps: u32 = 0;
+    var processor_steps: u32 = 0;
+    for (0..20_000) |round| {
+        // From all around, at an edge that two triangles share or at a corner where six meet; and one in eight straight
+        // along an axis, where a box is met on nothing but its own planes.
+        const aimed_at: bvh.Triangle = grid.tris[rng.uintLessThan(usize, grid.tris.len)];
+        const along_edge: f32 = if (round % 4 == 0) 0.0 else rng.float(f32);
+        const target: Vec = aimed_at.v0 + (aimed_at.v1 - aimed_at.v0) * splat(along_edge);
+        var away: [4]f32 = .{ rng.float(f32) - 0.5, rng.float(f32) - 0.5, rng.float(f32) - 0.5, 0.0 };
+        if (round % 8 == 1) {
+            const kept_axis: usize = rng.uintLessThan(usize, 3);
+            for (0..3) |axis| {
+                away[axis] = if (axis == kept_axis) away[axis] else 0.0;
+            }
+        }
+        const origin: Vec = target + @as(Vec, away) * splat(24.0);
+        const ray: bvh.TraceRay = .{ .origin = origin, .dir = target - origin, .t_near = 0.0, .t_far = 1.0e5 };
+
+        const hit: GpuHit = traceQbvh8Gpu(.closest, .robust_pluecker, .none, 0, node_count, false, mask, ray);
+        const shadow: GpuHit = traceQbvh8Gpu(.occluded, .robust_pluecker, .none, 0, node_count, false, mask, ray);
+        var stats: bvh.TraceStats = .{};
+        const found: ?bvh.Hit = bvh.traceQbvh8(.closest, .robust_pluecker, .none, &tree, ray, &stats);
+        try expectEqual(found != null, hit.hit);
+        try expectEqual(found != null, shadow.hit);
+        if (found) |processor_hit| {
+            // The same place, not the same bits: a triangle seen edge-on has its distance wrong in the fifth digit, and
+            // whether it is asked, at a corner where others are just as near, depends on the order.
+            try expectApproxEqAbs(processor_hit.t, hit.t, 1.0e-3);
+        }
+        try expectEqual(@as(u32, 0), hit.stack_overflows);
+        hit_count += @intFromBool(hit.hit);
+        node_steps += hit.node_steps;
+        processor_steps += stats.node_steps;
+    }
+    try expect(hit_count > 19_000);
+    // The boxes are met a few ulps larger than the processor's walk meets them: a node in a hundred more, at the most.
+    try expect(node_steps <= processor_steps + processor_steps / 100);
 }
 
 test "rt_kernels: two-level TLAS/BLAS GPU traversal matches world-space oracle and BVH2/QBVH8 pixel parity" {

@@ -741,8 +741,9 @@ pub const GpuArenaLayout = struct {
         const paths_words: u32 = tile_pixels * wf_u32_stride;
         const triangle_words: u32 = budget.triangles * bvh.tri_meta_words;
         return .{
-            // No field is empty: an empty scene keeps room for one triangle, one instance and one node.
-            .nodes = @max(budget.node_words, bvh.qbvh8_node_words),
+            // No field is empty: an empty scene keeps room for one triangle, one instance and one node. And the nodes
+            // are whole fours of words, as the kernels read them.
+            .nodes = (@max(budget.node_words, bvh.qbvh8_node_words) + 3) / 4 * 4,
             .prims = @max(budget.triangles, 1) * bvh.tri_vertex_words,
             .prim_meta = @max(triangle_words, bvh.tri_meta_words) + budget.atlas_rows * tex_atlas_width,
             .instances = @max(budget.instances, 1) * bvh.instance_vec4s,
@@ -809,7 +810,8 @@ pub fn resizePipe(pipe: *Pipe, budget: rk.RenderBudget) !void {
 /// `GpuArenaLayout` draws what lies where in the three fields that hold several things.
 pub const Buffers = struct {
     /// Packed BVH2 (8 words/node) or QBVH8 (24 words/node) nodes (TLAS + BLAS), then their refit's order.
-    nodes: [declared_layout.nodes]u32,
+    /// The kernels read them four words at a time (`b_nodes`), hence the alignment.
+    nodes: [declared_layout.nodes]u32 align(16),
     /// Raw triangle vertices `(v0, v1, v2)` as 9 `f32` words per triangle.
     prims: [declared_layout.prims]u32,
     /// Per-triangle metadata (8 words/tri: IDs, smooth normals, Q4.11 UVs), then the packed RGBA8 2D texture atlas.
@@ -2878,7 +2880,7 @@ pub fn primIdColor(prim_id: u32) Vec {
 
 <p>Writing a GPU ray tracer normally splits the project across two languages: C++ or Rust on the CPU for scene loading, BVH building, and unit tests, and a separate GLSL/HLSL/WGSL codebase on the GPU for traversal and shading. That split forces you to maintain duplicate node decoders, duplicate intersection formulas, and fragile manual struct padding. Pure Zig collapses both halves into one coherent design:</p>
 <ul>
-  <li><b>Lazy compilation enables true single-source math:</b> <code>rt_kernels.zig</code> imports <code>bvh.zig</code> directly. When targeting SPIR-V or WGSL, Zig only analyzes the declarations actually called by the GPU kernels (<code>Bvh2Node.fromWords</code>, <code>Qbvh8Node.slotBounds</code>, <code>TravRay</code>, <code>intersectSlab</code>, <code>intersectTriangle</code>, <code>exactDiffOfProductsF32</code>), ignoring host-only allocators and unit tests automatically.</li>
+  <li><b>Lazy compilation enables true single-source math:</b> <code>rt_kernels.zig</code> imports <code>bvh.zig</code> directly. When targeting SPIR-V or WGSL, Zig only analyzes the declarations actually called by the GPU kernels (<code>Bvh2Node.fromWords</code>, <code>NodeOnRay</code>, <code>TravRay</code>, <code>intersectSlab</code>, <code>intersectTriangle</code>, <code>exactDiffOfProductsF32</code>), ignoring host-only allocators and unit tests automatically.</li>
   <li><b>Zero-cost <code>comptime</code> specialization without template boilerplate:</b> passing <code>NodeFormat</code>, <code>QueryKind</code>, <code>RobustMode</code>, and <code>BackfaceCull</code> as <code>comptime</code> parameters generates tight, branch-free traversal loops for closest-hit vs. shadow rays and fast vs. watertight math &mdash; while reading like plain procedural code.</li>
   <li><b>Built-in CPU twin for live pixel-level verification:</b> because the exact same compute kernel runs natively on the CPU and on the GPU, the host can grab a small 64-pixel scanline from VRAM with a non-blocking <code>Pipe.RangeRequest(.display)</code>, re-trace that exact tiled strip on the CPU twin, and verify bit-for-bit agreement right inside the running app.</li>
 </ul>
@@ -3062,6 +3064,15 @@ pub const Qbvh8Node = extern struct {
 
     pub inline fn slotMeta(self: Qbvh8Node, slot: u32) u32 {
         return extractByte8(self.meta_lo, self.meta_hi, slot);
+    }
+
+    /// What a walk puts on its stack for the child whose metadata byte is `meta`: the triangles of its leaf, packed in
+    /// one word (`packQbvh8LeafStackEntry`), or the index of its node.
+    pub inline fn stackEntry(self: Qbvh8Node, meta: u32) u32 {
+        return if (isQbvh8LeafMeta(meta))
+            packQbvh8LeafStackEntry(self.tri_base_idx + qbvh8LeafPrimOffset(meta), qbvh8LeafPrimCount(meta))
+        else
+            self.child_base_idx + qbvh8InternalChildOffset(meta);
     }
 
     /// Dequantize child `slot`'s conservative world-space AABB using non-FMA
@@ -3399,7 +3410,83 @@ pub fn buildQbvh8(
 <ul>
   <li><b>On CPU, portable Zig <code>@Vector(8, f32)</code> replaces architecture-specific intrinsics:</b> testing all 8 children in a scalar loop actually runs <i>slower</i> than <code>BVH2</code> on a single CPU thread, because 8 scalar box tests per wide node outnumber 2 box tests per binary node. In C++ Embree, solving that requires separate <code>#ifdef __AVX2__</code>, <code>#ifdef __AVX512F__</code>, and <code>#ifdef EMBREE_ARM64</code> intrinsic codepaths. In Zig, <code>intersectQbvh8NodeSimd</code> unpacks the 8 quantized bytes straight into a native <code>@Vector(8, f32)</code>, selects near/far planes once per axis from the ray sign, tests all 8 child boxes in one vectorized block, and packs the result into an 8-bit bitmask via <code>@bitCast(hit_vec)</code>. Traversal then visits <i>only</i> the 1&ndash;2 set bits using <code>@ctz(hit_mask)</code> &mdash; jumping CPU throughput by <b>2.6&times;&ndash;2.8&times;</b> with zero target <code>#ifdef</code>s.</li>
   <li><b>On GPU, one unified stack and separate <code>comptime</code> Wavefront stages keep register pressure low:</b> each GPU thread is already a scalar lane inside a 32- or 64-thread warp, so <code>traceQbvh8Gpu</code> runs as one flat, zero-<code>break</code>/zero-<code>continue</code> loop using a unified stack where bit 31 distinguishes an encoded leaf range (<code>1 | (prim_count &lt;&lt; 28) | first_prim</code>) from an internal <code>QBVH8</code> node index. That gives both leaves and internal subtrees identical near-to-far <code>t_far</code> distance pruning. Finally, <code>wfTraceBvh2</code> / <code>wfTraceQbvh8</code> (closest-hit) and <code>wfShadowBvh2</code> / <code>wfShadowQbvh8</code> (any-hit shadow) are thin 3-line wrappers around <code>wfTraceTile</code> and <code>wfShadowTile</code>: zero duplicated traversal code in Zig, while each compiled WGSL/SPIR-V pipeline specializes on one tree format and one query kind with zero shading code inside the traversal shader.</li>
+  <li><b>On GPU, a ray meets the boxes in the node&rsquo;s own grid:</b> to rebuild a child&rsquo;s box in the world and meet it there took some 120 instructions, and a node has eight. But along one axis the ray comes to the plane of step <code>q</code> at <code>t = zero + q &middot; per_step</code>, and these two numbers are the same for all the planes of a node. <code>NodeOnRay</code> works them out once. <code>meetFour</code> then takes four boxes at a time: the four bytes of a word are four planes, and each costs one multiplication and one addition. A whole node takes 184 instructions instead of 962, counted in what Mesa&rsquo;s compiler makes of the kernel for a Radeon 780M. Rounding must never lose a box, or light leaks through: so the planes a ray comes in by are moved nearer, and those it leaves by farther, by more than all the rounding together can do. The comment above <code>GridRay</code> adds that up, and a test holds it against exact arithmetic. The CPU goes on meeting the boxes in the world: two tests that share no arithmetic can judge each other.</li>
 </ul>
+
+<details class="src-fold" data-src="src/bvtree.zig" data-decl="pub const NodeOnRay =">
+  <summary><code>NodeOnRay</code> &mdash; a node&rsquo;s grid put on a ray, and four of its boxes met at a time</summary>
+  <pre><code class="zig">/// One node's grid, put on a ray.
+pub const NodeOnRay = struct {
+    /// What a step of the grid is in `t`, along each axis; negative where the ray goes down the axis.
+    per_step: Vec,
+    /// Where the grid begins, in `t`: for the planes the ray comes in by, and for those it leaves by.
+    near_zero: Vec,
+    far_zero: Vec,
+    /// Whether the ray goes up each axis. If so it comes in by the lower planes, and if not by the upper ones.
+    goes_up_x: bool,
+    goes_up_y: bool,
+    goes_up_z: bool,
+
+    pub inline fn init(ray: GridRay, node: Qbvh8Node) NodeOnRay {
+        const grid_origin: Vec = vec(node.origin_x, node.origin_y, node.origin_z);
+        const grid_scale: Vec = vec(node.scale_x, node.scale_y, node.scale_z);
+        const per_step: Vec = grid_scale * ray.inv_dir;
+        const zero: Vec = (grid_origin - ray.origin) * ray.inv_dir;
+        const farthest: Vec = @abs(zero) + @abs(per_step) * splat(255.0);
+        const slack: Vec = farthest * splat(grid_rounding) + ray.slack;
+        return .{
+            .per_step = per_step,
+            .near_zero = zero - slack,
+            .far_zero = zero + slack,
+            .goes_up_x = ray.inv_dir[0] &gt;= 0.0,
+            .goes_up_y = ray.inv_dir[1] &gt;= 0.0,
+            .goes_up_z = ray.inv_dir[2] &gt;= 0.0,
+        };
+    }
+
+    /// The ray against four of the node's boxes, the first four (`half` 0) or the last four (1), between `t_near` and
+    /// `t_far`. An empty slot can come out as met: whether a slot holds anything is said by its `slotMeta`.
+    pub inline fn meetFour(
+        self: NodeOnRay,
+        node: Qbvh8Node,
+        comptime half: u32,
+        t_near: f32,
+        t_far: f32,
+    ) FourSpans {
+        const lower_x: u32 = if (half == 0) node.qlo_x_lo else node.qlo_x_hi;
+        const upper_x: u32 = if (half == 0) node.qhi_x_lo else node.qhi_x_hi;
+        const lower_y: u32 = if (half == 0) node.qlo_y_lo else node.qlo_y_hi;
+        const upper_y: u32 = if (half == 0) node.qhi_y_lo else node.qhi_y_hi;
+        const lower_z: u32 = if (half == 0) node.qlo_z_lo else node.qlo_z_hi;
+        const upper_z: u32 = if (half == 0) node.qhi_z_lo else node.qhi_z_hi;
+
+        const enter_x: Vec = planesOnRay(if (self.goes_up_x) lower_x else upper_x, self.per_step[0], self.near_zero[0]);
+        const enter_y: Vec = planesOnRay(if (self.goes_up_y) lower_y else upper_y, self.per_step[1], self.near_zero[1]);
+        const enter_z: Vec = planesOnRay(if (self.goes_up_z) lower_z else upper_z, self.per_step[2], self.near_zero[2]);
+        const leave_x: Vec = planesOnRay(if (self.goes_up_x) upper_x else lower_x, self.per_step[0], self.far_zero[0]);
+        const leave_y: Vec = planesOnRay(if (self.goes_up_y) upper_y else lower_y, self.per_step[1], self.far_zero[1]);
+        const leave_z: Vec = planesOnRay(if (self.goes_up_z) upper_z else lower_z, self.per_step[2], self.far_zero[2]);
+
+        // The builtins, and not `zm.max` and `zm.min`: those look for NaN first, in five instructions where one does.
+        // There is none here: `rcpSafe` stops at 1e18, so all this is finite for coordinates below 1e20.
+        return .{
+            .enter = @max(@max(enter_x, enter_y), @max(enter_z, splat(t_near))),
+            .leave = @min(@min(leave_x, leave_y), @min(leave_z, splat(t_far))),
+        };
+    }
+
+    /// Four planes, one in each byte of `steps`, in `t`.
+    inline fn planesOnRay(steps: u32, per_step: f32, zero: f32) Vec {
+        const step_counts: Vec = vec4(
+            _f32(steps &amp; 0xFF),
+            _f32((steps &gt;&gt; 8) &amp; 0xFF),
+            _f32((steps &gt;&gt; 16) &amp; 0xFF),
+            _f32(steps &gt;&gt; 24),
+        );
+        return step_counts * splat(per_step) + splat(zero);
+    }
+};</code></pre>
+</details>
 
 <details class="src-fold" data-src="src/bvtree.zig" data-decl="pub inline fn intersectQbvh8NodeSimd(">
   <summary><code>intersectQbvh8NodeSimd</code> &mdash; portable Zig <code>@Vector(8, f32)</code> 8-wide quantized slab test</summary>
@@ -3508,8 +3595,8 @@ pub inline fn intersectQbvh8NodeSimd(
 ///
 /// Uses one unified stack (`gpu_stack_capacity` entries) holding both internal
 /// `QBVH8` node indices and encoded leaf ranges (`bit 31 = 1 | item_count &lt;&lt; 28 | first_item`):
-///   - Decodes each child's 8-bit conservative AABB via `bvh.Qbvh8Node.slotBounds`
-///     (non-FMA `origin + f32(q) * scale`, bit-identical to CPU quantization checks).
+///   - Meets each node's children in the node's own grid, four boxes at a time (`bvh.NodeOnRay`): no child's box is
+///     rebuilt in the world, and one conservative test serves the three triangle intersectors of `mode`.
 ///   - When `tlas_enabled` is `true`, TLAS leaf entries open instance ranges
 ///     (`pending_inst_next..end`), transform the ray into object space without
 ///     normalizing `dir`, and pop back to world space when `stack_top &lt;= tlas_stack_mark`.
@@ -3532,7 +3619,7 @@ pub fn traceQbvh8Gpu(
     const is_occluded: bool = comptime (query_kind == .occluded);
     var world_ray: bvh.TraceRay = ray_in;
     var ray: bvh.TraceRay = world_ray;
-    var trav: GpuSlabRay = .init(world_ray);
+    var grid_ray: bvh.GridRay = .init(world_ray);
 
     var stack_entry: [gpu_stack_capacity]u32 = undefined;
     var stack_dist: [gpu_stack_capacity]f32 = undefined;
@@ -3567,14 +3654,14 @@ pub fn traceQbvh8Gpu(
                 const inst: bvh.GpuInstance = loadGpuInstance(inst_idx);
                 if ((inst.mask &amp; ray_mask) != 0 and inst.blas_root_node != bvh.invalid_id) {
                     const obj_ray: bvh.TraceRay = inst.world_to_obj.transformRay(world_ray);
-                    const obj_trav: GpuSlabRay = .init(obj_ray);
+                    const obj_grid_ray: bvh.GridRay = .init(obj_ray);
                     if (stack_top &lt; gpu_stack_capacity) {
                         tlas_stack_mark = stack_top;
                         in_blas = true;
                         active_has_inst = true;
                         active_inst_idx = inst_idx;
                         ray = obj_ray;
-                        trav = obj_trav;
+                        grid_ray = obj_grid_ray;
                         stack_entry[stack_top] = inst.blas_root_node;
                         stack_dist[stack_top] = obj_ray.t_near;
                         stack_top += 1;
@@ -3645,24 +3732,16 @@ pub fn traceQbvh8Gpu(
                     var hit_dists: [bvh.qbvh8_branching]f32 = undefined;
                     var hit_count: u32 = 0;
 
-                    var slot: u32 = 0;
-                    while (slot &lt; bvh.qbvh8_branching) : (slot += 1) {
-                        const meta: u32 = node.slotMeta(slot);
-                        if (meta != bvh.qbvh8_meta_empty) {
-                            const child_box: bvh.Bounds3 = node.slotBounds(slot);
-                            const t_enter: f32 = intersectSlabDynamic(mode, trav, child_box, ray.t_near, ray.t_far);
-                            if (t_enter &gt;= ray.t_near) {
-                                if (bvh.isQbvh8LeafMeta(meta)) {
-                                    const first_item: u32 = node.tri_base_idx + bvh.qbvh8LeafPrimOffset(meta);
-                                    const item_count: u32 = bvh.qbvh8LeafPrimCount(meta);
-                                    hit_entries[hit_count] = bvh.packQbvh8LeafStackEntry(first_item, item_count);
-                                    hit_dists[hit_count] = t_enter;
-                                    hit_count += 1;
-                                } else if (bvh.isQbvh8InternalMeta(meta)) {
-                                    hit_entries[hit_count] = node.child_base_idx + bvh.qbvh8InternalChildOffset(meta);
-                                    hit_dists[hit_count] = t_enter;
-                                    hit_count += 1;
-                                }
+                    // Written out child by child, no loop: every plane's byte is then found by a constant shift.
+                    const node_on_ray: bvh.NodeOnRay = .init(grid_ray, node);
+                    inline for (.{ node.meta_lo, node.meta_hi }, 0..) |four_metas, half| {
+                        const spans: bvh.FourSpans = node_on_ray.meetFour(node, half, ray.t_near, ray.t_far);
+                        inline for (0..4) |lane| {
+                            const meta: u32 = (four_metas &gt;&gt; (8 * lane)) &amp; 0xFF;
+                            if (meta != bvh.qbvh8_meta_empty and spans.enter[lane] &lt;= spans.leave[lane]) {
+                                hit_entries[hit_count] = node.stackEntry(meta);
+                                hit_dists[hit_count] = spans.enter[lane];
+                                hit_count += 1;
                             }
                         }
                     }
@@ -3723,7 +3802,7 @@ pub fn traceQbvh8Gpu(
                 active_inst_idx = bvh.invalid_id;
                 world_ray.t_far = ray.t_far;
                 ray = world_ray;
-                trav = GpuSlabRay.init(world_ray);
+                grid_ray = bvh.GridRay.init(world_ray);
             }
         }
 
@@ -7433,7 +7512,7 @@ inline fn refitBvh2NodeAt(
     if (id &gt;= level_count) {
         return;
     }
-    const node_idx: u32 = b_nodes[table_offset + level_start + id];
+    const node_idx: u32 = nodeWord(table_offset + level_start + id);
     const node: bvh.Bvh2Node = loadBvh2Node(node_idx);
     var box: bvh.Bounds3 = bvh.Bounds3.empty;
 
@@ -10355,6 +10434,9 @@ pub fn keepHistory(
 <tr><td><code>computeQbvh8Stats</code></td><td>Compute exact SAH cost, depth, leaf fill, duplication factor, and memory footprint for a <code>QBVH8</code>.</td></tr>
 <tr><td><code>buildQbvh8</code></td><td>Build an Embree-style conservative 8-bit quantized 8-wide <code>QBVH8</code> over <code>tris</code> using <code>config.quality</code> (<code>.low</code> Morton + rotations, <code>.medium</code> adaptive SAH, or <code>.high</code> 16-bin spatial splits + 1024^3 presplits), including descending primitive-count child sorting and <code>layoutLargeNodes(0.5%)</code>.</td></tr>
 <tr><td><code>refitQbvh8</code></td><td>Topology-preserving bottom-up <code>QBVH8</code> refit (<code>REFIT</code>).</td></tr>
+<tr><td><code>GridRay</code></td><td>A ray, ready to be put on the grids of <code>Qbvh8Node</code>s (<code>NodeOnRay</code>).</td></tr>
+<tr><td><code>FourSpans</code></td><td>Where a ray comes into each of four boxes and where it leaves them, in <code>t</code>: it meets a box when <code>enter &lt;= leave</code>.</td></tr>
+<tr><td><code>NodeOnRay</code></td><td>One node's grid, put on a ray.</td></tr>
 <tr><td><code>traceQbvh8</code></td><td>Iterative zero-recursion 8-wide SIMD <code>QBVH8</code> CPU traversal mirroring <code>traceQbvh8Gpu</code>.</td></tr>
 <tr><td><code>Affine3</code></td><td>Row-major 3x4 affine transformation <code>P' = A * P + t</code> stored as three 4-lane rows <code>(m_r0, m_r1, m_r2, t_r)</code>.</td></tr>
 <tr><td><code>Instance</code></td><td>CPU scene instance referencing one shared BLAS mesh with an affine world transform, per-instance material override, and 8-bit visibility mask.</td></tr>
@@ -10496,7 +10578,7 @@ pub fn keepHistory(
 <tr><td><code>g</code></td><td>—</td></tr>
 <tr><td><code>GpuHit</code></td><td>Result of a GPU BVH traversal query (single-level or two-level TLAS/BLAS), carrying hit geometry, instance identity, and per-ray traversal counters.</td></tr>
 <tr><td><code>loadBvh2Node</code></td><td>Decode one 32-byte <code>Bvh2Node</code> from <code>b_nodes</code> at node index <code>node_idx</code>.</td></tr>
-<tr><td><code>loadQbvh8Node</code></td><td>Decode one 96-byte <code>Qbvh8Node</code> from <code>b_nodes</code> at node index <code>node_idx</code>.</td></tr>
+<tr><td><code>loadQbvh8Node</code></td><td>Decode one 96-byte <code>Qbvh8Node</code> from <code>b_nodes</code> at node index <code>node_idx</code>, in six reads of four words.</td></tr>
 <tr><td><code>qbvh8NodeWorldBounds</code></td><td>Compute the conservative union AABB enclosing all non-empty child slots of <code>node</code>.</td></tr>
 <tr><td><code>sampleAtlasBilinear</code></td><td>Bilinearly sample a packed RGBA8 tile <code>rect = (x0, y0, w, h)</code> from <code>b_prim_meta[tex_atlas_base..]</code> at wrapped texture coordinate <code>uv</code>.</td></tr>
 <tr><td><code>acesFilmic</code></td><td>Narkowicz (2015) ACES filmic tonemapping curve via <code>zm.acesFilmic</code>, clamping negative inputs cleanly to <code>[0, 1]</code> without harsh highlight clipping.</td></tr>
