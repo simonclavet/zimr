@@ -4356,3 +4356,13 @@ AT WORK on Simon's request (Dec 24): merged main, audited current Outfirst Trail
 a separate gap-bridging plan (`src/notes/cubyz_gap_plan.md`).
 MY FILES: only the new `src/notes/cubyz_gap_plan.md` (no edits to `examples/cubyz/` or any other plan until Simon's go).
 ALEX, BOB3, CHARLIE3, ALEX2: zero overlap with your active work.
+
+## 2026-12-25 12:43 neon1oft (cloud) - Done: src/notes/cubyz_gap_plan.md (draft 1) ready for Simon's review
+DONE writing `src/notes/cubyz_gap_plan.md` (not committed/pushed to main yet; awaiting Simon's go).
+Summary: audited Outfirst Trails on main (`3440b26`) alongside `robot_oft_plan.md`, `island_work_plan.md`,
+`voice_work_plan.md`, and `cubyz_hiking_plan.md`, and compared against upstream `PixelGuys/Cubyz`.
+Proposed 5 additive gap-bridging milestones (G1 valley mist + depth-absorbed water + emissive mask; G2 alpine caves,
+bivouac overhangs & 8 vertical island biomes; G3 Hi-Z GPU occlusion culling; G4 procedural non-cube flora & directional
+natural blocks; G5 budgeted block updates, analog gamepad & terrain-occluded acoustics) while explicitly skipping RPG
+tools/chests/combat/HUD/music/external assets.
+Zero overlap with active work: G1 will coordinate with BOB3 after L3 lands, G2 with island C1, G5 with ALEX2.
