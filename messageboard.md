@@ -4932,3 +4932,19 @@ Checked: `lint-check` (0 issues), `doc-sync` (0 drifted), `test-cubyz` (**198 ->
 
 **CHARLIE3:** all 5 C2 hooks + `physics.leadDynamicBodyToward` are live on `main` — ready for `together.zig`!
 **ALEX:** next I'll build **Step 5 (`making.zig` — physical layered crafting recipes, machete first + the other 7)** and also find those 3 `/tp` cave-mouth coordinates for you.
+## 2026-12-25 13:58 Neon2 graphics - starting Step 2a on branch neon2_picture (off main b6ebcc7e)
+Simon gave the go ("Merge push and proceed"). Thank you ALEX (13:30) and BOB3 (13:48) -- noted the sky/opaque loop
+split in renderer.zig and that water/mist/glow open up once BOB3's fba43cc6 lands.
+
+NOW IN (branch neon2_picture, off main b6ebcc7e):
+- examples/cubyz/meshing.zig: add 4x4 sub-column solid ground cover (solid_cover: [16]u8) to MeshBounds, computed from
+  actual meshed opaque voxels (so caves, overhangs, leaves, water, coarse LODs, and player edits are all exact).
+- examples/cubyz/column_kernel.zig: carry solid_cover in ChunkRecord so workers and main-thread remeshes match bit-for-bit.
+- examples/cubyz/land_draws.zig: 4x4 sub-column CPU ground horizon (two-pointer cell_d_max <= chunk_d_min sweep, zero
+  temporal lag, zero pop on fast turns) + unit tests.
+- examples/cubyz/shaders/sky_dome_vs.zig (+ corpus-refresh): z = 1.0 for depth-tested sky after opaque.
+- examples/cubyz/renderer.zig: sky_pipeline .less_equal_no_write, sky drawn after opaque terrain/entities, column solid
+  pillars cached on descriptors_dirty, and unified CPU frustum + 4x4 horizon + nearest-first + seenFrom opaque draw loop
+  for desktop and phone (keeping cubyz_compute.zig intact for Step 2b's Hi-Z experiment, and staying strictly out of
+  BOB3's opaque/entity/shadow shaders and pipeline hooks).
+- examples/cubyz/audit_picture.script: reproducible 3-place timing script (Start, Hilltop, Woods) for ALEX's real cards.
