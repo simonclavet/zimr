@@ -126,13 +126,25 @@ The eighteenth night's README has them, under the same heading. One more, of thi
 
 - **THE FIVE IMAGINERS DID NOT GET THE SAME NIGHT.** At 23:15:32 nobody had touched the laptop for a quarter of an hour,
   the screen went dark, Windows went into standby, and from then on the card got 24 W instead of 64. An update of the
-  imaginer took 50 ms before and 86 ms after. So `01_corrected` makes about 97,000 updates, and each of the four after
-  it, if nobody wakes the laptop, about 64,000: where it beats them, that alone may be why. The follower does not feel
-  it, 2.2 s a round before and after. `night19_gpu_log.csv` says which hours were dark: 24 W.
+  imaginer took 50 ms before and 86 ms after. It stayed dark until 07:03, when all five were done. Their updates:
+  `01_corrected` 97,037, `02_long` 47,827 (its chunks are twice as long), `03_from_bodies` 66,961, `04_small` 132,656 (a
+  quarter of the weights), `05_sharper` 65,916. Where `01_corrected` beats `03` or `05`, that alone may be why. The
+  follower does not feel it, 2.2 s a round before and after. `night19_gpu_log.csv` says which hours were dark: 24 W.
 
 ## Read
 
-(After the night.) In this order:
+KNOWN AT 07:15, before the night's end:
+
+- **Leaning on the leader's pose is worse.** After 1,440 rounds `01_leaning` fell 12.85 times a minute behind motion
+  matching where `01_follow` fell 9.41, and 25.46 for 13.85 from noise. The night went on from `01_follow`.
+- **The long run did not fall less after five hours.** `02_broad`'s falls a minute behind motion matching: 0.45, 0.40,
+  0.31, 0.33. Its steps there still grew by 2 to 8 %. From noise it fell more and more: 0.34, 0.45, 0.67, 2.24.
+- **Sixteen minutes without rehearsals brought most.** After `03_own_motion`: 0.30 and 0.28; from noise his steps went
+  from 0.43 to 0.93 of motion matching's behind the gentle stick, from 0.59 to 0.97 on the course.
+- **The afternoon's imaginer leads the last two runs.** `05_sharper` is nearer to motion matching over all the sticks,
+  0.62 of the afternoon's distance, but 1.52 times as far in the dance, where the rule allows 1.5.
+
+The rest after the night, in this order:
 
 1. `night19_first/queue_console.txt`: which of the first two the night went on from, and by what numbers.
 2. The falls and the steps at the end of `02_broad`, then after each of the three last runs: each is one step of Dec

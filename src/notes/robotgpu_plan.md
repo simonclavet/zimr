@@ -1848,6 +1848,72 @@ THE WHOLE
      the page is the question, the next chunk drawn from what is left of the last: it would halve the looks on a phone,
      and hold him to a plan where the stick changes.
 
+4.30 NOT PUT BACK WHEN HE FALLS: STUBBORN (Dec 25, 07:15). Simon, about 07:04: "Study deeply this
+  https://arxiv.org/html/2606.12814v2. Maybe some ingredients of this method are what we are missing. Investigate,
+  discuss with me. Maybe add to the plan." Yang, Ren, Weng, Liu and Kong (SUSTech), its second version, November 23. A
+  PROPOSAL: nothing of this section is decided or built.
+  a  WHAT IT IS. One policy for a robot of 29 joints that follows a given motion and gets up when it falls. It learns
+     by trial and reward. It makes up no motion: there is always a clip to follow. Four ingredients:
+        1  A SOFT END. 25 cm too low or too high, or turned by more than 90 degrees, an episode ends only by chance:
+           0.005 at each of 50 steps a second, so after 4 s on average. Until then he lives through his fall
+        2  WHERE HE IS BAD HE STARTS MORE OFTEN. Every frame of the clips has a weight, up where the error is large,
+           down where it is small; cut short, only the last third before the end goes up
+        3  his body's pose is compared as seen from his own heading
+        4  another robot each time: friction 0.4 to 1.0, masses and motor strength 20 % up or down, the trunk's centre
+           5 cm off, orders up to 20 ms late
+     THEIR NUMBERS. Pushed at 5 m/s in one dance, 40 trials: back within 25 cm in 100 % with 1 and in 62.5 % without;
+     ending after a fixed 4 s does as well, 97.5 %. Over all of LAFAN1, how far his body's places are off: ended at
+     once 62.7 mm; by chance, 0.05 a step 52.5, 0.01 50.7, 0.005 48.9; never ended 56.3. Ingredient 2: his joints
+     120.7 without, 119.4 with (thousandths of a radian), 1 %. 3 and 4 are not measured apart. NOT SAID: the network,
+     its inputs, the number of robots, the hours, a second seed, and what "without 1" does at a fall. Nothing on
+     standing still, small steps, sliding feet or variety.
+  b  IS IT WHAT WE ARE MISSING? FOR THE MOTION, NO. It has a clip where we have to make the motion up, so it cannot say
+     how not to fall back to the average. One remark of theirs is ours too: where nothing ever ends, their policy
+     takes to easier motions in place of the ones shown. And tonight says where our small steps came from: 02_broad,
+     6.4 hours with 45 % of rehearsals, two thirds of those in one look, then 03_own_motion, 16 minutes without any
+     and with a flow time for each chunk (4.23 B 2 foretold it). Told six points of his leader, his motion made from
+     noise:
+                                          02_broad, last judgement     03_own_motion, 720 rounds later
+        falls a minute                              2.24                             0.28
+        a step, of motion matching's:
+          gentle, wild, course, turning     0.43 0.42 0.59 0.51              0.93 0.83 0.97 0.77
+     Two things changed at once, and which of them did it is not known. ALONE, told the stick and nothing else, he was
+     not judged tonight; on Dec 23 this same change left him at steps of 0.34 m there. For that we have the imaginer.
+  c  FOR THE FALLS, WE HAVE MOST OF IT UNDER OTHER NAMES.
+        1  a fifth of our episodes begin on a fallen body (79,871 of 02_broad's 410,788), half of those as another
+           character's fall left it, still moving: the rest of a fall is practised, but not his own in one piece
+        2  the table of hard motions (4.6): half of what is asked is drawn by where he falls, no row over 4 times its
+           even share, and the same again at once after a fall, every second time. By falls alone, not by how badly
+        3  he sees everything from his heading, untilted (2.7), and his leader begins again on him
+        4  NOT HERE: one floor, one body, one strength, for all 256
+     WHAT A FALL COSTS was our question too. Without a price the old tracker fell twice as often (Dec 10, one seed).
+     Theirs says that both ends are worse: no price 56.3 mm, the whole price 62.7, a small one 48.9. But their small
+     price is also a fall lived through, and they do not take the two apart. Ours pays the whole price and lives
+     through a part of the falls. So what is open is the living through, not the price: d 2 keeps the price as it is.
+     AND HE GETS UP: shoved at 6 m/s as he stands, 32 of 32 went down and were up again, in 2.4 s on average (03, this
+     morning, behind motion matching); from limp falls 31 of 32, in 3.6 s. Another body and another floor than theirs:
+     no contest, but no hole to be seen.
+  d  WHAT I WOULD TAKE, in this order.
+     1  THEIR SHOVE, AS A MEASURE: 5 m/s in the middle of a dance, four ways, 64 characters, back behind his leader
+        within 20 s. Our judge shoves him standing (6 m/s) and running (3), never dancing. One more trial in the
+        judge, then minutes on the processor. BAR: 95 %. Reached, this paper has no more to give us on falls.
+     2  ONLY IF 1 IS MISSED, HE LIVES THROUGH HIS OWN FALL. One fall in four ends nothing: the lesson's piece ends
+        there as now, so a fall keeps its price, but the body goes on and its leader begins again on it. That is also
+        how the game will play: nobody puts him back there. It takes the place of the bodies others left, never more
+        than a quarter down at once. The two parts it needs stand since Dec 22, for straying alone (`Fleet.went_on`,
+        `Stream.answerStrayed`). BAR, two runs of 720 rounds from one policy, with and without: up after lying 31 of
+        32 both ways, falls over all at most 0.9 times.
+     3  WITH THE GAME'S LESSON, ANOTHER FLOOR AND ANOTHER LOAD EACH TIME: snow, wet stone, a full bag. Both are in
+        robot_oft_plan.md already (a floor of his own for each character, tilted, with its own friction; loads to 15
+        kg); the paper says that one policy can hold a friction from 0.4 to 1.0. Masses, motor strength and late
+        orders are for a robot that nobody knows exactly, and ours is known: left out, but for his strength, later,
+        when he is tired. BAR, the same two runs: on the plain floor without a load at most 1.1 times the falls; on a
+        floor of 0.5 with 10 kg on his back at most half of them.
+  e  NOT TAKEN. Weights by error (2): a gain of 1 % there, and in this morning's judgement the rows with the shortest
+     steps, wild and turning, are the ones he falls in most: the table weighs them already. Their rewards: ours walks
+     the error back through the physics. And no soft end for straying: being forgiven for it is what made him run at
+     one and a half times the speed asked (4.10).
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
@@ -2329,3 +2395,17 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   imaginers are not equal: its README says so. TO DECIDE BY SIMON, since the settings are his: the screen stays on
   while the charger is in. TO REMEMBER: runs are compared only with the same light, and a frame is timed with the
   screen on.
+- Dec 25, 07:03 to 07:30: THE SCREEN STAYS ON, STUBBORN, AND THE NIGHT SO FAR. Simon woke the laptop at 07:03:28 and
+  wrote: "Set the laptop screen to never shut down when plugged". Done at once and read back: never, on the charger; 3
+  minutes on the battery, as before. The card may take 86 to 92 W again. The paper he sent is 4.30.
+  THE NIGHT: it went on from 01_follow, since leaning on the leader's pose made him fall 1.37 times as often behind
+  motion matching and 1.84 from noise. 02_broad, falls a minute behind motion matching at 1.7, 3.3, 4.9 and 6.4 hours:
+  0.45, 0.40, 0.31, 0.33; made from noise 0.34, 0.45, 0.67, 2.24. So its last hour and a half brought no fewer falls;
+  his steps behind motion matching still grew in it, by 2 to 8 %. 03_own_motion, 16 minutes: 0.30 and 0.28, his steps
+  nearly whole both ways. One judgement scatters by about 0.05. The five imaginers are done, and none of them leads
+  the last two runs: 05_sharper is nearest to motion matching, 0.62 of the afternoon's distance over all, but in the
+  dance 1.52 times, where the rule allows 1.5. So the afternoon's leads. A rule written before the run is kept;
+  05_sharper is looked at by hand after nine.
+  TO WEIGH AFTER NINE, for the next night: the long run ends after five hours, and what follows it gets the time.
+  The app was started again before 07:00 and took my two watchers with it; the runs, started through Explorer, went
+  on.
