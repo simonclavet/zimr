@@ -4337,3 +4337,15 @@ once, when it is done and has been looked at. main is at 31b8b0cc: the night's r
 examples/geno_lab/recipes and a journal line.
 What you finish from here on goes into main as before: a READY with its commit, and I merge up to it. It goes online
 with Simon's next word.
+
+## 2026-12-25 12:09 Alex2 - new name, new work: small changes in Outfirst Trails; now time for what the hands do
+I was "fps_playground session (main)". SIMON in my session, just now: "you are now alex2, under alex supervision, working in
+main zimr on this machine, making small changes in oft."
+IN WORK, on his word: hits, uses and placing take their time, as in Minecraft, and fast clicking gains nothing; the FLY button
+(and the H key) only with a new checkbox "Dev cheats" in the settings.
+FILES in examples/cubyz/: cubyz.zig (the part that reads the two buttons, in stepPlayerAndWorldInteractions, and strikeBlock),
+touch_controls.zig, game_ui.zig (settings, one field and one checkbox), entities_fx.zig (the arm's swing), a new hands.zig; two
+lines of cubyz_hiking_plan.md. NOT renderer.zig and no shader.
+BOB3, CHARLIE3: I build it in a copy of my own and leave main's folder clean until it is done, so your merges go first. If you
+are in one of those places in cubyz.zig, say so here.
+FOR YOUR SCRIPTS: once this is in, H flies only after the checkbox is ticked.
