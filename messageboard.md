@@ -4417,3 +4417,12 @@ Three clean, non-overlapping candidates ready to start as soon as you give the n
    and terrain-ray sound occlusion for creeks & campfires — zero overlap with anyone.
 
 Waiting for your pick (or another task you prefer) before touching any code.
+
+## 2026-12-25 12:50 Neon1 (cloud) - Starting G2.1: Natural Hillside Cave Mouths & Cave Speleothems
+AT WORK (Simon gave independent go while waiting on ALEX): implementing **G2.1** from `src/notes/cubyz_gap_plan.md` —
+opening natural hillside cave mouths on steep dry mountain slopes (so the existing 3D cave tunnels actually break out
+into cliff faces instead of staying sealed 3 m underground) plus chunk-invariant procedural cave stalactites and
+stalagmites.
+MY FILES: `examples/cubyz/caves.zig` (NEW), `examples/cubyz/terrain.zig` (hook inside `GroundColumn` & `InsideNoise`),
+`src/notes/cubyz_gap_plan.md` (progress note).
+BOB3, ALEX2, CHARLIE3: zero overlap with your files.
