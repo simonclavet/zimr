@@ -44,6 +44,8 @@
 //!             twin from the same 20,000 particles: the sort the same to the bit, the forces within rounding
 //!     life    particle life's five kernels, on the same grid in a world that wraps, on the device and on the CPU twin
 //!             from the same 16,000 particles: the sort the same to the bit, the step within rounding
+//!     room    the same for the eight kernels of particle life in 3D, from 8,192 particles: a step of theirs, and the
+//!             order a picture is drawn in, everybody once and the farthest first
 //!     churn   create and destroy more bind groups than one descriptor pool page holds, writing a buffer and
 //!             submitting once per round: freed descriptor sets must be used again and staging chunks recycled,
 //!             so the host's pages and chunks stay bounded however long it runs
@@ -59,7 +61,9 @@ const double_it = @import("double_it");
 const constant_index = @import("constant_index");
 const sort_min = @import("sort_min");
 const fluid = @import("fluid");
-const life = @import("life");
+const life_twins = @import("life");
+const life = life_twins.life_kernels;
+const life_3d = life_twins.life_kernels_3d;
 const conf = @import("zn_conformance");
 const zn_binary = @import("zn_binary");
 const zn_train = @import("zn_train");
@@ -107,6 +111,7 @@ const Vec = zm.Vec;
 const _i32 = zm._i32;
 const _u32 = zm._u32;
 const _u8 = zm._u8;
+const splat = zm.splat;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const Wyhash = std.hash.Wyhash;
 const Random = std.Random;
@@ -115,6 +120,7 @@ const sort = sortSlice;
 const wgpu = z.wgpu;
 const vulkan_host = wgpu.vulkan_host;
 const clamp = zm.clamp;
+const dot3 = zm.dot3;
 
 /// A render pass that clears a small texture, submitted and waited for by the shutdown that follows.
 fn clearTexture(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) void {
@@ -10776,11 +10782,12 @@ fn BothWays(comptime Module: type, comptime spirv: []const u8) type {
             }
         }
 
-        /// The first `kernel_count` kernels of a step over `count` particles, on both.
+        /// The kernels from the `first` to the one before `end`, over `count` particles, on both.
         fn run(
             self: Self,
             params: Module.Params,
-            comptime kernel_count: usize,
+            comptime first: usize,
+            comptime end: usize,
             count: u32,
         ) void {
             Module.g.P = params;
@@ -10788,8 +10795,9 @@ fn BothWays(comptime Module: type, comptime spirv: []const u8) type {
             const encoder: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(self.opened.device);
             const pass: wgpu.ComputePassEncoderHandle = wgpu.compute_pass.begin(encoder);
             wgpu.compute_pass.setBindGroup(pass, 0, self.bindings.group);
-            inline for (Module.kernels[0..kernel_count], self.pipelines[0..kernel_count]) |name, pipeline| {
-                const invocations: u32 = if (comptime eql(u8, name, "sumCells")) 1 else count;
+            inline for (Module.kernels[first..end], self.pipelines[first..end]) |name, pipeline| {
+                // One thread sums up all the counts of a grid.
+                const invocations: u32 = if (comptime startsWith(u8, name, "sum")) 1 else count;
                 const groups: u32 = workgroupsFor(invocations, Module.config.workgroup);
                 wgpu.compute_pass.setPipeline(pass, pipeline);
                 wgpu.compute_pass.dispatchWorkgroups(pass, .{ .x = groups });
@@ -10881,9 +10889,9 @@ fn runFluid(opened: TestDevice) !void {
     both.write(.velocity, &velocities);
     @memset(&fluid.g.B.counts, 0);
     @memset(&fluid.g.B.places, 0);
-    both.run(params, fluid.kernels.len, fluid.num_particles);
+    both.run(params, 0, fluid.kernels.len, fluid.num_particles);
     params.pointer_force = -3;
-    both.run(params, 2, fluid.num_particles);
+    both.run(params, 0, 2, fluid.num_particles);
 
     try both.expectSameGrid(fluid.g.B.counts.len, fluid.box_grid.columns * fluid.box_grid.rows);
     try expectEqual(0, try both.gap(.sorted, fluid.num_particles));
@@ -10943,7 +10951,7 @@ fn runLife(opened: TestDevice) !void {
     both.write(.bodies, &bodies);
     both.write(.velocity, &velocities);
     @memset(&life.g.B.counts, 0);
-    both.run(params, life.kernels.len, count);
+    both.run(params, 0, life.kernels.len, count);
 
     try both.expectSameGrid(life.most_cells, params.columns * params.rows);
     try expectEqual(0, try both.gap(.sorted, count));
@@ -10958,9 +10966,85 @@ fn runLife(opened: TestDevice) !void {
     print("vk-host-test: particle life - places within {e:.1}, velocities {e:.1}, {d} painted\n", .{
         body_gap, velocity_gap, painted,
     });
-    try expect(body_gap < 1e-3 and velocity_gap < 1e-2);
+    // To add up one's neighbours the other way round moves a velocity by 1e-6. A core that pushes a thousandth harder
+    // moves one by 8e-4.
+    try expect(body_gap < 1e-5 and velocity_gap < 1e-4);
     // The brush covers a fifteenth of the world.
     try expect(painted > count / 20 and painted < count / 10);
+}
+
+/// Particle life in a room, on the device and on the twin, from the same particles. First the order a picture is drawn
+/// in: everybody once, the farthest first. Then a step: its sort to the bit, everybody at the same place within
+/// rounding, and facing the same way.
+fn runLife3d(opened: TestDevice) !void {
+    const both: BothWays(life_3d, @embedFile("life_3d_spv")) = .open(opened);
+    defer both.close();
+    const count: u32 = 8192;
+    const settings: life_twins.life_settings_3d.Settings = .{ .shape = 0.8, .physics = .{ .count = count } };
+    const room: Vec = settings.room();
+    var params: life_3d.Params = settings.params(life_3d.layoutOf(count, room));
+    const cell: Vec = .{ params.cell_width, params.cell_height, params.cell_width, 1 };
+    // Beside a wall of the room, and askew: many are drawn across a seam.
+    const center: Vec = room * Vec{ 0.9, 0.2, 0.5, 0 };
+    const look: Vec = .{ 0.6, -0.48, 0.64, 0 };
+    params.center_x = center[0];
+    params.center_y = center[1];
+    params.center_z = center[2];
+    params.look_x = look[0];
+    params.look_y = look[1];
+    params.look_z = look[2];
+
+    var bodies: [count]Vec = undefined;
+    settings.scatter(&bodies);
+    var velocities: [count]Vec = undefined;
+    var dice: Random.DefaultPrng = .init(0x3d);
+    const random: Random = dice.random();
+    for (&bodies, &velocities, 0..) |*body, *velocity, particle| {
+        const chance: Vec = .{ random.float(f32), random.float(f32), random.float(f32), random.float(f32) };
+        velocity.* = chance - splat(0.5);
+        // One in seven is in a crowd around the room's corner, and so across all of its seams.
+        const place: Vec = if (particle % 7 == 0) chance - splat(0.5) else body.*;
+        const at: Vec = (place - room * @floor(place / room)) / cell;
+        // Off the borders of the cells: there a card may round to the other side.
+        const inside: Vec = cell * (@floor(at) + clamp(at - @floor(at), splat(0.001), splat(0.999)));
+        body.* = .{ inside[0], inside[1], inside[2], body[3] };
+    }
+    const pairs: [life_3d.g.B.pairs.len]Vec = life_twins.life_rules.packTable(settings.table());
+    both.write(.pairs, @ptrCast(&pairs));
+    both.write(.bodies, @ptrCast(&bodies));
+    both.write(.velocity, @ptrCast(&velocities));
+    @memset(&life_3d.g.B.counts, 0);
+
+    // The five kernels of a step come first, and then those of a picture.
+    const step_end: usize = 5;
+    both.run(params, step_end, life_3d.kernels.len, count);
+    var places: [life_3d.first_drawn + count]u32 = undefined;
+    try both.read(.places, &places);
+    var is_drawn: [count]bool = @splat(false);
+    var farthest_left: f32 = inf(f32);
+    for (places[life_3d.first_drawn..]) |particle| {
+        try expect(!is_drawn[particle]);
+        is_drawn[particle] = true;
+        const straight: Vec = bodies[particle] - center;
+        const ahead: f32 = dot3(straight - room * @round(straight / room), look);
+        // Within one slice, who comes first is chance.
+        try expect(ahead < farthest_left + 2e-3);
+        farthest_left = @min(farthest_left, ahead);
+    }
+
+    both.run(params, 0, step_end, count);
+    try both.expectSameGrid(life_3d.most_cells, params.columns * params.rows * params.columns);
+    try expectEqual(0, try both.gap(.sorted, count));
+    try expectEqual(0, try both.gap(.sorted_velocity, count));
+    const body_gap: f32 = try both.gap(.bodies, count);
+    const velocity_gap: f32 = try both.gap(.velocity, count);
+    const facing_gap: f32 = try both.gap(.facing, count);
+    print("vk-host-test: particle life 3D - places within {e:.1}, velocities {e:.1}, ways out {e:.1}\n", .{
+        body_gap, velocity_gap, facing_gap,
+    });
+    // To add up one's neighbours the other way round moves a velocity by 6e-6, and a way out, which is a small number
+    // over another, by 1e-4. A core that pushes a thousandth harder moves a velocity by 3e-3.
+    try expect(body_gap < 1e-5 and velocity_gap < 1e-4 and facing_gap < 5e-3);
 }
 
 /// The sizes of `growStagingWithLargerWrites`' writes, in MiB: each larger than a staging chunk (4 MiB) and than
@@ -15001,6 +15085,14 @@ test "particle life's kernels write on the device what they write on the twin: t
     defer timer.report();
     const opened: TestDevice = try .open();
     try runLife(opened);
+    try opened.expectNoNewValidationErrors();
+}
+
+test "particle life 3D's kernels write on the device what they write on the twin, and a picture's order is right" {
+    const timer: TestTimer = .start("particle life 3D");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    try runLife3d(opened);
     try opened.expectNoNewValidationErrors();
 }
 

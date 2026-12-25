@@ -65,8 +65,8 @@ const Brush = struct {
     touch: ?Vec2 = null,
 
     pub const ranges = struct {
-        pub const radius: Range = .{ 20, 300 };
-        pub const strength: Range = .{ 0, 600 };
+        pub const radius: Range = .{ 20, 300, "how wide your finger is" };
+        pub const strength: Range = .{ 0, 600, "how hard your finger pulls" };
     };
 };
 
@@ -87,14 +87,17 @@ const State = struct {
     /// A life has no right speed: a frame has as many steps as the machine can take.
     clock: z.FastestClock = .{},
     pace: z.Pace = .{},
-    is_paused: bool = false,
     /// What the window shows of the world.
     view: Camera2D = .{},
     gestures: z.GesturesState = .{},
     /// Two fingers were down, and one still is: it does nothing until it has left.
     has_pinched: bool = false,
     brush: Brush = .{},
-    panel: life_panel.Panel = .{ .colorOf = light_io.colorOf, .lively_seeds = &life_rules.lively_seeds },
+    panel: life_panel.Panel = .{
+        .colorOf = light_io.colorOf,
+        .lively_seeds = &life_rules.lively_seeds,
+        .hint = "drag to pull, pinch to go nearer",
+    },
     times: life_panel.Times(&life.kernels) = .{},
 };
 
@@ -138,6 +141,8 @@ fn spawn(f: *const z.Frame, s: *State) void {
     s.pipe.upload(.velocity, at_rest[0..count]);
     uploadPairs(s);
     s.clock.startOver();
+    // Nobody starts a life to see it stand still.
+    s.panel.is_paused = false;
     s.brush.kind = @min(s.brush.kind, kinds - 1);
     s.panel.keepChosen(kinds);
     // All of the world, or as much as the window's shape lets one see without an end of it.
@@ -209,7 +214,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
 /// Lets the world live for as many steps as the machine has time for.
 fn advance(f: *z.Frame, s: *State) void {
-    const steps: u32 = if (s.is_paused) 0 else s.clock.stepsFor(f.time.raw_delta_time);
+    const steps: u32 = if (s.panel.is_paused) 0 else s.clock.stepsFor(f.time.raw_delta_time);
     s.pace.count(f.time.raw_delta_time, steps);
     if (steps == 0) {
         return;
@@ -269,6 +274,7 @@ fn readPointer(f: *z.Frame, s: *State, is_on_panel: bool) void {
         }
         if (is_down and !s.has_pinched) {
             s.brush.touch = s.view.screenToWorld(pointer);
+            s.panel.hint = "";
         }
     }
     // The window may have grown.
@@ -279,7 +285,7 @@ fn readPointer(f: *z.Frame, s: *State, is_on_panel: bool) void {
 
 fn readKeys(f: *z.Frame, s: *State) Change {
     if (z.isKeyPressed(f.input, .space)) {
-        s.is_paused = !s.is_paused;
+        s.panel.is_paused = !s.panel.is_paused;
     }
     if (z.isKeyPressed(f.input, .r)) {
         return .world;
@@ -308,7 +314,7 @@ fn drawLife(f: *z.Frame, s: *State) void {
         .glow = look.glow,
         .trail = look.trail,
         // In the world's time: the life looks the same, however fast it goes.
-        .seconds = if (s.is_paused) f.time.delta_time else _f32(s.clock.steps) * step_seconds,
+        .seconds = if (s.panel.is_paused) f.time.delta_time else _f32(s.clock.steps) * step_seconds,
     });
     s.lights.draw(f.gl, .{
         .center = s.view.target,
@@ -338,23 +344,8 @@ fn drawBrush(f: *z.Frame, s: *const State, is_on_panel: bool) void {
 
 // ---- The panel ----
 
-fn showBrush(u: Ui, s: *State) void {
-    inline for (@typeInfo(Tool).@"enum".field_names) |name| {
-        const tool: Tool = @field(Tool, name);
-        const label: []const u8 = if (s.brush.tool == tool) "[" ++ name ++ "]" else " " ++ name ++ " ";
-        u.pushId(name);
-        if (u.button(label, .{})) {
-            s.brush.tool = tool;
-        }
-        u.popId();
-        u.sameLine(.{});
-    }
-    u.newLine();
-    _ = life_panel.slide(u, &s.brush, "radius");
-    if (s.brush.tool != .paint) {
-        _ = life_panel.slide(u, &s.brush, "strength");
-        return;
-    }
+/// A button for each kind the brush can paint with, in its colour, and a frame around the chosen one.
+fn showPaints(u: Ui, s: *State) void {
     for (0..s.settings.rules.kinds) |index| {
         const kind: u32 = @intCast(index);
         const color: Vec = light_io.colorOf(_f32(kind), _f32(s.settings.rules.kinds));
@@ -375,60 +366,63 @@ fn showBrush(u: Ui, s: *State) void {
     u.newLine();
 }
 
-fn showLook(u: Ui, s: *State) void {
-    inline for (.{ "brightness", "size", "glow", "trail" }) |name| {
-        _ = life_panel.slide(u, &s.settings.look, name);
+/// What one plays with most, and first of all what a finger does.
+fn showPlay(u: Ui, s: *State) Change {
+    s.panel.chooseOf(u, "brush", &s.brush.tool, "what your finger does to them");
+    if (s.brush.tool == .paint) {
+        showPaints(u, s);
     }
+    return s.panel.showPlay(u, &s.settings, &s.clock, &.{ 4_096, 16_384, 32_768, 65_536, 262_144 });
 }
 
-fn showPhysics(u: Ui, s: *State) Change {
-    var change: Change = life_panel.showCounts(u, &s.settings.physics.count, &.{ 4_096, 16_384, 65_536, 262_144 });
-    if (life_panel.slide(u, &s.settings.physics, "neighbours")) {
-        change = .life;
+fn showLook(u: Ui, s: *State) Change {
+    inline for (.{ "brightness", "size", "glow", "trail" }) |name| {
+        _ = s.panel.slide(u, &s.settings.look, name);
     }
+    return .nothing;
+}
+
+fn showLaws(u: Ui, s: *State) Change {
+    const physics: *life_settings.Physics = &s.settings.physics;
     inline for (.{ "strength", "core_push", "glide" }) |name| {
-        _ = life_panel.slide(u, &s.settings.physics, name);
+        _ = s.panel.slide(u, physics, name);
+    }
+    var change: Change = if (s.panel.slide(u, physics, "neighbours")) .life else .nothing;
+    if (s.panel.slide(u, &s.settings.rules, "variety")) {
+        change = change.also(.pairs);
+    }
+    u.separatorText("the brush");
+    u.pushId("brush");
+    defer u.popId();
+    inline for (.{ "radius", "strength" }) |name| {
+        _ = s.panel.slide(u, &s.brush, name);
     }
     return change;
 }
 
-fn showTimes(u: Ui, s: *State) void {
-    u.text("{d} steps a frame, {d:.0} a second", .{ s.clock.steps, s.pace.steps_per_second });
+/// What is wanted now and then, and at last what the machine has to do for all this.
+fn showMore(u: Ui, s: *State) Change {
+    const change: Change = s.panel.showMore(u, &s.settings);
+    u.text("{d:.0} steps a second, {d} a frame", .{ s.pace.steps_per_second, s.clock.steps });
     u.text("{d} x {d} cells", .{ s.layout.columns, s.layout.rows });
     s.times.show(u, &s.pipe, s.pace);
+    return change;
 }
 
 /// The bar, and the panel if it is open. What has to follow from what was changed in them.
 fn showInterface(f: *z.Frame, u: Ui, s: *State) Change {
     const panel: *life_panel.Panel = &s.panel;
-    const settings: *Settings = &s.settings;
     life_panel.setStyle(f, u);
-    var change: Change = panel.showBar(f, u, settings, s.pace, s.clock.steps);
-    const window: z.ui_real.WindowHandle = panel.openWindow(f, u) orelse return change;
-    defer window.close();
-    if (panel.showHead(f, u, .rules, "rules")) {
-        change = change.also(life_panel.showRules(u, settings, &s.clock, &s.is_paused));
-    }
-    if (panel.showHead(f, u, .table, "who goes after whom")) {
-        change = change.also(panel.showTable(f, u, settings));
-        change = change.also(panel.showPair(u, settings));
-    }
-    if (panel.showHead(f, u, .brush, "brush")) {
-        showBrush(u, s);
-    }
-    if (panel.showHead(f, u, .look, "look")) {
-        showLook(u, s);
-    }
-    if (panel.showHead(f, u, .physics, "physics")) {
-        change = change.also(showPhysics(u, s));
-    }
-    if (panel.showHead(f, u, .sharing, "copy and paste")) {
-        change = change.also(panel.showSharing(u, settings));
-    }
-    if (panel.showHead(f, u, .times, "times")) {
-        showTimes(u, s);
-    }
-    return change;
+    const change: Change = panel.showBar(f, u, &s.settings, s.pace, s.clock.steps);
+    const opened: life_panel.Panel.Opened = panel.open(f, u) orelse return change;
+    defer opened.close();
+    return change.also(switch (panel.part) {
+        .play => showPlay(u, s),
+        .likes => panel.showLikes(f, u, &s.settings),
+        .look => showLook(u, s),
+        .laws => showLaws(u, s),
+        .more => showMore(u, s),
+    });
 }
 
 fn update(f: *z.Frame, s: *State) void {
