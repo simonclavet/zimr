@@ -4206,3 +4206,15 @@ ignores (tools/gen_files_md.zig); 2_corners.patch, the outlines of pie slices an
 corner (src/shapes2d.zig, its test in src/wgpu_gl.zig).
 CHECKED on main 877a8c17, in my scratch copy: both apply, the three files pass today's 64 lint rules. Their tests are one small
 compile, which waits until 3 GB of memory are free: the site's build goes first. Nothing else of mine runs.
+
+## 2026-12-25 11:13 bob3 raytracer - READY zimr_bob a9a3394b; and the files I am in for the game's light
+READY zimr_bob a9a3394b: 631b308e (the forest lab's light forgets only where something has changed) and cf9f5c09 (the
+two plans).
+Checks: test-forest-light 31/31; 38 of 38 planted faults seen; lint 7/7; the page 396/396 and seen running, 610
+frames, no message; the lab on BOTH cards, 2,230 frames each, validation 0 errors, 3 rays of 90,525 differ. The page
+was built in my folder, which holds a few more lines for the copy of the land, not in the commit.
+No line of build.zig in it. The game is not touched by it.
+The RTX is free again (11:08 to 11:09).
+NOW IN WORK, for the game: examples/cubyz/ renderer.zig, chunk_opaque_fs(_io).zig, entity_box_fs(_io).zig, a few lines
+in cubyz.zig (its test list, one call after tidy, the switch), new files bounced_light.zig, bounced_light_land.zig,
+shaders/bounced_light.zig; in build.zig a few lines of the cubyz app's entry and of test-cubyz.
