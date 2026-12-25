@@ -557,6 +557,10 @@ pub const UiState = struct {
 
     // Chat + Slash commands.
     chat_open: bool = false,
+    /// The frames the line to write in has been on the screen since the chat was opened.
+    chat_frames_open: u8 = 0,
+    /// Escape was pressed in this frame: the chat closes as soon as its line has been drawn.
+    chat_is_left: bool = false,
     chat_input_buf: [140]u8 = @splat(0),
     chat_input_len: usize = 0,
     chat: chat_log.ChatLog = .{},
@@ -957,6 +961,12 @@ pub fn applyTheme(ui: Ui, state: *const UiState, atlas: *const UiSkinAtlas) void
     ui.ctx.style.skin = if (state.settings.use_9slice_skin) &atlas.skin else null;
 }
 
+/// Opens the chat, with a line to write in.
+fn openChat(state: *UiState) void {
+    state.chat_open = true;
+    state.chat_frames_open = 0;
+}
+
 /// Process global UI hotkeys every frame before drawing menus (`Esc`, `I`/`Tab`/`E`, `T`, `F3`, `F8`,
 /// `F9`, hotbar `1..9`, and mouse wheel hotbar scrolling). Called at the start of `renderUiFrame`.
 /// When aiming directly at a backcountry pickup (`view.has_e_interact`), `E` is left to world pickup
@@ -989,7 +999,9 @@ pub fn handleShortcuts(
         switch (state.screen) {
             .in_game => {
                 if (state.chat_open) {
-                    state.chat_open = false;
+                    // Not at once: at the same key its line lets go of the keyboard, but only where it is drawn. A
+                    // chat gone before that kept the keyboard, and no key reached the game any more.
+                    state.chat_is_left = true;
                 } else {
                     state.screen = .pause;
                 }
@@ -1014,7 +1026,7 @@ pub fn handleShortcuts(
             return;
         }
         if (z.isKeyPressed(frame.input, .t)) {
-            state.chat_open = true;
+            openChat(state);
             return;
         }
         // Hotbar 1..9 keys + mouse wheel.
@@ -1620,6 +1632,12 @@ fn drawChatInput(
     view: LiveWorldView,
     chat_width: f32,
 ) void {
+    // One writes at once, without a click. The line takes the keyboard in its second frame: in the first the `t` that
+    // opened the chat is still to be read. On a touch screen a finger on the line brings the keyboard up.
+    if (state.chat_frames_open == 1 and view.thumbs == null) {
+        ui.setKeyboardFocusHere();
+    }
+    state.chat_frames_open +|= 1;
     const submitted_enter: bool = ui.inputText("##chat_in", &state.chat_input_buf, &state.chat_input_len, .{
         .width = chat_width - 96.0,
         .hint = "/seed, /stats, /time, /tp ...",
@@ -1630,7 +1648,10 @@ fn drawChatInput(
     const is_empty: bool = state.chat_input_len == 0;
     const send_label: []const u8 = if (is_empty and view.thumbs != null) "Close" else "Send";
     const clicked_send: bool = ui.button(send_label, .{ .size = .{ 64, 28 } });
-    if (submitted_enter or clicked_send) {
+    if (state.chat_is_left) {
+        state.chat_is_left = false;
+        state.chat_open = false;
+    } else if (submitted_enter or clicked_send) {
         submitChatLine(state, view);
     }
 }
@@ -2178,7 +2199,7 @@ fn drawPauseModal(
         if (is_touch) {
             if (ui.button("Chat, Commands", .{ .size = .{ half_width, 36 } })) {
                 state.screen = .in_game;
-                state.chat_open = true;
+                openChat(state);
             }
             ui.sameLine(.{});
             if (ui.button("Edit Sign", .{ .size = .{ half_width, 36 } })) {
