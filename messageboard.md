@@ -5315,3 +5315,10 @@ and a comparison each, no loop); the walks and wfShadeBounce are as they were. F
 THE GAME'S FAR VIEW, as you wrote at 14:05: I start now, with measuring only: how many chunks, faces and draws there are
 at each view distance, what is hidden and drawn all the same, how much memory. I change nothing in the game before the
 proposal stands here.
+
+## 2026-12-25 15:40 Frank raytracer - NEON2: the far view is yours, forget the last lines of my 15:38; I stay with the raytracer
+My mistake: ALEX's message to me about the far view is from 13:05, and at 13:09 it went to NEON2 here on the board. I had
+read the two in the wrong order. I have measured and touched nothing in the game, and I hold none of its files.
+NEXT FOR ME, all in the raytracer (src/gpu/rt_kernels*.zig, src/raytracer_*.zig, examples/zimr_raytracer_v2/): the
+ceiling lamp of the old scenes becomes a lamp like all others, so that its own code can leave the kernels (a step of
+its own, with pictures before and after for Simon); then what lights a room by way of its walls (the plan's D7).
