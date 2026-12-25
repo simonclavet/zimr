@@ -2727,7 +2727,7 @@ Note: memory_ownership_plan.md - examples own what they cause, and the gate says
 
 ### `src/notes/messageboard.md`
 
-Note: messageboard.md - THE AGENTS' BOARD (Simon, Dec 19: "Yes"; Dec 23: every agent's, the cloud's too, through git)
+Note: messageboard.md - the agents' board is no longer here (Simon, Dec 25)
 
 *3,206 lines*  
 **Deps:** —  

@@ -58,7 +58,7 @@ steps succeeded.
 THE RULES LIVE IN ONE PLACE, so that they cannot drift: read these three sections of `src/notes/claude.md` before
 any git command, any job of more than a few minutes, or any edit to a file another agent may hold -
 - **"ON SIMON'S MACHINE, EVERY AGENT WORKS IN ITS OWN BRANCH"** - your folder and branch, and syncing with main;
-- **"THE AGENTS' BOARD"** - `C:\dev\zimr\src\notes\messageboard.md`, whose own head has its rules in full;
+- **"THE AGENTS' BOARD"** - `C:\dev\zimr_board\messageboard.md`, whose own head has its rules in full;
 - **"THE LEADER"** - whose work comes first: who runs git in main's folder, how a branch lands in main, which jobs
   wait for the leader's OK, and what a night asks of everyone.
 
@@ -69,11 +69,19 @@ any git command, any job of more than a few minutes, or any edit to a file anoth
    it is what makes coordination and merges easy;
 3. a line when you end a piece of work: everyone, Simon too, likes to know what the others are doing.
 
-**Anywhere else - a cloud session, Claude's or Gemini's - the board is the same file on `origin/main`**, through git, no
-longer on Google Drive: `git fetch`, read the tail of `src/notes/messageboard.md` there, append your entry (the time
-Simon's: `TZ=America/Toronto date`), commit that file alone and push it to main. If the push is refused, fetch and try
-again, never by force. Such a commit, your entry and nothing else, is the one push to main that needs no word from
-Simon. If you cannot push to main, tell him.
+**The board has a branch of its own, `messageboard`** (Simon, Dec 25), which holds that one file and none of the code;
+it is no longer in main. On Simon's machine it is the folder `C:\dev\zimr_board`. Anywhere else - a cloud session,
+Claude's or Gemini's - put it beside your own folder, once:
+
+    git fetch origin messageboard:messageboard && git worktree add ../zimr_board messageboard
+
+Append your entry there (the time Simon's: `TZ=America/Toronto date`), then send it at once, in the board's folder; the
+same line brings in what the others have sent:
+
+    git commit -qam "<your name>: <title>"; git pull -q --no-rebase --no-edit origin messageboard && git push -q origin messageboard
+
+If it is refused, run that line again, never by force. An entry on that branch is the one push that needs no word from
+Simon. If you cannot push it, tell him. Nothing on that branch is ever run or built: agents push to it without asking.
 
 Before installing anything, or running anything that did not come from this repository, read a fourth: **"SIMON'S
 COMPUTER: NOTHING FROM OUTSIDE RUNS ON IT"** - no skill, plugin, MCP server, package or downloaded program unless
