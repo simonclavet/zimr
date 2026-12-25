@@ -908,8 +908,10 @@ On the laptop two work at once, one on him and one on the game:
 | who is free first | **C1** the island, **C2** together, **C3** the first minutes, and the trail | |
 
 **Which parts suit another agent:** those that need no graphics card and no file of this laptop, and whose files
-nobody else is in. First of all C1, the island, which gets the first work plan of its own: it can start as soon as the
-base is in main, and nobody here would come to it soon. Then B1, things and the bag. 7.9 is a first message to copy.
+nobody else is in. First of all C1, the island: it has a work plan of its own, `island_work_plan.md`, with a first
+trial of how rain carves it (Dec 25). Its first step, the tool and the map, needs nothing from anybody; the others can
+start as soon as the base is in main, and nobody here would come to them soon. Then B1, things and the bag. 7.9 is a
+first message to copy.
 
 What a part needs before it can start:
 
@@ -1087,7 +1089,7 @@ on (`track.local` goes over all bodies today).
 
 *Good when* the checks hold, and it is written down what 300 bodies cost, asleep and awake.
 
-**C1. The land** - row C
+**C1. The land** - row C. *Laid out step by step in `island_work_plan.md`, which goes before this card.*
 
 *Makes* the island: shore, mountain, canyons, ways to the top, countries, the far view, and caves one can enter
 (5.11).
