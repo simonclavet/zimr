@@ -2421,3 +2421,11 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   on.
   07:25, Simon: "Yes for push test". 4.30 d 1 is built after 09:00, and run on the processor with the night's best
   policy. At the same time he asked for the game's questions one at a time (`robot_oft_plan.md`, section 4).
+- Dec 25, 09:06 to 09:50: THE NIGHT IS READ (recipes/nineteenth_night/README.md, "Read"). It ended by itself at
+  09:06:09. Its best policy, `04_following`, against Dec 23's, the same judge and leaders, 64 characters each: falls a
+  minute behind motion matching 0.21 and 0.20, behind the imaginer 0.36 and 0.23, from noise 0.12 and 0.16; the steps
+  equal. So it is no better, and Dec 23's stays. The last run, 67 minutes with both leaders, made him worse all over.
+  THE PUSH TEST (4.30 d 1) IS PASSED, 64 of 64 behind either leader; that paper has nothing more for us on falls.
+  FOUND ON THE WAY: from noise, told six points of his leader's body, he falls once in 128 minutes behind the gentle
+  stick; handed the whole motion, 22 times, and still 19 with a leader who begins again from him every 1.1 s. So the
+  game leads him by the six points. The falls that are left come from sudden wishes, above all the wild stick.

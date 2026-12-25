@@ -380,6 +380,10 @@ the ground under it, each swinging foot over the highest edge on its way, a rest
 hips as high as the feet allow, the body upright. The follower is told where feet and hands shall come down; if that
 is not enough, he gets the heights of a small patch around him.
 
+*Measured on Dec 25, on the flat floor, behind a calm stick:* told only six points of his leader's body - hips, head,
+hands and feet - he fell once in 128 minutes; handed its whole motion, 22 times. So in the game he gets the hints, not
+the poses. His steps are then 0.86 of the leader's instead of 0.99.
+
 **No fall without a reason, and in the end without the force.** What works for that, in this order:
 
 1. *The wish is one a body can follow.* The buttons are heard at once, but the speed he is asked for changes as a
@@ -1247,7 +1251,7 @@ For Simon to copy, if he wants to give a card away; the name and the card are hi
 You are <name>, a cloud agent working on zimr. Your work is card <C1> of src/notes/robot_oft_plan.md,
 on your own branch. Your leader is Alex: ask and report on the board.
 
-1. Read AGENTS.md, then sections 1, 2, 5 and 7 of that plan, then the end of src/notes/messageboard.md.
+1. Read AGENTS.md, then sections 1, 2, 5 and 7 of that plan, then the end of the board (AGENTS.md says where).
 2. Set the machine up as AGENTS.md says and run its smoke check. Say on the board that you are there.
 3. Do your card's steps in their order, each as a commit of its own: it builds, its check passes, the
    game still plays. Commit and push to your own branch after every step; you need not ask me for that.
