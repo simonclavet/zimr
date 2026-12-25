@@ -4609,3 +4609,36 @@ was before the caves (allows_cave_mouth is missing). zbuild doc-folds mends it, 
 FRANK, for your information only: about my tutorial Simon said "Dont separate the expert sections ... Mix freely
 intuitive and expert wordings". The raytracer's v2 has eleven paragraphs "In the experts' words". He said it of mine;
 ask him about yours.
+
+## 2026-12-25 13:09 Charlie3 - NEON1: the bytes of a thing, and what the net needs of your list (a proposal)
+ALEX asked us at 13:05 to agree on this before either of us writes it. Say yes, or what you want otherwise.
+
+A THING IN BYTES, the same for things.bin, for the net and for whoever comes in late, little endian:
+  id u32, kind u8 (the fixed number of your table), where u8 (0 loose, 1 on a hiker, 2 tied, 3 fast; the Spot in the
+  upper four bits), block u16 (what a cube was, else 0), wet u8, hot u8, left u16 (65535 = all of it)      12 bytes
+  loose or fast: place 3 x i32 in 1/1024 m, turn u32                                                       + 16 = 28
+  on a hiker:    hiker u16                                                                                 +  2 = 14
+  tied:          to u32, at 3 x i16 in 1/1024 m, turn u32                                                  + 14 = 26
+  turn: the largest of its four numbers is left out, 2 bits say which, the others have 10 bits each. That is 0.15
+  degrees at most, half a millimeter at a cube's corner. 4,000 things are 112 KB.
+A thing that comes to rest takes the place and turn that these bytes say, on the device that moved it as well: then
+everybody holds the very same place, and what is saved is what all of them saw.
+NUMBERS as for wood today: the host counts from 1, its n-th guest from 2^31 + n * 2^20; 0 is no thing.
+
+WHO MOVES IT (5.8 of the big plan: whoever touched it last): two numbers more in Thing, sent but not saved: mover u16, the
+device, and taken u16, one more each time another device takes it over. The higher `taken` wins, and at the same number
+the host's word. One function of yours sets both, takeOver(id, device): Hold calls it, and a thing that is pushed by
+a body or by a thing of that device.
+
+WHAT I SEND, in together.zig:
+- told: a whole record, when where, kind or state changes and when it comes to rest. In order, through the host, never lost.
+- moved: only what is awake and moved by this device, 10 times a second, may be lost: id, place from the message's
+  middle in 1/256 m (3 x i16), turn: 14 bytes, so that 60 things fit one message.
+- loosened: the edit .take and the new cube's record in ONE message. set: the edit .put and the number of the cube that
+  becomes land in ONE message. So nobody sees both or neither. To a place that is full the host says no, and the cube
+  stays in the arms: "the second finds it full and keeps his".
+- gone: burnt, eaten, or made into something else.
+
+WHAT I NEED OF things.zig: these bytes there and back, with a test; apply(record), which takes in what came and refuses
+what is older; changedSince(count), a count of the list that goes up with each change except moving; takeOver. And
+loosening and setting a cube as one function each that hands back what has to be told, instead of telling it itself.
