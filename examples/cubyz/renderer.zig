@@ -94,7 +94,6 @@ const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _i32 = zm._i32;
-const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const cross = zm.cross;
 const dot3 = zm.dot3;
@@ -116,7 +115,6 @@ const vec = zm.vec;
 const vec4 = zm.vec4;
 const _u32 = zm._u32;
 const _usize = zm._usize;
-const dot = zm.dot;
 
 /// Default GPU face arena capacity: 2,000,000 faces * 8 bytes = 16,000,000 bytes (~15.26 MiB).
 pub const default_face_arena_capacity: u32 = 2_000_000;
@@ -1981,20 +1979,8 @@ const BoxInMeters = struct {
     }
 };
 
-/// Transparent chunk draw entry sorted back-to-front by squared distance from the camera so water
-/// and tinted glass layer cleanly without order-dependent glitches.
-const ChunkDrawItem = struct {
-    slot_index: u32,
-    dist_sq: f32,
-
-    fn greaterDistSq(_: void, lhs: ChunkDrawItem, rhs: ChunkDrawItem) bool {
-        return lhs.dist_sq > rhs.dist_sq;
-    }
-
-    fn lessDistSq(_: void, lhs: ChunkDrawItem, rhs: ChunkDrawItem) bool {
-        return lhs.dist_sq < rhs.dist_sq;
-    }
-};
+/// Opaque or transparent chunk draw candidate tested against frustum and 4x4 ground horizon and sorted by distance.
+const ChunkDrawItem = land_draws.CandidateChunk;
 
 /// Conservative CPU frustum AABB test matching `cubyz_compute.buildChunkIndirectDraws` (including
 /// the 2 m near-camera guard so chunks enclosing the eye never blink out). Called per transparent
@@ -2496,6 +2482,9 @@ pub const WorldRenderer = struct {
     staging_opaque_draws: []ChunkDrawItem,
     staging_world_boxes: []entities_fx.OrientedBoxInstance,
     staging_held_boxes: []entities_fx.OrientedBoxInstance,
+    /// Cached 4x4 sub-column solid ground horizon, rebuilt only when chunks load, edit, or shift origin.
+    horizon_culler: land_draws.GroundHorizon = .{},
+    horizon_cover_scratch: ArrayList(land_draws.CoverChunk) = .empty,
     last_stats: RenderStats = .{},
 
     const HdrTargetSet = struct {
@@ -2862,7 +2851,7 @@ pub const WorldRenderer = struct {
             .{ sky_vs_res.bg_layouts[0], .invalid, sky_fs_res.bg_layouts[2], .invalid },
             3,
             .none,
-            .always,
+            .less_equal_no_write,
             .none,
             .rgba16_float,
             .depth24_plus,
@@ -3227,6 +3216,8 @@ pub const WorldRenderer = struct {
         self.sun_shadow_pipeline.deinit();
         self.sun_shadow_vs_res.deinit();
 
+        self.horizon_cover_scratch.deinit(self.allocator);
+        self.horizon_culler.deinit(self.allocator);
         self.pos_to_slot.deinit(self.allocator);
         self.allocator.free(self.staging_held_boxes);
         self.allocator.free(self.staging_world_boxes);
@@ -3562,6 +3553,8 @@ pub const WorldRenderer = struct {
     ) void {
         const slot_count: u32 = self.active_slot_high_water;
         var resident_count: u32 = 0;
+        self.horizon_cover_scratch.clearRetainingCapacity();
+        var cover_ok: bool = true;
         var slot_index: u32 = 0;
         while (slot_index < slot_count) : (slot_index += 1) {
             const slot: GpuChunkSlot = self.slots[slot_index];
@@ -3571,6 +3564,14 @@ pub const WorldRenderer = struct {
             const has_trans: bool = visible_lod and slot.transparent_face_count > 0;
             if (has_opaque or has_trans) {
                 resident_count += 1;
+                if (cover_ok) {
+                    self.horizon_cover_scratch.append(self.allocator, .{
+                        .pos = slot.pos,
+                        .solid_cover = slot.bounds.solid_cover,
+                    }) catch {
+                        cover_ok = false;
+                    };
+                }
                 const chunk_row: Vec = vec4(
                     _f32(slot.pos.world_x - floating_origin[0] * voxel.blocks_per_m),
                     _f32(slot.pos.world_y - floating_origin[1] * voxel.blocks_per_m),
@@ -3607,6 +3608,18 @@ pub const WorldRenderer = struct {
             }
         }
 
+        if (cover_ok) {
+            self.horizon_culler.rebuild(
+                self.allocator,
+                self.horizon_cover_scratch.items,
+                floating_origin,
+            ) catch {
+                self.horizon_culler.columns.clearRetainingCapacity();
+            };
+        } else {
+            self.horizon_culler.columns.clearRetainingCapacity();
+        }
+
         self.resident_chunk_count = resident_count;
         self.last_uploaded_origin = floating_origin;
         self.descriptors_dirty = false;
@@ -3618,9 +3631,6 @@ pub const WorldRenderer = struct {
                 0,
                 sliceAsBytes(self.staging_origins[0..slot_count]),
             );
-            self.cull_pipe.upload(.chunk_aabb_min, self.staging_aabb_min[0..slot_count]);
-            self.cull_pipe.upload(.chunk_aabb_max, self.staging_aabb_max[0..slot_count]);
-            self.cull_pipe.upload(.chunk_ranges, self.staging_ranges[0 .. slot_count * 4]);
         }
     }
 
@@ -3709,75 +3719,82 @@ pub const WorldRenderer = struct {
             self.rebuildAndUploadChunkDescriptors(frame.gpu.queue, floating_origin);
         }
 
-        // Frustum-cull transparent chunks and sort visible ones back-to-front in O(N log N).
-        var trans_draw_count: usize = 0;
-        var trans_slot_index: u32 = 0;
-        while (trans_slot_index < slot_count) : (trans_slot_index += 1) {
-            const slot: GpuChunkSlot = self.slots[trans_slot_index];
-            if (!slot.active or slot.is_hidden or slot.transparent_face_count == 0) {
-                continue;
-            }
-            const box: BoxInMeters = .ofChunk(self.staging_origins[trans_slot_index]);
-            if (!aabbVisibleInFrustum(frustum_planes, eye_pos3, box)) {
-                continue;
-            }
-            const delta_x: f32 = (box.low[0] + box.high[0]) * 0.5 - eye_pos3[0];
-            const delta_y: f32 = (box.low[1] + box.high[1]) * 0.5 - eye_pos3[1];
-            const delta_z: f32 = (box.low[2] + box.high[2]) * 0.5 - eye_pos3[2];
-            self.staging_trans_draws[trans_draw_count] = .{
-                .slot_index = trans_slot_index,
-                .dist_sq = delta_x * delta_x + delta_y * delta_y + delta_z * delta_z,
-            };
-            trans_draw_count += 1;
-        }
-        if (trans_draw_count > 1) {
-            std.sort.pdq(
-                ChunkDrawItem,
-                self.staging_trans_draws[0..trans_draw_count],
-                {},
-                ChunkDrawItem.greaterDistSq,
-            );
-        }
-
-        // 2. Dispatch frustum culling (GPU compute -> indirect buffer OR identical CPU twin).
+        // 2. Unified CPU frustum + 4x4 ground-horizon culling for every platform (desktop, web, and phone):
+        //    collect frustum-visible opaque and transparent chunks, sweep near-to-far against the cached 4x4 solid
+        //    ground horizon, then sort opaque chunks nearest-first (hardware Early-Z) and transparent chunks
+        //    farthest-first (back-to-front blending).
         var visible_chunks: u32 = 0;
         var drawn_faces: u64 = 0;
         var transparent_faces: u64 = 0;
         var land_draw_count: u32 = 0;
-        const use_gpu_indirect: bool = self.cull_pipe.backend == .gpu and slot_count > 0;
-        if (slot_count > 0) {
-            self.cull_pipe.params = .{
-                .left_nx = frustum_planes[0][0],
-                .left_ny = frustum_planes[0][1],
-                .left_nz = frustum_planes[0][2],
-                .left_d = frustum_planes[0][3],
-                .right_nx = frustum_planes[1][0],
-                .right_ny = frustum_planes[1][1],
-                .right_nz = frustum_planes[1][2],
-                .right_d = frustum_planes[1][3],
-                .bottom_nx = frustum_planes[2][0],
-                .bottom_ny = frustum_planes[2][1],
-                .bottom_nz = frustum_planes[2][2],
-                .bottom_d = frustum_planes[2][3],
-                .top_nx = frustum_planes[3][0],
-                .top_ny = frustum_planes[3][1],
-                .top_nz = frustum_planes[3][2],
-                .top_d = frustum_planes[3][3],
-                .near_nx = frustum_planes[4][0],
-                .near_ny = frustum_planes[4][1],
-                .near_nz = frustum_planes[4][2],
-                .near_d = frustum_planes[4][3],
-                .far_nx = frustum_planes[5][0],
-                .far_ny = frustum_planes[5][1],
-                .far_nz = frustum_planes[5][2],
-                .far_d = frustum_planes[5][3],
-                .camera_x = eye_pos3[0],
-                .camera_y = eye_pos3[1],
-                .camera_z = eye_pos3[2],
-                .chunk_count = slot_count,
-            };
-            self.cull_pipe.element_count = slot_count;
-            self.cull_pipe.run("buildChunkIndirectDraws", slot_count);
+        var opaque_draw_count: usize = 0;
+        var trans_draw_count: usize = 0;
+        var max_cand_d_min: f32 = 0.0;
+        if (slot_count > 0 and changes.has_land) {
+            var slot_index: u32 = 0;
+            while (slot_index < slot_count) : (slot_index += 1) {
+                const slot: GpuChunkSlot = self.slots[slot_index];
+                if (!slot.active or slot.is_hidden) {
+                    continue;
+                }
+                if (self.staging_aabb_max[slot_index][3] > 0.5) {
+                    const aabb_min: Vec = self.staging_aabb_min[slot_index];
+                    const aabb_max: Vec = self.staging_aabb_max[slot_index];
+                    const box: BoxInMeters = .{
+                        .low = .{ aabb_min[0], aabb_min[1], aabb_min[2] },
+                        .high = .{ aabb_max[0], aabb_max[1], aabb_max[2] },
+                    };
+                    if (aabbVisibleInFrustum(frustum_planes, eye_pos3, box)) {
+                        const cand: ChunkDrawItem = .fromBox(slot_index, eye_pos3, box.low, box.high);
+                        max_cand_d_min = @max(max_cand_d_min, cand.d_min);
+                        self.staging_opaque_draws[opaque_draw_count] = cand;
+                        opaque_draw_count += 1;
+                    }
+                }
+                if (slot.transparent_face_count > 0) {
+                    const box: BoxInMeters = .ofChunk(self.staging_origins[slot_index]);
+                    if (aabbVisibleInFrustum(frustum_planes, eye_pos3, box)) {
+                        const cand: ChunkDrawItem = .fromBoxCenter(slot_index, eye_pos3, box.low, box.high);
+                        max_cand_d_min = @max(max_cand_d_min, cand.d_min);
+                        self.staging_trans_draws[trans_draw_count] = cand;
+                        trans_draw_count += 1;
+                    }
+                }
+            }
+            if (opaque_draw_count > 0 or trans_draw_count > 0) {
+                self.horizon_culler.prepareOccluders(
+                    self.allocator,
+                    frustum_planes,
+                    eye_pos3,
+                    max_cand_d_min,
+                ) catch {
+                    self.horizon_culler.occluders.clearRetainingCapacity();
+                };
+                opaque_draw_count = self.horizon_culler.cullSweep(
+                    eye_pos3,
+                    self.staging_opaque_draws[0..opaque_draw_count],
+                );
+                trans_draw_count = self.horizon_culler.cullSweep(
+                    eye_pos3,
+                    self.staging_trans_draws[0..trans_draw_count],
+                );
+            }
+            if (opaque_draw_count > 1) {
+                std.sort.pdq(
+                    ChunkDrawItem,
+                    self.staging_opaque_draws[0..opaque_draw_count],
+                    {},
+                    ChunkDrawItem.lessDistSq,
+                );
+            }
+            if (trans_draw_count > 1) {
+                std.sort.pdq(
+                    ChunkDrawItem,
+                    self.staging_trans_draws[0..trans_draw_count],
+                    {},
+                    ChunkDrawItem.greaterDistSq,
+                );
+            }
         }
 
         // 3. Build and upload 3D world entities in strict 3-tier priority so sparks/smoke can never
@@ -4220,18 +4237,11 @@ pub const WorldRenderer = struct {
         z.beginTextureModeRaw(frame.gl, self.hdr_scene_rt, .{ .r = 10, .g = 14, .b = 22, .a = 255 });
         const hdr_pass: *z.PassState = frame.gl.pass;
 
-        // 5a. Sky dome (always passes depth test, writes no depth).
-        z.WgpuBackend.setPipelineHandle(hdr_pass, self.sky_pipeline.handle);
-        z.WgpuBackend.invalidateBindGroups(hdr_pass);
-        self.sky_vs_res.bind(hdr_pass);
-        self.sky_fs_res.bind(hdr_pass);
-        z.wgpu.render_pass.draw(hdr_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
-
         // The land and the boxes are drawn by the shaders that read the light that bounces, as soon as there is any.
         const bounced: ?*BouncedPicture = if (bounced_settings != null) &self.bounced.? else null;
 
-        // 5b. Opaque voxel terrain chunks (vertex-pulled, depth-tested, back-face culled).
-        if (slot_count > 0 and changes.has_land) {
+        // 5b. Opaque voxel terrain chunks (vertex-pulled, depth-tested, back-face culled, nearest-first + seenFrom).
+        if (opaque_draw_count > 0 and changes.has_land) {
             const land_pipeline: CustomPipeline =
                 if (bounced) |picture| picture.land_pipeline else self.chunk_pipeline;
             z.WgpuBackend.setPipelineHandle(hdr_pass, land_pipeline.handle);
@@ -4243,65 +4253,31 @@ pub const WorldRenderer = struct {
                 self.chunk_fs_res.bind(hdr_pass);
             }
 
-            if (use_gpu_indirect) {
-                var slot_index: u32 = 0;
-                while (slot_index < slot_count) : (slot_index += 1) {
-                    const slot: GpuChunkSlot = self.slots[slot_index];
-                    if (slot.active and slot.opaque_face_count > 0) {
-                        const offset_bytes: u64 = @as(u64, slot_index) * 16;
-                        z.wgpu.render_pass.drawIndirect(hdr_pass.pass, self.indirect_cmds_buf, offset_bytes);
-                        visible_chunks += 1;
-                        land_draw_count += 1;
-                        drawn_faces += slot.opaque_face_count;
-                    }
-                }
-            } else if (self.cull_pipe.readLatest(.indirect_cmds)) |indirect_cmds| {
-                // A phone: the nearest chunks first, so that what they hide is not shaded, and of each chunk only the
-                // directions that can be seen.
-                var opaque_draw_count: usize = 0;
-                for (0..slot_count) |slot_index| {
-                    const vertex_count: u32 = indirect_cmds[slot_index * 4];
-                    const instance_count: u32 = indirect_cmds[slot_index * 4 + 1];
-                    if (vertex_count == 0 or instance_count == 0) {
-                        continue;
-                    }
-                    const box: BoxInMeters = .ofChunk(self.staging_origins[slot_index]);
-                    const away: Vec3 = clamp(eye_pos3, box.low, box.high) - eye_pos3;
-                    self.staging_opaque_draws[opaque_draw_count] = .{
-                        .slot_index = @intCast(slot_index),
-                        .dist_sq = dot(away, away),
-                    };
-                    opaque_draw_count += 1;
-                }
-                const nearest_first: []ChunkDrawItem = self.staging_opaque_draws[0..opaque_draw_count];
-                std.sort.pdq(ChunkDrawItem, nearest_first, {}, ChunkDrawItem.lessDistSq);
-                for (nearest_first) |item| {
-                    const slot: *const GpuChunkSlot = &self.slots[item.slot_index];
-                    const box: BoxInMeters = .ofChunk(self.staging_origins[item.slot_index]);
-                    const is_seen: land_draws.Directions = if (changes.draws_hidden_faces)
-                        @splat(true)
-                    else
-                        land_draws.seenFrom(eye_pos3, box.low, box.high);
-                    var runs: [land_draws.most_runs]land_draws.Run = undefined;
-                    const run_count: usize = land_draws.runsOf(slot.direction_ends, is_seen, &runs);
-                    for (runs[0..run_count]) |run| {
-                        for (0..changes.parts_a_draw) |part| {
-                            const piece: land_draws.Run = land_draws.partOf(run, @intCast(part), changes.parts_a_draw);
-                            if (piece.count == 0) {
-                                continue;
-                            }
-                            z.wgpu.render_pass.draw(hdr_pass.pass, .{
-                                .vertex_count = piece.count * 6,
-                                .instance_count = 1,
-                                .first_vertex = (slot.opaque_span.offset + piece.first) * 6,
-                                .first_instance = item.slot_index,
-                            });
-                            land_draw_count += 1;
+            for (self.staging_opaque_draws[0..opaque_draw_count]) |item| {
+                const slot: *const GpuChunkSlot = &self.slots[item.slot_index];
+                const is_seen: land_draws.Directions = if (changes.draws_hidden_faces)
+                    @splat(true)
+                else
+                    land_draws.seenFrom(eye_pos3, item.low, item.high);
+                var runs: [land_draws.most_runs]land_draws.Run = undefined;
+                const run_count: usize = land_draws.runsOf(slot.direction_ends, is_seen, &runs);
+                for (runs[0..run_count]) |run| {
+                    for (0..changes.parts_a_draw) |part| {
+                        const piece: land_draws.Run = land_draws.partOf(run, @intCast(part), changes.parts_a_draw);
+                        if (piece.count == 0) {
+                            continue;
                         }
-                        drawn_faces += run.count;
+                        z.wgpu.render_pass.draw(hdr_pass.pass, .{
+                            .vertex_count = piece.count * 6,
+                            .instance_count = 1,
+                            .first_vertex = (slot.opaque_span.offset + piece.first) * 6,
+                            .first_instance = item.slot_index,
+                        });
+                        land_draw_count += 1;
                     }
-                    visible_chunks += 1;
+                    drawn_faces += run.count;
                 }
+                visible_chunks += 1;
             }
         }
 
@@ -4322,6 +4298,14 @@ pub const WorldRenderer = struct {
                 .instance_count = solid_box_count,
             });
         }
+
+        // 5a-after. Sky dome drawn after opaque terrain and entities (`z = 1.0`, `.less_equal_no_write`) so hardware
+        // Early-Z skips shading sky on every pixel already covered by land or solid entities.
+        z.WgpuBackend.setPipelineHandle(hdr_pass, self.sky_pipeline.handle);
+        z.WgpuBackend.invalidateBindGroups(hdr_pass);
+        self.sky_vs_res.bind(hdr_pass);
+        self.sky_fs_res.bind(hdr_pass);
+        z.wgpu.render_pass.draw(hdr_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
 
         // 5d. Transparent voxel chunks (dual-source Beer-Lambert water & tinted glass, back-to-front).
         if (trans_draw_count > 0 and changes.has_land) {
@@ -4469,7 +4453,7 @@ pub const WorldRenderer = struct {
             .entity_boxes_drawn = world_box_count,
             .held_boxes_drawn = held_box_count,
             .active_fire_lights = @intCast(fire_light_count),
-            .using_gpu_indirect = use_gpu_indirect,
+            .using_gpu_indirect = false,
             .using_dual_source = use_dual_source,
             .bloom_active = bloom_enabled,
             .shadows_active = shadows_enabled,

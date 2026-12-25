@@ -35,7 +35,9 @@ pub fn shaderMain(io_in: Io) Out {
     const ry: f32 = fwd[1] + right[1] * sx + up[1] * sy;
     const rz: f32 = fwd[2] + right[2] * sx + up[2] * sy;
 
-    out.position = vec4(ndc_x, ndc_y, 0.9999, 1.0);
+    // Drawn after opaque terrain and entities with `.less_equal_no_write`: cleared depth is 1.0 while every
+    // opaque pixel that passed `.less` has depth < 1.0, so hardware Early-Z skips occluded sky pixels.
+    out.position = vec4(ndc_x, ndc_y, 1.0, 1.0);
     out.ray_dir = vec4(rx, ry, rz, 0.0);
     return out;
 }
