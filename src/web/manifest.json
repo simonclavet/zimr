@@ -145,6 +145,14 @@
       "functions": []
     },
     {
+      "name": "forest_light",
+      "module": "compute",
+      "stars": 3,
+      "title": "zimr - Light in the forest",
+      "description": "sun, sky and a fire in woods of small cubes: light that bounces, by rays through the cubes on the GPU",
+      "functions": []
+    },
+    {
       "name": "four_ways",
       "module": "compute",
       "stars": 3,

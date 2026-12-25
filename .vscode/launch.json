@@ -794,6 +794,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: forest-light",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/forest_light/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build forest-light",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: four-ways",
             "type": "chrome",
             "request": "launch",
@@ -4543,6 +4554,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build following-eyes (windows)"
+        },
+        {
+            "name": "Debug: forest-light (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/forest_light.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build forest-light (windows)"
         },
         {
             "name": "Debug: four-ways (windows)",

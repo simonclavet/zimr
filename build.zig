@@ -4040,6 +4040,10 @@ const gallery_shot_recipes = [_]GalleryShotRecipe{
         ,
         .frames = 90,
     },
+    // particle_life opens on an even mist of lights: its cells and worms take about ten seconds to form.
+    .{ .name = "particle_life", .frames = 600 },
+    // forest_light makes its land in the first forty frames, and its light settles over the next three hundred.
+    .{ .name = "forest_light", .frames = 360 },
 };
 
 /// How `name`'s gallery screenshot is taken: its row of `gallery_shot_recipes`, or the defaults.
@@ -9646,6 +9650,26 @@ pub fn build(b: *std.Build) void {
                 .native_entries = &.{ "refitBvh2LevelPushed", "refitQbvh8LevelPushed" },
             }},
         },
+        // Sun, sky and fires in woods of small cubes, by rays through the cubes: src/notes/cubyz_light_plan.md.
+        .{
+            .name = "forest_light",
+            .title = "zimr - Light in the forest",
+            .compute_kernels = &.{.{
+                .basename = "forest_light_kernels",
+                .source_path = "src/gpu/forest_light_kernels.zig",
+                .host = .{ .import_name = "forest_light_host", .source = "src/forest_light.zig" },
+                .entries = &.{
+                    "castEye",
+                    "listPoints",
+                    "updatePoints",
+                    "recallShares",
+                    "castStraight",
+                    "lightPixels",
+                    "tracePaths",
+                    "showPicture",
+                },
+            }},
+        },
     };
     checkGalleryCatalog(b, &wgpu_apps, &.{"launcher"});
     // `zig build example-sources`: every example's web/<name>/source.json - what the
@@ -11284,6 +11308,42 @@ pub fn build(b: *std.Build) void {
             }
             rt_test_step.dependOn(&b.addRunArtifact(example_test).step);
         }
+    }
+
+    // test-forest-light: rays through a world of cubes (src/gpu/voxel_ray.zig), the copy of the cubes they read
+    // (src/forest_light_land.zig) and the light's kernels (src/gpu/forest_light_kernels.zig), all on the processor -
+    // only zm and kompute.
+    {
+        const light_kompute_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/kompute.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        light_kompute_mod.addImport("zm", zimrmath_mod);
+        const light_kernels_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/gpu/forest_light_kernels.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        light_kernels_mod.addImport("zm", zimrmath_mod);
+        light_kernels_mod.addImport("kompute", light_kompute_mod);
+        const light_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/forest_light_tests.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        light_test_mod.addImport("zm", zimrmath_mod);
+        light_test_mod.addImport("forest_light_kernels", light_kernels_mod);
+        const light_test: *Compile = b.addTest(.{ .root_module = light_test_mod });
+        if (test_filter) |f| {
+            light_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const light_test_step: *Step = steps.check(
+            "test-forest-light",
+            "Rays through cubes, the copy of the cubes they read, and the light's kernels on the processor",
+            .{ .tier = .quick_tests },
+        );
+        light_test_step.dependOn(&b.addRunArtifact(light_test).step);
     }
 
     // test-zimrnum-flow-network and test-zimrnum-flow-learning: zimrnum_flow's trainer

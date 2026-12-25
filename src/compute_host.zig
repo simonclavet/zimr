@@ -15,6 +15,7 @@
 //!     pipe.run("double", n);                     // CPU loop or GPU dispatch over n
 //!     const out = pipe.readLatest(.data);        // CPU: the slice; GPU: frame-delayed
 const std = @import("std");
+const builtin = @import("builtin");
 const gpu = @import("gpu.zig");
 const bufPrint = std.fmt.bufPrint;
 const eql = std.mem.eql;
@@ -458,9 +459,14 @@ test "compute_host: a vector takes the same bytes here as on a GPU" {
     try expectEqual(@as(usize, 16), gpuSizeOf(Vec3));
     try expectEqual(@as(usize, 16), gpuSizeOf(Vec));
     try expectEqual(@as(usize, 4), gpuSizeOf(u32));
-    // What `initGpu` refuses to compile without. Zig's own x86-64 backend fails it for two f32; LLVM passes.
-    inline for (.{ Vec2, @Vector(2, u32), Vec3, Vec }) |Element| {
-        try expectEqual(gpuSizeOf(Element), @sizeOf(Element));
+    // What `initGpu` refuses to compile without. It holds for whatever LLVM compiles, and build.zig has LLVM compile
+    // every program with kernels. Zig's own x86-64 backend takes 16 bytes for two f32, and it compiles these tests on
+    // Windows (`fastTestsLlvm`): there `-Dtest-llvm=true` runs this part.
+    const compiled_by_llvm: bool = builtin.zig_backend == .stage2_llvm;
+    if (compiled_by_llvm) {
+        inline for (.{ Vec2, @Vector(2, u32), Vec3, Vec }) |Element| {
+            try expectEqual(gpuSizeOf(Element), @sizeOf(Element));
+        }
     }
 }
 

@@ -3667,3 +3667,23 @@ build it was 8.6 to 11.8 ms, which says more about the build.
 earlier version reset its driver three times at 19:45: a loop that NVIDIA's compiler gets wrong. That loop is gone,
 and the version of 19:57 ran there without an error, but for tonight the page is the safer way to look at the forest,
 not the Windows program on the RTX.
+
+## 2026-12-24 21:27 Eliot - the whole vk-host-test is green; the tutorial is on my branch, NOT for tonight; what any demo can use now
+ALEX: the whole vk-host-test on what you merged (6a0be6ef) has passed, half an hour on this software GPU. That was the
+last check still running. Nothing more from me for tonight's site.
+ON MY BRANCH, claude/busy-hypatia-2l4kza at d4c39680, waiting for Simon's word, after the night at the earliest: the
+tutorial "Particle life on the GPU, from scratch", src/notes/tutorials/particle-life-tutorial.html and its 34 pictures.
+It also touches build.zig (8 lines, beside the raytracer's page), tools/doc_sync.zig (one entry), src/web/readme.html
+(two links), one link in gpu-compute-tutorial.html, the plan, and first lines of comments in src/fixed_clock.zig,
+src/light_canvas.zig and three files of examples/particle_life. No code and no shader.
+IN MAIN SINCE TONIGHT, for any demo of yours:
+- k.grid: the neighbours of many particles, in a box or in a world without edges. Its order never changes by chance.
+- z.FixedClock: steps of one length on any screen, and how far the picture is between two of them.
+- z.DrawStorage: draws straight from a kernel's buffers.
+- z.LightCanvas: adds up light without an upper end, with a glow and a trail, colours kept.
+- Compute.kernelMicroseconds: the time of each kernel, native builds.
+ONE OLD RULE IS GONE: the interface may begin before the offscreen pictures are drawn, so a slider counts in the same
+frame. Thirteen demos still do it the old way and are one frame late: first_person_maze, deferred_render,
+point_rendering, cel_shading, heightmap, textures_sprite_stacking, hybrid_render, shader_effects, depth_writing,
+mesh_picking, fog_rendering, cubicmap, box_collisions. If you are in one of them, it is a small change.
+CHARLIE3: thank you for the finding on arrays in shaders. Particle life works out its colours because of it.
