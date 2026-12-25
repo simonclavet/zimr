@@ -113,6 +113,14 @@ pub fn resizePipe(pipe: *Pipe, budget: rk.RenderBudget) !void {
     try pipe.resize(fieldLengths(.compute(budget)));
 }
 
+/// Which copies of the buffers get what is sent (`sendWorld`).
+pub const Sides = enum {
+    /// The one the pipe draws with (`Pipe.backend`).
+    active,
+    /// The processor's twin as well, which holds less: it can then draw the same picture, as a check.
+    both,
+};
+
 /// GIVES THE PIPE WHAT IT LACKS OF A GAME WORLD, for a picture of at most `pixels` pixels: only what has changed, or
 /// everything when the world has outgrown a buffer. Once a frame, after `world.refresh` and before the frame draws or
 /// dispatches anything; `world.fillParams` then tells the kernels where things lie. A pipe that is new, or that showed
@@ -123,8 +131,12 @@ pub fn sendWorld(
     world: *RtWorld,
     pixels: u32,
     arena: Allocator,
+    sides: Sides,
 ) !void {
     const budget: rk.RenderBudget = world.budget(pixels);
+    if (sides == .both and !budget.fits(.twin)) {
+        return error.BudgetTooLarge;
+    }
     const lengths: Pipe.FieldLengths = fieldLengths(.compute(budget));
     var has_these_lengths: bool = true;
     inline for (comptime std.enums.values(Pipe.Field)) |field| {
@@ -133,11 +145,20 @@ pub fn sendWorld(
     if (!has_these_lengths) {
         try resizePipe(pipe, budget);
     }
-    for (try world.takeWrites(arena)) |write| {
-        switch (write) {
-            inline else => |part, field| {
-                pipe.uploadAt(@field(Pipe.Field, @tagName(field)), part.offset, part.data);
-            },
+    const writes: []const rt_world.Write = try world.takeWrites(arena);
+    const active_side: @TypeOf(pipe.backend) = pipe.backend;
+    defer pipe.backend = active_side;
+    for ([2]@TypeOf(pipe.backend){ .gpu, .cpu }) |side| {
+        if (side != active_side and sides == .active) {
+            continue;
+        }
+        pipe.backend = side;
+        for (writes) |write| {
+            switch (write) {
+                inline else => |part, field| {
+                    pipe.uploadAt(@field(Pipe.Field, @tagName(field)), part.offset, part.data);
+                },
+            }
         }
     }
 }

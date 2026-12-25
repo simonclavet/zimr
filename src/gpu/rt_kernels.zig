@@ -359,6 +359,10 @@ pub const light_studio: u32 = 3;
 /// The lights of the table alone (`Params.light_count`), before a plain background (`Params.background_r`).
 pub const light_lamps_only: u32 = 4;
 
+/// WHAT IS SEEN AND CASTS NO SHADOW: an instance whose mask is this bit alone. The rays that look have every bit, the
+/// shadow rays all but this one. The flame of a torch is such a thing: the ball that shines for it lies inside it.
+pub const mask_seen_only: u32 = 1 << 0;
+
 /// What a glowing material does for the light of its scene (`Material.glow`).
 /// It lights whatever rays happen to land on it, from either side. A small one is found by few, so its light is noisy.
 pub const glow_by_chance: u32 = 0;
@@ -1692,6 +1696,8 @@ inline fn dispatchTrace(
 ) GpuHit {
     // Shadow rays always test both sides so thin single-sided walls cast shadows.
     const cull: bvh.BackfaceCull = if (comptime query_kind == .closest) cfg.cull_primary else .none;
+    const all: u32 = bvh.default_instance_mask;
+    const mask: u32 = if (comptime query_kind == .closest) all else all & ~mask_seen_only;
     return switch (node_format) {
         .bvh2 => traceBvh2Gpu(
             query_kind,
@@ -1700,7 +1706,7 @@ inline fn dispatchTrace(
             cfg.root_idx,
             cfg.node_count,
             cfg.tlas_enabled,
-            bvh.default_instance_mask,
+            mask,
             ray,
         ),
         .qbvh8 => traceQbvh8Gpu(
@@ -1710,7 +1716,7 @@ inline fn dispatchTrace(
             cfg.root_idx,
             cfg.node_count,
             cfg.tlas_enabled,
-            bvh.default_instance_mask,
+            mask,
             ray,
         ),
     };

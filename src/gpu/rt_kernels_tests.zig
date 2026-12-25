@@ -2601,6 +2601,20 @@ const LampScene = struct {
         var tree: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, self.triangles.items, .{});
         defer tree.deinit(gpa);
         tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+        var view: Params = settings;
+        view.node_count = _u32(tree.nodes.len);
+        return self.lightThrough(.qbvh8, place, eye, view);
+    }
+
+    /// The same, through trees that lie in their buffers already.
+    fn lightThrough(
+        self: *const LampScene,
+        comptime node_format: bvh.NodeFormat,
+        place: Vec,
+        eye: Vec,
+        settings: Params,
+    ) !Vec {
+        const gpa: Allocator = testing_allocator;
         for (self.materials, 0..) |material, index| {
             const rows: [material_vec4s]Vec = material.pack();
             @memcpy(g.B.materials[index * material_vec4s ..][0..material_vec4s], &rows);
@@ -2624,7 +2638,6 @@ const LampScene = struct {
         view.sample_count = 1;
         view.clear_accum = 1;
         view.light_kind = self.light_kind;
-        view.node_count = _u32(tree.nodes.len);
         view.light_count = _u32(table.len);
         view.light_power = try lights.makeTable(gpa, lamps.items, table);
         for (table, 0..) |light, index| {
@@ -2632,7 +2645,7 @@ const LampScene = struct {
         }
         aim(&view, eye, place, 0.2, picture_size);
         @memset(&g.B.stats, 0);
-        runWavefrontTileCpu(.qbvh8, view, false);
+        runWavefrontTileCpu(node_format, view, false);
 
         try expectEqual(0, g.B.stats[stat_nan_guards]);
         var sum: Vec = splat(0.0);
@@ -2861,6 +2874,69 @@ test "rt_kernels: a lamp of the table is dark from behind, and a flame that is o
         errdefer std.log.err("case {d}: {any}, not {any}", .{ index, light, case.right });
         inline for (0..3) |colour| {
             try expectApproxEqAbs(case.right[colour], light[colour], 0.02 * case.right[colour]);
+        }
+    }
+}
+
+test "rt_kernels: what is only seen throws no shadow, whichever trees the rays go through" {
+    // A bright plate one metre above a floor, a lamp one metre above the plate.
+    const gpa: Allocator = testing_allocator;
+    var scene: LampScene = .{ .materials = &.{
+        .{ .albedo = vec(1.0, 1.0, 1.0) },
+        .{ .kind = material_emissive, .emission = vec(5.0, 4.0, 2.0), .glow = rk.glow_only_seen },
+    } };
+    defer scene.deinit();
+    scene.balls = &.{.{ .centre = vec(0.0, 2.0, 0.0), .intensity = splat(4.0) }};
+    try scene.addFloor(0);
+    try scene.addPanel(vec(-0.5, 1.0, -0.5), vec(1.0, 0.0, 0.0), vec(0.0, 0.0, 1.0), 1);
+    const below_plate: Vec = splat(0.0);
+    const lamp_on_floor: f32 = 4.0 / (2.0 * 2.0 * pi);
+
+    // Each of the two is a mesh of its own.
+    const meshes = [2][]const bvh.Triangle{ scene.triangles.items[0..2], scene.triangles.items[2..4] };
+    var trees2: [2]bvh.Bvh2 = undefined;
+    var trees8: [2]bvh.Qbvh8 = undefined;
+    for (meshes, &trees2, &trees8) |mesh, *tree2, *tree8| {
+        tree2.* = try bvh.buildBvh2(gpa, mesh, .{});
+        tree8.* = try bvh.buildQbvh8(gpa, mesh, .{});
+    }
+    defer for (&trees2, &trees8) |*tree2, *tree8| {
+        tree2.deinit(gpa);
+        tree8.deinit(gpa);
+    };
+
+    const Case = struct { mask: u32, has_shadow: bool };
+    const cases = [_]Case{
+        .{ .mask = bvh.default_instance_mask, .has_shadow = true },
+        .{ .mask = rk.mask_seen_only, .has_shadow = false },
+        .{ .mask = bvh.default_instance_mask & ~rk.mask_seen_only, .has_shadow = true },
+    };
+    for (cases) |case| {
+        const instances = [2]bvh.Instance{
+            bvh.Instance.init(.identity, 0, 0, 0, bvh.default_instance_mask),
+            bvh.Instance.init(.identity, 1, 1, 0, case.mask),
+        };
+        inline for ([_]bvh.NodeFormat{ .bvh2, .qbvh8 }) |node_format| {
+            var roots: [2]u32 = undefined;
+            var settings: Params = .{ .max_bounces = 1, .firefly_clamp = 0.0, .tlas_enabled = 1 };
+            if (node_format == .bvh2) {
+                var top: bvh.TlasBvh2 = try bvh.buildTlasBvh2(gpa, &trees2, &instances, .{});
+                defer top.deinit(gpa);
+                const b: *rk.Buffers = &g.B;
+                bvh.packTwoLevelBvh2Gpu(&top, &trees2, &b.nodes, &b.prims, &b.prim_meta, &b.instances, &roots);
+                settings.node_count = _u32(bvh.measureTwoLevelBvh2Layout(&top, &trees2).total_nodes);
+            } else {
+                var top: bvh.TlasQbvh8 = try bvh.buildTlasQbvh8(gpa, &trees8, &instances, .{});
+                defer top.deinit(gpa);
+                const b: *rk.Buffers = &g.B;
+                bvh.packTwoLevelQbvh8Gpu(&top, &trees8, &b.nodes, &b.prims, &b.prim_meta, &b.instances, &roots);
+                settings.node_count = _u32(bvh.measureTwoLevelQbvh8Layout(&top, &trees8).total_nodes);
+            }
+            const plate: Vec = try scene.lightThrough(node_format, vec(0.1, 1.0, 0.1), vec(0.3, 0.2, 0.2), settings);
+            const below: Vec = try scene.lightThrough(node_format, below_plate, vec(1.5, 0.3, 0.2), settings);
+            errdefer std.log.err("{any}, {any}: the plate {any}, below it {any}", .{ node_format, case, plate, below });
+            try expectApproxEqRel(scene.materials[1].emission[0], plate[0], 1.0e-4);
+            try expectApproxEqAbs(if (case.has_shadow) 0.0 else lamp_on_floor, below[0], 0.01);
         }
     }
 }

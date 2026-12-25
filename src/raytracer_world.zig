@@ -13,13 +13,14 @@
 //!
 //!     try world.refresh();                                                  once a frame, when all have moved
 //!     const hit = world.raycast(ray, 0xFF);                                 after it, as often as the game likes
-//!     try raytracer.sendWorld(&pipe, &world, envelope.pixels(), arena);     before the picture is traced
+//!     try raytracer.sendWorld(&pipe, &world, pixels, arena, .active);       before the picture is traced
 //!
 //! The world keeps copies of all it is given. After `refresh` any number of threads may ask it, until it changes.
 //!
 //! WHAT GIVES LIGHT is of two kinds. An entity whose material is a light of the table (`rk.glow_in_table`) shines from
 //! the front of its triangles, wherever it goes. A light of its own (`addLight`), a ball or a spotlight, is seen by no
-//! ray: what stands in its place, the flame of a torch, is an entity whose material is only seen (`rk.glow_only_seen`).
+//! ray: what stands in its place, the flame of a torch, is an entity whose material is only seen (`rk.glow_only_seen`),
+//! and which throws no shadow (`rk.mask_seen_only`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -305,9 +306,14 @@ const MaterialSlot = struct {
 const Materials = Table("material", MaterialSlot);
 pub const MaterialHandle = Materials.Handle;
 
+/// Materials by their numbers.
+const MaterialSet = std.bit_set.StaticBitSet(rk.max_materials);
+
 const MeshSlot = struct {
-    /// What its triangles are made of, each naming its material by the place in this list.
+    /// What it was given for its triangles, each of which named its material by the place in this list.
     materials: []MaterialHandle,
+    /// The numbers of those that some triangle of its is made of.
+    shown_materials: MaterialSet,
     first_triangle: u32,
     /// Whether its tree holds some triangles more than once.
     has_repeats: bool,
@@ -336,7 +342,8 @@ pub const LightHandle = Lights.Handle;
 pub const SpawnOptions = struct {
     /// What all of it is made of, in place of the mesh's own materials.
     material: ?MaterialHandle = null,
-    /// The rays that see it: those whose mask shares a bit with this one. The picture's rays have every bit.
+    /// The rays that see it: those whose mask shares a bit with this one. The picture's own have every bit, but for its
+    /// shadow rays, which lack `rt_kernels.mask_seen_only`: what has that bit alone is seen and casts no shadow.
     mask: u8 = 0xFF,
 };
 
@@ -689,14 +696,17 @@ pub const RtWorld = struct {
         errdefer self.triangle_places.giveBack(first_triangle, triangle_count);
         const first_node: u32 = try self.node_places.take(self.gpa, _u32(tree.nodes.len));
 
+        var shown_materials: MaterialSet = .empty;
         for (tree.prims) |*triangle| {
             triangle.material_id = materials[triangle.material_id].index;
+            shown_materials.set(triangle.material_id);
         }
         for (materials) |material| {
             self.materials.at(material).user_count += 1;
         }
         const mesh: MeshHandle = self.meshes.put(.{
             .materials = own_materials,
+            .shown_materials = shown_materials,
             .first_triangle = first_triangle,
             .has_repeats = tree.prims.len > triangles.len,
         });
@@ -1061,8 +1071,9 @@ pub const RtWorld = struct {
         if (instance.material_override > 0) {
             return self.materials.valueAt(instance.material_override - 1).material.glow == rk.glow_in_table;
         }
-        for (self.meshes.valueAt(instance.blas_index).materials) |material| {
-            if (self.materials.at(material).material.glow == rk.glow_in_table) {
+        var numbers: MaterialSet.Iterator(.{}) = self.meshes.valueAt(instance.blas_index).shown_materials.iterator(.{});
+        while (numbers.next()) |number| {
+            if (self.materials.valueAt(_u32(number)).material.glow == rk.glow_in_table) {
                 return true;
             }
         }

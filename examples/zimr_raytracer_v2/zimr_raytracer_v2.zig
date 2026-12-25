@@ -18,6 +18,8 @@ const zm = @import("zm");
 const rt = @import("raytracer");
 const toys = @import("toy_box.zig");
 const panels = @import("panels.zig");
+const torchlit_house = @import("torchlit_house.zig");
+const House = torchlit_house.House;
 const two_level_scene = @import("two_level_scene.zig");
 const TwoLevelScene = two_level_scene.TwoLevelScene;
 const bvh = z.bvtree;
@@ -40,6 +42,8 @@ const lerp = zm.lerp;
 const clamp01 = zm.clamp01;
 const Color = zm.Color;
 const Ray = zm.Ray;
+const Camera3D = zm.Camera3D;
+const distance3 = zm.distance3;
 const Rectangle = z.Rectangle;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -91,7 +95,6 @@ const orbit_opts: z.OrbitOptions = .{
     .max_pitch = 1.45,
     .fovy_deg = 45.0,
 };
-
 /// Selectable showcase scenes: procedural GI/BVTree benchmarks, curated real-world
 /// textured PBR / volumetric-glass Khronos & Stanford models, and user-dropped files.
 pub const SceneId = enum(u32) {
@@ -107,10 +110,17 @@ pub const SceneId = enum(u32) {
     custom_mesh = 9,
     /// The Cornell box with things in it to grab and throw: bodies of the physics engine (`toy_box.zig`).
     toy_box = 10,
+    /// 36 rooms and 216 torches, on the game world (`torchlit_house.zig`).
+    torchlit_house = 11,
 
-    /// Whether the scene is made of meshes placed by instances (`two_level_scene.zig`).
+    /// Whether the scene is made of meshes placed by instances: two trees, one above the other.
     fn isTwoLevel(scene: SceneId) bool {
-        return scene == .instanced_garden or scene == .toy_box;
+        return scene == .instanced_garden or scene == .toy_box or scene == .torchlit_house;
+    }
+
+    /// Whether all of the window is its own, under a bar, on every screen: there is something in it to touch.
+    fn isTouched(scene: SceneId) bool {
+        return scene == .toy_box or scene == .torchlit_house;
     }
 
     /// Whether things of glass may stand in it. What a dropped mesh is made of is chosen in the panel.
@@ -119,9 +129,26 @@ pub const SceneId = enum(u32) {
             .cornell_box, .instanced_garden, .toy_box => true,
             .barn_lamp, .stanford_bunny, .amber_dragon, .custom_mesh => true,
             .damaged_helmet, .crack_stress_grid, .diagonal_slats, .sky_diagnostic => false,
+            .torchlit_house => false,
         };
     }
 };
+
+/// How the camera moves, and the angle it sees through `view`. In the house the eye stands between walls: it sees more
+/// at once and comes nearer, and it can go far enough up to look down on all rooms.
+fn orbitOptions(scene: SceneId, view: Rectangle) z.OrbitOptions {
+    if (scene != .torchlit_house) {
+        return orbit_opts;
+    }
+    return .{
+        .orbit_sensitivity = 0.005,
+        .min_distance = 0.4,
+        .max_distance = 75.0,
+        .min_pitch = -0.75,
+        .max_pitch = 1.50,
+        .fovy_deg = torchlit_house.fovyDeg(view),
+    };
+}
 
 /// Material presets selectable for `Stanford Bunny` and user-dropped `.obj`/`.glb`/`.stl` meshes.
 const CustomMaterialPreset = enum(u32) {
@@ -311,6 +338,12 @@ const ParityProbe = struct {
     probe_y: u32,
 };
 
+/// The pointer's or the finger's way since it went down.
+const Touch = struct {
+    begin: Vec2,
+    seconds: f32 = 0.0,
+};
+
 const State = struct {
     gpa: Allocator,
     font: z.Font,
@@ -352,12 +385,21 @@ const State = struct {
     two_level: ?TwoLevelScene = null,
     /// The bodies of `.toy_box`. They stay where they are while its trees are built again at another quality.
     toy_box: ?toys.ToyBox = null,
+    /// The rooms of `.torchlit_house`, and what one can do to them.
+    house: ?House = null,
+    has_flicker: bool = true,
+    /// Where the pointer went down, and for how long it has been since: what is neither a drag nor long is a touch.
+    touch: ?Touch = null,
+    /// Where the camera is on its way to.
+    walk: ?torchlit_house.Walk = null,
+    /// The bar says how it works until the first torch is touched.
+    has_touched_a_torch: bool = false,
     /// How far apart the two fingers were that move what the hand holds nearer or farther; 0 while there are none.
     hand_spread: f32 = 0.0,
     /// The bar says how it works until the first toy is lifted.
     has_lifted_a_toy: bool = false,
-    /// While toys move, the picture keeps its samples of the last so many seconds where nothing moved: less noise, and
-    /// shadows that trail so much behind. At 0 every picture starts over.
+    /// While toys move or flames flicker, the picture keeps its samples of the last so many seconds where nothing
+    /// moved: less noise, and light and shadows that trail so much behind. At 0 every picture starts over.
     trail_time: f32 = 0.2,
     /// The time from one picture to the next, evened out over the last ten or so, and the time since the last began.
     picture_time: f32 = 1.0 / 60.0,
@@ -519,7 +561,19 @@ fn defaultCameraForScene(scene: SceneId) z.OrbitCamera {
             cam.pitch = 0.10;
             break :blk cam;
         },
+        .torchlit_house => torchlit_house.first_view,
     };
+}
+
+/// THE CAMERA THE PICTURE IS SEEN FROM. In the house its target stands inside a room, and its eye before the first wall
+/// on its way back. Everywhere else it is where the hand has put it.
+fn seenCamera(s: *const State) z.OrbitCamera {
+    var cam: z.OrbitCamera = s.cam;
+    if (s.house) |*house| {
+        cam.target = torchlit_house.insideRoom(cam.target);
+        cam.distance = house.freeDistance(cam.target, cam.eye());
+    }
+    return cam;
 }
 
 /// Whether a window is as small as a phone's, upright or lying: the bar and the drawer then stand in for the panel.
@@ -528,10 +582,10 @@ fn isCompactWindow(window: Rectangle) bool {
     return z.ui_real.Ui.isNarrow(window.width) or is_upright or window.height < 480.0;
 }
 
-/// Whether the bar at the top stands in for the panel: in a small window, and on every screen for the room of the
-/// toys, which needs all of it.
+/// Whether the bar at the top stands in for the panel: in a small window, and on every screen for the scenes that need
+/// all of it.
 fn hasBar(s: *const State) bool {
-    return s.scene == .toy_box or isCompactWindow(s.window);
+    return s.scene.isTouched() or isCompactWindow(s.window);
 }
 
 /// What the realtime camera looks through. All of the window where there is no bar: the panel can be moved out of the
@@ -559,6 +613,7 @@ fn cameraForViewport(s: *const State) z.OrbitCamera {
         .toy_box => {
             cam.distance = panels.roomDistance(s.window, orbit_opts.fovy_deg);
         },
+        .torchlit_house => {},
         .damaged_helmet => {
             cam.target = vec(0.0, 0.92, 0.0);
             cam.distance = if (upright) 4.25 else 3.15;
@@ -644,6 +699,7 @@ fn defaultHeatmapScaleForScene(scene: SceneId) f32 {
         .sky_diagnostic => 32.0,
         .custom_mesh => 56.0,
         .toy_box => 48.0,
+        .torchlit_house => 64.0,
     };
 }
 
@@ -701,6 +757,7 @@ fn sceneLabel(scene: SceneId) [:0]const u8 {
         .sky_diagnostic => "Sky / Floor",
         .custom_mesh => "Custom Mesh",
         .toy_box => "Toys 92k",
+        .torchlit_house => "House, 216 torches",
     };
 }
 
@@ -744,9 +801,17 @@ fn clearDisplayBuffer(s: *State) void {
     } else |_| {}
 }
 
+/// Gives the GPU, and the processor's twin, what has changed in the house since the last picture. `refresh` came first.
+fn sendHouse(s: *State, house: *House) !void {
+    var arena: ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    try rt.sendWorld(&s.pipe, &house.world, s.budget.pixels, arena.allocator(), .both);
+    s.budget = house.world.budget(s.budget.pixels);
+}
+
 /// Pack and upload whichever BVH format (`BVH2` or `QBVH8`) is currently active
 /// to BOTH `.gpu` and `.cpu` buffers so runtime A/B switching is instantaneous.
-fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
+fn uploadActiveTree(s: *State, reset_parity: bool) !void {
     if (reset_parity) {
         if (s.parity_probe) |*probe| {
             probe.request.discard();
@@ -761,6 +826,10 @@ fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
 
     if (s.scene == .sky_diagnostic) {
         return;
+    }
+    if (s.house) |*house| {
+        house.world.markAllUnsent();
+        return sendHouse(s, house);
     }
 
     if (s.two_level) |*two_level| {
@@ -851,6 +920,15 @@ fn freeToyBox(s: *State) void {
         old_box.deinit();
         s.toy_box = null;
     }
+}
+
+fn freeHouse(s: *State) void {
+    if (s.house) |*old_house| {
+        old_house.deinit();
+        s.house = null;
+    }
+    s.touch = null;
+    s.walk = null;
 }
 
 fn appendStudioFloor(
@@ -1066,6 +1144,13 @@ fn buildToys(s: *State) !void {
     uploadBothBackendsAt(&s.pipe, .prim_meta, layout.tex_atlas_base, helmet.atlas_pixels);
 }
 
+/// The house builds itself, in a world that has eight-wide trees only and says what the buffers must hold.
+fn buildHouse(s: *State) !void {
+    freeHouse(s);
+    s.node_format = .qbvh8;
+    s.house = try House.init(s.gpa, .{ .quality = s.build_quality });
+}
+
 /// Builds the chosen scene and both its trees, `BVH2` and `QBVH8`, at the active `build_quality` (`LOW`, `MEDIUM` or
 /// `HIGH`); gives the buffers its size and uploads its materials and textures. The trees go into `s` last, once nothing
 /// can fail any more: until then an error frees them here, and from then on `freeSceneTrees` does.
@@ -1079,6 +1164,9 @@ fn buildScene(s: *State, scene: SceneId) !void {
     }
     if (scene == .toy_box) {
         return buildToys(s);
+    }
+    if (scene == .torchlit_house) {
+        return buildHouse(s);
     }
 
     const cfg: bvh.BuildConfig = .{ .quality = s.build_quality };
@@ -1249,7 +1337,7 @@ fn usualBounces(s: *const State) u32 {
         return s.envelope.defaultBounces();
     }
     return switch (s.scene) {
-        .toy_box, .barn_lamp, .stanford_bunny, .amber_dragon => mobile_room_bounces,
+        .toy_box, .torchlit_house, .barn_lamp, .stanford_bunny, .amber_dragon => mobile_room_bounces,
         else => mobile_default_bounces,
     };
 }
@@ -1269,6 +1357,7 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
     if (scene != .toy_box) {
         freeToyBox(s);
     }
+    freeHouse(s);
     if (s.parity_probe) |*probe| {
         probe.request.discard();
         s.parity_probe = null;
@@ -1491,6 +1580,7 @@ fn sceneFileTag(scene: SceneId) []const u8 {
         .sky_diagnostic => "sky",
         .custom_mesh => "mesh",
         .toy_box => "toys",
+        .torchlit_house => "house",
     };
 }
 
@@ -1530,6 +1620,7 @@ pub fn buildParams(
         .cornell_box, .toy_box => rk.light_indoor_point,
         .damaged_helmet, .barn_lamp, .stanford_bunny, .amber_dragon, .custom_mesh => rk.light_studio,
         .crack_stress_grid, .diagonal_slats, .instanced_garden, .sky_diagnostic => rk.light_directional_sky,
+        .torchlit_house => rk.light_lamps_only,
     };
     var params: rk.Params = .{
         .exposure = exposure,
@@ -1565,7 +1656,7 @@ pub fn buildParams(
         .dof_focus_dist = cam.distance,
     };
     params.setLayout(layout);
-    rt.fillCameraParams(&params, cam.camera(orbit_opts), picture);
+    rt.fillCameraParams(&params, cam.camera(orbitOptions(scene, picture.place.view)), picture);
     return params;
 }
 
@@ -1583,7 +1674,7 @@ const Pass = struct {
 /// The `Params` of a pass over all of the picture, with the camera, the scene and the settings as they are now.
 fn currentParams(s: *const State, pass: Pass) rk.Params {
     var params: rk.Params = buildParams(
-        s.cam,
+        seenCamera(s),
         s.picture,
         s.frame_index,
         pass.sample,
@@ -1605,6 +1696,9 @@ fn currentParams(s: *const State, pass: Pass) rk.Params {
         s.heatmap_scale,
         .compute(s.budget),
     );
+    if (s.house) |*house| {
+        house.fillParams(&params, s.budget.pixels);
+    }
     params.history_limit = s.history_limit;
     params.glass_passes = glassPasses(s);
     params.stats_stride_mask = if (!s.use_gpu)
@@ -1728,6 +1822,7 @@ fn deinit(gpa: Allocator, s: *State) void {
     }
     freeSceneTrees(s);
     freeToyBox(s);
+    freeHouse(s);
     s.draw_image.deinit();
     s.pipe.deinit();
     s.ui_host.deinit();
@@ -1779,7 +1874,7 @@ fn switchScene(f: *z.Frame, s: *State, scene: SceneId) void {
         requestDragonScene(f, s);
         return;
     }
-    z.setMouseCursor(f.input, .default); // over a toy it is a hand (`stepHand`)
+    z.setMouseCursor(f.input, .default); // over a toy or a torch it is a hand (`stepHand`, `stepTouch`)
     loadScene(s, scene, true) catch |err| {
         log.err("zimr_raytracer_v2: failed to load scene: {s}", .{@errorName(err)});
     };
@@ -1941,7 +2036,7 @@ fn stepKernelTimes(s: *State) void {
 }
 
 fn switchNodeFormat(s: *State, format: bvh.NodeFormat) void {
-    if (s.node_format == format) {
+    if (s.node_format == format or s.house != null) {
         return;
     }
     syncCpuTreesToCurrentAnim(s);
@@ -1980,6 +2075,8 @@ fn handleHotkeys(f: *z.Frame, s: *State) void {
     const key_f: KbK = .f;
     const key_g: KbK = .g;
     const key_i: KbK = .i;
+    const key_k: KbK = .k;
+    const key_l: KbK = .l;
     const key_n: KbK = .n;
     const key_p: KbK = .p;
     const key_q: KbK = .q;
@@ -2014,6 +2111,8 @@ fn handleHotkeys(f: *z.Frame, s: *State) void {
         switchScene(f, s, .custom_mesh);
     } else if (z.isKeyPressed(f.input, key_x)) {
         switchScene(f, s, .toy_box);
+    } else if (z.isKeyPressed(f.input, key_l)) {
+        switchScene(f, s, .torchlit_house);
     } else if (z.isKeyPressed(f.input, key_a)) {
         s.animate_refit = !s.animate_refit;
     } else if (z.isKeyPressed(f.input, key_b)) {
@@ -2024,6 +2123,8 @@ fn handleHotkeys(f: *z.Frame, s: *State) void {
         s.use_gpu_refit = !s.use_gpu_refit;
     } else if (z.isKeyPressed(f.input, key_n)) {
         s.use_smooth_normals = !s.use_smooth_normals;
+    } else if (z.isKeyPressed(f.input, key_k)) {
+        s.has_flicker = !s.has_flicker;
     } else if (z.isKeyPressed(f.input, key_e)) {
         const next_e: u32 = (@backingInt(s.envelope) + 1) % 3;
         switchEnvelope(s, @fromBackingInt(@intCast(next_e)));
@@ -2074,8 +2175,21 @@ fn refitOnProcessor(s: *State, scene: *TwoLevelScene) void {
     uploadBothBackends(&s.pipe, .instances, scene.packed_instances);
 }
 
-/// Moves the toys by the time that has passed since the last picture. If any of them moved, the picture keeps only its
-/// newest samples (`rk.keepHistory`); once all are at rest it gathers them all again, and clears.
+/// While something moves the picture keeps only its newest samples (`rk.keepHistory`); once all is at rest it gathers
+/// them all again, and clears.
+fn trailSamples(s: *State, has_moved: bool) void {
+    if (has_moved and s.trail_time > 0.0) {
+        const pictures: f32 = @round(s.trail_time / @max(s.picture_time, 1.0e-3));
+        s.history_limit = @trunc(clamp(pictures, 2.0, 32.0));
+    } else if (has_moved) {
+        resetAccumulation(s);
+    } else if (s.history_limit != 0) {
+        s.sample_count = @min(s.sample_count, s.history_limit);
+        s.history_limit = 0;
+    }
+}
+
+/// Moves the toys by the time that has passed since the last picture.
 fn stepToys(s: *State) void {
     const box: *toys.ToyBox = if (s.toy_box) |*box| box else return;
     const scene: *TwoLevelScene = if (s.two_level) |*scene| scene else return;
@@ -2089,16 +2203,40 @@ fn stepToys(s: *State) void {
     if (has_moved) {
         discardParityProbe(s);
         refitOnProcessor(s, scene);
-        if (s.trail_time > 0.0) {
-            const pictures: f32 = @round(s.trail_time / @max(s.picture_time, 1.0e-3));
-            s.history_limit = @trunc(clamp(pictures, 2.0, 32.0));
-        } else {
-            resetAccumulation(s);
-        }
-    } else if (s.history_limit != 0) {
-        s.sample_count = @min(s.sample_count, s.history_limit);
-        s.history_limit = 0;
     }
+    trailSamples(s, has_moved);
+}
+
+/// Whether the light in the house changes from picture to picture. The video's picture and the still take many frames,
+/// and nothing changes meanwhile.
+fn isFlickering(s: *const State) bool {
+    return s.house != null and s.has_flicker and s.envelope == .realtime and s.house.?.burningCount() > 0;
+}
+
+/// Before each picture of the house: its roof is on while the eye is below it, its flames have flickered on, and the
+/// GPU gets what that changed, with what the finger has done since the last picture.
+fn stepHouse(s: *State, house: *House) !void {
+    const has_new_roof: bool = try house.setRoof(!torchlit_house.isAbove(seenCamera(s).eye()));
+    const is_flickering: bool = isFlickering(s);
+    if (is_flickering) {
+        try house.flicker(s.picture_time);
+    }
+    const has_changed: bool = has_new_roof or is_flickering or house.has_new_lights;
+    if (has_changed) {
+        discardParityProbe(s);
+        try sendHouse(s, house);
+        house.has_new_lights = false;
+    }
+    trailSamples(s, is_flickering);
+    if (has_changed and !is_flickering) {
+        resetAccumulation(s);
+    }
+}
+
+/// The line of sight through a place on the window.
+fn rayThrough(s: *const State, view: Rectangle, place: Vec2) Ray {
+    const camera: Camera3D = seenCamera(s).camera(orbitOptions(s.scene, view));
+    return z.getScreenToWorldRay(place - view.pos(), camera, view.width, view.height);
 }
 
 /// The line of sight through the pointer, or through the first finger when there are several, for a camera that looks
@@ -2108,7 +2246,7 @@ fn pointerRay(f: *z.Frame, s: *const State, view: Rectangle) Ray {
         z.getTouchPosition(f.input, 0)
     else
         z.getMousePosition(f.input);
-    return z.getScreenToWorldRay(place - view.pos(), s.cam.camera(orbit_opts), view.width, view.height);
+    return rayThrough(s, view, place);
 }
 
 /// How many times farther from the eye the hand goes in this frame: with the wheel, or with two fingers that close.
@@ -2156,6 +2294,99 @@ fn stepHand(f: *z.Frame, s: *State, view: Rectangle, is_over_panel: bool) bool {
     return is_grabbing;
 }
 
+/// WHAT A TOUCH DOES IN THE HOUSE. Pressed and let go again, without a drag, it is meant for what is under it: a torch
+/// goes out or burns again, and any other place is where the camera walks to. A drag turns the camera, as elsewhere.
+fn stepTouch(
+    f: *z.Frame,
+    s: *State,
+    house: *House,
+    view: Rectangle,
+    is_over_panel: bool,
+) !void {
+    const longest_touch: f32 = 0.4;
+    const farthest_touch: f32 = 12.0; // points
+    const finger_count: i32 = z.getTouchPointCount(f.input);
+    const place: Vec2 = if (finger_count > 0) z.getTouchPosition(f.input, 0) else z.getMousePosition(f.input);
+    const is_mouse: bool = finger_count == 0;
+    if (is_mouse) {
+        const is_over_torch: bool = !is_over_panel and
+            if (house.pointedAt(rayThrough(s, view, place))) |pointed| pointed == .torch else false;
+        z.setMouseCursor(f.input, if (is_over_torch) .pointing_hand else .default);
+    }
+
+    if (z.isMouseButtonPressed(f.input, .left) and !is_over_panel) {
+        s.touch = .{ .begin = place };
+        return;
+    }
+    const touch: *Touch = if (s.touch) |*touch| touch else return;
+    touch.seconds += f.time.raw_delta_time;
+    const is_drag: bool = finger_count > 1 or length2(place - touch.begin) > farthest_touch;
+    if (is_drag or touch.seconds > longest_touch) {
+        s.touch = null;
+        return;
+    }
+    const is_down: bool = finger_count > 0 or z.isMouseButtonDown(f.input, .left);
+    if (is_down) {
+        return;
+    }
+    const pointed: ?torchlit_house.Pointed = house.pointedAt(rayThrough(s, view, touch.begin));
+    s.touch = null;
+    switch (pointed orelse return) {
+        .torch => |number| {
+            if (s.envelope == .realtime) {
+                try house.switchTorch(number);
+                s.has_touched_a_torch = true;
+            }
+        },
+        .place => |target| {
+            s.walk = .into(seenCamera(s), target);
+        },
+    }
+}
+
+/// Takes the camera on by a frame's time. A hand on it ends the walk. From above it comes down steeply until it is near
+/// its place, for the walls of other rooms stand on every flatter way.
+fn stepWalk(s: *State, is_turned_by_hand: bool, seconds: f32) void {
+    const walk: torchlit_house.Walk = s.walk orelse return;
+    if (is_turned_by_hand) {
+        s.walk = null;
+        return;
+    }
+    const part: f32 = 1.0 - @exp(-7.0 * seconds);
+    s.cam.target += (walk.target - s.cam.target) * splat(part);
+    s.cam.yaw += (walk.yaw - s.cam.yaw) * part;
+    s.cam.distance += (walk.distance - s.cam.distance) * part;
+    const is_coming_down: bool = torchlit_house.isAbove(s.cam.eye()) and s.cam.distance > 1.5 * walk.distance;
+    if (!is_coming_down) {
+        s.cam.pitch += (walk.pitch - s.cam.pitch) * part;
+    }
+    const is_there: bool = distance3(walk.target, s.cam.target) < 0.01 and
+        @abs(walk.distance - s.cam.distance) < 0.01 and
+        @abs(walk.pitch - s.cam.pitch) < 0.005;
+    if (is_there) {
+        s.walk = null;
+    }
+}
+
+/// THE CAMERA IN THE HOUSE. A wall may stand in the eye's way: how far it wants to be then follows how far it can be,
+/// so that the first turn of the wheel brings it nearer. A metre more than it can is allowed: where it looks down, that
+/// takes it through the ceiling.
+fn moveHouseCamera(f: *z.Frame, s: *State, view: Rectangle, is_over_panel: bool) void {
+    const house: *House = if (s.house) |*house| house else return;
+    stepTouch(f, s, house, view, is_over_panel) catch |err| {
+        log.err("zimr_raytracer_v2: a torch cannot be switched: {s}", .{@errorName(err)});
+    };
+    const before: z.OrbitCamera = s.cam;
+    const seen_before: f32 = seenCamera(s).distance;
+    _ = s.cam.update(f, is_over_panel, orbitOptions(s.scene, view));
+    if (s.cam.distance < before.distance) {
+        s.cam.distance = @min(s.cam.distance, seen_before * s.cam.distance / before.distance);
+    }
+    const is_turned_by_hand: bool = !CameraPose.eql(.fromCamera(before), .fromCamera(s.cam));
+    stepWalk(s, is_turned_by_hand, f.time.raw_delta_time);
+    s.cam.distance = @min(s.cam.distance, seenCamera(s).distance + 1.0);
+}
+
 /// Puts the toys back where they were at first.
 fn tidyToys(s: *State) void {
     if (s.toy_box) |*box| {
@@ -2168,6 +2399,12 @@ fn tidyToys(s: *State) void {
 fn stepLiveRefit(s: *State) void {
     if (s.toy_box != null) {
         stepToys(s);
+        return;
+    }
+    if (s.house) |*house| {
+        stepHouse(s, house) catch |err| {
+            log.err("zimr_raytracer_v2: the house cannot change: {s}", .{@errorName(err)});
+        };
         return;
     }
     if (!s.animate_refit or s.envelope != .realtime) {
@@ -2264,7 +2501,8 @@ fn prepareActiveWavefront(
         }
         return null;
     }
-    return rt.prepareWavefrontKernels(pipe, node_format, is_path_mode, need_shadows, false, need_denoise);
+    const has_lights: bool = scene == .torchlit_house;
+    return rt.prepareWavefrontKernels(pipe, node_format, is_path_mode, need_shadows, has_lights, need_denoise);
 }
 
 fn dispatchActiveFrame(
@@ -2324,7 +2562,7 @@ fn requestStats(s: *State) void {
 /// `next` has another place or size. A still under way keeps the window it was begun for: it took a minute, and is not
 /// thrown away because the window changed by a line. True when the camera has moved.
 fn followCamera(s: *State, next: Picture) bool {
-    const pose: CameraPose = .fromCamera(s.cam);
+    const pose: CameraPose = .fromCamera(seenCamera(s));
     const has_moved: bool = if (s.last_pose) |last| !last.eql(pose) else true;
     const is_under_way: bool = s.sample_count > 0 or s.tile_cursor > 0;
     const keeps_its_window: bool = s.envelope != .realtime and is_under_way;
@@ -2349,7 +2587,8 @@ fn moveScene(s: *State) void {
 /// Asks for a strip from the middle of a picture's first sample, once a scene and while nothing moves in it: the
 /// processor's twin then traces the same rays, and the two are compared (`evaluateGpuCpuParity`).
 fn requestParityProbe(s: *State, params: rk.Params) void {
-    const is_at_rest: bool = !s.animate_refit and (if (s.toy_box) |*box| box.isAtRest() else true);
+    const are_toys_at_rest: bool = if (s.toy_box) |*box| box.isAtRest() else true;
+    const is_at_rest: bool = !s.animate_refit and are_toys_at_rest and !isFlickering(s);
     const is_wanted: bool = !s.parity_checked and
         s.parity_probe == null and
         is_at_rest and
@@ -2457,6 +2696,10 @@ fn traceStill(
     need_denoise: bool,
 ) void {
     _ = followCamera(s, next);
+    const is_new_picture: bool = s.sample_count == 0 and s.tile_cursor == 0;
+    if (is_new_picture) {
+        stepLiveRefit(s); // the house's roof goes by where the camera is
+    }
     const is_other_exposure: bool = s.exposure != s.last_exposure or s.enable_denoise != s.last_denoise;
     if (s.still_paused or s.still_finished) {
         if (is_other_exposure) {
@@ -2600,6 +2843,10 @@ fn drawPanelContents(
     u.sameLine(.{});
     if (radioBtn(u, "X:Toys", s.scene == .toy_box)) {
         switchScene(f, s, .toy_box);
+    }
+    u.sameLine(.{});
+    if (radioBtn(u, "L:House", s.scene == .torchlit_house)) {
+        switchScene(f, s, .torchlit_house);
     }
     if (s.custom_scene != null) {
         u.sameLine(.{});
@@ -2775,6 +3022,15 @@ fn drawPanelContents(
         }
         u.text("Drag a toy to lift it, let go to throw it.", .{});
         u.text("{s}", .{if (s.mobile_rt_mode) "Two fingers: nearer, farther." else "Wheel: nearer, farther."});
+    } else if (s.house) |*house| {
+        _ = u.checkbox("Flicker[K]", &s.has_flicker);
+        u.text("Touch a torch: it goes out, or burns again.", .{});
+        u.text("Touch another place to go there.", .{});
+        u.text("{d} of {d} torches burn, {d} lamps in the table", .{
+            house.burningCount(),
+            torchlit_house.torch_count,
+            house.world.light_table.len,
+        });
     }
 
     _ = u.checkbox("SmoothN[N]", &s.use_smooth_normals);
@@ -2797,7 +3053,7 @@ fn drawPanelContents(
             s.max_bounces = @intCast(bounces_i32);
         }
     }
-    if (s.scene == .toy_box) {
+    if (s.scene.isTouched()) {
         _ = u.slider("Trail", &s.trail_time, .{ .min = 0.0, .max = 0.6, .fmt = "{d:.2} s" });
     }
 
@@ -2838,7 +3094,9 @@ fn drawPanelContents(
     const active_kb: f32 = _f32(active_stats.bvh_bytes) / 1024.0;
     const bvh2_kb: f32 = _f32(s.bvh2_stats.bvh_bytes) / 1024.0;
     const qbvh8_kb: f32 = _f32(s.qbvh8_stats.bvh_bytes) / 1024.0;
-    if (s.two_level) |*scene| {
+    if (s.house) |*house| {
+        u.text("Inst: {d} of {d} meshes", .{ house.world.instances.items.len, house.world.trees.items.len });
+    } else if (s.two_level) |*scene| {
         u.text("Inst: {d} ({d} eff / {d} stored = {d:.0}x)", .{
             scene.instances.len,
             scene.seen_triangles,
@@ -2909,7 +3167,7 @@ fn drawKernelTimes(u: z.ui_real.Ui, times: *const KernelTimes, screen_width: f32
     }
 }
 
-/// What the bar holds: the drawer's button, the camera's, the toys', and one line of text.
+/// What the bar holds: the drawer's button, the camera's, the toys' and the house's, and one line of text.
 fn drawBar(
     f: *z.Frame,
     u: z.ui_real.Ui,
@@ -2934,6 +3192,15 @@ fn drawBar(
         switchScene(f, s, .toy_box);
     }
     u.sameLine(.{});
+    const is_in_house: bool = s.scene == .torchlit_house;
+    if (is_in_house) {
+        if (u.button("Above", .{})) {
+            s.walk = .above(seenCamera(s), cameraView(s));
+        }
+    } else if (u.button("House", .{})) {
+        switchScene(f, s, .torchlit_house);
+    }
+    u.sameLine(.{});
 
     u.alignTextToFramePadding();
     if (compile_status) |msg| {
@@ -2945,6 +3212,12 @@ fn drawBar(
             "Drag a toy, throw it. Two fingers: nearer, farther."
         else
             "Drag a toy to lift it, let go to throw it. Wheel: nearer, farther.";
+        u.text("{s}", .{hint});
+    } else if (is_in_house and !s.has_touched_a_torch) {
+        const hint: []const u8 = if (is_narrow)
+            "Touch a torch"
+        else
+            "Touch a torch: it goes out. Touch another place: go there.";
         u.text("{s}", .{hint});
     } else if (s.envelope == .realtime) {
         const pictures_per_second: f32 = 1.0 / @max(s.picture_time, 1.0e-3);
@@ -2990,8 +3263,12 @@ fn update(f: *z.Frame, s: *State) void {
     if (!u.wantCaptureKeyboard()) {
         handleHotkeys(f, s);
     }
-    const is_holding_a_toy: bool = stepHand(f, s, cameraView(s), u.wantCaptureMouse());
-    _ = s.cam.update(f, u.wantCaptureMouse() or is_holding_a_toy, orbit_opts);
+    if (s.scene == .torchlit_house) {
+        moveHouseCamera(f, s, cameraView(s), u.wantCaptureMouse());
+    } else {
+        const is_holding_a_toy: bool = stepHand(f, s, cameraView(s), u.wantCaptureMouse());
+        _ = s.cam.update(f, u.wantCaptureMouse() or is_holding_a_toy, orbit_opts);
+    }
     if (s.toy_box) |*box| {
         box.wait(f.time.raw_delta_time);
     }

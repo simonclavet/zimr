@@ -403,6 +403,7 @@
   <tr><td>View: Nodes</td><td><kbd>V</kbd></td><td>how hard each dot works</td></tr>
   <tr><td>DoF</td><td><kbd>B</kbd></td><td>the lens</td></tr>
   <tr><td>Toys</td><td><kbd>X</kbd></td><td>the box of toys: drag one, and let go to throw it</td></tr>
+  <tr><td>House</td><td><kbd>L</kbd></td><td>36 rooms and 216 torches: touch a torch and it goes out, touch a floor and you go there</td></tr>
   <tr><td>SmoothN</td><td><kbd>N</kbd></td><td>the flat triangles of the toys&rsquo; balls</td></tr>
 </table>
 
@@ -501,6 +502,7 @@
   <li><a href="#beer-lambert-glass">Volumetric Beer-Lambert Glass Absorption</a></li>
   <li><a href="#showcase-benchmarks">Curated Showcase Scenes &amp; Measured Results</a></li>
   <li><a href="#box-of-toys">A Box of Toys: Bodies to Grab and Throw in the Cornell Box</a></li>
+  <li><a href="#torchlit-house">A House of 216 Torches: Which Lamp to Ask</a></li>
   </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
@@ -8082,6 +8084,8 @@ inline fn dispatchTrace(
 ) GpuHit {
     // Shadow rays always test both sides so thin single-sided walls cast shadows.
     const cull: bvh.BackfaceCull = if (comptime query_kind == .closest) cfg.cull_primary else .none;
+    const all: u32 = bvh.default_instance_mask;
+    const mask: u32 = if (comptime query_kind == .closest) all else all &amp; ~mask_seen_only;
     return switch (node_format) {
         .bvh2 =&gt; traceBvh2Gpu(
             query_kind,
@@ -8090,7 +8094,7 @@ inline fn dispatchTrace(
             cfg.root_idx,
             cfg.node_count,
             cfg.tlas_enabled,
-            bvh.default_instance_mask,
+            mask,
             ray,
         ),
         .qbvh8 =&gt; traceQbvh8Gpu(
@@ -8100,7 +8104,7 @@ inline fn dispatchTrace(
             cfg.root_idx,
             cfg.node_count,
             cfg.tlas_enabled,
-            bvh.default_instance_mask,
+            mask,
             ray,
         ),
     };
@@ -10263,8 +10267,7 @@ pub fn volumetricGlass(
 
 <details class="src-fold" data-src="examples/zimr_raytracer_v2/zimr_raytracer_v2.zig" data-decl="fn stepToys(">
   <summary><code>stepToys</code> &mdash; from the clock to the picture: the physics advances, the instances follow, the top tree is refitted</summary>
-  <pre><code class="zig">/// Moves the toys by the time that has passed since the last picture. If any of them moved, the picture keeps only its
-/// newest samples (`rk.keepHistory`); once all are at rest it gathers them all again, and clears.
+  <pre><code class="zig">/// Moves the toys by the time that has passed since the last picture.
 fn stepToys(s: *State) void {
     const box: *toys.ToyBox = if (s.toy_box) |*box| box else return;
     const scene: *TwoLevelScene = if (s.two_level) |*scene| scene else return;
@@ -10278,16 +10281,8 @@ fn stepToys(s: *State) void {
     if (has_moved) {
         discardParityProbe(s);
         refitOnProcessor(s, scene);
-        if (s.trail_time &gt; 0.0) {
-            const pictures: f32 = @round(s.trail_time / @max(s.picture_time, 1.0e-3));
-            s.history_limit = @trunc(clamp(pictures, 2.0, 32.0));
-        } else {
-            resetAccumulation(s);
-        }
-    } else if (s.history_limit != 0) {
-        s.sample_count = @min(s.sample_count, s.history_limit);
-        s.history_limit = 0;
     }
+    trailSamples(s, has_moved);
 }</code></pre>
 </details>
 
@@ -10424,10 +10419,214 @@ pub fn keepHistory(
 
 <p>The past it keeps is counted in time, not in pictures: 0.2 s by default, twelve pictures at 60 a second. The price is that a shadow, or the color a toy throws on a wall, trails the toy by about as much. The panel&rsquo;s <em>Trail</em> slider moves between the two evils, and at 0 every picture starts over. Once everything is at rest the limit goes, and the samples gather as in any other scene.</p>
 
+<h3 id="torchlit-house">10.6 A House of 216 Torches: Which Lamp to Ask</h3>
+
+<p>Key <code>L</code> opens a house of 36 rooms. 216 torches burn in it, and nine lanterns hang from its ceilings. Touch a torch and it goes out, touch it again and it burns; touch any other place and the camera goes there. The button <em>Above</em> lifts the camera over the walls, and the roof comes off.</p>
+
+<p>In the scenes before this one, a shadow ray had one lamp to go to. Here it has 234, for a lantern counts twice, once for each of its triangles. To ask them all takes 234 rays at every stop of every path. To ask one of them at random is right on average and useless in practice: nearly always it is a torch behind five walls.</p>
+
+<p><b>So each path looks at several lamps, and asks one.</b> To <em>look</em> costs no ray, only a little arithmetic: what would this lamp bring to the eye by way of this surface, if nothing stood between? To <em>ask</em> costs a shadow ray through the whole house. At each stop <code>wfPickLight</code> looks at 16 lamps and keeps one by lot, each with a chance in proportion to what it would bring. The one it keeps then brings the sum of what all 16 would. That is exact on average, however many it looks at (it is known as resampling, and Talbot described it in 2005). More looks only take noise away: in this house, 16 instead of 1 leave a twentieth of the variance in what the eye sees directly.</p>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn wfPickLight(">
+  <summary><code>wfPickLight</code> &mdash; looks at several lamps of the table, and keeps the one the shadow ray goes to</summary>
+  <pre><code class="zig">/// Wavefront Stage 3c, in a scene with a table of lights only: picks the one light a path sends its shadow ray to.
+///
+/// The path looks at several lights, drawn by nothing but their power, and at one point of each. It reckons what each
+/// would bring to the eye if nothing stood in between, and keeps one of them, in proportion (Talbot's resampling, where
+/// ReSTIR begins). What the shading asked for itself, a ray to the sun, is one more to choose from. The one that is
+/// kept brings the sum of what all of them would, which makes up for the others: on average the light is exact, however
+/// few it looks at, and more looks take away noise.
+pub fn wfPickLight(id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (P.tile_width == 0 or id &gt;= tile_pixel_count) {
+        return;
+    }
+
+    const u_base: u32 = P.wf_u32_base + id * wf_u32_stride;
+    const flags: u32 = b_display[u_base + wf_u32_flags];
+    if ((flags &amp; wf_flag_wants_lamp) == 0) {
+        return;
+    }
+
+    const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
+    const from_pack: Vec = b_accum[v_base + wf_vec_shadow_origin];
+    const from: Vec = vec(from_pack[0], from_pack[1], from_pack[2]);
+    const paint_pack: Vec = b_accum[v_base + wf_vec_lamp_paint];
+    const paint: Vec = vec(paint_pack[0], paint_pack[1], paint_pack[2]);
+    const alpha: f32 = paint_pack[3];
+    const is_gloss: bool = alpha &gt; 0.0;
+    const shade_n: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_shade_n]);
+    const geom_n: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_geom_n]);
+    const wo: Vec = decodeOctahedralNormal(b_display[u_base + wf_u32_lamp_wo]);
+    const gloss_rg: u32 = b_display[u_base + wf_u32_lamp_gloss_rg];
+    const gloss: Vec = vec(
+        unpackUnorm16(gloss_rg),
+        unpackUnorm16(gloss_rg &gt;&gt; 16),
+        unpackUnorm16(b_display[u_base + wf_u32_lamp_gloss_b]),
+    );
+    const n_dot_v: f32 = @max(dot3(wo, shade_n), 1.0e-4);
+    const lambda_v: f32 = ggxLambda(n_dot_v, alpha);
+
+    // The shading has counted this hit already.
+    const bounce: u32 = ((flags &gt;&gt; wf_bounce_shift) &amp; wf_bounce_mask) - 1;
+    const looks: u32 = lampLooks(bounce);
+    const looks_f: f32 = _f32(looks);
+    const looks_worth: f32 = worthOfLooks(looks);
+    const shares: bool = (flags &amp; wf_flag_shares_lamps) != 0;
+    var rng: u32 = b_display[u_base + wf_u32_rng];
+
+    var kept: Vec = vec(0.0, 0.0, 0.0);
+    var kept_dir: Vec = vec(0.0, 1.0, 0.0);
+    var kept_t_far: f32 = 0.0;
+    var kept_weight: f32 = 0.0;
+    var weight_sum: f32 = 0.0;
+    if ((flags &amp; wf_flag_has_shadow) != 0) {
+        const asked_for: Vec = b_accum[v_base + wf_vec_hit_or_shadow_contrib];
+        const asked_dir: Vec = b_accum[v_base + wf_vec_shadow_dir];
+        kept = vec(asked_for[0], asked_for[1], asked_for[2]);
+        kept_dir = vec(asked_dir[0], asked_dir[1], asked_dir[2]);
+        kept_t_far = asked_dir[3];
+        kept_weight = luminance3(kept);
+        weight_sum = kept_weight;
+    }
+
+    // The looks spread evenly over the table and over the lights' points: from a random start, in steps of the R3
+    // sequence (Roberts 2018), as whole numbers that wrap around.
+    var place: u32 = nextRngU32(&amp;rng);
+    var along: u32 = nextRngU32(&amp;rng);
+    var across: u32 = nextRngU32(&amp;rng);
+    var look_index: u32 = 0;
+    while (look_index &lt; looks) : (look_index += 1) {
+        const look: LampLook = lookAtLamp(
+            from,
+            place,
+            _f32(along &gt;&gt; 8) * (1.0 / 16_777_216.0),
+            _f32(across &gt;&gt; 8) * (1.0 / 16_777_216.0),
+        );
+        place +%= 3_518_319_155;
+        along +%= 2_882_110_345;
+        across +%= 2_360_945_575;
+
+        const n_dot_l: f32 = dot3(shade_n, look.dir);
+        if (n_dot_l &gt; 0.0 and dot3(geom_n, look.dir) &gt; 0.0) {
+            // What the surface sends on to the eye of the light from there, and its own chance to send a ray there.
+            var sent_on: Vec = splat(n_dot_l * 0.318309886);
+            var scatter_chance: f32 = n_dot_l * 0.318309886;
+            if (is_gloss) {
+                const h_vec: Vec = normalize3(wo + look.dir);
+                const n_dot_h: f32 = @max(dot3(shade_n, h_vec), 1.0e-4);
+                const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
+                const d_over_4v: f32 = ggxD(n_dot_h, alpha) / (4.0 * n_dot_v);
+                sent_on = schlickFresnelVec(gloss, v_dot_h) *
+                    splat(d_over_4v / (1.0 + lambda_v + ggxLambda(n_dot_l, alpha)));
+                scatter_chance = d_over_4v / (1.0 + lambda_v);
+            }
+            const share: f32 = if (shares and look.chance &gt; 0.0)
+                misPowerWeight(look.chance * looks_worth, scatter_chance)
+            else
+                1.0;
+            const brings: Vec = paint * sent_on * look.light * splat(share / looks_f);
+            const weight: f32 = luminance3(brings);
+            weight_sum += weight;
+            if (randF32(&amp;rng) * weight_sum &lt; weight) {
+                kept = brings;
+                kept_dir = look.dir;
+                kept_t_far = @max(look.distance - 2.0e-3, 1.0e-4);
+                kept_weight = weight;
+            }
+        }
+    }
+
+    b_display[u_base + wf_u32_rng] = rng;
+    var next_flags: u32 = flags &amp; ~(wf_flag_wants_lamp | wf_flag_shares_lamps | wf_flag_has_shadow);
+    if (kept_weight &gt; 0.0) {
+        var light: Vec = kept * splat(weight_sum / kept_weight);
+        if (bounce &gt; 0 and P.firefly_clamp &gt; 0.0) {
+            light = vec(
+                @min(light[0], P.firefly_clamp),
+                @min(light[1], P.firefly_clamp),
+                @min(light[2], P.firefly_clamp),
+            );
+        }
+        b_accum[v_base + wf_vec_hit_or_shadow_contrib] = vec4(light[0], light[1], light[2], 0.0);
+        b_accum[v_base + wf_vec_shadow_dir] = vec4(kept_dir[0], kept_dir[1], kept_dir[2], kept_t_far);
+        next_flags |= wf_flag_has_shadow;
+    }
+    b_display[u_base + wf_u32_flags] = next_flags;
+}</code></pre>
+</details>
+
+<p><b>The 16 are not drawn evenly.</b> A lamp should be looked at as often as it is bright, and to find it must take no search. An <em>alias table</em> does both (Walker, 1977). It has as many rows as there are lamps, and all rows are equally likely. Each belongs to one lamp, which shares it with a second, brighter one, and a threshold says how much of the row is whose. One random number then does everything: its whole part names the row, and its fraction falls on one side of the threshold or the other. That takes two reads, for ten lamps or for ten thousand.</p>
+
+<details class="src-fold" data-src="src/raytracer_lights.zig" data-decl="pub fn makeTable(">
+  <summary><code>makeTable</code> &mdash; the weak lamps&rsquo; rows are filled up by the strong ones</summary>
+  <pre><code class="zig">/// Makes the table of `lights`, as many rows as there are lights, and gives back the sum of their power
+/// (`Params.light_power`). With no light in any of them it is 0, and the kernels must be told that there are none.
+pub fn makeTable(
+    scratch: Allocator,
+    lights: []const Light,
+    table: []GpuLight,
+) Allocator.Error!f32 {
+    assertf(lights.len == table.len, @src(), "{d} lights for a table of {d} rows", .{ lights.len, table.len });
+    const count: usize = lights.len;
+    // How much of its light a row still has to place, in rows: 1 is what every row holds.
+    const left: []f64 = try scratch.alloc(f64, count);
+    defer scratch.free(left);
+    // The weak ones' numbers from the front, the strong ones' from the back.
+    const waiting: []u32 = try scratch.alloc(u32, count);
+    defer scratch.free(waiting);
+
+    var sum: f64 = 0.0;
+    for (lights, left) |light, *own| {
+        own.* = power(light);
+        sum += own.*;
+    }
+    const rows_per_power: f64 = if (sum &gt; 0.0) _f64(count) / sum else 0.0;
+    var weak_end: usize = 0;
+    var strong_start: usize = count;
+    for (lights, table, left, 0..) |light, *row, *own, number| {
+        own.* *= rows_per_power;
+        const chance: f32 = @floatCast(own.* / _f64(count));
+        const signed_chance: f32 = if (light == .triangle) chance else -chance;
+        // Alone in its row, until another shares it.
+        row.* = pack(light);
+        row.rows[0] = vec4(1.0, _f32(number), signed_chance, signed_chance);
+        if (own.* &lt; 1.0) {
+            waiting[weak_end] = _u32(number);
+            weak_end += 1;
+        } else {
+            strong_start -= 1;
+            waiting[strong_start] = _u32(number);
+        }
+    }
+
+    while (weak_end &gt; 0 and strong_start &lt; count) {
+        weak_end -= 1;
+        const weak: u32 = waiting[weak_end];
+        const strong: u32 = waiting[strong_start];
+        const row: *Vec = &amp;table[weak].rows[0];
+        row.* = vec4(@floatCast(left[weak]), _f32(strong), row[2], table[strong].rows[0][2]);
+        left[strong] -= 1.0 - left[weak];
+        if (left[strong] &lt; 1.0) {
+            strong_start += 1;
+            waiting[weak_end] = strong;
+            weak_end += 1;
+        }
+    }
+    return @floatCast(sum);
+}</code></pre>
+</details>
+
+<p>A flickering flame is another lamp in each picture, so the table is made anew each time: 24 microseconds of the processor&rsquo;s time for the whole house, and 15 KB to send. Nothing else of the house is touched. It is an <code>RtWorld</code>: meshes that are built once, entities that show them, lamps, and a list of what the graphics card does not have yet.</p>
+
+<p><b>The flame you see is not the lamp that shines.</b> The flame is a mesh of 240 triangles in three colors. In the table a ball of 4 cm stands for it, which has one row and is easy to look at. Both would light the wall twice over, so the flame&rsquo;s material is only seen: by the eye, and in mirrors. And since the ball lies inside the flame, the flame must not stand in its light: its instance has a mask that shadow rays pass by.</p>
+
+<p>One weakness shows around the torches, where the picture needs a second to clear. The torch beside your hand is one lamp of 234, so 16 looks find it for one path in 15, and all the others see the wall there too dark. A lamp that is near should be looked at more often than one that is bright and far away. For that, each place in the house would need a table of its own.</p>
+
 <h2 id="reference">11. API Reference</h2>
 <p>Generated automatically from the shipped source files by <code>zig build doc-folds</code>.</p>
 
-<!--doc-folds:ref src/bvtree.zig src/gpu/rt_kernels.zig src/raytracer.zig examples/zimr_raytracer_v2/zimr_raytracer_v2.zig examples/zimr_raytracer_v2/two_level_scene.zig examples/zimr_raytracer_v2/toy_box.zig examples/zimr_raytracer_v2/convex_pieces.zig-->
+<!--doc-folds:ref src/bvtree.zig src/gpu/rt_kernels.zig src/raytracer.zig src/raytracer_world.zig src/raytracer_lights.zig examples/zimr_raytracer_v2/zimr_raytracer_v2.zig examples/zimr_raytracer_v2/two_level_scene.zig examples/zimr_raytracer_v2/toy_box.zig examples/zimr_raytracer_v2/torchlit_house.zig examples/zimr_raytracer_v2/convex_pieces.zig-->
 <p><strong><code>src/bvtree.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -10656,6 +10855,7 @@ pub fn keepHistory(
 <tr><td><code>light_furnace</code></td><td>Uniform unit <code>(1, 1, 1)</code> sky dome with zero direct lights (white-furnace test).</td></tr>
 <tr><td><code>light_studio</code></td><td>Dark studio cyclorama with warm key softbox, cool rim softbox, and directional key NEE.</td></tr>
 <tr><td><code>light_lamps_only</code></td><td>The lights of the table alone (<code>Params.light_count</code>), before a plain background (<code>Params.background_r</code>).</td></tr>
+<tr><td><code>mask_seen_only</code></td><td>WHAT IS SEEN AND CASTS NO SHADOW: an instance whose mask is this bit alone.</td></tr>
 <tr><td><code>glow_by_chance</code></td><td>What a glowing material does for the light of its scene (<code>Material.glow</code>).</td></tr>
 <tr><td><code>glow_in_table</code></td><td>Its triangles are lights of the table, where shadow rays are sent to them.</td></tr>
 <tr><td><code>glow_only_seen</code></td><td>Another light of the table stands for it, a ball for the flame of a torch: it is seen, by the eye and in mirrors, and gives no light of its own.</td></tr>
@@ -10724,6 +10924,7 @@ pub fn keepHistory(
 <tr><td><code>kernel_specs</code></td><td>Comptime-built shader table (<code>@embedFile(name ++ "_wgsl")</code>) for every active entry of <code>rt_kernels</code>: 15 portable Wavefront + SVGF denoiser + utility WGSL entries on WebGPU, plus native-only <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> SPIR-V on desktop.</td></tr>
 <tr><td><code>initPipe</code></td><td>THE PATH TRACER'S PIPE ON A GPU, its buffers as long as <code>budget</code> asks (<code>Compute.initGpuSized</code>), its kernels compiled when they are first needed (<code>prepareWavefrontKernels</code>).</td></tr>
 <tr><td><code>resizePipe</code></td><td>GIVES THE PIPE THE BUFFERS <code>budget</code> ASKS FOR; nothing compiles again.</td></tr>
+<tr><td><code>Sides</code></td><td>Which copies of the buffers get what is sent (<code>sendWorld</code>).</td></tr>
 <tr><td><code>sendWorld</code></td><td>GIVES THE PIPE WHAT IT LACKS OF A GAME WORLD, for a picture of at most <code>pixels</code> pixels: only what has changed, or everything when the world has outgrown a buffer.</td></tr>
 <tr><td><code>usesNativePushRefit</code></td><td>True on desktop Vulkan builds where <code>dispatchGpuBvh2Refit</code> / <code>dispatchGpuQbvh8Refit</code> stream all bottom-up tree levels inside ONE <code>Pipe.beginBatch()</code> ..</td></tr>
 <tr><td><code>RenderEnvelope</code></td><td>Three target rendering workflows sharing the exact same Wavefront compute pipeline: - <code>.realtime</code>: interactive 60 fps progressive path tracing (auto-tiled Wavefront dispatch) - <code>.offline_video</code>: ~1 s/frame TDR-safe tile-chunked render (32 spp, 6 bounces) - <code>.hero_still</code>: high-spp TDR-safe tile-chunked still (256 spp, 8 bounces + auto PNG)</td></tr>
@@ -10747,6 +10948,35 @@ pub fn keepHistory(
 <tr><td><code>PngExporter</code></td><td>Non-blocking pure-Zig PNG exporter built on <code>Pipe.requestRange(.display)</code> + <code>z.codecs.png.encode</code> + <code>z.userfile.offerDownload</code> (identical API on Web &amp; Native).</td></tr>
 <tr><td><code>LoadedScene</code></td><td>Complete CPU-side imported 3D scene ready for <code>BVTree</code> building and GPU upload: world-space triangles (with smooth normals, Q4.11 UVs, and per-primitive material IDs), physically based <code>Material</code> descriptors, and shelf-packed RGBA8 2D texture atlas rows.</td></tr>
 <tr><td><code>loadSceneFromBytes</code></td><td>Load a complete multi-material textured <code>.glb</code> / <code>.gltf</code>, <code>.obj</code>, or <code>.stl</code> scene into world-space <code>bvtree.Triangle</code>s, physically based <code>rk.Material</code>s (mapped starting at <code>material_offset</code>), and a shelf-packed RGBA8 2D texture atlas.</td></tr>
+</table>
+
+<p><strong><code>src/raytracer_world.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>ShiningBall</code></td><td>—</td></tr>
+<tr><td><code>Error</code></td><td>Why something does not go into the world: there is no memory, or a buffer would be longer than any may be.</td></tr>
+<tr><td><code>TexturesHandle</code></td><td>—</td></tr>
+<tr><td><code>MaterialHandle</code></td><td>—</td></tr>
+<tr><td><code>MeshHandle</code></td><td>—</td></tr>
+<tr><td><code>EntityHandle</code></td><td>—</td></tr>
+<tr><td><code>LightHandle</code></td><td>—</td></tr>
+<tr><td><code>SpawnOptions</code></td><td>—</td></tr>
+<tr><td><code>RayHit</code></td><td>What a ray meets first.</td></tr>
+<tr><td><code>Write</code></td><td>ONE WRITE into the kernels' buffers: <code>data</code> goes into the field it is named for, from the element <code>offset</code> on.</td></tr>
+<tr><td><code>RtWorld</code></td><td>The world, as the head of this file tells it.</td></tr>
+</table>
+
+<p><strong><code>src/raytracer_lights.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>GlowingTriangle</code></td><td>A triangle of the scene that glows.</td></tr>
+<tr><td><code>Cone</code></td><td>The cone of a spotlight: all of the light up to <code>inner_turns</code> from its axis, none from <code>outer_turns</code> on.</td></tr>
+<tr><td><code>ShiningBall</code></td><td>A small ball that shines, evenly all around or in a cone.</td></tr>
+<tr><td><code>Light</code></td><td>One light, as the processor knows it.</td></tr>
+<tr><td><code>power</code></td><td>All the light it gives off, in every direction together, over pi.</td></tr>
+<tr><td><code>makeTable</code></td><td>Makes the table of <code>lights</code>, as many rows as there are lights, and gives back the sum of their power (<code>Params.light_power</code>).</td></tr>
+<tr><td><code>lampOf</code></td><td>The lamp that a glowing triangle of a mesh is, where <code>placed</code> puts the mesh.</td></tr>
+<tr><td><code>dropRepeats</code></td><td>Drops all but one of the triangles that are the same, among those from <code>first</code> on, and puts them in order.</td></tr>
 </table>
 
 <p><strong><code>examples/zimr_raytracer_v2/zimr_raytracer_v2.zig</code></strong></p>
@@ -10782,6 +11012,21 @@ pub fn keepHistory(
 <tr><td><code>bunny_size</code></td><td>—</td></tr>
 <tr><td><code>buildMeshes</code></td><td>The triangles of every mesh, by its number.</td></tr>
 <tr><td><code>ToyBox</code></td><td>—</td></tr>
+</table>
+
+<p><strong><code>examples/zimr_raytracer_v2/torchlit_house.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>room_count</code></td><td>—</td></tr>
+<tr><td><code>torch_count</code></td><td>—</td></tr>
+<tr><td><code>wall_height</code></td><td>—</td></tr>
+<tr><td><code>isAbove</code></td><td>Whether an eye stands higher than the walls.</td></tr>
+<tr><td><code>insideRoom</code></td><td>The nearest place inside a room, at arm's length from its walls, and higher than all that stands on its floor.</td></tr>
+<tr><td><code>first_view</code></td><td>What the camera shows first: a corner of a room, and doors into others on both sides of it.</td></tr>
+<tr><td><code>fovyDeg</code></td><td>THE ANGLE THE EYE SEES, from the top of the view to its bottom.</td></tr>
+<tr><td><code>Walk</code></td><td>Where the camera is on its way to, a little nearer each picture.</td></tr>
+<tr><td><code>Pointed</code></td><td>What a finger on the picture points at.</td></tr>
+<tr><td><code>House</code></td><td>—</td></tr>
 </table>
 
 <p><strong><code>examples/zimr_raytracer_v2/convex_pieces.zig</code></strong></p>

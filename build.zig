@@ -11218,7 +11218,8 @@ pub fn build(b: *std.Build) void {
     // test-raytracer-v2: fast host tests of src/gpu/rt_kernels.zig, which are in a file of their own beside it
     // (rt_kernels_tests.zig, which no GPU build compiles), and of src/bvtree.zig (BVTree builders,
     // watertightness oracles, path tracer, GPU bounds reduction & refit) - only zm, bvtree, and kompute. And of the
-    // example's own files that need no picture: its scenes of two levels, and its box of toys, on the physics engine.
+    // example's own files that need no picture: its scenes of two levels, its box of toys, on the physics engine, and
+    // its house of torches.
     {
         const rt_kompute_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/kompute.zig"),
@@ -11290,12 +11291,32 @@ pub fn build(b: *std.Build) void {
             world_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
         }
         rt_test_step.dependOn(&b.addRunArtifact(world_test).step);
-        // The box of toys brings the tests of the convex pieces it is made of.
+        // The example's files, over the engine and its tree module. The house stands on the game world; the box of toys
+        // brings the tests of the convex pieces it is made of.
+        const engine_bvtree_mod: *Module = zimr_native_mod.import_table.get("bvtree").?;
+        const example_kernels_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        example_kernels_mod.addImport("zm", zimrmath_mod);
+        example_kernels_mod.addImport("kompute", rt_kompute_mod);
+        example_kernels_mod.addImport("bvtree", engine_bvtree_mod);
+        const example_raytracer_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/raytracer.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        example_raytracer_mod.addImport("zimr", zimr_native_mod);
+        example_raytracer_mod.addImport("zm", zimrmath_mod);
+        example_raytracer_mod.addImport("bvtree", engine_bvtree_mod);
+        example_raytracer_mod.addImport("rt_kernels", example_kernels_mod);
         for ([_][]const u8{
             "src/raytracer_view.zig",
             "examples/zimr_raytracer_v2/panels.zig",
             "examples/zimr_raytracer_v2/two_level_scene.zig",
             "examples/zimr_raytracer_v2/toy_box.zig",
+            "examples/zimr_raytracer_v2/torchlit_house.zig",
         }) |path| {
             const example_test_mod: *Module = b.createModule(.{
                 .root_source_file = b.path(path),
@@ -11304,6 +11325,7 @@ pub fn build(b: *std.Build) void {
             });
             example_test_mod.addImport("zm", zimrmath_mod);
             example_test_mod.addImport("zimr", zimr_native_mod);
+            example_test_mod.addImport("raytracer", example_raytracer_mod);
             const example_test: *Compile = b.addTest(.{ .root_module = example_test_mod });
             if (test_filter) |f| {
                 example_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
