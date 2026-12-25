@@ -1,6 +1,6 @@
 //! examples/cubyz/shadow_casters.zig - which of the boxes in the picture throw a shadow into the light of the sun or
-//! the moon (`shaders/thing_shadow.zig`): animals, hikers, firewood, falling trees, but no flames, no smoke and no
-//! rain.
+//! the moon (`shaders/thing_shadow.zig`): animals, hikers, firewood, falling trees, but no flames, no smoke, no rain
+//! and no snow.
 //!
 //! Nothing here asks the GPU, so the tests run without one.
 //!
@@ -23,11 +23,12 @@ const Run = land_draws.Run;
 /// More would be more draws than the shadows are worth.
 pub const most_runs: usize = 16;
 
-/// Half of what a twig has, and more than a drop of rain: its length and its thickness, in meters.
-const least_half_length: f32 = 0.04;
+/// In meters. A snowflake is shorter (0.042 at most), and the pieces of a broken block are longer until they shrink.
+const least_half_length: f32 = 0.045;
+/// In meters. A twig is thicker, and a drop of rain is thinner.
 const least_half_thickness: f32 = 0.015;
-/// Embers glow and still throw a shadow, flames do not.
-const brightest_glow: f32 = 0.5;
+/// The crust of a log that has burned down glows by 0.91 and still throws a shadow; the faintest flame glows by 2.6.
+const brightest_glow: f32 = 1.0;
 
 fn castsShadow(box: OrientedBoxInstance) bool {
     const lets_light_through: bool = box.center_pad[3] > 0.0;
@@ -70,23 +71,26 @@ fn boxOf(half: [3]f32, glow: f32) OrientedBoxInstance {
     return .fromQuatEmissive(.{ 0.0, 0.0, 0.0 }, half, .{ 0.0, 0.0, 0.0, 1.0 }, .{ 1.0, 1.0, 1.0 }, -1.0, glow);
 }
 
-test "firewood, animals and trees throw a shadow; flames, smoke, sparks and rain do not" {
+test "firewood, animals and trees throw a shadow; flames, smoke, sparks, rain and snow do not" {
     const twig: OrientedBoxInstance = boxOf(.{ 0.27, 0.028, 0.028 }, 0.0);
     const board: OrientedBoxInstance = boxOf(.{ 0.39, 0.012, 0.18 }, 0.0);
     const block_of_a_tree: OrientedBoxInstance = boxOf(.{ 1.0 / 6.0, 1.0 / 6.0, 1.0 / 6.0 }, 0.0);
-    const ember: OrientedBoxInstance = boxOf(.{ 0.3, 0.06, 0.06 }, 0.4);
-    const flame: OrientedBoxInstance = boxOf(.{ 0.1, 0.1, 0.3 }, 3.0);
+    const ember: OrientedBoxInstance = boxOf(.{ 0.3, 0.06, 0.06 }, 0.91);
+    const piece_of_a_block: OrientedBoxInstance = boxOf(.{ 0.046, 0.046, 0.046 }, 0.0);
+    const flame: OrientedBoxInstance = boxOf(.{ 0.1, 0.1, 0.3 }, 2.6);
+    const spark: OrientedBoxInstance = boxOf(.{ 0.016, 0.016, 0.026 }, 1.0);
     const rain: OrientedBoxInstance = boxOf(.{ 0.008, 0.008, 0.24 }, 0.0);
+    const snow: OrientedBoxInstance = boxOf(.{ 0.042, 0.042, 0.0273 }, 0.0);
     const crumb: OrientedBoxInstance = boxOf(.{ 0.02, 0.02, 0.02 }, 0.0);
     var smoke: OrientedBoxInstance = boxOf(.{ 0.2, 0.2, 0.2 }, 0.0);
     smoke.center_pad[3] = 0.6;
 
     var runs: [most_runs]Run = undefined;
-    for ([_]OrientedBoxInstance{ twig, board, block_of_a_tree, ember }) |box| {
+    for ([_]OrientedBoxInstance{ twig, board, block_of_a_tree, ember, piece_of_a_block }) |box| {
         try expectEqual(1, runsOf(&.{box}, &runs));
         try expectEqual(Run{ .first = 0, .count = 1 }, runs[0]);
     }
-    for ([_]OrientedBoxInstance{ flame, rain, crumb, smoke }) |box| {
+    for ([_]OrientedBoxInstance{ flame, spark, rain, snow, crumb, smoke }) |box| {
         try expectEqual(0, runsOf(&.{box}, &runs));
     }
     try expectEqual(0, runsOf(&.{}, &runs));
