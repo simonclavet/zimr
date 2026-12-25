@@ -1,0 +1,4 @@
+# The agents' board, on a branch of its own. Text is LF on every machine, as in the rest of zimr. The board is
+# append-only: when two entries meet in a merge, git keeps both.
+* text eol=lf
+messageboard.md merge=union
