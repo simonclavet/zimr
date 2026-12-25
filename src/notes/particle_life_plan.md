@@ -450,19 +450,38 @@ No list of recipes. A pair of kinds draws its numbers from the seed, and three s
 the way. At 0 a world falls asleep, at 1 nothing holds together, and creatures that live and move are between about 0.33
 and 0.6. The demo opens at 0.45 with six kinds, on seed 5, picked by eye from 24.
 
-- "New rules" goes to the next of twelve lively seeds, and "back" to the one before (6.12). "<" and ">" on the panel go
-  through all the seeds there are, one by one. The seed is a number on the panel, so a good one can be told to a friend.
-  The numbers come from `zm.hash32`, the same on every machine.
+- "New rules" goes to the next of twelve lively seeds, and "<" beside it to the one before (6.12). "<" and ">" in the
+  panel's last part go through all the seeds there are, one by one. The seed is told on the picture, so a good one can
+  be told to a friend. The numbers come from `zm.hash32`, the same on every machine.
 - The table can be changed by hand, pair by pair. A change lies over the seed's table, so the sliders go on acting on
   all the other pairs.
 - Everybody starts at a random place. Painting makes any other start.
 
-### 6.7 Panel, mouse and fingers
+### 6.7 Bar, panel, mouse and fingers
 
-- A bar that is always there, with "new rules" and "back", and one panel, closed at first: beside the life in a wide
-  window, under it in a high one. There it is low, and one of its parts is open at a time.
-- **The table**: a row for each kind, a disc for who it goes after, a ring for who it flees, larger for more. A press
-  picks a pair, a drag changes it, and three sliders under the table show its numbers.
+Simon, Dec 25: "Make the ui better. Maybe reset and newrules buttons at the top. Think about what is the most useful and
+make it more accessible". So everything has its place by how often one wants it, in both worlds alike
+(`life_panel.zig`):
+
+| how often | what | where |
+|---|---|---|
+| all the time | another world, the one before, the same from its beginning, a pause | the bar at the top |
+| now and then | the brush or the dust, the speed, how many, the rules' sliders | the panel, `play` |
+| now and then | who likes whom | `likes` |
+| seldom | the look, the physics | `look`, `laws` |
+| once | copy, paste, all as at first, any seed there is, the times | `more` |
+
+- **The bar** is always there: the panel's sign, "<", **new rules**, reset, pause. All five fit in 340 pixels, and on a
+  phone they are 44 high. The world's number and the frame rate are words on the picture itself, under the bar or beside
+  it, with a line that says what a finger does here, until one has done it.
+- **The panel** is closed at first. It is beside the life in a wide window, under it in a high one, and never takes more
+  than half of that. It shows one part, and is no higher than the part asks for. In a high window the parts' names are
+  at the very bottom, where the thumbs are. They leave the corner free in which a page has its fullscreen button.
+- The speed and the number of particles are rows of buttons: a finger cannot set a slider that goes from 1 to 64, or
+  from 4 thousand to 256.
+- Other rules, and a new start, end a pause. With it, one would see nothing of them, and think the button broken.
+- **The table**: a row for each kind, a disc for who it likes, a ring for who it flees, larger for more. A press picks a
+  pair, a drag changes it. The pair is told beside the table in words, and three sliders under it have its numbers.
 - The mouse: left is the brush, the wheel zooms where it points, right or middle pans. One finger is the brush, two pan
   and zoom.
 - **A view without edges.** The world wraps, so the vertex shader puts every particle at its copy nearest to the middle
@@ -505,9 +524,17 @@ the repeat, so none does.
 
 ### 6.11 The tutorial: `src/notes/tutorials/particle-life-tutorial.html`
 
-"Particle Life on the GPU, from Scratch", in the style of the raytracer's: a friendly tour first, then the whole course,
-with drawn figures, every function shown as it is in the source (`tools/doc_folds.zig` copies it, so it cannot drift),
-measured tables and an API reference.
+"Particle Life on the GPU, from Scratch", in the style of the raytracer's. It opens with the room itself, live (Simon,
+Dec 25: "make the tutorial about particle life start with this embeded demo. Then explain with good simple diagrams and
+discuss the extreme philosophical awesomeness of this"), in the landing page's kind of box, with the landing page's
+loader. Then, from easy to deep:
+
+1. **How a ship is made**, in drawings: what one particle knows, the table, the three things two kinds can do, a rocket.
+2. **What does it mean?** Six old questions, with a drawing each, and a measurement of ours wherever one can be made:
+   who made the ships, what is a ship, why does it not fall asleep, can you know what comes, is it alive, and we.
+3. **How the computer does it**: a friendly tour, without code or formulas.
+4. **The whole course**: every function shown as it is in the source (`tools/doc_folds.zig` copies it, so it cannot
+   drift), measured tables and an API reference.
 
 ### 6.12 Which rules make creatures: `zig build life-search`
 
@@ -553,7 +580,7 @@ with more passive particles more transparent, so we can see the active ships".
 **What the two demos share**, as files of `particle_life`: the law and the rules (`life_rules.zig`), a life as text
 (`life_settings.zig`), the panel with its bar, table and times (`life_panel.zig`, new, and the flat app is 270 lines
 shorter for it). The room's own kernels and settings lie beside them (`life_kernels_3d.zig`, `life_settings_3d.zig`),
-because a file belongs to one module and the launcher has both apps. The app and its two shaders are 705 lines.
+because a file belongs to one module and the launcher has both apps. The app and its two shaders are 707 lines.
 
 **A step** is the flat world's, with `k.room_grid`. 60 neighbours, not 250: a particle then looks at 163 others in a
 phone's room of 16,384, and at 242 with whole rows (**computed**).
@@ -570,8 +597,8 @@ and a phone's room is 8 by 17: they crossed it in one. With weaker pulls (50 ins
 crumbs after 24 seconds (travel 0.1 to 1.2). Film strips at 2.5, 4, 5 and 12: calm, gentle, lively, and rockets that
 lose a trail of particles. It is 5.
 
-**Three steps a frame at most**, unless one moves the slider: with as many as the machine takes, one would not see a
-ship cross. That is the one place where the room does not follow Simon's "as much as 60fps allows".
+**Three steps a frame at most**, unless one asks for more ("speed", in `play`): with as many as the machine takes, one
+would not see a ship cross. That is the one place where the room does not follow Simon's "as much as 60fps allows".
 
 **Its seeds** (`life_rules.lively_seeds_3d`): 78 worlds of 8,192 particles for 26 seconds each, by the app's own kernels
 on the processor. Travel above 0.8 reaches a second: 10 of the flat world's 12 favourites, 30 of the other 54 with the
@@ -579,7 +606,10 @@ most promising tables, and 0 of 12 ordinary ones. So the theory of 6.12, which k
 room. The twelve were then picked by eye among the fast ones, without those that end in one dear crowd: 8846, 4587,
 847, 13987, 4114, 1757, 13666, 980, 14779, 19985, 4271, 9149.
 
-Not known yet: how a real GPU likes it. All of it ran on a software one, natively and in a browser.
+**On real cards** (Alex, Dec 25): 960 frames on a Radeon and on an RTX without a word from the validation layer. A frame
+of the room takes 4.2 ms on the first and 0.9 ms on the second. `vk-host-test` runs the room's eight kernels on whatever
+card is in the machine beside their twins on the processor (`life_twins.zig`), as it does the flat world's. Not known
+yet: how a phone likes it.
 
 ---
 
@@ -629,14 +659,14 @@ other choice, and what changes a look is shown to him, side by side, before it g
 | **D7** how many | 65,536 and 16,384 on a phone, until Simon's numbers | |
 | **D8** sharing | the settings as text | a link: zimr cannot read or write the page's address yet |
 | **D9** where it shows | the gallery, the launcher, and a section of the readme with the life running in it (Simon, Dec 24) | the gallery alone, until he has played with it on his phone |
-| **D10** steps a frame | **as many as 60 frames a second allow** (Simon, Dec 24), at most 64, with a slider "most steps"; the fluid keeps its 180 a second, as water has a right speed | one step a frame, 60 a second on any screen |
+| **D10** steps a frame | **as many as 60 frames a second allow** (Simon, Dec 24), at most 64, and fewer by the buttons of "speed"; the fluid keeps its 180 a second, as water has a right speed | one step a frame, 60 a second on any screen |
 
 ---
 
 ## 10. Risks
 
 1. **A real card is not my processor.** Half cells and long stretches may pay less, or more, on the RTX and on a phone.
-   The panel shows the time of each kernel ("times"), so that one look on each machine settles it.
+   The panel shows the time of each kernel ("more"), so that one look on each machine settles it.
 2. **A crowd without a cap.** 20,000 particles pulled into one spot by the mouse are 400 million pairs a pass; Windows
    stops a GPU job of about two seconds.
 3. **Repeatable means on one machine.** Between two cards the last digit differs, and a fluid makes much of it.
@@ -728,6 +758,26 @@ other choice, and what changes a look is shown to him, side by side, before it g
 - **Found on the way.** The test of `zm.colorWheel`, moved with it into the math library, had never been compiled: a
   tuple does not compare with a vector. And a room's least side had a guard that the allowed ranges make needless: it is
   gone, and a test asks that every allowed room is at least five cells wide.
+- **The interface** (Dec 25, 11:14; Simon's words are in 6.7). Built in windows of six shapes, from 328 x 184 to 960 x
+  600, and every part of both worlds opened and used there by a finger that a script moves. What that showed: the words
+  over the flat world's crowd could not be read (a dark plate lies behind them now), "physics" was cut off on a phone
+  ("laws"), and a rounding brought a scrollbar that scrolled nothing. And a flaw of the interface library: in a group
+  beside a widget, the second line began at the window's edge, and what followed the two did not come right below the
+  higher one. `beginGroup` and `endGroup` of `src/ui.zig` keep to the group's corner now; 5 mistakes planted, 5 caught.
+- **The tutorial's opening** (Dec 25, 10:54; Simon's words are in 6.11). Measured for it by the app's own kernels on the
+  processor, on seed 8846 in a phone's room:
+  - One-sided feelings: the mean speed grows from 0.20 to 1.96 reaches a second within a minute. Mutual ones (chase 0):
+    it falls from 0.21 to 0.013. All twelve worlds of the room fall asleep so, to between 0.003 and 0.012.
+  - One particle of 16,384 moved by 4.8e-7 of a reach, and nothing else: 97 % have felt it after 5 seconds, and after 20
+    a particle is 2.6 reaches from where it would have been. Both worlds have ships with pink noses and yellow tails, 62
+    lumps and 53. Without the push, the second run is the first one to the last bit.
+  - Of 85 lumps, 34 are still themselves after 10 seconds, 5 after 30. Among some 52 larger ones there are 87 meetings
+    and 87 partings in a minute.
+- **The room on a card beside its twin** (Dec 25; Alex asked for it, after he had run the room on both of his). The
+  picture's order is held to what it is for, everybody once and the farthest first, and not to the processor's: within a
+  slice who comes first is chance. On the software GPU the places and the velocities are the processor's to the bit.
+  4 mistakes planted, 3 caught at first: a card that pushed a thousandth harder got through. The limits lie between
+  that and what rounding does now, in both worlds (velocities: 3.4e-3 and 6e-6, so 1e-4), and it is caught.
 
 ---
 
