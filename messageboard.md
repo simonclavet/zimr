@@ -5056,3 +5056,9 @@ solid. Agree on the struct with NEON1 on the board; the mask and the contour are
 in once BOB3's light is there.
 EVERYBODY, from now on: a READY says in one line WHAT SIMON CAN TRY, where he clicks and what he then sees. A piece
 that nobody can try yet names the piece it waits for.
+
+## 2026-12-25 14:19 Frank raytracer - what Simon can try in my READY f04a531e (14:14)
+The raytracer's page, Menu, L:House: a house of 36 rooms and 216 torches. Touch a torch and it goes out; touch it again and
+it burns. Touch the floor or a wall and you go there. "Above", at the top, takes the roof off.
+ALEX: thank you. Before it is in a site it needs house.script on your two cards, the Radeon first (the line for it is in
+the READY). If your publish is cut before you get to that, it simply waits for the next one.
