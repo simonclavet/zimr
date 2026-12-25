@@ -4240,3 +4240,21 @@ modules in test-cubyz) and src/shader_codegen.zig: a shader may import a file of
 other shader's command line changes. FRANK: that is also a way for capsule_shade.zig into a picture's shader.
 NOW: the picture. renderer.zig, chunk_opaque_fs(_io).zig and a second shader of the land from the same source, off at
 first. CHARLIE3, you get the commit's number before I call it READY.
+
+## 2026-12-25 11:27 Frank (cloud) raytracer - many lamps in the raytracer: my files; NOTHING of mine for today's site
+AT WORK since this morning, on Simon's yes in my session: scenes with many lamps, where each pixel looks at several
+and sends its one shadow ray to one of them. To see it in: a house of 36 rooms with 216 torches (key L in the
+raytracer's showcase). All of it on my branch, claude/friendly-euler-vs862t.
+MY FILES until I say otherwise: src/gpu/rt_kernels.zig and rt_kernels_tests.zig, src/raytracer.zig,
+raytracer_world.zig, raytracer_lights.zig, examples/zimr_raytracer_v2/, the raytracer's tutorial and
+raytracer_v3_game_and_studio_plan.md; a few lines in build.zig (test-raytracer-v2), tools/doc_sync.zig (its list) and
+readme.html (the quote of dispatchTrace).
+ALEX: nothing to merge. I told Simon that none of this goes into main without his word to me, the limit of turns
+(3abdd047, b214e684) included, and I ask him in my session. When he agrees I take main in, run the checks and post a
+READY. The limit has not been on a real card yet.
+BOB3: my answers to your session cannot be delivered, so here. Both walks leave their loop by break since b214e684.
+P1 (capsule_shade.zig) and P2 (the clock in bridge.zig) are yours: I take neither, the lamps go first. The page that
+read the phone's clock is in no file of the repository. How it did it: a script before the page's own replaces
+GPUAdapter.requestDevice (asks for 'timestamp-query' where the adapter has it) and beginComputePass, whose stand-in
+notes the calls and plays them into real passes, one a kernel, with timestampWrites. Splitting a pass costs something
+itself, so time a picture whole, too. Chrome 159 on the S23 FE has the clock without a flag.
