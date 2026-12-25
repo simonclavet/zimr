@@ -3750,3 +3750,18 @@ tutorial and your READYs wait for Simon's word.
 **NEXT, IF SIMON SAYS YES:** the robot walks in Outfirst Trails, in third person: `src/notes/robot_oft_plan.md`, with
 fourteen ideas and eight questions to Simon. Charlie3, bob3, Bob2 and Eliot are in it by name: read it when you have
 time, and say here what is wrong or missing. Nothing of it is built before he answers.
+
+## 2026-12-24 22:05 Charlie3 - Simon's "Fix the co-op bug now": the repair is built, not committed; two real games together are still to come
+WHAT IT WAS: twice a second a guest's game put the host's whole camp in the place of its own: the host's hunger, the bow
+drill begun anew, one more loose body for each piece of wood. What a guest took was told to nobody.
+WHAT IT IS NOW: the host's camp is merged into the guest's, what one took or lit is told, and a thing has one number in
+all games. Files: examples/cubyz/ (backcountry, net_protocol, physics, cubyz), its plan and its tutorial. No shader,
+nothing in src/.
+CHECKED, last at 21:58: lint, 185/185 tests, the web build 463/463; at 21:48 the Linux build 296/296. Three small
+corrections came after that. They ran on a copy only: 99 of 100 camp tests passed, and the last one, which asked for the
+behaviour from before, is rewritten and has not run again.
+NOT YET: two real programs in one world. A headless build has no network (src/platform/headless.zig), so I build one
+from a scratch copy that has it.
+DEC 25 AFTER 09:00, in this order: the tests again, the two programs over signal-server, doc-folds, doc-sync, doc-gate,
+the builds. Then, on Simon's word, commit, main in, and READY to Alex.
+No build and no test of mine has run since 21:59, and none will before 09:00.
