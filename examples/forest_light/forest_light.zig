@@ -154,6 +154,8 @@ const State = struct {
     /// How many light paths the truth's picture has for each pixel.
     path_count: u32 = 0,
     frame: u32 = 0,
+    /// The time from one picture to the next, the mean of about the last 30: a phone's speed is read from the page.
+    picture_seconds: f32 = 0.0,
     times: Times = .{},
     stats_request: ?fl.Pipe.RangeRequest(.work) = null,
 };
@@ -509,13 +511,19 @@ fn drawWait(f: *z.Frame, s: *const State, ready_count: u32) void {
 
 fn drawPanel(f: *z.Frame, s: *const State) void {
     var line_buffer: [160]u8 = undefined;
-    const how: []const u8 = if (s.is_truth) "whole light paths" else if (s.has_bounces) "points" else "no bounces";
-    const line: []const u8 = bufPrint(&line_buffer, "{s}, {s}, {s} {d}", .{
-        views[s.view].name,
-        hours[s.hour].name,
-        how,
+    // The time comes first: so it is seen on a phone held upright too.
+    const milliseconds: f32 = 1000.0 * s.picture_seconds;
+    const line: []const u8 = if (s.is_truth) bufPrint(&line_buffer, "{d:.1} ms, {d} light paths a pixel", .{
+        milliseconds,
         s.path_count,
+    }) catch "" else bufPrint(&line_buffer, "{d:.1} ms, {d} x {d}, {s}", .{
+        milliseconds,
+        s.pipe.params.width,
+        s.pipe.params.height,
+        views[s.view].name,
     }) catch "";
+    const line_width: f32 = z.measureText(s.font, line, 16)[0];
+    f.gl.rect(.{ .x = 5, .y = 5, .width = line_width + 10, .height = 26 }, .{ .color = button_color });
     f.gl.text(.{ 10, 10 }, line, .{ .size = 16, .color = z.colors.slate_100, .font = &s.font });
     for (std.enums.values(Button)) |button| {
         const label: []const u8 = switch (button) {
@@ -584,7 +592,10 @@ fn update(f: *z.Frame, s: *State) void {
         }
     }
     stepTimes(s);
+    // A picture that waited, for the land or because the page was hidden, says little about the speed.
+    const seconds: f32 = @min(f.time.delta_time, 0.1);
     s.frame += 1;
+    s.picture_seconds += (seconds - s.picture_seconds) / _f32(@min(s.frame, 30));
 
     z.clearViewport(f, z.colors.slate_900);
     s.draw_image.draw(f.gl, size[0], size[1], .{});

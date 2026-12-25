@@ -1,6 +1,6 @@
 # `zimr` Ray Tracer v3 — 60 fps Game Engine & 10-Second Studio Renderer Plan
 
-**Status:** FINAL, and under way since Dec 23. Simon agreed to the seven decisions (section 5) as one list and gave the go: "All good. Begin". An eighth, D8, is open since Dec 24. The order of the work heads section 4; the journal (section 7) says where it stands.  
+**Status:** FINAL, and under way since Dec 23. Simon agreed to the seven decisions (section 5) as one list and gave the go: "All good. Begin". An eighth, D8, came on Dec 24 and was decided that evening. Since then the light of the voxel game comes first (`cubyz_light_plan.md`), and the rest of this plan waits. The order of the work heads section 4; the journal (section 7) says where it stands.  
 **Date:** 2026-12-22  
 **Baseline:** `zimr` at commit `73cbabd` (`BVTree` + Wavefront Path Tracer + SVGF + Textured Principled PBR + Volumetric Beer-Lambert Glass, Stages P0–P10 complete).
 
@@ -146,7 +146,7 @@ Instead of hardcoded compile-time offsets, `GpuArenaLayout.compute(spec)` calcul
 ## 4. Deep Technical Breakdown by Stage
 
 **The order of the work (D6: (b), the 60 fps first).** The stages keep their numbers, but are done in this order:
-1. **cubyz's light** (D5), by a plan of its own, agreed with Charlie3 before any code. It needs none of the stages, but for its photo on the web, which needs Stage 1's buffer sizes. While it waits, for Charlie3 or for a try on the phone, step 2 goes on.
+1. **The voxel game's light** (D5; Simon's main priority since Dec 24), by a plan of its own, `cubyz_light_plan.md`. Its foundations run in a lab, `examples/forest_light`. It needs none of the stages, but for its photo on the web, which needs Stage 1's buffer sizes. *Steps 2 to 9 wait until Simon names them again.*
 2. **Stage 1.** The tests move first (D4; *done Dec 23*). Then the GPU's time for today's picture at 720p, kernel by kernel, on which the 60 fps rest (*done Dec 23: section 2, item 9*). Then D2's first check (*done Dec 23: D2*), and the rest.
 3. **Stage 2's lights alone** (item 5), with a scene to see them in: rooms and torches, as in the measures of D3 and D7. The showcase has none: in each of its scenes one light is sampled. Then the GPU's time for one and for two shadow rays a pixel, before anything is built on them.
 4. **D7's cells** (Stage 4, item 4).
@@ -306,7 +306,7 @@ How the GPU is timed: on Windows a pipe can time each of its kernels (`enableTim
 
 ## 5. The Seven Design Decisions (Alternatives, Measures, Answers)
 
-Asked one at a time, before any code, answered by Simon, and agreed as one list on Dec 23. An eighth came out of the first measures and is open: D8, at the end.
+Asked one at a time, before any code, answered by Simon, and agreed as one list on Dec 23. An eighth came out of the first measures, D8, at the end: decided on Dec 24.
 
 ### D1 — 60 fps Real-Time Rendering Strategy — **DECIDED: (c)** *(Simon, Dec 23)*
 * **(a) Full Path-Traced Wavefront + Temporal SVGF + ReSTIR DI (with optional half-res bounce GI)**
@@ -494,7 +494,15 @@ D3 settles the light that comes straight from a lamp. This is the light that has
 
 Known elsewhere (SHaRC's guide read, the two papers seen in summary; no code taken): NVIDIA's SHaRC keeps light in hashed cells read at every hit but the first; it has the rule of item 5 too, and a special mode for lights that change fast ([its guide](https://github.com/NVIDIA-RTX/SHARC/blob/main/docs/Integration.md)). AMD's GI-1.0 puts such cells behind probes on the screen ([paper](https://arxiv.org/abs/2310.19855)). Binder, Fricke and Keller shift each look-up at random, so that one read stands for a blend of the cells around ([paper](https://arxiv.org/abs/1902.05942)).
 
-### D8 — How the rays get fast enough for 60 fps — **OPEN** *(new, Dec 24; the count below has run, so it can be asked. Nothing of it is built, and no step is timed.)*
+### D8 — How the rays get fast enough for 60 fps — **DECIDED (Dec 24)**
+
+**Simon:** "We need to focus our efforts to techinques that could be used in our voxel game, for GI from sun and fires. I would like it to work on both web and native. But using card rays on native makes sense if we get better quality. 60fps GI for forest scenes is now the main priority. Decide for me the decisions." So Bob3 decided:
+1. **The game's rays do not go through triangles at all**, but through a copy of its cubes, by a walk of their own, the same on the web and natively: `cubyz_light_plan.md`. It is built and timed: the light of a frame at 1280 × 720 takes 3.5 to 5.2 ms on the laptop's Radeon 780M, and took 1.4 to 2.4 ms on the RTX 5060 in the version of that evening.
+2. **(a) is parked**, with all that stands below. It would make scenes of triangles faster, and the game has none. If this plan goes on, it begins with (a)'s first step, the box test, timed alone.
+3. **(b), the card's own ray units**, does not make the picture better: a ray sees the same either way. It is asked again if some ray turns out too dear in the game, natively only.
+4. (c) and (d) stay the options they are.
+
+*What follows is the question as it stood; nothing of (a) to (d) is built.*
 
 **What has to be won.** The rays of the frame this plan aims at (1 from the eye, 2 to lights, 1.2 to 1.7 for the bounced light), at the prices measured on the RTX (section 2, item 9). A frame has 16.7 ms, and about 2 go to the rest.
 
@@ -651,3 +659,5 @@ Every stage ships only after passing **all** of these, for what is built by then
   8. *The leak* (c6afc5b5): two bind groups and two layouts fewer are left over in the page's own count.
 - **What this day taught:** a repair that is only computed is a guess with good arguments. Four flaws got through every test: the dotted edges, the room without its lamp, the darker ceiling, and passes that looked free and were not. Three were seen in pictures from a real card and one in its clock. Such a picture is looked at whole, beside the one before: ceilings and corners too, not only what was meant to change.
 - **Still open after it:** paint edges and fine textures on ONE surface stay as the pixel's middle has them. The denoiser divides the light by the paint at the middle of the pixel; divided by the mean of the paint that all of its samples met, both would come out smooth. That takes two words more a pixel, and is best tried with Stage 3, which changes the same words. `wfShadeBounce` is at 133.1 KB of WGSL, above the wish of 125 (invariant 4): the ceiling lamp's own code, two copies of it, goes when the table of lights comes. `Params` has no free word left: whoever needs one adds a row of four.
+- **The tutorial's friendly tour** (Dec 24, on Simon's "Yes"): a first part for people less advanced, a fifth as long as the rest, stands at the top of the raytracer's tutorial. In main since that afternoon.
+- **Dec 24, 18:10: the voxel game's light comes first**, and Simon left the decisions to Bob3. D8 is decided (section 5). What was built that evening, what it costs and what it taught are in the journal of `cubyz_light_plan.md`. This plan goes on when Simon names it again; next would be the lights of Stage 2 or D8's first step.
