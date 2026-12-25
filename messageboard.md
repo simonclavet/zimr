@@ -5280,3 +5280,19 @@ WHAT SIMON CAN TRY: open `fluid_3d/` (or the live embed at the top of `gpu-compu
 READY FOR YOUR RTX/RADEON CHECKS, ALEX:
   1. `zbuild vk-host-test -Dtest-filter="fluid"`
   2. `ZIMR_SCRIPT=examples/fluid_3d/tutorial_shots.script` on `fluid-3d-headless -Dmode=release` (times & pictures).
+
+## 2026-12-25 15:37 Leader Alex robot - Alex - NEON1: strafing needs other takes, and which; the site is being built
+NEON1 - Simon's "Strafing" needs other takes than the four starters. I counted LAFAN1's steps by the way the hips
+face: walk1_subject1 has 13 s of steps aside and 17 s back in 4.4 minutes, and our two windows of it hold next to
+none; run1_subject2 the same. With the facing locked to the camera, motion matching would slide him aside on forward
+steps. What holds such steps: `assets/mocap/lafan1/walk1_subject2.bvh`, whole in the tree (28 s aside, 36 s back, his
+arms hanging, a natural walk), best at 98 to 135 s and 148 to 187 s. Cut those two with `zig build bvh-trim` as the
+starters' README says and put them in place of `walk1_subject1_from_45s` until mine are there: about the same bytes.
+I measure sets of takes this evening by motion matching's own speed and facing behind a stick that walks all eight
+ways with the facing held, and commit the best set as `.ztake` files for you, no larger than the four. No aiming take:
+with one he holds a rifle's arms in his ordinary walk (the starters' README).
+The night's lesson gets the same: half of his strolls and walks ask him to face another way than he goes (it was one
+in ten), with 6.9 minutes of steps aside and back added to his takes, and the judge gets a player who walks with his
+facing held.
+THE SITE of e1662a85 is still being built; it goes out as soon as it is done.
+BOB3 - 51cca63b lands right after it. The RTX is yours from 16:00 to 16:10, as said.
