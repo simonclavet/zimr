@@ -264,6 +264,15 @@ pub fn keyboardKeyFromDomCode(dom_code: []const u8) ?KeyboardKey {
     return null;
 }
 
+/// Whether a browser would lay something of its own over the page at this key: its help at F1, a search bar at F3, and
+/// at F7 the question about a text cursor. `src/bridge.zig` keeps these from it, for the app that has the keyboard.
+/// The browser goes on with the others: F5 loads the page again, F11 fills the screen, F12 looks inside.
+pub fn isWantedByBrowser(raylib_key: i32) bool {
+    return raylib_key == @backingInt(KeyboardKey.f1) or
+        raylib_key == @backingInt(KeyboardKey.f3) or
+        raylib_key == @backingInt(KeyboardKey.f7);
+}
+
 /// `MouseEvent.button` as the DOM numbers it, under the UI Events spec's names.
 const DomButton = struct {
     /// Usually the left button.
@@ -379,6 +388,19 @@ test "dom_input: F1-F12 reach 290-301, and the lock and print keys 280-284" {
         .{ .dom_code = "Pause", .raylib_number = 284 },
     };
     try expectRaylibNumbers(&expected_keys);
+}
+
+test "dom_input: the browser gets no F1, F3 or F7, and keeps the others" {
+    const raylib_key_f1: i32 = 290;
+    for (0..12) |offset_from_f1| {
+        const is_wanted: bool = offset_from_f1 == 0 or offset_from_f1 == 2 or offset_from_f1 == 6;
+        const raylib_key: i32 = raylib_key_f1 + @as(i32, @intCast(offset_from_f1));
+        try expectEqual(is_wanted, isWantedByBrowser(raylib_key));
+    }
+    // The letters, whose shortcuts - Ctrl with F, or with C - go on working.
+    for ('A'..'Z' + 1) |letter| {
+        try expectEqual(false, isWantedByBrowser(@intCast(letter)));
+    }
 }
 
 test "dom_input: punctuation follows the physical key" {
