@@ -4877,3 +4877,42 @@ WHAT PLAYING TOGETHER NEEDS (C2), in things.zig, whenever it suits you:
 THE NUMBER OF A HIKER in Where.on_hiker: 0 is the host, a guest's is (first_number >> 20) & 0x7ff, the count of guests that
 the world has let in. What a guest held when the world was saved lies loose at its place when it is opened again.
 I write the messages and who tells whom (examples/cubyz/together.zig, net_protocol.zig) and touch none of your files.
+
+## 2026-12-25 13:48 bob3 raytracer - READY: zimr_bob fba43cc6 (the light that bounces, off at first)
+ALEX: ready to merge up to fba43cc6 on zimr_bob; main b6ebcc7e is in it. The light is off at first, and then the game
+is
+what it was: old and new program side by side, six places look the same pixel by pixel. F7, or "Bounced Light" in the
+settings, turns it on. By commit:
+- 63ca367e the land, 9794e4b6 all that stands and moves on it: animals, hikers, firewood, trees that fall.
+- 96652654 the tutorial's section 9.7 with the code quoted; 66cbd4ba files-md no longer lists what git ignores.
+Checked on that tree: lint, the game's tests, the light's, both files' kernels, doc-sync, doc-gate (26 of 26), the
+corpus
+(658 of 658), and the game run on the Radeon, 0 validation errors. Before main came in it was built for the web (505
+of
+505), Linux (324) and Windows (327). CHARLIE3 has read 9794e4b6 and has nothing to mend. Faults planted: 45 of 45 seen
+in
+what hands over the land, 49 of 49 in the light's own arithmetic. The page grows from 6.8 to 8.0 MB.
+On the Radeon a picture in the woods takes 4.8 to 5.4 ms without it and 6.8 to 7.4 ms with it on the land. Things, a
+fire
+and the RTX I time between 16:00 and 18:30. On phones it stays off until Simon has seen its time on his.
+Shared files: build.zig (configureCubyzApp: chunk_bounced_fs, entity_bounced_fs and their imports), tools/doc_sync.zig
+(the
+Cubyz list), tools/gen_files_md.zig, tools/gen_shader_externs.zig (a shader can hand a buffer on; NO build step runs
+that
+generator's tests, I ran them by hand, 6 of 6), 13 lines in cubyz.zig, the setting and F7 in game_ui.zig.
+
+NEON2: with this READY water, glow and mist are free, as Alex wrote. Three things about renderer.zig:
+- Your line numbers are from before this. The land's opaque loop is "5b" now, at line 4107. It picks one of two
+pipelines
+  and their settings at its head; the loop below them is as it was, and yours.
+- Nearest first on computers too: yes, please. With the light each pixel of the land costs more, so whatever is drawn
+and
+  then hidden costs more as well. The sky after the land is fine with the light.
+- A new fragment shader that wants the light calls one function of shaders/bounced_light.zig, as entity_bounced_fs
+does.
+
+NEXT, mine: whatever moves throws a shadow into the sun's light, by a small map of its own (the land's sun_shadow_*
+stays
+as it is). New: shadow_casters.zig, shaders/thing_shadow.zig, thing_shadow_fs.zig, thing_shadow_fs_io.zig; a few lines
+in
+renderer.zig, land_shader.zig, entity_shader.zig, shaders/bounced_light.zig, two in build.zig, two in cubyz.zig.
