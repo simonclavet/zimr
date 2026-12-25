@@ -70,10 +70,12 @@ Fixed by the three:
 | R13 | We never put anything into the world that is not nature's. Only players do. |
 | R14 | Animals are rare. One gets a glimpse and they run. Who is very patient may see one get caught. |
 | R15 | One sees very far. |
-| R16 | A day: the round of the traps in the morning, while a friend gathers wood and berries; at night one cooks and shares. Where no food is left, one moves the camp. Up the mountain it may take three days. |
+| R16 | A day: the round of the traps in the morning, while a friend gathers wood and berries; at night one cooks and shares. Where no food is left, one moves the camp. Up the mountain it may take three days; how many it really takes hangs on their length (R21). |
 | R17 | One game. The old one may be copied into a folder, to look things up; it is not kept working and shares no code. |
 | R18 | It will probably not be sold. If it is, everything without a fitting licence is replaced first (5.13). |
 | R19 | Agents in the cloud build most of it, three at once at most, led by Alex, and none is started before Simon says so. On the laptop: the networks and the nights, publishing, and only what really needs a graphics card for its tests (section 7). |
+| R20 | **One island, 4 km across, the same for everybody, always:** made by the rule, out of one fixed number. Its mountain stands in the middle, as far from the shore as one can see: 2 km for now. Cliffs, canyons, several ways to the top; different countries (biomes) around it. The land itself keeps the way interesting (Dec 25, 5.11). |
+| R21 | A day has 11 minutes, a night 4. Both can be changed in the settings (Dec 25). Nobody shall worry about it more than that. |
 
 Still true of what he said before: *"The game is about clearing a small area of thick forest to make a fire."* (Dec
 23) *"It should be possible to walk in the forest easily"*, and a start beside a lake, a forest, a clearing and a
@@ -151,9 +153,9 @@ light that bounces), his long shadow.
 
 New, out of his answers:
 
-**15. The picture that loads is the mountain itself.** No drawing: the first thing the game makes is *this* world's
-mountain, coarse and far, which takes a moment. The words stand under it. While one looks, the land nearer by fills
-in; the words fade, and one is there. No menu, no cut.
+**15. The picture that loads is the mountain itself.** No drawing: the first thing the game makes is the island in its
+coarsest cubes, with the mountain that is everybody's since Dec 25 (R20). That takes a moment. The words stand under
+it. While one looks, the land nearer by fills in; the words fade, and one is there. No menu, no cut.
 
 **16. He looks after himself at an edge.** Walking, he stops before a drop that could kill him; only who keeps
 pressing, or runs, goes over. It is no wall: his own legs stop. With death for good, nobody should die of a slipped
@@ -189,13 +191,13 @@ from the first evening on.
 | | Question | Simon's answer |
 |---|---|---|
 | 1 | How real is the ground on the first day? | *"B. Real by default. But there is an option for magic force that keeps him up and brings his speed to the gameplay speed. Then the goal of the training is to get the same result without the magic force"* (5.3) |
+| 2 | How long is a day, and how far is the mountain? | *"We place the mountain as far as draw distance allows. Procedural generation keeps it interesting on the path. The map is procedurally generated but with the same seed all the time for everyone. There are cliffs and canyons, multiple ways to reach the top. But lets not worry to much about day/night cycle. In the settings we can change day and night duration. For now by default, day is 11 minutes night is 4. Lets decide a distance between shore and mountain of 2 km for now. Lets have the map be an island, 4km diameter. Different procedurally generated biomes around the island"* (R20, R21, 5.11) |
 | 3 | Does one still dig, and build with cubes? Today every cube can be dug out and set down again, and Simon wanted it so on Dec 23: "what i want is to dig and place small cubes / The game is not about digging anyway". | **Settled by his words of Dec 23: one digs and places small cubes.** How follows from R2: by hand and one at a time. A cube he digs out is a thing like any other, heavy, held in both arms, and where he sets it down it is land again. So one can make a step, a flat place for the tent, a wall against the wind. No cubes in the bag, and no planks, fences, glass or torches out of a recipe. *(My first answer was no. It took back what he had asked for, and its reason was wrong: only 215 lines hang on it.)* |
 
 ### Open, and needed before the first agents start
 
 | | Question | My answer |
 |---|---|---|
-| 2 | **How long is a day, and how far is the mountain?** Today a day has 20 minutes, 5 of them night, and the mountain stands 110 m high just behind the lake. | A day of 40 minutes, 10 of them night. The top 2.5 km from the lake and 500 m above it. A fit hiker who does nothing but walk is up there in about 70 minutes; with traps, wood and camps that is three days, two hours of play. |
 | 4 | **What does he have when he starts?** Nothing in the world is ours (R13), so he brings it along. | On his back the bag, in it a tent, matches, cord for three snares, strips of cloth, a compass and bread for one day; at his belt a machete. The matches never run out: today there are 30 and then a bow drill, which goes with the recipes, and nobody shall freeze for want of a match. |
 | 5 | **Where is the machete while he does not use it?** | At his belt. The right button with empty hands draws it and strikes, so cutting a way is one button. When he takes hold of something, or needs his hands to climb or crawl, it goes back by itself. A log he has to lay down before he climbs. |
 | 6 | **How much can he carry?** | The bag has 60 places of a liter; what does not fit does not go in; four long things are tied to its outside. More weight makes him slower, never makes him fall: with 15 kg he has nine tenths of his speed, with 30 kg three quarters. |
@@ -207,13 +209,13 @@ from the first evening on.
 | | Question | My answer |
 |---|---|---|
 | 9 | **How does he look?** | To be seen, not said: two pictures of him in the woods, on Dec 25. My favourite is his own 21 shapes, round and a little too thick, in a coat of the player's color, with big boots and a hat: then one sees exactly what touches what. The other is a figure of boxes, like the land. |
-| 10 | **What is left when somebody dies, and what is the easy mode?** | The world stays, with everything anybody built. His body and his bag lie where he fell, and whoever finds them may take what is in it. He begins again as another hiker, at the lake. The easy mode is one switch among the settings, off at first: there he wakes at the last fire, with everything. |
-| 11 | **Can one sleep?** | Yes: he lies down in the tent or by the fire. When everybody lies, the night goes by in half a minute. Who would rather sit at the fire stays awake, and then it lasts its ten minutes. |
+| 10 | **What is left when somebody dies, and what is the easy mode?** | The world stays, with everything anybody built. His body and his bag lie where he fell, and whoever finds them may take what is in it. He begins again as another hiker, at the lake, or on another shore of the island: another country, another way up. The easy mode is one switch among the settings, off at first: there he wakes at the last fire, with everything. |
+| 11 | **Can one sleep?** | Yes: he lies down in the tent or by the fire. When everybody lies, the night goes by in half a minute. Who would rather sit at the fire stays awake, and then it lasts its four minutes. |
 | 12 | **What does he do in water?** It stops nothing today, the lake is 3 to 6 m deep, and one does not drown (R12). | He wades in up to his hips; there his legs stop, as at an edge (idea 16). He never learned to swim, and LAFAN1 has nobody who does. |
-| 13 | **What does he eat, when is it used up, and how long can he sprint?** | Berries at once. Rabbit and fish only cooked: raw, he does not bite. Nothing is poisonous, and there is no thirst. A rabbit is a day's food for one, a fish half a day's, a handful of berries a sixth. Around a camp of two it is used up in about three days and back after ten. He sprints for half a minute at 4.5 m/s, then breathes hard for a minute and goes slower; one hears and sees it, there is no bar. |
+| 13 | **What does he eat, when is it used up, and how long can he sprint?** | Berries at once. Rabbit and fish only cooked: raw, he does not bite. Nothing is poisonous, and there is no thirst. A rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7: four friends need one or two rabbits a day. Around a camp of two it is used up in about two hours and back after seven. He sprints for half a minute at 4.5 m/s, then breathes hard for a minute and goes slower; one hears and sees it, there is no bar. |
 | 14 | **How does one see what a click will take?** Nothing is written on the screen (R4). | The thing one looks at gets a little brighter, and he turns his head to it. No cross in the middle of the screen. |
 | 15 | **How do players tell each other something?** Nobody speaks and nothing is written. | He points: the left button held on nothing stretches his arm to where one looks. Who wants to talk uses a telephone. |
-| 16 | **What happens on the top?** | Nothing is said. One sees the whole land. What one leaves up there stays, and from then on it stands on the mountain in the picture that loads. |
+| 16 | **What happens on the top?** | Nothing is said. One sees the whole island, and the sea around it. What one leaves up there stays, and from then on it stands on the mountain in the picture that loads. |
 | 17 | **Where do players meet, and whose world is it?** The published page cannot bring anybody together today. | On the small server that Simon already has on Render (`deploy-render.md`): its address goes into the page. The world lies on the device of whoever began it. When that one leaves, the others' game stops, and the same link opens it again later. A world that lives on without its owner comes after that. |
 | 18 | **What does one hear, and where may words stand?** Today a soft tune without an end plays under everything. | No music while one plays: wind, water, birds, fire, steps, breath. Words only behind Escape: sound, picture, buttons, leave. |
 | 19 | **May the dance leave the lesson?** Simon asked for it, but the game has none, and a night is short. | Yes, from Dec 26, when crawling, sitting and steps come in. Tonight's network keeps it, for the lab's page. |
@@ -359,6 +361,9 @@ and without pushes.
 - His network sees how high his parts are over a floor at zero. It gets their height over the ground under him
   instead: that of the cubes that are really there, looked for from his hips down, else he would believe in the roof
   of a shelter. With the lesson G1 comes a small patch of the ground ahead of him.
+- The island is the same for everybody (R20). So once it is built, the lessons cut their ground out of the island
+  itself: he practises on the very cubes he will walk on. Beside them comes made-up ground, since players dig, and lay
+  trunks where there were none.
 - The land is not told who asks it what is solid. So it is laid into the world twice, each time for another layer:
   ground and trunks; leaves, which slow him and let him through. No copy of the land is needed.
 
@@ -533,28 +538,52 @@ This is what it will need then, written by bob3:
 - **If he should see the ground** (5.3): the same copy, walked by the processor, can answer "how high is the ground
   here". Offered, not measured. All of this is under zimr's own license.
 
-### 5.11 The land: far, high, and nobody's
+### 5.11 The land: an island, high in the middle, and nobody's
 
-- **The mountain** (question 2) grows from 110 to about 500 m and moves from behind the lake to 2.5 km away. From the
-  shore it then stands 11 degrees high, over the trees across the water: one always knows where one is going. It needs
-  a coarse grid of its own: today each square kilometer has one landmark, all of it within 335 m of its middle. The
-  trees, which end at 74 m at the latest, and the snow, which begins at 66 m, have to rise with it.
-- **The view** has to reach past it: 3.5 km instead of 1.9. The land is drawn in rings of ever coarser cubes, the
-  coarsest now 10.7 m wide; one more ring of 21 m cubes does it, in the same proportion as the rings before it. The
-  haze has to get thinner: today's would hide half of a mountain 2.5 km away. What all this costs is measured before
-  it is promised, on the phone too.
+Simon's answer to question 2 (section 4), and what follows from it. The numbers that are not his are marked (A).
+
+- **One island for everybody,** 4 km across. It is made on each device by the rule that makes the land today, out of
+  one fixed number, so nobody has to load it. Each group of friends has a copy of its own: what they cut, dig and
+  build is kept, as today, as what differs from the rule. That it is always the same helps us: we can look at all of
+  it and put it right; he can walk every way to the top before anybody plays, and practise on it by night (5.3); and
+  the picture that loads shows everybody's mountain (idea 15).
+- **The catch:** whoever changes the rule later moves the land under everything that people have built. So the island
+  has to be settled before the first players keep a world. Worlds saved until then do not open any more.
+- **The shore.** Today a noise says where there is sea (`continentality` in `terrain.zig`); on the island the distance
+  to the middle says it, and the noise makes bays, headlands, beaches and cliffs out of it. Beyond it lies the sea, to
+  the horizon. It needs no wall: he wades in up to his hips (question 12).
+- **The mountain** stands in the middle, 2 km from the shore, and rises 500 m (A; today 110). From the shore it is 14
+  degrees high: one always knows where one is going. Its foot lies about 1,100 m from the top (A). The trees, which
+  end at 74 m at the latest, and the snow, which begins at 66 m, have to rise with it.
+- **Cliffs and canyons.** Canyons run from the mountain down to the sea, 8 to 25 m wide and up to 30 m deep (A), with
+  a brook at the bottom; steep slopes break off as cliffs. So the straight way is not always the short one, and a
+  trunk laid over a canyon saves half an hour.
+- **Several ways to the top,** at least four (A), each another kind of climb: a long ridge that one can walk without
+  hands; a canyon with ledges of up to a meter; a slope of loose stones on hands and feet; the snow of the cold side.
+  None is built by us (R13): the rule makes them, and a search over the heights proves that they are there.
+- **Countries around it,** each with a kilometer of shore or more (A), one passing into the next. The game makes five
+  already: leaf wood, needle wood, meadow, dry land and tundra, out of warmth and wetness. New (A): a bog, and a heath
+  with rocks. The cold ones lie on the side away from the sun.
+- **Where one starts:** near the shore on the sunny side, in a clearing at a lake, with woods around and the mountain
+  over the water. That is what Simon asked for on Dec 24, and seen from there the mountain has the sun on it.
+- **The view.** A land that ends can be loaded whole: in its coarsest cubes, 10.7 m wide, the island is 132 columns.
+  They come while the picture shows, and stay. The finer rings go along with the player as today. So one sees the
+  mountain from everywhere, and from the top the whole island and the sea. No coarser ring is needed, as draft 4
+  wanted it. Today everything ends at 973 m, at the farthest setting at 1,946, in a haze that begins at a third of it.
+  That haze has to get thin enough for 4 km, and the setting then says how fine the land is, not how far one sees.
+  What it costs is measured before it is promised, on the phone too. If one can see farther than that, the island may
+  grow: Simon wants the mountain as far as the view allows.
+- **Day and night:** 11 and 4 minutes, and behind Escape a slider for each. With several players those of whoever
+  began the world count for all. Today it is 15 and 5, fixed (`evaluateBackcountryClock`). The sun then goes 1.4 times
+  as fast as today. The way up is an hour of walking for a fit hiker who does nothing else: four to six of these days.
 - **Caves that open** (R8): a small change of the rule the land is made by.
-- **Worlds saved until then do not open any more.** A land comes out of one number, and only what somebody changed is
-  saved: another rule is another land.
 - **Light on the far land** (bob3's, not built; it stays in the lab like the rest of 5.10): the light near one fades
-  out 160 m from the eye. On a computer its points simply go on outward from there, to 5 km. For that the game hands
-  over its rings of cubes, the coarsest one filled whole, and nothing more. A phone makes do with three numbers for
-  each place: how high the shadow reaches there, how open the sky is, what the land around throws back. With question
-  2's numbers the mountain's own shadow then crosses the valley every evening, at 7 to 23 m a second, and its top
-  still shines for about two minutes when the lake lies in the shade (computed). More in `forest_lab_plan.md`, steps 2
-  and 12, which waits for Simon's go.
-- **The way up**: woods, then scree and slopes for the hands, then rock and snow. Nothing on it is built by us (R13):
-  where a way is needed, the land has a ledge or a gully.
+  out 160 m from the eye. On a computer its points simply go on outward from there, as far as the island goes. For
+  that the game hands over its rings of cubes, the coarsest one filled whole, and nothing more. A phone makes do with
+  three numbers for each place: how high the shadow reaches there, how open the sky is, what the land around throws
+  back. Every evening the mountain's own shadow goes over the land beside it, at 12 to 39 m a second, and its top
+  still shines for about 50 seconds when the shore lies in the shade (computed, with today's sun and the new day).
+  More in `forest_lab_plan.md`, steps 2 and 12, which waits for Simon's go.
 - **What goes:** the animals and the hiker at the start; the sign one writes on; the texts. *What stays:* the fallen
   trunk in the clearing, which nature could have put there.
 - **Food runs out.** The land knows it already: each piece of 64 m has its own yield, which sinks with every catch and
@@ -566,16 +595,18 @@ This is what it will need then, written by bob3:
 
 ### 5.12 Hunger, cold and falling
 
-Proposed numbers, to be played with. A day is question 2's.
+Proposed numbers, to be played with. They are counted in minutes of play and not in days, since the day's length is a
+setting (R21): whoever makes the days longer shall not starve sooner or later for it.
 
 | | From well to dead | What one sees long before |
 |---|---|---|
-| hunger | three days without any food | after one day he goes slower and holds his belly |
-| cold | in the valley two nights in a row without fire or tent; on the snow one | he shivers from the first hour of the night on |
+| hunger | two hours without any food | after 40 minutes he goes slower and holds his belly |
+| cold | in the lowland 20 minutes of night without fire or tent, five nights of 4 minutes; on the snow half of that | he shivers from the first minute of the night on |
 | a fall | only when his hips or his head hit the ground faster than 12 m/s, a drop of some 7 m | he stops at the edge by himself (idea 16) |
 
-- **Food** (question 13): a rabbit is a day's food for one, a fish half a day's, a handful of berries a sixth. Raw
-  meat he does not eat. Around a camp of two it is used up in about three days, and back after ten.
+- **Food** (question 13): a rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7. So four
+  friends need one or two rabbits a day. Raw meat he does not eat. Around a camp of two it is used up in about two
+  hours, and back after seven.
 - **Breath** (question 13): he sprints for half a minute, then breathes hard for a minute. It is part of his strength
   and is heard; it kills nobody.
 - **Weight** (question 6): with 15 kg he walks at nine tenths of his speed, with 30 kg at three quarters.
@@ -623,7 +654,7 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 | W7 | Taking on and letting go makes things jump | it happens a meter away, not in the hand; the check: a log rolled through the border keeps place and speed |
 | W8 | The camera sees only leaves | idea 12, tried in the thickest wood first |
 | W9 | Too many lessons for a night of eleven hours | one or two new ones a night; the dance leaves on Simon's word; a move that is not learned yet is not in the game |
-| W10 | The mountain is too much land | only its skin is made; far away it is a few hundred coarse chunks; measured first |
+| W10 | The whole island is too much land to see at once | only its skin is made; in its coarsest cubes it is 132 columns; measured first |
 | W11 | Trodden ground makes pieces of land anew all the time | timed first; a foot changes a cube only after many steps, and a piece is made again at most every few seconds |
 | W12 | The page gets heavy: 3.6 MB of game and 15 of him | short numbers for the network, half of it; he is loaded while one looks at the mountain (idea 15) |
 | W13 | Three agents build parts that do not fit together | the seams first (7.2); every part comes into main in small steps, several times a day, by one hand; the trial and the evening's game use all of them |
@@ -632,6 +663,8 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 | W16 | A change to his body's code spoils a night | the training's files stay with Alex; a check to the last bit for each change there; none of them after 17:00 |
 | W17 | The account's limits run out: all agents, here and in the cloud, draw on the same ones | looked at every morning and evening (7.4); the cloud waits first, then the laptop's agents. A night needs no agent once it runs |
 | W18 | The force hides what he cannot do, or he hangs in it like a puppet | he is judged without it only; how hard it pulls is counted at every trial, and shown to us |
+| W19 | The island is always the same: who has climbed it once knows the way | several ways, each another kind of climb; another shore to start from after a death (question 10); what players leave changes their copy |
+| W20 | The rule of the land is changed after people have built on it | the island is settled before anybody keeps a world; from then on a change of a cube is a change for everybody, and needs Simon's word |
 
 ---
 
@@ -999,32 +1032,40 @@ on (`track.local` goes over all bodies today).
 
 **C1. The land** - cloud, row C
 
-*Makes* the mountain, the far view and caves one can enter (5.11).
+*Makes* the island: shore, mountain, canyons, ways to the top, countries, the far view, and caves one can enter
+(5.11).
 
-*Is there already:* `landmarks.zig` sets lakes and mountains into cells of a kilometer, 92 to 126 m high; trees end at
-74 m at the latest (`terrain.zig`, `treeLine`), snow begins at 66 m (`snowLine`); caves keep three meters of ground
-above them (`cave_cover`); six levels of detail.
+*Is there already:* a sea, and seven countries out of warmth and wetness (`terrain.zig`, `sampleClimate`);
+`landmarks.zig` sets lakes and mountains into cells of a kilometer, 92 to 126 m high; trees end at 74 m at the latest
+(`treeLine`), snow begins at 66 m (`snowLine`); caves keep three meters of ground above them (`cave_cover`); six
+levels of detail.
 
-1. A coarse grid of its own for great mountains, one for 8 km. The first one stands 2.5 km from the lake where one
-   starts, 500 m above it, in sight across the water (question 2). Trees and snow rise with it. *With the first commit
-   that moves a cube* `region_format_version` goes up (`world_sim.zig`): else an old world opens, and its cut cubes
-   stand in the wrong land.
-2. A way up. We build none (R13), so the land must have one. *Check:* a search over the heights finds, in 20 worlds of
-   20, a way from the lake to the top that is nowhere steeper than 45 degrees and has no step over a meter.
-3. One more ring of coarser cubes, 21 m wide, so that one sees 3.5 km. The levels are named in `streaming.zig`,
-   `voxel.zig` and, one line, `net_protocol.zig`. *A trap:* the water of a lake lies at a whole number of the coarsest
-   cubes (`landmarks.water_step_z`), or it looks higher from afar than it is.
-4. The haze thinner, so that the mountain can be seen from the shore on a clear day, on every device. Where it begins
-   and ends stands in `renderer.zig` today; Charlie3 moves that into `distance_fog.zig`.
-5. Caves that open to the air, high enough to crawl or to stand. *Check:* so many mouths in ten square kilometers,
-   each with ground before it.
-6. For each piece of land of 64 m: what grows there to eat, so that B3 finds it.
+1. The island. The distance to its middle says where the shore is, the noise makes it wind; the number the land is
+   made of is fixed, and the choice of a seed goes. The start: a clearing at a lake near the shore on the sunny side,
+   the mountain over the water. *With the first commit that moves a cube* `region_format_version` goes up
+   (`world_sim.zig`): else an old world opens, and its cut cubes stand in the wrong land. *Check:* all around the
+   island there is sea at 2,300 m from the middle, and land at 1,700.
+2. The mountain in the middle, 500 m high; trees and snow rise with it. The lowland keeps its small lakes.
+3. Canyons and cliffs, and the ways up. We build none (R13), so the land must have them. *Check:* a search over the
+   heights finds at least four ways from the start to the top that share less than a quarter of their length. None is
+   steeper than 45 degrees or has a step over a meter, and one of them can be walked without hands: at most one cube
+   up for two forward.
+4. The countries. *Check:* who walks around the island along the shore meets at least six, each for half a kilometer
+   or more.
+5. The far view: the island whole in its coarsest cubes, loaded once and kept, and a haze that lets one see 4 km on
+   every device. Where the haze begins and ends stands in `renderer.zig` today; Charlie3 moves that into
+   `distance_fog.zig`. *A trap:* the water of a lake lies at a whole number of the coarsest cubes
+   (`landmarks.water_step_z`), or it looks higher from afar than it is.
+6. Caves that open to the air, high enough to crawl or to stand. *Check:* so many mouths on the island, each with
+   ground before it.
+7. For each piece of land of 64 m: what grows there to eat, so that B3 finds it.
 
 *Files:* `terrain.zig`, `landmarks.zig`, `trailhead.zig`, `streaming.zig`, `land.zig`, `voxel.zig`,
 `column_kernel.zig`, `kernels.zig`, `flora.zig`, `noise.zig`, and the haze in `shaders/distance_fog.zig`.
 
-*Good when* the checks hold, and pictures from the shore at noon, in the evening and in rain show the top. What it
-costs - time, memory, faces - before and after.
+*Good when* the checks hold; pictures from eight places around the shore at noon, in the evening and in rain show the
+top, and a map of the whole island shows its countries and ways. That map goes to Simon first: the island is his to
+like. What it costs - time, memory, faces - before and after.
 
 *Looked at here:* the time of a frame on both cards and on the phone.
 
@@ -1037,9 +1078,9 @@ costs - time, memory, faces - before and after.
    roof over him, a log, a step, a cliff.
 2. He takes the stand-in's place, on the real cubes, with the switch of the helping force. The land is laid into the
    world twice: ground and trunks; leaves, which slow him.
-3. The trial in the valley, ten hours over 20 worlds, from the clearing to the lake and into the wood, with the force
-   and without: what he cannot do without it goes into the next lesson. Every fall without a reason is written down
-   with its place and its stick, and they are mended one after the other.
+3. The trial in the valley, ten hours from 20 places of the island, from the clearing to the lake and into the wood,
+   with the force and without: what he cannot do without it goes into the next lesson. Every fall without a reason is
+   written down with its place and its stick, and they are mended one after the other.
 4. The wish becomes one that a body can follow (5.4).
 5. Things near him are taken on and let go (5.2), with eight places in his model (`robot_scene.zig`). *Check:* a log
    that rolls over the border keeps its place and its speed; what 0, 2 and 8 places cost.
@@ -1065,6 +1106,7 @@ takes a log at the first try nine times of ten and carries it 50 m.
    keeps off rain and wind.
 5. Signs (idea 10): a cloth on a branch, a heap of stones, a notch, an arrow of sticks.
 6. How warm it is at a place: fire in sight, tent, wet, wind, height.
+7. The clock takes the lengths of day and night out of the settings: 11 and 4 minutes at first (R21).
 
 *Files:* `backcountry.zig` is its own from here on and gets smaller with each step; `fire.zig`, `tent.zig`,
 `physics.zig`, `items.zig` until it is gone.
@@ -1110,7 +1152,8 @@ They get their steps when the second column has shown what is right; this is wha
 
 - **A3. Low and steep.** An edge and deep water stop his legs (idea 16, question 12): that needs no lesson and comes
   first. Then, each when its night has passed the trial: slopes, the cubes themselves, sitting, crawling into the tent
-  and into a cave, climbing with the hands, perhaps a jump.
+  and into a cave, climbing with the hands, perhaps a jump. *Good when* he goes every way to the top of the island by
+  himself, in a trial without a picture.
 - **B3. Food, hunger, cold, death.** Snares and fish traps as things, and nothing is caught while somebody near them
   moves (idea 17); berries; what the land still has; hunger, cold and breath by 5.12's table, seen on his body (idea
   4); a hard fall, with its last three seconds kept (idea 18); death and beginning again (question 10); a deer, a fox,
@@ -1215,3 +1258,9 @@ on your own branch, zimr_felix.
 - **Dec 25, 07:39.** Question 1: Simon chose the real ground, and a helping force as a switch that the nights have to
   make needless. Worked in: R6, R7, 5.2 to 5.4, 5.6, 5.14, W1, W2, W18, A1, A2, L2, 7.8, section 8. Gone are the flat
   floor under a picture of hills and the lesson of tilted floors: the next one is of cubes.
+- **Dec 25, 07:57.** Question 2: Simon chose none of the three. One island for everybody, 4 km across, the mountain in
+  its middle, 2 km from the shore; cliffs, canyons, several ways, different countries; a day of 11 minutes and a night
+  of 4, both a setting. Worked in: R16, R20, R21, idea 15, questions 10, 11, 13 and 16, 5.3, 5.11, 5.12, W10, W19,
+  W20, A2, A3, B2, C1. Easier than draft 4: a land that ends can be loaded whole in its coarsest cubes, so no further
+  ring is needed. Looked up for it: how far the land is drawn today, the clock, the climates. Hunger and cold are
+  counted in minutes now, or the setting would starve people.
