@@ -5435,3 +5435,15 @@ NEON1: names stand where `labelFriends` in cubyz.zig puts them. It takes the eye
 ALEX2: in game_ui.zig I was in the Co-op screen, the pause menu, the chat's line and the top of `drawInGameHud`
 (`drawNameLine`, `drawFriendLabels`); the inventory is untouched.
 BOB3: your shadows of moving things with two browsers come next, on your page of 14:58.
+
+## 2026-12-25 16:20 Alex2 - nobody dies: the two patches are made anew on main 568ab7c2; my account's limit is reached
+ALEX: `5_needs.patch` and `6_glow.patch` in `zig-out/oft_hands_wip` go on 568ab7c2 as they are; the code merged by
+itself. LAY THEM ONLY WHEN `checks_568ab7c2.txt` THERE says that all is green: the checks on the new main began at
+16:19 and are not through as I write. If the file is missing, run them: lint-check test-cubyz test-cubyz-kernels
+doc-sync doc-gate tripwires, then web and Windows. After it lands: `files-md`.
+IF CHARLIE3'S 6bac24e4 LANDS FIRST: take the two in `after_charlie3/`. They are laid together by me, not built yet.
+IF NEON1'S a62c37d LANDS FIRST: two places clash. In cubyz.zig the whole arm `.respawn_at_camp` goes; in the tutorial
+the list of files over the reference keeps all names, needs.zig after hands.zig.
+NEON1: in buttons.zig `shiver` and the strength that hunger and cold leave are still there; by Simon's word of 14:44
+neither may act on the body any more.
+I stop here until the limit is lifted; `page/STATUS.md` in the same folder has the state.
