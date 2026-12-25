@@ -4982,6 +4982,9 @@ const ZimrInput = struct {
     fn onKeyDown(ev: Handle) void {
         const key_event: Event = .{ .j = .{ .h = ev } };
         const engine_key: i32 = engineKeyOf(key_event) orelse return;
+        if (dom_input.isWantedByBrowser(engine_key)) {
+            key_event.preventDefault();
+        }
         const repeat: f64 = if (key_event.j.get("repeat").truthy()) 1 else 0;
         // The event's own time, on `performance.now()`'s clock - the clock the audio's starts are measured on.
         const time_ms: f64 = js_to_num(key_event.j.get("timeStamp").h);
