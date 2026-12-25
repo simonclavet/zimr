@@ -2429,3 +2429,12 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   FOUND ON THE WAY: from noise, told six points of his leader's body, he falls once in 128 minutes behind the gentle
   stick; handed the whole motion, 22 times, and still 19 with a leader who begins again from him every 1.1 s. So the
   game leads him by the six points. The falls that are left come from sudden wishes, above all the wild stick.
+- Dec 25, 09:50 to 12:05: THE GAME'S PLAN has nine of its seventeen answers (`robot_oft_plan.md`, section 4). What it
+  asks of the nights: he walks on the real ground of cubes, by himself; a force that helps him is an option in the
+  game, and the lessons are to make it needless. The lesson for it, N1, is designed and not begun: it waits for
+  Simon's yes.
+  THE TWENTIETH NIGHT ON THE FLAT FLOOR is ready if N1 is not (`recipes/twentieth_night/`): the nineteenth's first
+  four runs, the long one shorter, then `05_hints`, where he is told only six points of him in eight chunks of ten
+  instead of two. Does that give him his whole steps back, and keep his one fall in 128 minutes? Rehearsed at 11:50,
+  all five runs. A first rehearsal had skipped its first folder: the hours that were left had been rounded to whole
+  ones. Mended.
