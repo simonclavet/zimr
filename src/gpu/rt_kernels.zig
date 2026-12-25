@@ -163,8 +163,10 @@ pub const gpu_stack_capacity: usize = 48;
 /// gets a loop wrong: without it such a ray never ends, and after two seconds the driver takes the GPU away from the
 /// program. A ray that runs into it is counted with those whose stack was full (`GpuHit.stack_overflows`).
 ///
-/// The walks' loops leave by `break`, and only their counter is asked afterwards. NVIDIA's compiler (driver 596.13) got
-/// another shape wrong: a flag beside the counter in the loop's head, read after the end.
+/// THE SHAPE OF THE WALKS' LOOPS was found on real cards. One flag stands alone in the head, the turn is counted in the
+/// body, and only the counter is asked afterwards. NVIDIA's compiler (driver 596.13) got it wrong with a flag beside
+/// the counter in the head, read after the end. With the counter in the head and a `break` for a ray that is done, its
+/// code was right and a picture took 10 to 12 % longer.
 pub const max_walk_turns: u32 = 768;
 
 /// The largest scene the CPU twin's arrays hold (`RenderBudget.twin`).
@@ -1299,11 +1301,8 @@ pub fn traceBvh2Gpu(
     var pending_inst_dist: f32 = 0.0;
 
     var turn: u32 = 0;
-    while (turn < max_walk_turns) : (turn += 1) {
-        const has_more_to_visit: bool = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
-        if (!has_more_to_visit) {
-            break;
-        }
+    var keep_traversing: bool = stack_top > 0;
+    while (keep_traversing) {
         if (!in_blas and pending_inst_next < pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -1456,6 +1455,10 @@ pub fn traceBvh2Gpu(
                 trav = GpuSlabRay.init(world_ray);
             }
         }
+
+        turn += 1;
+        const has_more_to_visit: bool = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+        keep_traversing = has_more_to_visit and turn < max_walk_turns;
     }
     if (turn == max_walk_turns) {
         result.stack_overflows += 1;
@@ -1516,11 +1519,8 @@ pub fn traceQbvh8Gpu(
     var pending_inst_dist: f32 = 0.0;
 
     var turn: u32 = 0;
-    while (turn < max_walk_turns) : (turn += 1) {
-        const has_more_to_visit: bool = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
-        if (!has_more_to_visit) {
-            break;
-        }
+    var keep_traversing: bool = stack_top > 0;
+    while (keep_traversing) {
         if (!in_blas and pending_inst_next < pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -1686,6 +1686,10 @@ pub fn traceQbvh8Gpu(
                 grid_ray = bvh.GridRay.init(world_ray);
             }
         }
+
+        turn += 1;
+        const has_more_to_visit: bool = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+        keep_traversing = has_more_to_visit and turn < max_walk_turns;
     }
     if (turn == max_walk_turns) {
         result.stack_overflows += 1;
