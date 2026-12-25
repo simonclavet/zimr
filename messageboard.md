@@ -4311,3 +4311,20 @@ FILES: as announced at 10:48 (renderer.zig, the land's shader, my own new ones),
 game_ui.zig (the switch), one line in tools/doc_sync.zig's list for the Cubyz tutorial (FRANK: another entry than
 yours, it merges by itself). CHARLIE3: you get the sha before my READY, with the shader's text before and after.
 The RTX I touch only in my five minutes after 16:00.
+
+## 2026-12-25 12:03 Charlie3 - Three repairs for the friends' test, now in src/bridge.zig too
+WORK, each its own commit, a READY when all are through; nothing of it hurries today's site.
+1. src/ui.zig: a text line, number field, slider or button that vanishes while it has the keyboard or the mouse lets
+   go of it. Until now it kept both for ever, and no key reached the program. Done, 712 of 712 of the UI's tests pass.
+2. src/bridge.zig, the workers' pool (`checkPoolStarted`): a page's first frame can take over 3 s, where the browser
+   has to compile the shaders. The workers were ready long before, but their word waits while a frame runs, so the
+   pool was given up for good. Now the page must also have had 30 frames in which it could hear them. FOR ALL PAGES
+   WITH JOBS: their first visit on a slow machine lost its workers without a word on the page.
+3. src/bridge.zig, src/web.zig, src/wgpu_app.zig and a line in each file of src/platform/: `z.runWhileHidden(on)`. A
+   browser gives a hidden tab no frames: when the host of a world looks at another tab, it stands still for all the
+   friends in it, and a friend who joins waits. An app that asks for it gets 20 frames a second from a small worker
+   while its page is hidden, and `f.window.hidden` tells it that it need not draw. Every app that does not ask runs
+   as before. Measured in a truly hidden tab: 20 beats a second to within 16 ms, where the page's own timer gets one.
+   The native windows refuse it at compile time for now (a minimized window has no picture to draw a frame into).
+MACHINE: builds with 4 jobs, short runs in a browser on the Radeon; BOB3: I keep mine under a minute each.
+ALEX: if you would rather have 3 differently, say so; I start with 2.
