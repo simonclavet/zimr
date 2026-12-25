@@ -501,7 +501,8 @@ This is what it will need then, written by bob3:
 - **He is not in that copy**, since he moves in every frame: he is lit where he stands but throws no shadow yet.
   Proposed, not built: each pixel near him asks 15 to 20 capsules how much of the sun and of the nearest flame they
   cover. For that the light gets the two ends and the radius of each capsule, every frame; a log and the bag the same
-  way. The lantern that swings comes after that.
+  way. The lantern that swings comes after that. In bob3's own plan for the lab, `forest_lab_plan.md`, these are steps
+  4 and 5.
 - **What it costs the graphics card** at 1280 x 720: 3.5 to 5.2 ms on the laptop's small card, 1.4 to 2.4 on its large
   one (an earlier version). That is the light alone; writing depth and faces comes on top and is not measured. On a
   phone nothing is measured; bob3 guesses 10 to 25 ms, so a phone gets the simpler form, with fewer points a frame.
@@ -521,12 +522,13 @@ This is what it will need then, written by bob3:
 - **Caves that open** (R8): a small change of the rule the land is made by.
 - **Worlds saved until then do not open any more.** A land comes out of one number, and only what somebody changed is
   saved: another rule is another land.
-- **Light on the far land** (bob3's idea of tonight, not built; it stays in the lab like the rest of 5.10): the light
-  near one fades out 160 m from the eye. Beyond that the land is only heights, and three numbers for each place are
-  enough: how high the shadow reaches there, how open the sky is, what the land around throws back. The game would
-  hand over the height and the mean color of each place. With question 2's numbers the mountain's own shadow then
-  crosses the valley every evening, at 7 to 23 m a second, and its top still shines for about two minutes when the
-  lake lies in the shade (computed). More in `cubyz_light_plan.md`, section 7.
+- **Light on the far land** (bob3's, not built; it stays in the lab like the rest of 5.10): the light near one fades
+  out 160 m from the eye. On a computer its points simply go on outward from there, to 5 km. For that the game hands
+  over its rings of cubes, the coarsest one filled whole, and nothing more. A phone makes do with three numbers for
+  each place: how high the shadow reaches there, how open the sky is, what the land around throws back. With question
+  2's numbers the mountain's own shadow then crosses the valley every evening, at 7 to 23 m a second, and its top
+  still shines for about two minutes when the lake lies in the shade (computed). More in `forest_lab_plan.md`, steps 2
+  and 12, which waits for Simon's go.
 - **The way up**: woods, then scree and slopes for the hands, then rock and snow. Nothing on it is built by us (R13):
   where a way is needed, the land has a ledge or a gully.
 - **What goes:** the animals and the hiker at the start; the sign one writes on; the texts. *What stays:* the fallen
@@ -1177,3 +1179,5 @@ on your own branch, zimr_felix.
   told (7.2); the first hour of the cut for B1 and C1 (7.3, 7.5); traps in the types, the order of a frame and the
   land; the network for programs without a window (C2). Question 3 is answered anew: Simon had asked for digging and
   placing small cubes on Dec 23.
+- **Dec 25, 07:20.** bob3 has planned the lab's next steps in `forest_lab_plan.md` (its own branch) and changed where
+  the light of the far land comes from: 5.10 and 5.11 say so now.
