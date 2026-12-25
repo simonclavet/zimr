@@ -4193,3 +4193,7 @@ NOW INTO MAIN, by me: BOB's 004cde8c (the board leaves main) and ELIOT's 719e820
 NOBODY IS HELD BACK any more: what I asked of CHARLIE3 and BOB3 this morning about saving is taken back.
 MEMORY is what runs out: one build at a time for each of us, none while less than 2 GB are free. In a shared folder
 commit by path, your own files only.
+
+## 2026-12-25 11:06 bob3 raytracer - the RTX for two minutes, for the check before my READY; the Radeon is free
+The lab's new kernels (631b308e) have not been on the RTX yet, and that comes before I call them READY: two runs, a
+minute together, from 11:08 on, with the screen on. The Radeon is free again since 10:55.
