@@ -1304,13 +1304,57 @@ fn shadeCorners(
     };
 }
 
-/// The box around a chunk's faces, in blocks from the chunk's corner. `renderer.zig` and `cubyz_compute.zig` leave out
-/// the chunks whose box is out of view, which is tighter than the whole chunk where most of it is air.
+/// Number of horizontal sub-cells per chunk edge for the 4x4 ground-cover grid (`32 / 4 = 8` voxels a cell).
+pub const cover_cells: usize = 4;
+pub const cover_cell_count: usize = cover_cells * cover_cells;
+
+/// The box around a chunk's faces, in blocks from the chunk's corner, plus how high solid opaque ground rises from
+/// its floor in each 8x8 horizontal sub-cell. `renderer.zig` and `land_draws.zig` use both to leave out chunks that
+/// lie outside the view or behind nearer hills.
 pub const MeshBounds = struct {
     min_local: [3]f32 = .{ 0.0, 0.0, 0.0 },
     max_local: [3]f32 = .{ 0.0, 0.0, 0.0 },
     has_geometry: bool = false,
+    /// For each 8x8 horizontal sub-cell (`cell_x * 4 + cell_y`), the number of contiguous voxel layers starting at
+    /// `lz = 0` that are solid opaque ground across all 64 columns in the cell, provided the layer directly beneath
+    /// the floor (`lz = -1`) is also opaque across all 64 columns (no cave or air gap under the floor). Leaves,
+    /// plants, water, glass, and fences are transparent in `BlockLooks` and never count as cover. `0` means open at
+    /// `lz = -1` or `lz = 0`; `32` means the entire 8x8x32 sub-column (plus its floor seam) is solid ground.
+    solid_cover: [cover_cell_count]u8 = @splat(0),
 };
+
+/// Computes `MeshBounds.solid_cover` from the chunk's actual meshed voxels and its `lz = -1` floor seam.
+/// Scanning up from `lz = 0` with `looks.casts` ignores canopies, leaves, water, caves, overhangs, and player-mined
+/// tunnels automatically, and matches bit-for-bit between worker columns and main-thread remeshes.
+fn computeSolidCover(around: *const ChunkSurroundings, looks: *const BlockLooks) [cover_cell_count]u8 {
+    var cover: [cover_cell_count]u8 = @splat(0);
+    const cell_side: usize = voxel.chunk_size / cover_cells;
+    for (0..cover_cells) |cell_x| {
+        for (0..cover_cells) |cell_y| {
+            var min_top: usize = voxel.chunk_size;
+            outer: for (0..cell_side) |dx| {
+                const lx: usize = cell_x * cell_side + dx;
+                for (0..cell_side) |dy| {
+                    const ly: usize = cell_y * cell_side + dy;
+                    const below: u8 = around.looks[gridIndex(_i32(lx), _i32(ly), -1)];
+                    if (!looks.isOpaque(below)) {
+                        min_top = 0;
+                        break :outer;
+                    }
+                    const start: usize = gridIndex(_i32(lx), _i32(ly), 0);
+                    var top: usize = 0;
+                    while (top < min_top and looks.casts(around.looks[start + top])) : (top += 1) {}
+                    min_top = top;
+                    if (min_top == 0) {
+                        break :outer;
+                    }
+                }
+            }
+            cover[cell_x * cover_cells + cell_y] = @intCast(min_top);
+        }
+    }
+    return cover;
+}
 
 /// One place in a slice through a chunk while its faces are collected.
 const SliceFace = struct {
@@ -1365,7 +1409,15 @@ pub fn meshChunk(
         };
         const strides = [3]usize{ stride_x, stride_y, 1 };
 
+        const is_side_wall: bool = face_direction != .up and face_direction != .down;
+        const outer_slice: usize = switch (face_direction) {
+            .pos_x, .pos_y => voxel.chunk_size - 1,
+            .neg_x, .neg_y => 0,
+            .up, .down => voxel.chunk_size,
+        };
+
         for (0..voxel.chunk_size) |slice| {
+            const can_need_lod_skirt: bool = around.voxel_size > 1 and is_side_wall and slice == outer_slice;
             var has_any_in_slice: bool = false;
             for (0..voxel.chunk_size) |row| {
                 const row_start: usize = first_index + slice * strides[axes[2]] + row * strides[axes[1]];
@@ -1382,13 +1434,35 @@ pub fn meshChunk(
                     const flags: u8 = looks.flags[look];
                     const is_transparent: bool = (flags & block_flag_transparent) != 0;
                     const is_hidden: bool = looks.isOpaque(look_before) or (is_transparent and look_before == look);
+                    var is_lod_skirt: bool = false;
                     if (is_hidden) {
-                        continue;
+                        // Coarse LOD chunks are meshed against their own coarse grid, while an adjacent finer ring
+                        // can sit 1-2 coarse voxels lower (due to sampling and `drawnLowerBy`). Keep a 2-voxel skirt
+                        // right under the surface on outer side walls so rays never slip into the hollow interior.
+                        if (can_need_lod_skirt and !is_transparent) {
+                            const open_1_up: bool = !looks.isOpaque(around.looks[index + 1]);
+                            const open_2_up: bool = row + 2 <= voxel.chunk_size and
+                                !looks.isOpaque(around.looks[index + 2]);
+                            if (open_1_up or open_2_up) {
+                                is_lod_skirt = true;
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            continue;
+                        }
                     }
 
-                    // A torch is lit by itself.
-                    const face_light: Light = @max(light.cells[before], looks.glow[look]);
-                    const corners: [4]u2 = if (is_transparent)
+                    // A torch is lit by itself; an LOD-seam skirt takes the daylight right above its column.
+                    const sampled_light: Light = if (is_lod_skirt)
+                        (if (!looks.isOpaque(around.looks[index + 1]))
+                            light.cells[index + 1]
+                        else
+                            light.cells[index + 2])
+                    else
+                        light.cells[before];
+                    const face_light: Light = @max(sampled_light, looks.glow[look]);
+                    const corners: [4]u2 = if (is_transparent or is_lod_skirt)
                         .{ 0, 0, 0, 0 }
                     else
                         shadeCorners(around, looks, before, stride_u, stride_v);
@@ -1466,10 +1540,11 @@ pub fn meshChunk(
         }
     }
 
+    const solid_cover: [cover_cell_count]u8 = computeSolidCover(around, looks);
     if (past_highest[0] == 0) {
-        return .{};
+        return .{ .solid_cover = solid_cover };
     }
-    var bounds: MeshBounds = .{ .has_geometry = true };
+    var bounds: MeshBounds = .{ .has_geometry = true, .solid_cover = solid_cover };
     for (0..3) |axis| {
         bounds.min_local[axis] = _f32(lowest[axis] * around.voxel_size);
         bounds.max_local[axis] = _f32(past_highest[axis] * around.voxel_size);
@@ -2634,3 +2709,125 @@ test "chunks that come in one by one, in any order, end up with the meshes of th
     try expect(land.storage.removeChunk(corner.beside(.{ 13 / 12, (13 / 4) % 3, 13 % 4 })));
     try expectEqual(1, land.storage.torches.items.len);
 }
+
+test "solid_cover tracks 4x4 ground height, ignores leaves, drops on holes, and clears when open below" {
+    var land: TestLand = undefined;
+    try land.init();
+    defer land.deinit();
+    const built_ins: *const voxel.BuiltInBlocks = &land.blocks.built_ins;
+
+    const below_pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = TestLand.high_up };
+    const chunk_pos: voxel.ChunkPosition = below_pos.beside(.{ 0, 0, 1 });
+    const below: *voxel.Chunk = try land.put(below_pos, built_ins.stone);
+    const chunk: *voxel.Chunk = try land.put(chunk_pos, 0);
+
+    // Fill the entire 32x32 base up to lz = 12 with stone, and add a taller 8x8 terrace up to lz = 20 in cell (2, 1).
+    for (0..voxel.chunk_size) |x| {
+        for (0..voxel.chunk_size) |y| {
+            const top: usize = if (x >= 16 and x < 24 and y >= 8 and y < 16) 20 else 12;
+            for (0..top) |z| {
+                try chunk.setBlock(
+                    testing_allocator,
+                    @intCast(x),
+                    @intCast(y),
+                    @intCast(z),
+                    .fromType(built_ins.stone),
+                );
+            }
+            // Stack leaves on top of cell (0, 0) up to lz = 28: leaves are transparent and must never raise cover.
+            if (x < 8 and y < 8) {
+                for (12..28) |z| {
+                    try chunk.setBlock(
+                        testing_allocator,
+                        @intCast(x),
+                        @intCast(y),
+                        @intCast(z),
+                        .fromType(built_ins.oak_leaves),
+                    );
+                }
+            }
+        }
+    }
+    // Punch one 1-block peephole at lz = 5 inside cell (1, 0): that cell's cover must drop to 5.
+    try chunk.setBlock(testing_allocator, 11, 3, 5, .fromType(0));
+    // Carve one air voxel right under the floor in cell (3, 3) (lz = 31 of `below`): that cell must read 0.
+    try below.setBlock(testing_allocator, 27, 29, 31, .fromType(0));
+
+    const entry: *const ChunkMeshEntry = (try land.storage.rebuildChunk(&land.world, chunk_pos)).?;
+    for (0..cover_cells) |cx| {
+        for (0..cover_cells) |cy| {
+            const expected: u8 = if (cx == 2 and cy == 1)
+                20
+            else if (cx == 1 and cy == 0)
+                5
+            else if (cx == 3 and cy == 3)
+                0
+            else
+                12;
+            try expectEqual(expected, entry.bounds.solid_cover[cx * cover_cells + cy]);
+        }
+    }
+}
+
+test "coarse LOD chunks emit a 2-voxel outer-wall skirt under the surface while LOD 0 does not" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    const looks: BlockLooks = .init(&blocks);
+    const around: *ChunkSurroundings = try gpa.create(ChunkSurroundings);
+    defer gpa.destroy(around);
+    around.init();
+    defer around.deinit(gpa);
+    const light: *ChunkLight = try gpa.create(ChunkLight);
+    defer gpa.destroy(light);
+    light.init();
+    defer light.deinit(gpa);
+
+    const stone_look: u8 = looks.of(.fromType(blocks.built_ins.stone));
+    @memset(&around.looks, 0);
+    for (0..known_side) |x| {
+        for (0..known_side) |y| {
+            around.sun_above[x + 1][y + 1] = whole_light;
+            for (0..11) |z| {
+                // Solid terrain up to lz = 9 (`z = 0..10` covers padded `lz = -1..9`), air above (`lz = 10..32`).
+                around.looks[gridIndex(_i32(x) - 1, _i32(y) - 1, _i32(z) - 1)] = stone_look;
+            }
+        }
+    }
+    var out_opaque: ArrayList(FaceData) = .empty;
+    defer out_opaque.deinit(gpa);
+    var out_trans: ArrayList(FaceData) = .empty;
+    defer out_trans.deinit(gpa);
+
+    // LOD 0: flat slab with identical solid neighbors emits only upward (+Z) faces and zero side faces.
+    around.voxel_size = 1;
+    try light.spread(gpa, around, &looks);
+    _ = try meshChunk(gpa, around, &looks, light, &out_opaque, &out_trans);
+    var side_faces_lod0: usize = 0;
+    for (out_opaque.items) |f| {
+        const dir: u32 = (f.word0 >> 15) & 7;
+        if (dir >= 2) {
+            side_faces_lod0 += 1;
+        }
+    }
+    try expectEqual(0, side_faces_lod0);
+
+    // LOD 2 (`voxel_size = 4`): emits a greedy-merged 2-voxel skirt (`lz = 8..9`) on all 4 outer side walls
+    // (2 merged quads of width 16 x height 2 per wall = 8 side quads total), lit from the daylight above.
+    around.voxel_size = 4;
+    try light.spread(gpa, around, &looks);
+    _ = try meshChunk(gpa, around, &looks, light, &out_opaque, &out_trans);
+    var side_faces_lod2: usize = 0;
+    for (out_opaque.items) |f| {
+        const dir: u32 = (f.word0 >> 15) & 7;
+        if (dir >= 2) {
+            const lz: u32 = (f.word0 >> 10) & 31;
+            const sun_nibble: u32 = (f.word1 >> 16) & 15;
+            try expectEqual(8, lz);
+            try expect(sun_nibble > 0);
+            side_faces_lod2 += 1;
+        }
+    }
+    try expectEqual(8, side_faces_lod2);
+}
+

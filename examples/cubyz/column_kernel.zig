@@ -60,6 +60,7 @@ const ChunkRecord = extern struct {
     has_geometry: u32,
     min_local: [3]f32,
     max_local: [3]f32,
+    solid_cover: [meshing.cover_cell_count]u8,
 };
 
 /// One chunk of a column. The slices point into the bytes that `ColumnReader` reads.
@@ -121,6 +122,7 @@ pub const ColumnReader = struct {
                 .min_local = record.min_local,
                 .max_local = record.max_local,
                 .has_geometry = record.has_geometry != 0,
+                .solid_cover = record.solid_cover,
             },
         };
     }
@@ -242,6 +244,7 @@ pub fn buildColumn(
             .has_geometry = @intFromBool(bounds.has_geometry),
             .min_local = bounds.min_local,
             .max_local = bounds.max_local,
+            .solid_cover = bounds.solid_cover,
         };
         try out.writeAll(asBytes(&record));
         try out.writeAll(packed_blocks);

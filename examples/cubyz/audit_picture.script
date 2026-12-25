@@ -1,0 +1,59 @@
+// Picture & performance audit: Start over lake, Start into woods, Hilltop over valley, and thick Woods.
+// Used for before/after visual checks and real-GPU whole-frame timing on RTX, Radeon, and phone.
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 240 }
+.{ .capture_to = "pic_start_lake.png" }
+.{ .advance = 30 }
+// Turn 180 degrees to face the thick woods behind the clearing (two 600 px right-drags).
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 800, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 800, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .advance = 15 }
+.{ .capture_to = "pic_start_woods.png" }
+// Teleport to Hilltop (-644, -498, 140), wait for surrounding chunks to settle, pitch slightly down, and capture.
+// Split `.text` into short chunks (<= 12 chars) so one frame's text input queue never drops the last digit.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/tp -644 " }
+.{ .advance = 1 }
+.{ .text = "-498 140" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 240 }
+.{ .move = .{ .x = 640, .y = 300 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .advance = 10 }
+.{ .capture_to = "pic_hilltop.png" }
+// Teleport into thick Woods (-389, -342, 18), wait for chunks to settle, and capture.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/tp -389 " }
+.{ .advance = 1 }
+.{ .text = "-342 18" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 180 }
+.{ .capture_to = "pic_woods.png" }
+.quit
