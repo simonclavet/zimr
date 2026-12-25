@@ -2,7 +2,7 @@
 
 *Generated 2026-12-25 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1132 .zig files, 1,092,353 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1134 .zig files, 1,093,410 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -391,7 +391,7 @@ Project license.
 
 The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.
 
-*13,523 lines · 148 fns*  
+*13,542 lines · 148 fns*  
 **Deps:** `../X.zig`, `../shader_interface.zig`, `../spv2wgsl.zig`, `../x.zig`, `default_shapes_vs.zig`, `math.zig`, `src/asset_pipeline.zig`, `src/gpu/zn_mlp_kernels.zig`, `src/robotgpu_program.zig`, `src/shader_codegen.zig`, `tools/abi_check_c.zig`, `tools/fs_space.zig`, `ui.zig`, `x.zig`, `zimr.zig`, `zn_matmul.zig`, `zn_mlp_kernel_lists.zig`, `<basename>` (module), `<name>_externs` (module), `assets` (module), `build.zig.zon` (module), `build_options` (module), `ex_<name>` (module), `io` (module), `kernels` (module), `math` (module), `shader_interface` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -1594,7 +1594,7 @@ robot_track.zig - TRACKING ON THE CPU: what a tracker sees and how a predicted s
 
 The immediate-mode UI — the Dear ImGui port, and the largest file in the tree. UiContext + Ui frame handles, the full widget set (windows, docking, tables, plots, drag-drop, text editing, multiselect, style editor), the DrawList replay over a generic `gl: anytype` renderer trait, layout, persistence (typed state storage + disk), and the raster-based screenshot/snapshot pipeline (renderToBytes/renderToPng/snapshotPng). The Gl selector picks WgpuGl in wasm builds and the inert TestGlStub (alias of shapes2d.TestGl) in host-test builds.
 
-*L12 · 47,683 lines · 799 fns · 707 tests*  
+*L12 · 47,738 lines · 799 fns · 708 tests*  
 **Deps:** `src/codecs.zig`, `src/draw2d.zig`, `src/easings.zig`, `src/frame_arena.zig`, `src/host.zig`, `src/platform.zig`, `src/raster.zig`, `src/runtime.zig`, `src/shapes2d.zig`, `src/sprite.zig`, `src/text2d.zig`, `src/types.zig`, `src/utils.zig`, `src/web.zig`, `src/wgpu_gl.zig`, `build_options` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `src/plot3d.zig`, `src/plot_ui.zig`, `src/profiler_ui.zig`, `src/tests.zig`, `src/tests/snapshot_regression_test.zig`, `src/tests/ui_dock_builder_test.zig`, `src/tests/ui_dock_screenshot_test.zig`, `src/tests/ui_screenshot_test.zig`, `src/wgpu_app.zig`, `src/zimr.zig`
 
@@ -2442,7 +2442,7 @@ Note: Anti-sway crane — plan
 
 Note: Outfirst Trails — Upstream Cubyz Gap-Bridging Plan
 
-*200 lines*  
+*201 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2602,7 +2602,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,416 lines*  
+*59,432 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2946,7 +2946,7 @@ Note: P2P multiplayer for zimr — PLAN
 
 Note: particle life - one neighbour grid for every particle demo, and a better fluid_sort
 
-*747 lines*  
+*820 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2955,6 +2955,14 @@ Note: particle life - one neighbour grid for every particle demo, and a better f
 Note: physics_demo.md — represent every Jolt sample in the zimrphysics demo
 
 *483 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `src/notes/picture_work_plan.md`
+
+Note: The game's picture: a work plan of its own (Dec 25, 2026)
+
+*104 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3114,7 +3122,7 @@ Note: ★★★ RETARGETING A MOCAP TAKE ONTO A ROBOT — where we are, and wher
 
 Note: Robot oft - our simulated character in Outfirst Trails
 
-*1,453 lines*  
+*1,459 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3626,7 +3634,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*12,161 lines*  
+*12,177 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3714,7 +3722,7 @@ Note: Building P2P Multiplayer in zimr — Part 1: The Signaling Server
 
 (no description yet — add a //! header or a dict entry)
 
-*3,219 lines*  
+*3,482 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -5547,7 +5555,7 @@ Cross-cutting host test suite (see file for scope).
 
 src/web/demo_loader.zig - the landing page's demo loader: Zig, carried to JavaScript by c2js.
 
-*492 lines · 48 fns · 2 tests*  
+*493 lines · 48 fns · 2 tests*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -6152,7 +6160,15 @@ Outfirst Trails Backcountry Simulation (`examples/cubyz/backcountry.zig`)
 
 *6,178 lines · 122 fns · 28 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/renderer.zig`
+**Dependents:** `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/renderer.zig`
+
+### `examples/cubyz/building.zig`
+
+Physical Cube Carrying & Shelter Building (`examples/cubyz/building.zig`)
+
+*554 lines · 10 fns · 2 tests*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/caves.zig`
 
@@ -6182,8 +6198,8 @@ A column of untouched land on its way from the seed to the world (`examples/cuby
 
 Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server & Benchmarks (examples/cubyz/cubyz.zig)
 
-*5,405 lines · 113 fns · 10 tests*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
+*5,407 lines · 113 fns · 10 tests*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `examples/cubyz/cubyz_compute.zig`
@@ -6256,7 +6272,7 @@ Items, procedural tools, crafting recipes, inventories, drops, and block entitie
 
 *1,250 lines · 49 fns · 2 tests*  
 **Deps:** `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_sim.zig`
 
 ### `examples/cubyz/kernels.zig`
 
@@ -6296,7 +6312,7 @@ Voxel face meshing, sky + torch RGB lighting solver, and CPU mesh cache (`exampl
 
 *2,637 lines · 72 fns · 14 tests*  
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`
 
 ### `examples/cubyz/net_protocol.zig`
 
@@ -6318,9 +6334,9 @@ The noises that the land is made of (`examples/cubyz/noise.zig`): smooth random 
 
 Cubyz Native 3D Voxel Physics, Player Controller & Rigid-Body Sandbox (examples/cubyz/physics.zig)
 
-*4,268 lines · 80 fns · 21 tests*  
+*4,303 lines · 81 fns · 21 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `zimr` (module), `zimrphysics` (module), `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/things.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/things.zig`
 
 ### `examples/cubyz/renderer.zig`
 
@@ -6702,17 +6718,17 @@ examples/cubyz/texture_levels.zig - the smaller copies of a block's 16x16 pictur
 
 Unified Physical Thing Kind Table (`examples/cubyz/thing_kinds.zig`)
 
-*570 lines · 3 fns · 2 tests*  
+*582 lines · 3 fns · 2 tests*  
 **Deps:** `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/things.zig`
+**Dependents:** `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/things.zig`
 
 ### `examples/cubyz/things.zig`
 
 Unified Physical Thing Registry & Body Lifecycle (`examples/cubyz/things.zig`)
 
-*803 lines · 24 fns · 4 tests*  
+*800 lines · 24 fns · 4 tests*  
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`
+**Dependents:** `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/touch_controls.zig`
 
@@ -6736,7 +6752,7 @@ Cubyz Voxel Core (examples/cubyz/voxel.zig)
 
 *2,559 lines · 103 fns · 6 tests*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/caves.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/noise.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/caves.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/noise.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/world_sim.zig`
 
 ### `examples/cubyz/wilderness_audio.zig`
 
@@ -6758,9 +6774,9 @@ examples/cubyz/world_list.zig - the worlds one can play: the rows of "Singleplay
 
 Authoritative voxel world state, 4x4x4 region storage, and simulation (`examples/cubyz/world_sim.zig`).
 
-*2,173 lines · 57 fns · 11 tests*  
+*2,174 lines · 57 fns · 11 tests*  
 **Deps:** `examples/cubyz/flora.zig`, `examples/cubyz/items.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_list.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_list.zig`
 
 ### `examples/damaged_helmet/damaged_helmet.zig`
 
@@ -54608,7 +54624,7 @@ life_kernels - particle life on the GPU: particles of a few kinds, and for each 
 
 *204 lines · 8 fns*  
 **Deps:** `examples/particle_life/life_rules.zig`, `kompute` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`, `examples/particle_life/life_kernels_tests.zig`, `examples/particle_life/life_search.zig`, `examples/particle_life/life_settings.zig`, `examples/particle_life/particle_life.zig`
+**Dependents:** `build.zig (wired)`, `examples/particle_life/life_kernels_tests.zig`, `examples/particle_life/life_search.zig`, `examples/particle_life/life_settings.zig`, `examples/particle_life/life_twins.zig`, `examples/particle_life/particle_life.zig`
 
 ### `examples/particle_life/life_kernels_3d.zig`
 
@@ -54616,7 +54632,7 @@ life_kernels_3d - particle life in a room. Every kind feels for every other what
 
 *279 lines · 12 fns*  
 **Deps:** `examples/particle_life/life_rules.zig`, `kompute` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`, `examples/particle_life/life_kernels_3d_tests.zig`, `examples/particle_life/life_settings_3d.zig`, `examples/particle_life/particle_life.zig`
+**Dependents:** `build.zig (wired)`, `examples/particle_life/life_kernels_3d_tests.zig`, `examples/particle_life/life_settings_3d.zig`, `examples/particle_life/life_twins.zig`, `examples/particle_life/particle_life.zig`
 
 ### `examples/particle_life/life_kernels_3d_tests.zig`
 
@@ -54636,9 +54652,9 @@ life_kernels_tests - particle life's kernels, run as plain Zig on the processor 
 
 ### `examples/particle_life/life_panel.zig`
 
-life_panel - what the panels of both worlds have, the flat one's and the room's: the bar, the rules, who goes after whom, and the line of text one sends to a friend.
+life_panel - what one has in hand in both worlds, the flat one and the room: a bar with what one wants at any moment, and a panel with all the rest, the most useful first. A line in it says what the thing one touches does.
 
-*413 lines · 25 fns*  
+*693 lines · 35 fns*  
 **Deps:** `examples/particle_life/life_rules.zig`, `examples/particle_life/life_settings.zig`, `zimr` (module), `zm` (module)  
 **Dependents:** `examples/particle_life/particle_life.zig`
 
@@ -54646,9 +54662,9 @@ life_panel - what the panels of both worlds have, the flat one's and the room's:
 
 life_rules - what every kind of particle feels for every other: numbers drawn from a seed, and three sliders that say what to make of them.
 
-*196 lines · 6 fns · 4 tests*  
+*197 lines · 6 fns · 4 tests*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/particle_life/life_kernels.zig`, `examples/particle_life/life_kernels_3d.zig`, `examples/particle_life/life_kernels_3d_tests.zig`, `examples/particle_life/life_kernels_tests.zig`, `examples/particle_life/life_panel.zig`, `examples/particle_life/life_search.zig`, `examples/particle_life/life_settings.zig`, `examples/particle_life/life_settings_3d.zig`, `examples/particle_life/particle_life.zig`
+**Dependents:** `examples/particle_life/life_kernels.zig`, `examples/particle_life/life_kernels_3d.zig`, `examples/particle_life/life_kernels_3d_tests.zig`, `examples/particle_life/life_kernels_tests.zig`, `examples/particle_life/life_panel.zig`, `examples/particle_life/life_search.zig`, `examples/particle_life/life_settings.zig`, `examples/particle_life/life_settings_3d.zig`, `examples/particle_life/life_twins.zig`, `examples/particle_life/particle_life.zig`
 
 ### `examples/particle_life/life_search.zig`
 
@@ -54672,13 +54688,21 @@ life_settings_3d - everything that makes a life in a room what it is. The rules,
 
 *160 lines · 4 fns · 2 tests*  
 **Deps:** `examples/particle_life/life_kernels_3d.zig`, `examples/particle_life/life_rules.zig`, `examples/particle_life/life_settings.zig`, `kompute` (module), `zm` (module)  
-**Dependents:** `examples/particle_life/life_kernels_3d_tests.zig`, `examples/particle_life/particle_life.zig`
+**Dependents:** `examples/particle_life/life_kernels_3d_tests.zig`, `examples/particle_life/life_twins.zig`, `examples/particle_life/particle_life.zig`
+
+### `examples/particle_life/life_twins.zig`
+
+life_twins - the kernels of both worlds as one module, for a test that lays what a graphics card writes beside what the processor does (`tools/vk_host_test.zig`). The two share their rules, and a file belongs to one module only.
+
+*7 lines · 0 fns*  
+**Deps:** `examples/particle_life/life_kernels.zig`, `examples/particle_life/life_kernels_3d.zig`, `examples/particle_life/life_rules.zig`, `examples/particle_life/life_settings_3d.zig`  
+**Dependents:** `build.zig (wired)`
 
 ### `examples/particle_life/particle_life.zig`
 
 particle_life - a few kinds of particles, and for each pair of kinds one number: how much the first goes after the second. Nothing else is written down, and out of it come worms, cells with a nucleus, and packs of hunters.
 
-*468 lines · 22 fns*  
+*462 lines · 23 fns*  
 **Deps:** `examples/particle_life/life_kernels.zig`, `examples/particle_life/life_kernels_3d.zig`, `examples/particle_life/life_light_vs_io.zig`, `examples/particle_life/life_panel.zig`, `examples/particle_life/life_rules.zig`, `examples/particle_life/life_settings.zig`, `examples/particle_life/life_settings_3d.zig`, `kompute` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -54726,7 +54750,7 @@ life_light_vs_io - what `life_light_vs` is given, and what it hands on.
 
 particle_life_3d - particle life in a room: the kinds, the rules and the law of the flat world, felt from all sides.
 
-*367 lines · 19 fns*  
+*370 lines · 20 fns*  
 **Deps:** `examples/particle_life_3d/life_ball_vs_io.zig`, `kompute` (module), `particle_life` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -58012,7 +58036,7 @@ doc_folds - the tutorials' code is GENERATED from the source, so it can't drift.
 
 doc_gate - the build's check that every published page follows the shared documentation style.
 
-*393 lines · 11 fns · 5 tests*  
+*394 lines · 11 fns · 5 tests*  
 **Deps:** `cli` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -58020,7 +58044,7 @@ doc_gate - the build's check that every published page follows the shared docume
 
 doc_sync - check that the code shown in a tutorial is the code that actually ships.
 
-*490 lines · 5 fns · 1 tests*  
+*491 lines · 5 fns · 1 tests*  
 **Deps:** `cli` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -58028,7 +58052,7 @@ doc_sync - check that the code shown in a tutorial is the code that actually shi
 
 docfmt - build-time formatter for every published zimr doc page.
 
-*1,062 lines · 24 fns · 4 tests*  
+*1,064 lines · 24 fns · 4 tests*  
 **Deps:** `cli` (module)  
 **Dependents:** `build.zig (wired)`, `tools/example_source.zig`
 
@@ -58405,7 +58429,7 @@ THE VULKAN BINDING GENERATOR - writes the generated part of `src/vk.zig` from th
 
 THE VULKAN HOST, HEADLESS - the native host driven through `wgpu.zig` exactly as the engine drives it, but without a window, on whatever Vulkan driver the machine has: a GPU, or Mesa's software driver (lavapipe) where there is none. Every run has the Khronos validation layer on, and passes only with no error and no warning from it - a run without the layer fails, since silence from a layer that is not there…
 
-*15,861 lines · 238 fns · 108 tests*  
+*15,953 lines · 239 fns · 109 tests*  
 **Deps:** `assets` (module), `constant_index` (module), `double_it` (module), `fluid` (module), `life` (module), `robotgpu` (module), `robotgpu_host` (module), `robotgpu_probe` (module), `sort_min` (module), `vk_host_test_options` (module), `zimr` (module), `zm` (module), `zn` (module), `zn_binary` (module), `zn_conformance` (module), `zn_matmul` (module), `zn_mlp` (module), `zn_train` (module), `zn_unary` (module), `zrl_binary` (module)  
 **Dependents:** `build.zig (wired)`
 

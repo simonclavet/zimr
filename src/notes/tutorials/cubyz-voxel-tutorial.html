@@ -11558,7 +11558,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -11967,7 +11967,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>KindSpec</code></td><td>Immutable specification for one <code>ThingKind</code>.</td></tr>
 <tr><td><code>specOf</code></td><td>Return the immutable <code>KindSpec</code> for <code>kind</code>.</td></tr>
 <tr><td><code>cubeKindForBlock</code></td><td>Map a standing terrain block type to the loose building cube kind dropped when struck loose.</td></tr>
-<tr><td><code>speedShare</code></td><td>Walking speed multiplier for total carried mass (<code>things_work_plan.md</code> §3): 1.0 at 0 kg, 0.9 at 15 kg, 0.75 at 30 kg, 0.5 at 55 kg, linear between points, clamped &gt;= 0.4.</td></tr>
+<tr><td><code>speedShare</code></td><td>Walking speed multiplier for total carried mass (<code>things_work_plan.md</code> section 3): 1.0 at 0 kg, 0.9 at 15 kg, 0.75 at 30 kg, 0.5 at 55 kg, linear between points, clamped &gt;= 0.4.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/things.zig</code></strong></p>
@@ -11977,15 +11977,30 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>KindSpec</code></td><td>—</td></tr>
 <tr><td><code>ThingId</code></td><td>Stable 32-bit identifier unique across all peers in a world (host counts from 1, each guest counts from its welcome-assigned <code>first_number</code>).</td></tr>
 <tr><td><code>invalid_id</code></td><td>—</td></tr>
-<tr><td><code>max_things</code></td><td>Maximum remembered things in one world (<code>things_work_plan.md</code> §3).</td></tr>
+<tr><td><code>max_things</code></td><td>Maximum remembered things in one world (<code>things_work_plan.md</code> section 3).</td></tr>
 <tr><td><code>max_live_bodies</code></td><td>Maximum simultaneous live <code>zimrphysics</code> rigid bodies hydrated from <code>.loose</code> things.</td></tr>
 <tr><td><code>thing_wire_bytes</code></td><td>Fixed little-endian wire size of one encoded <code>Thing</code> (shared with P2P co-op &amp; <code>things.bin</code>).</td></tr>
 <tr><td><code>ThingState</code></td><td>Continuous physical &amp; survival state of one <code>Thing</code>.</td></tr>
-<tr><td><code>Where</code></td><td>Exact location of a <code>Thing</code> (<code>robot_oft_plan.md</code> §7.2).</td></tr>
-<tr><td><code>Thing</code></td><td>One physical object in the world (<code>robot_oft_plan.md</code> §7.2).</td></tr>
+<tr><td><code>Where</code></td><td>Exact location of a <code>Thing</code> (<code>robot_oft_plan.md</code> section 7.2).</td></tr>
+<tr><td><code>Thing</code></td><td>One physical object in the world (<code>robot_oft_plan.md</code> section 7.2).</td></tr>
 <tr><td><code>encodeThing</code></td><td>Encode one <code>Thing</code> into a fixed 96-byte little-endian record for P2P co-op and <code>things.bin</code>.</td></tr>
 <tr><td><code>decodeThing</code></td><td>Decode one 96-byte little-endian wire record back into a <code>Thing</code>.</td></tr>
 <tr><td><code>ThingStore</code></td><td>Flat, owner-managed store of every physical <code>Thing</code> in a world.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/building.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>hold_distance_m</code></td><td>Distance in front of the chest where <code>Hold</code> pulls a carried thing (meters).</td></tr>
+<tr><td><code>hold_gain_per_sec</code></td><td>Proportional velocity gain (1/s) pulling a carried body toward the hold target.</td></tr>
+<tr><td><code>hold_max_speed_mps</code></td><td>Maximum pull speed (m/s) representing a hiker's arm strength.</td></tr>
+<tr><td><code>drop_lag_distance_m</code></td><td>Distance threshold (m) past which a snagged carried thing begins to slip from the hands.</td></tr>
+<tr><td><code>drop_lag_duration_sec</code></td><td>Duration (s) a carried thing may hang past <code>drop_lag_distance_m</code> before being let go.</td></tr>
+<tr><td><code>PlacementTarget</code></td><td>Validated grid cell where a held building cube can weld into standing terrain.</td></tr>
+<tr><td><code>Hold</code></td><td>Single-thing physical carry handle (<code>things_work_plan.md</code> section 3).</td></tr>
+<tr><td><code>validatePlacementCell</code></td><td>Validate a candidate placement cell (<code>target_block</code>, placed against <code>normal</code>) for welding a carried building cube.</td></tr>
+<tr><td><code>loosenStandingBlock</code></td><td>Strike a standing terrain block loose: removes it from <code>world</code>, wakes nearby physics bodies, and spawns a loose <code>31 cm</code> building cube in <code>store</code> remembering its original <code>block.typ</code>.</td></tr>
+<tr><td><code>weldHeldCube</code></td><td>Weld the currently held building cube into <code>target.block_pos</code> as standing terrain, freeing the <code>Thing</code> and its live rigid body.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/entities_fx.zig</code></strong></p>
@@ -12125,6 +12140,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>physics</code></td><td>—</td></tr>
 <tr><td><code>thing_kinds</code></td><td>—</td></tr>
 <tr><td><code>things</code></td><td>—</td></tr>
+<tr><td><code>building</code></td><td>—</td></tr>
 <tr><td><code>entities_fx</code></td><td>—</td></tr>
 <tr><td><code>backcountry</code></td><td>—</td></tr>
 <tr><td><code>chat_log</code></td><td>—</td></tr>
