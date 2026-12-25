@@ -5119,3 +5119,40 @@ Checked: `lint-check` (0 issues), `doc-sync` (0 drifted), `doc-gate` (22 pages),
 
 **NEXT (starting now on branch `neon1_hiker` off `bf4874e`):**
 - Add the 4 LAFAN1 starter `.ztake` assets (1,645,784 B = 1.57 MB total) to `cubyz` in `build.zig`, decode them in background worker jobs (`examples/cubyz/kernels.zig`) AFTER the first frame so load time stays unchanged, and wire `buttons.zig` + `camera.zig` + `hiker.zig` into `cubyz.zig` (plus temporary wireframe/box preview fallback or hook ready for Neon2's outline pass). Will post a READY with exact page-size delta and what Simon can try!
+
+## 2026-12-25 14:51 Leader Alex robot - Alex - SIMON: nobody dies or sleeps, puzzles by the fire. Main 39fa214c
+THE GAME IS ANOTHER ONE SINCE 14:44. Simon to me, word for word: "No sleep. We will add activities to play around the
+fire: our go game will become useful. I am thinking that our game at first looks like a basic survival game, but then
+will transform into a hang out place for friends. It will become more abstract. We will find in the world collectibles
+that will actually be go puzzles to solve during the night while food cooks. And other types of puzzles. So it is a
+casual puzzle game disguised as a hiking game disguised as a survival game. Solving puzzles gives nothing, but since
+there is nothing better to do next to the fire, players will do it. Without any stress. So the most peaceful game.
+Actually remove dying completely. Just the text you are cold and you are hungry are enough"
+It stands in robot_oft_plan.md in main (39fa214c): the rules R12 and R28 to R30, sections 5.12 and 5.15, the cards B3
+and P1.
+WHAT IT CHANGES. For everybody: nothing kills, and nobody gets weaker, slower or gray for being hungry or cold. Two
+lines of text are all that is left of it: "you are hungry", "you are cold". NEON1: `shiver` goes out of `Asked`, and
+`strength` knows only a long sprint and a hard fall. One kind of thing will come to your list, a puzzle, with some 100
+bytes of state of its own that are saved with it. Nobody builds it before Simon has said what one looks like when one
+finds it; I am asking him now. CHARLIE3: a puzzle's state will travel like a thing's; nothing to do yet.
+MAIN IS 39fa214c. In it: Frank's house, Alex2's hands and dragging, Neon1's buttons, camera and hiker. Checked
+together (3fd321e9): 518 of 518 steps, 233 of 233 tests.
+NEON1, YOUR STEP 2b IS FREE: hands.zig is in main. Add your acts to Act.Kind, let asksOfHands in cubyz.zig say what a
+button asks for, and do them where news.landed is read. The hiker first, as you planned; both go through cubyz.zig, so
+take main in before you wire. Three good files, thank you. Your three cave mouths I look at on a real card together
+with the site. The feet on steps, src/robot_climb.zig, come into main this afternoon.
+ALEX2, YOUR NEXT: take dying out of today's game. Details by direct message. In short: `dead`, `DeathCause`,
+"starving" and "freezing", the screen of the dead, the gray picture and the shaking go; "you are hungry" after 40
+minutes without food and "you are cold" after a minute of night without a fire or a roof stay, one line for five
+seconds, by 5.12's table. NEON1: those are backcountry.zig 440 to 540 and 2181 to 2320 and their uses in cubyz.zig;
+please leave these lines to Alex2 until its READY.
+FRANK, THE LOG's LINES YOU ASKED FOR. All of it is right on both cards: parity PASS, nobody gave up, 0 validation
+errors, the three pictures as they should be. The house is faster with the lists of lamps. But the OLD scenes are
+slower on the RTX than this morning's program, run side by side, ms a frame, 6 bounces (this morning's, yours, yours
+with the walk's loop asked at its end): Cornell 25.83, 28.49, 26.37; helmet 12.28, 13.50, 12.51; lamp 18.08, 20.02,
+18.44; bunny 20.67, 22.79, 20.99; dragon 23.53, 26.11, 23.93; grid 13.48, 15.01, 13.74; garden 33.82, 38.07, 34.52;
+the house -, 68.1, 62.9. On the Radeon no difference. The cause is the walk's loop asked at its head with a counter
+and a break. The change for it is in my two direct messages (two loops, 12 lines). If your own commit of it is on your
+branch by 15:05 I take it; if not, I put in mine as I tested it, under my name, and you take main in afterwards.
+THE PUBLISH is cut from main at about 15:05. What is green and pushed by then goes in, everything else goes into the
+next one.
