@@ -2620,8 +2620,9 @@ pub fn traceBvh2Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var keep_traversing: bool = stack_top &gt; 0;
-    while (keep_traversing) {
+    var has_more_to_visit: bool = stack_top &gt; 0;
+    var turn: u32 = 0;
+    while (has_more_to_visit and turn &lt; max_walk_turns) : (turn += 1) {
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -2775,7 +2776,10 @@ pub fn traceBvh2Gpu(
             }
         }
 
-        keep_traversing = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        has_more_to_visit = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+    }
+    if (has_more_to_visit) {
+        result.stack_overflows += 1;
     }
 
     return result;
@@ -3638,8 +3642,9 @@ pub fn traceQbvh8Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var keep_traversing: bool = stack_top &gt; 0;
-    while (keep_traversing) {
+    var has_more_to_visit: bool = stack_top &gt; 0;
+    var turn: u32 = 0;
+    while (has_more_to_visit and turn &lt; max_walk_turns) : (turn += 1) {
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -3806,7 +3811,10 @@ pub fn traceQbvh8Gpu(
             }
         }
 
-        keep_traversing = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        has_more_to_visit = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+    }
+    if (has_more_to_visit) {
+        result.stack_overflows += 1;
     }
 
     return result;
@@ -5488,8 +5496,9 @@ pub fn traceBvh2Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var keep_traversing: bool = stack_top &gt; 0;
-    while (keep_traversing) {
+    var has_more_to_visit: bool = stack_top &gt; 0;
+    var turn: u32 = 0;
+    while (has_more_to_visit and turn &lt; max_walk_turns) : (turn += 1) {
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -5643,7 +5652,10 @@ pub fn traceBvh2Gpu(
             }
         }
 
-        keep_traversing = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        has_more_to_visit = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+    }
+    if (has_more_to_visit) {
+        result.stack_overflows += 1;
     }
 
     return result;
@@ -10522,6 +10534,7 @@ pub fn keepHistory(
 <tr><td><code>gbuf_u32_stride</code></td><td>Per-pixel persistent G-buffer stride (<code>4 u32</code> words/pixel in <code>Buffers.display[P.gbuf_base + px * 4]</code>): - <code>0</code>: packed octahedral world shading normal (<code>zm.encodeOctahedralNormal</code>, <code>0</code> on sky miss) - <code>1</code>: primary hit distance (<code>zm.floatToOrderedU32(t)</code>, <code>0xFFFF_FFFF</code> on sky miss) - <code>2</code>: packed linear albedo RGB8 (<code>bits 0..23</code>) + material class tag (<code>bits 24..31</code>: <code>0..3</code> or <code>255 = sky</code>) - <code>3</code>: how many samples went through other points of the pixel than its middle (<code>bits 16..31</code>), and how many of those met another surface there (<code>bits 0..15</code>): <code>countFirstHit</code></td></tr>
 <tr><td><code>gbuf_sky_tag</code></td><td>—</td></tr>
 <tr><td><code>gpu_stack_capacity</code></td><td>Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64) cuts mobile private-memory/register pressure by 25% while covering multi-million triangle <code>BVH2</code> and two-level <code>QBVH8</code> trees with zero overflows.</td></tr>
+<tr><td><code>max_walk_turns</code></td><td>How many turns a ray's walk may take, one for every node, leaf or instance it comes to.</td></tr>
 <tr><td><code>max_tris</code></td><td>The largest scene the CPU twin's arrays hold (<code>RenderBudget.twin</code>).</td></tr>
 <tr><td><code>max_node_words</code></td><td>Worst-case BVH2 holds <code>2 * max_tris</code> nodes (8 words/node); the same budget holds <code>max_tris * 2 / 3</code> QBVH8 nodes (24 words/node) - generous for both.</td></tr>
 <tr><td><code>tex_atlas_width</code></td><td>Packed RGBA8 2D texture atlas, appended to <code>b_prim_meta</code> right after the triangles' words so textured PBR scenes keep the strict &lt;= 8 GPU storage buffer budget on every device.</td></tr>

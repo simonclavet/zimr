@@ -17,6 +17,7 @@ const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const testing_allocator = std.testing.allocator;
+const zeroes = std.mem.zeroes;
 
 const Camera3D = zm.Camera3D;
 const RayCamera = zm.RayCamera;
@@ -768,6 +769,45 @@ test "rt_kernels: traceQbvh8Gpu slips through no shared edge, and opens no more 
     try expect(hit_count > 19_000);
     // The boxes are met a few ulps larger than the processor's walk meets them: a node in a hundred more, at the most.
     try expect(node_steps <= processor_steps + processor_steps / 100);
+}
+
+test "rt_kernels: a walk that would never end is stopped at its limit, and counted" {
+    // The inner node of each tree is its own child: a ray that meets its box comes back to it for ever.
+    const around: bvh.Bounds3 = .{ .lower = splat(-1.0), .upper = splat(1.0) };
+    const far_away: bvh.Bounds3 = .{ .lower = splat(50.0), .upper = splat(51.0) };
+    const two_wide_tree = [_]bvh.Bvh2Node{ .packInternal(around, 0), .packLeaf(far_away, 0, 1, false) };
+    var eight_wide_node: bvh.Qbvh8Node = zeroes(bvh.Qbvh8Node);
+    eight_wide_node.origin_x = -1.0;
+    eight_wide_node.origin_y = -1.0;
+    eight_wide_node.origin_z = -1.0;
+    eight_wide_node.scale_x = 2.0 / 255.0;
+    eight_wide_node.scale_y = 2.0 / 255.0;
+    eight_wide_node.scale_z = 2.0 / 255.0;
+    eight_wide_node.meta_lo = bvh.encodeQbvh8InternalMeta(0);
+    eight_wide_node.qhi_x_lo = 0xFF;
+    eight_wide_node.qhi_y_lo = 0xFF;
+    eight_wide_node.qhi_z_lo = 0xFF;
+
+    const ray: bvh.TraceRay = .{
+        .origin = vec(0.1, 0.2, 5.0),
+        .dir = vec(0.0, 0.0, -1.0),
+        .t_near = 0.0,
+        .t_far = 1.0e5,
+    };
+    const mask: u32 = bvh.default_instance_mask;
+    inline for (.{ bvh.QueryKind.closest, bvh.QueryKind.occluded }) |query_kind| {
+        for (two_wide_tree, 0..) |node, node_idx| {
+            g.B.nodes[node_idx * bvh.bvh2_node_words ..][0..bvh.bvh2_node_words].* = node.toWords();
+        }
+        const in_two_wide: GpuHit = traceBvh2Gpu(query_kind, .robust_pluecker, .none, 0, 2, false, mask, ray);
+        g.B.nodes[0..bvh.qbvh8_node_words].* = eight_wide_node.toWords();
+        const in_eight_wide: GpuHit = traceQbvh8Gpu(query_kind, .robust_pluecker, .none, 0, 1, false, mask, ray);
+        for ([_]GpuHit{ in_two_wide, in_eight_wide }) |walk| {
+            try expect(!walk.hit);
+            try expectEqual(rk.max_walk_turns, walk.node_steps);
+            try expectEqual(@as(u32, 1), walk.stack_overflows);
+        }
+    }
 }
 
 test "rt_kernels: two-level TLAS/BLAS GPU traversal matches world-space oracle and BVH2/QBVH8 pixel parity" {

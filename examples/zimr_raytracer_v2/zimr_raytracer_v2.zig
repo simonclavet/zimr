@@ -1925,6 +1925,16 @@ fn stepKernelTimes(s: *State) void {
             log.info("GPU times:   {d:7.3} ms  {d:5.1} x {s}", .{ milliseconds, dispatches, name });
         }
     }
+    // What the rays of one of those frames did. The same scene on two cards should say the same: a card whose compiler
+    // got a kernel wrong shows here before it shows in its picture.
+    const walked: rt.Telemetry = .fromWords(s.last_stats);
+    log.info("GPU times:   a ray opens {d:.2} nodes, tests {d:.2} triangles, at most {d} and {d}; {d} gave up", .{
+        walked.avgNodeSteps(),
+        walked.avgTriTests(),
+        walked.max_node_steps,
+        walked.max_tri_tests,
+        walked.stack_overflows,
+    });
     if (read.untimed_dispatches > 0) {
         log.warn("GPU times: {d} dispatches had no marks left and are missing", .{read.untimed_dispatches});
     }

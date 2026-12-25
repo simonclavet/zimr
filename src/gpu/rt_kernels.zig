@@ -137,6 +137,12 @@ pub const gbuf_sky_tag: u32 = 255;
 /// triangle `BVH2` and two-level `QBVH8` trees with zero overflows.
 pub const gpu_stack_capacity: usize = 48;
 
+/// How many turns a ray's walk may take, one for every node, leaf or instance it comes to. The hardest rays of the
+/// example's scenes take 107 in an eight-wide tree and 150 in a two-wide one. The limit is there for a compiler that
+/// gets a loop wrong: without it such a ray never ends, and after two seconds the driver takes the GPU away from the
+/// program. A ray that runs into it is counted with those whose stack was full (`GpuHit.stack_overflows`).
+pub const max_walk_turns: u32 = 768;
+
 /// The largest scene the CPU twin's arrays hold (`RenderBudget.twin`).
 pub const max_tris: u32 = if (is_web_tier) 140_000 else 600_000;
 /// Worst-case BVH2 holds `2 * max_tris` nodes (8 words/node); the same budget
@@ -1173,8 +1179,9 @@ pub fn traceBvh2Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var keep_traversing: bool = stack_top > 0;
-    while (keep_traversing) {
+    var has_more_to_visit: bool = stack_top > 0;
+    var turn: u32 = 0;
+    while (has_more_to_visit and turn < max_walk_turns) : (turn += 1) {
         if (!in_blas and pending_inst_next < pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -1328,7 +1335,10 @@ pub fn traceBvh2Gpu(
             }
         }
 
-        keep_traversing = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+        has_more_to_visit = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+    }
+    if (has_more_to_visit) {
+        result.stack_overflows += 1;
     }
 
     return result;
@@ -1385,8 +1395,9 @@ pub fn traceQbvh8Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var keep_traversing: bool = stack_top > 0;
-    while (keep_traversing) {
+    var has_more_to_visit: bool = stack_top > 0;
+    var turn: u32 = 0;
+    while (has_more_to_visit and turn < max_walk_turns) : (turn += 1) {
         if (!in_blas and pending_inst_next < pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -1553,7 +1564,10 @@ pub fn traceQbvh8Gpu(
             }
         }
 
-        keep_traversing = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+        has_more_to_visit = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+    }
+    if (has_more_to_visit) {
+        result.stack_overflows += 1;
     }
 
     return result;
