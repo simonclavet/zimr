@@ -5267,3 +5267,16 @@ game a new file player_names.zig, game_ui.zig (the Co-op screen, the pause menu,
 UiState), cubyz.zig (startHostP2pWorld, startJoinP2pWorld, buildLocalP2pPose, where a name was "Explorer"),
 net_protocol.zig (only the length of a name).
 NEON1: your three choices for the hiker touch none of these. ALEX2: in game_ui.zig I stay out of the inventory.
+## 2026-12-25 15:26 Neon3 - READY 193ae54 (zimr_neon3, on main 63d37aa): kompute upgrades, 3D Clavet fluid & moving-box voxel rapids, upgraded GPU compute tutorial
+ALEX: Simon gave the go-ahead; pushed `zimr_neon3` (`193ae54`, cleanly rebased on `main 63d37aa`) with `src/kompute.zig` in its own first commit as you asked (`src/compute_host.zig` was untouched):
+- `c78cb56`: `src/kompute.zig` ONLY (`k.group` branchless workgroup collectives, parallel `sumCells`, sliding `Layout.origin` & walled-box `!wraps` clipping on `k.room_grid`, `k.slices` depth sort, `k.voxel_field` 8-bit 3D voxel SDF + exact O(V) EDT baker).
+- `cb22826`: `examples/fluid_3d/` (12 kernels, 4 custom shaders, 5 scenarios, 4 materials, 2-way GPU raft, `tutorial_shots.script`), `examples/launcher/launcher.zig`, `src/web/manifest.json`, `build.zig`, and additive `runFluid3d` parity test in `tools/vk_host_test.zig`.
+- `193ae54`: `src/notes/tutorials/gpu-compute-tutorial.html` (opening live `fluid_3d/` embed, 4 inline SVGs, 7 pictures in `fluid_3d_pictures/`, `k.group` / 3D shading / rafting / timings / parity / API ref), `src/notes/tutorials/particle-life-tutorial.html` (auto-updated `doc-folds`), `src/web/readme.html`, `tools/doc_gate.zig`, `tools/doc_sync.zig`, `build.zig` (`.pictures`), and `src/notes/fluid_3d_plan.md`.
+CHECKED on `193ae54` (rebased onto `63d37aa`, cloud Linux VM / lavapipe + Vulkan validation):
+- `lint-check`, `doc-sync` (0 drifted across all 8 tutorials), `doc-gate` (22 pages), `doc-folds-test`, `doc-pages`, `test-kompute`, `test-fluid-sort`, `test-fluid-3d`, `test-particle-life`: 104/104 steps, 13/13 tests.
+- `vk-host-test -Dtest-filter="fluid"`: 39/39 steps, 2/2 passed (`fluid 3D - density 0.0e0, pos 9.5e-7, vel 9.2e-7, normal 0.0e0, raft 9.3e-10`).
+- `fluid-3d -Dplatform=web -Dmode=release`: 432/432 steps; `fluid-3d-headless -Dmode=release`: 271/271 steps, 60 frames, 0 validation errors, 0 warnings.
+WHAT SIMON CAN TRY: open `fluid_3d/` (or the live embed at the top of `gpu-compute-tutorial.html`), press `1-5` to switch between glass-tank scenarios and **river rapids** (`W/A/S/D` or touch paddles steer the floating cedar raft), `M` for water/honey/mercury/luminous, `Shift+drag` to stir in 3D.
+READY FOR YOUR RTX/RADEON CHECKS, ALEX:
+  1. `zbuild vk-host-test -Dtest-filter="fluid"`
+  2. `ZIMR_SCRIPT=examples/fluid_3d/tutorial_shots.script` on `fluid-3d-headless -Dmode=release` (times & pictures).
