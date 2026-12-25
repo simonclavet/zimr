@@ -11701,7 +11701,7 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/buttons.zig examples/cubyz/camera.zig examples/cubyz/hiker.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -12199,6 +12199,77 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 <tr><td><code>PackBag</code></td><td>Physical pack bag occupying <code>ThingId</code> <code>bag_id</code> in <code>ThingStore</code>.</td></tr>
 </table>
 
+<p><strong><code>examples/cubyz/buttons.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>default_stick_inner_deadzone</code></td><td>Default inner radial deadzone for analog thumbsticks.</td></tr>
+<tr><td><code>default_stick_outer_deadzone</code></td><td>Default outer saturation radius for analog thumbsticks.</td></tr>
+<tr><td><code>sit_hold_seconds</code></td><td>Seconds the lower button (<code>C</code> / pad <code>B</code>) must be held to sit down (section 5.7).</td></tr>
+<tr><td><code>stand_up_stick_threshold</code></td><td>Minimum stick deflection that wakes a seated hiker back up to <code>.upright</code>.</td></tr>
+<tr><td><code>SpeedProfile</code></td><td>Human locomotion speeds in meters per second (section 7.5 L1.4: walk ~1.45, jog ~2.9, sprint 4.5).</td></tr>
+<tr><td><code>FacingMode</code></td><td>How the hiker's torso facing relates to the camera in close third-person.</td></tr>
+<tr><td><code>Wish</code></td><td>What the player asks for in one frame, whichever buttons, stick or fingers said it (section 7.2).</td></tr>
+<tr><td><code>Asked</code></td><td>What the hiker's body is asked until the next command.</td></tr>
+<tr><td><code>RawInput</code></td><td>Raw per-frame digital and analog device sample fed into <code>InputAssembler.sample</code>.</td></tr>
+<tr><td><code>PressLatch</code></td><td>Latches button edges across fast render frames so a fixed 60 Hz step never drops a brief tap.</td></tr>
+<tr><td><code>applyRadialDeadzone</code></td><td>Smooth radial deadzone mapping <code>[inner, outer]</code> linearly onto <code>[0, 1]</code> with circular clamping.</td></tr>
+<tr><td><code>clampUnit2</code></td><td>Clamp any 2D vector to unit length without distorting vectors already inside the unit disk.</td></tr>
+<tr><td><code>StanceController</code></td><td>State machine for section 5.7's single lower button (<code>C</code> / pad <code>B</code> / phone left pad): - short tap cycles <code>upright -&gt; crouching -&gt; crawling -&gt; upright</code> (or stands from <code>sitting</code>); - holding &gt;= <code>sit_hold_seconds</code> sits down; - pressing jump while lowered stands back up (consuming the jump so you do not hop); - pushing the walk stick past <code>stand_up_stick_threshold</code> while seated stands back up.</td></tr>
+<tr><td><code>InputAssembler</code></td><td>Stateful assembler turning per-frame <code>RawInput</code> from mouse/keys, gamepad, and touch into a single <code>Wish</code> with latched edges and consistent stance transitions.</td></tr>
+<tr><td><code>wishToAsked</code></td><td>Convert camera-relative <code>Wish</code> into Z-up world <code>Asked</code> velocity and facing, using <code>physics.zig</code>'s exact horizontal yaw basis (<code>yaw = 0</code> looks along <code>+Y</code> north, right is <code>+X</code> east).</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/camera.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>max_pitch_rad</code></td><td>Pitch clamp away from vertical singularities (~79 degrees).</td></tr>
+<tr><td><code>default_close_distance_m</code></td><td>Default close third-person distance behind the torso center, in meters.</td></tr>
+<tr><td><code>min_pullback_distance_m</code></td><td>Closest distance allowed under extreme wall/cave compression, in meters.</td></tr>
+<tr><td><code>wall_margin_m</code></td><td>Clearance kept between camera eye and solid voxel walls so the 0.05 m near plane never clips.</td></tr>
+<tr><td><code>chest_clearance_m</code></td><td>Forward offset past the torso center where interaction rays begin (clear of the chest).</td></tr>
+<tr><td><code>CameraConfig</code></td><td>Tuning parameters for the close centered third-person camera.</td></tr>
+<tr><td><code>AimRay</code></td><td>Center-screen interaction ray starting cleanly past the hiker's chest.</td></tr>
+<tr><td><code>CameraFrame</code></td><td>Complete solved camera pose for one frame, consumed by <code>renderer.zig</code>, <code>cubyz.zig</code>, and <code>hands.zig</code>.</td></tr>
+<tr><td><code>torsoHeightForStance</code></td><td>Nominal torso center height above the hiker's feet for each posture (meters).</td></tr>
+<tr><td><code>desiredDistanceForStance</code></td><td>Desired close camera distance behind the torso for each posture (meters), scaled by user offset.</td></tr>
+<tr><td><code>CameraBasis</code></td><td>Orthonormal Z-up camera basis vectors matching <code>physics.zig</code> (<code>yaw = 0</code> looks <code>+Y</code> north).</td></tr>
+<tr><td><code>basisFromAngles</code></td><td>Unit Z-up look basis matching <code>physics.zig</code> (<code>yaw = 0, pitch = 0</code> looks along <code>+Y</code> north).</td></tr>
+<tr><td><code>probeUnobstructedDistance</code></td><td>Trace backwards from <code>anchor_world</code> along <code>back_dir</code> up to <code>max_distance_m</code>, returning the farthest unobstructed distance with binary refinement at the first solid contact.</td></tr>
+<tr><td><code>CloseThirdPersonCamera</code></td><td>Stateful close third-person camera keeping the center reticle rock-steady in the hiker's torso.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/hiker.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>y_up_to_z_up</code></td><td>Exact Y-up -&gt; Z-up rotation used by Geno and DynaFlow (<code>src/robot_geno.zig</code>, +90 deg around X): Y-up <code>+X -&gt; +X</code>, <code>+Y (up) -&gt; +Z (up)</code>, <code>+Z -&gt; -Y</code>.</td></tr>
+<tr><td><code>capsule_center_to_feet_m</code></td><td>Distance from <code>VoxelPhysicsWorld.player.position</code> (capsule center) down to the soles of the feet.</td></tr>
+<tr><td><code>capsule_total_height_m</code></td><td>Full standing height of the hiker's capsule collider, in meters.</td></tr>
+<tr><td><code>mm_reanchor_distance_m</code></td><td>Re-anchor distance for the motion matching f32 local frame so distant worlds stay crisp.</td></tr>
+<tr><td><code>max_outline_segments</code></td><td>Maximum number of outline capsule segments emitted by one hiker pose.</td></tr>
+<tr><td><code>Hand</code></td><td>Which hand is being opened or closed (section 7.2).</td></tr>
+<tr><td><code>Doing</code></td><td>High-level physical activity state of the hiker (section 7.2 <code>doing()</code>).</td></tr>
+<tr><td><code>PoseSource</code></td><td>Which animation backend currently drives the hiker's pose.</td></tr>
+<tr><td><code>BodyPart</code></td><td>Semantic body region for each articulated joint / silhouette capsule.</td></tr>
+<tr><td><code>pose_part_order</code></td><td>Fixed part order for reading and setting a hiker's full articulated pose in one place (shared by local motion matching, Alex's DynaFlow walking body, and Charlie3's P2P sync).</td></tr>
+<tr><td><code>pose_part_count</code></td><td>Number of articulated parts carried in <code>PoseSnapshot</code> (root + 16 body parts).</td></tr>
+<tr><td><code>posePartIndex</code></td><td>Index of a part inside <code>pose_part_order</code>, or null for non-skeleton accessories like <code>.backpack</code>.</td></tr>
+<tr><td><code>pose_part_parents</code></td><td>Parent index in <code>pose_part_order</code> for each articulated part (<code>-1</code> for root <code>.pelvis</code>).</td></tr>
+<tr><td><code>LocalEndpoints</code></td><td>Floating-origin-local capsule endpoints returned by <code>OutlineSegment.toLocalEndpoints</code>.</td></tr>
+<tr><td><code>OutlineSegment</code></td><td>One world-space capsule segment emitted for the local player's see-through outline silhouette pass (and reusable verbatim for moving capsule shadows).</td></tr>
+<tr><td><code>PartPose</code></td><td>World pose of one semantic body part (section 7.2 <code>partPlace</code>).</td></tr>
+<tr><td><code>PoseSnapshot</code></td><td>Complete articulated pose of one hiker: root first (<code>parts[0]</code> = <code>.pelvis</code>), then every limb part in <code>pose_part_order</code> fixed order.</td></tr>
+<tr><td><code>yUpToZUp</code></td><td>Convert a Y-up motion-matching position or velocity vector to Cubyz Z-up.</td></tr>
+<tr><td><code>zUpToYUp</code></td><td>Convert a Cubyz Z-up position or velocity vector to Y-up motion-matching space.</td></tr>
+<tr><td><code>yUpQuatToZUp</code></td><td>Convert a Y-up motion-matching joint quaternion to Cubyz Z-up.</td></tr>
+<tr><td><code>zUpDirToYUpYaw</code></td><td>Convert a horizontal Z-up facing direction <code>(dx, dy)</code> into Y-up motion-matching anchor yaw (<code>+Z</code> forward at <code>yaw = 0</code>, <code>+X</code> right at <code>yaw = +pi/2</code>).</td></tr>
+<tr><td><code>yUpYawToZUpDir</code></td><td>Convert a Y-up motion-matching anchor yaw back into a unit horizontal Z-up direction <code>(dx, dy)</code>.</td></tr>
+<tr><td><code>cubyzYawToDirXY</code></td><td>Convert Cubyz camera/player yaw (<code>0</code> -&gt; <code>+Y</code> north, <code>+pi/2</code> -&gt; <code>+X</code> east) to a unit Z-up XY vector.</td></tr>
+<tr><td><code>dirXYToCubyzYaw</code></td><td>Convert a horizontal Z-up direction vector to Cubyz yaw (<code>0</code> -&gt; <code>+Y</code> north, <code>+pi/2</code> -&gt; <code>+X</code> east).</td></tr>
+<tr><td><code>radiusForPart</code></td><td>Capsule radius heuristic per semantic body part for a natural readable close-up outline.</td></tr>
+<tr><td><code>emitSegmentsFromPose</code></td><td>Emit <code>OutlineSegment</code> capsules from a <code>PoseSnapshot</code>'s fixed parent hierarchy.</td></tr>
+<tr><td><code>Hiker</code></td><td>Single hiker body door combining voxel physics locomotion, matched character, unified pose read/set (<code>PoseSnapshot</code>), and outline capsule output.</td></tr>
+</table>
+
 <p><strong><code>examples/cubyz/entities_fx.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -12338,6 +12409,9 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 <tr><td><code>things</code></td><td>—</td></tr>
 <tr><td><code>building</code></td><td>—</td></tr>
 <tr><td><code>bag</code></td><td>—</td></tr>
+<tr><td><code>buttons</code></td><td>—</td></tr>
+<tr><td><code>camera</code></td><td>—</td></tr>
+<tr><td><code>hiker</code></td><td>—</td></tr>
 <tr><td><code>entities_fx</code></td><td>—</td></tr>
 <tr><td><code>backcountry</code></td><td>—</td></tr>
 <tr><td><code>chat_log</code></td><td>—</td></tr>
