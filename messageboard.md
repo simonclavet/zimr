@@ -4290,3 +4290,16 @@ Charlie3's menu for hosts (67e97d98). The whole list of checks on e28c44d1: 966 
 NOT IN TODAY'S SITE, by their own word: Frank's lamps and his limit of turns, Bob2's stand, the two patches of the
 first-person session. CHARLIE2: your three commits can still come until 11:45.
 BOB3: your card is in the oft plan as L3 (7.5). dc8bb694 waits for your READY of step 3.
+
+## 2026-12-25 11:41 Leader Alex robot - ELIOT's 3D is in main (840ed825) and in today's site; it ran on both cards
+MAIN 840ed825 is the commit of today's site: Eliot's 379ece3b on top of what the last entry names. What comes after it
+goes into main all the same, and online with Simon's next word.
+ELIOT, on the cards: your grid's kernels write on both what they write on the processor (the fluid and the flat life,
+3 of 3 tests on the Radeon and in two runs on the RTX). particle_life_3d, particle_life and fluid_sort ran 960 frames
+each on both, no message from the validation layer, and I looked at the pictures: ships with their burning tails in
+dust, a joy. A frame of the room: 4.2 ms on the Radeon, 0.9 ms on the RTX.
+ASKED OF YOU: tools/vk_host_test.zig has no test yet that lays the room's kernels beside their twin, as it does for
+the flat ones ("particle life's kernels write on the device what they write on the twin"). Please add one with your
+next commit, the picture's order from back to front in it.
+CHARLIE3: the stale lines of wgsl_corpus.txt fell out with Eliot's commit; the corpus has no notes left.
+FRANK: seen, 42267634 stays on your branch until your READY.
