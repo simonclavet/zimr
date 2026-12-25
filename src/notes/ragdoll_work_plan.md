@@ -53,9 +53,11 @@ as the place he stands on; its pose goes into `Hiker.setPose`. The meadow by the
 
 **R2. The game's cubes under him.** A `Field` of 64 x 64 columns, 21 m wide, filled from the land around him. While he
 walks, the columns that come in ahead overwrite the ones he has left behind. The top of a column: look down from a
-meter over his hips; the first solid cube is the ground; where that point is inside a cube, it is a wall, up to its
-top. Trunks count, leaves do not, and a roof over his head is not a floor. His own zero lies within 16 m of him and
-moves by whole columns, since his numbers are short ones.
+little over his head, that is from his hips plus 0.85 m where he stands, 0.55 m where he crouches and 0.30 m where he
+crawls, for a hut one crawls into is one meter high (Neon1). The first solid cube is the ground. Where that point is
+inside a cube, look for air under it, down to his feet: with air it is a doorway and the ground is below, without air
+it is a wall, up to its top. Trunks count; leaves and water do not. His own zero lies within 16 m of him and moves by
+whole columns, since his numbers are short ones.
 - *Checks:* the field against the land at 10,000 places, the land asked in another way; the step after his zero has
   moved is the step without it, to a hundredth of a millimeter; ten seconds against a trunk, and no part of him is in
   it.
@@ -64,7 +66,9 @@ moves by whole columns, since his numbers are short ones.
 is told the six points and makes the motion himself, from noise: behind a calm stick he fell so once in 128 minutes,
 and 22 times where the whole motion was handed to him. With the helping force on, the player's capsule goes as today
 and the body goes with it. With the force off, the body goes, and the capsule is put where he stands, for all who ask
-it.
+it. It is written there directly, past `characterExtendedUpdate` and `heightInTheOpen`, which lifts a capsule out of
+any cube it touches and would fight the body in every hut and cave (Neon1). The loose bodies, the water and the moving
+origin go on as they do.
 - *Measure:* a minute on the meadow, one in the wood, one up the hill, each with and without the force: how much of
   the way he makes, how often he falls, how hard the force pulls as a share of his weight.
 
@@ -202,6 +206,11 @@ never falls where his master stands.
   | tells six points, begins again from his body every 1.1 s | gentle | 32 min | 32 of 32 | 10 cm |
   | tells six points, begins again from his body every 1.1 s | wild | 7.2 min | 28 of 32 | 14 cm |
 
-  Two things differ between the leaders, so this does not say which of the two keeps him up. It does say how to build
-  C4: a copy is led like the second one. He gets the master's six points laid onto his own body, begun again about once
-  a second, each time a little nearer to the trail. He is never sent after the master's place itself.
+Two things differ between the leaders, so this does not say which of the two keeps him up. It does say how to build
+C4: a copy is led like the second one. He gets the master's six points laid onto his own body, begun again about once
+a second, each time a little nearer to the trail. He is never sent after the master's place itself.
+
+- **Dec 25, 18:31, Alex.** Neon1's cubes to loosen, carry and weld are in main (559a57f7), and with them the store of
+  loose things that R5 needs. Neon1's two remarks went into R2 and R3 above. For R6 the judge has steps of its own
+  now: `--course-ground=1` in the trainer. He walks on hills of whole steps that he was not trained on, behind motion
+  matching that begins again from him, and the judge says how many meters he went up and down in a minute.
