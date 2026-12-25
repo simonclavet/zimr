@@ -17,6 +17,7 @@ const expectEqual = std.testing.expectEqual;
 const zm = @import("zm");
 const _f32 = zm._f32;
 
+/// Says how many steps of one length a frame has to take, and keeps the rest of its time for the next.
 pub const FixedClock = struct {
     /// How long one step is, in the world's seconds.
     step_seconds: f32,
@@ -56,6 +57,8 @@ pub const Pace = struct {
     frames: u32 = 0,
     steps: u32 = 0,
 
+    /// Counts a frame that came `delta_time` seconds after the last, with so many steps. It wants the time as it was,
+    /// `f.time.raw_delta_time`: the other one never says more than a tenth of a second, however long the frame took.
     pub fn count(pace: *Pace, delta_time: f32, steps: u32) void {
         pace.seconds += delta_time;
         pace.frames += 1;

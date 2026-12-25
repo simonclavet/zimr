@@ -122,6 +122,7 @@ test {
     refAllDecls(@import("draw3d.zig"));
     refAllDecls(@import("draw3d.zig").draw_storage);
     refAllDecls(@import("easings.zig"));
+    refAllDecls(@import("fastest_clock.zig"));
     refAllDecls(@import("fixed_clock.zig"));
     refAllDecls(@import("light_canvas.zig"));
     refAllDecls(@import("light_canvas.zig").LightCanvas);

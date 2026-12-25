@@ -39,6 +39,7 @@ pub const Pair = struct {
 /// What the kind `mine` feels for the kind `other` is `table[mine][other]`. The two need not agree.
 pub const Table = [most_kinds][most_kinds]Pair;
 
+/// A seed, and what to make of the numbers it gives.
 pub const Rules = struct {
     seed: u32 = 5,
     kinds: u32 = 6,

@@ -139,7 +139,7 @@ gallery needs a show-or-hide call.
 
 | Example | ★ | LOC | What it shows / teaches | Verdict |
 | --- | :-: | ---: | --- | --- |
-| launcher | 3 | 250 | The flagship switcher: 32 full examples booted lazily, one shown fullscreen at a time, each with its own leak-checking allocator. | KEEP |
+| launcher | 3 | 250 | The flagship switcher: 38 full examples booted lazily, one shown fullscreen at a time, each with its own leak-checking allocator. | KEEP |
 | gallery_all | 3 | 256 | `z.Launcher` hosting four inline child apps in a 2×2 grid; tap a cell to deinit, leak-check and re-init it; reflow versus scale-to-fit placement. | KEEP (flagship) — hand-rolled version: `gallery` |
 | gallery | 3 | 266 | **Hand-rolled version of `gallery_all`:** four sub-apps in a 2×2 grid through `pushViewport`/`popViewport`, without the Launcher. | KEEP |
 | zimr_gallery | — | 311 | The native gallery: lists `manifest.json` and starts each example's `.exe` as its own process, showing how it exited. | KEEP (infrastructure) |
@@ -422,7 +422,7 @@ The `pipeline_*` series is a progression; each step adds one WebGPU mechanism.
 | shared_smoke | 2 | 269 | Pass/fail checks of workgroup shared memory and barriers on this device. | MERGE → `sort_smoke` (one probe page) |
 | tile_smoke | 2 | 516 | Shared-memory neighbour tiling checked against brute force on this device. | MERGE → `sort_smoke` (one probe page) |
 | fluid_sort | 3 | 968 | A 20,000-particle Clavet fluid on the GPU: eight kernels, its neighbours from `k.grid`'s counting sort. | KEEP (flagship) — CPU version: `sph_fluid_2d` |
-| particle_life | 4 | 1703 | Six kinds of particles, each drawn to some and fleeing others: 65,536 of them on the GPU, their neighbours from `k.grid`, drawn as light on a `z.LightCanvas`. | KEEP |
+| particle_life | 4 | 1725 | Six kinds of particles, each drawn to some and fleeing others: 65,536 of them on the GPU, their neighbours from `k.grid`, drawn as light on a `z.LightCanvas`. | KEEP |
 | sph_fluid_2d | 3 | 934 | **CPU version of `fluid_sort`:** the same viscoelastic fluid, about 2000 particles. | KEEP (flagship) |
 | worker_png | 2 | 445 | A slow PNG encode on a worker, so the frame never freezes. | KEEP (flagship) |
 | zimrnum_field | 2 | 743 | A 64×64 field built from zimrnum tensors, evaluated on CPU and GPU, drawn with their difference. | KEEP (flagship) |
