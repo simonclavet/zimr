@@ -86,8 +86,11 @@ shader examples/cubyz/shaders/chunk_bounced_fs
   interface @group(1) @binding(3) var sun_shadow_sampler: sampler
   interface @group(1) @binding(4) var fire_occ: texture_2d<f32>
   interface @group(1) @binding(5) var fire_occ_sampler: sampler
+  interface @group(1) @binding(6) var thing_shadow: texture_2d<f32>
+  interface @group(1) @binding(7) var thing_shadow_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, vec4<f32>, array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>}
   interface @group(2) @binding(1) var<storage, read> points: {array<u32>}
+  output ab5bb6363f60e126f0badba0b2270c47 656b882336cb15d1fea85c89639ef51a
   output 7da8d9a004bc86839bddab0694fa19dd d6b4a1f933ab7756bd97fc42fa943f61
 
 shader examples/cubyz/shaders/chunk_opaque_fs
@@ -104,6 +107,7 @@ shader examples/cubyz/shaders/chunk_opaque_fs
   interface @group(1) @binding(4) var fire_occ: texture_2d<f32>
   interface @group(1) @binding(5) var fire_occ_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, vec4<f32>, array<vec4<f32>, 4>, vec4<f32>}
+  output 0c57da5a5f11bbc7789c3ef7639cb7a3 6b5d41f68290c904d26a403c16ffe4c1
   output 01106cd0abc49d1154efc3c65d0bc8e4 90ac9b2818d9099ab319e22d3eb20f8f
   output 73e5e510814a1c7d9807e12f48d67330 c2afa44e9c28d0e6053d7535fa3b2b23
 
@@ -158,8 +162,11 @@ shader examples/cubyz/shaders/entity_bounced_fs
   interface @group(1) @binding(1) var block_atlas_sampler: sampler
   interface @group(1) @binding(2) var sun_shadow: texture_2d<f32>
   interface @group(1) @binding(3) var sun_shadow_sampler: sampler
+  interface @group(1) @binding(4) var thing_shadow: texture_2d<f32>
+  interface @group(1) @binding(5) var thing_shadow_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, vec4<f32>, array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>}
   interface @group(2) @binding(1) var<storage, read> points: {array<u32>}
+  output 96832bd6eba30526e726e927e8b92d7a a109d917620dbd8d5ad46afa9f85be1c
   output 545ebc229faae841d2052856a23be278 4a4fda306817f374a52f0fad13fc871f
 
 shader examples/cubyz/shaders/entity_box_fs
@@ -174,6 +181,7 @@ shader examples/cubyz/shaders/entity_box_fs
   interface @group(1) @binding(2) var sun_shadow: texture_2d<f32>
   interface @group(1) @binding(3) var sun_shadow_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, vec4<f32>, array<vec4<f32>, 4>}
+  output fd5e8a38c9d62e1c86fded2228b73905 a76ed2b19ac2bdf97280f224050922d9
   output 55e4134aaa01aa0ca26f669b4cfca71a a76ed2b19ac2bdf97280f224050922d9
   output 52b08c2c23fcc7f6d7dbfe51c11f5d3c 0ae44f06e277e69aaf2bc105466c3e63
 
@@ -266,6 +274,14 @@ shader examples/cubyz/shaders/sun_shadow_vs
   interface @group(0) @binding(2) var<storage, read> chunks: {array<vec4<f32>>}
   output 75113cd6cd546758143128b64117c1ca 48043526c896ae065d844c5718ec15b0
   output 7b9b0de937e8cc03251aadf416601645 48043526c896ae065d844c5718ec15b0
+
+shader examples/cubyz/shaders/thing_shadow_fs
+  interface @fragment entry
+  interface entry in @location(0) uv_layer: vec4<f32>
+  interface entry in @location(1) world_pos: vec4<f32>
+  interface entry out @location(0) out_color: vec4<f32>
+  interface @group(2) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
+  output ff232a00b93dbbd857574f472d10a6fe 7dadf4c96666312fb63d98fc290342b7
 
 shader examples/instancing_vs
   interface @vertex entry

@@ -156,6 +156,12 @@ pub fn LandShader(
                 const bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
                 sun_vis = shadow_map.lightThrough(map_place, vec4(sd00, sd10, sd01, sd11), bias);
             }
+            // The shadows of what moves lie on the land too, where the sun gets to it at all.
+            const past_things: f32 =
+                if (has_bounced_light and sun_vis > 0.0) BouncedLight.lightPastThings(io_in, map_place, 0.0) else 1.0;
+            if (has_bounced_light) {
+                sun_vis *= past_things;
+            }
 
             // Classic readable voxel face contrast so edges pop even in shadow.
             var face_shade: f32 = 0.84;
@@ -262,12 +268,13 @@ pub fn LandShader(
                 };
                 const has_map: bool = io_in.u.sun_shadow_params[0] > 0.5;
                 const near_bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
+                const past_land: f32 = shadow_map.lightThrough(in_the_map, vec4(sd00, sd10, sd01, sd11), near_bias);
                 const lit: Vec3 = BouncedLight.litLand(io_in, .{
                     .at = world_pos,
                     .normal = normal,
                     .facing = ndotl_shadow,
                     .map_share = if (has_map) map_place.strength else 0.0,
-                    .map_light = shadow_map.lightThrough(in_the_map, vec4(sd00, sd10, sd01, sd11), near_bias),
+                    .map_light = past_land * past_things,
                     .corner_shade = ao,
                     .fire = vec3(fire_r * fire_ao, fire_g * fire_ao, fire_b * fire_ao),
                     .torch = vec3(bl_r * ao, bl_g * ao, bl_b * ao),

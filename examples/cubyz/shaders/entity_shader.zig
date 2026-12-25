@@ -27,6 +27,7 @@ const bounced_light = @import("bounced_light.zig");
 const daylight = @import("daylight.zig");
 const distance_fog = @import("distance_fog.zig");
 const shadow_map = @import("shadow_map.zig");
+const thing_shadow = @import("thing_shadow.zig");
 
 /// The light that a fire, a match or a torch gives to a point of a box that looks along `normal`. `place` is where it
 /// burns and, in w, how far it reaches; `color` is its color and, in w, its strength. Both are 0 where none burns.
@@ -120,7 +121,11 @@ pub fn EntityShader(
                         .depth = place.depth,
                         .strength = 1.0,
                     };
-                    map_light = shadow_map.lightThrough(in_the_map, depths, bias);
+                    // One thing throws its shadow on another: the crown of a tree that falls on its trunk.
+                    const past_things: f32 =
+                        BouncedLight.lightPastThings(io_in, place, thing_shadow.biasOf(facing_light));
+                    light_through *= past_things;
+                    map_light = shadow_map.lightThrough(in_the_map, depths, bias) * past_things;
                     map_share = place.strength;
                 }
             }
