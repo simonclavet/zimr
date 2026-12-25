@@ -36,7 +36,7 @@ pub const reach: f32 = 22;
 /// How far from the pointer the particles feel it.
 pub const pointer_radius: f32 = 90;
 
-const most_cells: u32 = 4400;
+const most_cells: u32 = 4416;
 /// The grid over the box. Neither changes, so the kernels have both as constants.
 pub const box_grid: k.grid.Layout = k.grid.layoutFor(.{
     .particle_count = num_particles,

@@ -314,7 +314,14 @@ It replaces 23 lines, written out three times in the fluid before. What the modu
 5. `layoutFor` makes the layout: cells that divide the world exactly, never more than there is room for. A module whose
    world never changes calls it while compiling, and has the grid as a constant.
 
-`sumCells` is one thread, and a GPU's thread waits long for what it reads: it asks for sixteen counts at a time.
+`sumCells` is one thread, and a GPU's thread waits long for what it reads: it asks for 64 counts at a time.
+
+A row of cells is **cut to the reach**: how far off the row begins says how far along it the circle still comes, for one
+square root a row. In an even crowd, a particle looks at 5.39 of the ground instead of 6.25, 14 % less, and in a room
+at 10.5 of the space instead of 15.6, 33 % less (**computed**, by the code's own rule).
+
+The module is written once for any kind of place (`GridIn`): `k.grid` is the one for a flat world, with `Vec2`, and
+`k.room_grid` the one for a room, with `Vec`.
 
 It is a section of `kompute.zig`, not a file beside it, because the two would import each other (`dag-check`).
 
@@ -443,8 +450,9 @@ No list of recipes. A pair of kinds draws its numbers from the seed, and three s
 the way. At 0 a world falls asleep, at 1 nothing holds together, and creatures that live and move are between about 0.33
 and 0.6. The demo opens at 0.45 with six kinds, on seed 5, picked by eye from 24.
 
-- "New rules" takes the next seed, and "back" the one before. The seed is a number on the panel, so a good one can be
-  told to a friend. The numbers come from `zm.hash32`, the same on every machine.
+- "New rules" goes to the next of twelve lively seeds, and "back" to the one before (6.12). "<" and ">" on the panel go
+  through all the seeds there are, one by one. The seed is a number on the panel, so a good one can be told to a friend.
+  The numbers come from `zm.hash32`, the same on every machine.
 - The table can be changed by hand, pair by pair. A change lies over the seed's table, so the sliders go on acting on
   all the other pairs.
 - Everybody starts at a random place. Painting makes any other start.
@@ -452,7 +460,7 @@ and 0.6. The demo opens at 0.45 with six kinds, on seed 5, picked by eye from 24
 ### 6.7 Panel, mouse and fingers
 
 - A bar that is always there, with "new rules" and "back", and one panel, closed at first: beside the life in a wide
-  window, under it in a high one.
+  window, under it in a high one. There it is low, and one of its parts is open at a time.
 - **The table**: a row for each kind, a disc for who it goes after, a ring for who it flees, larger for more. A press
   picks a pair, a drag changes it, and three sliders under the table show its numbers.
 - The mouse: left is the brush, the wheel zooms where it points, right or middle pans. One finger is the brush, two pan
@@ -501,6 +509,78 @@ the repeat, so none does.
 with drawn figures, every function shown as it is in the source (`tools/doc_folds.zig` copies it, so it cannot drift),
 measured tables and an API reference.
 
+### 6.12 Which rules make creatures: `zig build life-search`
+
+Two blobs A and B, of a and b particles, side by side: they hold together while b x pull_AB + a x pull_BA is above 0,
+and run at a speed proportional to (pull_AB - pull_BA) x a x b / (a + b). Measured with the kernels, two blobs alone: on
+a line within 1.4 % of its top speed; blobs of 100 and 300 at 0.64 to 0.79 of the speed of two of 200, where the formula
+says 0.75; and 300 lose the 100 they go after where it says so. What it does not say: a chaser that wants the other
+nearly as much as its own kind flows around it, and the two come to rest. So a runner needs a one-sided couple, and
+kinds that like their own. A test in `life_search.zig` holds the kernels to all of this. Three kinds in a ring, each
+after the next, make a wheel.
+
+In a full world that is a good guess and no more. The share of worlds with fast creatures (4,096 particles, 8 seconds to
+settle, 10 or 12 watched):
+
+| worlds | fast |
+|---|---|
+| seeds 1 to 200 | 12 % |
+| the 48 best of 20,000 tables by their couples alone | 33 % |
+| by how much the kinds like their own, alone | 46 % |
+| by both (`runnerPromise`) | **65 %** |
+
+So a table proposes and a life decides: `examples/particle_life/life_search.zig` reads 20,000 tables, lets the 200 most
+promising live as plain Zig on all the cores (43 minutes of work for one), and measures how far one gets in two seconds
+in the company it has, how well a motion comes back, and what a step costs. Then somebody looks. Tried and left out: a
+sharper rule for couples, with the swallowing in it, foretold no better in a full world. A neural network as the judge,
+and breeding, are not needed to find a dozen. With kinship under 0.2 nothing was fast, whatever the seed.
+
+On the list (`life_rules.lively_seeds`): 5, 1757, 4093, 8846, 9297, 11816, 14, 14779, 3405, 4587, 847, 13987. 5 opens
+the example and 14 is Simon's; the other ten were found, and `life-search` names them all. Each lived from three
+different starts, and was fast or beat in at least two of them. After a minute all twelve were livelier than at first:
+the runners at 0.9 to 3.8 reaches a second, and the wheels with a clear beat. Three that are as fast are not on it
+(4977, 6686, 19603): by then nearly everybody is in one giant comet, and a step has 3.5 to 4.5 times as much to feel as
+in an even world. On the list it is 1.4 to 3.1 times. They are for the usual sliders; the sliders stay where one has put
+them.
+
+---
+
+### 6.13 The same life in a room: `examples/particle_life_3d/`
+
+Simon, Dec 25: "make a new example particlelife3d, that brings this to 3d. For rendering it will be like a space sim,
+with more passive particles more transparent, so we can see the active ships".
+
+**What the two demos share**, as files of `particle_life`: the law and the rules (`life_rules.zig`), a life as text
+(`life_settings.zig`), the panel with its bar, table and times (`life_panel.zig`, new, and the flat app is 270 lines
+shorter for it). The room's own kernels and settings lie beside them (`life_kernels_3d.zig`, `life_settings_3d.zig`),
+because a file belongs to one module and the launcher has both apps. The app and its two shaders are 705 lines.
+
+**A step** is the flat world's, with `k.room_grid`. 60 neighbours, not 250: a particle then looks at 163 others in a
+phone's room of 16,384, and at 242 with whole rows (**computed**).
+
+**The picture**: who hardly moves is dust, a light that adds up. Who goes somewhere is a ball that hides what is behind
+it. One premultiplied blend does both, and what decides is the particle's own smoothed speed, between 0.3 and 1 of
+`ship_speed`. Each particle knows which way is out of its creature, from where its nearest are: it lights a hundred
+balls as one body, and says who burns, those at the back. One draws from the back to the front, so every picture sorts
+the particles into 8,192 slices, by the same grid module with a single row, in the step's own two buffers. 8 storage
+buffers in all, as many as WebGPU gives.
+
+**A top speed**, `v /= sqrt(1 + v^2 / top^2)` at every step. Without one the fastest ships went 8.7 reaches a second,
+and a phone's room is 8 by 17: they crossed it in one. With weaker pulls (50 instead of 140) most rooms were still
+crumbs after 24 seconds (travel 0.1 to 1.2). Film strips at 2.5, 4, 5 and 12: calm, gentle, lively, and rockets that
+lose a trail of particles. It is 5.
+
+**Three steps a frame at most**, unless one moves the slider: with as many as the machine takes, one would not see a
+ship cross. That is the one place where the room does not follow Simon's "as much as 60fps allows".
+
+**Its seeds** (`life_rules.lively_seeds_3d`): 78 worlds of 8,192 particles for 26 seconds each, by the app's own kernels
+on the processor. Travel above 0.8 reaches a second: 10 of the flat world's 12 favourites, 30 of the other 54 with the
+most promising tables, and 0 of 12 ordinary ones. So the theory of 6.12, which knows nothing of directions, holds in a
+room. The twelve were then picked by eye among the fast ones, without those that end in one dear crowd: 8846, 4587,
+847, 13987, 4114, 1757, 13666, 980, 14779, 19985, 4271, 9149.
+
+Not known yet: how a real GPU likes it. All of it ran on a software one, natively and in a browser.
+
 ---
 
 ## 7. The phases
@@ -522,11 +602,11 @@ Each landed alone on Eliot's branch, with its checks green; main waits for Simon
 
 ## 8. The files
 
-- New: `examples/particle_life/`, `src/fixed_clock.zig`, `src/light_canvas.zig`, `src/shaders/light_*.zig`,
+- New: `examples/particle_life/`, `examples/particle_life_3d/`, `src/fixed_clock.zig`, `src/light_canvas.zig`, `src/shaders/light_*.zig`,
   `examples/fluid_sort/sort_kernels_tests.zig`, `src/notes/tutorials/particle-life-tutorial.html`
 - Changed: `src/kompute.zig` (the grid), `src/compute_host.zig` (the refusal of D4, `deviceField`,
   `kernelMicroseconds`), `src/draw3d.zig` (the drawer), `src/wgpu_app.zig` (offscreen passes, the interface before the
-  drawing), `src/zimrmath.zig` (the camera, `hash32`, screen colours on the GPU), `tools/vk_host_test.zig`,
+  drawing), `src/zimrmath.zig` (the camera, `hash32`, `colorWheel`, screen colours on the GPU), `tools/vk_host_test.zig`,
   `examples/fluid_sort/`, `build.zig`
 - A change to `src/compute_host.zig` goes into main only with `geno-trainer-check`, `imaginer-trainer-check` and
   `test-compute_host` green on it (the leader, Dec 24).
@@ -623,6 +703,31 @@ other choice, and what changes a look is shown to him, side by side, before it g
   neighbours felt twice. A world is 2.6 reaches wide and high now at the least; a test asks for the smallest ones, in
   windows of any shape. And the bar never told less than 10 frames a second, as `delta_time` holds a long frame to a
   tenth of a second: it counts the measured time now, in the fluid too.
+- **Rules that make creatures** (Dec 25; Simon, of seed 14: "This rule is cool. Is there a theory somewhere of which
+  rules result in fun creatures? Could we do something to find them automatically? [...] just lets try 200 rules,
+  procedurally find the 10 that result in fast creatures or oscillating blobs and choose one of them when we press new
+  rules?"). 6.12 is the answer. My first measure of a beat took every change for one, and the next fell for a wave
+  through an even mist: the tests are made-up worlds with a known answer now. Every particle carries its own number in
+  the fourth of its four, which was left over, so that one can follow it.
+- **The panel on his phone** was more than three times as long as its place, and the interface's own check said so right
+  over it. In a high window one part is open at a time now.
+- **On real cards** (Dec 25). Alex ran the three GPU tests on a Radeon and on an RTX. The sort is the processor's to the
+  bit on both; after a step the life's places are within 9.5e-7 of the processor's and its velocities within 2.8e-6, the
+  fluid's densities within 6.1e-5.
+- **In a room** (Dec 25; Simon: "After that make a new example particlelife3d, that brings this to 3d. For rendering it
+  will be like a space sim, with more passive particles more transparent, so we can see the active ships"). 6.13 is the
+  design. With the flat world's strength of 50, most rooms were loose crumbs after 24 seconds; 140 makes ships. Then the
+  fastest of them flew 8.7 reaches a second and crossed a phone's room in one, so there is a speed now that nobody
+  reaches. 78 worlds were let live in a room: 10 of the flat twelve travel, 30 of 54 others with promising tables, and
+  none of 12 ordinary ones. 21 mistakes planted: 19 caught, and the last two, velocities taken from another's slot and a
+  liveliness that forgets, by a test written for them. The first pictures were taken after 6 seconds of life, and
+  showed mist: ships need some 15.
+- **Rows cut to the reach** (6.1). In a room a particle looks at 163 others in place of 242, in the flat world at 436 in
+  place of 506. On the software GPU a step of the flat world takes 12 % less time with 65,536 particles, 8 % less with
+  4,096, and the same with 16,384, within what two runs differ by. The water's step takes the same.
+- **Found on the way.** The test of `zm.colorWheel`, moved with it into the math library, had never been compiled: a
+  tuple does not compare with a vector. And a room's least side had a guard that the allowed ranges make needless: it is
+  gone, and a test asks that every allowed room is at least five cells wide.
 
 ---
 
