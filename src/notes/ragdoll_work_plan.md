@@ -192,3 +192,16 @@ never falls where his master stands.
 
 - **Dec 25, 17:30, Alex.** Written, after reading the lab's `ChunkShow`, the lesson's ground, `hiker.zig` and the
   net's channels. Nothing of it is built yet.
+- **Dec 25, 18:00, Alex.** Measured on the flat floor with Dec 23's network, 32 characters for a minute each. The
+  distance is the middle one, between his place and his leader's:
+
+  | Leader | Stick | A fall every | Never fell | From his place |
+  |---|---|---|---|---|
+  | shows the whole motion, never waits | gentle | 4.8 min | 26 of 32 | 16 cm |
+  | shows the whole motion, never waits | wild | 1.7 min | 18 of 32 | 40 cm |
+  | tells six points, begins again from his body every 1.1 s | gentle | 32 min | 32 of 32 | 10 cm |
+  | tells six points, begins again from his body every 1.1 s | wild | 7.2 min | 28 of 32 | 14 cm |
+
+  Two things differ between the leaders, so this does not say which of the two keeps him up. It does say how to build
+  C4: a copy is led like the second one. He gets the master's six points laid onto his own body, begun again about once
+  a second, each time a little nearer to the trail. He is never sent after the master's place itself.

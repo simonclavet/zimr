@@ -1,0 +1,55 @@
+# The twentieth night, on the forest's floor
+
+WHAT IT IS FOR. In the game he walks over cubes of a third of a metre, and he must not fall for no reason. Until now
+he has only ever walked on a flat floor. This night he learns to climb those steps, and to step aside and back while
+he faces where one looks (`robot_oft_plan.md`, 5.6). The network it makes is step R6 of `ragdoll_work_plan.md`.
+
+TO START IT, on Simon's word or by his own hand: a double click on
+`C:\dev\zimr\zig-out\windows\ninth\run_night20_land.bat`, with the lab closed, the charger in and the lid open. Its
+window stays open, and closing it ends the night. It ends by itself at nine in the morning, whatever the hour it was
+started.
+
+| Run | What he learns | The ground | How long |
+|---|---|---|---|
+| `01_follow` | from nothing, to follow motion matching | flat, but he is told how it lies | about 50 minutes |
+| `02_broad` | everything he may be asked for | the steps grow from nothing | 5 hours at most |
+| `03_own_motion` | nobody rehearses alone any more | whole steps | 720 rounds, about half an hour |
+| `04_following` | he follows what is shown him | whole steps | the same |
+| **`05_hints`** | **he is told only where six points of him go** | **whole steps** | to the night's end |
+
+The runs are the flat night's (`../twentieth_night/`), with four differences:
+
+- **The ground.** Hills of steps, `src/robot_ground.zig`. A quarter of the characters stay on a flat floor for good,
+  and they are the measure: the steps under the others grow while they go down at most three times as often as those.
+- **What he is told.** 35 numbers more: how high the ground is around his feet, and before him.
+- **His takes.** `lafan_stream_strafing`: the old library, and 411 seconds of LAFAN1 that step aside and back.
+- **What is asked of him.** Half of his strolls and walks ask him to face another way than he goes.
+
+TRIED FIRST, on Dec 25, on the RTX with the screen on:
+
+- A policy that is told the ground learns on a flat floor as fast as one that is not, and a round costs the same: 1.8
+  s.
+- With last night's long run as its start, 100 rounds: the steps grew to 3.6 cm, a tenth of whole ones, and those on
+  the land went down as often as those on the flat floor (1.3 in a hundred a round). At that pace they are whole after
+  about 550 rounds.
+- The same policy put on whole steps at once fell 9.4 times a minute, against 3.1 on the flat floor.
+- Motion matching itself, asked to walk with his facing held: 89 % of the speed asked and 8 degrees off. With the old
+  library: 55 % and 15 degrees.
+
+REHEARSED: on Dec 25, 17:58 to 18:05, started through Explorer as the real night is, with four rounds a run and judges
+of four characters: all five ran one after the other, each from the policy of the one before, on the RTX, and nothing
+was left on it afterwards.
+
+WHAT IT DOES NOT SAY BY ITSELF. Its judge still plays on a flat floor. How he does on steps is in each `console.txt`,
+in the lines "the land": how high the steps are, and how many in a hundred go down in a round, on the land and on the
+flat floor. The morning's judge gets steps of its own before the policy goes anywhere.
+
+THE RULE, written before it has run:
+
+1. The steps are whole at the end of `02_broad`. If not, that run was too short or the lesson too hard, and what
+   follows began on ground he did not know: `02_broad`'s own policy is then the night's best.
+2. `05_hints`' best and `04_following`'s policy are judged on the processor beside Dec 23's best
+   (`n42_follower/01_from_own`), on the flat floor and on whole steps: the same leaders, 64 characters.
+3. On the flat floor he may fall 0.20 times a minute, led by hints; Dec 23's falls 0.16.
+4. On whole steps he falls at most twice as often as on the flat floor. Then he goes into the game.
+5. If he falls more from one judgement to the next, an earlier checkpoint is taken: there is one every 240 rounds.
