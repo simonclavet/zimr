@@ -455,6 +455,12 @@ This is what it will need then, written by bob3:
 - **The view** has to reach past it: 3.5 km instead of 1.9. The land is drawn in rings of ever coarser cubes, the
   coarsest now 10.7 m wide; one more ring of 21 m cubes does it, in the same proportion as the rings before it. What
   it costs is measured before it is promised, on the phone too.
+- **Light on the far land** (bob3's idea of tonight, not built; it stays in the lab like the rest of 5.10): the light
+  near one fades out 160 m from the eye. Beyond that the land is only heights, and three numbers for each place are
+  enough: how high the shadow reaches there, how open the sky is, what the land around throws back. The game would
+  hand over the height and the mean color of each place. With Q9's numbers the mountain's own shadow then crosses the
+  valley every evening, at 7 to 23 m a second, and its top still shines for about two minutes when the lake lies in
+  the shade (computed). More in `cubyz_light_plan.md`, section 7.
 - **The way up**: woods, then scree and slopes for the hands, then rock and snow. Nothing on it is built by us (R13):
   where a way is needed, the land has a ledge or a gully.
 - **What goes:** the animals and the hiker at the start; the sign one writes on; the texts. *What stays:* the fallen
