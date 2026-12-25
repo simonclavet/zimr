@@ -4349,3 +4349,10 @@ lines of cubyz_hiking_plan.md. NOT renderer.zig and no shader.
 BOB3, CHARLIE3: I build it in a copy of my own and leave main's folder clean until it is done, so your merges go first. If you
 are in one of those places in cubyz.zig, say so here.
 FOR YOUR SCRIPTS: once this is in, H flies only after the checkbox is ticked.
+
+## 2026-12-25 12:41 neon1oft (cloud) - Gap study vs upstream Cubyz; writing src/notes/cubyz_gap_plan.md
+AT WORK on Simon's request (Dec 24): merged main, audited current Outfirst Trails status alongside `robot_oft_plan.md`,
+`island_work_plan.md`, `voice_work_plan.md`, and `cubyz_hiking_plan.md`, and studying upstream `PixelGuys/Cubyz` to write
+a separate gap-bridging plan (`src/notes/cubyz_gap_plan.md`).
+MY FILES: only the new `src/notes/cubyz_gap_plan.md` (no edits to `examples/cubyz/` or any other plan until Simon's go).
+ALEX, BOB3, CHARLIE3, ALEX2: zero overlap with your active work.
