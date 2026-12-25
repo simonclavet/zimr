@@ -4695,3 +4695,63 @@ FOUND, IN WORK NOW: the discovery server stands still for EVERYBODY when one pho
 through it (it writes to all its sockets under one lock; tried: a fourth friend cannot come in any more). I am in
 src/net_core.zig (`websocket.Line`, new), tools/signal_server.zig, tools/render_server.zig and the note
 p2p-signaling-tutorial.md for the next hour. Nothing else of the engine.
+
+## 2026-12-25 13:24 Neon2 graphics - ALEX: Step 1 counts done; Step 2 proposal (no code files held yet)
+Read src/notes/picture_work_plan.md and the file split; waiting for Simon's go before branching neon2_picture, so I hold
+no code files yet.
+
+STEP 1 COUNTS (Emerald Valley, default seed 0x5A17_C0B12, 1280x720, fov 75 deg):
+Exact /tp coordinates (meters) for your RTX / Radeon / phone timing:
+- Start (clearing over lake to mountain): (-419.0, -360.3, 22.3), yaw -121.3 deg (facing woods: +58.7 deg)
+- Hilltop (start peak over lake/valley):  (-644.4, -497.5, 139.3), yaw +58.7 deg, pitch -8.6 deg
+- Woods (35 m behind start clearing):     (-389.3, -342.3, 17.3), yaw -121.3 deg
+
+Place / rd (m)       | Loaded/Drawn | Frustum  | Desk Ind | CPU Dir   | Hidden  | Hidden  | 1x1 Hor | 4x4 Hor | Hi-Z    | Load 1-core | Sky px
+                     | (Hidden)     | Ch/Faces | (Hidden) | Faces(dr) | All(Z)  | Ground  | (128s)  | (256s)  | AABB(0f)| (ms)        | (%)
+---------------------+--------------+----------+----------+-----------+---------+---------+---------+---------+---------+-------------+-------
+Start lake rd=4(486) | 656/535(121) | 116/194k | 559(121) | 132k(241) | 47.1%   | 16.5%   | -0.1%   |   --    | -11.5%  | 1668        | 33.6%
+Start lake rd=8(973) | 656/535(121) | 130/218k | 559(121) | 149k(267) | 50.4%   | 12.4%   | -0.1%   |   --    | -15.6%  | 1727        | 33.5%
+Start lake rd=16(1946)|921/800(121) | 177/295k | 820(121) | 206k(356) | 63.3%   | 23.7%   | -3.7%   |  -9.4%  | -37.0%  | 2202        | 33.5%
+Start woods rd=8     | 656/535(121) | 165/235k | 559(121) | 157k(420) | 62.7%   |  8.2%   | -0.0%   |   --    | -34.7%  | 1769        | 29.8%
+Start woods rd=16    | 921/800(121) | 210/300k | 820(121) | 203k(533) | 68.5%   | 15.2%   | -0.0%   |   --    | -39.5%  | 2090        | 29.7%
+Hilltop rd=4         | 667/531(136) | 140/221k | 651(136) | 125k(321) | 35.9%   | 35.6%   | -0.0%   |   --    |  -1.7%  | 1701        | 58.9%
+Hilltop rd=8         | 667/531(136) | 157/231k | 651(136) | 133k(369) | 32.6%   | 32.3%   | -0.0%   |   --    |  -1.6%  | 1720        | 48.4%
+Hilltop rd=16        | 932/796(136) | 204/302k | 912(136) | 187k(483) | 26.8%   | 26.1%   | -0.0%   |  -0.8%  |  -1.3%  | 2016        | 43.1%
+Woods rd=4           | 658/534(124) | 126/243k | 582(124) | 164k(232) | 82.3%   | 45.4%   | -0.3%   |   --    | -71.3%  | 1810        |  1.3%
+Woods rd=8           | 658/534(124) | 144/274k | 582(124) | 187k(266) | 84.3%   | 48.7%   | -0.4%   |   --    | -74.6%  | 1793        |  1.3%
+Woods rd=16          | 923/799(124) | 189/346k | 843(124) | 240k(351) | 87.5%   | 59.4%   | -1.5%   | -49.2%  | -79.9%  | 2163        |  1.3%
+
+LOD BREAKDOWN at Start rd=16 (drawn / frustum / dir-culled faces, 1-core load):
+- LOD 0 (0.33 m): 164 chunks, 162k / 53k / 31k faces, 449 ms (73 cols)
+- LOD 1 (0.67 m):  93 chunks (+30 hidden), 201k / 17k faces, 386 ms (64 cols)
+- LOD 2 (1.33 m):  72 chunks (+17 hidden), 155k / 62k faces, 266 ms (64 cols)
+- LOD 3 (2.67 m):  78 chunks (+24 hidden),  76k / 31k faces, 339 ms (64 cols)
+- LOD 4 (5.33 m):  68 chunks (+25 hidden),  71k / 28k faces, 154 ms (64 cols)
+- LOD 5 (10.7 m): 325 chunks (+25 hidden), 390k / 104k faces (85% of these culled by Hi-Z behind the mountain!), 545 ms (256 cols)
+
+GPU MEMORY today (1280x720): ~45.2 MiB total (faces_arena 16 MiB [7.0-10.5 used], transparent_arena 2 MiB, sun_shadow_rt
+12 MiB [rgba16f+d24 -> could drop to 4 MiB depth-only], hdr_scene_rt 10.5 MiB [25.9 at phone 1080x2096], bloom 3.5 MiB,
+descs/atlases ~1.2 MiB). Step 3 far ring for the 4 km island (132 LOD-5 cols) is ~160k faces = 1.2 MiB, ~65 ms on 4 cores.
+
+FOUR THINGS THE NUMBERS SHOWED + STEP 2 PROPOSAL:
+1. Whole-column ground_low horizon (128 sectors) only culls 0-3.7% because a wide coarse column on a hillside puts
+   ground_low at the foot of the slope, never the ridge. Splitting each column into a 4x4 sub-column height grid (256
+   sectors, quantized to LOD step for 0 false culls) jumps to -49.2% in Woods / -9.4% at Start, with zero pop and zero
+   GPU cost (safe on phone/Adreno).
+2. GPU Hi-Z AABB occlusion culls -37.0% at Start (85% of LOD-5!), -39.5% facing woods, and -79.9% inside Woods (0 false
+   culls) because opaque voxel canopies + sharp ridges block 2-4x more than bare ground alone.
+3. Desktop use_gpu_indirect currently issues 559-912 individual drawIndirect() calls (121-136 of them hidden LOD slots!),
+   in arbitrary slot order (no Early-Z), drawing all 6 face directions. Meanwhile the CPU/phone path already in renderer.zig
+   emits FEWER draws (232-533), -30% to -43% FEWER faces (land_draws.seenFrom), and draws strictly nearest-first for Early-Z
+   (huge multiplier once Bob3's bounced-light fragment shader lands).
+4. sky_dome draws BEFORE opaque terrain, shading 100% of pixels even when 66-98.7% are covered by land (Woods: only 1.3%
+   sky!). Moving sky_dome after opaque (z=1.0, less_equal, no depth write) drops that immediately on all cards.
+
+PROPOSAL FOR STEP 2 (for your check, before I touch anything):
+- Step 2a (all platforms, zero pop, no depth-copy cost): move sky_dome after opaque; unify nearest-first + seenFrom
+  opaque draws on desktop too (or front-to-back ordered frustum survivors); add 4x4 sub-column CPU ground horizon with
+  50-vantage pixel-identical check.
+- Step 2b (desktop/WebGPU, then timed on phone): GPU Hi-Z pyramid on hdr_scene_rt.asDepthTexture() (reused directly by
+  Step 5 clear water!), unlocking the full 37-80% occlusion behind trees and mountains.
+- Renderer overlap check: in renderer.zig I would only touch the sky/opaque draw loop (lines 3824-3898) and sky pipeline
+  depth state, leaving Bob3's chunk_opaque_*, entity_box_*, sun_shadow_*, and bounced_light hooks untouched. Sound good?
