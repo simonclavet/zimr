@@ -1529,18 +1529,18 @@ pub const p2p_max_reassembled_bytes: usize = p2p_max_frag_payload_bytes * p2p_ma
 pub const p2p_max_hikers: usize = 16;
 pub const p2p_max_snapshot_bodies: usize = 48;
 
-/// Packet tags carried over `z.net.Session` Channel 0 (unreliable 15 Hz) and Channel 1 (reliable). A game from the time
-/// of the blocks of a metre had them from 0x10 on: it knows none of these, so it finds no host here rather than a world
-/// that it would read wrongly.
+/// Packet tags carried over `z.net.Session` Channel 0 (unreliable 15 Hz) and Channel 1 (reliable). Older games had them
+/// from 0x10 and from 0x30 on: they know none of these, so they find no host here rather than a world that they would
+/// read wrongly.
 pub const P2pPacketKind = enum(u8) {
-    guest_pose = 0x30,
-    host_world_snapshot = 0x31,
-    welcome_state = 0x40,
-    block_edit = 0x41,
-    chunk_sync = 0x42,
-    backcountry_sync = 0x43,
-    backcountry_action = 0x44,
-    chat = 0x45,
+    guest_pose = 0x50,
+    host_world_snapshot = 0x51,
+    welcome_state = 0x60,
+    block_edit = 0x61,
+    chunk_sync = 0x62,
+    backcountry_sync = 0x63,
+    backcountry_action = 0x64,
+    chat = 0x65,
 };
 
 /// Compact player pose flags packed into one byte inside `P2pGuestPose` and `P2pHikerPose`.
@@ -1775,16 +1775,20 @@ pub const P2pWelcomeState = struct {
     world_seed: u64 = 0,
     world_time_ticks: u64 = 0,
     spawn_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    /// The first number that this guest gives to a thing of its own (`BackcountryState.numberThingsFrom`).
+    first_number: u32 = 0,
     world_name: []const u8 = "",
-    backcountry_bin: []const u8 = &.{},
+    /// What `BackcountryState.encodeCamp` wrote.
+    camp: []const u8 = &.{},
 
     pub fn encode(
         allocator: Allocator,
         world_seed: u64,
         world_time_ticks: u64,
         spawn_pos: [3]f64,
+        first_number: u32,
         world_name: []const u8,
-        backcountry_bin: []const u8,
+        camp: []const u8,
     ) Allocator.Error![]u8 {
         var w: BinaryWriter = .{};
         errdefer w.deinit(allocator);
@@ -1794,8 +1798,9 @@ pub const P2pWelcomeState = struct {
         try w.writeF64(allocator, spawn_pos[0]);
         try w.writeF64(allocator, spawn_pos[1]);
         try w.writeF64(allocator, spawn_pos[2]);
+        try w.writeLeInt(allocator, u32, first_number);
         try w.writeLenPrefixedBytes(allocator, world_name[0..@min(world_name.len, 64)]);
-        try w.writeLenPrefixedBytes(allocator, backcountry_bin);
+        try w.writeLenPrefixedBytes(allocator, camp);
         return w.bytes.toOwnedSlice(allocator);
     }
 
@@ -1811,14 +1816,16 @@ pub const P2pWelcomeState = struct {
         if (!isFinitePlayerCoord(sp[0]) or !isFinitePlayerCoord(sp[1]) or !isFinitePlayerCoord(sp[2])) {
             return error.InvalidEnumTag;
         }
+        const first_number: u32 = try r.readLeInt(u32);
         const name: []const u8 = try r.readLenPrefixedBytes(64);
-        const bc: []const u8 = try r.readLenPrefixedBytes(p2p_max_reassembled_bytes);
+        const camp: []const u8 = try r.readLenPrefixedBytes(p2p_max_reassembled_bytes);
         return .{
             .world_seed = seed,
             .world_time_ticks = ticks,
             .spawn_pos = sp,
+            .first_number = first_number,
             .world_name = name,
-            .backcountry_bin = bc,
+            .camp = camp,
         };
     }
 };
@@ -1832,11 +1839,20 @@ pub const P2pBackcountryActionKind = enum(u8) {
     stack_cairn = 5,
     place_snare = 6,
     place_fish_trap = 7,
+    drop_food = 8,
+    take_wood = 9,
+    take_food = 10,
+    take_trap = 11,
+    take_flag = 12,
 };
 
-/// Compact Channel 1 backcountry action message (guests -> host -> broadcast to all guests).
+/// Compact Channel 1 backcountry action message (guests -> host -> all guests but the one who did it).
 pub const P2pBackcountryAction = struct {
     kind: P2pBackcountryActionKind = .drop_wood,
+    /// Counts a guest's actions, from 1 on (`P2pCampSync.heard`).
+    action_number: u32 = 0,
+    /// The number of the wood or food that this is about.
+    thing_id: u32 = 0,
     arg_u8: u8 = 0,
     arg_u32: u32 = 0,
     block_a: [3]i32 = .{ 0, 0, 0 },
@@ -1851,6 +1867,8 @@ pub const P2pBackcountryAction = struct {
         errdefer w.deinit(allocator);
         try w.writeU8(allocator, @backingInt(P2pPacketKind.backcountry_action));
         try w.writeU8(allocator, @backingInt(self.kind));
+        try w.writeLeInt(allocator, u32, self.action_number);
+        try w.writeLeInt(allocator, u32, self.thing_id);
         try w.writeU8(allocator, self.arg_u8);
         try w.writeLeInt(allocator, u32, self.arg_u32);
         inline for (0..3) |i| {
@@ -1879,6 +1897,8 @@ pub const P2pBackcountryAction = struct {
         }
         var out: P2pBackcountryAction = .{};
         out.kind = try r.readEnum(P2pBackcountryActionKind);
+        out.action_number = try r.readLeInt(u32);
+        out.thing_id = try r.readLeInt(u32);
         out.arg_u8 = try r.readU8();
         out.arg_u32 = try r.readLeInt(u32);
         inline for (0..3) |i| {
@@ -1893,6 +1913,11 @@ pub const P2pBackcountryAction = struct {
         inline for (0..3) |i| {
             out.vec_f32[i] = try r.readF32();
         }
+        for (0..3) |i| {
+            if (!isFinitePlayerCoord(out.pos_f64[i]) or !isFinitePlayerCoord(out.vec_f32[i])) {
+                return error.InvalidEnumTag;
+            }
+        }
         // Anything but a turn, which has length one, would tear the physics apart.
         var length_squared: f32 = 0.0;
         for (&out.turn_f32) |*part| {
@@ -1904,6 +1929,34 @@ pub const P2pBackcountryAction = struct {
             return error.InvalidEnumTag;
         }
         return out;
+    }
+};
+
+/// What the host tells each guest of its camp, twice a second.
+pub const P2pCampSync = struct {
+    /// The number of this guest's last action that the host had heard of when it wrote this. An older camp than the
+    /// guest's own last action would undo what they have done since, so the guest passes over it.
+    heard: u32,
+    /// What `BackcountryState.encodeCamp` wrote.
+    camp: []const u8,
+
+    pub fn encode(self: P2pCampSync, allocator: Allocator) Allocator.Error![]u8 {
+        var w: BinaryWriter = .{};
+        errdefer w.deinit(allocator);
+        try w.writeU8(allocator, @backingInt(P2pPacketKind.backcountry_sync));
+        try w.writeLeInt(allocator, u32, self.heard);
+        try w.writeLenPrefixedBytes(allocator, self.camp);
+        return w.bytes.toOwnedSlice(allocator);
+    }
+
+    pub fn decode(bytes: []const u8) BinaryReader.ReadError!P2pCampSync {
+        var r: BinaryReader = .init(bytes);
+        const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+        if (tag != .backcountry_sync) {
+            return error.InvalidEnumTag;
+        }
+        const heard: u32 = try r.readLeInt(u32);
+        return .{ .heard = heard, .camp = try r.readLenPrefixedBytes(p2p_max_reassembled_bytes) };
     }
 };
 
@@ -2253,6 +2306,7 @@ test "B5.2 coalesced 16-player Channel 0 snapshot and WelcomeState fit wire budg
         0x5A17_C0B12,
         12345,
         .{ 10.5, 20.5, 42.0 },
+        0x8010_0000,
         "CascadeRidge",
         "OFTB-payload",
     );
@@ -2260,12 +2314,21 @@ test "B5.2 coalesced 16-player Channel 0 snapshot and WelcomeState fit wire budg
     const decoded_w: P2pWelcomeState = try .decode(welcome_bytes);
     try expectEqual(@as(u64, 0x5A17_C0B12), decoded_w.world_seed);
     try expectEqualStrings("CascadeRidge", decoded_w.world_name);
-    try expectEqualStrings("OFTB-payload", decoded_w.backcountry_bin);
+    try expectEqualStrings("OFTB-payload", decoded_w.camp);
+    try expectEqual(@as(u32, 0x8010_0000), decoded_w.first_number);
+    const sync: P2pCampSync = .{ .heard = 41, .camp = decoded_w.camp };
+    const sync_bytes: []u8 = try sync.encode(testing_allocator);
+    defer testing_allocator.free(sync_bytes);
+    const decoded_sync: P2pCampSync = try .decode(sync_bytes);
+    try expectEqual(@as(u32, 41), decoded_sync.heard);
+    try expectEqualStrings("OFTB-payload", decoded_sync.camp);
 }
 
 test "wood that somebody drops lies the same way in the worlds of the others, and a turn that is none is refused" {
     const drop: P2pBackcountryAction = .{
         .kind = .drop_wood,
+        .action_number = 7,
+        .thing_id = 0x8010_0003,
         .arg_u8 = 2,
         .arg_u32 = 300,
         .pos_f64 = .{ -404.5, 403.25, 17.75 },
@@ -2280,6 +2343,11 @@ test "wood that somebody drops lies the same way in the worlds of the others, an
     const bent: []u8 = try twice.encode(testing_allocator);
     defer testing_allocator.free(bent);
     try expectError(error.InvalidEnumTag, P2pBackcountryAction.decode(bent));
+    var nowhere: P2pBackcountryAction = drop;
+    nowhere.pos_f64[1] = @bitCast(@as(u64, 0x7FF8_0000_0000_0000));
+    const lost: []u8 = try nowhere.encode(testing_allocator);
+    defer testing_allocator.free(lost);
+    try expectError(error.InvalidEnumTag, P2pBackcountryAction.decode(lost));
 }
 
 test "an edit goes from player to player as it is, and a chunk from beyond the end of the world is refused" {

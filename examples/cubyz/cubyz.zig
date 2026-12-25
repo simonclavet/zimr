@@ -75,6 +75,7 @@ const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
+const fromInt = std.enums.fromInt;
 const indexOf = std.mem.indexOf;
 const refAllDecls = std.testing.refAllDecls;
 const testing_allocator = std.testing.allocator;
@@ -1135,6 +1136,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         active: bool = false,
         peer_id: u32 = 0,
         welcomed: bool = false,
+        /// The number of the last action that this guest told of.
+        actions_heard: u32 = 0,
         pose: net_protocol.P2pGuestPose = .{},
         /// The changed chunks that this guest has yet to be told of.
         chunks_to_send: ArrayList(voxel.ChunkPosition) = .empty,
@@ -1164,6 +1167,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         status_buf: [96]u8 = @splat(0),
         status_len: usize = 0,
         last_snapshot_hiker_count: usize = 1,
+        /// How many actions this guest has told the host of.
+        actions_sent: u32 = 0,
+        /// How many guests this host has let in, those who have left again too.
+        guests_let_in: u32 = 0,
         guests: [net_protocol.p2p_max_hikers]P2pGuestSlot = @splat(.{}),
 
         fn initSolo(allocator: Allocator) P2pCoopLink {
@@ -1270,6 +1277,22 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             };
         }
 
+        /// Passes on to all other guests what one of them told.
+        fn relayCh1(self: *P2pCoopLink, payload: []const u8, sender_peer_id: u32) void {
+            for (self.guests) |guest| {
+                if (guest.active and guest.welcomed and guest.peer_id != sender_peer_id) {
+                    self.sendCh1Peer(guest.peer_id, payload);
+                }
+            }
+        }
+
+        /// The first number that the next guest gives to its things: above all of the host's, and with a million for
+        /// each guest.
+        fn letGuestIn(self: *P2pCoopLink) u32 {
+            self.guests_let_in += 1;
+            return (1 << 31) + (self.guests_let_in % 2048) * (1 << 20);
+        }
+
         fn stop(self: *P2pCoopLink, allocator: Allocator) void {
             if (self.session) |sess| {
                 sess.disconnect();
@@ -1285,6 +1308,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             self.handshake_elapsed_sec = 0.0;
             self.pose_accum_sec = 0.0;
             self.bc_sync_accum_sec = 0.0;
+            self.actions_sent = 0;
+            self.guests_let_in = 0;
             self.code_len = 0;
             self.setStatus("Solo");
         }
@@ -2434,6 +2459,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         app_state.p2p.session = sess;
         app_state.p2p.role = .host;
+        // Its things may have a guest's numbers from another time.
+        app_state.bc.numberThingsFrom(1);
         app_state.p2p.setCode(code);
         app_state.p2p.setStatus("Connecting relay...");
         // Mirror code into the join box so players can also view or copy it from Multiplayer.
@@ -2635,19 +2662,91 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
     }
 
-    /// Replicate a backcountry survival action (firewood drop, match strike, flag, cairn, trap)
+    /// Replicate a backcountry survival action (firewood dropped or taken, match strike, flag, cairn, trap)
     /// over Channel 1 P2P.
     fn sendP2pBackcountryAction(app_state: *AppState, act: net_protocol.P2pBackcountryAction) void {
         if (app_state.p2p.role == .none or app_state.p2p.session == null) {
             return;
         }
-        const bytes: []u8 = act.encode(app_state.allocator) catch return;
+        var numbered: net_protocol.P2pBackcountryAction = act;
+        numbered.action_number = app_state.p2p.actions_sent +% 1;
+        const bytes: []u8 = numbered.encode(app_state.allocator) catch return;
         defer app_state.allocator.free(bytes);
         if (app_state.p2p.role == .host) {
             app_state.p2p.broadcastCh1(bytes);
         } else if (app_state.p2p.authoritative_host_id != 0 and app_state.p2p.welcome_received) {
             app_state.p2p.sendCh1Peer(app_state.p2p.authoritative_host_id, bytes);
+            app_state.p2p.actions_sent = numbered.action_number;
         }
+    }
+
+    /// An action on a piece of wood, which every game in this world finds by its number, or by where it was strewn.
+    fn actionOnWood(
+        kind: net_protocol.P2pBackcountryActionKind,
+        wood: backcountry.FirewoodRecord,
+    ) net_protocol.P2pBackcountryAction {
+        return .{
+            .kind = kind,
+            .thing_id = wood.wood_id,
+            .arg_u8 = @backingInt(wood.size),
+            .block_a = .{ wood.scatter_chunk[0], wood.scatter_chunk[1], wood.scatter_bit },
+            .pos_f64 = wood.world_pos,
+            .turn_f32 = wood.rot,
+        };
+    }
+
+    /// The piece of wood that an action is about, as far as the player told who did it.
+    fn woodOfAction(act: net_protocol.P2pBackcountryAction) backcountry.FirewoodRecord {
+        const size: backcountry.FirewoodSize = fromInt(backcountry.FirewoodSize, act.arg_u8) orelse .log;
+        const site: i32 = act.block_a[2];
+        return .{
+            .wood_id = act.thing_id,
+            .phys_entity_id = 0,
+            .size = size,
+            .world_pos = act.pos_f64,
+            .rot = act.turn_f32,
+            .fuel_sec = size.maxFuelSec(),
+            .max_fuel_sec = size.maxFuelSec(),
+            .moisture = dry_moisture,
+            .surface_heat = 0.0,
+            .char_ratio = 0.0,
+            .dormant = true,
+            .scatter_chunk = .{ act.block_a[0], act.block_a[1] },
+            .scatter_bit = if (site >= 0 and site < 64) @intCast(site) else 255,
+        };
+    }
+
+    /// Tells the others in the same world that the player held fire to a piece of wood, and whether it caught.
+    fn tellOfFire(
+        app_state: *AppState,
+        hit: physics.EntityRayHit,
+        has_caught: bool,
+    ) void {
+        const phys_world: *const physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        const point: backcountry.WoodPoint = app_state.bc.pointOnWood(phys_world, hit) orelse return;
+        var act: net_protocol.P2pBackcountryAction =
+            actionOnWood(.match_ignite, app_state.bc.firewoods.items[point.index]);
+        act.arg_u32 = @intFromBool(has_caught);
+        act.vec_f32 = point.local;
+        sendP2pBackcountryAction(app_state, act);
+    }
+
+    /// Tells the others in the same world what the player took out of it.
+    fn tellOfTaken(app_state: *AppState, taken: backcountry.Taken) void {
+        sendP2pBackcountryAction(app_state, switch (taken) {
+            .wood => |wood| actionOnWood(.take_wood, wood),
+            .food => |cook_id| .{ .kind = .take_food, .thing_id = cook_id },
+            .trap => |found| .{
+                .kind = .take_trap,
+                .arg_u8 = @backingInt(found.state),
+                .block_a = found.world_pos,
+            },
+            .flag => |untied| .{
+                .kind = .take_flag,
+                .arg_u8 = @backingInt(untied.face),
+                .block_a = untied.trunk_low,
+            },
+        });
     }
 
     /// Relay a formatted non-slash hiker chat message over Channel 1 P2P.
@@ -2680,7 +2779,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     1 => .branch,
                     else => .log,
                 };
-                _ = app_state.bc.spawnFirewood(
+                _ = app_state.bc.spawnFirewoodAs(
+                    act.thing_id,
                     phys_world,
                     &active.assets.items_reg,
                     size,
@@ -2690,29 +2790,43 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     _f32(act.arg_u32) / 1000.0,
                     .{ 0, 0 },
                     255,
-                ) catch 0;
+                ) catch false;
+            },
+            .drop_food => {
+                const food: backcountry.CookingFoodKind =
+                    fromInt(backcountry.CookingFoodKind, act.arg_u8) orelse return;
+                app_state.bc.spawnCookingFoodAs(
+                    act.thing_id,
+                    phys_world,
+                    &active.assets.items_reg,
+                    food,
+                    act.pos_f64,
+                    act.turn_f32,
+                    act.vec_f32,
+                    0.0,
+                ) catch |err| {
+                    std.log.warn("cubyz food of another player lost: {s}", .{@errorName(err)});
+                };
             },
             .match_ignite => {
-                if (app_state.bc.findWoodByIdConst(act.arg_u32) != null) {
-                    _ = app_state.bc.trySeedFireElement(act.arg_u32, act.vec_f32, 0.42, 0.08);
-                } else {
-                    // Fallback: ignite closest firewood piece within 1.2 m of the strike point.
-                    var best_wid: u32 = 0;
-                    var best_d2: f64 = 1.44;
-                    for (app_state.bc.firewoods.items) |w| {
-                        const dx: f64 = w.world_pos[0] - act.pos_f64[0];
-                        const dy: f64 = w.world_pos[1] - act.pos_f64[1];
-                        const dz: f64 = w.world_pos[2] - act.pos_f64[2];
-                        const d2: f64 = dx * dx + dy * dy + dz * dz;
-                        if (d2 < best_d2) {
-                            best_d2 = d2;
-                            best_wid = w.wood_id;
-                        }
-                    }
-                    if (best_wid != 0) {
-                        _ = app_state.bc.trySeedFireElement(best_wid, act.vec_f32, 0.42, 0.08);
-                    }
-                }
+                app_state.bc.holdFireTo(woodOfAction(act), act.vec_f32, act.arg_u32 != 0) catch |err| {
+                    std.log.warn("cubyz fire of another player lost: {s}", .{@errorName(err)});
+                };
+            },
+            .take_wood, .take_food, .take_trap, .take_flag => {
+                const taken: backcountry.Taken = switch (act.kind) {
+                    .take_wood => .{ .wood = woodOfAction(act) },
+                    .take_food => .{ .food = act.thing_id },
+                    .take_trap => .{ .trap = .{
+                        .world_pos = act.block_a,
+                        .state = fromInt(backcountry.TrapState, act.arg_u8) orelse return,
+                    } },
+                    else => .{ .flag = .{
+                        .trunk_low = act.block_a,
+                        .face = fromInt(voxel.Neighbor, act.arg_u8) orelse return,
+                    } },
+                };
+                app_state.bc.takeOut(phys_world, taken, backcountry.worldTimeSec(active.world.world_time_ticks));
             },
             .place_flag => {
                 const saved_col: backcountry.FlagColor = app_state.bc.active_flag_color;
@@ -2768,19 +2882,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const listed: ?*const world_list.WorldSummary =
             app_state.ui_state.worlds.at(app_state.ui_state.active_world_index);
         const world_name: []const u8 = if (listed) |world| world.nameSlice() else "Outfirst Trails";
-        const spawn_pos: [3]f64 = if (app_state.phys_world) |*pw|
-            pw.worldPositionF64()
-        else
-            .{ 0.0, 0.0, 24.0 };
-        const bc_bytes: []u8 = app_state.bc.encodeBackcountryBin(app_state.allocator) catch return;
-        defer app_state.allocator.free(bc_bytes);
+        const phys_world: *const physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        const camp: []u8 = app_state.bc.encodeCamp(app_state.allocator, phys_world) catch return;
+        defer app_state.allocator.free(camp);
         const welcome_pkt: []u8 = net_protocol.P2pWelcomeState.encode(
             app_state.allocator,
             active.world.world_seed,
             active.world.world_time_ticks,
-            spawn_pos,
+            phys_world.worldPositionF64(),
+            app_state.p2p.letGuestIn(),
             world_name,
-            bc_bytes,
+            camp,
         ) catch return;
         defer app_state.allocator.free(welcome_pkt);
         app_state.p2p.sendCh1Peer(guest.peer_id, welcome_pkt);
@@ -2790,6 +2902,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         guest.chunks_to_send.clearRetainingCapacity();
         active.world.listChangedChunks(app_state.allocator, &guest.chunks_to_send) catch |err| {
             std.log.warn("cubyz p2p welcome chunks: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// Takes over what the host of this world tells of its camp.
+    fn followHostsCamp(app_state: *AppState, camp: []const u8) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        app_state.bc.followHost(camp, phys_world, &active.assets.items_reg) catch |err| {
+            std.log.warn("cubyz camp of the host refused: {s}", .{@errorName(err)});
         };
     }
 
@@ -2985,9 +3106,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             continue;
                         }
                         const tag_byte: u8 = full[0];
-                        if (tag_byte == @backingInt(net_protocol.P2pPacketKind.welcome_state) and
-                            app_state.p2p.role == .guest)
-                        {
+                        const is_welcome: bool = tag_byte == @backingInt(net_protocol.P2pPacketKind.welcome_state);
+                        // Until then a guest is in a world of its own, and nothing of this is meant for that one.
+                        if (app_state.p2p.role == .guest and !app_state.p2p.welcome_received and !is_welcome) {
+                            continue;
+                        }
+                        if (is_welcome and app_state.p2p.role == .guest) {
                             if (net_protocol.P2pWelcomeState.decode(full)) |w| {
                                 app_state.p2p.welcome_received = true;
                                 app_state.p2p.setStatus("Connected (Co-op)");
@@ -3009,22 +3133,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         .survival,
                                         w.spawn_pos,
                                     );
-                                    if (app_state.phys_world) |*pw| {
-                                        if (w.backcountry_bin.len > 0) {
-                                            if (app_state.session) |*act| {
-                                                app_state.bc.decodeBackcountryBin(
-                                                    w.backcountry_bin,
-                                                    pw,
-                                                    &act.assets.items_reg,
-                                                ) catch |err| {
-                                                    std.log.warn(
-                                                        "cubyz p2p welcome bc decode: {s}",
-                                                        .{@errorName(err)},
-                                                    );
-                                                };
-                                            }
-                                        }
-                                    }
+                                    // The host counts from here on too, also after a connection that was lost.
+                                    app_state.p2p.actions_sent = 0;
+                                    app_state.bc.numberThingsFrom(w.first_number);
+                                    followHostsCamp(app_state, w.camp);
                                 } else |_| {}
                             } else |_| {}
                         } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.block_edit)) {
@@ -3044,30 +3156,25 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             if (net_protocol.P2pBackcountryAction.decode(full)) |act| {
                                 applyP2pBackcountryAction(app_state, msg.peer, act);
                                 if (app_state.p2p.role == .host) {
-                                    app_state.p2p.broadcastCh1(full);
+                                    if (app_state.p2p.findOrAddGuest(msg.peer)) |guest| {
+                                        guest.actions_heard = act.action_number;
+                                    }
+                                    app_state.p2p.relayCh1(full, msg.peer);
                                 }
                             } else |_| {}
                         } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.backcountry_sync) and
                             app_state.p2p.role == .guest)
                         {
-                            if (full.len > 1) {
-                                if (app_state.phys_world) |*pw| {
-                                    if (app_state.session) |*act| {
-                                        app_state.bc.decodeBackcountryBin(
-                                            full[1..],
-                                            pw,
-                                            &act.assets.items_reg,
-                                        ) catch |err| {
-                                            std.log.warn("cubyz p2p bc sync: {s}", .{@errorName(err)});
-                                        };
-                                    }
+                            if (net_protocol.P2pCampSync.decode(full)) |sync| {
+                                if (sync.heard == app_state.p2p.actions_sent) {
+                                    followHostsCamp(app_state, sync.camp);
                                 }
-                            }
+                            } else |_| {}
                         } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.chat)) {
                             if (net_protocol.decodeP2pChat(full)) |chat_pkt| {
                                 app_state.ui_state.pushChat(chat_pkt.message);
                                 if (app_state.p2p.role == .host) {
-                                    app_state.p2p.broadcastCh1(full);
+                                    app_state.p2p.relayCh1(full, msg.peer);
                                 }
                             } else |_| {}
                         }
@@ -3157,16 +3264,26 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             app_state.p2p.bc_sync_accum_sec += delta_seconds;
             if (app_state.p2p.bc_sync_accum_sec >= 0.50) {
                 app_state.p2p.bc_sync_accum_sec = 0.0;
-                if (app_state.bc.encodeBackcountryBin(app_state.allocator)) |bc_bin| {
-                    defer app_state.allocator.free(bc_bin);
-                    if (app_state.allocator.alloc(u8, bc_bin.len + 1)) |pkt| {
-                        defer app_state.allocator.free(pkt);
-                        pkt[0] = @backingInt(net_protocol.P2pPacketKind.backcountry_sync);
-                        @memcpy(pkt[1..], bc_bin);
-                        app_state.p2p.broadcastCh1(pkt);
-                    } else |_| {}
-                } else |_| {}
+                tellGuestsOfCamp(app_state) catch |err| {
+                    std.log.warn("cubyz guests not told of the camp: {s}", .{@errorName(err)});
+                };
             }
+        }
+    }
+
+    /// Tells each guest how the camp stands, and how much of what they did is in it.
+    fn tellGuestsOfCamp(app_state: *AppState) !void {
+        const phys_world: *const physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        const camp: []u8 = try app_state.bc.encodeCamp(app_state.allocator, phys_world);
+        defer app_state.allocator.free(camp);
+        for (app_state.p2p.guests) |guest| {
+            if (!guest.active or !guest.welcomed) {
+                continue;
+            }
+            const sync: net_protocol.P2pCampSync = .{ .heard = guest.actions_heard, .camp = camp };
+            const packet: []u8 = try sync.encode(app_state.allocator);
+            defer app_state.allocator.free(packet);
+            app_state.p2p.sendCh1Peer(guest.peer_id, packet);
         }
     }
 
@@ -3281,6 +3398,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
         sendP2pBackcountryAction(app_state, .{
             .kind = .drop_wood,
+            .thing_id = wood_id,
             .arg_u8 = @backingInt(size),
             .arg_u32 = roundi(u32, moisture * 1000.0),
             .pos_f64 = place,
@@ -3863,6 +3981,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             if (z.isKeyPressed(frame.input, .e) or thumbs.pressed.contains(.take)) {
                 if (player_inventory) |inv| {
                     var stripped_bush: ?world_sim.Edit = null;
+                    var taken: ?backcountry.Taken = null;
                     const outcome: backcountry.InteractOutcome = app_state.bc.interactWithTarget(
                         &active.world,
                         phys_world,
@@ -3871,7 +3990,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         app_state.target_block,
                         app_state.target_entity,
                         &stripped_bush,
+                        &taken,
                     );
+                    if (taken) |what| {
+                        tellOfTaken(app_state, what);
+                    }
                     switch (outcome) {
                         .none => {},
                         .picked_up_item => |picked| {
@@ -3959,19 +4082,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         .a = 255,
                     });
                     if (app_state.target_entity) |hit| {
-                        const wid: u32 = if (app_state.bc.findWoodIndexByPhysId(hit.entity_id)) |wi|
-                            app_state.bc.firewoods.items[wi].wood_id
-                        else
-                            0;
-                        sendP2pBackcountryAction(app_state, .{
-                            .kind = .match_ignite,
-                            .arg_u32 = wid,
-                            .pos_f64 = .{
-                                _f64(phys_world.floating_origin[0]) + _f64(hit.point_local[0]),
-                                _f64(phys_world.floating_origin[1]) + _f64(hit.point_local[1]),
-                                _f64(phys_world.floating_origin[2]) + _f64(hit.point_local[2]),
-                            },
-                        });
+                        tellOfFire(app_state, hit, true);
                     }
                 }
             } else {
@@ -4014,6 +4125,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         0.45,
                     );
                     if (res == .ignited or res == .fizzled_wet_or_thick) {
+                        tellOfFire(app_state, hit, res == .ignited);
                         if (!is_creative) {
                             if (player_inventory) |inv| {
                                 if (selected_slot < inv.slots.len and inv.slots[selected_slot].count > 0) {
@@ -4029,21 +4141,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             app_state.ui_state.settings,
                             if (res == .ignited) 1.04 else 0.96,
                         );
-                        if (res == .ignited) {
-                            const wid: u32 = if (app_state.bc.findWoodIndexByPhysId(hit.entity_id)) |wi|
-                                app_state.bc.firewoods.items[wi].wood_id
-                            else
-                                0;
-                            sendP2pBackcountryAction(app_state, .{
-                                .kind = .match_ignite,
-                                .arg_u32 = wid,
-                                .pos_f64 = .{
-                                    _f64(phys_world.floating_origin[0]) + _f64(hit.point_local[0]),
-                                    _f64(phys_world.floating_origin[1]) + _f64(hit.point_local[1]),
-                                    _f64(phys_world.floating_origin[2]) + _f64(hit.point_local[2]),
-                                },
-                            });
-                        } else if (res == .fizzled_wet_or_thick) {
+                        if (res == .fizzled_wet_or_thick) {
                             app_state.ui_state.pushToast("#b8cbe0Too thick or damp -- start with dry twigs.##", .{
                                 .r = 164,
                                 .g = 186,
@@ -4100,27 +4198,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     0.45,
                                 );
                                 if (res == .ignited or res == .fizzled_wet_or_thick) {
+                                    tellOfFire(app_state, hit, res == .ignited);
                                     consumed_item = true;
                                     app_state.voxel_audio.playWildernessSfx(
                                         if (res == .ignited) .match_strike else .steam_hiss,
                                         app_state.ui_state.settings,
                                         if (res == .ignited) 1.04 else 0.96,
                                     );
-                                    if (res == .ignited) {
-                                        const wid: u32 = if (app_state.bc.findWoodIndexByPhysId(hit.entity_id)) |wi|
-                                            app_state.bc.firewoods.items[wi].wood_id
-                                        else
-                                            0;
-                                        sendP2pBackcountryAction(app_state, .{
-                                            .kind = .match_ignite,
-                                            .arg_u32 = wid,
-                                            .pos_f64 = .{
-                                                _f64(phys_world.floating_origin[0]) + _f64(hit.point_local[0]),
-                                                _f64(phys_world.floating_origin[1]) + _f64(hit.point_local[1]),
-                                                _f64(phys_world.floating_origin[2]) + _f64(hit.point_local[2]),
-                                            },
-                                        });
-                                    } else if (res == .fizzled_wet_or_thick) {
+                                    if (res == .fizzled_wet_or_thick) {
                                         app_state.ui_state.pushToast(
                                             "#b8cbe0Too thick or damp -- start with dry twigs.##",
                                             .{ .r = 164, .g = 186, .b = 208, .a = 255 },
@@ -4172,6 +4257,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             0.0,
                         ) catch 0;
                         if (cook_id != 0) {
+                            sendP2pBackcountryAction(app_state, .{
+                                .kind = .drop_food,
+                                .thing_id = cook_id,
+                                .arg_u8 = @backingInt(kind),
+                                .pos_f64 = drop_pose.world_pos,
+                                .vec_f32 = drop_pose.vel,
+                                .turn_f32 = drop_pose.rot,
+                            });
                             consumed_item = true;
                             app_state.voxel_audio.playWildernessSfx(
                                 .food_sizzle,
@@ -4376,6 +4469,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
 
+        app_state.bc.is_guest = app_state.p2p.role == .guest and app_state.p2p.welcome_received;
+        app_state.bc.other_count = 0;
+        for (app_state.fx.remote_hikers) |hiker| {
+            if (hiker.active) {
+                app_state.bc.others_m[app_state.bc.other_count] = hiker.world_pos;
+                app_state.bc.other_count += 1;
+            }
+        }
         // Advance Outfirst Trails backcountry simulation (5 Hz fire, stasis, cooking, compass, vitals).
         app_state.bc.step(
             &active.world,

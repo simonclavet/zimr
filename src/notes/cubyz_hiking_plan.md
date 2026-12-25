@@ -495,6 +495,7 @@ Zero external audio files; builds 16-bit mono `z.Wave` PCM buffers at `24,000 Hz
   - **Channel 1 (Reliable/Ordered — Paced Chunk Streaming + Authoritative Events):**
     - Per-guest chunk streaming queue capped at **2 chunks/tick/guest** (so 15 simultaneous joiners never flood the `1024`-message relay queue!).
     - Authoritative events: `Welcome` (seed, `world_time_ticks`, weather, host camp spawn, full trail flags / cairns / traps / dormant camp list), `BlockEdit`, `DropOrPickupWood`, `MatchIgnite { wood_id, local_pos }`, `FireDeltaSync` (2 Hz compact intensity/fuel sync for active fires so all 16 players see identical burning piles!), `PlaceOrRemoveFlag`, `StackCairn`, `PlaceOrCheckTrap`, `CookComplete`, `Chat`.
+    - **Who decides:** the host. Its camp goes to each guest twice a second and is merged into the guest's own, never put in its place (B8.9).
   - **16 Articulated Co-op Hiker Avatars (`entities_fx.zig`):**
     - Deterministic trail-jacket color palette per peer ID (rust, forest green, ochre, slate blue, burgundy, etc.), backpack box, swinging legs/arms from velocity, held item/brass compass/lit match glow, and floating subtle nameplate within `24 m`.
 
@@ -809,7 +810,7 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
 - **B8.2 Camera bob:** with roll and a fall tilt, footsteps triggered on bob-phase crossings (`wilderness_audio.zig` one-shots), hand counter-sway; a Settings toggle for motion-sensitive players.
 - **B8.3 Rain and snow as column streaks:** cut off at the surface height (reusing B6.3's top-height texture), splashes where they land; driven by the B4 `WeatherSystem`.
 - **B8.4 Particles:** per-axis collision, break debris with sub-tile UVs from the atlas, per-material gravity.
-- **B8.5 Gamepad:** zimr has no gamepad input. The game side lives in `examples/cubyz/`; the platform input in `src/` goes through the engine backlog (leader's OK).
+- **B8.5 Gamepad:** zimr reads gamepads (`z.isGamepadButtonDown`, `z.getGamepadAxisMovement`); the game does not look at them yet. All of it lives in `examples/cubyz/`.
 - **B8.6 Thumb controls — DONE.** `touch_controls.zig`: the left thumb walks (past the ring: runs), the right one looks, round buttons for the rest, a slot is taken in hand by a tap and turned by a second one. The panels, the chat, the prompt and the toasts fit a phone held either way, and the settings have the resolution and the frame's numbers. The layout is plain data, tested on seven screens held both ways: nothing a thumb needs lies over anything else.
 - **B8.7 A saved world comes back (P0, found Dec 24) — BUILT.**
   - *What was wrong:* "Play" made a world anew from its seed and never read what "Save World" had put into the browser, so a camp was lost with the page. A save held the land, the fires, the wood, flags, cairns and traps, but not the player, the pack, the signs, nor whether the world is a creative one. A world found in the browser got a wrong seed; two worlds of one name wrote over each other; "Delete" left the file; a browser that failed to save said nothing; a desktop said "Saved" and kept nothing; a file with one wrong bit opened, with a hole in its land.
@@ -821,6 +822,14 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   - *Problem:* blocks that were dug and not picked up, stones, crates and food on the ground are in no save. They lie among the bodies of the physics (`DynamicBodyEntry`). The server's `ItemDropPool` (`items.zig`), meant for them, was never filled by anything: use it or take it out.
   - *Approach:* one more file in the save: for each what it is, where it lies and how it is turned, in the order of their distance from the player, a few hundred at most. They are put down when their land is there, as the wood is (`syncFirewoodStasis`).
   - *Check:* dig three blocks and leave them, move a stone, save, open: all four lie where they were, and none falls through the ground.
+- **B8.9 A guest keeps its own state, and the host decides what is in the world (P1, Dec 24) — BUILT, and played with two programs on Dec 25.**
+  - *What was wrong,* seen in a test on that day's game with the host's real message, twice a second for half a minute: the guest had 509 loose bodies for 12 pieces of wood, and none of the 12 had one. Its hunger was the host's from the first message on, and the bow drill never got past the first half second of its three. What a guest took was told to nobody, so it was in the pack and lay on the ground again. What a guest did came back to it too: a log laid down was there twice, a line of chat stood there twice.
+  - *What it is now:* the host decides what is in the world, and `followHost` merges its camp into the guest's. What is in both keeps its body, what is new gets one, what is gone loses it; hunger, cold, hands, compass and smoke are left alone. What a guest does counts at once in its own game and is told with a running number. Each camp message says up to which number the host had heard (`P2pCampSync.heard`), and an older one is passed over: nothing that one has just done is undone.
+  - *Numbers:* who makes a thing numbers it, the host from 1 on, each guest from a first number of its own. A strewn twig is known by its site.
+  - *Told now too* (`Taken`, `takeOut`): wood, food and flags that were taken, a trap that was emptied; food laid down; a match that only warmed the wood. The host passes on what one guest tells to all but that guest. A fire that any player sits by goes on burning, and a trap near any of them waits.
+  - *Far from the host* there is no land in the host's game, and what a guest drops hangs in the air there. So the host's place for a thing counts only if it lies still there.
+  - *Known and left:* two who take the same log in the same moment both have it; river stones are each game's own; a push that a guest gives a log is undone within half a second; the poses in `P2pHostSnapshot` do nothing but touch the records. If each device comes to compute what is near its own player, that takes the place of these.
+  - *Checked:* nine tests with two games in one world, which find all of 29 planted faults, the old way among them. And two real programs over the discovery server, half a minute each: before, the guest never saw the twigs that the host had laid down; now they lie at the same place in both games. The guest takes one, and it is gone at the host too and stays gone; the guest's match lights the pile, and it burns in both. (These two builds had a network only for the test: E14.)
 
 ### Milestone B9 — Look Variety, Still Zero External Assets (P2)
 
@@ -848,6 +857,7 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
 | E11 | A ray that runs exactly along the seam between two blocks meets one of them (`rayVsVoxelGrid`) | somebody at a whole meter who looks exactly along an axis sees no ground to dig: of the two blocks only one is asked, and rounding puts the ray just outside of it (computed: on each of 256 whole meters) |
 | E12 | The voxel collider says when a query holds more than its 256 boxes | the rest is left out, x first, without a word (read by Bob3, not measured): a log of 3 m that lies askew in a thicket or on a steep slope might sink in at one end |
 | E13 | The engine's shaders read no array of the settings by a number that changes | on an Adreno 7xx that took 58 of 75 ms of a frame here (B10.12). The same pattern stands in `src/shaders/pbr_fs.zig`, `deferred_shading_fs.zig`, `normalmap_fs.zig`, `effect_palette_fs.zig`, `effect_spotlight_fs.zig` and `examples/rt_fs.zig`: read, not measured. Picture shaders also skip `tools/spirvopt.zig`, which the kernels go through |
+| E14 | A headless run may have a network when it asks for one | "A headless build has no network, so that its runs repeat exactly" (`src/platform/headless.zig`): so no script can play a game for two, and the client's side of co-op is compiled by the builds and run by nothing |
 
 *Source:* the Aether engine (MPL-2.0; ideas only). zimr is already ahead of it on WebGPU/Vulkan compute, web multiplayer with encryption, the Zig-only toolchain, single-file pages, Android, headless GPU tests and the linter.
 
@@ -925,6 +935,16 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   of the game ever made; a look at the page showed the blocks still lying there. That kind is out now. What a stroke dug
   tumbles for half a second and then flies to the hand, through whatever is in its way: all 51 arrive. (4) Before a
   repair, see that the game runs through the code; after it, look at the game.
+- **Dec 24, evening: the phone, and B8.9, playing together.** Simon, at 17:28: *"Very slow on phone"*. The lamps' loop
+  (B10.12) is out, and a frame went from 75 to 17 ms. What is left there: the menus take 5 of the 8 ms of processor
+  time. A web build made for speed takes a tenth less and is twice as large: dropped. Then, at 21:10: *"Fix the co-op bug now"*.
+  *Learned:* (1) co-op had tests for every message, there and back, and none for what a message does to a game that is
+  being played. One test with two games in one process showed nearly all of it within a minute. (2) A message that holds the
+  whole state is easy to send and hard to take in: what belongs to the player, what is on its way and what the sender
+  cannot know must each be kept out of it. (3) My first design had the host answer every request; numbering the
+  guest's actions does the same with one number in each message. (4) Two programs were to be the last check, and for
+  half a minute they stood beside each other in silence: a headless build has no network. The unrepaired game did
+  the same, which told that it was not the repair.
 
 ---
 
@@ -937,4 +957,4 @@ B1–B5 and what §8 marks as shipped are done. Nothing else in §8 starts befor
 3. **B6.5:** on which browser and GPU was the edge vanishing seen, so the web capture reproduces it?
    **B6.9:** the second page's table from the phone says whether the kernel or the driver is at fault.
 4. **B8.1:** OK to port ClassiCube's BSD-3 animation curves with attribution?
-5. **Engine backlog:** which of E1–E13 to propose to the leader, and when.
+5. **Engine backlog:** which of E1–E14 to propose to the leader, and when.
