@@ -328,6 +328,24 @@ const pairs = [_]Pair{
             "src/jobs.zig",
         },
     },
+    .{
+        // GPU compute course: kompute, compute_host, 2D fluid_sort, and 3D Clavet fluid + moving-box voxel rafting.
+        .doc = "src/notes/tutorials/gpu-compute-tutorial.html",
+        .srcs = &.{
+            "src/kompute.zig",
+            "src/compute_host.zig",
+            "src/gpu/robotgpu_probe.zig",
+            "src/profiler.zig",
+            "src/spv_vulkan.zig",
+            "src/wgpu_vulkan.zig",
+            "src/zimrmath.zig",
+            "examples/compute_smoke/double_it.zig",
+            "examples/fluid_sort/sort_kernels.zig",
+            "examples/fluid_3d/fluid_3d_kernels.zig",
+            "examples/fluid_3d/fluid_3d_settings.zig",
+            "examples/fluid_3d/shaders/fluid_drop_fs.zig",
+        },
+    },
 };
 
 /// Replace the HTML entities a code block can legally contain. Deliberately not a general

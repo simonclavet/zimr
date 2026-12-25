@@ -8080,7 +8080,11 @@ pub fn build(b: *std.Build) void {
         .{ .source = b.path("src/notes/tutorials/robots.html"), .name = "robots.html" },
         .{ .source = b.path("src/notes/tutorials/zimrrl-tutorial.html"), .name = "zimrrl-tutorial.html" },
         .{ .source = b.path("src/notes/tutorials/mujoco-tutorial.html"), .name = "mujoco-tutorial.html" },
-        .{ .source = b.path("src/notes/tutorials/gpu-compute-tutorial.html"), .name = "gpu-compute-tutorial.html" },
+        .{
+            .source = b.path("src/notes/tutorials/gpu-compute-tutorial.html"),
+            .name = "gpu-compute-tutorial.html",
+            .pictures = "src/notes/tutorials/fluid_3d_pictures",
+        },
         .{ .source = b.path("src/notes/tutorials/rtt-tutorial.html"), .name = "rtt-tutorial.html" },
         .{
             .source = b.path("src/notes/tutorials/shader_authoring_tutorial.html"),

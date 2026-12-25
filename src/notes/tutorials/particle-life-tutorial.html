@@ -1093,6 +1093,9 @@ pub const Layout = struct {
     /// True when the world's sides join: who leaves on the right comes back on the left. It takes at least
     /// `2 * cells_out + 1` cells each way, or a neighbour would be met twice.
     wraps: bool,
+    /// World-space minimum corner of the grid box (default zero). Set this each frame for a sliding local box
+    /// around a moving player or vehicle without re-centering particle positions.
+    origin: Place = @splat(0),
 };</code></pre>
 </details>
 
@@ -1127,6 +1130,7 @@ pub fn layoutFor(options: LayoutOptions) Layout {
         .cell_size = options.world / cells,
         .cells_out = @intCast(options.cells_out),
         .wraps = options.wraps,
+        .origin = options.origin,
     };
 }</code></pre>
 </details>
@@ -1153,27 +1157,33 @@ pub fn countCells(particle: u32) void {
 <details class="src-fold" data-src="src/kompute.zig" data-decl="pub fn sumCells(">
   <summary><code>sumCells</code></summary>
   <pre><code class="zig">/// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the
-/// last. One thread does it, and a GPU's thread waits long for what it reads: it asks for many counts
-/// at a time, and waits once for all of them.
+/// last. On GPU, all lanes of the workgroup scan their chunks in parallel and combine them via
+/// `group.exclusivePrefixSum`; on the CPU twin, lane 0 sums sequentially.
 pub fn sumCells(id: u32) void {
-    if (id != 0) {
-        return;
-    }
-    const layout: Layout = M.gridOf();
-    const cells: u32 = layout.columns * layout.rows * layout.layers;
-    var sum: u32 = 0;
-    var first: u32 = 0;
-    while (first &lt; cells) : (first += counts_at_a_time) {
-        var read: [counts_at_a_time]u32 = undefined;
-        inline for (0..counts_at_a_time) |offset| {
-            read[offset] = b_counts[first + offset];
+    if (comptime uses_parallel_scan) {
+        const layout: Layout = M.gridOf();
+        const cells: u32 = layout.columns * layout.rows * layout.layers;
+        group.exclusivePrefixSum(scan_lanes, scan_scratch, b_counts, b_places, cells);
+    } else {
+        if (id != 0) {
+            return;
         }
-        inline for (0..counts_at_a_time) |offset| {
-            b_places[first + offset] = sum;
-            sum += read[offset];
+        const layout: Layout = M.gridOf();
+        const cells: u32 = layout.columns * layout.rows * layout.layers;
+        var sum: u32 = 0;
+        var first: u32 = 0;
+        while (first &lt; cells) : (first += counts_at_a_time) {
+            var read: [counts_at_a_time]u32 = undefined;
+            inline for (0..counts_at_a_time) |offset| {
+                read[offset] = b_counts[first + offset];
+            }
+            inline for (0..counts_at_a_time) |offset| {
+                b_places[first + offset] = sum;
+                sum += read[offset];
+            }
         }
+        b_places[cells] = sum;
     }
-    b_places[cells] = sum;
 }</code></pre>
 </details>
 
@@ -1261,7 +1271,8 @@ while (near.next()) |stretch| {
 <details class="src-fold" data-src="src/kompute.zig" data-decl="pub const Near =">
   <summary><code>Near</code>, the stretches one after another</summary>
   <pre><code class="zig">/// The stretches that hold every neighbour of a position, one after another (`near`): from each row of
-/// cells around it, those the reach comes to. So the farther a row, the shorter its stretch.
+/// cells around it, those the reach comes to. So the farther a row, the shorter its stretch. In a
+/// walled box (`!layout.wraps`), out-of-bounds rows and layers are clipped up front.
 pub const Near = struct {
     layout: Layout,
     /// The position, in cells, and the cell it is in.
@@ -1272,6 +1283,10 @@ pub const Near = struct {
     /// The row to look at next: so many rows and layers on from the position's own.
     rows_on: i32,
     layers_on: i32,
+    /// Bounds of `rows_on` and `layers_on` (clipped to the box when `!layout.wraps`).
+    first_row_on: i32,
+    last_row_on: i32,
+    last_layer_on: i32,
     /// Whether a row may reach over the seam. What lies across it is a stretch of its own, and
     /// `is_across` while that one is next.
     crosses_seam: bool,
@@ -1279,16 +1294,15 @@ pub const Near = struct {
 
     /// The next stretch, or null after the last.
     pub inline fn next(self: *Near) ?Stretch {
-        const last_layer_on: i32 = if (is_room) self.layout.cells_out else 0;
-        while (self.layers_on &lt;= last_layer_on) {
+        while (self.layers_on &lt;= self.last_layer_on) {
             const found: Stretch = self.stretch();
             if (self.crosses_seam and !self.is_across) {
                 self.is_across = true;
             } else {
                 self.is_across = false;
                 self.rows_on += 1;
-                if (self.rows_on &gt; self.layout.cells_out) {
-                    self.rows_on = -self.layout.cells_out;
+                if (self.rows_on &gt; self.last_row_on) {
+                    self.rows_on = self.first_row_on;
                     self.layers_on += 1;
                 }
             }
@@ -1373,22 +1387,46 @@ pub const Near = struct {
 /// comes to, and near the seam of a world that wraps a second one for what is across it.
 pub fn near(position: Place, layout: Layout) Near {
     const columns: i32 = @intCast(layout.columns);
+    const rows: i32 = @intCast(layout.rows);
+    const layers: i32 = @intCast(layout.layers);
     var at: Place = @splat(0);
-    at[0] = along(position[0], layout.cell_size[0], layout.columns);
-    at[1] = along(position[1], layout.cell_size[1], layout.rows);
+    at[0] = along(position[0], layout.origin[0], layout.cell_size[0], layout.columns);
+    at[1] = along(position[1], layout.origin[1], layout.cell_size[1], layout.rows);
     if (is_room) {
-        at[2] = along(position[2], layout.cell_size[2], layout.layers);
+        at[2] = along(position[2], layout.origin[2], layout.cell_size[2], layout.layers);
     }
     const column: i32 = cellAlong(at[0], layout.columns);
+    const row: i32 = cellAlong(at[1], layout.rows);
+    const layer: i32 = if (is_room) cellAlong(at[2], layout.layers) else 0;
+    const first_row_on: i32 = if (layout.wraps) -layout.cells_out else @max(-layout.cells_out, -row);
+    const last_row_on: i32 = if (layout.wraps)
+        layout.cells_out
+    else
+        @min(layout.cells_out, rows - 1 - row);
+    const first_layer_on: i32 = if (!is_room)
+        0
+    else if (layout.wraps)
+        -layout.cells_out
+    else
+        @max(-layout.cells_out, -layer);
+    const last_layer_on: i32 = if (!is_room)
+        0
+    else if (layout.wraps)
+        layout.cells_out
+    else
+        @min(layout.cells_out, layers - 1 - layer);
     const is_near_seam: bool = column &lt; layout.cells_out or column + layout.cells_out &gt;= columns;
     return .{
         .layout = layout,
         .at = at,
         .column = column,
-        .row = cellAlong(at[1], layout.rows),
-        .layer = if (is_room) cellAlong(at[2], layout.layers) else 0,
-        .rows_on = -layout.cells_out,
-        .layers_on = if (is_room) -layout.cells_out else 0,
+        .row = row,
+        .layer = layer,
+        .rows_on = first_row_on,
+        .layers_on = first_layer_on,
+        .first_row_on = first_row_on,
+        .last_row_on = last_row_on,
+        .last_layer_on = last_layer_on,
         .crosses_seam = layout.wraps and is_near_seam,
     };
 }</code></pre>
