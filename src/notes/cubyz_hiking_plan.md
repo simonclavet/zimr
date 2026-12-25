@@ -987,6 +987,18 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   page in a pane that nobody sees gets no frames. A few lines in the page that hand out its frames one by one make it a
   better test than a visible one: every frame lasts exactly as long as the one before, and a picture can be taken after
   any of them.
+- **Dec 25, afternoon: things go where one drags them.** Simon: *"Dragging item in the ui inventory does not work well.
+  It works rarelly. Especially on phone."* Five faults lay one on top of the other, four of them in zimr's interface
+  library. A drag never ended: a page's first one worked, and no later one, on any device. A finger rolls by a few
+  pixels in every tap, and that counted as a drag, so on a phone the first tap used up that one drag. A thumb that
+  rested on the glass blocked the other hand. Nobody saw what he carried. "Hold still to split" was wired to nothing.
+  Now a drag ends when the button comes up, a finger may roll by ten pixels, the interface follows one finger from where
+  it lands to where it lifts, the item hangs at the pointer (above a finger, and larger), and a finger that holds still
+  for half a second and lifts splits the stack. The gaps between the slots belong to the slots. *Learned:* (1) every
+  test of drag and drop set the phase of the drag by hand, and so none noticed that nothing ever ends one. The new ones
+  press, move and let go as a page does, several times in a row. (2) What works the first time wants a second time:
+  one look at one drag, and the thing was called done. (3) A test that did more than was asked, a second press in the
+  very next frame, found a sixth fault.
 
 ---
 

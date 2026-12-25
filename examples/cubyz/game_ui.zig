@@ -2296,8 +2296,8 @@ fn drawPauseModal(
 }
 
 /// Draw one interactive inventory slot inside the Backpack & Hotbar modal, wiring up drag-and-drop
-/// (`swapOrMergeSlots`), shift-click quick move (`quickTransferSlot`), right-click half split
-/// (`splitSlotIntoEmpty`), and hotbar selection. Called in loops by `drawInventoryModal`.
+/// (`swapOrMergeSlots`), shift-click quick move (`quickTransferSlot`), half split by a right click or by a finger that
+/// holds still (`splitSlotIntoEmpty`), and hotbar selection. Called in loops by `drawInventoryModal`.
 fn drawInteractiveInventorySlot(
     ui: Ui,
     state: *UiState,
@@ -2335,6 +2335,7 @@ fn drawInteractiveInventorySlot(
         .durability = durability,
         .selected = selected,
         .tooltip = tooltip,
+        .rested_tooltip = if (stack.count >= 2) "Let go to split" else "",
         .drag_source_id = if (!stack.isEmpty()) @intCast(slot_index) else null,
         .accept_drops = true,
     });
