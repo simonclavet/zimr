@@ -761,6 +761,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: fluid-3d",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/fluid_3d/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build fluid-3d",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: fluid-sort",
             "type": "chrome",
             "request": "launch",
@@ -4532,6 +4543,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build flow-player (windows)"
+        },
+        {
+            "name": "Debug: fluid-3d (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/fluid_3d.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build fluid-3d (windows)"
         },
         {
             "name": "Debug: fluid-sort (windows)",

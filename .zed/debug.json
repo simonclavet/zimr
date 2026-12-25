@@ -760,6 +760,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: fluid-3d",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/fluid_3d/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build fluid-3d"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: fluid-sort",
         "type": "chrome",
         "request": "launch",
@@ -4599,6 +4610,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build flow-player (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: fluid-3d (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/fluid_3d.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build fluid-3d (windows)"
     },
     {
         "adapter": "CodeLLDB",

@@ -2520,6 +2520,42 @@
             "problemMatcher": []
         },
         {
+            "label": "zig: build fluid-3d",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "fluid-3d",
+                "-Dplatform=web"
+            ],
+            "dependsOn": [
+                "zig: serve-only (background)"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: release fluid-3d",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "fluid-3d",
+                "-Dplatform=web",
+                "-Dmode=release"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
             "label": "zig: build fluid-sort",
             "type": "shell",
             "command": "zig",
@@ -13478,6 +13514,22 @@
             "args": [
                 "build",
                 "flow-player",
+                "-Dplatform=windows"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: build fluid-3d (windows)",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "fluid-3d",
                 "-Dplatform=windows"
             ],
             "presentation": {
