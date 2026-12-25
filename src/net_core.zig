@@ -115,9 +115,22 @@ pub const Event = union(enum) {
     /// The room is full (already at `max_peers`); the server turned us away. The
     /// session stops here - try `connect()` with a different room.
     room_full,
+    /// We came to host a star (`SessionConfig.is_host`), and somebody is in the
+    /// room already: it is another one's. The session stops here - `connect()`
+    /// with a different room.
+    room_taken,
 };
 
-const ControlKind = enum { joined_as, peer_joined, peer_state, channel_open, peer_left, host_changed, room_full };
+const ControlKind = enum {
+    joined_as,
+    peer_joined,
+    peer_state,
+    channel_open,
+    peer_left,
+    host_changed,
+    room_full,
+    room_taken,
+};
 // `channel` doubles as the ConnState value for peer_state events (both fit u8).
 const ControlEvent = struct { kind: ControlKind, peer: u32, channel: u8 };
 
@@ -1344,6 +1357,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
             topology: Topology, // .mesh (default) or .star (host-only links, no host migration)
             is_declared_host: bool, // in a star: we are its host, whatever our id (SessionConfig.is_host)
             host_has_spoken: bool, // in a star: the host has told us so; before that, host_id is a guess
+            has_hosted: bool, // in a star: this room has been ours, so whoever is in it came to us
 
             pub fn init() Session {
                 return initWithConfig(.{});
@@ -1372,6 +1386,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     .topology = config.topology,
                     .is_declared_host = config.is_host,
                     .host_has_spoken = false,
+                    .has_hosted = false,
                 };
             }
 
@@ -1419,6 +1434,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.my_id = 0;
                 self.host_id = 0;
                 self.host_has_spoken = false;
+                self.has_hosted = false;
                 self.control = ControlQueue.init();
             }
 
@@ -1681,6 +1697,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     .channel_open => .{ .channel_open = .{ .peer = ce.peer, .channel = ce.channel } },
                     .host_changed => .{ .host_changed = ce.peer },
                     .room_full => .room_full,
+                    .room_taken => .room_taken,
                 };
             }
 
@@ -1728,6 +1745,12 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.control.push(.{ .kind = .host_changed, .peer = id, .channel = 0 });
                 self.removePeer(guess);
                 _ = self.addPeer(id, false);
+            }
+
+            // Leaves the server for good, and tells the game why.
+            fn stopWith(self: *Session, why: ControlKind) void {
+                self.disconnect();
+                self.control.push(.{ .kind = why, .peer = 0, .channel = 0 });
             }
 
             // The host of a star connects to somebody in the room, and says first who it is.
@@ -1809,16 +1832,9 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
 
             fn handleSignaling(self: *Session, msg: []const u8) void {
                 if (startsWith(u8, msg, "FULL")) {
-                    // The room is full; the server turned us away. Stop here - tear
-                    // down (without clearing the queue, so room_full survives) so we
+                    // The room is full; the server turned us away. Stop here, so that we
                     // don't keep trying to rejoin a room that has no space.
-                    self.want_connected = false;
-                    if (self.sock != 0) {
-                        ws.close(self.sock);
-                        self.sock = 0;
-                    }
-                    self.joined = false;
-                    self.control.push(.{ .kind = .room_full, .peer = 0, .channel = 0 });
+                    self.stopWith(.room_full);
                 } else if (startsWith(u8, msg, "WELCOME ")) {
                     // WELCOME <my_id> [existing ids...]. Everyone already here joined
                     // before us (lower ids), so by convention they offer to us.
@@ -1839,6 +1855,12 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                         rest = s.rest;
                     }
                     if (self.topology == .star) {
+                        if (self.is_declared_host and !self.has_hosted and existing_count > 0) {
+                            // It is another one's: their friends and ours would meet in it.
+                            self.stopWith(.room_taken);
+                            return;
+                        }
+                        self.has_hosted = self.is_declared_host;
                         // Whose room is it? A host knows. A guest takes the lowest id for the
                         // host until the host speaks (`followHost`).
                         var host: u32 = self.my_id;
@@ -1997,28 +2019,42 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
 
 // ---- room names -----------------------------------------------------------
 //
-// Human-shareable room names like "brave-otter-42": easy to read out loud or
-// type on a phone. Deterministic given a seed, so the same seed always makes
-// the same name (handy for tests); pass something varying (a timestamp, a frame
-// count) for a fresh room. The seed is mixed first (splitmix64 finalizer) so
-// even sequential seeds spread across the whole word space.
+// Human-shareable room names like "witty-5", one word and a number: easy to read
+// out loud or type on a phone. Deterministic given a seed, so the same seed
+// always makes the same name (handy for tests); pass something varying (a
+// timestamp, a frame count) for a fresh room. The seed is mixed first
+// (splitmix64 finalizer) so even sequential seeds spread across all the names.
+// There are some 17,000 of them, so two rooms may come by the same one: the host
+// of a star hears of that (`Event.room_taken`) and takes another.
 
-const adjectives = [_][]const u8{
-    "brave", "calm",   "clever", "bold",   "bright", "swift",  "quiet", "sunny",
-    "lucky", "merry",  "gentle", "jolly",  "keen",   "witty",  "eager", "fancy",
-    "happy", "mighty", "nimble", "proud",  "shiny",  "spry",   "tidy",  "vivid",
-    "warm",  "wise",   "zesty",  "cosmic", "golden", "silver", "royal", "wild",
+const room_words = [_][]const u8{
+    "acorn",   "amber",  "apple",  "arrow",   "badger",  "bamboo", "banjo",   "beaver",
+    "berry",   "birch",  "bison",  "bold",    "brave",   "breezy", "bright",  "bronze",
+    "bubble",  "button", "cabin",  "camel",   "candle",  "canoe",  "canyon",  "castle",
+    "cedar",   "cheery", "cherry", "clever",  "cloudy",  "clover", "cobalt",  "cocoa",
+    "comet",   "cookie", "copper", "coral",   "cosmic",  "cozy",   "cricket", "crunchy",
+    "curly",   "daisy",  "dizzy",  "dolphin", "donkey",  "dragon", "dusty",   "eagle",
+    "ember",   "falcon", "fancy",  "feather", "fluffy",  "foggy",  "forest",  "fossil",
+    "frosty",  "fuzzy",  "galaxy", "garden",  "gecko",   "gentle", "giant",   "ginger",
+    "glacier", "golden", "goose",  "granite", "grumpy",  "happy",  "harvest", "hazel",
+    "honey",   "island", "jolly",  "jungle",  "kettle",  "kiwi",   "koala",   "lantern",
+    "lemon",   "lucky",  "lunar",  "magic",   "mango",   "maple",  "marble",  "meadow",
+    "mellow",  "merry",  "meteor", "mighty",  "minty",   "misty",  "moose",   "mossy",
+    "muffin",  "nimble", "noodle", "ocean",   "olive",   "orange", "otter",   "panda",
+    "pancake", "peach",  "pebble", "penguin", "pepper",  "pickle", "planet",  "polar",
+    "popcorn", "potato", "proud",  "puddle",  "pumpkin", "purple", "quiet",   "rabbit",
+    "rainy",   "raven",  "river",  "robin",   "rocket",  "royal",  "rusty",   "salmon",
+    "salty",   "sandy",  "shiny",  "silver",  "sleepy",  "snowy",  "solar",   "speedy",
+    "spicy",   "sprout", "starry", "stormy",  "sunny",   "super",  "swift",   "teapot",
+    "thunder", "tidy",   "tiger",  "timber",  "tiny",    "toasty", "tulip",   "tundra",
+    "turtle",  "valley", "velvet", "violet",  "waffle",  "walnut", "whale",   "wild",
+    "willow",  "windy",  "winter", "wise",    "witty",   "wobbly", "wolf",    "yellow",
+    "zebra",   "zippy",
 };
+const largest_room_number: u64 = 99;
 
-const nouns = [_][]const u8{
-    "otter", "falcon", "koala",  "panda", "tiger",  "eagle",  "wolf",  "fox",
-    "lynx",  "moose",  "raven",  "heron", "badger", "beaver", "cobra", "dingo",
-    "gecko", "ibis",   "jaguar", "kiwi",  "lemur",  "marmot", "newt",  "osprey",
-    "puma",  "quokka", "robin",  "seal",  "toad",   "urchin", "viper", "wombat",
-};
-
-/// Write a room name like "brave-otter-42" into `out` and return the slice.
-/// `out` needs ~24 bytes; longer names are truncated to fit.
+/// Write a room name like "witty-5" into `out` and return the slice. Where `out`
+/// has no room for it - 16 bytes are enough - it comes back empty.
 pub fn generateRoomName(seed: u64, out: []u8) []const u8 {
     var x: u64 = seed;
     x ^= x >> 30;
@@ -2027,14 +2063,36 @@ pub fn generateRoomName(seed: u64, out: []u8) []const u8 {
     x *%= 0x94d049bb133111eb;
     x ^= x >> 31;
 
-    const adj: []const u8 = adjectives[@intCast(x % adjectives.len)];
-    x /= adjectives.len;
-    const noun: []const u8 = nouns[@intCast(x % nouns.len)];
-    x /= nouns.len;
-    const num: u64 = x % 100;
+    const word: []const u8 = room_words[@intCast(x % room_words.len)];
+    x /= room_words.len;
+    const number: u64 = 1 + x % largest_room_number;
+    return bufPrint(out, "{s}-{d}", .{ word, number }) catch out[0..0];
+}
 
-    const name: []const u8 = bufPrint(out, "{s}-{s}-{d:0>2}", .{ adj, noun, num }) catch out[0..0];
-    return name;
+/// The room name that somebody means who has heard it or types it on a phone, written into `out`: "Witty 5", "witty5"
+/// and " WITTY-5 " are all "witty-5". What has no room in `out` is left away.
+pub fn tidyRoomName(typed: []const u8, out: []u8) []const u8 {
+    var used: usize = 0;
+    var is_apart: bool = false;
+    for (typed) |byte| {
+        const letter: u8 = std.ascii.toLower(byte);
+        if (!std.ascii.isAlphanumeric(letter)) {
+            is_apart = used > 0;
+            continue;
+        }
+        const is_word_over: bool = used > 0 and std.ascii.isDigit(letter) and std.ascii.isAlphabetic(out[used - 1]);
+        const needed: usize = if (is_apart or is_word_over) 2 else 1;
+        if (used + needed > out.len) {
+            break;
+        }
+        if (needed == 2) {
+            out[used] = '-';
+        }
+        used += needed;
+        out[used - 1] = letter;
+        is_apart = false;
+    }
+    return out[0..used];
 }
 
 test "websocket: the accept value for RFC 6455's example key is the RFC's" {
@@ -2907,7 +2965,7 @@ test "a session in a room says now and then that it is still there, also while n
     };
     var session: Net(Line, NoDirectLine).Session = .initWithConfig(.{ .topology = .star });
     var buffer: [64]u8 = undefined;
-    session.connect("ws://127.0.0.1:7777", "brave-otter-42");
+    session.connect("ws://127.0.0.1:7777", "witty-5");
 
     // While the server still wakes up there is nobody to say it to.
     for (0..3 * here_every) |_| {

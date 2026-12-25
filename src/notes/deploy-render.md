@@ -89,7 +89,7 @@ to re-upload. Wait for **Live** and the log line:
 ### 2. The shared-cursors demo — two tabs
 1. Open your Render URL. You'll see **"Shared cursors"** with the server URL
    pre-filled. In tab 1, tap **Host a new room**.
-   - The panel now shows a room name like **`room: brave-otter-42`**. That's the
+   - The panel now shows a room name like **`room: witty-5`**. That's the
      name to share.
 2. Open the **same URL in a second tab**. Type that room name into **Room name**
    and tap **Join room**.

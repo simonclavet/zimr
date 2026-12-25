@@ -442,7 +442,17 @@ const RelayOnlySession = core.Net(mock_ws, no_rtc).Session;
 
 // ------------------------------------------------------------------ event log
 
-const RecKind = enum { joined_as, peer_joined, peer_state, channel_open, message, peer_left, host_changed, room_full };
+const RecKind = enum {
+    joined_as,
+    peer_joined,
+    peer_state,
+    channel_open,
+    message,
+    peer_left,
+    host_changed,
+    room_full,
+    room_taken,
+};
 const Rec = struct {
     kind: RecKind,
     peer: u32,
@@ -493,6 +503,9 @@ const Log = struct {
             },
             .room_full => {
                 r.kind = .room_full;
+            },
+            .room_taken => {
+                r.kind = .room_taken;
             },
             .message => |m| {
                 r.kind = .message;
@@ -859,22 +872,43 @@ test "host is the lowest-id peer and migrates when it leaves" {
     try expect(logs[1].has(.host_changed, 2));
 }
 
-test "room names are valid, deterministic, and well-spread" {
-    var buf: [32]u8 = undefined;
-    var buf2: [32]u8 = undefined;
-    // deterministic
-    const a: []const u8 = core.generateRoomName(12345, &buf);
-    const b: []const u8 = core.generateRoomName(12345, &buf2);
-    try expect(eql(u8, a, b));
-    // format: contains two dashes, ends in two digits
-    var dashes: usize = 0;
-    for (a) |ch| {
-        if (ch == '-') {
-            dashes += 1;
+test "a room name is one word and a number, the same for the same seed, and there are many" {
+    var first_room: [16]u8 = undefined;
+    var second_room: [16]u8 = undefined;
+    try expect(eql(u8, core.generateRoomName(12345, &first_room), core.generateRoomName(12345, &second_room)));
+
+    var changes: usize = 0;
+    var last_buf: [16]u8 = @splat(0);
+    for (0..2000) |seed| {
+        const name: []const u8 = core.generateRoomName(seed, &first_room);
+        const dash: usize = indexOfScalar(u8, name, '-') orelse return error.MeshAssertFailed;
+        try expect(dash >= 3 and dash <= 8);
+        for (name[0..dash]) |letter| {
+            try expect(letter >= 'a' and letter <= 'z');
         }
+        const number: u32 = try parseInt(u32, name[dash + 1 ..], 10);
+        try expect(number >= 1 and number <= 99 and name[dash + 1] != '0');
+        // A name that comes out of the generator is tidy already.
+        try expect(eql(u8, core.tidyRoomName(name, &second_room), name));
+        changes += @intFromBool(!startsWith(u8, &last_buf, name));
+        last_buf = @splat(0);
+        @memcpy(last_buf[0..name.len], name);
     }
-    try expect(dashes == 2);
-    try expect(a[a.len - 1] >= '0' and a[a.len - 1] <= '9');
+    try expect(changes == 2000);
+
+    // Where a name has no room, there is none.
+    try expect(core.generateRoomName(12345, first_room[0..4]).len == 0);
+}
+
+test "a room name is understood however it is typed" {
+    var room: [16]u8 = undefined;
+    for ([_][]const u8{ "witty-5", "Witty 5", "WITTY5", " witty - 5\r\n", "'witty_5'", "witty--5" }) |written| {
+        try expect(eql(u8, core.tidyRoomName(written, &room), "witty-5"));
+    }
+    try expect(eql(u8, core.tidyRoomName("Brave otter 42", &room), "brave-otter-42"));
+    try expect(core.tidyRoomName(" - ", &room).len == 0);
+    // No dash is left over at the end of a buffer that is too short.
+    try expect(eql(u8, core.tidyRoomName("witty-5", room[0..6]), "witty"));
 }
 
 test "star topology supports 16 peers (1 host + 15 guests), O(N) links, and no host migration" {
@@ -1017,11 +1051,46 @@ test "in a star a guest stays with the host who spoke first" {
     };
     const pointers = [_]*TestSession{ &sessions[0], &sessions[1], &sessions[2] };
     var logs: [3]Log = @splat(Log.init());
+    // The third takes the room for its own, as a host does that has been in it before.
+    sessions[2].connect("mock://s", "two-hosts-22");
+    pump(pointers[2..3], logs[2..3], 24);
+    mockLoseSocket(sessions[2].sock);
+    mockDropSocket(sessions[2].sock);
     for (pointers, 1..) |session, count| {
-        session.connect("mock://s", "two-hosts-22");
-        pump(pointers[0..count], logs[0..count], 24);
+        if (count < 3) {
+            session.connect("mock://s", "two-hosts-22");
+        }
+        pump(pointers[0..count], logs[0..count], if (count < 3) 24 else 60);
     }
     try expect(sessions[2].isHost());
-    try expect(sessions[1].hostId() == 1 and sessions[1].activePeerCount() == 1);
-    try expect(!logs[1].has(.peer_left, 1));
+    try expect(sessions[1].hostId() == sessions[0].myId() and sessions[1].activePeerCount() == 1);
+    try expect(!logs[1].has(.peer_left, sessions[0].myId()));
+}
+
+test "a host is told when its room is another one's, and takes a room of its own" {
+    resetMocks();
+    var sessions: [3]TestSession = .{
+        .initWithConfig(.{ .topology = .star, .is_host = true }),
+        .initWithConfig(.{ .topology = .star }),
+        .initWithConfig(.{ .topology = .star, .is_host = true }),
+    };
+    const pointers = [_]*TestSession{ &sessions[0], &sessions[1], &sessions[2] };
+    var logs: [3]Log = @splat(Log.init());
+    for (pointers, 1..) |session, count| {
+        session.connect("mock://s", "witty-5");
+        pump(pointers[0..count], logs[0..count], 24);
+    }
+    try expect(logs[2].has(.room_taken, 0) and !sessions[2].isReady());
+    // It never says that it is in, and the two others play on.
+    try expect(!logs[2].has(.joined_as, 3));
+    try expect(sessions[0].activePeerCount() == 1 and sessions[1].activePeerCount() == 1);
+
+    sessions[2].connect("mock://s", "sunny-31");
+    pump(&pointers, &logs, 24);
+    try expect(sessions[2].isReady() and sessions[2].isHost());
+
+    // Its own old line is no other host: once the room is its own, it comes back to it.
+    mockLoseSocket(sessions[2].sock);
+    pump(&pointers, &logs, 60);
+    try expect(sessions[2].isReady() and sessions[2].isHost());
 }

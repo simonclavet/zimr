@@ -12,7 +12,7 @@
 //!
 //! The goal is small, friendly multiplayer: you're making a game and you want a
 //! few friends to jump in. One player hosts and gets a short, shareable room
-//! name ("brave-otter-42"); anyone who types that name is instantly in the same
+//! name ("witty-5"); anyone who types that name is instantly in the same
 //! shared world. That's it -- no accounts, no lobbies, no matchmaking service.
 //!
 //! It is genuinely PEER-TO-PEER: once players are connected their game data
@@ -80,10 +80,10 @@
 //!
 //! Say A is already in a room and B joins:
 //!
-//!   1. A called connect(url, "brave-otter-42"): opened a WebSocket and sent
-//!      `JOIN brave-otter-42`. The server replied `WELCOME 1` (A is peer 1,
+//!   1. A called connect(url, "witty-5"): opened a WebSocket and sent
+//!      `JOIN witty-5`. The server replied `WELCOME 1` (A is peer 1,
 //!      nobody else here). A waits.
-//!   2. B calls connect(url, "brave-otter-42"): sends `JOIN`. The server gives B
+//!   2. B calls connect(url, "witty-5"): sends `JOIN`. The server gives B
 //!      id 2, replies `WELCOME 2 1` (you're 2, peer 1 is already here), and tells
 //!      A `JOINED 2`.
 //!   3. They negotiate a direct connection, choreographed to avoid "glare" (both
@@ -195,6 +195,7 @@
 //!         .peer_left    => |id|  {},  // gone (left, failed, or during reconnect)
 //!         .host_changed => |id|  {},  // the host is now this peer
 //!         .room_full    =>       {},  // rejected; try another room
+//!         .room_taken   =>       {},  // a host's: somebody else's room; take another name
 //!     };
 //!
 //!     session.broadcast(channel, bytes);        // to everyone
@@ -203,7 +204,8 @@
 //!     session.myId();  session.isReady();  session.isActive();
 //!     session.isHost();  session.hostId();
 //!
-//! `net.generateRoomName(seed, buf)` builds the shareable "brave-otter-42" name.
+//! `net.generateRoomName(seed, buf)` builds the shareable "witty-5" name, and
+//! `net.tidyRoomName(typed, buf)` finds it in what a friend types ("Witty 5").
 //!
 //!
 //! -- TYPED MESSAGES -----------------------------------------------------------
@@ -325,10 +327,12 @@ pub const ConnState = net_core.ConnState;
 pub const Topology = net_core.Topology;
 pub const SessionConfig = net_core.SessionConfig;
 
-/// Write a human-shareable room name like "brave-otter-42" into `out` (needs
-/// ~24 bytes) and return the slice. Deterministic in `seed`; pass a timestamp
+/// Write a human-shareable room name like "witty-5" into `out` (needs
+/// 16 bytes) and return the slice. Deterministic in `seed`; pass a timestamp
 /// or frame count for a fresh room.
 pub const generateRoomName = net_core.generateRoomName;
+/// The room name that somebody means who types "Witty 5" or "witty5".
+pub const tidyRoomName = net_core.tidyRoomName;
 
 /// Zero-socket bidirectional in-memory channel pair for local singleplayer client/server messaging.
 pub const LocalChannelPair = net_core.LocalChannelPair;

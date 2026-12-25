@@ -19,6 +19,7 @@
 const std = @import("std");
 const cubyz_opts = @import("cubyz_opts");
 const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
+const player_names = @import("player_names.zig");
 const voxel = @import("voxel.zig");
 const world_sim = @import("world_sim.zig");
 
@@ -1618,7 +1619,7 @@ pub const P2pGuestPose = struct {
     held_item_id: u16 = 0,
     active_flag_color: u8 = 0,
     name_len: u8 = 0,
-    name_buf: [16]u8 = @splat(0),
+    name_buf: [player_names.longest_name]u8 = @splat(0),
 
     pub fn nameSlice(self: *const P2pGuestPose) []const u8 {
         return self.name_buf[0..@min(self.name_len, self.name_buf.len)];

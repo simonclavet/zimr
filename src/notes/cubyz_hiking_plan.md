@@ -32,7 +32,7 @@ Every feature already in `examples/cubyz/` stays 100% intact (mining, building, 
    - Watch `FireElement`s slowly creep along the twig and lick upward across contact/convection gaps into the larger branches stacked above, casting **real dancing flickering shadows** across dark tree trunks and boulders while HDR embers drift toward the Milky Way.
    - Drop trapped rabbit or brook trout onto hot stones/embers (or hold it near the flames) until it sizzles golden-brown; eat around the fire as your night's rest.
    - Night is cold: venturing away from the fire gives you roughly **2 minutes (`120 s`)** before freezing — just enough time to follow your trail flags into the dark woods for another armful of branches and dash back into the fire's warmth!
-   - Share the entire expedition with up to **15 friends (16 players total)** across Native and WebGPU simply by clicking **Host World** and sending them a three-word code like `"brave-otter-42"`.
+   - Share the entire expedition with up to **15 friends (16 players total)** across Native and WebGPU simply by clicking **Host World** and sending them a code like `"witty-5"`, one word and a number.
 
 ---
 
@@ -46,7 +46,7 @@ Every feature already in `examples/cubyz/` stays 100% intact (mining, building, 
 | **D4** | **No-Map Wayfinding** | Pure trailcraft (4-color fluttering tree flags, stacked stone cairns, 3D carved wooden signposts, tall campfire smoke plumes, 5-LOD skyline) + physical handheld **Brass Compass** only (3D compass in hand with magnetic red needle; zero HUD compass bar, zero binoculars, zero map). |
 | **D5** | **Survival Meters** | **Two invisible survival meters** (zero HUD bars; quiet diegetic text cues + frosty rim): **Hunger** (die if starved too long; cured by cooked rabbit/trout) and **Night Cold** (~2-minute / `120 s` window away from fire at night before freezing; warms rapidly beside active flames). |
 | **D6** | **World Purity** | **100% untouched natural wilderness** — zero pre-built human structures (only natural peaks, valleys, mountain streams, waterfalls, caves, cliff overhangs, spruce/birch/oak forests, scree slopes, fallen mossy logs, and camps/flags/cairns/traps *players* build). |
-| **D7** | **Multiplayer** | **16-player peer-to-peer host-in-world** working across **both Native and WebGPU** via a simple shareable join code (`"brave-otter-42"`). **No host migration, no friend list.** Built on `z.net.Session` upgraded to `max_peers = 16` + `.star` topology. |
+| **D7** | **Multiplayer** | **16-player peer-to-peer host-in-world** working across **both Native and WebGPU** via a simple shareable join code (`"witty-5"`). **No host migration, no friend list.** Built on `z.net.Session` upgraded to `max_peers = 16` + `.star` topology. |
 | **D8** | **Small cubes** (Dec 23) | A cube is **a third of a metre** wide, with 16 texels a side. People, trees, bushes, caves and tools keep their size in metres, and so does every number a player reads. **One click sets one cube**, and a cube takes the strokes it can stand (D14). The hiker walks up a step of one cube without a jump, and the eye rises smoothly. Worlds saved before do not open; the game says why. |
 | **D9** | **The clearing** (Dec 23) | ~~A trail starts in thick forest, with no more room than a body needs.~~ (D12.) The **machete** goes through growth in wide swaths and leaves wood and ground alone. The place one clears, and the fire on it, are the goal of the day. The cubes stay visible; light, far view and thick growth make the difference. |
 | **D10** | **The body** (Dec 24) | Just under **5 cubes high and one cube wide**: 1.62 m by 0.28 m (a cube is 0.333 m, and the physics keeps 2 cm of air on every side). It fits through a gap of one cube and under anything that leaves five cubes free. |
@@ -482,7 +482,7 @@ Zero external audio files; builds 16-bit mono `z.Wave` PCM buffers at `24,000 Hz
 - **Heap-Allocated Session:** Store `p2p_session: ?*z.net.Session = null` on `AppState` (because `Session` holds `3 × 16 KiB = 48 KiB` internal buffers — keeping it off the WASM stack guarantees zero stack overflow!).
 - **Host World (1 Click):**
   - Available directly from the Pause Menu inside any live world OR on the Title/Worlds screen!
-  - Calls `z.net.generateRoomName(seed)` -> e.g. `"brave-otter-42"`, opens `z.net.Session` in `.star` mode at the discovery server `net_protocol.public_signal_server` (the box in the Co-op screen takes any other), shows, once that server has answered, a compact copyable badge: **`Hosting: brave-otter-42  (3/16)`** with a **Copy Code** button (`z.clipboard.setText`).
+  - Calls `z.net.generateRoomName(seed)` -> e.g. `"witty-5"`, opens `z.net.Session` in `.star` mode at the discovery server `net_protocol.public_signal_server` (the box in the Co-op screen takes any other), shows, once that server has answered, a compact copyable badge: **`Hosting: witty-5  (3/16)`** with a **Copy Code** button (`z.clipboard.setText`).
 - **Join World (Paste Code -> Click Join):**
   - Explicit `.guest` intent! Opens `z.net.Session` in `.star` mode on the pasted code.
   - **Ghost-Room Guard:** If `WELCOME` arrives with zero existing peers (meaning the player mistyped the code or the host already closed the room), or if no Channel 1 `Welcome` game packet arrives from `authoritative_host_id` within a minute after the server has answered, or the server does not answer within two (`JoinWait`: a free one sleeps while nobody plays, and takes about a minute to wake up), disconnect cleanly and say which of the two did not answer — never silently spawning the guest alone as an accidental host!
@@ -613,7 +613,7 @@ The milestone specs below are kept as written (they are the record of what each 
 - **Deliverables:**
   1. Clean-room ZLIB upgrades: `max_peers = 16`, `room_cap = 16`, `queued_message_capacity = 1024`, optional `.star` topology in `src/net_core.zig` (with full mock-transport unit tests for 16 peers + no-host-migration disconnect!).
   2. `<= 8 KiB` Channel 1 fragmenter/reassembler, paced chunk streaming (`2/tick/guest`), coalesced 15 Hz Channel 0 player + `PhysicsBubblePool` snapshots, heap-allocated `*z.net.Session`.
-  3. One-click **Host World** (join code `"brave-otter-42"`, Copy Code button, live `N/16` badge) and **Join World** (paste code -> Join, ghost-room guard, clean *"Host closed the world."* teardown).
+  3. One-click **Host World** (join code `"witty-5"`, Copy Code button, live `N/16` badge) and **Join World** (paste code -> Join, ghost-room guard, clean *"Host closed the world."* teardown).
   4. 16 articulated co-op hiker avatars + full P2P sync of burning piles, exact-point ignitions, flags, cairns, traps, cooking, weather, and chat.
   5. Updated `src/notes/tutorials/cubyz-voxel-tutorial.html` (synced via `zbuild doc-folds`) documenting *Outfirst Trails*' architecture + link in `src/web/readme.html`, title updated to **Outfirst Trails (zimr)**.
 - **Verification Gate:** 16-peer mock-transport `.star` stress test in `test-net-core` (all 15 guests connect, exchange fragmented `32 KiB` chunks & 15 Hz coalesced updates with 0 drops, host leaves -> all 15 guests see clean disconnect without migrating), `test-cubyz`, `test-cubyz-kernels`, `cubyz-headless` (0 Vulkan validation errors), `cubyz -Dplatform=web -Dmode=release`, `cubyz -Dplatform=linux -Dmode=release`, `cubyz-server`, `zbuild doc-folds` (0 drift), `zbuild lint-check`.
@@ -999,6 +999,21 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   press, move and let go as a page does, several times in a row. (2) What works the first time wants a second time:
   one look at one drag, and the thing was called done. (3) A test that did more than was asked, a second press in the
   very next frame, found a sixth fault.
+- **Dec 25, afternoon: friends come in.** The page is at outfirst-trails.netlify.app and the discovery server on Render,
+  and two browsers play through them. Simon: *"The session names should be just one word and a number like witty-5
+  instead of two words. We should give default names to players so they dont have to type one. They should be able to
+  change it live. Give superhero or god or videogame names from a 200 items list."* A code is now one of 170 easy words
+  and a number up to 99, understood however it is typed ("Witty 5", "witty5"). About 17,000 codes are few enough for two
+  worlds to meet in one, so the server's answer is looked at: a host who finds others in the room takes another code
+  (`.room_taken`). Names (`player_names.zig`): 200 given ones, kept on the device, changed in the Co-op screen and in the
+  pause menu while one plays, and friends see it letter by letter. A guest whose given name is taken gets the next free
+  one for this visit. A friend's name stands over the head, up to 120 m away and near the middle of the view, through
+  the trees too, so that friends find each other. *Before a sale:* the heroes and the people from games belong to
+  somebody; the gods do not. *Learned:* (1) the server on Render cuts messages above 4 KB in pieces, which no test on this
+  machine could show: what stands between the players belongs to the test. (2) A host whose line broke took their own
+  dead line, which the server still counted, for the host, and nobody could join any more: a lowest number says who came
+  first, not whose world it is. (3) Two tabs of one browser are two players with one name: the kept name is the
+  device's, the name in a world is the visit's.
 
 ---
 

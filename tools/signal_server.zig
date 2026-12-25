@@ -25,7 +25,7 @@
 //! ROOMS
 //! -----
 //! Peers find each other by ROOM NAME. A host makes up a room name (later we'll
-//! auto-generate friendly ones like "brave-otter-42"), tells a friend, the
+//! auto-generate friendly ones like "witty-5"), tells a friend, the
 //! friend types it in, and now they're in the same room and can see each other.
 //! A room is just "all the peers who sent us the same JOIN name."
 //!

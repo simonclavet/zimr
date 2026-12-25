@@ -60,6 +60,7 @@ pub const trailhead = @import("trailhead.zig");
 pub const saved_player = @import("saved_player.zig");
 pub const save_queue = @import("save_queue.zig");
 pub const world_list = @import("world_list.zig");
+pub const player_names = @import("player_names.zig");
 pub const eye_adaptation = @import("eye_adaptation.zig");
 pub const felling = @import("felling.zig");
 pub const hands = @import("hands.zig");
@@ -847,6 +848,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     const save_list_key: []const u8 = "worlds";
     /// Where a device keeps the name of the world that was saved last.
     const last_world_key: []const u8 = "last_world";
+    /// Where a device keeps what the player is called.
+    const player_name_key: []const u8 = "player_name";
     /// After so many seconds of play the game saves the open world by itself. The first time comes soon, so that a
     /// device that keeps nothing is found out while there is little to lose.
     const first_keep_after_s: f32 = 15.0;
@@ -1860,9 +1863,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         joins_at: ?[3]f64,
     ) void {
         var new_session: ServerSession = new_session_in;
-        const player_name: []const u8 = app_state.ui_state.player_name_buf[0..app_state.ui_state.player_name_len];
-        const final_name: []const u8 = if (player_name.len > 0) player_name else "Explorer";
-        const player: *world_sim.PlayerRecord = new_session.world.addPlayer(final_name) catch {
+        const player_name: []const u8 = app_state.ui_state.player_name.text();
+        const player: *world_sim.PlayerRecord = new_session.world.addPlayer(player_name) catch {
             new_session.deinit();
             return;
         };
@@ -2278,12 +2280,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         return;
                     };
                     const key_ring: *const net_protocol.AccountKeyRing = &(app_state.remote.key_ring orelse return);
-                    const raw_name: []const u8 =
-                        app_state.ui_state.player_name_buf[0..app_state.ui_state.player_name_len];
-                    const final_name: []const u8 = if (raw_name.len > 0) raw_name else "Explorer";
                     const auth_frame: []u8 = net_session.buildClientAuthFrame(
                         app_state.allocator,
-                        final_name,
+                        app_state.ui_state.player_name.text(),
                         key_ring,
                         .mldsa44,
                         null,
@@ -2398,7 +2397,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return if (raw.len > 0) raw else net_protocol.public_signal_server;
     }
 
-    /// Copy the active P2P shareable join code (e.g. `"brave-otter-42"`) to the system clipboard.
+    /// Copy the active P2P shareable join code (e.g. `"witty-5"`) to the system clipboard.
     fn copyP2pJoinCode(app_state: *AppState) void {
         const code: []const u8 = app_state.p2p.codeSlice();
         if (code.len == 0) {
@@ -2432,10 +2431,25 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.ui_state.pushToast("#78e09aCopied the table.##", .{ .r = 104, .g = 216, .b = 140, .a = 255 });
     }
 
+    /// Goes to the discovery server as the host of a room with a new code (`"witty-5"`), and puts the code where the
+    /// player can pass it on. There are some 17,000 codes: `pollP2pCoop` calls this again when the server knows of
+    /// others in that room.
+    fn hostUnderNewCode(app_state: *AppState, sess: *z.net.Session) void {
+        const moment: u64 = @as(u64, @bitCast(z.epochMillis())) ^ @as(u64, @bitCast(z.monotonicMilliseconds()));
+        var code_buf: [32]u8 = undefined;
+        const code: []const u8 = z.net.generateRoomName(moment +% app_state.frame_counter, &code_buf);
+        sess.connect(resolveP2pSignalUrl(app_state), code);
+        app_state.p2p.setCode(code);
+        // Also into the line for a friend's code, where a player can read it from the title.
+        app_state.ui_state.setJoinCode(code);
+        // Only a press may put something into a browser's clipboard, so it goes there before the server has answered.
+        z.setClipboardText(code);
+    }
+
     /// One-click Host World (16-player `.star` P2P on Native + WebGPU): launches the selected
-    /// world if none is open (in a browser `openAsSaved` calls again once it is), generates a
-    /// shareable room code (`"brave-otter-42"`), heap-allocates `z.net.Session` off the WASM stack,
-    /// and connects to the signaling relay as `.host`.
+    /// world if none is open (in a browser `openAsSaved` calls again once it is), heap-allocates
+    /// `z.net.Session` off the WASM stack, and connects to the signaling relay as `.host` under a
+    /// new code (`hostUnderNewCode`).
     fn startHostP2pWorld(frame: *z.Frame, app_state: *AppState) void {
         if (app_state.session == null) {
             launchSelectedWorld(frame, app_state, app_state.ui_state.selected_world_index);
@@ -2450,15 +2464,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.p2p.stop(app_state.allocator);
         app_state.fx.clearRemoteHikers();
 
-        const world_seed: u64 = app_state.session.?.world.world_seed;
-        const mix_bits: u64 = @as(u64, @bitCast(z.monotonicMilliseconds())) ^
-            (@as(u64, app_state.frame_counter) *% 0x9E37_79B9);
-        var code_buf: [32]u8 = undefined;
-        const code: []const u8 = z.net.generateRoomName(world_seed ^ mix_bits, &code_buf);
-        if (code.len == 0) {
-            return;
-        }
-
         const sess: *z.net.Session = app_state.allocator.create(z.net.Session) catch {
             app_state.ui_state.pushToast("#ff8474Out of memory starting P2P host##", .{
                 .r = 228,
@@ -2470,20 +2475,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         };
         sess.* = z.net.Session.initWithConfig(.{ .topology = .star, .is_host = true });
 
-        sess.connect(resolveP2pSignalUrl(app_state), code);
-
         app_state.p2p.session = sess;
         app_state.p2p.role = .host;
         // Its things may have a guest's numbers from another time.
         app_state.bc.numberThingsFrom(1);
-        app_state.p2p.setCode(code);
         app_state.p2p.setStatus(net_protocol.JoinWait.Stage.asks_server.text());
-        // Mirror code into the join box so players can also view or copy it from Multiplayer.
-        const copy_n: usize = @min(code.len, app_state.ui_state.p2p_join_code_buf.len);
-        @memcpy(app_state.ui_state.p2p_join_code_buf[0..copy_n], code[0..copy_n]);
-        app_state.ui_state.p2p_join_code_len = copy_n;
-        // Only a press may put something into a browser's clipboard, so it goes there before the server has answered.
-        z.setClipboardText(code);
+        hostUnderNewCode(app_state, sess);
     }
 
     /// Goes on with `launchSelectedWorld` in a browser. Called once a frame by `updateFrame`.
@@ -2522,13 +2519,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// Join a friend's hosted world by the code that the friend has sent. `net_protocol.JoinWait` says how long this
     /// waits, and for whom.
     fn startJoinP2pWorld(app_state: *AppState) void {
-        const raw_code: []const u8 = trim(
-            u8,
+        var code_buf: [48]u8 = undefined;
+        const code: []const u8 = z.net.tidyRoomName(
             app_state.ui_state.p2p_join_code_buf[0..app_state.ui_state.p2p_join_code_len],
-            " \t\r\n",
+            &code_buf,
         );
-        if (raw_code.len == 0) {
-            app_state.ui_state.pushToast("#ff9c54Paste a friend's join code first (e.g. brave-otter-42).##", .{
+        if (code.len == 0) {
+            app_state.ui_state.pushToast("#ff9c54Write your friend's join code first, like witty-5.##", .{
                 .r = 240,
                 .g = 148,
                 .b = 72,
@@ -2551,18 +2548,19 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         };
         sess.* = z.net.Session.initWithConfig(.{ .topology = .star });
 
-        sess.connect(resolveP2pSignalUrl(app_state), raw_code);
+        sess.connect(resolveP2pSignalUrl(app_state), code);
 
         app_state.p2p.session = sess;
         app_state.p2p.role = .guest;
         app_state.p2p.welcome_received = false;
         app_state.p2p.join_wait = .{};
         app_state.p2p.authoritative_host_id = 0;
-        app_state.p2p.setCode(raw_code);
+        app_state.p2p.setCode(code);
+        app_state.ui_state.setJoinCode(code);
         app_state.p2p.setStatus(net_protocol.JoinWait.Stage.asks_server.text());
 
         var toast_buf: [112]u8 = undefined;
-        const msg: []const u8 = bufPrint(&toast_buf, "#7cd6ffJoining code #ffd264{s}##...", .{raw_code}) catch
+        const msg: []const u8 = bufPrint(&toast_buf, "#7cd6ffJoining code #ffd264{s}##...", .{code}) catch
             "Joining co-op world...";
         app_state.ui_state.pushToast(msg, .{ .r = 96, .g = 186, .b = 248, .a = 255 });
     }
@@ -2602,8 +2600,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             pose.flags = flags;
         }
         pose.active_flag_color = @backingInt(app_state.bc.active_flag_color);
-        const raw_name: []const u8 = app_state.ui_state.player_name_buf[0..app_state.ui_state.player_name_len];
-        pose.setName(if (raw_name.len > 0) raw_name else "Hiker");
+        pose.setName(app_state.ui_state.player_name.text());
         return pose;
     }
 
@@ -2939,6 +2936,85 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.p2p.setStatus(why.text());
     }
 
+    /// The friends in this world, as `player_names` asks for them. The discovery server numbers whoever comes to it
+    /// upward, so a lower number was here before; the host was here before all guests.
+    fn friendsByName(
+        app_state: *const AppState,
+        room: *[entities_fx.max_remote_hikers]player_names.Friend,
+    ) []const player_names.Friend {
+        const my_id: u32 = if (app_state.p2p.session) |sess| sess.myId() else 0;
+        const host_id: u32 = app_state.p2p.authoritative_host_id;
+        var count: usize = 0;
+        for (&app_state.fx.remote_hikers) |*friend| {
+            if (friend.active) {
+                room[count] = .{
+                    .name = friend.nameSlice(),
+                    .was_first = friend.peer_id == host_id or friend.peer_id < my_id,
+                };
+                count += 1;
+            }
+        }
+        return room[0..count];
+    }
+
+    /// Gives this guest another name when somebody who was here before has the same. For this visit only: next time the
+    /// player has the old one again.
+    fn keepNamesApart(app_state: *AppState) void {
+        const mine: *player_names.PlayerName = &app_state.ui_state.player_name;
+        const before: []const u8 = mine.given;
+        var room: [entities_fx.max_remote_hikers]player_names.Friend = undefined;
+        if (!mine.makeWay(friendsByName(app_state, &room))) {
+            return;
+        }
+        var words: [96]u8 = undefined;
+        const line: []const u8 = bufPrint(&words, "#ffd264{s} is taken: you are {s}.##", .{ before, mine.given }) catch
+            mine.given;
+        app_state.ui_state.pushToast(line, .{ .r = 236, .g = 190, .b = 76, .a = 255 });
+    }
+
+    /// Keeps the player's name for the next time.
+    fn keepName(app_state: *const AppState) void {
+        z.saveValue(player_name_key, app_state.ui_state.player_name.text());
+    }
+
+    /// Calls the player as last time, or by a name from the list the first time.
+    fn takeKeptName(app_state: *AppState) void {
+        const mine: *player_names.PlayerName = &app_state.ui_state.player_name;
+        mine.set(player_names.pick(@bitCast(z.epochMillis())));
+        var room: [player_names.longest_name]u8 = undefined;
+        if (z.loadValue(player_name_key, &room)) |kept| {
+            mine.set(kept);
+        } else {
+            keepName(app_state);
+        }
+    }
+
+    /// The names of the friends whom the player looks at, and where they stand on a screen of `screen` logical pixels.
+    fn labelFriends(
+        app_state: *const AppState,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        screen: Vec2,
+        room: *[entities_fx.max_remote_hikers]player_names.Label,
+    ) []const player_names.Label {
+        const eye: player_names.Eye = .{
+            .position = phys_world.eyePositionWorldF64(),
+            .forward = phys_world.lookForward(),
+            .fov_y_rad = physics.verticalFov(app_state.ui_state.settings.fov_degrees, screen[0] / screen[1]),
+            .screen = screen,
+        };
+        var count: usize = 0;
+        for (&app_state.fx.remote_hikers) |*friend| {
+            if (!friend.active) {
+                continue;
+            }
+            if (player_names.labelFor(eye, friend.nameSlice(), friend.headTop())) |label| {
+                room[count] = label;
+                count += 1;
+            }
+        }
+        return room[0..count];
+    }
+
     /// Drive the 16-player `.star` P2P session each frame (`z.net.Session.poll`), enforcing the
     /// Ghost-Room Guard, clean no-host-migration teardown, `<= 8 KiB` Channel 1 reassembly, paced
     /// chunk streaming (`2 chunks/tick/guest`), 15 Hz coalesced Channel 0 snapshots, and 2 Hz
@@ -3000,6 +3076,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     });
                     return;
                 },
+                .room_taken => hostUnderNewCode(app_state, sess),
                 .peer_joined => |pid| {
                     if (app_state.p2p.role == .host) {
                         _ = app_state.p2p.findOrAddGuest(pid);
@@ -3099,6 +3176,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         h.pose.held_item_id,
                                         h.pose.nameSlice(),
                                     );
+                                }
+                                if (app_state.p2p.welcome_received) {
+                                    keepNamesApart(app_state);
                                 }
                                 var bi: usize = 0;
                                 while (bi < snap.body_count) : (bi += 1) {
@@ -4679,6 +4759,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .falls = felling.Falls.init(allocator),
             .saves = save_queue.SaveQueue.init(allocator),
         };
+        takeKeptName(app_state);
         if (comptime z.host.kind == .web) {
             app_state.opfs_list_handle = z.web.storage.listFiles(world_list.folder);
             // A page takes the files that are dropped on it only once it has a button for them. The worlds screen puts
@@ -4897,6 +4978,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.last_frame.faces = render_stats.drawn_faces + render_stats.transparent_faces;
         app_state.last_frame.draw_count = render_stats.land_draw_count;
         var prompt_buf: [128]u8 = undefined;
+        var label_room: [entities_fx.max_remote_hikers]player_names.Label = undefined;
         var view: game_ui.LiveWorldView = .{
             .block_icon_tex_id = app_state.world_renderer.icon_baker.tex_id,
             .caps = app_state.caps,
@@ -4986,6 +5068,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             view.player_flying = phys_world.flying;
             view.player_in_water = phys_world.in_water;
             view.phys_telemetry = phys_world.telemetry;
+            const screen: Vec2 = .{ @max(frame.window.widthf(), 1.0), @max(frame.window.heightf(), 1.0) };
+            view.friend_labels = labelFriends(app_state, phys_world, screen, &label_room);
         }
         if (app_state.target_block) |target| {
             view.target_block = target.hit_block;
@@ -5089,6 +5173,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 });
             },
             .copy_p2p_code => copyP2pJoinCode(app_state),
+            .keep_name => keepName(app_state),
+            .take_another_name => {
+                var friends_room: [entities_fx.max_remote_hikers]player_names.Friend = undefined;
+                app_state.ui_state.player_name.takeAnother(friendsByName(app_state, &friends_room));
+                keepName(app_state);
+            },
             .measure_frame_costs => beginFrameCosts(frame, app_state),
             .copy_frame_costs => copyFrameCosts(app_state),
             .throw_crate => throwCrateFromCamera(app_state),
@@ -5160,6 +5250,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(trailhead);
     refAllDecls(saved_player);
     refAllDecls(world_list);
+    refAllDecls(player_names);
     refAllDecls(save_queue);
     refAllDecls(eye_adaptation);
     refAllDecls(felling);

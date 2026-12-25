@@ -49,8 +49,8 @@ The friendly API the game uses:
   `message{peer, channel, bytes}`.
 - `net.broadcast(channel, bytes)` / `net.sendTo(peer, channel, bytes)`, with a
   reliable and an unreliable channel.
-- Procedural room names: adjective-noun-number (e.g. `brave-otter-42`), a small
-  word list + PRNG, pure Zig — easy to say and type.
+- Procedural room names: word-number (e.g. `witty-5`), a small word list + PRNG,
+  pure Zig — easy to say and type.
 - Payloads go through `z.serialize`.
 
 **L3 · The mouse-sharing test (a 2D example).**
@@ -60,9 +60,9 @@ connected: broadcast my cursor (unreliable, every frame) + click events
 count. Proves the whole stack end to end.
 
 ## The flow
-1. A clicks **Host** → name `brave-otter-42` generated → WS to signaling,
+1. A clicks **Host** → name `witty-5` generated → WS to signaling,
    registered in that room → name shown to share.
-2. B types `brave-otter-42`, **Join** → WS to signaling → server replies "peer A
+2. B types `witty-5`, **Join** → WS to signaling → server replies "peer A
    is here" → B creates an RTCPeerConnection, sends an offer (relayed via
    signaling), A answers, ICE candidates trickle through → DataChannel opens →
    A↔B now direct.

@@ -247,6 +247,7 @@ fn update(f: *z.Frame, s: *State) void {
             .peer_left => |id| removePeerView(s, id),
             .host_changed => {}, // cursors are peer-owned; no host needed here
             .room_full => {}, // (would show "room full"; unreachable at this demo's scale)
+            .room_taken => {}, // only the host of a star hears this
             .message => |m| {
                 if (unpackVec2(m.bytes)) |pos| {
                     if (m.channel == chan_cursor) {
@@ -343,7 +344,7 @@ fn update(f: *z.Frame, s: *State) void {
                 hostRoom(s);
             }
             u.text("or join an existing room:", .{});
-            _ = u.inputTextWithHint("Room name", "brave-otter-42", &s.room_buf, &s.room_len, .{});
+            _ = u.inputTextWithHint("Room name", "witty-5", &s.room_buf, &s.room_len, .{});
             if (u.button("Join room", .{})) {
                 joinRoom(s);
             }

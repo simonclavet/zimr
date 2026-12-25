@@ -16,7 +16,7 @@ frames - lives in `src/net_core.zig`, in its `websocket` section, shared with th
 ## 1. The big picture: why peer-to-peer, and four layers
 
 The goal is dead-simple multiplayer: you host a game, you get a short room name
-like `brave-otter-42`, you send it to a friend, they type it in, and now you're
+like `witty-5`, you send it to a friend, they type it in, and now you're
 playing together. No accounts, no matchmaking service, no dedicated game server
 you have to run and pay for.
 
@@ -637,9 +637,10 @@ A flat, friendly Zig API on top of L1 that a game actually calls:
 - `room.poll() -> ?Event` — per-frame inbound (peer joined/left, message
   received), same non-re-entrant pattern.
 
-Room names are generated in pure Zig: an adjective + noun + number word list and
-a small PRNG, producing `brave-otter-42`-style names that are easy to say out
-loud. Payloads ride the comptime **`z.serialize`** protobuf-style serializer we
+Room names are generated in pure Zig: a list of easy words, a number and a small
+PRNG, producing `witty-5`-style names that are easy to say out loud. However a
+friend types it ("Witty 5", "witty5"), `net.tidyRoomName` finds the same room.
+Payloads ride the comptime **`z.serialize`** protobuf-style serializer we
 already built — a game struct in, bytes out, bytes in, struct out.
 
 ### 9.3 L3 — the 2D mouse-sharing demo
