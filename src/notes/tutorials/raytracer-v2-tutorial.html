@@ -404,6 +404,7 @@
   <tr><td>DoF</td><td><kbd>B</kbd></td><td>the lens</td></tr>
   <tr><td>Toys</td><td><kbd>X</kbd></td><td>the box of toys: drag one, and let go to throw it</td></tr>
   <tr><td>House</td><td><kbd>L</kbd></td><td>36 rooms and 216 torches: touch a torch and it goes out, touch a floor and you go there</td></tr>
+  <tr><td>Near lamps, in the house</td><td><kbd>J</kbd></td><td>the walls around the torches get grainy: each dot no longer knows which lamps are near</td></tr>
   <tr><td>SmoothN</td><td><kbd>N</kbd></td><td>the flat triangles of the toys&rsquo; balls</td></tr>
 </table>
 
@@ -673,6 +674,8 @@ pub const RenderBudget = struct {
     instances: u32 = 0,
     /// The lights of the table (`GpuLight`): a glowing triangle, a ball or a spotlight each.
     lights: u32 = 0,
+    /// The places that have a list of the lamps near them, `near_vec4s` `Vec`s each.
+    near_places: u32 = 0,
     /// The texture atlas's rows, `tex_atlas_width` texels each.
     atlas_rows: u32 = 0,
 
@@ -683,6 +686,7 @@ pub const RenderBudget = struct {
         .triangles = 4_000_000,
         .instances = 65_536,
         .lights = 65_536,
+        .near_places = max_near_places,
         .atlas_rows = 8192,
     };
 
@@ -693,6 +697,7 @@ pub const RenderBudget = struct {
         .triangles = max_tris,
         .instances = max_instances,
         .lights = max_lights,
+        .near_places = max_near_places,
         .atlas_rows = tex_atlas_height,
     };
 
@@ -703,6 +708,7 @@ pub const RenderBudget = struct {
             self.triangles &lt;= most.triangles and
             self.instances &lt;= most.instances and
             self.lights &lt;= most.lights and
+            self.near_places &lt;= most.near_places and
             self.atlas_rows &lt;= most.atlas_rows;
     }
 };</code></pre>
@@ -723,7 +729,8 @@ pub const RenderBudget = struct {
 ///     prim_meta   0                   the triangles' words, 8 each
 ///                 tex_atlas_base      the texture atlas, a word a texel
 ///     instances   0                   the instances, 4 `Vec`s each
-///                 light_base          the table of lights, 4 `Vec`s each
+///                 light_base          the table of lights, 5 `Vec`s each
+///                 near_base           the lists of the lamps near each place, 33 `Vec`s each
 ///
 /// The materials and the counters are always as many: some 28 KB.
 pub const GpuArenaLayout = struct {
@@ -742,6 +749,7 @@ pub const GpuArenaLayout = struct {
     denoise_pong_base: u32,
     tex_atlas_base: u32,
     light_base: u32,
+    near_base: u32,
 
     pub fn compute(budget: RenderBudget) GpuArenaLayout {
         const pixels: u32 = budget.pixels;
@@ -751,13 +759,14 @@ pub const GpuArenaLayout = struct {
         const paths_words: u32 = tile_pixels * wf_u32_stride;
         const triangle_words: u32 = budget.triangles * bvh.tri_meta_words;
         const instance_vecs: u32 = @max(budget.instances, 1) * bvh.instance_vec4s;
+        const light_vecs: u32 = budget.lights * light_vec4s;
         return .{
             // No field is empty: an empty scene keeps room for one triangle, one instance and one node. And the nodes
             // are whole fours of words, as the kernels read them.
             .nodes = (@max(budget.node_words, bvh.qbvh8_node_words) + 3) / 4 * 4,
             .prims = @max(budget.triangles, 1) * bvh.tri_vertex_words,
             .prim_meta = @max(triangle_words, bvh.tri_meta_words) + budget.atlas_rows * tex_atlas_width,
-            .instances = instance_vecs + budget.lights * light_vec4s,
+            .instances = instance_vecs + light_vecs + budget.near_places * near_vec4s,
             .materials = max_materials * material_vec4s,
             .accum = pixels + rays_or_plane + pixels,
             .display = pixels + paths_words + pixels * gbuf_u32_stride,
@@ -768,6 +777,7 @@ pub const GpuArenaLayout = struct {
             .denoise_pong_base = pixels + rays_or_plane,
             .tex_atlas_base = @max(triangle_words, bvh.tri_meta_words),
             .light_base = instance_vecs,
+            .near_base = instance_vecs + light_vecs,
         };
     }
 
@@ -828,7 +838,8 @@ pub const Buffers = struct {
     prims: [declared_layout.prims]u32,
     /// Per-triangle metadata (8 words/tri: IDs, smooth normals, Q4.11 UVs), then the packed RGBA8 2D texture atlas.
     prim_meta: [declared_layout.prim_meta]u32,
-    /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance), then the table of lights (`GpuLight`).
+    /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance), then the table of lights (`GpuLight`), then
+    /// the lists of the lamps near each place.
     instances: [declared_layout.instances]Vec,
     /// Material table (7 `Vec` per material: PBR factors, Beer-Lambert sigma_a, and 3 atlas rects).
     materials: [declared_layout.materials]Vec,
@@ -969,9 +980,10 @@ pub const Params = extern struct {
     light_count: u32 = 0,
     light_power: f32 = 0.0,
     /// How many lights of the table a path looks at before it sends one of them its shadow ray, at its first hit and at
-    /// the later ones. The light is the same on average whatever they are; more looks take away noise. In a house of 36
-    /// rooms and 216 torches 16 looks at the later hits leave a quarter of the noise that 4 do, and what
-    /// `firefly_clamp` takes there falls from 18 to 13 % of the light.
+    /// the later ones. The light is the same on average whatever they are; more looks take away noise. In a room of a
+    /// house of 36 rooms and 216 torches the variance of a sample is 1.7 times the square of the pixel's light with 16
+    /// looks (the median of the pixels), 1.9 with 8, 2.1 with 4, 3.1 with 2, and 17 with one, which goes by the lamps'
+    /// power alone.
     light_looks: u32 = 16,
 
     light_looks_later: u32 = 16,
@@ -979,6 +991,19 @@ pub const Params = extern struct {
     background_r: f32 = 0.0,
     background_g: f32 = 0.0,
     background_b: f32 = 0.0,
+
+    /// The places with a list of the lamps near them (`raytracer_lights.NearLamps`), cubes in rows: the lowest corner
+    /// of them all, the length of their sides, how many there are along each axis, and where their lists begin in
+    /// `Buffers.instances`. With 0 along x there are none, and every look goes by the lamps' power.
+    near_low_x: f32 = 0.0,
+    near_low_y: f32 = 0.0,
+    near_low_z: f32 = 0.0,
+    near_size: f32 = 1.0,
+
+    near_count_x: u32 = 0,
+    near_count_y: u32 = 0,
+    near_count_z: u32 = 0,
+    near_base: u32 = declared_layout.near_base,
 
     /// Tells the kernels where the parts of the buffers begin.
     pub fn setLayout(self: *Params, layout: GpuArenaLayout) void {
@@ -988,6 +1013,7 @@ pub const Params = extern struct {
         self.denoise_pong_base = layout.denoise_pong_base;
         self.tex_atlas_base = layout.tex_atlas_base;
         self.light_base = layout.light_base;
+        self.near_base = layout.near_base;
     }
 };</code></pre>
 </details>
@@ -6297,6 +6323,8 @@ pub fn wfShadeBounce(id: u32) void {
         mat.glow,
         hit_n.front_face,
         luminance3(eff_emissive),
+        ray_origin,
+        hit_pos,
         hit.t,
         dot3(-ray_dir, hit_n.geom_ff),
         prev_was_specular,
@@ -10431,11 +10459,12 @@ pub fn keepHistory(
   <summary><code>wfPickLight</code> &mdash; looks at several lamps of the table, and keeps the one the shadow ray goes to</summary>
   <pre><code class="zig">/// Wavefront Stage 3c, in a scene with a table of lights only: picks the one light a path sends its shadow ray to.
 ///
-/// The path looks at several lights, drawn by nothing but their power, and at one point of each. It reckons what each
-/// would bring to the eye if nothing stood in between, and keeps one of them, in proportion (Talbot's resampling, where
+/// The path looks at several lights, and at one point of each: a quarter of them drawn from all there are, by nothing
+/// but their power, and the others from the list of those near the place where it stands. It reckons what each would
+/// bring to the eye if nothing stood in between, and keeps one of them, in proportion (Talbot's resampling, where
 /// ReSTIR begins). What the shading asked for itself, a ray to the sun, is one more to choose from. The one that is
 /// kept brings the sum of what all of them would, which makes up for the others: on average the light is exact, however
-/// few it looks at, and more looks take away noise.
+/// few it looks at and whatever the lists say. More looks and better lists take away noise.
 pub fn wfPickLight(id: u32) void {
     const tile_pixel_count: u32 = P.tile_width * P.tile_height;
     if (P.tile_width == 0 or id &gt;= tile_pixel_count) {
@@ -10473,6 +10502,7 @@ pub fn wfPickLight(id: u32) void {
     const looks_f: f32 = _f32(looks);
     const looks_worth: f32 = worthOfLooks(looks);
     const shares: bool = (flags &amp; wf_flag_shares_lamps) != 0;
+    const near: NearPlace = nearPlace(from);
     var rng: u32 = b_display[u_base + wf_u32_rng];
 
     var kept: Vec = vec(0.0, 0.0, 0.0);
@@ -10492,18 +10522,21 @@ pub fn wfPickLight(id: u32) void {
 
     // The looks spread evenly over the table and over the lights' points: from a random start, in steps of the R3
     // sequence (Roberts 2018), as whole numbers that wrap around.
-    var place: u32 = nextRngU32(&amp;rng);
+    var draw: u32 = nextRngU32(&amp;rng);
     var along: u32 = nextRngU32(&amp;rng);
     var across: u32 = nextRngU32(&amp;rng);
     var look_index: u32 = 0;
     while (look_index &lt; looks) : (look_index += 1) {
         const look: LampLook = lookAtLamp(
             from,
-            place,
+            near,
+            look_index,
+            looks,
+            draw,
             _f32(along &gt;&gt; 8) * (1.0 / 16_777_216.0),
             _f32(across &gt;&gt; 8) * (1.0 / 16_777_216.0),
         );
-        place +%= 3_518_319_155;
+        draw +%= 3_518_319_155;
         along +%= 2_882_110_345;
         across +%= 2_360_945_575;
 
@@ -10569,59 +10602,76 @@ pub fn makeTable(
 ) Allocator.Error!f32 {
     assertf(lights.len == table.len, @src(), "{d} lights for a table of {d} rows", .{ lights.len, table.len });
     const count: usize = lights.len;
-    // How much of its light a row still has to place, in rows: 1 is what every row holds.
-    const left: []f64 = try scratch.alloc(f64, count);
-    defer scratch.free(left);
-    // The weak ones' numbers from the front, the strong ones' from the back.
+    const parts: []f64 = try scratch.alloc(f64, count);
+    defer scratch.free(parts);
+    const others: []u32 = try scratch.alloc(u32, count);
+    defer scratch.free(others);
     const waiting: []u32 = try scratch.alloc(u32, count);
     defer scratch.free(waiting);
 
     var sum: f64 = 0.0;
-    for (lights, left) |light, *own| {
-        own.* = power(light);
-        sum += own.*;
+    for (lights, parts) |light, *part| {
+        part.* = power(light);
+        sum += part.*;
     }
-    const rows_per_power: f64 = if (sum &gt; 0.0) _f64(count) / sum else 0.0;
-    var weak_end: usize = 0;
-    var strong_start: usize = count;
-    for (lights, table, left, 0..) |light, *row, *own, number| {
-        own.* *= rows_per_power;
-        const chance: f32 = @floatCast(own.* / _f64(count));
-        const signed_chance: f32 = if (light == .triangle) chance else -chance;
-        // Alone in its row, until another shares it.
+    const over_sum: f64 = if (sum &gt; 0.0) 1.0 / sum else 0.0;
+    for (lights, table, parts) |light, *row, *part| {
+        const chance: f32 = @floatCast(part.* * over_sum);
         row.* = pack(light);
-        row.rows[0] = vec4(1.0, _f32(number), signed_chance, signed_chance);
-        if (own.* &lt; 1.0) {
-            waiting[weak_end] = _u32(number);
-            weak_end += 1;
-        } else {
-            strong_start -= 1;
-            waiting[strong_start] = _u32(number);
-        }
+        row.rows[0][2] = if (light == .triangle) chance else -chance;
+        part.* *= over_sum * _f64(count);
     }
-
-    while (weak_end &gt; 0 and strong_start &lt; count) {
-        weak_end -= 1;
-        const weak: u32 = waiting[weak_end];
-        const strong: u32 = waiting[strong_start];
-        const row: *Vec = &amp;table[weak].rows[0];
-        row.* = vec4(@floatCast(left[weak]), _f32(strong), row[2], table[strong].rows[0][2]);
-        left[strong] -= 1.0 - left[weak];
-        if (left[strong] &lt; 1.0) {
-            strong_start += 1;
-            waiting[weak_end] = strong;
-            weak_end += 1;
-        }
+    shareRows(parts, others, waiting);
+    for (table, parts, others) |*row, part, other| {
+        row.rows[0][0] = @floatCast(part);
+        row.rows[0][1] = _f32(other);
     }
     return @floatCast(sum);
 }</code></pre>
 </details>
 
-<p>A flickering flame is another lamp in each picture, so the table is made anew each time: 24 microseconds of the processor&rsquo;s time for the whole house, and 15 KB to send. Nothing else of the house is touched. It is an <code>RtWorld</code>: meshes that are built once, entities that show them, lamps, and a list of what the graphics card does not have yet.</p>
+<p>A flickering flame is another lamp in each picture, so the table is made anew each time: some 30 microseconds of the processor&rsquo;s time for the whole house, and 19 KB to send. Nothing else of the house is touched. It is an <code>RtWorld</code>: meshes that are built once, entities that show them, lamps, and a list of what the graphics card does not have yet.</p>
 
 <p><b>The flame you see is not the lamp that shines.</b> The flame is a mesh of 240 triangles in three colors. In the table a ball of 4 cm stands for it, which has one row and is easy to look at. Both would light the wall twice over, so the flame&rsquo;s material is only seen: by the eye, and in mirrors. And since the ball lies inside the flame, the flame must not stand in its light: its instance has a mask that shadow rays pass by.</p>
 
-<p>One weakness shows around the torches, where the picture needs a second to clear. The torch beside your hand is one lamp of 234, so 16 looks find it for one path in 15, and all the others see the wall there too dark. A lamp that is near should be looked at more often than one that is bright and far away. For that, each place in the house would need a table of its own.</p>
+<p><b>Near lamps come first.</b> Brightness alone is a poor guide in a house. The torch that lights the wall beside it is one lamp of 234, so 16 looks find it for one path in 13, and all the others see that wall far too dark. So the space around the lamps is cut into cubes, 1.4 m wide here, and each cube has a small table of its own, with the 32 lamps that are worth most there: their power over the square of their distance. Twelve of the 16 looks go to the table of the cube the path stands in, and now nine paths in ten find that torch. The other four still go to the big table, for a strong lamp far away that no small one holds. Key <code>J</code> switches the small tables off: hold still, and watch how long the walls around the torches take to clear.</p>
+
+<details class="src-fold" data-src="src/raytracer_lights.zig" data-decl="fn makeList(">
+  <summary><code>makeList</code> &mdash; the small table of one cube, from the lamps that are worth most there</summary>
+  <pre><code class="zig">/// Makes the list of one place anew, from the lights that are worth most there.
+fn makeList(self: *NearLamps, place: u32, strongest: *const Strongest) void {
+    const worths: []const f32 = &amp;strongest.worths;
+    const numbers: []const u32 = &amp;strongest.numbers;
+    var count: usize = rk.near_lamps;
+    while (count &gt; 0 and worths[count - 1] &lt;= worths[count] * (1.0 + least_gap)) {
+        count -= 1;
+    }
+    // Halfway between the last one in the list and the first one that is not. The unlit ones are not kept out.
+    const next: f32 = worths[count];
+    const cut: f32 = if (count == 0 or next == 0.0) next else 0.5 * (worths[count - 1] + next);
+
+    var sum: f64 = 0.0;
+    for (worths[0..count]) |worth| {
+        sum += worth;
+    }
+    const over_sum: f64 = if (sum &gt; 0.0) 1.0 / sum else 0.0;
+    var parts: [rk.near_lamps]f64 = @splat(0.0);
+    for (parts[0..count], worths[0..count]) |*part, worth| {
+        part.* = worth * over_sum * _f64(rk.near_lamps);
+    }
+    var others: [rk.near_lamps]u32 = undefined;
+    var waiting: [rk.near_lamps]u32 = undefined;
+    shareRows(&amp;parts, &amp;others, &amp;waiting);
+
+    const rows: []Vec = self.rows.items[@as(usize, place) * rk.near_vec4s ..][0..rk.near_vec4s];
+    rows[0] = vec4(cut, @floatCast(over_sum), 0.0, 0.0);
+    for (rows[1..], parts, others, numbers[0..rk.near_lamps]) |*row, part, other, number| {
+        row.* = vec4(@floatCast(part), _f32(numbers[other]), _f32(number), 0.0);
+    }
+}</code></pre>
+</details>
+
+<p><b>A list may be out of date, and the light is still exact.</b> Whatever a look finds is divided by the chance of having looked there. Both the list and the kernel work that chance out from the same numbers: where the lamp stood and how strong it was <em>when the list was made</em>. So a flame may flicker and sway, and no list changes until it is twice or half as strong, or a tenth of a cube away. When you put a torch out, some 260 of the 1,728 lists are made anew, in about a millisecond.</p>
 
 <h2 id="reference">11. API Reference</h2>
 <p>Generated automatically from the shipped source files by <code>zig build doc-folds</code>.</p>
@@ -10814,6 +10864,9 @@ pub fn makeTable(
 <tr><td><code>max_instances</code></td><td>—</td></tr>
 <tr><td><code>max_lights</code></td><td>The lights the CPU twin's arrays hold, <code>light_vec4s</code> <code>Vec</code>s each (<code>GpuLight</code>).</td></tr>
 <tr><td><code>light_vec4s</code></td><td>—</td></tr>
+<tr><td><code>max_near_places</code></td><td>THE LAMPS NEAR EACH PLACE (<code>raytracer_lights.NearLamps</code>): how many places there are at most, how many lamps the list of one holds, and its <code>Vec</code>s, one for each lamp and one before them.</td></tr>
+<tr><td><code>near_lamps</code></td><td>—</td></tr>
+<tr><td><code>near_vec4s</code></td><td>—</td></tr>
 <tr><td><code>max_materials</code></td><td>—</td></tr>
 <tr><td><code>material_vec4s</code></td><td>—</td></tr>
 <tr><td><code>stats_word_count</code></td><td>—</td></tr>
@@ -10975,6 +11028,7 @@ pub fn makeTable(
 <tr><td><code>Light</code></td><td>One light, as the processor knows it.</td></tr>
 <tr><td><code>power</code></td><td>All the light it gives off, in every direction together, over pi.</td></tr>
 <tr><td><code>makeTable</code></td><td>Makes the table of <code>lights</code>, as many rows as there are lights, and gives back the sum of their power (<code>Params.light_power</code>).</td></tr>
+<tr><td><code>NearLamps</code></td><td>THE LAMPS NEAR EACH PLACE.</td></tr>
 <tr><td><code>lampOf</code></td><td>The lamp that a glowing triangle of a mesh is, where <code>placed</code> puts the mesh.</td></tr>
 <tr><td><code>dropRepeats</code></td><td>Drops all but one of the triangles that are the same, among those from <code>first</code> on, and puts them in order.</td></tr>
 </table>

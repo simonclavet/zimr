@@ -281,6 +281,7 @@ const TraceKey = struct {
     heatmap_scale: f32,
     custom_mat: CustomMaterialPreset,
     bunny_mat: CustomMaterialPreset,
+    has_near_lists: bool,
 
     fn eql(a: TraceKey, b: TraceKey) bool {
         return a.scene == b.scene and
@@ -298,7 +299,8 @@ const TraceKey = struct {
             a.use_gpu == b.use_gpu and
             a.heatmap_scale == b.heatmap_scale and
             a.custom_mat == b.custom_mat and
-            a.bunny_mat == b.bunny_mat;
+            a.bunny_mat == b.bunny_mat and
+            a.has_near_lists == b.has_near_lists;
     }
 };
 
@@ -388,6 +390,8 @@ const State = struct {
     /// The rooms of `.torchlit_house`, and what one can do to them.
     house: ?House = null,
     has_flicker: bool = true,
+    /// Whether a path looks for its lamps among those near the place it is in, or among all of them by their power.
+    has_near_lists: bool = true,
     /// Where the pointer went down, and for how long it has been since: what is neither a drag nor long is a touch.
     touch: ?Touch = null,
     /// Where the camera is on its way to.
@@ -1698,6 +1702,9 @@ fn currentParams(s: *const State, pass: Pass) rk.Params {
     );
     if (s.house) |*house| {
         house.fillParams(&params, s.budget.pixels);
+        if (!s.has_near_lists) {
+            params.near_count_x = 0;
+        }
     }
     params.history_limit = s.history_limit;
     params.glass_passes = glassPasses(s);
@@ -2075,6 +2082,7 @@ fn handleHotkeys(f: *z.Frame, s: *State) void {
     const key_f: KbK = .f;
     const key_g: KbK = .g;
     const key_i: KbK = .i;
+    const key_j: KbK = .j;
     const key_k: KbK = .k;
     const key_l: KbK = .l;
     const key_n: KbK = .n;
@@ -2125,6 +2133,8 @@ fn handleHotkeys(f: *z.Frame, s: *State) void {
         s.use_smooth_normals = !s.use_smooth_normals;
     } else if (z.isKeyPressed(f.input, key_k)) {
         s.has_flicker = !s.has_flicker;
+    } else if (z.isKeyPressed(f.input, key_j)) {
+        s.has_near_lists = !s.has_near_lists;
     } else if (z.isKeyPressed(f.input, key_e)) {
         const next_e: u32 = (@backingInt(s.envelope) + 1) % 3;
         switchEnvelope(s, @fromBackingInt(@intCast(next_e)));
@@ -2319,13 +2329,16 @@ fn stepTouch(
         return;
     }
     const touch: *Touch = if (s.touch) |*touch| touch else return;
-    touch.seconds += f.time.raw_delta_time;
+    const is_down: bool = finger_count > 0 or z.isMouseButtonDown(f.input, .left);
+    if (is_down) {
+        // Only while it is still down: a slow picture can last longer than a touch.
+        touch.seconds += f.time.raw_delta_time;
+    }
     const is_drag: bool = finger_count > 1 or length2(place - touch.begin) > farthest_touch;
     if (is_drag or touch.seconds > longest_touch) {
         s.touch = null;
         return;
     }
-    const is_down: bool = finger_count > 0 or z.isMouseButtonDown(f.input, .left);
     if (is_down) {
         return;
     }
@@ -3024,13 +3037,11 @@ fn drawPanelContents(
         u.text("{s}", .{if (s.mobile_rt_mode) "Two fingers: nearer, farther." else "Wheel: nearer, farther."});
     } else if (s.house) |*house| {
         _ = u.checkbox("Flicker[K]", &s.has_flicker);
+        u.sameLine(.{});
+        _ = u.checkbox("Near lamps[J]", &s.has_near_lists);
         u.text("Touch a torch: it goes out, or burns again.", .{});
         u.text("Touch another place to go there.", .{});
-        u.text("{d} of {d} torches burn, {d} lamps in the table", .{
-            house.burningCount(),
-            torchlit_house.torch_count,
-            house.world.light_table.len,
-        });
+        u.text("{d} of {d} torches burn", .{ house.burningCount(), torchlit_house.torch_count });
     }
 
     _ = u.checkbox("SmoothN[N]", &s.use_smooth_normals);
@@ -3331,6 +3342,7 @@ fn update(f: *z.Frame, s: *State) void {
         .heatmap_scale = s.heatmap_scale,
         .custom_mat = s.custom_mat_preset,
         .bunny_mat = s.bunny_mat_preset,
+        .has_near_lists = s.has_near_lists,
     };
     const key_changed: bool = if (s.last_trace_key) |prev| !prev.eql(current_key) else true;
     if (key_changed) {

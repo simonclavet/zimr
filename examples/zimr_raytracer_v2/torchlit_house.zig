@@ -338,6 +338,12 @@ const Shape = struct {
     }
 };
 
+/// A number below `count` by lot, the same on every machine. A `usize` has 32 bits in a browser: drawn as one, it would
+/// be another number there, and the phone's house would not be furnished as the desktop's is.
+fn drawBelow(random: Random, count: u64) usize {
+    return @intCast(random.uintLessThan(u64, count));
+}
+
 /// The middle of a wall, counted from the first: where rooms begin and end.
 fn wallAt(line: usize) f32 {
     return room_size * _f32(line) - half_house;
@@ -429,7 +435,7 @@ fn addFloor(
     const board_count: usize = 20;
     const width: f32 = room_size / _f32(board_count);
     for (0..board_count) |board| {
-        const paint: Paint = ([3]Paint{ .board_light, .board, .board_dark })[random.uintLessThan(usize, 3)];
+        const paint: Paint = ([3]Paint{ .board_light, .board, .board_dark })[drawBelow(random, 3)];
         const place: Vec = corner + vec(0.0, 0.0, width * _f32(board));
         try shape.addQuad(place, vec(0.0, 0.0, width), vec(room_size, 0.0, 0.0), paint);
     }
@@ -549,7 +555,7 @@ fn buildShelf(arena: Allocator, random: Random) Allocator.Error![]const Triangle
             const width: f32 = 0.030 + 0.045 * random.float(f32);
             const top: f32 = board + 0.24 + 0.12 * random.float(f32);
             const front: f32 = 0.20 + 0.06 * random.float(f32);
-            const cover: Paint = covers[random.uintLessThan(usize, covers.len)];
+            const cover: Paint = covers[drawBelow(random, covers.len)];
             const is_gap: bool = random.uintLessThan(u32, 8) == 0;
             if (!is_gap) {
                 try shape.addBox(vec(from, board, 0.03), vec(from + width, top, front), cover);
@@ -726,8 +732,8 @@ fn furnishRoom(
     const middle: Vec = middleOf(room);
     const half_room: f32 = 0.5 * room_size;
     const to_wall: f32 = half_room - half_wall;
-    const first_without: usize = random.uintLessThan(usize, 8);
-    const second_without: usize = (first_without + 1 + random.uintLessThan(usize, 7)) % 8;
+    const first_without: usize = drawBelow(random, 8);
+    const second_without: usize = (first_without + 1 + drawBelow(random, 7)) % 8;
     // The corners by the signs of x and z, seen from the room's middle.
     var is_taken: [2][2]bool = @splat(@splat(false));
     var torch_number: usize = 0;
@@ -903,7 +909,8 @@ pub const House = struct {
         out_params.background_r = night_sky[0];
         out_params.background_g = night_sky[1];
         out_params.background_b = night_sky[2];
-        out_params.firefly_clamp = 24.0;
+        // All of the light: no sample stands out where the lamps near a place are known.
+        out_params.firefly_clamp = 0.0;
     }
 
     /// What a line of sight points at: a torch it passes close to, burning or not, or else the thing it meets.
@@ -915,14 +922,15 @@ pub const House = struct {
         const seen_to: f32 = if (hit) |met| met.distance else farthest;
 
         // A flame is small and a finger is not: it takes the torch nearest to the line, within a hand's breadth and a
-        // little of the way to it.
+        // little of the way to it. From above that would be most of the floor, so half a metre is the most.
         var nearest: ?u32 = null;
         var nearest_miss: f32 = 1.0;
         for (&self.torches, 0..) |*torch, number| {
             const to_flame: Vec = torch.foot() + flame_middle - sight.position;
             const along: f32 = dot3(to_flame, direction);
             const is_in_sight: bool = along > 0.0 and along < seen_to + 0.4;
-            const miss: f32 = length3(to_flame - direction * splat(along)) / (0.12 + 0.025 * along);
+            const reach: f32 = @min(0.12 + 0.025 * along, 0.5);
+            const miss: f32 = length3(to_flame - direction * splat(along)) / reach;
             if (is_in_sight and miss < nearest_miss) {
                 nearest = _u32(number);
                 nearest_miss = miss;
@@ -1053,10 +1061,19 @@ fn distanceToWalls(place: Vec) f32 {
     return @min(from_middle_of_wall[0], from_middle_of_wall[2]) - half_wall;
 }
 
+/// How many lamps of the table give light.
+fn litCount(house: *const House) usize {
+    var count: usize = 0;
+    for (house.world.light_table) |light| {
+        count += @intFromBool(light.rows[0][2] != 0.0);
+    }
+    return count;
+}
+
 test "torchlit house: a touch near a torch finds it, burning or not, and one behind a wall is not found" {
     var house: House = try .init(testing_allocator, .{});
     defer house.deinit();
-    const lamp_count: usize = house.world.light_table.len;
+    const lamp_count: usize = litCount(&house);
     var pair_count: u32 = 0;
     for (0..torch_count) |number| {
         const torch: *const Torch = &house.torches[number];
@@ -1088,16 +1105,46 @@ test "torchlit house: a touch near a torch finds it, burning or not, and one beh
             }
         }
 
+        // Few places get a new list of the lamps near them: every other light keeps its row in the table.
+        house.world.near_lamps.markAllSent();
         try house.switchTorch(_u32(number));
-        try expectEqual(lamp_count - 1, house.world.light_table.len);
+        const new_list_count: usize = house.world.near_lamps.unsent.count();
+        try expect(new_list_count > 0 and new_list_count < house.world.near_lamps.placeCount() / 3);
+        try expectEqual(lamp_count - 1, litCount(&house));
         const out: Pointed = house.pointedAt(.{ .position = eye, .direction = flame - eye }).?;
         try expectEqual(number, out.torch);
         const ray: TraceRay = .{ .origin = eye, .dir = flame - eye, .t_far = 1.0 };
         try expect(house.world.raycast(ray, rk.mask_seen_only) == null);
         try house.switchTorch(_u32(number));
-        try expectEqual(lamp_count, house.world.light_table.len);
+        try expectEqual(lamp_count, litCount(&house));
     }
     try expect(pair_count > 2 * torch_count);
+}
+
+test "torchlit house: from above the torches can be touched, and most of each floor is where the camera goes" {
+    var house: House = try .init(testing_allocator, .{});
+    defer house.deinit();
+    try expect(try house.setRoof(false));
+    const steps: u32 = 12;
+    for (0..room_count) |room| {
+        const middle: Vec = middleOf(room);
+        const eye: Vec = middle + vec(0.0, 45.0, 0.0);
+        var floor_count: u32 = 0;
+        for (0..steps * steps) |step| {
+            const across: Vec = vec(_f32(step % steps), 0.0, _f32(step / steps)) + vec(0.5, 0.0, 0.5);
+            const inside: f32 = room_size - 2.0 * half_wall;
+            const place: Vec = middle + (across / splat(_f32(steps)) - vec(0.5, 0.0, 0.5)) * splat(inside);
+            const pointed: Pointed = house.pointedAt(.{ .position = eye, .direction = place - eye }).?;
+            floor_count += @intFromBool(pointed == .place);
+        }
+        try expect(floor_count > steps * steps * 4 / 5);
+        for (0..torches_a_room) |torch| {
+            const number: usize = room * torches_a_room + torch;
+            const flame: Vec = house.torches[number].foot() + flame_middle;
+            const pointed: Pointed = house.pointedAt(.{ .position = eye, .direction = flame - eye }).?;
+            try expectEqual(number, pointed.torch);
+        }
+    }
 }
 
 test "torchlit house: the camera and what it looks at are in one room, or the camera is above all walls" {
