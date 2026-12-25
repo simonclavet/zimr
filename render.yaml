@@ -1,0 +1,13 @@
+# From this file Render makes the discovery server of Outfirst Trails, one free service:
+# https://render.com/deploy?repo=https://github.com/simonclavet/zimr/tree/online
+services:
+  - type: web
+    name: outfirst-trails
+    runtime: docker
+    plan: free
+    region: ohio
+    branch: online
+    rootDir: server
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /
+    autoDeployTrigger: commit

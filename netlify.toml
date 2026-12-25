@@ -1,0 +1,4 @@
+# The page is built already: nothing to run here, only the folder to hand out.
+[build]
+  publish = "site"
+  command = ""
