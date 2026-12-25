@@ -271,6 +271,7 @@ const pairs = [_]Pair{
             "examples/cubyz/thing_kinds.zig",
             "examples/cubyz/things.zig",
             "examples/cubyz/building.zig",
+            "examples/cubyz/bag.zig",
             "examples/cubyz/entities_fx.zig",
             "examples/cubyz/backcountry.zig",
             "examples/cubyz/wilderness_audio.zig",
