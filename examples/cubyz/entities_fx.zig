@@ -39,6 +39,7 @@ const pi = zm.pi;
 const sinRad = zm.sinRad;
 const _u32 = zm._u32;
 const expect = std.testing.expect;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 
@@ -301,9 +302,10 @@ fn isWaterAt(world: *const world_sim.ServerWorld, place_m: [3]f64) bool {
     return world.block_registry.blockSpec(block.typ).is_fluid;
 }
 
-/// The ground nearest to a place where an animal has room: dry, near `start_m`'s height, no tree on it and none beside
-/// it. The place is `right_m` and `ahead_m` meters from `start_m`, for somebody who looks along `look_yaw` there; where
-/// something is in the way, it is turned around the start, to either side, up to all the way round. All in meters.
+/// The ground nearest to a place where somebody has room, an animal or a guest: dry, near `start_m`'s height, no tree
+/// on it and none beside it. The place is `right_m` and `ahead_m` meters from `start_m`, for somebody who looks along
+/// `look_yaw` there; where something is in the way, it is turned around the start, to either side, up to all the way
+/// round. All in meters.
 fn findOpenGround(
     world: *const world_sim.ServerWorld,
     start_m: [3]f64,
@@ -409,6 +411,22 @@ fn appendBox(
 /// How high the middle of a player's body is above the ground, in meters: half of what `physics.zig` lets walk through
 /// the world, and the skin under the feet. That file cannot be asked from here; it checks this number against its own.
 pub const player_middle_m: f32 = 0.83;
+
+/// Where the next guest comes into the host's world: on open ground a step and a half from the host, the first one at
+/// the right hand, each further one an eighth of the way round, so that nobody stands inside another. Without open
+/// ground there, at the host's own place. Both places are the middle of a body, in meters, and the host looks along
+/// `look_yaw`. Called by `ClientApp.sendP2pWelcomeToGuest` (`cubyz.zig`).
+pub fn placeBesideHost(
+    world: *const world_sim.ServerWorld,
+    host_middle_m: [3]f64,
+    look_yaw: f32,
+    guests_before: u32,
+) [3]f64 {
+    const host_feet_m: [3]f64 = .{ host_middle_m[0], host_middle_m[1], host_middle_m[2] - player_middle_m };
+    const turned_rad: f32 = look_yaw + _f32(guests_before % 8) * (2.0 * pi / 8.0);
+    const ground_m: [3]f64 = findOpenGround(world, host_feet_m, turned_rad, 1.5, 0.0) orelse return host_middle_m;
+    return .{ ground_m[0], ground_m[1], ground_m[2] + player_middle_m };
+}
 
 /// What the figure of a person is multiplied by, across, front to back and up: its parts are given for somebody 1.85 m
 /// tall and 0.86 m wide over the arms. A player is 1.62 m tall and fits between two trunks that stand a third of a
@@ -2304,4 +2322,49 @@ test "WorldFxState spawns particles, updates mobs, and emits held tool boxes" {
         &held_boxes,
     );
     try expectEqual(@as(u32, 5), held_count);
+}
+
+test "guests come in around the host on open ground, and nobody stands inside another" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    try block_reg.registerBuiltInBlocks();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    try item_reg.registerBuiltInItems(&block_reg);
+    var world: world_sim.ServerWorld = .init(testing_allocator, 1337, &block_reg, &item_reg);
+    defer world.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    // A stone floor whose top is at 11 m, from 2 to 14 m along x and along y, with open air over it.
+    const stone: voxel.Block = .{ .typ = block_reg.built_ins.stone, .data = 0 };
+    try world.setBlocks(&vfs, .{ .low = .{ 6, 6, 30 }, .high = .{ 41, 41, 32 } }, stone);
+    try world.setBlocks(&vfs, .{ .low = .{ 6, 6, 33 }, .high = .{ 41, 41, 95 } }, .air);
+
+    // Eight guests one after another, and the host in the middle, who looks to the north.
+    const host_m: [3]f64 = .{ 8.0, 8.0, 11.0 + _f64(player_middle_m) };
+    var stand_at: [9][3]f64 = @splat(host_m);
+    for (stand_at[0..8], 0..) |*place, guests_before| {
+        place.* = placeBesideHost(&world, host_m, 0.0, _u32(guests_before));
+    }
+    try expectApproxEqAbs(host_m[0] + 1.5, stand_at[0][0], 1.0e-5);
+    try expectApproxEqAbs(host_m[1], stand_at[0][1], 1.0e-5);
+    for (stand_at, 0..) |place, which| {
+        try expectApproxEqAbs(host_m[2], place[2], 1.0e-9);
+        for (stand_at[0..which]) |other| {
+            const apart_x: f64 = place[0] - other[0];
+            const apart_y: f64 = place[1] - other[1];
+            try expect(apart_x * apart_x + apart_y * apart_y > 1.0);
+        }
+    }
+
+    // With a high wall 2 m to the right of the host, the guest comes in a little to one side, 0.6 m from the wall.
+    try world.setBlocks(&vfs, .{ .low = .{ 30, 18, 33 }, .high = .{ 33, 30, 50 } }, stone);
+    const near_wall: [3]f64 = placeBesideHost(&world, host_m, 0.0, 0);
+    try expectApproxEqAbs(host_m[2], near_wall[2], 1.0e-9);
+    try expect(near_wall[0] > 9.0 and near_wall[0] + 0.6 < 10.0);
+
+    // In a shaft no wider than the host there is no other place.
+    try world.setBlocks(&vfs, .{ .low = .{ 6, 6, 33 }, .high = .{ 41, 41, 60 } }, stone);
+    try world.setBlocks(&vfs, .{ .low = .{ 24, 24, 33 }, .high = .{ 24, 24, 60 } }, .air);
+    try expectEqual(host_m, placeBesideHost(&world, host_m, 0.0, 0));
 }

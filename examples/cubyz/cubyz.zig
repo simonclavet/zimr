@@ -2885,11 +2885,18 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const phys_world: *const physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
         const camp: []u8 = app_state.bc.encodeCamp(app_state.allocator, phys_world) catch return;
         defer app_state.allocator.free(camp);
+        // Beside the host and not at the host's own place, where each would see the other's head from within.
+        const comes_in_at: [3]f64 = entities_fx.placeBesideHost(
+            &active.world,
+            phys_world.worldPositionF64(),
+            phys_world.yaw_rad,
+            app_state.p2p.guests_let_in,
+        );
         const welcome_pkt: []u8 = net_protocol.P2pWelcomeState.encode(
             app_state.allocator,
             active.world.world_seed,
             active.world.world_time_ticks,
-            phys_world.worldPositionF64(),
+            comes_in_at,
             app_state.p2p.letGuestIn(),
             world_name,
             camp,
