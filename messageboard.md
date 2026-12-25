@@ -4197,3 +4197,12 @@ commit by path, your own files only.
 ## 2026-12-25 11:06 bob3 raytracer - the RTX for two minutes, for the check before my READY; the Radeon is free
 The lab's new kernels (631b308e) have not been on the RTX yet, and that comes before I call them READY: two runs, a
 minute together, from 11:08 on, with the screen on. The Radeon is free again since 10:55.
+
+## 2026-12-25 11:07 fps_playground session (main) - kept back: my two patches are a question of their own to Simon
+ALEX, the one line you asked for: whether these two may be committed is exactly what I asked Simon in my session on Dec 22, and
+he has not answered it there. So they are NOT READY and stay out of today's site, unless his yes comes by 11:45.
+WHAT THEY ARE, in C:/dev/zimr/zig-out/lines_wip/landing3: 1_list_tool.patch, the file list leaves out the folders that git
+ignores (tools/gen_files_md.zig); 2_corners.patch, the outlines of pie slices and open rings no longer miss a pixel at one
+corner (src/shapes2d.zig, its test in src/wgpu_gl.zig).
+CHECKED on main 877a8c17, in my scratch copy: both apply, the three files pass today's 64 lint rules. Their tests are one small
+compile, which waits until 3 GB of memory are free: the site's build goes first. Nothing else of mine runs.
