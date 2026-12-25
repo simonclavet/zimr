@@ -1370,6 +1370,38 @@ pub const VoxelPhysicsWorld = struct {
         return null;
     }
 
+    /// Steer an active dynamic rigid body toward `target_world_pos` with bounded velocity (person's
+    /// strength, never teleporting through walls or trunks). Returns the current distance in meters
+    /// to `target_world_pos`, or `null` if `entity_id` is not active. Called by `building.Hold.step`
+    /// inside the 60 Hz physics fixed step.
+    pub fn steerDynamicBodyToward(
+        self: *VoxelPhysicsWorld,
+        entity_id: u32,
+        target_world_pos: [3]f64,
+        gain_per_sec: f32,
+        max_speed_mps: f32,
+    ) !?f32 {
+        const pose: DynamicBodyPose = self.findDynamicBodyPose(entity_id) orelse return null;
+        try self.phys_world.wakeBody(self.allocator, pose.body_index);
+        const dx: f32 = _f32(target_world_pos[0] - pose.world_pos[0]);
+        const dy: f32 = _f32(target_world_pos[1] - pose.world_pos[1]);
+        const dz: f32 = _f32(target_world_pos[2] - pose.world_pos[2]);
+        const dist: f32 = @sqrt(dx * dx + dy * dy + dz * dz);
+        var vx: f32 = dx * gain_per_sec;
+        var vy: f32 = dy * gain_per_sec;
+        var vz: f32 = dz * gain_per_sec + 0.16; // gentle gravity compensation at 60 Hz
+        const speed: f32 = @sqrt(vx * vx + vy * vy + vz * vz);
+        if (speed > max_speed_mps and speed > 1e-5) {
+            const scale: f32 = max_speed_mps / speed;
+            vx *= scale;
+            vy *= scale;
+            vz *= scale;
+        }
+        self.phys_world.motion[pose.body_index].lin_vel = vec(vx, vy, vz);
+        self.phys_world.motion[pose.body_index].ang_vel *= @splat(0.80);
+        return dist;
+    }
+
     /// Spawn a physical firewood rigid body (`firewood_twig`, `firewood_branch`, or `firewood_log`)
     /// with high wood friction, low restitution, settling damping, and `inertia_multiplier = 1.35`
     /// so freeform campfire piles stack tightly and sleep cleanly without jitter.
