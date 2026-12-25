@@ -58,9 +58,12 @@
 //! HOW TO RUN IT
 //! -------------
 //!   zig build signal-server -- --port=7777
-//! (--port is optional; without it the PORT environment variable decides, then 7777 - hosting platforms set PORT,
-//! and this keeps working there. Before std's cli parser was vendored, PORT was the only way in, because
-//! the new std doesn't ship command-line arg parsing in this build.)
+//! (--port is optional; without it the PORT environment variable decides, then 7777.)
+//!
+//! Only this machine can reach it then, at ws://127.0.0.1:7777: enough for two
+//! browsers side by side, and Windows has nothing to ask about. For a phone in
+//! the same network add --lan. A hosting platform sets PORT, and there everybody
+//! may come (see main).
 //!
 //! WHY THE NEW `Io` MODEL
 //! ----------------------
@@ -499,18 +502,29 @@ fn handleConnection(io: Io, stream: net.Stream) void {
 /// The command line (std's cli, `src/command_line.zig`).
 const ServerArgs = struct {
     @"--port": ?u16 = null,
+    @"--lan": bool = false,
 };
 
 const server_cli: cli.Config(ServerArgs) = .{
     .prog = "zig build signal-server --",
     .description = "The WebSocket signaling server for zimr multiplayer: peers find each other through it.",
-    .args = .{ .@"--port" = .{ .description = "where to listen; without it, the PORT variable, then 7777" } },
+    .args = .{
+        .@"--port" = .{ .description = "where to listen; without it, the PORT variable, then 7777" },
+        .@"--lan" = .{ .description = "let other machines in too; without it only this one, unless PORT is set" },
+    },
 };
 
 pub fn main(init: std.process.Init) !void {
     const args: ServerArgs = cli.args(&init, ServerArgs, server_cli);
-    const port_text: []const u8 = init.environ_map.get("PORT") orelse default_port;
-    const port: u16 = args.@"--port" orelse try parseInt(u16, port_text, 10);
+    const platform_port: ?[]const u8 = init.environ_map.get("PORT");
+    const port: u16 = args.@"--port" orelse try parseInt(u16, platform_port orelse default_port, 10);
+
+    // Who may come in: on a hosting platform everybody, for its front, which
+    // passes the visitors on, is another machine. Elsewhere this machine alone.
+    // Windows stops every new program that lets others in and asks its user
+    // about it, and each build of this one is a new program to it.
+    const is_for_others: bool = args.@"--lan" or platform_port != null;
+    const address: net.IpAddress = .{ .ip4 = if (is_for_others) .unspecified(port) else .loopback(port) };
 
     // smp_allocator is the thread-safe global allocator, which is what we want
     // since green threads may run across real OS threads in the pool.
@@ -541,9 +555,8 @@ pub fn main(init: std.process.Init) !void {
     var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{ .async_limit = .limited(512) });
     const io: Io = threaded.io();
 
-    const address: net.IpAddress = try .parseIp4("0.0.0.0", port);
     var server: net.Server = try address.listen(io, .{ .reuse_address = true });
-    std.log.info("[signal] listening on 0.0.0.0:{d}", .{port});
+    std.log.info("[signal] listening on {f}", .{server.socket.address});
 
     // Accept forever. Each connection becomes its own green thread; the loop
     // itself just keeps grabbing the next one.

@@ -8,7 +8,7 @@
 //!     and live encrypted WebSocket cross-play (`RemoteServerLink`);
 //!   - `cubyz-server` (dedicated headless binary): skips `ClientApp` completely so the server builds
 //!     with zero C dependencies (`link_libc = false`, `link_libcpp = false`), zero GPU/UI imports,
-//!     and supports `--smoke`, `--bench`, and `--listen --port <u16>`.
+//!     and supports `--smoke`, `--bench`, and `--listen --port <u16> [--lan]`.
 //!
 //! Architectural invariant: ZERO mutable module globals anywhere in `examples/cubyz/`.
 //! Every subsystem is owned explicitly by a struct (`AssetStore`, `ServerSession`, `ClientApp.AppState`)
@@ -93,6 +93,8 @@ pub const GameSettings = struct {
     spawn_radius_chunks: i32 = 1,
     smoke_mode: bool = true,
     listen_ws: bool = false,
+    /// Whether other machines may join too. Windows stops a new program that lets them, and asks its user.
+    listen_for_others: bool = false,
     bench_mode: bool = false,
     listen_port: u16 = 47649,
 };
@@ -414,7 +416,7 @@ pub fn runHeadlessSmoke(
 }
 
 /// Parse CLI flags for `cubyz-server` (`--world`, `--seed`, `--save-dir`, `--ticks`,
-/// `--spawn-radius`, `--smoke`, `--bench`, `--listen`, `--port`). Called by `runServerCli`.
+/// `--spawn-radius`, `--smoke`, `--bench`, `--listen`, `--port`, `--lan`). Called by `runServerCli`.
 pub fn parseServerArgs(args: []const [:0]const u8) !GameSettings {
     var settings: GameSettings = .{};
     var idx: usize = 1;
@@ -432,6 +434,10 @@ pub fn parseServerArgs(args: []const [:0]const u8) !GameSettings {
         if (eql(u8, arg, "--listen")) {
             settings.listen_ws = true;
             settings.smoke_mode = false;
+            continue;
+        }
+        if (eql(u8, arg, "--lan")) {
+            settings.listen_for_others = true;
             continue;
         }
         if (idx + 1 >= args.len) {
@@ -661,7 +667,8 @@ pub fn runReleaseBenchmarks(
     );
 }
 
-/// Run the live dedicated WebSocket server loop (`cubyz-server --listen --port <u16>`).
+/// Run the live dedicated WebSocket server loop (`cubyz-server --listen --port <u16>`), for games on this machine, or
+/// with `--lan` for all in its network.
 /// Pre-generates the spawn ring, accepts incoming desktop or browser WebSocket peers, hands each
 /// peer to `net_protocol.serveWebSocketPeer`, and flushes modified `.region` files on disconnect.
 fn runWebSocketDedicatedServer(
@@ -688,13 +695,16 @@ fn runWebSocketDedicatedServer(
         }
     }
 
-    const bind_addr: Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 0, 0, 0, 0 }, .port = settings.listen_port } };
+    const port: u16 = settings.listen_port;
+    const is_for_others: bool = settings.listen_for_others;
+    const bind_addr: Io.net.IpAddress = .{ .ip4 = if (is_for_others) .unspecified(port) else .loopback(port) };
+    const host_text: []const u8 = if (is_for_others) "0.0.0.0" else "127.0.0.1";
     var ws_server: net_core.WebSocketServer = try .listen(io, bind_addr);
     defer ws_server.deinit(io);
 
     try out.print(
-        "cubyz-server listening on ws://0.0.0.0:{d} world='{s}' seed={d} (X25519+ChaCha20-Poly1305+MLDSA44)\n",
-        .{ ws_server.localPort(), settings.world_name, settings.world_seed },
+        "cubyz-server listening on ws://{s}:{d} world='{s}' seed={d} (X25519+ChaCha20-Poly1305+MLDSA44)\n",
+        .{ host_text, ws_server.localPort(), settings.world_name, settings.world_seed },
     );
     try out.flush();
 
@@ -741,7 +751,7 @@ fn runServerCli(init: std.process.Init, out: *Io.Writer) !void {
         try out.print(
             "cubyz-server: {t}. Usage: cubyz-server [--world <name>] [--seed <u64>] " ++
                 "[--save-dir <dir>] [--ticks <u32>] [--spawn-radius <i32>] " ++
-                "[--smoke | --bench | --listen --port <u16>]\n",
+                "[--smoke | --bench | --listen --port <u16> [--lan]]\n",
             .{err},
         );
         return err;
@@ -5176,6 +5186,7 @@ test "parseServerArgs parses all supported flags" {
     try expectEqual(@as(i32, 2), parsed.spawn_radius_chunks);
     try expect(parsed.smoke_mode);
     try expect(!parsed.listen_ws);
+    try expect(!parsed.listen_for_others);
 
     const listen_argv = [_][:0]const u8{
         "cubyz-server",
@@ -5190,6 +5201,10 @@ test "parseServerArgs parses all supported flags" {
     try expect(listen_cfg.listen_ws);
     try expect(!listen_cfg.smoke_mode);
     try expectEqual(@as(u16, 47650), listen_cfg.listen_port);
+    try expect(!listen_cfg.listen_for_others);
+    const shared_argv = [_][:0]const u8{ "cubyz-server", "--listen", "--lan", "--port", "47650" };
+    const shared_cfg: GameSettings = try parseServerArgs(&shared_argv);
+    try expect(shared_cfg.listen_ws and shared_cfg.listen_for_others);
 
     const bench_argv = [_][:0]const u8{ "cubyz-server", "--bench" };
     const bench_cfg: GameSettings = try parseServerArgs(&bench_argv);
