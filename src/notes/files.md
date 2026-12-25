@@ -2623,7 +2623,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,503 lines*  
+*37,508 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2631,7 +2631,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,813 lines*  
+*59,821 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3067,6 +3067,14 @@ Note: ragdoll_compare — one humanoid, two engines
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
+### `src/notes/ragdoll_work_plan.md`
+
+Note: The walking body in the game, and a friend's body beside it - work plan
+
+*195 lines*  
+**Deps:** —  
+**Dependents:** —
+
 ### `src/notes/raylib_port.md`
 
 Note: > **ACTIVE.** Port plan: **182 DONE / 7 TODO / 28 N/A** of 217. Clusters left:
@@ -3159,7 +3167,7 @@ Note: ★★★ RETARGETING A MOCAP TAKE ONTO A ROBOT — where we are, and wher
 
 Note: Robot oft - our simulated character in Outfirst Trails
 
-*1,596 lines*  
+*1,603 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -59732,6 +59740,17 @@ Note: The reward pictures
 (no description yet — add a //! header or a dict entry)
 
 *181 lines*  
+**Deps:** —  
+**Dependents:** —
+
+
+## runs
+
+### `runs/02b_live_unserved/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*166 lines*  
 **Deps:** —  
 **Dependents:** —
 

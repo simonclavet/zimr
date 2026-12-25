@@ -871,6 +871,11 @@ drawn with the land.
 
 ### 7.1 Where, and by whom
 
+**Since Dec 25, 17:05, this goes before the table and before the names on the cards.** Simon: *"now you are the only
+claude session. But the 3 neons are working with you"*. Neon1 has him and the things (rows A and B), Neon2 the picture
+and the light (L2, L3), Neon3 the puzzles (P1) and what goes over the net (C2's messages). Alex has the nights, the two
+graphics cards, the merges and the pages. The island (C1) and the voices wait for somebody.
+
 Simon, Dec 25: *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate
 tasks"* (R19). At 12:47 he named the one who builds most of the game: *"Your main gameplay programmer is Neon1. You
 can give him tasks and sync with him using the message board"*, and *"Look at the main gameplay tasks in the plan.
@@ -1184,7 +1189,8 @@ forgotten, and a press that gets lost.
 person, with the name of what one aims at as the only word on the screen. By Charlie3's own reckoning commits 1 to 10
 take it two and a half to four hours, most of it builds.
 
-**A1. The body** - row A
+**A1. The body** - row A, Neon1. *Laid out step by step in `ragdoll_work_plan.md`, part one, which goes before this
+card.*
 
 *Makes* `src/robot_hiker.zig`: he as a part that any program can hold. Made from his file, asked, stepped in a world
 that is handed to him, asked for his pose. The lab can use it as well as the game.
@@ -1369,7 +1375,8 @@ takes a log at the first try nine times of ten and carries it 50 m.
 *Good when* a test plays a whole evening without a picture: make an axe, build, gather, stack, light, feed, cook,
 crawl into the hut, wake up dry after rain.
 
-**C2. Together** - row C, when A1 and B1 are in main
+**C2. Together** - row C. *His body on a friend's device is thought out in `ragdoll_work_plan.md`, part two, which goes
+before items 1 and 2 of this card.*
 
 1. His pose as a message: 24 parts in about 140 bytes, 15 to 20 times a second. *Check:* no part is off by more than a
    centimeter.
