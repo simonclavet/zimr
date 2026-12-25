@@ -30,7 +30,6 @@ const zn = @import("zn");
 const rbt = @import("robot");
 
 const Allocator = std.mem.Allocator;
-const ArrayList = std.ArrayList;
 const Random = std.Random;
 const Vec = zm.Vec;
 const Quat = zm.Quat;
@@ -282,7 +281,8 @@ pub const look_width: usize = look_ahead.len * look_across.len;
 
 /// THE GROUND AS HE SEES IT, into `out` (`look_width` numbers): its height over `level` at each of the places he looks
 /// at, the nearest row first and each from his right to his left, from `frame` - his hips' place, turned about the
-/// vertical the way he faces. A flat floor (null) is zeros. One function for the lesson, the judge and the game.
+/// vertical the way he faces. IN STEPS OF THE GAME's LAND (`column_width`): one step is 1, as large as the other
+/// numbers a policy reads. A flat floor (null) is zeros. One function for the lesson, the judge and the game.
 pub fn lookInto(
     ground: ?Ground,
     frame: rbt.Pose,
@@ -299,7 +299,7 @@ pub fn lookInto(
         for (look_across) |across| {
             const place: Vec = frame.pos + rotate(frame.rot, vec(ahead, across, 0));
             const height: f32 = seen.meanTopAround(place, look_square) - level;
-            out[index] = clamp(height, -look_range, look_range);
+            out[index] = clamp(height, -look_range, look_range) / column_width;
             index += 1;
         }
     }
@@ -889,20 +889,17 @@ pub const Hills = struct {
     }
 };
 
-/// THE FIELD's FLAT PLACES, where one can begin: every column with its own height all around it, `columns_around` to
-/// each side. `gpa`'s.
-pub fn flatPlaces(gpa: Allocator, field: Field, columns_around: i32) ![]Column {
-    var places: ArrayList(Column) = .empty;
-    errdefer places.deinit(gpa);
-    for (0..field.side()) |y| {
-        for (0..field.side()) |x| {
-            const middle: Column = .{ @intCast(x), @intCast(y) };
-            if (isFlatAround(field, middle, columns_around)) {
-                try places.append(gpa, middle);
-            }
+/// A FLAT PLACE OF THE FIELD, where one can begin: the first column from `from` on, row after row and round again, with
+/// its own height all around it, `columns_around` to each side. Null: the field has none.
+pub fn flatPlaceFrom(field: Field, from: Column, columns_around: i32) ?Column {
+    const side: usize = field.side();
+    for (0..side * side) |index| {
+        const middle: Column = beside(from, @intCast(index % side), @intCast(index / side));
+        if (isFlatAround(field, middle, columns_around)) {
+            return middle;
         }
     }
-    return places.toOwnedSlice(gpa);
+    return null;
 }
 
 // =============================================================================
@@ -1291,14 +1288,16 @@ test "robot_ground: he sees the step ahead of him wherever he faces, and nothing
     lookInto(ground, .{ .pos = before_it, .rot = .{ 0, 0, 0, 1 } }, 0.05, &look);
     for (look, 0..) |height, index| {
         const sees_the_step: bool = look_ahead[index / look_across.len] >= 0.8;
-        try expectApproxEqAbs(@as(f32, if (sees_the_step) 0.25 else -0.05), height, 1.0e-6);
+        const metres: f32 = if (sees_the_step) 0.25 else -0.05;
+        try expectApproxEqAbs(metres / column_width, height, 1.0e-6);
     }
     // The step on his left: his column farthest to the left has half of its square over it.
     const quarter_turn: Quat = zm.quatFromAxisAngle(vec(0, 0, 1), -0.5 * pi);
     lookInto(ground, .{ .pos = vec(step_at - 0.5, 1.5, 0.9), .rot = quarter_turn }, 0, &look);
     for (look, 0..) |height, index| {
         const is_the_farthest_left: bool = index % look_across.len == look_across.len - 1;
-        try expectApproxEqAbs(@as(f32, if (is_the_farthest_left) 0.15 else 0), height, 1.0e-5);
+        const metres: f32 = if (is_the_farthest_left) 0.15 else 0;
+        try expectApproxEqAbs(metres / column_width, height, 1.0e-5);
     }
     lookInto(null, .{ .pos = before_it, .rot = .{ 0, 0, 0, 1 } }, 0, &look);
     for (look) |height| {
@@ -1330,12 +1329,12 @@ test "robot_ground: who begins on a flat place stands at 0, and his steps grow w
     const heights: []f32 = try hills.make(gpa);
     defer gpa.free(heights);
     const field: Field = .{ .side_bits = hills.side_bits, .heights = heights };
-    const places: []Column = try flatPlaces(gpa, field, 3);
-    defer gpa.free(places);
-    // There is somewhere to begin, and the field has hills to walk on.
-    try expect(places.len > 100);
     const here: Vec = vec(-7.3, 12.9, 0.8);
-    for (places, 0..) |flat, index| {
+    // Wherever one looks from there is somewhere to begin, and the first flat place from a flat place on is itself.
+    for (0..100) |index| {
+        const from: Column = .{ @intCast(11 * index), @intCast(17 * index) };
+        const flat: Column = flatPlaceFrom(field, from, 3).?;
+        try expectEqual(flat, flatPlaceFrom(field, flat, 3).?);
         const steepness: f32 = _f32(index % 5) / 4;
         const ground: Ground = .{ .field = field, .place = .beginningOn(field, flat, here, steepness) };
         const around: Tops = ground.topsAround(here, splat(0.9));
@@ -1343,8 +1342,9 @@ test "robot_ground: who begins on a flat place stands at 0, and his steps grow w
         try expectEqual(@as(f32, 0), around.highest);
         try expectEqual(@as(f32, 0), ground.levelAt(here));
     }
-    const whole: Ground = .{ .field = field, .place = .beginningOn(field, places[0], here, 1) };
-    const half: Ground = .{ .field = field, .place = .beginningOn(field, places[0], here, 0.5) };
+    const begun_on: Column = flatPlaceFrom(field, .{ 0, 0 }, 3).?;
+    const whole: Ground = .{ .field = field, .place = .beginningOn(field, begun_on, here, 1) };
+    const half: Ground = .{ .field = field, .place = .beginningOn(field, begun_on, here, 0.5) };
     // His steps changed elsewhere on the land: the top under him stays, and the land around it differs from it by the
     // share.
     const there: Vec = here + vec(5.1, -3.4, 0);

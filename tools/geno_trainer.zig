@@ -1778,7 +1778,7 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
         .@"--course-sticks" = .{
             .description = "with a judgement by the course: only its trials behind these players, by name, commas " ++
                 "between them (robot_course.Stick: course, gentle, wild, running, dancing, standing, turning, " ++
-                "lying); all of them where none is named",
+                "lying, strafing); all of them where none is named",
         },
         .@"--course-apart" = .{
             .description = "with a judgement by the course: a leader begins again from him too once his bodies are " ++
@@ -2966,14 +2966,23 @@ const RunStream = struct {
         errdefer deinitClips(gpa, sample);
         run_stream.sample = sample;
         stream.options.player.long_stand_share = recipe.player.long_stand_share;
+        // On the land the joints turn farther than on a floor: the sample laid on its highest steps counts as well.
+        const land_field: ?robot_ground.Field = run_stream.ground();
+        const laid: []dance.Clip = if (land_field) |field| try stream.laidOnTheLand(gpa, sample, field) else &.{};
+        defer deinitClips(gpa, laid);
         const own_clips: [4]*const dance.Clip = body.clipsOf(false);
-        const measured: []*const dance.Clip = try gpa.alloc(*const dance.Clip, sample.len + own_clips.len);
+        const measured_on_the_floor: usize = sample.len + own_clips.len;
+        const measured: []*const dance.Clip = try gpa.alloc(*const dance.Clip, measured_on_the_floor + laid.len);
+        defer gpa.free(measured);
         for (measured[0..sample.len], sample) |*pointer, *clip| {
             pointer.* = clip;
         }
-        errdefer gpa.free(measured);
-        @memcpy(measured[sample.len..], &own_clips);
-        run_stream.sample_pointers = measured;
+        @memcpy(measured[sample.len..measured_on_the_floor], &own_clips);
+        for (measured[measured_on_the_floor..], laid) |*pointer, *clip| {
+            pointer.* = clip;
+        }
+        run_stream.sample_pointers = try gpa.dupe(*const dance.Clip, measured[0..measured_on_the_floor]);
+        errdefer gpa.free(run_stream.sample_pointers);
         const margin: f32 = (track.Fleet.Options{}).rotation_box_margin;
         try run_stream.stage.jointBoxes(gpa, measured, margin, rotation_boxes);
         const motions: *const z.matched_character.Motions = &run_stream.stage.motions;
@@ -3130,8 +3139,8 @@ const RunStream = struct {
         stream.answerStrayed(fleet);
     }
 
-    /// What the last turns did, what is fallen in, by name, and how steep the land has become under `fleet`.
-    fn sayTurns(run_stream: *RunStream, io: Io, fleet: *const track.Fleet) void {
+    /// What the last turns did, what is fallen in, by name, and how steep the land has become.
+    fn sayTurns(run_stream: *RunStream, io: Io) void {
         const counts: robot_stream.Stream.TurnCounts = run_stream.stream.takeCounts();
         var falls_buffer: [800]u8 = undefined;
         var falls: Io.Writer = .fixed(&falls_buffer);
@@ -3154,13 +3163,12 @@ const RunStream = struct {
         counts.writeFallCounts(&fall_counts) catch {};
         say(io, "geno_trainer: of those on their feet - {s}", .{fall_counts.buffered()});
         if (run_stream.recipe.land) |land| {
-            const steepness: robot_stream.Stream.Steepness = run_stream.stream.steepnessUnder(fleet, land.hills.step);
-            say(io, "geno_trainer: the land - steps of {d:.1} cm on average under the {d} who climb, {d:.1} cm at " ++
-                "the most; under {d} of them as steep as it gets", .{
-                100 * steepness.mean_step,
-                steepness.climbing,
-                100 * steepness.highest_step,
-                steepness.at_their_most,
+            const stream: *const robot_stream.Stream = run_stream.stream;
+            say(io, "geno_trainer: the land - steps of up to {d:.1} cm; a round, {d:.1} % of those on it go down " ++
+                "unpushed, and {d:.1} % of those on the flat floor", .{
+                100 * stream.steepness * land.hills.step,
+                100 * stream.going_down.on_the_land,
+                100 * stream.going_down.on_the_floor,
             });
         }
     }
@@ -3226,6 +3234,10 @@ const RunCourse = struct {
         .{ .stick = .lying, .way = .alone },
         .{ .stick = .lying, .way = .answered },
         .{ .stick = .lying, .way = .imagined },
+        .{ .stick = .strafing, .way = .from_noise },
+        .{ .stick = .strafing, .way = .alone },
+        .{ .stick = .strafing, .way = .answered },
+        .{ .stick = .strafing, .way = .imagined },
     };
 
     /// NO TRIAL IS LEFT OUT WITHOUT A WORD: a run that names a way or a player there is none of, in its recipe or on
@@ -3282,6 +3294,11 @@ const RunCourse = struct {
         }
         say(io, "geno_trainer: the course and the other players' minutes played by motion matching, {d} characters " ++
             "each, in {d:.1} s", .{ characters, (wgpu.nowMs() - started_ms) / 1000 });
+        for ([_]robot_course.Stick{ .gentle, .turning, .strafing }) |stick| {
+            const its_own: robot_course.Reading = .ofItsLeader(minutes.getPtrConst(stick));
+            say(io, "geno_trainer: motion matching itself, behind {s}: {d:.0}% of the speed asked, facing {d:.0} " ++
+                "degrees off", .{ stick.text(), 100 * its_own.speedShare(), its_own.turnedAwayDegrees() });
+        }
         const threads: robot_course.Threads = .{ .count = thread_count, .io = io };
         return .{ .gpa = gpa, .minutes = minutes, .imaginer = imaginer, .ways = ways, .threads = threads };
     }
@@ -17460,7 +17477,7 @@ fn runDynaFlow(
                 measures.references_moved,
             });
             if (run_stream) |streamed| {
-                streamed.sayTurns(io, training_fleet);
+                streamed.sayTurns(io);
             }
             if (training_fleet.options.carry_on.isOn()) {
                 const carried_starts: u64 = training_fleet.carried_starts;
