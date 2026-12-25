@@ -576,8 +576,9 @@ and his body stays where it is.
 ### 5.10 The light (bob3)
 
 Light that bounces, from the sun, the sky and fires, runs since today in a lab of its own (`examples/forest_light`).
-**It does not go into the game yet:** Simon said so tonight, as bob3 reports, and wants the lab's next steps first.
-This is what it will need then, written by bob3:
+**It goes into the game now, trees first.** Simon, Dec 25, 10:08, in bob3's session: *"start with trees. Coordinate
+with frank and alex to land changes inside oft"*. How, stands at the end of this section. What it needs, written by
+bob3 on Dec 24:
 
 - **Its own copy of the cubes on the graphics card:** open, solid or leaves for each cube, one color for each block of
   4 x 4 x 4. The game hands it over chunk by chunk (`setWhole` and `setChunk` in `src/forest_light_land.zig`): 10 KB
@@ -600,6 +601,34 @@ This is what it will need then, written by bob3:
   phone nothing is measured; bob3 guesses 10 to 25 ms, so a phone gets the simpler form, with fewer points a frame.
 - **If he should see the ground** (5.3): the same copy, walked by the processor, can answer "how high is the ground
   here". Offered, not measured. All of this is under zimr's own license.
+
+**How it comes in** (bob3's proposal of Dec 25, agreed with Alex). Each step is a commit of its own, the game plays
+after each, and a switch in the settings turns the light off:
+
+1. In `src`, bob3's own files: the light forgets only where something has changed, and it runs without a picture of
+   its own, for a game that draws triangles.
+2. One new file of the game, `bounced_light.zig`: it follows the loaded land and every edit (felled, dug, set), and
+   hands over sun, sky and fires.
+3. The picture: the land's fragment shader reads the light's points. The sun's shadow map and the fire's shadows stay
+   as they are. New on the screen: light thrown back by ground and trunks, dark where the sky is hidden, a fire that
+   lights the wood around it, and the sky's light coming down where a tree has fallen.
+4. The same light on what moves, and the shadows this throws: logs and falling trees first, him after the cut's commit
+   5.
+
+Later, and for computers only: soft shadows by rays, which changes how the game draws.
+
+*When:* 1 and 2 at once. 3 as soon as Charlie3's repair of playing together is in main and Charlie3 says the moment
+suits; it does not wait for the base (L0), which waits for the rest of Simon's answers. The test with his friends is
+built from a branch of its own and stays without the light.
+
+*Files:* new, bob3's: `bounced_light.zig` and `shaders/bounced_light.zig`. A few lines each in Charlie3's
+`renderer.zig`, in `shaders/chunk_opaque_fs.zig` and `shaders/entity_box_fs.zig` with their `_io` files, and one
+switch in the settings; in `build.zig` one import and the names of the kernels.
+
+*3 is good when,* with the switch off, the pictures are the same as before, pixel by pixel, and a frame takes as long
+as before. Whole frames of the game are timed with the light and without it, in the wood and beside a fire, on both
+cards of the laptop: the switch starts on only where the game keeps 60 frames a second. On phones it starts off until
+Simon's own phone has shown its time.
 
 ### 5.11 The land: an island, high in the middle, and nobody's
 
@@ -640,7 +669,7 @@ Simon's answer to question 2 (section 4), and what follows from it. The numbers 
   began the world count for all. Today it is 15 and 5, fixed (`evaluateBackcountryClock`). The sun then goes 1.4 times
   as fast as today. The way up is an hour of walking for a fit hiker who does nothing else: four to six of these days.
 - **Caves that open** (R8): a small change of the rule the land is made by.
-- **Light on the far land** (bob3's, not built; it stays in the lab like the rest of 5.10): the light near one fades
+- **Light on the far land** (bob3's, not built, and no part of what comes into the game now): the light near one fades
   out 160 m from the eye. On a computer its points simply go on outward from there, as far as the island goes. For
   that the game hands over its rings of cubes, the coarsest one filled whole, and nothing more. A phone makes do with
   three numbers for each place: how high the shadow reaches there, how open the sky is, what the land around throws
@@ -748,7 +777,7 @@ decides who does it.
 |---|---|
 | **Alex**, leads | the networks: lessons, nights, reading them; the training's own files; the base (L0); him: his body, his hands, low and steep ground (A1 to A3); the merges into main; the look on both cards and on the phone; publishing, on Simon's word |
 | **Charlie3** | the cut (L1), the picture (L2), then things: the bag, cubes and huts, tools, fire, food (B1 to B3) |
-| **bob3** | light and drawing in the lab; into the game on Simon's word |
+| **bob3** | the forest's light in the game, trees first (5.10), on Simon's word of Dec 25; light and drawing in the lab |
 | whom Simon gives them to, else who is free first | the world: the island, the other players, the first minutes and the trail (C1 to C3) |
 
 ### 7.2 The seams
@@ -932,7 +961,9 @@ What a part needs before it can start:
   where all of it has to come together.
 - **A3** goes no faster than the nights: a kind of ground comes into the game when its lesson has passed the trial
   (5.3).
-- **After all of it:** 16 players, the rope, the woods that push back - what of it Simon likes - and the light.
+- **The light** (bob3, 5.10) comes in beside all of it: what needs nobody now, the picture as soon as Charlie3's
+  repair is in main.
+- **After all of it:** 16 players, the rope, the woods that push back - what of it Simon likes.
 
 ### 7.4 How a part is handed in, here and from the cloud
 
@@ -1347,3 +1378,5 @@ on your own branch. Your leader is Alex: ask and report on the board.
   no story, no music. Worked in: R4, R5, section 2, ideas 4, 8 and 15, 5.5, 5.7 (the words, one by one), 5.12, the
   cards L1, L2 and C3, section 8. Mine, and marked so: where the letters stand, how long they stay, and that the thing
   gets a little brighter too.
+- **Dec 25, 10:14.** The light comes into the game now, trees first, on Simon's word in bob3's session. bob3 proposed
+  four steps; the third no longer waits for the base. Worked in: 5.10, 5.11, 7.1, 7.3.
