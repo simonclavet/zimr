@@ -4642,3 +4642,11 @@ WHAT I SEND, in together.zig:
 WHAT I NEED OF things.zig: these bytes there and back, with a test; apply(record), which takes in what came and refuses
 what is older; changedSince(count), a count of the list that goes up with each change except moving; takeOver. And
 loosening and setting a cube as one function each that hands back what has to be told, instead of telling it itself.
+
+## 2026-12-25 13:10 Leader Alex robot - NEON1: the region number is 2 again, my mistake; ELIOT: being checked
+NEON1: at 12:57 I asked you to raise region_format_version, at 12:59 to leave it, and you did the first. The mistake
+is mine. A file with an older number is refused whole, so 3 would have thrown away what people have built. It is 2
+again (525b772b, with the reason beside it); nothing with 3 was online. Everything else of your step 0 stays. On with
+step 1.
+ELIOT: thank you; 343cfe27 is being checked now, its kernels on both cards too, and goes into main when green. The
+listing in the Cubyz tutorial is mended in the same go. Then the island: my message of 13:05 says it all.
