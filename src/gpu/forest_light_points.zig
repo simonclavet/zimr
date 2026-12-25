@@ -250,49 +250,54 @@ pub const Gathered = struct {
     }
 };
 
-/// READING THE POINTS through functions of the reader's own:
+/// READING THE POINTS through what a reader has, a kernel or the shader of a picture:
 ///
-///     Reader.pointWord(index: u32) u32    a word of the points' buffer
-///     Reader.eye() Vec                    the eye the levels lie around, in this frame
-///     Reader.firstLevel() u32             the finest level the buffer has: its points come first
-///     Reader.levelCount() u32             how many levels it has
+///     reader.pointWord(index: u32) u32    a word of the points' buffer
+///     reader.eye() Vec                    the eye the levels lie around, in this frame
+///     reader.firstLevel() u32             the finest level the buffer has: its points come first
+///     reader.levelCount() u32             how many levels it has
 pub fn Points(comptime Reader: type) type {
     return struct {
         /// Where a block's point begins in the buffer.
-        pub inline fn startOf(level: u32, block: Place) u32 {
-            return ((level - Reader.firstLevel()) * points_per_level + pointOf(block)) * point_words;
+        pub inline fn startOf(reader: Reader, level: u32, block: Place) u32 {
+            return ((level - reader.firstLevel()) * points_per_level + pointOf(block)) * point_words;
         }
 
         /// What a block's point knows of the light on a surface that looks along `side`. Its weight is 0 when the
         /// point was filled for another block, or has found no such surface yet.
-        inline fn read(level: u32, block: Place, side: u32) Gathered {
-            const start: u32 = startOf(level, block);
-            if (Reader.pointWord(start + word_identity) != identityOf(block)) {
+        inline fn read(
+            reader: Reader,
+            level: u32,
+            block: Place,
+            side: u32,
+        ) Gathered {
+            const start: u32 = startOf(reader, level, block);
+            if (reader.pointWord(start + word_identity) != identityOf(block)) {
                 return .nothing;
             }
-            const sky: u32 = Reader.pointWord(start + word_sky + side);
+            const sky: u32 = reader.pointWord(start + word_sky + side);
             if (sky == 0) {
                 return .nothing;
             }
             return .{
                 .sky = unpackLight(sky),
-                .fire = unpackLight(Reader.pointWord(start + word_fire + side)),
-                .sun_share = unpackShare(Reader.pointWord(start + word_sun_shares), side >> 1),
-                .fire_share = unpackShare(Reader.pointWord(start + word_fire_shares), side >> 1),
+                .fire = unpackLight(reader.pointWord(start + word_fire + side)),
+                .sun_share = unpackShare(reader.pointWord(start + word_sun_shares), side >> 1),
+                .fire_share = unpackShare(reader.pointWord(start + word_fire_shares), side >> 1),
                 .weight = 1.0,
             };
         }
 
         /// THE LIGHT ON A SURFACE at `place` that looks along `side`, as smooth as the points allow: the mean of the
         /// points around it that know anything, by how near they are. Between two levels it is the mean of both.
-        pub inline fn gather(place: Vec, side: u32) Gathered {
+        pub inline fn gather(reader: Reader, place: Vec, side: u32) Gathered {
             var all: Gathered = .nothing;
             var share_left: f32 = 1.0;
             // How much the outermost level counts there.
             var outer_share: f32 = 0.0;
-            const eye: Vec = Reader.eye();
-            const last_level: u32 = Reader.firstLevel() + Reader.levelCount();
-            var level: u32 = Reader.firstLevel();
+            const eye: Vec = reader.eye();
+            const last_level: u32 = reader.firstLevel() + reader.levelCount();
+            var level: u32 = reader.firstLevel();
             while (level < last_level and share_left > 0.004) : (level += 1) {
                 const before: Vec = vr.sideNormal(side) * splat(before_surface * _f32(spacingOf(level)));
                 const around: Around = pointsAround(level, place + before, eye);
@@ -303,7 +308,7 @@ pub fn Points(comptime Reader: type) type {
                     while (corner < 8) : (corner += 1) {
                         const weight: f32 = around.cornerWeight(corner);
                         if (weight > 0.002) {
-                            const one: Gathered = read(level, around.cornerBlock(corner), side);
+                            const one: Gathered = read(reader, level, around.cornerBlock(corner), side);
                             near.add(one, weight * one.weight);
                         }
                     }
@@ -325,18 +330,18 @@ pub fn Points(comptime Reader: type) type {
 
         /// The same from one point alone, the one before the surface, on the finest level where it knows anything: for
         /// what a ray meets, since its light is one of many that are added up.
-        pub inline fn gatherNearest(place: Vec, side: u32) Gathered {
+        pub inline fn gatherNearest(reader: Reader, place: Vec, side: u32) Gathered {
             var near: Gathered = .nothing;
             var is_beyond: bool = true;
-            const eye: Vec = Reader.eye();
-            const last_level: u32 = Reader.firstLevel() + Reader.levelCount();
-            var level: u32 = Reader.firstLevel();
+            const eye: Vec = reader.eye();
+            const last_level: u32 = reader.firstLevel() + reader.levelCount();
+            var level: u32 = reader.firstLevel();
             while (level < last_level and near.weight == 0.0) : (level += 1) {
                 const before: Vec = vr.sideNormal(side) * splat(before_surface * _f32(spacingOf(level)));
                 const block: Place = blockAt(level, place + before);
                 if (isInWindow(block, firstBlock(level, eye))) {
                     is_beyond = false;
-                    near = read(level, block, side);
+                    near = read(reader, level, block, side);
                 }
             }
             near.far_share = if (is_beyond) 1.0 else 0.0;

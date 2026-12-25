@@ -58,6 +58,7 @@ pub const felling = @import("felling.zig");
 pub const texture_levels = @import("texture_levels.zig");
 const block_size = @import("shaders/block_size.zig");
 const closed_seams = @import("shaders/closed_seams.zig");
+const bounced_light_land = @import("bounced_light_land.zig");
 const land_draws = @import("land_draws.zig");
 const shadow_map = @import("shaders/shadow_map.zig");
 const crisp_texels = @import("shaders/crisp_texels.zig");
@@ -4998,6 +4999,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(column_kernel);
     refAllDecls(land);
     refAllDecls(land_draws);
+    refAllDecls(bounced_light_land);
     refAllDecls(shadow_map);
     refAllDecls(trailhead);
     refAllDecls(saved_player);
