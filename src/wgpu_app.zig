@@ -4288,12 +4288,7 @@ pub const UiHost = struct {
     /// The widgets only note what is to be drawn, so this may come before `beginDrawing`: an app that draws offscreen
     /// pictures first builds its interface before them, and what one does with it already shows in this frame.
     pub fn begin(self: *UiHost, f: *Frame) ui.Ui {
-        const m: Vec2 = getMousePosition(f.input);
         var snap: ui.InputSnapshot = .{
-            .mouse_pos = m,
-            .mouse_left_down = isMouseButtonDown(f.input, .left),
-            .mouse_left_clicked = isMouseButtonPressed(f.input, .left),
-            .mouse_left_released = isMouseButtonReleased(f.input, .left),
             .mouse_right_clicked = isMouseButtonPressed(f.input, .right),
             .mouse_wheel_y = getMouseWheelMove(f.input),
             .touch_count = getTouchPointCount(f.input),
@@ -4309,6 +4304,7 @@ pub const UiHost = struct {
         // The keys, from the engine's input state; their held durations count on from last frame's snapshot, which
         // the context still holds.
         ui.fillSnapshotKeys(&snap, f.input, &self.ctx.input);
+        ui.fillSnapshotPointer(&snap, &self.ctx, f.input);
         const ui_handle: ui.Ui = self.ctx.beginFrameRaw(
             snap,
             f.input,
