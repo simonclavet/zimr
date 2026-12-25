@@ -1188,6 +1188,8 @@ const BridgeGlobals = struct {
         /// When the workers were made, on `performance.now()`: a pool none of whose workers has said it is ready
         /// `startup_deadline_ms` later is given up (`checkPoolStarted`).
         spawned_at_ms: f64 = 0,
+        /// The frames begun since then.
+        frames_since_spawned: u32 = 0,
         /// Whether the pool was made and then given up - its workers failed to start - so that a job it took and never
         /// ran reads as failed, not as running for ever.
         abandoned_pool: bool = false,
@@ -5262,11 +5264,17 @@ const ZimrJobs = struct {
         }
         g.jobs.usable = true;
         g.jobs.spawned_at_ms = nowMs();
+        g.jobs.frames_since_spawned = 0;
     }
 
     /// How long a pool's workers have to say they are ready (`checkPoolStarted`). Instantiating the kernel wasm takes a
     /// few milliseconds on a phone; a worker that has not started in seconds will not.
     const startup_deadline_ms: f64 = 3000;
+
+    /// The frames a page must have had by then as well. A worker's word waits in line for as long as a frame runs, and
+    /// a page's first can take seconds, where the browser has yet to compile the shaders: one such frame, and workers
+    /// that had long been ready were given up.
+    const startup_deadline_frames: u32 = 30;
 
     /// `performance.now()`.
     fn nowMs() f64 {
@@ -5295,7 +5303,8 @@ const ZimrJobs = struct {
             return;
         }
         const waited_ms: f64 = nowMs() - g.jobs.spawned_at_ms;
-        if (waited_ms > startup_deadline_ms) {
+        const has_listened: bool = g.jobs.frames_since_spawned >= startup_deadline_frames;
+        if (waited_ms > startup_deadline_ms and has_listened) {
             abandonPool("no worker started within 3 s");
         }
     }
@@ -7703,6 +7712,7 @@ const ZimrBoot = struct {
                 // Finish any in-flight GPU-timestamp readback before this frame
                 // records the next one (it reuses the same read buffer).
                 pollGpuTiming();
+                g.jobs.frames_since_spawned +|= 1;
                 // Backing store = CSS box x DPR, applied BEFORE the module
                 // renders so the whole frame sees one surface size.
                 ZimrWgpu.syncCanvasBacking();
