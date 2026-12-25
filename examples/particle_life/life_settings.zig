@@ -43,11 +43,11 @@ pub const Physics = struct {
     glide: f32 = 0.032,
 
     pub const ranges = struct {
-        pub const count: Range = .{ 1000, 1 << 18 };
-        pub const neighbours: Range = .{ 30, 600 };
-        pub const strength: Range = .{ 0, 1000 };
-        pub const core_push: Range = .{ 2, 40 };
-        pub const glide: Range = .{ 0.005, 0.3 };
+        pub const count: Range = .{ 1000, 1 << 18, "more of them want a faster card" };
+        pub const neighbours: Range = .{ 30, 600, "how many others each one feels" };
+        pub const strength: Range = .{ 0, 1000, "how hard all of them pull" };
+        pub const core_push: Range = .{ 2, 40, "how hard they keep their distance" };
+        pub const glide: Range = .{ 0.005, 0.3, "how long they go on by themselves" };
     };
 };
 
@@ -63,10 +63,10 @@ pub const Look = struct {
     trail: f32 = 0.1,
 
     pub const ranges = struct {
-        pub const brightness: Range = .{ 0.2, 10 };
-        pub const size: Range = .{ 0.3, 3 };
-        pub const glow: Range = .{ 0, 1 };
-        pub const trail: Range = .{ 0, 2 };
+        pub const brightness: Range = .{ 0.2, 10, "how bright their lights are" };
+        pub const size: Range = .{ 0.3, 3, "how large each of them is" };
+        pub const glow: Range = .{ 0, 1, "how much light is around them" };
+        pub const trail: Range = .{ 0, 2, "how long their light stays behind" };
     };
 };
 
@@ -159,7 +159,7 @@ pub const Settings = struct {
     changes: Changes = @splat(@splat(null)),
 
     pub const ranges = struct {
-        pub const shape: Range = .{ 0.25, 4 };
+        pub const shape: Range = .{ 0.25, 4, "its width over its height" };
     };
 
     /// The least a world measures each way, in reaches: a little more than five cells of the grid, each half a reach.

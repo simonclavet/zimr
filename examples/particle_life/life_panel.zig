@@ -1,9 +1,10 @@
 //! life_panel - what one has in hand in both worlds, the flat one and the room: a bar with what one wants at any
-//! moment, and a panel with all the rest, the most useful first.
+//! moment, and a panel with all the rest, the most useful first. A line in it says what the thing one touches does.
 //!
 //! Each part changes the settings it is given, whatever else is in them, and says with a `Change` what has to follow.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const EnumArray = std.enums.EnumArray;
 const indexOfScalar = std.mem.indexOfScalar;
 const bufPrint = std.fmt.bufPrint;
 const z = @import("zimr");
@@ -51,6 +52,15 @@ const page_button_room: f32 = 66;
 /// More than this the panel never takes from the picture, in a high window and in a wide one.
 const most_height_below: f32 = 345;
 const most_height: f32 = 460;
+/// No line the panel says has more letters: a narrow phone has no room for them.
+const most_letters: usize = 34;
+const about_table: []const u8 = "discs like, rings flee: drag one";
+/// What the panel says of a part before anything in it was touched.
+const says_first: EnumArray(Part, []const u8) = .initDefault("touch a name to read what it does", .{
+    .likes = about_table,
+    .more = "copy it, and a friend can paste it",
+});
+const says_color: Color = .rgbHex(0xb6c2d6);
 /// The button everybody presses again and again is the bright one.
 const bright_color: Color = .{ .r = 37, .g = 99, .b = 235, .a = 240 };
 
@@ -66,6 +76,12 @@ fn windowOf(f: *const z.Frame) Vec2 {
 /// The height of a button and of a slider in the panel: enough for a finger.
 pub fn rowHeight(u: Ui) f32 {
     return u.style().font_size + 2 * u.style().frame_padding[1];
+}
+
+/// The height of the line in which the panel says something. In the launcher, its pill lies over just this line of a
+/// phone's window, and over no slider.
+fn saysHeight(u: Ui) f32 {
+    return 1.3 * u.style().font_size;
 }
 
 /// The height of the bar's buttons: on a phone, a fingertip's.
@@ -128,24 +144,14 @@ fn controlWidth(u: Ui) f32 {
     return u.getContentRegionAvail()[0] - u.calcTextSize("brightness")[0] - u.style().item_spacing[0];
 }
 
-/// A slider for one number, between the two ends of its range. Its label is the number's own name.
-pub fn slide(u: Ui, values: anytype, comptime name: []const u8) bool {
-    const range: Range = @field(std.meta.Child(@TypeOf(values)).ranges, name);
-    const label: []const u8 = comptime blk: {
-        var words: [name.len]u8 = name[0..name.len].*;
-        std.mem.replaceScalar(u8, &words, '_', ' ');
-        const spelled: [name.len]u8 = words;
-        break :blk &spelled;
-    };
-    u.setNextItemWidth(controlWidth(u));
-    return u.slider(label, &@field(values, name), .{ .min = range[0], .max = range[1] });
-}
-
 /// A row of buttons as large as `size`, one for each name and all alike, the chosen one lit. Which one was pressed.
 fn chooseName(u: Ui, names: []const [:0]const u8, chosen: ?usize, size: Vec2) ?usize {
     const gap: f32 = 2;
     const each: Vec2 = .{ (size[0] + gap) / _f32(names.len) - gap, size[1] };
     u.pushStyle("item_spacing", Vec2{ gap, u.style().item_spacing[1] });
+    defer u.popStyle();
+    // In a narrow window a name needs all of its button.
+    u.pushStyle("frame_padding", Vec2{ 1, u.style().frame_padding[1] });
     defer u.popStyle();
     var pressed: ?usize = null;
     for (names, 0..) |name, nth| {
@@ -170,68 +176,14 @@ fn nameRow(u: Ui, name: []const u8) void {
     u.getWindowDrawList().text(at, name, .{ .size = u.style().font_size, .color = u.style().text });
 }
 
-/// A button for each thing an enum can be.
-fn choose(u: Ui, choice: anytype, size: Vec2) void {
+/// A button for each thing an enum can be. Whether another one was chosen.
+fn choose(u: Ui, choice: anytype, size: Vec2) bool {
     const Choice: type = std.meta.Child(@TypeOf(choice));
     const names: []const [:0]const u8 = @typeInfo(Choice).@"enum".field_names;
-    if (chooseName(u, names, @backingInt(choice.*), size)) |nth| {
-        choice.* = @fromBackingInt(@intCast(nth));
-    }
-}
-
-/// The same with a name beside it, in a row like a slider's.
-pub fn chooseOf(u: Ui, name: []const u8, choice: anytype) void {
-    choose(u, choice, .{ controlWidth(u), rowHeight(u) });
-    nameRow(u, name);
-}
-
-/// A button for each of a few numbers, `label` with the number in units of `unit`. Over a range so wide, a finger
-/// cannot drag a slider to a number. Whether one was pressed.
-fn chooseNumber(
-    u: Ui,
-    name: []const u8,
-    number: *u32,
-    comptime offered: []const u32,
-    comptime label: []const u8,
-    comptime unit: u32,
-) bool {
-    const labels: [offered.len][:0]const u8 = comptime blk: {
-        var spelled: [offered.len][:0]const u8 = undefined;
-        for (offered, &spelled) |value, *text| {
-            text.* = std.fmt.comptimePrint(label, .{value / unit});
-        }
-        break :blk spelled;
-    };
-    const size: Vec2 = .{ controlWidth(u), rowHeight(u) };
-    const pressed: ?usize = chooseName(u, &labels, indexOfScalar(u32, offered, number.*), size);
-    nameRow(u, name);
-    const nth: usize = pressed orelse return false;
-    number.* = offered[nth];
-    return true;
-}
-
-/// What one plays with most: how fast the life goes, how many live it, and how their likes are rolled.
-pub fn showPlay(
-    u: Ui,
-    settings: anytype,
-    clock: *z.FastestClock,
-    comptime counts: []const u32,
-) Change {
-    var change: Change = .nothing;
-    // A frame has as many steps as the machine can take, but never more than this: with one, life is calm.
-    _ = chooseNumber(u, "speed", &clock.most_steps, &.{ 1, 3, 8, 64 }, "x{d}", 1);
-    if (chooseNumber(u, "particles", &settings.physics.count, counts, "{d}k", 1024)) {
-        change = .life;
-    }
-    if (slide(u, &settings.rules, "kinds")) {
-        change = change.also(.life);
-    }
-    inline for (.{ "chase", "kinship", "variety" }) |name| {
-        if (slide(u, &settings.rules, name)) {
-            change = change.also(.pairs);
-        }
-    }
-    return change;
+    const nth: usize = chooseName(u, names, @backingInt(choice.*), size) orelse return false;
+    const chosen: Choice = @fromBackingInt(@intCast(nth));
+    defer choice.* = chosen;
+    return chosen != choice.*;
 }
 
 /// How long each kernel runs, where the machine tells it.
@@ -268,14 +220,16 @@ pub const Panel = struct {
     /// Whether time stands still.
     is_paused: bool = false,
     /// How high what each part shows was when it was last shown: the panel is no higher than that asks for.
-    heights: std.enums.EnumArray(Part, f32) = .initFill(most_height),
+    heights: EnumArray(Part, f32) = .initFill(most_height),
     /// The pair one has picked in the table: who feels, and for whom.
     chosen: [2]u32 = .{ 0, 1 },
     /// The chosen pair's pull when the pointer went down on it, and where that was.
     pull_at_press: f32 = 0,
     press: Vec2 = .{ 0, 0 },
-    /// What became of the last text.
-    says: []const u8 = "",
+    /// What it says under what it shows: what the thing just touched does, or what became of a text.
+    says: []const u8 = says_first.get(.play),
+    /// How far down in the window somebody asks what a thing does, if anybody does.
+    asked_at: ?f32 = null,
 
     /// The open panel, until it is closed.
     pub const Opened = struct {
@@ -292,13 +246,116 @@ pub const Panel = struct {
             const height: f32 = u.cursorScreenPos()[1] - u.style().item_spacing[1] - opened.top + 1;
             opened.panel.heights.set(opened.panel.part, height);
             u.endChild();
+            const list: z.ui_real.DrawListHandle = u.getWindowDrawList();
+            list.text(u.cursorScreenPos(), opened.panel.says, .{ .size = u.style().font_size, .color = says_color });
+            u.dummy(.{ 0, saysHeight(u) });
             if (opened.names_height > 0) {
                 const width: f32 = u.getContentRegionAvail()[0] - page_button_room;
-                choose(u, &opened.panel.part, .{ width, opened.names_height });
+                opened.panel.choosePart(u, .{ width, opened.names_height });
             }
             opened.window.close();
         }
     };
+
+    fn choosePart(panel: *Panel, u: Ui, size: Vec2) void {
+        if (choose(u, &panel.part, size)) {
+            panel.says = says_first.get(panel.part);
+        }
+    }
+
+    /// What was just shown says what it does, if somebody asks about its row.
+    fn explain(panel: *Panel, u: Ui, comptime words: []const u8) void {
+        if (words.len > most_letters) {
+            @compileError("the panel has no room for: " ++ words);
+        }
+        const asked_at: f32 = panel.asked_at orelse return;
+        if (asked_at >= u.getItemRectMin()[1] and asked_at < u.getItemRectMax()[1]) {
+            panel.says = words;
+        }
+    }
+
+    /// A slider for one number, between the two ends of its range. Its label is the number's own name.
+    pub fn slide(panel: *Panel, u: Ui, values: anytype, comptime name: []const u8) bool {
+        const range: Range = comptime @field(std.meta.Child(@TypeOf(values)).ranges, name);
+        const label: []const u8 = comptime blk: {
+            var words: [name.len]u8 = name[0..name.len].*;
+            std.mem.replaceScalar(u8, &words, '_', ' ');
+            const spelled: [name.len]u8 = words;
+            break :blk &spelled;
+        };
+        u.setNextItemWidth(controlWidth(u));
+        const is_changed: bool = u.slider(label, &@field(values, name), .{ .min = range[0], .max = range[1] });
+        panel.explain(u, range[2]);
+        return is_changed;
+    }
+
+    /// A button for each thing an enum can be, and a name beside them, in a row like a slider's.
+    pub fn chooseOf(
+        panel: *Panel,
+        u: Ui,
+        name: []const u8,
+        choice: anytype,
+        comptime words: []const u8,
+    ) void {
+        _ = choose(u, choice, .{ controlWidth(u), rowHeight(u) });
+        nameRow(u, name);
+        panel.explain(u, words);
+    }
+
+    /// A button for each of a few numbers, `label` with the number in units of `unit`. Over a range so wide, a finger
+    /// cannot drag a slider to a number. Whether one was pressed.
+    fn chooseNumber(
+        panel: *Panel,
+        u: Ui,
+        name: []const u8,
+        number: *u32,
+        comptime offered: []const u32,
+        comptime label: []const u8,
+        comptime unit: u32,
+        comptime words: []const u8,
+    ) bool {
+        const labels: [offered.len][:0]const u8 = comptime blk: {
+            var spelled: [offered.len][:0]const u8 = undefined;
+            for (offered, &spelled) |value, *text| {
+                text.* = std.fmt.comptimePrint(label, .{value / unit});
+            }
+            break :blk spelled;
+        };
+        const size: Vec2 = .{ controlWidth(u), rowHeight(u) };
+        const pressed: ?usize = chooseName(u, &labels, indexOfScalar(u32, offered, number.*), size);
+        nameRow(u, name);
+        panel.explain(u, words);
+        const nth: usize = pressed orelse return false;
+        number.* = offered[nth];
+        return true;
+    }
+
+    /// What one plays with most: how fast the life goes, how many live it, and how their likes are rolled.
+    pub fn showPlay(
+        panel: *Panel,
+        u: Ui,
+        settings: anytype,
+        clock: *z.FastestClock,
+        comptime counts: []const u32,
+    ) Change {
+        var change: Change = .nothing;
+        // A frame has as many steps as the machine can take, but never more than this: with one, life is calm.
+        const speeds: []const u32 = &.{ 1, 3, 8, 64 };
+        _ = panel.chooseNumber(u, "speed", &clock.most_steps, speeds, "x{d}", 1, "the most steps in one picture");
+        const about_count: []const u8 = @TypeOf(settings.physics).ranges.count[2];
+        if (panel.chooseNumber(u, "particles", &settings.physics.count, counts, "{d}k", 1024, about_count)) {
+            change = .life;
+        }
+        if (panel.slide(u, &settings.rules, "kinds")) {
+            change = change.also(.life);
+        }
+        inline for (.{ "chase", "kinship" }) |name| {
+            if (panel.slide(u, &settings.rules, name)) {
+                change = change.also(.pairs);
+            }
+        }
+        return change;
+    }
 
     /// The rules of another seed. Everybody stays where they are, and finds other friends. If time stood still, it goes
     /// on, or one would see nothing of it.
@@ -424,10 +481,10 @@ pub const Panel = struct {
         const spacing: f32 = u.style().item_spacing[1];
         // Under what the part shows, the names stand beside the page's own button, in the middle of its height.
         const names_margin: f32 = if (is_high) (page_button_room - names_height) / 2 else padding;
-        const around: f32 = padding + names_height + spacing + names_margin;
+        const around: f32 = padding + saysHeight(u) + spacing + names_height + spacing + names_margin;
         const wanted: f32 = panel.heights.get(panel.part) + around;
         const most: f32 =
-            if (is_high) @min(window[1] / 2, most_height_below) else @min(window[1] - bar_height, most_height);
+            if (is_high) @min(0.55 * window[1], most_height_below) else @min(window[1] - bar_height, most_height);
         const height: f32 = @min(wanted, most);
         const width: f32 = if (Ui.isNarrow(window[0])) window[0] else 340;
         u.setNextWindowPos(.{ 0, if (is_high) window[1] - height else bar_height }, .{});
@@ -436,8 +493,17 @@ pub const Panel = struct {
             .{ .no_move = true, .no_resize = true, .no_title_bar = true, .no_scrollbar = true };
         const handle: z.ui_real.WindowHandle = u.window("life", .{ .flags = flags }) orelse return null;
         if (!is_high) {
-            choose(u, &panel.part, .{ u.getContentRegionAvail()[0], names_height });
+            panel.choosePart(u, .{ u.getContentRegionAvail()[0], names_height });
         }
+        // A press asks what a thing does, and so does a mouse on its way over it. A finger that is dragged somewhere
+        // else does not ask what is there.
+        const top: f32 = u.cursorScreenPos()[1];
+        const pointer: Vec2 = z.getMousePosition(f.input);
+        const is_on_its_way: bool =
+            !z.isMouseButtonDown(f.input, .left) and @reduce(.Or, z.getMouseDelta(f.input) != splat2(0));
+        const asks: bool = z.isMouseButtonPressed(f.input, .left) or is_on_its_way;
+        const is_inside: bool = pointer[0] < width and pointer[1] >= top and pointer[1] < top + height - around;
+        panel.asked_at = if (asks and is_inside) pointer[1] else null;
         // Each part scrolls by itself, and the names stay.
         // lint:off scope-balance: `close` ends it
         if (!u.beginChild(@tagName(panel.part), .{ u.getContentRegionAvail()[0], height - around }, .{})) {
@@ -486,6 +552,7 @@ pub const Panel = struct {
         const pointer: Vec2 = z.getMousePosition(f.input);
         var change: Change = .nothing;
         _ = u.invisibleButton("who likes whom", splat2(cell * cells_across));
+        panel.explain(u, about_table);
         if (u.isItemActivated()) {
             const pressed: Vec2 =
                 clamp((pointer - corner) / splat2(cell) - splat2(1), splat2(0), splat2(_f32(kinds - 1)));
@@ -563,7 +630,7 @@ pub const Panel = struct {
         u.endGroup();
         var is_changed: bool = false;
         inline for (.{ "pull", "core", "reach" }) |name| {
-            is_changed = slide(u, &pair, name) or is_changed;
+            is_changed = panel.slide(u, &pair, name) or is_changed;
         }
         if (is_changed) {
             change = panel.changePair(settings, pair);
@@ -602,9 +669,7 @@ pub const Panel = struct {
             change = panel.changeSeed(settings, seed +% 1);
         }
         nameRow(u, "the world's seed");
-        if (panel.says.len > 0) {
-            u.text("{s}", .{panel.says});
-        }
+        panel.explain(u, "every number is another world");
         return change;
     }
 

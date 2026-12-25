@@ -289,13 +289,13 @@ fn drawSpace(f: *z.Frame, s: *State) void {
 
 /// What one plays with most, and first of all how much of the dust one sees.
 fn showPlay(u: Ui, s: *State) Change {
-    _ = life_panel.slide(u, &s.settings.look, "dust");
-    return life_panel.showPlay(u, &s.settings, &s.clock, &.{ 8_192, 16_384, 32_768, 65_536, 131_072 });
+    _ = s.panel.slide(u, &s.settings.look, "dust");
+    return s.panel.showPlay(u, &s.settings, &s.clock, &.{ 8_192, 16_384, 32_768, 65_536, 131_072 });
 }
 
 fn showLook(u: Ui, s: *State) Change {
-    inline for (.{ "dust", "ship_speed", "engines", "brightness", "glow", "size", "turning" }) |name| {
-        _ = life_panel.slide(u, &s.settings.look, name);
+    inline for (.{ "ship_speed", "engines", "brightness", "glow", "size", "turning" }) |name| {
+        _ = s.panel.slide(u, &s.settings.look, name);
     }
     return .nothing;
 }
@@ -303,9 +303,10 @@ fn showLook(u: Ui, s: *State) Change {
 fn showLaws(u: Ui, s: *State) Change {
     const physics: *life_settings_3d.Physics = &s.settings.physics;
     inline for (.{ "strength", "core_push", "glide", "top_speed" }) |name| {
-        _ = life_panel.slide(u, physics, name);
+        _ = s.panel.slide(u, physics, name);
     }
-    return if (life_panel.slide(u, physics, "neighbours")) .life else .nothing;
+    const change: Change = if (s.panel.slide(u, physics, "neighbours")) .life else .nothing;
+    return change.also(if (s.panel.slide(u, &s.settings.rules, "variety")) .pairs else .nothing);
 }
 
 /// What is wanted now and then, and at last what the machine has to do for all this.

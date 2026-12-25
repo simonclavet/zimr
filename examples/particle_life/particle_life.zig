@@ -65,8 +65,8 @@ const Brush = struct {
     touch: ?Vec2 = null,
 
     pub const ranges = struct {
-        pub const radius: Range = .{ 20, 300 };
-        pub const strength: Range = .{ 0, 600 };
+        pub const radius: Range = .{ 20, 300, "how wide your finger is" };
+        pub const strength: Range = .{ 0, 600, "how hard your finger pulls" };
     };
 };
 
@@ -96,7 +96,7 @@ const State = struct {
     panel: life_panel.Panel = .{
         .colorOf = light_io.colorOf,
         .lively_seeds = &life_rules.lively_seeds,
-        .hint = "drag to pull them, pinch to go nearer",
+        .hint = "drag to pull, pinch to go nearer",
     },
     times: life_panel.Times(&life.kernels) = .{},
 };
@@ -368,16 +368,16 @@ fn showPaints(u: Ui, s: *State) void {
 
 /// What one plays with most, and first of all what a finger does.
 fn showPlay(u: Ui, s: *State) Change {
-    life_panel.chooseOf(u, "brush", &s.brush.tool);
+    s.panel.chooseOf(u, "brush", &s.brush.tool, "what your finger does to them");
     if (s.brush.tool == .paint) {
         showPaints(u, s);
     }
-    return life_panel.showPlay(u, &s.settings, &s.clock, &.{ 4_096, 16_384, 32_768, 65_536, 262_144 });
+    return s.panel.showPlay(u, &s.settings, &s.clock, &.{ 4_096, 16_384, 32_768, 65_536, 262_144 });
 }
 
 fn showLook(u: Ui, s: *State) Change {
     inline for (.{ "brightness", "size", "glow", "trail" }) |name| {
-        _ = life_panel.slide(u, &s.settings.look, name);
+        _ = s.panel.slide(u, &s.settings.look, name);
     }
     return .nothing;
 }
@@ -385,14 +385,17 @@ fn showLook(u: Ui, s: *State) Change {
 fn showLaws(u: Ui, s: *State) Change {
     const physics: *life_settings.Physics = &s.settings.physics;
     inline for (.{ "strength", "core_push", "glide" }) |name| {
-        _ = life_panel.slide(u, physics, name);
+        _ = s.panel.slide(u, physics, name);
     }
-    const change: Change = if (life_panel.slide(u, physics, "neighbours")) .life else .nothing;
+    var change: Change = if (s.panel.slide(u, physics, "neighbours")) .life else .nothing;
+    if (s.panel.slide(u, &s.settings.rules, "variety")) {
+        change = change.also(.pairs);
+    }
     u.separatorText("the brush");
     u.pushId("brush");
     defer u.popId();
     inline for (.{ "radius", "strength" }) |name| {
-        _ = life_panel.slide(u, &s.brush, name);
+        _ = s.panel.slide(u, &s.brush, name);
     }
     return change;
 }

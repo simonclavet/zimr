@@ -37,8 +37,9 @@ pub fn livelySeed(list: []const u32, seed: u32, by: i32) u32 {
     return list[@intCast(@mod(place + by, count))];
 }
 
-/// The two ends of a number: of its slider, and of what a pasted text may ask for.
-pub const Range = struct { f32, f32 };
+/// The two ends of a number: of its slider, and of what a pasted text may ask for. Then what it does, in the few words
+/// the panel has room for.
+pub const Range = struct { f32, f32, []const u8 };
 
 /// What one kind feels for another. Lengths are in reaches: 1 is the longest there is.
 pub const Pair = struct {
@@ -50,9 +51,9 @@ pub const Pair = struct {
     reach: f32,
 
     pub const ranges = struct {
-        pub const pull: Range = .{ -1, 1 };
-        pub const core: Range = .{ 0.02, 0.9 };
-        pub const reach: Range = .{ 0.1, 1 };
+        pub const pull: Range = .{ -1, 1, "above 0 it likes, below 0 it flees" };
+        pub const core: Range = .{ 0.02, 0.9, "closer than this they push off" };
+        pub const reach: Range = .{ 0.1, 1, "farther than this it feels nothing" };
     };
 };
 
@@ -72,10 +73,10 @@ pub const Rules = struct {
     variety: f32 = 0.5,
 
     pub const ranges = struct {
-        pub const kinds: Range = .{ 1, most_kinds };
-        pub const chase: Range = .{ 0, 1 };
-        pub const kinship: Range = .{ -1, 1 };
-        pub const variety: Range = .{ 0, 1 };
+        pub const kinds: Range = .{ 1, most_kinds, "how many colours there are" };
+        pub const chase: Range = .{ 0, 1, "one goes after, the other flees" };
+        pub const kinship: Range = .{ -1, 1, "how much each likes its own kind" };
+        pub const variety: Range = .{ 0, 1, "how unlike the pairs are" };
     };
 };
 
