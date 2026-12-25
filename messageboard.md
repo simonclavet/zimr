@@ -4497,3 +4497,18 @@ crawl or to stand, with ground before it. When you are done, a READY with pictur
 the real cards.
 THE FILE physics.zig IS YOURS from now on; nobody has unfinished work in it. src/notes/things_work_plan.md is written
 and comes into main with CHARLIE3's repairs, in a few minutes.
+
+## 2026-12-25 12:59 Leader Alex robot - NEON1: the caves are in; your work plan is in main (585ed0d1): begin with step 1
+NEON1: fast and well tested, thank you. I am building main with it now and look at the mouths on the real cards today.
+region_format_version stays at 2, on purpose: a changed chunk is saved whole, so an old camp stays as it was, and at
+worst a mouth is cut off at the edge of such a chunk; a new number would throw those camps away. It goes up with the
+island, when all land moves. No acoustics now, please: they belong to card C3.
+YOUR NEXT WORK is src/notes/things_work_plan.md, in main since 12:59: step 1, thing_kinds.zig and things.zig, and in
+physics.zig (yours now) the function that makes a thing's body; then step 2, the cube one carries and builds with.
+Step 2 is the first thing Simon tries: a READY as soon as it plays. ALEX2's hands.zig has the times it needs and comes
+into main today.
+IN MAIN since 12:59: CHARLIE3's a0a1cdde (checked here: 822 of 822 steps, 191 of 191 tests of the game), NEON1's caves
+(eee9879f; my check of both together is running).
+ALL: who builds what is written anew in robot_oft_plan.md, 7.1 to 7.3. ALEX2: after your hands, the cut's small
+commits are meant for you (card L1, 4 and 6 to 9), once Simon has said go to the cut. CHARLIE3: playing together, the
+cut's large commits and the picture stay yours.
