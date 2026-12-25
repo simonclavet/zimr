@@ -1,6 +1,6 @@
 # Outfirst Trails — Master Engineering & Game Design Plan
 
-**Status:** v12 (Dec 24) — B1–B5, most of **B6**, the small cubes (B6.15) and the first half of **B10, the clearing**, are **shipped** (last: the keys, D13). **Today: B11, the valley** — a body that fits the woods, slim trunks, woods one can walk in, and a start beside a lake, a forest, a clearing and a mountain. Next: B10.6, then the backlog of §8.
+**Status:** v12 (Dec 24) — B1–B5, most of **B6**, the small cubes (B6.15) and the first half of **B10, the clearing**, are **shipped** (last: **B11, the valley** — a body that fits the woods, slim trunks, woods one can walk in, and a start beside a lake, a forest, a clearing and a mountain). **Built: B8.7**, worlds that come back. Next: B8.8, B10.6, then the backlog of §8.
 **Reading order:** §1–§6 are the locked design (unchanged since v9 but for D8 and D9, which came on Dec 23, and D10 to D13, which came on Dec 24); §7 is the shipped roadmap; §8 the backlog; §9 decided/parked; §10 the journal; §11 the open decisions.
 **Game Title:** **Outfirst Trails**
 **Target Location:** `examples/cubyz/` inside `simonclavet/zimr` (keeps the `cubyz` build/test step names and 100% of existing Cubyz features intact; window & web page titles become *"Outfirst Trails (zimr)"*).
@@ -738,12 +738,16 @@ Simon, Dec 23: *"thick trees and bushes in which we carve trails"* and *"clearin
   - *Problem:* in the dark woods the machete's blade was white and a stick on the ground glowed orange: boxes knew neither shade nor shadow, and a falling tree would have shone the same way.
   - *Approach:* boxes read the land's shadow map and get the land's shares of sky, sun and moon. The light of the sky under a roof comes from the eye's own looks (0.63 measured on the ground of three woods, 0.97 and more as soon as a sixth of the sky is open). For the hand one look goes to the sun.
   - *Left:* one light of the sky for all boxes, that of the player's place; boxes cast no shadow.
-- **B10.12 The woods on a phone (P0) — FIRST STEP SHIPPED `544cc2bb`, his numbers awaited** (`land_draws.zig`).
+- **B10.12 The woods on a phone (P0) — FOUND: 75 ms a frame are 17** (the shaders' lamps, `land_draws.zig`).
   - *Problem:* Simon, Dec 23, 22:08: *"On phone fps is very bad"*. Each part of the old game had run alone at 17 ms a frame there; the woods put 1.27 million faces around the player.
   - *Approach so far:* of each chunk only the directions that can be seen are drawn, the nearest chunks first; the shadow map is drawn again only when the eye has gone 1.5 m, the sun has turned by a fifth of a degree or the land has changed, not again within six frames unless the origin moves or the moon takes over, and only from the faces the light shines on; a touch screen draws the land with about 1.1 million pixels, half of what the phone has. The desktop's pictures are the same: at dusk and at night to the pixel, by day but for 92 to 1245 of 921,600 pixels at the edges of shadows. The phone's own draw list was looked at in the browser, not yet compared pixel by pixel.
   - *Measured:* 4.38 to 3.36 ms a frame in the woods on the Radeon at 1280x720 (median of three runs, the program of 21:14 against that of 22:19). A desktop gets only the shadow map's part of this, for its draw lists are made whole on the GPU. Not measured: how many faces the page of 21:19 drew a frame. Nothing measured on the phone yet: the line at the top left (fps, ms, cpu, size, faces) tells whether its processor or its GPU is the limit, and goes again when the woods run well.
   - *Repaired (`c864cde3`): under a low sun the shadows jumped* (found by Bob3). Seen in 30 pictures of an evening, three frames apart: before, the shadows stood still for 22 of them and then moved 2,172 to 2,879 pixels at once; now they move 570 to 720 every third picture. By day the light turns a fifth of a degree in about a second. Then the shadow of a 10 m tree moves by 7 cm with the sun at 45 degrees, but by half a metre at 15. So the rule must count how far the tip goes, which is the turn divided by the square of the light's height `z`: draw again at 0.007 m for each metre of what casts, with `z` no lower than the 0.16 at which `computeTexelSnappedLightVp` holds the light. Below about 13 degrees that means every sixth frame, as when walking. *Check:* along the sun's own way, at 60 frames a second, the tip of a 10 m shadow never jumps farther than 20 cm between sunrise and sunset, and by day fewer than one frame in 40 draws the map. *Still open:* six frames last longer on a slow device. At 20 frames a second the last minutes before sunset would jump by about half a metre; what the map costs there decides whether it may be drawn more often.
   - *SHIPPED `b85e0667`: the game measures the device* (`frame_costs.zig`). MENU, Settings, "Measure This Device": for half a minute the game draws one view, and every few seconds something else about it changes: a quarter of the pixels, the hidden faces too, each draw cut into four, the shadow map in every frame, no shadows, no bloom, no land. The table can be copied: what a frame then takes, the GPU's own time and the processor's, faces, calls. So one visit to the phone tells what a pixel, a face, a call and the shadow map cost, instead of one visit for each question. The GPU's time was there all along (`wgpu.gpuMs`, from the browser's timestamps, and 0 where the browser has none); the line at the top left gets it too, in place of the picture's size. Where it is 0, a frame shorter than the screen's own beat shows no difference.
+  - *FOUND (Dec 24, his phone's two tables): it was how the shaders read the lamps.* Four picture shaders went through the eight lamps in a loop that picked each out of the settings by a number that changes. The first table (17:27, 1466x702 pixels) said that 45 to 49 of the GPU's 64 ms were the land's pixels, and that faces, calls, shadows and bloom hardly count. The second (18:20, 756x1439, at night in the woods, one shader against the other in the same view): **75.2 ms a frame with the lamps as before, 17.1 with each picked by a number known when the shader is built** (`inline for`); the GPU's own time 67.7 and 10.2.
+    - The rest of the shading is within the noise now: no shadow reads, no pictures, one plain color, a quarter of the pixels, all 16.6 to 16.9 ms, which is the screen's own beat. All the pixels of the phone instead of half: 18.0 ms, the GPU 12.8.
+    - *Not known:* why. Whoever wrote the shaders' glue hands each one a copy of the whole settings, and the guess is that such a number makes the phone's compiler keep that copy in memory for every pixel. But the land's shader of Dec 23 had the same loop and ran within 17 ms at all the pixels. So a rule for all shaders (E13), and no theory.
+    - *What remains of the 17 ms:* 8.3 on the processor, 5.2 of them the menus (each panel's nine parts are nine draws; one in `src/ui.zig`, after the night), and the screen, which is closed and opened again around each picture drawn beside it.
   - *Then the processor:* a frame's 4 ms on the laptop are not split yet. `z.profiler` has zones for that. And every web build is made for size (ReleaseSmall, `build.zig`): what one made for speed would gain is measured before it is proposed to the leader.
   - *Planned: the light out of the rectangles* (Bob3's light plan, draft 3, step A). A rectangle ends wherever the counted light goes down a step or a corner is shaded. Instead, each face of a cube gets a word of 4 bytes behind the chunk's rectangles, and the 24 bits of light and shade in a rectangle become the way to its first word. The pixel reads the word of its cube and blends the four corners. The look stays, and a rectangle grows over all faces with the same picture.
     - The whole count fits: four colors of 6 bits and four corners of 2. So the light falls in steps three times finer.
@@ -752,7 +756,7 @@ Simon, Dec 23: *"thick trees and bushes in which we carve trails"* and *"clearin
     - *First* Bob3 counts for each ring how many rectangles it saves, leaves apart from the rest. *Then* it is built, if the phone's line says that the rectangles are the brake: as slow at half the resolution, with the processor idle.
   - *Next, by what the line says:* GPU: four corners a face instead of six (an index buffer), full detail nearer to the player, the screen's pass left closed between the offscreen ones (engine). Processor: a profile of `updateFrame` first.
 
-### Milestone B11 — The Valley (P0, Dec 24: the plan of the day) — BUILT
+### Milestone B11 — The Valley (P0, Dec 24: the plan of the day) — SHIPPED `9a80052d`
 
 Simon's words are in §1. A day's work, in this order; each item has its own check, and the pictures decide.
 
@@ -807,10 +811,16 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
 - **B8.4 Particles:** per-axis collision, break debris with sub-tile UVs from the atlas, per-material gravity.
 - **B8.5 Gamepad:** zimr has no gamepad input. The game side lives in `examples/cubyz/`; the platform input in `src/` goes through the engine backlog (leader's OK).
 - **B8.6 Thumb controls — DONE.** `touch_controls.zig`: the left thumb walks (past the ring: runs), the right one looks, round buttons for the rest, a slot is taken in hand by a tap and turned by a second one. The panels, the chat, the prompt and the toasts fit a phone held either way, and the settings have the resolution and the frame's numbers. The layout is plain data, tested on seven screens held both ways: nothing a thumb needs lies over anything else.
-- **B8.7 A saved world comes back (P0, found Dec 24).**
-  - *Problem:* "Play" makes a world anew from its seed and never reads what "Save World" put into the browser, so a camp is lost with the page. A world that is only found in the browser even gets a wrong seed, a hash of its name. The file itself holds the land, the fires, the wood, flags, cairns and traps, but not where the player was, what is in the pack, nor whether the world is a creative one. "Delete" leaves the file where it is, and a browser that fails to save says nothing. On a desktop "Save World" keeps nothing at all, though it says so: only "Export" writes a file.
-  - *Approach:* the player goes into the file: place, look, game mode, pack. "Play" and "Quick Launch" read the file first and begin a world from its seed only where there is none; an older file says so, and a new world begins. "Delete" takes the file away, and a new world never gets the name of another. A desktop says that only "Export" keeps a world. Later: the desktop keeps them too (the engine's `z.saveValue` can), and a world saves itself, on the way to the title and every few minutes.
-  - *Check:* dig, fill the pack, walk off, save, close the page, open it: the hole, the pack, the place and the look are there.
+- **B8.7 A saved world comes back (P0, found Dec 24) — BUILT.**
+  - *What was wrong:* "Play" made a world anew from its seed and never read what "Save World" had put into the browser, so a camp was lost with the page. A save held the land, the fires, the wood, flags, cairns and traps, but not the player, the pack, the signs, nor whether the world is a creative one. A world found in the browser got a wrong seed; two worlds of one name wrote over each other; "Delete" left the file; a browser that failed to save said nothing; a desktop said "Saved" and kept nothing; a file with one wrong bit opened, with a hole in its land.
+  - *What it is now:* the player is in the save (`saved_player.zig`: place, look, mode, slot in hand, pack, signs), and a checksum of all of it is at its end. "Play" reads the save first, and "Continue" on the title offers the world that was saved last. A desktop keeps its worlds too. What cannot be read stays as it is, with a message that says why. An older game's world stays too, and a new one begins beside it.
+  - *The game saves by itself:* after 15 seconds, then every minute of play, and on the way to the title. Two windows with one world would destroy each other's work, so `save_queue.zig` looks first: what somebody else has saved under that name stays, and the world of this window goes on as "Emerald Valley 2".
+  - *Measured* on a much played world (300 chunks changed, 217 KB): 45 ms for the first save, 5 ms for each later one; in the small build that browsers get, 116 and 14 ms.
+  - *Not yet:* what lies about loose (B8.8); what a guest has done in a friend's world; the last minute, when a phone closes a page in the background (E9).
+- **B8.8 What lies about comes back too (P1).**
+  - *Problem:* blocks that were dug and not picked up, stones, crates and food on the ground are in no save. They lie among the bodies of the physics (`DynamicBodyEntry`). The server's `ItemDropPool` (`items.zig`), meant for them, was never filled by anything: use it or take it out.
+  - *Approach:* one more file in the save: for each what it is, where it lies and how it is turned, in the order of their distance from the player, a few hundred at most. They are put down when their land is there, as the wood is (`syncFirewoodStasis`).
+  - *Check:* dig three blocks and leave them, move a stone, save, open: all four lie where they were, and none falls through the ground.
 
 ### Milestone B9 — Look Variety, Still Zero External Assets (P2)
 
@@ -833,6 +843,11 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
 | E6 | Lazy asset dependency + `-Dskip-pack` | faster inner loop |
 | E7 | Lint symbol bans that encode cost; assertion density | cost rules checked, not remembered |
 | E8 | Comptime backend-contract check | Vulkan/WebGPU backends cannot silently diverge |
+| E9 | An app hears that its page goes into the background | a phone may close a hidden page at any time, and with it all that was not saved |
+| E10 | `web.storage` makes the changes to a file in the order in which they were asked for | of two writes at once the older may end last; `save_queue.zig` keeps the order for this game alone |
+| E11 | A ray that runs exactly along the seam between two blocks meets one of them (`rayVsVoxelGrid`) | somebody at a whole meter who looks exactly along an axis sees no ground to dig: of the two blocks only one is asked, and rounding puts the ray just outside of it (computed: on each of 256 whole meters) |
+| E12 | The voxel collider says when a query holds more than its 256 boxes | the rest is left out, x first, without a word (read by Bob3, not measured): a log of 3 m that lies askew in a thicket or on a steep slope might sink in at one end |
+| E13 | The engine's shaders read no array of the settings by a number that changes | on an Adreno 7xx that took 58 of 75 ms of a frame here (B10.12). The same pattern stands in `src/shaders/pbr_fs.zig`, `deferred_shading_fs.zig`, `normalmap_fs.zig`, `effect_palette_fs.zig`, `effect_spotlight_fs.zig` and `examples/rt_fs.zig`: read, not measured. Picture shaders also skip `tools/spirvopt.zig`, which the kernels go through |
 
 *Source:* the Aether engine (MPL-2.0; ideas only). zimr is already ahead of it on WebGPU/Vulkan compute, web multiplayer with encryption, the Zig-only toolchain, single-file pages, Android, headless GPU tests and the linter.
 
@@ -899,6 +914,17 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   swum, dug, frozen to death at night and begun again. Of 26 planted faults a test finds 24. It does not find trunks
   that stay two cubes wide up to the top, nor three times the bushes, in which one still walks. The page that Simon has
   (13) is byte for byte the build that passed.
+- **Dec 24, evening: B8.7, saved worlds.** The valley was pushed at 15:01 on Simon's word and is in main. Then the saves,
+  which nobody had ever loaded. *Learned:* (1) every test of the archive passed, and no world came back: each half was
+  tested against itself, and nothing tried the way of a player, who saves, closes the page and opens it. (2) One wrong
+  bit in a good save showed what the game does with a damaged one: it opened it, and logged the same line with each
+  frame over half the page. (3) A game that saves by itself can take worlds away too: an old window, an older game's
+  file. Each of them now stays beside the new world, never under it. *On the way:* of 51 blocks dug along one line of
+  sight, none reached the pack: they fell to the bottom of their hole, and the pull toward the player was weaker than
+  their weight. My first repair went into another kind of dropped things, which had a test of its own, and which no code
+  of the game ever made; a look at the page showed the blocks still lying there. That kind is out now. What a stroke dug
+  tumbles for half a second and then flies to the hand, through whatever is in its way: all 51 arrive. (4) Before a
+  repair, see that the game runs through the code; after it, look at the game.
 
 ---
 
@@ -911,4 +937,4 @@ B1–B5 and what §8 marks as shipped are done. Nothing else in §8 starts befor
 3. **B6.5:** on which browser and GPU was the edge vanishing seen, so the web capture reproduces it?
    **B6.9:** the second page's table from the phone says whether the kernel or the driver is at fault.
 4. **B8.1:** OK to port ClassiCube's BSD-3 animation curves with attribution?
-5. **Engine backlog:** which of E1–E8 to propose to the leader, and when.
+5. **Engine backlog:** which of E1–E13 to propose to the leader, and when.

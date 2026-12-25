@@ -125,7 +125,15 @@
       "module": "compute",
       "stars": 3,
       "title": "zimr - WebGPU - 20k GPU fluid (sorted)",
-      "description": "a 20000-particle viscoelastic fluid entirely on the GPU: eleven kernels with a counting-sort neighbour grid, drawn zero-copy",
+      "description": "a 20000-particle viscoelastic fluid entirely on the GPU: eight kernels with a counting-sort neighbour grid, drawn zero-copy",
+      "functions": []
+    },
+    {
+      "name": "particle_life",
+      "module": "compute",
+      "stars": 4,
+      "title": "zimr - particle life",
+      "description": "six kinds of particles, each drawn to some and fleeing others: worms, cells and hunters come by themselves, 65,536 particles entirely on the GPU, and a brush to stir them",
       "functions": []
     },
     {

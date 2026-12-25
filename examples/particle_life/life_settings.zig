@@ -1,0 +1,229 @@
+//! life_settings - everything that makes a life what it is, and the line of text it can be told in: paste it on another
+//! machine, and there is the same kind of life.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const expectApproxEqRel = std.testing.expectApproxEqRel;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const expectError = std.testing.expectError;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const Io = std.Io;
+const expectEqualDeep = std.testing.expectEqualDeep;
+const testing_allocator = std.testing.allocator;
+const zm = @import("zm");
+const _f32 = zm._f32;
+const Vec2 = zm.Vec2;
+const clamp = zm.clamp;
+const pi = zm.pi;
+const life_rules = @import("life_rules.zig");
+const Pair = life_rules.Pair;
+const Range = life_rules.Range;
+const Rules = life_rules.Rules;
+const Table = life_rules.Table;
+const most_kinds = life_rules.most_kinds;
+
+/// The laws of a world, beside its rules.
+pub const Physics = struct {
+    count: u32 = 65_536,
+    /// How many others a particle feels, in a world spread evenly: the world is as large as that asks for.
+    neighbours: f32 = 250,
+    /// What the whole pull of all of them does to a speed, in reaches per second, in a second.
+    strength: f32 = 250,
+    /// How hard the cores push, beside a pull of 1.
+    core_push: f32 = 12,
+    /// The time in which a particle left alone loses half its speed, in seconds.
+    glide: f32 = 0.032,
+
+    pub const ranges = struct {
+        pub const count: Range = .{ 1000, 1 << 18 };
+        pub const neighbours: Range = .{ 30, 600 };
+        pub const strength: Range = .{ 0, 1000 };
+        pub const core_push: Range = .{ 2, 40 };
+        pub const glide: Range = .{ 0.005, 0.3 };
+    };
+};
+
+/// How a life is shown.
+pub const Look = struct {
+    /// How bright its lights are.
+    brightness: f32 = 2,
+    /// How large a light is, beside the mean distance between two particles.
+    size: f32 = 1,
+    /// The share of the light that is seen around a particle, and not at it.
+    glow: f32 = 0.3,
+    /// The time in which the light a particle leaves behind fades by half, in seconds.
+    trail: f32 = 0.1,
+
+    pub const ranges = struct {
+        pub const brightness: Range = .{ 0.2, 10 };
+        pub const size: Range = .{ 0.3, 3 };
+        pub const glow: Range = .{ 0, 1 };
+        pub const trail: Range = .{ 0, 2 };
+    };
+};
+
+/// Keeps every number of `values` that has a range within it. A text may hold a `nan`: it becomes the lowest there is.
+pub fn keepInRange(values: anytype) void {
+    const Values: type = std.meta.Child(@TypeOf(values));
+    inline for (@typeInfo(Values.ranges).@"struct".decl_names) |name| {
+        const range: Range = @field(Values.ranges, name);
+        const value: *@FieldType(Values, name) = &@field(values, name);
+        if (@TypeOf(value.*) == u32) {
+            const lowest: u32 = @trunc(range[0]);
+            const highest: u32 = @trunc(range[1]);
+            value.* = clamp(value.*, lowest, highest);
+        } else {
+            value.* = clamp(value.*, range[0], range[1]);
+        }
+    }
+}
+
+/// A pair as it may be: each number within its range, and the core inside the reach.
+pub fn keepPairInRange(pair: *Pair) void {
+    keepInRange(pair);
+    pair.core = @min(pair.core, 0.9 * pair.reach);
+}
+
+/// The pairs that were changed by hand; null where the pair is as the seed has it.
+pub const Changes = [most_kinds][most_kinds]?Pair;
+
+pub const Settings = struct {
+    rules: Rules = .{},
+    physics: Physics = .{},
+    look: Look = .{},
+    /// The world's width over its height: the shape of the window it was made for.
+    shape: f32 = 1.6,
+    changes: Changes = @splat(@splat(null)),
+
+    pub const ranges = struct {
+        pub const shape: Range = .{ 0.25, 4 };
+    };
+
+    /// What every kind feels for every other: the seed's table, and over it what was changed by hand.
+    pub fn table(settings: *const Settings) Table {
+        var result: Table = life_rules.tableOf(settings.rules);
+        for (&result, settings.changes) |*row, changed_row| {
+            for (row, changed_row) |*pair, changed| {
+                pair.* = changed orelse pair.*;
+            }
+        }
+        return result;
+    }
+
+    /// The world's size, in reaches: as large as its particles ask for, to have as many neighbours as they should.
+    pub fn world(settings: *const Settings) Vec2 {
+        const area: f32 = _f32(settings.physics.count) * pi / settings.physics.neighbours;
+        const height: f32 = @sqrt(area / settings.shape);
+        return .{ height * settings.shape, height };
+    }
+
+    /// The settings as one line of text, with only what is not as usual in it.
+    pub fn writeText(settings: *const Settings, buffer: []u8) error{WriteFailed}![]const u8 {
+        var writer: Io.Writer = .fixed(buffer);
+        try std.zon.stringify.serialize(settings.*, .{
+            .whitespace = false,
+            .emit_default_optional_fields = false,
+        }, &writer);
+        return writer.buffered();
+    }
+
+    /// The settings a text tells, each number kept within its range: a text can come from anywhere.
+    pub fn readText(gpa: Allocator, text: []const u8) error{ OutOfMemory, NotALife }!Settings {
+        var arena: ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var diagnostics: std.zon.parse.Diagnostics = undefined;
+        var settings: Settings = std.zon.parse.fromSlice(Settings, .{
+            .gpa = gpa,
+            .arena = arena.allocator(),
+            .source = try arena.allocator().dupeSentinel(u8, text, 0),
+            .diagnostics = &diagnostics,
+        }) catch |reason| switch (reason) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.ParseZon => return error.NotALife,
+        };
+        keepInRange(&settings);
+        keepInRange(&settings.rules);
+        keepInRange(&settings.physics);
+        keepInRange(&settings.look);
+        for (&settings.changes) |*row| {
+            for (row) |*changed| {
+                if (changed.*) |*pair| {
+                    keepPairInRange(pair);
+                }
+            }
+        }
+        return settings;
+    }
+};
+
+test "life_settings: a life told and read again is the same life, and the usual one takes three characters" {
+    const usual: Settings = .{};
+    var buffer: [16 * 1024]u8 = undefined;
+    try expectEqualStrings(".{}", try usual.writeText(&buffer));
+
+    var told: Settings = .{ .rules = .{ .seed = 1234, .chase = 0.61 }, .physics = .{ .count = 16_384 } };
+    told.changes[2][5] = .{ .pull = -0.25, .core = 0.2, .reach = 0.75 };
+    const text: []const u8 = try told.writeText(&buffer);
+    const read: Settings = try .readText(testing_allocator, text);
+    try expectEqualDeep(told, read);
+    try expectEqual(told.changes[2][5].?, read.table()[2][5]);
+    try expectEqual(usual.table()[0].len, read.table()[0].len);
+
+    // The longest there is: every pair changed, with numbers of nine digits.
+    for (&told.changes, 0..) |*row, mine| {
+        for (row, 0..) |*changed, other| {
+            const share: f32 = _f32(mine * most_kinds + other + 1) / 77.7;
+            changed.* = .{ .pull = -share, .core = share / 7, .reach = share };
+        }
+    }
+    _ = try told.writeText(&buffer);
+}
+
+test "life_settings: a text from anywhere makes a life that can be lived, or none" {
+    const gpa: Allocator = testing_allocator;
+    const wild: Settings = try .readText(gpa,
+        \\.{
+        \\    .rules = .{ .kinds = 99, .chase = nan, .variety = -3 },
+        \\    .physics = .{ .count = 4000000000, .neighbours = 0, .glide = inf },
+        \\    .shape = 0,
+        \\    .changes = .{
+        \\        .{
+        \\            .{ .pull = 7, .core = 3, .reach = 2 },
+        \\            .{ .pull = -7, .core = -1, .reach = 0.5 },
+        \\            null, null, null, null, null, null,
+        \\        },
+        \\        .{ .{ .pull = 0, .core = 0.8, .reach = 0.5 }, null, null, null, null, null, null, null },
+        \\        .{ null, null, null, null, null, null, null, null },
+        \\        .{ null, null, null, null, null, null, null, null },
+        \\        .{ null, null, null, null, null, null, null, null },
+        \\        .{ null, null, null, null, null, null, null, null },
+        \\        .{ null, null, null, null, null, null, null, null },
+        \\        .{ null, null, null, null, null, null, null, null },
+        \\    },
+        \\}
+    );
+    try expectEqual(most_kinds, wild.rules.kinds);
+    try expectEqual(0, wild.rules.chase);
+    try expectEqual(0, wild.rules.variety);
+    try expectEqual(1 << 18, wild.physics.count);
+    try expectEqual(30, wild.physics.neighbours);
+    try expectEqual(0.3, wild.physics.glide);
+    try expectEqual(Pair{ .pull = 1, .core = 0.9, .reach = 1 }, wild.table()[0][0]);
+    try expectEqual(Pair{ .pull = -1, .core = 0.02, .reach = 0.5 }, wild.table()[0][1]);
+    // A core ends inside the reach.
+    try expectEqual(Pair{ .pull = 0, .core = 0.45, .reach = 0.5 }, wild.table()[1][0]);
+    const world: Vec2 = wild.world();
+    try expectApproxEqRel(0.25, world[0] / world[1], 1e-5);
+
+    try expectError(error.NotALife, Settings.readText(gpa, "https://ziglang.org"));
+    try expectError(error.NotALife, Settings.readText(gpa, ".{ .rulez = 3 }"));
+    try expectError(error.NotALife, Settings.readText(gpa, ""));
+}
+
+test "life_settings: the world is as large as its particles ask for" {
+    const settings: Settings = .{ .shape = 2, .physics = .{ .count = 20_000, .neighbours = 100 } };
+    const world: Vec2 = settings.world();
+    // A disc of one reach around a particle holds pi of the world's area, and so many others.
+    try expectApproxEqRel(100, 20_000 * pi / (world[0] * world[1]), 1e-4);
+    try expectApproxEqRel(2, world[0] / world[1], 1e-5);
+}

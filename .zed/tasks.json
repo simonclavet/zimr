@@ -3507,6 +3507,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build particle-life",
+        "command": "zig",
+        "args": [
+            "build",
+            "particle-life",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release particle-life",
+        "command": "zig",
+        "args": [
+            "build",
+            "particle-life",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build particles",
         "command": "zig",
         "args": [
@@ -9509,6 +9532,17 @@
         "args": [
             "build",
             "orthographic-projection",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build particle-life (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "particle-life",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

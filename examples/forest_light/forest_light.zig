@@ -183,15 +183,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     pipe.uploadAt(.looks, 0, &palette);
     var maker: LandMaker = try .init(gpa, .{ .seed = 1 }, ring_count);
     errdefer maker.deinit(gpa);
-    const draw_image: z.DrawComputeImage = try .init(
-        f.gpu,
-        gpa,
-        f.gpu.device,
-        f.gpu.queue,
-        f.gpu.backbuffer_format,
-        f.gpu.depth_format orelse .undefined_,
-        .{ .handle = pipe.fieldBuffer(.display).?, .size = @as(u64, most_pixels) * @sizeOf(u32) },
-    );
+    const draw_image: z.DrawComputeImage = try .init(gpa, f.gpu, pipe.deviceField(.display));
     const is_phone: bool = @min(f.window.widthf(), f.window.heightf()) < phone_width;
     s.* = .{
         .gpa = gpa,

@@ -8,7 +8,6 @@
 <!--docfmt:style-->
 </head>
 <body>
-<div class="doc">
 
 <h1>MuJoCo, and how it becomes <span style="color:var(--accent-gen)">robot.zig</span></h1>
 <p class="sub">What a reduced-coordinate robotics simulator actually does &mdash; and the parts of it worth having in zimr, given that zimrphysics.zig already exists.</p>
@@ -337,6 +336,5 @@ robot.addContactConstraints(&amp;data, contacts);</code></pre>
 Sources: MuJoCo <code>doc/computation/index.rst</code> (the authoritative algorithm description), <code>src/engine/engine_core_smooth.c</code>, <code>engine_core_constraint.c</code>, <code>engine_forward.c</code>, <code>include/mujoco/mjtype.h</code>, <code>mjmodel.h</code>, <code>mjdata.h</code>, and the <code>model/car</code> and <code>model/humanoid</code> examples. Read alongside <code>src/zimrphysics.zig</code>'s CharacterVirtual header for the house conventions on porting an upstream engine and recording the divergences.
 </p>
 
-</div>
 </body>
 </html>
