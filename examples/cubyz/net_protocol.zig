@@ -1535,8 +1535,9 @@ pub const p2p_max_snapshot_bodies: usize = 48;
 pub const public_signal_server: []const u8 = "wss://outfirst-trails.onrender.com";
 
 /// How long a player has waited for the server, and then for the friend's game. Both may be asleep: the public server
-/// while nobody plays, and it takes about a minute to wake up; the friend's game while nobody sees it, for a browser
-/// gives a hidden page no time - and whoever has just sent the code with a messenger is looking at the messenger.
+/// while nobody plays, and it takes about a minute to wake up; the friend's game on a phone, which may give a page that
+/// nobody sees no time at all - and whoever has just sent the code with a messenger is looking at the messenger. (On a
+/// computer that game goes on behind the messenger: `zimr.runWhileHidden`.)
 pub const JoinWait = struct {
     for_server_s: f32 = 0.0,
     for_host_s: f32 = 0.0,

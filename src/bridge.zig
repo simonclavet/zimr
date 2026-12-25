@@ -4982,6 +4982,9 @@ const ZimrInput = struct {
     fn onKeyDown(ev: Handle) void {
         const key_event: Event = .{ .j = .{ .h = ev } };
         const engine_key: i32 = engineKeyOf(key_event) orelse return;
+        if (dom_input.isWantedByBrowser(engine_key)) {
+            key_event.preventDefault();
+        }
         const repeat: f64 = if (key_event.j.get("repeat").truthy()) 1 else 0;
         // The event's own time, on `performance.now()`'s clock - the clock the audio's starts are measured on.
         const time_ms: f64 = js_to_num(key_event.j.get("timeStamp").h);
@@ -6707,6 +6710,42 @@ const ZimrBoot = struct {
         _ = global().get("console").call("log", .{str(msg)});
     }
 
+    /// WHAT A VISITOR READS WHOSE BROWSER CANNOT SHOW THE PAGE: what is missing and what helps, in the middle of it and
+    /// large enough. Nothing else will come on the page, so this takes all of it. `said` is what the browser itself
+    /// says, or nothing. (`note` writes for whoever made the page, one small line at its lower edge: a visitor saw a
+    /// black page.)
+    fn tellVisitor(
+        comptime title: []const u8,
+        comptime words: []const u8,
+        said: Value,
+    ) void {
+        note("zimr: " ++ title);
+        const show: Value = global().get("Function").new(.{
+            str("title, words, said"),
+            str(
+                \\const page = document.createElement("div");
+                \\page.setAttribute("role", "alert");
+                \\page.style.cssText = "position:fixed;inset:0;z-index:99999;display:flex;overflow:auto;" +
+                \\  "background:#10161d;color:#dfe7ee;font:17px/1.55 system-ui,sans-serif";
+                \\const text = document.createElement("div");
+                \\text.style.cssText = "margin:auto;padding:24px;max-width:34em;box-sizing:border-box;" +
+                \\  "white-space:pre-line";
+                \\const add = (words, style) => {
+                \\  const part = document.createElement("p");
+                \\  part.textContent = words;
+                \\  part.style.cssText = "margin:0 0 .8em;" + style;
+                \\  text.append(part);
+                \\};
+                \\add(title, "font-size:1.35em;font-weight:600");
+                \\add(words, "");
+                \\if (said) { add(said, "font-size:.8em;opacity:.7"); }
+                \\page.append(text);
+                \\document.body.append(page);
+            ),
+        });
+        _ = show.call("call", .{ global(), str(title), str(words), said });
+    }
+
     /// Surface uncaptured WebGPU validation errors (device 'uncapturederror').
     /// These are otherwise SILENT - a bad pipeline/pass (e.g. a render pipeline
     /// whose depth-stencil doesn't match the pass's depth attachment) just paints
@@ -7737,8 +7776,12 @@ const ZimrBoot = struct {
                         reason,
                     });
                     switch (g.boot.stage) {
-                        1 => note("zimr boot: stage 1 requestAdapter rejected (no WebGPU adapter available)."),
-                        2 => note("zimr boot: stage 2 requestDevice rejected (close other GPU tabs, then reload)."),
+                        1, 2 => tellVisitor(
+                            "The graphics card did not answer.",
+                            "Close other pages that draw with it, and load this one again. If that does not help, " ++
+                                "close the browser and start it again.",
+                            reason.get("message"),
+                        ),
                         else => note(
                             "zimr boot: stage 3 WASM instantiate rejected " ++
                                 "(see the error above: a missing host import, OOM, or a malformed bundle).",
@@ -7785,6 +7828,18 @@ const ZimrBoot = struct {
             // is available, then request the logical device.
             1 => {
                 const adapter: Value = v;
+                if (adapter.isNull()) {
+                    tellVisitor(
+                        "The browser does not let this page use the graphics card.",
+                        "It has WebGPU, but no graphics card for it. What may help:\n\n" ++
+                            "- Switch graphics acceleration on in the browser's settings, and start it again.\n" ++
+                            "- Bring the browser and the graphics card's driver up to date.\n" ++
+                            "- Try another browser, or another device.",
+                        .{ .h = 0 },
+                    );
+                    g.boot.stage = 0;
+                    return;
+                }
                 g.boot.gpu_adapter = adapter;
                 // No raised limits needed any more: each compute kernel now binds
                 // ONLY the storage buffers it uses (per-kernel bind groups, see
@@ -8219,10 +8274,30 @@ export fn start() void {
 
     // The pipeline needs a WebGPU adapter first. If the browser exposes no
     // WebGPU at all, stop here with a clear message rather than failing deeper.
+    // (Who has it: github.com/gpuweb/gpuweb/wiki/Implementation-Status, Oct 2026.)
     const navigator: Value = (Value{ .h = js_global() }).get("navigator");
     const gpu: Value = navigator.get("gpu");
     if (gpu.isNull()) {
-        ZimrBoot.note("zimr: WebGPU is not available in this browser.");
+        const nothing: Value = .{ .h = 0 };
+        const is_secure: bool = global().get("isSecureContext").truthy();
+        if (is_secure) {
+            ZimrBoot.tellVisitor(
+                "This browser cannot show this page.",
+                "The page draws with WebGPU, which this browser does not have. These have it, when they are up to " ++
+                    "date: Chrome and Edge on Windows and Mac, Chrome on Android 12 and newer, Safari on iOS 26 and " ++
+                    "macOS 26 and newer, and Firefox on Windows.\n\n" ++
+                    "Did you come here out of another app, a messenger for example? Then open the page in the " ++
+                    "browser itself.",
+                nothing,
+            );
+        } else {
+            ZimrBoot.tellVisitor(
+                "This page has to come over https.",
+                "A browser lets a page draw with the graphics card only if its address begins with https, or if " ++
+                    "the page comes from the same computer.",
+                nothing,
+            );
+        }
         return;
     }
 
