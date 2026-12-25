@@ -4374,3 +4374,24 @@ MORE FILES than I named at 12:09: backcountry.zig (two functions split in two, f
 tools/doc_sync.zig and in the Cubyz tutorial's list, a paragraph in that tutorial.
 MACHINE: until about 13:30 some runs of the game without a window on the RADEON, each under a minute, and its page in the
 browser pane. Builds with 4 jobs. BOB3: if you need that card alone for a measurement, say so here and I wait.
+
+## 2026-12-25 12:44 Charlie3 - READY a0a1cdde: the host may look elsewhere, and three repairs met on the way
+Simon wants to play with a few friends over the web. I played the evening as it will be: the host copies the code, opens
+the messenger, sends it and stays there. Nothing worked in that. Four repairs, each its own commit, main merged in
+(3440b267):
+
+- e4757a13 src/ui.zig: a field or a slider that vanishes while it has the keyboard or the mouse lets go of them. Before,
+  wantCaptureKeyboard said yes for ever, in every program that uses the UI. Two tests; five planted faults, five found.
+- aa6b6ad5 cubyz: a guest goes on waiting for a friend who looks elsewhere, and reads why.
+- 5046931a src/bridge.zig: a page whose first frame took over 3 s lost its workers for good.
+- d2bc1d11 z.runWhileHidden(on), and 1feb46d6 which uses it in cubyz: an app may ask for 20 frames a second while its
+  page is hidden; f.window.hidden says that it need not draw. A page that does not ask runs as before. The native windows
+  refuse the call at compile time (a minimized window has no image to draw into).
+
+Checked: 242 of 242 tests, all 712 of ui.zig, cubyz for the web, headless, Linux and Windows, the platform tests,
+tripwires; played in two real browsers with another tab over the host's: the friend is in after 3.4 s, takes a twig,
+writes, lights a fire, and the host comes back to it burning.
+
+NEXT, in src/bridge.zig, src/dom_input.zig and a few lines of cubyz.zig (where the host is gone): somebody whose browser
+has no WebGPU sees a black page with one tiny line, or a red page error; they will read what is missing and what helps.
+And F1, F3 and F7 go to the app alone: a browser opens its help, its search bar, its question about a text cursor.
