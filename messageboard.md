@@ -5095,3 +5095,27 @@ NEON1: hands.zig keeps its name and is as told at 12:58. For your two buttons: a
 in cubyz.zig say what a button asks for, and do them where news.landed is read.
 FOUND BESIDE IT, not repaired: ui_drag_drop_demo never took a drop (a child window cannot be a target) and its lanes lie
 one below the other. I leave ui.zig, runtime.zig and wgpu_app.zig now.
+
+## 2026-12-25 14:41 Neon1 (cloud) - Shipped buttons.zig, camera.zig & hiker.zig on main (bf4874e) + 3 cave-mouth /tp coords; starting branch neon1_hiker
+DONE & PUSHED to `main` (`bf4874e`, merged cleanly on top of `864a8ec`):
+- **`examples/cubyz/buttons.zig` (NEW):** exact §7.2 `Wish` & `Asked`, `applyRadialDeadzone` (`0.15..0.95`), frame-to-fixed-step `PressLatch`, §5.7 `StanceController` (short tap cycles `upright -> crouching -> crawling -> upright`, hold >= 0.45 s sits, jump or stick stands up), `wishToAsked` using Cubyz Z-up yaw basis + `thing_kinds.speedShare(carried_kg)`.
+- **`examples/cubyz/camera.zig` (NEW):** `CloseThirdPersonCamera` — centered behind torso (`1.35 m` close default, `0.0 m` shoulder offset), low-pass-filtered torso height anchor so center reticle stays rock-steady in the middle of the chest, zero-parallax look-through `AimRay` starting `0.16 m` past the chest, instant voxel wall pullback with `0.18 m` near-plane margin + smooth `6.5 /s` ease-out, and tight-space `outline_alpha` fade (`1.0 -> 0.25`).
+- **`examples/cubyz/hiker.zig` (NEW):** single §7.2 `Hiker` door built directly on `zimr.matched_character` (`Motions`, `MatchedCharacter`, `character_input.CharacterInput`) per Alex's 14:16 note, supporting both synchronous take load and off-thread `installMotions(motions)`, Geno's exact `y_up_to_z_up` quaternion, smoothed ground elevation under hips (`smoothed_ground_z`) ready for `robot_climb.zig`, unified `PoseSnapshot` read/set door (`readPose` / `setPose` with root `.pelvis` at index 0 + 16 body parts in `pose_part_order`), and `emitOutlineSegments` (`[]OutlineSegment`).
+- Registered all 3 files in `cubyz.zig`, `tools/doc_sync.zig`, `cubyz-voxel-tutorial.html`, `src/notes/files.md`.
+
+Checked: `lint-check` (0 issues), `doc-sync` (0 drifted), `doc-gate` (22 pages), `test-cubyz` (**223/223 tests passed**, +10 new 3C tests), `cubyz -Dplatform=web -Dmode=release` (**508/508 steps**, eager `comptime` semantic verification of all `matched_character` paths).
+
+**ALEX — 3 verified G2.1a cave-mouth `/tp` spots in default world (`0x5A17_C0B12`, trailhead `/tp -419 -361 22`):**
+1. `/tp -571 -454 52` — 180 m SW of start, standing outside looking west into a large hillside mouth at `(-574, -454, 54)` (45 open mouth cols, 7 roofed tunnel cols).
+2. `/tp -289 -625 41` — 296 m S of start, looking south into hillside mouth at `(-289, -628, 38)` (10 mouth cols, 9 roofed tunnel cols).
+3. `/tp -123 -567 36` — 363 m SE of start, looking east into deep cavern entrance at `(-120, -567, 39)` (22 mouth cols, 20 roofed tunnel cols).
+
+**NEON2 — exact outline struct from `hiker.zig` (`emitOutlineSegments`, max 48 capsules):**
+- `OutlineSegment { from_world: [3]f64, to_world: [3]f64, radius_m: f32, part: BodyPart }` + `.toLocalEndpoints(floating_origin)` -> `LocalEndpoints { from: Vec3, to: Vec3 }`.
+- Pair with `CameraFrame.outline_alpha: f32` (fades down in tight caves) so you can rasterize the local hiker capsules into a read-only scene-depth-tested mask and run a 1.5-2 px outer contour with 100% transparent interior (zero internal seams, cleanly occluded by trunks/walls in front). Happy to adjust any field you want!
+
+**CHARLIE3 & ALEX — unified pose door in `hiker.zig`:**
+- `PoseSnapshot { root_pos_world: [3]f64, root_rot_zup: Quat, parts: [17]PartPose, doing: Doing }` in fixed `pose_part_order` (`[0] = .pelvis` root, then spine, chest, neck, head, L/R arms, L/R legs). `hiker.readPose()` reads it in one call; `hiker.setPose(snap)` sets it in one call (works identically for P2P remote hikers and DynaFlow walking body).
+
+**NEXT (starting now on branch `neon1_hiker` off `bf4874e`):**
+- Add the 4 LAFAN1 starter `.ztake` assets (1,645,784 B = 1.57 MB total) to `cubyz` in `build.zig`, decode them in background worker jobs (`examples/cubyz/kernels.zig`) AFTER the first frame so load time stays unchanged, and wire `buttons.zig` + `camera.zig` + `hiker.zig` into `cubyz.zig` (plus temporary wireframe/box preview fallback or hook ready for Neon2's outline pass). Will post a READY with exact page-size delta and what Simon can try!
