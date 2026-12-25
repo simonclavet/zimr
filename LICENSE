@@ -133,6 +133,10 @@ tables credit it (`examples/*/resources/LICENSE.md`, read Dec 21, 2026).
   from Wikimedia Commons, scaled and saved again as JPEG.  Each has its
   own author and license, most of them CC BY-SA or CC BY: the README
   there lists every one.
+- **Barn lamp**, the model — `assets/models/barn_lamp/`.  Khronos's
+  sample model "Anisotropy Barn Lamp", by Eric Chadwick, (c) 2023
+  Wayfair, LLC.  License: CC BY 4.0.  zimr's build bakes a copy of it
+  with smaller textures.
 - **DeepMind's humanoid** — `src/tests/fixtures/robot/humanoid.xml`,
   and `humanoid_ball.xml`, `humanoid_flex.xml` and
   `humanoid_flex2.xml`, which zimr changed from it.  Copyright 2021
@@ -170,6 +174,10 @@ tables credit it (`examples/*/resources/LICENSE.md`, read Dec 21, 2026).
 - `assets/models/bunny/bunny.obj` — the Stanford bunny, from the
   Stanford 3D Scanning Repository,
   http://graphics.stanford.edu/data/3Dscanrep/.
+- `assets/models/dragon_attenuation/dragon_attenuation.glb` — the
+  Stanford dragon, from the same repository, cleaned up by Morgan
+  McGuire's Computer Graphics Archive.  Khronos's sample model "Dragon
+  Attenuation"; the cloth behind the dragon is Adobe's, CC0.
 - The go problems named `ggg-*`, and `heart-go-problem.sgf`, in
   `examples/goban/problems/` — from Go Game Guru,
   https://gogameguru.com/, used with its permission.
