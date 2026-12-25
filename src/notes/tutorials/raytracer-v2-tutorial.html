@@ -2620,9 +2620,12 @@ pub fn traceBvh2Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var has_more_to_visit: bool = stack_top &gt; 0;
     var turn: u32 = 0;
-    while (has_more_to_visit and turn &lt; max_walk_turns) : (turn += 1) {
+    while (turn &lt; max_walk_turns) : (turn += 1) {
+        const has_more_to_visit: bool = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        if (!has_more_to_visit) {
+            break;
+        }
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -2775,10 +2778,8 @@ pub fn traceBvh2Gpu(
                 trav = GpuSlabRay.init(world_ray);
             }
         }
-
-        has_more_to_visit = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
     }
-    if (has_more_to_visit) {
+    if (turn == max_walk_turns) {
         result.stack_overflows += 1;
     }
 
@@ -3642,9 +3643,12 @@ pub fn traceQbvh8Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var has_more_to_visit: bool = stack_top &gt; 0;
     var turn: u32 = 0;
-    while (has_more_to_visit and turn &lt; max_walk_turns) : (turn += 1) {
+    while (turn &lt; max_walk_turns) : (turn += 1) {
+        const has_more_to_visit: bool = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        if (!has_more_to_visit) {
+            break;
+        }
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -3810,10 +3814,8 @@ pub fn traceQbvh8Gpu(
                 grid_ray = bvh.GridRay.init(world_ray);
             }
         }
-
-        has_more_to_visit = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
     }
-    if (has_more_to_visit) {
+    if (turn == max_walk_turns) {
         result.stack_overflows += 1;
     }
 
@@ -5496,9 +5498,12 @@ pub fn traceBvh2Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var has_more_to_visit: bool = stack_top &gt; 0;
     var turn: u32 = 0;
-    while (has_more_to_visit and turn &lt; max_walk_turns) : (turn += 1) {
+    while (turn &lt; max_walk_turns) : (turn += 1) {
+        const has_more_to_visit: bool = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
+        if (!has_more_to_visit) {
+            break;
+        }
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -5651,10 +5656,8 @@ pub fn traceBvh2Gpu(
                 trav = GpuSlabRay.init(world_ray);
             }
         }
-
-        has_more_to_visit = (stack_top &gt; 0) or (!in_blas and pending_inst_next &lt; pending_inst_end);
     }
-    if (has_more_to_visit) {
+    if (turn == max_walk_turns) {
         result.stack_overflows += 1;
     }
 

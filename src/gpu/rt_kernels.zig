@@ -141,6 +141,9 @@ pub const gpu_stack_capacity: usize = 48;
 /// example's scenes take 107 in an eight-wide tree and 150 in a two-wide one. The limit is there for a compiler that
 /// gets a loop wrong: without it such a ray never ends, and after two seconds the driver takes the GPU away from the
 /// program. A ray that runs into it is counted with those whose stack was full (`GpuHit.stack_overflows`).
+///
+/// The walks' loops leave by `break`, and only their counter is asked afterwards. NVIDIA's compiler (driver 596.13) got
+/// another shape wrong: a flag beside the counter in the loop's head, read after the end.
 pub const max_walk_turns: u32 = 768;
 
 /// The largest scene the CPU twin's arrays hold (`RenderBudget.twin`).
@@ -1179,9 +1182,12 @@ pub fn traceBvh2Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var has_more_to_visit: bool = stack_top > 0;
     var turn: u32 = 0;
-    while (has_more_to_visit and turn < max_walk_turns) : (turn += 1) {
+    while (turn < max_walk_turns) : (turn += 1) {
+        const has_more_to_visit: bool = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+        if (!has_more_to_visit) {
+            break;
+        }
         if (!in_blas and pending_inst_next < pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -1334,10 +1340,8 @@ pub fn traceBvh2Gpu(
                 trav = GpuSlabRay.init(world_ray);
             }
         }
-
-        has_more_to_visit = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
     }
-    if (has_more_to_visit) {
+    if (turn == max_walk_turns) {
         result.stack_overflows += 1;
     }
 
@@ -1395,9 +1399,12 @@ pub fn traceQbvh8Gpu(
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var has_more_to_visit: bool = stack_top > 0;
     var turn: u32 = 0;
-    while (has_more_to_visit and turn < max_walk_turns) : (turn += 1) {
+    while (turn < max_walk_turns) : (turn += 1) {
+        const has_more_to_visit: bool = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
+        if (!has_more_to_visit) {
+            break;
+        }
         if (!in_blas and pending_inst_next < pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
@@ -1563,10 +1570,8 @@ pub fn traceQbvh8Gpu(
                 grid_ray = bvh.GridRay.init(world_ray);
             }
         }
-
-        has_more_to_visit = (stack_top > 0) or (!in_blas and pending_inst_next < pending_inst_end);
     }
-    if (has_more_to_visit) {
+    if (turn == max_walk_turns) {
         result.stack_overflows += 1;
     }
 
