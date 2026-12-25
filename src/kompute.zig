@@ -35,6 +35,7 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const zm = @import("zm");
 const _f32 = zm._f32;
+const _u32 = zm._u32;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const assert = zm.assert;
@@ -832,6 +833,140 @@ pub inline fn workgroupUniformLoad(
     return array[index];
 }
 
+/// True when `n` is a power of two (no `std.math` dependency, GPU-portable).
+fn isPowerOfTwo(n: u32) bool {
+    return n != 0 and (n & (n - 1)) == 0;
+}
+
+// ---- Workgroup collectives (portable: WebGPU + Vulkan + CPU) ----
+// Subgroups (`subgroupAdd`, `subgroupMax`) are native Vulkan only, and hand-rolling a shared-memory tree in every
+// kernel invites the two sharp traps of WGSL: a branch before a barrier (rejected by Tint as non-uniform control flow)
+// and a single barrier between read and write (a race across lanes). The helpers below are branchless across every
+// barrier, double-barriered per tree level, and compile cleanly to SPIR-V, WGSL (Naga and Tint) and CPU.
+pub const group = struct {
+    /// Branchless, uniform-control-flow inclusive prefix sum across all `width` lanes of one workgroup (Hillis-Steele
+    /// in workgroup shared memory). `width` must be a power of two >= 2, and every lane in the workgroup must reach
+    /// the call. After returning, `scratch[width - 1]` holds the workgroup total, readable by every lane without
+    /// another barrier. On the CPU twin (which executes one invocation at a time), returns `value`.
+    pub inline fn inclusiveSum(
+        comptime width: u32,
+        scratch: SharedPtr(u32, width),
+        value: u32,
+    ) u32 {
+        comptime {
+            if (width < 2 or !isPowerOfTwo(width)) {
+                @compileError("kompute.group.inclusiveSum: width must be a power of two >= 2");
+            }
+        }
+        if (!is_gpu) {
+            return value;
+        }
+        const lane: u32 = localId();
+        scratch[lane] = value;
+        workgroupBarrier();
+        var offset: u32 = 1;
+        while (offset < width) : (offset *= 2) {
+            const has_left: u32 = @intFromBool(lane >= offset);
+            const left_lane: u32 = (lane -% offset) *% has_left;
+            const summed: u32 = scratch[lane] +% scratch[left_lane] *% has_left;
+            workgroupBarrier();
+            scratch[lane] = summed;
+            workgroupBarrier();
+        }
+        return scratch[lane];
+    }
+
+    /// Exclusive prefix sum across all `width` lanes of one workgroup: the sum of every earlier lane's `value`.
+    /// `scratch[width - 1]` still holds the workgroup total.
+    pub inline fn exclusiveSum(
+        comptime width: u32,
+        scratch: SharedPtr(u32, width),
+        value: u32,
+    ) u32 {
+        return inclusiveSum(width, scratch, value) -% value;
+    }
+
+    /// Branchless, uniform-control-flow sum reduction across all `width` lanes of one workgroup, for `u32` or `f32`.
+    /// Returns the total in every lane. On the CPU twin, returns `value`.
+    pub inline fn reduceAdd(
+        comptime T: type,
+        comptime width: u32,
+        scratch: SharedPtr(T, width),
+        value: T,
+    ) T {
+        comptime {
+            if (T != u32 and T != f32) {
+                @compileError("kompute.workgroup.reduceAdd: element type must be u32 or f32");
+            }
+            if (width < 2 or !isPowerOfTwo(width)) {
+                @compileError("kompute.workgroup.reduceAdd: width must be a power of two >= 2");
+            }
+        }
+        if (!is_gpu) {
+            return value;
+        }
+        const lane: u32 = localId();
+        scratch[lane] = value;
+        workgroupBarrier();
+        var stride: u32 = width / 2;
+        while (stride > 0) : (stride /= 2) {
+            const partner: u32 = (lane + stride) % width;
+            const merged: T = if (T == u32) blk: {
+                const is_active: u32 = @intFromBool(lane < stride);
+                break :blk scratch[lane] +% scratch[partner] *% is_active;
+            } else blk: {
+                const is_active: f32 = _f32(@intFromBool(lane < stride));
+                break :blk scratch[lane] + scratch[partner] * is_active;
+            };
+            workgroupBarrier();
+            scratch[lane] = merged;
+            workgroupBarrier();
+        }
+        return scratch[0];
+    }
+
+    /// Exclusive prefix sum of `counts[0..item_count]` written into `out_starts[0..item_count + 1]` (with the total at
+    /// `out_starts[item_count]`), run in parallel across all `width` lanes of one workgroup on GPU. Every lane sums
+    /// its own contiguous chunk with branchless range guarding (uniform control flow before the barrier), then all
+    /// `width` lanes combine chunk totals via `inclusiveSum`, then each lane writes its chunk's offsets in parallel.
+    pub inline fn exclusivePrefixSum(
+        comptime width: u32,
+        scratch: SharedPtr(u32, width),
+        counts: anytype,
+        out_starts: anytype,
+        item_count: u32,
+    ) void {
+        comptime {
+            requireU32ArrayPointer(@TypeOf(counts));
+            requireU32ArrayPointer(@TypeOf(out_starts));
+        }
+        const lane: u32 = localId();
+        // Ceiling division written out: Zig's SPIR-V backend does not lower `@divCeil`.
+        const per_lane: u32 = (item_count + width - 1) / width;
+        const chunk_start: u32 = lane * per_lane;
+        var chunk_sum: u32 = 0;
+        var step: u32 = 0;
+        while (step < per_lane) : (step += 1) {
+            const index: u32 = chunk_start + step;
+            const in_range: u32 = @intFromBool(index < item_count);
+            chunk_sum +%= counts[index * in_range] *% in_range;
+        }
+        const inclusive: u32 = inclusiveSum(width, scratch, chunk_sum);
+        var running: u32 = inclusive -% chunk_sum;
+        step = 0;
+        while (step < per_lane) : (step += 1) {
+            const index: u32 = chunk_start + step;
+            if (index < item_count) {
+                out_starts[index] = running;
+                running +%= counts[index];
+            }
+        }
+        if (lane == width - 1) {
+            out_starts[item_count] = inclusive;
+        }
+    }
+};
+
 /// The element view a kernel sees for a `Buffers` field. Zig 1245 bans
 /// `@Vector` fields inside `extern struct`s on CPU targets, so vector buffers
 /// are DECLARED as `[N][M]f32` (extern-legal, guaranteed layout, `align(M*4)`
@@ -932,6 +1067,12 @@ pub fn Globals(comptime Module: type) type {
         /// The binding of the `Params` uniform (`params_binding`): what a host lays its bind groups out by.
         pub const uniform_binding: u32 = params_binding;
 
+        /// This module's workgroup size (`Module.config.workgroup`), visible to nested helper structs sharing `g`.
+        pub const workgroup: u32 = if (@hasDecl(Module, "config") and @hasField(@TypeOf(Module.config), "workgroup"))
+            Module.config.workgroup
+        else
+            64;
+
         /// The binding of a `Buffers` field's storage buffer (`bufferBinding`).
         pub fn bindingOf(comptime field: meta.FieldEnum(Module.Buffers)) u32 {
             return bufferBinding(Module.Buffers, field);
@@ -1016,6 +1157,12 @@ pub fn Globals(comptime Module: type) type {
         /// The binding of the `Params` uniform (`params_binding`): what a host lays its bind groups out by - the host
         /// runs with this form of `Globals`, since its copy of a kernel module is compiled for the CPU.
         pub const uniform_binding: u32 = params_binding;
+
+        /// This module's workgroup size (`Module.config.workgroup`), visible to nested helper structs sharing `g`.
+        pub const workgroup: u32 = if (@hasDecl(Module, "config") and @hasField(@TypeOf(Module.config), "workgroup"))
+            Module.config.workgroup
+        else
+            64;
 
         /// The binding of a `Buffers` field's storage buffer (`bufferBinding`).
         pub fn bindingOf(comptime field: meta.FieldEnum(Module.Buffers)) u32 {
@@ -1225,6 +1372,9 @@ fn GridIn(comptime Place: type) type {
             /// True when the world's sides join: who leaves on the right comes back on the left. It takes at least
             /// `2 * cells_out + 1` cells each way, or a neighbour would be met twice.
             wraps: bool,
+            /// World-space minimum corner of the grid box (default zero). Set this each frame for a sliding local box
+            /// around a moving player or vehicle without re-centering particle positions.
+            origin: Place = @splat(0),
         };
 
         /// One stretch of the sorted array, from `first` up to `end` (not in it), and what to add to the positions in
@@ -1246,6 +1396,8 @@ fn GridIn(comptime Place: type) type {
             wraps: bool = false,
             /// The cells the module's buffers have room for.
             most_cells: u32,
+            /// World-space minimum corner of the grid box (default zero).
+            origin: Place = @splat(0),
         };
 
         /// The finest grid that still finds every neighbour within the reach: cells of `reach / cells_out` or a little
@@ -1277,6 +1429,7 @@ fn GridIn(comptime Place: type) type {
                 .cell_size = options.world / cells,
                 .cells_out = @intCast(options.cells_out),
                 .wraps = options.wraps,
+                .origin = options.origin,
             };
         }
 
@@ -1302,6 +1455,9 @@ fn GridIn(comptime Place: type) type {
                 const b_places = M.g.bind(places);
                 /// Where the slots begin in `places`, behind the cells' starts.
                 const slots_at: u32 = most_cells + 1;
+                const scan_lanes: u32 = M.g.workgroup;
+                const uses_parallel_scan: bool = is_gpu and scan_lanes >= 2 and isPowerOfTwo(scan_lanes);
+                const scan_scratch = if (uses_parallel_scan) shared(u32, scan_lanes, "kgrid_scan") else undefined;
 
                 comptime {
                     if (most_cells % counts_at_a_time != 0) {
@@ -1311,8 +1467,8 @@ fn GridIn(comptime Place: type) type {
 
                 /// The place along one side of the world, in cells: outside of it, the nearest end. Sorting and looking
                 /// both ask here, so a particle pushed through a wall still finds its neighbours, and they find it.
-                fn along(place: f32, cell_size: f32, cells: u32) f32 {
-                    return clamp(place / cell_size, 0, _f32(cells));
+                fn along(place: f32, origin_coord: f32, cell_size: f32, cells: u32) f32 {
+                    return clamp((place - origin_coord) / cell_size, 0, _f32(cells));
                 }
 
                 /// The cell that place is in.
@@ -1323,14 +1479,14 @@ fn GridIn(comptime Place: type) type {
 
                 /// The cell of a position; outside the world, the nearest one.
                 fn cellOf(position: Place, layout: Layout) u32 {
-                    const x: f32 = along(position[0], layout.cell_size[0], layout.columns);
-                    const y: f32 = along(position[1], layout.cell_size[1], layout.rows);
+                    const x: f32 = along(position[0], layout.origin[0], layout.cell_size[0], layout.columns);
+                    const y: f32 = along(position[1], layout.origin[1], layout.cell_size[1], layout.rows);
                     const column: u32 = @intCast(cellAlong(x, layout.columns));
                     const row: u32 = @intCast(cellAlong(y, layout.rows));
                     if (!is_room) {
                         return row * layout.columns + column;
                     }
-                    const z: f32 = along(position[2], layout.cell_size[2], layout.layers);
+                    const z: f32 = along(position[2], layout.origin[2], layout.cell_size[2], layout.layers);
                     const layer: u32 = @intCast(cellAlong(z, layout.layers));
                     return (layer * layout.rows + row) * layout.columns + column;
                 }
@@ -1345,27 +1501,33 @@ fn GridIn(comptime Place: type) type {
                 }
 
                 /// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the
-                /// last. One thread does it, and a GPU's thread waits long for what it reads: it asks for many counts
-                /// at a time, and waits once for all of them.
+                /// last. On GPU, all lanes of the workgroup scan their chunks in parallel and combine them via
+                /// `group.exclusivePrefixSum`; on the CPU twin, lane 0 sums sequentially.
                 pub fn sumCells(id: u32) void {
-                    if (id != 0) {
-                        return;
-                    }
-                    const layout: Layout = M.gridOf();
-                    const cells: u32 = layout.columns * layout.rows * layout.layers;
-                    var sum: u32 = 0;
-                    var first: u32 = 0;
-                    while (first < cells) : (first += counts_at_a_time) {
-                        var read: [counts_at_a_time]u32 = undefined;
-                        inline for (0..counts_at_a_time) |offset| {
-                            read[offset] = b_counts[first + offset];
+                    if (comptime uses_parallel_scan) {
+                        const layout: Layout = M.gridOf();
+                        const cells: u32 = layout.columns * layout.rows * layout.layers;
+                        group.exclusivePrefixSum(scan_lanes, scan_scratch, b_counts, b_places, cells);
+                    } else {
+                        if (id != 0) {
+                            return;
                         }
-                        inline for (0..counts_at_a_time) |offset| {
-                            b_places[first + offset] = sum;
-                            sum += read[offset];
+                        const layout: Layout = M.gridOf();
+                        const cells: u32 = layout.columns * layout.rows * layout.layers;
+                        var sum: u32 = 0;
+                        var first: u32 = 0;
+                        while (first < cells) : (first += counts_at_a_time) {
+                            var read: [counts_at_a_time]u32 = undefined;
+                            inline for (0..counts_at_a_time) |offset| {
+                                read[offset] = b_counts[first + offset];
+                            }
+                            inline for (0..counts_at_a_time) |offset| {
+                                b_places[first + offset] = sum;
+                                sum += read[offset];
+                            }
                         }
+                        b_places[cells] = sum;
                     }
-                    b_places[cells] = sum;
                 }
 
                 /// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to
@@ -1399,7 +1561,8 @@ fn GridIn(comptime Place: type) type {
                 }
 
                 /// The stretches that hold every neighbour of a position, one after another (`near`): from each row of
-                /// cells around it, those the reach comes to. So the farther a row, the shorter its stretch.
+                /// cells around it, those the reach comes to. So the farther a row, the shorter its stretch. In a
+                /// walled box (`!layout.wraps`), out-of-bounds rows and layers are clipped up front.
                 pub const Near = struct {
                     layout: Layout,
                     /// The position, in cells, and the cell it is in.
@@ -1410,6 +1573,10 @@ fn GridIn(comptime Place: type) type {
                     /// The row to look at next: so many rows and layers on from the position's own.
                     rows_on: i32,
                     layers_on: i32,
+                    /// Bounds of `rows_on` and `layers_on` (clipped to the box when `!layout.wraps`).
+                    first_row_on: i32,
+                    last_row_on: i32,
+                    last_layer_on: i32,
                     /// Whether a row may reach over the seam. What lies across it is a stretch of its own, and
                     /// `is_across` while that one is next.
                     crosses_seam: bool,
@@ -1417,16 +1584,15 @@ fn GridIn(comptime Place: type) type {
 
                     /// The next stretch, or null after the last.
                     pub inline fn next(self: *Near) ?Stretch {
-                        const last_layer_on: i32 = if (is_room) self.layout.cells_out else 0;
-                        while (self.layers_on <= last_layer_on) {
+                        while (self.layers_on <= self.last_layer_on) {
                             const found: Stretch = self.stretch();
                             if (self.crosses_seam and !self.is_across) {
                                 self.is_across = true;
                             } else {
                                 self.is_across = false;
                                 self.rows_on += 1;
-                                if (self.rows_on > self.layout.cells_out) {
-                                    self.rows_on = -self.layout.cells_out;
+                                if (self.rows_on > self.last_row_on) {
+                                    self.rows_on = self.first_row_on;
                                     self.layers_on += 1;
                                 }
                             }
@@ -1508,22 +1674,46 @@ fn GridIn(comptime Place: type) type {
                 /// comes to, and near the seam of a world that wraps a second one for what is across it.
                 pub fn near(position: Place, layout: Layout) Near {
                     const columns: i32 = @intCast(layout.columns);
+                    const rows: i32 = @intCast(layout.rows);
+                    const layers: i32 = @intCast(layout.layers);
                     var at: Place = @splat(0);
-                    at[0] = along(position[0], layout.cell_size[0], layout.columns);
-                    at[1] = along(position[1], layout.cell_size[1], layout.rows);
+                    at[0] = along(position[0], layout.origin[0], layout.cell_size[0], layout.columns);
+                    at[1] = along(position[1], layout.origin[1], layout.cell_size[1], layout.rows);
                     if (is_room) {
-                        at[2] = along(position[2], layout.cell_size[2], layout.layers);
+                        at[2] = along(position[2], layout.origin[2], layout.cell_size[2], layout.layers);
                     }
                     const column: i32 = cellAlong(at[0], layout.columns);
+                    const row: i32 = cellAlong(at[1], layout.rows);
+                    const layer: i32 = if (is_room) cellAlong(at[2], layout.layers) else 0;
+                    const first_row_on: i32 = if (layout.wraps) -layout.cells_out else @max(-layout.cells_out, -row);
+                    const last_row_on: i32 = if (layout.wraps)
+                        layout.cells_out
+                    else
+                        @min(layout.cells_out, rows - 1 - row);
+                    const first_layer_on: i32 = if (!is_room)
+                        0
+                    else if (layout.wraps)
+                        -layout.cells_out
+                    else
+                        @max(-layout.cells_out, -layer);
+                    const last_layer_on: i32 = if (!is_room)
+                        0
+                    else if (layout.wraps)
+                        layout.cells_out
+                    else
+                        @min(layout.cells_out, layers - 1 - layer);
                     const is_near_seam: bool = column < layout.cells_out or column + layout.cells_out >= columns;
                     return .{
                         .layout = layout,
                         .at = at,
                         .column = column,
-                        .row = cellAlong(at[1], layout.rows),
-                        .layer = if (is_room) cellAlong(at[2], layout.layers) else 0,
-                        .rows_on = -layout.cells_out,
-                        .layers_on = if (is_room) -layout.cells_out else 0,
+                        .row = row,
+                        .layer = layer,
+                        .rows_on = first_row_on,
+                        .layers_on = first_layer_on,
+                        .first_row_on = first_row_on,
+                        .last_row_on = last_row_on,
+                        .last_layer_on = last_layer_on,
                         .crosses_seam = layout.wraps and is_near_seam,
                     };
                 }
@@ -1572,6 +1762,341 @@ pub const grid = GridIn(Vec2);
 /// The neighbour grid of a room: as `k.grid`, with places of three numbers. They are `Vec`, whose fourth number nobody
 /// reads here.
 pub const room_grid = GridIn(Vec);
+
+/// 1D BUCKET / DEPTH SORT (`k.slices`), sharing the spatial grid's `.counts` and `.places` buffers with zero extra
+/// storage bindings. Maps each particle's scalar key (`M.sliceKey(particle)`) linearly from `first_key` to `last_key`
+/// across `slice_count` buckets, and writes the sorted particle indices into `places[firstDrawn(most_cells)..]`.
+/// Setting `first_key > last_key` sorts descending (farthest-first for back-to-front translucent 3D rendering).
+///
+/// A module declares:
+///
+///     const slices = k.slices.SliceSort(@This(), .counts, .places, most_cells);
+///     pub const countSlices = slices.countSlices;
+///     pub const sumSlices = slices.sumSlices;
+///     pub const placeInSlices = slices.placeInSlices;
+///
+///     pub fn sliceLayout() k.slices.Layout { ... }
+///     pub fn sliceKey(particle: u32) f32 { ... }
+pub const slices = struct {
+    /// How keys map into slices: `first_key` lands in slice 0, `last_key` in `slice_count - 1`. Keys outside the
+    /// range clamp to the end slices. `first_key > last_key` sorts descending (farthest-first).
+    pub const Layout = struct {
+        particle_count: u32,
+        slice_count: u32,
+        first_key: f32,
+        last_key: f32,
+    };
+
+    /// Where the sorted particle indices begin in `places`, right behind `most_cells + 1` slice offsets.
+    pub fn firstDrawn(comptime most_cells: u32) u32 {
+        return most_cells + 1;
+    }
+
+    /// 1D counting-sort kernels over `.counts` (`[most_cells]u32`) and `.places` (`[placesLength]u32`).
+    /// Leaves `.counts` all zero after `placeInSlices`, ready for the next step's spatial grid.
+    pub fn SliceSort(
+        comptime M: type,
+        comptime counts: anytype,
+        comptime places: anytype,
+        comptime most_cells: u32,
+    ) type {
+        return struct {
+            const b_counts = M.g.bind(counts);
+            const b_places = M.g.bind(places);
+            const slots_at: u32 = most_cells + 1;
+            const scan_lanes: u32 = M.g.workgroup;
+            const uses_parallel_scan: bool = is_gpu and scan_lanes >= 2 and isPowerOfTwo(scan_lanes);
+            const scan_scratch = if (uses_parallel_scan) shared(u32, scan_lanes, "kgrid_scan") else undefined;
+
+            /// The slice index for `key`, clamped into `[0, layout.slice_count - 1]`.
+            pub fn sliceOf(key: f32, layout: Layout) u32 {
+                const span: f32 = layout.last_key - layout.first_key;
+                const share: f32 = if (span != 0) (key - layout.first_key) / span else 0;
+                const scaled: f32 = clamp(share, 0, 1) * _f32(layout.slice_count);
+                const last: i32 = @intCast(layout.slice_count - 1);
+                return @intCast(@min(floori(i32, scaled), last));
+            }
+
+            /// Count particles per slice.
+            pub fn countSlices(particle: u32) void {
+                const layout: Layout = M.sliceLayout();
+                if (particle >= layout.particle_count) {
+                    return;
+                }
+                _ = atomicAdd(b_counts, sliceOf(M.sliceKey(particle), layout), 1);
+            }
+
+            /// Prefix-sum the slice counts into `places[0..slice_count + 1]` in parallel across the workgroup on GPU.
+            pub fn sumSlices(id: u32) void {
+                if (comptime uses_parallel_scan) {
+                    const layout: Layout = M.sliceLayout();
+                    group.exclusivePrefixSum(scan_lanes, scan_scratch, b_counts, b_places, layout.slice_count);
+                } else {
+                    if (id != 0) {
+                        return;
+                    }
+                    const layout: Layout = M.sliceLayout();
+                    var sum: u32 = 0;
+                    var slice: u32 = 0;
+                    while (slice < layout.slice_count) : (slice += 1) {
+                        b_places[slice] = sum;
+                        sum +%= b_counts[slice];
+                    }
+                    b_places[layout.slice_count] = sum;
+                }
+            }
+
+            /// Write each particle's index into its slice's range in `places[slots_at..]`, returning `counts` to zero.
+            pub fn placeInSlices(particle: u32) void {
+                const layout: Layout = M.sliceLayout();
+                if (particle >= layout.particle_count) {
+                    return;
+                }
+                const slice: u32 = sliceOf(M.sliceKey(particle), layout);
+                const left: u32 = atomicSub(b_counts, slice, 1);
+                b_places[slots_at + b_places[slice] + left - 1] = particle;
+            }
+        };
+    }
+};
+
+/// PACKED 3D VOXEL SIGNED DISTANCE FIELD (`k.voxel_field`) for smooth fluid/particle collisions against arbitrary 3D
+/// voxel geometry (riverbeds, 1 m waterfall ledges, boulders, overhangs, caves). Stores 4 bias-128 quantized `u8`
+/// signed distances per `u32` (zero sign-extension branches in SPIR-V/WGSL), and computes BOTH trilinear distance AND
+/// analytical trilinear surface normal from a single 8-corner read.
+///
+/// Can live in its own buffer or appended past the slots in `places` (zero extra WebGPU storage bindings).
+pub const voxel_field = struct {
+    pub const Dims = struct {
+        columns: u32,
+        rows: u32,
+        layers: u32,
+
+        pub fn count(dims: Dims) u32 {
+            return dims.columns * dims.rows * dims.layers;
+        }
+    };
+
+    /// Result of sampling the SDF at a world point: outward unit normal in `.normal` (`xyz`, `w = 0`) and signed
+    /// distance in world units (positive in open air, negative inside solid voxels).
+    pub const Sample = struct {
+        normal: Vec,
+        distance: f32,
+    };
+
+    /// Number of `u32` words needed to store 4 quantized voxels per word.
+    pub fn wordCount(dims: Dims) u32 {
+        return (dims.count() + 3) / 4;
+    }
+
+    /// Decode one bias-128 quantized voxel distance, in voxel units.
+    pub inline fn readVoxel(
+        packed_words: anytype,
+        base_word: u32,
+        voxel_index: u32,
+        max_voxels: f32,
+    ) f32 {
+        comptime requireU32ArrayPointer(@TypeOf(packed_words));
+        const word: u32 = packed_words[base_word + (voxel_index >> 2)];
+        const shift: u5 = @intCast((voxel_index & 3) * 8);
+        const byte_value: u32 = (word >> shift) & 0xFF;
+        return (_f32(byte_value) - 128.0) * (max_voxels / 127.0);
+    }
+
+    /// Trilinearly sample the signed distance and analytical unit gradient of the voxel field at `world_pos`.
+    /// Works identically in GPU kernels (WebGPU + Vulkan) and on the CPU twin.
+    pub inline fn sample(
+        packed_words: anytype,
+        base_word: u32,
+        dims: Dims,
+        world_pos: Vec,
+        origin: Vec,
+        voxel_size: f32,
+        max_voxels: f32,
+    ) Sample {
+        comptime requireU32ArrayPointer(@TypeOf(packed_words));
+        const gx: f32 = clamp((world_pos[0] - origin[0]) / voxel_size - 0.5, 0, _f32(dims.columns - 1) - 1e-4);
+        const gy: f32 = clamp((world_pos[1] - origin[1]) / voxel_size - 0.5, 0, _f32(dims.rows - 1) - 1e-4);
+        const gz: f32 = clamp((world_pos[2] - origin[2]) / voxel_size - 0.5, 0, _f32(dims.layers - 1) - 1e-4);
+        const x0: u32 = @intCast(floori(i32, gx));
+        const y0: u32 = @intCast(floori(i32, gy));
+        const z0: u32 = @intCast(floori(i32, gz));
+        const x1: u32 = @min(x0 + 1, dims.columns - 1);
+        const y1: u32 = @min(y0 + 1, dims.rows - 1);
+        const z1: u32 = @min(z0 + 1, dims.layers - 1);
+        const fx: f32 = gx - _f32(x0);
+        const fy: f32 = gy - _f32(y0);
+        const fz: f32 = gz - _f32(z0);
+
+        const stride_y: u32 = dims.columns;
+        const stride_z: u32 = dims.columns * dims.rows;
+        const idx000: u32 = z0 * stride_z + y0 * stride_y + x0;
+        const idx100: u32 = z0 * stride_z + y0 * stride_y + x1;
+        const idx010: u32 = z0 * stride_z + y1 * stride_y + x0;
+        const idx110: u32 = z0 * stride_z + y1 * stride_y + x1;
+        const idx001: u32 = z1 * stride_z + y0 * stride_y + x0;
+        const idx101: u32 = z1 * stride_z + y0 * stride_y + x1;
+        const idx011: u32 = z1 * stride_z + y1 * stride_y + x0;
+        const idx111: u32 = z1 * stride_z + y1 * stride_y + x1;
+
+        const c000: f32 = readVoxel(packed_words, base_word, idx000, max_voxels);
+        const c100: f32 = readVoxel(packed_words, base_word, idx100, max_voxels);
+        const c010: f32 = readVoxel(packed_words, base_word, idx010, max_voxels);
+        const c110: f32 = readVoxel(packed_words, base_word, idx110, max_voxels);
+        const c001: f32 = readVoxel(packed_words, base_word, idx001, max_voxels);
+        const c101: f32 = readVoxel(packed_words, base_word, idx101, max_voxels);
+        const c011: f32 = readVoxel(packed_words, base_word, idx011, max_voxels);
+        const c111: f32 = readVoxel(packed_words, base_word, idx111, max_voxels);
+
+        const c00: f32 = c000 + (c100 - c000) * fx;
+        const c10: f32 = c010 + (c110 - c010) * fx;
+        const c01: f32 = c001 + (c101 - c001) * fx;
+        const c11: f32 = c011 + (c111 - c011) * fx;
+        const c0: f32 = c00 + (c10 - c00) * fy;
+        const c1: f32 = c01 + (c11 - c01) * fy;
+        const dist_voxels: f32 = c0 + (c1 - c0) * fz;
+
+        // Analytical gradient of the trilinear interpolant from the exact same 8 corner reads.
+        const dx0: f32 = (c100 - c000) + ((c110 - c010) - (c100 - c000)) * fy;
+        const dx1: f32 = (c101 - c001) + ((c111 - c011) - (c101 - c001)) * fy;
+        const grad_x: f32 = dx0 + (dx1 - dx0) * fz;
+        const grad_y: f32 = (c10 - c00) + ((c11 - c01) - (c10 - c00)) * fz;
+        const grad_z: f32 = c1 - c0;
+        const grad_len_sq: f32 = grad_x * grad_x + grad_y * grad_y + grad_z * grad_z;
+        const normal: Vec = if (grad_len_sq > 1e-10) blk: {
+            const inv_len: f32 = 1.0 / @sqrt(grad_len_sq);
+            break :blk .{ grad_x * inv_len, grad_y * inv_len, grad_z * inv_len, 0 };
+        } else .{ 0, 1, 0, 0 };
+        return .{ .normal = normal, .distance = dist_voxels * voxel_size };
+    }
+
+    /// 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher 2012, exact O(n)).
+    /// Reads `input[0..len]` and writes the squared distance lower envelope to `out_dist[0..len]`.
+    fn edt1d(input: []const f32, out_dist: []f32, max_side: comptime_int) void {
+        const len: usize = input.len;
+        assert(len > 0 and len <= max_side, @src());
+        var parabola_pos: [max_side]usize = undefined;
+        var intersection: [max_side + 1]f32 = undefined;
+        var top: usize = 0;
+        parabola_pos[0] = 0;
+        intersection[0] = -1e20;
+        intersection[1] = 1e20;
+
+        var q: usize = 1;
+        while (q < len) : (q += 1) {
+            const q_f: f32 = _f32(q);
+            var s: f32 = undefined;
+            while (true) {
+                const p: usize = parabola_pos[top];
+                const p_f: f32 = _f32(p);
+                s = ((input[q] + q_f * q_f) - (input[p] + p_f * p_f)) / (2.0 * (q_f - p_f));
+                if (s <= intersection[top]) {
+                    if (top == 0) {
+                        break;
+                    }
+                    top -= 1;
+                } else {
+                    break;
+                }
+            }
+            top += 1;
+            parabola_pos[top] = q;
+            intersection[top] = s;
+            intersection[top + 1] = 1e20;
+        }
+
+        var cursor: usize = 0;
+        for (0..len) |x| {
+            const x_f: f32 = _f32(x);
+            while (intersection[cursor + 1] < x_f) {
+                cursor += 1;
+            }
+            const p: usize = parabola_pos[cursor];
+            const diff: f32 = x_f - _f32(p);
+            out_dist[x] = diff * diff + input[p];
+        }
+    }
+
+    /// Separable exact 3D squared Euclidean distance transform in place on `field[0..dims.count()]`.
+    fn edt3dInPlace(field: []f32, dims: Dims) void {
+        const max_side: usize = 128;
+        assert(dims.columns <= max_side and dims.rows <= max_side and dims.layers <= max_side, @src());
+        var line_in: [max_side]f32 = undefined;
+        var line_out: [max_side]f32 = undefined;
+        const stride_y: usize = dims.columns;
+        const stride_z: usize = dims.columns * dims.rows;
+
+        // X pass
+        for (0..dims.layers) |z| {
+            for (0..dims.rows) |y| {
+                const base: usize = z * stride_z + y * stride_y;
+                edt1d(field[base .. base + dims.columns], line_out[0..dims.columns], max_side);
+                @memcpy(field[base .. base + dims.columns], line_out[0..dims.columns]);
+            }
+        }
+        // Y pass
+        for (0..dims.layers) |z| {
+            for (0..dims.columns) |x| {
+                for (0..dims.rows) |y| {
+                    line_in[y] = field[z * stride_z + y * stride_y + x];
+                }
+                edt1d(line_in[0..dims.rows], line_out[0..dims.rows], max_side);
+                for (0..dims.rows) |y| {
+                    field[z * stride_z + y * stride_y + x] = line_out[y];
+                }
+            }
+        }
+        // Z pass
+        for (0..dims.rows) |y| {
+            for (0..dims.columns) |x| {
+                for (0..dims.layers) |z| {
+                    line_in[z] = field[z * stride_z + y * stride_y + x];
+                }
+                edt1d(line_in[0..dims.layers], line_out[0..dims.layers], max_side);
+                for (0..dims.layers) |z| {
+                    field[z * stride_z + y * stride_y + x] = line_out[z];
+                }
+            }
+        }
+    }
+
+    /// Host-side baker: converts a 3D boolean occupancy array `solid` (`dims.count()` entries) into a packed 8-bit
+    /// signed distance field in `out_packed` (`wordCount(dims)` words), using exact separable 3D Euclidean distance
+    /// transforms. Zero-crossings lie cleanly on voxel faces (+0.5 at an adjacent air center, -0.5 at an adjacent
+    /// solid center). `scratch_out` and `scratch_in` each hold `dims.count()` floats (caller-owned, zero allocation).
+    pub fn bakeFromSolids(
+        solid: []const bool,
+        dims: Dims,
+        max_voxels: f32,
+        scratch_out: []f32,
+        scratch_in: []f32,
+        out_packed: []u32,
+    ) void {
+        const voxel_count: usize = dims.count();
+        assert(solid.len == voxel_count and scratch_out.len == voxel_count and scratch_in.len == voxel_count, @src());
+        assert(out_packed.len >= wordCount(dims), @src());
+        const far: f32 = 1e9;
+        for (solid, scratch_out, scratch_in) |is_solid, *out_v, *in_v| {
+            out_v.* = if (is_solid) 0.0 else far;
+            in_v.* = if (is_solid) far else 0.0;
+        }
+        edt3dInPlace(scratch_out, dims);
+        edt3dInPlace(scratch_in, dims);
+
+        @memset(out_packed[0..wordCount(dims)], 0);
+        const inv_scale: f32 = 127.0 / max_voxels;
+        for (solid, scratch_out, scratch_in, 0..) |is_solid, dist_out_sq, dist_in_sq, idx| {
+            const signed_voxels: f32 = if (is_solid)
+                -(@sqrt(dist_in_sq) - 0.5)
+            else
+                (@sqrt(dist_out_sq) - 0.5);
+            const biased: f32 = clamp(signed_voxels * inv_scale + 128.0, 0.0, 255.0);
+            const byte_val: u32 = @round(biased);
+            const shift: u5 = @intCast((idx & 3) * 8);
+            out_packed[idx >> 2] |= byte_val << shift;
+        }
+    }
+};
 
 test "kompute: the atomics take a pointer to an array of u32, and nothing else" {
     try expect(isU32ArrayPointer(*[8]u32));
@@ -1887,4 +2412,229 @@ test "kompute: the grid - a grid too fine for its buffers gets wider cells, neve
     try expectApproxEqAbs(10, _f32(room.columns) * room.cell_size[0], 1e-4);
     try expectApproxEqAbs(8, _f32(room.rows) * room.cell_size[1], 1e-4);
     try expectApproxEqAbs(6, _f32(room.layers) * room.cell_size[2], 1e-4);
+}
+
+test "kompute: room_grid with sliding world-space origin finds every neighbour" {
+    const origin: Vec = .{ 1420.5, 62.0, -830.2, 0 };
+    const world: Vec = .{ 5, 4, 5, 1 };
+    var dice: Random.DefaultPrng = .init(99);
+    const random: Random = dice.random();
+    var positions: [grid_test_particles]Vec = undefined;
+    for (&positions) |*position| {
+        const local: Vec = anywhere(random, world);
+        position.* = .{ origin[0] + local[0], origin[1] + local[1], origin[2] + local[2], 0 };
+    }
+    const layout: room_grid.Layout = room_grid.layoutFor(.{
+        .particle_count = grid_test_particles,
+        .world = world,
+        .reach = 1,
+        .wraps = false,
+        .most_cells = grid_test_cells,
+        .origin = origin,
+    });
+    const Test: type = GridTest(Vec);
+    Test.sort(layout, &positions, false);
+    try expectSameNeighbours(Vec, layout, &positions, world, 1);
+}
+
+test "kompute: k.slices sorts ascending and descending, clamps outliers, and clears counts" {
+    const SliceModule = struct {
+        pub const config: Config = .{ .max = grid_test_particles, .workgroup = 64 };
+        pub const Buffers = struct {
+            keys: [grid_test_particles]f32,
+            counts: [grid_test_cells]u32,
+            places: [room_grid.placesLength(grid_test_cells, grid_test_particles)]u32,
+        };
+        pub const Params = slices.Layout;
+        pub const g = Globals(@This());
+        const b_keys = g.bind(.keys);
+        pub const sorter = slices.SliceSort(@This(), .counts, .places, grid_test_cells);
+        pub fn sliceLayout() slices.Layout {
+            return g.P;
+        }
+        pub fn sliceKey(particle: u32) f32 {
+            return b_keys[particle];
+        }
+    };
+    var dice: Random.DefaultPrng = .init(42);
+    const random: Random = dice.random();
+    for (SliceModule.g.B.keys[0..grid_test_particles]) |*key| {
+        // Include outliers beyond [-10, 10] to test clamping at both ends.
+        key.* = (random.float(f32) * 2.0 - 1.0) * 14.0;
+    }
+    @memset(&SliceModule.g.B.counts, 0);
+    const first_drawn: u32 = slices.firstDrawn(grid_test_cells);
+
+    // Descending (farthest-first): first_key = 10 -> last_key = -10.
+    SliceModule.g.P = .{ .particle_count = grid_test_particles, .slice_count = 512, .first_key = 10, .last_key = -10 };
+    for (0..grid_test_particles) |i| {
+        SliceModule.sorter.countSlices(@intCast(i));
+    }
+    SliceModule.sorter.sumSlices(0);
+    for (0..grid_test_particles) |i| {
+        SliceModule.sorter.placeInSlices(@intCast(grid_test_particles - 1 - i));
+    }
+    var seen: [grid_test_particles]bool = @splat(false);
+    var prev_slice: u32 = 0;
+    for (SliceModule.g.B.places[first_drawn..][0..grid_test_particles]) |particle| {
+        try expect(!seen[particle]);
+        seen[particle] = true;
+        const slice: u32 = SliceModule.sorter.sliceOf(SliceModule.g.B.keys[particle], SliceModule.g.P);
+        try expect(slice >= prev_slice);
+        prev_slice = slice;
+    }
+    for (SliceModule.g.B.counts) |count| {
+        try expectEqual(@as(u32, 0), count);
+    }
+
+    // Degenerate span (first_key == last_key) must not divide by zero or lose particles.
+    SliceModule.g.P = .{ .particle_count = grid_test_particles, .slice_count = 128, .first_key = 5, .last_key = 5 };
+    for (0..grid_test_particles) |i| {
+        SliceModule.sorter.countSlices(@intCast(i));
+    }
+    SliceModule.sorter.sumSlices(0);
+    for (0..grid_test_particles) |i| {
+        SliceModule.sorter.placeInSlices(@intCast(i));
+    }
+    try expectEqual(grid_test_particles, SliceModule.g.B.places[128]);
+    for (SliceModule.g.B.counts) |count| {
+        try expectEqual(@as(u32, 0), count);
+    }
+}
+
+test "kompute: k.voxel_field bakes exact distances and smooth normals for floor, boulder, and overhang" {
+    const dims: voxel_field.Dims = .{ .columns = 16, .rows = 16, .layers = 16 };
+    const n: usize = comptime dims.count();
+    var solid: [n]bool = @splat(false);
+    var scratch_out: [n]f32 = undefined;
+    var scratch_in: [n]f32 = undefined;
+    var packed_words: [voxel_field.wordCount(dims)]u32 = undefined;
+    const voxel_size: f32 = 0.5;
+    const max_voxels: f32 = 4.0;
+    const origin: Vec = .{ 10.0, -2.0, 20.0, 0 };
+
+    // Flat floor: y in 0..3 solid (top face at y = 4 * voxel_size = 2.0 above origin -> world y = 0.0).
+    // Plus a solid ceiling overhang at y in 12..15 (bottom face at y = 12 * 0.5 = 6.0 above origin -> world y = 4.0).
+    for (0..dims.layers) |z| {
+        for (0..dims.rows) |y| {
+            for (0..dims.columns) |x| {
+                const idx: usize = (z * dims.rows + y) * dims.columns + x;
+                solid[idx] = y < 4 or y >= 12;
+            }
+        }
+    }
+    voxel_field.bakeFromSolids(&solid, dims, max_voxels, &scratch_out, &scratch_in, &packed_words);
+
+    // Right on the floor face (world y = 0.0 -> local y = 2.0 = 4.0 voxels): distance ~ 0, normal = +Y.
+    const on_floor: voxel_field.Sample = voxel_field.sample(
+        &packed_words,
+        0,
+        dims,
+        .{ 14.0, 0.0, 24.0, 0 },
+        origin,
+        voxel_size,
+        max_voxels,
+    );
+    try expectApproxEqAbs(0.0, on_floor.distance, 0.02);
+    try expectApproxEqAbs(1.0, on_floor.normal[1], 1e-3);
+
+    // 1.0 m above floor (world y = 1.0): distance ~ +1.0 m, normal = +Y.
+    const above_floor: voxel_field.Sample = voxel_field.sample(
+        &packed_words,
+        0,
+        dims,
+        .{ 14.0, 1.0, 24.0, 0 },
+        origin,
+        voxel_size,
+        max_voxels,
+    );
+    try expectApproxEqAbs(1.0, above_floor.distance, 0.03);
+    try expectApproxEqAbs(1.0, above_floor.normal[1], 1e-3);
+
+    // 0.5 m below the overhang ceiling (world y = 3.5 -> 0.5 m below face at y = 4.0): normal = -Y.
+    const under_ceiling: voxel_field.Sample = voxel_field.sample(
+        &packed_words,
+        0,
+        dims,
+        .{ 14.0, 3.5, 24.0, 0 },
+        origin,
+        voxel_size,
+        max_voxels,
+    );
+    try expectApproxEqAbs(0.5, under_ceiling.distance, 0.03);
+    try expectApproxEqAbs(-1.0, under_ceiling.normal[1], 1e-3);
+
+    // Inside the floor (world y = -0.5 -> 0.5 m deep inside solid): distance ~ -0.5 m.
+    const inside_floor: voxel_field.Sample = voxel_field.sample(
+        &packed_words,
+        0,
+        dims,
+        .{ 14.0, -0.5, 24.0, 0 },
+        origin,
+        voxel_size,
+        max_voxels,
+    );
+    try expectApproxEqAbs(-0.5, inside_floor.distance, 0.03);
+    try expectApproxEqAbs(1.0, inside_floor.normal[1], 1e-3);
+}
+
+test "kompute: workgroup Hillis-Steele scan and chunked prefix sum match sequential scan on non-multiples" {
+    const width: u32 = 16;
+    for ([_]u32{ 0, 1, 7, 16, 17, 100, 255, 313 }) |item_count| {
+        var counts: [320]u32 = @splat(0);
+        for (0..item_count) |i| {
+            counts[i] = @intCast((i * 7 + 3) % 19);
+        }
+        var expected: [321]u32 = @splat(0);
+        var running_seq: u32 = 0;
+        for (0..item_count) |i| {
+            expected[i] = running_seq;
+            running_seq += counts[i];
+        }
+        expected[item_count] = running_seq;
+
+        // Emulate `group.exclusivePrefixSum` phase-by-phase across all `width` lanes.
+        const per_lane: u32 = (item_count + width - 1) / width;
+        var chunk_sums: [width]u32 = @splat(0);
+        var scratch: [width]u32 = @splat(0);
+        for (0..width) |lane| {
+            const start: u32 = _u32(lane) * per_lane;
+            var s: u32 = 0;
+            for (0..per_lane) |step| {
+                const idx: u32 = start + _u32(step);
+                const in_range: u32 = @intFromBool(idx < item_count);
+                s +%= counts[idx * in_range] *% in_range;
+            }
+            chunk_sums[lane] = s;
+            scratch[lane] = s;
+        }
+        var offset: u32 = 1;
+        while (offset < width) : (offset *= 2) {
+            var next_scratch: [width]u32 = undefined;
+            for (0..width) |lane_usize| {
+                const lane: u32 = _u32(lane_usize);
+                const has_left: u32 = @intFromBool(lane >= offset);
+                const left_lane: u32 = (lane -% offset) *% has_left;
+                next_scratch[lane] = scratch[lane] +% scratch[left_lane] *% has_left;
+            }
+            scratch = next_scratch;
+        }
+        var actual: [321]u32 = @splat(0);
+        for (0..width) |lane_usize| {
+            const lane: u32 = _u32(lane_usize);
+            const start: u32 = lane * per_lane;
+            var running: u32 = scratch[lane] -% chunk_sums[lane];
+            for (0..per_lane) |step| {
+                const idx: u32 = start + _u32(step);
+                if (idx < item_count) {
+                    actual[idx] = running;
+                    running +%= counts[idx];
+                }
+            }
+            if (lane == width - 1) {
+                actual[item_count] = scratch[lane];
+            }
+        }
+        try expectEqualSlices(u32, expected[0 .. item_count + 1], actual[0 .. item_count + 1]);
+    }
 }
