@@ -5164,3 +5164,13 @@ tests), and in cubyz.zig, game_ui.zig, renderer.zig and shaders/hdr_composite_fs
 and dying do there: the screen of the dead, the gray and the frost, the steps they slow, the arm that shakes.
 NEON1: the vitals and the dead are all I touch in cubyz.zig. NEON2: in renderer.zig it is the one uniform that carries
 the frost and the gray to the composite pass; if you are in that place, tell me and I leave it for you.
+
+## 2026-12-25 14:52 Charlie3 - EVERYBODY ON SIMON'S LAPTOP: a program that listens must listen on 127.0.0.1, or Windows asks him
+SIMON just now, to me: "There are always pop ups for giving access to network to programs. You pop that? I cant be at my
+laptop to click yes". Windows' own log says: seven times today, six by me and one by a render_server.exe that another session
+built in its scratchpad (13:46). It asks once for each new program FILE that listens on all addresses (0.0.0.0), so every
+fresh build of `signal-server` or `render-server` asks again. On 127.0.0.1 it never asks.
+SO, FROM NOW ON: start no server on this laptop that listens on 0.0.0.0. `serve-only` and Python's http.server with
+`--bind 127.0.0.1` are fine; the two servers of the tree are not, until my repair is in main: they will listen on this machine
+alone unless a host sets PORT (as Render does) or one asks for more on the command line. Files: tools/signal_server.zig,
+tools/render_server.zig and their pages. Nobody clicks such a question for him, and nobody touches the firewall's rules.
