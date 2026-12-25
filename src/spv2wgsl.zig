@@ -8279,6 +8279,52 @@ fn emitIntBin(
     }
 }
 
+/// Whether a name is a whole number written out: WGSL takes such a one for whichever integer type it needs.
+fn isWrittenNumber(name: []const u8) bool {
+    for (name) |byte| {
+        if (byte < '0' or byte > '9') {
+            return false;
+        }
+    }
+    return name.len > 0;
+}
+
+/// Shifts. SPIR-V lets the count of a shift be signed, and says in the OPCODE whether a right shift brings in zeros or
+/// the sign; WGSL wants the count in u32 (Tint: "no matching overload for 'operator << (abstract-int, i32)'"), and
+/// takes the kind of a right shift from the type of what is shifted. Zig writes both: `@as(i32, 1) << count` counts in
+/// i32, and since a bitcast from i32 to u32 can be no instruction at all, a logical shift can be fed a signed value,
+/// which WGSL would shift as a signed one without a word. `want` is the opcode's kind, null for a shift to the left.
+fn emitShift(
+    s: *State,
+    out: *ArrayList(u8),
+    ops: []const u32,
+    op_text: []const u8,
+    want: ?CmpSign,
+) !void {
+    const tid: u32 = ops[0];
+    const result: u32 = ops[1];
+    const shifted: *const IdInfo = lookupId(s, ops[2]);
+    const count: *const IdInfo = lookupId(s, ops[3]);
+    const t: *const IdInfo = lookupType(s, tid);
+    const shifted_type: []const u8 = lookupType(s, shifted.type_id).wgsl_name;
+    const count_type: []const u8 = lookupType(s, count.type_id).wgsl_name;
+    const result_sign: CmpSign = if (indexOf(u8, t.wgsl_name, "i32") != null) .signed else .unsigned;
+    const work_sign: CmpSign = want orelse result_sign;
+    const a: []const u8 = try cmpOperand(s, shifted.wgsl_name, shifted_type, work_sign, shifted_type);
+    const b: []const u8 = if (isWrittenNumber(count.wgsl_name))
+        count.wgsl_name
+    else
+        try cmpOperand(s, count.wgsl_name, count_type, .unsigned, count_type);
+    const name: []const u8 = try tempName(s.arena, result);
+    setId(s, result, .{ .kind = .value, .type_id = tid, .wgsl_name = name });
+    try bindLhs(out, s, result, name, t.wgsl_name);
+    if (work_sign == result_sign) {
+        try bprint(out, s.arena, "{s} {s} {s};\n", .{ a, op_text, b });
+    } else {
+        try bprint(out, s.arena, "bitcast<{s}>({s} {s} {s});\n", .{ t.wgsl_name, a, op_text, b });
+    }
+}
+
 fn emitUnaryOp(
     s: *State,
     out: *ArrayList(u8),
@@ -8695,8 +8741,9 @@ fn emitOnePerOpcode(
         .BitwiseAnd, .LogicalAnd => try emitBinOp(s, out, ops, "&"),
         .BitwiseOr, .LogicalOr => try emitBinOp(s, out, ops, "|"),
         .BitwiseXor => try emitBinOp(s, out, ops, "^"),
-        .ShiftLeftLogical => try emitBinOp(s, out, ops, "<<"),
-        .ShiftRightLogical, .ShiftRightArithmetic => try emitBinOp(s, out, ops, ">>"),
+        .ShiftLeftLogical => try emitShift(s, out, ops, "<<", null),
+        .ShiftRightLogical => try emitShift(s, out, ops, ">>", .unsigned),
+        .ShiftRightArithmetic => try emitShift(s, out, ops, ">>", .signed),
         .IEqual => try emitIntBin(s, out, ops, "==", null, true),
         .LogicalEqual, .FOrdEqual, .FUnordEqual => try emitBinOp(s, out, ops, "=="),
         .INotEqual => try emitIntBin(s, out, ops, "!=", null, true),
@@ -8758,6 +8805,44 @@ test "OpNot is WGSL's bitwise `~`, OpLogicalNot its boolean `!` - `!` on an inte
     try emitOnePerOpcode(&s, &out, .Not, &.{ 1, 10, 2 }, 0);
     try emitOnePerOpcode(&s, &out, .LogicalNot, &.{ 3, 11, 4 }, 0);
     try expectEqualStrings("  let _10: u32 = ~(mask);\n  let _11: bool = !(flag);\n", out.items);
+}
+
+test "a shift counts in u32, and a right shift brings in zeros or the sign as its opcode says" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    // A module header whose id bound covers the ids set by hand below; no instruction is read.
+    const header: [5]u32 = .{ 0x07230203, 0x00010000, 0, 32, 0 };
+    var s: State = try .init(arena, &header);
+    setId(&s, 1, .{ .kind = .type_scalar, .wgsl_name = "u32" });
+    setId(&s, 2, .{ .kind = .type_scalar, .wgsl_name = "i32" });
+    setId(&s, 3, .{ .kind = .value, .type_id = 1, .wgsl_name = "bits" });
+    setId(&s, 4, .{ .kind = .value, .type_id = 2, .wgsl_name = "number" });
+    setId(&s, 5, .{ .kind = .value, .type_id = 2, .wgsl_name = "count" });
+    setId(&s, 6, .{ .kind = .value, .type_id = 1, .wgsl_name = "7" });
+    var out: ArrayList(u8) = .empty;
+    // To the left: a signed count is cast, one written out stays, and the result has the type it had.
+    try emitOnePerOpcode(&s, &out, .ShiftLeftLogical, &.{ 2, 10, 4, 5 }, 0);
+    try emitOnePerOpcode(&s, &out, .ShiftLeftLogical, &.{ 1, 11, 3, 6 }, 0);
+    try expectEqualStrings(
+        "  let _10: i32 = number << bitcast<u32>(count);\n  let _11: u32 = bits << 7;\n",
+        out.items,
+    );
+    // To the right with zeros: a signed number is shifted as bits. With the sign: bits are shifted as a signed number.
+    out.clearRetainingCapacity();
+    try emitOnePerOpcode(&s, &out, .ShiftRightLogical, &.{ 1, 12, 3, 6 }, 0);
+    try emitOnePerOpcode(&s, &out, .ShiftRightLogical, &.{ 1, 13, 4, 6 }, 0);
+    try emitOnePerOpcode(&s, &out, .ShiftRightLogical, &.{ 2, 14, 4, 6 }, 0);
+    try emitOnePerOpcode(&s, &out, .ShiftRightArithmetic, &.{ 2, 15, 4, 6 }, 0);
+    try emitOnePerOpcode(&s, &out, .ShiftRightArithmetic, &.{ 1, 16, 3, 6 }, 0);
+    try expectEqualStrings(
+        "  let _12: u32 = bits >> 7;\n" ++
+            "  let _13: u32 = bitcast<u32>(number) >> 7;\n" ++
+            "  let _14: i32 = bitcast<i32>(bitcast<u32>(number) >> 7);\n" ++
+            "  let _15: i32 = number >> 7;\n" ++
+            "  let _16: u32 = bitcast<u32>(bitcast<i32>(bits) >> 7);\n",
+        out.items,
+    );
 }
 
 /// Emit one block's body - the instructions between OpLabel and the
