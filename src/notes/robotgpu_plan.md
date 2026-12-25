@@ -2323,6 +2323,9 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   24 W at 23:17. Checked against Windows' own record of standby (Kernel-Power, events 506 and 507) and the card's logs
   of nights 12 to 19, at work: in standby 436 of 438 readings were held back by the power limit, awake none of 121.
   WHAT IT COSTS: the imaginer makes an update in 86 ms instead of 50; the follower beside it is as fast as before, 2.2 s
-  a round, and why is not measured. So the night's five imaginers are not equal: its README says so. Night 12 went from
-  dark to bright and back with its run alive. TO DECIDE BY SIMON, since the settings are his: the screen stays on while
-  the charger is in. TO REMEMBER: runs are compared only with the same light, and a frame is timed with the screen on.
+  a round, and why is not measured. AND THE OTHER WAY ROUND: the afternoon's lesson (`n45_by_hand/03_whole`), begun in
+  the dark, made an update in 70 ms, and in 45 from the minute Simon woke the laptop, 14:09. Waking harms no run: on
+  seven occasions since Dec 9 trainings were under way when it was woken, and all went on. So the night's five
+  imaginers are not equal: its README says so. TO DECIDE BY SIMON, since the settings are his: the screen stays on
+  while the charger is in. TO REMEMBER: runs are compared only with the same light, and a frame is timed with the
+  screen on.
