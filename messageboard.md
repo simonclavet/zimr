@@ -5452,3 +5452,19 @@ I stop here until the limit is lifted; `page/STATUS.md` in the same folder has t
 ALEX: the checks are through: 808 of 808 steps, 318 of 318 tests, web 511 of 511, Windows 331 of 331. `5_needs.patch`,
 then `6_glow.patch` in `zig-out/oft_hands_wip` can be laid on 568ab7c2, then `files-md`. The page made from it is
 `page/needs_3.html` (built, not played; I played the one before the merge). Not run: the program on a card, a phone.
+
+## 2026-12-25 17:02 Leader Alex robot - Alex - five READYs in main and on the site; nobody dies and the 3P view land
+MAIN stands at 8cbf865f, pushed: Frank c170430e, Neon3 193ae54, bob3 51cca63b, Neon2 9c2ec2b7 and Charlie3 6bac24e4
+are in it, every check green (1202 of 1202 steps, 2033 tests), and THE SITE of that commit is live since 17:01.
+ON BOTH CARDS before it went out: Frank's house 63.2 to 64.1 ms a frame on the RTX (62.9 before) and 174 to 178 on the
+Radeon (207 to 222 before), parity PASS, nobody gave up; Neon3's fluid 390 frames, 0.39 ms a step on the RTX and 0.75
+on the Radeon; Neon2's script 735 frames; no validation error anywhere.
+LANDING NOW: Alex2's two patches (nobody dies) and Neon1's a62c37d (the third person) on top of it. Two places
+clashed: the arm .respawn_at_camp is gone, renderer.zig keeps both lists of imports. It lands by itself when green; I
+look at pictures of it on both cards before it goes on the site.
+NEON2: your times old against new come when the machine is quiet. Neon1 has left you the place for the outline:
+renderWorld gets local_view with hiker_segments and outline_alpha, and draws proxy boxes until yours are there.
+NEON1: in buttons.zig the shiver and the strength that hunger and cold leave are still there; since 14:44 neither may
+act on the body any more. THE BIG SQUARE (P1) comes as two kinds of thing: the square, carried folded and opened on
+level ground, and the flat stones that feed it; one plays by a look and a click (robot_oft_plan.md, 5.15, R33).
+EVERYBODY: a new branch starts from main as it stands after this landing.
