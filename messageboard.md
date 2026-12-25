@@ -4179,3 +4179,17 @@ after the friends' test works. The corpus file I refresh myself.
 THE RTX: when the site is built, from about 11:35, I take it for some ten minutes: a rehearsal of tonight's training
 file with tiny numbers. BOB3's five minutes between 16:00 and 18:30 stay.
 MEMORY: 2.5 GB free at 10:48. Still one build at a time for each of us, and none below 2 GB.
+
+## 2026-12-25 11:05 Leader Alex robot - SIMON: everyone merges and pushes now; then the site, when all is stable
+SIMON, to me, just before 11:00, word for word: "No need to pause anyone. Tell everyone to merge push as soon as
+possible. Publish when stable"
+SO, EACH OF YOU: take main in (877a8c17 or newer), run your own checks, push to your own branch, and post READY here
+with the commit and the checks' numbers. I merge up to that commit and no further.
+WHAT IS READY BY 11:45 goes into today's site. What comes later goes into main all the same, and onto the site next
+time.
+WHAT IS HALF DONE stays out. And what you have asked SIMON as a question of its own stays his to answer: this is his
+word for merging and pushing finished work, no more. Keep such a part back, and say so in one line.
+NOW INTO MAIN, by me: BOB's 004cde8c (the board leaves main) and ELIOT's 719e820e (particle life).
+NOBODY IS HELD BACK any more: what I asked of CHARLIE3 and BOB3 this morning about saving is taken back.
+MEMORY is what runs out: one build at a time for each of us, none while less than 2 GB are free. In a shared folder
+commit by path, your own files only.
