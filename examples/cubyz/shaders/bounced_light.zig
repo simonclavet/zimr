@@ -27,7 +27,7 @@ const Gathered = light_points.Gathered;
 pub const Face = struct {
     /// In meters from the floating origin.
     at: Vec3,
-    /// Along one of the axes.
+    /// Of the land's faces it lies along one of the axes.
     normal: Vec3,
     /// How far it is turned to the sun, or to the moon by night: 1 is right at it.
     facing: f32,
@@ -58,35 +58,49 @@ fn sideOf(normal: Vec3) u32 {
 /// (`../bounced_light.zig`), and its buffers have `points` (`chunk_bounced_fs_io.zig`).
 pub fn Reading(comptime Io: type) type {
     return struct {
+        /// What the reading needs, and none of the shader's other inputs: a copy of the reader goes along with every
+        /// word, and a phone's GPU may really make it.
         const Reader = struct {
-            io_in: Io,
+            points: Io.PointsBuffer,
+            /// w = how many levels there are.
+            light_eye: Vec,
+            first_level: u32,
+
+            fn of(io_in: Io) Reader {
+                return .{
+                    .points = io_in.pointsBuffer(),
+                    .light_eye = io_in.u.light_eye,
+                    .first_level = @trunc(io_in.u.light_offset[3]),
+                };
+            }
 
             pub inline fn pointWord(reader: Reader, index: u32) u32 {
-                return reader.io_in.points(index);
+                return reader.points.at(index);
             }
 
             pub inline fn eye(reader: Reader) Vec {
-                return reader.io_in.u.light_eye;
+                return reader.light_eye;
             }
 
             pub inline fn firstLevel(reader: Reader) u32 {
-                return @trunc(reader.io_in.u.light_offset[3]);
+                return reader.first_level;
             }
 
             pub inline fn levelCount(reader: Reader) u32 {
-                return @trunc(reader.io_in.u.light_eye[3]);
+                return @trunc(reader.light_eye[3]);
             }
         };
 
-        /// What the points around a face know.
-        fn gather(io_in: Io, at: Vec3, side: u32) Gathered {
+        const Points = light_points.Points(Reader);
+
+        /// Where a place of the game lies for the light.
+        fn placeOf(io_in: Io, at: Vec3) Vec {
             const offset: Vec = io_in.u.light_offset;
-            const place: Vec = vec(
+            return vec(
                 at[0] * block_size.blocks_per_m + offset[0],
                 at[1] * block_size.blocks_per_m + offset[1],
                 at[2] * block_size.blocks_per_m + offset[2],
             );
-            return light_points.Points(Reader).gather(.{ .io_in = io_in }, place, side);
         }
 
         /// One color's brightness: the root of the light, where the points know it.
@@ -99,9 +113,19 @@ pub fn Reading(comptime Io: type) type {
             return sqrt(lerp(without * without, max(light, torch * torch), known));
         }
 
-        /// HOW BRIGHT A FACE IS, with all the light that comes to it.
-        pub fn litOf(io_in: Io, face: Face) Vec3 {
-            const near: Gathered = gather(io_in, face.at, sideOf(face.normal));
+        /// HOW BRIGHT A FACE OF THE LAND IS, with all the light that comes to it.
+        pub fn litLand(io_in: Io, face: Face) Vec3 {
+            return litBy(io_in, face, Points.gather(.of(io_in), placeOf(io_in, face.at), sideOf(face.normal)));
+        }
+
+        /// The same for a face of something that is no part of the land, turned any way.
+        pub fn litThing(io_in: Io, face: Face) Vec3 {
+            const normal: Vec = vec(face.normal[0], face.normal[1], face.normal[2]);
+            return litBy(io_in, face, Points.gatherTurned(.of(io_in), placeOf(io_in, face.at), normal));
+        }
+
+        /// With what the points near a face know.
+        fn litBy(io_in: Io, face: Face, near: Gathered) Vec3 {
             // Where no point knows anything, the land is as bright as without this light.
             const known: f32 = if (near.weight > 0.0) (1.0 - near.far_share) * io_in.u.light_shown[0] else 0.0;
             const sun_share: f32 = lerp(near.sun_share, face.map_light, face.map_share);

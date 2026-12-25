@@ -280,6 +280,7 @@ const pairs = [_]Pair{
             "examples/cubyz/shaders/chunk_transparent_alpha_fs.zig",
             "examples/cubyz/shaders/entity_box_vs.zig",
             "examples/cubyz/shaders/entity_box_fs.zig",
+            "examples/cubyz/shaders/entity_shader.zig",
             "examples/cubyz/shaders/hdr_bloom_bright_fs.zig",
             "examples/cubyz/shaders/hdr_bloom_blur_fs.zig",
             "examples/cubyz/shaders/hdr_composite_fs.zig",

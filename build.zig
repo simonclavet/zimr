@@ -4643,6 +4643,9 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "chunk_transparent_alpha_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "entity_box_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "entity_box_fs", shader_dir);
+    ctx.addShaderDepWith(mod, "entity_bounced_fs", shader_dir, &.{
+        .{ .name = "light_points", .path = "src/gpu/forest_light_points.zig" },
+    });
     ctx.addShaderDepFrom(mod, "sky_dome_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "sky_dome_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "block_selection_vs", shader_dir);
@@ -4662,6 +4665,7 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     mod.addImport("cubyz_chunk_trans_alpha_fs_io", ctx.shader_cache.get("chunk_transparent_alpha_fs").?.io_mod);
     mod.addImport("cubyz_entity_box_vs_io", ctx.shader_cache.get("entity_box_vs").?.io_mod);
     mod.addImport("cubyz_entity_box_fs_io", ctx.shader_cache.get("entity_box_fs").?.io_mod);
+    mod.addImport("cubyz_entity_bounced_fs_io", ctx.shader_cache.get("entity_bounced_fs").?.io_mod);
     mod.addImport("cubyz_sky_dome_vs_io", ctx.shader_cache.get("sky_dome_vs").?.io_mod);
     mod.addImport("cubyz_sky_dome_fs_io", ctx.shader_cache.get("sky_dome_fs").?.io_mod);
     mod.addImport("cubyz_block_selection_vs_io", ctx.shader_cache.get("block_selection_vs").?.io_mod);

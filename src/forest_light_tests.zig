@@ -43,6 +43,8 @@ const normalize3 = zm.normalize3;
 const splat = zm.splat;
 const vec = zm.vec;
 const clamp = zm.clamp;
+const max = zm.max;
+const min = zm.min;
 const cosTurns = zm.cosTurns;
 const sinTurns = zm.sinTurns;
 const sqrt = zm.sqrt;
@@ -1067,6 +1069,166 @@ test "every block of a window has its own point, on both sides of 0" {
             try expectEqual(0.0, lp.pointsAround(_u32(level), eye - vec(0.0, 0.0, 11.0 * spacing), eye).level_share);
             try expect(lp.pointsAround(_u32(level), eye + vec(0.0, 0.0, 12.0 * spacing), eye).level_share == 1.0);
         }
+    }
+}
+
+/// Points that a test fills by hand, and how much of the sun comes to the faces along x, y and z at each of them.
+const hand_sun_shares: Vec = vec(0.25, 0.5, 1.0);
+const HandPoints = struct {
+    words: []u32,
+    level_count: u32,
+    eye_at: Vec,
+
+    fn init(level_count: u32, eye_at: Vec) !HandPoints {
+        const words: []u32 =
+            try testing_allocator.alloc(u32, level_count * lp.points_per_level * lp.point_words);
+        @memset(words, 0);
+        return .{ .words = words, .level_count = level_count, .eye_at = eye_at };
+    }
+
+    fn deinit(points: HandPoints) void {
+        testing_allocator.free(points.words);
+    }
+
+    pub inline fn pointWord(points: HandPoints, index: u32) u32 {
+        return points.words[index];
+    }
+
+    pub inline fn eye(points: HandPoints) Vec {
+        return points.eye_at;
+    }
+
+    pub inline fn firstLevel(_: HandPoints) u32 {
+        return 0;
+    }
+
+    pub inline fn levelCount(points: HandPoints) u32 {
+        return points.level_count;
+    }
+
+    /// Lets all points of a level whose blocks lie `z` high know the light on the faces that look along `side`.
+    fn setLayer(
+        points: HandPoints,
+        level: u32,
+        z: i32,
+        side: u32,
+        light: f32,
+    ) void {
+        const first: Place = lp.firstBlock(level, points.eye_at);
+        for (0..lp.points_per_level) |point| {
+            const block: Place = lp.blockOf(_u32(point), first);
+            if (block.z == z) {
+                const start: usize = lp.Points(HandPoints).startOf(points, level, block);
+                points.words[start + lp.word_identity] = lp.identityOf(block);
+                points.words[start + lp.word_sky + side] = lp.packLight(splat(light), 0.5);
+                points.words[start + lp.word_sun_shares] = lp.packShares(hand_sun_shares, 0.5);
+            }
+        }
+    }
+};
+
+test "a thing in the grass has the ground's light, and none it meets on its way up through the air is a step" {
+    const level_count: u32 = 4;
+    const points: HandPoints = try .init(level_count, vec(0.5, 0.5, 4.0));
+    defer points.deinit();
+    // Over a plain only the lowest points know something. Each level has another light, which shows whose it is.
+    for (0..level_count) |level| {
+        points.setLayer(_u32(level), 0, vr.side_up, 1.0 + _f32(level));
+    }
+    const Reader = lp.Points(HandPoints);
+    const up: Vec = vec(0.0, 0.0, 1.0);
+    const on_ground: Vec = vec(0.2, 0.7, 0.0);
+    try expectEqual(1.0, Reader.gather(points, on_ground, vr.side_up).sky[1]);
+    var before: lp.Gathered = Reader.gatherTurned(points, on_ground, up);
+    try expectEqual(1.0, before.sky[1]);
+    try expectEqual(0.0, before.far_share);
+    // Its middle goes up a hundredth of a cube at a time. No point is more than one and a half blocks above the ground.
+    var height: f32 = 0.0;
+    while (height < 12.5) : (height += 0.01) {
+        const now: lp.Gathered = Reader.gatherTurned(points, on_ground + up * splat(height), up);
+        if (now.weight > 0.0) {
+            try expect(now.sky[1] >= before.sky[1] - 1.0e-4 and now.sky[1] <= before.sky[1] + 0.03);
+            // A block's points know the ground's light as long as half of them are the lowest: one block high.
+            const finest: f32 = @floor(@log2(max(height, 1.0)));
+            try expect(now.sky[1] >= min(1.0 + finest, 4.0) - 1.0e-3);
+        }
+        try expect(now.far_share >= before.far_share - 1.0e-4 and now.far_share <= before.far_share + 0.01);
+        before = now;
+    }
+    try expectEqual(1.0, before.far_share);
+    try expectEqual(0.0, before.weight);
+    // Nothing looks down there.
+    try expectEqual(1.0, Reader.gatherTurned(points, on_ground, -up).far_share);
+}
+
+/// Between two places a hand's breadth apart the light changes by a little at most. Farther away it is only more.
+fn expectNoStep(before: lp.Gathered, now: lp.Gathered) !void {
+    const most_change: f32 = 0.06;
+    if (before.weight > 0.0 and now.weight > 0.0) {
+        try expect(now.sky[1] >= before.sky[1] - 1.0e-4 and now.sky[1] <= before.sky[1] + most_change);
+    }
+    // Below a thousandth no coarser level is asked for the rest.
+    try expect(now.far_share >= before.far_share - 0.0011 and now.far_share <= before.far_share + most_change);
+}
+
+test "away from the eye the light goes over from level to level without a step, on the land and on a thing" {
+    const level_count: u32 = 4;
+    const points: HandPoints = try .init(level_count, vec(0.5, 0.5, 4.0));
+    defer points.deinit();
+    for (0..level_count) |level| {
+        points.setLayer(_u32(level), 0, vr.side_up, 1.0 + _f32(level));
+    }
+    const Reader = lp.Points(HandPoints);
+    const up: Vec = vec(0.0, 0.0, 1.0);
+    const nearest: Vec = vec(0.5, 0.7, 0.0);
+    var land_before: lp.Gathered = Reader.gather(points, nearest, vr.side_up);
+    var thing_before: lp.Gathered = Reader.gatherTurned(points, nearest, up);
+    try expectEqual(1.0, land_before.sky[1]);
+    try expectEqual(1.0, thing_before.sky[1]);
+    // Where the points have found no surface that looks down, the place is not far away for that.
+    try expectEqual(0.0, Reader.gather(points, nearest, vr.side_down).far_share);
+    var away: f32 = 0.05;
+    while (away < 260.0) : (away += 0.05) {
+        const place: Vec = nearest + vec(away, 0.0, 0.0);
+        const land: lp.Gathered = Reader.gather(points, place, vr.side_up);
+        const thing: lp.Gathered = Reader.gatherTurned(points, place, up);
+        try expectNoStep(land_before, land);
+        try expectNoStep(thing_before, thing);
+        land_before = land;
+        thing_before = thing;
+    }
+    try expectEqual(1.0, land_before.far_share);
+    try expectEqual(1.0, thing_before.far_share);
+}
+
+test "a thing that lies any way has of each side it looks to the square of its part" {
+    const points: HandPoints = try .init(1, vec(0.5, 0.5, 4.0));
+    defer points.deinit();
+    const lights: [6]f32 = .{ 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };
+    for (0..lp.level_height) |layer| {
+        for (lights, 0..) |light, side| {
+            points.setLayer(0, _i32(layer) - 7, _u32(side), light);
+        }
+    }
+    var prng: DefaultPrng = .init(77);
+    const random: Random = prng.random();
+    for (0..300) |_| {
+        const normal: Vec = normalize3(vec(
+            random.float(f32) * 2.0 - 1.0,
+            random.float(f32) * 2.0 - 1.0,
+            random.float(f32) * 2.0 - 1.0,
+        ));
+        var light: f32 = 0.0;
+        var sun_share: f32 = 0.0;
+        inline for (0..3) |axis| {
+            const part: f32 = normal[axis] * normal[axis];
+            light += part * lights[2 * axis + @as(usize, @intFromBool(normal[axis] < 0.0))];
+            sun_share += part * hand_sun_shares[axis];
+        }
+        const near: lp.Gathered = lp.Points(HandPoints).gatherTurned(points, vec(1.3, -2.2, 3.9), normal);
+        try expectApproxEqRel(light, near.sky[1], 0.006);
+        try expectApproxEqAbs(sun_share, near.sun_share, 0.003);
+        try expect(near.far_share < 0.003);
     }
 }
 

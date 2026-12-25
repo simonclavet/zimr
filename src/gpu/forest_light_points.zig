@@ -209,6 +209,10 @@ pub inline fn pointsAround(level: u32, place: Vec, eye: Vec) Around {
 /// nothing of the light on it. On level 0 it is the middle of the open cube before the face.
 pub const before_surface: f32 = 0.5;
 
+/// Which share of the points around a thing has to know something for their level to count in full (`gatherTurned`).
+/// Of a thing that lies on the ground it is half of them, less those too far off to count (`sumOfPoints`).
+const enough_points: f32 = 0.49;
+
 /// What the points know of the light on a surface: see the top of this file.
 pub const Gathered = struct {
     sky: Vec,
@@ -288,6 +292,26 @@ pub fn Points(comptime Reader: type) type {
             };
         }
 
+        /// What the eight points around a place know of a side, added up by how near they are. Its weight is the share
+        /// of them that knows anything.
+        inline fn sumOfPoints(
+            reader: Reader,
+            level: u32,
+            around: Around,
+            side: u32,
+        ) Gathered {
+            var sum: Gathered = .nothing;
+            var corner: u32 = 0;
+            while (corner < 8) : (corner += 1) {
+                const weight: f32 = around.cornerWeight(corner);
+                if (weight > 0.002) {
+                    const one: Gathered = read(reader, level, around.cornerBlock(corner), side);
+                    sum.add(one, weight * one.weight);
+                }
+            }
+            return sum;
+        }
+
         /// THE LIGHT ON A SURFACE at `place` that looks along `side`, as smooth as the points allow: the mean of the
         /// points around it that know anything, by how near they are. Between two levels it is the mean of both.
         pub inline fn gather(reader: Reader, place: Vec, side: u32) Gathered {
@@ -298,20 +322,17 @@ pub fn Points(comptime Reader: type) type {
             const eye: Vec = reader.eye();
             const last_level: u32 = reader.firstLevel() + reader.levelCount();
             var level: u32 = reader.firstLevel();
-            while (level < last_level and share_left > 0.004) : (level += 1) {
+            // (Left by `break`: with a second condition in the loop's head, one that is asked for again after the loop,
+            // NVIDIA's compiler gets loops like this wrong.)
+            while (level < last_level) : (level += 1) {
+                if (share_left <= 0.004) {
+                    break;
+                }
                 const before: Vec = vr.sideNormal(side) * splat(before_surface * _f32(spacingOf(level)));
                 const around: Around = pointsAround(level, place + before, eye);
                 outer_share = around.level_share;
                 if (around.level_share > 0.0) {
-                    var near: Gathered = .nothing;
-                    var corner: u32 = 0;
-                    while (corner < 8) : (corner += 1) {
-                        const weight: f32 = around.cornerWeight(corner);
-                        if (weight > 0.002) {
-                            const one: Gathered = read(reader, level, around.cornerBlock(corner), side);
-                            near.add(one, weight * one.weight);
-                        }
-                    }
+                    const near: Gathered = sumOfPoints(reader, level, around, side);
                     if (near.weight > 0.0) {
                         const share: f32 = share_left * around.level_share;
                         all.add(near.mean(), share);
@@ -328,8 +349,47 @@ pub fn Points(comptime Reader: type) type {
             return out;
         }
 
-        /// The same from one point alone, the one before the surface, on the finest level where it knows anything: for
-        /// what a ray meets, since its light is one of many that are added up.
+        /// THE LIGHT ON A THING THAT IS NO PART OF THE LAND, at a `place` on it that looks along `normal`, turned any
+        /// way: a log in the grass, a tree that falls. Of the three sides that a normal lies between, each counts by
+        /// the square of its part; together they are 1.
+        ///
+        /// Points know the light on the faces of the land around them, and in the open air there are none. So a level
+        /// counts here by how many of its points know something. The next coarser one, whose points look farther
+        /// around, stands in for the rest, and the light changes evenly wherever the thing moves. `far_share` is the
+        /// part that none of them knows: straight above a plain there is no face that looks down.
+        pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
+            var all: Gathered = .nothing;
+            const eye: Vec = reader.eye();
+            const last_level: u32 = reader.firstLevel() + reader.levelCount();
+            var axis: u32 = 0;
+            while (axis < 3) : (axis += 1) {
+                const along: f32 = if (axis == 0) normal[0] else (if (axis == 1) normal[1] else normal[2]);
+                const side: u32 = 2 * axis + (if (along < 0.0) @as(u32, 1) else 0);
+                var share_left: f32 = along * along;
+                var level: u32 = reader.firstLevel();
+                while (level < last_level) : (level += 1) {
+                    if (share_left < 0.001) {
+                        break;
+                    }
+                    const around: Around = pointsAround(level, place, eye);
+                    if (around.level_share > 0.0) {
+                        const near: Gathered = sumOfPoints(reader, level, around, side);
+                        if (near.weight > 0.0) {
+                            const knows: f32 = min(near.weight / enough_points, 1.0);
+                            const share: f32 = share_left * around.level_share * knows;
+                            all.add(near.mean(), share);
+                            share_left -= share;
+                        }
+                    }
+                }
+            }
+            var out: Gathered = if (all.weight > 0.0) all.mean() else .nothing;
+            out.far_share = clamp01(1.0 - all.weight);
+            return out;
+        }
+
+        /// The light on a surface from one point alone, the one before it, on the finest level where it knows anything:
+        /// for what a ray meets, since its light is one of many that are added up.
         pub inline fn gatherNearest(reader: Reader, place: Vec, side: u32) Gathered {
             var near: Gathered = .nothing;
             var is_beyond: bool = true;

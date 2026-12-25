@@ -1,6 +1,6 @@
 //! examples/cubyz/shaders/chunk_bounced_fs_io.zig - the schema of the land's fragment shader with the light that
 //! bounces: all that `chunk_opaque_fs_io.zig` has, which cannot be imported here (a file belongs to one module), and at
-//! the end what leads to the points of light. `BouncedLand.settingsOf` in `renderer.zig` puts the settings together.
+//! the end what leads to the points of light. `BouncedPicture.settingsOf` in `renderer.zig` puts the settings together.
 
 const zm = @import("zm");
 const Mat = zm.Mat;

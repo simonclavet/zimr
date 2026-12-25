@@ -262,7 +262,7 @@ pub fn LandShader(
                 };
                 const has_map: bool = io_in.u.sun_shadow_params[0] > 0.5;
                 const near_bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
-                const lit: Vec3 = BouncedLight.litOf(io_in, .{
+                const lit: Vec3 = BouncedLight.litLand(io_in, .{
                     .at = world_pos,
                     .normal = normal,
                     .facing = ndotl_shadow,
