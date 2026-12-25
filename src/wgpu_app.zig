@@ -3786,6 +3786,23 @@ pub fn endTextureMode(gl: *WgpuGl) void {
     }
 }
 
+/// Opens `rt` as the app's pass, with no pipeline bound and nothing to batch: `beginTextureModeRaw` and
+/// `nextTextureModeRaw` are made of it.
+fn openRawPass(app: *App, rt: WgpuRenderTexture, clear: ?Color) void {
+    app.pass = Backend.beginRenderPass(app.frameEncoder(), .{
+        .color_view = rt.color_view,
+        .clear = if (clear) |col| .{
+            .r = _f32(col.r) / 255.0,
+            .g = _f32(col.g) / 255.0,
+            .b = _f32(col.b) / 255.0,
+            .a = _f32(col.a) / 255.0,
+        } else null,
+        .depth_view = rt.depth_view,
+    });
+    app.pass.queue = app.gpu_frame.queue;
+    app.target_size = .{ @max(rt.width, 1), @max(rt.height, 1) };
+}
+
 /// Open an offscreen render pass into `rt` WITHOUT binding the 2D renderer's
 /// pipeline - for callers that draw with their OWN render pipeline (a shadow,
 /// depth, or postprocess pass) into a render texture of ANY color format.
@@ -3807,18 +3824,16 @@ pub fn beginTextureModeRaw(gl: *WgpuGl, rt: WgpuRenderTexture, clear: ?Color) vo
         Backend.flushBatch(&app.pass);
         Backend.endRenderPass(&app.pass);
     }
-    app.pass = Backend.beginRenderPass(app.frameEncoder(), .{
-        .color_view = rt.color_view,
-        .clear = if (clear) |col| .{
-            .r = _f32(col.r) / 255.0,
-            .g = _f32(col.g) / 255.0,
-            .b = _f32(col.b) / 255.0,
-            .a = _f32(col.a) / 255.0,
-        } else null,
-        .depth_view = rt.depth_view,
-    });
-    app.pass.queue = app.gpu_frame.queue;
-    app.target_size = .{ @max(rt.width, 1), @max(rt.height, 1) };
+    openRawPass(app, rt, clear);
+}
+
+/// Closes a `beginTextureModeRaw` pass and opens one into the next render texture, for a chain of pictures each made
+/// from the one before. The window's pass stays closed in between: every return to it costs a phone's GPU a whole
+/// screen of traffic with its memory. The last one is closed by `endTextureModeRaw`.
+pub fn nextTextureModeRaw(gl: *WgpuGl, rt: WgpuRenderTexture, clear: ?Color) void {
+    const app: *App = appOf(gl);
+    Backend.endRenderPass(&app.pass);
+    openRawPass(app, rt, clear);
 }
 
 /// Close a `beginTextureModeRaw` pass and reopen the backbuffer pass (with the
@@ -4203,35 +4218,18 @@ pub const UiHost = struct {
         self.ctx.deinit();
     }
 
-    /// Begin a UI frame: build the input snapshot from `f`, stamp the canvas
-    /// size, and return the `Ui` handle for widget calls. Pair with `render`.
-    pub fn begin(self: *UiHost, f: *Frame) ui.Ui {
-        // Precondition: the UI is built INTO the open draw frame, so
-        // beginDrawing MUST have run first. Calling begin() before
-        // beginDrawing (or clearing after it) renders the UI into no
-        // pass - a silent blank window. Trap it with a clear message
-        // instead. Surfaces on the page via std_options = z.std_options.
-        const app: *App = appOf(f.gl);
-        assertf(
-            app.drawing_active,
-            @src(),
-            "UiHost.begin called before z.beginDrawing - build the UI inside a " ++
-                "draw frame: call z.beginDrawing(f.gl) (and clearBackground) " ++
-                "BEFORE ui_host.begin(f)",
-            .{},
-        );
-        const m: Vec2 = getMousePosition(f.input);
+    /// Learns the sizes the clipping needs, from the drawing that is open.
+    fn measureWindow(self: *UiHost, app: *App, gl: *const WgpuGl) void {
         // The window's screen-vs-render dims drive drawing.zig's scissor DPR
         // ratio (sx = render/screen) AND its Y-flip (render_h - y). The render
         // dims MUST be EXACTLY the ones WgpuGl uses for its own gl.scissor clamp,
         // or the clip lands in the wrong region (the recurring "scissored" bug).
-        // begin() runs AFTER beginDrawing, so f.gl.render_w/h are already set to
-        // the backing size - read THOSE (single source of truth), never re-query
-        // the surface (which can drift across a resize between the two calls).
-        const app_for_size: *App = app;
-        const css_sz: wgpu.SurfaceSize = wgpu.getSurfaceCssSize(app_for_size.gpu_frame.surface);
-        self.window.render_width = @intCast(@max(f.gl.render_w, 1));
-        self.window.render_height = @intCast(@max(f.gl.render_h, 1));
+        // beginDrawing has set f.gl.render_w/h to the backing size - read THOSE
+        // (single source of truth), never re-query the surface (which can drift
+        // across a resize between the two calls).
+        const css_sz: wgpu.SurfaceSize = wgpu.getSurfaceCssSize(app.gpu_frame.surface);
+        self.window.render_width = @intCast(@max(gl.render_w, 1));
+        self.window.render_height = @intCast(@max(gl.render_h, 1));
 
         // The `.fit` letterbox, from the ONE derivation. The UI's clip rects arrive in LOGICAL
         // (design) space; the scissor path needs logical -> CSS -> backing, and without this it
@@ -4252,17 +4250,26 @@ pub const UiHost = struct {
         // ratio render/screen reproduces the true device-pixel-ratio even if the
         // CSS query and the gl render dims came from slightly different moments.
         const dpr_x: f32 = if (css_sz.width > 0)
-            _f32(f.gl.render_w) / _f32(css_sz.width)
+            _f32(gl.render_w) / _f32(css_sz.width)
         else
             1.0;
         const dpr_y: f32 = if (css_sz.height > 0)
-            _f32(f.gl.render_h) / _f32(css_sz.height)
+            _f32(gl.render_h) / _f32(css_sz.height)
         else
             1.0;
-        const sw_f: f32 = _f32(f.gl.render_w) / @max(dpr_x, 0.0001);
-        const sh_f: f32 = _f32(f.gl.render_h) / @max(dpr_y, 0.0001);
+        const sw_f: f32 = _f32(gl.render_w) / @max(dpr_x, 0.0001);
+        const sh_f: f32 = _f32(gl.render_h) / @max(dpr_y, 0.0001);
         self.window.screen_width = @trunc(@max(1.0, sw_f));
         self.window.screen_height = @trunc(@max(1.0, sh_f));
+    }
+
+    /// Begin a UI frame: build the input snapshot from `f`, and return the `Ui` handle for widget calls. Pair with
+    /// `render`.
+    ///
+    /// The widgets only note what is to be drawn, so this may come before `beginDrawing`: an app that draws offscreen
+    /// pictures first builds its interface before them, and what one does with it already shows in this frame.
+    pub fn begin(self: *UiHost, f: *Frame) ui.Ui {
+        const m: Vec2 = getMousePosition(f.input);
         var snap: ui.InputSnapshot = .{
             .mouse_pos = m,
             .mouse_left_down = isMouseButtonDown(f.input, .left),
@@ -4296,9 +4303,18 @@ pub const UiHost = struct {
     }
 
     /// Replay the UI draw lists to the frame's gl (single pass). Call after the
-    /// widget calls, before endDrawing.
+    /// widget calls, between beginDrawing and endDrawing.
     pub fn render(self: *UiHost, f: *Frame) void {
+        // Outside a drawing the interface would go into no pass: a silent blank window.
+        const app: *App = appOf(f.gl);
+        assertf(
+            app.drawing_active,
+            @src(),
+            "UiHost.render called outside a drawing - call it between z.beginDrawing(f.gl) and z.endDrawing(f.gl)",
+            .{},
+        );
         self.ctx.endFrameNoRender();
+        self.measureWindow(app, f.gl);
         // The UI's active native field asks the platform for text input, at its caret (`applyTextInputWish`).
         if (self.ctx.text_input_wish) |wish| {
             input.wantTextInput(f.input, wish.options, wish.area);
@@ -5257,9 +5273,10 @@ pub fn drawFullscreenShader(
     loaded.bindForDraw(&app.pass);
     loaded.setVertex(&app.pass, 0, vbo, @sizeOf(@TypeOf(fullscreen_verts)));
     loaded.draw(&app.pass, 3, 1);
-    // Restore the shapes pipeline for any subsequent 2D drawing this frame.
-    if (app.renderer_2d) |*r| {
-        r.bindForPass(&app.pass);
+    // Restore the shapes pipeline for any subsequent 2D drawing this frame. A raw pass has none: its picture may be of
+    // a format the shapes pipeline cannot draw into.
+    if (app.pass.batch != null) {
+        app.renderer_2d.?.bindForPass(&app.pass);
     }
 }
 

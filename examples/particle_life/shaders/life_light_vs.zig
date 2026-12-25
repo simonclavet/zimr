@@ -2,6 +2,7 @@
 const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
+const splat = zm.splat;
 const splat2 = zm.splat2;
 const shader_io = @import("life_light_vs_io.zig");
 const shader_externs = @import("life_light_vs_externs");
@@ -29,8 +30,7 @@ pub fn shaderMain(io_in: Io) Out {
     var out: Out = undefined;
     // Down the world is up in a picture's own lengths.
     out.position = .{ place[0], -place[1], 0, 1 };
-    const kind: u32 = @trunc(body[2]);
-    out.color = io_in.u.colors[kind];
+    out.color = shader_io.colorOf(body[2], io_in.u.kinds) * splat(io_in.u.brightness);
     out.corner = corner;
     return out;
 }

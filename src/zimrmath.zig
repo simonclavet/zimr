@@ -8771,12 +8771,7 @@ pub fn srgbToRgb(srgb: Vec) Vec {
     var v: Vec = clamp01(srgb);
     const v0: Vec = v * static.rlinear;
     var v1: Vec = static.scale * (v + static.bias);
-    v1 = f32x4(
-        math.pow(f32, v1[0], static.gamma),
-        math.pow(f32, v1[1], static.gamma),
-        math.pow(f32, v1[2], static.gamma),
-        v1[3],
-    );
+    v1 = f32x4(pow(v1[0], static.gamma), pow(v1[1], static.gamma), pow(v1[2], static.gamma), v1[3]);
     v = blend(v > static.cutoff, v1, v0);
     return blend(boolx4(true, true, true, false), v, srgb);
 }
@@ -8804,12 +8799,8 @@ pub fn rgbToSrgb(rgb: Vec) Vec {
     }
     var v: Vec = clamp01(rgb);
     const v0: Vec = v * static.linear;
-    const v1: Vec = static.scale * f32x4(
-        math.pow(f32, v[0], static.rgamma),
-        math.pow(f32, v[1], static.rgamma),
-        math.pow(f32, v[2], static.rgamma),
-        v[3],
-    ) - static.bias;
+    const v1: Vec = static.scale *
+        f32x4(pow(v[0], static.rgamma), pow(v[1], static.rgamma), pow(v[2], static.rgamma), v[3]) - static.bias;
     v = blend(v < static.cutoff, v0, v1);
     return blend(boolx4(true, true, true, false), v, rgb);
 }

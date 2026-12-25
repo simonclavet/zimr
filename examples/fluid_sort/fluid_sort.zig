@@ -46,6 +46,10 @@ const Knobs = struct {
     wall_stop: f32 = 1,
     wall_friction: f32 = 0,
     attract: bool = false,
+    /// Whether the particles are lights, which add up to one body of water, and not discs that hide one another.
+    shines: bool = false,
+    glow: f32 = 0.2,
+    trail: f32 = 0.02,
 };
 
 /// What the diagnostics show, measured twice a second while they are open.
@@ -69,6 +73,9 @@ const State = struct {
     twin: Pipe,
     runs_on_twin: bool = false,
     discs: z.FluidDiscs,
+    /// The same particles as lights, and the canvas that adds them up.
+    lights: z.FluidDiscs,
+    canvas: z.LightCanvas,
     ui_host: z.UiHost,
     /// Room for one buffer's worth of particles, to fill before an upload.
     scratch: []Vec2,
@@ -94,6 +101,8 @@ fn deinit(gpa: Allocator, s: *State) void {
     s.pipe.deinit();
     s.twin.deinit();
     s.discs.deinit();
+    s.lights.deinit();
+    s.canvas.deinit();
     s.ui_host.deinit();
     gpa.free(s.scratch);
     z.unloadFont(gpa, s.font);
@@ -132,13 +141,22 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     pipe.element_count = fk.num_particles;
     var twin: Pipe = .initCpu();
     twin.element_count = fk.num_particles;
-    const discs: z.FluidDiscs = try .init(gpa, f.gpu, pipe.deviceField(.position), pipe.deviceField(.density));
+    const positions: z.DeviceField = pipe.deviceField(.position);
+    const densities: z.DeviceField = pipe.deviceField(.density);
+    const discs: z.FluidDiscs = try .init(gpa, f.gpu, positions, densities, .{});
+    const lights: z.FluidDiscs = try .init(gpa, f.gpu, positions, densities, .{
+        .blend = .additive,
+        .color_format = z.LightCanvas.format,
+    });
+    const canvas: z.LightCanvas = try .init(gpa, f);
     const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 24);
     s.* = .{
         .font = font,
         .pipe = pipe,
         .twin = twin,
         .discs = discs,
+        .lights = lights,
+        .canvas = canvas,
         .ui_host = z.UiHost.init(gpa, font),
         .scratch = try gpa.alloc(Vec2, fk.num_particles),
     };
@@ -324,6 +342,11 @@ fn showControls(f: *z.Frame, u: Ui, s: *State, text_size: f32) void {
     _ = u.slider("viscosity", &s.knobs.viscosity, .{ .min = 0, .max = 0.5 });
     _ = u.slider("rest density", &s.knobs.rest_density, .{ .min = 0, .max = 30, .fmt = "{d:.1}" });
     _ = u.checkbox("attract", &s.knobs.attract);
+    _ = u.checkbox("shines", &s.knobs.shines);
+    if (s.knobs.shines) {
+        _ = u.slider("glow", &s.knobs.glow, .{ .min = 0, .max = 1 });
+        _ = u.slider("trail", &s.knobs.trail, .{ .min = 0, .max = 0.5 });
+    }
     if (u.collapsingHeader("advanced", &s.shows_advanced)) {
         _ = u.slider("stiffness", &s.knobs.far_stiffness, .{ .min = 0, .max = 0.02, .fmt = "{d:.4}" });
         _ = u.slider("near stiffness", &s.knobs.near_stiffness, .{ .min = 0, .max = 0.06, .fmt = "{d:.4}" });
@@ -370,26 +393,44 @@ fn showInterface(f: *z.Frame, u: Ui, s: *State) void {
 
 fn update(f: *z.Frame, s: *State) void {
     const u: Ui = s.ui_host.begin(f);
-    advance(f, s, u.wantCaptureMouse());
+    const is_on_panel: bool = u.wantCaptureMouse();
+    showInterface(f, u, s);
+    advance(f, s, is_on_panel);
     if (s.shows_panel and s.shows_diagnostics and s.pace.is_fresh) {
         measure(s);
     }
 
-    z.clearViewport(f, .{ .r = 1, .g = 3, .b = 8, .a = 255 });
     const view: Camera2D = viewOf(f);
     const window: Vec2 = .{ f.window.widthf(), f.window.heightf() };
-    s.discs.draw(f.gl, view, window, s.knobs.count, .{ .radius = 8 });
+    if (s.knobs.shines) {
+        // Some fourteen of them lie over each other, everywhere in still water.
+        s.canvas.open(f, .{ .exposure = 0.1, .glow = s.knobs.glow, .trail = s.knobs.trail });
+        s.lights.draw(f.gl, view, window, s.knobs.count, .{
+            .radius = 8,
+            .alone = .{ 0.05, 0.05, 0.9, 1 },
+            .crowded = .{ 0.02, 0.8, 0.7, 1 },
+        });
+        s.canvas.close(f);
+    }
+    z.beginDrawing(f.gl);
+    defer z.endDrawing(f.gl);
+    if (s.knobs.shines) {
+        s.canvas.draw(f);
+    } else {
+        z.clearViewport(f, .{ .r = 1, .g = 3, .b = 8, .a = 255 });
+        s.discs.draw(f.gl, view, window, s.knobs.count, .{ .radius = 8 });
+    }
     const box: Vec2 = fk.domain * splat2(view.zoom);
     f.gl.rect(
         .{ .x = view.offset[0], .y = view.offset[1], .width = box[0], .height = box[1] },
         .{ .color = .{ .r = 90, .g = 200, .b = 90, .a = 255 }, .outline = 2 },
     );
-    showInterface(f, u, s);
     s.ui_host.render(f);
 }
 
 pub const app: z.AppSpec(State) = .{
     .memory = .managed,
+    .manages_own_frame = true,
     .config = .{
         .window = .{
             .title = "zimr - WebGPU - 20k GPU fluid (sorted)",

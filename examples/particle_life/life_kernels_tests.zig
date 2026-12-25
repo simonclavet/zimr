@@ -222,8 +222,7 @@ test "particle life: nobody is lost, nobody changes kind, and nobody goes too fa
     var fastest: f32 = 0;
     for (g.B.bodies[0..particle_count], g.B.velocity[0..particle_count]) |body, velocity| {
         try expect(body[0] >= 0 and body[0] <= world[0] and body[1] >= 0 and body[1] <= world[1]);
-        try expectApproxEqAbs(length(velocity), body[3], 1e-3);
-        fastest = @max(fastest, body[3]);
+        fastest = @max(fastest, length(velocity));
     }
     try expect(fastest > 0.9 * life.most_speed and fastest <= life.most_speed + 1e-3);
 }

@@ -20,7 +20,6 @@ const Color = zm.Color;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
-const cosTurns = zm.cosTurns;
 const exp2 = zm.exp2;
 const log2 = zm.log2;
 const pi = zm.pi;
@@ -46,7 +45,8 @@ const kernel_programs: [life.kernels.len]Pipe.KernelWgsl = blk: {
     break :blk programs;
 };
 
-const Lights = z.DrawStorage(@import("life_light_vs_io.zig"));
+const light_io = @import("life_light_vs_io.zig");
+const Lights = z.DrawStorage(light_io);
 
 const Tool = enum { pull, push, stir, paint };
 
@@ -74,6 +74,7 @@ const Panel = struct {
     shows_rules: bool = true,
     shows_table: bool = true,
     shows_brush: bool = true,
+    shows_look: bool = false,
     shows_physics: bool = false,
     shows_sharing: bool = false,
     shows_times: bool = false,
@@ -96,6 +97,7 @@ const State = struct {
     ui_host: z.UiHost,
     pipe: Pipe,
     lights: Lights,
+    canvas: z.LightCanvas,
     /// Room for every particle, to fill before an upload.
     scratch: []Vec,
     settings: Settings = .{},
@@ -115,6 +117,7 @@ const State = struct {
 };
 
 fn deinit(gpa: Allocator, s: *State) void {
+    s.canvas.deinit();
     s.lights.deinit();
     s.pipe.deinit();
     s.ui_host.deinit();
@@ -212,8 +215,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const lights: Lights = try .init(gpa, f.gpu, .{
         .vertex = @embedFile("life_light_vs.wgsl"),
         .fragment = @embedFile("life_light_fs.wgsl"),
-        .blend = .premultiplied,
+        .blend = .additive,
+        .color_format = z.LightCanvas.format,
     }, .{ .bodies = pipe.deviceField(.bodies), .velocity = pipe.deviceField(.velocity) });
+    const canvas: z.LightCanvas = try .init(gpa, f);
     const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 24);
     s.* = .{
         .gpa = gpa,
@@ -221,6 +226,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .ui_host = z.UiHost.init(gpa, font),
         .pipe = pipe,
         .lights = lights,
+        .canvas = canvas,
         .scratch = try gpa.alloc(Vec, life.most_particles),
     };
     beginAsAtFirst(f, s);
@@ -321,32 +327,33 @@ fn readKeys(f: *z.Frame, s: *State) void {
 
 // ---- The picture ----
 
-/// A colour for each kind, evenly around the wheel.
-fn colorOf(kind: u32, kinds: u32) Vec {
-    const turn: f32 = _f32(kind) / _f32(kinds) + 0.02;
-    var color: Vec = .{ 0, 0, 0, 1 };
-    inline for (0..3) |channel| {
-        const lit: f32 = 0.5 + 0.5 * cosTurns(turn - _f32(channel) / 3.0);
-        color[channel] = lit * @sqrt(lit) + 0.05;
-    }
-    return color;
-}
-
+/// Adds up the light of every particle.
 fn drawLife(f: *z.Frame, s: *State) void {
     const window: Vec2 = windowOf(f);
-    var colors: [most_kinds]Vec = undefined;
-    for (&colors, 0..) |*color, kind| {
-        color.* = colorOf(@intCast(kind), s.settings.rules.kinds);
-    }
-    const radius: f32 = @max(1.5, 0.055 * s.view.zoom);
+    const settings: *const Settings = &s.settings;
+    const look: life_settings.Look = settings.look;
+    // The lights nearly touch, whatever the crowd.
+    const distance: f32 = @sqrt(pi / settings.physics.neighbours);
+    const radius: f32 = 0.5 * distance * look.size * s.view.zoom;
+    // Seen from too far, a light would fall between the pixels. It is drawn larger then, and as much weaker.
+    const drawn_radius: f32 = @max(radius, 1);
+    const share: f32 = radius / drawn_radius;
+    s.canvas.open(f, .{ .exposure = look.brightness, .glow = look.glow, .trail = look.trail });
     s.lights.draw(f.gl, .{
         .center = s.view.target,
         .world = s.world,
         .scale = splat2(2 * s.view.zoom) / window,
-        .half_light = splat2(2 * radius) / window,
+        .half_light = splat2(2 * drawn_radius) / window,
+        .brightness = share * share,
         .behind_seconds = (1 - s.clock.left_over) * s.clock.step_seconds,
-        .colors = colors,
-    }, .{ .corners = 6, .shapes = s.settings.physics.count });
+        .kinds = _f32(settings.rules.kinds),
+    }, .{ .corners = 6, .shapes = settings.physics.count });
+    s.canvas.close(f);
+}
+
+/// A kind's colour, in the panel and under the brush.
+fn kindColor(s: *const State, kind: u32) Color {
+    return .fromVec(light_io.colorOf(_f32(kind), _f32(s.settings.rules.kinds)));
 }
 
 /// A ring where the brush is, or would be.
@@ -357,7 +364,7 @@ fn drawBrush(f: *z.Frame, s: *const State, is_on_panel: bool) void {
         return;
     }
     var color: Color = if (s.brush.tool == .paint)
-        .fromVec(colorOf(s.brush.kind, s.settings.rules.kinds))
+        kindColor(s, s.brush.kind)
     else
         .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     color.a = if (is_touching) 200 else 60;
@@ -402,10 +409,6 @@ fn showRules(f: *z.Frame, u: Ui, s: *State) void {
     if (is_changed) {
         uploadPairs(s);
     }
-}
-
-fn kindColor(s: *const State, kind: u32) Color {
-    return .fromVec(colorOf(kind, s.settings.rules.kinds));
 }
 
 /// Changes what the chosen kind feels for the other.
@@ -520,7 +523,7 @@ fn showBrush(u: Ui, s: *State) void {
     }
     for (0..s.settings.rules.kinds) |index| {
         const kind: u32 = @intCast(index);
-        const color: Vec = colorOf(kind, s.settings.rules.kinds);
+        const color: Vec = light_io.colorOf(_f32(kind), _f32(s.settings.rules.kinds));
         u.pushIdInt(kind);
         const swatch: [3]f32 = .{ color[0], color[1], color[2] };
         if (u.colorButton("kind", &swatch, splat2(rowHeight(u)))) {
@@ -536,6 +539,12 @@ fn showBrush(u: Ui, s: *State) void {
         u.sameLine(.{});
     }
     u.newLine();
+}
+
+fn showLook(u: Ui, s: *State) void {
+    inline for (.{ "brightness", "size", "glow", "trail" }) |name| {
+        _ = slide(u, &s.settings.look, name);
+    }
 }
 
 fn showPhysics(f: *z.Frame, u: Ui, s: *State) void {
@@ -654,6 +663,9 @@ fn showInterface(f: *z.Frame, u: Ui, s: *State) void {
     if (u.collapsingHeader("brush", &s.panel.shows_brush)) {
         showBrush(u, s);
     }
+    if (u.collapsingHeader("look", &s.panel.shows_look)) {
+        showLook(u, s);
+    }
     if (u.collapsingHeader("physics", &s.panel.shows_physics)) {
         showPhysics(f, u, s);
     }
@@ -671,17 +683,20 @@ fn update(f: *z.Frame, s: *State) void {
     readKeys(f, s);
     readPaste(f, s);
     readPointer(f, s, is_on_panel);
-    advance(f, s);
-
-    z.clearViewport(f, .{ .r = 4, .g = 5, .b = 9, .a = 255 });
-    drawLife(f, s);
-    drawBrush(f, s, is_on_panel);
     showInterface(f, u, s);
+    advance(f, s);
+    drawLife(f, s);
+
+    z.beginDrawing(f.gl);
+    defer z.endDrawing(f.gl);
+    s.canvas.draw(f);
+    drawBrush(f, s, is_on_panel);
     s.ui_host.render(f);
 }
 
 pub const app: z.AppSpec(State) = .{
     .memory = .managed,
+    .manages_own_frame = true,
     .config = .{
         .window = .{
             .title = "zimr - particle life",

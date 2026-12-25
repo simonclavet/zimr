@@ -730,6 +730,8 @@ pub const komputeKernel = @import("compute_host.zig").komputeKernel;
 
 /// `z.DrawStorage(io)` - draws from the buffers the kernels write, with a shader of your own.
 pub const DrawStorage = @import("draw3d.zig").draw_storage.DrawStorage;
+/// `z.LightCanvas` - a picture that adds up light, and shows it with a glow and trails.
+pub const LightCanvas = @import("light_canvas.zig").LightCanvas;
 /// `z.DrawPoints` - little squares over the window, from a buffer of positions.
 pub const DrawPoints = @import("draw3d.zig").draw_storage.DrawPoints;
 /// `z.FluidDiscs` - soft discs coloured by how crowded they are, from two buffers.
@@ -930,6 +932,7 @@ pub const TextureFilter = wgpu_app.TextureFilter;
 pub const beginTextureMode = wgpu_app.beginTextureMode;
 pub const beginTextureModeRaw = wgpu_app.beginTextureModeRaw;
 pub const beginTextureModeMrtRaw = wgpu_app.beginTextureModeMrtRaw;
+pub const nextTextureModeRaw = wgpu_app.nextTextureModeRaw;
 pub const endTextureModeRaw = wgpu_app.endTextureModeRaw;
 pub const endTextureMode = wgpu_app.endTextureMode;
 // Text API (N5f) - bake/upload a font, draw + measure via the reusable layout.

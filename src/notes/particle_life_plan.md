@@ -9,6 +9,9 @@ a nice tutorial alongside, in the style of the raytracing tutorial".
 **So**: particle life is ours, written for zimr, under zimr's own licence. The pieces it shares with other demos go in
 `src/`, and fluid_sort moves onto them. Section 9 lists what was decided, by whom; section 11 is the journal.
 
+**Built** (Dec 24): P0 to P6, all on the branch, nothing in main. Section 6 describes what is there now. What is left:
+Simon's look at the fluid and the life side by side, his RTX's and his phone's numbers, and his word for main.
+
 By Eliot, cloud agent, branch `claude/busy-hypatia-2l4kza`. Line numbers are main's at b829677c. Every claim says how it
 is known: **measured** (I ran it), **read** (in the code), **idea** (neither yet).
 
@@ -17,11 +20,11 @@ is known: **measured** (I ran it), **read** (in the code), **idea** (neither yet
 ## 1. In short
 
 **Particle life and fluid_sort are the same program up to the force**: put the particles in cells, visit the
-neighbours, move. zimr has that first half written four times. This plan writes it once (`src/kompute_grid.zig`), with
-tests, moves fluid_sort onto it, and only then builds particle life on the same module.
+neighbours, move. zimr had that first half written four times. This plan writes it once (`k.grid`, in
+`src/kompute.zig`), with tests, moves fluid_sort onto it, and only then builds particle life on the same module.
 
-A prototype of the module works: on the CPU, on native Vulkan and in a browser, inside today's limit of 8 storage
-buffers. Its code is in appendix B. What it does for the fluid, measured on a software GPU (section 3):
+A prototype of the module worked on the CPU, on native Vulkan and in a browser, inside today's limit of 8 storage
+buffers. What it did for the fluid, measured on a software GPU (section 3):
 
 | fluid_sort | today | on the shared grid |
 |---|---|---|
@@ -30,7 +33,8 @@ buffers. Its code is in appendix B. What it does for the fluid, measured on a so
 | a dense block stuck in the top-left corner | 11 runs of 36 | 0 of 12 |
 | time of a frame's passes | 83.5 ms | 61.9 ms (-26 %) |
 
-Milliseconds on a software GPU say how the work is shared out, not how fast a real card is.
+Milliseconds on a software GPU say how the work is shared out, not how fast a real card is. The version that was built
+does a little better: a step takes 19.5 ms, and took 28.1 (-31 %).
 
 Bugs found on the way, all in zimr as it is today (sections 3.5 and 4):
 
@@ -189,7 +193,7 @@ In the browser a finished frame takes 846 to 919 ms today and 710 to 785 on the 
 | `paramEcho` runs every frame, and 5 buffers come back every 30 (`:387, 468`), panel open or not | read | P2 |
 | A square root for every candidate, before the test that rejects most of them (`sort_kernels.zig:286`) | read | P2 |
 | A particle pushed through a wall looks for neighbours from a cell outside the grid | read | P2 |
-| 20,000 particles, on a phone as on a desktop | read | P7, D7 |
+| 20,000 particles, on a phone as on a desktop | read | later, D7 |
 | A white square at the top right for 300 frames; "[sorted]" cut by a scroll bar | seen | P2 |
 | "BROKEN ON GPU" (`:163`) and `spv2wgsl_phi_bug.md` ("FOUND, NOT FIXED"): fixed since, in all 12 kernels | measured | P2 |
 
@@ -211,7 +215,6 @@ this plan: a next step, if Simon likes it.
 | `SliderOpts.fmt` does nothing | `ui.zig:11028` | the fluid's sliders | alone |
 | **A cut GPU connection says nothing**: the reason `destroyed` is ignored as our own doing, and zimr never destroys a device | `bridge.zig:6744` | every page | alone |
 | compute_particles runs 8,192; its header, the gallery and the catalog say 65,536 | `compute_particles.zig:20` | its readers | alone |
-| The CPU twin's buffers start undefined, the GPU's at zero | `kompute.zig:976` | every kernel's tests | P1 |
 
 "Alone" is a small commit of its own, any day, on Simon's word.
 
@@ -281,117 +284,103 @@ Half is chosen: it takes most of the gain with 5 rows to read. The module takes 
 
 ## 6. The design
 
-### 6.1 The grid: `src/kompute_grid.zig`, seen by kernels as `k.grid`
+### 6.1 The grid: `k.grid`, a section of `src/kompute.zig`
 
 A module of particles gives its grid two fields and two functions, and lists three kernels more:
 
-    pub const cells = k.grid.CellGrid(@This(), .counts, .places, most_cells);
+    const cells = k.grid.CellGrid(@This(), .counts, .places, most_cells);
     pub const countCells = cells.countCells;
     pub const sumCells = cells.sumCells;
     pub const placeInCells = cells.placeInCells;
 
-    pub fn gridOf(params: Params) k.grid.Layout { ... }
-    pub fn gridPosition(particle: u32) Vec2 { return b_position[particle]; }
+    pub fn gridOf() k.grid.Layout { ... }
+    pub fn gridPosition(particle: u32) Vec2 { return b_ahead[particle]; }
 
-A loop over neighbours is then the same seven lines in every pass, for walls and for a world that wraps:
+A loop over neighbours is then the same five lines in every kernel, for walls and for a world that wraps:
 
-    const layout: k.grid.Layout = gridOf(c.params);
-    const home: k.grid.Around = cells.around(my_position, layout);
-    var part: u32 = 0;
-    while (part < home.parts) : (part += 1) {
-        const run: k.grid.Run = cells.run(home, part, layout);
-        var other: u32 = run.first;
-        while (other < run.end) : (other += 1) {
-            const toward: Vec2 = b_position[other] + run.shift - my_position;
+    var near: cells.Near = cells.near(position, gridOf());
+    while (near.next()) |stretch| {
+        var other: u32 = stretch.first;
+        while (other < stretch.end) : (other += 1) {
+            const toward: Vec2 = b_sorted[other] + stretch.shift - position;
 
-It replaces 23 lines, written out three times in `sort_kernels.zig` today. What the module promises:
+It replaces 23 lines, written out three times in the fluid before. What the module promises:
 
 1. **Exact**: every pair within the reach is met once, at its nearest, in the box or across the seam. Nobody is dropped.
 2. **Repeatable**: the order depends on the particles, not on the threads.
 3. **No clearing pass**: placing the particles brings the counts back to zero.
 4. **Two storage buffers**, whatever the module holds.
-5. `layoutFor` makes the layout on the host: cells that divide the world exactly, never more than there is room for.
+5. `layoutFor` makes the layout: cells that divide the world exactly, never more than there is room for. A module whose
+   world never changes calls it while compiling, and has the grid as a constant.
 
-A crowd is not cut: that is the promise. What a crowd can cost is measured in P2 with the mouse pulling as hard as it
-can, and particle life's own cure is in its law, a hard core (6.5).
+`sumCells` is one thread, and a GPU's thread waits long for what it reads: it asks for sixteen counts at a time.
 
-**Tests** (`zbuild test-kompute-grid`). The prototype passed these, which P1 writes for good: 24 worlds against brute
-force, particles outside the walls, two placing orders giving one result, everybody in one cell. Broken on purpose in
-two ways, it failed them. To add: the GPU against the CPU twin, kernel by kernel, in `vk-host-test`.
+It is a section of `kompute.zig`, not a file beside it, because the two would import each other (`dag-check`).
+
+**Tests** (`zbuild test-kompute`): worlds against brute force, with walls and without; particles outside the walls; two
+placing orders giving one result; everybody in one cell. On the device, kernel by kernel, against the CPU
+(`zbuild vk-host-test`).
 
 ### 6.2 fluid_sort on it
 
-The substep keeps its shape and its 8 buffers:
+Twelve kernels became eight, with the same eight buffers:
 
-| kernel | change |
+| kernel | what it does |
 |---|---|
-| gravityMouse | none |
-| viscosity | the shared loop; writes the new velocities to `delta`, free at that point: no race |
-| predict | takes the velocity from `delta`; nothing else |
-| countCells, sumCells, placeInCells | the shared ones, in place of clearGrid, countGrid, prefixSum, scatter |
-| gather, copyback | the sorted copies, in the order `move` gives |
-| density, force | the shared loop, no cap |
-| applyAndFinalize | none |
+| accelerate | gravity and the pointer |
+| viscosity | the velocities, read as the last step left them, and where each particle is headed: `ahead`. No race |
+| countCells, sumCells, placeInCells, gather | the shared grid, over `ahead` |
+| density | how crowded each particle is; no cap |
+| pressure | the pushes, the walls, and the velocity that really came of it |
 
-Also: the walls clamp the cell, so a particle pushed through one still finds its neighbours; the clock (6.3) sets the
-substeps; `paramEcho` and the readbacks run while the diagnostics are open; the white square, the benchmark slider's
-second job and the comments about `fluid_gpu` go. **The physics and its constants stay as they are**: only D2 can change
-the look, and Simon judges that by eye, side by side.
+There is no copy back at the end: the particles are written where the grid put them, and stay there.
 
-New checks: the repaired test, wired as `test-fluid-sort`; the kernels in `vk-host-test`; and two headless runs that
-must give one picture.
+**The physics and its constants stay as they were**: only D2 can change the look, and Simon judges that by eye, side by
+side. The two files go from 1,662 lines to about 720, tests apart.
+
+Its checks: `test-fluid-sort` (each kernel against a look at everybody, and the threads run backwards against forwards);
+its kernels on the device against the CPU; two runs, 0 pixels, natively and in a browser.
+
+**It can shine**: a switch, off by default, draws the particles as lights on the canvas of 6.8, and they add up to one
+smooth body of water.
 
 ### 6.3 A fixed clock: `z.FixedClock`
 
-    pub const FixedClock = struct {
-        step_seconds: f32,
-        /// A slow frame is cut here and never caught up: the world slows down instead of the page.
-        most_steps: u32,
-        left_over: f32 = 0,
+    clock: z.FixedClock = .{ .step_seconds = 1.0 / 180.0, .most_steps = 4 },
+    ...
+    for (0..s.clock.stepsFor(f.time.delta_time)) |_| {
 
-        /// How many steps this displayed frame owes.
-        pub fn stepsFor(self: *FixedClock, delta_time: f32) u32
+A frame within a tenth of a step of a whole number of steps gets exactly that number, so there is no beat between the
+clock and the screen. `left_over` is what a drawing needs to show the moment between two steps. The 25 examples with a
+clock of their own can move to it later, one by one. `z.Pace`, beside it, counts frames and steps a second.
 
-A frame within a tenth of a step of a whole number of steps gets exactly that number: at 60 Hz the fluid has its 3
-substeps in every frame, as today, with no beat between the clock and the screen. The 25 examples with a clock of their
-own can move to it later, one by one.
+### 6.4 The drawer and the view
 
-### 6.4 The drawer: `z.DrawStorage(Schema)`
+`z.DrawStorage(io)` (`src/draw3d.zig`): shapes whose corners come straight from the buffers the kernels wrote, with any
+shaders, blend and target. `io` is the shader's own interface file: its `Ubo` is what `draw` takes, and its `Storage`
+names the buffers. `DrawPoints`, `FluidDiscs` and `DrawComputeImage` each repeated the same hundred lines around their
+own shaders; they are thin uses of it now.
 
-Triangles whose corners come straight from the buffers the kernels wrote, with any shaders, blend and target.
-`DrawPoints`, `FluidDiscs` and `DrawComputeImage` each repeat the same hundred lines around their own shaders: they keep
-their names and calls, and become thin uses of it.
+`zm.Camera2D` gained `fitting` (a whole world in the window's middle), `zoomAbout` (what is under the finger stays under
+it) and `slide`.
 
 ### 6.5 Particle life: `examples/particle_life/`
 
 | file | what is in it |
 |---|---|
-| `particle_life.zig` | the app: state, update, view, brush, panel |
-| `life_kernels.zig` | buffers, parameters, the law, two kernels beside the grid's three, their tests |
-| `life_rules.zig` | the rules from a seed and three sliders: plain functions, tested on the host |
-| `shaders/` | one vertex and one fragment shader for the lights, one for the picture they make |
+| `particle_life.zig` | the app: state, view, brush, panel, picture |
+| `life_kernels.zig` | the buffers, the parameters, the law, two kernels beside the grid's three |
+| `life_kernels_tests.zig` | each kernel against a look at everybody |
+| `life_rules.zig` | the rules from a seed and three sliders: plain functions |
+| `life_settings.zig` | the physics, the look, and a life as a line of text |
+| `shaders/` | one vertex and one fragment shader for the lights |
 
 **Lengths are in reaches, times in seconds.** 1 is the longest distance at which two particles matter. The world is as
 big as its particles ask for: its area is `count * pi / neighbours`. So more particles are more world with the same life
 in it, never another physics, and "neighbours" is the one slider of density.
 
-The buffers, 7 of the 8 allowed:
-
-    pub const Buffers = struct {
-        /// Where a particle is (x, y), its kind, and its speed: what the shaders read.
-        bodies: [most_particles]Vec,
-        velocity: [most_particles]Vec2,
-        /// The same two in the order of the cells: what a step reads.
-        sorted: [most_particles]Vec,
-        sorted_velocity: [most_particles]Vec2,
-        counts: [most_cells]u32,
-        /// The cells' starts, then the order (`CellGrid`).
-        places: [most_cells + 1 + most_particles]u32,
-        /// For each pair of kinds: its pull, its core, its reach, and one number free.
-        pairs: [most_kinds * most_kinds]Vec,
-    };
-
-The step is five kernels, each run once:
+Seven buffers of the eight allowed: `bodies` (place and kind, what the lights are drawn from) and `velocity`, the same
+two in the order of the cells, the grid's two, and the table of pairs. The step is five kernels, each run once:
 
 | kernel | reads | writes |
 |---|---|---|
@@ -403,12 +392,10 @@ The step is five kernels, each run once:
 thread is writing, so runs repeat here too. And it writes the particles in the order of the cells: neighbours in the
 world stay neighbours in memory, which is most of the speed.
 
-The law is one function, tested on the host:
-
-    /// How strongly a particle moves toward another at `distance`; below zero, away from it. Inside the core everybody
-    /// pushes, the closer the harder. From there the pair's pull rises to its full strength half-way to the reach, and
-    /// is back to nothing at the reach.
-    pub fn pullAt(distance: f32, pair: Pair, core_push: f32) f32
+The law is one function, `pullAt(distance, pair, core_push)`, without a branch: inside the core everybody pushes, the
+closer the harder; from there the pair's pull rises to its full strength half-way to the reach, and is back to nothing
+at the reach. A pair is packed for it (`packPair`) so that the loop that asks it a billion times a second divides
+nothing.
 
 The sum of the pulls is divided by the neighbours a particle normally has, so the sliders keep their meaning at any
 density. Forces are per second, and friction is a half-life (32 ms): another step length, same life.
@@ -436,86 +423,96 @@ No list of recipes. A pair of kinds draws its numbers from the seed, and three s
 | **kinship** | a kind is to itself as to any other | it gathers with its own |
 | **variety** | every pair has the same reach and core | each pair has its own |
 
-Measured on 40 worlds: at chase 0 a world falls asleep (0.02 to 0.05 reaches a second), at 1 nothing holds together, and
-creatures that live and move are between 0.25 and 0.5. The demo opens at 0.35, on a seed picked by eye.
+`chase` is an angle: it turns from what two kinds agree on to what they disagree on, so the pulls stay as strong all
+the way. At 0 a world falls asleep, at 1 nothing holds together, and creatures that live and move are between about 0.33
+and 0.6. The demo opens at 0.45 with six kinds, on seed 5, picked by eye from 24.
 
-- "New rules" takes the next seed; the seed is a number on screen, so a good one can be told to a friend.
-- The matrix can be changed by hand, cell by cell. From then on the sliders wait for "new rules".
+- "New rules" takes the next seed, and "back" the one before. The seed is a number on the panel, so a good one can be
+  told to a friend. The numbers come from `zm.hash32`, the same on every machine.
+- The table can be changed by hand, pair by pair. A change lies over the seed's table, so the sliders go on acting on
+  all the other pairs.
 - Everybody starts at a random place. Painting makes any other start.
 
 ### 6.7 Panel, mouse and fingers
 
-- One panel, 340 px at most and folded on a phone: Life, Matrix, Physics, Brush, Look, Save.
-- **The matrix**: coloured cells. A drag up or down on a cell changes it; a tap selects it, for a slider below. On a
-  phone 7 kinds fit in the panel's width at 40 px a cell.
+- A bar that is always there, with "new rules" and "back", and one panel, closed at first: beside the life in a wide
+  window, under it in a high one.
+- **The table**: a row for each kind, a disc for who it goes after, a ring for who it flees, larger for more. A press
+  picks a pair, a drag changes it, and three sliders under the table show its numbers.
 - The mouse: left is the brush, the wheel zooms where it points, right or middle pans. One finger is the brush, two pan
   and zoom.
 - **A view without edges.** The world wraps, so the vertex shader puts every particle at its copy nearest to the middle
   of the view. One draws each particle once, and pans for ever.
+- The picture is drawn between two steps, so it runs smoothly on a screen faster than the steps.
 
-### 6.8 The look
+### 6.8 The look: `z.LightCanvas`
 
-Every particle is a small light: a disc with a soft edge, and a wide weak glow. The lights add up in a target of 16-bit
-floats, then one pass makes the picture. **It keeps the hue**: it dims the brightest of the three colours and scales
-the other two with it, so a crowd shines in its own colour. Adding and clipping, as usual, turns every crowd white; the
-two were compared side by side on the same worlds.
+Every particle is a small light, whole in its middle and gone at its rim. The lights add up on a canvas of 16-bit floats
+(`src/light_canvas.zig`), where nothing is cut off at 1, and one pass makes the window's picture of it:
 
-Trails: the lights of the last picture fade in place of being cleared. Glow and trails are offered to fluid_sort as
-switches, off by default.
+- **It keeps the hue.** It brings the strongest of the three colours down along a film's curve and scales the other two
+  with it, so a crowd shines in its own colour. Adding and clipping, as usual, turns every crowd white; the two were
+  compared side by side on the same worlds.
+- **The glow** is the same light blurred five times over, down a stair of pictures each half as large, and back up. The
+  two filters are Marius Bjorge's (SIGGRAPH 2015), in our own words and code; three other pairs were compared with them.
+  Its price does not depend on the number of lights.
+- **The trail** lets an earlier frame's light fade by half in a given time, in place of clearing it. What is shown is
+  the mean of the frames held, so what stands still looks the same with any trail.
+- The canvas has at most 1.5 pixels for each of the window's lengths: light is soft, and a phone's screen has three.
+
+It is a piece of zimr, not of the demo: any drawer can add its light to it, and fluid_sort does.
+
+To make it possible: `z.nextTextureModeRaw` goes from one offscreen picture to the next without going back to the
+window's in between, and `UiHost.begin` may now come before `beginDrawing`, so an app that draws offscreen first no
+longer shows its interface one frame late.
 
 ### 6.9 Saving and sharing
 
-The settings - seed, count, sliders, matrix if changed by hand, physics, look - are one short text (ZON): copy, paste.
-The same text on the same machine replays the same life. On another card it gives the same kind of life, not the same
-run: cards round differently.
+The settings - seed, count, sliders, the pairs changed by hand, physics, look - are one short line of text (ZON) with
+only what is not as usual in it: copy, paste. Every number of a pasted text is kept within its range. The same text on
+the same machine replays the same life. On another card it gives the same kind of life, not the same run: cards round
+differently.
 
 ### 6.10 How many particles
 
-65,536 on a computer and 16,384 on a phone to begin with, 262,144 at most. Simon's RTX and phone settle the defaults,
-for life and for the fluid. A count that changed by itself would break the repeat, so none does.
+As many as make the window a good sight, 45 pixels a reach: 65,536 on a large screen, 16,384 on a phone, 262,144 at
+most. Simon's RTX and phone settle the defaults, for life and for the fluid. A count that changed by itself would break
+the repeat, so none does.
 
 ### 6.11 The tutorial: `src/notes/tutorials/particle-life-tutorial.html`
 
-"Particle Life on the GPU, from Scratch", in the style of the raytracer's: from the idea to the last pass, drawn
-figures, every function shown as it is in the source (`tools/doc_folds.zig` copies it, so it cannot drift), measured
-tables, an API reference. Its chapters follow the phases: the law on paper; one kernel source for three targets; the
-grid; runs that repeat; the clock; drawing without leaving the GPU; light; rules from a seed; the same grid under a
-fluid; what was measured.
+"Particle Life on the GPU, from Scratch", in the style of the raytracer's: a friendly tour first, then the whole course,
+with drawn figures, every function shown as it is in the source (`tools/doc_folds.zig` copies it, so it cannot drift),
+measured tables and an API reference.
 
 ---
 
 ## 7. The phases
 
-Each lands alone on Eliot's branch, with its checks green and its chapter of the tutorial; main waits for Simon's word.
+Each landed alone on Eliot's branch, with its checks green; main waits for Simon's word.
 
-| phase | what lands | the check that lets it in |
+| phase | what landed | commit |
 |---|---|---|
-| **P0** the ground | the `Vec2` fix (D4); the fluid's test repaired and wired | a Debug and a release build give the same first frame |
-| **P1** the grid | `src/kompute_grid.zig`, its tests, `k.grid`; the twin's buffers start at zero | 24 worlds against brute force; the GPU against the twin; broken on purpose, it fails |
-| **P2** the fluid | fluid_sort on the grid, the clock, the cleaning (6.2, 6.3) | two runs, 0 pixels, natively and in a browser; no block under 12 pushes of the mouse; faster on every machine at hand; **Simon looks at it, side by side** |
-| **P3** the drawer | `z.DrawStorage`; the three drawers on it | fluid_sort and compute_particles, 0 pixels of difference |
-| **P4** life, bare | kernels, rules, lights | the law and the rules on the host; the GPU against the twin; two that agree keep their momentum; two runs, 0 pixels |
-| **P5** life, played with | panel, matrix, brush, view, fingers, settings as text | each by a headless script; a phone's size in the browser |
-| **P6** the look, for everyone | trails, the fluid's switches; gallery, catalog, tutorial published | the time of a frame before and after; the pages; Simon's eye, his phone and his RTX |
-
-For every phase: lint, the touched tests, 0 validation errors, the page built, `corpus-refresh` when a kernel changes.
+| **P0** the ground | the `Vec2` fix (D4) | 89d28d1a |
+| **P1** the grid | `k.grid`, its tests | 66189920 |
+| **P2** the fluid | fluid_sort on the grid, the clock, its test repaired and wired, the cleaning | 235f8480 |
+| **P3** the drawer | `z.DrawStorage`; the three drawers on it | a0c9df19 |
+| **P4** life, bare | kernels, rules, lights | 8ddf2f98 |
+| **P5** life, played with | panel, table, brush, view, fingers, settings as text | 958a4b6e |
+| **P6** the look, for everyone | `z.LightCanvas`: glow, trails, the fluid's switch; the tutorial | the last ones |
 
 ---
 
-## 8. The files, and who else is in them
+## 8. The files
 
-A go opens, in this order, each announced on the board before the first edit:
-
-- P0: `build.zig` (`nativeAppExe`, 3747), `src/compute_host.zig`, `examples/fluid_sort/`
-- P1: `src/kompute_grid.zig` (new), `src/kompute.zig` (one line, and the twin), `build.zig` (a test step),
-  `tools/vk_host_test.zig`
-- P2: `examples/fluid_sort/`, a home for `FixedClock`, `tests/fixtures/wgsl_corpus.txt`
-- P3: `src/draw3d.zig`, `src/zimr.zig`
-- P4 on: `examples/particle_life/` (new), a row in `build.zig` and one in `src/web/manifest.json`, the catalog
-- All along: `src/notes/tutorials/particle-life-tutorial.html` (new), its line in `build.zig`
-- The small ones: `src/ui.zig` (`drag`, sliders), `src/bridge.zig` (the lost connection), `compute_particles.zig`
-
-On Dec 24 the board shows nobody in these but `build.zig`, where everybody adds lines.
+- New: `examples/particle_life/`, `src/fixed_clock.zig`, `src/light_canvas.zig`, `src/shaders/light_*.zig`,
+  `examples/fluid_sort/sort_kernels_tests.zig`, `src/notes/tutorials/particle-life-tutorial.html`
+- Changed: `src/kompute.zig` (the grid), `src/compute_host.zig` (the refusal of D4, `deviceField`,
+  `kernelMicroseconds`), `src/draw3d.zig` (the drawer), `src/wgpu_app.zig` (offscreen passes, the interface before the
+  drawing), `src/zimrmath.zig` (the camera, `hash32`, screen colours on the GPU), `tools/vk_host_test.zig`,
+  `examples/fluid_sort/`, `build.zig`
+- A change to `src/compute_host.zig` goes into main only with `geno-trainer-check`, `imaginer-trainer-check` and
+  `test-compute_host` green on it (the leader, Dec 24).
 
 ---
 
@@ -531,7 +528,7 @@ other choice, and what changes a look is shown to him, side by side, before it g
 | **D3** the fluid's clock | a substep is 1/180 s: today's speed at 60 Hz, on every screen | 1/240 s and new constants; or today's, twice as fast on a 120 Hz phone |
 | **D4** the 16-byte `Vec2` | Debug programs for Linux with compute kernels are built by LLVM, and `initGpu` refuses to compile when the two sizes differ | repacking every upload and readback; or the refusal alone |
 | **D5** left out of life | video, 16-bit floats, a budget of neighbours, mirrored worlds, velocity coupling, a language for matrices, obstacles, birth and death | |
-| **D6** when it opens | glow on; on a phone, plain discs until its times are known | |
+| **D6** when it opens | glow and a short trail, on a phone too: the canvas is no larger than 1.5 pixels a length, and at 0 both cost nothing | plain discs on a phone until its times are known |
 | **D7** how many | 65,536 and 16,384 on a phone, until Simon's numbers | |
 | **D8** sharing | the settings as text | a link: zimr cannot read or write the page's address yet |
 | **D9** where it shows | the gallery | the launcher, once Simon has played with it on his phone |
@@ -541,12 +538,12 @@ other choice, and what changes a look is shown to him, side by side, before it g
 ## 10. Risks
 
 1. **A real card is not my processor.** Half cells and long stretches may pay less, or more, on the RTX and on a phone.
-   The panel shows the time of each pass, so that one look on each machine settles it.
+   The panel shows the time of each kernel ("times"), so that one look on each machine settles it.
 2. **A crowd without a cap.** 20,000 particles pulled into one spot by the mouse are 400 million pairs a pass; Windows
-   stops a GPU job of about two seconds. P2 measures the fullest cell with the mouse pulling as hard as it can.
+   stops a GPU job of about two seconds.
 3. **Repeatable means on one machine.** Between two cards the last digit differs, and a fluid makes much of it.
 4. **8 buffers.** The fluid has all 8, life 7. The next need asks for a field packed in another, as `places` is.
-5. **The software GPU hides races** that a card shows. A run of the repeat check on the RTX is part of P2.
+5. **The software GPU hides races** that a card shows. Two runs on the RTX, compared, are still to do.
 6. **Shared files.** `build.zig` and the generated lists change under everybody: small commits, the board first.
 
 ---
@@ -563,11 +560,28 @@ other choice, and what changes a look is shown to him, side by side, before it g
   every native number was measured again in release.
 - The starts and the order packed in one field, so that the limit of 8 stays as it is. The module got its final names,
   and passed again on the CPU, natively and in the browser: 0 pixels from the first prototype.
-
 - **The go** (Simon, 16:50, Toronto): not faithful, simple, fast, deep in zimr, with a tutorial.
 - A trial of our own rules on the CPU: 40 worlds from a seed and sliders, then 20 with a harder and harder core (6.5,
   6.6), and two ways to show a crowd (6.8). Birth and death left the design with it: a brush that paints kinds does the
   same with nothing to manage.
+- **P0, P1** (17:12). The twin's buffers starting at zero left the plan: the tests fill what they read.
+- **P2** (17:45). A step of the fluid: 28.1 ms before, 19.5 now, on the software GPU. Nine faults planted on purpose,
+  nine caught. Found on the way: a reset left the old grid in place; a change of count showed the top rows of the fluid;
+  the pointer pushed the fluid through the panel. A correction to that commit's words: the old fluid took three steps a
+  frame, not one, so it ran twice as fast on a 120 Hz screen.
+- **P3** (18:12). compute_particles, the fluid and the raytracer: 0 pixels of difference, natively and in a browser.
+- **P4** (18:27). 14 planted faults, each caught. On the device the sort is the CPU's to the bit, and a step ends within
+  6e-8 of it. Two runs of 120 frames are the same to the pixel.
+- **P5** (19:01). The matrix changed by hand was to stop the sliders; a change over the seed's table is simpler, and
+  nothing stops. Pinch, wheel and drag keep what is under the finger under it, within a pixel.
+- **P6** (evening). charlie3 measured on Simon's phone that reading an array of a shader's settings by a running
+  number costs more than all the rest; the kinds' colours came from such an array, and are worked out now. Blur
+  filters compared by numbers: Bjorge's pair keeps the light to 1.0000, its halo is round to 1 part in 100 from 8
+  pixels on (the cheapest other pair: 1 in 10), and changes by at most 2 % as its light moves on. Two mistakes that a
+  paused world showed: the glow piled up its own alpha, and a trail made a still picture brighter; now it changes it
+  by at most 2 steps of 255. The three shaders have tests that run them on the processor; 6 planted faults, 6 caught.
+  A frame on the software GPU, 16,384 particles, 960 x 600: 28.8 ms with plain discs, 39.9 with the canvas, 56.4 with
+  glow and trail too.
 
 ---
 
@@ -584,218 +598,3 @@ other choice, and what changes a look is shown to him, side by side, before it g
 - The browser: Chromium with `--use-angle=vulkan --enable-features=Vulkan --disable-vulkan-surface
   --use-webgpu-adapter=swiftshader`. Without `--disable-vulkan-surface` the GPU is lost at once, and nothing says so.
   Wait for `queue.onSubmittedWorkDone()` at every frame, and copy the canvas's texture: `toDataURL` gives a blank.
-
-## Appendix B. The grid's prototype
-
-`src/kompute_grid.zig` as it was tested: against brute force on the CPU, and under the fluid natively and in a browser.
-One line in `src/kompute.zig` makes it `k.grid`.
-
-```zig
-//! kompute_grid - THE NEIGHBOUR GRID of a kernel module of particles: who is near whom, without comparing everybody
-//! with everybody. The world is cut in cells. Each step counts the particles of every cell, gives every cell its
-//! stretch of one sorted array, and puts the particles there, always in the same order. The neighbours of a particle
-//! are then a few stretches of that array, exact: nobody is left out of a crowded cell.
-const std = @import("std");
-const k = @import("kompute.zig");
-const zm = @import("zm");
-const _f32 = zm._f32;
-const Vec2 = zm.Vec2;
-const assert = std.debug.assert;
-const clamp = zm.clamp;
-
-/// The grid over a world, as one step uses it: what a module's `gridOf(params)` answers.
-pub const Layout = struct {
-    particle_count: u32,
-    columns: u32,
-    rows: u32,
-    /// The columns and the rows divide the world exactly, so a world that wraps has no narrow cell at its seam.
-    cell_size: Vec2,
-    /// How many cells away a neighbour can be: 1 with cells as wide as the reach, 2 with cells half as wide.
-    cells_out: i32,
-    /// True when the world's sides join: who leaves on the right comes back on the left. It takes at least
-    /// `2 * cells_out + 1` columns and rows, or a neighbour would be met twice.
-    wraps: bool,
-};
-
-/// Where a particle's neighbours are: `parts` stretches of the sorted array, each read with `run`.
-pub const Around = struct { column: i32, row: i32, parts: u32 };
-
-/// One stretch of the sorted array, from `first` up to `end` (not in it), and what to add to the positions in it to
-/// see them where they are nearest, across the seam of a world that wraps.
-pub const Run = struct { first: u32, end: u32, shift: Vec2 };
-
-/// Which particle goes where: from its number to its slot in the sorted arrays.
-pub const Move = struct { from: u32, to: u32 };
-
-/// What a grid is made for (`layoutFor`).
-pub const LayoutOptions = struct {
-    particle_count: u32,
-    world: Vec2,
-    /// The longest distance at which two particles matter to each other.
-    reach: f32,
-    cells_out: u32 = 2,
-    wraps: bool = false,
-    /// The cells the module's buffers have room for.
-    most_cells: u32,
-};
-
-/// The finest grid that still finds every neighbour within the reach: cells of `reach / cells_out` or a little wider.
-pub fn layoutFor(options: LayoutOptions) Layout {
-    const least_size: f32 = options.reach / _f32(options.cells_out);
-    var columns: f32 = @max(1, @floor(options.world[0] / least_size));
-    var rows: f32 = @max(1, @floor(options.world[1] / least_size));
-    const most_cells: f32 = _f32(options.most_cells);
-    if (columns * rows > most_cells) {
-        // More cells than there is room for: wider ones, by the same factor both ways.
-        const shrink: f32 = @sqrt(most_cells / (columns * rows));
-        columns = @max(1, @floor(columns * shrink));
-        rows = @max(1, @floor(rows * shrink));
-    }
-    if (options.wraps) {
-        assert(@min(columns, rows) >= _f32(2 * options.cells_out + 1));
-    }
-    return .{
-        .particle_count = options.particle_count,
-        .columns = @trunc(columns),
-        .rows = @trunc(rows),
-        .cell_size = options.world / Vec2{ columns, rows },
-        .cells_out = @intCast(options.cells_out),
-        .wraps = options.wraps,
-    };
-}
-
-/// The grid of the kernel module `M`. `counts` names its field of `most_cells` u32; `places` names its field of
-/// `most_cells + 1 + particles` u32: the cells' starts, then the order. `M` answers `gridOf(params) Layout` and
-/// `gridPosition(particle) Vec2`, and has `countCells`, `sumCells` and `placeInCells` among its kernels. A step runs
-/// them in that order - for every particle, once, for every particle - then a kernel of `M`'s own puts its arrays in
-/// order with `move`. The counts start at zero, and every step leaves them at zero.
-pub fn CellGrid(comptime M: type, comptime counts: anytype, comptime places: anytype, comptime most_cells: u32) type {
-    return struct {
-        const b_counts = M.g.bind(counts);
-        const b_places = M.g.bind(places);
-        const order_at: u32 = most_cells + 1;
-
-        fn columnOf(x: f32, layout: Layout) i32 {
-            const last: i32 = @intCast(layout.columns - 1);
-            return clamp(@as(i32, @floor(x / layout.cell_size[0])), 0, last);
-        }
-
-        fn rowOf(y: f32, layout: Layout) i32 {
-            const last: i32 = @intCast(layout.rows - 1);
-            return clamp(@as(i32, @floor(y / layout.cell_size[1])), 0, last);
-        }
-
-        /// The cell of a position; outside the world, the nearest one. Sorting and looking both ask here, so a particle
-        /// pushed through a wall still finds its neighbours, and they find it.
-        fn cellOf(position: Vec2, layout: Layout) u32 {
-            const column: u32 = @intCast(columnOf(position[0], layout));
-            const row: u32 = @intCast(rowOf(position[1], layout));
-            return row * layout.columns + column;
-        }
-
-        /// For every particle: one more in its cell.
-        pub fn countCells(c: k.Ctx(M)) void {
-            const layout: Layout = M.gridOf(c.params);
-            if (c.id >= layout.particle_count) {
-                return;
-            }
-            _ = k.atomicAdd(b_counts, cellOf(M.gridPosition(c.id), layout), 1);
-        }
-
-        /// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the last.
-        pub fn sumCells(c: k.Ctx(M)) void {
-            if (c.id != 0) {
-                return;
-            }
-            const layout: Layout = M.gridOf(c.params);
-            const cells: u32 = layout.columns * layout.rows;
-            var sum: u32 = 0;
-            var cell: u32 = 0;
-            while (cell < cells) : (cell += 1) {
-                b_places[cell] = sum;
-                sum += k.atomicLoad(b_counts, cell);
-            }
-            b_places[cells] = sum;
-        }
-
-        /// For every particle: a place in its cell's stretch, taken from the end. The counts come back down to zero, so
-        /// nothing is left to clear before the next step. Who comes before whom is chance here; `move` settles it.
-        pub fn placeInCells(c: k.Ctx(M)) void {
-            const layout: Layout = M.gridOf(c.params);
-            if (c.id >= layout.particle_count) {
-                return;
-            }
-            const cell: u32 = cellOf(M.gridPosition(c.id), layout);
-            const left: u32 = k.atomicSub(b_counts, cell, 1);
-            b_places[order_at + b_places[cell] + left - 1] = c.id;
-        }
-
-        /// The particle placed in `slot`, and the slot it goes to so that the order is the same on every run: behind
-        /// the particles of its cell with a smaller number.
-        pub fn move(slot: u32, layout: Layout) Move {
-            const from: u32 = b_places[order_at + slot];
-            const cell: u32 = cellOf(M.gridPosition(from), layout);
-            const first: u32 = b_places[cell];
-            const end: u32 = b_places[cell + 1];
-            var before: u32 = 0;
-            var other: u32 = first;
-            while (other < end) : (other += 1) {
-                if (b_places[order_at + other] < from) {
-                    before += 1;
-                }
-            }
-            return .{ .from = from, .to = first + before };
-        }
-
-        pub fn around(position: Vec2, layout: Layout) Around {
-            const side: u32 = @intCast(2 * layout.cells_out + 1);
-            return .{
-                .column = columnOf(position[0], layout),
-                .row = rowOf(position[1], layout),
-                // A row of cells is one stretch; in a world that wraps, a second one is on the other side of the seam.
-                .parts = if (layout.wraps) 2 * side else side,
-            };
-        }
-
-        /// The `part`-th stretch of neighbours, empty where there is none.
-        pub fn run(home: Around, part: u32, layout: Layout) Run {
-            const columns: i32 = @intCast(layout.columns);
-            const rows: i32 = @intCast(layout.rows);
-            const rows_down: i32 = @intCast(if (layout.wraps) part / 2 else part);
-            var row: i32 = home.row - layout.cells_out + rows_down;
-            var first: i32 = home.column - layout.cells_out;
-            var last: i32 = home.column + layout.cells_out;
-            var shift: Vec2 = .{ 0, 0 };
-            if (layout.wraps) {
-                if (row < 0) {
-                    row += rows;
-                    shift[1] = -_f32(layout.rows) * layout.cell_size[1];
-                } else if (row >= rows) {
-                    row -= rows;
-                    shift[1] = _f32(layout.rows) * layout.cell_size[1];
-                }
-                const is_past_the_seam: bool = part % 2 == 1;
-                if (is_past_the_seam) {
-                    if (first < 0) {
-                        first += columns;
-                        last = columns - 1;
-                        shift[0] = -_f32(layout.columns) * layout.cell_size[0];
-                    } else if (last >= columns) {
-                        first = 0;
-                        last -= columns;
-                        shift[0] = _f32(layout.columns) * layout.cell_size[0];
-                    } else {
-                        return .{ .first = 0, .end = 0, .shift = shift };
-                    }
-                }
-            } else if (row < 0 or row >= rows) {
-                return .{ .first = 0, .end = 0, .shift = shift };
-            }
-            const row_start: i32 = row * columns;
-            const first_cell: u32 = @intCast(row_start + @max(first, 0));
-            const end_cell: u32 = @intCast(row_start + @min(last, columns - 1) + 1);
-            return .{ .first = b_places[first_cell], .end = b_places[end_cell], .shift = shift };
-        }
-    };
-}
-```

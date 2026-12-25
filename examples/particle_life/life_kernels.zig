@@ -26,7 +26,7 @@ const most_kinds = life_rules.most_kinds;
 
 pub const most_particles: u32 = 1 << 18;
 pub const most_cells: u32 = 1 << 16;
-/// No particle goes faster, in reaches a second: whatever the sliders say, a step stays short beside a core.
+/// No particle goes faster, in reaches a second: a fifth of a reach in a step, whatever the sliders say.
 pub const most_speed: f32 = 12;
 /// `Params.brush_kind` of a brush that paints nothing.
 pub const no_kind: u32 = most_kinds;
@@ -34,7 +34,8 @@ pub const no_kind: u32 = most_kinds;
 pub const config: k.Config = .{ .max = most_particles, .workgroup = 256 };
 
 pub const Buffers = struct {
-    /// The particles: where each one is (x, y), its kind, and its speed. The lights are drawn from this.
+    /// The particles: where each one is (x, y), and its kind. A GPU reads four numbers as fast as three, so the fourth
+    /// is left over. The lights are drawn from this.
     bodies: [most_particles]Vec,
     velocity: [most_particles]Vec2,
     /// The same two, in the order of the cells.
@@ -193,12 +194,10 @@ pub fn live(particle: u32) void {
     const kind: f32 = if (is_painted) _f32(params.brush_kind) else me[2];
 
     velocity *= splat2(params.keep);
-    const wanted: f32 = length(velocity);
-    const speed: f32 = @min(wanted, most_speed);
-    velocity *= splat2(speed / @max(wanted, 1e-6));
+    velocity *= splat2(@min(1, most_speed / @max(length(velocity), 1e-6)));
     const moved: Vec2 = placeOf(me) + velocity * splat2(params.step_seconds);
     const kept: Vec2 = moved - world * @floor(moved / world);
-    b_bodies[particle] = .{ kept[0], kept[1], kind, speed };
+    b_bodies[particle] = .{ kept[0], kept[1], kind, 0 };
     b_velocity[particle] = velocity;
 }
 

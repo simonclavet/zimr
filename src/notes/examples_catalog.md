@@ -421,7 +421,8 @@ The `pipeline_*` series is a progression; each step adds one WebGPU mechanism.
 | sort_smoke | 2 | 880 | The fluid's counting-sort kernels over 64 hand-checkable particles on CPU and GPU. | KEEP (hidden) — becomes `compute_probe`, running all three checks: the "toolchain or algorithm?" page for a new GPU or backend |
 | shared_smoke | 2 | 269 | Pass/fail checks of workgroup shared memory and barriers on this device. | MERGE → `sort_smoke` (one probe page) |
 | tile_smoke | 2 | 516 | Shared-memory neighbour tiling checked against brute force on this device. | MERGE → `sort_smoke` (one probe page) |
-| fluid_sort | 3 | 670 | A 20,000-particle Clavet fluid on the GPU: eight kernels, its neighbours from `k.grid`'s counting sort. | KEEP (flagship) — CPU version: `sph_fluid_2d` |
+| fluid_sort | 3 | 968 | A 20,000-particle Clavet fluid on the GPU: eight kernels, its neighbours from `k.grid`'s counting sort. | KEEP (flagship) — CPU version: `sph_fluid_2d` |
+| particle_life | 4 | 1703 | Six kinds of particles, each drawn to some and fleeing others: 65,536 of them on the GPU, their neighbours from `k.grid`, drawn as light on a `z.LightCanvas`. | KEEP |
 | sph_fluid_2d | 3 | 934 | **CPU version of `fluid_sort`:** the same viscoelastic fluid, about 2000 particles. | KEEP (flagship) |
 | worker_png | 2 | 445 | A slow PNG encode on a worker, so the frame never freezes. | KEEP (flagship) |
 | zimrnum_field | 2 | 743 | A 64×64 field built from zimrnum tensors, evaluated on CPU and GPU, drawn with their difference. | KEEP (flagship) |

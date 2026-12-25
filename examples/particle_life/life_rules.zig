@@ -40,7 +40,7 @@ pub const Pair = struct {
 pub const Table = [most_kinds][most_kinds]Pair;
 
 pub const Rules = struct {
-    seed: u32 = 1,
+    seed: u32 = 5,
     kinds: u32 = 6,
     /// At 0 two kinds feel the same for each other, and the world comes to rest. At 1 one goes after the other, which
     /// flees it, and nothing holds together. Life is in between.

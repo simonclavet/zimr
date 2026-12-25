@@ -7849,7 +7849,10 @@ pub const draw_storage = struct {
                 WgpuBackend.setPipelineHandle(pass, self.pipeline);
                 self.bindings.bind(pass);
                 render_pass.draw(pass.pass, .{ .vertex_count = amount.corners, .instance_count = amount.shapes });
-                gl.renderer().bindForPass(pass);
+                // A pass opened with `beginTextureModeRaw` has no 2D drawing to go back to.
+                if (pass.batch != null) {
+                    gl.renderer().bindForPass(pass);
+                }
             }
         };
     }
@@ -7915,16 +7918,26 @@ pub const draw_storage = struct {
             crowded: Vec = .{ 0.65, 0.95, 1.0, 1.0 },
         };
 
+        /// What the discs are drawn into, and how they join what is there: over one another in the window, unless
+        /// told otherwise.
+        pub const Into = struct {
+            blend: wgpu.BlendMode = .alpha,
+            color_format: ?wgpu.TextureFormat = null,
+        };
+
         /// `density` holds pairs, and the first number of each is the density.
         pub fn init(
             gpa: Allocator,
             f: *gpu.GpuFrame,
             positions: DeviceField,
             density: DeviceField,
+            into: Into,
         ) !FluidDiscs {
             const discs: DrawStorage(fluid_discs_io) = try .init(gpa, f, .{
                 .vertex = @embedFile("fluid_discs_vs.wgsl"),
                 .fragment = @embedFile("fluid_discs_fs.wgsl"),
+                .blend = into.blend,
+                .color_format = into.color_format,
             }, .{ .positions = positions, .density = density });
             return .{ .discs = discs };
         }

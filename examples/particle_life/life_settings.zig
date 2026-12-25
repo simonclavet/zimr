@@ -43,6 +43,25 @@ pub const Physics = struct {
     };
 };
 
+/// How a life is shown.
+pub const Look = struct {
+    /// How bright its lights are.
+    brightness: f32 = 2,
+    /// How large a light is, beside the mean distance between two particles.
+    size: f32 = 1,
+    /// The share of the light that is seen around a particle, and not at it.
+    glow: f32 = 0.3,
+    /// The time in which the light a particle leaves behind fades by half, in seconds.
+    trail: f32 = 0.1,
+
+    pub const ranges = struct {
+        pub const brightness: Range = .{ 0.2, 10 };
+        pub const size: Range = .{ 0.3, 3 };
+        pub const glow: Range = .{ 0, 1 };
+        pub const trail: Range = .{ 0, 2 };
+    };
+};
+
 /// Keeps every number of `values` that has a range within it. A text may hold a `nan`: it becomes the lowest there is.
 pub fn keepInRange(values: anytype) void {
     const Values: type = std.meta.Child(@TypeOf(values));
@@ -71,6 +90,7 @@ pub const Changes = [most_kinds][most_kinds]?Pair;
 pub const Settings = struct {
     rules: Rules = .{},
     physics: Physics = .{},
+    look: Look = .{},
     /// The world's width over its height: the shape of the window it was made for.
     shape: f32 = 1.6,
     changes: Changes = @splat(@splat(null)),
@@ -124,6 +144,7 @@ pub const Settings = struct {
         keepInRange(&settings);
         keepInRange(&settings.rules);
         keepInRange(&settings.physics);
+        keepInRange(&settings.look);
         for (&settings.changes) |*row| {
             for (row) |*changed| {
                 if (changed.*) |*pair| {
