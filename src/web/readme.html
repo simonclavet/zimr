@@ -545,6 +545,8 @@ inline fn dispatchTrace(
 ) GpuHit {
     // Shadow rays always test both sides so thin single-sided walls cast shadows.
     const cull: bvh.BackfaceCull = if (comptime query_kind == .closest) cfg.cull_primary else .none;
+    const all: u32 = bvh.default_instance_mask;
+    const mask: u32 = if (comptime query_kind == .closest) all else all &amp; ~mask_seen_only;
     return switch (node_format) {
         .bvh2 =&gt; traceBvh2Gpu(
             query_kind,
@@ -553,7 +555,7 @@ inline fn dispatchTrace(
             cfg.root_idx,
             cfg.node_count,
             cfg.tlas_enabled,
-            bvh.default_instance_mask,
+            mask,
             ray,
         ),
         .qbvh8 =&gt; traceQbvh8Gpu(
@@ -563,7 +565,7 @@ inline fn dispatchTrace(
             cfg.root_idx,
             cfg.node_count,
             cfg.tlas_enabled,
-            bvh.default_instance_mask,
+            mask,
             ray,
         ),
     };
