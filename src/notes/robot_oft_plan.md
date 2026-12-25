@@ -968,8 +968,8 @@ What a part needs before it can start:
   where all of it has to come together.
 - **A3** goes no faster than the nights: a kind of ground comes into the game when its lesson has passed the trial
   (5.3).
-- **The light** (bob3, 5.10) comes in beside all of it: what needs nobody now, the picture as soon as Charlie3's
-  repair is in main.
+- **The light** (bob3, 5.10; card L3 in 7.5) comes in beside all of it. Charlie3's repair is in main since Dec 25,
+  10:48, so bob3 is at the picture.
 - **After all of it:** 16 players, the rope, the woods that push back - what of it Simon likes.
 
 ### 7.4 How a part is handed in, here and from the cloud
@@ -1165,6 +1165,42 @@ top, and a map of the whole island shows its countries and ways. That map goes t
 like. What it costs - time, memory, faces - before and after.
 
 *Looked at here:* the time of a frame on both cards and on the phone.
+
+**L3. The light that bounces** - bob3, laptop, since Dec 25, 10:15
+
+*Makes* the light go on from what it meets. The ground and the trunks throw back what the sun gives them, it is dark
+where the sky is hidden, a fire lights the wood around it, and where a tree has fallen the sky comes down. Why and how
+it was agreed: 5.10.
+
+*Is there already:* the lab `examples/forest_light` and its kernels in `src/gpu/forest_light_*.zig`, all under zimr's
+own license; the light forgets only where something has changed (631b308e, in main).
+
+1. The game's land, as the rays read it: `bounced_light_land.zig` follows the meshes, in the detail that is drawn, a
+   few chunks a frame, and says where cubes came or went. *Check:* after a walk, a felled tree, a hole and a change of
+   detail each cube of the copy is what the world says. **Done**, 23 of 23 planted faults seen.
+2. `bounced_light.zig`: the two kernels run in the game's frame and get the sun, the moon, the sky and the fires.
+   *Check:* the rays' time on both cards, standing, walking and while land comes.
+3. The land is drawn with it, by a second shader made from the same source; a switch in the settings, off at first.
+   *Check:* off, the shader's text is today's but for names, the pictures are the same pixel by pixel, and a frame
+   takes as long. On, an open plain is as bright as today, in the sun and in the shade.
+4. Logs, falling trees and what lies on the ground are lit the same way, and what falls throws its shadow into this
+   light. *Check:* a log is as bright as the ground it lies on.
+5. Whole frames, timed with the light and without it, in the wood and beside a fire, on both cards, and how much
+   larger the page gets. Then the switch starts on where the game keeps 60 frames a second. On phones it stays off
+   until Simon's own phone has shown its time.
+6. He himself, after the cut's commit 5: lit where he stands, each limb with a shadow of its own.
+
+*What the others may count on:* whoever moves, cuts or brings land needs to do nothing for the light: it looks at the
+meshes. A new block needs one line in `kindOf` (does it stop light, let a part through, or all?). Whoever writes a new
+fragment shader and wants this light calls one function of `shaders/bounced_light.zig`.
+
+*Files:* `bounced_light.zig`, `bounced_light_land.zig`, `shaders/bounced_light.zig` and the second shader of the land;
+a few lines in `renderer.zig`, `chunk_opaque_fs.zig`, `entity_box_fs.zig`, in the settings and in the main file, and
+in `build.zig` the kernels' names and one shader. Charlie3 reads each commit that touches the picture before it is
+called READY.
+
+*Good when* Simon has seen the wood and the fire with the light and without it, side by side, and the game keeps 60
+frames a second with it on this laptop.
 
 ### 7.6 The cards of the second column
 
@@ -1391,3 +1427,6 @@ on your own branch. Your leader is Alex: ask and report on the board.
 - **Dec 25, 10:30.** Question 15: *"A and C"*, he points, and the players hear each other's own voices; no gestures on
   keys. Read for it: what the code has for sound and for the net. Worked in: R5, R27, section 4, 5.7, 5.8, 7.3,
   section 8, and `voice_work_plan.md`. Mine, and marked so there: that the microphone is off until one turns it on.
+- **Dec 25, 11:28.** bob3's card for the light is in 7.5 as L3; its first step, the copy of the land, is done on
+  zimr_bob (dc8bb694). Charlie3's repair of playing together is in main, with friends finding each other over the web
+  and the world going on while the host reads a menu (877a8c17, fad0890f): L0, the base, waits only for Simon's go.
