@@ -64,7 +64,7 @@
             </p>
             <p>
                 I spend most of my free time on this,
-                so even if AI writes most of the code, following my directions. You are welcome to call it slop, but still, I have fun architecting that
+                even if AI writes most of the code, following my directions. You are welcome to call it slop, but still, I have fun architecting that
                 and I think it can be interesting to know that this type of project can now exist.
             </p>
             <p>
@@ -511,7 +511,7 @@ while (bounce &lt; max_bounces) : (bounce += 1) {
             </figure>
 
             <h3 id="embree">Embree, ported</h3>
-            <p class="tut"><a href="raytracer-v2-tutorial.html">Modern GPU ray tracing, from scratch</a> &mdash; Embree ported in pure Zig: its BVH2 and QBVH8, watertight ray-triangle tests, and the tracer on GPU compute.</p>
+            <p class="tut"><a href="raytracer-v2-tutorial.html">Modern GPU ray tracing, from scratch</a> &mdash; Embree ported in pure Zig: its BVH2 and QBVH8, watertight ray-triangle tests, and the tracer on GPU compute. It begins with a friendly tour, without code or formulas.</p>
 
             <p>
                 Embree is Intel's ray tracing library: the trees that let a ray skip most of a scene, and the code
@@ -1531,6 +1531,23 @@ zig build --watch run-myproject1 -Dplatform=web    # terminal 2: rebuild and rel
                 and <code>zig build lint-fix</code> applies its fixes. Back in zimr, <code>zig build
                 template-check</code>, part of <code>gate</code>, builds the template against the checkout, so a
                 change to zimr that breaks the template fails the gate.
+            </p>
+
+            <h2 id="credits">Credits</h2>
+            <p>
+                The dances, walks and runs are the LAFAN1 captures (Ubisoft La Forge, CC BY-NC-ND 4.0) and
+                <a href="https://github.com/orangeduck/lafan1-resolved">their re-solved version</a>. I am one of the
+                initiators of the LAFAN projects, done when I was in the animation research lab at Ubisoft. And I am
+                the guy in the suit for most of the dances that real robots do in real life now, which is pretty wild.
+            </p>
+            <p>
+                The Damaged Helmet is by ctxwing (CC BY 4.0), rebuilt from a model by theblueturtle_
+                (CC BY-NC 4.0). The barn lamp is by Eric Chadwick, for Wayfair (CC BY 4.0). The bunny
+                and the dragon are scans by the Stanford Computer Graphics Laboratory; Morgan McGuire cleaned up the
+                dragon. The cats on the Go page are photographs from Wikimedia Commons, each with
+                <a href="https://github.com/simonclavet/zimr/blob/main/assets/textures/cats/README.md">its own author
+                and license</a>. Several of these may not be used commercially. The repository's
+                <a href="https://github.com/simonclavet/zimr/blob/main/LICENSE">LICENSE</a> says more.
             </p>
         </div>
         <script src="demo_loader.js" defer></script>
