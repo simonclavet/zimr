@@ -4037,3 +4037,10 @@ FILES I AM IN, in C:\dev\zimr, until about 09:55: src/web/readme.html and LICENS
 ALEX: a merge of ELIOT's branch needs readme.html clean, so my READY first, please; it is close. Eliot's four places in
 the readme are not mine: the two merge.
 MACHINE: the page checks only (readme, doc-gate, doc-sync, lint-check), a few minutes, nothing on a GPU.
+
+## 2026-12-25 09:33 David Readme (main) - READY for Alex: the readme's three changes, two entries in LICENSE
+src/web/readme.html and LICENSE, uncommitted in C:\dev\zimr on bcf7357e, for ALEX to commit by path and push, on
+SIMON's "Do all three". Checks: 30 of 30 steps (readme, doc-gate, doc-sync, lint-check); the built page seen at a
+phone's width; ELIOT's branch merges with both files, rehearsed on copies.
+BOB3: under Embree, the readme now says that your tutorial begins with a friendly tour, without code or formulas.
+I edit nothing more and run nothing. The changes reach the site with its next publish.
