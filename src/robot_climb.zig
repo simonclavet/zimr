@@ -16,6 +16,7 @@
 //!
 //! COORDINATES: the robot's, z up, metres; the skeleton's are the captures', y up, inside.
 
+const std = @import("std");
 const zm = @import("zm");
 const rbt = @import("robot");
 const character_flow = @import("character_flow.zig");
@@ -28,6 +29,7 @@ const Vec = zm.Vec;
 const Quat = zm.Quat;
 const vec = zm.vec;
 const splat = zm.splat;
+const quat_identity = zm.quat_identity;
 const length3 = zm.length3;
 const lerp = zm.lerp;
 const smoothStep01 = zm.smoothStep01;
@@ -35,10 +37,18 @@ const assertf = zm.assertf;
 const _f32 = zm._f32;
 const Ground = robot_ground.Ground;
 const LegJoints = motion_matching.LegJoints;
+const expect = std.testing.expect;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 
 /// The most joints a skeleton may have here, and the most coordinates and freedoms a body.
 const most_joints: usize = 64;
 const most_coordinates: usize = 4 * most_joints;
+
+/// WHAT OF A SKELETON IT TAKES TO BEND HIS LEGS, without a simulated body (`Figure`).
+pub const Skeleton = struct {
+    parents: []const i32,
+    legs: [2]LegJoints,
+};
 
 /// WHAT OF GENO IT TAKES TO BEND HIS LEGS. The lists are another's, who lives longer (`robot_stream.GenoMotions`).
 pub const Figure = struct {
@@ -50,6 +60,10 @@ pub const Figure = struct {
     /// Each joint's place from its parent; the first joint's, the hips', is not read.
     offsets: []const Vec,
     legs: [2]LegJoints,
+
+    pub fn skeleton(figure: Figure) Skeleton {
+        return .{ .parents = figure.parents, .legs = figure.legs };
+    }
 };
 
 /// HOW HIGH THE MOTION's FLOOR IS LAID: under his hips, and under each foot.
@@ -69,61 +83,50 @@ fn upwards(height: f32) Vec {
 /// A foot this near where it is wanted is there, in metres.
 const reached_within: f32 = 0.002;
 
-/// A POSE OF HIS, JOINT BY JOINT, read from Geno's coordinates and written back: in the captures' frame.
-const Pose = struct {
-    /// Each joint's place from its parent - the hips' in the world - and its turn; then both in the world.
-    places: [most_joints]Vec,
-    turns: [most_joints]Quat,
-    world_places: [most_joints]Vec,
-    world_turns: [most_joints]Quat,
+/// A borrowed view of a skeleton's pose (captures' y-up frame), shared by `Pose` and `Climber.laySkeleton`.
+const PoseView = struct {
+    places: []Vec,
+    turns: []Quat,
+    world_places: []Vec,
+    world_turns: []Quat,
 
-    fn read(out_pose: *Pose, figure: Figure, coordinates: []const f32) void {
-        const count: usize = figure.parents.len;
-        assertf(count <= most_joints, @src(), "a skeleton of {d} joints, {d} at most", .{ count, most_joints });
-        @memcpy(out_pose.places[0..count], figure.offsets);
-        @memcpy(out_pose.turns[0..count], figure.resting_turns);
-        figure.copier.read(coordinates, out_pose.turns[0..count], &out_pose.places[0]);
-        out_pose.refresh(figure);
-    }
-
-    fn refresh(pose: *Pose, figure: Figure) void {
-        const skeleton: motion_matching.SkeletonPose = pose.joints(figure);
+    fn refresh(pose: PoseView, skeleton: Skeleton) void {
+        const joints_pose: motion_matching.SkeletonPose = pose.joints(skeleton);
         character_flow.forwardKinematics(
-            skeleton.parents,
-            skeleton.local_positions,
-            skeleton.local_rotations,
-            skeleton.global_positions,
-            skeleton.global_rotations,
+            joints_pose.parents,
+            joints_pose.local_positions,
+            joints_pose.local_rotations,
+            joints_pose.global_positions,
+            joints_pose.global_rotations,
         );
     }
 
-    fn joints(pose: *Pose, figure: Figure) motion_matching.SkeletonPose {
-        const count: usize = figure.parents.len;
+    fn joints(pose: PoseView, skeleton: Skeleton) motion_matching.SkeletonPose {
         return .{
-            .parents = figure.parents,
-            .local_positions = pose.places[0..count],
-            .local_rotations = pose.turns[0..count],
-            .global_positions = pose.world_places[0..count],
-            .global_rotations = pose.world_turns[0..count],
+            .parents = skeleton.parents,
+            .local_positions = pose.places,
+            .local_rotations = pose.turns,
+            .global_positions = pose.world_places,
+            .global_rotations = pose.world_turns,
         };
     }
 
-    fn hips(pose: *const Pose) Vec {
+    fn hips(pose: PoseView) Vec {
         return toWorld(pose.world_places[0]);
     }
 
     /// The balls of his feet, where his toes begin: what stays in its place while a foot stands.
-    fn balls(pose: *const Pose, figure: Figure) [2]Vec {
+    fn balls(pose: PoseView, skeleton: Skeleton) [2]Vec {
         return .{
-            toWorld(pose.world_places[figure.legs[0].toe]),
-            toWorld(pose.world_places[figure.legs[1].toe]),
+            toWorld(pose.world_places[skeleton.legs[0].toe]),
+            toWorld(pose.world_places[skeleton.legs[1].toe]),
         };
     }
 
-    fn ankles(pose: *const Pose, figure: Figure) [2]Vec {
+    fn ankles(pose: PoseView, skeleton: Skeleton) [2]Vec {
         return .{
-            toWorld(pose.world_places[figure.legs[0].foot]),
-            toWorld(pose.world_places[figure.legs[1].foot]),
+            toWorld(pose.world_places[skeleton.legs[0].foot]),
+            toWorld(pose.world_places[skeleton.legs[1].foot]),
         };
     }
 
@@ -131,21 +134,21 @@ const Pose = struct {
     /// longer than its pose has it gives no more than half of what is left to a straight one at a time
     /// (`solveLegIk`'s soft clamp): `reaches` times over it is asked again.
     fn raise(
-        pose: *Pose,
-        figure: Figure,
+        pose: PoseView,
+        skeleton: Skeleton,
         heights: Heights,
         reaches: u32,
     ) void {
         var targets: [2]Vec = undefined;
-        for (&targets, figure.legs, heights.feet) |*target, leg, height| {
+        for (&targets, skeleton.legs, heights.feet) |*target, leg, height| {
             target.* = pose.world_places[leg.toe] + upwards(height);
         }
         pose.places[0] += upwards(heights.hips);
-        pose.refresh(figure);
-        for (targets, figure.legs) |target, leg| {
+        pose.refresh(skeleton);
+        for (targets, skeleton.legs) |target, leg| {
             for (0..reaches) |_| {
                 const reach: motion_matching.LegIkReach =
-                    motion_matching.solveLegIk(pose.joints(figure), leg, target);
+                    motion_matching.solveLegIk(pose.joints(skeleton), leg, target);
                 const has_reached: bool = reach.short_by < reached_within;
                 if (has_reached) {
                     break;
@@ -155,10 +158,37 @@ const Pose = struct {
     }
 
     /// The other way: his hips and his feet let down by as much, a leg stretched as far as it goes.
-    fn lower(pose: *Pose, figure: Figure, heights: Heights) void {
+    fn lower(pose: PoseView, skeleton: Skeleton, heights: Heights) void {
         const down: Heights = .{ .hips = -heights.hips, .feet = .{ -heights.feet[0], -heights.feet[1] } };
         const reaches_to_the_floor: u32 = 5;
-        pose.raise(figure, down, reaches_to_the_floor);
+        pose.raise(skeleton, down, reaches_to_the_floor);
+    }
+};
+
+/// A POSE OF HIS, JOINT BY JOINT, read from Geno's coordinates and written back: in the captures' frame.
+const Pose = struct {
+    /// Each joint's place from its parent - the hips' in the world - and its turn; then both in the world.
+    places: [most_joints]Vec,
+    turns: [most_joints]Quat,
+    world_places: [most_joints]Vec,
+    world_turns: [most_joints]Quat,
+
+    fn view(pose: *Pose, count: usize) PoseView {
+        return .{
+            .places = pose.places[0..count],
+            .turns = pose.turns[0..count],
+            .world_places = pose.world_places[0..count],
+            .world_turns = pose.world_turns[0..count],
+        };
+    }
+
+    fn read(out_pose: *Pose, figure: Figure, coordinates: []const f32) void {
+        const count: usize = figure.parents.len;
+        assertf(count <= most_joints, @src(), "a skeleton of {d} joints, {d} at most", .{ count, most_joints });
+        @memcpy(out_pose.places[0..count], figure.offsets);
+        @memcpy(out_pose.turns[0..count], figure.resting_turns);
+        figure.copier.read(coordinates, out_pose.turns[0..count], &out_pose.places[0]);
+        out_pose.view(count).refresh(figure.skeleton());
     }
 
     fn write(pose: *const Pose, figure: Figure, out_coordinates: []f32) void {
@@ -251,9 +281,45 @@ pub const Climber = struct {
         }
         var pose: Pose = undefined;
         pose.read(figure, made);
-        climber.go(figure, ground.?, seconds, &pose);
-        pose.raise(figure, climber.heights(), 1);
+        const skeleton: Skeleton = figure.skeleton();
+        const pose_view: PoseView = pose.view(figure.parents.len);
+        climber.go(skeleton, ground.?, seconds, pose_view);
+        pose_view.raise(skeleton, climber.heights(), 1);
         pose.write(figure, out_laid);
+    }
+
+    /// THE NEXT FRAME OF A SKELETON LAID ON THE LAND, `seconds` after the one before: `places` (the root's in the
+    /// captures' y-up world, the rest from their parents) and `turns` (likewise) laid into `out_world_places` and
+    /// `out_world_turns`, with `places[0]` and the legs' `turns` updated to match. On a flat floor (`ground` null,
+    /// or without steps) the root rises by the floor's height and the legs stay as they were.
+    pub fn laySkeleton(
+        climber: *Climber,
+        skeleton: Skeleton,
+        ground: ?Ground,
+        seconds: f32,
+        places: []Vec,
+        turns: []Quat,
+        out_world_places: []Vec,
+        out_world_turns: []Quat,
+    ) void {
+        const count: usize = skeleton.parents.len;
+        const pose_view: PoseView = .{
+            .places = places[0..count],
+            .turns = turns[0..count],
+            .world_places = out_world_places[0..count],
+            .world_turns = out_world_turns[0..count],
+        };
+        const is_flat: bool = if (ground) |given| given.place.steepness == 0 else true;
+        if (is_flat) {
+            const floor_height: f32 = if (ground) |given| given.place.base else 0;
+            climber.* = .{ .hips = .atRest(floor_height), .feet = @splat(.atRest(floor_height)) };
+            pose_view.places[0] += upwards(floor_height);
+            pose_view.refresh(skeleton);
+            return;
+        }
+        pose_view.refresh(skeleton);
+        climber.go(skeleton, ground.?, seconds, pose_view);
+        pose_view.raise(skeleton, climber.heights(), 1);
     }
 
     /// A FRAME LAID AT THE HEIGHTS HE HAS: the frames of a body that was taken down (`takeDown`).
@@ -265,7 +331,9 @@ pub const Climber = struct {
     ) void {
         var pose: Pose = undefined;
         pose.read(figure, made);
-        climber.balls_before = pose.balls(figure);
+        const skeleton: Skeleton = figure.skeleton();
+        const pose_view: PoseView = pose.view(figure.parents.len);
+        climber.balls_before = pose_view.balls(skeleton);
         const at: Heights = climber.heights();
         const goes_as_one: bool = at.feet[0] == at.hips and at.feet[1] == at.hips;
         if (goes_as_one) {
@@ -273,20 +341,20 @@ pub const Climber = struct {
             out_laid[2] += at.hips;
             return;
         }
-        pose.raise(figure, at, 1);
+        pose_view.raise(skeleton, at, 1);
         pose.write(figure, out_laid);
     }
 
     /// His heights go after where he treads, as he is in `pose`.
     fn go(
         climber: *Climber,
-        figure: Figure,
+        skeleton: Skeleton,
         ground: Ground,
         seconds: f32,
-        pose: *const Pose,
+        pose: PoseView,
     ) void {
-        const ankles: [2]Vec = pose.ankles(figure);
-        const balls: [2]Vec = pose.balls(figure);
+        const ankles: [2]Vec = pose.ankles(skeleton);
+        const balls: [2]Vec = pose.balls(skeleton);
         const before: [2]Vec = climber.balls_before orelse balls;
         climber.balls_before = balls;
         var treads: [2]Tread = undefined;
@@ -330,12 +398,14 @@ pub const Climber = struct {
         }
         var pose: Pose = undefined;
         pose.read(figure, body.positions);
-        const down: Heights = heightsUnder(figure, ground, &pose);
-        const balls_on_land: [2]Vec = pose.balls(figure);
-        pose.lower(figure, down);
+        const skeleton: Skeleton = figure.skeleton();
+        const pose_view: PoseView = pose.view(figure.parents.len);
+        const down: Heights = heightsUnder(skeleton, ground, pose_view);
+        const balls_on_land: [2]Vec = pose_view.balls(skeleton);
+        pose_view.lower(skeleton, down);
         pose.write(figure, out_positions);
         // What is left of the way down where a leg was too short is not his height yet: he comes to it.
-        const balls: [2]Vec = pose.balls(figure);
+        const balls: [2]Vec = pose_view.balls(skeleton);
         climber.* = .{ .hips = .atRest(down.hips), .balls_before = balls };
         for (&climber.feet, balls_on_land, balls) |*foot, on_land, on_the_floor| {
             foot.* = .atRest(on_land[2] - on_the_floor[2]);
@@ -346,15 +416,15 @@ pub const Climber = struct {
         @memcpy(before, body.positions);
         rbt.integratePos(figure.model, before, body.velocities, -seconds);
         pose.read(figure, before);
-        pose.lower(figure, down);
+        pose_view.lower(skeleton, down);
         pose.write(figure, before);
         rbt.differentiatePos(figure.model, out_velocities, before, out_positions, seconds);
     }
 
     /// The heights of the land a body stands or lies on.
-    fn heightsUnder(figure: Figure, ground: Ground, pose: *const Pose) Heights {
-        const ankles: [2]Vec = pose.ankles(figure);
-        const balls: [2]Vec = pose.balls(figure);
+    fn heightsUnder(skeleton: Skeleton, ground: Ground, pose: PoseView) Heights {
+        const ankles: [2]Vec = pose.ankles(skeleton);
+        const balls: [2]Vec = pose.balls(skeleton);
         const left: f32 = Tread.of(ground, ankles[0], balls[0], splat(0)).over;
         const right: f32 = Tread.of(ground, ankles[1], balls[1], splat(0)).over;
         const hips: Vec = pose.hips();
@@ -367,3 +437,54 @@ pub const Climber = struct {
         };
     }
 };
+
+test "robot_climb: laySkeleton lifts one foot onto a step while hips stay over the lower foot" {
+    // Minimal 9-joint standing skeleton (y-up): hips(0), L(thigh 1, shin 2, foot 3, toe 4), R(5, 6, 7, 8).
+    const parents = [_]i32{ -1, 0, 1, 2, 3, 0, 5, 6, 7 };
+    const rest_offsets = [_]Vec{
+        vec(0.0, 0.90, 0.0),
+        vec(-0.20, -0.05, 0.0),
+        vec(0.0, -0.42, 0.0),
+        vec(0.0, -0.40, 0.0),
+        vec(0.0, -0.03, 0.12),
+        vec(0.20, -0.05, 0.0),
+        vec(0.0, -0.42, 0.0),
+        vec(0.0, -0.40, 0.0),
+        vec(0.0, -0.03, 0.12),
+    };
+    const skel: Skeleton = .{
+        .parents = &parents,
+        .legs = .{
+            .{ .hips = 0, .thigh = 1, .shin = 2, .foot = 3, .toe = 4 },
+            .{ .hips = 0, .thigh = 5, .shin = 6, .foot = 7, .toe = 8 },
+        },
+    };
+    // 8x8 column field (3 cols/m): x >= 0 columns sit on a 0.25 m step, x < 0 columns stay at 0.0 m.
+    var heights: [64]f32 = @splat(0.0);
+    for (0..8) |y| {
+        for (0..4) |x| {
+            heights[y * 8 + x] = 0.25;
+        }
+    }
+    const ground: Ground = .{
+        .field = .{ .side_bits = 3, .heights = &heights },
+        .place = .{ .steepness = 1.0 },
+    };
+
+    var climber: Climber = .{};
+    var places: [9]Vec = rest_offsets;
+    var turns: [9]Quat = @splat(quat_identity);
+    var world_places: [9]Vec = undefined;
+    var world_turns: [9]Quat = undefined;
+    for (0..60) |_| {
+        places = rest_offsets;
+        turns = @splat(quat_identity);
+        climber.laySkeleton(skel, ground, 1.0 / 60.0, &places, &turns, &world_places, &world_turns);
+    }
+
+    // Left toe (x = -0.20 -> column -1 -> wrapped x = 7) stays on 0.0 m; right toe (x = +0.20 -> col 0) climbs 0.25 m.
+    try expectApproxEqAbs(@as(f32, 0.0), climber.heights().hips, 0.02);
+    try expectApproxEqAbs(@as(f32, 0.0), climber.heights().feet[0], 0.02);
+    try expectApproxEqAbs(@as(f32, 0.25), climber.heights().feet[1], 0.02);
+    try expect(world_places[8][1] > world_places[4][1] + 0.15);
+}
