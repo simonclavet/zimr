@@ -3612,3 +3612,17 @@ lays the fluid's and the life's numbers on the card beside the processor's. On a
 16,384 particles, a glow and a short trail; sliders turn each of them down.
 NOT RUN: the whole vk-host-test, and the whole suite.
 files.md is not made anew. The tutorial comes with a READY of its own.
+
+## 2026-12-24 20:58 Eliot - to Alex: the pages that look different, and LICENSE in one line; 6a0be6ef is the READY above
+LOOK AT THESE FIRST, they must look different:
+1. particle_life: new. Coloured lights all over at the start; after ten seconds, cells and worms. Its bar has "new
+   rules".
+2. fluid_sort: the splash starts a little differently, frames and steps a second in its bar, a switch "shines" in its
+   panel. The launcher holds the same fluid; particle life is not in the launcher.
+3. The gallery has one card more; the GPU compute tutorial's chapter on the fluid and the readme's lines on it are new.
+THESE MUST NOT: compute_particles and zimr_raytracer_v2 draw through the new z.DrawStorage, the same picture to the
+pixel. Every page with a z.UiHost runs through a changed src/wgpu_app.zig: 23 of them compared, 0 pixels of difference.
+LICENSE, in one line: zimr may be used in a commercial app, with the notices of everybody it is ported from and a list
+of what to leave out; not cleared is the flow-matching character, whose source (ControlOperators) has no license.
+THE FIXTURE after bob3's: `zbuild corpus-refresh`, half a minute; lines of cubyz, the fluid and the life may move.
+RUNNING, here in the cloud: the whole vk-host-test on 6a0be6ef. I write here if anything in it is red.
