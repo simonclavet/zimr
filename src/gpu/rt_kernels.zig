@@ -232,8 +232,9 @@ pub const GpuArenaLayout = struct {
         const paths_words: u32 = tile_pixels * wf_u32_stride;
         const triangle_words: u32 = budget.triangles * bvh.tri_meta_words;
         return .{
-            // No field is empty: an empty scene keeps room for one triangle, one instance and one node.
-            .nodes = @max(budget.node_words, bvh.qbvh8_node_words),
+            // No field is empty: an empty scene keeps room for one triangle, one instance and one node. And the nodes
+            // are whole fours of words, as the kernels read them.
+            .nodes = (@max(budget.node_words, bvh.qbvh8_node_words) + 3) / 4 * 4,
             .prims = @max(budget.triangles, 1) * bvh.tri_vertex_words,
             .prim_meta = @max(triangle_words, bvh.tri_meta_words) + budget.atlas_rows * tex_atlas_width,
             .instances = @max(budget.instances, 1) * bvh.instance_vec4s,
@@ -395,7 +396,8 @@ pub const config = k.Config{
 /// `GpuArenaLayout` draws what lies where in the three fields that hold several things.
 pub const Buffers = struct {
     /// Packed BVH2 (8 words/node) or QBVH8 (24 words/node) nodes (TLAS + BLAS), then their refit's order.
-    nodes: [declared_layout.nodes]u32,
+    /// The kernels read them four words at a time (`b_nodes`), hence the alignment.
+    nodes: [declared_layout.nodes]u32 align(16),
     /// Raw triangle vertices `(v0, v1, v2)` as 9 `f32` words per triangle.
     prims: [declared_layout.prims]u32,
     /// Per-triangle metadata (8 words/tri: IDs, smooth normals, Q4.11 UVs), then the packed RGBA8 2D texture atlas.
@@ -565,7 +567,7 @@ comptime {
 pub const g = k.Globals(@This());
 const P = g.uniform();
 const pushed = g.push();
-const b_nodes = g.bind(.nodes);
+const b_nodes = g.bindFours(.nodes);
 const b_prims = g.bind(.prims);
 const b_prim_meta = g.bind(.prim_meta);
 const b_instances = g.bind(.instances);
@@ -610,62 +612,54 @@ fn loadGpuInstance(inst_idx: u32) bvh.GpuInstance {
     );
 }
 
+/// Word `index` of the node buffer, which the kernels see four words at a time.
+inline fn nodeWord(index: u32) u32 {
+    const four: @Vector(4, u32) = b_nodes[index / 4];
+    return switch (index % 4) {
+        0 => four[0],
+        1 => four[1],
+        2 => four[2],
+        else => four[3],
+    };
+}
+
 /// Decode one 32-byte `Bvh2Node` from `b_nodes` at node index `node_idx`.
 pub fn loadBvh2Node(node_idx: u32) bvh.Bvh2Node {
-    const base: u32 = node_idx * bvh.bvh2_node_words;
-    return bvh.Bvh2Node.fromWords(.{
-        b_nodes[base + 0],
-        b_nodes[base + 1],
-        b_nodes[base + 2],
-        b_nodes[base + 3],
-        b_nodes[base + 4],
-        b_nodes[base + 5],
-        b_nodes[base + 6],
-        b_nodes[base + 7],
-    });
+    const base: u32 = node_idx * (bvh.bvh2_node_words / 4);
+    const lower: @Vector(4, u32) = b_nodes[base + 0];
+    const upper: @Vector(4, u32) = b_nodes[base + 1];
+    return .fromWords(.{ lower[0], lower[1], lower[2], lower[3], upper[0], upper[1], upper[2], upper[3] });
 }
 
 /// Write the 6 AABB words (`lower_x..z` at words `0..2`, `upper_x..z` at words `4..6`)
 /// of one `Bvh2Node` in `b_nodes`, preserving words `3` (`first_child_or_prim`) and
 /// `7` (`prim_count_and_flags`) for topology-preserving GPU refit.
 inline fn storeBvh2NodeBounds(node_idx: u32, box: bvh.Bounds3) void {
-    const base: u32 = node_idx * bvh.bvh2_node_words;
-    b_nodes[base + 0] = @bitCast(box.lower[0]);
-    b_nodes[base + 1] = @bitCast(box.lower[1]);
-    b_nodes[base + 2] = @bitCast(box.lower[2]);
-    b_nodes[base + 4] = @bitCast(box.upper[0]);
-    b_nodes[base + 5] = @bitCast(box.upper[1]);
-    b_nodes[base + 6] = @bitCast(box.upper[2]);
+    const base: u32 = node_idx * (bvh.bvh2_node_words / 4);
+    b_nodes[base][0] = @bitCast(box.lower[0]);
+    b_nodes[base][1] = @bitCast(box.lower[1]);
+    b_nodes[base][2] = @bitCast(box.lower[2]);
+    b_nodes[base + 1][0] = @bitCast(box.upper[0]);
+    b_nodes[base + 1][1] = @bitCast(box.upper[1]);
+    b_nodes[base + 1][2] = @bitCast(box.upper[2]);
 }
 
-/// Decode one 96-byte `Qbvh8Node` from `b_nodes` at node index `node_idx`.
+/// Decode one 96-byte `Qbvh8Node` from `b_nodes` at node index `node_idx`, in six reads of four words.
 pub fn loadQbvh8Node(node_idx: u32) bvh.Qbvh8Node {
-    const base: u32 = node_idx * bvh.qbvh8_node_words;
-    return bvh.Qbvh8Node.fromWords(.{
-        b_nodes[base + 0],
-        b_nodes[base + 1],
-        b_nodes[base + 2],
-        b_nodes[base + 3],
-        b_nodes[base + 4],
-        b_nodes[base + 5],
-        b_nodes[base + 6],
-        b_nodes[base + 7],
-        b_nodes[base + 8],
-        b_nodes[base + 9],
-        b_nodes[base + 10],
-        b_nodes[base + 11],
-        b_nodes[base + 12],
-        b_nodes[base + 13],
-        b_nodes[base + 14],
-        b_nodes[base + 15],
-        b_nodes[base + 16],
-        b_nodes[base + 17],
-        b_nodes[base + 18],
-        b_nodes[base + 19],
-        b_nodes[base + 20],
-        b_nodes[base + 21],
-        b_nodes[base + 22],
-        b_nodes[base + 23],
+    const base: u32 = node_idx * (bvh.qbvh8_node_words / 4);
+    const fours_0: @Vector(4, u32) = b_nodes[base + 0];
+    const fours_1: @Vector(4, u32) = b_nodes[base + 1];
+    const fours_2: @Vector(4, u32) = b_nodes[base + 2];
+    const fours_3: @Vector(4, u32) = b_nodes[base + 3];
+    const fours_4: @Vector(4, u32) = b_nodes[base + 4];
+    const fours_5: @Vector(4, u32) = b_nodes[base + 5];
+    return .fromWords(.{
+        fours_0[0], fours_0[1], fours_0[2], fours_0[3],
+        fours_1[0], fours_1[1], fours_1[2], fours_1[3],
+        fours_2[0], fours_2[1], fours_2[2], fours_2[3],
+        fours_3[0], fours_3[1], fours_3[2], fours_3[3],
+        fours_4[0], fours_4[1], fours_4[2], fours_4[3],
+        fours_5[0], fours_5[1], fours_5[2], fours_5[3],
     });
 }
 
@@ -692,25 +686,16 @@ inline fn storeQbvh8NodeBounds(
     q_y: [4]u32,
     q_z: [4]u32,
 ) void {
-    const base: u32 = node_idx * bvh.qbvh8_node_words;
-    b_nodes[base + 0] = @bitCast(origin[0]);
-    b_nodes[base + 1] = @bitCast(origin[1]);
-    b_nodes[base + 2] = @bitCast(origin[2]);
-    b_nodes[base + 3] = @bitCast(scale[0]);
-    b_nodes[base + 4] = @bitCast(scale[1]);
-    b_nodes[base + 5] = @bitCast(scale[2]);
-    b_nodes[base + 10] = q_x[0];
-    b_nodes[base + 11] = q_x[1];
-    b_nodes[base + 12] = q_x[2];
-    b_nodes[base + 13] = q_x[3];
-    b_nodes[base + 14] = q_y[0];
-    b_nodes[base + 15] = q_y[1];
-    b_nodes[base + 16] = q_y[2];
-    b_nodes[base + 17] = q_y[3];
-    b_nodes[base + 18] = q_z[0];
-    b_nodes[base + 19] = q_z[1];
-    b_nodes[base + 20] = q_z[2];
-    b_nodes[base + 21] = q_z[3];
+    const base: u32 = node_idx * (bvh.qbvh8_node_words / 4);
+    b_nodes[base + 0] = .{ @bitCast(origin[0]), @bitCast(origin[1]), @bitCast(origin[2]), @bitCast(scale[0]) };
+    b_nodes[base + 1][0] = @bitCast(scale[1]);
+    b_nodes[base + 1][1] = @bitCast(scale[2]);
+    b_nodes[base + 2][2] = q_x[0];
+    b_nodes[base + 2][3] = q_x[1];
+    b_nodes[base + 3] = .{ q_x[2], q_x[3], q_y[0], q_y[1] };
+    b_nodes[base + 4] = .{ q_y[2], q_y[3], q_z[0], q_z[1] };
+    b_nodes[base + 5][0] = q_z[2];
+    b_nodes[base + 5][1] = q_z[3];
 }
 
 /// Load the raw `(v0, v1, v2)` vertices of reordered triangle `tri_idx` from `b_prims`.
@@ -1357,8 +1342,8 @@ pub fn traceBvh2Gpu(
 ///
 /// Uses one unified stack (`gpu_stack_capacity` entries) holding both internal
 /// `QBVH8` node indices and encoded leaf ranges (`bit 31 = 1 | item_count << 28 | first_item`):
-///   - Decodes each child's 8-bit conservative AABB via `bvh.Qbvh8Node.slotBounds`
-///     (non-FMA `origin + f32(q) * scale`, bit-identical to CPU quantization checks).
+///   - Meets each node's children in the node's own grid, four boxes at a time (`bvh.NodeOnRay`): no child's box is
+///     rebuilt in the world, and one conservative test serves the three triangle intersectors of `mode`.
 ///   - When `tlas_enabled` is `true`, TLAS leaf entries open instance ranges
 ///     (`pending_inst_next..end`), transform the ray into object space without
 ///     normalizing `dir`, and pop back to world space when `stack_top <= tlas_stack_mark`.
@@ -1381,7 +1366,7 @@ pub fn traceQbvh8Gpu(
     const is_occluded: bool = comptime (query_kind == .occluded);
     var world_ray: bvh.TraceRay = ray_in;
     var ray: bvh.TraceRay = world_ray;
-    var trav: GpuSlabRay = .init(world_ray);
+    var grid_ray: bvh.GridRay = .init(world_ray);
 
     var stack_entry: [gpu_stack_capacity]u32 = undefined;
     var stack_dist: [gpu_stack_capacity]f32 = undefined;
@@ -1416,14 +1401,14 @@ pub fn traceQbvh8Gpu(
                 const inst: bvh.GpuInstance = loadGpuInstance(inst_idx);
                 if ((inst.mask & ray_mask) != 0 and inst.blas_root_node != bvh.invalid_id) {
                     const obj_ray: bvh.TraceRay = inst.world_to_obj.transformRay(world_ray);
-                    const obj_trav: GpuSlabRay = .init(obj_ray);
+                    const obj_grid_ray: bvh.GridRay = .init(obj_ray);
                     if (stack_top < gpu_stack_capacity) {
                         tlas_stack_mark = stack_top;
                         in_blas = true;
                         active_has_inst = true;
                         active_inst_idx = inst_idx;
                         ray = obj_ray;
-                        trav = obj_trav;
+                        grid_ray = obj_grid_ray;
                         stack_entry[stack_top] = inst.blas_root_node;
                         stack_dist[stack_top] = obj_ray.t_near;
                         stack_top += 1;
@@ -1494,24 +1479,16 @@ pub fn traceQbvh8Gpu(
                     var hit_dists: [bvh.qbvh8_branching]f32 = undefined;
                     var hit_count: u32 = 0;
 
-                    var slot: u32 = 0;
-                    while (slot < bvh.qbvh8_branching) : (slot += 1) {
-                        const meta: u32 = node.slotMeta(slot);
-                        if (meta != bvh.qbvh8_meta_empty) {
-                            const child_box: bvh.Bounds3 = node.slotBounds(slot);
-                            const t_enter: f32 = intersectSlabDynamic(mode, trav, child_box, ray.t_near, ray.t_far);
-                            if (t_enter >= ray.t_near) {
-                                if (bvh.isQbvh8LeafMeta(meta)) {
-                                    const first_item: u32 = node.tri_base_idx + bvh.qbvh8LeafPrimOffset(meta);
-                                    const item_count: u32 = bvh.qbvh8LeafPrimCount(meta);
-                                    hit_entries[hit_count] = bvh.packQbvh8LeafStackEntry(first_item, item_count);
-                                    hit_dists[hit_count] = t_enter;
-                                    hit_count += 1;
-                                } else if (bvh.isQbvh8InternalMeta(meta)) {
-                                    hit_entries[hit_count] = node.child_base_idx + bvh.qbvh8InternalChildOffset(meta);
-                                    hit_dists[hit_count] = t_enter;
-                                    hit_count += 1;
-                                }
+                    // Written out child by child, no loop: every plane's byte is then found by a constant shift.
+                    const node_on_ray: bvh.NodeOnRay = .init(grid_ray, node);
+                    inline for (.{ node.meta_lo, node.meta_hi }, 0..) |four_metas, half| {
+                        const spans: bvh.FourSpans = node_on_ray.meetFour(node, half, ray.t_near, ray.t_far);
+                        inline for (0..4) |lane| {
+                            const meta: u32 = (four_metas >> (8 * lane)) & 0xFF;
+                            if (meta != bvh.qbvh8_meta_empty and spans.enter[lane] <= spans.leave[lane]) {
+                                hit_entries[hit_count] = node.stackEntry(meta);
+                                hit_dists[hit_count] = spans.enter[lane];
+                                hit_count += 1;
                             }
                         }
                     }
@@ -1572,7 +1549,7 @@ pub fn traceQbvh8Gpu(
                 active_inst_idx = bvh.invalid_id;
                 world_ray.t_far = ray.t_far;
                 ray = world_ray;
-                trav = GpuSlabRay.init(world_ray);
+                grid_ray = bvh.GridRay.init(world_ray);
             }
         }
 
@@ -3464,7 +3441,7 @@ inline fn refitBvh2NodeAt(
     if (id >= level_count) {
         return;
     }
-    const node_idx: u32 = b_nodes[table_offset + level_start + id];
+    const node_idx: u32 = nodeWord(table_offset + level_start + id);
     const node: bvh.Bvh2Node = loadBvh2Node(node_idx);
     var box: bvh.Bounds3 = bvh.Bounds3.empty;
 
@@ -3638,7 +3615,7 @@ inline fn refitQbvh8NodeAt(
     if (id >= level_count) {
         return;
     }
-    const node_idx: u32 = b_nodes[table_offset + level_start + id];
+    const node_idx: u32 = nodeWord(table_offset + level_start + id);
     const node: bvh.Qbvh8Node = loadQbvh8Node(node_idx);
 
     var lowers_x: [bvh.qbvh8_branching]f32 = .{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
