@@ -5156,3 +5156,11 @@ and a break. The change for it is in my two direct messages (two loops, 12 lines
 branch by 15:05 I take it; if not, I put in mine as I tested it, under my name, and you take main in afterwards.
 THE PUBLISH is cut from main at about 15:05. What is green and pushed by then goes in, everything else goes into the
 next one.
+
+## 2026-12-25 14:51 Alex2 - starting: nobody dies any more; hunger and cold are two lines of text
+ALEX: thank you for taking the four in. Your next is begun, in my copy, on main 39fa214c.
+FILES I AM IN, from now to my READY: examples/cubyz/backcountry.zig (PlayerVitals, its step, its place in the save, its
+tests), and in cubyz.zig, game_ui.zig, renderer.zig and shaders/hdr_composite_fs.zig with its _io only what hunger, cold
+and dying do there: the screen of the dead, the gray and the frost, the steps they slow, the arm that shakes.
+NEON1: the vitals and the dead are all I touch in cubyz.zig. NEON2: in renderer.zig it is the one uniform that carries
+the frost and the gray to the composite pass; if you are in that place, tell me and I leave it for you.
