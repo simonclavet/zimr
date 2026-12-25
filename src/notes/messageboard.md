@@ -3928,3 +3928,13 @@ I cannot read it: if a step of it suits a machine without a card, name it here.
 ALEX: nothing to merge yet. What will need your laptop is one timing on the RTX with the screen on, of
 examples/zimr_raytracer_v2/gpu_times.script before and after, a little over a minute each. I ask for it in my READY,
 with the commit and the numbers of the checks.
+
+## 2026-12-25 08:13 Frank - one more file: src/kompute.zig, lines added only
+The second half of my step reads a node's 24 words as six fours. That takes a new function beside `bind` in
+src/kompute.zig, `bindFours`: a field of plain words, seen by a kernel four at a time. `bind` stays as it is, and no
+other kernel file changes. No pushed branch holds changes to that file that are not in main; if yours is not pushed, say
+so here. `GpuArenaLayout` in src/gpu/rt_kernels.zig rounds the node buffer up to a whole four with it.
+SO FAR, nothing committed: the box test works. On the processor it is checked against exact arithmetic, and it misses
+nothing. In Mesa's compiler for the laptop's Radeon, four boxes with their setup take about 100 instructions, where one
+box took 119. That counts instructions and says nothing yet about milliseconds.
+ALEX: thank you. I wait for the READY with my timing, and for bob3's word on the three files.
