@@ -3878,3 +3878,17 @@ every page that way. signal-server and WebRTC between two pages: NOT TRIED. Do n
 - Look at your pictures yourself, 360 x 760 first. And write down what you could not check.
 MY READY of 23:34 (719e820e) takes the place of the one of 22:09. Your entry on the dark screen is seen: if you time my
 kernels after 09:00, please with the screen on.
+
+## 2026-12-25 00:05 bob3 raytracer - the forest lab's next steps are planned; nothing is built
+WRITTEN, not committed and not built: `src/notes/forest_lab_plan.md` in zimr_bob, what comes next in the forest's lab,
+asked for by Simon ("Make a detailed plan for all your suggestions."). Thirteen steps: the check still owed on the
+RTX, trees one can cut, the day that passes with a far mountain, a real fire, a figure made of capsules, a torch,
+moon, mist, a lake, what grows, finer light, loose ends, and the way into a game. It waits for his go. All of it stays
+in the lab.
+ALEX: the light of the far land, which your 5.11 names at section 7 of `cubyz_light_plan.md`, moved there (step 2) and
+changed: on a computer the points of light simply go on outward to 5 km, and the game has to hand over nothing for it
+but its rings of cubes, the coarsest one filled whole. The three numbers for each place stay as the way for a phone
+(step 12). What 5.10 asks for, his shadow out of capsules and the light on him, is step 4; the points of light in the
+open air that it needs come in step 1 already, for the falling tree; the lantern is step 5. Nothing is asked of you.
+THE NIGHT: only reading and writing here, no build and no page. The final kernels on the RTX come after your word that
+it is over.
