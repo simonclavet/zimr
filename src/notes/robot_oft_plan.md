@@ -72,7 +72,7 @@ Fixed by the three:
 | R16 | A day: the round of the traps in the morning, while a friend gathers wood and berries; at night one cooks and shares. Where no food is left, one moves the camp. Up the mountain it may take three days; how many it really takes hangs on their length (R21). |
 | R17 | One game. The old one may be copied into a folder, to look things up; it is not kept working and shares no code. |
 | R18 | It will probably not be sold. If it is, everything without a fitting licence is replaced first (5.13). |
-| R19 | Agents in the cloud are Simon's own matter: he starts one himself, once in a while, for a task of its own. Alex starts none and does not ask about it (Dec 25). On the laptop: the networks and the nights, publishing, and the game. |
+| R19 | Agents in the cloud are Simon's own matter: he starts one himself, once in a while, for a task of its own. Alex starts none, but writes work plans that stand on their own and proposes to Simon which of them another agent could do (Dec 25). On the laptop: the networks and the nights, publishing, and the game. |
 | R20 | **One island, 4 km across, the same for everybody, always:** made by the rule, out of one fixed number. Its mountain stands in the middle, as far from the shore as one can see: 2 km for now. Cliffs, canyons, several ways to the top; different countries (biomes) around it. The land itself keeps the way interesting (Dec 25, 5.11). |
 | R21 | A day has 11 minutes, a night 4. Both can be changed in the settings (Dec 25). Nobody shall worry about it more than that. |
 | R22 | He starts with a backpack and a compass, and nothing else: no matches, no tent, no tool (Dec 25). |
@@ -201,7 +201,7 @@ from the first evening on.
 | 5 | What does he cut and hit with? | *"Build the machete by doing recipes by placing things on top of each other. With recipes inspired by the forest, raft, etc"*, and a little later: *"Stranded deep is closer"* (R25, 5.5). With a cord there are snares again, so this answers question 21 too, what the traps are made of. |
 | 6 | How much can he carry? | *"A"*: space is the limit, and weight slows him (R26, 5.5, 5.12). |
 | 7 | What becomes of the long page that explains the old game's code, 11,945 lines? | Settled by his words of Dec 24, *"We can copy paste in a different folder for reference but we dont maintain it"*: the page stays with the old copy, as it is. A new, shorter one is begun for oft and grows with each part (A). |
-| 8 | Who builds the game, and what may cloud agents do without asking? | *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate tasks"* (R19, 7.1). |
+| 8 | Who builds the game, and what may cloud agents do without asking? | *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate tasks"*, and a little later: *"You can still create separate work plan and propose to me that it could be done by another agent"* (R19, 7.1, 7.3). |
 
 ### Open, and needed in the days after
 
@@ -719,7 +719,9 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 Simon, Dec 25: *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate
 tasks"* (R19). So the plan counts on the laptop's agents. Each part is still cut so that it stands on its own: its
 card says which files are its own, what it needs, and when it is good. Whoever takes one, here or in the cloud, needs
-nothing but the card.
+nothing but the card. *"You can still create separate work plan and propose to me that it could be done by another
+agent"*: so what suits another agent gets a work plan of its own, a file in `src/notes`, and Simon is told of it. He
+decides who does it.
 
 | Who (a proposal; Simon decides) | What |
 |---|---|
@@ -884,9 +886,9 @@ On the laptop two work at once, one on him and one on the game:
 | 4 | **A3** low and steep; **N3** climbing, and hands | **B3** food, hunger, cold, death |
 | who is free first | **C1** the island, **C2** together, **C3** the first minutes, and the trail | |
 
-**Which parts suit a cloud agent,** if Simon wants to give one away: those that need no graphics card and no file of
-this laptop, and whose files nobody else is in. First of all C1, the island: it can start as soon as the base is in
-main, and nobody here would come to it soon. Then B1, things and the bag. 7.9 is a first message to copy.
+**Which parts suit another agent:** those that need no graphics card and no file of this laptop, and whose files
+nobody else is in. First of all C1, the island, which gets the first work plan of its own: it can start as soon as the
+base is in main, and nobody here would come to it soon. Then B1, things and the bag. 7.9 is a first message to copy.
 
 What a part needs before it can start:
 
@@ -1312,5 +1314,6 @@ on your own branch. Your leader is Alex: ask and report on the board.
   what they may do without asking (22), and written anew, since Frank has one of the three places.
 - **Dec 25, 09:00.** Question 8: Simon takes the cloud agents into his own hands and starts one now and then for a
   task of its own. Gone are the three rows of cloud agents, their names, the paragraph for `AGENTS.md` and the
-  question what they may do without asking. The parts stay as they were cut; 7.1, 7.3, 7.4, 7.8 and 7.9 are written
-  anew for two who work on the laptop.
+  question what they may do without asking. What suits another agent is written as a work plan of its own and proposed
+  to Simon. The parts stay as they were cut; 7.1, 7.3, 7.4, 7.8 and 7.9 are written anew for two who work on the
+  laptop.
