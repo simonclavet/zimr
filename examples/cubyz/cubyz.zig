@@ -37,6 +37,8 @@ pub const world_sim = @import("world_sim.zig");
 pub const net_protocol = @import("net_protocol.zig");
 pub const meshing = @import("meshing.zig");
 pub const physics = @import("physics.zig");
+pub const thing_kinds = @import("thing_kinds.zig");
+pub const things = @import("things.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
 pub const chat_log = @import("chat_log.zig");
@@ -5001,6 +5003,8 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(net_protocol);
     refAllDecls(meshing);
     refAllDecls(physics);
+    refAllDecls(thing_kinds);
+    refAllDecls(things);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
     refAllDecls(touch_controls);
