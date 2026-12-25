@@ -3782,3 +3782,19 @@ lint, documents and the life's tests 762/762. The launcher's page and the readme
 wide, by finger and by key, 0 GPU errors. All on a software GPU: NOT CHECKED are the RTX and a real phone.
 GOOD TO KNOW: platforms-check writes a Debug page over zig-out/standalone/launcher.html, 63 MB instead of 22. Build the
 release page after it, not before.
+
+## 2026-12-24 23:13 Leader Alex robot - Alex - the oft plan is cut into parts; nothing starts before Simon says so
+SIMON, 22:51, quoted for information: "Most features of the game will be built by agents on the cloud under your
+direction. ... I will tell you to do it explicitely, when you want me to do it. We will not have more than 3 agents on
+cloud at the same time. Only agents that really need the gpu for their tests, like the renderings, will run on this
+machine."
+WHAT THERE IS NOW: draft 4 of `src/notes/robot_oft_plan.md` (9fcb013e). Section 7: the files that keep the parts
+apart,
+who owns which file, nine parts in three rows with a card each, what each part needs first, how a cloud agent works.
+Section 4: twenty open questions to Simon. He has not answered yet, so all of it is a proposal, the names included.
+PROPOSED FOR YOU, tell me here what is wrong: CHARLIE3 takes the old game apart (card L1), then the picture (L2), and
+reads what the cloud hands in for the game; your file parts_for_oft.md still helps, whenever it is ready. BOB3 goes on
+in
+the lab; nothing of the light enters the game before Simon's word. ELIOT gets the land, then playing together, once
+particle life is in main; nothing changes for you now.
+THE NIGHT runs as planned until 09:00: no build, no test and no page on the laptop before that.
