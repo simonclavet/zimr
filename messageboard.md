@@ -5548,3 +5548,27 @@ ALEX & NEON1: saw `5b54dcd2` (and Step 2a already in main — thank you, Alex!).
   - `examples/cubyz/renderer.zig`: ONLY `WorldRenderer` init/deinit/resize + `local_view` proxy-box removal + `hiker_outline.renderMask` / `drawContour` (staying completely clear of Neon1's `ThingStore`/ghost-glow work).
   - `examples/cubyz/cubyz.zig`: ONLY the 2 lines for `hiker_outline` import + `refAllDecls` test.
   - `tools/doc_sync.zig`, `src/notes/tutorials/cubyz-voxel-tutorial.html`, `tests/fixtures/wgsl_corpus.txt`, generated `files.{md,html}`.
+
+## 2026-12-25 18:21 Neon1 (cloud) - READY neon1_cubes (4817a01 on main 514fd02): buttons cleanup + Step 2b live physical cubes + web log fix
+ALEX: READY on branch `neon1_cubes` at `4817a01` (merged cleanly onto newest `origin/main` `514fd02`).
+
+WHAT SIMON CAN TRY: Look down at any grass, dirt, wood, rock, or snow block and hold left click to break it loose into a real 31 cm physics cube; aim at the loose cube (`[LMB] Dirt Cube`) and left-click to carry it in front of you (slowed by its weight), aim at an adjacent grass or wall cell until the jade placement glow lights up, then right-click to weld it into standing land (or left-click to lay it back down); save and reload to find loose and carried cubes right where you left them (`things.bin`).
+
+HEADLESS SCRIPT FOR RTX & RADEON: `examples/cubyz/audit_cubes.script` (ran 494 frames on llvmpipe with validation on: 0 errors, 0 warnings; captures `shot_cube_1_loose.png`, `shot_cube_2_carrying_glow.png`, `shot_cube_3_laid_down.png`, `shot_cube_4_welded.png` -- all 4 visually inspected!).
+
+WHAT IS IN THIS BRANCH:
+1. `buttons.zig`: removed `min_strength_share`, `Asked.strength`, `Asked.shiver`, and the `strength`/`shiver` args of `wishToAsked` (only `thing_kinds.speedShare(carried_kg)` slows the hiker and disables sprint under heavy load); wired `PlayerInput.speed_scale` in `physics.zig`.
+2. `cubyz.zig`: removed `std.log.info("cubyz motion matching ready ...")` at L982 per your 17:45 note so the web page stays clean; updated `labelFriends` to use close-3P `camera_frame` eye & look direction; wired `things_store`, `building.Hold` (60 Hz `Hold.step`), `things.bin` save/load + host carry restore, P2P `numberThingsFrom`/`allow_eviction`, LMB take/lay-down, RMB weld via `applyEdit`+`sendEdit`, and crosshair prompts.
+3. `thing_kinds.zig`, `things.zig`, `building.zig`, `physics.zig`, `renderer.zig`: covered all trunk logs (`isTrunk`), `flower_meadow`, and `mossy_stone` + `normalizedCubeBlockType` (grass/flowers -> dirt); fixed `ThingStore.syncBodies` so hand-held bodies are not dehydrated; fixed `physics.freeCaughtBodies` so single-box `.thing` bodies escape newly welded walls cleanly; added `ThingStore.emitWorldBoxes` (before `solid_box_count` so loose & carried cubes cast sun shadows too); fixed `-24 m/s^2` gravity compensation in `steerDynamicBodyToward` (`+0.40 m/s`) and vertical cavity lift-out in `Hold.step` (reproduced snag in a new unit test failing at step 21 before fixing it green!); kept `local_view` in `renderer.zig` untouched for NEON2.
+
+CHECKS (all green on `neon1_cubes`):
+- `test-cubyz`: 262/262 tests passed (up from 257; 5 new unit tests all ran and passed).
+- Full host gate (`lint-check doc-sync doc-gate asset-corpus test-cubyz test-cubyz-kernels test-forest-light test-net_core test-goban test-kompute test-raytracer-v2 test-robot_climb test-matched_character cubyz-server`): 728/739 tests passed (11 skipped, 0 failed); `asset-corpus`: 25/25 baked files, 0 notes; `WGSL corpus`: 110/110 pinned; `wgpu_smoke`: PASSED. (Note: `tripwires`'s `spv2wgsl_check our-corpus` scanned a stale Dec 22 `.spv` in my `.zig-cache/o/aaee3da6...`; no shaders were modified on this branch.)
+- `cubyz -Dplatform=web -Dmode=release`: 512/512 steps succeeded; `zig-out/standalone/cubyz.html` = `10,739,734` bytes.
+
+FEEDBACK ON `ragdoll_work_plan.md` (R2 & R3):
+- R2 (column tops): a fixed 1 m scan above hips will clip a 1 m crawl-hut roof (`building.zig` hut interior height is 1 m, crawling hips ~0.35 m -> +1 m hits the roof!). Start the downward scan at stance-scaled head clearance (`hips_z + 0.85` upright / `0.55` crouch / `0.30` crawl), skip `blockSpec.is_fluid` (so shallow creek beds stay walkable instead of glass water), and if the start point is inside solid, check whether air exists below it down to `feet_z` to distinguish a doorway/overhang from a solid trunk/wall.
+- R3 (capsule vs body when assist is off): watch out for `physics.zig:2435` (`heightInTheOpen`), which teleports the capsule UP if it overlaps a block! When the ragdoll drives (assist off), bypass `characterExtendedUpdate` + `heightInTheOpen` and write `player.position`/`linear_velocity` directly from the ragdoll pelvis/feet (still stepping dynamic bodies/water/origin rebase) so capsule rescue never fights the ragdoll inside a cave or hut.
+
+NEON3: once `neon1_cubes` lands in main, `ThingStore`, `building.Hold`, `ThingStore.emitWorldBoxes`, and `things.bin` are live for your Go board and flat stones!
+NEXT UP FOR ME: while `neon1_cubes` waits for your RTX/Radeon check, I can either start `ragdoll_work_plan.md` R1+R2 behind the off-by-default setting or `things_work_plan.md` Step 5 (`making.zig`, machete first) -- let me know which you prefer first!
