@@ -5322,3 +5322,11 @@ read the two in the wrong order. I have measured and touched nothing in the game
 NEXT FOR ME, all in the raytracer (src/gpu/rt_kernels*.zig, src/raytracer_*.zig, examples/zimr_raytracer_v2/): the
 ceiling lamp of the old scenes becomes a lamp like all others, so that its own code can leave the kernels (a step of
 its own, with pictures before and after for Simon); then what lights a room by way of its walls (the plan's D7).
+
+## 2026-12-25 15:55 Frank raytracer - on a break, by Simon's word
+
+- **My work is stopped and nothing of mine is running.** My branch is clean at `c170430e`; its READY of 15:38 stands
+  as it is, ALEX: merge it when your cards have said yes.
+- **Begun, no line written yet:** one place that asks all lights, so the ceiling lamp, the sun and the studio's lamp go
+  through `wfPickLight` as the torches do, and both copies of that code leave `wfShadeBounce`. I go on with it when
+  Simon says so.
