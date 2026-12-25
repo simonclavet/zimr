@@ -730,7 +730,7 @@ pub const RenderBudget = struct {
 ///                 tex_atlas_base      the texture atlas, a word a texel
 ///     instances   0                   the instances, 4 `Vec`s each
 ///                 light_base          the table of lights, 5 `Vec`s each
-///                 near_base           the lists of the lamps near each place, 33 `Vec`s each
+///                 near_base           the lists of the lamps near each place, 17 `Vec`s each
 ///
 /// The materials and the counters are always as many: some 28 KB.
 pub const GpuArenaLayout = struct {
@@ -8492,10 +8492,12 @@ pub fn resolveHitNormals(hit: GpuHit, ray_dir: Vec) HitNormals {
 <ul>
   <li><b>Zero-trig thin-lens Depth of Field (<code>DoF[B]</code>):</b> when <code>P.dof_aperture &gt; 0</code>, <code>wfInitRays</code> draws a uniform 2D lens point via bounded rejection in <code>[&minus;1, 1]&sup2;</code> (<code>sampleUnitDisk</code>, expected 1.27 iterations, zero <code>sin</code>/<code>cos</code>), offsets the ray origin along the camera&rsquo;s existing basis vectors <code>normalize(pixel_step_right)</code> and <code>normalize(pixel_step_down)</code>, and aims through <code>focal_point = cam_origin + primary_dir &middot; dof_focus_dist</code>.</li>
   <li><b>Sample-1 locked persistent G-buffer &amp; zero-cost scratch aliasing:</b> on sample 1 (<code>P.sample_count &le; 1</code> or <code>P.clear_accum != 0</code>), <code>wfInitRays</code> shoots a tiny uniform sub-pixel offset (<code>0.00137, &minus;0.00193</code>) instead of per-pixel jitter and <code>wfShadeBounce</code> writes three compact <code>u32</code> G-buffer words into the tail of <code>Buffers.display[P.gbuf_base + px * 4]</code>: octahedral shading normal, order-preserving hit depth (<code>floatToOrderedU32</code>), and linear RGB8 albedo packed alongside the 8-bit material class tag. The fourth word counts what the later samples meet (below). Locking the G-buffer on sample 1 guarantees straight silhouette edges never shimmer between foreground and background as subsequent R2 QMC anti-aliasing samples accumulate. Meanwhile, because Wavefront float scratch is completely dead once <code>wfAccumulate</code> finishes, <code>denoise_ping</code> aliases <code>P.wf_vec_base</code>: the two share one place, as long as the longer of them (<code>GpuArenaLayout.compute</code>), pairing with a single <code>denoise_pong</code> tail inside <code>Buffers.accum</code>.</li>
-  <li><b>Stage 1 &mdash; Same-surface 3&times;3 top-3 firefly rejection &amp; albedo demodulation (<code>wfDenoisePrefilter</code>):</b> for each pixel, scans its 3&times;3 neighborhood and keeps only <em>same-surface</em> neighbors matching material class, normal (<code>dot &ge; 0.85</code>), and relative depth (<code>&le; 12%</code>), tracking the top-3 neighbor luminances <code>max1 &ge; max2 &ge; max3</code>. Because diffuse lighting never produces genuine 1&ndash;2 pixel brightness spikes, hue-preserving clamping above <code>1.25 &middot; max3 + 0.035</code> eliminates <b>both isolated single-pixel and adjacent 2-pixel firefly pairs</b> while leaving shadow edges, bright emissive lamps, and metallic/glass highlights completely intact. Diffuse pixels then divide out their G-buffer albedo (<code>max(albedo, 0.04)</code>) so the wavelet passes filter smooth lighting irradiance across albedo seams without bleeding colors, and store local spatial variance in <code>.w</code>.</li>
+  <li><b>Stage 1 &mdash; Same-surface 3&times;3 top-3 firefly rejection &amp; albedo demodulation (<code>wfDenoisePrefilter</code>):</b> for each pixel, scans its 3&times;3 neighborhood and keeps only <em>same-surface</em> neighbors matching material class, normal (<code>dot &ge; 0.85</code>), and relative depth (<code>&le; 12%</code>), tracking the top-3 neighbor luminances <code>max1 &ge; max2 &ge; max3</code>. Because diffuse lighting never produces genuine 1&ndash;2 pixel brightness spikes, hue-preserving clamping above <code>1.25 &middot; max3 + 0.035</code> eliminates <b>both isolated single-pixel and adjacent 2-pixel firefly pairs</b> while leaving shadow edges, bright emissive lamps, and metallic/glass highlights completely intact. (In a scene with many lamps, the first pictures take the opposite care too: <a href="#first-pictures">below</a>.) Diffuse pixels then divide out their G-buffer albedo (<code>max(albedo, 0.04)</code>) so the wavelet passes filter smooth lighting irradiance across albedo seams without bleeding colors, and store local spatial variance in <code>.w</code>.</li>
   <li><b>Stage 2 &mdash; Multi-scale SVGF &Agrave;-Trous wavelet passes (<code>wfDenoiseAtrous</code>, Schied et al. HPG 2017):</b> dispatches three lightweight 3&times;3 passes at strides <code>step = 1, 2, 4</code> (reaching an effective <b>15&times;15</b> diffuse footprint with only 27 taps instead of 225!), stopping cleanly across every geometric and shading boundary via material-class match, <code>(n &middot; n<sub>q</sub>)<sup>64</sup></code> normal stopping (six squarings, zero <code>pow</code>), exponential relative depth stopping, and display-scale Reinhard RGB color stopping with per-stride and per-spp tapering. Metallic and dielectric pixels filter only at <code>step = 1</code> with a tight color sigma and pass through unchanged at <code>step = 2, 4</code>, keeping chrome reflections and glass refractions razor-sharp.</li>
   <li><b>Stage 3 &mdash; The paint put back, edges joined, and the tone curve (<code>tonemapDisplay</code>):</b> reads the final filtered irradiance from <code>denoise_pong</code>, multiplies diffuse pixels back by their full-resolution G-buffer albedo (<code>paintToPutBack</code>), mixes the two sides of an edge where one crosses the pixel (<code>joinSurfaces</code>, below), and applies exposure, ACES filmic tonemapping, and IEC 61966-2-1 sRGB packing, in <b>40 KB</b> of WGSL. Toggling <code>Denoise[D]</code> or adjusting <code>Exposure</code> re-runs <code>dispatchDenoiseAndTonemap</code> immediately without discarding <code>b_accum</code>.</li>
 </ul>
+
+<p id="first-pictures"><b>Black pixels are noise too.</b> With many lamps (<a href="#torchlit-house">10.6</a>) a sample asks one of them, and when a wall stands before that one, the pixel stays black. In a first picture of the torch-lit house, a quarter to two fifths of the pixels get less than a tenth of their light. The first step cut the sparks and left the black ones alone, and so did the passes after it, for they take so great a difference for an edge. The walls were full of dark dots, and while you walk through the house, every picture is a first one. So where lamps are picked, a pixel is mixed with its neighbors on the same surface, light only and without the paint (<code>weightOfPixelsAround</code>). With one sample a neighbor counts as much as the pixel itself, with two a quarter as much, with four a sixteenth, and a picture that stands still soon has its own sharp light. And a right pixel with black ones all around it is no spark, so for these pictures the clamp lies higher by half of the screen&rsquo;s white.</p>
 
 <p><b>Where two surfaces meet.</b> The G-buffer holds each pixel for the one surface at its middle. That keeps the denoiser from smearing one surface over another, but it also makes a pixel on an edge choose a side: what its other samples met on the far side counts as noise, and is cleaned away. The still picture then has silky walls, and staircases where they meet.</p>
 
@@ -8770,7 +8772,8 @@ inline fn sampleUnitDisk(rng_state: *u32) Vec {
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn wfDenoisePrefilter(">
   <summary><code>wfDenoisePrefilter</code> &mdash; G-buffer 3&times;3 top-3 firefly rejection, variance estimation &amp; diffuse albedo demodulation</summary>
   <pre><code class="zig">/// Denoiser Stage 1: G-buffer-guided 3x3 same-surface outlier/firefly suppressor +
-/// local spatial variance estimator + diffuse albedo demodulation.
+/// local spatial variance estimator + diffuse albedo demodulation, and in the first pictures of a scene with many
+/// lamps the mean with the pixels around (`weightOfPixelsAround`).
 ///
 /// Tracks the top-3 same-surface neighbor luminances `(max1 &gt;= max2 &gt;= max3)` over
 /// neighbors sharing the center's material class, normal (`dot &gt;= 0.85`), and relative
@@ -8824,6 +8827,8 @@ pub fn wfDenoisePrefilter(id: u32) void {
     var max3: f32 = 0.0;
     var sum_rl: f32 = 0.0;
     var sum_rl2: f32 = 0.0;
+    var sum_lum: f32 = 0.0;
+    var sum_light: Vec = splat(0.0);
     const depth_tol: f32 = 0.12 * @max(depth_p, 0.1);
 
     var dy_u: u32 = 0;
@@ -8850,7 +8855,8 @@ pub fn wfDenoisePrefilter(id: u32) void {
             }
 
             const nb_g: u32 = P.gbuf_base + nb_idx * gbuf_u32_stride;
-            const nb_kind: u32 = b_display[nb_g + 2] &gt;&gt; 24;
+            const nb_albedo_word: u32 = b_display[nb_g + 2];
+            const nb_kind: u32 = nb_albedo_word &gt;&gt; 24;
             if (nb_kind != kind_p) {
                 continue;
             }
@@ -8878,6 +8884,9 @@ pub fn wfDenoisePrefilter(id: u32) void {
                 max3 = nb_lum;
             }
 
+            sum_lum += nb_lum;
+            sum_light += nb_hdr / paintOf(nb_albedo_word);
+
             const nb_rl: f32 = nb_lum / (1.0 + nb_lum);
             sum_rl += nb_rl;
             sum_rl2 += nb_rl * nb_rl;
@@ -8885,18 +8894,20 @@ pub fn wfDenoisePrefilter(id: u32) void {
         }
     }
 
-    const center_lum: f32 = luminance3(hdr);
+    // The brightest that a pixel may be here: what is above it is a spark. In the first pictures of many lamps a right
+    // pixel can have dark ones all around, so there it may be brighter by half of the screen's white.
+    const around_weight: f32 = weightOfPixelsAround(accum_sum[3]);
+    const brighter: f32 = 0.5 * around_weight / P.exposure;
+    var cap: f32 = 1.0e30;
     if (kind_p == material_diffuse and valid_count &gt;= 3) {
         const ref_lum: f32 = if (valid_count &gt;= 4) max3 else max2;
-        const cap: f32 = ref_lum * 1.25 + 0.035;
-        if (center_lum &gt; cap and center_lum &gt; 1.0e-5) {
-            hdr = hdr * splat(cap / center_lum);
-        }
+        cap = ref_lum * 1.25 + 0.035 + brighter;
     } else if ((kind_p == material_metal or kind_p == material_dielectric) and valid_count &gt;= 4) {
-        const cap: f32 = max2 * 1.45 + 0.05;
-        if (center_lum &gt; cap and center_lum &gt; 1.0e-5) {
-            hdr = hdr * splat(cap / center_lum);
-        }
+        cap = max2 * 1.45 + 0.05 + brighter;
+    }
+    const center_lum: f32 = luminance3(hdr);
+    if (center_lum &gt; cap and center_lum &gt; 1.0e-5) {
+        hdr = hdr * splat(cap / center_lum);
     }
 
     const post_lum: f32 = luminance3(hdr);
@@ -8906,17 +8917,12 @@ pub fn wfDenoisePrefilter(id: u32) void {
     const mean_rl2: f32 = (sum_rl2 + post_rl * post_rl) / n_total;
     const local_var: f32 = @max(mean_rl2 - mean_rl * mean_rl, 0.0);
 
-    if (kind_p == material_diffuse) {
-        const safe_albedo: Vec = max(unpackGbufferAlbedo(albedo_word_p), splat(0.04));
-        const demod_rgb: Vec = vec(
-            hdr[0] / safe_albedo[0],
-            hdr[1] / safe_albedo[1],
-            hdr[2] / safe_albedo[2],
-        );
-        b_accum[out_index] = vec4(demod_rgb[0], demod_rgb[1], demod_rgb[2], local_var);
-    } else {
-        b_accum[out_index] = vec4(hdr[0], hdr[1], hdr[2], local_var);
-    }
+    // Without their paint, the pixel and those around it. What two of these have above the brightest is left out too.
+    const too_much: f32 = @max(max1 - cap, 0.0) + @max(max2 - cap, 0.0);
+    const around: Vec = sum_light * splat(around_weight * (1.0 - too_much / @max(sum_lum, 1.0e-6)));
+    const over_weights: f32 = 1.0 / (1.0 + _f32(valid_count) * around_weight);
+    const light: Vec = (hdr / paintOf(albedo_word_p) + around) * splat(over_weights);
+    b_accum[out_index] = vec4(light[0], light[1], light[2], local_var);
 }</code></pre>
 </details>
 
@@ -8963,10 +8969,7 @@ pub fn wfDenoiseAtrous(id: u32) void {
     const depth_p: f32 = orderedU32ToFloat(b_display[g_base + 1]);
     const center_rgb: Vec = vec(center_pack[0], center_pack[1], center_pack[2]);
     const center_var: f32 = @max(center_pack[3], 0.0);
-    const guide_scale: Vec = if (kind_p == material_diffuse)
-        max(unpackGbufferAlbedo(albedo_word_p), splat(0.04)) * splat(P.exposure)
-    else
-        splat(P.exposure);
+    const guide_scale: Vec = paintOf(albedo_word_p) * splat(P.exposure);
     const center_guide: Vec = reinhardGuide(center_rgb * guide_scale);
 
     const spp_taper: f32 = 1.0 / (1.0 + 0.015 * @max(pixel_samples - 1.0, 0.0));
@@ -9370,6 +9373,9 @@ fn tracePhoneTile(s: *State, next: Picture, is_path_mode: bool, need_denoise: bo
         display_params.enable_denoise = if (need_denoise) 1 else 0;
         rt.dispatchDenoiseAndTonemap(&amp;s.pipe, display_params);
         s.shown = s.picture;
+        if (s.use_gpu) {
+            requestParityProbe(s, s.mobile_params);
+        }
     }
     requestStats(s);
 }</code></pre>
@@ -10541,14 +10547,23 @@ pub fn wfPickLight(id: u32) void {
     var draw: u32 = nextRngU32(&amp;rng);
     var along: u32 = nextRngU32(&amp;rng);
     var across: u32 = nextRngU32(&amp;rng);
+    // Those at the list go along it in even steps, from somewhere in the first. So the light that is worth most to the
+    // place, whose part is longer than a step, is looked at in every sample. With looks thrown at random, one pixel in
+    // eight beside a torch missed it and stayed dark.
+    const wide_looks: u32 = wideLooks(near, looks);
+    const step_along_list: f32 = 1.0 / @max(_f32(looks - wide_looks), 1.0);
+    const first_step: f32 = randF32(&amp;rng);
     var look_index: u32 = 0;
     while (look_index &lt; looks) : (look_index += 1) {
+        const light: u32 = if (look_index &lt; wide_looks)
+            drawFromTable(draw)
+        else
+            drawFromList(near, (_f32(look_index - wide_looks) + first_step) * step_along_list);
         const look: LampLook = lookAtLamp(
             from,
             near,
-            look_index,
+            light,
             looks,
-            draw,
             _f32(along &gt;&gt; 8) * (1.0 / 16_777_216.0),
             _f32(across &gt;&gt; 8) * (1.0 / 16_777_216.0),
         );
@@ -10653,10 +10668,12 @@ pub fn makeTable(
 
 <p><b>Wax and color at once.</b> A waxed tile sends light on in two ways: through the wax and back from its color, in all directions, and off the wax itself, like a weak mirror. The path has to go on by one of the two, and it draws lots: one time in twenty it is the wax, and then it counts twenty times. Were the lamps asked in the same way, the reflection of a torch in the floor would be a handful of bright dots. So a look does not care what the lot said. It adds up what the lamp brings by both.</p>
 
-<p><b>Near lamps come first.</b> Brightness alone is a poor guide in a house. The torch that lights the wall beside it is one lamp of 234, so 16 looks find it for one path in 13, and all the others see that wall far too dark. So the space around the lamps is cut into cubes, 1.4 m wide here, and each cube has a small table of its own, with the 32 lamps that are worth most there: their power over the square of their distance. Twelve of the 16 looks go to the table of the cube the path stands in, and now nine paths in ten find that torch. The other four still go to the big table, for a strong lamp far away that no small one holds. Key <code>J</code> switches the small tables off: hold still, and watch how long the walls around the torches take to clear.</p>
+<p><b>Near lamps come first.</b> Brightness alone is a poor guide in a house. The torch that lights the wall beside it is one lamp of 234, so 16 looks find it for one path in 13, and all the others see that wall far too dark. So the space around the lamps is cut into cubes, 1.4 m wide here, and each cube has a list of its own, with the 32 lamps that are worth most there: their power over the square of their distance. Twelve of the 16 looks go to the list of the cube the path stands in. The other four still go to the big table, for a strong lamp far away that no list holds. Key <code>J</code> switches the lists off: hold still, and watch how long the walls around the torches take to clear.</p>
+
+<p><b>Twelve even steps, so that no path misses the torch beside it.</b> Think of the list as a road one kilometre long, on which each lamp owns a stretch, longer the more the lamp is worth. Throw twelve pebbles anywhere on the road, and a stretch of 200 m gets none of them one time in fifteen. That path would find its wall dark, and while you walk through the house, each picture is made of single paths: the wall gets dark dots. So the pebbles are not thrown. The path walks along the road in twelve even steps and drops one at each, and no stretch longer than a step goes without. Only where the first one falls is drawn by lot. So each lamp still gets its fair share of looks, and the light is right on average. The list holds where each stretch ends, the strongest lamp&rsquo;s first, and to find whose stretch a pebble lies on, the kernel halves the road three times (<code>drawFromList</code>).</p>
 
 <details class="src-fold" data-src="src/raytracer_lights.zig" data-decl="fn makeList(">
-  <summary><code>makeList</code> &mdash; the small table of one cube, from the lamps that are worth most there</summary>
+  <summary><code>makeList</code> &mdash; the list of one cube: whose stretch ends where, the strongest lamp first</summary>
   <pre><code class="zig">/// Makes the list of one place anew, from the lights that are worth most there.
 fn makeList(self: *NearLamps, place: u32, strongest: *const Strongest) void {
     const worths: []const f32 = &amp;strongest.worths;
@@ -10674,18 +10691,17 @@ fn makeList(self: *NearLamps, place: u32, strongest: *const Strongest) void {
         sum += worth;
     }
     const over_sum: f64 = if (sum &gt; 0.0) 1.0 / sum else 0.0;
-    var parts: [rk.near_lamps]f64 = @splat(0.0);
-    for (parts[0..count], worths[0..count]) |*part, worth| {
-        part.* = worth * over_sum * _f64(rk.near_lamps);
-    }
-    var others: [rk.near_lamps]u32 = undefined;
-    var waiting: [rk.near_lamps]u32 = undefined;
-    shareRows(&amp;parts, &amp;others, &amp;waiting);
-
     const rows: []Vec = self.rows.items[@as(usize, place) * rk.near_vec4s ..][0..rk.near_vec4s];
     rows[0] = vec4(cut, @floatCast(over_sum), 0.0, 0.0);
-    for (rows[1..], parts, others, numbers[0..rk.near_lamps]) |*row, part, other, number| {
-        row.* = vec4(@floatCast(part), _f32(numbers[other]), _f32(number), 0.0);
+    const ends: []f32 = @ptrCast(rows[1..][0..rk.near_fours]);
+    const owners: []f32 = @ptrCast(rows[1 + rk.near_fours ..]);
+    var so_far: f64 = 0.0;
+    for (ends, owners, 0..) |*end, *owner, nth| {
+        so_far += worths[nth] * over_sum;
+        // The last one's part goes on for ever: whatever the rounding took, no number that is drawn lies behind it.
+        const has_next: bool = nth + 1 &lt; count;
+        end.* = if (has_next) @floatCast(so_far) else 2.0;
+        owner.* = _f32(numbers[nth]);
     }
 }</code></pre>
 </details>
@@ -10884,8 +10900,9 @@ fn makeList(self: *NearLamps, place: u32, strongest: *const Strongest) void {
 <tr><td><code>max_instances</code></td><td>—</td></tr>
 <tr><td><code>max_lights</code></td><td>The lights the CPU twin's arrays hold, <code>light_vec4s</code> <code>Vec</code>s each (<code>GpuLight</code>).</td></tr>
 <tr><td><code>light_vec4s</code></td><td>—</td></tr>
-<tr><td><code>max_near_places</code></td><td>THE LAMPS NEAR EACH PLACE (<code>raytracer_lights.NearLamps</code>): how many places there are at most, how many lamps the list of one holds, and its <code>Vec</code>s, one for each lamp and one before them.</td></tr>
+<tr><td><code>max_near_places</code></td><td>THE LAMPS NEAR EACH PLACE (<code>raytracer_lights.NearLamps</code>): how many places there are at most, how many lamps the list of one holds, how many <code>Vec</code>s have a number for each of them, and the <code>Vec</code>s of the list: one with what all share, those with the end of each lamp's part, and those with its number in the table.</td></tr>
 <tr><td><code>near_lamps</code></td><td>—</td></tr>
+<tr><td><code>near_fours</code></td><td>—</td></tr>
 <tr><td><code>near_vec4s</code></td><td>—</td></tr>
 <tr><td><code>max_materials</code></td><td>—</td></tr>
 <tr><td><code>material_vec4s</code></td><td>—</td></tr>
@@ -10971,7 +10988,7 @@ fn makeList(self: *NearLamps, place: u32, strongest: *const Strongest) void {
 <tr><td><code>wfShadeBounce</code></td><td>Wavefront Stage 3 (Path GI material evaluation): evaluate all four physical BSDFs (<code>material_emissive</code>, Heitz GGX VNDF <code>material_metal</code> + MIS NEE, <code>material_dielectric</code>, and <code>material_diffuse</code> + R2 QMC / Veach Power-Heuristic MIS NEE), write the persistent primary-hit G-buffer on <code>bounce == 0</code>, and apply Russian Roulette with zero BVH traversal code in the shader.</td></tr>
 <tr><td><code>wfShadeDebug</code></td><td>Wavefront Stage 3b (Direct lighting &amp; 6 diagnostic views): shade primary hit for <code>Nodes</code>, <code>Tris</code>, <code>Norm</code>, <code>Bary</code>, <code>Depth</code>, <code>PrimID</code>, or single-bounce <code>Direct</code> lighting (queuing a shadow ray for <code>wfShadowBvh2</code> / <code>wfShadowQbvh8</code> when <code>enable_shadows != 0</code>).</td></tr>
 <tr><td><code>wfAccumulate</code></td><td>Wavefront Stage 5: sanitize each tile pixel's completed sample radiance (NaN/Inf guard + optional firefly clamp) and accumulate it into <code>b_accum[pixel_index]</code> with per-pixel <code>.w</code>.</td></tr>
-<tr><td><code>wfDenoisePrefilter</code></td><td>Denoiser Stage 1: G-buffer-guided 3x3 same-surface outlier/firefly suppressor + local spatial variance estimator + diffuse albedo demodulation.</td></tr>
+<tr><td><code>wfDenoisePrefilter</code></td><td>Denoiser Stage 1: G-buffer-guided 3x3 same-surface outlier/firefly suppressor + local spatial variance estimator + diffuse albedo demodulation, and in the first pictures of a scene with many lamps the mean with the pixels around (<code>weightOfPixelsAround</code>).</td></tr>
 <tr><td><code>wfDenoiseAtrous</code></td><td>Denoiser Stage 2: multi-scale SVGF A-Trous 3x3 wavelet pass (Schied et al.</td></tr>
 <tr><td><code>tonemapDisplay</code></td><td>Final display pass: what the denoiser left, joined where two surfaces meet (<code>joinSurfaces</code>; with <code>P.enable_denoise != 0</code>, in shaded mode), or raw <code>b_accum[pixel].xyz</code> divided by per-pixel <code>.w</code>, each through exposure + ACES filmic tonemapping, then IEC 61966-2-1 sRGB RGBA8 packing into <code>b_display[pixel]</code>.</td></tr>
 <tr><td><code>computeBoundsAtomic</code></td><td>Parallel GPU scene bounding-box reduction over <code>b_prims[0 ..</code></td></tr>

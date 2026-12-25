@@ -235,8 +235,9 @@ pub const NearLamps = struct {
     size: f32 = 1.0,
     counts: [3]u32 = @splat(0),
     /// The lists as the kernels read them, `rk.near_vec4s` rows a place. The first holds the cut and one over the sum:
-    /// the list has every light that is worth more than the cut here, and the sum is of what they are worth. The other
-    /// rows are a small table like the big one, `(threshold, the other light, the row's own light)`.
+    /// the list has every light that is worth more than the cut here, and the sum is of what they are worth. Each light
+    /// has a part of the way from 0 to 1 that is as long as its share of the sum, the best one's first. The next rows
+    /// say where the parts end, four in a row, and the last ones whose they are.
     rows: ArrayList(Vec) = .empty,
     /// The lights as the lists have them: the middle of each, and its power (`GpuLight`'s last row).
     listed: ArrayList(Vec) = .empty,
@@ -495,18 +496,17 @@ pub const NearLamps = struct {
             sum += worth;
         }
         const over_sum: f64 = if (sum > 0.0) 1.0 / sum else 0.0;
-        var parts: [rk.near_lamps]f64 = @splat(0.0);
-        for (parts[0..count], worths[0..count]) |*part, worth| {
-            part.* = worth * over_sum * _f64(rk.near_lamps);
-        }
-        var others: [rk.near_lamps]u32 = undefined;
-        var waiting: [rk.near_lamps]u32 = undefined;
-        shareRows(&parts, &others, &waiting);
-
         const rows: []Vec = self.rows.items[@as(usize, place) * rk.near_vec4s ..][0..rk.near_vec4s];
         rows[0] = vec4(cut, @floatCast(over_sum), 0.0, 0.0);
-        for (rows[1..], parts, others, numbers[0..rk.near_lamps]) |*row, part, other, number| {
-            row.* = vec4(@floatCast(part), _f32(numbers[other]), _f32(number), 0.0);
+        const ends: []f32 = @ptrCast(rows[1..][0..rk.near_fours]);
+        const owners: []f32 = @ptrCast(rows[1 + rk.near_fours ..]);
+        var so_far: f64 = 0.0;
+        for (ends, owners, 0..) |*end, *owner, nth| {
+            so_far += worths[nth] * over_sum;
+            // The last one's part goes on for ever: whatever the rounding took, no number that is drawn lies behind it.
+            const has_next: bool = nth + 1 < count;
+            end.* = if (has_next) @floatCast(so_far) else 2.0;
+            owner.* = _f32(numbers[nth]);
         }
     }
 };
@@ -688,13 +688,20 @@ const NearCheck = struct {
         const worths: []f64 = try self.arena.alloc(f64, self.lights.items.len);
         defer self.arena.free(worths);
         @memset(chances, 0.0);
-        for (rows[1..]) |row| {
-            const own: u32 = @trunc(row[2]);
-            const other: u32 = @trunc(row[1]);
-            try expect(row[0] >= 0.0 and row[0] <= 1.0);
-            chances[own] += row[0] / 32.0;
-            chances[other] += (1.0 - row[0]) / 32.0;
+        var start: f64 = 0.0;
+        for (0..32) |nth| {
+            const ends: [4]f32 = rows[1 + nth / 4];
+            const numbers: [4]f32 = rows[9 + nth / 4];
+            const light: u32 = @trunc(numbers[nth % 4]);
+            // Only what is drawn counts, and that lies between 0 and 1.
+            const end: f64 = @min(ends[nth % 4], 1.0);
+            try expect(end >= start);
+            chances[light] += end - start;
+            start = end;
         }
+        try expectEqual(1.0, start);
+        const last_end: f32 = rows[rk.near_fours][3];
+        try expect(last_end > 1.0);
 
         var sum: f64 = 0.0;
         var count: usize = 0;

@@ -282,7 +282,7 @@ test "rt_kernels: GpuArenaLayout, counted by hand for pictures of 720p, 1080p an
     // 8,192 entities, then 4,096 lights, then the lists of 2,048 places.
     try expectEqual(@as(u32, 32_768), desktop.light_base);
     try expectEqual(@as(u32, 32_768 + 20_480), desktop.near_base);
-    try expectEqual(@as(u32, 32_768 + 20_480 + 67_584), desktop.instances);
+    try expectEqual(@as(u32, 32_768 + 20_480 + 34_816), desktop.instances);
     try expectEqual(@as(u32, 921_600 + 1_048_576 + 921_600), desktop.accum);
     try expectEqual(@as(u32, 921_600 + 1_048_576 + 3_686_400), desktop.display);
     try expectEqual(@as(u32, 1_970_176), desktop.denoise_pong_base);
@@ -2055,6 +2055,85 @@ fn largestByteDifference(before: []const u32, after: []const u32) u32 {
     return largest;
 }
 
+test "rt_kernels: where lamps are picked, a first picture has no dark dots, and a later one keeps its edges" {
+    const w: u32 = 32;
+    const h: u32 = 32;
+    const total: u32 = w * h;
+    var prng: Random.DefaultPrng = .init(0xD0F);
+    const random: Random = prng.random();
+    g.P = .{
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .exposure = 1.0,
+        .debug_view = debug_shaded,
+        .enable_denoise = 1,
+    };
+
+    // Above, a wall painted in stripes, and below a mirror that shows a gray wall. One sample in three is black, as in
+    // the house of torches: it has asked a lamp that stands behind something. The others make up for it. There is a
+    // spark on either.
+    var right: [total]f32 = undefined;
+    for (&right, 0..) |*light, index| {
+        const x: u32 = _u32(index) % w;
+        const y: u32 = _u32(index) / w;
+        const is_wall: bool = y < h / 2;
+        const paint: f32 = if (!is_wall) 0.9 else if (x % 8 < 4) 0.8 else 0.2;
+        light.* = if (is_wall) 0.7 * paint else 0.4;
+        const is_spark: bool = (x == 10 and y == 8) or (x == 20 and y == 24);
+        const is_dark: bool = random.uintLessThan(u32, 3) == 0;
+        const sample: f32 = if (is_spark) 90.0 else if (is_dark) 0.0 else 1.5 * light.*;
+        g.B.accum[index] = vec4(sample, sample, sample, 1.0);
+        const kind: u32 = if (is_wall) material_diffuse else material_metal;
+        writePrimaryGbuffer(_u32(index), 1, vec(0.0, 0.0, 1.0), 3.0, splat(paint), kind);
+    }
+    for ([_]u32{ 0, 1 }) |light_count| {
+        g.P.light_count = light_count;
+        runDenoiseAndTonemapCpu(g.P);
+        var dark_dots: u32 = 0;
+        var most: f32 = 0.0;
+        for (right, g.B.display[0..total]) |light, shown| {
+            const right_byte: f32 = _f32(packRgba8(acesFilmic(splat(light))) & 0xFF);
+            const share: f32 = _f32(shown & 0xFF) / right_byte;
+            most = @max(most, share);
+            if (share < 0.5) {
+                dark_dots += 1;
+            }
+        }
+        errdefer std.log.err("{d} lamps: {d} dark dots, brightest {d}", .{ light_count, dark_dots, most });
+        if (light_count == 0) {
+            try expect(dark_dots > 200);
+        } else {
+            try expect(dark_dots <= 3 and most < 1.25);
+        }
+    }
+
+    // An even light on both comes out as it went in, at the borders too.
+    g.P.light_count = 1;
+    for (right, g.B.accum[0..total]) |light, *sample| {
+        sample.* = vec4(light, light, light, 1.0);
+    }
+    runDenoiseAndTonemapCpu(g.P);
+    for (right, g.B.display[0..total]) |light, shown| {
+        const right_byte: u32 = packRgba8(acesFilmic(splat(light))) & 0xFF;
+        try expectApproxEqAbs(_f32(right_byte), _f32(shown & 0xFF), 1.0);
+    }
+
+    // A shadow's edge after sixteen samples: it is as sharp as where no lamps are picked.
+    for (g.B.accum[0..total], 0..) |*sum, index| {
+        const light: f32 = if (index % w < w / 2) 0.25 else 0.95;
+        sum.* = vec4(16.0 * light, 16.0 * light, 16.0 * light, 16.0);
+    }
+    var pictures: [2][total]u32 = undefined;
+    for (&pictures, 0..) |*picture, light_count| {
+        g.P.light_count = _u32(light_count);
+        runDenoiseAndTonemapCpu(g.P);
+        @memcpy(picture, g.B.display[0..total]);
+    }
+    try expect(largestByteDifference(&pictures[0], &pictures[1]) <= 2);
+}
+
 /// What a pixel's samples may meet on one side of an edge, in the tests of the edges.
 const EdgeSide = struct {
     light: Vec,
@@ -2836,7 +2915,7 @@ test "rt_kernels: fifty lamps light a floor as their formulas say, with lists of
             scene.has_lists = has_lists;
             for ([_]u32{ 1, 2 }) |bounces| {
                 const light: Vec = try scene.lightFrom(place, place + vec(0.6, 1.0, 0.5), .{
-                    .samples_per_frame = if (has_lists) 128 else 512,
+                    .samples_per_frame = 512,
                     .max_bounces = bounces,
                     .firefly_clamp = 0.0,
                 });
@@ -2905,12 +2984,70 @@ test "rt_kernels: a lamp at the end of a place's list, and one that just missed 
     const at: Vec = @floor((place - scene.near.low) / splat(scene.near.size));
     const counts: [3]u32 = scene.near.counts;
     const number: u32 = @trunc(at[0] + _f32(counts[0]) * (at[1] + _f32(counts[1]) * at[2]));
+    const rows: []const Vec = scene.near.rows.items[number * rk.near_vec4s ..][0..rk.near_vec4s];
+    const listed: []const f32 = @ptrCast(rows[1 + rk.near_fours ..]);
     var listed_count: u32 = 0;
-    for (scene.near.rows.items[number * rk.near_vec4s ..][1..rk.near_vec4s]) |row| {
-        listed_count += @intFromBool(row[2] >= uplight_count);
+    for (listed) |light_number| {
+        listed_count += @intFromBool(light_number >= uplight_count);
     }
     try expect(listed_count >= 3 and listed_count <= 9);
     try expectApproxEqRel(right, light[0], 0.02);
+}
+
+test "rt_kernels: no sample misses the lamp it stands under, though a hundred others are near" {
+    var prng: Random.DefaultPrng = .init(0xD07);
+    const random: Random = prng.random();
+    var scene: LampScene = .{ .materials = &.{.{ .albedo = vec(1.0, 1.0, 1.0) }} };
+    defer scene.deinit();
+    try scene.addFloor(0);
+    // Low over the floor, a metre from one another: under each of them the others give next to nothing.
+    var balls: [100]lights.ShiningBall = undefined;
+    for (&balls, 0..) |*ball, index| {
+        const height: f32 = 0.1 + 0.1 * random.float(f32);
+        ball.* = .{
+            .centre = vec(_f32(index % 10) - 4.5, height, _f32(index / 10) - 4.5),
+            .intensity = splat(0.2 + random.float(f32)),
+        };
+    }
+    scene.balls = &balls;
+
+    var tried_count: u32 = 0;
+    for (0..40) |_| {
+        const own: usize = random.uintLessThan(usize, balls.len);
+        const place: Vec = vec(balls[own].centre[0] + 0.03, 0.0, balls[own].centre[2]);
+        _ = try scene.lightFrom(place, place + vec(0.6, 1.0, 0.5), .{
+            .samples_per_frame = 1,
+            .max_bounces = 1,
+            .firefly_clamp = 0.0,
+        });
+
+        const at: Vec = @floor((place - scene.near.low) / splat(scene.near.size));
+        const counts: [3]u32 = scene.near.counts;
+        const number: u32 = @trunc(at[0] + _f32(counts[0]) * (at[1] + _f32(counts[1]) * at[2]));
+        const rows: []const Vec = scene.near.rows.items[number * rk.near_vec4s ..][0..rk.near_vec4s];
+        const ends: []const f32 = @ptrCast(rows[1..][0..rk.near_fours]);
+        const listed: []const f32 = @ptrCast(rows[1 + rk.near_fours ..]);
+        var part: f32 = 0.0;
+        for (listed, ends, 0..) |light, end, nth| {
+            if (light == _f32(own)) {
+                part = end - (if (nth > 0) ends[nth - 1] else 0.0);
+            }
+        }
+        // Twelve of the sixteen looks go to the list, in even steps. A lamp whose part of it is longer than a step is
+        // looked at in every sample, and brings half of its light there, or more.
+        if (part < 1.0 / 12.0) {
+            continue;
+        }
+        tried_count += 1;
+        const to_centre: Vec = balls[own].centre - place;
+        const distance: f32 = length3(to_centre);
+        const right: f32 = balls[own].intensity[0] * to_centre[1] / (distance * distance * distance * pi);
+        for (g.B.accum[0 .. LampScene.picture_size * LampScene.picture_size]) |sample| {
+            errdefer std.log.err("a part of {d}: {d}, where the lamp gives {d}", .{ part, sample[0], right });
+            try expect(sample[3] == 1.0 and sample[0] > 0.48 * right);
+        }
+    }
+    try expect(tried_count > 10);
 }
 
 test "rt_kernels: a large lamp is as bright whether a place's list makes it likely or not" {

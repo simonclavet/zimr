@@ -2685,6 +2685,9 @@ fn tracePhoneTile(s: *State, next: Picture, is_path_mode: bool, need_denoise: bo
         display_params.enable_denoise = if (need_denoise) 1 else 0;
         rt.dispatchDenoiseAndTonemap(&s.pipe, display_params);
         s.shown = s.picture;
+        if (s.use_gpu) {
+            requestParityProbe(s, s.mobile_params);
+        }
     }
     requestStats(s);
 }
