@@ -269,6 +269,7 @@ const pairs = [_]Pair{
             "examples/cubyz/player_names.zig",
             "examples/cubyz/felling.zig",
             "examples/cubyz/hands.zig",
+            "examples/cubyz/needs.zig",
             "examples/cubyz/net_protocol.zig",
             "examples/cubyz/meshing.zig",
             "examples/cubyz/kernels.zig",

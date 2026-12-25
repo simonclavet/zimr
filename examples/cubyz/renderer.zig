@@ -2903,7 +2903,7 @@ pub const WorldRenderer = struct {
         var hdr_comp_fs_res: z.shader.Resources(hdr_comp_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = .{
                 .params = vec4(0.42, 0.0, 0.0, 1.0),
-                .survival_fx = vec4(0.0, 0.0, 0.0, 0.0),
+                .fire_glow = vec4(0.0, 0.0, 0.0, 0.0),
             },
             .scene = hdr_scene_rt.asTexture(),
             .bloom = bloom_a_rt.asTexture(),
@@ -3104,7 +3104,7 @@ pub const WorldRenderer = struct {
             .{
                 .initial_ubo = .{
                     .params = vec4(0.42, 0.0, 0.0, 1.0),
-                    .survival_fx = vec4(0.0, 0.0, 0.0, 0.0),
+                    .fire_glow = vec4(0.0, 0.0, 0.0, 0.0),
                 },
                 .scene = hdr_targets.scene.asTexture(),
                 .bloom = hdr_targets.bloom_a.asTexture(),
@@ -4416,11 +4416,9 @@ pub const WorldRenderer = struct {
             self.bloom_primed = true;
         }
 
-        // 7. Composite HDR scene + bloom + underwater caustic shimmer + diegetic frost/warmth rim.
-        const frost_rim: f32 = clamp01((bc.vitals.cold - 0.45) / 0.50);
-        const hunger_desat: f32 = clamp01((bc.vitals.hunger - 0.85) / 0.15);
-        const comfort_scale: f32 = if (atmosphere.sun_dir[2] < 0.0) 1.0 else 0.35;
-        const fire_comfort: f32 = clamp01(bc.vitals.fire_warmth * comfort_scale);
+        // 7. Composite HDR scene + bloom + underwater caustic shimmer + the glow of a fire close by at the rim.
+        const glow_scale: f32 = if (atmosphere.sun_dir[2] < 0.0) 1.0 else 0.35;
+        const fire_glow: f32 = clamp01(bc.vitals.fire_warmth * glow_scale);
         self.hdr_comp_fs_res.writeUbo(.{
             .params = vec4(
                 if (bloom_enabled) 0.42 else 0.0,
@@ -4428,7 +4426,7 @@ pub const WorldRenderer = struct {
                 frame.time.time,
                 eye.exposure(atmosphere.day_brightness, bc.vitals.fire_warmth),
             ),
-            .survival_fx = vec4(frost_rim, hunger_desat, fire_comfort, 0.0),
+            .fire_glow = vec4(fire_glow, 0.0, 0.0, 0.0),
         });
         const swapchain_pass: *z.PassState = frame.gl.pass;
         frame.gl.flushBeforeMaterialSwap();

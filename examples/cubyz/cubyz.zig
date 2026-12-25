@@ -64,6 +64,7 @@ pub const player_names = @import("player_names.zig");
 pub const eye_adaptation = @import("eye_adaptation.zig");
 pub const felling = @import("felling.zig");
 pub const hands = @import("hands.zig");
+pub const needs = @import("needs.zig");
 pub const texture_levels = @import("texture_levels.zig");
 const block_size = @import("shaders/block_size.zig");
 const closed_seams = @import("shaders/closed_seams.zig");
@@ -4498,15 +4499,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         id == bi.charred_meat or
                         id == bi.wild_berries)
                     {
-                        const relief: f32 = if (id == bi.cooked_rabbit)
-                            0.65
+                        const fills_for_min: f32 = if (id == bi.cooked_rabbit)
+                            40.0
                         else if (id == bi.cooked_trout)
-                            0.55
+                            20.0
                         else if (id == bi.charred_meat)
-                            0.28
+                            10.0
                         else
-                            0.12;
-                        app_state.bc.vitals.eatFood(relief);
+                            7.0;
+                        app_state.bc.vitals.needs.eat(fills_for_min);
                         consumed_item = true;
                         app_state.voxel_audio.playWildernessSfx(
                             .eat_crunch,
@@ -4679,10 +4680,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             is_creative,
             delta_seconds,
         );
-        if (app_state.bc.vitals.dead and app_state.ui_state.screen == .in_game) {
-            z.enableCursor(frame.input);
-            app_state.ui_state.screen = .dead;
-        }
 
         stepFalls(app_state, delta_seconds);
         if (streamLand(app_state, active, mesh_storage, phys_world)) |_| {
@@ -5025,10 +5022,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .p2p_player_count = app_state.p2p.playerCount(),
             .p2p_status = app_state.p2p.statusSlice(),
             .audio_active = app_state.voxel_audio.ready,
-            .survival_cue = app_state.bc.vitals.cue,
-            .death_cause = app_state.bc.vitals.death_cause,
-            .distance_hiked_m = app_state.bc.vitals.distance_hiked_m,
-            .flags_placed_count = app_state.bc.trail_flags.items.len,
+            .says_hungry = app_state.bc.vitals.needs.hunger.isShown(),
+            .says_cold = app_state.bc.vitals.needs.cold.isShown(),
             .active_fire_elements = app_state.bc.activeFireElementCount(),
             .live_firewood_count = app_state.bc.liveFirewoodCount(),
         };
@@ -5129,27 +5124,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .save_world => saveOrExportActiveWorld(app_state, .to_keep),
             .export_world => saveOrExportActiveWorld(app_state, .as_a_file),
             .save_sign => saveSignFromEditor(app_state),
-            .respawn_at_camp => {
-                app_state.bc.vitals.respawnAtCamp();
-                const camp_pos: [3]f64 = app_state.bc.vitals.last_camp_pos;
-                if (app_state.phys_world) |*phys_world| {
-                    phys_world.player.position = phys_world.worldToLocal(camp_pos);
-                    phys_world.player.linear_velocity = vec(0.0, 0.0, 0.0);
-                    _ = phys_world.maybeRebaseOrigin();
-                }
-                if (app_state.session) |*active| {
-                    if (active.world.players.items.len > 0) {
-                        active.world.players.items[0].position = camp_pos;
-                    }
-                }
-                app_state.ui_state.screen = .in_game;
-                app_state.ui_state.pushToast("#78e09aWoke up at camp -- your trails await.##", .{
-                    .r = 96,
-                    .g = 212,
-                    .b = 128,
-                    .a = 255,
-                });
-            },
             .return_to_title => {
                 z.enableCursor(frame.input);
                 app_state.remote.disconnect(app_state.allocator);
@@ -5259,6 +5233,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(eye_adaptation);
     refAllDecls(felling);
     refAllDecls(hands);
+    refAllDecls(needs);
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
 }

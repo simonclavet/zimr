@@ -85,7 +85,7 @@
 <li><a href="#part9">Outfirst Trails: Nomadic Wilderness Survival &amp; 16-Player P2P Co-op</a>
   <ol>
   <li><a href="#outfirst-horizons">6-LOD Natural Horizons &amp; Greedy 8-Byte Meshing</a></li>
-  <li><a href="#outfirst-campfire">Physics-First Freeform Campfires, 20-Minute Clock &amp; Zero-Bar Vitals</a></li>
+  <li><a href="#outfirst-campfire">Physics-First Freeform Campfires, 20-Minute Clock, Hunger &amp; Cold</a></li>
   <li><a href="#outfirst-lighting">8-Light GPU Firelight, the Campfire's Shadows &amp; Sun/Moon Shadow Map</a></li>
   <li><a href="#outfirst-trapping-audio">Passive Trapping, Ecological Depletion &amp; Procedural Wilderness Soundscape</a></li>
   <li><a href="#outfirst-p2p">16-Player</a></li>
@@ -5204,9 +5204,6 @@ pub fn renderUiFrame(
             drawInGameHud(ui, state, view, screen_width, screen_height);
             action = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
         },
-        .dead =&gt; {
-            action = drawDeathModal(ui, view, screen_width, screen_height);
-        },
     }
 
     // A touch screen has the frame's numbers under the day and the place instead.
@@ -8352,9 +8349,7 @@ pub fn buildHeldItemInstances(
     const time_sec: f32 = io_in.u.params[2];
     const exposure: f32 = io_in.u.params[3];
 
-    const frost_rim: f32 = clamp01(io_in.u.survival_fx[0]);
-    const hunger_desat: f32 = clamp01(io_in.u.survival_fx[1]);
-    const fire_comfort: f32 = clamp01(io_in.u.survival_fx[2]);
+    const fire_glow: f32 = clamp01(io_in.u.fire_glow[0]);
 
     var r: f32 = (s[0] + b[0] * bloom_strength) * exposure;
     var g: f32 = (s[1] + b[1] * bloom_strength) * exposure;
@@ -8375,42 +8370,17 @@ pub fn buildHeldItemInstances(
         bl = bl * 1.06 * vig + shimmer * 1.00;
     }
 
-    // Tone-map into display [0, 1] before subtle diegetic survival screen-edge cues.
+    // Tone-map into display [0, 1] before the glow at the rim.
     var tr: f32 = clamp01(softShoulderToneMap(r));
     var tg: f32 = clamp01(softShoulderToneMap(g));
     var tb: f32 = clamp01(softShoulderToneMap(bl));
 
-    // Gentle desaturation + soft tunnel darkening when severely starving (zero HUD bars).
-    if (hunger_desat &gt; 0.01) {
-        const luma: f32 = tr * 0.299 + tg * 0.587 + tb * 0.114;
-        const sat_mix: f32 = hunger_desat * 0.55;
-        tr = lerp(tr, luma, sat_mix);
-        tg = lerp(tg, luma, sat_mix);
-        tb = lerp(tb, luma, sat_mix);
-        const dim: f32 = 1.0 - clamp01((edge_r - 0.55) * 0.9) * hunger_desat * 0.34;
-        tr *= dim;
-        tg *= dim;
-        tb *= dim;
-    }
-
-    // Subtle warm amber hearth glow around viewport rim when thawing beside an active campfire.
-    if (fire_comfort &gt; 0.02) {
-        const rim: f32 = clamp01((edge_r - 0.72) * 1.45) * fire_comfort * 0.14;
+    // Subtle warm amber hearth glow around viewport rim beside an active campfire.
+    if (fire_glow &gt; 0.02) {
+        const rim: f32 = clamp01((edge_r - 0.72) * 1.45) * fire_glow * 0.14;
         tr = clamp01(tr + rim * 1.00);
         tg = clamp01(tg + rim * 0.48);
         tb = clamp01(tb + rim * 0.12);
-    }
-
-    // Crystalline icy frost rim creeping inward from corners when cold climbs in the night!
-    if (frost_rim &gt; 0.01) {
-        const crystal_a: f32 = sinRad(uv[0] * 38.0 + sinRad(uv[1] * 24.0) * 1.6);
-        const crystal_b: f32 = sinRad(uv[1] * 44.0 - sinRad(uv[0] * 29.0) * 1.4);
-        const facet: f32 = 0.65 + 0.35 * (0.5 + 0.5 * crystal_a * crystal_b);
-        const inner_start: f32 = 1.12 + (0.58 - 1.12) * frost_rim;
-        const mask: f32 = clamp01((edge_r - inner_start) * 1.85) * frost_rim * facet;
-        tr = lerp(tr, 0.72, mask * 0.58);
-        tg = lerp(tg, 0.88, mask * 0.68);
-        tb = lerp(tb, 1.00, mask * 0.78);
     }
 
     out.out_color = vec4(clamp01(tr), clamp01(tg), clamp01(tb), 1.0);
@@ -10506,10 +10476,10 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
   <text x="741" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Native + WebGPU</text>
 
   <rect x="20" y="128" width="256" height="96" rx="8" fill="#0b1220" stroke="#64748b" stroke-width="1.4"/>
-  <text x="148" y="150" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle" font-weight="bold">No-Map Trailcraft &amp; Vitals</text>
+  <text x="148" y="150" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle" font-weight="bold">No-Map Trailcraft</text>
   <text x="148" y="169" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">4-color flags, 5-stone cairns, smoke</text>
   <text x="148" y="186" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Handheld 3D Brass Compass only</text>
-  <text x="148" y="203" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Invisible Hunger + 120 s Night Cold</text>
+  <text x="148" y="203" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Hunger and cold: a line of text each</text>
 
   <rect x="292" y="128" width="256" height="96" rx="8" fill="#0b1220" stroke="#64748b" stroke-width="1.4"/>
   <text x="420" y="150" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle" font-weight="bold">Passive Trapping &amp; Ecology</text>
@@ -10585,14 +10555,15 @@ pub fn drawnLowerBy(self: ChunkPosition) i32 {
 }</code></pre>
 </details>
 
-<h3 id="outfirst-campfire">9.2 Physics-First Freeform Campfires, 20-Minute Clock &amp; Zero-Bar Vitals</h3>
+<h3 id="outfirst-campfire">9.2 Physics-First Freeform Campfires, 20-Minute Clock, Hunger &amp; Cold</h3>
 
 <p>Instead of placing a prefabricated "campfire block" with canned particle animations, firewood in <code>examples/cubyz/backcountry.zig</code> is made of real dynamic rigid bodies inside <code>zimrphysics</code> (<code>Dry Twig</code>, <code>Medium Branch</code>, and <code>Thick Log</code>). You drop sticks freeform into a pile, aim a match directly at a twig, and <code>igniteWoodAtWorldHit</code> transforms the raycast impact point into the stick's body-local frame (<code>rotate(qconj(pose.rot), hit - com)</code>) so the first ember spawns right where the match touched bark &mdash; and follows the branch automatically if it rolls or across a 256 m floating-origin rebase.</p>
 
 <ul>
   <li><b>Emergent cellular spread &amp; physical collapse:</b> Every <code>FireElement</code> creeps lengthwise along its host stick, radiates heat onto neighboring wood, and convects upward onto logs stacked above. Dry twigs catch in one match; damp or thick logs hiss steam until kindling dries and pre-heats them. When a load-bearing stick burns to ash, <code>BackcountryState</code> explicitly wakes nearby resting bodies before removing it so the log pile physically slumps and cracks inward.</li>
   <li><b>20-minute day/night rhythm (no sleeping, no stamina):</b> <code>evaluateBackcountryClock</code> maps 24,000 world ticks onto 15 minutes of daylight and 5 minutes of night &mdash; long enough to tend the fire, cook rabbit or brook trout by physical radiant proximity, and plan tomorrow's hike without artificial sleep skips.</li>
-  <li><b>Two invisible survival meters, zero HUD bars:</b> <code>PlayerVitals</code> tracks <b>Hunger</b> and a <b>120-second Night Cold</b> budget silently behind quiet screen-bottom cues (<code>"You are getting cold -- find fire soon."</code>) and subtle frost/warmth/starvation edge tinting in the post-process composite shader. Every landmark is physical: 4-color fluttering tree flags, 1&ndash;5 stone cairns, 3D carved wooden signposts, towering campfire smoke, and a handheld spring-damped <b>3D Brass Compass</b>.</li>
+  <li><b>Nobody dies:</b> hunger and cold are two lines of text and nothing else. <i>You are hungry</i> comes after 40 minutes without food and then every 20; <i>You are cold</i> comes after a minute of night or of snow without a fire or a roof, and then every five. Each stands there for five seconds, and goes at once with the first bite or beside the fire. The hiker walks as fast and sees as well as before. The times are minutes of play and not of the world's clock, since a setting says how long a day lasts.</li>
+  <li><b>No map and no bars:</b> every landmark is physical: 4-color fluttering tree flags, 1&ndash;5 stone cairns, 3D carved wooden signposts, towering campfire smoke, and a handheld spring-damped <b>3D Brass Compass</b>.</li>
 </ul>
 
 <details class="src-fold" data-src="examples/cubyz/backcountry.zig" data-decl="pub const FireElement =">
@@ -10614,7 +10585,7 @@ pub const FireElement = struct {
 <details class="src-fold" data-src="examples/cubyz/backcountry.zig" data-decl="pub fn evaluateBackcountryClock(">
   <summary><code>evaluateBackcountryClock</code> &mdash; asymmetric 20-minute cycle (15 min day / 5 min night) with smooth twilight ramps</summary>
   <pre><code class="zig">/// Map monotonic `world_time_ticks` (at 20 TPS -&gt; `24,000` ticks = exact `20.0` real minutes)
-/// into our asymmetric 15-minute day / 5-minute night cycle while keeping `/time set &lt;ticks&gt;` intact.
+/// into our asymmetric 15-minute day / 5-minute night cycle while keeping `/time &lt;ticks&gt;` intact.
 pub fn evaluateBackcountryClock(world_time_ticks: u64) BackcountryClock {
     const ticks_in_day: u32 = @intCast(world_time_ticks % 24000);
     const day_number: u32 = @intCast(world_time_ticks / 24000);
@@ -10655,68 +10626,96 @@ pub fn evaluateBackcountryClock(world_time_ticks: u64) BackcountryClock {
 </details>
 
 <details class="src-fold" data-src="examples/cubyz/backcountry.zig" data-decl="pub const PlayerVitals =">
-  <summary><code>PlayerVitals</code> &mdash; invisible Hunger &amp; 120-second Night Cold meters driving quiet text cues and post-process screen rims</summary>
-  <pre><code class="zig">/// Two invisible survival meters (Hunger + 2-minute Night Cold) with zero HUD progress bars.
+  <summary><code>PlayerVitals</code> &mdash; what the game knows of the hiker besides their body: hunger and cold, the warmth of the fires, the way they have come</summary>
+  <pre><code class="zig">/// What the game knows of the hiker besides their body. Nothing in here slows or hurts them: nobody dies in this game.
 pub const PlayerVitals = struct {
-    hunger: f32 = 0.0, // 0.0 full .. 1.0 dead
-    cold: f32 = 0.0, // 0.0 warm .. 1.0 frozen dead
-    wetness: f32 = 0.0, // 0.0 dry .. 1.0 soaked
-    fire_warmth: f32 = 0.0, // 0.0..1.0 smoothed line-of-sight campfire warmth
-    dead: bool = false,
-    death_cause: DeathCause = .none,
+    /// Hunger and cold. Only the HUD's two lines and the save ask for them.
+    needs: needs.Needs = .{},
+    /// How much the fires close by warm the hiker, 0 to 1, without jumps. The light on their hands, the glow at the
+    /// picture's rim and the eye's exposure go by it.
+    fire_warmth: f32 = 0.0,
+    /// The same as of the last look, `since_look_s` seconds ago.
+    raw_fire_warmth: f32 = 0.0,
+    since_look_s: f32 = 0.0,
+    breath_timer: f32 = 0.0,
     days_survived: u32 = 0,
     distance_hiked_m: f64 = 0.0,
     last_camp_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
     last_player_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
     has_prev_pos: bool = false,
-    cue: SurvivalCue = .none,
-    frost_rim: f32 = 0.0,
-    hunger_desat: f32 = 0.0,
-    breath_timer: f32 = 0.0,
-    warmth_query_timer: f32 = 0.0,
-    raw_fire_warmth: f32 = 0.0,
-    sheltered_overhead: bool = false,
+};</code></pre>
+</details>
 
-    /// Eat a food item, reducing hunger cleanly without dropping below 0.0.
-    pub fn eatFood(self: *PlayerVitals, hunger_relief: f32) void {
-        self.hunger = @max(0.0, self.hunger - hunger_relief);
+<p>A line is due when its need has come all the way, and when the last line is long enough ago. Both have to be true, and that keeps the second rule fair: a handful of berries never brings the next line sooner than eating nothing would.</p>
+
+<details class="src-fold" data-src="examples/cubyz/needs.zig" data-decl="pub const Need =">
+  <summary><code>Need</code> &mdash; hunger or cold: how far it has come, and when the next line about it is due</summary>
+  <pre><code class="zig">/// Hunger, or cold: how far it has come, and when the next line about it is due.
+pub const Need = struct {
+    /// For how long a line stands there, in seconds.
+    const line_s: f32 = 5.0;
+
+    /// From none of it to the first line, in seconds.
+    first_s: f32,
+    /// From one line to the next, in seconds.
+    again_s: f32,
+    /// From 0, none of it, to 1, where the hiker feels it. The save keeps this number.
+    level: f32 = 0.0,
+    /// For how many seconds no line comes. Whoever eats a handful of berries, or warms up for a moment, is not told
+    /// again any sooner than whoever does nothing.
+    quiet_s: f32 = 0.0,
+    /// For how many seconds the line still stands there.
+    shown_s: f32 = 0.0,
+
+    pub fn isShown(self: *const Need) bool {
+        return self.shown_s &gt; 0.0;
     }
 
-    /// Clear fatal vitals upon waking at the last campfire or trailhead (world stays 100% intact).
-    pub fn respawnAtCamp(self: *PlayerVitals) void {
-        self.hunger = 0.18;
-        self.cold = 0.0;
-        self.wetness = 0.0;
-        self.fire_warmth = 0.0;
-        self.dead = false;
-        self.death_cause = .none;
-        self.cue = .none;
-        self.frost_rim = 0.0;
-        self.hunger_desat = 0.0;
+    /// Goes through `elapsed_s` seconds, in which `level` changes by `change`.
+    fn step(self: *Need, change: f32, elapsed_s: f32) void {
+        self.level = clamp01(self.level + change);
+        self.quiet_s = @max(0.0, self.quiet_s - elapsed_s);
+        self.shown_s = @max(0.0, self.shown_s - elapsed_s);
+        if (self.level &gt;= 1.0 and self.quiet_s &lt;= 0.0) {
+            self.quiet_s = self.again_s;
+            self.shown_s = line_s;
+        }
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/needs.zig" data-decl="pub const Needs =">
+  <summary><code>Needs</code> &mdash; a quarter second at a place that is warm, mild or cold; a meal; and silence in creative mode</summary>
+  <pre><code class="zig">/// What the hiker needs. `backcountry.BackcountryState.stepVitals` tells it where they are, `ClientApp` when they eat.
+pub const Needs = struct {
+    hunger: Need = .{ .first_s = 40.0 * 60.0, .again_s = 20.0 * 60.0 },
+    cold: Need = .{ .first_s = 60.0, .again_s = 5.0 * 60.0 },
+
+    /// Goes through `elapsed_s` seconds of play at such a place.
+    pub fn step(self: *Needs, place: Place, elapsed_s: f32) void {
+        self.hunger.step(elapsed_s / self.hunger.first_s, elapsed_s);
+        const change_per_s: f32 = switch (place) {
+            // Five seconds by a fire take all of it away.
+            .warm =&gt; -1.0 / 5.0,
+            .mild =&gt; -1.0 / self.cold.first_s,
+            .cold =&gt; 1.0 / self.cold.first_s,
+        };
+        self.cold.step(change_per_s * elapsed_s, elapsed_s);
+        if (place == .warm) {
+            self.cold.shown_s = 0.0;
+        }
     }
 
-    /// Resolve the single quiet lower-center survival text cue, letting immediate hypothermia
-    /// override mild hunger so the hiker always sees the most urgent signal.
-    pub fn resolveCue(self: *const PlayerVitals) SurvivalCue {
-        if (self.dead) {
-            return .none;
-        }
-        if (self.cold &gt;= 0.72) {
-            return if (self.fire_warmth &gt; 0.25) .warming_up else .freezing;
-        }
-        if (self.hunger &gt;= 0.90) {
-            return .starving;
-        }
-        if (self.cold &gt;= 0.45) {
-            return if (self.fire_warmth &gt; 0.25) .warming_up else .getting_cold;
-        }
-        if (self.hunger &gt;= 0.75) {
-            return .very_hungry;
-        }
-        if (self.hunger &gt;= 0.55) {
-            return .hungry;
-        }
-        return .none;
+    /// The hiker eats something that fills them for `minutes`.
+    pub fn eat(self: *Needs, minutes: f32) void {
+        self.hunger.level = clamp01(self.hunger.level - 60.0 * minutes / self.hunger.first_s);
+        self.hunger.shown_s = 0.0;
+    }
+
+    /// Takes both lines away: in creative mode nobody needs anything.
+    pub fn hush(self: *Needs) void {
+        self.hunger.shown_s = 0.0;
+        self.cold.shown_s = 0.0;
     }
 };</code></pre>
 </details>
@@ -11918,7 +11917,7 @@ pub fn packDepth(depth: f32) Vec {
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/hands.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/player_names.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/shadow_casters.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/buttons.zig examples/cubyz/camera.zig examples/cubyz/hiker.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/hands.zig examples/cubyz/needs.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/player_names.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/shadow_casters.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/buttons.zig examples/cubyz/camera.zig examples/cubyz/hiker.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -12151,6 +12150,15 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>Stuff</code></td><td>What a cube is made of, as far as a blow is concerned.</td></tr>
 <tr><td><code>shareOfBlow</code></td><td>The share of a whole cube of <code>block_type</code> that one blow takes: 1 or more where it goes with the first.</td></tr>
 <tr><td><code>Marks</code></td><td>Cubes that have been struck and still stand.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/needs.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>Need</code></td><td>Hunger, or cold: how far it has come, and when the next line about it is due.</td></tr>
+<tr><td><code>Place</code></td><td>How cold it is where the hiker is.</td></tr>
+<tr><td><code>Needs</code></td><td>What the hiker needs.</td></tr>
+<tr><td><code>Seen</code></td><td>The lines about one need, as the player sees them.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/land_draws.zig</code></strong></p>
@@ -12542,6 +12550,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>VoxelParticle</code></td><td>One short-lived tumbling voxel shard emitted in a burst when breaking or placing a block.</td></tr>
 <tr><td><code>boxVisualForFace</code></td><td>The tint and the layer of the picture that <code>block_type</code> has on this side, for drawing it as a box: a trunk has bark around and rings on top.</td></tr>
 <tr><td><code>boxVisualForBlock</code></td><td>Resolve the albedo tint RGB and texture-array layer for drawing <code>block_type</code> as a 3D box.</td></tr>
+<tr><td><code>findGroundBlock</code></td><td>The layer of the highest block that carries a walker in the column of <code>top</code>, from <code>top</code> itself down over <code>count</code> blocks, or null.</td></tr>
 <tr><td><code>findGroundSurfaceZ</code></td><td>The height of the ground at (<code>x</code>, <code>y</code>), looked for from 10 m above <code>hint_z</code> to 16 m below it, all in meters.</td></tr>
 <tr><td><code>findItemIdForBlock</code></td><td>Map a broken world <code>block_type</code> to the collectible item ID it drops (ores yield coal or metal ingots, grass drops dirt, stone drops cobblestone, ferns and reeds their fibers, and everything else matches its placeable item spec).</td></tr>
 <tr><td><code>player_middle_m</code></td><td>How high the middle of a player's body is above the ground, in meters: half of what <code>physics.zig</code> lets walk through the world, and the skin under the feet.</td></tr>
@@ -12584,11 +12593,9 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>StoneCairn</code></td><td>One stacked alpine stone cairn (1..5 tapered stones) marking treeless ridges and mountain passes.</td></tr>
 <tr><td><code>CompassNeedleState</code></td><td>Spring-damped magnetic needle tracking world North (<code>+Y</code>) relative to camera yaw.</td></tr>
 <tr><td><code>BackcountryClock</code></td><td>Evaluated asymmetric 20-minute day/night cycle (<code>15 min</code> day + <code>5 min</code> night on 24,000 ticks).</td></tr>
-<tr><td><code>evaluateBackcountryClock</code></td><td>Map monotonic <code>world_time_ticks</code> (at 20 TPS -&gt; <code>24,000</code> ticks = exact <code>20.0</code> real minutes) into our asymmetric 15-minute day / 5-minute night cycle while keeping <code>/time set &lt;ticks&gt;</code> intact.</td></tr>
+<tr><td><code>evaluateBackcountryClock</code></td><td>Map monotonic <code>world_time_ticks</code> (at 20 TPS -&gt; <code>24,000</code> ticks = exact <code>20.0</code> real minutes) into our asymmetric 15-minute day / 5-minute night cycle while keeping <code>/time &lt;ticks&gt;</code> intact.</td></tr>
 <tr><td><code>towardSun</code></td><td>A vector that points at the sun at <code>render_day_phase</code>, of any length: it rises at 0.25, is highest at 0.5 and sets at 0.75.</td></tr>
-<tr><td><code>SurvivalCue</code></td><td>Quiet diegetic status cues replacing HUD progress bars (D5).</td></tr>
-<tr><td><code>DeathCause</code></td><td>Cause shown on the quiet death summary overlay before waking at the last camp.</td></tr>
-<tr><td><code>PlayerVitals</code></td><td>Two invisible survival meters (Hunger + 2-minute Night Cold) with zero HUD progress bars.</td></tr>
+<tr><td><code>PlayerVitals</code></td><td>What the game knows of the hiker besides their body.</td></tr>
 <tr><td><code>TrapKind</code></td><td>Passive trapping kinds (zero hunting/fishing - pure backcountry passive trapcraft).</td></tr>
 <tr><td><code>TrapState</code></td><td>—</td></tr>
 <tr><td><code>TrapEntry</code></td><td>Persistent passive trap evaluated lazily from world clock timestamps regardless of chunk residency.</td></tr>
@@ -12639,7 +12646,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>ClientSettings</code></td><td>Player-configurable graphics, audio, and control settings edited in <code>drawSettingsScreen</code> and read every frame by <code>ClientApp</code> (<code>cubyz.zig</code>) and <code>WorldRenderer</code> (<code>renderer.zig</code>).</td></tr>
 <tr><td><code>LiveToast</code></td><td>One fading toast notification stored inline in <code>UiState.toasts</code> and ticked by <code>UiState.tick</code>.</td></tr>
 <tr><td><code>UiAction</code></td><td>High-level request returned from <code>renderUiFrame</code> to <code>ClientApp.updateFrame</code> (<code>cubyz.zig</code>).</td></tr>
-<tr><td><code>LiveWorldView</code></td><td>Snapshot of live world, renderer, worker, audio, network, physics, and backcountry survival stats passed into <code>renderUiFrame</code> each frame by <code>ClientApp</code> (<code>cubyz.zig</code>).</td></tr>
+<tr><td><code>LiveWorldView</code></td><td>Snapshot of live world, renderer, worker, audio, network, physics, and backcountry stats passed into <code>renderUiFrame</code> each frame by <code>ClientApp</code> (<code>cubyz.zig</code>).</td></tr>
 <tr><td><code>UiSkinAtlas</code></td><td>Procedural 256x64 pixel-art 9-slice UI atlas uploaded once at startup (<code>ClientApp.initState</code>).</td></tr>
 <tr><td><code>UiState</code></td><td>Explicit, zero-global UI state owned by <code>ClientApp</code> in <code>cubyz.zig</code>.</td></tr>
 <tr><td><code>ItemVisual</code></td><td>Fallback color swatch and 2-letter tag shown in an item slot when its baked 3D icon is unavailable.</td></tr>
@@ -12691,6 +12698,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>eye_adaptation</code></td><td>—</td></tr>
 <tr><td><code>felling</code></td><td>—</td></tr>
 <tr><td><code>hands</code></td><td>—</td></tr>
+<tr><td><code>needs</code></td><td>—</td></tr>
 <tr><td><code>texture_levels</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Launch parameters for a <code>ServerSession</code> (populated either from CLI flags via <code>parseServerArgs</code> or from a world selection card in <code>ClientApp.launchSelectedWorld</code>).</td></tr>
 <tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting recipe registries.</td></tr>

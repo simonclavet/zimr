@@ -355,8 +355,6 @@ pub const PlayerRecord = struct {
     pitch_rad: f32 = 0.0,
     gamemode: Gamemode = .creative,
     inventory_id: items.InventoryId = 0,
-    health: f32 = 100.0,
-    max_health: f32 = 100.0,
 
     /// Return the player's UTF-8 display name as a slice into `name_buf`.
     pub fn nameSlice(self: *const PlayerRecord) []const u8 {

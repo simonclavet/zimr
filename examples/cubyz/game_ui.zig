@@ -1,7 +1,7 @@
 //! Cubyz Game UI, HUD, Inventory, Crafting, Chat & Debug Overlays (examples/cubyz/game_ui.zig)
 //!
 //! Every screen and overlay the player clicks through lives right here: title screen, world list,
-//! multiplayer setup, settings, in-game HUD (crosshair, vitals, 9-slot hotbar, chat), inventory
+//! multiplayer setup, settings, in-game HUD (crosshair, 9-slot hotbar, chat), inventory
 //! and crafting workbench, sign editor, and the F3/F8/F9 developer inspectors.
 //!
 //! Notice how `game_ui.zig` never mutates world lifecycle or spawns network sockets directly --
@@ -23,7 +23,6 @@ const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
 const net_protocol = @import("net_protocol.zig");
 const physics = @import("physics.zig");
-const backcountry = @import("backcountry.zig");
 const chat_log = @import("chat_log.zig");
 const frame_costs = @import("frame_costs.zig");
 const player_names = @import("player_names.zig");
@@ -65,14 +64,13 @@ pub const MenuScreen = enum {
     sign_editor,
     /// What the parts of a frame cost on this device. The world goes on behind it, and nobody steers.
     frame_costs,
-    dead,
 
     /// Whether the world goes on behind this screen. A menu stops it for whoever is alone in it; for friends it goes
     /// on, or their fires would stand still while one of them reads a menu.
     pub fn worldGoesOn(self: MenuScreen, has_friends: bool) bool {
         return switch (self) {
             .in_game, .inventory, .sign_editor, .frame_costs => true,
-            .pause, .settings, .dead => has_friends,
+            .pause, .settings => has_friends,
             .title, .worlds, .multiplayer => false,
         };
     }
@@ -126,7 +124,6 @@ pub const UiAction = union(enum) {
     save_world: void,
     export_world: void,
     save_sign: void,
-    respawn_at_camp: void,
     return_to_title: void,
     run_local_net_handshake: void,
     connect_remote_server: void,
@@ -146,8 +143,8 @@ pub const UiAction = union(enum) {
     quit: void,
 };
 
-/// Snapshot of live world, renderer, worker, audio, network, physics, and backcountry survival
-/// stats passed into `renderUiFrame` each frame by `ClientApp` (`cubyz.zig`).
+/// Snapshot of live world, renderer, worker, audio, network, physics, and backcountry stats
+/// passed into `renderUiFrame` each frame by `ClientApp` (`cubyz.zig`).
 pub const LiveWorldView = struct {
     world: ?*world_sim.ServerWorld = null,
     blocks: ?*const voxel.BlockRegistry = null,
@@ -213,13 +210,12 @@ pub const LiveWorldView = struct {
     audio_active: bool = false,
     phys_telemetry: physics.PhysicsDebugTelemetry = .{},
     targeted_entity_kind: ?physics.DynamicBodyKind = null,
-    // Outfirst Trails backcountry survival & wayfinding view fields (zero HUD bars!).
+    // Outfirst Trails: the clock, the two lines about the hiker, and what the crosshair is on.
     clock_phase_label: []const u8 = "Day",
     clock_day_number: u32 = 0,
-    survival_cue: backcountry.SurvivalCue = .none,
-    death_cause: backcountry.DeathCause = .none,
-    distance_hiked_m: f64 = 0.0,
-    flags_placed_count: usize = 0,
+    /// Whether "You are hungry." stands there now, and "You are cold." (`needs.Need`).
+    says_hungry: bool = false,
+    says_cold: bool = false,
     active_fire_elements: usize = 0,
     live_firewood_count: usize = 0,
     interact_prompt: []const u8 = "",
@@ -561,12 +557,6 @@ pub const UiState = struct {
     // In-game HUD & Inventory state.
     selected_hotbar_slot: usize = 0,
     inventory_tab: usize = 0, // 0 = Backpack & Crafting, 1 = Crafting Recipes
-    player_health: f32 = 88.0,
-    player_max_health: f32 = 100.0,
-    player_energy: f32 = 74.0,
-    player_max_energy: f32 = 100.0,
-    player_oxygen: f32 = 100.0,
-    player_max_oxygen: f32 = 100.0,
     day_phase: f32 = 0.42,
     show_f3_debug: bool = false,
     show_f8_skin_inspector: bool = false,
@@ -1036,7 +1026,7 @@ pub fn handleShortcuts(
             .pause, .inventory, .sign_editor, .frame_costs => state.screen = .in_game,
             .worlds, .multiplayer => state.screen = .title,
             .settings => state.screen = state.return_screen,
-            .title, .dead => {},
+            .title => {},
         }
         return;
     }
@@ -1871,9 +1861,46 @@ fn drawFriendLabels(ui: Ui, view: LiveWorldView) void {
     }
 }
 
+/// Draws what the hiker is told of hunger and cold, while it stands there: these two lines and no others. They have the
+/// middle of the screen, the last one on top. The lowest ends at `bottom`.
+fn drawNeeds(
+    ui: Ui,
+    view: LiveWorldView,
+    middle: f32,
+    bottom: f32,
+    font_size: f32,
+) void {
+    const Line = struct { is_shown: bool, text: []const u8, color: Color };
+    const lines: [2]Line = .{
+        .{
+            .is_shown = view.says_hungry,
+            .text = "You are hungry.",
+            .color = .{ .r = 242, .g = 214, .b = 160, .a = 255 },
+        },
+        .{
+            .is_shown = view.says_cold,
+            .text = "You are cold.",
+            .color = .{ .r = 156, .g = 216, .b = 255, .a = 255 },
+        },
+    };
+    const list: z.ui_real.DrawListHandle = ui.getBackgroundDrawList();
+    var line_bottom: f32 = bottom;
+    for (lines) |line| {
+        if (!line.is_shown) {
+            continue;
+        }
+        const measured: Vec2 = drawnTextSize(ui, line.text, font_size);
+        const corner: Vec2 = .{ middle - measured[0] / 2.0, line_bottom - measured[1] };
+        // Dark behind the letters, for they stand over snow, too.
+        list.addText(line.text, corner + Vec2{ 1, 1 }, font_size, .{ .r = 0, .g = 0, .b = 0, .a = 200 });
+        list.addText(line.text, corner, font_size, line.color);
+        line_bottom -= measured[1] + 4.0;
+    }
+}
+
 /// Draw the full gameplay HUD: center reticle, contextual interaction prompt, top-left day/biome
-/// ribbon, quiet lower-center survival cues (zero progress bars!), 9-slot hotbar, bottom-left chat
-/// box, and compact top-right quick action buttons.
+/// ribbon, the two lines about hunger and cold, 9-slot hotbar, bottom-left chat box, and compact
+/// top-right quick action buttons.
 fn drawInGameHud(
     ui: Ui,
     state: *UiState,
@@ -2005,46 +2032,11 @@ fn drawInGameHud(
         }
     }
 
-    // 3. Quiet lower-center survival text cue (invisible Hunger & Night Cold -- zero HUD bars!).
-    if (state.screen == .in_game and view.survival_cue != .none) {
-        const cue_w: f32 = fitToScreen(460.0, canvas_w);
-        const cue_h: f32 = 34.0;
-        // Under the crosshair on a touch screen, whose lower part belongs to the thumbs.
-        const cue_y: f32 = if (is_touch) canvas_h * 0.5 + 24.0 else canvas_h - 134.0;
-        ui.setNextWindowPos(.{ (canvas_w - cue_w) * 0.5, cue_y }, .{ .once = false });
-        ui.setNextWindowSize(.{ cue_w, cue_h }, .{ .once = false });
-        if (ui.window("##hud_survival_cue", .{
-            .flags = .{
-                .no_title_bar = true,
-                .no_resize = true,
-                .no_move = true,
-                .no_scrollbar = true,
-                .no_saved_settings = true,
-                .no_inputs = true,
-                .no_background = true,
-            },
-        })) |cue_win| {
-            defer cue_win.close();
-            const color_prefix: []const u8 = switch (view.survival_cue) {
-                .getting_cold => "#9cd8ff",
-                .freezing => "#6cc4ff**",
-                .warming_up => "#ffbe66",
-                .starving => "#ff8c78**",
-                .hungry, .very_hungry => "#f2d6a0",
-                .none => "#ffffff",
-            };
-            const suffix: []const u8 = switch (view.survival_cue) {
-                .freezing, .starving => "**##",
-                else => "##",
-            };
-            var cue_buf: [140]u8 = undefined;
-            const cue_line: []const u8 = bufPrint(&cue_buf, "{s}{s}{s}", .{
-                color_prefix,
-                view.survival_cue.message(),
-                suffix,
-            }) catch view.survival_cue.message();
-            ui.richText(cue_line);
-        }
+    // 3. The two lines about hunger and cold: over the hotbar, or under the crosshair on a touch screen, whose lower
+    // part belongs to the thumbs.
+    if (state.screen == .in_game) {
+        const needs_bottom: f32 = if (is_touch) canvas_h * 0.5 + 64.0 else canvas_h - 108.0;
+        drawNeeds(ui, view, canvas_w * 0.5, needs_bottom, if (is_touch) touch_font_size else ui.style().font_size);
     }
 
     // 4. Clean 9-Slot Hotbar at bottom-center (zero stat bars!). A touch screen's lies where the fingers find it
@@ -2217,58 +2209,6 @@ fn drawInGameHud(
             }
         }
     }
-}
-
-/// Quiet translucent death summary screen shown on hypothermia or starvation.
-/// Keeps the entire world, camps, trail flags, cairns, and gear intact when waking at last camp.
-fn drawDeathModal(
-    ui: Ui,
-    view: LiveWorldView,
-    screen_width: f32,
-    screen_height: f32,
-) UiAction {
-    var action: UiAction = .none;
-    const panel_width: f32 = fitToScreen(410.0, screen_width);
-    const panel_height: f32 = fitToScreen(264.0, screen_height);
-    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
-
-    if (ui.window("Backcountry Trail Log", .{
-        .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
-    })) |window| {
-        defer window.close();
-        var head_buf: [120]u8 = undefined;
-        const headline: []const u8 = bufPrint(&head_buf, "#9cd8ff**{s}**##", .{
-            view.death_cause.headline(),
-        }) catch "You collapsed in the backcountry.";
-        ui.richText(headline);
-        ui.separator();
-
-        var stats_buf: [160]u8 = undefined;
-        const stats_line: []const u8 = bufPrint(
-            &stats_buf,
-            "Days survived: #ffd264{d}## | Hiked: #78e09a{d:.2} km## | Flags placed: #ff9c48{d}##",
-            .{
-                view.clock_day_number + 1,
-                view.distance_hiked_m / 1000.0,
-                view.flags_placed_count,
-            },
-        ) catch "Expedition paused";
-        ui.richTextWrapped(stats_line, panel_width - 28.0);
-        ui.richTextWrapped(
-            "#9fb2c8Your camps, wood piles, cairns, and trail flags remain intact in the valley.##",
-            panel_width - 28.0,
-        );
-        ui.separator();
-
-        const button_width: f32 = panel_width - 28.0;
-        if (ui.button("Wake at Last Campfire / Trailhead", .{ .size = .{ button_width, 38 } })) {
-            action = .respawn_at_camp;
-        }
-        if (ui.button("Return to Title Screen", .{ .size = .{ button_width, 34 } })) {
-            action = .return_to_title;
-        }
-    }
-    return action;
 }
 
 /// Render the centered Pause modal (Resume, Save World, Export `.cubyzsave`, Settings, Return to Title).
@@ -2879,9 +2819,6 @@ pub fn renderUiFrame(
         .frame_costs => {
             drawInGameHud(ui, state, view, screen_width, screen_height);
             action = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
-        },
-        .dead => {
-            action = drawDeathModal(ui, view, screen_width, screen_height);
         },
     }
 

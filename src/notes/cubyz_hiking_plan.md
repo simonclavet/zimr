@@ -1,7 +1,7 @@
 # Outfirst Trails — Master Engineering & Game Design Plan
 
 **Status:** v12 (Dec 24) — B1–B5, most of **B6**, the small cubes (B6.15) and the first half of **B10, the clearing**, are **shipped** (last: **B11, the valley** — a body that fits the woods, slim trunks, woods one can walk in, and a start beside a lake, a forest, a clearing and a mountain). **Built: B8.7**, worlds that come back. Next: B8.8, B10.6, then the backlog of §8.
-**Reading order:** §1–§6 are the locked design (unchanged since v9 but for D8 and D9, which came on Dec 23, D10 to D13, which came on Dec 24, and D14, which came on Dec 25); §7 is the shipped roadmap; §8 the backlog; §9 decided/parked; §10 the journal; §11 the open decisions.
+**Reading order:** §1–§6 are the locked design (unchanged since v9 but for D8 and D9, which came on Dec 23, D10 to D13, which came on Dec 24, and D14 and a new D5, which came on Dec 25); §7 is the shipped roadmap; §8 the backlog; §9 decided/parked; §10 the journal; §11 the open decisions.
 **Game Title:** **Outfirst Trails**
 **Target Location:** `examples/cubyz/` inside `simonclavet/zimr` (keeps the `cubyz` build/test step names and 100% of existing Cubyz features intact; window & web page titles become *"Outfirst Trails (zimr)"*).
 **Engine Upgrades (Clean-Room ZLIB):** `src/net_core.zig`, `tools/signal_server.zig`, `tools/render_server.zig` (`max_peers` / `room_cap` `8 -> 16`, `queued_message_capacity` `256 -> 1024`, optional `.star` topology).
@@ -31,7 +31,7 @@ Every feature already in `examples/cubyz/` stays 100% intact (mining, building, 
    - Equip **Matches**, aim at a dry twig at the base of your pile, and strike (`LMB`/`RMB`). **That exact raycast point on that exact branch ignites.**
    - Watch `FireElement`s slowly creep along the twig and lick upward across contact/convection gaps into the larger branches stacked above, casting **real dancing flickering shadows** across dark tree trunks and boulders while HDR embers drift toward the Milky Way.
    - Drop trapped rabbit or brook trout onto hot stones/embers (or hold it near the flames) until it sizzles golden-brown; eat around the fire as your night's rest.
-   - Night is cold: venturing away from the fire gives you roughly **2 minutes (`120 s`)** before freezing — just enough time to follow your trail flags into the dark woods for another armful of branches and dash back into the fire's warmth!
+   - Night is cold: after a minute away from the fire a line says so, *"You are cold."*, and nothing else happens (D5). The dark woods are open to whoever wants another armful of branches.
    - Share the entire expedition with up to **15 friends (16 players total)** across Native and WebGPU simply by clicking **Host World** and sending them a code like `"witty-5"`, one word and a number.
 
 ---
@@ -44,7 +44,7 @@ Every feature already in `examples/cubyz/` stays 100% intact (mining, building, 
 | **D2** | **Fire, Clock & HUD** | **Fully physics-driven (`zimrphysics`), zero canned animations**: freeform branch piles, exact raycast-point match ignition, emergent `FireElement` multiplication/spread/collapse (bigger branches on top last longer). **20-minute day/night cycle** (15 min day, 5 min night — **no sleeping**). **No stamina or awakeness management.** |
 | **D3** | **Firelight & Shadows** | Hybrid **8-light dynamic flickering GPU firelight** (terrain, water, entities) + **`64x64x32` voxel occupancy atlas** for **real dancing fire shadows** + **HDR blooming flames/chars/sparks/smoke** + **`1024x1024 rgba16_float` directional sun/moon shadow map** + Milky Way sky + **5-LOD horizons**. |
 | **D4** | **No-Map Wayfinding** | Pure trailcraft (4-color fluttering tree flags, stacked stone cairns, 3D carved wooden signposts, tall campfire smoke plumes, 5-LOD skyline) + physical handheld **Brass Compass** only (3D compass in hand with magnetic red needle; zero HUD compass bar, zero binoculars, zero map). |
-| **D5** | **Survival Meters** | **Two invisible survival meters** (zero HUD bars; quiet diegetic text cues + frosty rim): **Hunger** (die if starved too long; cured by cooked rabbit/trout) and **Night Cold** (~2-minute / `120 s` window away from fire at night before freezing; warms rapidly beside active flames). |
+| **D5** | **Hunger and cold** (Dec 25) | **Nobody dies, of anything.** Hunger and cold are **two lines of text** and nothing else: no bars, no frost, no gray, no slower step. *"You are hungry."* comes after 40 minutes without food and then every 20, and goes with the first bite. *"You are cold."* comes after a minute of night, or of snow, without a fire or a roof and then every 5, and goes by a fire or under a roof. Each stands there for five seconds. Before, one died of either; Simon, Dec 25: *"Actually remove dying completely. Just the text you are cold and you are hungry are enough"*. |
 | **D6** | **World Purity** | **100% untouched natural wilderness** — zero pre-built human structures (only natural peaks, valleys, mountain streams, waterfalls, caves, cliff overhangs, spruce/birch/oak forests, scree slopes, fallen mossy logs, and camps/flags/cairns/traps *players* build). |
 | **D7** | **Multiplayer** | **16-player peer-to-peer host-in-world** working across **both Native and WebGPU** via a simple shareable join code (`"witty-5"`). **No host migration, no friend list.** Built on `z.net.Session` upgraded to `max_peers = 16` + `.star` topology. |
 | **D8** | **Small cubes** (Dec 23) | A cube is **a third of a metre** wide, with 16 texels a side. People, trees, bushes, caves and tools keep their size in metres, and so does every number a player reads. **One click sets one cube**, and a cube takes the strokes it can stand (D14). The hiker walks up a step of one cube without a jump, and the eye rises smoothly. Worlds saved before do not open; the game says why. |
@@ -200,11 +200,11 @@ pub const FireElement = struct {
      - `0.00..0.45`: raw pink/silver tint, gentle rising warmth.
      - `0.45..0.99`: sizzling sound + white aromatic steam puffs, color browns smoothly.
      - `1.00..1.60`: golden-brown **Cooked** (`[E] Pick up Cooked Rabbit / Cooked Trout`!).
-     - `> 1.60`: dark smoke + blackened **Charred** (still edible in an emergency for half hunger relief, rewarding attention!).
+     - `> 1.60`: dark smoke + blackened **Charred** (still edible in an emergency: it fills for 10 minutes and not for 40, rewarding attention!).
 
 ---
 
-### 4.2 20-Minute Day/Night Cycle & Invisible Survival (Hunger + 2-Min Night Cold)
+### 4.2 20-Minute Day/Night Cycle, Hunger & Cold
 
 #### A. Asymmetric 20-Minute Clock on Existing `world_time_ticks % 24000`
 At `20` server TPS (`world_sim.zig`), `24,000` ticks = **exactly `1,200` real seconds = `20.0` minutes**:
@@ -216,51 +216,26 @@ At `20` server TPS (`world_sim.zig`), `24,000` ticks = **exactly `1,200` real se
 | `15600 .. 18000` | `2.0 min` (`120 s`) | **Sunset Golden Hour** | Sun drops `18° -> -2°` West, deep amber-violet alpenglow on snowy peaks |
 | `18000 .. 24000` | `5.0 min` (`300 s`) | **Starlit Night** | Sun below horizon (`day_bright = 0.14`), silver Moon arcs `12° -> 52° -> 12°` casting moonlight shadows, Milky Way + stars visible, night cold active |
 
-> Existing `/time set <ticks>` admin command continues working seamlessly with zero changes to network clock encoding!
+> Existing `/time <ticks>` admin command continues working seamlessly with zero changes to network clock encoding!
 
-#### B. Two Invisible Meters (`PlayerVitals`, Zero HUD Bars)
+#### B. Hunger and Cold: Two Lines of Text (`needs.zig`, D5)
 
-```zig
-pub const SurvivalCue = enum(u8) {
-    none,
-    hungry,           // "You are hungry."
-    very_hungry,      // "You are very hungry."
-    starving,         // "You are starving."
-    getting_cold,     // "You are getting cold."
-    freezing,         // "You are freezing — get close to a fire."
-    warming_up,       // subtle fade-out cue when returning to fire from cold >= 0.45
-};
+Until Dec 25 these were two hidden meters that grayed and froze the picture and could end the game. Now nobody dies, and
+hunger and cold do nothing but say a word. The numbers are those of `robot_oft_plan.md` (5.12), in minutes of play and
+not of the world's clock, for how long a day lasts is a setting:
 
-pub const PlayerVitals = struct {
-    hunger: f32 = 0.0,         // 0.0 full .. 1.0 dead
-    cold: f32 = 0.0,           // 0.0 warm .. 1.0 frozen dead
-    wetness: f32 = 0.0,        // 0.0 dry .. 1.0 soaked (from rain or swimming)
-    fire_warmth: f32 = 0.0,    // 0.0..1.0 smoothed line-of-sight warmth from nearby fires
-    dead: bool = false,
-    death_cause: enum(u8) { none, starvation, hypothermia } = .none,
-    days_survived: u32 = 0,
-    distance_hiked_m: f64 = 0.0,
-    last_camp_pos: [3]f64 = .{ 0, 0, 0 },
-};
-```
+| | The line | Comes | Goes |
+|---|---|---|---|
+| **Hunger** | *"You are hungry."* | after 40 minutes without food, then every 20 | after 5 seconds, or with the first bite |
+| **Cold** | *"You are cold."* | after a minute of night or of snow without a fire or a roof, then every 5 | after 5 seconds, or at once by a fire or under a roof |
 
-- **Hunger Tuning:**
-  - Base drain: `+1.0 / 2100.0` per second (`35 real minutes` = `1.75` full days from completely full to starvation; `0.85×` slower while sitting warm beside a night fire).
-  - Foods: Cooked Rabbit (`-0.65`), Cooked Brook Trout (`-0.55`), Charred Meat (`-0.28`), Raw Wild Berries (`-0.12`).
-  - Quiet text fades cleanly at lower-center screen (alpha-blended, zero box frame): `0.55` -> *"You are hungry."*, `0.75` -> *"You are very hungry."*, `0.90` -> *"You are starving."* (+ gentle desaturation in `hdr_composite_fs.zig`), `>= 1.0` -> Death.
-- **Night Cold Tuning (Exact 2-Minute Excursion Window):**
-  - **Fire Warmth Query (4 Hz):** Sum `elem.intensity * max(0, 1 - dist / 4.8)^1.6` for `FireElement`s within `4.8 m` that pass a cheap 4-step voxel line-of-sight check to the player chest (so fire behind a cliff wall doesn't warm you through solid rock!). Clamped `fire_warmth in [0, 1]`.
-  - **When near fire (`fire_warmth > 0.15`):**
-    - `cold = max(0, cold - (0.045 + 0.040 * fire_warmth) * dt)` -> recovers from near-freezing `0.90` -> `0.0` in **~11–16 seconds**!
-    - `wetness = max(0, wetness - 0.08 * fire_warmth * dt)` -> dries soaked clothes in ~`12 s`.
-  - **When away from fire at Night (`ticks_in_day >= 18000`):**
-    - Base chill rate = `1.0 / 120.0` (`+0.00833 / s` -> **exact `120 s` / 2.0-minute budget** from warm to frozen!).
-    - Modifiers: `wetness * +0.25` (rain/swimming chills faster), alpine elevation `z > 75 m` (`+0.15`), overhead cliff/spruce shelter (`-0.15`).
-  - **When away from fire during Day:**
-    - Low/mid valleys in mild weather: `cold` naturally recovers (`-0.035 / s`).
-    - High snowy peaks (`z > 90 m`) or heavy alpine rainstorms: gentle daytime chill (`+1.0 / 420.0`, ~7 minutes) so alpine summits feel genuinely wild without interfering with valley hiking.
-  - **Diegetic Feedback:** `0.45` -> *"You are getting cold."*, `0.72` -> *"You are freezing — get close to a fire."* + crystalline icy frost vignette in `hdr_composite_fs.zig` + white breath puffs every `2.4 s` in cold air! If BOTH cold and hunger warn simultaneously, **the more urgent danger takes priority** (cold >= 0.72 overrides hungry; starving >= 0.90 alternates calmly).
-- **Death & Continuity:** Never wipes your world! Shows a quiet translucent death screen (*"You froze in the night."* / *"You starved in the backcountry."*, days survived, km hiked, flags placed) with **Wake at Last Campfire / Trailhead** (clears vitals, keeps all camps, flags, cairns, traps, and trails intact!) or **Return to Title**.
+- **Food fills for a while:** a cooked rabbit for 40 minutes, a cooked trout for 20, charred meat for 10, a handful of berries for 7. Nobody eats ahead. Berries never bring the next line sooner than eating nothing would.
+- **A fire** counts from about 3.3 m away and nearer: the sum of `elem.intensity * max(0, 1 - dist / 4.8)^1.6` over the `FireElement`s that the player's chest sees (a wall keeps the warmth off, a low step does not) is above `0.15`. Fire, roof and snow are looked up four times a second. Five seconds by a fire take all the cold away.
+- **A roof** is anything solid within 10 m above the head. Leaves are none: in the woods they hang over 71 % of the ground, and nobody would be cold there. Wood hangs over 6 places in 12,000.
+- **Snow** is snow that falls on the hiker, or that lies under their feet; a jump takes nobody out of it. Leaves keep off the snow that falls, as one sees: no flake is drawn under them.
+- **By day in the open** the cold goes as slowly as it came. In **creative mode** nothing is counted.
+- What comes from the air and from the fire stays, for it says nothing of the hiker: white breath every 2.4 s at night and above 85 m, the glow of a fire at the picture's rim, its light on the hands.
+- **The save** keeps the two numbers in their old places, so a world from before opens as it was. How wet one was mattered only to the cold: a zero stands in its place.
 
 ---
 
@@ -444,7 +419,7 @@ sun_light_vp: Mat,     // Light-space orthographic view-projection matrix (64 B)
   - Wire existing unused `OrientedBoxInstance.half_pad[3]` -> `out.tint_emissive[3]` (`emissive_boost`).
   - In `entity_box_fs.zig`, add `albedo * emissive_boost` AFTER ambient/sun/fire lighting and remove `clamp01` (clamping safely to `[0.0, 12.0]`) so flames (`emissive = 3.2`), glowing charred coals (`emissive = 1.6`), and sparks (`emissive = 4.5`) bloom gorgeously in our `.rgba16_float` HDR pipeline!
 - **Diegetic Screen-Space Rim (`hdr_composite_fs.zig`):**
-  - Add 1 `Vec` uniform `survival_fx: Vec` (`x = frost_rim`, `y = hunger_desat`, `z = fire_comfort`, `w = unused`). Renders icy frost crystallization around the viewport edge when freezing (`cold > 0.50`), gentle desaturation when starving (`hunger > 0.88`), and a subtle warm glow when thawing beside the fire — zero HUD bars!
+  - 1 `Vec` uniform `fire_glow: Vec` (`x` = how much a fire close by glows at the picture's rim, the rest unused): a subtle warm glow beside the fire. The frost and the gray that hunger and cold once laid over the picture are gone (D5).
 
 ---
 
@@ -506,7 +481,7 @@ Zero external audio files; builds 16-bit mono `z.Wave` PCM buffers at `24,000 Hz
 
 - **Zero Breaking Change to `.cubyzsave` v1 (`world_sim.zig:862`):**
   - Keep `CYZS` magic and `version = 1` intact! Store `backcountry.bin` inside `virtual_fs` right beside `r.X.Y.Z.region` files (also fix `world_sim.exportWorldArchive`'s `.native_dir` branch at line `948` so `backcountry.bin` and `block_entities.bin` are included identically on native and web!).
-  - `backcountry.bin` format: magic `'O','F','T','B'`, `version: u32 = 1`, `crc32: u32`, `WorldBackcountryHeader` (weather state, day count, player vitals, last camp respawn pos, inventory), followed by length-bounded arrays of `FirewoodRecord` (including active `FireElement`s so saved campfires resume crackling!), `CookingBody`, `TrailFlag`, `StoneCairn`, `TrapEntry`, `EcoCellState`, and `GatheredScatterMask`.
+  - `backcountry.bin` format: magic `'O','F','T','B'`, `version: u32 = 1`, `crc32: u32`, `WorldBackcountryHeader` (weather state, day count, player vitals, last camp pos, inventory), followed by length-bounded arrays of `FirewoodRecord` (including active `FireElement`s so saved campfires resume crackling!), `CookingBody`, `TrailFlag`, `StoneCairn`, `TrapEntry`, `EcoCellState`, and `GatheredScatterMask`.
   - Old v1 `.cubyzsave` files lacking `backcountry.bin` load gracefully with clean defaults!
 - **OPFS / Native Saved-World Catalog:**
   - On `initState`, scan `worlds/*.cubyzsave` via `z.storage` / native save dir so your past *Outfirst Trails* expeditions show up directly in the **Worlds** list with world name, seed, and days survived.
@@ -1014,6 +989,18 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   dead line, which the server still counted, for the host, and nobody could join any more: a lowest number says who came
   first, not whose world it is. (3) Two tabs of one browser are two players with one name: the kept name is the
   device's, the name in a world is the visit's.
+- **Dec 25, afternoon: nobody dies any more** (D5, `needs.zig`). Simon to the leader: *"Actually remove dying completely.
+  Just the text you are cold and you are hungry are enough"*. Out went the screen of the dead, the way back to the camp,
+  four of the six lines, the frost and the gray in the last shader, the wetness, and health, energy and oxygen, which
+  nobody had ever read. What is left of hunger and cold is one file that knows nothing of the engine. *Tested:* ten days
+  by the clock without food and fire: every line comes in its minute and stands there for five seconds, and nothing else
+  of what the game knows of the hiker differs from one who had all they needed. *Learned:* (1) count before a rule is
+  written: "a roof is what is over one's head" sounded right, until 12,192 places in the woods showed leaves over seven
+  tenths of them. (2) A number that grows by a hair in every frame is rounded each time, always the same way: at 144
+  frames a second the 40 minutes came out ten seconds short. Four steps a second are right to half a second, and
+  cheaper. (3) The comment, the plan and the tutorial all said `/time set 18000`. The game knows only `/time 18000`;
+  nobody had typed it. (4) A page that was left running for twenty minutes found what no test had asked: *You are cold.*
+  in the green woods, by day. It snowed; the leaves kept off the flakes, and the rule did not know it.
 
 ---
 

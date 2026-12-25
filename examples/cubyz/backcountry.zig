@@ -1,6 +1,6 @@
 //! Outfirst Trails Backcountry Simulation (`examples/cubyz/backcountry.zig`)
 //!
-//! Pure-Zig, zero-global wilderness survival, firecraft, cooking, wayfinding, and vitals engine
+//! Pure-Zig, zero-global engine for firecraft, cooking, wayfinding and what the hiker needs,
 //! layered cleanly on top of Cubyz's voxel world and `zimrphysics`.
 //!
 //! What lives in this module:
@@ -17,9 +17,9 @@
 //!     raw -> sizzling -> golden cooked -> charred beside active `FireElement`s with zero UI menus.
 //!   - **No-Map Wayfinding:** 4-color wind-fluttering tree trail flags, 1..5 stacked alpine stone
 //!     cairns, and a spring-damped 3D handheld Brass Compass tracking magnetic North (+Y).
-//!   - **20-Minute Asymmetric Day/Night Clock & Two Invisible Meters:** 15 min day / 5 min night on
-//!     `world_time_ticks % 24000`, quiet on-screen text cues for Hunger and 2-minute Night Cold
-//!     with voxel line-of-sight campfire warmth (zero HUD bars, zero stamina/sleep).
+//!   - **20-Minute Asymmetric Day/Night Clock, and Two Lines of Text:** 15 min day / 5 min night on
+//!     `world_time_ticks % 24000`. Nobody dies: hunger and cold (`needs.zig`) say a word now and then
+//!     and do nothing else. A campfire warms whoever it sees, and a roof keeps the cold off.
 //!   - **3-Tier Priority Visual Emission & 8-Light Firelight Clustering:** Guaranteed boxes for
 //!     wood/food/flags/cairns -> HDR glowing flames -> sparks/steam/towering smoke plumes/breath.
 //!
@@ -33,6 +33,7 @@ const terrain = @import("terrain.zig");
 const items = @import("items.zig");
 const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
+const needs = @import("needs.zig");
 const physics = @import("physics.zig");
 const entities_fx = @import("entities_fx.zig");
 const wilderness_audio = @import("wilderness_audio.zig");
@@ -72,6 +73,7 @@ const eql = std.mem.eql;
 const pdq = std.sort.pdq;
 const swap = std.mem.swap;
 const expectError = std.testing.expectError;
+const expectEqualDeep = std.testing.expectEqualDeep;
 const expectVecApproxEqAbs = zm.expectVecApproxEqAbs;
 
 fn mixF32(a: f32, b: f32, t: f32) f32 {
@@ -391,7 +393,7 @@ pub const BackcountryClock = struct {
 };
 
 /// Map monotonic `world_time_ticks` (at 20 TPS -> `24,000` ticks = exact `20.0` real minutes)
-/// into our asymmetric 15-minute day / 5-minute night cycle while keeping `/time set <ticks>` intact.
+/// into our asymmetric 15-minute day / 5-minute night cycle while keeping `/time <ticks>` intact.
 pub fn evaluateBackcountryClock(world_time_ticks: u64) BackcountryClock {
     const ticks_in_day: u32 = @intCast(world_time_ticks % 24000);
     const day_number: u32 = @intCast(world_time_ticks / 24000);
@@ -438,106 +440,22 @@ pub fn towardSun(render_day_phase: f32) Vec3 {
     return .{ cosRad(angle_rad) * 0.85, 0.38, sinRad(angle_rad) };
 }
 
-/// Quiet diegetic status cues replacing HUD progress bars (D5).
-pub const SurvivalCue = enum(u8) {
-    none = 0,
-    hungry = 1,
-    very_hungry = 2,
-    starving = 3,
-    getting_cold = 4,
-    freezing = 5,
-    warming_up = 6,
-
-    pub fn message(self: SurvivalCue) []const u8 {
-        return switch (self) {
-            .none => "",
-            .hungry => "You are hungry.",
-            .very_hungry => "You are very hungry.",
-            .starving => "You are starving.",
-            .getting_cold => "You are getting cold.",
-            .freezing => "You are freezing -- get close to a fire.",
-            .warming_up => "Warming up by the fire.",
-        };
-    }
-};
-
-/// Cause shown on the quiet death summary overlay before waking at the last camp.
-pub const DeathCause = enum(u8) {
-    none = 0,
-    starvation = 1,
-    hypothermia = 2,
-
-    pub fn headline(self: DeathCause) []const u8 {
-        return switch (self) {
-            .none => "",
-            .starvation => "You starved in the backcountry.",
-            .hypothermia => "You froze in the night.",
-        };
-    }
-};
-
-/// Two invisible survival meters (Hunger + 2-minute Night Cold) with zero HUD progress bars.
+/// What the game knows of the hiker besides their body. Nothing in here slows or hurts them: nobody dies in this game.
 pub const PlayerVitals = struct {
-    hunger: f32 = 0.0, // 0.0 full .. 1.0 dead
-    cold: f32 = 0.0, // 0.0 warm .. 1.0 frozen dead
-    wetness: f32 = 0.0, // 0.0 dry .. 1.0 soaked
-    fire_warmth: f32 = 0.0, // 0.0..1.0 smoothed line-of-sight campfire warmth
-    dead: bool = false,
-    death_cause: DeathCause = .none,
+    /// Hunger and cold. Only the HUD's two lines and the save ask for them.
+    needs: needs.Needs = .{},
+    /// How much the fires close by warm the hiker, 0 to 1, without jumps. The light on their hands, the glow at the
+    /// picture's rim and the eye's exposure go by it.
+    fire_warmth: f32 = 0.0,
+    /// The same as of the last look, `since_look_s` seconds ago.
+    raw_fire_warmth: f32 = 0.0,
+    since_look_s: f32 = 0.0,
+    breath_timer: f32 = 0.0,
     days_survived: u32 = 0,
     distance_hiked_m: f64 = 0.0,
     last_camp_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
     last_player_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
     has_prev_pos: bool = false,
-    cue: SurvivalCue = .none,
-    frost_rim: f32 = 0.0,
-    hunger_desat: f32 = 0.0,
-    breath_timer: f32 = 0.0,
-    warmth_query_timer: f32 = 0.0,
-    raw_fire_warmth: f32 = 0.0,
-    sheltered_overhead: bool = false,
-
-    /// Eat a food item, reducing hunger cleanly without dropping below 0.0.
-    pub fn eatFood(self: *PlayerVitals, hunger_relief: f32) void {
-        self.hunger = @max(0.0, self.hunger - hunger_relief);
-    }
-
-    /// Clear fatal vitals upon waking at the last campfire or trailhead (world stays 100% intact).
-    pub fn respawnAtCamp(self: *PlayerVitals) void {
-        self.hunger = 0.18;
-        self.cold = 0.0;
-        self.wetness = 0.0;
-        self.fire_warmth = 0.0;
-        self.dead = false;
-        self.death_cause = .none;
-        self.cue = .none;
-        self.frost_rim = 0.0;
-        self.hunger_desat = 0.0;
-    }
-
-    /// Resolve the single quiet lower-center survival text cue, letting immediate hypothermia
-    /// override mild hunger so the hiker always sees the most urgent signal.
-    pub fn resolveCue(self: *const PlayerVitals) SurvivalCue {
-        if (self.dead) {
-            return .none;
-        }
-        if (self.cold >= 0.72) {
-            return if (self.fire_warmth > 0.25) .warming_up else .freezing;
-        }
-        if (self.hunger >= 0.90) {
-            return .starving;
-        }
-        if (self.cold >= 0.45) {
-            return if (self.fire_warmth > 0.25) .warming_up else .getting_cold;
-        }
-        if (self.hunger >= 0.75) {
-            return .very_hungry;
-        }
-        if (self.hunger >= 0.55) {
-            return .hungry;
-        }
-        return .none;
-    }
 };
 
 /// Passive trapping kinds (zero hunting/fishing - pure backcountry passive trapcraft).
@@ -835,6 +753,19 @@ pub fn computeOverheadShelter(world: *const world_sim.ServerWorld, world_pos: [3
         }
     }
     return 0.0;
+}
+
+/// Whether snow lies under the feet of the player whose middle is at `player_m`, or two meters farther down: a jump
+/// takes nobody out of it.
+fn isOnSnow(world: *const world_sim.ServerWorld, player_m: [3]f64) bool {
+    const under: [3]i32 = voxel.blockAt(.{
+        player_m[0],
+        player_m[1],
+        player_m[2] - entities_fx.player_middle_m - 0.05,
+    });
+    const layer: i32 = entities_fx.findGroundBlock(world, under, 2 * voxel.blocks_per_m + 1) orelse return false;
+    const ground: voxel.Block = world.getLoadedBlock(under[0], under[1], layer) orelse return false;
+    return ground.typ == world.block_registry.built_ins.snow;
 }
 
 /// Cheap voxel line-of-sight ray from a flame to the player's chest so a fire tucked behind a solid
@@ -1538,7 +1469,7 @@ pub const BackcountryState = struct {
         const effective_threshold: f32 = wood.size.ignitionThreshold() * (1.0 + 2.0 * wood.moisture);
         if (wood.surface_heat >= effective_threshold) {
             _ = self.trySeedFireElement(wood.wood_id, point.local, initial_intensity, 0.08);
-            // Refresh last camp respawn coordinate whenever the hiker lights a real fire!
+            // The last fire the hiker lit is their camp.
             self.vitals.last_camp_pos = .{ hit_world[0], hit_world[1], hit_world[2] + 1.5 };
             return .ignited;
         }
@@ -2208,14 +2139,14 @@ pub const BackcountryState = struct {
         return clamp01(warmth);
     }
 
-    /// Advance invisible Hunger and exact 2-minute Night Cold meters, plus cold breath puffs.
+    /// Goes through `dt` seconds of the hiker's day: how far they have come, how warm the fires close by are, what they
+    /// need, and their breath in cold air.
     pub fn stepVitals(
         self: *BackcountryState,
         world: *const world_sim.ServerWorld,
         phys_world: *const physics.VoxelPhysicsWorld,
         clock: BackcountryClock,
         player_world_pos: [3]f64,
-        in_water: bool,
         creative_mode: bool,
         dt: f32,
     ) void {
@@ -2231,64 +2162,35 @@ pub const BackcountryState = struct {
         self.vitals.last_player_pos = player_world_pos;
         self.vitals.has_prev_pos = true;
 
-        if (creative_mode or self.vitals.dead) {
-            self.vitals.cue = self.vitals.resolveCue();
+        if (creative_mode) {
+            self.vitals.needs.hush();
             return;
         }
 
-        const chest_pos: [3]f64 = .{ player_world_pos[0], player_world_pos[1], player_world_pos[2] + 0.45 };
-        self.vitals.warmth_query_timer -= dt;
-        if (self.vitals.warmth_query_timer <= 0.0) {
-            self.vitals.warmth_query_timer = 0.25; // 4 Hz LOS warmth + shelter query
+        // Four times a second is enough to look for a fire, a roof and snow.
+        self.vitals.since_look_s += dt;
+        if (self.vitals.since_look_s >= 0.25) {
+            const chest_pos: [3]f64 = .{ player_world_pos[0], player_world_pos[1], player_world_pos[2] + 0.45 };
             self.vitals.raw_fire_warmth = self.computeFireWarmthAt(world, phys_world, chest_pos);
-            self.vitals.sheltered_overhead = computeOverheadShelter(world, chest_pos) >= 0.50;
+            // Leaves are no roof: in the woods they hang over seven tenths of the ground, and nobody would be cold. But
+            // they keep off the snow that falls: `stepWeather` draws no flake under them.
+            const shelter: f32 = computeOverheadShelter(world, chest_pos);
+            const is_snowed_on: bool = self.weather.snow_intensity > 0.15 and shelter < 0.45;
+            const place: needs.Place = if (self.vitals.raw_fire_warmth > 0.15 or shelter > 0.8)
+                .warm
+            else if (clock.is_night or is_snowed_on or isOnSnow(world, player_world_pos))
+                .cold
+            else
+                .mild;
+            self.vitals.needs.step(place, self.vitals.since_look_s);
+            self.vitals.since_look_s = 0.0;
         }
         const smooth_alpha: f32 = clamp01(dt * 4.5);
         self.vitals.fire_warmth += (self.vitals.raw_fire_warmth - self.vitals.fire_warmth) * smooth_alpha;
 
-        // Wetness from swimming or exposed rain; dries briskly beside an active fire.
-        if (in_water) {
-            self.vitals.wetness = clamp01(self.vitals.wetness + 0.45 * dt);
-        } else if (self.rain_intensity > 0.15 and !self.vitals.sheltered_overhead) {
-            self.vitals.wetness = clamp01(self.vitals.wetness + 0.04 * self.rain_intensity * dt);
-        } else if (self.vitals.fire_warmth > 0.15) {
-            self.vitals.wetness = @max(0.0, self.vitals.wetness - 0.08 * self.vitals.fire_warmth * dt);
-        } else {
-            self.vitals.wetness = @max(0.0, self.vitals.wetness - 0.012 * dt);
-        }
-
-        // Hunger: 35 real minutes (2100 s) full -> starvation; 0.85x slower resting by night fire.
-        const hunger_scale: f32 = if (clock.is_night and self.vitals.fire_warmth > 0.20) 0.85 else 1.0;
-        self.vitals.hunger = clamp01(self.vitals.hunger + (1.0 / 2100.0) * hunger_scale * dt);
-
-        // Night Cold: exact 120-second (2.0-minute) excursion window away from fire at night!
-        if (self.vitals.fire_warmth > 0.15) {
-            const warm_rate: f32 = 0.045 + 0.040 * self.vitals.fire_warmth;
-            self.vitals.cold = @max(0.0, self.vitals.cold - warm_rate * dt);
-        } else if (clock.is_night) {
-            var chill_mult: f32 = 1.0 + self.vitals.wetness * 0.25;
-            if (player_world_pos[2] > 75.0) {
-                chill_mult += 0.15;
-            }
-            if (self.vitals.sheltered_overhead) {
-                chill_mult = @max(0.55, chill_mult - 0.15);
-            }
-            self.vitals.cold = clamp01(self.vitals.cold + (1.0 / 120.0) * chill_mult * dt);
-        } else {
-            const high_alpine: bool = player_world_pos[2] > 90.0 or self.rain_intensity > 0.65;
-            if (high_alpine) {
-                self.vitals.cold = clamp01(self.vitals.cold + (1.0 / 420.0) * dt);
-            } else {
-                self.vitals.cold = @max(0.0, self.vitals.cold - 0.035 * dt);
-            }
-        }
-
-        // Diegetic frost rim & starvation desaturation scalars (fed to `hdr_composite_fs` in B3).
-        self.vitals.frost_rim = clamp01((self.vitals.cold - 0.50) / 0.45);
-        self.vitals.hunger_desat = clamp01((self.vitals.hunger - 0.86) / 0.14);
-
-        // Visible white breath puffs in cold night air every 2.4 s.
-        if (clock.is_night or self.vitals.cold >= 0.35 or player_world_pos[2] > 85.0) {
+        // Breath shows white in cold air, at night and high up, every 2.4 s. It comes from the air: it says nothing
+        // of how cold the hiker is.
+        if (clock.is_night or player_world_pos[2] > 85.0) {
             self.vitals.breath_timer -= dt;
             if (self.vitals.breath_timer <= 0.0) {
                 self.vitals.breath_timer = 2.4;
@@ -2307,15 +2209,6 @@ pub const BackcountryState = struct {
                 });
             }
         }
-
-        if (self.vitals.cold >= 1.0) {
-            self.vitals.dead = true;
-            self.vitals.death_cause = .hypothermia;
-        } else if (self.vitals.hunger >= 1.0) {
-            self.vitals.dead = true;
-            self.vitals.death_cause = .starvation;
-        }
-        self.vitals.cue = self.vitals.resolveCue();
     }
 
     /// Main per-frame update called from `ClientApp.stepPlayerAndWorldInteractions`.
@@ -2430,9 +2323,9 @@ pub const BackcountryState = struct {
             self.stepTraps(worldTimeSec(world.world_time_ticks), players_m[0 .. 1 + self.other_count]);
         }
 
-        // 9. Invisible survival vitals (Hunger + 2-minute Night Cold).
+        // 9. What the hiker needs, and the warmth of the fires.
         const clock: BackcountryClock = evaluateBackcountryClock(world.world_time_ticks);
-        self.stepVitals(world, phys_world, clock, player_world_pos, phys_world.in_water, creative_mode, clamped_dt);
+        self.stepVitals(world, phys_world, clock, player_world_pos, creative_mode, clamped_dt);
     }
 
     /// Advance alpine weather smoothly across bluebird, valley mist, mountain rain, and high snow,
@@ -3986,9 +3879,9 @@ pub const BackcountryState = struct {
         try appendF32(allocator, &out, self.wind_speed);
         try appendF32(allocator, &out, self.weather.wind_angle_rad);
 
-        try appendF32(allocator, &out, self.vitals.hunger);
-        try appendF32(allocator, &out, self.vitals.cold);
-        try appendF32(allocator, &out, self.vitals.wetness);
+        try appendF32(allocator, &out, self.vitals.needs.hunger.level);
+        try appendF32(allocator, &out, self.vitals.needs.cold.level);
+        try appendF32(allocator, &out, 0.0); // How wet the hiker was, until the end of 2026: nothing asks for it.
         try appendInt(allocator, &out, u32, self.vitals.days_survived);
         try appendF64(allocator, &out, self.vitals.distance_hiked_m);
         try appendF64(allocator, &out, self.vitals.last_camp_pos[0]);
@@ -4173,9 +4066,9 @@ pub const BackcountryState = struct {
         staged.weather.wind_angle_rad = try readNextF32(bytes, &cursor);
         staged.wind_dir_xy = .{ cosRad(staged.weather.wind_angle_rad), sinRad(staged.weather.wind_angle_rad) };
 
-        staged.vitals.hunger = clamp01(try readNextF32(bytes, &cursor));
-        staged.vitals.cold = clamp01(try readNextF32(bytes, &cursor));
-        staged.vitals.wetness = clamp01(try readNextF32(bytes, &cursor));
+        staged.vitals.needs.hunger.level = clamp01(try readNextF32(bytes, &cursor));
+        staged.vitals.needs.cold.level = clamp01(try readNextF32(bytes, &cursor));
+        _ = try readNextF32(bytes, &cursor); // How wet the hiker was.
         staged.vitals.days_survived = try readNextInt(bytes, &cursor, u32);
         staged.vitals.distance_hiked_m = @max(0.0, try readNextF64(bytes, &cursor));
         staged.vitals.last_camp_pos = .{
@@ -4893,7 +4786,113 @@ test "B2.5 floating-origin 256 m rebase preserves live FireElement world coordin
     try expect(@abs(after_pos[2] - before_pos[2]) < 0.005);
 }
 
-test "B2.6 120-second Night Cold budget, rapid fire warming, and rock-wall LOS blocking" {
+test "in ten days without food and fire two lines come, each when the plan says, and nothing else changes" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+    const stand_m: [3]f64 = .{ 4.0, 4.0, 11.0 + entities_fx.player_middle_m };
+    var phys_world: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, stand_m);
+    defer phys_world.deinit();
+
+    var hiker: BackcountryState = .init(testing_allocator, 1337);
+    defer hiker.deinit();
+    // At the same place, and never in need of anything.
+    var content: BackcountryState = .init(testing_allocator, 1337);
+    defer content.deinit();
+
+    // Ten frames a second for 200 minutes: a day has 20 of them, and its night begins with the 15th.
+    const frame_s: f32 = 0.1;
+    var hunger: needs.Seen = .{};
+    var cold: needs.Seen = .{};
+    for (1..200 * 60 * 10) |frame| {
+        const now_s: f32 = _f32(frame) * frame_s;
+        const clock: BackcountryClock = evaluateBackcountryClock(2 * frame);
+        hiker.stepVitals(&world, &phys_world, clock, stand_m, false, frame_s);
+        content.stepVitals(&world, &phys_world, clock, stand_m, false, frame_s);
+        content.vitals.needs = .{};
+        hunger.look(&hiker.vitals.needs.hunger, now_s, frame_s);
+        cold.look(&hiker.vitals.needs.cold, now_s, frame_s);
+    }
+    try hunger.expectAt(&.{ 40, 60, 80, 100, 120, 140, 160, 180 });
+    try cold.expectAt(&.{ 16, 36, 56, 76, 96, 116, 136, 156, 176, 196 });
+    try expectEqual(9, hiker.vitals.days_survived);
+
+    // The hiker breathes, sees the fire's light and stands as one who had all they needed.
+    try expectEqual(content.particles.items.len, hiker.particles.items.len);
+    hiker.vitals.needs = content.vitals.needs;
+    try expectEqualDeep(content.vitals, hiker.vitals);
+}
+
+/// Whether a hiker who stands at `at_m` for 70 seconds is told that they are cold.
+fn getsCold(
+    world: *const world_sim.ServerWorld,
+    phys_world: *const physics.VoxelPhysicsWorld,
+    at_m: [3]f64,
+    is_night: bool,
+    snowfall: f32,
+) bool {
+    var bc: BackcountryState = .init(testing_allocator, 1337);
+    defer bc.deinit();
+    bc.weather.snow_intensity = snowfall;
+    const clock: BackcountryClock = evaluateBackcountryClock(if (is_night) 20000 else 6000);
+    for (0..700) |_| {
+        bc.stepVitals(world, phys_world, clock, at_m, false, 0.1);
+        if (bc.vitals.needs.cold.isShown()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+test "one is cold at night, under leaves too, and in the snow that reaches one, but not under a roof" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+    const stand_m: f64 = 11.0 + entities_fx.player_middle_m;
+    var phys_world: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, .{ 4.0, 4.0, stand_m });
+    defer phys_world.deinit();
+
+    // Under the open sky, a roof and the crown of a tree.
+    const open_m: [3]f64 = .{ 3.0, 4.0, stand_m };
+    const roofed_m: [3]f64 = .{ 6.17, 4.0, stand_m };
+    const crown_m: [3]f64 = .{ 9.17, 4.0, stand_m };
+    const stone: voxel.Block = .{ .typ = block_reg.built_ins.stone, .data = 0 };
+    const leaves: voxel.Block = .{ .typ = block_reg.built_ins.oak_leaves, .data = 0 };
+    try world.setBlocks(&vfs, .{ .low = .{ 15, 9, 42 }, .high = .{ 21, 15, 42 } }, stone);
+    try world.setBlocks(&vfs, .{ .low = .{ 24, 9, 42 }, .high = .{ 30, 15, 42 } }, leaves);
+    for ([_][3]f64{ open_m, crown_m }) |at_m| {
+        try expect(getsCold(&world, &phys_world, at_m, true, 0.0));
+        try expect(!getsCold(&world, &phys_world, at_m, false, 0.0));
+    }
+    // By day in falling snow. Under the leaves one sees no flake, and would not know why one is cold.
+    try expect(getsCold(&world, &phys_world, open_m, false, 0.72));
+    try expect(!getsCold(&world, &phys_world, crown_m, false, 0.72));
+    try expect(!getsCold(&world, &phys_world, roofed_m, true, 0.0));
+    try expect(!getsCold(&world, &phys_world, roofed_m, false, 0.72));
+
+    // By day on snow that lies there, and at the top of a jump over it. Not beside it, nor on a rock that lies in it.
+    const snow: voxel.Block = .{ .typ = block_reg.built_ins.snow, .data = 0 };
+    try world.setBlocks(&vfs, .{ .low = .{ 6, 24, 32 }, .high = .{ 20, 30, 32 } }, snow);
+    try world.setBlocks(&vfs, .{ .low = .{ 15, 27, 33 }, .high = .{ 15, 27, 33 } }, stone);
+    try expect(getsCold(&world, &phys_world, .{ 3.17, 9.17, stand_m }, false, 0.0));
+    try expect(getsCold(&world, &phys_world, .{ 3.17, 9.17, stand_m + 1.92 }, false, 0.0));
+    try expect(!getsCold(&world, &phys_world, .{ 3.17, 7.17, stand_m }, false, 0.0));
+    try expect(!getsCold(&world, &phys_world, .{ 5.17, 9.17, stand_m + 0.33 }, false, 0.0));
+}
+
+test "a fire takes the cold away over a step in the ground, and not through a wall" {
     var block_reg: voxel.BlockRegistry = .init(testing_allocator);
     defer block_reg.deinit();
     var item_reg: items.ItemRegistry = .init(testing_allocator);
@@ -4913,16 +4912,14 @@ test "B2.6 120-second Night Cold budget, rapid fire warming, and rock-wall LOS b
     try expect(night_clock.is_night);
     try expectEqual(false, evaluateBackcountryClock(17999).is_night);
 
-    // 1. Away from any fire for 115 s -> nearly frozen but still alive; by 122 s -> hypothermia!
-    var sec: usize = 0;
-    while (sec < 115) : (sec += 1) {
-        bc.stepVitals(&world, &phys_world, night_clock, .{ 4.0, 4.0, 12.0 }, false, false, 1.0);
+    // The line has just come.
+    const cold: *const needs.Need = &bc.vitals.needs.cold;
+    for (0..61) |_| {
+        bc.stepVitals(&world, &phys_world, night_clock, .{ 4.0, 4.0, 12.0 }, false, 1.0);
     }
-    try expect(!bc.vitals.dead);
-    try expect(bc.vitals.cold > 0.90 and bc.vitals.cold < 1.0);
-    try expectEqual(SurvivalCue.freezing, bc.vitals.cue);
+    try expect(cold.isShown());
 
-    // 2. Light a roaring campfire 1.5 m away -> cold drops from > 0.90 to 0.0 within 16 seconds!
+    // A fire a meter and a half away: the line goes with the first look at it, and after five seconds so has the cold.
     const twig_id: u32 = try bc.spawnFirewood(
         &phys_world,
         &item_reg,
@@ -4936,14 +4933,16 @@ test "B2.6 120-second Night Cold budget, rapid fire warming, and rock-wall LOS b
     );
     _ = bc.trySeedFireElement(twig_id, .{ 0.0, 0.0, 0.0 }, 1.0, 0.05);
     _ = bc.trySeedFireElement(twig_id, .{ 0.14, 0.0, 0.0 }, 1.0, 0.05);
-    var warm_sec: usize = 0;
-    while (warm_sec < 18) : (warm_sec += 1) {
-        bc.stepVitals(&world, &phys_world, night_clock, .{ 4.0, 4.0, 12.0 }, false, false, 1.0);
+    bc.stepVitals(&world, &phys_world, night_clock, .{ 4.0, 4.0, 12.0 }, false, 0.25);
+    try expect(!cold.isShown());
+    for (0..5) |_| {
+        bc.stepVitals(&world, &phys_world, night_clock, .{ 4.0, 4.0, 12.0 }, false, 1.0);
     }
-    try expect(bc.vitals.cold < 0.05);
+    try expectEqual(0.0, cold.level);
+    try expect(bc.vitals.fire_warmth > 0.5);
 
-    // 3. A step one block high between the fire (x=5.5) and player (x=3.8) keeps no warmth off, but a wall does, and be
-    // it as thin as one block.
+    // A step one block high between the fire (x=5.5) and player (x=3.8) keeps no warmth off, but a wall does, and be it
+    // as thin as one block.
     const stone: voxel.Block = .{ .typ = block_reg.built_ins.stone, .data = 0 };
     const chest_m: [3]f64 = .{ 3.8, 4.0, 12.4 };
     const open_warmth: f32 = bc.computeFireWarmthAt(&world, &phys_world, chest_m);
@@ -4953,6 +4952,33 @@ test "B2.6 120-second Night Cold budget, rapid fire warming, and rock-wall LOS b
     try world.setBlocks(&vfs, .{ .low = .{ 14, 9, 34 }, .high = .{ 14, 14, 38 } }, stone);
     const blocked_warmth: f32 = bc.computeFireWarmthAt(&world, &phys_world, chest_m);
     try expect(blocked_warmth < 0.01);
+}
+
+test "in creative mode nobody needs anything, and a line that stands there goes" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+    const stand_m: [3]f64 = .{ 4.0, 4.0, 11.0 + entities_fx.player_middle_m };
+    var phys_world: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, stand_m);
+    defer phys_world.deinit();
+    var bc: BackcountryState = .init(testing_allocator, 1337);
+    defer bc.deinit();
+
+    const night_clock: BackcountryClock = evaluateBackcountryClock(20000);
+    bc.vitals.needs.hunger.level = 1.0;
+    bc.vitals.needs.cold.level = 1.0;
+    bc.stepVitals(&world, &phys_world, night_clock, stand_m, false, 0.25);
+    try expect(bc.vitals.needs.hunger.isShown() and bc.vitals.needs.cold.isShown());
+    for (0..10 * 60) |_| {
+        bc.stepVitals(&world, &phys_world, night_clock, stand_m, true, 1.0);
+        try expect(!bc.vitals.needs.hunger.isShown() and !bc.vitals.needs.cold.isShown());
+    }
 }
 
 test "B2.7 trail flags, 5-stone cairns, and spring-damped Brass Compass North convergence" {
@@ -5247,14 +5273,18 @@ test "B4.3 backcountry.bin round-trips inside .cubyzsave v1, preserves backward-
     try expect(bc_a.placeRabbitSnare(&world, .{ 25, 19, 32 }, .{ 0, 0, 1 }, 0.5, 42.0, 0));
     try bc_a.eco_cells.put(testing_allocator, .{ 0, 0 }, .{ .yield_factor = 0.42, .last_update_sec = 400.0 });
     try bc_a.gathered_scatter.put(testing_allocator, .{ 0, 0 }, 0b10101);
-    bc_a.vitals.hunger = 0.48;
-    bc_a.vitals.cold = 0.31;
+    bc_a.vitals.needs.hunger.level = 0.48;
+    bc_a.vitals.needs.cold.level = 0.31;
     bc_a.vitals.days_survived = 3;
 
     // Encode backcountry.bin, store inside VFS, export .cubyzsave v1, and re-import!
     const encoded_bc: []u8 = try bc_a.encodeBackcountryBin(testing_allocator);
     defer testing_allocator.free(encoded_bc);
     try vfs.writeFile("backcountry.bin", encoded_bc);
+
+    // Hunger, cold, how wet one was, and the days. An older world opens as it was only while each stands in its place.
+    const vitals_words: [4]u32 = @bitCast(encoded_bc[42..58].*);
+    try expectEqual([4]u32{ @bitCast(@as(f32, 0.48)), @bitCast(@as(f32, 0.31)), 0, 3 }, vitals_words);
 
     const archive: []u8 = try world_sim.exportWorldArchive(testing_allocator, &world, &vfs, "AlpineHike");
     defer testing_allocator.free(archive);
@@ -5291,7 +5321,8 @@ test "B4.3 backcountry.bin round-trips inside .cubyzsave v1, preserves backward-
     try expectEqual(.{ 25, 19, 33 }, bc_b.traps.items[0].world_pos);
     try expect(@abs(bc_b.eco_cells.get(.{ 0, 0 }).?.yield_factor - 0.42) < 0.001);
     try expectEqual(@as(u64, 0b10101), bc_b.gathered_scatter.get(.{ 0, 0 }).?);
-    try expect(@abs(bc_b.vitals.hunger - 0.48) < 0.001);
+    try expect(@abs(bc_b.vitals.needs.hunger.level - 0.48) < 0.001);
+    try expect(@abs(bc_b.vitals.needs.cold.level - 0.31) < 0.001);
     try expectEqual(@as(u32, 3), bc_b.vitals.days_survived);
 
     // Corrupt a payload byte -> CRC32 verification MUST reject cleanly without leaking or panicking!
@@ -5881,8 +5912,8 @@ test "a guest keeps their hunger, their hands and one body for each thing while 
         @splat(0.0),
         0.3,
     );
-    games.host.vitals.hunger = 0.1;
-    guest.vitals.hunger = 0.7;
+    games.host.vitals.needs.hunger.level = 0.1;
+    guest.vitals.needs.hunger.level = 0.7;
     guest.active_flag_color = .blue;
     guest.drop_lengthwise = true;
 
@@ -5909,7 +5940,7 @@ test "a guest keeps their hunger, their hands and one body for each thing while 
     try expectEqual(@as(usize, 12), guest.firewoods.items.len);
     try expectEqual(@as(usize, 1), guest.cooking_bodies.items.len);
     try expectEqual(@as(usize, 13), games.guest_phys.dynamic_bodies.items.len);
-    try expect(guest.vitals.hunger >= 0.7 and games.host.vitals.hunger < 0.2);
+    try expect(guest.vitals.needs.hunger.level >= 0.7 and games.host.vitals.needs.hunger.level < 0.2);
     try expectEqual(FlagColor.blue, guest.active_flag_color);
     try expect(guest.drop_lengthwise);
 }

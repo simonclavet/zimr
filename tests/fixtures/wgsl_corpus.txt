@@ -228,6 +228,7 @@ shader examples/cubyz/shaders/hdr_composite_fs
   interface @group(1) @binding(2) var bloom: texture_2d<f32>
   interface @group(1) @binding(3) var bloom_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>}
+  output a5c086590e7dcabd580f188c636b59ab 9353933f03d379df4cabd38c1f91b642
   output a4e62f0c5af7e5df8cb0f0d93dab39ea ebcda2bb236e73430bcdae2199bff2cc
 
 shader examples/cubyz/shaders/hdr_fullscreen_vs

@@ -248,8 +248,12 @@ pub fn boxVisualForBlock(
 
 /// The layer of the highest block that carries a walker in the column of `top`, from `top` itself down over `count`
 /// blocks, or null. Leaves do not count: animals, dropped things and the props at the start stand on the ground, not
-/// in the trees.
-fn findGroundBlock(world: *const world_sim.ServerWorld, top: [3]i32, count: i32) ?i32 {
+/// in the trees. `backcountry.isOnSnow` asks what the player walks on.
+pub fn findGroundBlock(
+    world: *const world_sim.ServerWorld,
+    top: [3]i32,
+    count: i32,
+) ?i32 {
     const registry: *const voxel.BlockRegistry = world.block_registry;
     var layer: i32 = top[2];
     while (layer > top[2] - count) : (layer -= 1) {

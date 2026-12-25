@@ -1,11 +1,10 @@
 //! examples/cubyz/shaders/hdr_composite_fs.zig - HDR bloom composite, underwater caustic veil,
-//! diegetic night-cold frost rim & campfire comfort vignette, and soft-shoulder filmic tone-mapping.
+//! the glow of a campfire at the picture's rim, and soft-shoulder filmic tone-mapping.
 
 const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp01 = zm.clamp01;
-const lerp = zm.lerp;
 const sinRad = zm.sinRad;
 const sqrt = zm.sqrt;
 const vec4 = zm.vec4;
@@ -38,9 +37,7 @@ pub fn shaderMain(io_in: Io) Out {
     const time_sec: f32 = io_in.u.params[2];
     const exposure: f32 = io_in.u.params[3];
 
-    const frost_rim: f32 = clamp01(io_in.u.survival_fx[0]);
-    const hunger_desat: f32 = clamp01(io_in.u.survival_fx[1]);
-    const fire_comfort: f32 = clamp01(io_in.u.survival_fx[2]);
+    const fire_glow: f32 = clamp01(io_in.u.fire_glow[0]);
 
     var r: f32 = (s[0] + b[0] * bloom_strength) * exposure;
     var g: f32 = (s[1] + b[1] * bloom_strength) * exposure;
@@ -61,42 +58,17 @@ pub fn shaderMain(io_in: Io) Out {
         bl = bl * 1.06 * vig + shimmer * 1.00;
     }
 
-    // Tone-map into display [0, 1] before subtle diegetic survival screen-edge cues.
+    // Tone-map into display [0, 1] before the glow at the rim.
     var tr: f32 = clamp01(softShoulderToneMap(r));
     var tg: f32 = clamp01(softShoulderToneMap(g));
     var tb: f32 = clamp01(softShoulderToneMap(bl));
 
-    // Gentle desaturation + soft tunnel darkening when severely starving (zero HUD bars).
-    if (hunger_desat > 0.01) {
-        const luma: f32 = tr * 0.299 + tg * 0.587 + tb * 0.114;
-        const sat_mix: f32 = hunger_desat * 0.55;
-        tr = lerp(tr, luma, sat_mix);
-        tg = lerp(tg, luma, sat_mix);
-        tb = lerp(tb, luma, sat_mix);
-        const dim: f32 = 1.0 - clamp01((edge_r - 0.55) * 0.9) * hunger_desat * 0.34;
-        tr *= dim;
-        tg *= dim;
-        tb *= dim;
-    }
-
-    // Subtle warm amber hearth glow around viewport rim when thawing beside an active campfire.
-    if (fire_comfort > 0.02) {
-        const rim: f32 = clamp01((edge_r - 0.72) * 1.45) * fire_comfort * 0.14;
+    // Subtle warm amber hearth glow around viewport rim beside an active campfire.
+    if (fire_glow > 0.02) {
+        const rim: f32 = clamp01((edge_r - 0.72) * 1.45) * fire_glow * 0.14;
         tr = clamp01(tr + rim * 1.00);
         tg = clamp01(tg + rim * 0.48);
         tb = clamp01(tb + rim * 0.12);
-    }
-
-    // Crystalline icy frost rim creeping inward from corners when cold climbs in the night!
-    if (frost_rim > 0.01) {
-        const crystal_a: f32 = sinRad(uv[0] * 38.0 + sinRad(uv[1] * 24.0) * 1.6);
-        const crystal_b: f32 = sinRad(uv[1] * 44.0 - sinRad(uv[0] * 29.0) * 1.4);
-        const facet: f32 = 0.65 + 0.35 * (0.5 + 0.5 * crystal_a * crystal_b);
-        const inner_start: f32 = 1.12 + (0.58 - 1.12) * frost_rim;
-        const mask: f32 = clamp01((edge_r - inner_start) * 1.85) * frost_rim * facet;
-        tr = lerp(tr, 0.72, mask * 0.58);
-        tg = lerp(tg, 0.88, mask * 0.68);
-        tb = lerp(tb, 1.00, mask * 0.78);
     }
 
     out.out_color = vec4(clamp01(tr), clamp01(tg), clamp01(tb), 1.0);
