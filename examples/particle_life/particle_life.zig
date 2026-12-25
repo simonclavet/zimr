@@ -626,7 +626,7 @@ fn showInterface(f: *z.Frame, u: Ui, s: *State) void {
     u.style().window_padding = .{ text_size * 0.6, text_size * 0.4 };
 
     u.setNextWindowPos(.{ 0, 0 }, .{});
-    u.setNextWindowSize(.{ @min(width, 340), bar_height }, .{});
+    u.setNextWindowSize(.{ @min(window[0], 340), bar_height }, .{});
     if (u.window("bar", .{ .flags = .{ .no_move = true, .no_resize = true, .no_title_bar = true } })) |bar| {
         defer bar.close();
         if (u.button(if (s.panel.is_open) "X" else "=", .{ .size = splat2(rowHeight(u)) })) {

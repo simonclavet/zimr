@@ -27,9 +27,9 @@ const vec2 = zm.vec2;
 // The flagship roster. Order = switch order. A broad tour of the engine: 3D PBR,
 // full UI, physics (2D and 3D, alone and side by side), robot dynamics with a
 // live MPC planner, two CPU-vs-GPU side-by-sides, 2D/3D plots, two GPU fluids,
-// a network learning a curve you draw (in a job, or on the GPU), a warp
-// starfield, switchable 2D post-fx, Go, a scale played with two hands, and
-// fractals.
+// a crowd of lights that chase and flee each other, a network learning a
+// curve you draw (in a job, or on the GPU), a warp starfield, switchable 2D
+// post-fx, Go, a scale played with two hands, and fractals.
 const flagships = [_]z.AppVtable{
     z.eraseApp(@import("ex_helmet_sw").app), // CPU vs GPU PBR helmet
     z.eraseApp(@import("ex_bone_socket").app), // rigged character, skeletal animation + socketed sword
@@ -51,6 +51,7 @@ const flagships = [_]z.AppVtable{
     z.eraseApp(@import("ex_plot3d_demo").app), // 3D plotting
     z.eraseApp(@import("ex_sph_fluid_2d").app), // GPU SPH fluid
     z.eraseApp(@import("ex_fluid_sort").app), // GPU SPH fluid (sorted grid)
+    z.eraseApp(@import("ex_particle_life").app), // GPU particle life: kinds that chase and flee, as lights
     z.eraseApp(@import("ex_zimrnum_field").app), // zimrnum on the CPU and the GPU, and their difference
     z.eraseApp(@import("ex_zimrnum_fit").app), // draw a curve, a network learns it: the CPU in a job, or the GPU
     z.eraseApp(@import("ex_zimrnum_flow").app), // draw a density, noise flows into it: flow matching and mean flows
@@ -103,7 +104,7 @@ const zone_w: f32 = 42; // width of each tap zone (prev on the left, next on the
 const pill_chevrons_w: f32 = 80;
 
 /// The distance between two of the pill's dots: 11 px, or less on a window too narrow for that - a phone held upright
-/// is about 400 px wide, and 36 dots 11 px apart make a pill of 465 - so that the whole pill, both chevrons with it,
+/// is about 400 px wide, and 38 dots 11 px apart make a pill of 487 - so that the whole pill, both chevrons with it,
 /// stays on the screen, 8 px from each edge.
 fn pillDotSpacing(window_w: f32) f32 {
     const widest_spacing: f32 = 11;

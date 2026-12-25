@@ -9985,6 +9985,7 @@ pub fn build(b: *std.Build) void {
         "plot3d_demo",
         "sph_fluid_2d",
         "fluid_sort",
+        "particle_life",
         "zimrnum_field",
         "zimrnum_fit",
         "zimrnum_flow",

@@ -167,6 +167,7 @@ const pairs = [_]Pair{
             // The first-person demo's hand: the speed it gives a held cube (`Hand.carry`).
             "examples/fps_playground/fps_playground.zig",
             "examples/fluid_sort/sort_kernels.zig",
+            "examples/particle_life/life_kernels.zig",
             "examples/quadruped/quadruped.zig",
             "examples/geno_dance/geno_dance.zig",
             // The controller motion_matching steers: its search, and what a step does with it (`Controller.searchNow`).

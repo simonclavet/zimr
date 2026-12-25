@@ -10,7 +10,8 @@ a nice tutorial alongside, in the style of the raytracing tutorial".
 `src/`, and fluid_sort moves onto them. Section 9 lists what was decided, by whom; section 11 is the journal.
 
 **Built** (Dec 24): P0 to P6, in main since bb71d92e. Section 6 describes what is there now. The tutorial came after
-them, on the branch. What is left: Simon's look at the fluid and the life, and the numbers of his RTX and his phone.
+them, on the branch, and with it the launcher's and the readme's part. What is left: Simon's look at the fluid and the
+life, and the numbers of his RTX and his phone.
 
 By Eliot, cloud agent, branch `claude/busy-hypatia-2l4kza`. Line numbers are main's at b829677c. Every claim says how it
 is known: **measured** (I ran it), **read** (in the code), **idea** (neither yet).
@@ -532,7 +533,7 @@ other choice, and what changes a look is shown to him, side by side, before it g
 | **D6** when it opens | glow and a short trail, on a phone too: the canvas is no larger than 1.5 pixels a length, and at 0 both cost nothing | plain discs on a phone until its times are known |
 | **D7** how many | 65,536 and 16,384 on a phone, until Simon's numbers | |
 | **D8** sharing | the settings as text | a link: zimr cannot read or write the page's address yet |
-| **D9** where it shows | the gallery | the launcher, once Simon has played with it on his phone |
+| **D9** where it shows | the gallery, the launcher, and a section of the readme with the life running in it (Simon, Dec 24) | the gallery alone, until he has played with it on his phone |
 
 ---
 
@@ -587,6 +588,12 @@ other choice, and what changes a look is shown to him, side by side, before it g
   the threads, two runs of one start are 71 % different after 10 seconds and 99 % after 30; with the order settled, 0 at
   every time. Old against new fluid, in turn: 28.3 and 19.5 ms a step. The life's 14 faults, planted again in the final
   files: 14 caught. Over all phases 48 faults were planted, and 4 of them got through at first: each has its test now.
+- **The launcher and the readme** (Dec 24, 22:15; Simon: "Include and describe this example in the readme. And in the
+  laucher."). The launcher's thirty-eighth app, after the fluid. All of them run in turn (`flagships-check`): 1,557
+  frames, 0 validation errors. Its page in a browser, 412 x 800 and 960 x 600, by finger and by key: the life opens, and
+  goes on where it was after a look at the next app. The readme has a section after the fluid's. In a box as small as a
+  phone's, 347 x 195, the bar with "new rules" and the frames a second was cut off half-way: it takes 340 pixels now
+  wherever the window has them.
 
 ---
 

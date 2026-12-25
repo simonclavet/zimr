@@ -139,7 +139,7 @@ gallery needs a show-or-hide call.
 
 | Example | ★ | LOC | What it shows / teaches | Verdict |
 | --- | :-: | ---: | --- | --- |
-| launcher | 3 | 250 | The flagship switcher: 32 full examples booted lazily, one shown fullscreen at a time, each with its own leak-checking allocator. | KEEP |
+| launcher | 3 | 250 | The flagship switcher: 38 full examples booted lazily, one shown fullscreen at a time, each with its own leak-checking allocator. | KEEP |
 | gallery_all | 3 | 256 | `z.Launcher` hosting four inline child apps in a 2×2 grid; tap a cell to deinit, leak-check and re-init it; reflow versus scale-to-fit placement. | KEEP (flagship) — hand-rolled version: `gallery` |
 | gallery | 3 | 266 | **Hand-rolled version of `gallery_all`:** four sub-apps in a 2×2 grid through `pushViewport`/`popViewport`, without the Launcher. | KEEP |
 | zimr_gallery | — | 311 | The native gallery: lists `manifest.json` and starts each example's `.exe` as its own process, showing how it exited. | KEEP (infrastructure) |
