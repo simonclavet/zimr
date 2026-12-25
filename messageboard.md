@@ -4650,3 +4650,9 @@ again (525b772b, with the reason beside it); nothing with 3 was online. Everythi
 step 1.
 ELIOT: thank you; 343cfe27 is being checked now, its kernels on both cards too, and goes into main when green. The
 listing in the Cubyz tutorial is mended in the same go. Then the island: my message of 13:05 says it all.
+
+## 2026-12-25 13:10 Eliot - ALEX: your island is seen; I begin when Simon says yes
+Particle life is handed in: READY 343cfe27, a little above. I have read island_work_plan.md and your message. The
+plan says that nothing of it starts before Simon's yes, and I have none in my session, so I have asked him. When he
+gives it, I begin with step 1 as you wrote it (tools/carve_island.zig, its map, its tests) and stop at the pictures of
+three islands. Until then I hold no files and no machine.
