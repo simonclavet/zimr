@@ -184,10 +184,12 @@ pub const max_instances: u32 = if (is_web_tier) 2048 else 8192;
 pub const max_lights: u32 = 4096;
 pub const light_vec4s: u32 = 5;
 /// THE LAMPS NEAR EACH PLACE (`raytracer_lights.NearLamps`): how many places there are at most, how many lamps the list
-/// of one holds, and its `Vec`s, one for each lamp and one before them.
+/// of one holds, how many `Vec`s have a number for each of them, and the `Vec`s of the list: one with what all share,
+/// those with the end of each lamp's part, and those with its number in the table.
 pub const max_near_places: u32 = 2048;
 pub const near_lamps: u32 = 32;
-pub const near_vec4s: u32 = 1 + near_lamps;
+pub const near_fours: u32 = near_lamps / 4;
+pub const near_vec4s: u32 = 1 + 2 * near_fours;
 pub const max_materials: u32 = 256;
 pub const material_vec4s: u32 = 7;
 pub const stats_word_count: u32 = 16;
@@ -258,7 +260,7 @@ pub const RenderBudget = struct {
 ///                 tex_atlas_base      the texture atlas, a word a texel
 ///     instances   0                   the instances, 4 `Vec`s each
 ///                 light_base          the table of lights, 5 `Vec`s each
-///                 near_base           the lists of the lamps near each place, 33 `Vec`s each
+///                 near_base           the lists of the lamps near each place, 17 `Vec`s each
 ///
 /// The materials and the counters are always as many: some 28 KB.
 pub const GpuArenaLayout = struct {
@@ -2568,31 +2570,50 @@ const LampLook = struct {
     chance: f32,
 };
 
-/// Looks at one light of the table and one point of it, as seen from `from`. `draw` draws the light, any `u32` as good
-/// as another: the first looks from the whole table (`wideLooks`), the others from the list of the place. `along` and
-/// `across` draw the point, both `[0, 1)`.
+/// The light that `draw` draws from the whole table, any `u32` as good as another: each as often as its power says.
+inline fn drawFromTable(draw: u32) u32 {
+    // `draw / 2^32 * count`, in halves of 16 bits so that nothing is lost: its whole part is a row of the table, each
+    // as likely as the next, and what is left over decides between the row's two lights.
+    const low: u32 = (draw & 0xFFFF) * P.light_count;
+    const row: u32 = ((draw >> 16) * P.light_count + (low >> 16)) >> 16;
+    const left_over: f32 = _f32(draw *% P.light_count) * (1.0 / 4_294_967_296.0);
+    const drawn: Vec = b_instances[P.light_base + row * light_vec4s];
+    return if (left_over < drawn[0]) row else @trunc(drawn[1]);
+}
+
+/// The light whose part of a place's list `along_list` falls in, from 0 to 1: the more a light is worth there, the
+/// longer its part is.
+///
+/// The part is found by halves, in as many steps for every path: in a loop, the paths that a graphics card runs side by
+/// side would wait for the one that takes longest.
+inline fn drawFromList(near: NearPlace, along_list: f32) u32 {
+    var row: u32 = near.base + 1;
+    comptime var half: u32 = near_fours / 2;
+    inline while (half > 0) : (half /= 2) {
+        const end_of_half: f32 = b_instances[row + half - 1][3];
+        if (along_list >= end_of_half) {
+            row += half;
+        }
+    }
+    const ends: Vec = b_instances[row];
+    const lights: Vec = b_instances[row + near_fours];
+    const is_in_first_two: bool = along_list < ends[1];
+    const end: f32 = if (is_in_first_two) ends[0] else ends[2];
+    const first: f32 = if (is_in_first_two) lights[0] else lights[2];
+    const second: f32 = if (is_in_first_two) lights[1] else lights[3];
+    return @trunc(if (along_list < end) first else second);
+}
+
+/// Looks at one light of the table and one point of it, as seen from `from`. `along` and `across` draw the point, both
+/// `[0, 1)`.
 inline fn lookAtLamp(
     from: Vec,
     near: NearPlace,
-    look_index: u32,
+    light: u32,
     looks: u32,
-    draw: u32,
     along: f32,
     across: f32,
 ) LampLook {
-    const wide_looks: u32 = wideLooks(near, looks);
-    const is_wide: bool = look_index < wide_looks;
-    // `draw / 2^32 * count`, in halves of 16 bits so that nothing is lost: its whole part is a row of the table, each
-    // as likely as the next, and what is left over decides between the row's two lights.
-    const count: u32 = if (is_wide) P.light_count else near_lamps;
-    const low: u32 = (draw & 0xFFFF) * count;
-    const row: u32 = ((draw >> 16) * count + (low >> 16)) >> 16;
-    const left_over: f32 = _f32(draw *% count) * (1.0 / 4_294_967_296.0);
-    const row_base: u32 = if (is_wide) P.light_base + row * light_vec4s else near.base + 1 + row;
-    const drawn: Vec = b_instances[row_base];
-    const first: u32 = if (is_wide) row else @trunc(drawn[2]);
-    const light: u32 = if (left_over < drawn[0]) first else @trunc(drawn[1]);
-
     const base: u32 = P.light_base + light * light_vec4s;
     const r0: Vec = b_instances[base];
     const r1: Vec = b_instances[base + 1];
@@ -2630,7 +2651,7 @@ inline fn lookAtLamp(
     }
 
     // How often one look finds this light: by its power, and by what it is worth in this place if the list has it.
-    const wide: f32 = _f32(wide_looks) / _f32(looks);
+    const wide: f32 = _f32(wideLooks(near, looks)) / _f32(looks);
     const by_power: f32 = @max(@abs(r0[2]), 1.0e-20);
     const worth: f32 = r4[3] * worthOfNearness(near.low, P.near_size, vec(r4[0], r4[1], r4[2]));
     const by_list: f32 = if (worth > near.cut) worth * near.over_sum else 0.0;
@@ -2717,14 +2738,23 @@ pub fn wfPickLight(id: u32) void {
     var draw: u32 = nextRngU32(&rng);
     var along: u32 = nextRngU32(&rng);
     var across: u32 = nextRngU32(&rng);
+    // Those at the list go along it in even steps, from somewhere in the first. So the light that is worth most to the
+    // place, whose part is longer than a step, is looked at in every sample. With looks thrown at random, one pixel in
+    // eight beside a torch missed it and stayed dark.
+    const wide_looks: u32 = wideLooks(near, looks);
+    const step_along_list: f32 = 1.0 / @max(_f32(looks - wide_looks), 1.0);
+    const first_step: f32 = randF32(&rng);
     var look_index: u32 = 0;
     while (look_index < looks) : (look_index += 1) {
+        const light: u32 = if (look_index < wide_looks)
+            drawFromTable(draw)
+        else
+            drawFromList(near, (_f32(look_index - wide_looks) + first_step) * step_along_list);
         const look: LampLook = lookAtLamp(
             from,
             near,
-            look_index,
+            light,
             looks,
-            draw,
             _f32(along >> 8) * (1.0 / 16_777_216.0),
             _f32(across >> 8) * (1.0 / 16_777_216.0),
         );
@@ -3582,8 +3612,25 @@ inline fn reinhardGuide(hdr: Vec) Vec {
     return vec(r / (1.0 + r), g_ch / (1.0 + g_ch), b / (1.0 + b));
 }
 
+/// HOW MUCH EACH PIXEL AROUND COUNTS beside a pixel's own light, where one lamp is picked out of many. A sample asks
+/// one lamp, and is dark when a wall stands before that one. The wavelet passes leave it dark, for they take so great a
+/// difference for an edge, and while one walks each picture is a first one. So in a first picture the pixels around
+/// count as much as the pixel itself, with two samples a quarter as much, with four a sixteenth. For as long, an edge
+/// of light is softer by a pixel.
+inline fn weightOfPixelsAround(samples: f32) f32 {
+    const has_picked_lamps: bool = P.light_count != 0;
+    return if (has_picked_lamps) 1.0 / (samples * samples) else 0.0;
+}
+
+/// What the denoiser divides a pixel's light by, so that it cleans the light and not the paint of a matte surface.
+inline fn paintOf(albedo_word: u32) Vec {
+    const is_matte: bool = (albedo_word >> 24) == material_diffuse;
+    return if (is_matte) max(unpackGbufferAlbedo(albedo_word), splat(0.04)) else splat(1.0);
+}
+
 /// Denoiser Stage 1: G-buffer-guided 3x3 same-surface outlier/firefly suppressor +
-/// local spatial variance estimator + diffuse albedo demodulation.
+/// local spatial variance estimator + diffuse albedo demodulation, and in the first pictures of a scene with many
+/// lamps the mean with the pixels around (`weightOfPixelsAround`).
 ///
 /// Tracks the top-3 same-surface neighbor luminances `(max1 >= max2 >= max3)` over
 /// neighbors sharing the center's material class, normal (`dot >= 0.85`), and relative
@@ -3637,6 +3684,8 @@ pub fn wfDenoisePrefilter(id: u32) void {
     var max3: f32 = 0.0;
     var sum_rl: f32 = 0.0;
     var sum_rl2: f32 = 0.0;
+    var sum_lum: f32 = 0.0;
+    var sum_light: Vec = splat(0.0);
     const depth_tol: f32 = 0.12 * @max(depth_p, 0.1);
 
     var dy_u: u32 = 0;
@@ -3663,7 +3712,8 @@ pub fn wfDenoisePrefilter(id: u32) void {
             }
 
             const nb_g: u32 = P.gbuf_base + nb_idx * gbuf_u32_stride;
-            const nb_kind: u32 = b_display[nb_g + 2] >> 24;
+            const nb_albedo_word: u32 = b_display[nb_g + 2];
+            const nb_kind: u32 = nb_albedo_word >> 24;
             if (nb_kind != kind_p) {
                 continue;
             }
@@ -3691,6 +3741,9 @@ pub fn wfDenoisePrefilter(id: u32) void {
                 max3 = nb_lum;
             }
 
+            sum_lum += nb_lum;
+            sum_light += nb_hdr / paintOf(nb_albedo_word);
+
             const nb_rl: f32 = nb_lum / (1.0 + nb_lum);
             sum_rl += nb_rl;
             sum_rl2 += nb_rl * nb_rl;
@@ -3698,18 +3751,20 @@ pub fn wfDenoisePrefilter(id: u32) void {
         }
     }
 
-    const center_lum: f32 = luminance3(hdr);
+    // The brightest that a pixel may be here: what is above it is a spark. In the first pictures of many lamps a right
+    // pixel can have dark ones all around, so there it may be brighter by half of the screen's white.
+    const around_weight: f32 = weightOfPixelsAround(accum_sum[3]);
+    const brighter: f32 = 0.5 * around_weight / P.exposure;
+    var cap: f32 = 1.0e30;
     if (kind_p == material_diffuse and valid_count >= 3) {
         const ref_lum: f32 = if (valid_count >= 4) max3 else max2;
-        const cap: f32 = ref_lum * 1.25 + 0.035;
-        if (center_lum > cap and center_lum > 1.0e-5) {
-            hdr = hdr * splat(cap / center_lum);
-        }
+        cap = ref_lum * 1.25 + 0.035 + brighter;
     } else if ((kind_p == material_metal or kind_p == material_dielectric) and valid_count >= 4) {
-        const cap: f32 = max2 * 1.45 + 0.05;
-        if (center_lum > cap and center_lum > 1.0e-5) {
-            hdr = hdr * splat(cap / center_lum);
-        }
+        cap = max2 * 1.45 + 0.05 + brighter;
+    }
+    const center_lum: f32 = luminance3(hdr);
+    if (center_lum > cap and center_lum > 1.0e-5) {
+        hdr = hdr * splat(cap / center_lum);
     }
 
     const post_lum: f32 = luminance3(hdr);
@@ -3719,17 +3774,12 @@ pub fn wfDenoisePrefilter(id: u32) void {
     const mean_rl2: f32 = (sum_rl2 + post_rl * post_rl) / n_total;
     const local_var: f32 = @max(mean_rl2 - mean_rl * mean_rl, 0.0);
 
-    if (kind_p == material_diffuse) {
-        const safe_albedo: Vec = max(unpackGbufferAlbedo(albedo_word_p), splat(0.04));
-        const demod_rgb: Vec = vec(
-            hdr[0] / safe_albedo[0],
-            hdr[1] / safe_albedo[1],
-            hdr[2] / safe_albedo[2],
-        );
-        b_accum[out_index] = vec4(demod_rgb[0], demod_rgb[1], demod_rgb[2], local_var);
-    } else {
-        b_accum[out_index] = vec4(hdr[0], hdr[1], hdr[2], local_var);
-    }
+    // Without their paint, the pixel and those around it. What two of these have above the brightest is left out too.
+    const too_much: f32 = @max(max1 - cap, 0.0) + @max(max2 - cap, 0.0);
+    const around: Vec = sum_light * splat(around_weight * (1.0 - too_much / @max(sum_lum, 1.0e-6)));
+    const over_weights: f32 = 1.0 / (1.0 + _f32(valid_count) * around_weight);
+    const light: Vec = (hdr / paintOf(albedo_word_p) + around) * splat(over_weights);
+    b_accum[out_index] = vec4(light[0], light[1], light[2], local_var);
 }
 
 /// Denoiser Stage 2: multi-scale SVGF A-Trous 3x3 wavelet pass (Schied et al. HPG 2017).
@@ -3773,10 +3823,7 @@ pub fn wfDenoiseAtrous(id: u32) void {
     const depth_p: f32 = orderedU32ToFloat(b_display[g_base + 1]);
     const center_rgb: Vec = vec(center_pack[0], center_pack[1], center_pack[2]);
     const center_var: f32 = @max(center_pack[3], 0.0);
-    const guide_scale: Vec = if (kind_p == material_diffuse)
-        max(unpackGbufferAlbedo(albedo_word_p), splat(0.04)) * splat(P.exposure)
-    else
-        splat(P.exposure);
+    const guide_scale: Vec = paintOf(albedo_word_p) * splat(P.exposure);
     const center_guide: Vec = reinhardGuide(center_rgb * guide_scale);
 
     const spp_taper: f32 = 1.0 / (1.0 + 0.015 * @max(pixel_samples - 1.0, 0.0));
@@ -3870,9 +3917,7 @@ inline fn cleanedLight(pixel_index: u32) Vec {
 
 /// What the denoiser divided a pixel's light by.
 inline fn paintToPutBack(pixel_index: u32) Vec {
-    const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
-    const is_matte: bool = (albedo_word >> 24) == material_diffuse;
-    return if (is_matte) max(unpackGbufferAlbedo(albedo_word), splat(0.04)) else splat(1.0);
+    return paintOf(b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2]);
 }
 
 /// Whether the middles of two pixels lie on one surface.
