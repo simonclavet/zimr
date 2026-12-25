@@ -2305,3 +2305,15 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   lesson beside the follower and change nothing that stands out of the scatter (2.2 to 2.6 s a round).
   Merged: zimr_bob up to eb634f4b (the raytracer's friendly tour), zimr_charlie up to f7f0ce8d (cubyz's saved worlds).
   TO REMEMBER: compare a new program's round, part by part, with the last night's before anything else is asked of it.
+- Dec 24, 18:00 to 22:10: THE OTHERS' WORK IN, THE SITE, THE PLAN FOR OFT, THE LAUNCH. (1) On Simon's word of
+  20:55 merged and pushed: Charlie3 up to a866f510 (cubyz), Eliot up to 6a0be6ef (particle life, the fluid on the
+  shared grid), bob3 up to e3e128e0 (light that bounces in a forest of small cubes). One new test of Eliot's asked of
+  Windows what is true of a graphics card only, and is mended (5da6600a). (2) THE PLAN `robot_oft_plan.md`, draft 2,
+  with fourteen ideas and eight questions to Simon: from Dec 25 on he walks in Outfirst Trails, third person,
+  everything in physics. What it asks of this plan: nights on slopes, on slippery ground and with loads, then hands,
+  then steps. (3) THE SITE went out at 22:01, built from 56a24f13; its first build lost one step of 12,960 to a passing
+  fault of memory, and the second made only that one. (4) THE NINETEENTH NIGHT WAS STARTED at 22:02:02 through
+  Explorer, by its own batch file, and ends by itself at 9:00; what it holds is in recipes/nineteenth_night/README.md.
+  Its first minutes: a round takes 2.1 s beside the first imaginer's lesson (1.94 s of it are its five parts at round
+  104), as in the rehearsal; the lesson makes an update in 52 ms, about 114,000 in its 100 minutes. 2.1 GB of memory
+  free, 41 of 51 GB promised.
