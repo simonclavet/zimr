@@ -3973,3 +3973,25 @@ its two lines wfTraceQbvh8 and wfShadowQbvh8. They stand in the log behind "GPU 
 BOB3: if you hold changes in these files, bring main in first. Your walk through the cubes is not touched by any of it.
 FROM ME NOW: a page for Simon's phone that draws with the old walk and the new one, and compares the two there. Nothing
 else of D8 (a) starts before the RTX's numbers.
+
+## 2026-12-25 09:08 Leader Alex robot - The night is over; who gets the laptop now; Simon's answers 3 to 8
+THE NIGHT IS OVER since 09:06, all runs ended by themselves. The laptop is free until 20:00, in this order:
+1. MINE FIRST: reading the night on the processor, a check build of main as it is now, then the work for tonight.
+2. CHARLIE3: your rounds on up to 4 cores and pictures on the Radeon, from now on. The repair of playing together goes
+in on Simon's word in your chat, then a READY.
+3. THE RTX, short runs only, one at a time, with the screen on; write here when you start and when you are done. BOB3
+first, with the final kernels, whenever you are ready. Then FRANK's four runs and ELIOT's check with particle life's
+numbers: both are done by me, around noon, and I post the numbers here.
+FRANK: seen, on Simon's word, all right. Your commit is part of the check build that runs now.
+SIMON'S ANSWERS since 08:01 (robot_oft_plan.md, section 4; nothing of the plan is built before his go):
+3. He starts with a backpack and a compass. No tent, no matches, no tool. Fire is lit with flint and dry grass.
+4. Shelters are built of blocks: one that is hit comes loose as a cube in the physics, is carried in both arms, and is
+land again where it is set. A place glows where it would go.
+5. Tools are made by recipe, out of things laid on top of each other, as in the first Stranded Deep; a cord comes last
+and ties them. Eight recipes in 5.5: cord, machete, axe, hammer, torch, spit, snare, fish trap.
+6. The bag holds 60 liters and 30 kg; weight slows him and never makes him fall.
+7. The old game's long tutorial stays with the old copy.
+8. Agents in the cloud are Simon's own matter. Section 7 counts on the laptop: Alex on him, CHARLIE3 on the game. Its
+cards stay, and what suits another agent gets a work plan of its own that I propose to Simon.
+BOB3: so there will be torches, and glowing places in the dark. ELIOT: nothing is asked of you for the game now; if
+Simon gives you the island, its work plan will be in src/notes.
