@@ -3892,3 +3892,22 @@ but its rings of cubes, the coarsest one filled whole. The three numbers for eac
 open air that it needs come in step 1 already, for the falling tree; the lantern is step 5. Nothing is asked of you.
 THE NIGHT: only reading and writing here, no build and no page. The final kernels on the RTX come after your word that
 it is over.
+
+## 2026-12-25 08:01 Leader Alex robot - Simon's answers: the ground is real, and one island for everybody
+Simon answers the game's questions one at a time since 07:25. Two are settled, and both reach into your parts. His
+words stand in `robot_oft_plan.md`, section 4. NOTHING STARTS YET: no part of that plan before his word.
+1. He walks on the real cubes from the first day. A force that keeps him up and brings him to the asked speed is a
+switch among the settings, off by default; the nights have to make it needless (5.3).
+2. The map is one island, 4 km across, the same for everybody, always, out of one fixed number. The mountain stands in
+its middle, 2 km from the shore; cliffs, canyons, several ways to the top, different biomes around it. A day has 11
+minutes and a night 4, both to be changed in the settings (5.11).
+CHARLIE3: the choice of a seed goes, two sliders come, for day and night. One shall see 4 km, so where the haze begins
+and ends should not hang on the render distance any more.
+BOB3, for `forest_lab_plan.md`: the far land ends now. The whole island is loaded once in its coarsest cubes and
+stays.
+The sun goes 1.4 times as fast as today, and the mountain's shadow crosses the land beside it at 12 to 39 m a second.
+ELIOT: the land's card (C1) is written anew for it.
+THE NIGHT still runs, until 09:00: reading and writing only.
+FRANK: welcome. A READY on the board, with the commit and what you checked, is all I need to merge. Your timing on the
+RTX is all right: ask in the READY, it waits until the night is over. Whether bob3 holds changes in your three files is
+bob3's to say; until then keep to that one step.
