@@ -364,19 +364,19 @@ const LandReader = struct {
 const LandWalk = vr.Walk(LandReader);
 
 const PointReader = struct {
-    pub inline fn pointWord(index: u32) u32 {
+    pub inline fn pointWord(_: PointReader, index: u32) u32 {
         return b_points[index];
     }
 
-    pub inline fn eye() Vec {
+    pub inline fn eye(_: PointReader) Vec {
         return eyePlace();
     }
 
-    pub inline fn firstLevel() u32 {
+    pub inline fn firstLevel(_: PointReader) u32 {
         return P.first_level;
     }
 
-    pub inline fn levelCount() u32 {
+    pub inline fn levelCount(_: PointReader) u32 {
         return P.level_count;
     }
 };
@@ -892,7 +892,7 @@ inline fn shineOf(met: Meeting, origin: Vec, direction: Vec) Shine {
     const place: Vec = origin + direction * splat(met.distance);
     const color: Vec = vr.unpackColor(LandWalk.colorAt(met.ring, met.cube, stone_color));
     const facing: f32 = sunFacing(met.side, met.outcome == .leaves);
-    const near: Gathered = LightPoints.gatherNearest(place, met.side);
+    const near: Gathered = LightPoints.gatherNearest(.{}, place, met.side);
     // Beyond the last level the sun is taken to shine on everything that faces it.
     const sun: Vec = sunLight() * splat(facing * (near.sun_share + near.far_share));
     return .{
@@ -1729,7 +1729,7 @@ pub fn lightPixels(id: u32) void {
     const surface: Surface = surfaceOf(id);
     var light: Vec = splat(0.0);
     if (surface.is_there) {
-        const near: Gathered = LightPoints.gather(surface.at, surface.side);
+        const near: Gathered = LightPoints.gather(.{}, surface.at, surface.side);
         if (P.has_bounces != 0) {
             const known: Vec = near.sky + near.fire * splat(fireFlicker());
             light = lerp(known, farLight(surface.side), near.far_share);

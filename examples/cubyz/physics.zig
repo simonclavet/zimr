@@ -1402,6 +1402,36 @@ pub const VoxelPhysicsWorld = struct {
         return dist;
     }
 
+    /// Lead a remote-owned dynamic body smoothly toward `(target_world_pos, target_rot)` within
+    /// roughly a tenth of a second (used by `together.zig` for P2P co-op things whose `mover` is
+    /// another hiker). Snaps cleanly if > 4 m out of sync; otherwise blends velocity and rotation.
+    pub fn leadDynamicBodyToward(
+        self: *VoxelPhysicsWorld,
+        entity_id: u32,
+        target_world_pos: [3]f64,
+        target_rot: Quat,
+        dt_sec: f32,
+    ) !bool {
+        const pose: DynamicBodyPose = self.findDynamicBodyPose(entity_id) orelse return false;
+        const dist: f32 = (try self.steerDynamicBodyToward(
+            entity_id,
+            target_world_pos,
+            10.0,
+            14.0,
+        )) orelse return false;
+        const body: *phys.Body = &self.phys_world.bodies.data[pose.body_index];
+        if (dist > 4.0) {
+            body.com_pos = self.worldToLocal(target_world_pos);
+            body.rot = target_rot;
+            self.phys_world.motion[pose.body_index].lin_vel = vec(0.0, 0.0, 0.0);
+            self.phys_world.motion[pose.body_index].ang_vel = vec(0.0, 0.0, 0.0);
+        } else {
+            const blend: f32 = clamp(dt_sec * 10.0, 0.0, 1.0);
+            body.rot = slerp(pose.rot, target_rot, blend);
+        }
+        return true;
+    }
+
     /// Spawn a physical firewood rigid body (`firewood_twig`, `firewood_branch`, or `firewood_log`)
     /// with high wood friction, low restitution, settling damping, and `inertia_multiplier = 1.35`
     /// so freeform campfire piles stack tightly and sleep cleanly without jitter.

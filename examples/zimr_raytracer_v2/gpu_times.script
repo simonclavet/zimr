@@ -2,7 +2,7 @@
 // frames and is written to the log ("GPU times: ..."); the first of the two after each change is the warm-up's.
 // Each scene at the bounces it opens with, then at 3, 4 and 5 fewer: 6, 3, 2 and 1, so that a bounce's own time is
 // the difference between two of them (10, 7, 6 and 5 for the lamp, the bunny and the dragon, which hold glass).
-// On another GPU than the best one: ZIMR_GPU=<part of its name>. About 75 s on an RTX 5060 laptop.
+// On another GPU than the best one: ZIMR_GPU=<part of its name>. About 80 s on an RTX 5060 laptop.
 //     zbuild zimr-raytracer-v2-headless -Dmode=release -Dscript=examples/zimr_raytracer_v2/gpu_times.script
 // The page's first frames, then the full size.
 .{ .advance = 10 }
@@ -668,6 +668,21 @@
 .{ .key_down = .q }
 .{ .advance = 1 }
 .{ .key_up = .q }
+.{ .advance = 1 }
+// The house, whose lamps are picked from a table (key L): the picks have a time of their own.
+.{ .key_down = .l }
+.{ .advance = 1 }
+.{ .key_up = .l }
+.{ .advance = 1 }
+.{ .advance = 40 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 1 }
+.{ .advance = 60 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
 .{ .advance = 1 }
 // And a picture with the times beside it, to look at.
 .{ .key_down = .t }

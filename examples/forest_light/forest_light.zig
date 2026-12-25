@@ -180,7 +180,15 @@ fn deinit(gpa: Allocator, s: *State) void {
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 20);
     errdefer z.unloadFont(gpa, font);
-    var pipe: fl.Pipe = try fl.initPipe(gpa, f.gpu.device, f.gpu.queue, land_size, most_levels, most_pixels);
+    var pipe: fl.Pipe = try fl.initPipe(
+        &fl.kernels.kernels,
+        gpa,
+        f.gpu.device,
+        f.gpu.queue,
+        land_size,
+        most_levels,
+        most_pixels,
+    );
     errdefer pipe.deinit();
     var land: fl.Land = try .init(gpa, land_size);
     errdefer land.deinit();

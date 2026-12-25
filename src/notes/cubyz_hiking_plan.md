@@ -1,7 +1,7 @@
 # Outfirst Trails — Master Engineering & Game Design Plan
 
 **Status:** v12 (Dec 24) — B1–B5, most of **B6**, the small cubes (B6.15) and the first half of **B10, the clearing**, are **shipped** (last: **B11, the valley** — a body that fits the woods, slim trunks, woods one can walk in, and a start beside a lake, a forest, a clearing and a mountain). **Built: B8.7**, worlds that come back. Next: B8.8, B10.6, then the backlog of §8.
-**Reading order:** §1–§6 are the locked design (unchanged since v9 but for D8 and D9, which came on Dec 23, and D10 to D13, which came on Dec 24); §7 is the shipped roadmap; §8 the backlog; §9 decided/parked; §10 the journal; §11 the open decisions.
+**Reading order:** §1–§6 are the locked design (unchanged since v9 but for D8 and D9, which came on Dec 23, D10 to D13, which came on Dec 24, and D14, which came on Dec 25); §7 is the shipped roadmap; §8 the backlog; §9 decided/parked; §10 the journal; §11 the open decisions.
 **Game Title:** **Outfirst Trails**
 **Target Location:** `examples/cubyz/` inside `simonclavet/zimr` (keeps the `cubyz` build/test step names and 100% of existing Cubyz features intact; window & web page titles become *"Outfirst Trails (zimr)"*).
 **Engine Upgrades (Clean-Room ZLIB):** `src/net_core.zig`, `tools/signal_server.zig`, `tools/render_server.zig` (`max_peers` / `room_cap` `8 -> 16`, `queued_message_capacity` `256 -> 1024`, optional `.star` topology).
@@ -36,7 +36,7 @@ Every feature already in `examples/cubyz/` stays 100% intact (mining, building, 
 
 ---
 
-## 2. Locked Decisions Summary (D1–D13)
+## 2. Locked Decisions Summary (D1–D14)
 
 | ID | Topic | Locked Design Choice |
 |---|---|---|
@@ -47,12 +47,13 @@ Every feature already in `examples/cubyz/` stays 100% intact (mining, building, 
 | **D5** | **Survival Meters** | **Two invisible survival meters** (zero HUD bars; quiet diegetic text cues + frosty rim): **Hunger** (die if starved too long; cured by cooked rabbit/trout) and **Night Cold** (~2-minute / `120 s` window away from fire at night before freezing; warms rapidly beside active flames). |
 | **D6** | **World Purity** | **100% untouched natural wilderness** — zero pre-built human structures (only natural peaks, valleys, mountain streams, waterfalls, caves, cliff overhangs, spruce/birch/oak forests, scree slopes, fallen mossy logs, and camps/flags/cairns/traps *players* build). |
 | **D7** | **Multiplayer** | **16-player peer-to-peer host-in-world** working across **both Native and WebGPU** via a simple shareable join code (`"brave-otter-42"`). **No host migration, no friend list.** Built on `z.net.Session` upgraded to `max_peers = 16` + `.star` topology. |
-| **D8** | **Small cubes** (Dec 23) | A cube is **a third of a metre** wide, with 16 texels a side. People, trees, bushes, caves and tools keep their size in metres, and so does every number a player reads. **One stroke takes one cube, one click sets one cube.** The hiker walks up a step of one cube without a jump, and the eye rises smoothly. Worlds saved before do not open; the game says why. |
+| **D8** | **Small cubes** (Dec 23) | A cube is **a third of a metre** wide, with 16 texels a side. People, trees, bushes, caves and tools keep their size in metres, and so does every number a player reads. **One click sets one cube**, and a cube takes the strokes it can stand (D14). The hiker walks up a step of one cube without a jump, and the eye rises smoothly. Worlds saved before do not open; the game says why. |
 | **D9** | **The clearing** (Dec 23) | ~~A trail starts in thick forest, with no more room than a body needs.~~ (D12.) The **machete** goes through growth in wide swaths and leaves wood and ground alone. The place one clears, and the fire on it, are the goal of the day. The cubes stay visible; light, far view and thick growth make the difference. |
 | **D10** | **The body** (Dec 24) | Just under **5 cubes high and one cube wide**: 1.62 m by 0.28 m (a cube is 0.333 m, and the physics keeps 2 cm of air on every side). It fits through a gap of one cube and under anything that leaves five cubes free. |
 | **D11** | **Woods one walks in** (Dec 24) | Trunks are **one or two cubes** wide and stand about four metres apart; under most trees one walks upright. Undergrowth stands in clumps with ways between them: a bush may close one way, never the forest. |
 | **D12** | **Where a trail starts** (Dec 24) | In a **clearing** on the shore of a **lake**, with the **forest** behind and a **mountain** across the water. |
-| **D13** | **The keys** (Dec 24) | **Shift** held runs. **C** crouches, and sinks in flight and in water. **H** flies and lands. Space jumps. No key presses the page's fullscreen button: it answers to a click alone. |
+| **D13** | **The keys** (Dec 24) | **Shift** held runs. **C** crouches, and sinks in flight and in water. **H** flies and lands, for whoever has the cheats on (D14). Space jumps. No key presses the page's fullscreen button: it answers to a click alone. |
+| **D14** | **Hands take their time** (Dec 25) | One pair of hands does **one thing at a time**, and nothing else begins before it is over: a finger that hammers on a button gets no further than one that stays on it. The times are Minecraft's, or close to them. **A blow** every 0.35 s by hand and every 0.6 s with the machete. **A cube** of soil takes 0.7 s by hand; one of a trunk 2.8 s by hand and 1.8 s with the machete; one of stone 6.7 s by hand and 1.3 s with a pickaxe. **Set down**: four cubes a second, and three pieces of wood. What takes longer than a blow is **held**, and comes to nothing when it is let go: 1.6 s for a meal, 0.8 s for berries and for a flag, 1.5 s for a trap. The arm, the chips, the sound and cracks on the cube show how far one is, no bar (D5). **Flying** is a help for who builds the game: the FLY button and H work only with **Dev Cheats** ticked in the settings. |
 
 ---
 
@@ -717,7 +718,7 @@ Simon, Dec 23: *"thick trees and bushes in which we carve trails"* and *"clearin
   - A new trail starts in the thick of it, on two metres by two of bare ground, without a branch lower than two metres (`trailhead.zig`), and the first look goes past the trunks.
   - Beyond the cubes of 8/3 m, 256 to 427 m out, single trees give way to one uneven roof of crowns that reaches the horizon (`TerrainGenerator.coverGround`).
   - *Check:* 24 seeds: the start is dry, has room for a body and is grown in for at least 22; plants are whole across the borders between chunks.
-- **B10.2 The machete — SHIPPED `544cc2bb`.** First in the hotbar. Held down, it takes a ball of growth 1.7 m wide with every swing, almost three a second, and stops at wood and ground. A good swath through leaves drops a twig, a berry bush its berries. *Check:* tests on the ball, on what it spares and on the pace; headless: a place for a fire is clear after about 50 swings.
+- **B10.2 The machete — SHIPPED `544cc2bb`.** First in the hotbar. Held down, it takes a ball of growth 1.7 m wide with every swing, one every 0.6 s (D14; almost three a second until Dec 25), and stops at wood and ground. A good swath through leaves drops a twig, a berry bush its berries. *Check:* tests on the ball, on what it spares and on the pace; headless: a place for a fire is clear after about 50 swings.
 - **B10.3 The eye gets used to the shade — SHIPPED `544cc2bb`.** Under a closed roof at noon the picture gets up to 1.9 times brighter, so the woods can be read and a clearing dazzles (`eye_adaptation.zig`). Nothing changes in the open or at night.
 - **B10.4 Smoke one sees through — SHIPPED `544cc2bb`.** The smoke was a stack of solid cubes that hid the fire and the trees behind it. Now it is many small ones that hide a third at most, leave the flames in sight, and thin out as they spread. Steam and breath go the same way.
 - **B10.5 Felling a tree — SHIPPED `544cc2bb`** (`felling.zig`).
@@ -770,7 +771,7 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   - *Problem:* trunks were three cubes wide, a metre, on trees of 4.5 to 11 m.
   - *Approach:* one cube, or two by two for the tallest. Crowns begin 2.6 to 3.4 m up; about one tree in ten has low branches. Seven kinds instead of three: spruce, **pine** (a long bare reddish trunk, a flat crown), birch, oak, **maple** (red and orange, in small groups), **willow** (by the water, its branches hang), and **dead trees**, whose wood is dry. Old groves of tall trees that stand far apart, and young ones that stand close.
   - *Check:* every tree hangs together in cubes and is the same tree in coarser ones; felling still works for each kind; at least nine trees in ten leave five cubes free under their crown.
-  - *Built:* 611 of the 646 trees in four pieces of land 64 m wide leave that room. A thin tree falls after one stroke and a thick one after four, by the rule of one stroke for one cube.
+  - *Built:* 611 of the 646 trees in four pieces of land 64 m wide leave that room. A thin tree falls once one cube of its trunk is cut and a thick one after four (D14 says how long each takes).
 - **B11.3 Woods one walks in.**
   - *Approach:* trees about four metres apart (they stood 3.2 m apart). Thickets and young trees grow in clumps on a seventh of the ground, with ways between them.
   - *Check:* a flood fill with a body of one by five cubes, on the blocks as they are made: from the start more than 90 % of the dry ground within 64 m can be reached without cutting anything. The faces around the start are counted before and after, for the phone.
@@ -837,7 +838,7 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   - *A friend who looks elsewhere:* whoever has just sent the code with a messenger is looking at the messenger, and a browser gives a page that nobody sees no time. A guest who came in just then read after a minute that nobody hosts with this code, and was out. Now the guest goes on waiting, reads after 20 seconds "Waiting for your friend to look at the game", and is in half a second after the friend does.
   - *And the host's game goes on in a hidden tab* (`z.runWhileHidden`), or the world would stand still for everybody in it: a small worker's timer gives it twenty frames a second, in which it draws nothing. The friend is in after 3.5 seconds. A host who is still alone there grows neither hungry nor cold. Measured in Chrome 159, a tab hidden for eight minutes: the worker keeps its twenty beats a second, never more than 93 ms apart, while the page's own timer comes down to one a minute.
   - *Staying in touch:* friends with a direct connection have nothing to tell the server, and it would fall asleep under them. Each game says a word every 20 seconds (`Session.sayHere` in `src/net_core.zig`), and the server answers.
-  - *Found on the way:* a client that asked twice for a room left a pointer to freed memory in the server, so any stranger could bring it down. A guest came in inside the host, each with the other's head around the eyes; now a step and a half away, each further guest an eighth of the way round (`entities_fx.placeBesideHost`). Every letter typed into a page's text box left five handles behind, and after sixty letters in half a minute the page wrote its alarm over the game (`src/bridge.zig`). `T` opened the chat, but the line had to be clicked before one could write; now one writes at once. And a chat left by Escape had kept the keyboard: no key reached the game any more. While the host had the menu open the world stood still for everybody, and a guest's fire did not grow; now a menu stops the world only for whoever is alone in it (`MenuScreen.worldGoesOn`). And the desktop program's menu had not let go of the mouse. A page whose first frame took over 3 s, as a first visit may, lost its workers for good (`checkPoolStarted` in `src/bridge.zig`). And whatever vanished while it had the keyboard or the mouse kept it, in every program that uses the UI (`letGoOfVanishedItem` in `src/ui.zig`). A friend whose browser has no WebGPU saw a black page with one tiny line, or a red page error; now the page says what is missing and what helps (`tellVisitor` in `src/bridge.zig`). And F1, F3 and F7 opened the browser's help, its search bar and a question about a text cursor over the game; now they belong to the app (`isWantedByBrowser` in `src/dom_input.zig`).
+  - *Found on the way:* a client that asked twice for a room left a pointer to freed memory in the server, so any stranger could bring it down. And one phone that fell asleep in a game that goes through the server stopped it for everybody, in every room: it wrote to all its sockets under one lock, and a write to a sleeper waits. Now what is said to a friend waits in that friend's own line (`websocket.Line` in `src/net_core.zig`), and nobody waits with it. A guest came in inside the host, each with the other's head around the eyes; now a step and a half away, each further guest an eighth of the way round (`entities_fx.placeBesideHost`). Every letter typed into a page's text box left five handles behind, and after sixty letters in half a minute the page wrote its alarm over the game (`src/bridge.zig`). `T` opened the chat, but the line had to be clicked before one could write; now one writes at once. And a chat left by Escape had kept the keyboard: no key reached the game any more. While the host had the menu open the world stood still for everybody, and a guest's fire did not grow; now a menu stops the world only for whoever is alone in it (`MenuScreen.worldGoesOn`). And the desktop program's menu had not let go of the mouse. A page whose first frame took over 3 s, as a first visit may, lost its workers for good (`checkPoolStarted` in `src/bridge.zig`). And whatever vanished while it had the keyboard or the mouse kept it, in every program that uses the UI (`letGoOfVanishedItem` in `src/ui.zig`). A friend whose browser has no WebGPU saw a black page with one tiny line, or a red page error; now the page says what is missing and what helps (`tellVisitor` in `src/bridge.zig`). And F1, F3 and F7 opened the browser's help, its search bar and a question about a text cursor over the game; now they belong to the app (`isWantedByBrowser` in `src/dom_input.zig`).
   - *Checked:* tests of the waiting, of the guests' places (eight planted faults, all found) and of the session against a server that the test plays; both servers with clients played by hand, the old one beside the new one; two programs that begin while the server sleeps, the guest first with a wrong code and then with the right one. Then two browsers on one machine, each with a profile of its own: a direct connection two seconds after the code, a twig that the guest takes, a line in the chat, a fire that the guest lights and the host sees. The same with every direct way led nowhere, as a phone's network may do it: after 17 seconds the server passes everything on. And a page of a phone's size as the guest.
   - *Known and left:* when a player's line to the server drops for a moment, the guests are out of the world and have to join again (E15): they stand on the Co-op screen, read whose line it was, and the code is still in its box. While the desktop program's window is minimized, its world stands still for the guests too (E16).
 
@@ -972,6 +973,32 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   graphics card, which looked plausible and proved nothing. Reading the change once more showed the missing line;
   counting the draw calls then showed the difference, 48000 a second against none. (3) A picture proves only what is
   in it: "the animals stand still" needs an animal in the picture, and a third picture in which it has walked on.
+- **Dec 25, afternoon: hands take their time** (D14, `hands.zig`). Simon: *"Make the hits, uses, places, take some time
+  and not be spammable. Find the best way, use times similar to what normal games like minecraft use. Put the fly button
+  there only if a checkbox "dev cheats" is checked in settings."* Until then a cube went with one stroke, whatever it
+  was made of and whatever was in hand, five a second while the button was held and as many as a finger could tap. Now
+  one pair of hands does one thing at a time. *Measured in the page, in frames of exactly a sixtieth of a second:* six
+  seconds of digging with bare hands take seven cubes with the button held, and six with twelve taps a second. *Learned:*
+  (1) hammering may gain nothing, but it may not lose much either: a tap that comes a little early has to wait for the
+  hands (0.3 s), or a quick finger gets less done than a slow one. (2) An empty checkbox could not be seen in our menus:
+  its box had the colour of the window behind it. Nobody had noticed, because the boxes one looks at first are all
+  ticked. (3) `audit_fly.script` still pressed F, which does nothing since the keys changed on Dec 24: it would have
+  taken its pictures from the ground without a word. Whoever changes a key looks for the scripts that press it. (4) A
+  page in a pane that nobody sees gets no frames. A few lines in the page that hand out its frames one by one make it a
+  better test than a visible one: every frame lasts exactly as long as the one before, and a picture can be taken after
+  any of them.
+- **Dec 25, afternoon: things go where one drags them.** Simon: *"Dragging item in the ui inventory does not work well.
+  It works rarelly. Especially on phone."* Five faults lay one on top of the other, four of them in zimr's interface
+  library. A drag never ended: a page's first one worked, and no later one, on any device. A finger rolls by a few
+  pixels in every tap, and that counted as a drag, so on a phone the first tap used up that one drag. A thumb that
+  rested on the glass blocked the other hand. Nobody saw what he carried. "Hold still to split" was wired to nothing.
+  Now a drag ends when the button comes up, a finger may roll by ten pixels, the interface follows one finger from where
+  it lands to where it lifts, the item hangs at the pointer (above a finger, and larger), and a finger that holds still
+  for half a second and lifts splits the stack. The gaps between the slots belong to the slots. *Learned:* (1) every
+  test of drag and drop set the phase of the drag by hand, and so none noticed that nothing ever ends one. The new ones
+  press, move and let go as a page does, several times in a row. (2) What works the first time wants a second time:
+  one look at one drag, and the thing was called done. (3) A test that did more than was asked, a second press in the
+  very next frame, found a sixth fault.
 
 ---
 

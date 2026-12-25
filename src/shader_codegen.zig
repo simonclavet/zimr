@@ -284,6 +284,14 @@ pub const ShaderPipeline = struct {
         };
     }
 
+    /// A FILE OF ZIMR'S OWN THAT A SHADER IMPORTS BY NAME, as it imports `zm`: one that a kernel reads too, such as
+    /// `src/gpu/forest_light_points.zig`. It imports `zm`, and files beside it by their path.
+    pub const LibraryFile = struct {
+        name: []const u8,
+        /// From zimr's build root.
+        path: []const u8,
+    };
+
     /// Options controlling how `addShader` runs the pipeline stages.
     ///
     /// * `shader_io` - when provided, the typed-shader codegen runs
@@ -316,6 +324,8 @@ pub const ShaderPipeline = struct {
         /// shaders should always pass --strict; example shaders may
         /// opt out during exploration.
         wgsl_strict: bool = true,
+        /// Opt-in: Zig rejects a `--dep` for a module that the file does not import.
+        library: []const LibraryFile = &.{},
     };
 
     /// Run all pipeline stages on `source` and return its outputs (the
@@ -599,8 +609,17 @@ pub const ShaderPipeline = struct {
             compile.addArg("--dep");
             compile.addArg(externs_module_name);
         }
+        for (opts.library) |file| {
+            compile.addArg("--dep");
+            compile.addArg(file.name);
+        }
         self.addModuleRoot(compile, "-Mroot=", source);
         self.addModuleRoot(compile, "-Mzm=", b.path("src/zimrmath.zig"));
+        for (opts.library) |file| {
+            compile.addArg("--dep");
+            compile.addArg("zm");
+            self.addModuleRoot(compile, b.fmt("-M{s}=", .{file.name}), b.path(file.path));
+        }
         // Declare the shader_builtins module (it `@import("zm")` for Vec/Vec2).
         compile.addArg("--dep");
         compile.addArg("zm");

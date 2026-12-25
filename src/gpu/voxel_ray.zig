@@ -136,6 +136,15 @@ pub inline fn blockIndex(local_x: u32, local_y: u32, local_z: u32) u32 {
     return group * 64 + block;
 }
 
+/// The place in its chunk of a block's lowest cube: `blockIndex` the other way round.
+pub fn blockCorner(block: u32) [3]u32 {
+    return .{
+        ((block & 3) << 2) | (((block >> 6) & 1) << 4),
+        (((block >> 2) & 3) << 2) | (((block >> 7) & 1) << 4),
+        (((block >> 4) & 3) << 2) | ((block >> 8) << 4),
+    };
+}
+
 /// A cube's place in its chunk, along one axis.
 pub inline fn localPlace(cube: i32) u32 {
     return @as(u32, @bitCast(cube)) & (chunk_side - 1);

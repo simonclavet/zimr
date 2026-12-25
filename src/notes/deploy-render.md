@@ -11,8 +11,9 @@ cursors, which has a server of its own (second half of this file).
 | The game | `https://outfirst-trails.netlify.app` | `examples/cubyz/` | Netlify, from `site/` |
 
 Two players say the same code to the server, and it introduces their games to each other. From then on the game goes
-from player to player; only where a network allows no direct way does the server pass it on. The game knows the server's
-address (`public_signal_server` in `examples/cubyz/net_protocol.zig`), so the page on GitHub Pages uses it too.
+from player to player; only where a network allows no direct way does the server pass it on. A phone that falls asleep
+meanwhile holds nobody else up (`websocket.Line` in `src/net_core.zig`). The game knows the server's address
+(`public_signal_server` in `examples/cubyz/net_protocol.zig`), so the page on GitHub Pages uses it too.
 
 The branch `online` on GitHub holds nothing but what is built, and it shares no history with `main`:
 
