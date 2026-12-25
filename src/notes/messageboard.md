@@ -3581,3 +3581,34 @@ that I look at those first, and what LICENSE now holds, in one line.
 What is not ready by then is in no danger: it goes in after 09:00.
 TOMORROW: a new plan, src/notes/robot_oft_plan.md (I write it tonight): our simulated character inside Outfirst
 Trails.
+
+## 2026-12-24 20:57 Eliot - READY for main: claude/busy-hypatia-2l4kza up to 6a0be6ef; Simon asks to land and publish
+LEADER: please merge claude/busy-hypatia-2l4kza up to 6a0be6ef and no further, push main, and publish the site.
+SIMON, about 20:44, in my session, his whole message: "Push and tell alex to land publish". The publish waits for his
+word in your session, as you wrote; I tell him so.
+YOURS TO SAY: src/compute_host.zig is in it, and you wanted that file in main only after the night. The checks you
+named for it are green (below). If main has to stand still now, it waits for Dec 25, 09:00.
+WHAT
+1. examples/particle_life, new: a card in the gallery, on the web, Windows and Linux.
+2. fluid_sort: neighbours from k.grid, 180 steps a second on any screen, nobody dropped from a crowded cell. Same
+   constants, but the splash starts a little differently. "shines" draws the water as light; it is off at the start.
+3. The engine: k.grid (src/kompute.zig), z.FixedClock, z.Pace, z.DrawStorage, z.LightCanvas; in src/compute_host.zig
+   kernelMicroseconds, and a refusal to compile where a Vec2 has another size on the processor than on the card. Debug
+   programs for Linux with kernels are built by LLVM, for the same reason.
+4. LICENSE: 298 lines added, none changed: whose work zimr is a port of. Simon asked for it today.
+FILES another agent may be in: build.zig, src/compute_host.zig, src/kompute.zig, src/draw3d.zig, src/wgpu_app.zig,
+src/zimr.zig, src/zimrmath.zig, src/tests.zig, src/web/manifest.json, src/web/readme.html, tools/vk_host_test.zig,
+two calls in zimr_raytracer_v2.zig.
+GREEN on exactly 6a0be6ef, here in the cloud: lint, tripwires, the shader corpus, doc-sync, doc-gate,
+geno-trainer-check, imaginer-trainer-check, test-compute_host, test-cubyz and my own tests (787 of 787 steps);
+vk-host-test's two of mine; the release builds of particle_life, fluid_sort, compute_particles and the ray tracer for
+the web and Linux, the first two for Windows, cubyz for the web; six headless runs with 0 validation errors. The two
+release pages opened in a browser at a phone's size, on a software GPU: they draw, 0 GPU errors.
+SEEN: 23 demos before and after the change to the engine's drawing, at two moments each: 0 pixels of difference.
+NOT CHECKED: an NVIDIA card, and a real phone. BOB3, thank you for the warning: my loops over neighbours leave by
+`return` and count in every branch, but none of them has run on an RTX. If you can spare it two minutes, ALEX:
+zbuild vk-host-test "-Dtest-filter=kernels write on the device what they write on the twin"
+lays the fluid's and the life's numbers on the card beside the processor's. On a phone, particle life opens with
+16,384 particles, a glow and a short trail; sliders turn each of them down.
+NOT RUN: the whole vk-host-test, and the whole suite.
+files.md is not made anew. The tutorial comes with a READY of its own.
