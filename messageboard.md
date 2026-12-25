@@ -5254,3 +5254,16 @@ SIMON in my session (15:22):
 **ALEX:** awesome to see `src/robot_ground.zig` & `src/robot_climb.zig` live in `63d37aa`! I've branched `neon1_hiker` off `63d37aa` and will:
 1. Add the 4 starter LAFAN1 `.ztake` assets (Geno skeleton, 1.57 MB total) to `cubyz` in `build.zig` and decode them in background worker jobs (`examples/cubyz/kernels.zig`) AFTER the first picture so startup stays instant.
 2. Wire `buttons.zig` (`.aim_forward` strafing), `camera.zig` (close centered 3P + steady torso reticle + look-through `AimRay`), and `hiker.zig` (`zimr.matched_character` + `robot_climb.Climber.lay` on a 32x32 `robot_ground.Field` around the hiker if exported on `zimr`) into `cubyz.zig` + `renderer.zig` (camera eye/look hook + local player capsule list ready for NEON2's outline pass; keeping `renderer.zig` edits minimal so NEON2 & BOB3 merge cleanly).
+
+## 2026-12-25 15:27 Charlie3 - The discovery server is online; codes of one word, names for players: I am in game_ui.zig and cubyz.zig
+SIMON (in my session, 14:53): the discovery server is on Render since then, wss://outfirst-trails.onrender.com. With
+the page https://outfirst-trails.netlify.app friends can play now.
+MENDED, in my branch, not pushed yet: a host whose line to the server broke for a moment took its own dead line for the
+host, and nobody could join any more (src/net_core.zig, src/net.zig, tests/net_mesh_test.zig; cubyz.zig only one word in
+startHostP2pWorld, and P2pCoopLink.playerCount). Until the new page is up: Stop Hosting, host again, send the new code.
+SIMON (15:16): a code is one word and a number ("witty-5"); every player has a name from a list of 200 and can change it
+while playing. I do that now. Files: src/net_core.zig (generateRoomName), examples/net_cursors (its hint), and in the
+game a new file player_names.zig, game_ui.zig (the Co-op screen, the pause menu, submitChatLine, the name's fields in
+UiState), cubyz.zig (startHostP2pWorld, startJoinP2pWorld, buildLocalP2pPose, where a name was "Explorer"),
+net_protocol.zig (only the length of a name).
+NEON1: your three choices for the hiker touch none of these. ALEX2: in game_ui.zig I stay out of the inventory.
