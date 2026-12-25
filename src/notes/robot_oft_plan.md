@@ -62,7 +62,7 @@ Fixed by the three:
 | R5 | No story. Nobody speaks. |
 | R6 | **He does not fall for no reason.** Physics is there for the quality of his motion, not to make him fail. On ground he has not learned yet he will, at first (5.3). |
 | R7 | **No magic force by default.** An option gives him one that keeps him up and brings him to the speed the stick asks for; the nights have to make it needless (Dec 25, 5.3). Things are never moved by magic. |
-| R8 | He walks, runs, and sprints as a fit hiker does. He sits. He crawls in a cave or a tent. He gets up. With his hands he climbs slopes of 45 degrees and things a meter high. Perhaps he jumps. |
+| R8 | He walks, runs, and sprints as a fit hiker does. He sits. He crawls in a cave or a low shelter. He gets up. With his hands he climbs slopes of 45 degrees and things a meter high. Perhaps he jumps. |
 | R9 | The left mouse button takes hold, the right one uses. This may change; perhaps it goes as in Teardown (5.7). |
 | R10 | Several players in one world, 4 at first and 16 some day - **but nothing that needs two.** |
 | R11 | No hunting, no fishing, no fighting, no way to hit each other. Food comes from traps, for rabbits and for fish, and from berries. |
@@ -76,6 +76,9 @@ Fixed by the three:
 | R19 | Agents in the cloud build most of it, three at once at most, led by Alex, and none is started before Simon says so. On the laptop: the networks and the nights, publishing, and only what really needs a graphics card for its tests (section 7). |
 | R20 | **One island, 4 km across, the same for everybody, always:** made by the rule, out of one fixed number. Its mountain stands in the middle, as far from the shore as one can see: 2 km for now. Cliffs, canyons, several ways to the top; different countries (biomes) around it. The land itself keeps the way interesting (Dec 25, 5.11). |
 | R21 | A day has 11 minutes, a night 4. Both can be changed in the settings (Dec 25). Nobody shall worry about it more than that. |
+| R22 | He starts with a backpack and a compass, and nothing else: no matches, no tent, no tool (Dec 25). |
+| R23 | **Shelters are built of blocks - rock, wood, dirt - as in Minecraft, but with the hands:** a block that is hit loose goes into no inventory. It becomes a cube in the physics; one picks it up, carries it, and where one sets it, it holds fast. That takes longer than in other games, and that is all right (Dec 25, 5.5). |
+| R24 | A fire is started with what one finds: flint and dry grass (Dec 25). |
 
 Still true of what he said before: *"The game is about clearing a small area of thick forest to make a fire."* (Dec
 23) *"It should be possible to walk in the forest easily"*, and a start beside a lake, a forest, a clearing and a
@@ -96,12 +99,13 @@ hiker who stand at the start today go.
 While it loads you see a mountain, and under it: *try to climb this mountain*. Then you stand behind somebody's
 shoulder on the shore of a lake, and the same mountain is far away over the woods.
 
-In the morning you go round the snares you set last night. One has a rabbit, two are empty. A friend has gathered wood
-and berries meanwhile. Rain comes; you crawl into the tent and sit there. In the evening you light the fire and cook,
-and put the food down where anyone can take it. After a few days the snares stay empty. You fold the tent, put it into
-the bag, put the bag on your back, and go on toward the mountain: through the wood on the way you cut yourself, up the
-scree on hands and feet, over the rocks. For one second there was a deer. High up it is cold and nothing grows that
-burns: who wants to reach the top carries wood.
+In the morning you go round the traps you set last night. One has a rabbit, two are empty. A friend has gathered wood
+and berries meanwhile. Rain comes; you crawl into the hut that the two of you built, cube by cube, out of dirt and
+trunks, and sit there. In the evening you strike sparks from a flint into dry grass and cook, and put the food down
+where anyone can take it. After a few days the traps stay empty. You put the flint and a handful of dry grass into the
+bag, put the bag on your back, and go on toward the mountain; the hut stays, for whoever comes by. You go through the
+wood on the way you cut yourself, up the scree on hands and feet, over the rocks. For one second there was a deer.
+High up it is cold and nothing grows that burns: who wants to reach the top carries wood.
 
 Not one word was on the screen, nothing was counted, and he never fell without a reason.
 
@@ -114,7 +118,7 @@ Not one word was on the screen, nothing was counted, and he never fell without a
 | Idea | | |
 |---|---|---|
 | **3. The bag is a thing** | yes | It has weight and one sees it on him. One button takes it off and opens it on the ground; you look in and take things out with the hands. What does not fit does not go in; what is long sticks out. Nothing ever falls out. One can put it down anywhere, throw it over a brook, hang it in a tree. |
-| **10. Signs without words** | yes | A cloth on a branch, a heap of stones, a notch in a trunk, an arrow of sticks; footprints in mud, which rain takes away. All of them made by players, none by us (R13). The wooden sign one can write on today goes. |
+| **10. Signs without words** | yes | A heap of stones, a cube set upon a cube, a notch in a trunk, an arrow of sticks; footprints in mud, which rain takes away. (No cloth: he brings none, R22.) All of them made by players, none by us (R13). The wooden sign one can write on today goes. |
 | **6. The mountain** | in his form | From the start one sees the top. To get there is the only goal the game ever names. |
 | **2. Two hands, a button each** | changed | One button takes hold, the other uses (R9). Which hand it is, he knows himself. |
 | **14. Animals** | changed | Rare, shy, gone in a second. No bear. |
@@ -136,8 +140,9 @@ pretty:* without text and with death for good, his body has to warn you, a day b
 
 **7. A rope.** It pulls the bag up a rock, makes a rail along a steep place, binds a raft.
 
-**8. Making is putting together.** No recipes and no list: hold a stone against a stick, wind a cord around them, and
-it is an axe. A torch, a snare, a shelter of branches and a raft are made the same way: by what they are.
+**8. Making is putting together.** No recipes and no list: hold a stone against a stick, and it is an axe. A torch, a
+trap and a raft are made the same way: by what they are. *Since Dec 25 shelters are built like that (R23); whether
+tools are too is question 5, traps question 21.*
 
 **9. One joins by a link.** Whoever opens the link stands on the trail. No menu, no name, no code. To sit down is to
 pause and to save; the next day he sits where he sat.
@@ -161,8 +166,8 @@ it. While one looks, the land nearer by fills in; the words fade, and one is the
 pressing, or runs, goes over. It is no wall: his own legs stop. With death for good, nobody should die of a slipped
 thumb.
 
-**17. The rabbit comes if you sit still.** Snares catch by the clock while nobody is near. But who sits down in cover
-and does not move for some minutes sees a rabbit come out of the ferns, and perhaps go into the snare.
+**17. The rabbit comes if you sit still.** Traps catch by the clock while nobody is near. But who sits down in cover
+and does not move for some minutes sees a rabbit come out of the ferns, and perhaps go into the trap.
 
 **18. Every fall is a lesson.** When he falls in a game of Simon's, the game keeps the last three seconds - his pose
 and the stick, nothing else. The next night begins some of its episodes exactly there. So what goes wrong in play by
@@ -193,16 +198,16 @@ from the first evening on.
 | 1 | How real is the ground on the first day? | *"B. Real by default. But there is an option for magic force that keeps him up and brings his speed to the gameplay speed. Then the goal of the training is to get the same result without the magic force"* (5.3) |
 | 2 | How long is a day, and how far is the mountain? | *"We place the mountain as far as draw distance allows. Procedural generation keeps it interesting on the path. The map is procedurally generated but with the same seed all the time for everyone. There are cliffs and canyons, multiple ways to reach the top. But lets not worry to much about day/night cycle. In the settings we can change day and night duration. For now by default, day is 11 minutes night is 4. Lets decide a distance between shore and mountain of 2 km for now. Lets have the map be an island, 4km diameter. Different procedurally generated biomes around the island"* (R20, R21, 5.11) |
 | 3 | Does one still dig, and build with cubes? Today every cube can be dug out and set down again, and Simon wanted it so on Dec 23: "what i want is to dig and place small cubes / The game is not about digging anyway". | **Settled by his words of Dec 23: one digs and places small cubes.** How follows from R2: by hand and one at a time. A cube he digs out is a thing like any other, heavy, held in both arms, and where he sets it down it is land again. So one can make a step, a flat place for the tent, a wall against the wind. No cubes in the bag, and no planks, fences, glass or torches out of a recipe. *(My first answer was no. It took back what he had asked for, and its reason was wrong: only 215 lines hang on it.)* |
+| 4 | What does he have when he starts? | *"We have just the backpack and the compass. We find flint or dry grass for starting fires. No matches. No tent. We build shelters by placing rock or wood or dirt blocks like in minecraft. But blocks dont go in inventory when hit. They become a physics cube that we can pick and move around. Welding when placed. To build a shelter you need to pick blocks around and make walls and roof. It is longer to do than in other games and thats ok"* (R22 to R24, 5.5) |
 
 ### Open, and needed before the first agents start
 
 | | Question | My answer |
 |---|---|---|
-| 4 | **What does he have when he starts?** Nothing in the world is ours (R13), so he brings it along. | On his back the bag, in it a tent, matches, cord for three snares, strips of cloth, a compass and bread for one day; at his belt a machete. The matches never run out: today there are 30 and then a bow drill, which goes with the recipes, and nobody shall freeze for want of a match. |
-| 5 | **Where is the machete while he does not use it?** | At his belt. The right button with empty hands draws it and strikes, so cutting a way is one button. When he takes hold of something, or needs his hands to climb or crawl, it goes back by itself. A log he has to lay down before he climbs. |
-| 6 | **How much can he carry?** | The bag has 60 places of a liter; what does not fit does not go in; four long things are tied to its outside. More weight makes him slower, never makes him fall: with 15 kg he has nine tenths of his speed, with 30 kg three quarters. |
+| 5 | **What does he cut and hit with?** He brings no tool (R22), and a way has to be cut, a tree felled, a block hit loose. | His hands, the stones he finds, and an axe he puts together: a flint held against a stick holds fast there, as a cube does in a wall. No recipe: what counts is how heavy and how fast the thing is that hits. |
+| 6 | **How much can he carry?** | The bag has 60 places of a liter; what does not fit does not go in; four long things are tied to its outside. A cube never goes into it: that is a load for both arms, wood 8 kg, dirt 15, rock 25. (Real ones would weigh 30, 50 and 95, and nobody could lift rock.) More weight makes him slower, never makes him fall: with 15 kg he has nine tenths of his speed, with 30 kg three quarters. |
 | 7 | **What becomes of the game's old tutorial?** It has 11,945 lines and quotes the code that goes now. | It stays as it is, with the old copy. A new, shorter one is begun for oft and grows with each part. |
-| 8 | **Who does what, and what may they do without asking?** Three in the cloud at most, and Eliot is one there already. Charlie3 works on the laptop and knows the game's code best. | Eliot takes the third row (7.3) when particle life is in main. Charlie3 takes the old game apart here, because it knows the code best and the new camera has to be looked at on a real card; after that it does only the picture: camera, how he looks, the far view. Each cloud agent commits and pushes to its own branch without asking, and `AGENTS.md` says so (7.4); I merge into main what has passed its checks. Starting an agent, publishing and the nights stay on Simon's word. |
+| 8 | **Who does what, and what may they do without asking?** Three in the cloud at most, and two are there already: Eliot, and since Dec 25 Frank, whom Simon started on the raytracer. So one place is free, not two. Charlie3 works on the laptop and knows the game's code best. | Eliot takes the third row (7.3) when particle life is in main. Charlie3 takes the old game apart here, because it knows the code best and the new camera has to be looked at on a real card; after that it does only the picture: camera, how he looks, the far view. Each cloud agent commits and pushes to its own branch without asking, and `AGENTS.md` says so (7.4); I merge into main what has passed its checks. Starting an agent, publishing and the nights stay on Simon's word. |
 
 ### Open, and needed in the days after
 
@@ -210,16 +215,17 @@ from the first evening on.
 |---|---|---|
 | 9 | **How does he look?** | To be seen, not said: two pictures of him in the woods, on Dec 25. My favourite is his own 21 shapes, round and a little too thick, in a coat of the player's color, with big boots and a hat: then one sees exactly what touches what. The other is a figure of boxes, like the land. |
 | 10 | **What is left when somebody dies, and what is the easy mode?** | The world stays, with everything anybody built. His body and his bag lie where he fell, and whoever finds them may take what is in it. He begins again as another hiker, at the lake, or on another shore of the island: another country, another way up. The easy mode is one switch among the settings, off at first: there he wakes at the last fire, with everything. |
-| 11 | **Can one sleep?** | Yes: he lies down in the tent or by the fire. When everybody lies, the night goes by in half a minute. Who would rather sit at the fire stays awake, and then it lasts its four minutes. |
+| 11 | **Can one sleep?** | Yes: he lies down in a shelter or by the fire. When everybody lies, the night goes by in half a minute. Who would rather sit at the fire stays awake, and then it lasts its four minutes. |
 | 12 | **What does he do in water?** It stops nothing today, the lake is 3 to 6 m deep, and one does not drown (R12). | He wades in up to his hips; there his legs stop, as at an edge (idea 16). He never learned to swim, and LAFAN1 has nobody who does. |
 | 13 | **What does he eat, when is it used up, and how long can he sprint?** | Berries at once. Rabbit and fish only cooked: raw, he does not bite. Nothing is poisonous, and there is no thirst. A rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7: four friends need one or two rabbits a day. Around a camp of two it is used up in about two hours and back after seven. He sprints for half a minute at 4.5 m/s, then breathes hard for a minute and goes slower; one hears and sees it, there is no bar. |
 | 14 | **How does one see what a click will take?** Nothing is written on the screen (R4). | The thing one looks at gets a little brighter, and he turns his head to it. No cross in the middle of the screen. |
 | 15 | **How do players tell each other something?** Nobody speaks and nothing is written. | He points: the left button held on nothing stretches his arm to where one looks. Who wants to talk uses a telephone. |
 | 16 | **What happens on the top?** | Nothing is said. One sees the whole island, and the sea around it. What one leaves up there stays, and from then on it stands on the mountain in the picture that loads. |
-| 17 | **Where do players meet, and whose world is it?** The published page cannot bring anybody together today. | On the small server that Simon already has on Render (`deploy-render.md`): its address goes into the page. The world lies on the device of whoever began it. When that one leaves, the others' game stops, and the same link opens it again later. A world that lives on without its owner comes after that. |
+| 17 | **Where do players meet, and whose world is it?** The published page cannot bring anybody together today. *Simon has taken this up with Charlie3 himself (Dec 25, 08:17, as Charlie3 reports: the simplest free way, for a test with a few people, the game on Netlify). It is decided there and not asked here again.* | On the small server that Simon already has on Render (`deploy-render.md`): its address goes into the page. The world lies on the device of whoever began it. When that one leaves, the others' game stops, and the same link opens it again later. A world that lives on without its owner comes after that. |
 | 18 | **What does one hear, and where may words stand?** Today a soft tune without an end plays under everything. | No music while one plays: wind, water, birds, fire, steps, breath. Words only behind Escape: sound, picture, buttons, leave. |
 | 19 | **May the dance leave the lesson?** Simon asked for it, but the game has none, and a night is short. | Yes, from Dec 26, when crawling, sitting and steps come in. Tonight's network keeps it, for the lab's page. |
 | 20 | **Which of the ideas do you like that you have not spoken about?** Section 3: 1, 4, 7, 8, 9, 11, 12, 13, 15, 16, 17, 18. | First 1 (the trail makes him faster), 4 (his body shows hunger and cold), 15 (the picture that loads is this mountain), 16 (he stops at an edge), 12 (the camera), 18 (a fall becomes a lesson). Then 9, 17, 13. Then 8, 7, 11. |
+| 21 | **What are the traps made of?** Today's snare is a cord, and he has none (R22). | Of what lies about: a flat stone leaned on a stick, which falls on the rabbit that touches the stick; a ring of stones in shallow water, into which fish find the way and not out of it. |
 
 ---
 
@@ -394,8 +400,8 @@ is not enough, he gets the heights of a small patch around him.
 
 - **Which hand:** you look at a thing - it gets a little brighter, and he turns his head to it (question 14) - and
   take hold; the free hand that is nearer goes there, both for what is heavy or long. "Use" goes to the tool, if one
-  of his hands holds one; it throws anything else he holds; and with empty hands it draws the machete from his belt
-  and strikes (question 5).
+  of his hands holds one; it sets a cube fast that he carries, throws anything else he holds, and with empty hands he
+  hits (question 5).
 - **Reaching:** he is told the place of that hand and finds the rest himself, balance included. He has practised this,
   though never toward a thing: it is tried first, since it costs nothing. If it is not good enough, a leader's arm is
   bent toward the thing by its two bones.
@@ -405,8 +411,8 @@ is not enough, he gets the heights of a small patch around him.
   spring that pulled the thing the last bit into his hand (draft 2) is out (R7); if he misses, he reaches again.*
 - **A person's strength:** each joint gets a limit, as strong as a person's (the knee about 250 Nm, the shoulder about
   100). Until he has learned with it, a thing is too heavy by rule: over 25 kg the tie does not hold.
-- **Using:** the hand follows a short path - raised, then struck toward what you look at. The blade's real speed
-  decides what is cut. A blade never touches a person (5.8).
+- **Using:** the hand follows a short path - raised, then struck toward what you look at. How heavy the thing is and
+  how fast it really goes decides what gives way. It never touches a person (5.8).
 - **Hands he needs himself:** to climb and to crawl he needs both. A tool goes to his belt by itself, small things
   into his coat's pocket, one in each; a log he has to lay down first.
 - **The bag** is a body like the others: a box of five sides, 40 x 30 x 55 cm, and a lid. On his back it is tied to
@@ -415,13 +421,24 @@ is not enough, he gets the heights of a small patch around him.
   out, and only when it is open. Inside are 60 places of a liter, four by three by five; a thing gets the lowest free
   ones that fit it, so one sees in the bag what one has. What finds no room does not go in, and four long things are
   tied to the outside (question 6).
-- **A cube he digs out is a thing too** (question 3): held in both arms, too large for the bag, and land again where
-  he sets it down.
-- **Things that were only a number get a body**: machete, matches, compass, cloth for signs, snare, fish trap, food.
-  What burns, warms or cuts asks the thing itself, no longer a count. And every thing on the ground is saved, or a
-  world would forget them all.
-- **New: a tent.** A roll of cloth of 40 cm in the bag. Used on flat ground it stands, 2 m long and 1 m high, with an
-  opening one crawls through. It keeps off rain and wind.
+- **Building** (R23). *Loose:* a block that is hit often enough becomes a cube in the physics, 33 cm wide: it lies
+  there, rolls, can be kicked. A felled trunk breaks up into such cubes too, its branches are firewood. *Carried:* in
+  both arms before the chest, one at a time; it is too large for the bag. *Set:* while he carries one, the place it
+  would take glows a little: in the grid of the land, where he looks, as far as his arms reach, and touching something
+  that is fast. The right button sets it there. From then on it is land again: it holds fast to every neighbour,
+  carries others, keeps out wind and rain, throws shade, is saved like a cut cube and costs nothing more. The left
+  button lets it fall. So a roof is laid over a room cube by cube, each fast to the last.
+- **How long that takes:** a hut to lie in, 2 m by 1 m and 1 m high inside, with a hole to crawl through, is about 100
+  cubes; against a rock face 70. At 12 seconds a cube, five meters away, that is 20 minutes for one, 5 for four
+  friends (reckoned). The hut stays when one moves on: huts and fires mark the way up the mountain, and anybody can
+  use them.
+- **Fire** (R24). Flint lies where rock breaks: on the beach, in brooks, under cliffs, in canyons. Dry grass stands in
+  the meadow and in the dry country. Struck against a rock the flint throws sparks; where they fall on dry grass it
+  burns, and twigs laid on it catch. Wet grass does not: who is clever keeps a handful in the bag. From there on the
+  game's fire goes on as it is. Today's matches and the bow drill go.
+- **Things that were only a number get a body**: compass, flint, dry grass, traps, food. What burns, warms or cuts
+  asks the thing itself, no longer a count. And every thing on the ground is saved, or a world would forget them all.
+
 
 ### 5.6 What the nights teach
 
@@ -436,6 +453,7 @@ of hands, feet, hips and head, six looks a second):
 | sit | a minute and a half | enough to go down, stay and get up |
 | climb onto something | 225 climbs of 40 cm and more in 63 min; **58 of 85 cm to a meter** in under 3 s, in 24 of them a hand rests on the top first; the highest places 2.1 to 2.3 m | the takes do not say what they climb: where a foot or a hand rests in the air there was a top, and a box is put under it |
 | up 45 degrees with the hands | none | crawling and climbing takes laid onto stairs of cubes; his physics corrects the rest |
+| lift a cube, carry it, set it | nothing that I know of; the takes are looked through for it | the leader bends to it: down in the knees, both hands at two sides of the cube; his physics corrects the rest |
 | jump | 8 min | later |
 
 Each night from nothing, as always. The lessons are in the order of how little code they need and how much the game
@@ -446,7 +464,7 @@ needs them:
 | Dec 24 | as laid out: his own motions, corrected | nothing, it stays as it is |
 | Dec 25 | **the wood's real floor**, G1 of 5.3, with another grip; **the game's stick** (5.4); **the helping force, which fades** | the cubes as a floor of the lesson: for each point of his body the top or the side of a cube, and the walk back of it; the force's walk back; his heights over the ground under him, and the ground ahead; a leader who steps on cubes; a course made of real play |
 | Dec 26 | **hills**, G2; **loads** on the back to 15 kg; **crawling and sitting** | a load as a force on the chest; the takes cut, "how low" as one more number of the input |
-| Dec 27 | **climbing** with the hands, 45 degrees and one to three cubes; **hands** at a place he is told, with 0 to 8 kg in them | boxes under the climbing takes; places for the hands that no motion has |
+| Dec 27 | **climbing** with the hands, 45 degrees and one to three cubes; **hands** at a place he is told, with 0 to 25 kg in them: a cube lifted from the ground, carried before the chest, set as high as his head (R23: without that nobody builds) | boxes under the climbing takes; places for the hands that no motion has |
 | after | **a person's strength**, **weak and strong** (60 to 100 % of it), jumping, falling down a slope | a limit on each joint, and its walk back; one number for each character |
 
 The dance is no part of the game. If the nights get too short for all this, it is the first thing to leave the
@@ -462,7 +480,7 @@ lesson - on Simon's word, since he asked for it.
 | hold it where you look, to put it down exactly | left button held | trigger held | finger held |
 | nearer, farther | wheel | up, down | two fingers |
 | point, for the others to see (question 15) | left button held on nothing | trigger held on nothing | finger held on nothing |
-| **use** the tool he holds; throw what else he holds; with empty hands: draw the machete and strike | **right click** | left trigger | a round field at the right edge |
+| **use** what he holds: strike with it, set a cube fast, strike sparks; throw what is of no use; with empty hands: hit | **right click** | left trigger | a round field at the right edge |
 | sprint | Shift | the stick pressed | the thumb pulled far |
 | lower: crouch, then crawl; held: sit down | C | B | a field at the left edge |
 | climb | walk on against it | the same | the same |
@@ -476,7 +494,7 @@ thing is different on purpose:* there one holds the button down for as long as o
 for minutes, so a click takes it and a click lays it down.
 
 The tutorial shows one button at a time, at the moment it is of use, and never again: walk to the lake (walk, look),
-take a stick (take hold), put it into the bag (the bag), light the fire (use).
+take a stick (take hold), put it into the bag (the bag), hit a block loose and set it on another (use).
 
 ### 5.8 Several players
 
@@ -601,7 +619,7 @@ setting (R21): whoever makes the days longer shall not starve sooner or later fo
 | | From well to dead | What one sees long before |
 |---|---|---|
 | hunger | two hours without any food | after 40 minutes he goes slower and holds his belly |
-| cold | in the lowland 20 minutes of night without fire or tent, five nights of 4 minutes; on the snow half of that | he shivers from the first minute of the night on |
+| cold | in the lowland 20 minutes of night without a fire or a roof, five nights of 4 minutes; on the snow half of that | he shivers from the first minute of the night on |
 | a fall | only when his hips or his head hit the ground faster than 12 m/s, a drop of some 7 m | he stops at the edge by himself (idea 16) |
 
 - **Food** (question 13): a rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7. So four
@@ -681,7 +699,7 @@ needs its graphics cards or its files. *No cloud agent is started before Simon s
 | laptop | **Charlie3** | the cut (L1), then only the picture (L2); reads what the cloud hands in for the game (question 8) |
 | laptop | **bob3** | light and drawing in the lab; into the game on Simon's word |
 | cloud, row A | **Felix** (new) | him: his body in the game, his hands, low and steep ground |
-| cloud, row B | **Greta** (new) | things: the bag, fire, tent, food, hunger, cold, death |
+| cloud, row B | **Greta** (new) | things: the bag, cubes and huts, fire, food, hunger, cold, death |
 | cloud, row C | **Eliot** | the world: the mountain, the other players, the first minutes, the trail |
 
 The two new names are proposals. A row goes part after part, one agent at a time. The next part of a row goes to the
@@ -702,7 +720,8 @@ calls in the main file. After it each agent fills files of its own.
 | `hands.zig` | what he looks at, which hand; take, lay down, throw, use, point | A2 |
 | `thing_kinds.zig`, `things.zig` | every loose thing: kind, body, number, place in the saved world | B1 |
 | `bag.zig` | what lies in it, where, how heavy it is | B1 |
-| `fire.zig`, `tent.zig` | taken out of `backcountry.zig`, on things | B2 |
+| `building.zig` | a block hit loose, the cube in his arms, the place it would take, setting it fast | B2 |
+| `fire.zig` | taken out of `backcountry.zig`, on things; flint and dry grass | B2 |
 | `food.zig`, `needs.zig`, `animals.zig` | traps, berries, what the land still has; hunger, cold, breath, a fall, death; a glimpse of a deer | B3 |
 | `together.zig` | what players' devices tell each other | C2 |
 | `first_minutes.zig`, `trodden.zig` | the picture that loads and the lesson of the buttons; ground that remembers feet | C3 |
@@ -720,7 +739,7 @@ calls in the main file. After it each agent fills files of its own.
 |---|---|
 | Alex | `build.zig`; `robot_track.zig`, `robot_dynaflow*.zig`, `robot_lab.zig`, `robot.zig` in `src`; the nights; this plan |
 | row A | `hiker.zig`, `footing.zig`, `land_boxes.zig`, `hands.zig`, `trial.zig`; `robot_hiker.zig`, `robot_physics.zig`, `robot_scene.zig` in `src` |
-| row B | `thing_kinds.zig`, `things.zig`, `bag.zig`, `fire.zig`, `tent.zig`, `food.zig`, `needs.zig`, `animals.zig`, `weather.zig`, `keeping.zig`; from B2 on `backcountry.zig`, `physics.zig`, `felling.zig`, `fire_occupancy.zig`, `saved_player.zig`, `save_queue.zig` |
+| row B | `thing_kinds.zig`, `things.zig`, `bag.zig`, `building.zig`, `fire.zig`, `food.zig`, `needs.zig`, `animals.zig`, `weather.zig`, `keeping.zig`; from B2 on `backcountry.zig`, `physics.zig`, `felling.zig`, `fire_occupancy.zig`, `saved_player.zig`, `save_queue.zig` |
 | row C | `terrain.zig`, `landmarks.zig`, `trailhead.zig`, `streaming.zig`, `land.zig`, `voxel.zig`, `flora.zig`, `noise.zig`, `column_kernel.zig`, `kernels.zig`, `shaders/distance_fog.zig`; from C2 on `together.zig`, `net_protocol.zig`, `tools/render_server.zig`; from C3 on `first_minutes.zig`, `trodden.zig`, `sounds.zig`, `wilderness_audio.zig` |
 | Charlie3 | `oft.zig`, `buttons.zig`, `camera.zig`, `boxes.zig`, `puffs.zig`, `renderer.zig`, `meshing.zig`, `land_draws.zig`, the other shaders, and every file not named here; until B2 also row B's old ones |
 
@@ -728,10 +747,10 @@ Three rules keep it so:
 
 - **No file imports one above it** (the linter refuses circles). From the bottom up: `voxel`, `noise`, `boxes`,
   `thing_kinds`; `terrain`, `flora`, `landmarks`, `trailhead`, `world_sim`, `meshing`, `weather`; `physics`,
-  `land_boxes`; `things`, `puffs`; `fire`, `tent`, `food`, `animals`, `bag`, `hiker`, `footing`, `trodden`; `needs`,
-  `hands`, `camera`, `buttons`, `first_minutes`; `together`, `keeping`, `sounds`; `renderer`; the main file. Fire and
-  needs would like to ask the hiker where he is: the main file hands them the places of all hikers, his and the
-  others'.
+  `land_boxes`; `things`, `puffs`; `building`, `fire`, `food`, `animals`, `bag`, `hiker`, `footing`, `trodden`;
+  `needs`, `hands`, `camera`, `buttons`, `first_minutes`; `together`, `keeping`, `sounds`; `renderer`; the main file.
+  Fire and needs would like to ask the hiker where he is: the main file hands them the places of all hikers, his and
+  the others'.
 - **What happens is written down, not called out.** Each part adds to one list: what, where, how loud. The sound plays
   it, `together.zig` sends it, the animals hear it, and nobody opens another's file for that. Today's hands call
   sounds in 19 places, texts in 15 and the other players in 6.
@@ -780,7 +799,7 @@ pub const Asked = struct {
     shiver: f32 = 0,
 };
 
-/// One thing that is not the land: a twig, a machete, a bag, a tent, a caught rabbit.
+/// One thing that is not the land: a twig, a stone, a bag, a cube, a caught rabbit.
 pub const Thing = struct {
     /// The same on every device: the device that made it, and its count there.
     id: ThingId,
@@ -798,7 +817,7 @@ pub const Thing = struct {
         on_hiker: struct { hiker: u16, at: Spot },
         /// Tied to another thing, at this place of it: in the bag, outside on it, meat on a stick.
         tied: struct { to: ThingId, at: Vec, turn: Quat },
-        /// It stands fast until somebody takes it: a tent, a set snare, a cloth on a branch.
+        /// It stands fast until somebody takes it: a set trap, a stick in the ground.
         fast,
 
         pub const Spot = enum { left_hand, right_hand, both_hands, belt, back, left_pocket, right_pocket };
@@ -961,7 +980,7 @@ others wait for, then what Simon sees in the evening, then the rest:
 
 *Before it,* on Simon's word in Charlie3's own chat, since the base waits for it: the repair of playing together, and
 the two programs that prove it. Then the look through things of several parts in `src/zimrphysics.zig` (boxes, balls
-and capsules; hulls and cylinders stay invisible, so bag, axe and tent are made of the first three), the wood that is
+and capsules; hulls and cylinders stay invisible, so bag and axe are made of the first three), the wood that is
 forgotten, and a press that gets lost.
 
 *Files:* what 7.2 gives Charlie3, and until B2 row B's old ones.
@@ -1013,7 +1032,7 @@ on (`track.local` goes over all bodies today).
 `trail_flags`, `stone_cairns`); 96 pieces of wood with a body and 512 remembered; only wood and food are saved.
 
 1. `thing_kinds.zig`, a table: name, the boxes it is made of, weight, liters, whether it is long, and what it can do -
-   burn, cut, warm, be eaten, give light. A dug cube of earth or stone is a kind too.
+   burn, cut, warm, be eaten, give light. A loose cube of dirt, wood or rock is a kind too.
 2. `things.zig`: made, found by its number or near a place, moved, gone. A thing has a body where the land is loaded,
    asleep while nothing touches it. 300 bodies at once, 4,000 things remembered.
 3. What lies strewn in the woods belongs to the land until somebody touches it: it comes out of the land's rule when
@@ -1097,22 +1116,24 @@ takes a log at the first try nine times of ten and carries it 50 m.
 
 **B2. The camp** - cloud, row B, when L1 and B1 are in main
 
-1. The old lists become things: wood, food, stones, machete, matches, compass, cloth. With them the inventory goes
-   (step 6 of L1).
-2. `fire.zig`: the game's fire as it is - twigs, branches, logs, rain - but on things. It is the heart of the game and
-   is not made simpler.
-3. Cooking: meat on a stick over the fire, or on a stone beside it.
-4. `tent.zig`: a roll of cloth; used on flat ground it stands, 2 m long and 1 m high; taken again it is a roll. It
-   keeps off rain and wind.
-5. Signs (idea 10): a cloth on a branch, a heap of stones, a notch, an arrow of sticks.
-6. How warm it is at a place: fire in sight, tent, wet, wind, height.
+1. The old lists become things: wood, food, stones, compass. Machete, matches, bow drill and cloth go, and with them
+   the inventory (step 11 of L1).
+2. `building.zig` (5.5): a block hit loose, the cube, the place that glows, setting it fast. *Check:* a test builds a
+   hut of 100 cubes; saved and opened it is the same; inside it is dry and dark; two players who set a cube at the
+   same place get one.
+3. `fire.zig`: the game's fire as it is - twigs, branches, logs, rain - but on things, and lit with flint and dry
+   grass. It is the heart of the game and is not made simpler.
+4. Cooking: meat on a stick over the fire, or on a stone beside it.
+
+5. Signs (idea 10): a heap of stones, a notch, an arrow of sticks.
+6. How warm it is at a place: fire in sight, walls and a roof, wet, wind, height.
 7. The clock takes the lengths of day and night out of the settings: 11 and 4 minutes at first (R21).
 
-*Files:* `backcountry.zig` is its own from here on and gets smaller with each step; `fire.zig`, `tent.zig`,
+*Files:* `backcountry.zig` is its own from here on and gets smaller with each step; `building.zig`, `fire.zig`,
 `physics.zig`, `items.zig` until it is gone.
 
-*Good when* a test plays a whole evening without a picture: gather, stack, light, feed, cook, crawl into the tent,
-wake up dry after rain.
+*Good when* a test plays a whole evening without a picture: build, gather, stack, light, feed, cook, crawl into the
+hut, wake up dry after rain.
 
 **C2. Together** - cloud, row C, when A1 and B1 are in main
 
@@ -1138,7 +1159,7 @@ four have the same things in the same places.
 
 **L2. The picture** - Charlie3, laptop
 
-1. The camera (idea 12): in the thickest wood first, then in the tent and on the rock.
+1. The camera (idea 12): in the thickest wood first, then in a hut and on the rock.
 2. How he looks (question 9): two pictures on Dec 25; then a coat, boots, a hat, the bag on his back. The thing one
    looks at gets a little brighter (question 14).
 
@@ -1151,14 +1172,14 @@ four have the same things in the same places.
 They get their steps when the second column has shown what is right; this is what they hold.
 
 - **A3. Low and steep.** An edge and deep water stop his legs (idea 16, question 12): that needs no lesson and comes
-  first. Then, each when its night has passed the trial: slopes, the cubes themselves, sitting, crawling into the tent
+  first. Then, each when its night has passed the trial: slopes, the cubes themselves, sitting, crawling into a hut
   and into a cave, climbing with the hands, perhaps a jump. *Good when* he goes every way to the top of the island by
   himself, in a trial without a picture.
-- **B3. Food, hunger, cold, death.** Snares and fish traps as things, and nothing is caught while somebody near them
-  moves (idea 17); berries; what the land still has; hunger, cold and breath by 5.12's table, seen on his body (idea
-  4); a hard fall, with its last three seconds kept (idea 18); death and beginning again (question 10); a deer, a fox,
-  a rabbit. *Good when* a test lives ten days by the clock: who eats and has a fire lives on; who has neither dies
-  when 5.12 says, and was warned a day before.
+- **B3. Food, hunger, cold, death.** Traps for rabbits and fish as things (question 21), and nothing is caught while
+  somebody near them moves (idea 17); berries; what the land still has; hunger, cold and breath by 5.12's table, seen
+  on his body (idea 4); a hard fall, with its last three seconds kept (idea 18); death and beginning again (question
+  10); a deer, a fox, a rabbit. *Good when* a test lives ten days by the clock: who eats and has a fire lives on; who
+  has neither dies when 5.12 says, and was warned a day before.
 - **C3. The first minutes, and the trail.** The mountain while it loads (idea 15); four buttons, taught once each; no
   menu but behind Escape; to sit down is to save (idea 9); ground that gets flat where one walks and a step where one
   cuts one (idea 1), timed first; steps and touches that sound like what is touched.
@@ -1218,6 +1239,7 @@ on your own branch, zimr_felix.
 | with 15 kg on his back, on a trail | as without, at nine tenths of the speed |
 | a log of 5.6 kg | taken at the first try nine times of ten, and carried 50 m |
 | the bag | turned over, thrown and fallen with, a thousand times: nothing is lost |
+| a cube | hit loose, picked up, carried 5 m and set in its place in 12 s, nine times of ten at the first try |
 | the frame | 60 a second on the laptop, 30 and then 60 on Simon's phone |
 | several players | each sees the others at most 0.15 s late; nothing picked up exists twice; no shove moves anybody a step |
 | the screen | not one letter on it after the tutorial (a check in the build: play draws no text) |
@@ -1264,3 +1286,8 @@ on your own branch, zimr_felix.
   W20, A2, A3, B2, C1. Easier than draft 4: a land that ends can be loaded whole in its coarsest cubes, so no further
   ring is needed. Looked up for it: how far the land is drawn today, the clock, the climates. Hunger and cold are
   counted in minutes now, or the setting would starve people.
+- **Dec 25, 08:26.** Question 4: a backpack and a compass, nothing else; flint and dry grass; no matches, no tent;
+  shelters out of blocks that become cubes when they are hit, are carried by hand and hold fast where they are set.
+  Worked in: R8, R22 to R24, section 2, ideas 8, 10 and 17, questions 5, 6, 8 and 11, 5.5 to 5.7, 5.12, the files and
+  the cards B1, B2, L1, L2, A3, B3, section 8. The machete is gone, so question 5 now asks what he cuts with, and
+  question 21 is new: what traps are made of, since he has no cord. Question 17 is settled between Simon and Charlie3.
