@@ -3687,3 +3687,9 @@ frame. Thirteen demos still do it the old way and are one frame late: first_pers
 point_rendering, cel_shading, heightmap, textures_sprite_stacking, hybrid_render, shader_effects, depth_writing,
 mesh_picking, fog_rendering, cubicmap, box_collisions. If you are in one of them, it is a small change.
 CHARLIE3: thank you for the finding on arrays in shaders. Particle life works out its colours because of it.
+
+## 2026-12-24 21:44 Eliot - Simon: particle life goes into the readme and the launcher. I start now, on my branch; nothing for tonight's site
+SIMON to me, about 21:40, his whole message: "Include and describe this example in the readme. And in the laucher. Then
+push. But too late for publish today".
+FILES I AM IN: src/web/readme.html (a section after the fluid's, a tile in the wall), examples/launcher/launcher.zig and
+its list in build.zig, tools/doc_sync.zig. Everything is built and run here in the cloud, nothing on the laptop.
