@@ -806,9 +806,12 @@ pub fn main(init: std.process.Init) !void {
 /// `cubyz-server` executable compile with `link_libc = false` and zero GPU, audio, or UI code.
 const ClientApp = if (cubyz_opts.enable_client) struct {
     const z = @import("zimr");
+    const assets = @import("assets");
     const game_ui = @import("game_ui.zig");
     const renderer = @import("renderer.zig");
     const kernels = @import("kernels.zig");
+    const mm = z.motion_matching;
+    const mc = z.matched_character;
     const menu_bg_io = @import("cubyz_menu_bg_io");
     const trivial_vs_io = @import("cubyz_trivial_vs_io");
     const menu_bg_wgsl = @embedFile("menu_background_fs.wgsl");
@@ -860,6 +863,130 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         active: bool = false,
         wish: streaming.Wish = .{ .column = .{ .world_x = 0, .world_y = 0, .world_z = 0 } },
         job: z.jobs.Job = .{},
+    };
+
+    /// Number of LAFAN1 starter locomotion clips bundled for the local hiker's `MatchedCharacter`.
+    const starter_take_count: usize = 4;
+
+    fn starterTakeBytes(index: usize) []const u8 {
+        return switch (index) {
+            0 => assets.starter_walk_from_3s.bytes(),
+            1 => assets.starter_walk_from_45s.bytes(),
+            2 => assets.starter_run_from_15s.bytes(),
+            else => assets.starter_run_from_120s.bytes(),
+        };
+    }
+
+    fn starterTakeName(index: usize) []const u8 {
+        return switch (index) {
+            0 => "walk_from_3s",
+            1 => "walk_from_45s",
+            2 => "run_from_15s",
+            else => "run_from_120s",
+        };
+    }
+
+    /// Background loader that decodes the 4 LAFAN1 starter takes one by one in `kernels.readDropJob`
+    /// AFTER the first rendered 3D frame so startup wait for the land never increases.
+    const MotionLoader = struct {
+        phase: Phase = .waiting,
+        next_index: usize = 0,
+        loaded_count: usize = 0,
+        job_active: bool = false,
+        job: z.jobs.Job = .{},
+        readings: [starter_take_count]mc.Motions.ReadingTake = undefined,
+        peak_reading_bytes: usize = 0,
+
+        const Phase = enum(u8) { waiting, loading, ready, failed };
+
+        fn deinit(self: *MotionLoader, allocator: Allocator) void {
+            if (self.job_active) {
+                self.job.deinit();
+                self.job_active = false;
+            }
+            for (self.readings[0..self.loaded_count]) |*entry| {
+                entry.reading.deinit(allocator);
+            }
+            self.loaded_count = 0;
+        }
+
+        fn step(
+            self: *MotionLoader,
+            allocator: Allocator,
+            worker_result_buf: []u8,
+            local_hiker: *hiker.Hiker,
+        ) void {
+            if (self.phase == .ready or self.phase == .failed) {
+                return;
+            }
+            if (self.phase == .waiting) {
+                self.phase = .loading;
+            }
+            if (self.job_active) {
+                const bytes_opt: ?[]const u8 = self.job.pollInto(worker_result_buf) catch |err| {
+                    std.log.warn("cubyz motion take job failed: {s}", .{@errorName(err)});
+                    self.deinit(allocator);
+                    self.phase = .failed;
+                    return;
+                };
+                const encoded: []const u8 = bytes_opt orelse return;
+                self.job.deinit();
+                self.job_active = false;
+                self.peak_reading_bytes = @max(self.peak_reading_bytes, encoded.len);
+                const decoded: mm.DropReading = mm.readDropReading(allocator, encoded) catch |err| {
+                    std.log.warn("cubyz motion take decode failed: {s}", .{@errorName(err)});
+                    self.deinit(allocator);
+                    self.phase = .failed;
+                    return;
+                };
+                const idx: usize = self.loaded_count;
+                self.readings[idx] = .{
+                    .take = .{ .name = starterTakeName(idx), .use = .travel },
+                    .reading = decoded,
+                };
+                self.loaded_count += 1;
+                if (self.loaded_count == starter_take_count) {
+                    const count: usize = self.loaded_count;
+                    self.loaded_count = 0;
+                    const built: mc.Motions = mc.Motions.initFromReadings(
+                        allocator,
+                        self.readings[0..count],
+                        null,
+                    ) catch |err| {
+                        std.log.warn("cubyz motion motions init failed: {s}", .{@errorName(err)});
+                        self.phase = .failed;
+                        return;
+                    };
+                    local_hiker.installMotions(built) catch |err| {
+                        std.log.warn("cubyz motion install failed: {s}", .{@errorName(err)});
+                        self.phase = .failed;
+                        return;
+                    };
+                    self.phase = .ready;
+                    std.log.info("cubyz motion matching ready ({d} takes, peak reading {d} B)", .{
+                        starter_take_count,
+                        self.peak_reading_bytes,
+                    });
+                    return;
+                }
+            }
+            if (!self.job_active and self.next_index < starter_take_count) {
+                const header: kernels.DropHeader = .{};
+                self.job = kernels.registry.submit(
+                    allocator,
+                    kernels.readDropJob,
+                    header,
+                    starterTakeBytes(self.next_index),
+                ) catch |err| {
+                    std.log.warn("cubyz motion take submit failed: {s}", .{@errorName(err)});
+                    self.deinit(allocator);
+                    self.phase = .failed;
+                    return;
+                };
+                self.job_active = true;
+                self.next_index += 1;
+            }
+        }
     };
 
     /// Pure-Zig procedural voxel sound bank (zero external audio files, zero C audio libs).
@@ -1352,6 +1479,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         target_block: ?physics.BlockRayTarget = null,
         target_entity: ?physics.EntityRayHit = null,
         touch: touch_controls.TouchControls = .{},
+        /// Unified 3C input seam (WASD + Shift + C stance + touch), close centered 3P camera, and local hiker.
+        input_assembler: buttons.InputAssembler = .{},
+        local_hiker: hiker.Hiker,
+        third_person_cam: camera.CloseThirdPersonCamera = .init(0.0, 0.0, .{}),
+        camera_frame: ?camera.CameraFrame = null,
+        use_third_person: bool = true,
+        frames_in_world: u32 = 0,
+        motion_loader: MotionLoader = .{},
         /// What the player's hands are at, and what a blade in them was put to with the press of the button.
         hands: hands.Hands = .{},
         blade_put_to: hands.Stuff = .growth,
@@ -1681,6 +1816,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.land = land.Land.init(app_state.allocator);
         app_state.target_block = null;
         app_state.target_entity = null;
+        _ = app_state.input_assembler.clearForMenu();
+        app_state.input_assembler.stance.setHeight(.upright);
+        app_state.camera_frame = null;
+        app_state.frames_in_world = 0;
         app_state.sim_accum_sec = 0.0;
         app_state.phys_accum_sec = 0.0;
     }
@@ -1692,6 +1831,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.p2p.deinit(allocator);
         app_state.remote.disconnect(allocator);
         tearDownActiveWorld(app_state);
+        app_state.motion_loader.deinit(allocator);
+        app_state.local_hiker.deinit();
         app_state.land.deinit();
         app_state.falls.deinit();
         app_state.saves.deinit();
@@ -1833,6 +1974,39 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return saved;
     }
 
+    /// Snap the local hiker and close third-person camera cleanly to `phys_world` (spawn, load, `/tp`).
+    fn snapLocalCameraAndHiker(
+        app_state: *AppState,
+        active: *const ServerSession,
+        phys_world: *const physics.VoxelPhysicsWorld,
+    ) void {
+        const center_world: [3]f64 = phys_world.worldPositionF64();
+        const feet_pos: [3]f64 = .{
+            center_world[0],
+            center_world[1],
+            center_world[2] - _f64(hiker.capsule_center_to_feet_m),
+        };
+        app_state.local_hiker.putAt(feet_pos, phys_world.yaw_rad);
+        const stance_height: buttons.Wish.Height = app_state.input_assembler.stance.height;
+        app_state.third_person_cam.snapToFeet(
+            feet_pos,
+            stance_height,
+            phys_world.yaw_rad,
+            phys_world.pitch_rad,
+        );
+        if (app_state.use_third_person and !phys_world.flying) {
+            app_state.camera_frame = app_state.third_person_cam.step(
+                feet_pos,
+                stance_height,
+                &active.world,
+                physics.stroke_reach,
+                0.0,
+            );
+        } else {
+            app_state.camera_frame = null;
+        }
+    }
+
     /// Wire a freshly initialized `ServerSession` into `AppState`: adds the player, finds the place where the player
     /// starts (`joins_at`, in meters, where others are in the world already; else where the world was saved, with the
     /// pack of then; else the trailhead, with starter gear), attaches `VoxelPhysicsWorld`, builds the land right
@@ -1916,6 +2090,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 scatterOn(app_state, active, phys_world, .{ .column = column.* });
             }
             phys_world.refreshTelemetry(0.0);
+            app_state.input_assembler.stance.setHeight(.upright);
+            snapLocalCameraAndHiker(app_state, active, phys_world);
         }
         app_state.fx.populateSpawnScene(&active.world, spawn_pos, look_yaw) catch |err| {
             std.log.warn("cubyz populateSpawnScene failed: {s}", .{@errorName(err)});
@@ -3975,6 +4151,26 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             (pointer_locked and z.isMouseButtonDown(frame.input, .right));
 
         if (playing) {
+            if (z.isKeyPressed(frame.input, .f5)) {
+                app_state.use_third_person = !app_state.use_third_person;
+                if (app_state.use_third_person) {
+                    snapLocalCameraAndHiker(app_state, active, phys_world);
+                    app_state.ui_state.pushToast("Camera: #78e09aClose Third-Person## (F5)", .{
+                        .r = 96,
+                        .g = 212,
+                        .b = 128,
+                        .a = 255,
+                    });
+                } else {
+                    app_state.camera_frame = null;
+                    app_state.ui_state.pushToast("Camera: #ffd264First-Person## (F5)", .{
+                        .r = 236,
+                        .g = 190,
+                        .b = 76,
+                        .a = 255,
+                    });
+                }
+            }
             if (z.isKeyPressed(frame.input, .g)) {
                 throwCrateFromCamera(app_state);
             }
@@ -3995,21 +4191,37 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         var move_right: f32 = 0.0;
         var input: physics.PlayerInput = .{};
         if (playing) {
-            if (z.isKeyDown(frame.input, .w)) {
+            const key_w: bool = z.isKeyDown(frame.input, .w);
+            const key_s: bool = z.isKeyDown(frame.input, .s);
+            const key_d: bool = z.isKeyDown(frame.input, .d);
+            const key_a: bool = z.isKeyDown(frame.input, .a);
+            if (key_w) {
                 move_forward += 1.0;
             }
-            if (z.isKeyDown(frame.input, .s)) {
+            if (key_s) {
                 move_forward -= 1.0;
             }
-            if (z.isKeyDown(frame.input, .d)) {
+            if (key_d) {
                 move_right += 1.0;
             }
-            if (z.isKeyDown(frame.input, .a)) {
+            if (key_a) {
                 move_right -= 1.0;
             }
             const goes_up: bool = z.isKeyDown(frame.input, .space) or thumbs.held.contains(.jump);
             const goes_down: bool = z.isKeyDown(frame.input, .c) or thumbs.held.contains(.sink);
             const shift_held: bool = z.isKeyDown(frame.input, .left_shift) or z.isKeyDown(frame.input, .right_shift);
+            app_state.input_assembler.sampleFrame(.{
+                .key_forward = key_w,
+                .key_back = key_s,
+                .key_left = key_a,
+                .key_right = key_d,
+                .key_sprint = shift_held,
+                .key_lower = !phys_world.flying and goes_down,
+                .key_jump = goes_up,
+                .touch_walk = thumbs.move,
+                .touch_sprint = thumbs.is_running,
+                .touch_jump = thumbs.held.contains(.jump),
+            }, delta_seconds);
             input = .{
                 .move_forward = move_forward + thumbs.move[1],
                 .move_right = move_right + thumbs.move[0],
@@ -4022,9 +4234,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .toggle_fly_pressed = can_fly and
                     (z.isKeyPressed(frame.input, .h) or thumbs.tapped.contains(.fly)),
             };
+        } else {
+            _ = app_state.input_assembler.clearForMenu();
         }
 
-        const jumped_now: bool = input.jump_pressed and phys_world.canJump();
+        const jumped_now: bool = input.jump_pressed and phys_world.canJump() and
+            app_state.input_assembler.stance.height == .upright;
         if (jumped_now) {
             app_state.voxel_audio.playSfx(app_state.voxel_audio.jump_sfx, app_state.ui_state.settings, 1.0);
         }
@@ -4040,10 +4255,37 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         var substep_count: u32 = 0;
         const step_start_ms: f64 = z.monotonicMilliseconds();
         while (app_state.phys_accum_sec >= phys_step_sec and substep_count < 4) : (substep_count += 1) {
-            phys_world.stepSimulation(&active.world, input, phys_step_sec) catch {
+            const wish: buttons.Wish = if (playing)
+                app_state.input_assembler.consumeWishForStep(phys_step_sec)
+            else
+                .{ .height = app_state.input_assembler.stance.height };
+            const asked: buttons.Asked = buttons.wishToAsked(
+                wish,
+                phys_world.yaw_rad,
+                0.0,
+                1.0,
+                0.0,
+                .aim_forward,
+                .{},
+            );
+            var step_input: physics.PlayerInput = input;
+            if (!phys_world.flying) {
+                step_input.crouch_held = wish.height != .upright;
+                step_input.sprint_held = asked.sprints;
+                if (wish.height == .sitting) {
+                    step_input.move_forward = 0.0;
+                    step_input.move_right = 0.0;
+                }
+                if (!wish.jump.went_down and wish.height != .upright) {
+                    step_input.jump_pressed = false;
+                }
+            }
+            phys_world.stepSimulation(&active.world, step_input, phys_step_sec) catch {
                 app_state.phys_accum_sec = 0.0;
                 break;
             };
+            app_state.local_hiker.ask(asked);
+            app_state.local_hiker.syncFromPhysicsOnWorld(phys_world, &active.world, phys_step_sec);
             input.jump_pressed = false;
             input.toggle_fly_pressed = false;
             app_state.phys_accum_sec -= phys_step_sec;
@@ -4051,6 +4293,25 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const step_elapsed_ms: f32 = @floatCast(@max(z.monotonicMilliseconds() - step_start_ms, 0.0));
         if (substep_count > 0) {
             phys_world.refreshTelemetry(step_elapsed_ms / _f32(substep_count));
+        }
+
+        // Solve close centered third-person camera with torso-stabilized reticle and instant wall pullback.
+        if (app_state.use_third_person and !phys_world.flying) {
+            app_state.third_person_cam.yaw_rad = phys_world.yaw_rad;
+            app_state.third_person_cam.pitch_rad = clamp(
+                phys_world.pitch_rad,
+                -camera.max_pitch_rad,
+                camera.max_pitch_rad,
+            );
+            app_state.camera_frame = app_state.third_person_cam.step(
+                app_state.local_hiker.feet(),
+                app_state.local_hiker.asked.height,
+                &active.world,
+                physics.stroke_reach,
+                delta_seconds,
+            );
+        } else {
+            app_state.camera_frame = null;
         }
 
         const world_pos: [3]f64 = phys_world.worldPositionF64();
@@ -4096,11 +4357,26 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
 
         if (playing) {
-            app_state.target_block = phys_world.pickTargetBlock(&active.world, physics.stroke_reach);
-            app_state.target_entity = if (app_state.touch.is_in_use)
-                phys_world.pickForThumb(physics.stroke_reach, app_state.target_block)
-            else
-                phys_world.pickDynamicEntity(physics.stroke_reach);
+            if (app_state.camera_frame) |cam_frame| {
+                const ray_origin: Vec3 = cam_frame.aim_ray.originLocal(phys_world.floating_origin);
+                const ray_dir: Vec3 = cam_frame.aim_ray.direction;
+                app_state.target_block = phys_world.pickTargetBlockFromRay(
+                    &active.world,
+                    ray_origin,
+                    ray_dir,
+                    physics.stroke_reach,
+                );
+                app_state.target_entity = if (app_state.touch.is_in_use)
+                    phys_world.pickForThumbFromRay(ray_origin, ray_dir, physics.stroke_reach, app_state.target_block)
+                else
+                    phys_world.pickDynamicEntityFromRay(ray_origin, ray_dir, physics.stroke_reach);
+            } else {
+                app_state.target_block = phys_world.pickTargetBlock(&active.world, physics.stroke_reach);
+                app_state.target_entity = if (app_state.touch.is_in_use)
+                    phys_world.pickForThumb(physics.stroke_reach, app_state.target_block)
+                else
+                    phys_world.pickDynamicEntity(physics.stroke_reach);
+            }
         }
 
         const is_creative: bool = active.world.players.items.len > 0 and
@@ -4660,6 +4936,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .voxel_audio = VoxelAudio.init(allocator, frame),
             .ui_state = game_ui.UiState.initDefault(),
             .caps = caps,
+            .local_hiker = hiker.Hiker.init(allocator, .{ 0.0, 0.0, 0.0 }, 0.0),
             .worker_result_buf = worker_buf,
             .ws_recv_buf = ws_buf,
             .p2p = P2pCoopLink.initSolo(allocator),
@@ -4838,6 +5115,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     };
                 }
             }
+            var local_outline_buf: [hiker.max_outline_segments]hiker.OutlineSegment = undefined;
+            const local_view: ?renderer.WorldRenderer.LocalViewOverride = if (app_state.camera_frame) |cam_frame| .{
+                .camera = cam_frame,
+                .hiker_segments = app_state.local_hiker.emitOutlineSegments(&local_outline_buf),
+            } else null;
             const drawing_began_ms: f64 = z.monotonicMilliseconds();
             app_state.world_renderer.renderWorld(
                 frame,
@@ -4857,8 +5139,18 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 &app_state.eye,
                 bounced_light_wish,
                 changes,
+                local_view,
             );
             app_state.last_frame.drawing_ms = @floatCast(z.monotonicMilliseconds() - drawing_began_ms);
+            app_state.frames_in_world +|= 1;
+            // Decode the 4 starter LAFAN1 takes in background jobs AFTER the first picture has rendered.
+            if (app_state.frames_in_world >= 2) {
+                app_state.motion_loader.step(
+                    app_state.allocator,
+                    app_state.worker_result_buf,
+                    &app_state.local_hiker,
+                );
+            }
         } else {
             const screen_width: f32 = @max(frame.window.widthf(), 1.0);
             const screen_height: f32 = @max(frame.window.heightf(), 1.0);
@@ -5015,6 +5307,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         phys_world.player.position = phys_world.worldToLocal(new_pos);
                         phys_world.player.linear_velocity = vec(0.0, 0.0, 0.0);
                         _ = phys_world.maybeRebaseOrigin();
+                        snapLocalCameraAndHiker(app_state, active, phys_world);
                     }
                 }
             }
@@ -5038,6 +5331,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     phys_world.player.position = phys_world.worldToLocal(camp_pos);
                     phys_world.player.linear_velocity = vec(0.0, 0.0, 0.0);
                     _ = phys_world.maybeRebaseOrigin();
+                    if (app_state.session) |*active| {
+                        snapLocalCameraAndHiker(app_state, active, phys_world);
+                    }
                 }
                 if (app_state.session) |*active| {
                     if (active.world.players.items.len > 0) {

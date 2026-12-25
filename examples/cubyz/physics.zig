@@ -2629,10 +2629,21 @@ pub const VoxelPhysicsWorld = struct {
         world: *const world_sim.ServerWorld,
         max_reach: f32,
     ) ?BlockRayTarget {
+        return self.pickTargetBlockFromRay(world, self.eyePositionLocal(), self.lookForward(), max_reach);
+    }
+
+    /// Cast a block selection ray from an explicit floating-origin-local `origin_local` along unit
+    /// `look_dir` up to `max_reach` meters. Used directly by close third-person aiming (`camera.AimRay`)
+    /// so interaction starts cleanly past the hiker's chest with zero parallax or back-occlusion.
+    pub fn pickTargetBlockFromRay(
+        self: *VoxelPhysicsWorld,
+        world: *const world_sim.ServerWorld,
+        origin_local: Vec3,
+        look_dir: Vec3,
+        max_reach: f32,
+    ) ?BlockRayTarget {
         self.bindQueryPointers(world);
-        const eye_pos: Vec3 = self.eyePositionLocal();
-        const look_dir: Vec3 = self.lookForward();
-        const ray_origin: Vec = vec(eye_pos[0], eye_pos[1], eye_pos[2]);
+        const ray_origin: Vec = vec(origin_local[0], origin_local[1], origin_local[2]);
         const ray_dir: Vec = vec(look_dir[0], look_dir[1], look_dir[2]);
 
         const hit: phys.RayHit = phys.castRayClosest(
@@ -2641,8 +2652,8 @@ pub const VoxelPhysicsWorld = struct {
             ray_dir,
             max_reach,
             .{ .mask = collision_layer_voxel },
-        ) orelse return self.pickPassableBlock(world, max_reach);
-        if (self.pickPassableBlock(world, hit.distance)) |target| {
+        ) orelse return self.pickPassableBlockFromRay(world, origin_local, look_dir, max_reach);
+        if (self.pickPassableBlockFromRay(world, origin_local, look_dir, hit.distance)) |target| {
             return target;
         }
 
@@ -2668,19 +2679,20 @@ pub const VoxelPhysicsWorld = struct {
         return .seenOn(hit_block, face_normal, hit.distance);
     }
 
-    /// The first block on the line of sight that is something and yet holds nobody up, before `farthest_m`. The one
-    /// that the eye itself is in does not count.
-    fn pickPassableBlock(
+    /// The first block on the line of sight from `origin_local` along `look_dir` that is something
+    /// and yet holds nobody up, before `farthest_m`. The cell `origin_local` itself is in does not count.
+    fn pickPassableBlockFromRay(
         self: *const VoxelPhysicsWorld,
         world: *const world_sim.ServerWorld,
+        origin_local: Vec3,
+        look_dir: Vec3,
         farthest_m: f32,
     ) ?BlockRayTarget {
-        const eye: Vec3 = self.eyePositionLocal();
-        var at: [3]i32 = voxel.blockAtLocal(self.floating_origin, eye);
-        const from_corner: [3]f32 = eye - voxel.localCornerOf(self.floating_origin, at);
+        var at: [3]i32 = voxel.blockAtLocal(self.floating_origin, origin_local);
+        const from_corner: [3]f32 = origin_local - voxel.localCornerOf(self.floating_origin, at);
         // For each axis: which way the look goes along it, how far off the next wall between two blocks is on the line
         // of sight, and how far it is from one such wall to the next.
-        const look: [3]f32 = self.lookForward();
+        const look: [3]f32 = look_dir;
         var step: [3]i32 = undefined;
         var to_wall_m: [3]f32 = undefined;
         var between_walls_m: [3]f32 = undefined;
@@ -2719,9 +2731,18 @@ pub const VoxelPhysicsWorld = struct {
     /// aiming at a crate, minecart, boat, or ragdoll shows its type in the F9 inspector and lets a
     /// left-click punt it instead of digging the terrain behind it.
     pub fn pickDynamicEntity(self: *const VoxelPhysicsWorld, max_reach: f32) ?EntityRayHit {
-        const eye_pos: Vec3 = self.eyePositionLocal();
-        const look_dir: Vec3 = self.lookForward();
-        const ray_origin: Vec = vec(eye_pos[0], eye_pos[1], eye_pos[2]);
+        return self.pickDynamicEntityFromRay(self.eyePositionLocal(), self.lookForward(), max_reach);
+    }
+
+    /// Cast a ray from an explicit floating-origin-local `origin_local` along unit `look_dir` against
+    /// dynamic rigid bodies (`collision_layer_dynamic`), used by close third-person aiming (`camera.AimRay`).
+    pub fn pickDynamicEntityFromRay(
+        self: *const VoxelPhysicsWorld,
+        origin_local: Vec3,
+        look_dir: Vec3,
+        max_reach: f32,
+    ) ?EntityRayHit {
+        const ray_origin: Vec = vec(origin_local[0], origin_local[1], origin_local[2]);
         const ray_dir: Vec = vec(look_dir[0], look_dir[1], look_dir[2]);
 
         const hit: phys.RayHit = phys.castRayClosest(
@@ -2757,18 +2778,28 @@ pub const VoxelPhysicsWorld = struct {
         max_reach: f32,
         target_block: ?BlockRayTarget,
     ) ?EntityRayHit {
-        if (self.pickDynamicEntity(max_reach)) |hit| {
+        return self.pickForThumbFromRay(self.eyePositionLocal(), self.lookForward(), max_reach, target_block);
+    }
+
+    /// Thumb aim starting from an explicit floating-origin-local `origin_local` along `look_dir`
+    /// (`camera.AimRay` in close third-person).
+    pub fn pickForThumbFromRay(
+        self: *const VoxelPhysicsWorld,
+        origin_local: Vec3,
+        look_dir: Vec3,
+        max_reach: f32,
+        target_block: ?BlockRayTarget,
+    ) ?EntityRayHit {
+        if (self.pickDynamicEntityFromRay(origin_local, look_dir, max_reach)) |hit| {
             return hit;
         }
         const seen_to: f32 = if (target_block) |target| @min(target.distance, hands_reach) else hands_reach;
         const ball: phys.Shape = .{ .sphere = .{ .radius = thumb_aim_radius } };
-        const eye_pos: Vec3 = self.eyePositionLocal();
-        const look_dir: Vec3 = self.lookForward();
         const found: ?phys.ShapeCastHit = phys.castShapeClosest(
             &self.phys_world,
             self.allocator,
             &ball,
-            vec(eye_pos[0], eye_pos[1], eye_pos[2]),
+            vec(origin_local[0], origin_local[1], origin_local[2]),
             quat_identity,
             vec(look_dir[0], look_dir[1], look_dir[2]),
             seen_to,
@@ -4325,6 +4356,13 @@ test "PathConstraint minecart, 4-corner buoyant boat, entity raycast, explosion 
     const hit_opt: ?EntityRayHit = bubble.sim.pickDynamicEntity(6.0);
     try expect(hit_opt != null);
     try expectEqual(crate_id, hit_opt.?.entity_id);
+
+    // Explicit aim-ray origin ahead of the crate must ignore the crate behind it (zero back-occlusion).
+    const behind_hit: ?EntityRayHit = bubble.sim.pickDynamicEntityFromRay(.{ 5.0, 9.5, 11.5 }, .{ 0.0, 1.0, 0.0 }, 6.0);
+    try expect(behind_hit == null);
+    const ahead_hit: ?EntityRayHit = bubble.sim.pickDynamicEntityFromRay(.{ 5.0, 6.0, 11.5 }, .{ 0.0, 1.0, 0.0 }, 6.0);
+    try expect(ahead_hit != null);
+    try expectEqual(crate_id, ahead_hit.?.entity_id);
 
     // Verify radial explosion wakes and imparts impulse to nearby dynamic bodies.
     const blasted: u32 = bubble.sim.applyRadialExplosion(.{ 5.0, 8.0, 11.2 }, 6.0, 140.0);

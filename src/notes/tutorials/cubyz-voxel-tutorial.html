@@ -8812,10 +8812,10 @@ pub fn settle(
 
 <details class="src-fold" data-src="examples/cubyz/kernels.zig" data-decl="pub const registry =">
   <summary><code>kernels.registry</code> &mdash; comptime-checked job table compiled to native threads and zero-import Web Worker WASM</summary>
-  <pre><code class="zig">/// Compile-time job registry used by `ClientApp.streamLand` to submit its jobs.
+  <pre><code class="zig">/// Compile-time job registry used by `ClientApp` to submit column and motion-take jobs.
 pub const registry = z.jobs.Registry(job_kernels, .{
-    .max_input = 4 &lt;&lt; 10,
-    .max_output = column_kernel.most_output,
+    .max_input = @max(4 &lt;&lt; 10, max_drop_input_bytes + @sizeOf(DropHeader)),
+    .max_output = @max(column_kernel.most_output, max_drop_output_bytes),
 });
 
 test "the kernels compile, and their files' tests run with them" {
@@ -12120,8 +12120,12 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 <p><strong><code>examples/cubyz/kernels.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>max_drop_input_bytes</code></td><td>Largest starter <code>.ztake</code> file accepted by <code>readDropJob</code> (largest LAFAN1 starter is ~798 KiB).</td></tr>
+<tr><td><code>max_drop_output_bytes</code></td><td>Largest serialized <code>mm.DropReading</code> output buffer (<code>walk1_subject1_from_45s.ztake</code> is under 5 MiB).</td></tr>
+<tr><td><code>DropHeader</code></td><td>Header passed into <code>readDropJob</code> (matches <code>matched_character.preparation</code> when <code>.aim_from = .hips</code>).</td></tr>
+<tr><td><code>readDropJob</code></td><td>Decode and prepare one <code>.ztake</code> / <code>.bvh</code> locomotion clip off the main thread (<code>mm.readDrop</code> + <code>mm.writeDropReading</code>), so the first rendered frame of the world never waits on mocap setup.</td></tr>
 <tr><td><code>job_kernels</code></td><td>Export table read by <code>zimr.jobs.Registry</code> to generate worker dispatch IDs and WASM exports.</td></tr>
-<tr><td><code>registry</code></td><td>Compile-time job registry used by <code>ClientApp.streamLand</code> to submit its jobs.</td></tr>
+<tr><td><code>registry</code></td><td>Compile-time job registry used by <code>ClientApp</code> to submit column and motion-take jobs.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/cubyz_compute.zig</code></strong></p>
@@ -12367,6 +12371,7 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 <tr><td><code>dirXYToCubyzYaw</code></td><td>Convert a horizontal Z-up direction vector to Cubyz yaw (<code>0</code> -&gt; <code>+Y</code> north, <code>+pi/2</code> -&gt; <code>+X</code> east).</td></tr>
 <tr><td><code>radiusForPart</code></td><td>Capsule radius heuristic per semantic body part for a natural readable close-up outline.</td></tr>
 <tr><td><code>emitSegmentsFromPose</code></td><td>Emit <code>OutlineSegment</code> capsules from a <code>PoseSnapshot</code>'s fixed parent hierarchy.</td></tr>
+<tr><td><code>emitLocalOutlineProxyBoxes</code></td><td>Emit translucent see-through silhouette capsules for the local close-3P hiker into <code>out_boxes</code> (drawn in <code>renderer.zig</code>'s alpha-blended <code>haze_pipeline</code> pass until Neon2's Step 7a mask+contour dark-ink/thin-light-rim pass consumes the same <code>segments</code> slice directly).</td></tr>
 <tr><td><code>Hiker</code></td><td>Single hiker body door combining voxel physics locomotion, matched character, unified pose read/set (<code>PoseSnapshot</code>), and outline capsule output.</td></tr>
 </table>
 

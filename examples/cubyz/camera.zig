@@ -136,8 +136,8 @@ pub const CameraFrame = struct {
 /// Nominal torso center height above the hiker's feet for each posture (meters).
 pub fn torsoHeightForStance(height: buttons.Wish.Height) f32 {
     return switch (height) {
-        .upright => 1.18,
-        .crouching => 0.86,
+        .upright => 1.08,
+        .crouching => 0.82,
         .crawling => 0.44,
         .sitting => 0.70,
     };
@@ -293,7 +293,7 @@ pub const CloseThirdPersonCamera = struct {
     pitch_rad: f32 = -0.14,
     user_distance_offset_m: f32 = 0.0,
     current_distance_m: f32 = default_close_distance_m,
-    smoothed_torso_height_m: f32 = 1.18,
+    smoothed_torso_height_m: f32 = 1.08,
     smoothed_anchor_z: f64 = 0.0,
     initialized: bool = false,
 
