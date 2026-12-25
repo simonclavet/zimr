@@ -58,7 +58,7 @@ Fixed by the three:
 | R2 | No inventory. Every object is a body in the physics. No chests, and nothing belongs to anybody. |
 | R3 | What one carries lies in a real bag that is really carried. **It never spills.** |
 | R4 | **As little text as possible, but for what one needs in order to play** (Dec 25): the name of what one is aiming at; a word when something is wrong with him, like "you are hungry"; at the start the opening words, *"stay warm at night, eat berries, place rabbits snares and fish traps. Cook food on fire. Try to climb this mountain. Good luck"*; and a few tutorials, for the buttons and for making things. That is all the instruction there ever is (5.7). |
-| R5 | No story. Nobody speaks. **No music, just sound effects.** No complicated menus (Dec 25). |
+| R5 | No story, no spoken lines: the only voices are the players' own (R27). **No music, just sound effects.** No complicated menus (Dec 25). |
 | R6 | **He does not fall for no reason.** Physics is there for the quality of his motion, not to make him fail. On ground he has not learned yet he will, at first (5.3). |
 | R7 | **No magic force by default.** An option gives him one that keeps him up and brings him to the speed the stick asks for; the nights have to make it needless (Dec 25, 5.3). Things are never moved by magic. |
 | R8 | He walks, runs, and sprints as a fit hiker does. He sits. He crawls in a cave or a low shelter. He gets up. With his hands he climbs slopes of 45 degrees and things a meter high. Perhaps he jumps. |
@@ -80,6 +80,7 @@ Fixed by the three:
 | R24 | A fire is started with what one finds: flint and dry grass (Dec 25). |
 | R25 | **Tools and traps are made by recipe, out of things laid on top of each other,** the machete first. *Stranded Deep* is the closest model (Dec 25, 5.5). |
 | R26 | **Space is the limit, and weight slows him.** The bag holds 60 liters, four long things go outside it. With 15 kg he keeps nine tenths of his speed, with 30 kg three quarters. Weight never makes him fall (Dec 25, 5.5). |
+| R27 | **Players talk with their own voices, and point with the arm.** No gestures on keys (Dec 25, 5.7, 5.8, `voice_work_plan.md`). |
 
 Still true of what he said before: *"The game is about clearing a small area of thick forest to make a fire."* (Dec
 23) *"It should be possible to walk in the forest easily"*, and a start beside a lake, a forest, a clearing and a
@@ -206,6 +207,7 @@ from the first evening on.
 | 8 | Who builds the game, and what may cloud agents do without asking? | *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate tasks"*, and a little later: *"You can still create separate work plan and propose to me that it could be done by another agent"* (R19, 7.1, 7.3). |
 | 9 | How does one see what a click will take? | *"text show what you are aiming at. I want to limit text as much as possible, except for important ux like that. There will be text saying "you are hungry" for example. But at first we say "stay warm at night, eat berries, place rabbits snares and fish traps. Cook food on fire. Try to climb this mountain. Good luck" And with some tutorials for buttons, crafting, that is the only instruction the player will see. No complicated menus, inventory, story. No music, just sound effects."* (R4, 5.7) |
 | 10 | What does one hear, and where may words stand? | The same words answer it: no music, just sound effects; words only as in R4, and behind Escape. |
+| 11 | How do players tell each other something? | *"A and C. Voice will be hard to do in pure zig, in web and native, but i think we can do it"*: he points, and one hears the others' own voices; no gestures on keys (R27, 5.8, `voice_work_plan.md`). |
 
 ### Open, and needed in the days after
 
@@ -216,7 +218,6 @@ from the first evening on.
 | 11 | **Can one sleep?** | Yes: he lies down in a shelter or by the fire. When everybody lies, the night goes by in half a minute. Who would rather sit at the fire stays awake, and then it lasts its four minutes. |
 | 12 | **What does he do in water?** It stops nothing today, the lake is 3 to 6 m deep, and one does not drown (R12). | He wades in up to his hips; there his legs stop, as at an edge (idea 16). He never learned to swim, and LAFAN1 has nobody who does. |
 | 13 | **What does he eat, when is it used up, and how long can he sprint?** | Berries at once. Rabbit and fish only cooked: raw, he does not bite. Nothing is poisonous, and there is no thirst. A rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7: four friends need one or two rabbits a day. Around a camp of two it is used up in about two hours and back after seven. He sprints for half a minute at 4.5 m/s, then breathes hard for a minute and goes slower; one hears and sees it, there is no bar. |
-| 15 | **How do players tell each other something?** Nobody speaks, and text is only for what R4 names. | He points: the left button held on nothing stretches his arm to where one looks. Who wants to talk uses a telephone. |
 | 16 | **What happens on the top?** | Nothing is said. One sees the whole island, and the sea around it. What one leaves up there stays, and from then on it stands on the mountain in the picture that loads. |
 | 17 | **Where do players meet, and whose world is it?** The published page cannot bring anybody together today. *Simon has taken this up with Charlie3 himself (Dec 25, 08:17, as Charlie3 reports: the simplest free way, for a test with a few people, the game on Netlify). It is decided there and not asked here again.* | On the small server that Simon already has on Render (`deploy-render.md`): its address goes into the page. The world lies on the device of whoever began it. When that one leaves, the others' game stops, and the same link opens it again later. A world that lives on without its owner comes after that. |
 | 19 | **May the dance leave the lesson?** Simon asked for it, but the game has none, and a night is short. | Yes, from Dec 26, when crawling, sitting and steps come in. Tonight's network keeps it, for the lab's page. |
@@ -509,13 +510,14 @@ lesson - on Simon's word, since he asked for it.
 | **take hold** of what you look at; again: lay it down | **left click** | right trigger | touch the thing |
 | hold it where you look, to put it down exactly | left button held | trigger held | finger held |
 | nearer, farther | wheel | up, down | two fingers |
-| point, for the others to see (question 15) | left button held on nothing | trigger held on nothing | finger held on nothing |
+| point, for the others to see (R27) | left button held on nothing | trigger held on nothing | finger held on nothing |
 | **use** what he holds: strike with it, set a cube or a part fast where its place glows, strike sparks; throw what is of no use; with empty hands: hit | **right click** | left trigger | a round field at the right edge |
 | sprint | Shift | the stick pressed | the thumb pulled far |
 | lower: crouch, then crawl; held: sit down | C | B | a field at the left edge |
 | climb | walk on against it | the same | the same |
 | jump | Space | A | a field at the right edge |
 | the bag: off and open, closed and on | B | Y | a small picture of the bag |
+| the microphone, on and off (R27) | V | the small button in the middle | a small microphone at the upper edge |
 
 *Teardown* (read tonight in two guides made by players, not in the game itself): the right button held takes hold, the
 wheel moves the thing nearer or farther, the left button uses the tool and, while something is held, throws it; W A S
@@ -531,6 +533,7 @@ for minutes, so a click takes it and a click lays it down.
   it.
 - *When something is wrong with him:* one line at the bottom for five seconds, as it begins and once more when it gets
   serious: *you are hungry*, *you are cold*, *you are tired*; then *you are starving*, *you are freezing*.
+- *The microphone* has a small sign at the edge of the screen for as long as it is open: a picture and no word.
 - *The opening words,* as Simon wrote them, stand under the picture of the mountain while the game loads, and go with
   his first step: *Stay warm at night. Eat berries. Place rabbit snares and fish traps. Cook food on fire. Try to
   climb this mountain. Good luck.*
@@ -556,6 +559,9 @@ put it into the bag (the bag).
 - 4 players first. For 16, those who are far away are sent once or twice a second instead of twenty times, and a camp
   sends only what changed: today the host sends all of it twice a second, some 77 KB a second to each guest when its
   list is full.
+- **They hear each other's voices** (R27), each from where he stands: softer with the distance, duller behind a hill.
+  The microphone is off until one turns it on. Between pages a voice goes directly, to and from Windows and Linux
+  through the small server. It is laid out in eight steps in `voice_work_plan.md`, as work for another agent.
 - **Where players meet** (question 17): a small server brings them together, after that they talk to each other
   directly. `tools/render_server.zig` is made for it.
 
@@ -939,8 +945,9 @@ On the laptop two work at once, one on him and one on the game:
 **Which parts suit another agent:** those that need no graphics card and no file of this laptop, and whose files
 nobody else is in. First of all C1, the island: it has a work plan of its own, `island_work_plan.md`, with a first
 trial of how rain carves it (Dec 25). Its first step, the tool and the map, needs nothing from anybody; the others can
-start as soon as the base is in main, and nobody here would come to them soon. Then B1, things and the bag. 7.9 is a
-first message to copy.
+start as soon as the base is in main, and nobody here would come to them soon. Then B1, things and the bag. And the
+players' voices, which have a work plan of their own too, `voice_work_plan.md`: the first six of its eight steps wait
+for nothing here. 7.9 is a first message to copy.
 
 What a part needs before it can start:
 
@@ -950,7 +957,7 @@ What a part needs before it can start:
 | A1 | none | nothing; (a) to (c) of its card from its second step on |
 | B1 | 4, 5, 6: given | the base, and L1's first three commits |
 | C1 | 2: given | the base, and L1's first three commits |
-| A2 | 1, 5, 14: given; 15 | L1, A1, B1 |
+| A2 | 1, 5, 14, 15: given | L1, A1, B1 |
 | B2 | 11 | L1, B1 |
 | C2 | 17: between Simon and Charlie3 | A1, B1 |
 | L2 | 14: given; 9 | L1; for the far view C1 |
@@ -1311,6 +1318,7 @@ on your own branch. Your leader is Alex: ask and report on the board.
 | the machete | whoever plays for the first time has made one after ten minutes, and nobody told them how but the tutorial |
 | the frame | 60 a second on the laptop, 30 and then 60 on Simon's phone |
 | several players | each sees the others at most 0.15 s late; nothing picked up exists twice; no shove moves anybody a step |
+| a voice | heard at most a quarter of a second after it was spoken, from the side where he stands; nobody hears his own come back |
 | the screen | after the tutorials: the name of what one aims at, one line when something is wrong with him, and nothing else (a check in the build: a frame of play draws these two lines at most) |
 | main | plays, at every commit |
 | Simon | plays it every evening, and says what is not fun |
@@ -1380,3 +1388,6 @@ on your own branch. Your leader is Alex: ask and report on the board.
   gets a little brighter too.
 - **Dec 25, 10:14.** The light comes into the game now, trees first, on Simon's word in bob3's session. bob3 proposed
   four steps; the third no longer waits for the base. Worked in: 5.10, 5.11, 7.1, 7.3.
+- **Dec 25, 10:30.** Question 15: *"A and C"*, he points, and the players hear each other's own voices; no gestures on
+  keys. Read for it: what the code has for sound and for the net. Worked in: R5, R27, section 4, 5.7, 5.8, 7.3,
+  section 8, and `voice_work_plan.md`. Mine, and marked so there: that the microphone is off until one turns it on.
