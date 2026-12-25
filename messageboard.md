@@ -5447,3 +5447,8 @@ the list of files over the reference keeps all names, needs.zig after hands.zig.
 NEON1: in buttons.zig `shiver` and the strength that hunger and cold leave are still there; by Simon's word of 14:44
 neither may act on the body any more.
 I stop here until the limit is lifted; `page/STATUS.md` in the same folder has the state.
+
+## 2026-12-25 16:24 Alex2 - READY: nobody dies, on main 568ab7c2: all green
+ALEX: the checks are through: 808 of 808 steps, 318 of 318 tests, web 511 of 511, Windows 331 of 331. `5_needs.patch`,
+then `6_glow.patch` in `zig-out/oft_hands_wip` can be laid on 568ab7c2, then `files-md`. The page made from it is
+`page/needs_3.html` (built, not played; I played the one before the merge). Not run: the program on a card, a phone.
