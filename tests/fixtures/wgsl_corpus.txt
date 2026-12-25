@@ -88,9 +88,9 @@ shader examples/cubyz/shaders/chunk_opaque_fs
   interface @group(1) @binding(4) var fire_occ: texture_2d<f32>
   interface @group(1) @binding(5) var fire_occ_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, vec4<f32>, array<vec4<f32>, 4>, vec4<f32>}
+  output 20f814dcb7145afd47bb17bcc1c849d5 c2afa44e9c28d0e6053d7535fa3b2b23
   output 0e51b44b8bcaae1217ec545f95b86886 cf935b13c8ae35353ed8b74662aac0e2
   output 7f5da85c964ae73894c1d3ab6efb3803 8b2ad10f023ed1cd85977976cde54eaf
-  output 6c0653088ba117e0f15638b81911b0a7 44dde05d79034962fccaba179959cd24
 
 shader examples/cubyz/shaders/chunk_opaque_vs
   interface @vertex entry
@@ -118,6 +118,7 @@ shader examples/cubyz/shaders/chunk_transparent_alpha_fs
   interface @group(1) @binding(0) var block_atlas: texture_2d_array<f32>
   interface @group(1) @binding(1) var block_atlas_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
+  output ece8b86fd2741be8f47e578f362e3f9c 74157e0bbcf06c7c55a02d97fffe7ed1
   output 63daacb21908b2a142580abdadcf351b 43bd274fd76b1592bb131b425e60899b
   output 6d46ad8611983f275def12a2b741771c dddab68c32b0aa18008b7b94a8a1c618
 
@@ -132,6 +133,7 @@ shader examples/cubyz/shaders/chunk_transparent_dual_fs
   interface @group(1) @binding(0) var block_atlas: texture_2d_array<f32>
   interface @group(1) @binding(1) var block_atlas_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
+  output f76c099c219d295395997c9fb8810e44 65ad6c62801cae5cffb59a11257b1920
   output c6e9f14c81d9a7e85cc67199226c3229 32aac9f923f6a2df83e4656f7f5c42f4
   output 8b4c8c41cf2a1ab0aa88255cf401886d 77fd7287167ed62229c4a0d2d5c20e52
 
@@ -147,6 +149,7 @@ shader examples/cubyz/shaders/entity_box_fs
   interface @group(1) @binding(2) var sun_shadow: texture_2d<f32>
   interface @group(1) @binding(3) var sun_shadow_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, vec4<f32>, array<vec4<f32>, 4>}
+  output 5e0c898bbc5aee6f0b1844a8107963a5 0ae44f06e277e69aaf2bc105466c3e63
   output 39b9b1bd07ffebe2b96608b7f3f9673b 7628f60c7231229f7272104048ecfbbe
   output cdb5afcbf4c88a30508acc760310021b 54456737805751644d69723a49351b58
 

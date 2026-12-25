@@ -23,6 +23,40 @@ const shader_externs = @import("chunk_transparent_dual_fs_externs");
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
 
+/// What a point of the water mirrors of a fire, a match or a torch. `place` is where it burns and, in w, how far it
+/// reaches; `color` is its color and, in w, its strength. Both are 0 where none burns. `ripple` is the way the water
+/// looks there, and `view_dir` the way from there to the eye.
+fn glintOfFire(
+    place: Vec,
+    color: Vec,
+    world_pos: Vec,
+    ripple: Vec3,
+    view_dir: Vec3,
+) Vec3 {
+    var glint: Vec3 = vec3(0.0, 0.0, 0.0);
+    const reach_m: f32 = place[3];
+    if (reach_m > 0.05 and color[3] > 0.001) {
+        const lx: f32 = place[0] - world_pos[0];
+        const ly: f32 = place[1] - world_pos[1];
+        const lz: f32 = place[2] - world_pos[2];
+        const d2: f32 = lx * lx + ly * ly + lz * lz;
+        const reach_sq: f32 = reach_m * reach_m;
+        if (d2 < reach_sq) {
+            const inv_d: f32 = 1.0 / @max(sqrt(d2), 0.15);
+            const fhx: f32 = lx * inv_d + view_dir[0];
+            const fhy: f32 = ly * inv_d + view_dir[1];
+            const fhz: f32 = lz * inv_d + view_dir[2];
+            const fh_inv: f32 = 1.0 / @max(sqrt(fhx * fhx + fhy * fhy + fhz * fhz), 1.0e-5);
+            const f_ndh: f32 = clamp01(@abs(ripple[0] * fhx + ripple[1] * fhy + ripple[2] * fhz) * fh_inv);
+            const win: f32 = clamp01(1.0 - d2 / reach_sq);
+            const atten: f32 = (win * win) / (1.0 + 0.22 * d2);
+            const strength: f32 = color[3] * atten * (pow(f_ndh, 36.0) * 1.45 + 0.14);
+            glint = vec3(color[0] * strength, color[1] * strength, color[2] * strength);
+        }
+    }
+    return glint;
+}
+
 pub fn shaderMain(io_in: Io) Out {
     var out: Out = undefined;
 
@@ -80,36 +114,18 @@ pub fn shaderMain(io_in: Io) Out {
     const rip_nz: f32 = normal[2];
     const rip_inv: f32 = 1.0 / @max(sqrt(rip_nx * rip_nx + rip_ny * rip_ny + rip_nz * rip_nz), 1.0e-5);
     const rn: Vec3 = vec3(rip_nx * rip_inv, rip_ny * rip_inv, rip_nz * rip_inv);
-    var li: u32 = 0;
-    while (li < 8) : (li += 1) {
-        const pr: Vec = io_in.u.fire_pos_rad[li];
-        const ci: Vec = io_in.u.fire_col_int[li];
-        const rad: f32 = pr[3];
-        if (rad > 0.05 and ci[3] > 0.001) {
-            const lx: f32 = pr[0] - wp_ao[0];
-            const ly: f32 = pr[1] - wp_ao[1];
-            const lz: f32 = pr[2] - wp_ao[2];
-            const d2: f32 = lx * lx + ly * ly + lz * lz;
-            const r2: f32 = rad * rad;
-            if (d2 < r2) {
-                const l_inv: f32 = 1.0 / @max(sqrt(d2), 0.15);
-                const ldx: f32 = lx * l_inv;
-                const ldy: f32 = ly * l_inv;
-                const ldz: f32 = lz * l_inv;
-                const fhx: f32 = ldx + view_dir[0];
-                const fhy: f32 = ldy + view_dir[1];
-                const fhz: f32 = ldz + view_dir[2];
-                const fh_inv: f32 = 1.0 / @max(sqrt(fhx * fhx + fhy * fhy + fhz * fhz), 1.0e-5);
-                const f_ndh: f32 = clamp01(@abs(rn[0] * fhx + rn[1] * fhy + rn[2] * fhz) * fh_inv);
-                const win: f32 = clamp01(1.0 - d2 / r2);
-                const atten: f32 = (win * win) / (1.0 + 0.22 * d2);
-                const f_spec: f32 = pow(f_ndh, 36.0) * 1.45 + 0.14;
-                const c: f32 = ci[3] * atten * f_spec;
-                fire_refl_r += ci[0] * c;
-                fire_refl_g += ci[1] * c;
-                fire_refl_b += ci[2] * c;
-            }
-        }
+    // Each by a number known when the shader is built, as on the land (`chunk_opaque_fs.zig`).
+    inline for (0..8) |fire_index| {
+        const glint: Vec3 = glintOfFire(
+            io_in.u.fire_pos_rad[fire_index],
+            io_in.u.fire_col_int[fire_index],
+            wp_ao,
+            rn,
+            view_dir,
+        );
+        fire_refl_r += glint[0];
+        fire_refl_g += glint[1];
+        fire_refl_b += glint[2];
     }
 
     const sky_light: f32 = clamp01(n_sky[3]);
