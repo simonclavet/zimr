@@ -13,7 +13,7 @@
 //!     cycles `upright -> crouching -> crawling -> upright`, holding >= 0.45 s sits down, and
 //!     jumping or pushing the walk stick stands back up;
 //!   - `wishToAsked`: transforms camera-relative `Wish` into Z-up world `Asked` velocity and
-//!     facing direction, scaled by `thing_kinds.speedShare(carried_kg)` and hiker strength.
+//!     facing direction, scaled by `thing_kinds.speedShare(carried_kg)`.
 //!
 //! Architectural invariant: ZERO mutable module globals, ZERO heap allocations.
 //! Licensed under GNU GPLv3 (see `examples/cubyz/LICENSE`).
@@ -53,8 +53,6 @@ pub const SpeedProfile = struct {
     crouch_mps: f32 = 1.20,
     /// Crawling speed under roofs and into caves (never sprints).
     crawl_mps: f32 = 0.65,
-    /// Minimum speed factor retained when exhausted (`strength = 0`).
-    min_strength_share: f32 = 0.35,
 };
 
 /// How the hiker's torso facing relates to the camera in close third-person.
@@ -137,10 +135,6 @@ pub const Asked = struct {
     height: Wish.Height = .upright,
     /// World targets for left (`[0]`) and right (`[1]`) hands. Null: free / procedural.
     hands: [2]?[3]f64 = .{ null, null },
-    /// From 1 down to 0: what hunger, cold and a hard fall have left of the hiker's strength.
-    strength: f32 = 1.0,
-    /// From 0 up to 1: cold shivering intensity.
-    shiver: f32 = 0.0,
     /// True on the step a jump is requested while upright.
     jumps: bool = false,
     /// True while sprinting upright.
@@ -443,16 +437,10 @@ pub fn wishToAsked(
     wish: Wish,
     camera_yaw_rad: f32,
     carried_kg: f32,
-    strength: f32,
-    shiver: f32,
     facing_mode: FacingMode,
     speeds: SpeedProfile,
 ) Asked {
-    const clamped_strength: f32 = clamp01(strength);
-    const clamped_shiver: f32 = clamp01(shiver);
     const load_share: f32 = thing_kinds.speedShare(carried_kg);
-    const strength_share: f32 = speeds.min_strength_share + (1.0 - speeds.min_strength_share) * clamped_strength;
-    const speed_scale: f32 = load_share * strength_share;
 
     // Exact Cubyz Z-up horizontal basis: forward = (sin(yaw), cos(yaw)), right = (cos(yaw), -sin(yaw)).
     const sin_yaw: f32 = sinRad(camera_yaw_rad);
@@ -471,7 +459,7 @@ pub fn wishToAsked(
             if (walk_mag <= 1.0e-5) {
                 break :blk 0.0;
             }
-            if (wish.sprints and walk_mag > 0.25) {
+            if (wish.sprints and walk_mag > 0.25 and load_share >= 0.65) {
                 break :blk walk_mag * speeds.sprint_mps;
             }
             // Piecewise smooth analog curve: 0..0.55 maps to stroll/walk, 0.55..1.0 ramps to jog.
@@ -484,7 +472,7 @@ pub fn wishToAsked(
         },
     };
 
-    const target_speed_mps: f32 = raw_speed_mps * speed_scale;
+    const target_speed_mps: f32 = raw_speed_mps * load_share;
     const world_vel: Vec2 = if (walk_mag > 1.0e-5 and target_speed_mps > 0.0) blk: {
         const dir_x: f32 = (right_xy[0] * walk[0] + forward_xy[0] * walk[1]) / walk_mag;
         const dir_y: f32 = (right_xy[1] * walk[0] + forward_xy[1] * walk[1]) / walk_mag;
@@ -501,8 +489,6 @@ pub fn wishToAsked(
         .velocity = world_vel,
         .facing = facing,
         .height = wish.height,
-        .strength = clamped_strength,
-        .shiver = clamped_shiver,
         .jumps = wish.jump.went_down and wish.height == .upright,
         .sprints = can_sprint,
     };
@@ -584,18 +570,20 @@ test "wishToAsked maps camera yaw basis and slows accurately with carried weight
     const forward_wish: Wish = .{ .walk = .{ 0.0, 1.0 }, .sprints = false, .height = .upright };
 
     // yaw = 0 faces +Y north.
-    const north: Asked = wishToAsked(forward_wish, 0.0, 0.0, 1.0, 0.0, .aim_forward, speeds);
+    const north: Asked = wishToAsked(forward_wish, 0.0, 0.0, .aim_forward, speeds);
     try expectApproxEqAbs(@as(f32, 0.0), north.velocity[0], 1.0e-4);
     try expectApproxEqAbs(speeds.jog_mps, north.velocity[1], 1.0e-4);
     try expectApproxEqAbs(@as(f32, 0.0), north.facing.?[0], 1.0e-4);
     try expectApproxEqAbs(@as(f32, 1.0), north.facing.?[1], 1.0e-4);
 
     // yaw = +pi/2 faces +X east.
-    const east: Asked = wishToAsked(forward_wish, pi * 0.5, 0.0, 1.0, 0.0, .aim_forward, speeds);
+    const east: Asked = wishToAsked(forward_wish, pi * 0.5, 0.0, .aim_forward, speeds);
     try expectApproxEqAbs(speeds.jog_mps, east.velocity[0], 1.0e-4);
     try expectApproxEqAbs(@as(f32, 0.0), east.velocity[1], 1.0e-4);
 
-    // Carrying 55 kg (full 30 kg bag + 25 kg rock cube) halves speed per thing_kinds.speedShare.
-    const heavy: Asked = wishToAsked(forward_wish, 0.0, 55.0, 1.0, 0.0, .aim_forward, speeds);
+    // Carrying 55 kg (full 30 kg bag + 25 kg rock cube) halves speed and disables sprint.
+    const heavy_sprint_wish: Wish = .{ .walk = .{ 0.0, 1.0 }, .sprints = true, .height = .upright };
+    const heavy: Asked = wishToAsked(heavy_sprint_wish, 0.0, 55.0, .aim_forward, speeds);
+    try expect(!heavy.sprints);
     try expectApproxEqAbs(speeds.jog_mps * 0.5, heavy.velocity[1], 1.0e-3);
 }

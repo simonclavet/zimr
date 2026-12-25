@@ -44,6 +44,7 @@ const growth_tone = @import("shaders/growth_tone.zig");
 const camera = @import("camera.zig");
 const hiker = @import("hiker.zig");
 const hiker_outline = @import("hiker_outline.zig");
+const things = @import("things.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
@@ -3669,6 +3670,13 @@ pub const WorldRenderer = struct {
         hiker_segments: []const hiker.OutlineSegment = &.{},
     };
 
+    /// Highlight frame around a voxel cell: warm cream when targeting standing land to break,
+    /// luminous jade glow when aiming a carried physical cube at a valid weld cell.
+    pub const TargetBox = struct {
+        box: voxel.BlockBox,
+        is_placement: bool = false,
+    };
+
     /// Called once per frame by `ClientApp.updateFrame` (`cubyz.zig`) whenever a 3D world is active.
     pub fn renderWorld(
         self: *WorldRenderer,
@@ -3678,8 +3686,9 @@ pub const WorldRenderer = struct {
         fx: *const entities_fx.WorldFxState,
         bc: *const backcountry.BackcountryState,
         falls: *const felling.Falls,
+        things_store: *const things.ThingStore,
         held_stack: items.ItemStack,
-        target_box: ?voxel.BlockBox,
+        target_box: ?TargetBox,
         day_phase: f32,
         fov_degrees: f32,
         view_distance_m: f32,
@@ -3828,6 +3837,12 @@ pub const WorldRenderer = struct {
         var world_box_count_usize: usize = 0;
         fx.emitTier1RemoteHikers(floating_origin, self.staging_world_boxes, &world_box_count_usize);
         bc.emitTier1Boxes(phys_world, self.staging_world_boxes, &world_box_count_usize);
+        things_store.emitWorldBoxes(
+            world.block_registry,
+            phys_world,
+            self.staging_world_boxes,
+            &world_box_count_usize,
+        );
         bc.emitTier2Flames(phys_world, self.staging_world_boxes, &world_box_count_usize);
         phys_world.emitDynamicBodyInstances(world.block_registry, self.staging_world_boxes, &world_box_count_usize);
         if (world_box_count_usize < self.staging_world_boxes.len) {
@@ -4254,8 +4269,8 @@ pub const WorldRenderer = struct {
         if (target_box) |target| {
             // A little larger than what it frames, or the two would lie in the same planes.
             const margin_m: f32 = 0.004;
-            const low_m: Vec3 = voxel.localCornerOf(floating_origin, target.low);
-            const beyond: [3]i32 = .{ target.high[0] + 1, target.high[1] + 1, target.high[2] + 1 };
+            const low_m: Vec3 = voxel.localCornerOf(floating_origin, target.box.low);
+            const beyond: [3]i32 = .{ target.box.high[0] + 1, target.box.high[1] + 1, target.box.high[2] + 1 };
             const high_m: Vec3 = voxel.localCornerOf(floating_origin, beyond);
             self.sel_vs_res.writeUbo(.{
                 .view_proj = view_proj,
@@ -4267,9 +4282,16 @@ pub const WorldRenderer = struct {
                     0.0,
                 ),
             });
+            const pulse: f32 = 0.90 + 0.10 * sinRad(frame.time.time * 4.2);
             self.sel_fs_res.writeUbo(.{
-                .border_color = vec4(0.98, 0.94, 0.72, 0.92),
-                .params = vec4(0.042, 0.08, frame.time.time, 0.0),
+                .border_color = if (target.is_placement)
+                    vec4(0.56, 0.98, 0.76, 0.96)
+                else
+                    vec4(0.98, 0.94, 0.72, 0.92),
+                .params = if (target.is_placement)
+                    vec4(0.065, 0.22 * pulse, frame.time.time, 0.0)
+                else
+                    vec4(0.042, 0.08, frame.time.time, 0.0),
             });
         }
 

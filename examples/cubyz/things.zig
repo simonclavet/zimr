@@ -24,6 +24,7 @@ const voxel = @import("voxel.zig");
 const items = @import("items.zig");
 const world_sim = @import("world_sim.zig");
 const physics = @import("physics.zig");
+const entities_fx = @import("entities_fx.zig");
 const thing_kinds = @import("thing_kinds.zig");
 
 const Allocator = std.mem.Allocator;
@@ -34,6 +35,7 @@ const Vec = zm.Vec;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const clamp = zm.clamp;
+const rotate = zm.rotate;
 const vec = zm.vec;
 const readInt = std.mem.readInt;
 const writeInt = std.mem.writeInt;
@@ -384,6 +386,16 @@ pub fn decodeThing(raw: *const [thing_wire_bytes]u8) ?Thing {
     };
 }
 
+/// Return true if a thing in `where` holds an active physics rigid body (either lying `.loose`
+/// in the world or actively carried in the hiker's hands by `building.Hold`).
+pub fn keepsLiveBody(where: Where) bool {
+    return switch (where) {
+        .loose => true,
+        .on_hiker => |h| h.at == .left_hand or h.at == .right_hand or h.at == .both_hands,
+        .tied, .fast => false,
+    };
+}
+
 /// Flat, owner-managed store of every physical `Thing` in a world.
 pub const ThingStore = struct {
     allocator: Allocator,
@@ -406,6 +418,22 @@ pub const ThingStore = struct {
     pub fn deinit(self: *ThingStore) void {
         self.items.deinit(self.allocator);
         self.index_by_id.deinit(self.allocator);
+    }
+
+    /// Drop every remembered thing and despawn any live physics bodies (world teardown / reload).
+    pub fn clear(self: *ThingStore, phys_world_opt: ?*physics.VoxelPhysicsWorld) void {
+        if (phys_world_opt) |phys_world| {
+            for (self.items.items) |*thing| {
+                self.dehydrateThingBody(phys_world, thing);
+            }
+        }
+        self.items.clearRetainingCapacity();
+        self.index_by_id.clearRetainingCapacity();
+        self.next_id = 1;
+        self.next_rev = 1;
+        self.live_body_count = 0;
+        self.removed_log = @splat(.{});
+        self.removed_head = 0;
     }
 
     /// Partition IDs for multiplayer devices (host starts at 1, each guest starts at its welcome range).
@@ -656,7 +684,8 @@ pub const ThingStore = struct {
     /// Hydrate up to `max_live_bodies` nearest `.loose` things on loaded land, sync live physics
     /// transforms back into `Thing.place`/`turn` (bumping `moved_rev` while moving and `changed_rev`
     /// once when coming to rest), dehydrate bodies whose land unloaded, and swap out the farthest
-    /// hydrated `.loose` body whenever a nearer `.loose` thing needs a slot.
+    /// hydrated `.loose` body whenever a nearer `.loose` thing needs a slot. Hand-held things
+    /// (`keepsLiveBody`) retain their live rigid body while carried by `building.Hold`.
     pub fn syncBodies(
         self: *ThingStore,
         phys_world: *physics.VoxelPhysicsWorld,
@@ -666,7 +695,7 @@ pub const ThingStore = struct {
         // 1. Read back poses from active bodies & dehydrate any whose land unloaded.
         for (self.items.items) |*thing| {
             const entity_id: u32 = thing.body_entity_id orelse continue;
-            if (thing.where != .loose) {
+            if (!keepsLiveBody(thing.where)) {
                 self.dehydrateThingBody(phys_world, thing);
                 continue;
             }
@@ -692,7 +721,7 @@ pub const ThingStore = struct {
                 }
                 continue;
             }
-            if (!isLandLoadedAt(world, thing.place)) {
+            if (thing.where == .loose and !isLandLoadedAt(world, thing.place)) {
                 self.dehydrateThingBody(phys_world, thing);
             }
         }
@@ -752,6 +781,87 @@ pub const ThingStore = struct {
             thing.body_entity_id = entity_id;
             thing.was_moving = false;
             self.live_body_count += 1;
+        }
+    }
+
+    /// Emit oriented box instances into `out_boxes` for every visible `.loose`, `.fast`, and
+    /// hand-held physical `Thing` in floating-origin local space. Building cubes carry their
+    /// original terrain block's texture layer and tint via `entities_fx.boxVisualForBlock`; all
+    /// other kinds render their procedural `thing_kinds.KindSpec.boxes` parts.
+    pub fn emitWorldBoxes(
+        self: *const ThingStore,
+        blocks: *const voxel.BlockRegistry,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        out_boxes: []entities_fx.OrientedBoxInstance,
+        io_count: *usize,
+    ) void {
+        const origin: [3]i32 = phys_world.floating_origin;
+        for (self.items.items) |*thing| {
+            if (io_count.* >= out_boxes.len) {
+                return;
+            }
+            const visible: bool = switch (thing.where) {
+                .loose, .fast => true,
+                .on_hiker => |h| h.at == .left_hand or h.at == .right_hand or h.at == .both_hands,
+                .tied => false,
+            };
+            if (!visible) {
+                continue;
+            }
+            var world_pos: [3]f64 = thing.place;
+            var rot: Quat = thing.turn;
+            if (thing.body_entity_id) |eid| {
+                if (phys_world.findDynamicBodyPose(eid)) |pose| {
+                    world_pos = pose.world_pos;
+                    rot = pose.rot;
+                }
+            }
+            const local_pos: [3]f32 = .{
+                @floatCast(world_pos[0] - _f64(origin[0])),
+                @floatCast(world_pos[1] - _f64(origin[1])),
+                @floatCast(world_pos[2] - _f64(origin[2])),
+            };
+            const spec: KindSpec = thing_kinds.specOf(thing.kind);
+            if (spec.caps.is_cube) {
+                const block_type: u16 = if (thing.state.block_type != 0)
+                    thing.state.block_type
+                else switch (thing.kind) {
+                    .cube_wood => blocks.built_ins.oak_log,
+                    .cube_dirt => blocks.built_ins.dirt,
+                    .cube_snow => blocks.built_ins.snow,
+                    else => blocks.built_ins.stone,
+                };
+                const vis: entities_fx.BoxVisual = entities_fx.boxVisualForBlock(blocks, block_type);
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
+                    local_pos,
+                    spec.collider_half_extent,
+                    rot,
+                    vis.tint,
+                    vis.layer,
+                );
+                io_count.* += 1;
+                continue;
+            }
+            for (spec.boxes) |part| {
+                if (io_count.* >= out_boxes.len) {
+                    return;
+                }
+                const offset_world: Vec = rotate(rot, vec(part.offset[0], part.offset[1], part.offset[2]));
+                const center: [3]f32 = .{
+                    local_pos[0] + offset_world[0],
+                    local_pos[1] + offset_world[1],
+                    local_pos[2] + offset_world[2],
+                };
+                const layer: f32 = if (part.texture_layer == 0) -1.0 else _f32(part.texture_layer);
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
+                    center,
+                    part.half_extent,
+                    rot,
+                    .{ part.tint[0], part.tint[1], part.tint[2] },
+                    layer,
+                );
+                io_count.* += 1;
+            }
         }
     }
 
@@ -1209,4 +1319,63 @@ test "a loose thing falls when its ground block is dug away and stays put across
     try store.syncBodies(&phys_world, &world, &players);
     const fallen_z: f64 = store.get(thing_id).?.place[2];
     try expect(fallen_z < settled_z - 0.5);
+}
+
+test "emitWorldBoxes emits textured loose/held cubes, procedural parts, and skips stowed items" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var world: world_sim.ServerWorld = .init(gpa, 777, &blocks, &items_reg);
+    defer world.deinit();
+
+    const start_pos: [3]f64 = .{ 5.0, 5.0, 2.5 };
+    var phys_world: physics.VoxelPhysicsWorld = try .init(gpa, &world, start_pos);
+    defer phys_world.deinit();
+
+    var store: ThingStore = .init(gpa);
+    defer store.deinit();
+
+    // 1. Loose oak log cube -> 1 textured box with layer >= 0.
+    _ = try store.spawn(
+        null,
+        .cube_wood,
+        .loose,
+        .{ 5.0, 5.0, 2.0 },
+        quat_identity,
+        .{ .block_type = blocks.built_ins.oak_log },
+        1,
+        &.{start_pos},
+    );
+    // 2. Hand-held machete -> 2 procedural untextured parts (blade + handle).
+    _ = try store.spawn(
+        null,
+        .machete,
+        .{ .on_hiker = .{ .hiker = 0, .at = .right_hand } },
+        .{ 5.0, 5.5, 2.5 },
+        quat_identity,
+        .{},
+        2,
+        &.{start_pos},
+    );
+    // 3. Stowed flint in pocket -> 0 boxes emitted.
+    _ = try store.spawn(
+        null,
+        .flint,
+        .{ .on_hiker = .{ .hiker = 0, .at = .left_pocket } },
+        .{ 5.0, 5.0, 2.5 },
+        quat_identity,
+        .{},
+        3,
+        &.{start_pos},
+    );
+
+    var out: [16]entities_fx.OrientedBoxInstance = undefined;
+    var emitted: usize = 0;
+    store.emitWorldBoxes(&blocks, &phys_world, &out, &emitted);
+    try expectEqual(@as(usize, 3), emitted);
+    try expect(out[0].color_layer[3] >= 0.0);
+    try expectEqual(@as(f32, -1.0), out[1].color_layer[3]);
+    try expectEqual(@as(f32, -1.0), out[2].color_layer[3]);
 }

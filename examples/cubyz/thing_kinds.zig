@@ -18,6 +18,7 @@ const voxel = @import("voxel.zig");
 const clamp = zm.clamp;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
+const testing_allocator = std.testing.allocator;
 
 /// Minimum collider half-extent in meters so no physical thing ever tunnels through `zimrphysics`'s
 /// `penetration_slop = 0.02 m` on 1/3 m terrain cubes.
@@ -491,23 +492,21 @@ pub fn specOf(kind: ThingKind) KindSpec {
 }
 
 /// Map a standing terrain block type to the loose building cube kind dropped when struck loose.
-/// Leaves, ferns, reeds, flowers, and bushes return `null` (they drop twigs/berries, never cubes).
+/// Leaves, ferns, reeds, and bushes return `null` (they drop twigs/berries, never cubes).
 pub fn cubeKindForBlock(block_type: u16, built_ins: voxel.BuiltInBlocks) ?ThingKind {
-    if (block_type == built_ins.oak_log or
-        block_type == built_ins.spruce_log or
-        block_type == built_ins.birch_log or
-        block_type == built_ins.oak_planks)
-    {
+    if (built_ins.isTrunk(block_type) or block_type == built_ins.oak_planks) {
         return .cube_wood;
     }
     if (block_type == built_ins.dirt or
         block_type == built_ins.grass or
+        block_type == built_ins.flower_meadow or
         block_type == built_ins.sand)
     {
         return .cube_dirt;
     }
     if (block_type == built_ins.stone or
         block_type == built_ins.cobblestone or
+        block_type == built_ins.mossy_stone or
         block_type == built_ins.scree_gravel or
         block_type == built_ins.river_pebbles or
         block_type == built_ins.coal_ore or
@@ -520,6 +519,16 @@ pub fn cubeKindForBlock(block_type: u16, built_ins: voxel.BuiltInBlocks) ?ThingK
         return .cube_snow;
     }
     return null;
+}
+
+/// Normalize the standing `block_type` remembered on a loosened building cube (`things_work_plan.md`
+/// section 3: grass and meadow flowers become plain dirt when dug loose; all other solid cubes
+/// remember their original block type so welding restores the exact material).
+pub fn normalizedCubeBlockType(block_type: u16, built_ins: voxel.BuiltInBlocks) u16 {
+    if (block_type == built_ins.grass or block_type == built_ins.flower_meadow) {
+        return built_ins.dirt;
+    }
+    return block_type;
 }
 
 /// Walking speed multiplier for total carried mass (`things_work_plan.md` section 3):
@@ -578,4 +587,27 @@ test "speedShare follows the exact load curve and never drops below 0.4" {
     while (kg < 80.0) : (kg += 1.0) {
         try expect(speedShare(kg) >= speedShare(kg + 1.0));
     }
+}
+
+test "cubeKindForBlock covers all trunks, soils, rocks, snow and normalizes grass/flowers to dirt" {
+    var reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer reg.deinit();
+    const bi: voxel.BuiltInBlocks = reg.built_ins;
+
+    try expectEqual(@as(?ThingKind, .cube_wood), cubeKindForBlock(bi.oak_log, bi));
+    try expectEqual(@as(?ThingKind, .cube_wood), cubeKindForBlock(bi.pine_log, bi));
+    try expectEqual(@as(?ThingKind, .cube_wood), cubeKindForBlock(bi.dead_log, bi));
+    try expectEqual(@as(?ThingKind, .cube_dirt), cubeKindForBlock(bi.grass, bi));
+    try expectEqual(@as(?ThingKind, .cube_dirt), cubeKindForBlock(bi.flower_meadow, bi));
+    try expectEqual(@as(?ThingKind, .cube_rock), cubeKindForBlock(bi.mossy_stone, bi));
+    try expectEqual(@as(?ThingKind, .cube_snow), cubeKindForBlock(bi.snow, bi));
+    try expectEqual(@as(?ThingKind, null), cubeKindForBlock(bi.oak_leaves, bi));
+    try expectEqual(@as(?ThingKind, null), cubeKindForBlock(bi.fern, bi));
+    try expectEqual(@as(?ThingKind, null), cubeKindForBlock(bi.reed, bi));
+    try expectEqual(@as(?ThingKind, null), cubeKindForBlock(bi.berry_bush, bi));
+
+    try expectEqual(bi.dirt, normalizedCubeBlockType(bi.grass, bi));
+    try expectEqual(bi.dirt, normalizedCubeBlockType(bi.flower_meadow, bi));
+    try expectEqual(bi.pine_log, normalizedCubeBlockType(bi.pine_log, bi));
+    try expectEqual(bi.mossy_stone, normalizedCubeBlockType(bi.mossy_stone, bi));
 }

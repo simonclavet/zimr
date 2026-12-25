@@ -980,10 +980,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         return;
                     };
                     self.phase = .ready;
-                    std.log.info("cubyz motion matching ready ({d} takes, peak reading {d} B)", .{
-                        starter_take_count,
-                        self.peak_reading_bytes,
-                    });
                     return;
                 }
             }
@@ -1506,6 +1502,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         use_third_person: bool = true,
         frames_in_world: u32 = 0,
         motion_loader: MotionLoader = .{},
+        /// Unified physical thing registry (`things.bin`), physical carry handle, and active cube weld cell.
+        things_store: things.ThingStore,
+        hold: building.Hold = .{},
+        cube_placement: ?building.PlacementTarget = null,
         /// What the player's hands are at, and what a blade in them was put to with the press of the button.
         hands: hands.Hands = .{},
         blade_put_to: hands.Stuff = .growth,
@@ -1731,6 +1731,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         } else |err| {
             std.log.warn("cubyz backcountry.bin encode failed: {s}", .{@errorName(err)});
         }
+        if (things.encodeThingsBin(app_state.allocator, &app_state.things_store)) |things_bytes| {
+            defer app_state.allocator.free(things_bytes);
+            active.vfs.writeFile("things.bin", things_bytes) catch |err| {
+                std.log.warn("cubyz things.bin write failed: {s}", .{@errorName(err)});
+            };
+        } else |err| {
+            std.log.warn("cubyz things.bin encode failed: {s}", .{@errorName(err)});
+        }
         writePlayer(app_state, active) catch |err| {
             std.log.warn("cubyz player not saved: {s}", .{@errorName(err)});
         };
@@ -1818,6 +1826,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.falls.clear();
         app_state.fx.clear();
         app_state.bc.resetForWorld(0, .{ 0.0, 0.0, 0.0 });
+        app_state.hold = .{};
+        app_state.cube_placement = null;
+        app_state.things_store.clear(if (app_state.phys_world) |*pw| pw else null);
         if (app_state.phys_world) |*phys_world| {
             phys_world.deinit();
             app_state.phys_world = null;
@@ -1850,6 +1861,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.p2p.deinit(allocator);
         app_state.remote.disconnect(allocator);
         tearDownActiveWorld(app_state);
+        app_state.things_store.deinit();
         app_state.motion_loader.deinit(allocator);
         app_state.local_hiker.deinit();
         app_state.land.deinit();
@@ -2102,6 +2114,29 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     std.log.warn("cubyz backcountry.bin decode failed, regenerating scatter: {s}", .{@errorName(err)});
                 }
             }
+            app_state.hold = .{};
+            app_state.cube_placement = null;
+            app_state.things_store.clear(null);
+            if (active.vfs.readFileAlloc(app_state.allocator, "things.bin") catch null) |things_bytes| {
+                defer app_state.allocator.free(things_bytes);
+                if (things.decodeThingsBin(things_bytes, &app_state.things_store)) |_| {
+                    building.restoreHostHoldAfterLoad(
+                        &app_state.hold,
+                        &app_state.things_store,
+                        phys_world,
+                        active.world.world_time_ticks,
+                    ) catch |err| {
+                        std.log.warn("cubyz restore held thing failed: {s}", .{@errorName(err)});
+                    };
+                } else |err| {
+                    std.log.warn("cubyz things.bin decode failed, opening world without saved things: {s}", .{
+                        @errorName(err),
+                    });
+                }
+            }
+            app_state.things_store.syncBodies(phys_world, &active.world, &.{spawn_pos}) catch |err| {
+                std.log.warn("cubyz initial things sync failed: {s}", .{@errorName(err)});
+            };
             // Natural fallen twigs, branches, logs, and creek stones on the land that is there, where none were yet.
             var column_iter: world_sim.ServerWorld.GroundMap.KeyIterator = active.world.grounds.keyIterator();
             while (column_iter.next()) |column| {
@@ -2659,6 +2694,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.p2p.role = .host;
         // Its things may have a guest's numbers from another time.
         app_state.bc.numberThingsFrom(1);
+        app_state.things_store.allow_eviction = true;
+        app_state.things_store.numberThingsFrom(1);
         app_state.p2p.setStatus(net_protocol.JoinWait.Stage.asks_server.text());
         hostUnderNewCode(app_state, sess);
     }
@@ -3177,8 +3214,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         room: *[entities_fx.max_remote_hikers]player_names.Label,
     ) []const player_names.Label {
         const eye: player_names.Eye = .{
-            .position = phys_world.eyePositionWorldF64(),
-            .forward = phys_world.lookForward(),
+            .position = if (app_state.camera_frame) |cam_frame|
+                cam_frame.eye_world
+            else
+                phys_world.eyePositionWorldF64(),
+            .forward = if (app_state.camera_frame) |cam_frame|
+                cam_frame.look_dir
+            else
+                phys_world.lookForward(),
             .fov_y_rad = physics.verticalFov(app_state.ui_state.settings.fov_degrees, screen[0] / screen[1]),
             .screen = screen,
         };
@@ -3412,6 +3455,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     // The host counts from here on too, also after a connection that was lost.
                                     app_state.p2p.actions_sent = 0;
                                     app_state.bc.numberThingsFrom(w.first_number);
+                                    app_state.things_store.allow_eviction = false;
+                                    app_state.things_store.numberThingsFrom(w.first_number);
                                     followHostsCamp(app_state, w.camp);
                                 } else |_| {}
                             } else |_| {}
@@ -3850,6 +3895,50 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return .set_cube;
     }
 
+    /// The loose physical `Thing` (`things.zig`) currently aimed at within hand reach and not
+    /// hidden behind standing terrain, or null.
+    fn targetedLooseThing(app_state: *const AppState) ?things.ThingId {
+        const hit: physics.EntityRayHit = app_state.target_entity orelse return null;
+        if (hit.kind != .thing or hit.distance > physics.hands_reach) {
+            return null;
+        }
+        if (app_state.target_block) |target| {
+            if (hit.distance > target.distance + 0.05) {
+                return null;
+            }
+        }
+        const tid: things.ThingId = app_state.things_store.findByBodyEntityId(hit.entity_id) orelse return null;
+        const thing: *const things.Thing = app_state.things_store.get(tid) orelse return null;
+        return if (thing.where == .loose) tid else null;
+    }
+
+    /// World point in front of the hiker's chest where `building.Hold` smoothly pulls a carried thing.
+    /// Clamps downward pitch so looking at the ground to aim the weld glow keeps the carried cube
+    /// cleanly in front of the hiker's arms instead of dragging it into the grass.
+    fn holdTargetWorld(
+        app_state: *const AppState,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        height: buttons.Wish.Height,
+    ) [3]f64 {
+        const carry_pitch: f32 = clamp(phys_world.pitch_rad, -0.40, 0.35);
+        const carry_basis: camera.CameraBasis = camera.basisFromAngles(phys_world.yaw_rad, carry_pitch);
+        const look: Vec3 = carry_basis.forward;
+        const anchor: [3]f64 = if (app_state.use_third_person and !phys_world.flying) blk: {
+            const feet: [3]f64 = app_state.local_hiker.feet();
+            const chest_z: f64 = _f64(@max(camera.torsoHeightForStance(height) - 0.24, 0.28));
+            break :blk .{ feet[0], feet[1], feet[2] + chest_z };
+        } else blk: {
+            const eye: [3]f64 = phys_world.eyePositionWorldF64();
+            break :blk .{ eye[0], eye[1], eye[2] - 0.32 };
+        };
+        const dist: f64 = _f64(building.hold_distance_m);
+        return .{
+            anchor[0] + _f64(look[0]) * dist,
+            anchor[1] + _f64(look[1]) * dist,
+            anchor[2] + _f64(look[2]) * dist,
+        };
+    }
+
     /// What HIT, USE and TAKE would have the hands do now, with the thing in hand and what is before the eyes.
     fn asksOfHands(
         app_state: *const AppState,
@@ -3857,6 +3946,22 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         player_inventory: ?*const items.Inventory,
         held: items.ItemStack,
     ) hands.Asks {
+        if (app_state.hold.isHolding()) {
+            const use_act: ?hands.Act = if (app_state.cube_placement != null) .set_cube else null;
+            return hands.Asks.init(.{
+                .hit = .{ .act = .lay_down, .goes_on = false },
+                .use = .{ .act = use_act, .goes_on = false },
+                .take = .{ .act = .lay_down, .goes_on = false },
+            });
+        }
+        if (targetedLooseThing(app_state) != null) {
+            const use_act: ?hands.Act = actOfUse(app_state, active, held);
+            return hands.Asks.init(.{
+                .hit = .{ .act = .take, .goes_on = false },
+                .use = .{ .act = use_act, .goes_on = false },
+                .take = .{ .act = .take, .goes_on = false },
+            });
+        }
         const items_reg: *const items.ItemRegistry = &active.assets.items_reg;
         const held_item_id: ?items.ItemId = switch (held.payload) {
             .base_item => |id| id,
@@ -3924,7 +4029,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
     /// Strikes the cube at `target` with what is in hand, here and in the worlds of whoever plays along. The machete
     /// clears all that grows around there with one swing. Any other cube takes as many blows as it can stand
-    /// (`hands.shareOfBlow`), and one in creative mode. What comes loose flies toward the player.
+    /// (`hands.shareOfBlow`), and one in creative mode. Solid buildable blocks loosen into 31 cm physical cubes in
+    /// `things_store` (`things_work_plan.md` Step 2b); foliage and non-cube blocks keep their existing yields.
     fn strikeBlock(
         app_state: *AppState,
         player_inventory: ?*items.Inventory,
@@ -3995,6 +4101,30 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
             return;
         }
+        if (swath == null and thing_kinds.cubeKindForBlock(stroke.block.typ, blocks.built_ins) != null) {
+            // Solid buildable block loosens into a real 31 cm physical cube instead of going into inventory.
+            // Under `gravity_z = -24 m/s^2`, `5.2 m/s` vertical lift hops ~56 cm cleanly out of a 1-block cavity
+            // and onto the adjacent rim toward the hiker.
+            const horiz_len: f32 = @max(sqrt(to_eye[0] * to_eye[0] + to_eye[1] * to_eye[1]), 0.1);
+            const pop_vel: [3]f32 = .{
+                to_eye[0] * (1.25 / horiz_len),
+                to_eye[1] * (1.25 / horiz_len),
+                5.2,
+            };
+            _ = building.spawnLoosenedCube(
+                &app_state.things_store,
+                phys_world,
+                blocks,
+                hit,
+                stroke.block.typ,
+                pop_vel,
+                active.world.world_time_ticks,
+                &.{phys_world.worldPositionF64()},
+            ) catch |err| {
+                std.log.warn("cubyz spawn loosened cube failed: {s}", .{@errorName(err)});
+            };
+            return;
+        }
         const yield_id: items.ItemId = entities_fx.findItemIdForBlock(blocks, items_reg, stroke.block.typ);
         if (swath == null) {
             app_state.dug_last = yield_id;
@@ -4008,6 +4138,32 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         ) catch |err| {
             std.log.warn("cubyz spawn physics drop failed: {s}", .{@errorName(err)});
         };
+    }
+
+    /// Weld the currently held physical building cube into standing terrain at `place`, using the
+    /// same `applyEdit` + `sendEdit` path as any terrain edit. If the cell was already filled by
+    /// another hiker (`applyEdit == 0`), keeps the cube in hand.
+    fn weldHeldCubeAt(app_state: *AppState, place: building.PlacementTarget) bool {
+        const active: *ServerSession = &(app_state.session orelse return false);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return false);
+        const block_type: u16 = building.heldCubeBlockType(
+            &app_state.hold,
+            &app_state.things_store,
+            active.assets.blocks.built_ins,
+        ) orelse return false;
+        const put: world_sim.Edit = .setDown(place.block_pos, .fromType(block_type));
+        if (phys_world.boxOverlapsPlayer(put.box) or applyEdit(app_state, put) == 0) {
+            return false;
+        }
+        sendEdit(app_state, put);
+        _ = building.finishWeldHeldCube(&app_state.hold, &app_state.things_store, phys_world);
+        app_state.cube_placement = null;
+        app_state.fx.triggerSwing();
+        app_state.fx.spawnBlockBreakBurst(&active.assets.blocks, put.box, block_type, 4) catch |err| {
+            std.log.warn("cubyz cube weld burst failed: {s}", .{@errorName(err)});
+        };
+        app_state.voxel_audio.playSfx(app_state.voxel_audio.place_sfx, app_state.ui_state.settings, 1.04);
+        return true;
     }
 
     /// Sets a block down at `place`: the one in hand, or with a tool in hand one of the kind that was dug last. In
@@ -4355,17 +4511,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.input_assembler.consumeWishForStep(phys_step_sec)
             else
                 .{ .height = app_state.input_assembler.stance.height };
+            const carried_kg: f32 = building.heldWeightKg(&app_state.hold, &app_state.things_store);
             const asked: buttons.Asked = buttons.wishToAsked(
                 wish,
                 phys_world.yaw_rad,
-                0.0,
-                1.0,
-                0.0,
+                carried_kg,
                 .aim_forward,
                 .{},
             );
             var step_input: physics.PlayerInput = input;
             if (!phys_world.flying) {
+                step_input.speed_scale = thing_kinds.speedShare(carried_kg);
                 step_input.crouch_held = wish.height != .upright;
                 step_input.sprint_held = asked.sprints;
                 if (wish.height == .sitting) {
@@ -4374,6 +4530,19 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 }
                 if (!wish.jump.went_down and wish.height != .upright) {
                     step_input.jump_pressed = false;
+                }
+            }
+            if (app_state.hold.isHolding()) {
+                const target_world: [3]f64 = holdTargetWorld(app_state, phys_world, wish.height);
+                const kept: bool = app_state.hold.step(
+                    &app_state.things_store,
+                    phys_world,
+                    target_world,
+                    phys_step_sec,
+                    active.world.world_time_ticks,
+                ) catch true;
+                if (!kept) {
+                    app_state.voxel_audio.playWildernessSfx(.step_wood, app_state.ui_state.settings, 0.84);
                 }
             }
             phys_world.stepSimulation(&active.world, step_input, phys_step_sec) catch {
@@ -4411,6 +4580,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
 
         const world_pos: [3]f64 = phys_world.worldPositionF64();
+        app_state.things_store.syncBodies(phys_world, &active.world, &.{world_pos}) catch |err| {
+            std.log.warn("cubyz things syncBodies failed: {s}", .{@errorName(err)});
+        };
         var player_inventory: ?*items.Inventory = null;
         if (active.world.players.items.len > 0) {
             active.world.players.items[0].position = .{
@@ -4475,6 +4647,33 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
 
+        const holding_cube: bool = building.heldCubeBlockType(
+            &app_state.hold,
+            &app_state.things_store,
+            active.assets.blocks.built_ins,
+        ) != null;
+        if (playing and holding_cube) {
+            if (app_state.target_block) |tb| {
+                const aim_origin_world: [3]f64 = if (app_state.camera_frame) |cam_frame|
+                    cam_frame.aim_ray.origin_world
+                else
+                    phys_world.eyePositionWorldF64();
+                app_state.cube_placement = building.validatePlacementCell(
+                    &active.world,
+                    tb.place_block,
+                    tb.normal,
+                    aim_origin_world,
+                    app_state.local_hiker.feet(),
+                    physics.player_radius,
+                    hiker.capsule_total_height_m,
+                );
+            } else {
+                app_state.cube_placement = null;
+            }
+        } else {
+            app_state.cube_placement = null;
+        }
+
         const is_creative: bool = active.world.players.items.len > 0 and
             active.world.players.items[0].gamemode == .creative;
         const selected_slot: usize = @min(app_state.ui_state.selected_hotbar_slot, 8);
@@ -4498,7 +4697,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             const take: *hands.Ask = asks.getPtr(.take);
             take.is_pressed = z.isKeyPressed(frame.input, .e) or thumbs.pressed.contains(.take);
             take.is_down = z.isKeyDown(frame.input, .e) or thumbs.held.contains(.take);
-            if (uses_item and use.act == null) {
+            if (uses_item and use.act == null and !app_state.hold.isHolding()) {
                 tellWhyNoTrap(app_state, held_item_id);
             }
             news = app_state.hands.step(asks, delta_seconds);
@@ -4520,6 +4719,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
         const landed: ?hands.Act.Kind = if (news.landed) |act| act.kind else null;
+        var laid_down_held: bool = false;
 
         if (playing) {
             // `R` toggles trail-flag color (Orange/Yellow/Blue/Red) or firewood drop alignment.
@@ -4544,88 +4744,125 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 }
             }
 
-            // `E` picks up targeted firewood, cooking food, river stone, trail flag, or wild berries.
+            if (landed == .lay_down and app_state.hold.isHolding()) {
+                const dropped: ?things.ThingId = app_state.hold.layDown(
+                    &app_state.things_store,
+                    phys_world,
+                    active.world.world_time_ticks,
+                );
+                if (dropped != null) {
+                    laid_down_held = true;
+                    app_state.e_interact_consumed = true;
+                    app_state.voxel_audio.playWildernessSfx(.step_wood, app_state.ui_state.settings, 0.90);
+                }
+            }
+
+            // `LMB` or `E` picks up a targeted loose physical `Thing` first; `E` otherwise interacts with
+            // backcountry firewood, cooking food, river stones, trail flags, traps, or wild berries.
             if (landed == .take) {
-                if (player_inventory) |inv| {
-                    var stripped_bush: ?world_sim.Edit = null;
-                    var taken: ?backcountry.Taken = null;
-                    const outcome: backcountry.InteractOutcome = app_state.bc.interactWithTarget(
-                        &active.world,
-                        phys_world,
-                        &active.assets.items_reg,
-                        inv,
-                        app_state.target_block,
-                        app_state.target_entity,
-                        &stripped_bush,
-                        &taken,
-                    );
-                    if (taken) |what| {
-                        tellOfTaken(app_state, what);
-                    }
-                    switch (outcome) {
-                        .none => {},
-                        .picked_up_item => |picked| {
+                var took_thing: bool = false;
+                if (!app_state.hold.isHolding()) {
+                    if (targetedLooseThing(app_state)) |tid| {
+                        const taken_ok: bool = app_state.hold.take(
+                            &app_state.things_store,
+                            phys_world,
+                            tid,
+                            0,
+                            active.world.world_time_ticks,
+                        ) catch false;
+                        if (taken_ok) {
+                            took_thing = true;
                             app_state.e_interact_consumed = true;
                             app_state.voxel_audio.playSfx(
                                 app_state.voxel_audio.pickup_sfx,
                                 app_state.ui_state.settings,
-                                1.12,
+                                0.92,
                             );
-                            if (stripped_bush) |edit| {
-                                _ = applyEdit(app_state, edit);
-                                sendEdit(app_state, edit);
-                            }
-                            var pbuf: [96]u8 = undefined;
-                            const msg: []const u8 = bufPrint(&pbuf, "Picked up #78e09a{d}x {s}##", .{
-                                picked.count,
-                                picked.label,
-                            }) catch "Picked up item";
-                            app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 208, .b = 136, .a = 255 });
-                        },
-                        .collected_trap_catch => |catch_info| {
-                            app_state.e_interact_consumed = true;
-                            app_state.voxel_audio.playWildernessSfx(
-                                if (catch_info.kind == .rabbit_snare) .snare_snap else .fish_splash,
-                                app_state.ui_state.settings,
-                                1.06,
-                            );
-                            var tbuf: [96]u8 = undefined;
-                            const msg: []const u8 = bufPrint(&tbuf, "Collected #78e09a{s}## from trap", .{
-                                catch_info.label,
-                            }) catch "Collected catch from trap";
-                            app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 216, .b = 148, .a = 255 });
-                        },
-                        .reset_trap => |trap_kind| {
-                            app_state.e_interact_consumed = true;
-                            app_state.voxel_audio.playWildernessSfx(
-                                if (trap_kind == .rabbit_snare) .snare_snap else .fish_splash,
-                                app_state.ui_state.settings,
-                                0.94,
-                            );
-                            const msg: []const u8 = if (trap_kind == .rabbit_snare)
-                                "#ffd264Reset Rabbit Snare.##"
-                            else
-                                "#7cd6ffReset Wicker Fish Trap.##";
-                            app_state.ui_state.pushToast(msg, .{ .r = 212, .g = 186, .b = 108, .a = 255 });
-                        },
-                        .too_hot_to_pickup => {
-                            app_state.e_interact_consumed = true;
-                            app_state.ui_state.pushToast("#ff9c54Too hot to pick up.##", .{
-                                .r = 240,
-                                .g = 128,
-                                .b = 64,
-                                .a = 255,
-                            });
-                        },
-                        .inventory_full => {
-                            app_state.e_interact_consumed = true;
-                            app_state.ui_state.pushToast("#ff8474Backpack is full.##", .{
-                                .r = 228,
-                                .g = 86,
-                                .b = 76,
-                                .a = 255,
-                            });
-                        },
+                        }
+                    }
+                }
+                if (!took_thing) {
+                    if (player_inventory) |inv| {
+                        var stripped_bush: ?world_sim.Edit = null;
+                        var taken: ?backcountry.Taken = null;
+                        const outcome: backcountry.InteractOutcome = app_state.bc.interactWithTarget(
+                            &active.world,
+                            phys_world,
+                            &active.assets.items_reg,
+                            inv,
+                            app_state.target_block,
+                            app_state.target_entity,
+                            &stripped_bush,
+                            &taken,
+                        );
+                        if (taken) |what| {
+                            tellOfTaken(app_state, what);
+                        }
+                        switch (outcome) {
+                            .none => {},
+                            .picked_up_item => |picked| {
+                                app_state.e_interact_consumed = true;
+                                app_state.voxel_audio.playSfx(
+                                    app_state.voxel_audio.pickup_sfx,
+                                    app_state.ui_state.settings,
+                                    1.12,
+                                );
+                                if (stripped_bush) |edit| {
+                                    _ = applyEdit(app_state, edit);
+                                    sendEdit(app_state, edit);
+                                }
+                                var pbuf: [96]u8 = undefined;
+                                const msg: []const u8 = bufPrint(&pbuf, "Picked up #78e09a{d}x {s}##", .{
+                                    picked.count,
+                                    picked.label,
+                                }) catch "Picked up item";
+                                app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 208, .b = 136, .a = 255 });
+                            },
+                            .collected_trap_catch => |catch_info| {
+                                app_state.e_interact_consumed = true;
+                                app_state.voxel_audio.playWildernessSfx(
+                                    if (catch_info.kind == .rabbit_snare) .snare_snap else .fish_splash,
+                                    app_state.ui_state.settings,
+                                    1.06,
+                                );
+                                var tbuf: [96]u8 = undefined;
+                                const msg: []const u8 = bufPrint(&tbuf, "Collected #78e09a{s}## from trap", .{
+                                    catch_info.label,
+                                }) catch "Collected catch from trap";
+                                app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 216, .b = 148, .a = 255 });
+                            },
+                            .reset_trap => |trap_kind| {
+                                app_state.e_interact_consumed = true;
+                                app_state.voxel_audio.playWildernessSfx(
+                                    if (trap_kind == .rabbit_snare) .snare_snap else .fish_splash,
+                                    app_state.ui_state.settings,
+                                    0.94,
+                                );
+                                const msg: []const u8 = if (trap_kind == .rabbit_snare)
+                                    "#ffd264Reset Rabbit Snare.##"
+                                else
+                                    "#7cd6ffReset Wicker Fish Trap.##";
+                                app_state.ui_state.pushToast(msg, .{ .r = 212, .g = 186, .b = 108, .a = 255 });
+                            },
+                            .too_hot_to_pickup => {
+                                app_state.e_interact_consumed = true;
+                                app_state.ui_state.pushToast("#ff9c54Too hot to pick up.##", .{
+                                    .r = 240,
+                                    .g = 128,
+                                    .b = 64,
+                                    .a = 255,
+                                });
+                            },
+                            .inventory_full => {
+                                app_state.e_interact_consumed = true;
+                                app_state.ui_state.pushToast("#ff8474Backpack is full.##", .{
+                                    .r = 228,
+                                    .g = 86,
+                                    .b = 76,
+                                    .a = 255,
+                                });
+                            },
+                        }
                     }
                 }
             }
@@ -4633,7 +4870,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         if (playing and (pointer_locked or app_state.touch.is_in_use)) {
             // Emergency Bow Drill friction ignition while holding LMB on a dry twig (3.0 s).
-            if (held_item_id == bi.bow_drill) {
+            if (held_item_id == bi.bow_drill and !app_state.hold.isHolding()) {
                 const bow_ignited: bool = app_state.bc.stepBowDrill(
                     phys_world,
                     app_state.target_entity,
@@ -4678,11 +4915,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         strikeBlock(app_state, player_inventory, striker, is_creative, target);
                     }
                 }
-            } else if (landed != null and landed != .take) {
+            } else if (landed != null and landed != .take and !laid_down_held) {
                 var consumed_item: bool = false;
 
                 if (landed == .set_cube) {
-                    if (app_state.target_block) |target| {
+                    if (app_state.hold.isHolding()) {
+                        if (app_state.cube_placement) |place| {
+                            _ = weldHeldCubeAt(app_state, place);
+                        }
+                    } else if (app_state.target_block) |target| {
                         const has_cube: bool =
                             setBlockDown(app_state, player_inventory, is_creative, target.place_block);
                         if (!has_cube and news.is_first) {
@@ -5029,6 +5270,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .ui_state = game_ui.UiState.initDefault(),
             .caps = caps,
             .local_hiker = hiker.Hiker.init(allocator, .{ 0.0, 0.0, 0.0 }, 0.0),
+            .things_store = things.ThingStore.init(allocator),
             .worker_result_buf = worker_buf,
             .ws_recv_buf = ws_buf,
             .p2p = P2pCoopLink.initSolo(allocator),
@@ -5213,6 +5455,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .camera = cam_frame,
                 .hiker_segments = app_state.local_hiker.emitOutlineSegments(&local_outline_buf),
             } else null;
+            const target_box: ?renderer.WorldRenderer.TargetBox = if (app_state.hold.isHolding())
+                if (app_state.cube_placement) |place|
+                    .{ .box = voxel.BlockBox.around(place.block_pos, 0), .is_placement = true }
+                else
+                    null
+            else if (targetedLooseThing(app_state) != null)
+                null
+            else if (stroke) |edit|
+                .{ .box = edit.box, .is_placement = false }
+            else
+                null;
             const drawing_began_ms: f64 = z.monotonicMilliseconds();
             app_state.world_renderer.renderWorld(
                 frame,
@@ -5221,8 +5474,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 &app_state.fx,
                 &app_state.bc,
                 &app_state.falls,
+                &app_state.things_store,
                 held_stack,
-                if (stroke) |edit| edit.box else null,
+                target_box,
                 app_state.ui_state.day_phase,
                 app_state.ui_state.settings.fov_degrees,
                 streaming.viewDistanceM(app_state.ui_state.settings.render_distance),
@@ -5336,19 +5590,38 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 prev_player_pos = active.world.players.items[0].position;
             }
             if (app_state.phys_world) |*phys_world| {
-                const held_stack: items.ItemStack = selectedHotbarStack(app_state, active);
-                const prompt: backcountry.InteractPrompt = app_state.bc.buildInteractPrompt(
-                    &active.world,
-                    phys_world,
-                    &active.assets.items_reg,
-                    held_stack,
-                    app_state.target_block,
-                    app_state.target_entity,
-                    &prompt_buf,
-                );
-                view.interact_prompt = prompt.text;
-                view.has_e_interact = app_state.e_interact_consumed or prompt.has_e_action;
-                app_state.has_take_prompt = prompt.has_e_action;
+                if (app_state.hold.isHolding()) {
+                    if (app_state.things_store.get(app_state.hold.thing_id)) |held_thing| {
+                        const name: []const u8 = building.displayNameForThing(held_thing, &active.assets.blocks);
+                        view.interact_prompt = if (app_state.cube_placement != null)
+                            bufPrint(&prompt_buf, "{s}  [RMB] Weld  [LMB] Drop", .{name}) catch name
+                        else
+                            bufPrint(&prompt_buf, "{s}  [LMB] Drop", .{name}) catch name;
+                        view.has_e_interact = true;
+                        app_state.has_take_prompt = true;
+                    }
+                } else if (targetedLooseThing(app_state)) |tid| {
+                    if (app_state.things_store.get(tid)) |loose_thing| {
+                        const name: []const u8 = building.displayNameForThing(loose_thing, &active.assets.blocks);
+                        view.interact_prompt = bufPrint(&prompt_buf, "[LMB] {s}", .{name}) catch name;
+                        view.has_e_interact = true;
+                        app_state.has_take_prompt = true;
+                    }
+                } else {
+                    const held_stack: items.ItemStack = selectedHotbarStack(app_state, active);
+                    const prompt: backcountry.InteractPrompt = app_state.bc.buildInteractPrompt(
+                        &active.world,
+                        phys_world,
+                        &active.assets.items_reg,
+                        held_stack,
+                        app_state.target_block,
+                        app_state.target_entity,
+                        &prompt_buf,
+                    );
+                    view.interact_prompt = prompt.text;
+                    view.has_e_interact = app_state.e_interact_consumed or prompt.has_e_action;
+                    app_state.has_take_prompt = prompt.has_e_action;
+                }
             }
         }
         if (app_state.phys_world) |*phys_world| {
