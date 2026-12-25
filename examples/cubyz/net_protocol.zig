@@ -1534,8 +1534,9 @@ pub const p2p_max_snapshot_bodies: usize = 48;
 /// `ws://127.0.0.1:7777` for that of `zig build signal-server`.
 pub const public_signal_server: []const u8 = "wss://outfirst-trails.onrender.com";
 
-/// How long a player waits for the server, and then for the friend's game. The public server sleeps while nobody plays,
-/// and takes about a minute to wake up.
+/// How long a player has waited for the server, and then for the friend's game. Both may be asleep: the public server
+/// while nobody plays, and it takes about a minute to wake up; the friend's game while nobody sees it, for a browser
+/// gives a hidden page no time - and whoever has just sent the code with a messenger is looking at the messenger.
 pub const JoinWait = struct {
     for_server_s: f32 = 0.0,
     for_host_s: f32 = 0.0,
@@ -1543,15 +1544,18 @@ pub const JoinWait = struct {
     /// From then on the player reads that the server is waking up.
     const soon_s: f32 = 3.0;
     const most_for_server_s: f32 = 120.0;
-    /// Where a browser finds no direct way, it says so after about half a minute. Only then does the server pass on
-    /// what the two games have to tell each other.
-    const most_for_host_s: f32 = 60.0;
+    /// Where the two browsers find no direct way, it takes about this long until the server passes on what the games
+    /// have to tell each other. From then on the player reads what the friend has to do. There is no end to it: the
+    /// server knows of a host, who answers as soon as somebody looks at the game again.
+    const host_answers_within_s: f32 = 20.0;
 
     pub const Stage = enum {
         asks_server,
         wakes_server,
         asks_host,
+        host_looks_away,
         no_server,
+        /// Not after some time: the server says it at once.
         no_host,
 
         pub fn text(self: Stage) []const u8 {
@@ -1559,6 +1563,7 @@ pub const JoinWait = struct {
                 .asks_server => "Asking the server",
                 .wakes_server => "Waking the server, up to a minute",
                 .asks_host => "Asking your friend's game",
+                .host_looks_away => "Waiting for your friend to look at the game",
                 .no_server => "The server does not answer",
                 .no_host => "Nobody hosts with this code",
             };
@@ -1569,7 +1574,7 @@ pub const JoinWait = struct {
     pub fn step(self: *JoinWait, delta_seconds: f32, is_in_room: bool) Stage {
         if (is_in_room) {
             self.for_host_s += delta_seconds;
-            return if (self.for_host_s < most_for_host_s) .asks_host else .no_host;
+            return if (self.for_host_s < host_answers_within_s) .asks_host else .host_looks_away;
         }
         self.for_server_s += delta_seconds;
         if (self.for_server_s < soon_s) {
@@ -2433,25 +2438,27 @@ test "an edit goes from player to player as it is, and a chunk from beyond the e
     try expectError(error.InvalidEnumTag, decodeP2pChunkSync(beyond));
 }
 
-test "whoever joins waits for a server that wakes up and then for the friend, and not for ever" {
+test "whoever joins waits for a server that wakes up, and for a friend who looks elsewhere" {
     var wait: JoinWait = .{};
     try expectEqual(JoinWait.Stage.asks_server, wait.step(1.0, false));
-    // It takes a minute until the server is awake, and half a one until the friend's game answers.
+    // It takes a minute until the server is awake, and some seconds until the friend's game answers.
     for (0..60) |_| {
         _ = wait.step(1.0, false);
     }
     try expectEqual(JoinWait.Stage.wakes_server, wait.step(1.0, false));
-    for (0..30) |_| {
+    for (0..17) |_| {
         try expectEqual(JoinWait.Stage.asks_host, wait.step(1.0, true));
     }
+    // The friend has sent the code and waits in the messenger for an answer. The guest does not give up meanwhile.
+    for (0..600) |_| {
+        _ = wait.step(1.0, true);
+    }
+    try expectEqual(JoinWait.Stage.host_looks_away, wait.step(1.0, true));
 
-    // Where nobody ever answers it ends, and says which of the two did not.
+    // A server that never answers is given up.
     var without_server: JoinWait = .{};
-    var without_host: JoinWait = .{};
     for (0..180) |_| {
         _ = without_server.step(1.0, false);
-        _ = without_host.step(1.0, true);
     }
     try expectEqual(JoinWait.Stage.no_server, without_server.step(1.0, false));
-    try expectEqual(JoinWait.Stage.no_host, without_host.step(1.0, true));
 }

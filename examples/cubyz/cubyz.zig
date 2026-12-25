@@ -2934,7 +2934,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         if (is_waiting) {
             const stage: net_protocol.JoinWait.Stage = app_state.p2p.join_wait.step(delta_seconds, sess.isReady());
             // A host goes on asking.
-            if (app_state.p2p.role == .guest and (stage == .no_server or stage == .no_host)) {
+            if (app_state.p2p.role == .guest and stage == .no_server) {
                 giveUpJoining(app_state, stage);
                 return;
             }
