@@ -1366,6 +1366,20 @@ fn drawMultiplayerScreen(
     return action;
 }
 
+/// A checkbox with an edge around its box. The themes for games fill the box in nearly the colour of the window behind
+/// it: an empty one could not be seen, and its label read like any other line of text.
+fn edgedCheckbox(ui: Ui, label: []const u8, value: *bool) void {
+    _ = ui.checkbox(label, value);
+    // One scrolled out of its window is not drawn, and the last item is still the one before it.
+    if (ui.getItemID() != ui.getId(label)) {
+        return;
+    }
+    const corner: Vec2 = ui.getItemRectMin();
+    const side: f32 = ui.getItemRectSize()[1];
+    const box: z.Rectangle = .{ .x = corner[0], .y = corner[1], .width = side, .height = side };
+    ui.getWindowDrawList().addRectOutline(box, ui.style().border);
+}
+
 /// Render the tabbed Settings dialog (Graphics, Audio, Controls) and return to `state.return_screen`
 /// (either `.title` or `.pause`) when the player clicks Done. Called by `renderUiFrame`.
 fn drawSettingsScreen(
@@ -1419,11 +1433,11 @@ fn drawSettingsScreen(
                 .max = 5.0,
                 .fmt = "{d:.1}x",
             });
-            _ = ui.checkbox("Use 9-Slice Pixel Skin", &state.settings.use_9slice_skin);
-            _ = ui.checkbox("HDR Bloom (rgba16_float)", &state.settings.bloom_enabled);
-            _ = ui.checkbox("Sun/Moon & Fire Shadows", &state.settings.shadows_enabled);
-            _ = ui.checkbox("Bounced Light [F7]", &state.settings.bounced_light_enabled);
-            _ = ui.checkbox("Frame Statistics [F3]", &state.show_f3_debug);
+            edgedCheckbox(ui, "Use 9-Slice Pixel Skin", &state.settings.use_9slice_skin);
+            edgedCheckbox(ui, "HDR Bloom (rgba16_float)", &state.settings.bloom_enabled);
+            edgedCheckbox(ui, "Sun/Moon & Fire Shadows", &state.settings.shadows_enabled);
+            edgedCheckbox(ui, "Bounced Light [F7]", &state.settings.bounced_light_enabled);
+            edgedCheckbox(ui, "Frame Statistics [F3]", &state.show_f3_debug);
 
             const preset_label: []const u8 = if (state.settings.ui_preset == .game_voxel)
                 "Theme: Game Voxel"
@@ -1474,8 +1488,8 @@ fn drawSettingsScreen(
                 .max = 3.0,
                 .fmt = "{d:.2}x",
             });
-            _ = ui.checkbox("Invert Y Axis", &state.settings.invert_y);
-            _ = ui.checkbox("Dev Cheats", &state.settings.dev_cheats);
+            edgedCheckbox(ui, "Invert Y Axis", &state.settings.invert_y);
+            edgedCheckbox(ui, "Dev Cheats", &state.settings.dev_cheats);
             ui.separator();
             ui.richText("#ffd264**Keybinds**##");
             ui.richText("  #90d8ffW A S D## Walk; hold #90d8ffShift## to run");
@@ -2620,7 +2634,7 @@ fn drawF8SkinInspector(ui: Ui, state: *UiState) void {
         .flags = .{ .no_saved_settings = true },
     })) |window| {
         defer window.close();
-        _ = ui.checkbox("9-Slice Pixel Skin", &state.settings.use_9slice_skin);
+        edgedCheckbox(ui, "9-Slice Pixel Skin", &state.settings.use_9slice_skin);
         if (ui.button("Switch Preset", .{ .size = .{ 180, 30 } })) {
             state.settings.ui_preset = if (state.settings.ui_preset == .game_voxel) .game_dark else .game_voxel;
         }
