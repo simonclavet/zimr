@@ -44,9 +44,10 @@ const Io = std.Io;
 // The WebSocket protocol - its frames and its opening handshake - shared with the other server and the engine's
 // native client (`net_core.websocket`).
 const websocket = @import("net_core").websocket;
-const Opcode = websocket.Opcode;
 const Frame = websocket.Frame;
+const FrameMeaning = websocket.FrameMeaning;
 const Line = websocket.Line;
+const MessageGatherer = websocket.MessageGatherer;
 const readFrame = websocket.readFrame;
 const findHeaderValue = websocket.findHeaderValue;
 const computeAccept = websocket.computeAccept;
@@ -336,19 +337,21 @@ fn handleConnection(io: Io, stream: net.Stream) void {
 
     std.log.info("[signal] peer {d} connected", .{peer.id});
 
+    // A machine on the way may have cut a message into several frames (see signal_server.zig).
+    var gatherer: MessageGatherer = .{ .allocator = registry.gpa, .largest_message = max_message_bytes };
+    defer gatherer.deinit();
     while (true) {
         const frame: Frame = readFrame(reader, msg_buf) catch break;
-        if (frame.opcode == Opcode.close) {
-            break;
-        }
-        if (frame.opcode == Opcode.ping) {
-            peer.line.say(io, .pong, msg_buf[0..frame.payload_len], .must_arrive);
-            continue;
-        }
-        if (frame.opcode != Opcode.text) {
-            continue;
-        }
-        const message: []const u8 = msg_buf[0..frame.payload_len];
+        const meaning: FrameMeaning = gatherer.take(frame, msg_buf[0..frame.payload_len]) catch break;
+        const message: []const u8 = switch (meaning) {
+            .message => |whole| whole,
+            .ping => |payload| {
+                peer.line.say(io, .pong, payload, .must_arrive);
+                continue;
+            },
+            .nothing => continue,
+            .close, .broken => break,
+        };
         if (startsWith(u8, message, "JOIN ")) {
             handleJoin(io, peer, message[5..]) catch break;
         } else if (startsWith(u8, message, "SIGNAL ")) {

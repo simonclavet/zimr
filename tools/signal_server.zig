@@ -92,9 +92,10 @@ const Io = std.Io;
 // The WebSocket protocol - its frames and its opening handshake - shared with the other server and the engine's
 // native client (`net_core.websocket`).
 const websocket = @import("net_core").websocket;
-const Opcode = websocket.Opcode;
 const Frame = websocket.Frame;
+const FrameMeaning = websocket.FrameMeaning;
 const Line = websocket.Line;
+const MessageGatherer = websocket.MessageGatherer;
 const readFrame = websocket.readFrame;
 const findHeaderValue = websocket.findHeaderValue;
 const computeAccept = websocket.computeAccept;
@@ -110,8 +111,8 @@ const startsWith = std.mem.startsWith;
 const default_port: []const u8 = "7777";
 
 // Signaling messages are tiny - an SDP offer is a couple KB, an ICE candidate
-// is a few hundred bytes. 16 KB is comfortably roomy. If a peer ever tries to
-// send something bigger than this we just drop that frame (see readFrame).
+// is a few hundred bytes. 16 KB is comfortably roomy. A peer that sends
+// something bigger than this is hung up on.
 const max_message_bytes: usize = 16 * 1024;
 
 // The read buffer needs to hold a whole message PLUS its frame header and mask,
@@ -451,23 +452,28 @@ fn handleConnection(io: Io, stream: net.Stream) void {
     // task spends almost all its life - parked in readFrame, awaiting the next
     // message. Because it's a green thread awaiting an async read, it costs us
     // nothing while idle (given a properly-sized async pool - see main).
+    //
+    // A frame is not always a whole message. The peers send each message in one
+    // frame, but a machine on the way may cut it: Render's front passes nothing
+    // on in frames of more than 4096 bytes. So the parts are put together first.
+    var gatherer: MessageGatherer = .{ .allocator = registry.gpa, .largest_message = max_message_bytes };
+    defer gatherer.deinit();
     while (true) {
         const frame: Frame = readFrame(reader, msg_buf) catch break; // the peer left, or its line was given up
-
-        if (frame.opcode == Opcode.close) {
-            break; // peer politely asked to close
-        }
-        if (frame.opcode == Opcode.ping) {
-            // Keep-alive: answer pings with a pong echoing the payload.
-            peer.line.say(io, .pong, msg_buf[0..frame.payload_len], .must_arrive);
-            continue;
-        }
-        if (frame.opcode != Opcode.text) {
-            continue; // ignore anything that isn't a text message
-        }
+        const meaning: FrameMeaning = gatherer.take(frame, msg_buf[0..frame.payload_len]) catch break;
+        const message: []const u8 = switch (meaning) {
+            .message => |whole| whole,
+            .ping => |payload| {
+                // Keep-alive: answer pings with a pong echoing the payload.
+                peer.line.say(io, .pong, payload, .must_arrive);
+                continue;
+            },
+            .nothing => continue, // a part of a message, the rest is still to come
+            .close => break, // peer politely asked to close
+            .broken => break, // whatever this is, it isn't WebSocket
+        };
 
         // Dispatch on the verb at the front of the message.
-        const message: []const u8 = msg_buf[0..frame.payload_len];
         if (startsWith(u8, message, "JOIN ")) {
             handleJoin(io, peer, message[5..]) catch break;
         } else if (startsWith(u8, message, "SIGNAL ")) {

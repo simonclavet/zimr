@@ -261,6 +261,76 @@ pub const websocket = struct {
         }
     }
 
+    /// What a frame read means to whoever reads it (`MessageGatherer.take`).
+    pub const FrameMeaning = union(enum) {
+        /// A whole message: a frame of its own, or the last of a message's parts, the earlier ones gathered.
+        message: []const u8,
+        /// A ping, to answer with a pong carrying its bytes.
+        ping: []const u8,
+        /// The other end closing, with its status, when it gave one.
+        close: []const u8,
+        /// Nothing complete yet - a message's part before its last - or a pong.
+        nothing,
+        /// A frame that breaks the protocol: a continuation with no message begun, a message begun inside another,
+        /// a message longer than the gatherer takes, or a reserved opcode. The connection ends.
+        broken,
+    };
+
+    /// Gathers the parts of messages sent in several frames into whole messages, and tells what each frame means.
+    /// Whoever reads frames needs one, a server too. That the other end sends each message whole does not help: a
+    /// machine on the way may cut it - the front of a web host does, Render's after every 4096 bytes.
+    pub const MessageGatherer = struct {
+        allocator: Allocator,
+        /// The longest message it puts together.
+        largest_message: usize,
+        parts: ArrayList(u8) = .empty,
+        is_gathering: bool = false,
+
+        pub fn deinit(gatherer: *MessageGatherer) void {
+            gatherer.parts.deinit(gatherer.allocator);
+        }
+
+        /// What `frame`, with its payload `payload`, means. A message's bytes hold until the next call.
+        pub fn take(
+            gatherer: *MessageGatherer,
+            frame: Frame,
+            payload: []const u8,
+        ) Allocator.Error!FrameMeaning {
+            switch (frame.opcode) {
+                .text, .binary => {
+                    if (gatherer.is_gathering) {
+                        return .broken;
+                    }
+                    if (frame.is_final) {
+                        return .{ .message = payload };
+                    }
+                    gatherer.parts.clearRetainingCapacity();
+                    try gatherer.parts.appendSlice(gatherer.allocator, payload);
+                    gatherer.is_gathering = true;
+                    return .nothing;
+                },
+                .continuation => {
+                    if (!gatherer.is_gathering) {
+                        return .broken;
+                    }
+                    try gatherer.parts.appendSlice(gatherer.allocator, payload);
+                    if (gatherer.parts.items.len > gatherer.largest_message) {
+                        return .broken;
+                    }
+                    if (!frame.is_final) {
+                        return .nothing;
+                    }
+                    gatherer.is_gathering = false;
+                    return .{ .message = gatherer.parts.items };
+                },
+                .ping => return .{ .ping = payload },
+                .close => return .{ .close = payload },
+                .pong => return .nothing,
+                _ => return .broken,
+            }
+        }
+    };
+
     /// Writes one whole message as a single frame, FIN set: the header - 2, 4 or 10 bytes by the payload's length,
     /// then the 4 bytes of `mask` when there is one - and the payload. A client masks every frame with a fresh random
     /// `mask` (the protocol requires it of clients, so that a proxy reading the bytes cannot mistake them for a request
@@ -1047,71 +1117,6 @@ pub const native_websocket = struct {
         return is_switching and is_upgrade and is_connection_upgrade and is_accept_right;
     }
 
-    /// What a frame read means to the client (`MessageGatherer.take`).
-    const FrameMeaning = union(enum) {
-        /// A whole message: a frame of its own, or the last of a message's parts, the earlier ones gathered.
-        message: []const u8,
-        /// A ping, to answer with a pong carrying its bytes.
-        ping: []const u8,
-        /// The other end closing, with its status, when it gave one.
-        close: []const u8,
-        /// Nothing complete yet - a message's part before its last - or a pong.
-        nothing,
-        /// A frame that breaks the protocol: a continuation with no message begun, a message begun inside another,
-        /// a message past `largest_message`, or a reserved opcode. The connection ends.
-        broken,
-    };
-
-    /// Gathers the parts of messages sent in several frames into whole messages, and tells what each frame means.
-    const MessageGatherer = struct {
-        parts: ArrayList(u8) = .empty,
-        is_gathering: bool = false,
-
-        fn deinit(gatherer: *MessageGatherer) void {
-            gatherer.parts.deinit(heap);
-        }
-
-        /// What `frame`, with its payload `payload`, means. A message's bytes hold until the next call.
-        fn take(
-            gatherer: *MessageGatherer,
-            frame: websocket.Frame,
-            payload: []const u8,
-        ) Allocator.Error!FrameMeaning {
-            switch (frame.opcode) {
-                .text, .binary => {
-                    if (gatherer.is_gathering) {
-                        return .broken;
-                    }
-                    if (frame.is_final) {
-                        return .{ .message = payload };
-                    }
-                    gatherer.parts.clearRetainingCapacity();
-                    try gatherer.parts.appendSlice(heap, payload);
-                    gatherer.is_gathering = true;
-                    return .nothing;
-                },
-                .continuation => {
-                    if (!gatherer.is_gathering) {
-                        return .broken;
-                    }
-                    try gatherer.parts.appendSlice(heap, payload);
-                    if (gatherer.parts.items.len > largest_message) {
-                        return .broken;
-                    }
-                    if (!frame.is_final) {
-                        return .nothing;
-                    }
-                    gatherer.is_gathering = false;
-                    return .{ .message = gatherer.parts.items };
-                },
-                .ping => return .{ .ping = payload },
-                .close => return .{ .close = payload },
-                .pong => return .nothing,
-                _ => return .broken,
-            }
-        }
-    };
-
     /// The reading task's part: reads frames until the connection ends - blocked in each read until bytes arrive.
     /// Whole messages join the received queue; a ping's pong is handed to the writing task. Returns whether the end
     /// was the server's close frame, which the writing task then echoes (`says_goodbye`); any other end - the app's
@@ -1120,13 +1125,13 @@ pub const native_websocket = struct {
     fn readUntilEnd(io: Io, socket: *Socket, connection: *Connection) bool {
         const frame_buffer: []u8 = heap.alloc(u8, largest_message) catch return false;
         defer heap.free(frame_buffer);
-        var gatherer: MessageGatherer = .{};
+        var gatherer: websocket.MessageGatherer = .{ .allocator = heap, .largest_message = largest_message };
         defer gatherer.deinit();
         while (true) {
             connection.waitForEncryptedBytes() catch return false;
             const frame: websocket.Frame = readFrameInTurn(io, connection, frame_buffer) catch return false;
             const payload: []const u8 = frame_buffer[0..frame.payload_len];
-            const meaning: FrameMeaning = gatherer.take(frame, payload) catch return false;
+            const meaning: websocket.FrameMeaning = gatherer.take(frame, payload) catch return false;
             switch (meaning) {
                 .message => |message| enqueueReceivedMessage(io, socket, message),
                 .ping => |ping_payload| owePong(io, socket, ping_payload),
@@ -2079,8 +2084,8 @@ test "websocket: a head that fills the reader's buffer without ending is refused
     try expect(websocket.readHead(&limited.interface) == null);
 }
 
-test "native_websocket: the parts of a message are gathered, a ping between them, and broken orders refused" {
-    var gatherer: native_websocket.MessageGatherer = .{};
+test "websocket: the parts of a message are gathered, a ping between them; broken orders and lengths refused" {
+    var gatherer: websocket.MessageGatherer = .{ .allocator = testing_allocator, .largest_message = 6 };
     defer gatherer.deinit();
     const first_part: websocket.Frame = .{ .opcode = .text, .is_final = false, .payload_len = 4 };
     const ping: websocket.Frame = .{ .opcode = .ping, .is_final = true, .payload_len = 1 };
@@ -2092,6 +2097,8 @@ test "native_websocket: the parts of a message are gathered, a ping between them
     try expect((try gatherer.take(last_part, "x")) == .broken);
     _ = try gatherer.take(first_part, "a");
     try expect((try gatherer.take(first_part, "b")) == .broken);
+    // So does a message longer than what is taken: parts without an end would otherwise fill the memory.
+    try expect((try gatherer.take(last_part, "bcdefg")) == .broken);
 }
 
 test "native_websocket: an answer is accepted only with the status, both upgrade headers, and the right accept" {
