@@ -65,6 +65,16 @@ pub const MenuScreen = enum {
     /// What the parts of a frame cost on this device. The world goes on behind it, and nobody steers.
     frame_costs,
     dead,
+
+    /// Whether the world goes on behind this screen. A menu stops it for whoever is alone in it; for friends it goes
+    /// on, or their fires would stand still while one of them reads a menu.
+    pub fn worldGoesOn(self: MenuScreen, has_friends: bool) bool {
+        return switch (self) {
+            .in_game, .inventory, .sign_editor, .frame_costs => true,
+            .pause, .settings, .dead => has_friends,
+            .title, .worlds, .multiplayer => false,
+        };
+    }
 };
 
 /// Player-configurable graphics, audio, and control settings edited in `drawSettingsScreen` and
