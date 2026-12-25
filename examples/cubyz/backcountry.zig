@@ -48,6 +48,7 @@ const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _i32 = zm._i32;
+const _u32 = zm._u32;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const cosRad = zm.cosRad;
@@ -69,6 +70,7 @@ const testing_allocator = std.testing.allocator;
 const bufPrint = std.fmt.bufPrint;
 const eql = std.mem.eql;
 const pdq = std.sort.pdq;
+const swap = std.mem.swap;
 const expectError = std.testing.expectError;
 const expectVecApproxEqAbs = zm.expectVecApproxEqAbs;
 
@@ -111,6 +113,9 @@ pub const max_bc_particles: usize = 1024;
 /// whole meter.
 pub const backcountry_bin_magic: [4]u8 = .{ 'O', 'F', 'T', 'B' };
 pub const backcountry_bin_version: u32 = 2;
+
+/// How warm a match makes the wood that it is held to, on the scale of `FirewoodRecord.surface_heat`.
+pub const match_heat: f32 = 0.45;
 
 /// A fire that the player has left farther behind than this, in meters, burns down to its coals.
 pub const left_fire_radius_m: f64 = 96.0;
@@ -718,6 +723,34 @@ pub const InteractOutcome = union(enum) {
     inventory_full,
 };
 
+/// A trap as the player found it who emptied it, set it again or took it up.
+pub const TrapFound = struct {
+    world_pos: [3]i32,
+    state: TrapState,
+};
+
+/// A trail flag that was untied, by its trunk and the side of it that the knot was on.
+pub const FlagUntied = struct {
+    trunk_low: [3]i32,
+    face: voxel.Neighbor,
+};
+
+/// What a player took out of the world with their hands, or did to a trap, as every other game in the same world finds
+/// it (`BackcountryState.takeOut`).
+pub const Taken = union(enum) {
+    wood: FirewoodRecord,
+    /// The food's `cook_id`.
+    food: u32,
+    trap: TrapFound,
+    flag: FlagUntied,
+};
+
+/// A place on a piece of wood: which one of `BackcountryState.firewoods`, and where on it, in the wood's own frame.
+pub const WoodPoint = struct {
+    index: usize,
+    local: [3]f32,
+};
+
 /// Deterministic fast hash for scatter placement and flicker phase offsets.
 fn hashU64(seed_in: u64) u64 {
     var x: u64 = seed_in +% 0x9E37_79B9_7F4A_7C15;
@@ -837,6 +870,38 @@ pub fn hasFireLineOfSight(
     return true;
 }
 
+/// Whether a fire at `fire_m` is too far from the player at `player_m` to be theirs any more.
+fn isLeftBehind(fire_m: [3]f64, player_m: [3]f64) bool {
+    const aside: [2]f64 = .{ fire_m[0] - player_m[0], fire_m[1] - player_m[1] };
+    return aside[0] * aside[0] + aside[1] * aside[1] > left_fire_radius_m * left_fire_radius_m;
+}
+
+/// Takes a piece of wood out of the physics. What lies on it is woken first: it would stay hanging in the air.
+fn removeWoodBody(phys_world: *physics.VoxelPhysicsWorld, wood: FirewoodRecord) void {
+    if (wood.phys_entity_id == 0) {
+        return;
+    }
+    phys_world.wakeDynamicBodiesNear(phys_world.worldToLocal(wood.world_pos), 1.5);
+    _ = phys_world.removeDynamicBodyById(wood.phys_entity_id);
+}
+
+/// Gives food that has none a body in the physics.
+fn spawnFoodBody(
+    phys_world: *physics.VoxelPhysicsWorld,
+    item_registry: *const items.ItemRegistry,
+    food: *CookingRecord,
+) void {
+    const item_id: items.ItemId = if (food.kind == .rabbit)
+        item_registry.built_ins.raw_rabbit
+    else
+        item_registry.built_ins.raw_trout;
+    if (phys_world.spawnCookingFoodBody(food.world_pos, food.rot, @splat(0.0), item_id)) |entity_id| {
+        food.phys_entity_id = entity_id;
+    } else |err| {
+        std.log.warn("cubyz food without a body: {s}", .{@errorName(err)});
+    }
+}
+
 /// Root zero-global state for *Outfirst Trails* survival, physics fire, cooking, trailcraft, and
 /// compass navigation. Owned explicitly by `ClientApp.AppState` (and instantiated directly in tests).
 pub const BackcountryState = struct {
@@ -852,6 +917,14 @@ pub const BackcountryState = struct {
     particles: ArrayList(BackcountryParticle) = .empty,
     gathered_scatter: std.hash_map.Auto([2]i32, u64) = .empty,
     populated_scatter_chunks: std.hash_map.Auto([2]i32, void) = .empty,
+
+    /// Whether this is a guest's game: then the host's decides what becomes of wood, food and traps, and tells of it
+    /// twice a second (`followHost`). `ClientApp` says so before each step.
+    is_guest: bool = false,
+    /// Where the other players are, in meters. A fire that one of them sits by is not left behind, and a trap close to
+    /// one of them catches nothing. `ClientApp` says so before each step.
+    others_m: [entities_fx.max_remote_hikers][3]f64 = @splat(@splat(0.0)),
+    other_count: usize = 0,
 
     vitals: PlayerVitals = .{},
     compass: CompassNeedleState = .{},
@@ -923,6 +996,8 @@ pub const BackcountryState = struct {
         self.particles.clearRetainingCapacity();
         self.gathered_scatter.clearRetainingCapacity();
         self.populated_scatter_chunks.clearRetainingCapacity();
+        self.is_guest = false;
+        self.other_count = 0;
         self.vitals = .{
             .last_camp_pos = spawn_pos,
             .last_player_pos = spawn_pos,
@@ -1001,6 +1076,57 @@ pub const BackcountryState = struct {
             }
         }
         return null;
+    }
+
+    /// The piece of wood here that is the same as `other`, of another game in this world: it has the same number, or it
+    /// was strewn at the same site, where every game puts down its own at first.
+    fn findSameWood(self: *const BackcountryState, other: FirewoodRecord) ?usize {
+        for (self.firewoods.items, 0..) |wood, index| {
+            const is_from_same_site: bool = wood.scatter_bit < 64 and wood.scatter_bit == other.scatter_bit and
+                eql(i32, &wood.scatter_chunk, &other.scatter_chunk);
+            if (wood.wood_id == other.wood_id or is_from_same_site) {
+                return index;
+            }
+        }
+        return null;
+    }
+
+    /// Find the index of the food with the number `cook_id`.
+    fn findFoodIndexById(self: *const BackcountryState, cook_id: u32) ?usize {
+        for (self.cooking_bodies.items, 0..) |food, index| {
+            if (food.cook_id == cook_id) {
+                return index;
+            }
+        }
+        return null;
+    }
+
+    /// The number that wood `wood_id` has once all wood is numbered from `first` on. 0 where there is no such wood.
+    fn numberCountedFrom(self: *const BackcountryState, first: u32, wood_id: u32) u32 {
+        for (self.firewoods.items, 0..) |wood, index| {
+            if (wood.wood_id == wood_id) {
+                return first + _u32(index);
+            }
+        }
+        return 0;
+    }
+
+    /// Numbers all wood and food from `first` on, and what comes later after it. In one world no two games may give the
+    /// same number: a host counts from 1, and gives each guest a number of its own to begin with.
+    pub fn numberThingsFrom(self: *BackcountryState, first: u32) void {
+        for (&self.fire_elements) |*elem| {
+            elem.wood_id = self.numberCountedFrom(first, elem.wood_id);
+            elem.active = elem.active and elem.wood_id != 0;
+        }
+        self.bow_drill_target_wood_id = self.numberCountedFrom(first, self.bow_drill_target_wood_id);
+        for (self.firewoods.items, 0..) |*wood, index| {
+            wood.wood_id = first + _u32(index);
+        }
+        for (self.cooking_bodies.items, 0..) |*food, index| {
+            food.cook_id = first + _u32(index);
+        }
+        self.next_wood_id = first + _u32(self.firewoods.items.len);
+        self.next_cook_id = first + _u32(self.cooking_bodies.items.len);
     }
 
     /// Find the index of a live firewood record by its `VoxelPhysicsWorld` entity ID.
@@ -1110,6 +1236,43 @@ pub const BackcountryState = struct {
         scatter_chunk: [2]i32,
         scatter_bit: u8,
     ) !u32 {
+        const wood_id: u32 = self.next_wood_id;
+        const has_room: bool = try self.spawnFirewoodAs(
+            wood_id,
+            phys_world,
+            item_registry,
+            size,
+            world_pos,
+            rot,
+            lin_vel,
+            initial_moisture,
+            scatter_chunk,
+            scatter_bit,
+        );
+        if (!has_room) {
+            return 0;
+        }
+        self.next_wood_id += 1;
+        return wood_id;
+    }
+
+    /// The same for wood that has its number already, from another player's game. Returns whether there is room.
+    pub fn spawnFirewoodAs(
+        self: *BackcountryState,
+        wood_id: u32,
+        phys_world: *physics.VoxelPhysicsWorld,
+        item_registry: *const items.ItemRegistry,
+        size: FirewoodSize,
+        world_pos: [3]f64,
+        rot: Quat,
+        lin_vel: [3]f32,
+        initial_moisture: f32,
+        scatter_chunk: [2]i32,
+        scatter_bit: u8,
+    ) !bool {
+        if (self.findWoodByIdConst(wood_id) != null) {
+            return true;
+        }
         if (self.firewoods.items.len >= max_dormant_firewood) {
             // Recycle the oldest dormant unlit stick if the global cap is full.
             var evict_idx: ?usize = null;
@@ -1122,7 +1285,7 @@ pub const BackcountryState = struct {
             if (evict_idx) |idx| {
                 _ = self.firewoods.swapRemove(idx);
             } else {
-                return 0;
+                return false;
             }
         }
 
@@ -1140,8 +1303,6 @@ pub const BackcountryState = struct {
             dormant = false;
         }
 
-        const wood_id: u32 = self.next_wood_id;
-        self.next_wood_id += 1;
         const max_fuel: f32 = size.maxFuelSec();
         try self.firewoods.append(self.allocator, .{
             .wood_id = wood_id,
@@ -1158,7 +1319,7 @@ pub const BackcountryState = struct {
             .scatter_chunk = scatter_chunk,
             .scatter_bit = scatter_bit,
         });
-        return wood_id;
+        return true;
     }
 
     /// Spawn a physical piece of raw meat or brook trout into `zimrphysics` for radiant cooking.
@@ -1172,6 +1333,36 @@ pub const BackcountryState = struct {
         lin_vel: [3]f32,
         initial_progress: f32,
     ) !u32 {
+        const cook_id: u32 = self.next_cook_id;
+        try self.spawnCookingFoodAs(
+            cook_id,
+            phys_world,
+            item_registry,
+            kind,
+            world_pos,
+            rot,
+            lin_vel,
+            initial_progress,
+        );
+        self.next_cook_id += 1;
+        return cook_id;
+    }
+
+    /// The same for food that has its number already, from another player's game.
+    pub fn spawnCookingFoodAs(
+        self: *BackcountryState,
+        cook_id: u32,
+        phys_world: *physics.VoxelPhysicsWorld,
+        item_registry: *const items.ItemRegistry,
+        kind: CookingFoodKind,
+        world_pos: [3]f64,
+        rot: Quat,
+        lin_vel: [3]f32,
+        initial_progress: f32,
+    ) !void {
+        if (self.findFoodIndexById(cook_id) != null) {
+            return;
+        }
         if (self.cooking_bodies.items.len >= max_cooking_bodies) {
             const oldest: CookingRecord = self.cooking_bodies.orderedRemove(0);
             _ = phys_world.removeDynamicBodyById(oldest.phys_entity_id);
@@ -1179,8 +1370,6 @@ pub const BackcountryState = struct {
         const bi: items.BuiltInItems = item_registry.built_ins;
         const item_id: items.ItemId = if (kind == .rabbit) bi.raw_rabbit else bi.raw_trout;
         const phys_id: u32 = try phys_world.spawnCookingFoodBody(world_pos, rot, lin_vel, item_id);
-        const cook_id: u32 = self.next_cook_id;
-        self.next_cook_id += 1;
         try self.cooking_bodies.append(self.allocator, .{
             .cook_id = cook_id,
             .phys_entity_id = phys_id,
@@ -1189,7 +1378,6 @@ pub const BackcountryState = struct {
             .rot = rot,
             .cook_progress = clamp(initial_progress, 0.0, 2.0),
         });
-        return cook_id;
     }
 
     /// Compute a safe freeform drop spawn point `1.15 m` ahead of the player eye, clamped `0.15 m`
@@ -1276,6 +1464,52 @@ pub const BackcountryState = struct {
         return true;
     }
 
+    /// Which piece of wood `hit` is on, and where on it, in the wood's own frame: just inside its bark.
+    pub fn pointOnWood(
+        self: *const BackcountryState,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        hit: physics.EntityRayHit,
+    ) ?WoodPoint {
+        const index: usize = self.findWoodIndexByPhysId(hit.entity_id) orelse return null;
+        const pose: physics.DynamicBodyPose = phys_world.findDynamicBodyPose(hit.entity_id) orelse return null;
+        const local: Vec = rotate(qconj(pose.rot), hit.point_local - pose.local_pos);
+        const half: [3]f32 = self.firewoods.items[index].size.visualHalfExtents();
+        return .{
+            .index = index,
+            .local = .{
+                clamp(local[0], -(half[0] - 0.03), half[0] - 0.03),
+                clamp(local[1], -half[1], half[1]),
+                clamp(local[2], -half[2], half[2]),
+            },
+        };
+    }
+
+    /// Does here what a player did in another game: they held fire to the wood `named`, at `local`, and `has_caught`
+    /// says whether it burns there. Strewn wood where this game has not been yet comes into it that way.
+    pub fn holdFireTo(
+        self: *BackcountryState,
+        named: FirewoodRecord,
+        local: [3]f32,
+        has_caught: bool,
+    ) !void {
+        const index: usize = self.findSameWood(named) orelse unknown: {
+            const is_strewn: bool = named.scatter_bit < 64 and !self.isGathered(named);
+            if (!is_strewn or self.firewoods.items.len >= max_dormant_firewood) {
+                return;
+            }
+            var strewn: FirewoodRecord = named;
+            strewn.phys_entity_id = 0;
+            strewn.dormant = true;
+            try self.firewoods.append(self.allocator, strewn);
+            break :unknown self.firewoods.items.len - 1;
+        };
+        const wood: *FirewoodRecord = &self.firewoods.items[index];
+        wood.surface_heat = @min(2.4, wood.surface_heat + match_heat);
+        // Where it has not caught it glows for a moment, as in that player's own game (`igniteWoodAtWorldHit`).
+        const intensity: f32 = if (has_caught) 0.42 else 0.14;
+        _ = self.trySeedFireElement(wood.wood_id, local, intensity, 0.08);
+    }
+
     /// Ignite a targeted firewood rigid body at the **exact raycast hit point** in its body-local
     /// frame (`local_hit = rotate(qconj(body.rot), hit.point_local - body.com_pos)`).
     /// Dry twigs ignite immediately on 1 match; damp or thick logs sizzle with steam and die out.
@@ -1289,20 +1523,8 @@ pub const BackcountryState = struct {
         if (!hit.kind.isFirewood()) {
             return .missed;
         }
-        const wood_idx: usize = self.findWoodIndexByPhysId(hit.entity_id) orelse return .no_wood_record;
-        const pose: physics.DynamicBodyPose = phys_world.findDynamicBodyPose(hit.entity_id) orelse
-            return .no_wood_record;
-        const wood: *FirewoodRecord = &self.firewoods.items[wood_idx];
-
-        // Exact transform into host branch body-local coordinates, clamped snugly onto bark surface.
-        const rel_local: Vec = hit.point_local - pose.local_pos;
-        const body_local: Vec = rotate(qconj(pose.rot), rel_local);
-        const vis_half: [3]f32 = wood.size.visualHalfExtents();
-        const clamped_local: [3]f32 = .{
-            clamp(body_local[0], -(vis_half[0] - 0.03), vis_half[0] - 0.03),
-            clamp(body_local[1], -vis_half[1], vis_half[1]),
-            clamp(body_local[2], -vis_half[2], vis_half[2]),
-        };
+        const point: WoodPoint = self.pointOnWood(phys_world, hit) orelse return .no_wood_record;
+        const wood: *FirewoodRecord = &self.firewoods.items[point.index];
 
         const hit_world: [3]f64 = .{
             _f64(phys_world.floating_origin[0]) + _f64(hit.point_local[0]),
@@ -1315,14 +1537,14 @@ pub const BackcountryState = struct {
         wood.surface_heat = @min(2.4, wood.surface_heat + heat_injection);
         const effective_threshold: f32 = wood.size.ignitionThreshold() * (1.0 + 2.0 * wood.moisture);
         if (wood.surface_heat >= effective_threshold) {
-            _ = self.trySeedFireElement(wood.wood_id, clamped_local, initial_intensity, 0.08);
+            _ = self.trySeedFireElement(wood.wood_id, point.local, initial_intensity, 0.08);
             // Refresh last camp respawn coordinate whenever the hiker lights a real fire!
             self.vitals.last_camp_pos = .{ hit_world[0], hit_world[1], hit_world[2] + 1.5 };
             return .ignited;
         }
 
         // Not enough heat yet (too thick or rain-soaked): emit brief sizzle steam & dying ember.
-        _ = self.trySeedFireElement(wood.wood_id, clamped_local, 0.14, 0.08);
+        _ = self.trySeedFireElement(wood.wood_id, point.local, 0.14, 0.08);
         var s: usize = 0;
         while (s < 4) : (s += 1) {
             self.emitParticle(.{
@@ -1398,6 +1620,15 @@ pub const BackcountryState = struct {
         self.gathered_scatter.put(self.allocator, wood.scatter_chunk, next_mask) catch |err| {
             std.log.warn("cubyz backcountry scatter bit update failed: {s}", .{@errorName(err)});
         };
+    }
+
+    /// Whether a strewn piece of wood is gone from its place for good.
+    fn isGathered(self: *const BackcountryState, wood: FirewoodRecord) bool {
+        if (wood.scatter_bit >= 64) {
+            return false;
+        }
+        const mask: u64 = self.gathered_scatter.get(wood.scatter_chunk) orelse 0;
+        return (mask & (@as(u64, 1) << @intCast(wood.scatter_bit))) != 0;
     }
 
     /// Whether the piece of wood that was strewn at a cell's site is still in the world, wherever it was carried.
@@ -1613,9 +1844,10 @@ pub const BackcountryState = struct {
             }
 
             // Distant fires decay slowly so abandoned camps eventually burn down to coals.
-            const from_player: [2]f64 = .{ wp[0] - player_m[0], wp[1] - player_m[1] };
-            const is_left_behind: bool = from_player[0] * from_player[0] + from_player[1] * from_player[1] >
-                left_fire_radius_m * left_fire_radius_m;
+            var is_left_behind: bool = isLeftBehind(wp, player_m);
+            for (self.others_m[0..self.other_count]) |other_m| {
+                is_left_behind = is_left_behind and isLeftBehind(wp, other_m);
+            }
             const exposed_rain: f32 = self.rain_intensity * (1.0 - wood.shelter_factor);
             const effective_threshold: f32 = wood.size.ignitionThreshold() * (1.0 + 2.0 * wood.moisture);
             const sustained: bool = wood.surface_heat >= effective_threshold * 0.72 or
@@ -1735,7 +1967,10 @@ pub const BackcountryState = struct {
             _ = self.trySeedFireElement(s.wood_id, s.local_pos, s.intensity, 0.12);
         }
 
-        // 4. Burnout & physical pile collapse!
+        // 4. Burnout & physical pile collapse! A guest's wood goes when the host says that it is gone.
+        if (self.is_guest) {
+            return;
+        }
         var wood_idx: usize = 0;
         while (wood_idx < self.firewoods.items.len) {
             const wood: FirewoodRecord = self.firewoods.items[wood_idx];
@@ -1764,13 +1999,8 @@ pub const BackcountryState = struct {
                 }
             }
 
-            // CRITICAL `zimrphysics` INVARIANT: wake all nearby sleeping bodies BEFORE removing
-            // the burned-out body so stacked logs above immediately collapse into the hot embers!
-            if (!wood.dormant and wood.phys_entity_id != 0) {
-                const local_center: Vec = phys_world.worldToLocal(wood.world_pos);
-                phys_world.wakeDynamicBodiesNear(local_center, 1.50);
-                _ = phys_world.removeDynamicBodyById(wood.phys_entity_id);
-            }
+            // Stacked logs above collapse into the hot embers.
+            removeWoodBody(phys_world, wood);
             self.noteGathered(wood);
             _ = self.firewoods.swapRemove(wood_idx);
             self.burnout_events_total += 1;
@@ -2192,9 +2422,12 @@ pub const BackcountryState = struct {
 
         // 8. Lazy passive trap evaluation every 2.0 s (works even 2 km away in unloaded chunks!).
         self.trap_eval_accum += clamped_dt;
-        if (self.trap_eval_accum >= 2.0) {
+        if (self.trap_eval_accum >= 2.0 and !self.is_guest) {
             self.trap_eval_accum = 0.0;
-            self.stepTraps(worldTimeSec(world.world_time_ticks), &.{player_world_pos});
+            var players_m: [1 + entities_fx.max_remote_hikers][3]f64 = undefined;
+            players_m[0] = player_world_pos;
+            @memcpy(players_m[1..][0..self.other_count], self.others_m[0..self.other_count]);
+            self.stepTraps(worldTimeSec(world.world_time_ticks), players_m[0 .. 1 + self.other_count]);
         }
 
         // 9. Invisible survival vitals (Hunger + 2-minute Night Cold).
@@ -2714,8 +2947,53 @@ pub const BackcountryState = struct {
         return true;
     }
 
+    /// Takes out of this world what a player took, here or in another game: it may be gone already, or be strewn wood
+    /// that this game has yet to put down. A trap that had caught something or was sprung is set again.
+    pub fn takeOut(
+        self: *BackcountryState,
+        phys_world: *physics.VoxelPhysicsWorld,
+        taken: Taken,
+        world_sec: f64,
+    ) void {
+        switch (taken) {
+            .wood => |named| {
+                self.noteGathered(named);
+                if (self.findSameWood(named)) |index| {
+                    removeWoodBody(phys_world, self.firewoods.swapRemove(index));
+                }
+            },
+            .food => |cook_id| if (self.findFoodIndexById(cook_id)) |index| {
+                _ = phys_world.removeDynamicBodyById(self.cooking_bodies.swapRemove(index).phys_entity_id);
+            },
+            .trap => |found| for (self.traps.items, 0..) |*trap, index| {
+                if (!eql(i32, &trap.world_pos, &found.world_pos)) {
+                    continue;
+                }
+                switch (found.state) {
+                    .set => _ = self.traps.swapRemove(index),
+                    .caught => {
+                        trap.state = .set;
+                        trap.next_eval_time_sec = world_sec + 110.0 + _f64(self.nextRand01() * 80.0);
+                    },
+                    .sprung_empty => {
+                        trap.state = .set;
+                        trap.next_eval_time_sec = world_sec + 100.0 + _f64(self.nextRand01() * 70.0);
+                    },
+                }
+                return;
+            },
+            .flag => |untied| for (self.trail_flags.items, 0..) |flag, index| {
+                if (flag.face == untied.face and eql(i32, &flag.trunk.low, &untied.trunk_low)) {
+                    _ = self.trail_flags.swapRemove(index);
+                    return;
+                }
+            },
+        }
+    }
+
     /// Pick up targeted firewood, river stone, cooking food, trail flag, or forage a wild berry bush. The bush itself
-    /// is left to the caller: `out_stripped_bush` is the edit that takes it out of the world.
+    /// is left to the caller: `out_stripped_bush` is the edit that takes it out of the world. `out_taken` is what the
+    /// other games in this world have to know of.
     pub fn interactWithTarget(
         self: *BackcountryState,
         world: *const world_sim.ServerWorld,
@@ -2725,9 +3003,12 @@ pub const BackcountryState = struct {
         target_block: ?physics.BlockRayTarget,
         target_entity: ?physics.EntityRayHit,
         out_stripped_bush: *?world_sim.Edit,
+        out_taken: *?Taken,
     ) InteractOutcome {
         const bi: items.BuiltInItems = item_registry.built_ins;
+        const world_sec: f64 = worldTimeSec(world.world_time_ticks);
         out_stripped_bush.* = null;
+        out_taken.* = null;
 
         // 1. Dynamic physics entity pickup (firewood, cooking food, river stone) within the hands' reach.
         if (target_entity) |hit| {
@@ -2742,11 +3023,9 @@ pub const BackcountryState = struct {
                         if (player_inventory.insertStack(item_registry, .fromBaseItem(item_id, 1)) != 0) {
                             return .inventory_full;
                         }
-                        self.noteGathered(wood);
-                        const local_c: Vec = phys_world.worldToLocal(wood.world_pos);
-                        phys_world.wakeDynamicBodiesNear(local_c, 1.2);
-                        _ = phys_world.removeDynamicBodyById(wood.phys_entity_id);
-                        _ = self.firewoods.swapRemove(w_idx);
+                        const taken: Taken = .{ .wood = wood };
+                        out_taken.* = taken;
+                        self.takeOut(phys_world, taken, world_sec);
                         return .{
                             .picked_up_item = .{ .item_id = item_id, .count = 1, .label = wood.size.displayName() },
                         };
@@ -2758,8 +3037,9 @@ pub const BackcountryState = struct {
                         if (player_inventory.insertStack(item_registry, .fromBaseItem(item_id, 1)) != 0) {
                             return .inventory_full;
                         }
-                        _ = phys_world.removeDynamicBodyById(rec.phys_entity_id);
-                        _ = self.cooking_bodies.swapRemove(c_idx);
+                        const taken: Taken = .{ .food = rec.cook_id };
+                        out_taken.* = taken;
+                        self.takeOut(phys_world, taken, world_sec);
                         return .{ .picked_up_item = .{ .item_id = item_id, .count = 1, .label = rec.displayName() } };
                     }
                 } else if (hit.kind == .hearth_stone) {
@@ -2774,20 +3054,20 @@ pub const BackcountryState = struct {
 
         // 2. Check / harvest / reset / pick up targeted passive trap within 3.8 m.
         if (self.pickTrapNearRay(phys_world, 3.8)) |trap_idx| {
-            const trap: *TrapEntry = &self.traps.items[trap_idx];
-            const world_sec: f64 = worldTimeSec(world.world_time_ticks);
+            const trap: TrapEntry = self.traps.items[trap_idx];
+            const taken: Taken = .{ .trap = .{ .world_pos = trap.world_pos, .state = trap.state } };
             if (trap.state == .caught) {
                 const food_id: items.ItemId = if (trap.kind == .rabbit_snare) bi.raw_rabbit else bi.raw_trout;
                 const label: []const u8 = if (trap.kind == .rabbit_snare) "Raw Rabbit" else "Raw Brook Trout";
                 if (player_inventory.insertStack(item_registry, .fromBaseItem(food_id, 1)) != 0) {
                     return .inventory_full;
                 }
-                trap.state = .set;
-                trap.next_eval_time_sec = world_sec + 110.0 + _f64(self.nextRand01() * 80.0);
+                out_taken.* = taken;
+                self.takeOut(phys_world, taken, world_sec);
                 return .{ .collected_trap_catch = .{ .kind = trap.kind, .item_id = food_id, .label = label } };
             } else if (trap.state == .sprung_empty) {
-                trap.state = .set;
-                trap.next_eval_time_sec = world_sec + 100.0 + _f64(self.nextRand01() * 70.0);
+                out_taken.* = taken;
+                self.takeOut(phys_world, taken, world_sec);
                 return .{ .reset_trap = trap.kind };
             } else {
                 const trap_item: items.ItemId = if (trap.kind == .rabbit_snare) bi.rabbit_snare else bi.fish_trap;
@@ -2795,7 +3075,8 @@ pub const BackcountryState = struct {
                 if (player_inventory.insertStack(item_registry, .fromBaseItem(trap_item, 1)) != 0) {
                     return .inventory_full;
                 }
-                _ = self.traps.swapRemove(trap_idx);
+                out_taken.* = taken;
+                self.takeOut(phys_world, taken, world_sec);
                 return .{ .picked_up_item = .{ .item_id = trap_item, .count = 1, .label = label } };
             }
         }
@@ -2805,7 +3086,10 @@ pub const BackcountryState = struct {
             if (player_inventory.insertStack(item_registry, .fromBaseItem(bi.trail_flag, 1)) != 0) {
                 return .inventory_full;
             }
-            _ = self.trail_flags.swapRemove(flag_idx);
+            const flag: TrailFlag = self.trail_flags.items[flag_idx];
+            const taken: Taken = .{ .flag = .{ .trunk_low = flag.trunk.low, .face = flag.face } };
+            out_taken.* = taken;
+            self.takeOut(phys_world, taken, world_sec);
             return .{ .picked_up_item = .{ .item_id = bi.trail_flag, .count = 1, .label = "Trail Flag" } };
         }
 
@@ -3824,15 +4108,13 @@ pub const BackcountryState = struct {
         return out.toOwnedSlice(allocator);
     }
 
-    /// Verify magic/version/CRC32 and restore persisted *Outfirst Trails* state, rehydrating
-    /// nearby firewood and cooking rigid bodies into `phys_world`. Rejects corrupted archives
-    /// cleanly with `error.InvalidBackcountryArchive` without mutating existing state.
-    pub fn decodeBackcountryBin(
-        self: *BackcountryState,
+    /// Verify magic/version/CRC32 and read what `encodeBackcountryBin` wrote: a state whose things have no bodies yet.
+    /// Rejects corrupted archives with `error.InvalidBackcountryArchive`.
+    fn readBackcountryBin(
+        allocator: Allocator,
+        world_seed: u64,
         bytes: []const u8,
-        phys_world: *physics.VoxelPhysicsWorld,
-        item_registry: *const items.ItemRegistry,
-    ) !void {
+    ) !BackcountryState {
         if (bytes.len < 12) {
             return error.InvalidBackcountryArchive;
         }
@@ -3849,8 +4131,7 @@ pub const BackcountryState = struct {
             return error.InvalidBackcountryArchive;
         }
 
-        // Parse into temporary stage first so any truncated/invalid entry leaves `self` untouched.
-        var staged: BackcountryState = .init(self.allocator, self.world_seed);
+        var staged: BackcountryState = .init(allocator, world_seed);
         errdefer staged.deinit();
 
         staged.sim_time_sec = try readNextF32(bytes, &cursor);
@@ -3922,7 +4203,7 @@ pub const BackcountryState = struct {
                 .scatter_chunk = .{ sc_x, sc_y },
                 .scatter_bit = sc_bit,
             });
-            staged.next_wood_id = @max(staged.next_wood_id, wid + 1);
+            staged.next_wood_id = @max(staged.next_wood_id, wid +| 1);
         }
 
         const fire_count: u32 = try readNextInt(bytes, &cursor, u32);
@@ -4103,20 +4384,178 @@ pub const BackcountryState = struct {
             const mask: u64 = try readNextInt(bytes, &cursor, u64);
             try staged.gathered_scatter.put(staged.allocator, .{ sx, sy }, mask);
         }
+        return staged;
+    }
 
-        // Commit validated staged state cleanly and rehydrate nearby physics bodies.
+    /// Restore persisted *Outfirst Trails* state from a save, rehydrating nearby firewood and cooking rigid bodies into
+    /// `phys_world`, which holds none of them yet. A corrupted archive leaves `self` untouched.
+    pub fn decodeBackcountryBin(
+        self: *BackcountryState,
+        bytes: []const u8,
+        phys_world: *physics.VoxelPhysicsWorld,
+        item_registry: *const items.ItemRegistry,
+    ) !void {
+        const saved: BackcountryState = try readBackcountryBin(self.allocator, self.world_seed, bytes);
         self.deinit();
-        self.* = staged;
+        self.* = saved;
+        // The saved world of a friend holds numbers that the guests of this game may be given again.
+        self.numberThingsFrom(1);
         self.syncFirewoodStasis(phys_world, item_registry, true);
-        for (self.cooking_bodies.items) |*rec| {
-            const item_id: items.ItemId = if (rec.kind == .rabbit)
-                item_registry.built_ins.raw_rabbit
-            else
-                item_registry.built_ins.raw_trout;
-            if (phys_world.spawnCookingFoodBody(rec.world_pos, rec.rot, .{ 0.0, 0.0, 0.0 }, item_id)) |pid| {
-                rec.phys_entity_id = pid;
-            } else |_| {}
+        for (self.cooking_bodies.items) |*food| {
+            spawnFoodBody(phys_world, item_registry, food);
         }
+    }
+
+    /// What a host tells its guests of its camp, for `followHost`: the number of each piece of food and whether it lies
+    /// still, whether each piece of wood does, then all that a save holds.
+    pub fn encodeCamp(
+        self: *const BackcountryState,
+        allocator: Allocator,
+        phys_world: *const physics.VoxelPhysicsWorld,
+    ) Allocator.Error![]u8 {
+        const saved: []u8 = try self.encodeBackcountryBin(allocator);
+        defer allocator.free(saved);
+        var out: ArrayList(u8) = .empty;
+        errdefer out.deinit(allocator);
+        const food_count: usize = @min(self.cooking_bodies.items.len, max_cooking_bodies);
+        try appendInt(allocator, &out, u16, @intCast(food_count));
+        for (self.cooking_bodies.items[0..food_count]) |food| {
+            try appendInt(allocator, &out, u32, food.cook_id);
+            try appendInt(allocator, &out, u8, @intFromBool(phys_world.liesStill(food.phys_entity_id)));
+        }
+        const wood_count: usize = @min(self.firewoods.items.len, max_dormant_firewood);
+        try appendInt(allocator, &out, u16, @intCast(wood_count));
+        for (self.firewoods.items[0..wood_count]) |wood| {
+            try appendInt(allocator, &out, u8, @intFromBool(phys_world.liesStill(wood.phys_entity_id)));
+        }
+        try out.appendSlice(allocator, saved);
+        return out.toOwnedSlice(allocator);
+    }
+
+    /// Takes over what the host tells of its camp (`encodeCamp`): the wood with its fires, the food, the flags, cairns
+    /// and traps, and the weather. What is in both games keeps its body here. The player's own stays as it is: hunger
+    /// and cold, what their hands are at, their compass, the smoke in the air.
+    pub fn followHost(
+        self: *BackcountryState,
+        camp: []const u8,
+        phys_world: *physics.VoxelPhysicsWorld,
+        item_registry: *const items.ItemRegistry,
+    ) !void {
+        var cursor: usize = 0;
+        const food_count: usize = try readNextInt(camp, &cursor, u16);
+        if (food_count > max_cooking_bodies) {
+            return error.InvalidBackcountryArchive;
+        }
+        var food_ids: [max_cooking_bodies]u32 = @splat(0);
+        var is_food_still: [max_cooking_bodies]bool = @splat(false);
+        for (food_ids[0..food_count], is_food_still[0..food_count]) |*cook_id, *is_still| {
+            cook_id.* = try readNextInt(camp, &cursor, u32);
+            is_still.* = try readNextInt(camp, &cursor, u8) != 0;
+        }
+        const wood_count: usize = try readNextInt(camp, &cursor, u16);
+        if (wood_count > max_dormant_firewood) {
+            return error.InvalidBackcountryArchive;
+        }
+        var is_wood_still: [max_dormant_firewood]bool = @splat(false);
+        for (is_wood_still[0..wood_count]) |*is_still| {
+            is_still.* = try readNextInt(camp, &cursor, u8) != 0;
+        }
+        var host: BackcountryState = try readBackcountryBin(self.allocator, self.world_seed, camp[cursor..]);
+        defer host.deinit();
+        if (host.cooking_bodies.items.len != food_count or host.firewoods.items.len != wood_count) {
+            return error.InvalidBackcountryArchive;
+        }
+        for (host.cooking_bodies.items, food_ids[0..food_count]) |*food, cook_id| {
+            food.cook_id = cook_id;
+        }
+
+        try self.followWood(&host, is_wood_still[0..wood_count], phys_world);
+        self.followFood(&host, is_food_still[0..food_count], phys_world, item_registry);
+        self.fire_elements = host.fire_elements;
+        swap(ArrayList(TrailFlag), &self.trail_flags, &host.trail_flags);
+        swap(ArrayList(StoneCairn), &self.stone_cairns, &host.stone_cairns);
+        swap(ArrayList(TrapEntry), &self.traps, &host.traps);
+        swap(std.hash_map.Auto([2]i32, EcoCellState), &self.eco_cells, &host.eco_cells);
+        swap(std.hash_map.Auto([2]i32, u64), &self.gathered_scatter, &host.gathered_scatter);
+        self.weather = host.weather;
+        self.rain_intensity = host.rain_intensity;
+        self.wind_dir_xy = host.wind_dir_xy;
+        self.wind_speed = host.wind_speed;
+        self.syncFirewoodStasis(phys_world, item_registry, true);
+    }
+
+    /// How far a thing may lie from where it lies still at the host, in meters, before it is put there.
+    const most_apart_m: f32 = 0.25;
+
+    /// Puts the host's list of wood in the place of the one here, and gives each piece the body that it has here. Where
+    /// a piece is the host knows better only if it lies still there: far from its own player the host has no land, and
+    /// what a guest drops there hangs in the air. Strewn wood where the host has not been stays too.
+    fn followWood(
+        self: *BackcountryState,
+        host: *BackcountryState,
+        is_still_there: []const bool,
+        phys_world: *physics.VoxelPhysicsWorld,
+    ) !void {
+        try host.firewoods.ensureUnusedCapacity(self.allocator, self.firewoods.items.len);
+        for (host.firewoods.items, is_still_there) |*theirs, is_still| {
+            const index: usize = self.findSameWood(theirs.*) orelse continue;
+            const mine: FirewoodRecord = self.firewoods.swapRemove(index);
+            if (self.bow_drill_target_wood_id == mine.wood_id) {
+                self.bow_drill_target_wood_id = theirs.wood_id;
+            }
+            theirs.phys_entity_id = mine.phys_entity_id;
+            theirs.dormant = mine.dormant;
+            theirs.shelter_factor = mine.shelter_factor;
+            theirs.shelter_timer = mine.shelter_timer;
+            if (is_still) {
+                phys_world.putBodyAt(mine.phys_entity_id, theirs.world_pos, theirs.rot, most_apart_m);
+            } else {
+                theirs.world_pos = mine.world_pos;
+                theirs.rot = mine.rot;
+            }
+        }
+        for (self.firewoods.items) |mine| {
+            if (mine.scatter_bit < 64 and !host.isGathered(mine)) {
+                host.firewoods.appendAssumeCapacity(mine);
+                continue;
+            }
+            // It was taken there, or it has burned down.
+            if (mine.fuel_sec < 2.0) {
+                self.emitSparkBurst(mine.world_pos, 18, 1.35);
+                self.burnout_events_total += 1;
+            }
+            removeWoodBody(phys_world, mine);
+        }
+        swap(ArrayList(FirewoodRecord), &self.firewoods, &host.firewoods);
+    }
+
+    /// The same for the food.
+    fn followFood(
+        self: *BackcountryState,
+        host: *BackcountryState,
+        is_still_there: []const bool,
+        phys_world: *physics.VoxelPhysicsWorld,
+        item_registry: *const items.ItemRegistry,
+    ) void {
+        for (host.cooking_bodies.items, is_still_there) |*theirs, is_still| {
+            const index: usize = self.findFoodIndexById(theirs.cook_id) orelse {
+                spawnFoodBody(phys_world, item_registry, theirs);
+                continue;
+            };
+            const mine: CookingRecord = self.cooking_bodies.swapRemove(index);
+            theirs.phys_entity_id = mine.phys_entity_id;
+            theirs.steam_timer = mine.steam_timer;
+            if (is_still) {
+                phys_world.putBodyAt(mine.phys_entity_id, theirs.world_pos, theirs.rot, most_apart_m);
+            } else {
+                theirs.world_pos = mine.world_pos;
+                theirs.rot = mine.rot;
+            }
+        }
+        for (self.cooking_bodies.items) |mine| {
+            _ = phys_world.removeDynamicBodyById(mine.phys_entity_id);
+        }
+        swap(ArrayList(CookingRecord), &self.cooking_bodies, &host.cooking_bodies);
     }
 };
 
@@ -5026,7 +5465,8 @@ test "every stick of the forest floor is strewn once, and stays away once it was
         .distance = 1.0,
     };
     var stripped_bush: ?world_sim.Edit = null;
-    _ = bc.interactWithTarget(&world, &phys_world, &item_reg, inventory, null, hit, &stripped_bush);
+    var told: ?Taken = null;
+    _ = bc.interactWithTarget(&world, &phys_world, &item_reg, inventory, null, hit, &stripped_bush, &told);
     try expectEqual(strewn - 1, bc.firewoods.items.len);
     try expectEqual(null, stripped_bush);
     bc.firewoods.items[0].fuel_sec = 0.0;
@@ -5288,4 +5728,450 @@ test "a snare holds together, set and sprung: its sapling meets its stake and it
             try expect(length3(joint - nearest) < sapling_half_thickness);
         }
     }
+}
+
+/// Two games in one world, for the tests: a host's, and that of a guest who has just joined.
+const TwoGames = struct {
+    block_reg: voxel.BlockRegistry,
+    item_reg: items.ItemRegistry,
+    world: world_sim.ServerWorld,
+    vfs: world_sim.VirtualFs,
+    host_phys: physics.VoxelPhysicsWorld,
+    host: BackcountryState,
+    guest_phys: physics.VoxelPhysicsWorld,
+    guest: BackcountryState,
+
+    /// The first number that the guest gives.
+    const guests_first: u32 = (1 << 31) + (1 << 20);
+
+    fn begin(self: *TwoGames) !void {
+        const stands_at: [3]f64 = .{ 4.0, 4.0, 13.0 };
+        self.block_reg = voxel.BlockRegistry.init(testing_allocator);
+        self.item_reg = items.ItemRegistry.init(testing_allocator);
+        try buildFlatStoneTestWorld(testing_allocator, &self.block_reg, &self.item_reg, &self.world, &self.vfs);
+        self.host_phys = try physics.VoxelPhysicsWorld.init(testing_allocator, &self.world, stands_at);
+        self.host = BackcountryState.init(testing_allocator, 1337);
+        self.guest_phys = try physics.VoxelPhysicsWorld.init(testing_allocator, &self.world, stands_at);
+        self.guest = BackcountryState.init(testing_allocator, 1337);
+        self.guest.numberThingsFrom(guests_first);
+        self.guest.is_guest = true;
+    }
+
+    fn end(self: *TwoGames) void {
+        self.guest.deinit();
+        self.guest_phys.deinit();
+        self.host.deinit();
+        self.host_phys.deinit();
+        self.vfs.deinit();
+        self.world.deinit();
+        self.item_reg.deinit();
+        self.block_reg.deinit();
+    }
+
+    /// Lays a piece of wood down on the stone, in the host's game.
+    fn layDown(self: *TwoGames, size: FirewoodSize, x_m: f64, y_m: f64) !u32 {
+        const flat: Quat = physics.quat_identity;
+        const place: [3]f64 = .{ x_m, y_m, 11.1 };
+        return self.host.spawnFirewood(
+            &self.host_phys,
+            &self.item_reg,
+            size,
+            place,
+            flat,
+            @splat(0.0),
+            0.04,
+            .{ 0, 0 },
+            255,
+        );
+    }
+
+    /// The host tells the guest of its camp.
+    fn tell(self: *TwoGames) !void {
+        const camp: []u8 = try self.host.encodeCamp(testing_allocator, &self.host_phys);
+        defer testing_allocator.free(camp);
+        try self.guest.followHost(camp, &self.guest_phys, &self.item_reg);
+    }
+
+    /// Both games go on for so many frames, sixty a second.
+    fn play(self: *TwoGames, frames: usize) !void {
+        const dt: f32 = 1.0 / 60.0;
+        for (0..frames) |_| {
+            try self.host_phys.stepSimulation(&self.world, .{}, dt);
+            self.host.step(&self.world, &self.host_phys, &self.item_reg, null, 0, false, dt);
+            try self.guest_phys.stepSimulation(&self.world, .{}, dt);
+            self.guest.step(&self.world, &self.guest_phys, &self.item_reg, null, 0, false, dt);
+        }
+    }
+
+    /// The guest's eye on the middle of a piece of wood, at arm's length.
+    fn lookAt(self: *TwoGames, wood: FirewoodRecord) physics.EntityRayHit {
+        const pose: physics.DynamicBodyPose = self.guest_phys.findDynamicBodyPose(wood.phys_entity_id).?;
+        return .{
+            .entity_id = wood.phys_entity_id,
+            .body_index = pose.body_index,
+            .kind = wood.size.physKind(),
+            .point_local = pose.local_pos,
+            .normal = vec(0.0, 0.0, 1.0),
+            .distance = 1.0,
+        };
+    }
+
+    /// How far a piece of the guest's wood lies from `place_m`, in meters.
+    fn guestsWoodIsOff(self: *TwoGames, wood_id: u32, place_m: [3]f64) f64 {
+        const wood: *const FirewoodRecord = self.guest.findWoodByIdConst(wood_id).?;
+        const at: [3]f64 = self.guest_phys.findDynamicBodyPose(wood.phys_entity_id).?.world_pos;
+        const off: [3]f64 = .{ at[0] - place_m[0], at[1] - place_m[1], at[2] - place_m[2] };
+        return @sqrt(off[0] * off[0] + off[1] * off[1] + off[2] * off[2]);
+    }
+};
+
+test "a guest keeps their hunger, their hands and one body for each thing while the host tells of its camp" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+    const guest: *BackcountryState = &games.guest;
+
+    const twig: u32 = try games.layDown(.twig, 3.0, 6.0);
+    for (1..12) |which| {
+        _ = try games.layDown(.branch, 3.0 + 0.8 * _f64(which), 6.0);
+    }
+    _ = try games.host.spawnCookingFood(
+        &games.host_phys,
+        &games.item_reg,
+        .trout,
+        .{ 5.0, 8.0, 11.2 },
+        physics.quat_identity,
+        @splat(0.0),
+        0.3,
+    );
+    games.host.vitals.hunger = 0.1;
+    guest.vitals.hunger = 0.7;
+    guest.active_flag_color = .blue;
+    guest.drop_lengthwise = true;
+
+    // Twelve seconds: the guest spins the bow drill on the twig, and then it burns.
+    var lit_after: ?usize = null;
+    for (0..60 * 12) |frame| {
+        if (frame % 30 == 0) {
+            try games.tell();
+        }
+        const wood: FirewoodRecord = guest.findWoodByIdConst(twig).?.*;
+        const hit: physics.EntityRayHit = games.lookAt(wood);
+        if (lit_after == null and guest.stepBowDrill(&games.guest_phys, hit, true, 1.0 / 60.0)) {
+            lit_after = frame;
+            const point: WoodPoint = guest.pointOnWood(&games.guest_phys, hit).?;
+            try games.host.holdFireTo(guest.firewoods.items[point.index], point.local, true);
+        }
+        try games.play(1);
+    }
+    try expect(lit_after != null and lit_after.? < 200);
+    try expect(games.host.activeFireElementCount() > 0);
+    try expect(guest.activeFireElementCount() > 0);
+    try expect(guest.particles.items.len > 0);
+
+    try expectEqual(@as(usize, 12), guest.firewoods.items.len);
+    try expectEqual(@as(usize, 1), guest.cooking_bodies.items.len);
+    try expectEqual(@as(usize, 13), games.guest_phys.dynamic_bodies.items.len);
+    try expect(guest.vitals.hunger >= 0.7 and games.host.vitals.hunger < 0.2);
+    try expectEqual(FlagColor.blue, guest.active_flag_color);
+    try expect(guest.drop_lengthwise);
+}
+
+test "what one player takes or burns is gone for the others too, and does not come back" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+    const guest: *BackcountryState = &games.guest;
+    const player: *world_sim.PlayerRecord = try games.world.addPlayer("Tester");
+    const pack: *items.Inventory = games.world.inventories.get(player.inventory_id).?;
+
+    const first: u32 = try games.layDown(.log, 5.0, 6.0);
+    const second: u32 = try games.layDown(.log, 7.0, 6.0);
+    const third: u32 = try games.layDown(.twig, 9.0, 6.0);
+    try games.tell();
+    try expectEqual(@as(usize, 3), games.guest_phys.dynamic_bodies.items.len);
+
+    // The guest takes one, and tells.
+    var bush: ?world_sim.Edit = null;
+    var told: ?Taken = null;
+    const hit: physics.EntityRayHit = games.lookAt(guest.findWoodByIdConst(first).?.*);
+    _ = guest.interactWithTarget(&games.world, &games.guest_phys, &games.item_reg, pack, null, hit, &bush, &told);
+    try expectEqual(@as(u32, 1), pack.countBaseItem(games.item_reg.built_ins.firewood_log));
+    games.host.takeOut(&games.host_phys, told.?, 0.0);
+    try games.tell();
+    try expectEqual(null, guest.findWoodByIdConst(first));
+    try expectEqual(@as(usize, 2), games.host_phys.dynamic_bodies.items.len);
+    try expectEqual(@as(usize, 2), games.guest_phys.dynamic_bodies.items.len);
+
+    // The host takes one.
+    const mine: FirewoodRecord = games.host.findWoodByIdConst(second).?.*;
+    games.host.takeOut(&games.host_phys, .{ .wood = mine }, 0.0);
+    try games.tell();
+    try expectEqual(null, guest.findWoodByIdConst(second));
+
+    // The last one burns down: first the host's, whatever the guest's game makes of it.
+    games.host.findWoodById(third).?.fuel_sec = 1.0;
+    try games.tell();
+    guest.findWoodById(third).?.fuel_sec = 0.0;
+    guest.stepFireElements(&games.world, &games.guest_phys, 0.2);
+    try expect(guest.findWoodByIdConst(third) != null);
+    games.host.findWoodById(third).?.fuel_sec = 0.0;
+    games.host.stepFireElements(&games.world, &games.host_phys, 0.2);
+    try games.tell();
+    try expectEqual(@as(usize, 0), guest.firewoods.items.len);
+    try expectEqual(@as(usize, 0), games.guest_phys.dynamic_bodies.items.len);
+    try expectEqual(@as(u64, 1), guest.burnout_events_total);
+}
+
+test "strewn wood is the same piece in both games, also where the host has not been yet" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+    const guest: *BackcountryState = &games.guest;
+    const flat: Quat = physics.quat_identity;
+    const cell: [2]i32 = .{ 0, 0 };
+    const here: [3]f64 = .{ 5.0, 6.0, 11.1 };
+    const there: [3]f64 = .{ 8.0, 6.0, 11.1 };
+    const still: [3]f32 = @splat(0.0);
+    const item_reg: *const items.ItemRegistry = &games.item_reg;
+    const known: u32 =
+        try games.host.spawnFirewood(&games.host_phys, item_reg, .twig, here, flat, still, 0.0, cell, 3);
+    _ = try guest.spawnFirewood(&games.guest_phys, item_reg, .twig, here, flat, still, 0.0, cell, 3);
+    const lonely: u32 =
+        try guest.spawnFirewood(&games.guest_phys, item_reg, .twig, there, flat, still, 0.0, cell, 5);
+    const body: u32 = guest.firewoods.items[0].phys_entity_id;
+    try expect(lonely > TwoGames.guests_first);
+
+    // The one that both have takes the host's number and keeps its body, and the drill stays on it. The other one is
+    // left as it is.
+    guest.bow_drill_target_wood_id = guest.firewoods.items[0].wood_id;
+    try games.tell();
+    try expectEqual(known, guest.bow_drill_target_wood_id);
+    try expectEqual(@as(usize, 2), guest.firewoods.items.len);
+    try expectEqual(@as(usize, 2), games.guest_phys.dynamic_bodies.items.len);
+    try expectEqual(body, guest.findWoodByIdConst(known).?.phys_entity_id);
+
+    // The guest holds a match to the one that the host has yet to see: it gets warm, and glows for a moment. With the
+    // next match it burns, in both games from then on.
+    try games.host.holdFireTo(guest.findWoodByIdConst(lonely).?.*, .{ 0.1, 0.0, 0.0 }, false);
+    try expectEqual(@as(usize, 2), games.host.firewoods.items.len);
+    try expectEqual(match_heat, games.host.findWoodByIdConst(lonely).?.surface_heat);
+    try expectEqual(@as(f32, 0.14), games.host.fire_elements[0].intensity);
+    try games.host.holdFireTo(guest.findWoodByIdConst(lonely).?.*, .{ 0.1, 0.0, 0.0 }, true);
+    try expectEqual(@as(usize, 2), games.host.firewoods.items.len);
+    for (0..10) |_| {
+        games.host.stepFireElements(&games.world, &games.host_phys, 0.2);
+    }
+    try expect(games.host.fire_elements[0].intensity > 0.3);
+    try games.tell();
+    try expectEqual(@as(usize, 2), guest.firewoods.items.len);
+    try expectEqual(@as(usize, 2), games.guest_phys.dynamic_bodies.items.len);
+    try expect(guest.isWoodTooHotToPickup(lonely));
+
+    // The host takes the one that both have.
+    games.host.takeOut(&games.host_phys, .{ .wood = games.host.findWoodByIdConst(known).?.* }, 0.0);
+    try games.tell();
+    try expectEqual(@as(usize, 1), guest.firewoods.items.len);
+
+    // The guest takes a third, from a site that the host never saw: nobody finds it again.
+    const late: u32 = try guest.spawnFirewood(&games.guest_phys, item_reg, .log, here, flat, still, 0.0, cell, 6);
+    const gone: FirewoodRecord = guest.findWoodByIdConst(late).?.*;
+    games.host.takeOut(&games.host_phys, .{ .wood = gone }, 0.0);
+    try games.tell();
+    try expectEqual(null, guest.findWoodByIdConst(late));
+    try expect(guest.isGathered(gone));
+    try games.host.holdFireTo(gone, .{ 0.0, 0.0, 0.0 }, true);
+    try expectEqual(@as(usize, 1), games.host.firewoods.items.len);
+}
+
+test "wood lies where it lies still at the host, unless the host has no land there" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+    const log: u32 = try games.layDown(.log, 6.0, 6.0);
+    try games.tell();
+    try games.play(60 * 5);
+    const hosts: *FirewoodRecord = games.host.findWoodById(log).?;
+    try expect(games.host_phys.liesStill(hosts.phys_entity_id));
+    const lies_at: [3]f64 = hosts.world_pos;
+    const guests_body: u32 = games.guest.findWoodByIdConst(log).?.phys_entity_id;
+    const flat: Quat = physics.quat_identity;
+
+    // A little aside it stays, for the eye to see no jump.
+    games.guest_phys.putBodyAt(guests_body, .{ lies_at[0] + 0.1, lies_at[1], lies_at[2] }, flat, 0.0);
+    try games.tell();
+    try expect(games.guestsWoodIsOff(log, lies_at) > 0.09);
+    // Pushed away it comes back, and so it does when only turned.
+    games.guest_phys.putBodyAt(guests_body, .{ lies_at[0] + 1.0, lies_at[1], lies_at[2] }, flat, 0.0);
+    try games.tell();
+    try expect(games.guestsWoodIsOff(log, lies_at) < 0.001);
+    const across: Quat = quatFromAxisAngle(vec(0.0, 0.0, 1.0), 0.5 * pi);
+    games.guest_phys.putBodyAt(guests_body, .{ lies_at[0] + 0.1, lies_at[1], lies_at[2] }, across, 0.0);
+    try games.tell();
+    const turn: Quat = games.guest_phys.findDynamicBodyPose(guests_body).?.rot;
+    try expect(@abs(dot3(rotate(turn, vec(1.0, 0.0, 0.0)), rotate(hosts.rot, vec(1.0, 0.0, 0.0)))) > 0.999);
+
+    // While it still falls at the host, it stays here.
+    hosts.world_pos[2] += 1.0;
+    games.host_phys.putBodyAt(hosts.phys_entity_id, hosts.world_pos, flat, 0.0);
+    try games.tell();
+    try expect(games.guestsWoodIsOff(log, lies_at) < 0.001);
+
+    // The guest is far from the host, who has the wood hang where it was let go.
+    _ = games.host_phys.removeDynamicBodyById(hosts.phys_entity_id);
+    hosts.phys_entity_id = 0;
+    hosts.dormant = true;
+    hosts.world_pos[2] += 1.2;
+    try games.tell();
+    try expect(games.guestsWoodIsOff(log, lies_at) < 0.001);
+}
+
+test "a trap that a guest empties is set again, and of two flags on a trunk only the one goes that was untied" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+    const host: *BackcountryState = &games.host;
+    const grass: voxel.Block = .fromType(games.block_reg.built_ins.grass);
+    const spruce: voxel.Block = .fromType(games.block_reg.built_ins.spruce_log);
+    try games.world.setBlocks(&games.vfs, .{ .low = .{ 24, 18, 32 }, .high = .{ 26, 20, 32 } }, grass);
+    try games.world.setBlocks(&games.vfs, .{ .low = .{ 18, 18, 33 }, .high = .{ 20, 20, 38 } }, spruce);
+    try expect(host.placeRabbitSnare(&games.world, .{ 25, 19, 32 }, .{ 0, 0, 1 }, 0.5, 42.0, 0));
+    const trap_at: [3]i32 = host.traps.items[0].world_pos;
+
+    for ([_]TrapState{ .caught, .sprung_empty }) |found| {
+        host.traps.items[0].state = found;
+        host.takeOut(&games.host_phys, .{ .trap = .{ .world_pos = trap_at, .state = found } }, 1000.0);
+        try expectEqual(TrapState.set, host.traps.items[0].state);
+        try expect(host.traps.items[0].next_eval_time_sec > 1099.0);
+    }
+    host.takeOut(&games.host_phys, .{ .trap = .{ .world_pos = trap_at, .state = .set } }, 1000.0);
+    try expectEqual(@as(usize, 0), host.traps.items.len);
+
+    try expect(host.placeTrailFlag(&games.world, .{ 20, 19, 35 }, .{ 1, 0, 0 }, 2));
+    try expect(host.placeTrailFlag(&games.world, .{ 18, 19, 35 }, .{ -1, 0, 0 }, 2));
+    const flag: TrailFlag = host.trail_flags.items[1];
+    host.takeOut(&games.host_phys, .{ .flag = .{ .trunk_low = flag.trunk.low, .face = flag.face } }, 0.0);
+    try expectEqual(@as(usize, 1), host.trail_flags.items.len);
+    try expectEqual(voxel.Neighbor.pos_x, host.trail_flags.items[0].face);
+    try games.tell();
+    try expectEqual(@as(usize, 1), games.guest.trail_flags.items.len);
+}
+
+test "a friend's world that was saved counts its wood from one again, and its flames stay on their wood" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+    const flat: Quat = physics.quat_identity;
+    const still: [3]f32 = @splat(0.0);
+    for ([_]FirewoodSize{ .twig, .branch, .log }, 0..) |size, which| {
+        const place: [3]f64 = .{ 5.0 + 2.0 * _f64(which), 6.0, 11.1 };
+        _ = try games.guest.spawnFirewood(
+            &games.guest_phys,
+            &games.item_reg,
+            size,
+            place,
+            flat,
+            still,
+            0.0,
+            .{ 0, 0 },
+            255,
+        );
+    }
+    const burning: u32 = games.guest.firewoods.items[1].wood_id;
+    try expect(games.guest.trySeedFireElement(burning, .{ 0.1, 0.0, 0.0 }, 0.8, 0.05));
+    const saved: []u8 = try games.guest.encodeBackcountryBin(testing_allocator);
+    defer testing_allocator.free(saved);
+    try games.host.decodeBackcountryBin(saved, &games.host_phys, &games.item_reg);
+    for (games.host.firewoods.items, 1..) |wood, number| {
+        try expectEqual(number, wood.wood_id);
+        try expectEqual(number == 2, games.host.isWoodTooHotToPickup(wood.wood_id));
+    }
+    try expectEqual(@as(u32, 4), games.host.next_wood_id);
+}
+
+test "a fire goes on burning while anybody is near it" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+    const host: *BackcountryState = &games.host;
+    const log: u32 = try games.layDown(.log, 5.0, 6.0);
+    try expect(host.trySeedFireElement(log, .{ 0.0, 0.0, 0.0 }, 0.8, 0.05));
+    host.findWoodById(log).?.surface_heat = 2.0;
+
+    games.host_phys.player.position = vec(5.0 + _f32(left_fire_radius_m) + 1.0, 6.0, 13.0);
+    host.others_m[0] = .{ 7.0, 6.0, 12.0 };
+    host.other_count = 1;
+    for (0..300) |_| {
+        host.stepFireElements(&games.world, &games.host_phys, 0.2);
+    }
+    try expect(host.activeFireElementCount() > 0);
+    host.other_count = 0;
+    for (0..300) |_| {
+        host.stepFireElements(&games.world, &games.host_phys, 0.2);
+    }
+    try expectEqual(@as(usize, 0), host.activeFireElementCount());
+}
+
+test "what a guest lays down has one number in both games, and is there once" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+    const guest: *BackcountryState = &games.guest;
+    const host: *BackcountryState = &games.host;
+    const item_reg: *const items.ItemRegistry = &games.item_reg;
+    const flat: Quat = physics.quat_identity;
+    const still: [3]f32 = @splat(0.0);
+    const wood_at: [3]f64 = .{ 6.0, 6.0, 11.1 };
+    const food_at: [3]f64 = .{ 8.0, 6.0, 11.2 };
+    const none: [2]i32 = .{ 0, 0 };
+    const wood_id: u32 =
+        try guest.spawnFirewood(&games.guest_phys, item_reg, .branch, wood_at, flat, still, 0.0, none, 255);
+    const cook_id: u32 = try guest.spawnCookingFood(&games.guest_phys, item_reg, .rabbit, food_at, flat, still, 0.0);
+
+    // Heard twice, it is there once all the same.
+    for (0..2) |_| {
+        const host_phys: *physics.VoxelPhysicsWorld = &games.host_phys;
+        try expect(
+            try host.spawnFirewoodAs(wood_id, host_phys, item_reg, .branch, wood_at, flat, still, 0.0, none, 255),
+        );
+        try host.spawnCookingFoodAs(cook_id, host_phys, item_reg, .rabbit, food_at, flat, still, 0.0);
+    }
+    const foods_body: u32 = guest.cooking_bodies.items[0].phys_entity_id;
+    const hosts_own: u32 = try games.layDown(.twig, 4.0, 6.0);
+    try expect(hosts_own < TwoGames.guests_first and wood_id >= TwoGames.guests_first);
+    try games.tell();
+    try games.tell();
+    try expectEqual(@as(usize, 3), games.host_phys.dynamic_bodies.items.len);
+    try expectEqual(@as(usize, 3), games.guest_phys.dynamic_bodies.items.len);
+    try expect(guest.findWoodByIdConst(wood_id) != null and guest.findWoodByIdConst(hosts_own) != null);
+    try expectEqual(foods_body, guest.cooking_bodies.items[0].phys_entity_id);
+
+    // The host eats the food.
+    host.takeOut(&games.host_phys, .{ .food = cook_id }, 0.0);
+    try games.tell();
+    try expectEqual(@as(usize, 0), guest.cooking_bodies.items.len);
+    try expectEqual(@as(usize, 2), games.guest_phys.dynamic_bodies.items.len);
+}
+
+test "a trap near any of the players waits, and a guest leaves all traps to the host" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+    const grass: voxel.Block = .fromType(games.block_reg.built_ins.grass);
+    try games.world.setBlocks(&games.vfs, .{ .low = .{ 24, 18, 32 }, .high = .{ 26, 20, 32 } }, grass);
+    const now: f64 = worldTimeSec(games.world.world_time_ticks);
+    const states = [_]*BackcountryState{ &games.host, &games.guest };
+    const bodies = [_]*physics.VoxelPhysicsWorld{ &games.host_phys, &games.guest_phys };
+    for (states, bodies) |bc, phys_world| {
+        try expect(bc.placeRabbitSnare(&games.world, .{ 25, 19, 32 }, .{ 0, 0, 1 }, 0.5, now, 0));
+        bc.traps.items[0].next_eval_time_sec = now;
+        phys_world.player.position = vec(200.0, 6.0, 13.0);
+        bc.others_m[0] = .{ 9.0, 6.0, 12.0 };
+        bc.other_count = 1;
+        for (0..130) |_| {
+            bc.step(&games.world, phys_world, &games.item_reg, null, 0, false, 1.0 / 60.0);
+        }
+    }
+    try expectEqual(now + 45.0, games.host.traps.items[0].next_eval_time_sec);
+    try expectEqual(now, games.guest.traps.items[0].next_eval_time_sec);
 }
