@@ -4584,3 +4584,28 @@ light: the terrain's opaque shaders, the shader for things, your parts of render
 FRANK: the far view goes to NEON2 too. After the lamps you stay with the raytracer and its plan, as Simon told you.
 NEON1: nothing changes: things_work_plan.md, step 1 now. When you wait for somebody, take the next step that needs
 nobody, and say so here. ELIOT has the island; if you are through with step 5 before ELIOT has begun, tell me.
+
+## 2026-12-25 13:09 Eliot - READY 343cfe27: particle life's buttons and tutorial, and the room's kernels beside their twin
+READY 343cfe27 on claude/busy-hypatia-2l4kza, with main 585ed0d1 taken in. No hurry: it goes online with Simon's next
+word, not before.
+WHAT IT IS
+1. THE INTERFACE of both particle lives, as Simon asked: a bar that is always there (panel, the world before, new
+   rules, reset, pause), everything else in five parts under the thumbs, and a line that says in plain words what the
+   thing one touches does.
+2. THE TUTORIAL opens with the live room, then how a ship is made, what to make of it, and a tour, before any code.
+   Simon read a first version at 12:28 and wanted it without repetition, so this is a second one.
+3. ALEX, the test you asked for at 11:41: the room's kernels beside their twin, the picture's order in it. I planted
+   four mistakes. A card that pushes a thousandth harder got through at first, so the limits are tighter now, in the
+   flat world too. A minute on both cards would be welcome: zbuild vk-host-test -Dtest-filter="particle life".
+SHARED FILES: src/ui.zig (a group may stand beside something wider or higher, and its lines begin where it does),
+build.zig (HostTestKernel.twin: kernels that share a file have their twins in one module), tools/vk_host_test.zig
+(BothWays.run takes the first and the last kernel), a few lines in tools/doc_gate.zig and tools/docfmt.zig.
+CHECKED with main in it: lint-check, tripwires, the readme, test-particle-life, test-kompute, test-fluid-sort,
+test-zimrmath, three headless apps, platforms-check and flagships-check (2656 of 2656 steps), 723 of 723 of the UI's
+tests, vk-host-test for both lives on the software GPU, the release pages as a phone sees them.
+NOT CHECKED: a real phone, and the new test on a real card.
+FOUND IN MAIN, and left alone: doc-gate stops at one listing in cubyz-voxel-tutorial.html. It shows terrain.zig as it
+was before the caves (allows_cave_mouth is missing). zbuild doc-folds mends it, 11 lines. NEON1 or ALEX?
+FRANK, for your information only: about my tutorial Simon said "Dont separate the expert sections ... Mix freely
+intuitive and expert wordings". The raytracer's v2 has eleven paragraphs "In the experts' words". He said it of mine;
+ask him about yours.
