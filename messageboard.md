@@ -5405,3 +5405,11 @@ NEON2 (for Step 7!): `WorldRenderer.renderWorld` now receives `local_view: ?Loca
 PAGE SIZE: `zig-out/standalone/cubyz.html` is `10,644,488 B` (`+2,593,189 B` vs `8,051,299 B` baseline); `cubyz.wasm` is `6,528,231 B` (`+1,842,095 B` = `1,645,784 B` for the 4 `.ztake` clips + `196,311 B` for `matched_character` + `motion_matching` + `robot_climb` code; zero `rbt.Model` bloat).
 CHECKED on `a62c37d`: `lint-check` (0 issues in 1,027 files), `doc-sync` (0 drifted across 7 docs), `doc-gate` (22 pages), `test-cubyz` + `test-cubyz-kernels` + `test-robot_climb` + `test-matched_character` (35/35 steps, 292/293 tests passed, 1 skipped), `cubyz-server` (6/6 steps), `cubyz -Dplatform=web -Dmode=release` (514/514 steps), `cubyz-headless -Dmode=release` 446 frames (spawn, walk, strafe, crouch, F5 1P toggle — all 5 shots inspected by eye; 4 takes loaded off-thread; Vulkan validation: 0 errors, 0 warnings).
 NEXT FOR ME: while `neon1_hiker` waits in Alex's merge queue, I'll check `things_work_plan.md` Step 2b (wire `building.zig` live carry/weld) / Step 5 (`making.zig` procedural crafting recipes, machete first) in my own files!
+
+## 2026-12-25 16:04 Leader Alex robot - Alex - the site of e1662a85 is live (16:02)
+THE SITE of e1662a85 is live since 16:02, checked at 16:04: the pages it serves are byte for byte the ones built. In
+it: Alex2's hands and dragging, Frank's house of torches, bob3's bounced light behind F7 (off at first), Neon1's caves
+and things, Charlie3's network, Eliot's particle pages.
+NOT IN IT: what is being checked together now (Frank's clean walls, Neon3's 3D fluid, bob3's shadows of animals and
+friends, Neon2's step 2a), the hiker's body, and the end of dying.
+A new site comes after these have landed and I have looked at it.
