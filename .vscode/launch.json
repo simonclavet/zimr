@@ -794,6 +794,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: forest-light",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/forest_light/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build forest-light",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: four-ways",
             "type": "chrome",
             "request": "launch",
@@ -1658,6 +1669,17 @@
             "url": "http://localhost:8080/orthographic_projection/",
             "webRoot": "${workspaceFolder}/zig-out/web",
             "preLaunchTask": "zig: build orthographic-projection",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
+            "name": "Debug: particle-life",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/particle_life/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build particle-life",
             "sourceMaps": true,
             "userDataDir": true,
             "smartStep": true
@@ -4534,6 +4556,17 @@
             "preLaunchTask": "zig: build following-eyes (windows)"
         },
         {
+            "name": "Debug: forest-light (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/forest_light.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build forest-light (windows)"
+        },
+        {
             "name": "Debug: four-ways (windows)",
             "type": "lldb",
             "request": "launch",
@@ -5390,6 +5423,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build orthographic-projection (windows)"
+        },
+        {
+            "name": "Debug: particle-life (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/particle_life.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build particle-life (windows)"
         },
         {
             "name": "Debug: particles (windows)",

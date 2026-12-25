@@ -1,6 +1,6 @@
 # `zimr` Ray Tracer v3 — 60 fps Game Engine & 10-Second Studio Renderer Plan
 
-**Status:** FINAL, and under way since Dec 23. Simon agreed to the seven decisions (section 5) as one list and gave the go: "All good. Begin". An eighth, D8, is open since Dec 24. The order of the work heads section 4; the journal (section 7) says where it stands.  
+**Status:** FINAL, and under way since Dec 23. Simon agreed to the seven decisions (section 5) as one list and gave the go: "All good. Begin". An eighth, D8, came on Dec 24 and was decided that evening. Since then the light of the voxel game comes first (`cubyz_light_plan.md`). Since Dec 25 Frank goes on with this plan beside it, beginning with D8's first step. The order of the work heads section 4; the journal (section 7) says where it stands.  
 **Date:** 2026-12-22  
 **Baseline:** `zimr` at commit `73cbabd` (`BVTree` + Wavefront Path Tracer + SVGF + Textured Principled PBR + Volumetric Beer-Lambert Glass, Stages P0–P10 complete).
 
@@ -146,7 +146,7 @@ Instead of hardcoded compile-time offsets, `GpuArenaLayout.compute(spec)` calcul
 ## 4. Deep Technical Breakdown by Stage
 
 **The order of the work (D6: (b), the 60 fps first).** The stages keep their numbers, but are done in this order:
-1. **cubyz's light** (D5), by a plan of its own, agreed with Charlie3 before any code. It needs none of the stages, but for its photo on the web, which needs Stage 1's buffer sizes. While it waits, for Charlie3 or for a try on the phone, step 2 goes on.
+1. **The voxel game's light** (D5; Simon's main priority since Dec 24), by a plan of its own, `cubyz_light_plan.md`. Its foundations run in a lab, `examples/forest_light`. It needs none of the stages, but for its photo on the web, which needs Stage 1's buffer sizes. *Steps 2 to 9 wait until Simon names them again.*
 2. **Stage 1.** The tests move first (D4; *done Dec 23*). Then the GPU's time for today's picture at 720p, kernel by kernel, on which the 60 fps rest (*done Dec 23: section 2, item 9*). Then D2's first check (*done Dec 23: D2*), and the rest.
 3. **Stage 2's lights alone** (item 5), with a scene to see them in: rooms and torches, as in the measures of D3 and D7. The showcase has none: in each of its scenes one light is sampled. Then the GPU's time for one and for two shadow rays a pixel, before anything is built on them.
 4. **D7's cells** (Stage 4, item 4).
@@ -306,7 +306,7 @@ How the GPU is timed: on Windows a pipe can time each of its kernels (`enableTim
 
 ## 5. The Seven Design Decisions (Alternatives, Measures, Answers)
 
-Asked one at a time, before any code, answered by Simon, and agreed as one list on Dec 23. An eighth came out of the first measures and is open: D8, at the end.
+Asked one at a time, before any code, answered by Simon, and agreed as one list on Dec 23. An eighth came out of the first measures, D8, at the end: decided on Dec 24.
 
 ### D1 — 60 fps Real-Time Rendering Strategy — **DECIDED: (c)** *(Simon, Dec 23)*
 * **(a) Full Path-Traced Wavefront + Temporal SVGF + ReSTIR DI (with optional half-res bounce GI)**
@@ -494,7 +494,15 @@ D3 settles the light that comes straight from a lamp. This is the light that has
 
 Known elsewhere (SHaRC's guide read, the two papers seen in summary; no code taken): NVIDIA's SHaRC keeps light in hashed cells read at every hit but the first; it has the rule of item 5 too, and a special mode for lights that change fast ([its guide](https://github.com/NVIDIA-RTX/SHARC/blob/main/docs/Integration.md)). AMD's GI-1.0 puts such cells behind probes on the screen ([paper](https://arxiv.org/abs/2310.19855)). Binder, Fricke and Keller shift each look-up at random, so that one read stands for a blend of the cells around ([paper](https://arxiv.org/abs/1902.05942)).
 
-### D8 — How the rays get fast enough for 60 fps — **OPEN** *(new, Dec 24; the count below has run, so it can be asked. Nothing of it is built, and no step is timed.)*
+### D8 — How the rays get fast enough for 60 fps — **DECIDED (Dec 24)**
+
+**Simon:** "We need to focus our efforts to techinques that could be used in our voxel game, for GI from sun and fires. I would like it to work on both web and native. But using card rays on native makes sense if we get better quality. 60fps GI for forest scenes is now the main priority. Decide for me the decisions." So Bob3 decided:
+1. **The game's rays do not go through triangles at all**, but through a copy of its cubes, by a walk of their own, the same on the web and natively: `cubyz_light_plan.md`. It is built and timed: the light of a frame at 1280 × 720 takes 3.5 to 5.2 ms on the laptop's Radeon 780M, and took 1.4 to 2.4 ms on the RTX 5060 in the version of that evening.
+2. **(a) is parked**, with all that stands below. It would make scenes of triangles faster, and the game has none. If this plan goes on, it begins with (a)'s first step, the box test, timed alone.
+3. **(b), the card's own ray units**, does not make the picture better: a ray sees the same either way. It is asked again if some ray turns out too dear in the game, natively only.
+4. (c) and (d) stay the options they are.
+
+*What follows is the question as it stood. Of (a) to (d), only (a)'s first step is built (Dec 25, in the journal); it is not timed on a card yet.*
 
 **What has to be won.** The rays of the frame this plan aims at (1 from the eye, 2 to lights, 1.2 to 1.7 for the bounced light), at the prices measured on the RTX (section 2, item 9). A frame has 16.7 ms, and about 2 go to the rest.
 
@@ -651,3 +659,15 @@ Every stage ships only after passing **all** of these, for what is built by then
   8. *The leak* (c6afc5b5): two bind groups and two layouts fewer are left over in the page's own count.
 - **What this day taught:** a repair that is only computed is a guess with good arguments. Four flaws got through every test: the dotted edges, the room without its lamp, the darker ceiling, and passes that looked free and were not. Three were seen in pictures from a real card and one in its clock. Such a picture is looked at whole, beside the one before: ceilings and corners too, not only what was meant to change.
 - **Still open after it:** paint edges and fine textures on ONE surface stay as the pixel's middle has them. The denoiser divides the light by the paint at the middle of the pixel; divided by the mean of the paint that all of its samples met, both would come out smooth. That takes two words more a pixel, and is best tried with Stage 3, which changes the same words. `wfShadeBounce` is at 133.1 KB of WGSL, above the wish of 125 (invariant 4): the ceiling lamp's own code, two copies of it, goes when the table of lights comes. `Params` has no free word left: whoever needs one adds a row of four.
+- **The tutorial's friendly tour** (Dec 24, on Simon's "Yes"): a first part for people less advanced, a fifth as long as the rest, stands at the top of the raytracer's tutorial. In main since that afternoon.
+- **Dec 24, 18:10: the voxel game's light comes first**, and Simon left the decisions to Bob3. D8 is decided (section 5). What was built that evening, what it costs and what it taught are in the journal of `cubyz_light_plan.md`. This plan goes on when Simon names it again; next would be the lights of Stage 2 or D8's first step.
+- **Dec 25: Frank goes on with this plan** (a new agent, in a cloud session with no graphics card), while Bob3 has the forest's light. Taken up where D8 says it begins: (a)'s first step, the box test alone. **Built, in main that morning on Simon's word, and not yet timed on a card.**
+  1. *The box test* (`GridRay`, `NodeOnRay` in `src/bvtree.zig`). Along one axis the ray comes to the plane of step `q` at `zero + q * per_step`, and the two numbers serve all the planes of a node. So a node is put on the ray once, and four boxes are met at a time: a word holds four planes, and each takes a multiplication and an addition. No child's box is rebuilt in the world any more. The eight-wide walk of the kernels only: the two-wide one and the processor's meet their boxes as before, so that each can judge the other.
+  2. *The words by fours* (`bindFours` in `src/kompute.zig`): a kernel sees a buffer of plain words four at a time, and a node comes in six reads in place of 24. Mesa's compiler for the Radeon makes the same machine code of both, so there it brings nothing; it is for the browsers, which check every read, and for drivers that do not gather them.
+  3. *No box may be lost to rounding.* The planes a ray comes in by are moved nearer and those it leaves by farther, by 16 half ulps of the numbers they are made of; all rounding together, a WGSL division included, comes to 14 at the worst (the sum stands above the code). Held against exact arithmetic (113 bits) with 30,000 nodes of up to eight boxes, small ones, huge ones, flat ones and ones far from the origin: every box met is let in, and none that is farther off than twice the slack. The test begins to fail between 3/8 and 1/4 of the slack.
+  - **What it costs.** Counted in what Mesa's compiler makes for the laptop's Radeon 780M: a node's eight boxes took 962 instructions and take 184, its loads and the setup included. The rest of the walk is as it was, and by now a child that is met costs more to put on the stack (some 48 instructions) than its box costs to test (23): that is (a)'s step 3. The kernels' WGSL grew, since the children are written out: 90.6 to 103.5 KB for the nearest hit, 74.0 to 85.4 KB for the shadows.
+  - **Timed on the software card only**, which is a processor of four cores: all rays of a frame with six bounces, at 800 × 450 and in Cornell at 431 × 438, took 238, 259, 223 and 647 ms in Cornell, helmet, grid and garden, and take 170, 176, 176 and 467: a fifth to a third less (two runs of each, in turn; the shading, which did not change, moved by up to 10 % between them). It says that the walk does less, and not what the RTX will say. D8's reckoning hopes for about half there.
+  - **The pictures are the ones before, pixel for pixel:** Cornell, helmet, lamp, bunny, grid, slats, garden, sky and toys, the grid and the garden in motion, refitted by the GPU and the grid by the processor too, both trees, all three triangle tests. NOT looked at: the dragon, whose file is not in the repository. No validation error. All 15 kernels pass Chrome's own compiler with eight storage buffers, and the page draws Cornell there on its software card.
+  - **Seven faults planted in the box test, all caught; seven in the walk, six caught.** The seventh tests every box against the ray's first `t_far` in place of the present one: it changes no picture and opens no node more, it only stacks more, and no test looks at that.
+  - **Found on the way.** (1) A ray through the edge between two walls meets two triangles at the very same `t`, and which one it ends with is the last one it tested. Two pixels of Cornell's test picture changed with the new order. That test now asks brute force where such ties are, and wants all other pixels equal. (2) A triangle seen edge-on has its own `t` wrong in the fifth digit, so at a corner of six triangles two right walks can differ by that much.
+  - **To do now:** `gpu_times.script` on the RTX with the screen on, before and after, about 75 s each. If the rays come near half, the next step is the pixels in blocks of 8 × 8, a small one. If not, the reading in D8 is wrong, and (b) and (c) are looked at again, as D8 says.

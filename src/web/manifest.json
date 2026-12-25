@@ -125,7 +125,15 @@
       "module": "compute",
       "stars": 3,
       "title": "zimr - WebGPU - 20k GPU fluid (sorted)",
-      "description": "a 20000-particle viscoelastic fluid entirely on the GPU: eleven kernels with a counting-sort neighbour grid, drawn zero-copy",
+      "description": "a 20000-particle viscoelastic fluid entirely on the GPU: eight kernels with a counting-sort neighbour grid, drawn zero-copy",
+      "functions": []
+    },
+    {
+      "name": "particle_life",
+      "module": "compute",
+      "stars": 4,
+      "title": "zimr - particle life",
+      "description": "six kinds of particles, each drawn to some and fleeing others: worms, cells and hunters come by themselves, 65,536 particles entirely on the GPU, and a brush to stir them",
       "functions": []
     },
     {
@@ -134,6 +142,14 @@
       "stars": 3,
       "title": "zimr - Raytracer v2 (Embree port)",
       "description": "pure-Zig Embree-class GPU compute path tracer (WebGPU + native Vulkan + CPU twin), drawn zero-copy from a compute storage buffer",
+      "functions": []
+    },
+    {
+      "name": "forest_light",
+      "module": "compute",
+      "stars": 3,
+      "title": "zimr - Light in the forest",
+      "description": "sun, sky and a fire in woods of small cubes: light that bounces, by rays through the cubes on the GPU",
       "functions": []
     },
     {

@@ -733,30 +733,28 @@ try world.setLinearVelocity(world.allocator, held.body, velocity + velocity_chan
 
             <p>
                 Twenty thousand particles of viscoelastic fluid - double-density relaxation (Clavet et al. 2005) - all
-                on the GPU: eleven compute kernels a step and a counting-sort neighbour grid, drawn straight from the
+                on the GPU: eight compute kernels a step and a counting-sort neighbour grid, drawn straight from the
                 GPU's own buffers. A kernel is a Zig function run once per particle; the same function runs in a loop
                 on the CPU, which is how the simulation is debugged.
             </p>
 
-            <pre><code class="language-zig">pub fn density(c: k.Ctx(@This())) void {
-    const i: u32 = c.id;
+            <pre><code class="language-zig">pub fn density(particle: u32) void {
     ...
-    const my_pos: Vec2 = b_pos[i];
-    ...
-            var kk: u32 = start;
-            while (kk &lt; end) : (kk += 1) {
-                ...
-                const sep: Vec2 = b_pos[kk] - my_pos;
-                const d2: f32 = dot(sep, sep);
-                if (d2 &lt; c.params.h * c.params.h) {
-                    const dist: f32 = @sqrt(d2);
-                    const omq: f32 = 1.0 - dist / c.params.h;
-                    rho += omq * omq;
-                    rho_near += omq * omq * omq;
-                }
+    const position: Vec2 = b_sorted[particle];
+    var crowd: Vec2 = .{ 0, 0 };
+    var near: cells.Near = cells.near(position, gridOf());
+    while (near.next()) |stretch| {
+        var other: u32 = stretch.first;
+        while (other &lt; stretch.end) : (other += 1) {
+            const toward: Vec2 = b_sorted[other] - position;
+            const squared: f32 = dot(toward, toward);
+            if (other != particle and squared &lt; reach * reach) {
+                const closeness: f32 = 1 - @sqrt(squared) / reach;
+                crowd += Vec2{ closeness * closeness, closeness * closeness * closeness };
             }
-    ...
-    b_density[i] = .{ rho, rho_near };
+        }
+    }
+    b_density[particle] = crowd;
 }</code></pre>
 
             <figure class="demo-embed" data-demo="fluid_sort/">

@@ -120,8 +120,11 @@ test {
     refAllDecls(@import("net_core.zig"));
     refAllDecls(@import("native_input.zig"));
     refAllDecls(@import("draw3d.zig"));
-    refAllDecls(@import("draw3d.zig").draw_points);
+    refAllDecls(@import("draw3d.zig").draw_storage);
     refAllDecls(@import("easings.zig"));
+    refAllDecls(@import("fixed_clock.zig"));
+    refAllDecls(@import("light_canvas.zig"));
+    refAllDecls(@import("light_canvas.zig").LightCanvas);
     refAllDecls(@import("entities.zig"));
     refAllDecls(@import("errors.zig"));
     refAllDecls(@import("renderer_trait.zig"));

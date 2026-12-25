@@ -68,8 +68,8 @@ So kompute now emits ONE STORAGE BINDING PER `Buffers` FIELD:
 - `pipe.upload(.field, ...)` writes the field's own buffer at offset 0;
   readback copies each field buffer into one `Buffers`-shaped staging, so
   mirrors and the CPU twin are byte-identical to before.
-- Renderers bind fields directly: `pipe.fieldBuffer(.pos)` (see `FluidDiscs`,
-  which takes positions + density as two `BufRegion`s).
+- Renderers read fields directly: `pipe.deviceField(.pos)` is what `z.DrawStorage` takes, and the
+  drawers made of it (`z.FluidDiscs` takes positions + density).
 
 ---
 

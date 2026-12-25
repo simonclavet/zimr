@@ -1667,6 +1667,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build forest-light",
+        "command": "zig",
+        "args": [
+            "build",
+            "forest-light",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release forest-light",
+        "command": "zig",
+        "args": [
+            "build",
+            "forest-light",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build four-ways",
         "command": "zig",
         "args": [
@@ -3477,6 +3500,29 @@
         "args": [
             "build",
             "orthographic-projection",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build particle-life",
+        "command": "zig",
+        "args": [
+            "build",
+            "particle-life",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release particle-life",
+        "command": "zig",
+        "args": [
+            "build",
+            "particle-life",
             "-Dplatform=web",
             "-Dmode=release"
         ],
@@ -8623,6 +8669,17 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build forest-light (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "forest-light",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build four-ways (windows)",
         "command": "zig",
         "args": [
@@ -9475,6 +9532,17 @@
         "args": [
             "build",
             "orthographic-projection",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build particle-life (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "particle-life",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

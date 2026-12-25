@@ -88,8 +88,10 @@ const WgpuBackend = @import("gpu_iface.zig").WgpuBackend;
 
 const types = @import("types.zig");
 const Color = zm.Color;
+const Camera2D = zm.Camera2D;
 const Camera3D = zm.Camera3D;
 const splat = zm.splat;
+const splat2 = zm.splat2;
 const _i32 = zm._i32;
 const _usize = zm._usize;
 
@@ -7726,483 +7728,251 @@ pub const pbr3d = struct {
 };
 
 // ===========================================================================
-// STRUCTURE-PLAN S2 (t1177): former src/draw_points.zig folded in as a
-// section namespace.  One-way deps only; the umbrella re-exports keep the
-// public `z.draw_points` shape unchanged.
+// DRAWING WHAT THE KERNELS WROTE: `DrawStorage`, and the drawers made of it - `DrawPoints`, `FluidDiscs` and
+// `DrawComputeImage`.
 // ===========================================================================
-pub const draw_points = struct {
-    // draw_points.zig - `z.DrawPoints`: zero-copy instanced rendering of points read
-    // straight from a GPU storage buffer (the positions a compute kernel wrote). A
-    // tiny instanced pipeline whose vertex shader_runtime reads `pos[instance_index]` from the
-    // buffer (`var<storage, read>` - vertex-stage storage is allowed read-only) and
-    // emits a screen-space quad. No CPU readback: the data never leaves the GPU.
-    //
-    //     var dp = try z.DrawPoints.init(f.gpu, gpa, dev, queue, fmt, pipe.storageBuffer().?, bytes);
-    //     // each frame, between beginDrawing/endDrawing:
-    //     dp.draw(f.gl, count, sw, sh, .{ .size_px = 3 });
+pub const draw_storage = struct {
     const gpu_iface = @import("gpu_iface.zig");
     const WgpuGl = @import("wgpu_gl.zig").WgpuGl;
+    const DeviceField = @import("compute_host.zig").DeviceField;
+    const points_io = @import("shaders/points_vs_io.zig");
+    const fluid_discs_io = @import("shaders/fluid_discs_vs_io.zig");
+    const compute_image_io = @import("shaders/compute_image_fs_io.zig");
 
-    // WGSL emitted from `src/shaders/points_vs.zig` + `points_fs.zig` (pure-Zig
-    // @SpirvType -> SPIR-V -> spv2wgsl), embedded by build.zig's shader_runtime
-    // auto-discovery loop. The storage buffer is read-only (spv2wgsl auto-emits
-    // `var<storage, read>` for the vertex stage). Entry point is `entry` for both.
-    const points_vs_wgsl = @embedFile("points_vs.wgsl");
-    const points_fs_wgsl = @embedFile("points_fs.wgsl");
+    /// Draws from the buffers the kernels write, with a shader of your own: what the GPU computed never visits the
+    /// processor. `io` is the interface file of the shader that reads the buffers. Its `Ubo` is what `draw` takes, and
+    /// its `Storage` names the buffers.
+    ///
+    ///     const Dots = z.DrawStorage(@import("dots_vs_io.zig"));
+    ///     ...
+    ///     s.dots = try .init(gpa, f.gpu, .{
+    ///         .vertex = @embedFile("dots_vs.wgsl"),
+    ///         .fragment = @embedFile("dots_fs.wgsl"),
+    ///     }, .{ .positions = s.pipe.deviceField(.position) });
+    ///     ...
+    ///     s.dots.draw(f.gl, .{ .radius = 3 }, .{ .corners = 6, .shapes = particle_count });
+    ///
+    /// Nothing comes from vertex buffers: the shader makes a shape's corners from `vertex_index`, and reads which one
+    /// it is from the buffers, at `instance_index`.
+    pub fn DrawStorage(comptime io: type) type {
+        if (@hasDecl(io, "Samplers")) {
+            @compileError("DrawStorage reads buffers, and " ++ @typeName(io) ++ " asks for textures");
+        }
+        return struct {
+            const Self = @This();
+            const Bindings: type = shader_runtime.Resources(io);
 
-    const Uniforms = extern struct {
-        half_ndc: [2]f32,
-        pad: [2]f32 = .{ 0, 0 },
-        top: [4]f32,
-        bot: [4]f32,
-    };
+            /// The buffers, by the names the shader gives them. They stay the pipe's: a drawer is made anew when its
+            /// pipe is resized.
+            pub const Fields: type = std.enums.EnumFieldStruct(std.meta.FieldEnum(io.Storage), DeviceField, null);
 
-    // Merged binding schema for `Resources`: the UBO at group 0 binding 0 and
-    // the read-only position storage buffer at group 0 binding 1 - the same
-    // layout the VS shader_runtime (`points_vs_io.zig`) declares and emits. `Resources`
-    // auto-generates the matching bind-group layout + bind group from this, so
-    // the host no longer hand-writes them. (Attributes/Builtins live in the
-    // shader_runtime's own `_io.zig` and don't bind, so they're omitted here.)
-    const PointsSchema = struct {
-        pub const Ubo = Uniforms;
-        pub const Storage = struct {
-            positions: shader_iface.StorageBuf(Vec2, .read),
+            pub const Options = struct {
+                /// The two programs, as the build embeds them: `@embedFile("<name>.wgsl")`.
+                vertex: []const u8,
+                fragment: []const u8,
+                /// How the shapes join what is already drawn.
+                blend: wgpu.BlendMode = .alpha,
+                /// The format of the picture drawn into; null is the window's.
+                color_format: ?wgpu.TextureFormat = null,
+            };
+
+            /// How much to draw: `shapes` times a shape of `corners` corners, three to a triangle.
+            pub const Amount = struct { corners: u32, shapes: u32 };
+
+            pipeline: wgpu.RenderPipelineHandle,
+            bindings: Bindings,
+
+            pub fn init(
+                gpa: Allocator,
+                f: *gpu.GpuFrame,
+                options: Options,
+                fields: Fields,
+            ) !Self {
+                const label: []const u8 = @typeName(io);
+                const vertex: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(f.device, options.vertex, label);
+                defer wgpu.destroyShaderModule(vertex);
+                const fragment: wgpu.ShaderModuleHandle =
+                    wgpu.createShaderModuleWgsl(f.device, options.fragment, label);
+                defer wgpu.destroyShaderModule(fragment);
+
+                var arguments: Bindings.InitArgs = undefined;
+                arguments.initial_ubo = null;
+                inline for (@typeInfo(Fields).@"struct".field_names) |name| {
+                    const field: DeviceField = @field(fields, name);
+                    @field(arguments, name) = .{ .handle = field.buffer, .size = field.bytes };
+                }
+                var bindings: Bindings = try .init(gpa, f, arguments);
+                errdefer bindings.deinit();
+                const layout: wgpu.PipelineLayoutHandle =
+                    wgpu.createPipelineLayout(f.device, &.{bindings.bg_layouts[0]}, label);
+                defer wgpu.destroyPipelineLayout(layout);
+
+                // The window's pass may hold depths, and then takes no pipeline that knows nothing of them. This one
+                // is always in front.
+                const depth_format: wgpu.TextureFormat =
+                    if (options.color_format == null) f.depth_format orelse .undefined_ else .undefined_;
+                const depth_mode: wgpu.DepthMode = if (depth_format == .undefined_) .none else .always;
+                const color_format: wgpu.TextureFormat = options.color_format orelse f.backbuffer_format;
+                const description: []const u8 = try gpu.encodeRenderPipelineDescriptor(gpa, .{
+                    .vertex_buffer_layouts = &.{},
+                    .vs_entry_point = "entry",
+                    .fs_entry_point = "entry",
+                    .state = .fromParts(
+                        .triangle_list,
+                        options.blend,
+                        depth_mode,
+                        .none,
+                        color_format,
+                        depth_format,
+                        1,
+                    ),
+                });
+                defer gpa.free(description);
+                return .{
+                    .pipeline = wgpu.createRenderPipeline(f.device, layout, vertex, fragment, description, label),
+                    .bindings = bindings,
+                };
+            }
+
+            pub fn deinit(self: *Self) void {
+                wgpu.destroyRenderPipeline(self.pipeline);
+                self.bindings.deinit();
+            }
+
+            /// Draws over what the pass holds, once a frame: the uniform holds one value a frame. The 2D drawing
+            /// before it stays under it, and the drawing after it goes on as if nothing had happened.
+            pub fn draw(self: *Self, gl: *WgpuGl, uniform: io.Ubo, amount: Amount) void {
+                self.bindings.writeUbo(uniform);
+                const pass: *gpu_iface.PassState = gl.pass;
+                WgpuBackend.flushBatch(pass);
+                // Bound through the backend, which remembers what is bound: so `bindForPass` knows what to bring back.
+                WgpuBackend.setPipelineHandle(pass, self.pipeline);
+                self.bindings.bind(pass);
+                render_pass.draw(pass.pass, .{ .vertex_count = amount.corners, .instance_count = amount.shapes });
+                // A pass opened with `beginTextureModeRaw` has no 2D drawing to go back to.
+                if (pass.batch != null) {
+                    gl.renderer().bindForPass(pass);
+                }
+            }
         };
-    };
+    }
 
-    pub const Options = struct {
-        size_px: f32 = 3.0,
-        top: [4]f32 = .{ 0.25, 0.9, 1.0, 1.0 },
-        bot: [4]f32 = .{ 0.85, 0.3, 1.0, 1.0 },
-    };
-
+    /// Little squares over the whole window, their positions from 0 to 1 across it, their colour from its top to its
+    /// bottom.
     pub const DrawPoints = struct {
-        pipeline: wgpu.RenderPipelineHandle,
-        resources: shader_runtime.Resources(PointsSchema),
-        queue: wgpu.QueueHandle,
-        pos_buffer: wgpu.BufferHandle,
+        squares: DrawStorage(points_io),
+        positions: DeviceField,
 
-        /// Build the instanced points pipeline bound to `pos_buffer` (the storage a
-        /// compute kernel writes; read as `array<vec2<f32>>`). `pos_bytes` is the bound
-        /// size (typically `@sizeOf(M.Buffers)` when pos is the first field).
+        pub const Options = struct {
+            size_px: f32 = 3.0,
+            top: Vec = .{ 0.25, 0.9, 1.0, 1.0 },
+            bottom: Vec = .{ 0.85, 0.3, 1.0, 1.0 },
+        };
+
         pub fn init(
-            f: *gpu.GpuFrame,
             gpa: Allocator,
-            dev: wgpu.DeviceHandle,
-            queue: wgpu.QueueHandle,
-            color_format: wgpu.TextureFormat,
-            pos_buffer: wgpu.BufferHandle,
-            pos_bytes: u32,
+            f: *gpu.GpuFrame,
+            positions: DeviceField,
         ) !DrawPoints {
-            const vs_module: wgpu.ShaderModuleHandle =
-                wgpu.createShaderModuleWgsl(dev, points_vs_wgsl, "draw_points_vs");
-            const fs_module: wgpu.ShaderModuleHandle =
-                wgpu.createShaderModuleWgsl(dev, points_fs_wgsl, "draw_points_fs");
-
-            // `Resources` auto-generates the UBO buffer + the bind-group layout
-            // and bind group (UBO at binding 0, positions storage at binding 1)
-            // from `PointsSchema`. The host supplies only the caller-owned
-            // position buffer; everything else is derived from the schema.
-            const resources = try shader_runtime.Resources(PointsSchema).init(gpa, f, .{
-                .positions = .{ .handle = pos_buffer, .size = pos_bytes },
-            });
-
-            const pl: wgpu.PipelineLayoutHandle =
-                wgpu.createPipelineLayout(dev, &.{resources.bg_layouts[0]}, "draw_points_pl");
-            const state: gpu.StateCombo = .fromParts(
-                .triangle_list,
-                .alpha,
-                .none,
-                .none,
-                color_format,
-                .undefined_,
-                1,
-            );
-            const pdesc = gpu.RenderPipelineDescriptor{
-                .vertex_buffer_layouts = &.{},
-                .vs_entry_point = "entry",
-                .fs_entry_point = "entry",
-                .state = state,
-            };
-            const blob: []const u8 = try gpu.encodeRenderPipelineDescriptor(gpa, pdesc);
-            defer gpa.free(blob);
-            const pipeline: wgpu.RenderPipelineHandle = wgpu.createRenderPipeline(
-                dev,
-                pl,
-                vs_module,
-                fs_module,
-                blob,
-                "draw_points",
-            );
-            // Build-only intermediates: WebGPU internalized them into `pipeline`.
-            wgpu.destroyPipelineLayout(pl);
-            wgpu.destroyShaderModule(vs_module);
-            wgpu.destroyShaderModule(fs_module);
-            return .{
-                .pipeline = pipeline,
-                .resources = resources,
-                .queue = queue,
-                .pos_buffer = pos_buffer,
-            };
+            const squares: DrawStorage(points_io) = try .init(gpa, f, .{
+                .vertex = @embedFile("points_vs.wgsl"),
+                .fragment = @embedFile("points_fs.wgsl"),
+            }, .{ .positions = positions });
+            return .{ .squares = squares, .positions = positions };
         }
 
-        /// Free the render pipeline + its `Resources` (UBO buffer + bind group +
-        /// layout). Does NOT touch `pos_buffer` - that's the caller's compute
-        /// storage buffer, borrowed zero-copy and freed by the `Compute` pipeline.
         pub fn deinit(self: *DrawPoints) void {
-            wgpu.destroyRenderPipeline(self.pipeline);
-            self.resources.deinit();
+            self.squares.deinit();
         }
 
-        /// Draw `count` instanced points into the active 2D pass. Flushes the 2D batch,
-        /// draws the points pipeline, then re-binds the 2D pipeline so later draws/text
-        /// keep working. Call between `beginDrawing` and `endDrawing`.
         pub fn draw(
             self: *DrawPoints,
             gl: *WgpuGl,
+            window: Vec2,
             count: u32,
-            screen_w: f32,
-            screen_h: f32,
-            opts: Options,
+            options: Options,
         ) void {
-            self.resources.writeUbo(.{
-                .half_ndc = .{ opts.size_px / screen_w, opts.size_px / screen_h },
-                .top = opts.top,
-                .bot = opts.bot,
-            });
-            const ps: *gpu_iface.PassState = gl.pass;
-            gpu_iface.WgpuBackend.flushBatch(ps);
-            // Cache-aware binds keep ps.current_* honest, so `bindForPass` below
-            // actually restores the 2D pipeline + ortho group-0. A raw
-            // render_pass bind here would desync the dedup cache and make the
-            // restore a no-op (the draw_points_pl vs ortho_ring error). See
-            // `setPipelineHandle`; the `raw-pass-state-bind` lint enforces this.
-            gpu_iface.WgpuBackend.setPipelineHandle(ps, self.pipeline);
-            gpu_iface.WgpuBackend.setBindGroup(ps, 0, self.resources.bind_groups[0]);
-            render_pass.draw(ps.pass, .{ .vertex_count = 6, .instance_count = count });
-            gl.renderer().bindForPass(ps); // restore the 2D pipeline for subsequent draws/text
+            self.squares.draw(gl, .{
+                .half_ndc = splat2(options.size_px) / window,
+                .top = options.top,
+                .bot = options.bottom,
+            }, .{ .corners = 6, .shapes = count });
         }
 
-        /// Overwrite the bound position buffer with host-computed positions (e.g. the
-        /// CPU backend's result) so the next `draw` renders them through the same
-        /// instanced path. GPU-compute callers never need this - the kernel writes the
-        /// buffer on-device (that's the zero-copy path). `pos_bytes` go to offset 0.
-        pub fn uploadPositions(self: *DrawPoints, pos_bytes: []const u8) void {
-            wgpu.queueWriteBuffer(self.queue, self.pos_buffer, 0, pos_bytes);
+        /// Puts positions computed on the processor where the kernels would have written them.
+        pub fn uploadPositions(self: *const DrawPoints, bytes: []const u8) void {
+            wgpu.queueWriteBuffer(self.positions.queue, self.positions.buffer, 0, bytes);
         }
     };
 
-    // ------------------------------------------------------------------------
-    // FluidDiscs - instanced SDF discs for pixel-space particle fields
-    // (t1178, built for the GPU fluid). Same zero-copy idea as DrawPoints,
-    // three upgrades: positions are in SIM PIXELS (a domain uniform maps to
-    // NDC), each instance is a soft-edged SDF disc instead of a flat quad,
-    // and colour is driven by a per-particle scalar (density) read from the
-    // SAME storage buffer via an element-index base - `positions` is bound as
-    // one big array<vec2<f32>> over the whole Buffers struct, so any vec2
-    // field is reachable as `positions[base + ii]` with zero extra bindings
-    // and zero offset-alignment constraints.
-    // ------------------------------------------------------------------------
-    // WGSL generated from typed pure-Zig shaders src/shaders/fluid_discs_{vs,fs}.zig
-    // (@SpirvType -> SPIR-V -> spv2wgsl; two read-only storage buffers in the VS).
-    // Auto-discovered + wired as anonymous imports by build.zig. Entry point
-    // `entry` for both. The FS's original `if (r>1) discard` is reproduced by the
-    // smoothstep edge fade (alpha->0 outside the disc - see fluid_discs_fs.zig).
-    const fluid_discs_vs_wgsl = @embedFile("fluid_discs_vs.wgsl");
-    const fluid_discs_fs_wgsl = @embedFile("fluid_discs_fs.wgsl");
-
-    const FluidUniforms = extern struct {
-        scale: [2]f32,
-        offset: [2]f32,
-        inv_logical: [2]f32,
-        half_px: [2]f32,
-        lo: [4]f32,
-        hi: [4]f32,
-        density_scale: f32,
-        pad0: f32 = 0,
-        pad1: f32 = 0,
-        pad2: f32 = 0,
-    };
-
-    // Merged binding schema for `Resources`: the UBO at group 0 binding 0 and
-    // two read-only storage buffers (`positions` at binding 1, `density` at
-    // binding 2) - the same layout `fluid_discs_vs_io.zig` declares and emits.
-    // `Resources` auto-generates the bind-group layout + bind group from this.
-    const FluidSchema = struct {
-        pub const Ubo = FluidUniforms;
-        pub const Storage = struct {
-            positions: shader_iface.StorageBuf(Vec2, .read),
-            density: shader_iface.StorageBuf(Vec2, .read),
-        };
-    };
-
-    pub const FluidOptions = struct {
-        /// Disc radius in SIM pixels (scaled to NDC via the screen size).
-        radius_px: f32 = 5.5,
-        /// 1 / density-at-full-colour.
-        density_scale: f32 = 1.0 / 24.0,
-        lo: [4]f32 = .{ 0.10, 0.35, 0.95, 0.95 },
-        hi: [4]f32 = .{ 0.65, 0.95, 1.0, 1.0 },
-    };
-
-    /// A region of a GPU buffer to bind: handle + byte offset + byte size.
-    /// Offsets into storage bindings must respect the device's storage-buffer
-    /// offset alignment (256 by default) - field offsets in the kompute
-    /// per-field layout and `Buffers`-shaped mirror buffers all satisfy it.
-    pub const BufRegion = struct {
-        handle: wgpu.BufferHandle,
-        offset: u64 = 0,
-        size: u64,
-    };
-
+    /// Soft discs in a world of their own, coloured by how crowded each one is: the particles of a fluid.
     pub const FluidDiscs = struct {
-        pipeline: wgpu.RenderPipelineHandle,
-        resources: shader_runtime.Resources(FluidSchema),
-        queue: wgpu.QueueHandle,
-        dom_w: f32,
-        dom_h: f32,
+        discs: DrawStorage(fluid_discs_io),
 
-        /// `buffer` is the compute storage buffer (whole Buffers struct,
-        /// pos first); `buf_bytes` its full size; `dom_w/h` the sim domain
-        /// in pixels (the VS maps domain -> NDC).
+        pub const Options = struct {
+            /// In the world's units.
+            radius: f32 = 5.5,
+            /// One over the density whose colour is all `crowded`.
+            density_scale: f32 = 1.0 / 24.0,
+            alone: Vec = .{ 0.10, 0.35, 0.95, 0.95 },
+            crowded: Vec = .{ 0.65, 0.95, 1.0, 1.0 },
+        };
+
+        /// What the discs are drawn into, and how they join what is there: over one another in the window, unless
+        /// told otherwise.
+        pub const Into = struct {
+            blend: wgpu.BlendMode = .alpha,
+            color_format: ?wgpu.TextureFormat = null,
+        };
+
+        /// `density` holds pairs, and the first number of each is the density.
         pub fn init(
-            f: *gpu.GpuFrame,
             gpa: Allocator,
-            dev: wgpu.DeviceHandle,
-            queue: wgpu.QueueHandle,
-            color_format: wgpu.TextureFormat,
-            depth_format: wgpu.TextureFormat,
-            pos: BufRegion,
-            density: BufRegion,
-            dom_w: f32,
-            dom_h: f32,
+            f: *gpu.GpuFrame,
+            positions: DeviceField,
+            density: DeviceField,
+            into: Into,
         ) !FluidDiscs {
-            const vs_module: wgpu.ShaderModuleHandle =
-                wgpu.createShaderModuleWgsl(dev, fluid_discs_vs_wgsl, "fluid_discs_vs");
-            const fs_module: wgpu.ShaderModuleHandle =
-                wgpu.createShaderModuleWgsl(dev, fluid_discs_fs_wgsl, "fluid_discs_fs");
-
-            // `Resources` auto-generates the UBO buffer + bind-group layout and
-            // bind group (UBO@0, positions@1, density@2) from `FluidSchema`.
-            // The host supplies the two caller-owned storage regions (handle +
-            // offset + size); everything else is derived from the schema.
-            const resources = try shader_runtime.Resources(FluidSchema).init(gpa, f, .{
-                .positions = .{ .handle = pos.handle, .offset = pos.offset, .size = pos.size },
-                .density = .{ .handle = density.handle, .offset = density.offset, .size = density.size },
-            });
-
-            const pl: wgpu.PipelineLayoutHandle =
-                wgpu.createPipelineLayout(dev, &.{resources.bg_layouts[0]}, "fluid_discs_pl");
-            // Match the pass's depth attachment: a passive depth-stencil
-            // (`always`, no real test) when the frame has depth (e.g. as a
-            // launcher child whose host frame is depth-enabled), or none when it
-            // doesn't. A mismatch here invalidates the pass (black-screen).
-            const depth_mode: wgpu.DepthMode = if (depth_format == .undefined_) .none else .always;
-            const state: gpu.StateCombo = .fromParts(
-                .triangle_list,
-                .alpha,
-                depth_mode,
-                .none,
-                color_format,
-                depth_format,
-                1,
-            );
-            const pdesc = gpu.RenderPipelineDescriptor{
-                .vertex_buffer_layouts = &.{},
-                .vs_entry_point = "entry",
-                .fs_entry_point = "entry",
-                .state = state,
-            };
-            const blob: []const u8 = try gpu.encodeRenderPipelineDescriptor(gpa, pdesc);
-            defer gpa.free(blob);
-            const pipeline: wgpu.RenderPipelineHandle = wgpu.createRenderPipeline(
-                dev,
-                pl,
-                vs_module,
-                fs_module,
-                blob,
-                "fluid_discs",
-            );
-            // Build-only handles: the pipeline retains its layout + modules
-            // internally, so release the source handles now (one pipeline, no
-            // later rebuilds). Explicit ownership - no program-lifetime leak.
-            // Same discipline as compute_host's kernel build loop.
-            wgpu.destroyShaderModule(vs_module);
-            wgpu.destroyShaderModule(fs_module);
-            wgpu.destroyPipelineLayout(pl);
-            return .{
-                .pipeline = pipeline,
-                .resources = resources,
-                .queue = queue,
-                .dom_w = dom_w,
-                .dom_h = dom_h,
-            };
+            const discs: DrawStorage(fluid_discs_io) = try .init(gpa, f, .{
+                .vertex = @embedFile("fluid_discs_vs.wgsl"),
+                .fragment = @embedFile("fluid_discs_fs.wgsl"),
+                .blend = into.blend,
+                .color_format = into.color_format,
+            }, .{ .positions = positions, .density = density });
+            return .{ .discs = discs };
         }
 
-        /// Draw `count` discs into the active 2D pass (flush + restore, the
-        /// DrawPoints pass discipline). `screen_w/h` are the render-target
-        /// pixels; the disc radius is in SIM pixels and scales with the
-        /// domain->screen mapping.
-        /// The aspect-fit mapping from sim pixels into the logical viewport:
-        /// scale = min(logical/dom), centered. Shared by `draw` (forward) and
-        /// `simFromLogical` (inverse, for input coordinates).
-        pub fn fitScaleOffset(
-            self: *const FluidDiscs,
-            logical_w: f32,
-            logical_h: f32,
-        ) [2][2]f32 {
-            const sc: f32 = @min(logical_w / self.dom_w, logical_h / self.dom_h);
-            const ox: f32 = (logical_w - self.dom_w * sc) * 0.5;
-            const oy: f32 = (logical_h - self.dom_h * sc) * 0.5;
-            return .{ .{ sc, sc }, .{ ox, oy } };
-        }
-
-        /// Map a LOGICAL-pixel point (e.g. the mouse) into SIM pixels.
-        pub fn simFromLogical(
-            self: *const FluidDiscs,
-            logical_w: f32,
-            logical_h: f32,
-            p: [2]f32,
-        ) [2]f32 {
-            const so: [2][2]f32 = self.fitScaleOffset(logical_w, logical_h);
-            return .{ (p[0] - so[1][0]) / so[0][0], (p[1] - so[1][1]) / so[0][1] };
-        }
-
-        /// Free the render pipeline + its `Resources` (UBO buffer + bind group +
-        /// layout). Mirrors `DrawPoints.deinit`; the borrowed storage buffer is
-        /// the caller's compute buffer, freed by the `Compute` pipeline.
         pub fn deinit(self: *FluidDiscs) void {
-            wgpu.destroyRenderPipeline(self.pipeline);
-            self.resources.deinit();
+            self.discs.deinit();
         }
 
+        /// Draws the first `count` particles, as `view` shows their world in a window of this size.
         pub fn draw(
             self: *FluidDiscs,
             gl: *WgpuGl,
+            view: Camera2D,
+            window: Vec2,
             count: u32,
-            screen_w: f32,
-            screen_h: f32,
-            opts: FluidOptions,
+            options: Options,
         ) void {
-            const so: [2][2]f32 = self.fitScaleOffset(screen_w, screen_h);
-            self.resources.writeUbo(.{
-                .scale = so[0],
-                .offset = so[1],
-                .inv_logical = .{ 1.0 / screen_w, 1.0 / screen_h },
-                .half_px = .{ opts.radius_px * so[0][0], opts.radius_px * so[0][1] },
-                .lo = opts.lo,
-                .hi = opts.hi,
-                .density_scale = opts.density_scale,
-            });
-            const ps: *gpu_iface.PassState = gl.pass;
-            gpu_iface.WgpuBackend.flushBatch(ps);
-            // Cache-aware binds (see DrawPoints / setPipelineHandle).
-            gpu_iface.WgpuBackend.setPipelineHandle(ps, self.pipeline);
-            gpu_iface.WgpuBackend.setBindGroup(ps, 0, self.resources.bind_groups[0]);
-            render_pass.draw(ps.pass, .{ .vertex_count = 6, .instance_count = count });
-            gl.renderer().bindForPass(ps);
+            const scale: Vec2 = splat2(view.zoom);
+            self.discs.draw(gl, .{
+                .scale = scale,
+                .offset = view.offset - view.target * scale,
+                .inv_logical = splat2(1) / window,
+                .half_px = splat2(options.radius) * scale,
+                .lo = options.alone,
+                .hi = options.crowded,
+                .density_scale = options.density_scale,
+            }, .{ .corners = 6, .shapes = count });
         }
     };
 
-    // ------------------------------------------------------------------------
-    // DrawComputeImage - zero-copy fullscreen display of a packed RGBA8 u32
-    // storage buffer written by a compute kernel (no CPU readback).
-    // ------------------------------------------------------------------------
-    const compute_image_vs_wgsl = @embedFile("compute_image_vs.wgsl");
-    const compute_image_fs_wgsl = @embedFile("compute_image_fs.wgsl");
-
-    const ComputeImageUniforms = extern struct {
-        width: u32,
-        height: u32,
-        is_smooth: u32,
-        pad0: u32 = 0,
-        area: [4]f32,
-    };
-
-    const ComputeImageSchema = struct {
-        pub const ubo_group: u32 = 0;
-        pub const Ubo = ComputeImageUniforms;
-        pub const Storage = struct {
-            pixels: shader_iface.StorageBuf(u32, .read),
-        };
-    };
-
-    /// Zero-copy fullscreen display of a compute-written `[width * height]u32`
-    /// RGBA8 storage buffer. Works identically on WebGPU and native Vulkan.
+    /// A picture the kernels wrote, over the whole window: one `u32` for each pixel, red in its lowest byte, row after
+    /// row from the top left corner.
     pub const DrawComputeImage = struct {
-        pipeline: wgpu.RenderPipelineHandle,
-        resources: shader_runtime.Resources(ComputeImageSchema),
-        queue: wgpu.QueueHandle,
-        pixel_buffer: wgpu.BufferHandle,
-        pixel_offset: u64,
-
-        /// Build the fullscreen display pipeline bound to `pixels` (a storage
-        /// buffer holding packed RGBA8 `u32` values, row-major from top-left).
-        pub fn init(
-            f: *gpu.GpuFrame,
-            gpa: Allocator,
-            dev: wgpu.DeviceHandle,
-            queue: wgpu.QueueHandle,
-            color_format: wgpu.TextureFormat,
-            depth_format: wgpu.TextureFormat,
-            pixels: BufRegion,
-        ) !DrawComputeImage {
-            const vs_module: wgpu.ShaderModuleHandle =
-                wgpu.createShaderModuleWgsl(dev, compute_image_vs_wgsl, "compute_image_vs");
-            defer wgpu.destroyShaderModule(vs_module);
-            const fs_module: wgpu.ShaderModuleHandle =
-                wgpu.createShaderModuleWgsl(dev, compute_image_fs_wgsl, "compute_image_fs");
-            defer wgpu.destroyShaderModule(fs_module);
-
-            var resources = try shader_runtime.Resources(ComputeImageSchema).init(gpa, f, .{
-                .pixels = .{ .handle = pixels.handle, .offset = pixels.offset, .size = pixels.size },
-            });
-            errdefer resources.deinit();
-
-            const pipeline_layout: wgpu.PipelineLayoutHandle =
-                wgpu.createPipelineLayout(dev, &.{resources.bg_layouts[0]}, "compute_image_pl");
-            defer wgpu.destroyPipelineLayout(pipeline_layout);
-            const depth_mode: wgpu.DepthMode = if (depth_format == .undefined_) .none else .always;
-            const state: gpu.StateCombo = .fromParts(
-                .triangle_list,
-                .none,
-                depth_mode,
-                .none,
-                color_format,
-                depth_format,
-                1,
-            );
-            const pdesc: gpu.RenderPipelineDescriptor = .{
-                .vertex_buffer_layouts = &.{},
-                .vs_entry_point = "entry",
-                .fs_entry_point = "entry",
-                .state = state,
-            };
-            const blob: []const u8 = try gpu.encodeRenderPipelineDescriptor(gpa, pdesc);
-            defer gpa.free(blob);
-            const pipeline: wgpu.RenderPipelineHandle = wgpu.createRenderPipeline(
-                dev,
-                pipeline_layout,
-                vs_module,
-                fs_module,
-                blob,
-                "compute_image",
-            );
-            return .{
-                .pipeline = pipeline,
-                .resources = resources,
-                .queue = queue,
-                .pixel_buffer = pixels.handle,
-                .pixel_offset = pixels.offset,
-            };
-        }
-
-        /// Free the render pipeline and bind-group resources. Does not destroy
-        /// the borrowed storage buffer (owned by the `Compute` pipeline).
-        pub fn deinit(self: *DrawComputeImage) void {
-            wgpu.destroyRenderPipeline(self.pipeline);
-            self.resources.deinit();
-        }
+        picture: DrawStorage(compute_image_io),
+        pixels: DeviceField,
 
         pub const DrawOptions = struct {
             /// The part of the window the picture covers, in shares of the window's width and height: its left, its
@@ -8214,8 +7984,24 @@ pub const draw_points = struct {
             is_smooth: bool = false,
         };
 
-        /// Draw the first `width * height` pixels as one image into the active 2D pass, then
-        /// restore the 2D pipeline so UI/text overlays keep drawing.
+        pub fn init(
+            gpa: Allocator,
+            f: *gpu.GpuFrame,
+            pixels: DeviceField,
+        ) !DrawComputeImage {
+            const picture: DrawStorage(compute_image_io) = try .init(gpa, f, .{
+                .vertex = @embedFile("compute_image_vs.wgsl"),
+                .fragment = @embedFile("compute_image_fs.wgsl"),
+                .blend = .none,
+            }, .{ .pixels = pixels });
+            return .{ .picture = picture, .pixels = pixels };
+        }
+
+        pub fn deinit(self: *DrawComputeImage) void {
+            self.picture.deinit();
+        }
+
+        /// Draws the first `width * height` pixels as one picture: a triangle that covers the window.
         pub fn draw(
             self: *DrawComputeImage,
             gl: *WgpuGl,
@@ -8226,24 +8012,17 @@ pub const draw_points = struct {
             if (width == 0 or height == 0) {
                 return;
             }
-            self.resources.writeUbo(.{
+            self.picture.draw(gl, .{
                 .width = width,
                 .height = height,
                 .is_smooth = if (options.is_smooth) 1 else 0,
                 .area = options.area,
-            });
-            const ps: *gpu_iface.PassState = gl.pass;
-            gpu_iface.WgpuBackend.flushBatch(ps);
-            gpu_iface.WgpuBackend.setPipelineHandle(ps, self.pipeline);
-            gpu_iface.WgpuBackend.setBindGroup(ps, 0, self.resources.bind_groups[0]);
-            render_pass.draw(ps.pass, .{ .vertex_count = 3, .instance_count = 1 });
-            gl.renderer().bindForPass(ps);
+            }, .{ .corners = 3, .shapes = 1 });
         }
 
-        /// Upload host-computed RGBA8 bytes into the bound buffer (used when
-        /// toggling a `Compute` pipeline to `.cpu`).
-        pub fn uploadPixels(self: *DrawComputeImage, pixel_bytes: []const u8) void {
-            wgpu.queueWriteBuffer(self.queue, self.pixel_buffer, self.pixel_offset, pixel_bytes);
+        /// Puts a picture computed on the processor where the kernels would have written it.
+        pub fn uploadPixels(self: *const DrawComputeImage, bytes: []const u8) void {
+            wgpu.queueWriteBuffer(self.pixels.queue, self.pixels.buffer, 0, bytes);
         }
     };
 };

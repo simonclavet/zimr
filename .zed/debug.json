@@ -793,6 +793,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: forest-light",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/forest_light/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build forest-light"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: four-ways",
         "type": "chrome",
         "request": "launch",
@@ -1659,6 +1670,17 @@
         "sourceMaps": true,
         "smartStep": true,
         "build": "zig: build orthographic-projection"
+    },
+    {
+        "adapter": "JavaScript",
+        "label": "Debug: particle-life",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/particle_life/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build particle-life"
     },
     {
         "adapter": "JavaScript",
@@ -4605,6 +4627,18 @@
     },
     {
         "adapter": "CodeLLDB",
+        "label": "Debug: forest-light (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/forest_light.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build forest-light (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
         "label": "Debug: four-ways (windows)",
         "request": "launch",
         "program": "$ZED_WORKTREE_ROOT/zig-out/windows/four_ways.exe",
@@ -5538,6 +5572,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build orthographic-projection (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: particle-life (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/particle_life.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build particle-life (windows)"
     },
     {
         "adapter": "CodeLLDB",

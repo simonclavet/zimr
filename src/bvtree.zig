@@ -2977,6 +2977,15 @@ pub const Qbvh8Node = extern struct {
         return extractByte8(self.meta_lo, self.meta_hi, slot);
     }
 
+    /// What a walk puts on its stack for the child whose metadata byte is `meta`: the triangles of its leaf, packed in
+    /// one word (`packQbvh8LeafStackEntry`), or the index of its node.
+    pub inline fn stackEntry(self: Qbvh8Node, meta: u32) u32 {
+        return if (isQbvh8LeafMeta(meta))
+            packQbvh8LeafStackEntry(self.tri_base_idx + qbvh8LeafPrimOffset(meta), qbvh8LeafPrimCount(meta))
+        else
+            self.child_base_idx + qbvh8InternalChildOffset(meta);
+    }
+
     /// Dequantize child `slot`'s conservative world-space AABB using non-FMA
     /// `origin + f32(q) * scale` (matches CPU quantization check bit-for-bit).
     pub inline fn slotBounds(self: Qbvh8Node, slot: u32) Bounds3 {
@@ -4099,9 +4108,137 @@ pub inline fn intersectQbvh8NodeSimd(
     return @bitCast(hit_vec);
 }
 
+// ---- A ray and a node's boxes, in the node's own grid ----
+//
+// A node keeps its children's planes as whole steps, 0 to 255, along a grid of its own. To rebuild each child's box in
+// the world and meet it there took a graphics card some 120 instructions a child. On the grid it takes 23, the node's
+// loads and all: along one axis the ray comes to the plane of step `q` at
+//
+//     t  =  (origin + q * scale - ray.origin) / ray.dir  =  zero + q * per_step
+//
+// and `zero` and `per_step` are the same for all the planes of a node. A plane is then one multiplication and one
+// addition, and one word holds the planes of four children.
+//
+// NO BOX MAY BE LOST TO ROUNDING, so every plane a ray comes in by is moved nearer, and every plane it leaves by
+// farther, by more than all rounding together can do. One operation is off by at most half an ulp, `u`, of its result.
+// Along one axis, with Z = |zero|, S = |255 * per_step| and W = |ray.origin * inv_dir|, the planes are off by
+//
+//     4 u Z + 3 u S            the difference, the two products and the two sums above
+//     u Z + 2 u S + u W        the builder looked at `origin + q * scale` rounded, not at its exact value
+//     5 u Z + 5 u S            one over the direction: WGSL lets a division be off by 2.5 ulps
+//
+// which is 10 u (Z + S) + u W at most, and 14 u (Z + S) + u W on a card that rounds every operation to the wrong side.
+// `grid_rounding` is 16 u, on all three. With that much, the test also lets in every box that the one in the world
+// lets in (`intersectSlabRobust`, which moves its planes by 6 u and rounds 3 times): 14 u again.
+
+/// How far the planes of a node's grid are moved, as a share of the numbers they come from: 16 half ulps.
+const grid_rounding: f32 = 8.0 * f32_ulp;
+
+/// How far they are moved at the least, in units of length. It is for a ray that does not move along an axis and lies
+/// in a plane where all those numbers are zero: `rcpSafe` makes this 1e6 of `t`, so the plane stops nothing nearer.
+const grid_least_slack: f32 = 1.0e-12;
+
+/// A ray, ready to be put on the grids of `Qbvh8Node`s (`NodeOnRay`).
+pub const GridRay = struct {
+    origin: Vec,
+    inv_dir: Vec,
+    /// How far the ray's own origin moves a plane, in `t`, along each axis.
+    slack: Vec,
+
+    pub inline fn init(ray: TraceRay) GridRay {
+        return .fromInverse(ray.origin, rcpSafe(ray.dir));
+    }
+
+    /// The ray from `origin` whose direction has the inverse `inv_dir`, however it was rounded.
+    pub inline fn fromInverse(origin: Vec, inv_dir: Vec) GridRay {
+        const slack_length: Vec = @abs(origin) * splat(grid_rounding) + splat(grid_least_slack);
+        return .{ .origin = origin, .inv_dir = inv_dir, .slack = slack_length * @abs(inv_dir) };
+    }
+};
+
+/// Where a ray comes into each of four boxes and where it leaves them, in `t`: it meets a box when `enter <= leave`.
+pub const FourSpans = struct {
+    enter: Vec,
+    leave: Vec,
+};
+
+/// One node's grid, put on a ray.
+pub const NodeOnRay = struct {
+    /// What a step of the grid is in `t`, along each axis; negative where the ray goes down the axis.
+    per_step: Vec,
+    /// Where the grid begins, in `t`: for the planes the ray comes in by, and for those it leaves by.
+    near_zero: Vec,
+    far_zero: Vec,
+    /// Whether the ray goes up each axis. If so it comes in by the lower planes, and if not by the upper ones.
+    goes_up_x: bool,
+    goes_up_y: bool,
+    goes_up_z: bool,
+
+    pub inline fn init(ray: GridRay, node: Qbvh8Node) NodeOnRay {
+        const grid_origin: Vec = vec(node.origin_x, node.origin_y, node.origin_z);
+        const grid_scale: Vec = vec(node.scale_x, node.scale_y, node.scale_z);
+        const per_step: Vec = grid_scale * ray.inv_dir;
+        const zero: Vec = (grid_origin - ray.origin) * ray.inv_dir;
+        const farthest: Vec = @abs(zero) + @abs(per_step) * splat(255.0);
+        const slack: Vec = farthest * splat(grid_rounding) + ray.slack;
+        return .{
+            .per_step = per_step,
+            .near_zero = zero - slack,
+            .far_zero = zero + slack,
+            .goes_up_x = ray.inv_dir[0] >= 0.0,
+            .goes_up_y = ray.inv_dir[1] >= 0.0,
+            .goes_up_z = ray.inv_dir[2] >= 0.0,
+        };
+    }
+
+    /// The ray against four of the node's boxes, the first four (`half` 0) or the last four (1), between `t_near` and
+    /// `t_far`. An empty slot can come out as met: whether a slot holds anything is said by its `slotMeta`.
+    pub inline fn meetFour(
+        self: NodeOnRay,
+        node: Qbvh8Node,
+        comptime half: u32,
+        t_near: f32,
+        t_far: f32,
+    ) FourSpans {
+        const lower_x: u32 = if (half == 0) node.qlo_x_lo else node.qlo_x_hi;
+        const upper_x: u32 = if (half == 0) node.qhi_x_lo else node.qhi_x_hi;
+        const lower_y: u32 = if (half == 0) node.qlo_y_lo else node.qlo_y_hi;
+        const upper_y: u32 = if (half == 0) node.qhi_y_lo else node.qhi_y_hi;
+        const lower_z: u32 = if (half == 0) node.qlo_z_lo else node.qlo_z_hi;
+        const upper_z: u32 = if (half == 0) node.qhi_z_lo else node.qhi_z_hi;
+
+        const enter_x: Vec = planesOnRay(if (self.goes_up_x) lower_x else upper_x, self.per_step[0], self.near_zero[0]);
+        const enter_y: Vec = planesOnRay(if (self.goes_up_y) lower_y else upper_y, self.per_step[1], self.near_zero[1]);
+        const enter_z: Vec = planesOnRay(if (self.goes_up_z) lower_z else upper_z, self.per_step[2], self.near_zero[2]);
+        const leave_x: Vec = planesOnRay(if (self.goes_up_x) upper_x else lower_x, self.per_step[0], self.far_zero[0]);
+        const leave_y: Vec = planesOnRay(if (self.goes_up_y) upper_y else lower_y, self.per_step[1], self.far_zero[1]);
+        const leave_z: Vec = planesOnRay(if (self.goes_up_z) upper_z else lower_z, self.per_step[2], self.far_zero[2]);
+
+        // The builtins, and not `zm.max` and `zm.min`: those look for NaN first, in five instructions where one does.
+        // There is none here: `rcpSafe` stops at 1e18, so all this is finite for coordinates below 1e20.
+        return .{
+            .enter = @max(@max(enter_x, enter_y), @max(enter_z, splat(t_near))),
+            .leave = @min(@min(leave_x, leave_y), @min(leave_z, splat(t_far))),
+        };
+    }
+
+    /// Four planes, one in each byte of `steps`, in `t`.
+    inline fn planesOnRay(steps: u32, per_step: f32, zero: f32) Vec {
+        const step_counts: Vec = vec4(
+            _f32(steps & 0xFF),
+            _f32((steps >> 8) & 0xFF),
+            _f32((steps >> 16) & 0xFF),
+            _f32(steps >> 24),
+        );
+        return step_counts * splat(per_step) + splat(zero);
+    }
+};
+
 /// Iterative zero-recursion 8-wide SIMD `QBVH8` CPU traversal mirroring `traceQbvh8Gpu`.
 /// Evaluates all 8 quantized child AABBs simultaneously via `intersectQbvh8NodeSimd`
 /// (`@Vector(8, f32)`), then iterates only over hit bits using `@ctz(hit_mask)`.
+/// It meets the boxes in the world, not in the node's grid as the GPU's walk does (`NodeOnRay`): two tests that share
+/// no arithmetic, so that each can judge the other.
 pub fn traceQbvh8(
     comptime query_kind: QueryKind,
     comptime mode: RobustMode,
@@ -7749,6 +7886,186 @@ test "bvh: QBVH8 conservative quantization strictly contains 100,000 adversarial
         }
     }
     try expect(checked_boxes >= 100_000);
+}
+
+/// Up to eight boxes, as a node of leaves keeps them; the slots after them stay empty.
+fn nodeOfBoxes(boxes: []const Bounds3) Qbvh8Node {
+    var axes: [3]QuantizedAxis = undefined;
+    for (&axes, 0..) |*axis, number| {
+        var lowers: [qbvh8_branching]f32 = @splat(0.0);
+        var uppers: [qbvh8_branching]f32 = @splat(0.0);
+        for (boxes, 0..) |box, slot| {
+            const lower: [4]f32 = box.lower;
+            const upper: [4]f32 = box.upper;
+            lowers[slot] = lower[number];
+            uppers[slot] = upper[number];
+        }
+        axis.* = quantizeAxisBounds(lowers, uppers, boxes.len);
+    }
+    var metas: [qbvh8_branching]u8 = @splat(qbvh8_meta_empty);
+    for (0..boxes.len) |slot| {
+        metas[slot] = encodeQbvh8LeafMeta(1, _u32(slot));
+    }
+    const planes_x: [4]u32 = @bitCast([2][8]u8{ axes[0].qlo, axes[0].qhi });
+    const planes_y: [4]u32 = @bitCast([2][8]u8{ axes[1].qlo, axes[1].qhi });
+    const planes_z: [4]u32 = @bitCast([2][8]u8{ axes[2].qlo, axes[2].qhi });
+    const meta_words: [2]u32 = @bitCast(metas);
+    var node: Qbvh8Node = zeroes(Qbvh8Node);
+    node.origin_x = axes[0].origin;
+    node.origin_y = axes[1].origin;
+    node.origin_z = axes[2].origin;
+    node.scale_x = axes[0].decode_scale;
+    node.scale_y = axes[1].decode_scale;
+    node.scale_z = axes[2].decode_scale;
+    node.meta_lo, node.meta_hi = meta_words;
+    node.qlo_x_lo, node.qlo_x_hi, node.qhi_x_lo, node.qhi_x_hi = planes_x;
+    node.qlo_y_lo, node.qlo_y_hi, node.qhi_y_lo, node.qhi_y_hi = planes_y;
+    node.qlo_z_lo, node.qlo_z_hi, node.qhi_z_lo, node.qhi_z_hi = planes_z;
+    return node;
+}
+
+/// Where a ray comes into a box grown by `margin` along each axis, and where it leaves it - or null where it misses it.
+/// In 113 bits, where the numbers it is given have 24: exact, for all that a test in `f32` can tell.
+fn exactSpan(
+    ray: TraceRay,
+    box: Bounds3,
+    margin: [3]f128,
+) ?struct { enter: f128, leave: f128 } {
+    const origins: [4]f32 = ray.origin;
+    const dirs: [4]f32 = ray.dir;
+    const lowers: [4]f32 = box.lower;
+    const uppers: [4]f32 = box.upper;
+    var enter: f128 = ray.t_near;
+    var leave: f128 = ray.t_far;
+    for (0..3) |axis| {
+        const to_lower: f128 = @as(f128, lowers[axis]) - margin[axis] - origins[axis];
+        const to_upper: f128 = @as(f128, uppers[axis]) + margin[axis] - origins[axis];
+        const dir: f128 = dirs[axis];
+        if (dir == 0.0) {
+            if (to_lower > 0.0 or to_upper < 0.0) {
+                return null;
+            }
+            continue;
+        }
+        const first_plane: f128 = @min(to_lower / dir, to_upper / dir);
+        const last_plane: f128 = @max(to_lower / dir, to_upper / dir);
+        enter = @max(enter, first_plane);
+        leave = @min(leave, last_plane);
+    }
+    return if (enter <= leave) .{ .enter = enter, .leave = leave } else null;
+}
+
+test "bvh: in a node's own grid a ray misses none of the boxes it meets, and meets none that are far from it" {
+    var prng: DefaultPrng = .init(0x2026_1225);
+    const rng: Random = prng.random();
+    // Where the boxes are and how large: at the origin, far from it for their size, very small and very large.
+    const offsets = [_]f32{ 0.0, 0.0, 40.0, -3000.0, 1.0e7, 1.0e12, 0.0 };
+    const spans = [_]f32{ 1.0, 10.0, 0.05, 500.0, 2.0e4, 2.0e6, 1.0e-6 };
+    // What one over the direction may come out as: as the processor rounds it, and moved from there by 2.5 ulps to
+    // either side, which is as far as WGSL lets a division be off, and a little more.
+    const inverse_errors = [_]f64{ 0.0, 2.5 * f32_ulp, -2.5 * f32_ulp };
+
+    var met_count: u32 = 0;
+    var missed_count: u32 = 0;
+    var parallel_count: u32 = 0;
+    for (0..30_000) |round| {
+        const regime: usize = round % offsets.len;
+        const offset: f32 = offsets[regime];
+        const span: f32 = spans[regime];
+        // Now and then every box is flat in the same plane, through zero where the boxes lie around it.
+        const flat_axis: usize = if (round % 5 == 0) rng.uintLessThan(usize, 3) else 3;
+
+        var boxes_buffer: [qbvh8_branching]Bounds3 = undefined;
+        const boxes: []Bounds3 = boxes_buffer[0 .. 1 + rng.uintLessThan(usize, qbvh8_branching)];
+        for (boxes) |*box| {
+            var lowers: [4]f32 = @splat(0.0);
+            var uppers: [4]f32 = @splat(0.0);
+            for (0..3) |axis| {
+                const a: f32 = if (axis == flat_axis) offset else offset + randRange(rng, -span, span);
+                const is_flat: bool = axis == flat_axis or rng.uintLessThan(u32, 6) == 0;
+                const b: f32 = if (is_flat) a else offset + randRange(rng, -span, span);
+                lowers[axis] = @min(a, b);
+                uppers[axis] = @max(a, b);
+            }
+            box.* = .{ .lower = lowers, .upper = uppers };
+        }
+        const node: Qbvh8Node = nodeOfBoxes(boxes);
+
+        // At a corner, an edge, a side or the inside of one of the boxes; straight along some of the axes at times.
+        const aimed_at: Bounds3 = boxes[rng.uintLessThan(usize, boxes.len)];
+        const aimed_lower: [4]f32 = aimed_at.lower;
+        const aimed_upper: [4]f32 = aimed_at.upper;
+        var origins: [4]f32 = @splat(0.0);
+        var dirs: [4]f32 = @splat(0.0);
+        for (0..3) |axis| {
+            const target: f32 = switch (rng.uintLessThan(u32, 3)) {
+                0 => aimed_lower[axis],
+                1 => aimed_upper[axis],
+                else => randRange(rng, aimed_lower[axis], aimed_upper[axis]),
+            };
+            const is_parallel: bool = axis == flat_axis or rng.uintLessThan(u32, 5) == 0;
+            origins[axis] = if (is_parallel) target else offset + randRange(rng, -4.0 * span, 4.0 * span);
+            dirs[axis] = target - origins[axis];
+        }
+        if (dirs[0] == 0.0 and dirs[1] == 0.0 and dirs[2] == 0.0) {
+            continue;
+        }
+        // The box aimed at is reached at `t` = 1, as in a ray sent to a lamp: half of them end just there.
+        const ray: TraceRay = .{
+            .origin = origins,
+            .dir = dirs,
+            .t_near = 0.0,
+            .t_far = if (rng.boolean()) 1.0 else inf(f32),
+        };
+        parallel_count += @intFromBool(dirs[0] == 0.0 or dirs[1] == 0.0 or dirs[2] == 0.0);
+
+        // By how much a plane may move at the most: twice what `NodeOnRay` moves it by.
+        const grid_origins = [3]f128{ node.origin_x, node.origin_y, node.origin_z };
+        const grid_scales = [3]f128{ node.scale_x, node.scale_y, node.scale_z };
+        var margin: [3]f128 = undefined;
+        for (&margin, 0..) |*length, axis| {
+            const to_grid: f128 = @abs(grid_origins[axis] - origins[axis]) + 255.0 * grid_scales[axis];
+            length.* = 2.0 * (grid_rounding * (to_grid + @abs(origins[axis])) + grid_least_slack);
+        }
+
+        var world_dists: [qbvh8_branching]f32 = undefined;
+        const met_in_world: u8 =
+            intersectQbvh8NodeSimd(.robust_pluecker, node, TravRay.init(ray), ray.t_near, ray.t_far, &world_dists);
+
+        const inverse: [4]f32 = rcpSafe(ray.dir);
+        for (inverse_errors) |inverse_error| {
+            var rounded_inverse: [4]f32 = @splat(0.0);
+            for (0..3) |axis| {
+                rounded_inverse[axis] = @floatCast(inverse[axis] * (1.0 + inverse_error));
+            }
+            const on_ray: NodeOnRay = .init(.fromInverse(ray.origin, rounded_inverse), node);
+            const first_four: FourSpans = on_ray.meetFour(node, 0, ray.t_near, ray.t_far);
+            const last_four: FourSpans = on_ray.meetFour(node, 1, ray.t_near, ray.t_far);
+            const enters: [8]f32 = @bitCast([2][4]f32{ first_four.enter, last_four.enter });
+            const leaves: [8]f32 = @bitCast([2][4]f32{ first_four.leave, last_four.leave });
+            for (boxes, 0..) |box, slot| {
+                const is_met: bool = enters[slot] <= leaves[slot];
+                if (exactSpan(ray, box, @splat(0.0))) |exact| {
+                    met_count += 1;
+                    try expect(is_met);
+                    try expect(enters[slot] <= exact.enter);
+                    try expect(leaves[slot] >= exact.leave);
+                }
+                // The box as its node keeps it, a little larger than it was: nothing beyond its margin is met.
+                if (is_met) {
+                    try expect(exactSpan(ray, node.slotBounds(_u32(slot)), margin) != null);
+                } else {
+                    missed_count += 1;
+                }
+                // What the test in the world lets in, this one does too.
+                const is_met_in_world: bool = (met_in_world >> @intCast(slot)) & 1 != 0;
+                try expect(is_met or !is_met_in_world);
+            }
+        }
+    }
+    try expect(met_count > 100_000);
+    try expect(missed_count > 100_000);
+    try expect(parallel_count > 10_000);
 }
 
 test "bvh: QBVH8 matches brute-force oracle across all 3 modes (closest & occluded) and duplicate centroids" {
