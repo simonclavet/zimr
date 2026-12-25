@@ -211,6 +211,7 @@ const pairs = [_]Pair{
             "examples/particle_life/life_kernels.zig",
             "examples/particle_life/life_kernels_tests.zig",
             "examples/particle_life/life_rules.zig",
+            "examples/particle_life/life_search.zig",
             "examples/particle_life/life_settings.zig",
             "examples/particle_life/particle_life.zig",
             "examples/particle_life/shaders/life_light_vs.zig",

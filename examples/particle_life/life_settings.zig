@@ -2,6 +2,7 @@
 //! machine, and there is the same kind of life.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Random = std.Random;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
@@ -10,17 +11,24 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const expectEqualDeep = std.testing.expectEqualDeep;
 const testing_allocator = std.testing.allocator;
+const k = @import("kompute");
 const zm = @import("zm");
 const _f32 = zm._f32;
+const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
+const exp2 = zm.exp2;
 const pi = zm.pi;
+const life = @import("life_kernels.zig");
 const life_rules = @import("life_rules.zig");
 const Pair = life_rules.Pair;
 const Range = life_rules.Range;
 const Rules = life_rules.Rules;
 const Table = life_rules.Table;
 const most_kinds = life_rules.most_kinds;
+
+/// How long a step is, in the world's own seconds.
+pub const step_seconds: f32 = 1.0 / 60.0;
 
 /// The laws of a world, beside its rules.
 pub const Physics = struct {
@@ -120,6 +128,34 @@ pub const Settings = struct {
         const area: f32 = _f32(settings.physics.count) * pi / settings.physics.neighbours;
         const height: f32 = @max(@sqrt(area / settings.shape), least_side / @min(settings.shape, 1));
         return .{ height * settings.shape, height };
+    }
+
+    /// What a step of this life is to the kernels, with no brush in it.
+    pub fn params(settings: *const Settings, layout: k.grid.Layout) life.Params {
+        const physics: Physics = settings.physics;
+        return .{
+            .count = physics.count,
+            .columns = layout.columns,
+            .rows = layout.rows,
+            .cell_width = layout.cell_size[0],
+            .cell_height = layout.cell_size[1],
+            .step_seconds = step_seconds,
+            .keep = exp2(-step_seconds / physics.glide),
+            .strength = physics.strength / physics.neighbours,
+            .core_push = physics.core_push,
+        };
+    }
+
+    /// Puts everybody anywhere, and always the same way for the same settings. The kinds are dealt out one after
+    /// another, like cards.
+    pub fn scatter(settings: *const Settings, bodies: []Vec) void {
+        const size: Vec2 = settings.world();
+        var dice: Random.DefaultPrng = .init(settings.rules.seed);
+        const random: Random = dice.random();
+        for (bodies, 0..) |*body, particle| {
+            const place: Vec2 = size * Vec2{ random.float(f32), random.float(f32) };
+            body.* = .{ place[0], place[1], _f32(particle % settings.rules.kinds), _f32(particle) };
+        }
     }
 
     /// The settings as one line of text, with only what is not as usual in it.

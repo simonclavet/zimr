@@ -6,10 +6,10 @@
 //! life what it is fits in one line of text (`life_settings.zig`).
 //!
 //! The left button, or one finger, is the brush: it pulls, pushes, stirs or paints. The wheel zooms, the right button
-//! drags the view, and two fingers do both. Space stops the time, N brings new rules, R starts over.
+//! drags the view, and two fingers do both. Space stops the time, N brings new rules, R starts over. New rules are the
+//! next of `life_rules.lively_seeds`: worlds that a search found, `life_search.zig`.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Random = std.Random;
 const z = @import("zimr");
 const Ui = z.ui_real.Ui;
 const k = @import("kompute");
@@ -29,9 +29,10 @@ const life_rules = @import("life_rules.zig");
 const Pair = life_rules.Pair;
 const Range = life_rules.Range;
 const Table = life_rules.Table;
-const most_kinds = life_rules.most_kinds;
+const livelySeed = life_rules.livelySeed;
 const life_settings = @import("life_settings.zig");
 const Settings = life_settings.Settings;
+const step_seconds = life_settings.step_seconds;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -47,9 +48,6 @@ const kernel_programs: [life.kernels.len]Pipe.KernelWgsl = blk: {
 
 const light_io = @import("life_light_vs_io.zig");
 const Lights = z.DrawStorage(light_io);
-
-/// How long a step is, in the world's own seconds.
-const step_seconds: f32 = 1.0 / 60.0;
 
 const Tool = enum { pull, push, stir, paint };
 
@@ -70,17 +68,14 @@ const Brush = struct {
     };
 };
 
+/// The parts of the panel.
+const Part = enum { rules, table, brush, look, physics, sharing, times };
+
 /// What is open in the panel, and what was picked in it.
 const Panel = struct {
     /// Closed at first: the life has the window to itself.
     is_open: bool = false,
-    shows_rules: bool = true,
-    shows_table: bool = true,
-    shows_brush: bool = true,
-    shows_look: bool = false,
-    shows_physics: bool = false,
-    shows_sharing: bool = false,
-    shows_times: bool = false,
+    open_parts: std.EnumSet(Part) = .initMany(&.{ .rules, .table, .brush }),
     /// The pair the sliders under the table change: who feels, and for whom.
     chosen: [2]u32 = .{ 0, 1 },
     /// The chosen pair's pull when the pointer went down on it, and where that was.
@@ -143,29 +138,17 @@ fn farthestZoom(world: Vec2, window: Vec2) f32 {
 
 /// Gives the kernels the feelings of every kind.
 fn uploadPairs(s: *State) void {
-    const table: Table = s.settings.table();
-    var pairs: [most_kinds * most_kinds]Vec = undefined;
-    for (table, 0..) |row, mine| {
-        for (row, 0..) |pair, other| {
-            pairs[mine * most_kinds + other] = life.packPair(pair);
-        }
-    }
-    s.pipe.upload(.pairs, &pairs);
+    s.pipe.upload(.pairs, &life.packTable(s.settings.table()));
 }
 
-/// Starts the life of the settings: everybody anywhere, and always the same way for the same settings.
+/// Starts the life of the settings.
 fn spawn(f: *const z.Frame, s: *State) void {
     const count: u32 = s.settings.physics.count;
     const kinds: u32 = s.settings.rules.kinds;
     s.world = s.settings.world();
     s.layout = life.layoutOf(count, s.world);
-    var dice: Random.DefaultPrng = .init(s.settings.rules.seed);
-    const random: Random = dice.random();
     const bodies: []Vec = s.scratch[0..count];
-    for (bodies, 0..) |*body, particle| {
-        const place: Vec2 = s.world * Vec2{ random.float(f32), random.float(f32) };
-        body.* = .{ place[0], place[1], _f32(particle % kinds), 0 };
-    }
+    s.settings.scatter(bodies);
     s.pipe.upload(.bodies, bodies);
     const at_rest: []Vec2 = @ptrCast(s.scratch);
     @memset(at_rest[0..count], .{ 0, 0 });
@@ -208,9 +191,9 @@ fn beginAsAtFirst(f: *const z.Frame, s: *State) void {
     startOver(f, s);
 }
 
-/// The next seed's rules, or an earlier one's. Everybody stays where they are, and finds other friends.
-fn changeSeed(s: *State, by: i32) void {
-    s.settings.rules.seed +%= @bitCast(by);
+/// The rules of another seed. Everybody stays where they are, and finds other friends.
+fn changeSeed(s: *State, seed: u32) void {
+    s.settings.rules.seed = seed;
     s.settings.changes = @splat(@splat(null));
     uploadPairs(s);
 }
@@ -244,38 +227,27 @@ fn advance(f: *z.Frame, s: *State) void {
     if (steps == 0) {
         return;
     }
-    const physics: life_settings.Physics = s.settings.physics;
     const brush: Brush = s.brush;
-    const touch: Vec2 = brush.touch orelse .{ 0, 0 };
-    const strength: f32 = if (brush.touch == null) 0 else brush.strength;
-    const paints: bool = brush.touch != null and brush.tool == .paint;
-    s.pipe.beginBatch(.{
-        .count = physics.count,
-        .columns = s.layout.columns,
-        .rows = s.layout.rows,
-        .cell_width = s.layout.cell_size[0],
-        .cell_height = s.layout.cell_size[1],
-        .step_seconds = step_seconds,
-        .keep = exp2(-step_seconds / physics.glide),
-        .strength = physics.strength / physics.neighbours,
-        .core_push = physics.core_push,
-        .brush_x = touch[0],
-        .brush_y = touch[1],
-        .brush_radius = brush.radius / s.view.zoom,
-        .brush_pull = switch (brush.tool) {
-            .pull => strength,
-            .push => -strength,
-            .stir, .paint => 0,
-        },
-        .brush_stir = if (brush.tool == .stir) strength else 0,
-        .brush_kind = if (paints) brush.kind else life.no_kind,
-    });
+    var params: life.Params = s.settings.params(s.layout);
+    if (brush.touch) |touch| {
+        params.brush_x = touch[0];
+        params.brush_y = touch[1];
+        params.brush_radius = brush.radius / s.view.zoom;
+        switch (brush.tool) {
+            .pull => params.brush_pull = brush.strength,
+            .push => params.brush_pull = -brush.strength,
+            .stir => params.brush_stir = brush.strength,
+            .paint => params.brush_kind = brush.kind,
+        }
+    }
+    const count: u32 = params.count;
+    s.pipe.beginBatch(params);
     for (0..steps) |_| {
-        s.pipe.run("countCells", physics.count);
+        s.pipe.run("countCells", count);
         s.pipe.run("sumCells", 1);
-        s.pipe.run("placeInCells", physics.count);
-        s.pipe.run("gather", physics.count);
-        s.pipe.run("live", physics.count);
+        s.pipe.run("placeInCells", count);
+        s.pipe.run("gather", count);
+        s.pipe.run("live", count);
     }
     s.pipe.endBatch();
 }
@@ -323,7 +295,7 @@ fn readKeys(f: *z.Frame, s: *State) void {
         s.is_paused = !s.is_paused;
     }
     if (z.isKeyPressed(f.input, .n)) {
-        changeSeed(s, 1);
+        changeSeed(s, livelySeed(s.settings.rules.seed, 1));
     }
     if (z.isKeyPressed(f.input, .r)) {
         startOver(f, s);
@@ -406,9 +378,18 @@ fn showRules(f: *z.Frame, u: Ui, s: *State) void {
     }
     u.sameLine(.{});
     _ = u.checkbox("pause", &s.is_paused);
+    // One by one through all the seeds there are, the lively ones and the others.
+    const seed: u32 = s.settings.rules.seed;
+    if (u.button("<", .{ .size = splat2(rowHeight(u)) })) {
+        changeSeed(s, seed -% 1);
+    }
+    u.sameLine(.{});
+    if (u.button(">", .{ .size = splat2(rowHeight(u)) })) {
+        changeSeed(s, seed +% 1);
+    }
     u.sameLine(.{});
     u.alignTextToFramePadding();
-    u.text("seed {d}", .{s.settings.rules.seed});
+    u.text("seed {d}", .{seed});
     // The steps of a frame are as many as the machine can take, but never more than this: with one, life is calm.
     _ = u.slider("most steps", &s.clock.most_steps, .{ .min = 1, .max = 64 });
     if (slide(u, &s.settings.rules, "kinds")) {
@@ -600,10 +581,23 @@ fn showSharing(f: *z.Frame, u: Ui, s: *State) void {
     u.text("{s}", .{s.panel.says});
 }
 
+/// A window higher than wide, as a phone's.
+fn isHigh(f: *const z.Frame) bool {
+    return f.window.heightf() > f.window.widthf();
+}
+
+/// Opens a part of the panel. In a high window the panel is low, and has room for one.
+fn openPart(f: *const z.Frame, s: *State, part: Part) void {
+    if (isHigh(f)) {
+        s.panel.open_parts = .empty;
+    }
+    s.panel.open_parts.insert(part);
+}
+
 /// Lives the life a pasted text tells.
 fn readPaste(f: *z.Frame, s: *State) void {
     const text: []const u8 = z.getPastedText(f.input) orelse return;
-    s.panel.shows_sharing = true;
+    openPart(f, s, .sharing);
     s.settings = Settings.readText(s.gpa, text) catch {
         s.panel.says = "that text is not a life";
         return;
@@ -625,10 +619,29 @@ fn showTimes(u: Ui, s: *State) void {
     }
 }
 
+/// The head of a part of the panel, to open and to close it. Whether it is open.
+fn showHead(
+    f: *const z.Frame,
+    u: Ui,
+    s: *State,
+    part: Part,
+    title: []const u8,
+) bool {
+    const was_open: bool = s.panel.open_parts.contains(part);
+    var is_open: bool = was_open;
+    _ = u.collapsingHeader(title, &is_open);
+    if (is_open and !was_open) {
+        openPart(f, s, part);
+    } else if (!is_open) {
+        s.panel.open_parts.remove(part);
+    }
+    return is_open;
+}
+
 /// A small bar that is always there, and the panel: beside the life in a wide window, under it in a high one.
 fn showInterface(f: *z.Frame, u: Ui, s: *State) void {
     const window: Vec2 = windowOf(f);
-    const is_high: bool = window[1] > window[0];
+    const is_high: bool = isHigh(f);
     const text_size: f32 = if (is_high) 17 else 15;
     const bar_height: f32 = text_size * 2.8;
     const width: f32 = if (is_high) window[0] else @min(340, window[0] / 2);
@@ -646,11 +659,11 @@ fn showInterface(f: *z.Frame, u: Ui, s: *State) void {
         }
         u.sameLine(.{});
         if (u.button("new rules", .{})) {
-            changeSeed(s, 1);
+            changeSeed(s, livelySeed(s.settings.rules.seed, 1));
         }
         u.sameLine(.{});
         if (u.button("back", .{})) {
-            changeSeed(s, -1);
+            changeSeed(s, livelySeed(s.settings.rules.seed, -1));
         }
         u.sameLine(.{});
         u.alignTextToFramePadding();
@@ -659,32 +672,36 @@ fn showInterface(f: *z.Frame, u: Ui, s: *State) void {
     if (!s.panel.is_open) {
         return;
     }
+    // At first, and when a phone is turned.
+    if (is_high and s.panel.open_parts.count() > 1) {
+        openPart(f, s, .table);
+    }
     const top: f32 = if (is_high) window[1] * 0.55 else bar_height;
     u.setNextWindowPos(.{ 0, top }, .{});
     u.setNextWindowSize(.{ width, window[1] - top }, .{});
     const flags: z.ui_real.WindowFlags = .{ .no_move = true, .no_resize = true, .no_title_bar = true };
     const panel: z.ui_real.WindowHandle = u.window("life", .{ .flags = flags }) orelse return;
     defer panel.close();
-    if (u.collapsingHeader("rules", &s.panel.shows_rules)) {
+    if (showHead(f, u, s, .rules, "rules")) {
         showRules(f, u, s);
     }
-    if (u.collapsingHeader("who goes after whom", &s.panel.shows_table)) {
+    if (showHead(f, u, s, .table, "who goes after whom")) {
         showTable(f, u, s);
         showPair(u, s);
     }
-    if (u.collapsingHeader("brush", &s.panel.shows_brush)) {
+    if (showHead(f, u, s, .brush, "brush")) {
         showBrush(u, s);
     }
-    if (u.collapsingHeader("look", &s.panel.shows_look)) {
+    if (showHead(f, u, s, .look, "look")) {
         showLook(u, s);
     }
-    if (u.collapsingHeader("physics", &s.panel.shows_physics)) {
+    if (showHead(f, u, s, .physics, "physics")) {
         showPhysics(f, u, s);
     }
-    if (u.collapsingHeader("copy and paste", &s.panel.shows_sharing)) {
+    if (showHead(f, u, s, .sharing, "copy and paste")) {
         showSharing(f, u, s);
     }
-    if (u.collapsingHeader("times", &s.panel.shows_times)) {
+    if (showHead(f, u, s, .times, "times")) {
         showTimes(u, s);
     }
 }

@@ -786,7 +786,9 @@ try world.setLinearVelocity(world.allocator, held.body, velocity + velocity_chan
                 A frame takes as many steps as the machine can at 60 frames a second, and <code>z.FastestClock</code>
                 finds out how many. The particles are drawn from the kernels' own buffers as light that adds up
                 (<code>z.LightCanvas</code>), with a glow and a short trail. A seed is a whole world, and a line of text
-                carries one to a friend.
+                carries one to a friend. Which of four billion are worth a look? <code>life_search.zig</code> reads the
+                rules of 20,000 worlds, lets the 200 most promising live, and measures what travels and what turns.
+                <b>new rules</b> goes through twelve of the liveliest.
             </p>
 
             <figure class="demo-embed" data-demo="particle_life/">

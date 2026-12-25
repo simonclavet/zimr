@@ -22,6 +22,7 @@ const length = zm.length;
 const splat2 = zm.splat2;
 const life_rules = @import("life_rules.zig");
 const Pair = life_rules.Pair;
+const Table = life_rules.Table;
 const most_kinds = life_rules.most_kinds;
 
 /// What the buffers have room for.
@@ -36,8 +37,8 @@ pub const no_kind: u32 = most_kinds;
 pub const config: k.Config = .{ .max = most_particles, .workgroup = 256 };
 
 pub const Buffers = struct {
-    /// The particles: where each one is (x, y), and its kind. A GPU reads four numbers as fast as three, so the fourth
-    /// is left over. The lights are drawn from this.
+    /// The particles: where each one is (x, y), its kind, and a number of its own, by which one can follow it: every
+    /// step puts them in another order. The lights are drawn from this.
     bodies: [most_particles]Vec,
     velocity: [most_particles]Vec2,
     /// The same two, in the order of the cells.
@@ -63,15 +64,15 @@ pub const Params = extern struct {
     strength: f32,
     /// How hard a core pushes, beside a pull of 1.
     core_push: f32,
-    brush_x: f32,
-    brush_y: f32,
-    brush_radius: f32,
+    brush_x: f32 = 0,
+    brush_y: f32 = 0,
+    brush_radius: f32 = 1,
     /// Toward the brush, or away from it below zero.
-    brush_pull: f32,
+    brush_pull: f32 = 0,
     /// Around the brush.
-    brush_stir: f32,
+    brush_stir: f32 = 0,
     /// The kind it gives to whoever is under it, or `no_kind`.
-    brush_kind: u32,
+    brush_kind: u32 = no_kind,
     /// A uniform is a multiple of sixteen bytes.
     _pad: u32 = 0,
 };
@@ -143,6 +144,17 @@ pub fn packPair(pair: Pair) Vec {
     return .{ pair.pull, 1 / pair.core, pair.core + half_way, 1 / half_way };
 }
 
+/// What every kind feels for every other, as `Buffers.pairs` holds it.
+pub fn packTable(table: Table) [most_kinds * most_kinds]Vec {
+    var pairs: [most_kinds * most_kinds]Vec = undefined;
+    for (table, 0..) |row, mine| {
+        for (row, 0..) |pair, other| {
+            pairs[mine * most_kinds + other] = packPair(pair);
+        }
+    }
+    return pairs;
+}
+
 /// How hard a particle goes toward another at `distance`; below zero, away from it. Inside the core everybody pushes,
 /// the closer the harder. From there the pair's own pull grows until half-way to the reach, and is nothing again at the
 /// reach.
@@ -199,7 +211,7 @@ pub fn live(particle: u32) void {
     velocity *= splat2(@min(1, most_speed / @max(length(velocity), 1e-6)));
     const moved: Vec2 = placeOf(me) + velocity * splat2(params.step_seconds);
     const kept: Vec2 = moved - world * @floor(moved / world);
-    b_bodies[particle] = .{ kept[0], kept[1], kind, 0 };
+    b_bodies[particle] = .{ kept[0], kept[1], kind, me[3] };
     b_velocity[particle] = velocity;
 }
 

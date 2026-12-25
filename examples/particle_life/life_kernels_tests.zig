@@ -17,6 +17,7 @@ const life_rules = @import("life_rules.zig");
 const Pair = life_rules.Pair;
 const Table = life_rules.Table;
 const most_kinds = life_rules.most_kinds;
+const life_search = @import("life_search.zig");
 const life_settings = @import("life_settings.zig");
 const Physics = life_settings.Physics;
 const Settings = life_settings.Settings;
@@ -64,18 +65,8 @@ fn startForTest(seed: u64, table: Table) void {
         .keep = 0.7,
         .strength = 1,
         .core_push = 12,
-        .brush_x = 0,
-        .brush_y = 0,
-        .brush_radius = 1,
-        .brush_pull = 0,
-        .brush_stir = 0,
-        .brush_kind = life.no_kind,
     };
-    for (table, 0..) |row, mine| {
-        for (row, 0..) |pair, other| {
-            g.B.pairs[mine * most_kinds + other] = life.packPair(pair);
-        }
-    }
+    g.B.pairs = life.packTable(table);
     var dice: Random.DefaultPrng = .init(seed);
     const random: Random = dice.random();
     @memset(&g.B.counts, 0);
@@ -85,7 +76,7 @@ fn startForTest(seed: u64, table: Table) void {
             const near_corner: Vec2 = Vec2{ random.float(f32), random.float(f32) } * splat2(0.2) - splat2(0.1);
             place = near_corner - world * @floor(near_corner / world);
         }
-        body.* = .{ place[0], place[1], _f32(random.uintLessThan(u32, kind_count)), 0 };
+        body.* = .{ place[0], place[1], _f32(random.uintLessThan(u32, kind_count)), _f32(particle) };
         velocity.* = .{ random.float(f32) - 0.5, random.float(f32) - 0.5 };
     }
 }
@@ -191,6 +182,7 @@ test "particle life: a particle that feels nothing goes straight on, at its own 
         try expectApproxEqAbs(velocity[0] * g.P.step_seconds, way[0], 1e-5);
         try expectApproxEqAbs(velocity[1] * g.P.step_seconds, way[1], 1e-5);
         try expectEqual(old[2], new[2]);
+        try expectEqual(old[3], new[3]);
     }
 }
 
@@ -284,5 +276,6 @@ test "particle life: the smallest world one can ask for has room for its grid, i
 
 test {
     _ = life_rules;
+    _ = life_search;
     _ = life_settings;
 }

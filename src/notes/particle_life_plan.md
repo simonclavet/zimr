@@ -443,8 +443,9 @@ No list of recipes. A pair of kinds draws its numbers from the seed, and three s
 the way. At 0 a world falls asleep, at 1 nothing holds together, and creatures that live and move are between about 0.33
 and 0.6. The demo opens at 0.45 with six kinds, on seed 5, picked by eye from 24.
 
-- "New rules" takes the next seed, and "back" the one before. The seed is a number on the panel, so a good one can be
-  told to a friend. The numbers come from `zm.hash32`, the same on every machine.
+- "New rules" goes to the next of twelve lively seeds, and "back" to the one before (6.12). "<" and ">" on the panel go
+  through all the seeds there are, one by one. The seed is a number on the panel, so a good one can be told to a friend.
+  The numbers come from `zm.hash32`, the same on every machine.
 - The table can be changed by hand, pair by pair. A change lies over the seed's table, so the sliders go on acting on
   all the other pairs.
 - Everybody starts at a random place. Painting makes any other start.
@@ -452,7 +453,7 @@ and 0.6. The demo opens at 0.45 with six kinds, on seed 5, picked by eye from 24
 ### 6.7 Panel, mouse and fingers
 
 - A bar that is always there, with "new rules" and "back", and one panel, closed at first: beside the life in a wide
-  window, under it in a high one.
+  window, under it in a high one. There it is low, and one of its parts is open at a time.
 - **The table**: a row for each kind, a disc for who it goes after, a ring for who it flees, larger for more. A press
   picks a pair, a drag changes it, and three sliders under the table show its numbers.
 - The mouse: left is the brush, the wheel zooms where it points, right or middle pans. One finger is the brush, two pan
@@ -500,6 +501,40 @@ the repeat, so none does.
 "Particle Life on the GPU, from Scratch", in the style of the raytracer's: a friendly tour first, then the whole course,
 with drawn figures, every function shown as it is in the source (`tools/doc_folds.zig` copies it, so it cannot drift),
 measured tables and an API reference.
+
+### 6.12 Which rules make creatures: `zig build life-search`
+
+Two blobs A and B, of a and b particles, side by side: they hold together while b x pull_AB + a x pull_BA is above 0,
+and run at a speed proportional to (pull_AB - pull_BA) x a x b / (a + b). Measured with the kernels, two blobs alone: on
+a line within 1.4 % of its top speed; blobs of 100 and 300 at 0.64 to 0.79 of the speed of two of 200, where the formula
+says 0.75; and 300 lose the 100 they go after where it says so. What it does not say: a chaser that wants the other
+nearly as much as its own kind flows around it, and the two come to rest. So a runner needs a one-sided couple, and
+kinds that like their own. A test in `life_search.zig` holds the kernels to all of this. Three kinds in a ring, each
+after the next, make a wheel.
+
+In a full world that is a good guess and no more. The share of worlds with fast creatures (4,096 particles, 8 seconds to
+settle, 10 or 12 watched):
+
+| worlds | fast |
+|---|---|
+| seeds 1 to 200 | 12 % |
+| the 48 best of 20,000 tables by their couples alone | 33 % |
+| by how much the kinds like their own, alone | 46 % |
+| by both (`runnerPromise`) | **65 %** |
+
+So a table proposes and a life decides: `examples/particle_life/life_search.zig` reads 20,000 tables, lets the 200 most
+promising live as plain Zig on all the cores (43 minutes of work for one), and measures how far one gets in two seconds
+in the company it has, how well a motion comes back, and what a step costs. Then somebody looks. Tried and left out: a
+sharper rule for couples, with the swallowing in it, foretold no better in a full world. A neural network as the judge,
+and breeding, are not needed to find a dozen. With kinship under 0.2 nothing was fast, whatever the seed.
+
+On the list (`life_rules.lively_seeds`): 5, 1757, 4093, 8846, 9297, 11816, 14, 14779, 3405, 4587, 847, 13987. 5 opens
+the example and 14 is Simon's; the other ten were found, and `life-search` names them all. Each lived from three
+different starts, and was fast or beat in at least two of them. After a minute all twelve were livelier than at first:
+the runners at 0.9 to 3.8 reaches a second, and the wheels with a clear beat. Three that are as fast are not on it
+(4977, 6686, 19603): by then nearly everybody is in one giant comet, and a step has 3.5 to 4.5 times as much to feel as
+in an even world. On the list it is 1.4 to 3.1 times. They are for the usual sliders; the sliders stay where one has put
+them.
 
 ---
 
@@ -623,6 +658,14 @@ other choice, and what changes a look is shown to him, side by side, before it g
   neighbours felt twice. A world is 2.6 reaches wide and high now at the least; a test asks for the smallest ones, in
   windows of any shape. And the bar never told less than 10 frames a second, as `delta_time` holds a long frame to a
   tenth of a second: it counts the measured time now, in the fluid too.
+- **Rules that make creatures** (Dec 25; Simon, of seed 14: "This rule is cool. Is there a theory somewhere of which
+  rules result in fun creatures? Could we do something to find them automatically? [...] just lets try 200 rules,
+  procedurally find the 10 that result in fast creatures or oscillating blobs and choose one of them when we press new
+  rules?"). 6.12 is the answer. My first measure of a beat took every change for one, and the next fell for a wave
+  through an even mist: the tests are made-up worlds with a known answer now. Every particle carries its own number in
+  the fourth of its four, which was left over, so that one can follow it.
+- **The panel on his phone** was more than three times as long as its place, and the interface's own check said so right
+  over it. In a high window one part is open at a time now.
 
 ---
 

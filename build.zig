@@ -11223,6 +11223,37 @@ pub fn build(b: *std.Build) void {
         demo_test_step.dependOn(&b.addRunArtifact(demo_test).step);
     }
 
+    // life-search: which seeds of particle life have the liveliest worlds. Two hundred of them live, on all the cores:
+    // each process takes a few, and one more puts what they found in order.
+    {
+        const search_kompute_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/kompute.zig"),
+            .target = native_target,
+            .optimize = .ReleaseFast,
+        });
+        search_kompute_mod.addImport("zm", zimrmath_mod);
+        const search_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/particle_life/life_search.zig"),
+            .target = native_target,
+            .optimize = .ReleaseFast,
+        });
+        search_mod.addImport("zm", zimrmath_mod);
+        search_mod.addImport("kompute", search_kompute_mod);
+        const search_exe: *Compile = b.addExecutable(.{ .name = "life_search", .root_module = search_mod });
+        const best_run: *Run = b.addRunArtifact(search_exe);
+        best_run.addArg("best");
+        // Two lives each, so that the cores have work to the end.
+        const share_count: u32 = 100;
+        for (0..share_count) |share| {
+            const look_run: *Run = b.addRunArtifact(search_exe);
+            look_run.addArgs(&.{ "look", b.fmt("{d}", .{share}), b.fmt("{d}", .{share_count}) });
+            best_run.addFileArg(look_run.captureStdOut(.{}));
+        }
+        const search_step: *Step =
+            steps.runs("life-search", "Find the seeds of particle life with the liveliest worlds");
+        search_step.dependOn(&best_run.step);
+    }
+
     // test-raytracer-v2: fast host tests of src/gpu/rt_kernels.zig, which are in a file of their own beside it
     // (rt_kernels_tests.zig, which no GPU build compiles), and of src/bvtree.zig (BVTree builders,
     // watertightness oracles, path tracer, GPU bounds reduction & refit) - only zm, bvtree, and kompute. And of the

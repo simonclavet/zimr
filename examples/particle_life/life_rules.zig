@@ -7,6 +7,7 @@ const std = @import("std");
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
+const indexOfScalar = std.mem.indexOfScalar;
 const zm = @import("zm");
 const _f32 = zm._f32;
 const clamp = zm.clamp;
@@ -16,6 +17,19 @@ const sinTurns = zm.sinTurns;
 
 /// Past eight, the eye no longer tells their colours apart.
 pub const most_kinds: u32 = 8;
+
+/// The seeds "new rules" goes through: worlds full of runners, and of blobs that turn or beat. `life_search` proposed
+/// all but 5 and 14, and each was looked at. They are for the usual sliders. A life begins with the first.
+pub const lively_seeds = [_]u32{ 5, 1757, 4093, 8846, 9297, 11816, 14, 14779, 3405, 4587, 847, 13987 };
+
+/// The lively seed after this one, round the list, or the one before for a `by` of -1. From a seed that is not on the
+/// list one comes to the first, or to the last.
+pub fn livelySeed(seed: u32, by: i32) u32 {
+    const count: i32 = lively_seeds.len;
+    const outside: i32 = if (by > 0) -1 else count;
+    const place: i32 = if (indexOfScalar(u32, &lively_seeds, seed)) |found| @intCast(found) else outside;
+    return lively_seeds[@intCast(@mod(place + by, count))];
+}
 
 /// The two ends of a number: of its slider, and of what a pasted text may ask for.
 pub const Range = struct { f32, f32 };
@@ -41,7 +55,7 @@ pub const Table = [most_kinds][most_kinds]Pair;
 
 /// A seed, and what to make of the numbers it gives.
 pub const Rules = struct {
-    seed: u32 = 5,
+    seed: u32 = lively_seeds[0],
     kinds: u32 = 6,
     /// At 0 two kinds feel the same for each other, and the world comes to rest. At 1 one goes after the other, which
     /// flees it, and nothing holds together. Life is in between.
@@ -86,6 +100,23 @@ pub fn tableOf(rules: Rules) Table {
         }
     }
     return table;
+}
+
+test "life_rules: new rules go round all the lively seeds once, back comes home, and a seed from elsewhere finds them" {
+    var seed: u32 = (Rules{}).seed;
+    for (lively_seeds[1..]) |expected| {
+        const before: u32 = seed;
+        seed = livelySeed(seed, 1);
+        try expectEqual(expected, seed);
+        try expectEqual(before, livelySeed(seed, -1));
+    }
+    try expectEqual(lively_seeds[0], livelySeed(seed, 1));
+    try expectEqual(lively_seeds[0], livelySeed(4_000_000_000, 1));
+    try expectEqual(lively_seeds[lively_seeds.len - 1], livelySeed(4_000_000_000, -1));
+    // One seed twice, and the way round would never get past it.
+    for (lively_seeds, 0..) |one, index| {
+        try expectEqual(index, indexOfScalar(u32, &lively_seeds, one));
+    }
 }
 
 test "life_rules: with no chase two kinds feel the same, with nothing else the opposite" {
