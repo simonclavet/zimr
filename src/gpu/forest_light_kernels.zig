@@ -21,6 +21,7 @@
 
 const k = @import("kompute");
 const zm = @import("zm");
+const pi = zm.pi;
 pub const voxel_ray = @import("voxel_ray.zig");
 pub const light_points = @import("forest_light_points.zig");
 const lp = light_points;
@@ -69,6 +70,9 @@ pub const palette_words: u32 = 256;
 /// `Buffers.work`: counters, then this frame's list of points, then its list of the pixels that cast a ray.
 pub const work_list_count: u32 = 0;
 pub const work_ray_count: u32 = 1;
+/// How many points had something to do, those that had to wait included: a word for the even frames and one for the
+/// odd ones, so that a frame can read what the one before it counted.
+pub const work_wanting: u32 = 2;
 pub const work_list: u32 = 32;
 /// The most points that cast their rays in one frame.
 pub const most_points_a_frame: u32 = 32768;
@@ -91,6 +95,11 @@ pub const most_fires: u32 = 16;
 /// See `Fire`.
 pub const flames_a_fire: u32 = 3;
 
+/// After the fires in `Buffers.around`, what has changed of late: the words of one change, and the most there are.
+pub const change_words: u32 = 8;
+pub const most_changes: u32 = 16;
+pub const around_changes: u32 = most_fires * fire_words;
+
 /// How many rays a point casts in a turn from the faces around it, besides those to the sun and to a fire.
 pub const rays_a_turn: u32 = 16;
 
@@ -100,20 +109,22 @@ pub const Lengths = struct {
     looks: u32,
     points: u32,
     work: u32,
-    fires: u32 = most_fires * fire_words,
+    around: u32 = around_changes + most_changes * change_words,
     hits: u32,
     light: u32,
     display: u32,
 
+    /// With no `pixels` for a program that draws its own picture: it needs nothing that the lab's picture is made of.
     pub fn of(land_words: u32, record_count: u32, level_count: u32, pixels: u32) Lengths {
+        const has_picture: bool = pixels > 0;
         return .{
             .land = land_words,
-            .looks = palette_words + record_count * looks_words,
+            .looks = if (has_picture) palette_words + record_count * looks_words else 1,
             .points = level_count * lp.points_per_level * lp.point_words,
             .work = work_rays + pixels,
-            .hits = pixels * (hit_words + 2 * kept_words),
-            .light = pixels,
-            .display = pixels,
+            .hits = if (has_picture) pixels * (hit_words + 2 * kept_words) else 1,
+            .light = max(pixels, 1),
+            .display = max(pixels, 1),
         };
     }
 };
@@ -142,8 +153,8 @@ pub const Buffers = struct {
     points: [declared_lengths.points]u32,
     /// Counters and the two lists: what kernels add to together, and so slow to read on the web.
     work: [declared_lengths.work]u32,
-    /// The fires (`fire_words` each).
-    fires: [declared_lengths.fires]f32,
+    /// What there is besides the cubes: the fires (`fire_words` each), then what has changed (`change_words` each).
+    around: [declared_lengths.around]f32,
     /// What each pixel shows (`hit_words`), and what it keeps from frame to frame (`kept_words`).
     hits: [declared_lengths.hits]u32,
     /// The light on what each pixel shows; for whole light paths their sum, and how many in the fourth number.
@@ -246,9 +257,13 @@ pub const Params = extern struct {
     calm_rounds: u32 = 4,
     /// Over how many rays, at most, a texel's mean of the sun's light is: fewer while the sun moves.
     kept_sun_rays: u32 = 16,
+    /// How many changes `Buffers.around` holds. Each stays there for one round of the points, so that each of them is
+    /// asked about it once.
+    change_count: u32 = 0,
+    /// About how many points, at most, cast their rays in a frame. When more have something to do, as after a change
+    /// that all of them see, they take turns, and the light needs longer to follow.
+    points_a_frame: u32 = most_points_a_frame,
     spare_0: u32 = 0,
-    spare_1: u32 = 0,
-    spare_2: u32 = 0,
 };
 
 /// What `showPicture` shows (`Params.view`): the picture, the light on white surfaces, the steps of the eye's rays.
@@ -269,7 +284,7 @@ const b_land = g.bind(.land);
 const b_looks = g.bind(.looks);
 const b_points = g.bind(.points);
 const b_work = g.bind(.work);
-const b_fires = g.bind(.fires);
+const b_around = g.bind(.around);
 const b_hits = g.bind(.hits);
 const b_light = g.bind(.light);
 const b_display = g.bind(.display);
@@ -500,10 +515,10 @@ const Fire = struct {
 inline fn fireAt(index: u32) Fire {
     const at: u32 = index * fire_words;
     return .{
-        .middle = vec(b_fires[at], b_fires[at + 1], b_fires[at + 2]),
-        .size = b_fires[at + 3],
-        .light = vec(b_fires[at + 4], b_fires[at + 5], b_fires[at + 6]),
-        .flames = vec(b_fires[at + 8], b_fires[at + 9], b_fires[at + 10]),
+        .middle = vec(b_around[at], b_around[at + 1], b_around[at + 2]),
+        .size = b_around[at + 3],
+        .light = vec(b_around[at + 4], b_around[at + 5], b_around[at + 6]),
+        .flames = vec(b_around[at + 8], b_around[at + 9], b_around[at + 10]),
     };
 }
 
@@ -670,9 +685,140 @@ inline fn roundNow() u32 {
     return P.frame / P.frames_a_round;
 }
 
+/// WHAT HAS JUST CHANGED, in cubes of the finest ring: a box in which cubes came or went; or a place where a fire was
+/// lit or went out, a box without a width.
+const Change = struct {
+    low: Vec,
+    high: Vec,
+    /// How much light the fire has brought or taken, red, green and blue together, a cube away. 0 for cubes.
+    fire_light: f32,
+};
+
+inline fn changeAt(index: u32) Change {
+    const at: u32 = around_changes + index * change_words;
+    return .{
+        .low = vec(b_around[at], b_around[at + 1], b_around[at + 2]),
+        .fire_light = b_around[at + 3],
+        .high = vec(b_around[at + 4], b_around[at + 5], b_around[at + 6]),
+    };
+}
+
+/// Whether a box, wider by `margin` all around, stands in the way from a place to another.
+inline fn isInWay(
+    change: Change,
+    margin: f32,
+    from: Vec,
+    to: Vec,
+) bool {
+    const way: Vec = to - from;
+    // Along an axis on which the way does not go on, it is inside the box all the time or never: a tiny step says so.
+    const step: Vec = vec(
+        if (@abs(way[0]) > 1.0e-5) way[0] else 1.0e-5,
+        if (@abs(way[1]) > 1.0e-5) way[1] else 1.0e-5,
+        if (@abs(way[2]) > 1.0e-5) way[2] else 1.0e-5,
+    );
+    // Which part of the way, from 0 to 1, lies between the box's two planes on each axis.
+    const to_low: Vec = (change.low - splat(margin) - from) / step;
+    const to_high: Vec = (change.high + splat(margin) - from) / step;
+    const enters: Vec = min(to_low, to_high);
+    const leaves: Vec = max(to_low, to_high);
+    const enters_all: f32 = max(max(enters[0], enters[1]), max(enters[2], 0.0));
+    const leaves_one: f32 = min(min(leaves[0], leaves[1]), min(leaves[2], 1.0));
+    return enters_all <= leaves_one;
+}
+
+/// Whether a change stood, or stands now, between a place and the sun or one of the fires.
+inline fn hidesLight(change: Change, margin: f32, place: Vec) bool {
+    const far_to_sun: Vec = place + sunDirection() * splat(8192.0);
+    var hides: bool = P.sun_z > 0.0 and isInWay(change, margin, place, far_to_sun);
+    var index: u32 = 0;
+    while (index < P.fire_count) : (index += 1) {
+        const hides_fire: bool = isInWay(change, margin, place, fireAt(index).middle);
+        hides = hides or hides_fire;
+    }
+    return hides;
+}
+
+/// How many turns of its past a point may count on when all its light has changed; when a tenth of it has, ten times as
+/// many. Measured in rooms full of torches: it answers as well as if everybody forgot, for a quarter of the rays.
+const old_light_kept: f32 = 0.2;
+/// What a point has to do that must forget everything.
+const forgets_all: f32 = -1.0;
+
+/// HOW MANY TURNS OF ITS PAST A POINT MAY COUNT ON after a change: the fewer, the more of what it sees has changed.
+/// None if the change stands between it and a light. `forgets_all` if it is so near that the faces it lit may be gone.
+/// `known` is the light it knew, red, green and blue together.
+inline fn turnsLeft(
+    change: Change,
+    middle: Vec,
+    spacing: f32,
+    known: f32,
+) f32 {
+    const width: Vec = change.high - change.low;
+    const off: Vec = min(max(middle, change.low), change.high) - middle;
+    const square: f32 = dot3(off, off);
+    // A point's faces lie up to a spacing from its block, whose edge is half of one from its middle.
+    const reach: f32 = 1.5 * spacing;
+    const is_beside: bool = square <= reach * reach;
+    const thinnest: f32 = min(width[0], min(width[1], width[2]));
+    const is_fire: bool = change.fire_light > 0.0;
+
+    // How much of a half of all directions the box fills, seen from the point: as wide as it looks from there.
+    const to_middle: Vec = (change.low + change.high) * splat(0.5) - middle;
+    const looks: Vec = @abs(to_middle) / splat(max(sqrt(dot3(to_middle, to_middle)), 1.0e-3));
+    const seen: f32 = looks[0] * width[1] * width[2] + looks[1] * width[2] * width[0] + looks[2] * width[0] * width[1];
+    const share_of_view: f32 = seen / (pi * max(square, 0.25));
+    const new_light: f32 = change.fire_light / max(square, 1.0);
+    const share_of_light: f32 = new_light / max(new_light + known, 1.0e-9);
+    const share: f32 = if (is_fire) share_of_light else share_of_view;
+
+    const is_hiding: bool = !is_fire and hidesLight(change, reach, middle);
+    const kept: f32 = if (is_hiding) 0.0 else old_light_kept / clamp(share, 1.0e-9, 1.0);
+    // A fire's box has no width, and what is thin beside a point's block leaves most of its faces where they are.
+    const has_lost_faces: bool = is_beside and thinnest >= 0.5 * spacing;
+    return if (has_lost_faces) forgets_all else kept;
+}
+
+/// All the light that a point knows, on a mean side: red, green and blue together.
+inline fn lightKnown(start: u32) f32 {
+    var known: f32 = 0.0;
+    var side: u32 = 0;
+    while (side < 6) : (side += 1) {
+        known += sumOf(lp.unpackLight(b_points[start + lp.word_sky + side]));
+        known += sumOf(lp.unpackLight(b_points[start + lp.word_fire + side]));
+    }
+    return known / 6.0;
+}
+
+/// Lets a point forget what the latest changes have made old, and returns how many turns it may still count on.
+inline fn turnsAfterChanges(start: u32, middle: Vec, spacing: f32) u32 {
+    const turns: u32 = b_points[start + lp.word_turns];
+    const known: f32 = lightKnown(start);
+    var kept: f32 = 1.0e9;
+    var index: u32 = 0;
+    while (index < P.change_count) : (index += 1) {
+        kept = min(kept, turnsLeft(changeAt(index), middle, spacing, known));
+    }
+    if (kept < 0.0) {
+        b_points[start + lp.word_identity] = 0;
+    }
+    const kept_turns: u32 = @trunc(max(kept, 0.0));
+    const left: u32 = min(turns, kept_turns);
+    b_points[start + lp.word_turns] = left;
+    return left;
+}
+
+/// Whether a point may cast its rays now, when more points want to than there is time for: each has the same chance in
+/// every round, whatever its level.
+inline fn hasTurn(index: u32) bool {
+    const wanting: u32 = b_work[work_wanting + ((P.frame +% 1) & 1)];
+    const chance: f32 = _f32(hash32(index ^ hash32(roundNow())) >> 8) / 16777216.0;
+    return chance * _f32(wanting) < _f32(P.points_a_frame);
+}
+
 /// LISTS THE POINTS THAT CAST RAYS IN THIS FRAME: of each round's share, the ones that have a surface in their block
 /// or in one beside it. A point in the open air lights nothing, and one with no open cube has no light. The calm ones
-/// take part in few rounds only.
+/// take part in few rounds only. One that knows nothing yet never has to wait.
 pub fn listPoints(id: u32) void {
     const index: u32 = id * P.frames_a_round + P.frame % P.frames_a_round;
     if (index >= P.level_count * lp.points_per_level) {
@@ -681,9 +827,16 @@ pub fn listPoints(id: u32) void {
     const level: u32 = P.first_level + index / lp.points_per_level;
     const block: Place = lp.blockOf(index % lp.points_per_level, lp.firstBlock(level, eyePlace()));
     const start: u32 = index * lp.point_words;
-    if (b_points[start + lp.word_identity] == lp.identityOf(block)) {
+    const spacing: i32 = lp.spacingOf(level);
+    const is_known: bool = b_points[start + lp.word_identity] == lp.identityOf(block);
+    if (is_known) {
+        const block_middle: Vec = vec(_f32(block.x), _f32(block.y), _f32(block.z)) + splat(0.5);
+        const turns: u32 = if (P.change_count > 0)
+            turnsAfterChanges(start, block_middle * splat(_f32(spacing)), _f32(spacing))
+        else
+            b_points[start + lp.word_turns];
         const is_resting: bool = (roundNow() +% hash32(index)) % P.calm_rounds != 0;
-        if (b_points[start + lp.word_turns] >= P.calm_turns and is_resting) {
+        if (turns >= P.calm_turns and is_resting) {
             return;
         }
     }
@@ -693,7 +846,6 @@ pub fn listPoints(id: u32) void {
         return;
     }
     var is_near: bool = inside == .some;
-    const spacing: i32 = lp.spacingOf(level);
     var side: u32 = 0;
     while (side < 6 and !is_near) : (side += 1) {
         const along: i32 = if ((side & 1) == 0) spacing else -spacing;
@@ -704,11 +856,16 @@ pub fn listPoints(id: u32) void {
             .z = middle.z + (if (axis == 2) along else 0),
         }, level) != .nothing;
     }
-    if (is_near) {
-        const place: u32 = k.atomicAdd(b_work, work_list_count, 1);
-        if (place < most_points_a_frame) {
-            k.atomicStore(b_work, work_list + place, index);
-        }
+    if (!is_near) {
+        return;
+    }
+    _ = k.atomicAdd(b_work, work_wanting + (P.frame & 1), 1);
+    if (is_known and !hasTurn(index)) {
+        return;
+    }
+    const place: u32 = k.atomicAdd(b_work, work_list_count, 1);
+    if (place < most_points_a_frame) {
+        k.atomicStore(b_work, work_list + place, index);
     }
 }
 

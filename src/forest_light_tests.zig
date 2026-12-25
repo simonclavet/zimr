@@ -12,6 +12,7 @@ const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
+const expectEqualSlices = std.testing.expectEqualSlices;
 const expectError = std.testing.expectError;
 const testing_allocator = std.testing.allocator;
 const refAllDecls = std.testing.refAllDecls;
@@ -20,6 +21,7 @@ const zm = @import("zm");
 const kernels = @import("forest_light_kernels");
 const vr = kernels.voxel_ray;
 const lp = kernels.light_points;
+const fires_file = @import("forest_light_fires.zig");
 const land_file = @import("forest_light_land.zig");
 const past_file = @import("forest_light_past.zig");
 
@@ -29,6 +31,7 @@ const Meeting = vr.Meeting;
 const Past = past_file.Past;
 const Place = vr.Place;
 const CubeRay = vr.CubeRay;
+const Fire = fires_file.Fire;
 const Vec = zm.Vec;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
@@ -41,8 +44,10 @@ const vec = zm.vec;
 const clamp = zm.clamp;
 const cosTurns = zm.cosTurns;
 const sinTurns = zm.sinTurns;
+const sqrt = zm.sqrt;
 
 test {
+    refAllDecls(fires_file);
     refAllDecls(land_file);
     refAllDecls(past_file);
 }
@@ -895,6 +900,7 @@ test "the copy sends what changed, gives records back, and says when it is full"
 fn useLand(land: *const Land, eye: Vec) void {
     @memcpy(kernels.g.B.land[0..land.words.len], land.words);
     @memset(&kernels.g.B.points, 0);
+    @memset(kernels.g.B.work[0..kernels.work_list], 0);
     @memset(&kernels.g.B.looks, vr.packColor(splat(0.5)));
     kernels.g.P = .{
         .eye_x = eye[0],
@@ -921,6 +927,7 @@ fn eyeOfKernels() Vec {
 /// Lets the kernel list every point of the level that has something to light, and returns how many there are.
 fn listAllPoints() u32 {
     kernels.g.B.work[kernels.work_list_count] = 0;
+    kernels.g.B.work[kernels.work_wanting + (kernels.g.P.frame & 1)] = 0;
     for (0..lp.points_per_level) |id| {
         kernels.listPoints(_u32(id));
     }
@@ -1127,7 +1134,7 @@ test "a room with a window has the light that whole light paths find there" {
     kernels.g.P.sun_y = sun[1];
     kernels.g.P.sun_z = sun[2];
     kernels.g.P.fire_count = 1;
-    kernels.g.B.fires[0..kernels.fire_words].* = .{ 1.5, -2.0, -2.0, 0.4, 6.0, 3.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0 };
+    kernels.g.B.around[0..kernels.fire_words].* = .{ 1.5, -2.0, -2.0, 0.4, 6.0, 3.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0 };
     // What comes straight from the sun and the fire is each pixel's own business.
     kernels.g.P.straight_light = kernels.straight_none;
     kernels.g.P.most_bounces = 24;
@@ -1362,16 +1369,15 @@ test "after a change the light lets go of its past, and then settles" {
     past.step(&params);
     try expectEqual(6, params.kept_sun_rays);
     try expectEqual(Past.most_rays / 3, params.kept_flame_rays);
-    // When it jumps, or a fire is lit, or the land changes, all begins again.
-    const Change = enum { sun, fire, land };
-    for ([_]Change{ .sun, .fire, .land }) |change| {
+    // When it jumps, or the whole land changes, all begins again.
+    const Change = enum { sun, land };
+    for ([_]Change{ .sun, .land }) |change| {
         for (0..settled) |_| {
             past.step(&params);
         }
         try expectEqual(4, params.calm_rounds);
         switch (change) {
             .sun => params.sun_y += 0.1,
-            .fire => params.fire_count += 1,
             .land => past.disturb(),
         }
         past.step(&params);
@@ -1388,6 +1394,424 @@ test "after a change the light lets go of its past, and then settles" {
     past.forget();
     past.step(&params);
     try expectEqual(0, params.has_past);
+}
+
+test "a change is on the list for one round of the points, and none is lost when the list is full" {
+    var params: kernels.Params = .{ .frames_a_round = 4 };
+    var past: Past = .{};
+    var words: [kernels.most_changes * kernels.change_words]f32 = undefined;
+    past.changed(vec(1.0, 2.0, 3.0), vec(4.0, 6.0, 8.0));
+    for (0..4) |_| {
+        past.step(&params);
+        try expectEqual(1, params.change_count);
+        try expectEqualSlices(f32, &.{ 1.0, 2.0, 3.0, 0.0, 4.0, 6.0, 8.0, 0.0 }, past.changeWords(&words));
+    }
+    past.step(&params);
+    try expectEqual(0, params.change_count);
+    // One a frame: there are never more than a round has frames.
+    for (0..9) |number| {
+        past.changed(splat(_f32(number)), splat(_f32(number) + 1.0));
+        past.step(&params);
+        try expectEqual(@min(number + 1, 4), params.change_count);
+    }
+    // Far too many in one frame: the boxes on the list hold every one of them, and one that comes later begins its
+    // round with the last of them.
+    past = .{};
+    const many: u32 = kernels.most_changes + 20;
+    for (0..many) |number| {
+        past.changed(vec(_f32(number), 0.0, -_f32(number)), vec(_f32(number) + 1.0, 1.0, 1.0));
+    }
+    past.step(&params);
+    try expectEqual(kernels.most_changes, params.change_count);
+    const listed: []const f32 = past.changeWords(&words);
+    for (0..many) |number| {
+        var is_held: bool = false;
+        for (0..kernels.most_changes) |place| {
+            const box: []const f32 = listed[place * kernels.change_words ..][0..kernels.change_words];
+            const at: f32 = _f32(number);
+            const holds_low: bool = box[0] <= at and box[1] <= 0.0 and box[2] <= -at;
+            const holds_high: bool = box[4] >= at + 1.0 and box[5] >= 1.0 and box[6] >= 1.0;
+            is_held = is_held or (holds_low and holds_high);
+        }
+        try expect(is_held);
+    }
+    past.step(&params);
+    past.changed(splat(500.0), splat(501.0));
+    for ([_]u32{ kernels.most_changes, kernels.most_changes, 1, 1, 0 }) |count| {
+        past.step(&params);
+        try expectEqual(count, params.change_count);
+    }
+    // A fire that is lit is a change too, a place without a width.
+    past.seeFires(&.{.{ .place = vec(5.0, 6.0, 7.0), .size = 1.0, .light = vec(50.0, 20.0, 5.0) }});
+    past.step(&params);
+    try expectEqual(1, params.change_count);
+    try expectEqualSlices(f32, &.{ 5.0, 6.0, 7.0, 75.0, 5.0, 6.0, 7.0, 0.0 }, past.changeWords(&words));
+}
+
+test "the light is told of a fire that is lit, moves, burns up or goes out, and not of one that flickers" {
+    var watch: fires_file.FireWatch = .{};
+    var room: [2 * kernels.most_fires]fires_file.FireChange = undefined;
+    const hearth: Fire = .{ .place = vec(1.0, 2.0, 3.0), .size = 1.0, .light = vec(60.0, 30.0, 10.0) };
+    var torch: Fire = .{ .place = vec(20.0, 2.0, 5.0), .size = 0.3, .light = vec(6.0, 3.0, 1.0) };
+    try expectEqual(1, watch.look(&.{hearth}, &room).len);
+    try expectEqual(100.0, room[0].light);
+    try expectEqual(0, watch.look(&.{hearth}, &room).len);
+    // Another fire is lit, and stands before the old one in the list from now on.
+    const lit: []const fires_file.FireChange = watch.look(&.{ torch, hearth }, &room);
+    try expectEqual(1, lit.len);
+    try expectEqual(torch.place, lit[0].place);
+    // It is carried 9 cubes a second for a second: the light hears of it once for each cube or so.
+    var told: usize = 0;
+    for (0..60) |_| {
+        torch.place[0] -= 0.15;
+        torch.flames = fires_file.flamesAt(torch.place[0], 0.0);
+        told += watch.look(&.{ torch, hearth }, &room).len;
+    }
+    try expectEqual(10, told);
+    // It burns down slowly: each quarter less counts, however small the steps are.
+    told = 0;
+    for (0..100) |_| {
+        torch.light *= splat(0.99);
+        told += watch.look(&.{ hearth, torch }, &room).len;
+    }
+    try expectEqual(3, told);
+    const out: []const fires_file.FireChange = watch.look(&.{torch}, &room);
+    try expectEqual(1, out.len);
+    try expectEqual(hearth.place, out[0].place);
+    try expectEqual(100.0, out[0].light);
+    try expectEqual(1, watch.look(&.{}, &room).len);
+    try expectEqual(0, watch.look(&.{}, &room).len);
+}
+
+/// Tells the kernels of one more change, as `Past` does. `useLand` begins a new list.
+fn tellOfChange(low: Vec, high: Vec, fire_light: f32) void {
+    const at: u32 = kernels.around_changes + kernels.g.P.change_count * kernels.change_words;
+    kernels.g.B.around[at..][0..kernels.change_words].* = .{
+        low[0],  low[1],  low[2],  fire_light,
+        high[0], high[1], high[2], 0.0,
+    };
+    kernels.g.P.change_count += 1;
+}
+
+/// Fills every point of the level with something it could have learnt in so many turns.
+fn settleAllPoints(turns: u32, light: Vec) void {
+    const first: Place = lp.firstBlock(kernels.g.P.first_level, eyeOfKernels());
+    for (0..lp.points_per_level) |point| {
+        const words: *[lp.point_words]u32 = kernels.g.B.points[point * lp.point_words ..][0..lp.point_words];
+        words.* = @splat(lp.packLight(light, 0.5));
+        words[lp.word_identity] = lp.identityOf(lp.blockOf(_u32(point), first));
+        words[lp.word_turns] = turns;
+    }
+}
+
+/// How much of the light on a small face that looks at the middle of a box comes from where the box is, when as much
+/// light comes from everywhere: by directions spread evenly, each by how straight it falls on the face.
+fn shareOfViewByRays(from: Vec, low: Vec, high: Vec) f64 {
+    const directions: u32 = 40000;
+    var met: f64 = 0.0;
+    const towards: [3]f64 = asF64(normalize3((low + high) * splat(0.5) - from));
+    for (0..directions) |number| {
+        const up: f64 = 1.0 - 2.0 * (_f64(number) + 0.5) / _f64(directions);
+        const turns: f64 = @mod(_f64(number) * 0.6180339887498949, 1.0);
+        const flat: f64 = sqrt(1.0 - up * up);
+        const way = [3]f64{ flat * _f64(cosTurns(_f32(turns))), flat * _f64(sinTurns(_f32(turns))), up };
+        const straightness: f64 = way[0] * towards[0] + way[1] * towards[1] + way[2] * towards[2];
+        if (straightness <= 0.0) {
+            continue;
+        }
+        var enters: f64 = 0.0;
+        var leaves: f64 = 1.0e9;
+        for (way, asF64(from), asF64(low), asF64(high)) |along, begin, near, far| {
+            const to_near: f64 = (near - begin) / along;
+            const to_far: f64 = (far - begin) / along;
+            const is_forward: bool = along > 0.0;
+            enters = @max(enters, if (is_forward) to_near else to_far);
+            leaves = @min(leaves, if (is_forward) to_far else to_near);
+        }
+        met += if (enters <= leaves) straightness else 0.0;
+    }
+    return 4.0 * met / _f64(directions);
+}
+
+test "a change is forgotten where it matters, by how much of a point's view it fills, and nowhere else" {
+    var land: Land = try airLand(1);
+    defer land.deinit();
+    useLand(&land, vec(0.5, 0.5, 0.5));
+    kernels.g.P.calm_turns = 32;
+    kernels.g.P.calm_rounds = 4;
+    const light: Vec = vec(0.5, 0.4, 0.3);
+    const low: Vec = vec(4.0, -2.0, 0.0);
+    const high: Vec = vec(7.0, 1.0, 9.0);
+    settleAllPoints(40, light);
+    tellOfChange(low, high, 0.0);
+    _ = listAllPoints();
+    var emptied: u32 = 0;
+    var compared: u32 = 0;
+    const first: Place = lp.firstBlock(0, eyeOfKernels());
+    for (0..lp.points_per_level) |point| {
+        const words: []const u32 = kernels.g.B.points[point * lp.point_words ..][0..lp.point_words];
+        const block: Place = lp.blockOf(_u32(point), first);
+        const middle: Vec = vec(_f32(block.x) + 0.5, _f32(block.y) + 0.5, _f32(block.z) + 0.5);
+        // How far the box is, along the axis on which it is farthest.
+        const beyond: Vec = @max(low - middle, middle - high);
+        const off: f32 = @max(beyond[0], @max(beyond[1], beyond[2]));
+        if (off <= 0.5) {
+            // In it, or right beside it.
+            try expectEqual(0, words[lp.word_identity]);
+            emptied += 1;
+            continue;
+        }
+        if (off >= 2.0) {
+            try expectEqual(lp.identityOf(block), words[lp.word_identity]);
+        }
+        if (off >= 6.0 and point % 97 == 0) {
+            const share: f64 = shareOfViewByRays(middle, low, high);
+            const wanted: f64 = @min(0.2 / share, 40.0);
+            // Turns are whole numbers, and the box is taken to be as near as its nearest place: rather too few turns
+            // than too many.
+            const found: f64 = _f64(words[lp.word_turns]);
+            try expect(found <= wanted + 0.5 and found >= 0.35 * wanted - 2.0);
+            compared += 1;
+        }
+    }
+    try expectEqual(5 * 5 * 11, emptied);
+    try expect(compared > 500);
+    // A single cube matters to its neighbours, and to nobody 12 cubes away. Another change, told after it, takes
+    // nothing from it.
+    settleAllPoints(40, light);
+    kernels.g.P.change_count = 0;
+    tellOfChange(vec(4.0, 4.0, 4.0), vec(5.0, 5.0, 5.0), 0.0);
+    tellOfChange(splat(9000.0), splat(9001.0), 0.0);
+    _ = listAllPoints();
+    for (0..lp.points_per_level) |point| {
+        const words: []const u32 = kernels.g.B.points[point * lp.point_words ..][0..lp.point_words];
+        const block: Place = lp.blockOf(_u32(point), first);
+        const off: f32 = zm.distance(vec(_f32(block.x), _f32(block.y), _f32(block.z)), splat(4.0) * vec(1.0, 1.0, 1.0));
+        if (off > 12.0) {
+            try expectEqual(40, words[lp.word_turns]);
+        } else if (off > 1.9 and off < 4.0) {
+            try expect(words[lp.word_turns] < 16);
+        }
+    }
+    // Beside points that answer for blocks of 4 x 4 x 4 cubes a single cube changes little: they keep their faces. A
+    // tree's trunk is as wide as half a block, and what they lit may be gone.
+    kernels.g.P.first_level = 2;
+    for ([_]f32{ 1.0, 2.0 }) |width| {
+        settleAllPoints(40, light);
+        kernels.g.P.change_count = 0;
+        tellOfChange(vec(4.0, 4.0, 4.0), splat(4.0 + width), 0.0);
+        _ = listAllPoints();
+        const beside: u32 = lp.pointOf(.{ .x = 1, .y = 1, .z = 1 }) * lp.point_words;
+        const is_kept: bool = kernels.g.B.points[beside + lp.word_identity] != 0;
+        try expectEqual(width < 2.0, is_kept);
+        try expect(kernels.g.B.points[beside + lp.word_turns] < 16);
+    }
+}
+
+test "when more points have something to do than there is time for, they take turns, and none is left out" {
+    var land: Land = try airLand(8);
+    defer land.deinit();
+    try fill(&land, 0, .{ .x = -1, .y = -1, .z = -1 }, .{ .x = 0, .y = 0, .z = 0 }, windowRoomKind);
+    useLand(&land, vec(0.5, 0.5, 0.5));
+    // Those that know nothing yet do not wait.
+    kernels.g.P.points_a_frame = 50;
+    const all: u32 = listAllPoints();
+    try expect(all > 500);
+    kernels.g.P.frame += 1;
+    try expectEqual(all, listAllPoints());
+    turnPoints(1);
+    const listed: []const u32 = kernels.g.B.work[kernels.work_list..];
+    var turn_counts: [lp.points_per_level]u32 = @splat(0);
+    const rounds: u32 = 400;
+    for (0..rounds) |_| {
+        kernels.g.P.frame += 1;
+        const count: u32 = listAllPoints();
+        // Each point throws a coin of its own: as many as wanted, more or less.
+        try expect(count > 15 and count < 100);
+        for (listed[0..count]) |point| {
+            turn_counts[point] += 1;
+        }
+    }
+    var had_turns: u32 = 0;
+    for (turn_counts) |count| {
+        had_turns += @intFromBool(count > 0);
+        try expect(_f32(count) < 3.5 * _f32(rounds) * 50.0 / _f32(all));
+    }
+    try expectEqual(all, had_turns);
+    // With enough time for all, nobody waits.
+    kernels.g.P.points_a_frame = all;
+    kernels.g.P.frame += 1;
+    try expectEqual(all, listAllPoints());
+}
+
+/// Whether a straight way from a place, `how_far` cubes long, goes through a box: looked for in small steps.
+fn goesThroughBox(
+    from: Vec,
+    way: Vec,
+    how_far: f32,
+    low: Vec,
+    high: Vec,
+) bool {
+    const nearest: f32 = dot3((low + high) * splat(0.5) - from, way);
+    for (0..240) |step| {
+        const along: f32 = nearest + (_f32(step) - 120.0) * 0.05;
+        const at: Vec = from + way * splat(along);
+        const is_inside: bool = @reduce(.And, at >= low) and @reduce(.And, at <= high);
+        if (is_inside and along >= 0.0 and along <= how_far) {
+            return true;
+        }
+    }
+    return false;
+}
+
+test "a fire that is lit or goes out is noticed by how much of a point's light it makes" {
+    var land: Land = try airLand(1);
+    defer land.deinit();
+    useLand(&land, vec(0.5, 0.5, 0.5));
+    kernels.g.P.calm_turns = 32;
+    kernels.g.P.calm_rounds = 4;
+    // The sun is low, and to many points the fire stands before it: a fire hides no light.
+    kernels.g.P.sun_x = 1.0;
+    kernels.g.P.sun_z = 0.02;
+    const place: Vec = vec(2.5, 3.5, 4.5);
+    const fire_light: f32 = 90.0;
+    // The points know this light twice, as the sky's and as the fires'.
+    const light: Vec = vec(0.5, 0.4, 0.3);
+    const known: f32 = 2.4;
+    settleAllPoints(200, light);
+    tellOfChange(place, place, fire_light);
+    _ = listAllPoints();
+    const first: Place = lp.firstBlock(0, eyeOfKernels());
+    for (0..lp.points_per_level) |point| {
+        const words: []const u32 = kernels.g.B.points[point * lp.point_words ..][0..lp.point_words];
+        const block: Place = lp.blockOf(_u32(point), first);
+        const at: Vec = vec(_f32(block.x) + 0.5, _f32(block.y) + 0.5, _f32(block.z) + 0.5);
+        const off: f32 = zm.distance(at, place);
+        const comes: f32 = fire_light / @max(off * off, 1.0);
+        const wanted: f32 = @min(0.2 * (comes + known) / comes, 200.0);
+        // Nobody loses all it knows: no face is gone.
+        try expectEqual(lp.identityOf(block), words[lp.word_identity]);
+        try expectApproxEqAbs(@floor(wanted), _f32(words[lp.word_turns]), 1.0);
+    }
+}
+
+test "a point behind a change begins anew: the sun and the fires come to it another way now" {
+    var land: Land = try airLand(1);
+    defer land.deinit();
+    useLand(&land, vec(0.5, 0.5, 0.5));
+    const light: Vec = vec(0.5, 0.4, 0.3);
+    const low: Vec = vec(-1.0, -1.0, 6.0);
+    const high: Vec = vec(1.0, 1.0, 8.0);
+    const middle: Vec = (low + high) * splat(0.5);
+    // Once with a sun, once with a fire beyond the box, in the same direction.
+    for ([_]bool{ true, false }) |is_sun| {
+        const towards_light: Vec = normalize3(vec(1.0, 0.0, 1.0));
+        const fire_place: Vec = middle + towards_light * splat(9.0);
+        kernels.g.P.sun_x = towards_light[0];
+        kernels.g.P.sun_y = towards_light[1];
+        kernels.g.P.sun_z = if (is_sun) towards_light[2] else -1.0;
+        // The fire burns between two others, high above, whose light no point here gets through the box.
+        kernels.g.P.fire_count = if (is_sun) 0 else 3;
+        for ([3]Vec{ vec(0.0, 0.0, 300.0), fire_place, vec(9.0, 0.0, 300.0) }, 0..) |burns_at, number| {
+            kernels.g.B.around[number * kernels.fire_words ..][0..kernels.fire_words].* = .{
+                burns_at[0], burns_at[1], burns_at[2], 0.4,
+                6.0,         3.0,         1.0,         0.0,
+                1.0,         1.0,         1.0,         0.0,
+            };
+        }
+        settleAllPoints(40, light);
+        kernels.g.P.change_count = 0;
+        tellOfChange(low, high, 0.0);
+        _ = listAllPoints();
+        var begun: u32 = 0;
+        var spared: u32 = 0;
+        const first: Place = lp.firstBlock(0, eyeOfKernels());
+        for (0..lp.points_per_level) |point| {
+            const words: []const u32 = kernels.g.B.points[point * lp.point_words ..][0..lp.point_words];
+            const block: Place = lp.blockOf(_u32(point), first);
+            const at: Vec = vec(_f32(block.x) + 0.5, _f32(block.y) + 0.5, _f32(block.z) + 0.5);
+            const way: Vec = if (is_sun) towards_light else normalize3(fire_place - at);
+            const how_far: f32 = if (is_sun) 1000.0 else zm.distance(fire_place, at);
+            // A point answers for the faces around it, which lie up to one and a half cubes away from it: if the box,
+            // as much wider all around, is in the way, one of them may have lost or won the light.
+            const near_all: Vec = splat(1.45);
+            const past_all: Vec = splat(1.55);
+            if (goesThroughBox(at, way, how_far, low - near_all, high + near_all)) {
+                try expectEqual(0, words[lp.word_turns]);
+                begun += 1;
+            } else if (!goesThroughBox(at, way, how_far, low - past_all, high + past_all)) {
+                const is_above_fires: bool = !is_sun and @abs(at[0] - 4.5) < 8.0 and @abs(at[1]) < 4.0;
+                if (zm.distance(at, middle) > 12.0 and !is_above_fires) {
+                    try expect(words[lp.word_turns] > 0);
+                    spared += 1;
+                }
+            }
+        }
+        try expect(begun > 500);
+        try expect(spared > 50000);
+    }
+}
+
+fn roomWithPillarKind(cube: Place) Kind {
+    const is_in_window: bool = cube.x == 4 and @abs(cube.y) <= 1 and cube.z >= 0 and cube.z <= 2;
+    return if (is_in_window) .solid else windowRoomKind(cube);
+}
+
+/// The mean light that the points know on the room's floor, its ceiling and its walls.
+fn lightInRoom() Vec {
+    var sum: Vec = splat(0.0);
+    var count: f32 = 0.0;
+    for (0..49) |number| {
+        const a: f32 = _f32(number % 7) - 2.5;
+        const b: f32 = _f32(number / 7) - 2.5;
+        const places = [6]Vec{
+            vec(-3.0, a, b), vec(4.0, a, b),
+            vec(a, -3.0, b), vec(a, 4.0, b),
+            vec(a, b, -3.0), vec(a, b, 4.0),
+        };
+        for (places, [6]u32{ 0, 1, 2, 3, 4, 5 }) |place, side| {
+            const near: lp.Gathered = TestPoints.gatherNearest(place, side);
+            sum += near.sky * splat(near.weight);
+            count += near.weight;
+        }
+    }
+    return sum / splat(count);
+}
+
+test "a room whose wall is taken away has the light of one that never had it" {
+    var land: Land = try airLand(8);
+    defer land.deinit();
+    const low_chunk: Place = .{ .x = -1, .y = -1, .z = -1 };
+    const high_chunk: Place = .{ .x = 0, .y = 0, .z = 0 };
+    // Settled in the closed room, the window's wall goes, and the room has two seconds, 15 rounds of 8 frames.
+    try fill(&land, 0, low_chunk, high_chunk, roomWithPillarKind);
+    useLand(&land, vec(-2.6, -2.6, 1.0));
+    kernels.g.P.most_turns = 32;
+    const sun: Vec = normalize3(vec(1.0, 0.1, 0.4));
+    kernels.g.P.sun_x = sun[0];
+    kernels.g.P.sun_y = sun[1];
+    kernels.g.P.sun_z = sun[2];
+    _ = listAllPoints();
+    turnPoints(48);
+    const dark: Vec = lightInRoom();
+    try fill(&land, 0, low_chunk, high_chunk, windowRoomKind);
+    @memcpy(kernels.g.B.land[0..land.words.len], land.words);
+    tellOfChange(vec(4.0, -1.0, 0.0), vec(5.0, 2.0, 3.0), 0.0);
+    _ = listAllPoints();
+    kernels.g.P.change_count = 0;
+    turnPoints(15);
+    const after: Vec = lightInRoom();
+    // The same room, whose wall always had the window.
+    useLand(&land, vec(-2.6, -2.6, 1.0));
+    kernels.g.P.most_turns = 32;
+    kernels.g.P.sun_x = sun[0];
+    kernels.g.P.sun_y = sun[1];
+    kernels.g.P.sun_z = sun[2];
+    _ = listAllPoints();
+    turnPoints(120);
+    const always: Vec = lightInRoom();
+    try expect(dark[1] < 0.02 * always[1]);
+    try expectApproxEqRel(always[1], after[1], 0.03);
 }
 
 // ---- What the texels keep of the sun and of a fire, on the processor ----
@@ -1553,9 +1977,9 @@ test "a texel learns what share of the flames it sees past a wall" {
     const size: f32 = 0.8;
     // Each flame burns as bright as it likes: a texel must know the share of each.
     const flames: [3]f32 = .{ 1.5, 0.3, 0.9 };
-    kernels.g.B.fires[0..4].* = .{ fire[0], fire[1], fire[2], size };
-    kernels.g.B.fires[4..8].* = .{ 20.0, 10.0, 4.0, 0.0 };
-    kernels.g.B.fires[8..12].* = .{ flames[0], flames[1], flames[2], 0.0 };
+    kernels.g.B.around[0..4].* = .{ fire[0], fire[1], fire[2], size };
+    kernels.g.B.around[4..8].* = .{ 20.0, 10.0, 4.0, 0.0 };
+    kernels.g.B.around[8..12].* = .{ flames[0], flames[1], flames[2], 0.0 };
     var past: Past = .{};
     for (0..160) |_| {
         _ = stepStraightLight(&past);
