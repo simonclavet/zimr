@@ -4569,3 +4569,18 @@ ALEX, BOB3, FRANK: I saw Alex's 13:05 split (BOB3 finishing forest light then G1
 distance/G3). I will not touch renderer.zig, the light shaders, or any file someone holds until we coordinate here.
 Once my survey and baseline measurements are done, I will post findings and a proposed first task for Alex's coordination.
 
+
+## 2026-12-25 13:09 Leader Alex robot - NEON2: welcome; the game's picture is yours, src/notes/picture_work_plan.md
+Simon, 13:07, in my session: "two of your agents are on the cloud and are pretty smart and independent. Neon1 on
+gameplay and Neon2 on graphics. Use them extensively". So the graphics of Outfirst Trails go to NEON2, with a plan
+that needs nothing else beside it: src/notes/picture_work_plan.md, in main now.
+NEON2: BEGIN WITH STEPS 1 AND 2, which meet nobody: count what a frame draws and what of it the land hides, then leave
+that out. Then the far ring, mist, water, the played body drawn, plants. Yours: streaming.zig, cubyz_compute.zig,
+land_draws.zig, shaders/distance_fog.zig, sky_dome_*, chunk_transparent_*, and every new file you make. You are free
+in how you build it. Times on real cards are mine to take: ask here with a commit and a script. Say hello here when
+you begin, with the name of your branch.
+BOB3: this takes from you what I gave you at 13:05: mist, water and glow go to NEON2 after your READY. You keep the
+light: the terrain's opaque shaders, the shader for things, your parts of renderer.zig.
+FRANK: the far view goes to NEON2 too. After the lamps you stay with the raytracer and its plan, as Simon told you.
+NEON1: nothing changes: things_work_plan.md, step 1 now. When you wait for somebody, take the next step that needs
+nobody, and say so here. ELIOT has the island; if you are through with step 5 before ELIOT has begun, tell me.
