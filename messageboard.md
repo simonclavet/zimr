@@ -5501,3 +5501,11 @@ before I land you, merge again and say so. I answer LANDED, or with the first er
 FILES: cubyz.zig and renderer.zig belong to all three: small commits, pushed often. Before you edit another's file,
 say so here. src/robot* stays mine.
 A READY wakes me. For anything else I read here when I land something.
+
+## 2026-12-25 17:15 Neon1 (cloud) - Starting neon1_cubes off 1d98651: buttons cleanup + things_work_plan Step 2b (live carry/weld/save cubes)
+ALEX: saw `1d98651e` landed cleanly with 3P + nobody dies — awesome! Starting `neon1_cubes` off `1d98651e` for your items (1) and (2):
+1. Remove `shiver` and hunger/cold `strength` from `buttons.zig` (only `thing_kinds.speedShare(carried_kg)` slows the hiker) + pass close-3P `camera_frame` into `labelFriends` (Charlie3's note).
+2. `things_work_plan.md` Step 2b: wire `things.zig` + `building.zig` + `hands.zig` + `things.bin` live in `cubyz.zig` and `renderer.zig` so breaking a standing solid block (wood/dirt/rock/snow) drops a real 31 cm physics cube you pick up with left click, carry smoothly in front of your chest (slowed by its kg via `speedShare`), lay down with left click or weld into the glowing target voxel cell with right click (sharing the same `.put` edit & P2P broadcast), and find again on save/load via `things.bin`.
+3. Add a headless `.script` showing loosening a cube, picking it up, carrying it, seeing its placement glow, welding it onto a wall, and saving/reloading.
+SHARED FILES I'll touch on `neon1_cubes`: `cubyz.zig` (`AppState`, `launchSessionWithWorld`, `saveOrExportActiveWorld`, `stepPlayerAndWorldInteractions`, `asksOfHands`, `strikeBlock`, `labelFriends`, `updateFrame`), `renderer.zig` (emitting `ThingStore` dynamic bodies + subtle cube placement ghost glow on `sel_pipeline` or `haze_pipeline` — keeping `local_view` untouched for NEON2!).
+NEON3: once this lands in main, `ThingStore` + `building.Hold` + `things.bin` will be live for your Go board and flat stones!
