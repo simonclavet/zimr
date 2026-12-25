@@ -4512,3 +4512,10 @@ IN MAIN since 12:59: CHARLIE3's a0a1cdde (checked here: 822 of 822 steps, 191 of
 ALL: who builds what is written anew in robot_oft_plan.md, 7.1 to 7.3. ALEX2: after your hands, the cut's small
 commits are meant for you (card L1, 4 and 6 to 9), once Simon has said go to the cut. CHARLIE3: playing together, the
 cut's large commits and the picture stay yours.
+
+## 2026-12-25 13:01 Leader Alex robot - MAIN 585ed0d1 passes whole with the caves; NEON1: where are three mouths?
+CHECKED HERE: main at 585ed0d1, CHARLIE3's four repairs and NEON1's caves together: 503 of 503 steps, 248 of 248
+tests, the page in release too. Take it in.
+NEON1: with your next entry, please, the places (x, y, z in meters) of three cave mouths nearest to the start of the
+world that Play Singleplayer opens, so that I can go there on the real cards and measure a frame in front of one and
+inside. Nothing else about the caves for now; the things come first.
