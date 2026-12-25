@@ -37,6 +37,8 @@ const _usize = zm._usize;
 const sqrt = zm.sqrt;
 const Vec = zm.Vec;
 const splat = zm.splat;
+const vec = zm.vec;
+const Vec3 = zm.Vec3;
 
 const column_kernel = @import("column_kernel.zig");
 const items = @import("items.zig");
@@ -329,6 +331,19 @@ fn windowStart(at: i32, width: i32, step: i32, count: i32) i32 {
     return @divFloor(at + @divExact(group, 2), group) * step - @divExact(count, 2);
 }
 
+/// The cubes of some chunks, from the lowest to the highest.
+fn cubesOf(lowest: Place, highest: Place) CubeBox {
+    const width: i32 = voxel.chunk_size;
+    return .{
+        .low = .{ .x = lowest.x * width, .y = lowest.y * width, .z = lowest.z * width },
+        .high = .{
+            .x = highest.x * width + width - 1,
+            .y = highest.y * width + width - 1,
+            .z = highest.z * width + width - 1,
+        },
+    };
+}
+
 /// The cubes of the finest ring in the place of some cubes of `ring`.
 fn inFinest(ring: u32, box: CubeBox) CubeBox {
     const shift: u5 = @intCast(ring);
@@ -362,11 +377,12 @@ pub const LightLand = struct {
     /// `MeshStorage.next_revision` at the last look at the meshes.
     seen_revision: u64 = 0,
     reading: *Reading,
-    /// WHERE CUBES CAME OR WENT, in cubes of the finest ring. Whoever has told the light of it empties the list.
+    /// WHERE CUBES CAME OR WENT, in cubes of the finest ring, and where land came into sight that no ring had. Whoever
+    /// has told the light of it empties the list.
     changes: ArrayList(CubeBox) = .empty,
-    /// Whether land has come to where there was none at all: then all the light is another. Whoever has told the light
-    /// sets it back.
-    has_new_land: bool = false,
+    /// Whether the copy has had all that is drawn, since it began or since the player came to another land. Until then
+    /// the light has little to go by, and nothing is told as a change.
+    is_whole: bool = false,
     /// Whether some land had no room.
     is_full: bool = false,
     /// Whether the copy has a column that is not drawn any more.
@@ -410,6 +426,9 @@ pub const LightLand = struct {
             });
         }
         const has_moved: bool = try self.moveWindows(eye);
+        if (has_moved and !self.hasColumn()) {
+            self.is_whole = false;
+        }
         if (has_moved or meshes.next_revision != self.seen_revision) {
             try self.look(meshes, eye);
             self.seen_revision = meshes.next_revision;
@@ -441,6 +460,30 @@ pub const LightLand = struct {
             }
             self.has_leaving = false;
         }
+        if (!self.is_whole) {
+            self.is_whole = self.work.items.len == 0 and self.hasColumn();
+        }
+    }
+
+    /// THE WAY FROM THE GAME'S PLACES TO THE LIGHT'S: a place in meters from the floating origin, times the blocks in a
+    /// meter, and this added.
+    pub fn offsetFrom(self: *const LightLand, floating_origin: [3]i32) Vec {
+        return vec(
+            _f32(floating_origin[0] * voxel.blocks_per_m - self.zero[0]),
+            _f32(floating_origin[1] * voxel.blocks_per_m - self.zero[1]),
+            _f32(floating_origin[2] * voxel.blocks_per_m - self.zero[2]),
+        );
+    }
+
+    fn hasColumn(self: *const LightLand) bool {
+        for (self.columns) |*ring_columns| {
+            for (ring_columns) |*column| {
+                if (column.is_there) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /// Lets the light count from another block, and begins the copy anew.
@@ -453,7 +496,6 @@ pub const LightLand = struct {
             }
         }
         self.zero = zero;
-        self.has_new_land = true;
     }
 
     fn forget(self: *LightLand, ring: u32, number: usize) Allocator.Error!void {
@@ -603,10 +645,9 @@ pub const LightLand = struct {
     ) copy.Error!u32 {
         const ring: u32 = work.ring;
         const column: *Column = &self.columns[ring][work.number];
-        if (!column.is_there and !self.isInOtherRing(ring, column)) {
-            self.has_new_land = true;
-        }
+        const comes_into_sight: bool = !column.is_there and !self.isInOtherRing(ring, column);
         const first_layer: i32 = self.land.firstChunk(ring).z;
+        var highest_layer: ?i32 = null;
         var chunks_read: u32 = 0;
         var is_solid_over: bool = false;
         var layer: i32 = first_layer + layers;
@@ -634,6 +675,7 @@ pub const LightLand = struct {
                 column.solid_under = if (is_solid) column.solid_under | bit else column.solid_under & ~bit;
             } else if (column.revisions[place] != mesh.?.revision) {
                 self.reading.read(mesh.?, &self.layer_colors);
+                highest_layer = highest_layer orelse layer;
                 try self.setChunk(ring, chunk);
                 const is_solid_under: bool = self.reading.is_solid_under;
                 column.solid_under = if (is_solid_under) column.solid_under | bit else column.solid_under & ~bit;
@@ -644,6 +686,11 @@ pub const LightLand = struct {
         }
         column.is_there = true;
         column.is_stale = false;
+        if (comes_into_sight and self.is_whole) {
+            const lowest: Place = .{ .x = column.x, .y = column.y, .z = column.lowest_layer };
+            const highest: Place = .{ .x = column.x, .y = column.y, .z = highest_layer orelse column.lowest_layer };
+            try self.changes.append(self.gpa, inFinest(ring, cubesOf(lowest, highest)));
+        }
         return chunks_read;
     }
 
@@ -851,6 +898,34 @@ const Hike = struct {
         return .{ .x = block[0] - zero[0], .y = block[1] - zero[1], .z = block[2] - zero[2] };
     }
 
+    /// The box, for the light, from the lowest chunk of a column to the highest that has a face, by the meshes alone.
+    fn boxOfColumn(self: *Hike, column: voxel.ChunkPosition) !CubeBox {
+        const wide: i32 = column.chunkWidthBlocks();
+        // A coarse voxel ends below where the finest one has the top of the land.
+        const drop: i32 = column.voxel_size - 1;
+        var box: ?CubeBox = null;
+        var entry_iter: meshing.MeshStorage.EntryMap.ValueIterator = self.meshes.entries.valueIterator();
+        while (entry_iter.next()) |entry_ptr| {
+            const mesh: *const meshing.ChunkMeshEntry = entry_ptr.*;
+            const is_of_column: bool = mesh.pos.voxel_size == column.voxel_size and
+                mesh.pos.world_x == column.world_x and mesh.pos.world_y == column.world_y;
+            if (is_of_column) {
+                const low: Place = self.placeOf(.{ mesh.pos.world_x, mesh.pos.world_y, mesh.pos.world_z - drop });
+                const has_faces: bool = mesh.opaque_faces.items.len + mesh.transparent_faces.items.len > 0;
+                const chunk: CubeBox = .{
+                    .low = low,
+                    .high = .{
+                        .x = low.x + wide - 1,
+                        .y = low.y + wide - 1,
+                        .z = low.z + if (has_faces) wide - 1 else 0,
+                    },
+                };
+                box = if (box) |sum| sum.with(chunk) else chunk;
+            }
+        }
+        return box orelse error.TestNoColumn;
+    }
+
     /// The kind that the copy has for a block of the world, in full detail.
     fn kindAt(self: *const Hike, block: [3]i32) ?Kind {
         return self.light_land.land.kindAt(0, self.placeOf(block));
@@ -915,19 +990,25 @@ test "the copy has every cube as the world has it, in each detail that is drawn"
     var hike: Hike = undefined;
     try hike.init();
     defer hike.deinit();
+    // What the light begins with is no change.
+    try expect(!hike.light_land.is_whole);
     try hike.arriveAt(test_start);
-    // Farther out, a column of each coarser ring.
+    try expect(hike.light_land.is_whole);
+    try expectEqual(0, hike.light_land.changes.items.len);
+    // Farther out, a column of each coarser ring comes into sight, and that is told.
     const levels = [_]voxel.LodLevel{ .lod_2, .lod_4, .lod_8, .lod_16 };
     for (levels, [_]i32{ 130, 260, 520, 1100 }) |level, off| {
-        try hike.bring(voxel.ChunkPosition.fromWorldPos(.{ test_start[0] + off, test_start[1], 0 }, level).column());
+        const column: voxel.ChunkPosition =
+            voxel.ChunkPosition.fromWorldPos(.{ test_start[0] + off, test_start[1], 0 }, level).column();
+        try hike.bring(column);
+        try expectEqual(1, hike.light_land.changes.items.len);
+        try expectEqual(try hike.boxOfColumn(column), hike.light_land.changes.items[0]);
+        hike.light_land.changes.clearRetainingCapacity();
     }
     const counts: [3]usize = try hike.expectSame();
     for (counts) |count| {
         try expect(count > 10_000);
     }
-    // All land came where there was none, and none of it is a change.
-    try expect(hike.light_land.has_new_land);
-    try expectEqual(0, hike.light_land.changes.items.len);
     // Over the land all is open, under it all is solid. The table goes along when the player climbs.
     for ([_]i32{ 0, 300, -100 }) |climb| {
         hike.eye[2] += climb;
@@ -1110,8 +1191,7 @@ test "while coarse land gives way to finer, every place is in the copy, and none
     const coarse: voxel.ChunkPosition = .fromWorldPos(.{ test_start[0], test_start[1], 0 }, .lod_2);
     const first: voxel.ChunkPosition = .{ .world_x = coarse.world_x, .world_y = coarse.world_y, .world_z = 0 };
     try hike.bring(coarse);
-    try expect(hike.light_land.has_new_land);
-    hike.light_land.has_new_land = false;
+    try expect(hike.light_land.is_whole);
     const Seen = struct {
         fn columnsOf(light_land: *const LightLand, ring: usize) usize {
             var count: usize = 0;
@@ -1138,8 +1218,44 @@ test "while coarse land gives way to finer, every place is in the copy, and none
         try expectEqual(0, Seen.columnsOf(&hike.light_land, ring));
     }
     try expectEqual(0, hike.light_land.land.recordCount());
-    try expect(!hike.light_land.has_new_land);
     try expectEqual(0, hike.light_land.changes.items.len);
+    // It is not whole again before some of the other land is there, which is no change either.
+    try expect(!hike.light_land.is_whole);
+    const there: voxel.ChunkPosition = .fromWorldPos(.{ hike.eye[0], hike.eye[1], 0 }, .lod_2);
+    try hike.bring(there.column());
+    try expect(hike.light_land.is_whole);
+    try expectEqual(0, hike.light_land.changes.items.len);
+}
+
+test "a place in the game is in the same block for the light, wherever the floating origin is" {
+    var hike: Hike = undefined;
+    try hike.init();
+    defer hike.deinit();
+    // So far out that the light counts from another block than the world does.
+    try hike.arriveAt(.{ -90_000, 70_000 });
+    try expect(hike.light_land.zero[0] != 0 and hike.light_land.zero[1] != 0);
+    const east_m: i32 = @divFloor(hike.eye[0], voxel.blocks_per_m);
+    const north_m: i32 = @divFloor(hike.eye[1], voxel.blocks_per_m);
+    for ([_][3]i32{ .{ east_m, north_m, 0 }, .{ east_m - 96, north_m + 33, 16 } }) |floating_origin| {
+        const offset: Vec = hike.light_land.offsetFrom(floating_origin);
+        var solid_count: usize = 0;
+        var open_count: usize = 0;
+        for (0..1000) |number| {
+            const block: [3]i32 = .{
+                hike.eye[0] - 5 + _i32(number % 10),
+                hike.eye[1] - 5 + _i32((number / 10) % 10),
+                hike.eye[2] - 9 + _i32(number / 100),
+            };
+            const middle_m: Vec3 = voxel.localMiddleOf(floating_origin, block);
+            const place: Vec =
+                vec(middle_m[0], middle_m[1], middle_m[2]) * splat(_f32(voxel.blocks_per_m)) + offset;
+            const kind: Kind = hike.light_land.land.kindAt(0, vr.fineCubeAt(place)).?;
+            try expectEqual(hike.kindOfBlock(hike.world.getLoadedBlock(block[0], block[1], block[2]).?), kind);
+            solid_count += @intFromBool(kind == .solid);
+            open_count += @intFromBool(kind == .open);
+        }
+        try expect(solid_count > 100 and open_count > 100);
+    }
 }
 
 test "only a few chunks are read in a frame, the nearest first" {

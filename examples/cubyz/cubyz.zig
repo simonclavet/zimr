@@ -59,6 +59,7 @@ pub const texture_levels = @import("texture_levels.zig");
 const block_size = @import("shaders/block_size.zig");
 const closed_seams = @import("shaders/closed_seams.zig");
 const bounced_light_land = @import("bounced_light_land.zig");
+const bounced_light_sources = @import("bounced_light_sources.zig");
 const land_draws = @import("land_draws.zig");
 const shadow_map = @import("shaders/shadow_map.zig");
 const crisp_texels = @import("shaders/crisp_texels.zig");
@@ -4704,6 +4705,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             else
                 wished_scale;
             const changes: frame_costs.Changes = app_state.costs.changes();
+            var bounced_light_wish: ?renderer.BouncedLightWish = null;
+            if (app_state.mesh_storage) |*mesh_storage| {
+                if (app_state.ui_state.settings.bounced_light_enabled) {
+                    bounced_light_wish = .{
+                        .meshes = mesh_storage,
+                        .detail = if (app_state.touch.is_in_use) .phone else .computer,
+                    };
+                }
+            }
             const drawing_began_ms: f64 = z.monotonicMilliseconds();
             app_state.world_renderer.renderWorld(
                 frame,
@@ -4721,6 +4731,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.ui_state.settings.bloom_enabled and changes.has_bloom,
                 app_state.ui_state.settings.shadows_enabled and changes.has_shadows,
                 &app_state.eye,
+                bounced_light_wish,
                 changes,
             );
             app_state.last_frame.drawing_ms = @floatCast(z.monotonicMilliseconds() - drawing_began_ms);
@@ -4774,6 +4785,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .using_gpu_indirect = render_stats.using_gpu_indirect,
             .using_dual_source = render_stats.using_dual_source,
             .bloom_active = render_stats.bloom_active,
+            .has_bounced_light = render_stats.has_bounced_light,
             .eye_in_water = render_stats.eye_in_water,
             .pointer_locked = z.isPointerLocked(frame.input),
             .thumbs = if (app_state.touch.is_in_use) &app_state.touch else null,
@@ -5000,6 +5012,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(land);
     refAllDecls(land_draws);
     refAllDecls(bounced_light_land);
+    refAllDecls(bounced_light_sources);
     refAllDecls(shadow_map);
     refAllDecls(trailhead);
     refAllDecls(saved_player);

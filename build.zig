@@ -4636,6 +4636,9 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "menu_background_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "chunk_opaque_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "chunk_opaque_fs", shader_dir);
+    ctx.addShaderDepWith(mod, "chunk_bounced_fs", shader_dir, &.{
+        .{ .name = "light_points", .path = "src/gpu/forest_light_points.zig" },
+    });
     ctx.addShaderDepFrom(mod, "chunk_transparent_dual_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "chunk_transparent_alpha_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "entity_box_vs", shader_dir);
@@ -4654,6 +4657,7 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     mod.addImport("cubyz_trivial_vs_io", ctx.shader_cache.get("trivial_vs").?.io_mod);
     mod.addImport("cubyz_chunk_opaque_vs_io", ctx.shader_cache.get("chunk_opaque_vs").?.io_mod);
     mod.addImport("cubyz_chunk_opaque_fs_io", ctx.shader_cache.get("chunk_opaque_fs").?.io_mod);
+    mod.addImport("cubyz_chunk_bounced_fs_io", ctx.shader_cache.get("chunk_bounced_fs").?.io_mod);
     mod.addImport("cubyz_chunk_trans_dual_fs_io", ctx.shader_cache.get("chunk_transparent_dual_fs").?.io_mod);
     mod.addImport("cubyz_chunk_trans_alpha_fs_io", ctx.shader_cache.get("chunk_transparent_alpha_fs").?.io_mod);
     mod.addImport("cubyz_entity_box_vs_io", ctx.shader_cache.get("entity_box_vs").?.io_mod);

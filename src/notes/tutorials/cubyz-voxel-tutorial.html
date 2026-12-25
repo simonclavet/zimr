@@ -6023,8 +6023,8 @@ pub const GpuFaceArena = struct {
 }</code></pre>
 </details>
 
-<details class="src-fold" data-src="examples/cubyz/shaders/chunk_opaque_fs.zig" data-decl="pub fn shaderMain(">
-  <summary><code>chunk_opaque_fs.shaderMain</code> &mdash; <code>Sampler2DArray</code> texture lookup, biome tint, lighting, and horizon fog</summary>
+<details class="src-fold" data-src="examples/cubyz/shaders/land_shader.zig" data-decl="pub fn shaderMain(">
+  <summary><code>land_shader.shaderMain</code>, the body of <code>chunk_opaque_fs</code> &mdash; <code>Sampler2DArray</code> texture lookup, biome tint, lighting, and horizon fog</summary>
   <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
     var out: Out = undefined;
 
@@ -6047,9 +6047,10 @@ pub const GpuFaceArena = struct {
         world_pos[2] - io_in.u.camera_pos[2],
     );
     const along_face: Vec2 = crisp_texels.texelsPerPixel(normal, eye_ray, io_in.u.view_axis);
-    // The flags of `FaceAppearance.anim_flags` (`meshing.zig`) are whole numbers, but a GPU may bring them here a
-    // little off: 2 is a torch, 4 a picture turned by a quarter, whose two axes change places. No `if` may stand
-    // before a sample that chooses its level by itself, so this is worked out: 1 where the picture is turned, else 0.
+    // The flags of `FaceAppearance.anim_flags` (`meshing.zig`) are whole numbers, but a GPU may bring them here
+    // a little off: 2 is a torch, 4 a picture turned by a quarter, whose two axes change places. No `if` may
+    // stand before a sample that chooses its level by itself, so this is worked out: 1 where the picture is
+    // turned, else 0.
     const turned: f32 = clamp01(bl_anim[3] - 3.0);
     const texels_per_pixel: Vec2 = vec2(
         lerp(along_face[0], along_face[1], turned),
@@ -6064,7 +6065,8 @@ pub const GpuFaceArena = struct {
         world_pos[1] + normal[1] * 0.08,
         world_pos[2] + normal[2] * 0.08,
     );
-    const map_place: shadow_map.MapPlace = shadow_map.placeOf(mulMatPoint(io_in.u.sun_light_vp, sun_sample_pos));
+    const map_place: shadow_map.MapPlace =
+        shadow_map.placeOf(mulMatPoint(io_in.u.sun_light_vp, sun_sample_pos));
     const su: f32 = map_place.u;
     const sv: f32 = map_place.v;
     const texel: f32 = io_in.u.sun_shadow_params[1];
@@ -6123,10 +6125,11 @@ pub const GpuFaceArena = struct {
     const ao: f32 = clamp01(wp_ao[3]);
     const day_bright: f32 = io_in.u.params[2];
 
-    const sun_term: f32 = ndotl_sun * sky_light * day_bright * 0.76 * (if (moon_active) 1.0 else sun_vis);
+    const sun_term: f32 =
+        ndotl_sun * sky_light * day_bright * daylight.sun * (if (moon_active) 1.0 else sun_vis);
     const moon_vis: f32 = if (moon_active) sun_vis else 0.0;
-    const moon_term: f32 = ndotl_shadow * sky_light * (1.0 - day_bright) * 0.26 * moon_vis;
-    const amb_term: f32 = (0.26 + 0.48 * sky_light) * day_bright;
+    const moon_term: f32 = ndotl_shadow * sky_light * (1.0 - day_bright) * daylight.moon * moon_vis;
+    const amb_term: f32 = (daylight.without_sky + daylight.whole_sky * sky_light) * day_bright;
 
     // Warm torch/block RGB light from chunk lightmap.
     const bl_r: f32 = bl_anim[0] * 1.15;
@@ -6135,13 +6138,13 @@ pub const GpuFaceArena = struct {
 
     var lit_r: f32 = (io_in.u.sky_ambient[0] * amb_term +
         io_in.u.sun_color[0] * sun_term +
-        0.52 * moon_term) * face_shade;
+        daylight.moon_color[0] * moon_term) * face_shade;
     var lit_g: f32 = (io_in.u.sky_ambient[1] * amb_term +
         io_in.u.sun_color[1] * sun_term +
-        0.66 * moon_term) * face_shade;
+        daylight.moon_color[1] * moon_term) * face_shade;
     var lit_b: f32 = (io_in.u.sky_ambient[2] * amb_term +
         io_in.u.sun_color[2] * sun_term +
-        0.92 * moon_term) * face_shade;
+        daylight.moon_color[2] * moon_term) * face_shade;
 
     lit_r = @max(lit_r, bl_r) * ao;
     lit_g = @max(lit_g, bl_g) * ao;
@@ -6150,11 +6153,13 @@ pub const GpuFaceArena = struct {
     // ------------------------------------------------------------------------
     // Campfires, a match, a torch in the hand: up to 8 flickering lights, and the shadows of the first.
     // ------------------------------------------------------------------------
-    // Nothing is read while no fire burns or beyond its reach. The reads give their level, so they may stand in a loop.
+    // Nothing is read while no fire burns or beyond its reach. The reads give their level, so they may stand in
+    // a loop.
     const box_corner: Vec = io_in.u.shadow_meta;
     const fire0: Vec = io_in.u.fire_pos_rad[0];
     const to_fire0: Vec3 = vec3(fire0[0] - world_pos[0], fire0[1] - world_pos[1], fire0[2] - world_pos[2]);
-    const fire0_m: f32 = sqrt(to_fire0[0] * to_fire0[0] + to_fire0[1] * to_fire0[1] + to_fire0[2] * to_fire0[2]);
+    const fire0_m: f32 =
+        sqrt(to_fire0[0] * to_fire0[0] + to_fire0[1] * to_fire0[1] + to_fire0[2] * to_fire0[2]);
     var fire0_shadow: f32 = 1.0;
     if (box_corner[3] &gt; 0.5 and fire0_m &lt; fire0[3]) {
         // The way begins just before the face, in the open.
@@ -6179,8 +6184,8 @@ pub const GpuFaceArena = struct {
     var fire_r: f32 = 0.0;
     var fire_g: f32 = 0.0;
     var fire_b: f32 = 0.0;
-    // Each by a number known when the shader is built. A loop that picked them out of the settings by a number that
-    // changes took 58 ms more in every frame on a phone's GPU (an Adreno 7xx, Dec 24).
+    // Each by a number known when the shader is built. A loop that picked them out of the settings by a number
+    // that changes took 58 ms more in every frame on a phone's GPU (an Adreno 7xx, Dec 24).
     inline for (0..8) |fire_index| {
         const light: Vec3 = lightOfFire(
             io_in.u.fire_pos_rad[fire_index],
@@ -6198,6 +6203,33 @@ pub const GpuFaceArena = struct {
     lit_g += fire_g * fire_ao;
     lit_b += fire_b * fire_ao;
 
+    if (has_bounced_light) {
+        // The mean of the shadow map's four texels alone, without its fading out: where the map ends, the
+        // points know how much of the sun comes through.
+        const in_the_map: shadow_map.MapPlace = .{
+            .u = su,
+            .v = sv,
+            .depth = map_place.depth,
+            .strength = 1.0,
+        };
+        const has_map: bool = io_in.u.sun_shadow_params[0] &gt; 0.5;
+        const near_bias: f32 = io_in.u.sun_shadow_params[2] + 0.0032 * (1.0 - ndotl_shadow);
+        const lit: Vec3 = BouncedLight.litOf(io_in, .{
+            .at = world_pos,
+            .normal = normal,
+            .facing = ndotl_shadow,
+            .map_share = if (has_map) map_place.strength else 0.0,
+            .map_light = shadow_map.lightThrough(in_the_map, vec4(sd00, sd10, sd01, sd11), near_bias),
+            .corner_shade = ao,
+            .fire = vec3(fire_r * fire_ao, fire_g * fire_ao, fire_b * fire_ao),
+            .torch = vec3(bl_r * ao, bl_g * ao, bl_b * ao),
+            .without = vec3(lit_r, lit_g, lit_b),
+        });
+        lit_r = lit[0];
+        lit_g = lit[1];
+        lit_b = lit[2];
+    }
+
     // Emissive torches emit true HDR radiance into rgba16_float so they bloom warmly.
     if (bl_anim[3] &gt; 1.5 and bl_anim[3] &lt; 2.5) {
         lit_r = @max(lit_r, 2.35);
@@ -6209,7 +6241,8 @@ pub const GpuFaceArena = struct {
     var color_g: f32 = albedo[1] * lit_g;
     var color_b: f32 = albedo[2] * lit_b;
 
-    // Distance fog toward the sky dome's horizon color. At `fog_end` it hides everything, as nothing is drawn beyond.
+    // Distance fog toward the sky dome's horizon color. At `fog_end` it hides everything, as nothing is drawn
+    // beyond.
     const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
     const from_eye: Vec3 = vec3(eye_ray[0] * inv_dist, eye_ray[1] * inv_dist, eye_ray[2] * inv_dist);
@@ -11876,6 +11909,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>AtmospherePalette</code></td><td>Smooth day/sunset/night lighting and sky gradient shared by the sky dome, terrain fog, water, and entity shaders so distant hills melt seamlessly into the horizon at every time of day.</td></tr>
 <tr><td><code>evaluateAtmosphere</code></td><td>Evaluate sun direction, directional/ambient light colors, and sky gradient for <code>day_phase</code> in <code>[0, 1]</code> (<code>0.25 = sunrise, 0.50 = noon, 0.75 = sunset, 0.0 = midnight</code>).</td></tr>
 <tr><td><code>extractFrustumPlanes</code></td><td>Extract the 6 normalized inward-facing frustum planes from a column-major WebGPU/Vulkan <code>[0, 1]</code> <code>view_proj</code> matrix (<code>dot(n, p) + d &gt;= 0</code> means inside the frustum).</td></tr>
+<tr><td><code>BouncedLightWish</code></td><td>What the light that bounces is made from, handed to <code>WorldRenderer.renderWorld</code> while the setting is on.</td></tr>
 <tr><td><code>RenderStats</code></td><td>Per-frame draw telemetry written at the end of <code>WorldRenderer.renderWorld</code> and forwarded by <code>ClientApp.updateFrame</code> (<code>cubyz.zig</code>) into <code>game_ui.zig</code>'s F3 overlay.</td></tr>
 <tr><td><code>sun_shadow_resolution</code></td><td>Directional sun/moon shadow-map resolution (<code>1024x1024 rgba16_float</code> + <code>depth24_plus</code>, NEAREST).</td></tr>
 <tr><td><code>sun_shadow_extent_m</code></td><td>World span of the texel-snapped orthographic directional shadow frustum (<code>96 m / 1024 = 0.09375 m</code>).</td></tr>
@@ -12043,7 +12077,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>quickTransferSlot</code></td><td>Shift-click quick transfer between hotbar (<code>0..9</code>) and backpack (<code>9..36</code>).</td></tr>
 <tr><td><code>populateStarterInventory</code></td><td>Stock a newly launched world's player inventory with backcountry trail gear on the hotbar (Machete, Matches, Dry Twigs, Medium Branches, Thick Logs, Trail Flags, Brass Compass, Forged Pickaxe, River Stones), and food, traps and classic Cubyz building blocks in the backpack.</td></tr>
 <tr><td><code>applyTheme</code></td><td>Apply the player's chosen UI theme preset and optional 9-slice pixel-art skin onto <code>ui.ctx.style</code>.</td></tr>
-<tr><td><code>handleShortcuts</code></td><td>Process global UI hotkeys every frame before drawing menus (<code>Esc</code>, <code>I</code>/<code>Tab</code>/<code>E</code>, <code>T</code>, <code>F3</code>, <code>F8</code>, <code>F9</code>, hotbar <code>1..9</code>, and mouse wheel hotbar scrolling).</td></tr>
+<tr><td><code>handleShortcuts</code></td><td>Process global UI hotkeys every frame before drawing menus (<code>Esc</code>, <code>I</code>/<code>Tab</code>/<code>E</code>, <code>T</code>, <code>F3</code>, <code>F7</code>, <code>F8</code>, <code>F9</code>, hotbar <code>1..9</code>, and mouse wheel hotbar scrolling).</td></tr>
 <tr><td><code>renderUiFrame</code></td><td>Top-level per-frame UI entry point called once per frame by <code>ClientApp.updateFrame</code> (<code>cubyz.zig</code>).</td></tr>
 </table>
 

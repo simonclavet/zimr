@@ -271,6 +271,7 @@ const pairs = [_]Pair{
             "examples/cubyz/shaders/menu_background_fs.zig",
             "examples/cubyz/shaders/chunk_opaque_vs.zig",
             "examples/cubyz/shaders/chunk_opaque_fs.zig",
+            "examples/cubyz/shaders/land_shader.zig",
             "examples/cubyz/shaders/distance_fog.zig",
             "examples/cubyz/texture_levels.zig",
             "examples/cubyz/shaders/crisp_texels.zig",

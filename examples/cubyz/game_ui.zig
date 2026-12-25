@@ -87,6 +87,8 @@ pub const ClientSettings = struct {
     use_9slice_skin: bool = true,
     bloom_enabled: bool = true,
     shadows_enabled: bool = true,
+    /// The light of sun, sky and fires that bounces (`bounced_light.zig`).
+    bounced_light_enabled: bool = false,
     crosshair_style: CrosshairStyle = .plus,
     day_cycle_speed: f32 = 1.0,
     master_volume: f32 = 0.80,
@@ -171,6 +173,7 @@ pub const LiveWorldView = struct {
     using_gpu_indirect: bool = false,
     using_dual_source: bool = false,
     bloom_active: bool = true,
+    has_bounced_light: bool = false,
     eye_in_water: bool = false,
     player_world_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
     floating_origin: [3]i32 = .{ 0, 0, 0 },
@@ -977,7 +980,7 @@ fn openChat(state: *UiState) void {
     state.chat_frames_open = 0;
 }
 
-/// Process global UI hotkeys every frame before drawing menus (`Esc`, `I`/`Tab`/`E`, `T`, `F3`, `F8`,
+/// Process global UI hotkeys every frame before drawing menus (`Esc`, `I`/`Tab`/`E`, `T`, `F3`, `F7`, `F8`,
 /// `F9`, hotbar `1..9`, and mouse wheel hotbar scrolling). Called at the start of `renderUiFrame`.
 /// When aiming directly at a backcountry pickup (`view.has_e_interact`), `E` is left to world pickup
 /// while `I` and `Tab` always open the backpack cleanly.
@@ -992,6 +995,9 @@ pub fn handleShortcuts(
 
     if (z.isKeyPressed(frame.input, .f3)) {
         state.show_f3_debug = !state.show_f3_debug;
+    }
+    if (z.isKeyPressed(frame.input, .f7)) {
+        state.settings.bounced_light_enabled = !state.settings.bounced_light_enabled;
     }
     if (z.isKeyPressed(frame.input, .f8)) {
         state.show_f8_skin_inspector = !state.show_f8_skin_inspector;
@@ -1414,6 +1420,7 @@ fn drawSettingsScreen(
             _ = ui.checkbox("Use 9-Slice Pixel Skin", &state.settings.use_9slice_skin);
             _ = ui.checkbox("HDR Bloom (rgba16_float)", &state.settings.bloom_enabled);
             _ = ui.checkbox("Sun/Moon & Fire Shadows", &state.settings.shadows_enabled);
+            _ = ui.checkbox("Bounced Light [F7]", &state.settings.bounced_light_enabled);
             _ = ui.checkbox("Frame Statistics [F3]", &state.show_f3_debug);
 
             const preset_label: []const u8 = if (state.settings.ui_preset == .game_voxel)
@@ -2536,10 +2543,11 @@ fn drawF3DebugHud(ui: Ui, state: *const UiState, view: LiveWorldView) void {
             view.scene_height,
         }) catch "FPS");
         var line2_buf: [144]u8 = undefined;
-        ui.richText(bufPrint(&line2_buf, "GPU: water={s} bloom={s} indirect={s}", .{
+        ui.richText(bufPrint(&line2_buf, "GPU: water={s} bloom={s} indirect={s} light={s}", .{
             if (view.using_dual_source) "dual-src" else "alpha",
             if (view.bloom_active) "rgba16f" else "off",
             if (view.using_gpu_indirect) "gpu-compute" else "cpu-twin",
+            if (view.has_bounced_light) "bounced" else "flat",
         }) catch "GPU");
         var line3_buf: [144]u8 = undefined;
         ui.richText(bufPrint(&line3_buf, "3D: visible={d}/{d} | opq={d} trans={d} | boxes={d}", .{
