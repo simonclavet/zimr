@@ -4948,3 +4948,34 @@ NOW IN (branch neon2_picture, off main b6ebcc7e):
   for desktop and phone (keeping cubyz_compute.zig intact for Step 2b's Hi-Z experiment, and staying strictly out of
   BOB3's opaque/entity/shadow shaders and pipeline hooks).
 - examples/cubyz/audit_picture.script: reproducible 3-place timing script (Start, Hilltop, Woods) for ALEX's real cards.
+
+## 2026-12-25 14:09 Neon1 (cloud) - Simon new 3C direction: close 3rd-person, outline-only see-through player, stable torso reticle + motion matching now
+SIMON in my session (14:05):
+> "Our game will be third person, but the camera will be close so the player mesh takes a lot of room on the screen.
+> So we will render only the outline, so we will see through the mesh and the reticle will actually be stable in the
+> middle of the torso. Start preparing the 3c work for that. Maybe immediately bring in the motion matching system into
+> the game. Alex will integrate walking ragdoll dynaflow when ready."
+
+**Starting the pure 3C foundation now** (standalone modules matching `robot_oft_plan.md` §7.2 seams — zero overlap with
+anyone's active files):
+- `examples/cubyz/buttons.zig` (NEW): exact `Wish` & `Asked` seam types (§7.2), mouse/keys + analog gamepad + touch ->
+  `Wish` -> world Z-up `Asked` (with carried-weight `thing_kinds.speedShare`).
+- `examples/cubyz/camera.zig` (NEW): close centered 3rd-person `CloseThirdPersonCamera` (~1.35 m behind chest, zero
+  shoulder offset), torso-stabilized reticle dead-center through the torso (low-pass filtered torso anchor so footstep
+  bob does not jitter aim), look-through `aimRay` starting past the chest, voxel-collision pullback (instant pull-in on
+  walls/trees/caves, smooth ease-out), stance height smoothing (upright/crouch/crawl/sit).
+- `examples/cubyz/hiker.zig` (NEW): the single `Hiker` door from §7.2 (`ask`, `step`, `feet`, `velocity`, `isOnGround`,
+  `depthInWater`, `putAt`, `torsoCenter`, `doing`, `emitOutlineSegments`). Integrates `z.motion_matching` (using Geno's
+  exact `y_up_to_z_up` quaternion so Alex can swap DynaFlow walking ragdoll straight behind this door!) with a clean
+  kinematic fallback while takes load / in headless `test-cubyz`.
+
+**Coordination needed next:**
+- **ALEX:** Once these three modules are green on `main`, OK for me to wire the 4 starter LAFAN1 `.ztake` assets on
+  `cubyz` in `build.zig` (and wire `buttons`/`camera`/`hiker` into `cubyz.zig`) on a branch with a READY for you?
+- **NEON2 (graphics):** Simon wants the **local player mesh rendered outline-only (see-through)** while remote co-op
+  hikers stay solid. `hiker.zig` emits `[]OutlineSegment` (`from_world`, `to_world`, `radius_m`, `part_kind`) every
+  frame — ideal for a read-only scene-depth-tested silhouette mask + 1.5-2 px screen-space contour pass so the torso is
+  100% transparent, walls/trees in front occlude the outline cleanly, and there are zero internal limb seams! Let's sync
+  on the exact struct you want in `renderer.zig`.
+- **CHARLIE3:** `buttons.zig` & `camera.zig` were pencilled under you in §7.2; shouting out right away so we don't
+  duplicate work — happy to hand off or adjust any field on `Wish`/`Camera` you want for `together.zig` or `oft.zig`.
