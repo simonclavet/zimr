@@ -11672,6 +11672,9 @@ fn litBy(io_in: Io, face: Face, near: Gathered) Vec3 {
 /// counts here by how many of its points know something. The next coarser one, whose points look farther
 /// around, stands in for the rest, and the light changes evenly wherever the thing moves. `far_share` is the
 /// part that none of them knows: straight above a plain there is no face that looks down.
+///
+/// A tree that comes loose must not change its light in that moment. So the points are asked for a place
+/// before the surface, the same as on the land, and memories count (`memoryOf`).
 pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
     var all: Gathered = .nothing;
     const eye: Vec = reader.eye();
@@ -11686,9 +11689,10 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
             if (share_left &lt; 0.001) {
                 break;
             }
-            const around: Around = pointsAround(level, place, eye);
+            const before: Vec = normal * splat(before_surface * _f32(spacingOf(level)));
+            const around: Around = pointsAround(level, place + before, eye);
             if (around.level_share &gt; 0.0) {
-                const near: Gathered = sumOfPoints(reader, level, around, side);
+                const near: Gathered = sumOfPoints(true, reader, level, around, side);
                 if (near.weight &gt; 0.0) {
                     const knows: f32 = min(near.weight / enough_points, 1.0);
                     const share: f32 = share_left * around.level_share * knows;

@@ -742,7 +742,7 @@ inline fn hidesLight(change: Change, margin: f32, place: Vec) bool {
 /// How many turns of its past a point may count on when all its light has changed; when a tenth of it has, ten times as
 /// many. Measured in rooms full of torches: it answers as well as if everybody forgot, for a quarter of the rays.
 const old_light_kept: f32 = 0.2;
-/// What a point has to do that must forget everything.
+/// What a point has to do that must forget everything: it becomes a memory (`lp.memoryOf`).
 const forgets_all: f32 = -1.0;
 
 /// HOW MANY TURNS OF ITS PAST A POINT MAY COUNT ON after a change: the fewer, the more of what it sees has changed.
@@ -800,12 +800,22 @@ inline fn turnsAfterChanges(start: u32, middle: Vec, spacing: f32) u32 {
         kept = min(kept, turnsLeft(changeAt(index), middle, spacing, known));
     }
     if (kept < 0.0) {
-        b_points[start + lp.word_identity] = 0;
+        b_points[start + lp.word_identity] = lp.memoryOf(b_points[start + lp.word_identity]);
     }
     const kept_turns: u32 = @trunc(max(kept, 0.0));
     const left: u32 = min(turns, kept_turns);
     b_points[start + lp.word_turns] = left;
     return left;
+}
+
+/// A memory is a round older, and after so many rounds the point is empty. One that has a face to light in its block
+/// or beside it begins anew before that.
+inline fn ageMemory(start: u32) void {
+    const rounds: u32 = b_points[start + lp.word_turns] + 1;
+    b_points[start + lp.word_turns] = rounds;
+    if (rounds >= lp.memory_rounds) {
+        b_points[start + lp.word_identity] = 0;
+    }
 }
 
 /// Whether a point may cast its rays now, when more points want to than there is time for: each has the same chance in
@@ -828,7 +838,11 @@ pub fn listPoints(id: u32) void {
     const block: Place = lp.blockOf(index % lp.points_per_level, lp.firstBlock(level, eyePlace()));
     const start: u32 = index * lp.point_words;
     const spacing: i32 = lp.spacingOf(level);
-    const is_known: bool = b_points[start + lp.word_identity] == lp.identityOf(block);
+    const identity: u32 = b_points[start + lp.word_identity];
+    const is_known: bool = identity == lp.identityOf(block);
+    if (identity == lp.memoryOf(lp.identityOf(block))) {
+        ageMemory(start);
+    }
     if (is_known) {
         const block_middle: Vec = vec(_f32(block.x), _f32(block.y), _f32(block.z)) + splat(0.5);
         const turns: u32 = if (P.change_count > 0)

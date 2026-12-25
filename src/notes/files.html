@@ -10,7 +10,7 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-25 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1149 .zig files, 1,097,207 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1149 .zig files, 1,097,366 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>179 modules, 926 edges, 0 cycles</strong> (284 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -804,7 +804,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/forest_light_tests.zig</code></h3>
 <p>The tests of the light in the forest, and the root of <code>zbuild test-forest-light</code>: the walk through the cubes (<code>gpu/voxel_ray.zig</code>), the copy it reads (<code>forest_light_land.zig</code>), and the kernels run on the processor (<code>gpu/forest_light_kernels.zig</code>).</p>
-<p><em>L3 · 2,243 lines · 64 fns · 35 tests</em></p>
+<p><em>L3 · 2,366 lines · 67 fns · 37 tests</em></p>
 <p><strong>Deps:</strong> <code>src/forest_light_fires.zig</code>, <code>src/forest_light_land.zig</code>, <code>src/forest_light_past.zig</code>, <code>forest_light_kernels</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/native_window.zig</code></h3>
@@ -1329,12 +1329,12 @@
 <p><strong>Dependents:</strong> <code>src/cli.zig</code></p>
 <h3><code>src/gpu/forest_light_kernels.zig</code></h3>
 <p>src/gpu/forest_light_kernels.zig - the light of a sun, a sky and fires in a world of small cubes, as kernels: one Zig source for WebGPU, for native Vulkan and for the processor. The rays go through the copy of the cubes (<code>voxel_ray.zig</code>); the light that bounces is kept at points in the air (<code>forest_light_points.zig</code>).</p>
-<p><em>1,880 lines · 90 fns</em></p>
+<p><em>1,894 lines · 91 fns</em></p>
 <p><strong>Deps:</strong> <code>src/gpu/forest_light_points.zig</code>, <code>src/gpu/voxel_ray.zig</code>, <code>kompute</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/gpu/forest_light_points.zig</code></h3>
 <p>POINTS OF LIGHT IN THE AIR: what light comes to a place from each of six sides, known at the points of a few grids around the eye. Some of them cast rays in every frame; whoever draws a surface reads the points around it.</p>
-<p><em>412 lines · 24 fns</em></p>
+<p><em>434 lines · 25 fns</em></p>
 <p><strong>Deps:</strong> <code>src/gpu/voxel_ray.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/gpu/forest_light_kernels.zig</code></p>
 <h3><code>src/gpu/robotgpu_probe.zig</code></h3>
@@ -1744,12 +1744,12 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/files.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>37,333 lines</em></p>
+<p><em>37,353 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/files.md</code></h3>
 <p>Note: zimr file atlas</p>
-<p><em>59,544 lines</em></p>
+<p><em>59,576 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/first_run_handover.md</code></h3>
@@ -2394,7 +2394,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/cubyz-voxel-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>12,377 lines</em></p>
+<p><em>12,381 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/debug-reload-tutorial.md</code></h3>

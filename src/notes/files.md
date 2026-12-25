@@ -2,7 +2,7 @@
 
 *Generated 2026-12-25 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1149 .zig files, 1,097,207 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1149 .zig files, 1,097,366 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -1090,7 +1090,7 @@ The light in the forest on the host's side: the pipe of its kernels (`gpu/forest
 
 The tests of the light in the forest, and the root of `zbuild test-forest-light`: the walk through the cubes (`gpu/voxel_ray.zig`), the copy it reads (`forest_light_land.zig`), and the kernels run on the processor (`gpu/forest_light_kernels.zig`).
 
-*L3 · 2,243 lines · 64 fns · 35 tests*  
+*L3 · 2,366 lines · 67 fns · 37 tests*  
 **Deps:** `src/forest_light_fires.zig`, `src/forest_light_land.zig`, `src/forest_light_past.zig`, `forest_light_kernels` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -1930,7 +1930,7 @@ PR 36930's `std.process.Init.args`, vendored beside `cli.zig`. In the PR it is a
 
 src/gpu/forest_light_kernels.zig - the light of a sun, a sky and fires in a world of small cubes, as kernels: one Zig source for WebGPU, for native Vulkan and for the processor. The rays go through the copy of the cubes (`voxel_ray.zig`); the light that bounces is kept at points in the air (`forest_light_points.zig`).
 
-*1,880 lines · 90 fns*  
+*1,894 lines · 91 fns*  
 **Deps:** `src/gpu/forest_light_points.zig`, `src/gpu/voxel_ray.zig`, `kompute` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -1938,7 +1938,7 @@ src/gpu/forest_light_kernels.zig - the light of a sun, a sky and fires in a worl
 
 POINTS OF LIGHT IN THE AIR: what light comes to a place from each of six sides, known at the points of a few grids around the eye. Some of them cast rays in every frame; whoever draws a surface reads the points around it.
 
-*412 lines · 24 fns*  
+*434 lines · 25 fns*  
 **Deps:** `src/gpu/voxel_ray.zig`, `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/gpu/forest_light_kernels.zig`
 
@@ -2594,7 +2594,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,333 lines*  
+*37,353 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2602,7 +2602,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,544 lines*  
+*59,576 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3634,7 +3634,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*12,377 lines*  
+*12,381 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
