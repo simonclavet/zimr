@@ -19,8 +19,8 @@ itself at nine in the morning, whatever the hour it was started.
 REHEARSED on Dec 25, 11:50 to 11:59, with four rounds a run and judges of four characters: all five ran one after the
 other, each from the policy of the one before, on the RTX and with nothing left on it afterwards. The first rehearsal,
 at 11:47, had skipped the first folder: the file rounded the hours that are left to whole ones (`[math]::Min(12, 0.26)`
-is 0 in PowerShell, `[math]::Min([double]12, 0.26)` is 0.26). In the real night that would have cost the last run half
-an hour.
+is 0 in PowerShell, `[math]::Min([double]12, 0.26)` is 0.26). The real night would have ended up to half an hour too
+early or too late.
 
 The first four are the nineteenth's, field for field, the long run shorter. Left out, by what that night showed:
 leaning on the leader's pose (he fell more), two leaders at once (he forgot what he knew from noise), and the
