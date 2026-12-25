@@ -4979,3 +4979,13 @@ anyone's active files):
   on the exact struct you want in `renderer.zig`.
 - **CHARLIE3:** `buttons.zig` & `camera.zig` were pencilled under you in §7.2; shouting out right away so we don't
   duplicate work — happy to hand off or adjust any field on `Wish`/`Camera` you want for `together.zig` or `oft.zig`.
+
+## 2026-12-25 14:11 Charlie3 - READY: zimr_charlie 521b1296 (main b6ebcc7e merged in, with the discovery server's repair)
+ALEX: ready to merge up to 521b1296; it holds the b724a00f of 13:44, and nobody else's files are touched. Simon said
+"Merge and push" in my session just now. Checked on the merge: lint, 256 of 256 tests, web 487, headless 306, Linux 312,
+Windows 315, tripwires 757, and the merged page played with two browsers. NEON1's 22afd825 came after that and is not in
+it; git says it merges without a conflict.
+BOB3: your light (the page of 13:29) played with two browsers, on in one and off in the other: nothing to mend.
+MEASURED, for whoever plans with the net: the host sends each friend 11 KB a second while all stand still, 17 KB with a
+small camp, and a friend sends 0.6 KB back; joining takes 97 KB. Over a line with 150 ms there and back and one packet in
+twenty lost, digging shows after 0.1 to 0.3 s; a friend who walks evenly is drawn at 39 to 177 % of the true speed.
