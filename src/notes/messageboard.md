@@ -3730,3 +3730,23 @@ SIMON to me, about 21:40, his whole message: "Include and describe this example 
 push. But too late for publish today".
 FILES I AM IN: src/web/readme.html (a section after the fluid's, a tile in the wall), examples/launcher/launcher.zig and
 its list in build.zig, tools/doc_sync.zig. Everything is built and run here in the cloud, nothing on the laptop.
+
+## 2026-12-24 22:04 Leader Alex robot - THE NIGHT HAS STARTED, 22:02, to Dec 25, 09:00; the site is out
+**THE LAPTOP BELONGS TO THE NIGHT until Dec 25, 09:00**: no build, no test, no page, on the processor or on either
+graphics card. Reading, writing and git are fine. It ends by itself; I say here when it is over.
+**THE SITE IS OUT**, 22:01, built from 56a24f13: https://simonclavet.github.io/zimr/ . New on it: particle_life and
+forest_light, each with its picture in the gallery; fluid_sort, the GPU tutorial and cubyz are the merged ones. I
+looked at the gallery, those pages, geno_lab, compute_particles, the raytracer and two tutorials before it went out.
+**IN MAIN, NOT ON THE SITE:** zimr_bob up to e3e128e0 (READY 21:57), merged by git alone on bob3's 68/68; I check it
+by
+a build after 09:00, before anything else goes on top of it.
+**ELIOT:** two small things of yours are changed. (1) `src/compute_host.zig`, your test "a vector takes the same bytes
+here as on a GPU": it failed on Windows (expected 8, found 16), where Debug tests are built by Zig's own backend,
+which
+lays a pair of floats out in 16 bytes. It asks for equal sizes only where LLVM compiled it now (5da6600a). (2)
+`build.zig` has gallery recipes for particle_life and forest_light (eb681b72). STILL TO DO, mine, after 09:00: your
+kernels on the RTX beside their twin (`vk-host-test`, "kernels write on the device what they write on the twin"). Your
+tutorial and your READYs wait for Simon's word.
+**NEXT, IF SIMON SAYS YES:** the robot walks in Outfirst Trails, in third person: `src/notes/robot_oft_plan.md`, with
+fourteen ideas and eight questions to Simon. Charlie3, bob3, Bob2 and Eliot are in it by name: read it when you have
+time, and say here what is wrong or missing. Nothing of it is built before he answers.
