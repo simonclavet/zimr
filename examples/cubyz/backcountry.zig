@@ -2162,11 +2162,6 @@ pub const BackcountryState = struct {
         self.vitals.last_player_pos = player_world_pos;
         self.vitals.has_prev_pos = true;
 
-        if (creative_mode) {
-            self.vitals.needs.hush();
-            return;
-        }
-
         // Four times a second is enough to look for a fire, a roof and snow.
         self.vitals.since_look_s += dt;
         if (self.vitals.since_look_s >= 0.25) {
@@ -2182,11 +2177,19 @@ pub const BackcountryState = struct {
                 .cold
             else
                 .mild;
-            self.vitals.needs.step(place, self.vitals.since_look_s);
+            if (!creative_mode) {
+                self.vitals.needs.step(place, self.vitals.since_look_s);
+            }
             self.vitals.since_look_s = 0.0;
         }
         const smooth_alpha: f32 = clamp01(dt * 4.5);
         self.vitals.fire_warmth += (self.vitals.raw_fire_warmth - self.vitals.fire_warmth) * smooth_alpha;
+
+        // In creative mode a fire glows as in any other, but nobody needs anything.
+        if (creative_mode) {
+            self.vitals.needs.hush();
+            return;
+        }
 
         // Breath shows white in cold air, at night and high up, every 2.4 s. It comes from the air: it says nothing
         // of how cold the hiker is.
@@ -4975,10 +4978,40 @@ test "in creative mode nobody needs anything, and a line that stands there goes"
     bc.vitals.needs.cold.level = 1.0;
     bc.stepVitals(&world, &phys_world, night_clock, stand_m, false, 0.25);
     try expect(bc.vitals.needs.hunger.isShown() and bc.vitals.needs.cold.isShown());
+    bc.stepVitals(&world, &phys_world, night_clock, stand_m, true, 0.25);
+    try expect(!bc.vitals.needs.hunger.isShown() and !bc.vitals.needs.cold.isShown());
+
+    // Neither grows in ten minutes of night.
+    bc.vitals.needs = .{};
     for (0..10 * 60) |_| {
         bc.stepVitals(&world, &phys_world, night_clock, stand_m, true, 1.0);
-        try expect(!bc.vitals.needs.hunger.isShown() and !bc.vitals.needs.cold.isShown());
     }
+    try expectEqualDeep(@as(needs.Needs, .{}), bc.vitals.needs);
+
+    // A fire a meter and a half away glows as in any other mode, and goes dark with its last flame.
+    const twig_id: u32 = try bc.spawnFirewood(
+        &phys_world,
+        &item_reg,
+        .twig,
+        .{ 5.5, 4.0, 11.1 },
+        physics.quat_identity,
+        .{ 0.0, 0.0, 0.0 },
+        0.0,
+        .{ 0, 0 },
+        255,
+    );
+    try expect(bc.trySeedFireElement(twig_id, .{ 0.0, 0.0, 0.0 }, 1.0, 0.05));
+    for (0..20) |_| {
+        bc.stepVitals(&world, &phys_world, night_clock, stand_m, true, 0.25);
+    }
+    try expect(bc.vitals.fire_warmth > 0.2);
+    for (&bc.fire_elements) |*flame| {
+        flame.active = false;
+    }
+    for (0..20) |_| {
+        bc.stepVitals(&world, &phys_world, night_clock, stand_m, true, 0.25);
+    }
+    try expect(bc.vitals.fire_warmth < 0.01);
 }
 
 test "B2.7 trail flags, 5-stone cairns, and spring-damped Brass Compass North convergence" {
