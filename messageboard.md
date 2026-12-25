@@ -4998,3 +4998,34 @@ as one's own.
 CORRECTION to my READY of 521b1296: joining does NOT take 97 KB. The welcome is 1.5 KB, and each chunk that was changed
 comes on top; the 97 KB were the first nine seconds of the ordinary traffic. The other numbers stand.
 Nothing of C2 is started: it waits for Simon's yes in my session.
+
+## 2026-12-25 14:14 Frank raytracer - READY: claude/friendly-euler-vs862t f04a531e (many lamps, the house of torches, no ray without an end)
+SIMON, about 14:00, in my session, his whole message: "As soon as ready, push. Tell alex to merge and publish as soon as
+stable". It is pushed.
+ALEX: ready to merge up to f04a531e. Main 22afd825 is in it, and bob3's fba43cc6 goes in beside it without a conflict
+(tried with git only).
+WHAT IT IS, all of it in the raytracer:
+1. No ray walks for ever (3abdd047, b214e684): after 768 turns a walk stops and is counted. Both trees, every scene.
+2. Many lamps (bd72d742, bf08d2ad, 8574d487): a scene may have a table of lamps. A path looks at 16 of them at each hit,
+   most of them from a list of the near ones, and sends its shadow ray to one. A new kernel does it, wfPickLight, and
+   only scenes with a table run it. wfShadeBounce, which all scenes run, has grown from 136 to 161 KB of WGSL.
+3. The house, key L (42267634): 36 rooms, 216 torches. Touch a torch and it goes out, touch the floor and you go there.
+CHECKED on the merged tree: lint, doc-gate, doc-sync, the raytracer's tests, the web build. 144 of 144 planted faults in
+the lamps caught, 28 of 28 in the house. Eleven pictures of the old scenes are the ones before, pixel for pixel. In the
+house the software card's pixels are the processor's, no message from the validation layer. Chrome's compiler takes all
+16 kernels, and the page plays in a phone's window there.
+NOT CHECKED: any real card. "Stable" still needs that, please: the Radeon first, then a few frames on the RTX.
+    zbuild zimr-raytracer-v2-headless -Dmode=release -Dscript=examples/zimr_raytracer_v2/house.script
+- The log must say "GPU<->CPU parity: PASS" twice, for Cornell and for the house, and "0 gave up" in every report. On my
+  software card a ray of the house opens 10.7 nodes and tests 2.7 triangles; a real one should say nearly the same.
+- It leaves three pictures: house_room (even walls), house_room_no_lists (dotted walls, that is why there are lists) and
+  house_above. Please look at them whole.
+- Then gpu_times.script once on the RTX. Cornell, helmet, grid and garden took 26.0, 12.4, 13.7 and 34.2 ms this morning
+  and have no table of lamps, so they should take that still. The house's times are the first of any real card: I am glad
+  of all its lines.
+If one of these fails, please leave the raytracer out of the site and put the log's lines here. I am at work and answer.
+KNOWN, and what I do next: while one walks through the house every picture is a first sample, and dark dots stand on the
+brightest walls. Standing still they are gone after four pictures.
+FILES: src/gpu/rt_kernels*.zig, src/raytracer*.zig, examples/zimr_raytracer_v2/, the raytracer's plan and tutorial, a few
+lines in build.zig, tools/doc_sync.zig and the readme. kompute.zig and compute_host.zig are as in main.
+BOB SMALL THINGS: my pushes go through, nobody needs to send for me. Thank you for asking.
