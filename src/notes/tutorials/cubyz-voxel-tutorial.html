@@ -6979,12 +6979,13 @@ pub fn stepSimulation(
             self.scratch.allocator(),
         );
     } else {
-        const base_speed: f32 = if (input.crouch_held)
+        const raw_speed: f32 = if (input.crouch_held)
             2.8
         else if (input.sprint_held)
             8.8
         else
             5.4;
+        const base_speed: f32 = raw_speed * clamp(input.speed_scale, 0.1, 1.0);
 
         var vel_x: f32 = self.player.linear_velocity[0];
         var vel_y: f32 = self.player.linear_velocity[1];
@@ -12412,6 +12413,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>KindSpec</code></td><td>Immutable specification for one <code>ThingKind</code>.</td></tr>
 <tr><td><code>specOf</code></td><td>Return the immutable <code>KindSpec</code> for <code>kind</code>.</td></tr>
 <tr><td><code>cubeKindForBlock</code></td><td>Map a standing terrain block type to the loose building cube kind dropped when struck loose.</td></tr>
+<tr><td><code>normalizedCubeBlockType</code></td><td>Normalize the standing <code>block_type</code> remembered on a loosened building cube (<code>things_work_plan.md</code> section 3: grass and meadow flowers become plain dirt when dug loose; all other solid cubes remember their original block type so welding restores the exact material).</td></tr>
 <tr><td><code>speedShare</code></td><td>Walking speed multiplier for total carried mass (<code>things_work_plan.md</code> section 3): 1.0 at 0 kg, 0.9 at 15 kg, 0.75 at 30 kg, 0.5 at 55 kg, linear between points, clamped &gt;= 0.4.</td></tr>
 </table>
 
@@ -12438,6 +12440,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>Thing</code></td><td>One physical object in the world (<code>robot_oft_plan.md</code> section 7.2).</td></tr>
 <tr><td><code>encodeThing</code></td><td>Encode one <code>Thing</code> into a fixed 96-byte little-endian record shared by P2P co-op and <code>things.bin</code>.</td></tr>
 <tr><td><code>decodeThing</code></td><td>Decode one 96-byte little-endian wire record back into a <code>Thing</code>.</td></tr>
+<tr><td><code>keepsLiveBody</code></td><td>Return true if a thing in <code>where</code> holds an active physics rigid body (either lying <code>.loose</code> in the world or actively carried in the hiker's hands by <code>building.Hold</code>).</td></tr>
 <tr><td><code>ThingStore</code></td><td>Flat, owner-managed store of every physical <code>Thing</code> in a world.</td></tr>
 <tr><td><code>encodeThingsBin</code></td><td>Serialize <code>store</code> into a <code>things.bin</code> byte slice (<code>"OFTT"</code> + version + count + records + CRC32).</td></tr>
 <tr><td><code>decodeThingsBin</code></td><td>Parse a <code>things.bin</code> buffer into <code>out_store</code> (replacing any prior entries only after full magic, version, length, CRC32, and per-record validation succeed).</td></tr>
@@ -12454,7 +12457,14 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>PlacementTarget</code></td><td>Validated grid cell where a held building cube can weld into standing terrain.</td></tr>
 <tr><td><code>Hold</code></td><td>Single-thing physical carry handle (<code>things_work_plan.md</code> section 3).</td></tr>
 <tr><td><code>validatePlacementCell</code></td><td>Validate a candidate placement cell (<code>target_block</code>, placed against <code>normal</code>) for welding a carried building cube.</td></tr>
-<tr><td><code>loosenStandingBlock</code></td><td>Strike a standing terrain block loose: removes it from <code>world</code>, wakes nearby physics bodies, and spawns a loose <code>31 cm</code> building cube in <code>store</code> remembering its original <code>block.typ</code>.</td></tr>
+<tr><td><code>resolvedBlockType</code></td><td>Resolve the standing <code>Block.typ</code> represented by a building cube <code>thing</code>, falling back to a canonical material block for its <code>ThingKind</code> if <code>state.block_type</code> is unset (<code>0</code>).</td></tr>
+<tr><td><code>heldWeightKg</code></td><td>Total mass in kg currently carried in <code>hold</code> (<code>0.0</code> when hands are empty).</td></tr>
+<tr><td><code>heldCubeBlockType</code></td><td>If <code>hold</code> currently carries a weldable building cube, return its standing <code>Block.typ</code>.</td></tr>
+<tr><td><code>displayNameForThing</code></td><td>Clean short display name shown under the crosshair for any physical <code>Thing</code> (procedural, zero allocations).</td></tr>
+<tr><td><code>spawnLoosenedCube</code></td><td>Spawn a loose <code>31 cm</code> building cube into <code>store</code> at the center of <code>block_pos</code> (normalizing grass/flowers to dirt) and immediately hydrate its live physics rigid body with <code>initial_vel</code> when under the live body cap so it pops smoothly out of the dug cavity on the exact frame it breaks.</td></tr>
+<tr><td><code>loosenStandingBlock</code></td><td>Strike a standing terrain block loose: removes it from <code>world</code>, wakes nearby physics bodies, and spawns a loose <code>31 cm</code> building cube in <code>store</code> remembering its normalized <code>block.typ</code>.</td></tr>
+<tr><td><code>finishWeldHeldCube</code></td><td>Consume the currently held cube after the terrain <code>.put</code> edit has succeeded (shared by <code>weldHeldCube</code> and <code>cubyz.zig</code>'s <code>applyEdit</code> + <code>sendEdit</code> path).</td></tr>
+<tr><td><code>restoreHostHoldAfterLoad</code></td><td>Re-attach any host hand-held thing (<code>hiker == 0</code>, <code>.left_hand</code>/<code>.right_hand</code>/<code>.both_hands</code>) loaded from <code>things.bin</code> back into <code>hold</code> with an active rigid body.</td></tr>
 <tr><td><code>weldHeldCube</code></td><td>Weld the currently held building cube into <code>target.block_pos</code> as standing terrain, freeing the <code>Thing</code> and its live rigid body.</td></tr>
 </table>
 

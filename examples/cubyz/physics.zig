@@ -169,6 +169,8 @@ test "the view is as given on a wide screen, and opens without a jump on an upri
 pub const PlayerInput = struct {
     move_forward: f32 = 0.0, // -1..+1 along horizontal camera forward
     move_right: f32 = 0.0, // -1..+1 along horizontal camera right
+    /// Load speed multiplier from `thing_kinds.speedShare(carried_kg)` (`1.0` when unencumbered).
+    speed_scale: f32 = 1.0,
     jump_held: bool = false,
     jump_pressed: bool = false,
     sprint_held: bool = false,
@@ -1285,7 +1287,7 @@ pub const VoxelPhysicsWorld = struct {
             const body_index: phys.BodyIndex = entry.handle.index();
             const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
             // The middle of a body of several parts may lie between them.
-            const has_parts: bool = entry.owned_shape != null;
+            const has_parts: bool = entry.kind == .collapsing_compound;
             const flies: bool = body.mask == touches_nothing;
             if (!body.in_broadphase or body.asleep or body.motion_type == .static or has_parts or flies) {
                 continue;
@@ -1389,7 +1391,8 @@ pub const VoxelPhysicsWorld = struct {
         const dist: f32 = @sqrt(dx * dx + dy * dy + dz * dz);
         var vx: f32 = dx * gain_per_sec;
         var vy: f32 = dy * gain_per_sec;
-        var vz: f32 = dz * gain_per_sec + 0.16; // gentle gravity compensation at 60 Hz
+        // Compensate one 60 Hz step of `gravity_z = -24.0 m/s^2` so carried things do not sag.
+        var vz: f32 = dz * gain_per_sec + (-gravity_z / 60.0);
         const speed: f32 = @sqrt(vx * vx + vy * vy + vz * vz);
         if (speed > max_speed_mps and speed > 1e-5) {
             const scale: f32 = max_speed_mps / speed;
@@ -2485,12 +2488,13 @@ pub const VoxelPhysicsWorld = struct {
                 self.scratch.allocator(),
             );
         } else {
-            const base_speed: f32 = if (input.crouch_held)
+            const raw_speed: f32 = if (input.crouch_held)
                 2.8
             else if (input.sprint_held)
                 8.8
             else
                 5.4;
+            const base_speed: f32 = raw_speed * clamp(input.speed_scale, 0.1, 1.0);
 
             var vel_x: f32 = self.player.linear_velocity[0];
             var vel_y: f32 = self.player.linear_velocity[1];

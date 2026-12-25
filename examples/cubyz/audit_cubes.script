@@ -1,0 +1,50 @@
+// Outfirst Trails Step 2b visual audit: loosen a standing block into a 31 cm physical cube,
+// pick it up with left click, carry it in front of the chest while aiming at the glowing jade
+// placement cell, lay it down with left click, pick it back up, and weld it with right click.
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 180 }
+// First left click locks the pointer so mouse look and hand actions engage.
+.{ .press = .left }
+.{ .advance = 2 }
+.{ .release = .left }
+.{ .advance = 4 }
+// Pitch down onto the standing grass block ahead of the hiker's feet.
+.{ .move = .{ .x = 640, .y = 568 } }
+.{ .advance = 6 }
+// Hold left click to strike the standing grass block loose into a 31 cm physical dirt cube.
+.{ .press = .left }
+.{ .advance = 90 }
+.{ .release = .left }
+.{ .advance = 36 }
+.{ .capture_to = "shot_cube_1_loose.png" }
+// The crosshair is right on the loose Dirt Cube: left-click to pick it up into both arms.
+.{ .press = .left }
+.{ .advance = 2 }
+.{ .release = .left }
+.{ .advance = 30 }
+// Turn right onto clear grass ~2.4 m ahead so the jade placement glow shines clearly above the carried cube.
+.{ .move = .{ .x = 735, .y = 512 } }
+.{ .advance = 24 }
+.{ .capture_to = "shot_cube_2_carrying_glow.png" }
+// Left-click to lay the carried cube down onto the grass right ahead of the hiker.
+.{ .press = .left }
+.{ .advance = 2 }
+.{ .release = .left }
+.{ .advance = 42 }
+.{ .capture_to = "shot_cube_3_laid_down.png" }
+// Pitch down onto the laid-down Dirt Cube resting in front of the hiker's feet and pick it back up.
+.{ .move = .{ .x = 735, .y = 665 } }
+.{ .advance = 6 }
+.{ .press = .left }
+.{ .advance = 2 }
+.{ .release = .left }
+.{ .advance = 30 }
+// Aim back up at the clear grass cell and right-click to weld the Dirt Cube into standing land.
+.{ .move = .{ .x = 735, .y = 512 } }
+.{ .advance = 18 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 18 }
+.{ .capture_to = "shot_cube_4_welded.png" }
+.quit
