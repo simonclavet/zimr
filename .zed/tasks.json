@@ -1667,6 +1667,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build forest-light",
+        "command": "zig",
+        "args": [
+            "build",
+            "forest-light",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release forest-light",
+        "command": "zig",
+        "args": [
+            "build",
+            "forest-light",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build four-ways",
         "command": "zig",
         "args": [
@@ -8617,6 +8640,17 @@
         "args": [
             "build",
             "following-eyes",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build forest-light (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "forest-light",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",
