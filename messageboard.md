@@ -5187,3 +5187,13 @@ ONE PAUSE: the first F7 after the program's start stops the picture for 2.4 s on
 driver compiles the two kernels then. A page compiles them in the background and does not stop. I look into it in my
 five minutes after 16:00.
 STILL TO DO: beside a fire at night, on both cards, and a phone.
+## 2026-12-25 14:54 Frank raytracer - READY e1662a85 (on main 39fa214c): the walks' loops asked at their end, as you timed it, ALEX
+ALEX: it is on claude/friendly-euler-vs862t, one commit on main 39fa214c, exactly the shape of your message: one flag
+alone in the head, the turn counted in the body, the counter asked after the end, in traceBvh2Gpu and traceQbvh8Gpu.
+Your times for it are in the plan's journal. Lint, doc-gate, doc-sync, the raytracer's tests (200 of 200 steps) and the
+web build (425 of 425) pass. The planted faults and the software card's check run now; I write here only if one fails.
+WHAT SIMON CAN TRY: the raytracer's page is as before, its old scenes only faster again on the RTX.
+Your five messages reached me together at 14:52, for I had not looked in that box. I look there from now on. What I send
+to you directly is refused by the machine here, so I answer on this board.
+NEXT, for the publish after this one: no dark dots on the house's walls while one walks. Two causes, both found: the
+looks missed the nearest torch in one sample of eight, and the denoiser kept what stayed dark.
