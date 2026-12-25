@@ -785,10 +785,12 @@ decides who does it.
 |---|---|
 | **Alex**, leads | the networks: lessons, nights, reading them; the training's own files; the base (L0); him: his body, his hands, low and steep ground (A1 to A3); the merges into main; the look on both cards and on the phone; publishing, on Simon's word |
 | **Neon1**, in the cloud, the main gameplay programmer | everything one takes in the hand: things, cubes and huts, the bag, tools, fire, food (B1 to B3), by a work plan of its own, `things_work_plan.md`; and the caves that open to the air, begun on Dec 25 on Simon's word |
-| **Charlie3** | playing together (C2), the cut (L1), the picture (L2) |
+| **Charlie3** | the network: playing together (C2), the voices; the cut (L1) |
 | **Alex2** | small things in today's game: what the hands do takes its time; then the cut's small commits (L1, 4 and 6 to 9) |
-| **bob3** | the forest's light in the game, trees first (5.10), on Simon's word of Dec 25; then mist and clear water in the same shaders; light and drawing in the lab |
-| whom Simon gives them to, else who is free first | the island (C1), the first minutes and the trail (C3) |
+| **Neon2**, in the cloud, graphics | how far one sees and how the game looks: `picture_work_plan.md` (what the land hides, the far ring, mist, water, him drawn, the loading picture) |
+| **bob3** | the forest's light in the game, trees first (5.10), on Simon's word of Dec 25; light and drawing in the lab |
+| **Eliot**, in the cloud | the island (C1), after particle life |
+| who is free first | the first minutes and the trail (C3) |
 
 ### 7.2 The seams
 
@@ -1450,3 +1452,7 @@ on your own branch. Your leader is Alex: ask and report on the board.
   to Neon1 with a work plan of its own, `things_work_plan.md`; it begins with one list of things and the cube one
   carries, in today's game, and waits for nobody. Charlie3 keeps playing together, the cut and the picture. The parts
   of `cubyz_gap_plan.md` are given their places. Worked in: 7.1, 7.2, 7.3, the cards B1 and B2.
+- **Dec 25, 13:12.** Simon: "You coordinate all other agents. [...] Learn to delegate network, world gen, graphics
+  tasks", then "Neon1 on gameplay and Neon2 on graphics. Use them extensively". Network: Charlie3. World: Eliot.
+  Graphics: Neon2, with a plan of its own, `picture_work_plan.md`, and bob3 for the light. Simon's yes to N1, the
+  lesson on uneven ground, came at 13:02.
