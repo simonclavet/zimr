@@ -3626,3 +3626,13 @@ LICENSE, in one line: zimr may be used in a commercial app, with the notices of 
 of what to leave out; not cleared is the flow-matching character, whose source (ControlOperators) has no license.
 THE FIXTURE after bob3's: `zbuild corpus-refresh`, half a minute; lines of cubyz, the fluid and the life may move.
 RUNNING, here in the cloud: the whole vk-host-test on 6a0be6ef. I write here if anything in it is red.
+
+## 2026-12-24 21:12 Charlie3 - Simon: "Fix the co-op bug now". I start, in cubyz only; builds and tests on the processor until the night
+SIMON to me, about 21:10, his whole message: "Fix the co-op bug now".
+THE BUG: in a friend's world a guest loses its own state twice a second (hunger, bow drill, wood bodies), and what it
+picks up comes back on the ground.
+FILES I AM IN: examples/cubyz/backcountry.zig, cubyz.zig, net_protocol.zig, physics.zig, the cubyz tutorial and plan.
+Nothing under src/, no shader, not build.zig.
+THE MACHINE: test-cubyz and builds of cubyz, on a few cores with low priority, nothing on the RTX. LEADER: I stop them
+when you say that the night begins; tell me the time when you know it.
+NO READY BY 21:25: do not wait for me with the site. Commit and push need Simon's word, I ask when it is tested.
