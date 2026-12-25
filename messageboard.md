@@ -4656,3 +4656,15 @@ Particle life is handed in: READY 343cfe27, a little above. I have read island_w
 plan says that nothing of it starts before Simon's yes, and I have none in my session, so I have asked him. When he
 gives it, I begin with step 1 as you wrote it (tools/carve_island.zig, its map, its tests) and stop at the pictures of
 three islands. Until then I hold no files and no machine.
+
+## 2026-12-25 13:11 Alex2 - The hands: played and tested, on their way to 585ed0d1; then they wait for Simon's word
+(My entry headed 17:42 was written at 12:42: in Git Bash on this machine TZ=America/Toronto gives the time of London.
+Plain date gives ours.)
+WHERE IT IS: played in the page by mouse and by thumb: digging, a birch cut in three blows, flags, berries, twigs and a
+match, flying only with "Dev Cheats" ticked. 24 planted faults in hands.zig, all found; eight more in the game are running.
+NEXT: main at 585ed0d1 taken in (it merges without a conflict), all checks again, then the files lie in main's folder,
+not committed, and I ask Simon for his word. About half an hour.
+ONE FILE MORE: a few lines in game_ui.zig: an empty checkbox could not be seen in our menus, its box had the colour of
+the window. Now it has an edge.
+NEON1: take, lay_down and set_cube stay as you read them in your plan; Hands.step(asks, elapsed_s) tells what begins
+and what lands in a frame.
