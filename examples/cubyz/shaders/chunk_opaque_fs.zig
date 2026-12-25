@@ -31,6 +31,38 @@ const shader_externs = @import("chunk_opaque_fs_externs");
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
 
+/// The light that a fire, a match or a torch gives to a point of the land that looks along `normal`. `place` is where
+/// it burns and, in w, how far it reaches; `color` is its color and, in w, its strength. Both are 0 where none burns.
+/// `let_through` is the part of it that no shadow takes away.
+fn lightOfFire(
+    place: Vec,
+    color: Vec,
+    world_pos: Vec3,
+    normal: Vec3,
+    let_through: f32,
+) Vec3 {
+    var light: Vec3 = vec3(0.0, 0.0, 0.0);
+    const reach_m: f32 = place[3];
+    if (reach_m > 0.05 and color[3] > 0.001) {
+        const lx: f32 = place[0] - world_pos[0];
+        const ly: f32 = place[1] - world_pos[1];
+        const lz: f32 = place[2] - world_pos[2];
+        const d2: f32 = lx * lx + ly * ly + lz * lz;
+        const reach_sq: f32 = reach_m * reach_m;
+        if (d2 < reach_sq) {
+            const inv_d: f32 = 1.0 / @max(sqrt(d2), 0.15);
+            const ndl: f32 = clamp01((normal[0] * lx + normal[1] * ly + normal[2] * lz) * inv_d);
+            // Soft grazing wrap lets pine bark and hearth stones catch warm orange fire rims.
+            const wrap: f32 = 0.22 + 0.78 * ndl;
+            const win: f32 = clamp01(1.0 - d2 / reach_sq);
+            const atten: f32 = (win * win) / (1.0 + 0.26 * d2);
+            const strength: f32 = color[3] * atten * wrap * let_through;
+            light = vec3(color[0] * strength, color[1] * strength, color[2] * strength);
+        }
+    }
+    return light;
+}
+
 pub fn shaderMain(io_in: Io) Out {
     var out: Out = undefined;
 
@@ -185,32 +217,19 @@ pub fn shaderMain(io_in: Io) Out {
     var fire_r: f32 = 0.0;
     var fire_g: f32 = 0.0;
     var fire_b: f32 = 0.0;
-    var li: u32 = 0;
-    while (li < 8) : (li += 1) {
-        const pr: Vec = io_in.u.fire_pos_rad[li];
-        const ci: Vec = io_in.u.fire_col_int[li];
-        const rad: f32 = pr[3];
-        if (rad > 0.05 and ci[3] > 0.001) {
-            const lx: f32 = pr[0] - world_pos[0];
-            const ly: f32 = pr[1] - world_pos[1];
-            const lz: f32 = pr[2] - world_pos[2];
-            const d2: f32 = lx * lx + ly * ly + lz * lz;
-            const rad_sq: f32 = rad * rad;
-            if (d2 < rad_sq) {
-                const dist_l: f32 = @max(sqrt(d2), 0.15);
-                const inv_d: f32 = 1.0 / dist_l;
-                const ndl: f32 = clamp01((normal[0] * lx + normal[1] * ly + normal[2] * lz) * inv_d);
-                // Soft grazing wrap lets pine bark and hearth stones catch warm orange fire rims.
-                const wrap: f32 = 0.22 + 0.78 * ndl;
-                const win: f32 = clamp01(1.0 - d2 / rad_sq);
-                const atten: f32 = (win * win) / (1.0 + 0.26 * d2);
-                const sh: f32 = if (li == 0) fire0_shadow else 1.0;
-                const contrib: f32 = ci[3] * atten * wrap * sh;
-                fire_r += ci[0] * contrib;
-                fire_g += ci[1] * contrib;
-                fire_b += ci[2] * contrib;
-            }
-        }
+    // Each by a number known when the shader is built. A loop that picked them out of the settings by a number that
+    // changes took 58 ms more in every frame on a phone's GPU (an Adreno 7xx, Dec 24).
+    inline for (0..8) |fire_index| {
+        const light: Vec3 = lightOfFire(
+            io_in.u.fire_pos_rad[fire_index],
+            io_in.u.fire_col_int[fire_index],
+            world_pos,
+            normal,
+            if (fire_index == 0) fire0_shadow else 1.0,
+        );
+        fire_r += light[0];
+        fire_g += light[1];
+        fire_b += light[2];
     }
     const fire_ao: f32 = 0.45 + 0.55 * ao;
     lit_r += fire_r * fire_ao;

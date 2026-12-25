@@ -23,6 +23,30 @@ const shader_externs = @import("entity_box_fs_externs");
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
 
+/// The light that a fire, a match or a torch gives to a point of a box that looks along `normal`. `place` is where it
+/// burns and, in w, how far it reaches; `color` is its color and, in w, its strength. Both are 0 where none burns.
+fn lightOfFire(place: Vec, color: Vec, world_pos: Vec, normal: Vec3) Vec3 {
+    var light: Vec3 = vec3(0.0, 0.0, 0.0);
+    const reach_m: f32 = place[3];
+    if (reach_m > 0.05 and color[3] > 0.001) {
+        const lx: f32 = place[0] - world_pos[0];
+        const ly: f32 = place[1] - world_pos[1];
+        const lz: f32 = place[2] - world_pos[2];
+        const d2: f32 = lx * lx + ly * ly + lz * lz;
+        const reach_sq: f32 = reach_m * reach_m;
+        if (d2 < reach_sq) {
+            const inv_d: f32 = 1.0 / @max(sqrt(d2), 0.14);
+            const ndl: f32 = clamp01((normal[0] * lx + normal[1] * ly + normal[2] * lz) * inv_d);
+            const wrap: f32 = 0.28 + 0.72 * ndl;
+            const win: f32 = clamp01(1.0 - d2 / reach_sq);
+            const atten: f32 = (win * win) / (1.0 + 0.24 * d2);
+            const strength: f32 = color[3] * atten * wrap;
+            light = vec3(color[0] * strength, color[1] * strength, color[2] * strength);
+        }
+    }
+    return light;
+}
+
 pub fn shaderMain(io_in: Io) Out {
     var out: Out = undefined;
 
@@ -83,29 +107,17 @@ pub fn shaderMain(io_in: Io) Out {
     var lit_b: f32 = (io_in.u.sky_ambient[2] * sky + io_in.u.sun_color[2] * sun + 0.92 * moon) * hemi;
 
     // 8-light dynamic flickering campfire lighting on all 3D firewood, food, cairns, flags, and hikers.
-    var li: u32 = 0;
-    while (li < 8) : (li += 1) {
-        const pr: Vec = io_in.u.fire_pos_rad[li];
-        const ci: Vec = io_in.u.fire_col_int[li];
-        const rad: f32 = pr[3];
-        if (rad > 0.05 and ci[3] > 0.001) {
-            const lx: f32 = pr[0] - wp[0];
-            const ly: f32 = pr[1] - wp[1];
-            const lz: f32 = pr[2] - wp[2];
-            const d2: f32 = lx * lx + ly * ly + lz * lz;
-            const r2: f32 = rad * rad;
-            if (d2 < r2) {
-                const inv_d: f32 = 1.0 / @max(sqrt(d2), 0.14);
-                const ndl: f32 = clamp01((normal[0] * lx + normal[1] * ly + normal[2] * lz) * inv_d);
-                const wrap: f32 = 0.28 + 0.72 * ndl;
-                const win: f32 = clamp01(1.0 - d2 / r2);
-                const atten: f32 = (win * win) / (1.0 + 0.24 * d2);
-                const contrib: f32 = ci[3] * atten * wrap;
-                lit_r += ci[0] * contrib;
-                lit_g += ci[1] * contrib;
-                lit_b += ci[2] * contrib;
-            }
-        }
+    // Each by a number known when the shader is built, as on the land (`chunk_opaque_fs.zig`).
+    inline for (0..8) |fire_index| {
+        const light: Vec3 = lightOfFire(
+            io_in.u.fire_pos_rad[fire_index],
+            io_in.u.fire_col_int[fire_index],
+            wp,
+            normal,
+        );
+        lit_r += light[0];
+        lit_g += light[1];
+        lit_b += light[2];
     }
 
     // Add HDR emissive radiance (flames, glowing ember crusts, sparks, match flare, moonlit flags).
