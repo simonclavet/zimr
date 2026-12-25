@@ -1529,6 +1529,56 @@ pub const p2p_max_reassembled_bytes: usize = p2p_max_frag_payload_bytes * p2p_ma
 pub const p2p_max_hikers: usize = 16;
 pub const p2p_max_snapshot_bodies: usize = 48;
 
+/// The discovery server, through which players find each other wherever they have the game from: what hands out a plain
+/// web page knows nothing of games. Another one can be written into the box in the Co-op screen, for example
+/// `ws://127.0.0.1:7777` for that of `zig build signal-server`.
+pub const public_signal_server: []const u8 = "wss://outfirst-trails.onrender.com";
+
+/// How long a player waits for the server, and then for the friend's game. The public server sleeps while nobody plays,
+/// and takes about a minute to wake up.
+pub const JoinWait = struct {
+    for_server_s: f32 = 0.0,
+    for_host_s: f32 = 0.0,
+
+    /// From then on the player reads that the server is waking up.
+    const soon_s: f32 = 3.0;
+    const most_for_server_s: f32 = 120.0;
+    /// Where a browser finds no direct way, it says so after about half a minute. Only then does the server pass on
+    /// what the two games have to tell each other.
+    const most_for_host_s: f32 = 60.0;
+
+    pub const Stage = enum {
+        asks_server,
+        wakes_server,
+        asks_host,
+        no_server,
+        no_host,
+
+        pub fn text(self: Stage) []const u8 {
+            return switch (self) {
+                .asks_server => "Asking the server",
+                .wakes_server => "Waking the server, up to a minute",
+                .asks_host => "Asking your friend's game",
+                .no_server => "The server does not answer",
+                .no_host => "Nobody hosts with this code",
+            };
+        }
+    };
+
+    /// `delta_seconds` have gone by. `is_in_room`: the server has answered.
+    pub fn step(self: *JoinWait, delta_seconds: f32, is_in_room: bool) Stage {
+        if (is_in_room) {
+            self.for_host_s += delta_seconds;
+            return if (self.for_host_s < most_for_host_s) .asks_host else .no_host;
+        }
+        self.for_server_s += delta_seconds;
+        if (self.for_server_s < soon_s) {
+            return .asks_server;
+        }
+        return if (self.for_server_s < most_for_server_s) .wakes_server else .no_server;
+    }
+};
+
 /// Packet tags carried over `z.net.Session` Channel 0 (unreliable 15 Hz) and Channel 1 (reliable). Older games had them
 /// from 0x10 and from 0x30 on: they know none of these, so they find no host here rather than a world that they would
 /// read wrongly.
@@ -2381,4 +2431,27 @@ test "an edit goes from player to player as it is, and a chunk from beyond the e
     const beyond: []u8 = try encodeP2pChunkSync(testing_allocator, far_out[1], "voxels");
     defer testing_allocator.free(beyond);
     try expectError(error.InvalidEnumTag, decodeP2pChunkSync(beyond));
+}
+
+test "whoever joins waits for a server that wakes up and then for the friend, and not for ever" {
+    var wait: JoinWait = .{};
+    try expectEqual(JoinWait.Stage.asks_server, wait.step(1.0, false));
+    // It takes a minute until the server is awake, and half a one until the friend's game answers.
+    for (0..60) |_| {
+        _ = wait.step(1.0, false);
+    }
+    try expectEqual(JoinWait.Stage.wakes_server, wait.step(1.0, false));
+    for (0..30) |_| {
+        try expectEqual(JoinWait.Stage.asks_host, wait.step(1.0, true));
+    }
+
+    // Where nobody ever answers it ends, and says which of the two did not.
+    var without_server: JoinWait = .{};
+    var without_host: JoinWait = .{};
+    for (0..180) |_| {
+        _ = without_server.step(1.0, false);
+        _ = without_host.step(1.0, true);
+    }
+    try expectEqual(JoinWait.Stage.no_server, without_server.step(1.0, false));
+    try expectEqual(JoinWait.Stage.no_host, without_host.step(1.0, true));
 }

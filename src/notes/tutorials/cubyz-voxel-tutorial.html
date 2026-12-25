@@ -11124,6 +11124,58 @@ fn followWood(
 }</code></pre>
 </details>
 
+<p><b>How do two games find each other?</b> Two browsers cannot call each other: neither knows where the other one is. So both first go to a small server, <code>tools/signal_server.zig</code>, and say the same code. It tells each of the other and passes on what the two browsers need to find a direct way. From then on the game goes from player to player, and only where there is no direct way does the server pass it on.</p>
+
+<p><b>A server that sleeps.</b> The public one stands with a free host, which puts it to sleep when it has heard nothing for a quarter of an hour. Waking it takes about a minute, so the first player of an evening has to wait, and should know for what. <code>JoinWait</code> says so. The other way round, two friends who walk side by side for an hour have nothing to tell the server, and it would fall asleep under them; so each game says a word to it every twenty seconds (<code>sayHere</code> in <code>src/net_core.zig</code>).</p>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const JoinWait =">
+  <summary><code>JoinWait</code> &mdash; how long to wait for the server, how long for the friend, and what to say meanwhile</summary>
+  <pre><code class="zig">/// How long a player waits for the server, and then for the friend's game. The public server sleeps while nobody plays,
+/// and takes about a minute to wake up.
+pub const JoinWait = struct {
+    for_server_s: f32 = 0.0,
+    for_host_s: f32 = 0.0,
+
+    /// From then on the player reads that the server is waking up.
+    const soon_s: f32 = 3.0;
+    const most_for_server_s: f32 = 120.0;
+    /// Where a browser finds no direct way, it says so after about half a minute. Only then does the server pass on
+    /// what the two games have to tell each other.
+    const most_for_host_s: f32 = 60.0;
+
+    pub const Stage = enum {
+        asks_server,
+        wakes_server,
+        asks_host,
+        no_server,
+        no_host,
+
+        pub fn text(self: Stage) []const u8 {
+            return switch (self) {
+                .asks_server =&gt; "Asking the server",
+                .wakes_server =&gt; "Waking the server, up to a minute",
+                .asks_host =&gt; "Asking your friend's game",
+                .no_server =&gt; "The server does not answer",
+                .no_host =&gt; "Nobody hosts with this code",
+            };
+        }
+    };
+
+    /// `delta_seconds` have gone by. `is_in_room`: the server has answered.
+    pub fn step(self: *JoinWait, delta_seconds: f32, is_in_room: bool) Stage {
+        if (is_in_room) {
+            self.for_host_s += delta_seconds;
+            return if (self.for_host_s &lt; most_for_host_s) .asks_host else .no_host;
+        }
+        self.for_server_s += delta_seconds;
+        if (self.for_server_s &lt; soon_s) {
+            return .asks_server;
+        }
+        return if (self.for_server_s &lt; most_for_server_s) .wakes_server else .no_server;
+    }
+};</code></pre>
+</details>
+
 <h3 id="outfirst-clearing">9.6 The Clearing: Woods to Walk In, a Machete &amp; an Eye for the Shade</h3>
 
 <p>This is what a day in Outfirst Trails is about: one walks from the shore of a lake into the forest, clears a small place in it, and has a fire burning there before dark. Seven pieces make it work: woods one can walk in, a start from which all of it can be seen, a blade that goes through what grows, trees that fall, eyes that can read the shade, smoke that does not hide the fire, and a picture that a phone can draw.</p>
@@ -11738,6 +11790,8 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>p2p_max_reassembled_bytes</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_hikers</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_snapshot_bodies</code></td><td>—</td></tr>
+<tr><td><code>public_signal_server</code></td><td>The discovery server, through which players find each other wherever they have the game from: what hands out a plain web page knows nothing of games.</td></tr>
+<tr><td><code>JoinWait</code></td><td>How long a player waits for the server, and then for the friend's game.</td></tr>
 <tr><td><code>P2pPacketKind</code></td><td>Packet tags carried over <code>z.net.Session</code> Channel 0 (unreliable 15 Hz) and Channel 1 (reliable).</td></tr>
 <tr><td><code>P2pHikerFlags</code></td><td>Compact player pose flags packed into one byte inside <code>P2pGuestPose</code> and <code>P2pHikerPose</code>.</td></tr>
 <tr><td><code>P2pGuestPose</code></td><td>44-byte unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.</td></tr>

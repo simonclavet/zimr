@@ -21,6 +21,7 @@ const items = @import("items.zig");
 const terrain = @import("terrain.zig");
 const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
+const net_protocol = @import("net_protocol.zig");
 const physics = @import("physics.zig");
 const backcountry = @import("backcountry.zig");
 const chat_log = @import("chat_log.zig");
@@ -183,6 +184,8 @@ pub const LiveWorldView = struct {
     remote_status: []const u8 = "Offline",
     p2p_active: bool = false,
     p2p_is_host: bool = false,
+    /// The server has answered.
+    p2p_is_ready: bool = false,
     p2p_code: []const u8 = "",
     p2p_player_count: usize = 1,
     p2p_status: []const u8 = "Solo",
@@ -647,10 +650,7 @@ pub const UiState = struct {
 
         copyIntoBuf(&state.new_world_name_buf, &state.new_world_name_len, "New Frontier");
         copyIntoBuf(&state.new_world_seed_buf, &state.new_world_seed_len, "20261221");
-        var origin_buf: [128]u8 = undefined;
-        const origin_url: []const u8 = z.net.ws.originUrl(&origin_buf);
-        const default_signal: []const u8 = if (origin_url.len > 0) origin_url else "ws://127.0.0.1:7777";
-        copyIntoBuf(&state.p2p_signal_url_buf, &state.p2p_signal_url_len, default_signal);
+        copyIntoBuf(&state.p2p_signal_url_buf, &state.p2p_signal_url_len, net_protocol.public_signal_server);
         copyIntoBuf(&state.server_addr_buf, &state.server_addr_len, "ws://127.0.0.1:47649");
         copyIntoBuf(&state.player_name_buf, &state.player_name_len, "Explorer");
         copyIntoBuf(&state.account_phrase_buf, &state.account_phrase_len, "zimr-pure-zig-voxel-key");
@@ -1661,6 +1661,18 @@ const touch_font_size: f32 = 14.0;
 /// What the column of small buttons takes of an upright screen's width.
 const touch_small_column: f32 = 64.0;
 
+/// Who plays with whom: the code for one's friends, once the server knows it.
+fn coopLine(view: LiveWorldView, room: []u8) []const u8 {
+    if (view.p2p_is_host and !view.p2p_is_ready) {
+        return bufPrint(room, "#ffd264{s}##", .{view.p2p_status}) catch "Co-op";
+    }
+    return bufPrint(room, "{s}: #ffd264{s}## ({d}/16)", .{
+        if (view.p2p_is_host) "#78e09aHosting##" else "#7cd6ffCo-op##",
+        view.p2p_code,
+        view.p2p_player_count,
+    }) catch "Co-op";
+}
+
 /// The day and the place on a touch screen: two lines, and one more for each other thing there is to say.
 fn touchBannerSize(state: *const UiState, view: LiveWorldView, canvas_w: f32) Vec2 {
     var line_count: f32 = 2.0;
@@ -1880,12 +1892,7 @@ fn drawInGameHud(
         }
         if (view.p2p_active) {
             var p2p_hud_buf: [144]u8 = undefined;
-            const p2p_hud: []const u8 = bufPrint(&p2p_hud_buf, "{s}: #ffd264{s}## ({d}/16)", .{
-                if (view.p2p_is_host) "#78e09aHosting##" else "#7cd6ffCo-op##",
-                view.p2p_code,
-                view.p2p_player_count,
-            }) catch "Co-op active";
-            ui.richText(p2p_hud);
+            ui.richText(coopLine(view, &p2p_hud_buf));
         } else if (view.thumbs) |thumbs| {
             if (!thumbs.isLearned()) {
                 ui.richText("#b8cbe0Left thumb: walk, right: look##");
@@ -2208,12 +2215,7 @@ fn drawPauseModal(
         }
         if (view.p2p_active) {
             var host_buf: [144]u8 = undefined;
-            const host_line: []const u8 = bufPrint(&host_buf, "{s}: #ffd264{s}## ({d}/16)", .{
-                if (view.p2p_is_host) "#78e09aHosting##" else "#7cd6ffCo-op##",
-                view.p2p_code,
-                view.p2p_player_count,
-            }) catch "Co-op active";
-            ui.richText(host_line);
+            ui.richText(coopLine(view, &host_buf));
             if (ui.button("Copy Join Code", .{ .size = .{ half_width, 34 } })) {
                 action = .copy_p2p_code;
             }

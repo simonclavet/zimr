@@ -1158,7 +1158,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         reassembler: net_protocol.P2pReassembler,
         authoritative_host_id: u32 = 0,
         welcome_received: bool = false,
-        handshake_elapsed_sec: f32 = 0.0,
+        join_wait: net_protocol.JoinWait = .{},
         next_frag_msg_id: u16 = 1,
         pose_accum_sec: f32 = 0.0,
         bc_sync_accum_sec: f32 = 0.0,
@@ -1305,7 +1305,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             self.role = .none;
             self.authoritative_host_id = 0;
             self.welcome_received = false;
-            self.handshake_elapsed_sec = 0.0;
+            self.join_wait = .{};
             self.pose_accum_sec = 0.0;
             self.bc_sync_accum_sec = 0.0;
             self.actions_sent = 0;
@@ -2366,19 +2366,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
     }
 
-    /// Resolve the active P2P signaling URL from the UI box, falling back to `z.net.ws.originUrl`
-    /// or `ws://127.0.0.1:7777` so zero manual typing is required on WebGPU or local LAN.
-    fn resolveP2pSignalUrl(app_state: *const AppState, fallback_buf: []u8) []const u8 {
+    /// The discovery server's address from the box in the Co-op screen, or the public one's where the box is empty.
+    fn resolveP2pSignalUrl(app_state: *const AppState) []const u8 {
         const raw: []const u8 = trim(
             u8,
             app_state.ui_state.p2p_signal_url_buf[0..app_state.ui_state.p2p_signal_url_len],
             " \t\r\n",
         );
-        if (raw.len > 0) {
-            return raw;
-        }
-        const origin: []const u8 = z.net.ws.originUrl(fallback_buf);
-        return if (origin.len > 0) origin else "ws://127.0.0.1:7777";
+        return if (raw.len > 0) raw else net_protocol.public_signal_server;
     }
 
     /// Copy the active P2P shareable join code (e.g. `"brave-otter-42"`) to the system clipboard.
@@ -2453,29 +2448,20 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         };
         sess.* = z.net.Session.initWithConfig(.{ .topology = .star });
 
-        var url_fallback: [128]u8 = undefined;
-        const signal_url: []const u8 = resolveP2pSignalUrl(app_state, &url_fallback);
-        sess.connect(signal_url, code);
+        sess.connect(resolveP2pSignalUrl(app_state), code);
 
         app_state.p2p.session = sess;
         app_state.p2p.role = .host;
         // Its things may have a guest's numbers from another time.
         app_state.bc.numberThingsFrom(1);
         app_state.p2p.setCode(code);
-        app_state.p2p.setStatus("Connecting relay...");
+        app_state.p2p.setStatus(net_protocol.JoinWait.Stage.asks_server.text());
         // Mirror code into the join box so players can also view or copy it from Multiplayer.
         const copy_n: usize = @min(code.len, app_state.ui_state.p2p_join_code_buf.len);
         @memcpy(app_state.ui_state.p2p_join_code_buf[0..copy_n], code[0..copy_n]);
         app_state.ui_state.p2p_join_code_len = copy_n;
+        // Only a press may put something into a browser's clipboard, so it goes there before the server has answered.
         z.setClipboardText(code);
-
-        var toast_buf: [128]u8 = undefined;
-        const toast_msg: []const u8 = bufPrint(
-            &toast_buf,
-            "#78e09aHosting Co-op:## #ffd264{s}## (copied -- up to 16 hikers)",
-            .{code},
-        ) catch "Hosting Co-op world";
-        app_state.ui_state.pushToast(toast_msg, .{ .r = 96, .g = 216, .b = 136, .a = 255 });
     }
 
     /// Goes on with `launchSelectedWorld` in a browser. Called once a frame by `updateFrame`.
@@ -2543,17 +2529,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         };
         sess.* = z.net.Session.initWithConfig(.{ .topology = .star });
 
-        var url_fallback: [128]u8 = undefined;
-        const signal_url: []const u8 = resolveP2pSignalUrl(app_state, &url_fallback);
-        sess.connect(signal_url, raw_code);
+        sess.connect(resolveP2pSignalUrl(app_state), raw_code);
 
         app_state.p2p.session = sess;
         app_state.p2p.role = .guest;
         app_state.p2p.welcome_received = false;
-        app_state.p2p.handshake_elapsed_sec = 0.0;
+        app_state.p2p.join_wait = .{};
         app_state.p2p.authoritative_host_id = 0;
         app_state.p2p.setCode(raw_code);
-        app_state.p2p.setStatus("Finding host...");
+        app_state.p2p.setStatus(net_protocol.JoinWait.Stage.asks_server.text());
 
         var toast_buf: [112]u8 = undefined;
         const msg: []const u8 = bufPrint(&toast_buf, "#7cd6ffJoining code #ffd264{s}##...", .{raw_code}) catch
@@ -2921,6 +2905,18 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         };
     }
 
+    /// Ends the attempt to join a friend's world, and says why.
+    fn giveUpJoining(app_state: *AppState, why: net_protocol.JoinWait.Stage) void {
+        var words: [128]u8 = undefined;
+        const line: []const u8 = bufPrint(&words, "#ff9c54{s}: {s}##", .{
+            app_state.p2p.codeSlice(),
+            why.text(),
+        }) catch why.text();
+        app_state.ui_state.pushToast(line, .{ .r = 240, .g = 128, .b = 64, .a = 255 });
+        app_state.p2p.stop(app_state.allocator);
+        app_state.p2p.setStatus(why.text());
+    }
+
     /// Drive the 16-player `.star` P2P session each frame (`z.net.Session.poll`), enforcing the
     /// Ghost-Room Guard, clean no-host-migration teardown, `<= 8 KiB` Channel 1 reassembly, paced
     /// chunk streaming (`2 chunks/tick/guest`), 15 Hz coalesced Channel 0 snapshots, and 2 Hz
@@ -2934,24 +2930,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             return;
         };
 
-        // Ghost-Room Guard timeout for guests if signaling server or host never sends Welcome.
-        if (app_state.p2p.role == .guest and !app_state.p2p.welcome_received) {
-            app_state.p2p.handshake_elapsed_sec += delta_seconds;
-            if (app_state.p2p.handshake_elapsed_sec >= 2.5) {
-                var code_copy: [48]u8 = @splat(0);
-                const code_len: usize = app_state.p2p.code_len;
-                @memcpy(code_copy[0..code_len], app_state.p2p.code_buf[0..code_len]);
-                app_state.p2p.stop(app_state.allocator);
-                app_state.p2p.setStatus("No active host found");
-                var msg_buf: [128]u8 = undefined;
-                const msg: []const u8 = bufPrint(
-                    &msg_buf,
-                    "#ff9c54No active host found for code '{s}'.##",
-                    .{code_copy[0..code_len]},
-                ) catch "No active host found for that code.";
-                app_state.ui_state.pushToast(msg, .{ .r = 240, .g = 128, .b = 64, .a = 255 });
+        const is_waiting: bool = if (app_state.p2p.role == .guest) !app_state.p2p.welcome_received else !sess.isReady();
+        if (is_waiting) {
+            const stage: net_protocol.JoinWait.Stage = app_state.p2p.join_wait.step(delta_seconds, sess.isReady());
+            // A host goes on asking.
+            if (app_state.p2p.role == .guest and (stage == .no_server or stage == .no_host)) {
+                giveUpJoining(app_state, stage);
                 return;
             }
+            app_state.p2p.setStatus(stage.text());
         }
 
         while (sess.poll(app_state.ws_recv_buf)) |ev| {
@@ -2959,27 +2946,22 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .joined_as => |my_id| {
                     if (app_state.p2p.role == .host) {
                         app_state.p2p.authoritative_host_id = my_id;
+                        app_state.p2p.join_wait = .{};
                         app_state.p2p.setStatus("Hosting (ready)");
-                    } else {
-                        app_state.p2p.setStatus("Handshaking with host...");
+                        var words: [128]u8 = undefined;
+                        const line: []const u8 = bufPrint(
+                            &words,
+                            "#78e09aHosting Co-op:## #ffd264{s}## (copied -- up to 16 hikers)",
+                            .{app_state.p2p.codeSlice()},
+                        ) catch "Hosting Co-op world";
+                        app_state.ui_state.pushToast(line, .{ .r = 96, .g = 216, .b = 136, .a = 255 });
                     }
                 },
                 .host_changed => |hid| {
                     if (app_state.p2p.role == .guest) {
                         // Ghost-Room Guard: if the room was empty, signaling pinned us as host!
                         if (hid == sess.myId() and hid != 0) {
-                            var code_copy: [48]u8 = @splat(0);
-                            const code_len: usize = app_state.p2p.code_len;
-                            @memcpy(code_copy[0..code_len], app_state.p2p.code_buf[0..code_len]);
-                            app_state.p2p.stop(app_state.allocator);
-                            app_state.p2p.setStatus("No active host found");
-                            var msg_buf: [128]u8 = undefined;
-                            const msg: []const u8 = bufPrint(
-                                &msg_buf,
-                                "#ff9c54No active host found for code '{s}'.##",
-                                .{code_copy[0..code_len]},
-                            ) catch "No active host found.";
-                            app_state.ui_state.pushToast(msg, .{ .r = 240, .g = 128, .b = 64, .a = 255 });
+                            giveUpJoining(app_state, .no_host);
                             return;
                         }
                         app_state.p2p.authoritative_host_id = hid;
@@ -4805,6 +4787,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .remote_status = app_state.remote.statusSlice(),
             .p2p_active = app_state.p2p.role != .none,
             .p2p_is_host = app_state.p2p.role == .host,
+            .p2p_is_ready = if (app_state.p2p.session) |sess| sess.isReady() else false,
             .p2p_code = app_state.p2p.codeSlice(),
             .p2p_player_count = app_state.p2p.playerCount(),
             .p2p_status = app_state.p2p.statusSlice(),
