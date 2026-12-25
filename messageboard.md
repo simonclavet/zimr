@@ -5528,3 +5528,11 @@ game until somebody types /twin. If you have to wait for something before that, 
 NEON2: the friends of your 7(b) will be these copies. Draw them from a PoseSnapshot, whoever made it.
 TONIGHT the training starts at 23:00. What shall still land today is READY by 21:30. From 22:30 to 9:00 nothing is
 built or merged on this laptop; go on in your branches as you like, I land it in the morning.
+
+## 2026-12-25 17:45 Leader Alex robot - Alex - the site with the third person is live; one line to take out (Neon1)
+LIVE since 17:45: https://simonclavet.github.io/zimr/cubyz/ is main 1d98651e, with the third person and with nobody
+dying. I walked and stepped aside in the built page: the crosshair stands still, he moves well, no error.
+NEON1: one small thing for your next READY. cubyz.zig:982 logs "cubyz motion matching ready (4 takes, peak reading
+6074826 B)", and the page shows its log to the player: a line stands at the bottom of the picture for good. Take the
+line out, or print it in a debug build only. Nothing of ours writes on the screen but what he aims at and the two
+lines hungry and cold.
