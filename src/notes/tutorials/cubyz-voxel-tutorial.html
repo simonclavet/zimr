@@ -10777,7 +10777,7 @@ pub const AmbientMixTargets = struct {
 
 <p>Dedicated servers are great for permanent worlds, but hiking with friends works best when one player simply clicks <b>Host World (16p P2P Join Code)</b> right from the Pause menu, copies a human-readable code like <code>brave-otter-42</code>, and sends it to friends who paste it into <b>Join by Code</b> &mdash; with zero port forwarding, no friend list, and identical code on Native and WebGPU.</p>
 
-<p>A full mesh of 16 players would open 120 peer-to-peer connections and multiply state traffic quadratically. Instead, we extended <code>zimr</code>'s clean-room <code>src/net_core.zig</code> with <code>Topology.star</code> (<code>max_peers = 16</code>): the host opens at most 15 links, each guest opens exactly 1 link to the pinned <code>host_id</code> (no host migration &mdash; closing the host world cleanly returns guests to title with <code>"Host closed the world."</code>), and the <b>Ghost-Room Guard</b> rejects mistyped empty codes instead of silently promoting a guest into a blank solo room. Channel 0 carries 15 Hz unreliable coalesced world snapshots (up to 16 articulated hiker avatars + 48 live firewood bodies in under <code>2.8 KiB</code>), while Channel 1 carries reliable block edits, backcountry actions, co-op chat, paced <code>2 chunks/tick/guest</code> sync, and <code>&lt;= 8 KiB</code> fragmented <code>WelcomeState</code> / <code>backcountry.bin</code> transfers via <code>P2pReassembler</code>.</p>
+<p>A full mesh of 16 players would open 120 peer-to-peer connections and multiply state traffic quadratically. Instead, we extended <code>zimr</code>'s clean-room <code>src/net_core.zig</code> with <code>Topology.star</code> (<code>max_peers = 16</code>): the host opens at most 15 links, each guest opens exactly 1 link to the pinned <code>host_id</code> (no host migration &mdash; when the host closes the world the guests are out of it: they stand on the Co-op screen, where the code is still in its box, and read why), and the <b>Ghost-Room Guard</b> rejects mistyped empty codes instead of silently promoting a guest into a blank solo room. Channel 0 carries 15 Hz unreliable coalesced world snapshots (up to 16 articulated hiker avatars + 48 live firewood bodies in under <code>2.8 KiB</code>), while Channel 1 carries reliable block edits, backcountry actions, co-op chat, paced <code>2 chunks/tick/guest</code> sync, and <code>&lt;= 8 KiB</code> fragmented <code>WelcomeState</code> / <code>backcountry.bin</code> transfers via <code>P2pReassembler</code>.</p>
 
 <details class="src-fold" data-src="src/net_core.zig" data-decl="pub const Topology =">
   <summary><code>Topology</code> &mdash; clean-room <code>.mesh</code> vs 16-player <code>.star</code> routing mode in <code>zimr</code>'s <code>net_core.zig</code></summary>
@@ -11131,8 +11131,9 @@ fn followWood(
 <details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const JoinWait =">
   <summary><code>JoinWait</code> &mdash; how long to wait for the server, how long for the friend, and what to say meanwhile</summary>
   <pre><code class="zig">/// How long a player has waited for the server, and then for the friend's game. Both may be asleep: the public server
-/// while nobody plays, and it takes about a minute to wake up; the friend's game while nobody sees it, for a browser
-/// gives a hidden page no time - and whoever has just sent the code with a messenger is looking at the messenger.
+/// while nobody plays, and it takes about a minute to wake up; the friend's game on a phone, which may give a page that
+/// nobody sees no time at all - and whoever has just sent the code with a messenger is looking at the messenger. (On a
+/// computer that game goes on behind the messenger: `zimr.runWhileHidden`.)
 pub const JoinWait = struct {
     for_server_s: f32 = 0.0,
     for_host_s: f32 = 0.0,
