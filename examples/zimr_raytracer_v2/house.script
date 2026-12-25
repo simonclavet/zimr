@@ -1,0 +1,59 @@
+// zimr_raytracer_v2: the house of torches (key L) on a real card, after a change to its kernels, at 1280 x 720.
+// The log says whether 64 pixels are those of the processor's twin ("GPU<->CPU parity: PASS"), and what each kernel
+// takes ("GPU times: ..."; the first of the two reports after each change is the warm-up's), with the lists of the
+// near lamps and then without. Three pictures are left to look at: a room with them, without them, and from above.
+// On another GPU than the best one: ZIMR_GPU=<part of its name>. A few seconds on a laptop's card.
+//     zbuild zimr-raytracer-v2-headless -Dmode=release -Dscript=examples/zimr_raytracer_v2/house.script
+.{ .advance = 10 }
+.{ .key_down = .h }
+.{ .advance = 1 }
+.{ .key_up = .h }
+.{ .advance = 1 }
+// The house. Its flames stand still (K), for the check wants a scene in which nothing moves.
+.{ .key_down = .l }
+.{ .advance = 1 }
+.{ .key_up = .l }
+.{ .advance = 1 }
+.{ .key_down = .k }
+.{ .advance = 1 }
+.{ .key_up = .k }
+.{ .advance = 1 }
+.{ .advance = 40 }
+.{ .capture_to = "house_room.png" }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 1 }
+.{ .advance = 62 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 1 }
+// Without the lists of the near lamps (J), and back.
+.{ .key_down = .j }
+.{ .advance = 1 }
+.{ .key_up = .j }
+.{ .advance = 1 }
+.{ .advance = 40 }
+.{ .capture_to = "house_room_no_lists.png" }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 1 }
+.{ .advance = 62 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 1 }
+.{ .key_down = .j }
+.{ .advance = 1 }
+.{ .key_up = .j }
+.{ .advance = 1 }
+// From above, without its roof: the button at the top.
+.{ .move = .{ .x = 200, .y = 28 } }
+.{ .advance = 1 }
+.{ .press = .left }
+.{ .advance = 1 }
+.{ .release = .left }
+.{ .advance = 40 }
+.{ .capture_to = "house_above.png" }

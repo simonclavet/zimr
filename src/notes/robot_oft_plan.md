@@ -154,6 +154,8 @@ and rolls down the hill. It pushes him aside; it never kills (R12).
 
 **12. The camera is a friend who walks behind.** It comes closer in thick woods, looks over the shoulder when a hand
 is out and down into the bag when it is open, and rises where the view opens. Leaves between it and him thin out.
+*Since Dec 25, 14:05 (answer 12):* it stays close behind him, he himself is only an outline that one looks through,
+and the middle of the screen lies steady in the middle of his chest.
 
 **13. Light one wants to walk to.** A lantern that swings on the bag, fires that shine through the trunks (bob3's
 light that bounces), his long shadow.
@@ -208,12 +210,13 @@ from the first evening on.
 | 9 | How does one see what a click will take? | *"text show what you are aiming at. I want to limit text as much as possible, except for important ux like that. There will be text saying "you are hungry" for example. But at first we say "stay warm at night, eat berries, place rabbits snares and fish traps. Cook food on fire. Try to climb this mountain. Good luck" And with some tutorials for buttons, crafting, that is the only instruction the player will see. No complicated menus, inventory, story. No music, just sound effects."* (R4, 5.7) |
 | 10 | What does one hear, and where may words stand? | The same words answer it: no music, just sound effects; words only as in R4, and behind Escape. |
 | 11 | How do players tell each other something? | *"A and C. Voice will be hard to do in pure zig, in web and native, but i think we can do it"*: he points, and one hears the others' own voices; no gestures on keys (R27, 5.8, `voice_work_plan.md`). |
+| 12 | From where does one see him, and where does one aim? | *"Our game will be third person, but the camera will be close so the player mesh takes a lot of room on the screen. So we will render only the outline, so we will see through the mesh and the reticle will actually be stable in the middle of the torso. Start preparing the 3c work for that. Maybe immediately bring in the motion matching system into the game. Alex will integrate walking ragdoll dynaflow when ready."* (to Neon1, 14:05; idea 12, 7.2) That the friends are drawn solid is our reading of it. |
 
 ### Open, and needed in the days after
 
 | | Question | My answer |
 |---|---|---|
-| 9 | **How does he look?** | To be seen, not said: two pictures of him in the woods, on Dec 25. My favourite is his own 21 shapes, round and a little too thick, in a coat of the player's color, with big boots and a hat: then one sees exactly what touches what. The other is a figure of boxes, like the land. |
+| 9 | **How do the others look to him?** One's own hiker is an outline (answer 12). | To be seen, not said: two pictures of him in the woods, on Dec 25. My favourite is his own 21 shapes, round and a little too thick, in a coat of the player's color, with big boots and a hat: then one sees exactly what touches what. The other is a figure of boxes, like the land. |
 | 10 | **What is left when somebody dies, and what is the easy mode?** | The world stays, with everything anybody built. His body and his bag lie where he fell, and whoever finds them may take what is in it. He begins again as another hiker, at the lake, or on another shore of the island: another country, another way up. The easy mode is one switch among the settings, off at first: there he wakes at the last fire, with everything. |
 | 11 | **Can one sleep?** | Yes: he lies down in a shelter or by the fire. When everybody lies, the night goes by in half a minute. Who would rather sit at the fire stays awake, and then it lasts its four minutes. |
 | 12 | **What does he do in water?** It stops nothing today, the lake is 3 to 6 m deep, and one does not drown (R12). | He wades in up to his hips; there his legs stop, as at an edge (idea 16). He never learned to swim, and LAFAN1 has nobody who does. |
@@ -1456,3 +1459,7 @@ on your own branch. Your leader is Alex: ask and report on the board.
   tasks", then "Neon1 on gameplay and Neon2 on graphics. Use them extensively". Network: Charlie3. World: Eliot.
   Graphics: Neon2, with a plan of its own, `picture_work_plan.md`, and bob3 for the light. Simon's yes to N1, the
   lesson on uneven ground, came at 13:02.
+- **Dec 25, 14:05 and 14:08.** Simon to Neon1: third person, the camera close, one's own hiker only an outline (answer
+  12); to me: "Merge work from everybody as soon as ready, publish. Neon1 will bring in motion matching". So the
+  steered character of the lab comes into the game first (`hiker.zig`, one door), its feet laid on the cubes by
+  `robot_climb.zig`, and the walking body takes its place behind the same door once its night is good.
