@@ -5092,6 +5092,8 @@ pub const GroupState = struct {
     /// Saved row-height tracker - group widgets shouldn't inherit
     /// the row state from outside the group.
     saved_line_height: f32,
+    /// Where lines began outside the group: inside, they begin where the group does.
+    saved_indent_x: f32,
 };
 
 /// Per-popup persistent state stored in `UiContext.popup_open`.
@@ -7315,6 +7317,11 @@ pub const UiContext = struct {
     /// Set the frame `active_id` was set non-zero - used for one-
     /// shot logic like "did the user just start a drag?"
     active_id_just_activated: bool = false,
+    /// The field one types in, and the last frame that drew it with the keyboard (`keepTyping`).
+    typing_id: Id = 0,
+    typing_frame: u64 = 0,
+    /// Whether the last frame saw the mouse button up (`letGoOfVanishedItem`).
+    saw_button_up: bool = true,
     /// When true, the NEXT focusable widget submitted this frame
     /// claims keyboard focus (`active_id` set to that widget's id).
     /// Set by `ui.setKeyboardFocusHere()`; cleared either by the
@@ -8021,6 +8028,8 @@ pub const UiContext = struct {
         if (self.frame_count == 0) {
             tryAutoLoad(self);
         }
+        letGoOfVanishedItem(self);
+        self.saw_button_up = !self.input.mouse_left_down;
         self.frame_count += 1;
         // clear per-frame dockspace tracking.
         // Apps using docking re-submit their `dockSpace(...)` widgets
@@ -8674,6 +8683,36 @@ pub fn widgetId(
 ) Id {
     const seed: Id = ctx.id_stack.top() orelse w.id;
     return hashStr(seed, label);
+}
+
+/// A field that has the keyboard says in every frame that it is still there (`letGoOfVanishedItem`).
+fn keepTyping(ctx: *UiContext, id: Id) void {
+    if (ctx.active_id == id) {
+        ctx.typing_id = id;
+        ctx.typing_frame = ctx.frame_count;
+    }
+}
+
+/// Takes the keyboard or the mouse back, at the start of a frame, from an item that went away with it. An item lets go
+/// by itself, but only where it is drawn: a field at Enter, at Escape or at a click elsewhere, all others once the
+/// mouse button is up. One whose window closed before that held on for ever: `wantCaptureKeyboard` and
+/// `wantCaptureMouse` never said no again, and no key reached the program. Dear ImGui does the same in `NewFrame`
+/// (`ActiveIdIsAlive`).
+fn letGoOfVanishedItem(ctx: *UiContext) void {
+    const is_typing: bool = ctx.active_id != 0 and ctx.active_id == ctx.typing_id;
+    const is_gone: bool = if (is_typing)
+        ctx.typing_frame != ctx.frame_count
+    else
+        ctx.saw_button_up and !ctx.input.mouse_left_released;
+    if (!is_gone) {
+        return;
+    }
+    ctx.active_id = 0;
+    if (is_typing) {
+        // In a browser the page's own field still lies where this one was.
+        hideOverlayInput();
+        hideOverlayTextarea();
+    }
 }
 
 /// The vertical scrollbar's width, and the gap between it and the window's right edge (`renderScrollbar`).
@@ -15591,6 +15630,7 @@ fn inputScalarInRect(
         }
         ctx.scalar_edit_len = 0;
     }
+    keepTyping(ctx, id);
 
     // Render frame.
     const bg_col: Color = if (is_focused)
@@ -19907,12 +19947,17 @@ pub const Ui = struct {
             .saved_cursor_pos = at,
             .saved_cursor_max = w.layout.cursor_max,
             .saved_line_height = w.layout.line_height,
+            .saved_indent_x = w.layout.indent_x,
         };
         self.ctx.group_stack.append(state) catch assertUnreachable(@src(), "OOM", .{});
         // Reset row-level state inside the group so a sameLine
         // outside the group doesn't accidentally cross into it.
         w.layout.line_height = 0;
         w.layout.cursor_pos = at;
+        // Each of its lines begins where the group does, not at the window's edge, and it measures its own extent, not
+        // the window's so far: a group can stand beside something wider or higher.
+        w.layout.indent_x = at[0] - w.layout.origin[0] + w.scroll_x;
+        w.layout.cursor_max = at;
     }
 
     /// Close the matching `beginGroup`. Computes the group's
@@ -19924,8 +19969,8 @@ pub const Ui = struct {
         const state: GroupState = self.ctx.group_stack.pop() orelse return;
 
         // Group rect: from the saved top-left to the max we extended
-        // to. Use cursor_max which records the bottom-right of any
-        // widget submitted during the group's lifetime.
+        // to. cursor_max records the bottom-right of any widget
+        // submitted during the group's lifetime, and of nothing else.
         const min_corner: Vec2 = state.saved_cursor_pos;
         const max_corner: Vec2 = w.layout.cursor_max;
         const rect: Rectangle = .{
@@ -19943,9 +19988,13 @@ pub const Ui = struct {
         w.layout.last_item_hovered = pointInRect(self.ctx.input.mouse_pos, rect);
         markItemPost(self.ctx, w, false);
 
-        // Restore row state to what was set BEFORE the group, then
-        // advance the parent cursor so subsequent widgets sit BELOW
-        // the group rect.
+        // Restore the layout to what was set BEFORE the group, then
+        // advance the parent cursor from the group's top-left past its
+        // rect, so subsequent widgets sit right BELOW it, or beside it
+        // after a sameLine.
+        w.layout.cursor_pos = min_corner;
+        w.layout.cursor_max = @max(state.saved_cursor_max, max_corner);
+        w.layout.indent_x = state.saved_indent_x;
         w.layout.line_height = state.saved_line_height;
         advanceLayout(
             w,
@@ -24636,6 +24685,80 @@ test "P9.2: enter_returns_true + escape_clears: Esc cancels (returns false, buf 
     try expectEqual(@as(usize, 0), len);
     // Widget defocused.
     try expectEqual(@as(Id, 0), ctx.active_id);
+}
+
+// ============================================================================
+// An item that goes away while it holds the keyboard or the mouse
+// ============================================================================
+
+/// What the tests below draw in their window, one at a time.
+const HoldingItem = enum { text_line, text_lines, number, slider, button };
+
+/// A window with one item in it, and what the item works on.
+const HoldingTest = struct {
+    env: TestEnv,
+    text: [16]u8 = @splat(0),
+    text_length: usize = 0,
+    number: i32 = 7,
+    amount: f32 = 0.5,
+
+    /// One frame that sees `snapshot`: the window with `item`, or empty. Returns the item's middle.
+    fn drawFrame(self: *HoldingTest, snapshot: InputSnapshot, item: ?HoldingItem) Vec2 {
+        const ui: Ui = self.env.beginFrameWith(snapshot);
+        const options: WindowOpts = .{ .initial_pos = .{ 20, 20 }, .initial_size = .{ 400, 300 } };
+        const window: WindowHandle = ui.window("items", options) orelse unreachable;
+        defer window.close();
+        const drawn: HoldingItem = item orelse return .{ 0, 0 };
+        _ = switch (drawn) {
+            .text_line => ui.inputText("##item", &self.text, &self.text_length, .{}),
+            .text_lines => ui.inputTextMultiline("##item", &self.text, &self.text_length, .{ 200, 60 }, .{}),
+            .number => ui.inputInt("##item", &self.number, .{}),
+            .slider => ui.slider("##item", &self.amount, .{}),
+            .button => ui.button("item", .{}),
+        };
+        const rect: Rectangle = window.win.layout.last_item_rect;
+        return .{ rect.x + 0.5 * rect.width, rect.y + 0.5 * rect.height };
+    }
+
+    fn holdsKeyboard(self: *HoldingTest) bool {
+        const ui: Ui = .{ .ctx = &self.env.ctx };
+        return ui.wantCaptureKeyboard();
+    }
+};
+
+test "a field that goes away while one types in it lets go of the keyboard" {
+    for ([_]HoldingItem{ .text_line, .text_lines, .number }) |item| {
+        var held: HoldingTest = .{ .env = TestEnv.init(testing_allocator) };
+        defer held.env.deinit();
+        const middle: Vec2 = held.drawFrame(.{}, item);
+        _ = held.drawFrame(.{ .mouse_pos = middle, .mouse_left_down = true, .mouse_left_clicked = true }, item);
+        _ = held.drawFrame(.{ .mouse_pos = middle, .mouse_left_released = true }, item);
+        // As long as it is drawn it has the keyboard, whatever the mouse does.
+        for (0..3) |_| {
+            _ = held.drawFrame(.{ .mouse_pos = middle }, item);
+            try expect(held.holdsKeyboard());
+        }
+        _ = held.drawFrame(.{}, null);
+        _ = held.drawFrame(.{}, null);
+        try expect(!held.holdsKeyboard());
+    }
+}
+
+test "an item that goes away under the mouse button lets go once the button is up" {
+    for ([_]HoldingItem{ .slider, .button }) |item| {
+        var held: HoldingTest = .{ .env = TestEnv.init(testing_allocator) };
+        defer held.env.deinit();
+        const middle: Vec2 = held.drawFrame(.{}, item);
+        _ = held.drawFrame(.{ .mouse_pos = middle, .mouse_left_down = true, .mouse_left_clicked = true }, item);
+        // The press was the item's: until the button is up the program does not get what is left of it.
+        for ([_]?HoldingItem{ item, null, null }) |drawn| {
+            _ = held.drawFrame(.{ .mouse_pos = middle, .mouse_left_down = true }, drawn);
+            try expect(held.holdsKeyboard());
+        }
+        _ = held.drawFrame(.{ .mouse_pos = middle, .mouse_left_released = true }, null);
+        _ = held.drawFrame(.{ .mouse_pos = middle }, null);
+        try expect(!held.holdsKeyboard());
+    }
 }
 
 // ============================================================================
@@ -33414,6 +33537,7 @@ fn inputTextImpl(
         // Advance the blink timer (host-only cursor blink).
         ctx.input_text_state.blink_t += ctx.input.delta_time;
     }
+    keepTyping(ctx, id);
 
     // ---- Render
     const bg: Color = if (ctx.active_id == id)
@@ -34001,6 +34125,7 @@ fn inputTextMultilineImpl(
 
         ctx.input_text_state.blink_t += ctx.input.delta_time;
     }
+    keepTyping(ctx, id);
 
     // ---- Render
     const bg: Color = if (ctx.active_id == id)
@@ -38783,6 +38908,50 @@ test " beginGroup/endGroup record group bounding rect" {
     try expect(w.layout.last_item_rect.width >= 80);
     try expect(w.layout.last_item_rect.height >= 40);
     handle.close();
+}
+
+test "beginGroup: beside a widget its lines stay together, and what follows comes right below both" {
+    var ctx: UiContext = .{
+        .gpa = testing_allocator,
+        .frame_arena = FrameArena.init(testing_allocator, ui_frame_arena_ceiling, "ui"),
+        .canvas_w = 800,
+        .canvas_h = 600,
+    };
+    defer ctx.deinit();
+    var gl_dummy: Gl = .{};
+    const shapes_dummy: shapes2d.ShapesTextureState = .{};
+    const font_dummy: text2d.FontCache = .{};
+    const ui: Ui = ctx.beginFrameRaw(.{}, null, 800, 600, &gl_dummy, &shapes_dummy, &font_dummy);
+    const handle: WindowHandle = ui.window("group_test", .{}) orelse unreachable;
+    defer handle.close();
+    const layout: *LayoutScope = &handle.win.layout;
+    const gap: Vec2 = ctx.style.item_spacing;
+
+    // A group of two lines, 50 wide, beside a widget higher than both.
+    const start: Vec2 = layout.cursor_pos;
+    ui.dummy(.{ 100, 90 });
+    ui.sameLine(.{});
+    ui.beginGroup();
+    const corner: Vec2 = layout.cursor_pos;
+    try expectEqual(start + Vec2{ 100 + gap[0], 0 }, corner);
+    ui.dummy(.{ 30, 20 });
+    try expectEqual(corner + Vec2{ 0, 20 + gap[1] }, layout.cursor_pos);
+    ui.dummy(.{ 50, 20 });
+    ui.endGroup();
+    const extent: Rectangle = .{ .x = corner[0], .y = corner[1], .width = 50, .height = 40 + gap[1] };
+    try expectEqual(extent, layout.last_item_rect);
+    try expectEqual(start + Vec2{ 0, 90 + gap[1] }, layout.cursor_pos);
+    try expectEqual(start + Vec2{ 100 + gap[0] + 50, 90 }, layout.cursor_max);
+
+    // Alone on its line, a group is as high as it is, and the next one can stand beside it.
+    const second: Vec2 = layout.cursor_pos;
+    ui.beginGroup();
+    ui.dummy(.{ 40, 20 });
+    ui.dummy(.{ 40, 20 });
+    ui.endGroup();
+    try expectEqual(second + Vec2{ 0, 40 + 2 * gap[1] }, layout.cursor_pos);
+    ui.sameLine(.{});
+    try expectEqual(second + Vec2{ 40 + gap[0], 0 }, layout.cursor_pos);
 }
 
 // ============================================================================

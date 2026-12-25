@@ -1854,6 +1854,16 @@ pub const TerrainGenerator = struct {
             surface_z &lt;= inBlocks(84) and
             sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, x_m, y_m, 44.0) &gt; 0.77;
 
+        const allows_cave_mouth: bool = caves.allowsCaveMouth(
+            column.isWet(),
+            column.is_stream,
+            from_shore_m,
+            slope,
+            surface_z,
+            self.sea_level_z,
+            voxel_size,
+        );
+
         var ground: GroundColumn = .{
             .surface_z = surface_z,
             .water_z = column.water_level_z,
@@ -1863,6 +1873,7 @@ pub const TerrainGenerator = struct {
             .top = top,
             .subsoil = subsoil,
             .has_overhang = has_overhang,
+            .allows_cave_mouth = allows_cave_mouth,
         };
         if (voxel_size &gt; coarsest_trees) {
             self.coverWithCrowns(column, x_m, y_m, voxel_size, &amp;rng, &amp;ground);
@@ -10777,7 +10788,7 @@ pub const AmbientMixTargets = struct {
 
 <p>Dedicated servers are great for permanent worlds, but hiking with friends works best when one player simply clicks <b>Host World (16p P2P Join Code)</b> right from the Pause menu, copies a human-readable code like <code>brave-otter-42</code>, and sends it to friends who paste it into <b>Join by Code</b> &mdash; with zero port forwarding, no friend list, and identical code on Native and WebGPU.</p>
 
-<p>A full mesh of 16 players would open 120 peer-to-peer connections and multiply state traffic quadratically. Instead, we extended <code>zimr</code>'s clean-room <code>src/net_core.zig</code> with <code>Topology.star</code> (<code>max_peers = 16</code>): the host opens at most 15 links, each guest opens exactly 1 link to the pinned <code>host_id</code> (no host migration &mdash; closing the host world cleanly returns guests to title with <code>"Host closed the world."</code>), and the <b>Ghost-Room Guard</b> rejects mistyped empty codes instead of silently promoting a guest into a blank solo room. Channel 0 carries 15 Hz unreliable coalesced world snapshots (up to 16 articulated hiker avatars + 48 live firewood bodies in under <code>2.8 KiB</code>), while Channel 1 carries reliable block edits, backcountry actions, co-op chat, paced <code>2 chunks/tick/guest</code> sync, and <code>&lt;= 8 KiB</code> fragmented <code>WelcomeState</code> / <code>backcountry.bin</code> transfers via <code>P2pReassembler</code>.</p>
+<p>A full mesh of 16 players would open 120 peer-to-peer connections and multiply state traffic quadratically. Instead, we extended <code>zimr</code>'s clean-room <code>src/net_core.zig</code> with <code>Topology.star</code> (<code>max_peers = 16</code>): the host opens at most 15 links, each guest opens exactly 1 link to the pinned <code>host_id</code> (no host migration &mdash; when the host closes the world the guests are out of it: they stand on the Co-op screen, where the code is still in its box, and read why), and the <b>Ghost-Room Guard</b> rejects mistyped empty codes instead of silently promoting a guest into a blank solo room. Channel 0 carries 15 Hz unreliable coalesced world snapshots (up to 16 articulated hiker avatars + 48 live firewood bodies in under <code>2.8 KiB</code>), while Channel 1 carries reliable block edits, backcountry actions, co-op chat, paced <code>2 chunks/tick/guest</code> sync, and <code>&lt;= 8 KiB</code> fragmented <code>WelcomeState</code> / <code>backcountry.bin</code> transfers via <code>P2pReassembler</code>.</p>
 
 <details class="src-fold" data-src="src/net_core.zig" data-decl="pub const Topology =">
   <summary><code>Topology</code> &mdash; clean-room <code>.mesh</code> vs 16-player <code>.star</code> routing mode in <code>zimr</code>'s <code>net_core.zig</code></summary>
@@ -11037,6 +11048,152 @@ pub const P2pReassembler = struct {
     }
 };</code></pre>
 </details>
+
+<p><b>Two games, one world.</b> Every player's game computes the world for itself: the fires, the falling logs, the food over the flames. Two games drift apart that way, so somebody has to say how things are, and that is the host. Twice a second it tells its guests how its camp stands: each piece of wood with its fuel and its flames, the food, the flags, the cairns and the traps.</p>
+
+<p>The first version put that message in the place of the guest's own camp, as if a save had been opened. A test with two games in one program showed what this did. After half a minute the guest had 509 loose bodies for 12 pieces of wood. It was as hungry as the host. And the bow drill, which takes three seconds, began anew twice a second. Now <code>followHost</code> <b>merges</b>: a piece that both games know keeps the body that it has here, a new one gets a body, one that is gone loses it. What belongs to the player is left alone: hunger and cold, the hands, the compass.</p>
+
+<p><b>What one has just done must not be undone.</b> A guest who picks up a log has it at once, without asking. But a message that the host wrote a moment earlier still has that log on the ground. So a guest numbers what it does, and each message says the number of the last thing the host had heard of. If that is not the guest's own last one, the message is old news, and the guest passes over it. The next one comes in half a second.</p>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const P2pCampSync =">
+  <summary><code>P2pCampSync</code> &mdash; the host's camp, and how much of what this guest did is in it</summary>
+  <pre><code class="zig">/// What the host tells each guest of its camp, twice a second.
+pub const P2pCampSync = struct {
+    /// The number of this guest's last action that the host had heard of when it wrote this. An older camp than the
+    /// guest's own last action would undo what they have done since, so the guest passes over it.
+    heard: u32,
+    /// What `BackcountryState.encodeCamp` wrote.
+    camp: []const u8,
+
+    pub fn encode(self: P2pCampSync, allocator: Allocator) Allocator.Error![]u8 {
+        var w: BinaryWriter = .{};
+        errdefer w.deinit(allocator);
+        try w.writeU8(allocator, @backingInt(P2pPacketKind.backcountry_sync));
+        try w.writeLeInt(allocator, u32, self.heard);
+        try w.writeLenPrefixedBytes(allocator, self.camp);
+        return w.bytes.toOwnedSlice(allocator);
+    }
+
+    pub fn decode(bytes: []const u8) BinaryReader.ReadError!P2pCampSync {
+        var r: BinaryReader = .init(bytes);
+        const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+        if (tag != .backcountry_sync) {
+            return error.InvalidEnumTag;
+        }
+        const heard: u32 = try r.readLeInt(u32);
+        return .{ .heard = heard, .camp = try r.readLenPrefixedBytes(p2p_max_reassembled_bytes) };
+    }
+};</code></pre>
+</details>
+
+<p><b>Which log is which?</b> Two games that talk about a log need the same number for it. Whoever lays it down gives the number: the host counts from 1, and each guest is told, when it joins, a first number of its own, far above. The twigs that lie about in the forest need none, because every game strews the same ones from the same seed: there the place says which one is meant.</p>
+
+<p><b>Where does it lie?</b> The host knows best, but only near its own player. Far away it has no land, and a log that a guest drops there hangs in the air in the host's game. So the host says of each thing whether it lies still, and only then does the guest put it where the host has it.</p>
+
+<details class="src-fold" data-src="examples/cubyz/backcountry.zig" data-decl="fn followWood(">
+  <summary><code>followWood</code> &mdash; the host's list of wood in the place of the guest's, with the bodies that the guest has</summary>
+  <pre><code class="zig">/// Puts the host's list of wood in the place of the one here, and gives each piece the body that it has here. Where
+/// a piece is the host knows better only if it lies still there: far from its own player the host has no land, and
+/// what a guest drops there hangs in the air. Strewn wood where the host has not been stays too.
+fn followWood(
+    self: *BackcountryState,
+    host: *BackcountryState,
+    is_still_there: []const bool,
+    phys_world: *physics.VoxelPhysicsWorld,
+) !void {
+    try host.firewoods.ensureUnusedCapacity(self.allocator, self.firewoods.items.len);
+    for (host.firewoods.items, is_still_there) |*theirs, is_still| {
+        const index: usize = self.findSameWood(theirs.*) orelse continue;
+        const mine: FirewoodRecord = self.firewoods.swapRemove(index);
+        if (self.bow_drill_target_wood_id == mine.wood_id) {
+            self.bow_drill_target_wood_id = theirs.wood_id;
+        }
+        theirs.phys_entity_id = mine.phys_entity_id;
+        theirs.dormant = mine.dormant;
+        theirs.shelter_factor = mine.shelter_factor;
+        theirs.shelter_timer = mine.shelter_timer;
+        if (is_still) {
+            phys_world.putBodyAt(mine.phys_entity_id, theirs.world_pos, theirs.rot, most_apart_m);
+        } else {
+            theirs.world_pos = mine.world_pos;
+            theirs.rot = mine.rot;
+        }
+    }
+    for (self.firewoods.items) |mine| {
+        if (mine.scatter_bit &lt; 64 and !host.isGathered(mine)) {
+            host.firewoods.appendAssumeCapacity(mine);
+            continue;
+        }
+        // It was taken there, or it has burned down.
+        if (mine.fuel_sec &lt; 2.0) {
+            self.emitSparkBurst(mine.world_pos, 18, 1.35);
+            self.burnout_events_total += 1;
+        }
+        removeWoodBody(phys_world, mine);
+    }
+    swap(ArrayList(FirewoodRecord), &amp;self.firewoods, &amp;host.firewoods);
+}</code></pre>
+</details>
+
+<p><b>How do two games find each other?</b> Two browsers cannot call each other: neither knows where the other one is. So both first go to a small server, <code>tools/signal_server.zig</code>, and say the same code. It tells each of the other and passes on what the two browsers need to find a direct way. From then on the game goes from player to player, and only where there is no direct way does the server pass it on.</p>
+
+<p><b>A server that sleeps.</b> The public one stands with a free host, which puts it to sleep when it has heard nothing for a quarter of an hour. Waking it takes about a minute, so the first player of an evening has to wait, and should know for what. <code>JoinWait</code> says so. The other way round, two friends who walk side by side for an hour have nothing to tell the server, and it would fall asleep under them; so each game says a word to it every twenty seconds (<code>sayHere</code> in <code>src/net_core.zig</code>).</p>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const JoinWait =">
+  <summary><code>JoinWait</code> &mdash; how long to wait for the server, how long for the friend, and what to say meanwhile</summary>
+  <pre><code class="zig">/// How long a player has waited for the server, and then for the friend's game. Both may be asleep: the public server
+/// while nobody plays, and it takes about a minute to wake up; the friend's game on a phone, which may give a page that
+/// nobody sees no time at all - and whoever has just sent the code with a messenger is looking at the messenger. (On a
+/// computer that game goes on behind the messenger: `zimr.runWhileHidden`.)
+pub const JoinWait = struct {
+    for_server_s: f32 = 0.0,
+    for_host_s: f32 = 0.0,
+
+    /// From then on the player reads that the server is waking up.
+    const soon_s: f32 = 3.0;
+    const most_for_server_s: f32 = 120.0;
+    /// Where the two browsers find no direct way, it takes about this long until the server passes on what the games
+    /// have to tell each other. From then on the player reads what the friend has to do. There is no end to it: the
+    /// server knows of a host, who answers as soon as somebody looks at the game again.
+    const host_answers_within_s: f32 = 20.0;
+
+    pub const Stage = enum {
+        asks_server,
+        wakes_server,
+        asks_host,
+        host_looks_away,
+        no_server,
+        /// Not after some time: the server says it at once.
+        no_host,
+
+        pub fn text(self: Stage) []const u8 {
+            return switch (self) {
+                .asks_server =&gt; "Asking the server",
+                .wakes_server =&gt; "Waking the server, up to a minute",
+                .asks_host =&gt; "Asking your friend's game",
+                .host_looks_away =&gt; "Waiting for your friend to look at the game",
+                .no_server =&gt; "The server does not answer",
+                .no_host =&gt; "Nobody hosts with this code",
+            };
+        }
+    };
+
+    /// `delta_seconds` have gone by. `is_in_room`: the server has answered.
+    pub fn step(self: *JoinWait, delta_seconds: f32, is_in_room: bool) Stage {
+        if (is_in_room) {
+            self.for_host_s += delta_seconds;
+            return if (self.for_host_s &lt; host_answers_within_s) .asks_host else .host_looks_away;
+        }
+        self.for_server_s += delta_seconds;
+        if (self.for_server_s &lt; soon_s) {
+            return .asks_server;
+        }
+        return if (self.for_server_s &lt; most_for_server_s) .wakes_server else .no_server;
+    }
+};</code></pre>
+</details>
+
+<p><b>A host who looks elsewhere.</b> Whoever has just sent the code with a messenger is looking at the messenger, and a browser gives a page that nobody sees no frames: the friend would wait at the door, and for the friends inside the world would stand still. So while a world is shared, the game asks for frames all the same (<code>z.runWhileHidden</code>). They come from a small worker, whose timer a browser leaves alone: twenty a second, in which the game goes on and draws nothing. A host who is still alone there grows neither hungry nor cold in the meantime. Where that does not help, as on a phone that may put its browser to sleep, <code>JoinWait</code> tells the guest what the friend has to do.</p>
 
 <h3 id="outfirst-clearing">9.6 The Clearing: Woods to Walk In, a Machete &amp; an Eye for the Shade</h3>
 
@@ -11402,7 +11559,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -11547,6 +11704,22 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>generateChunk</code></td><td>Fills <code>out_chunk</code> with the untouched land at its place and level (<code>voxel_size</code> 1..32), and tells between which heights the column it lies in has something to show.</td></tr>
 </table>
 
+<p><strong><code>examples/cubyz/caves.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>max_stalactite_blocks</code></td><td>Maximum length of a hanging stone stalactite in 1/3 m blocks (4 blocks = 1.33 m).</td></tr>
+<tr><td><code>max_stalagmite_blocks</code></td><td>Maximum height of a rising stone stalagmite in 1/3 m blocks (3 blocks = 1.00 m).</td></tr>
+<tr><td><code>min_clearance_blocks</code></td><td>Minimum vertical cave air clearance left open beneath a stalactite or above a stalagmite so narrow crawlspaces and cave mouths are never sealed shut (5 blocks = 1.67 m).</td></tr>
+<tr><td><code>speleothem_pad_m</code></td><td>Vertical padding (in meters) added to <code>InsideNoise</code>'s 3D cave lattice so ceiling/floor checks up to <code>max_stalactite_blocks + min_clearance_blocks</code> blocks away never depend on chunk Z bounds.</td></tr>
+<tr><td><code>cave_mouth_min_slope</code></td><td>Steepness threshold (sum of |dx| + |dy| height delta over two adjacent columns, in 1/3 m blocks) required for a dry hillside to open a cave mouth.</td></tr>
+<tr><td><code>cave_mouth_min_altitude_blocks</code></td><td>Minimum elevation above sea level (in 1/3 m blocks = 6 m) for a hillside cave mouth so coastal beaches and lakeside banks never flood into caves.</td></tr>
+<tr><td><code>cave_mouth_min_shore_m</code></td><td>Minimum horizontal distance from any lake or sea shore (in meters) for a hillside cave mouth.</td></tr>
+<tr><td><code>allowsCaveMouth</code></td><td>Return true when a hillside column is steep, dry, and high enough above lakes/sea to allow an existing 3D cave tunnel to break through to the surface as a natural walk-in cave mouth.</td></tr>
+<tr><td><code>stalactiteLength</code></td><td>Deterministic stalactite length (<code>0..max_stalactite_blocks</code>) for <code>(world_x, world_y)</code>.</td></tr>
+<tr><td><code>stalagmiteLength</code></td><td>Deterministic stalagmite height (<code>0..max_stalagmite_blocks</code>) for <code>(world_x, world_y)</code>.</td></tr>
+<tr><td><code>isSpeleothemAt</code></td><td>Return true if a carved cave air voxel at <code>(world_x, world_y, world_z)</code> should become a hanging stone stalactite or rising stone stalagmite.</td></tr>
+</table>
+
 <p><strong><code>examples/cubyz/world_sim.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -11652,6 +11825,8 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>p2p_max_reassembled_bytes</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_hikers</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_snapshot_bodies</code></td><td>—</td></tr>
+<tr><td><code>public_signal_server</code></td><td>The discovery server, through which players find each other wherever they have the game from: what hands out a plain web page knows nothing of games.</td></tr>
+<tr><td><code>JoinWait</code></td><td>How long a player has waited for the server, and then for the friend's game.</td></tr>
 <tr><td><code>P2pPacketKind</code></td><td>Packet tags carried over <code>z.net.Session</code> Channel 0 (unreliable 15 Hz) and Channel 1 (reliable).</td></tr>
 <tr><td><code>P2pHikerFlags</code></td><td>Compact player pose flags packed into one byte inside <code>P2pGuestPose</code> and <code>P2pHikerPose</code>.</td></tr>
 <tr><td><code>P2pGuestPose</code></td><td>44-byte unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.</td></tr>
@@ -11660,7 +11835,8 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>P2pHostSnapshot</code></td><td>Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (<code>&lt;= 2.4 KiB</code>).</td></tr>
 <tr><td><code>P2pWelcomeState</code></td><td>Authoritative Channel 1 welcome packet sent by host to each newly connected guest.</td></tr>
 <tr><td><code>P2pBackcountryActionKind</code></td><td>Authoritative backcountry action tags replicated reliably over Channel 1 in star P2P co-op.</td></tr>
-<tr><td><code>P2pBackcountryAction</code></td><td>Compact Channel 1 backcountry action message (guests -&gt; host -&gt; broadcast to all guests).</td></tr>
+<tr><td><code>P2pBackcountryAction</code></td><td>Compact Channel 1 backcountry action message (guests -&gt; host -&gt; all guests but the one who did it).</td></tr>
+<tr><td><code>P2pCampSync</code></td><td>What the host tells each guest of its camp, twice a second.</td></tr>
 <tr><td><code>encodeP2pBlockEdit</code></td><td>Encode a Channel 1 P2P packet with one edit of the blocks.</td></tr>
 <tr><td><code>decodeP2pBlockEdit</code></td><td>—</td></tr>
 <tr><td><code>encodeP2pChunkSync</code></td><td>Encode a Channel 1 P2P compressed chunk sync packet.</td></tr>
@@ -11781,6 +11957,75 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>PhysicsBubblePool</code></td><td>Server-authoritative pool of independent 60 Hz <code>zimrphysics</code> simulation bubbles clustered around active players so distant players never share one giant broadphase tree or lose <code>f32</code> precision.</td></tr>
 </table>
 
+<p><strong><code>examples/cubyz/thing_kinds.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>min_collider_half_extent_m</code></td><td>Minimum collider half-extent in meters so no physical thing ever tunnels through <code>zimrphysics</code>'s <code>penetration_slop = 0.02 m</code> on 1/3 m terrain cubes.</td></tr>
+<tr><td><code>loose_cube_half_m</code></td><td>Half-extent of a loose building cube (31 cm wide vs 33.3 cm standing grid so a dug cube slides cleanly out of a 1-block cavity and back into one).</td></tr>
+<tr><td><code>ThingKind</code></td><td>Fixed numeric identifier for every kind of physical <code>Thing</code>.</td></tr>
+<tr><td><code>BoxPart</code></td><td>One oriented box primitive used to render a <code>Thing</code> in the world or in hand.</td></tr>
+<tr><td><code>Capabilities</code></td><td>Gameplay capabilities of a <code>ThingKind</code>.</td></tr>
+<tr><td><code>KindSpec</code></td><td>Immutable specification for one <code>ThingKind</code>.</td></tr>
+<tr><td><code>specOf</code></td><td>Return the immutable <code>KindSpec</code> for <code>kind</code>.</td></tr>
+<tr><td><code>cubeKindForBlock</code></td><td>Map a standing terrain block type to the loose building cube kind dropped when struck loose.</td></tr>
+<tr><td><code>speedShare</code></td><td>Walking speed multiplier for total carried mass (<code>things_work_plan.md</code> section 3): 1.0 at 0 kg, 0.9 at 15 kg, 0.75 at 30 kg, 0.5 at 55 kg, linear between points, clamped &gt;= 0.4.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/things.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>ThingKind</code></td><td>—</td></tr>
+<tr><td><code>KindSpec</code></td><td>—</td></tr>
+<tr><td><code>ThingId</code></td><td>Stable 32-bit identifier unique across all peers in a world (host counts from 1, each guest counts from its welcome-assigned <code>first_number</code>).</td></tr>
+<tr><td><code>invalid_id</code></td><td>—</td></tr>
+<tr><td><code>max_things</code></td><td>Maximum remembered things in one world (<code>things_work_plan.md</code> section 3).</td></tr>
+<tr><td><code>max_live_bodies</code></td><td>Maximum simultaneous live <code>zimrphysics</code> rigid bodies hydrated from <code>.loose</code> things.</td></tr>
+<tr><td><code>thing_wire_bytes</code></td><td>Fixed little-endian wire size of one encoded <code>Thing</code> (shared with P2P co-op &amp; <code>things.bin</code>).</td></tr>
+<tr><td><code>removed_log_capacity</code></td><td>Ring buffer size of recently removed <code>{id, rev}</code> tombstones for P2P delta sync.</td></tr>
+<tr><td><code>max_valid_coord_m</code></td><td>Maximum world coordinate magnitude accepted by <code>decodeThing</code> (safely fits <code>i32</code> 1/3 m blocks).</td></tr>
+<tr><td><code>archive_magic</code></td><td><code>things.bin</code> archive magic &amp; version (<code>"OFTT"</code>, version 1, trailing CRC32).</td></tr>
+<tr><td><code>archive_version</code></td><td>—</td></tr>
+<tr><td><code>archive_header_bytes</code></td><td>—</td></tr>
+<tr><td><code>archive_trailer_bytes</code></td><td>—</td></tr>
+<tr><td><code>ArchiveError</code></td><td>—</td></tr>
+<tr><td><code>RemovedRecord</code></td><td>Tombstone entry recorded by <code>ThingStore.remove</code> so P2P delta sync knows what disappeared.</td></tr>
+<tr><td><code>ThingState</code></td><td>Continuous physical &amp; survival state of one <code>Thing</code>.</td></tr>
+<tr><td><code>Where</code></td><td>Exact location of a <code>Thing</code> (<code>robot_oft_plan.md</code> section 7.2).</td></tr>
+<tr><td><code>Thing</code></td><td>One physical object in the world (<code>robot_oft_plan.md</code> section 7.2).</td></tr>
+<tr><td><code>encodeThing</code></td><td>Encode one <code>Thing</code> into a fixed 96-byte little-endian record shared by P2P co-op and <code>things.bin</code>.</td></tr>
+<tr><td><code>decodeThing</code></td><td>Decode one 96-byte little-endian wire record back into a <code>Thing</code>.</td></tr>
+<tr><td><code>encodeThingsBin</code></td><td>Serialize <code>store</code> into a <code>things.bin</code> byte slice (<code>"OFTT"</code> + version + count + records + CRC32).</td></tr>
+<tr><td><code>decodeThingsBin</code></td><td>Parse a <code>things.bin</code> buffer into <code>out_store</code> (replacing any prior entries only after full magic, version, length, CRC32, and per-record validation succeed).</td></tr>
+<tr><td><code>ThingStore</code></td><td>Flat, owner-managed store of every physical <code>Thing</code> in a world.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/building.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>hold_distance_m</code></td><td>Distance in front of the chest where <code>Hold</code> pulls a carried thing (meters).</td></tr>
+<tr><td><code>hold_gain_per_sec</code></td><td>Proportional velocity gain (1/s) pulling a carried body toward the hold target.</td></tr>
+<tr><td><code>hold_max_speed_mps</code></td><td>Maximum pull speed (m/s) representing a hiker's arm strength.</td></tr>
+<tr><td><code>drop_lag_distance_m</code></td><td>Distance threshold (m) past which a snagged carried thing begins to slip from the hands.</td></tr>
+<tr><td><code>drop_lag_duration_sec</code></td><td>Duration (s) a carried thing may hang past <code>drop_lag_distance_m</code> before being let go.</td></tr>
+<tr><td><code>PlacementTarget</code></td><td>Validated grid cell where a held building cube can weld into standing terrain.</td></tr>
+<tr><td><code>Hold</code></td><td>Single-thing physical carry handle (<code>things_work_plan.md</code> section 3).</td></tr>
+<tr><td><code>validatePlacementCell</code></td><td>Validate a candidate placement cell (<code>target_block</code>, placed against <code>normal</code>) for welding a carried building cube.</td></tr>
+<tr><td><code>loosenStandingBlock</code></td><td>Strike a standing terrain block loose: removes it from <code>world</code>, wakes nearby physics bodies, and spawns a loose <code>31 cm</code> building cube in <code>store</code> remembering its original <code>block.typ</code>.</td></tr>
+<tr><td><code>weldHeldCube</code></td><td>Weld the currently held building cube into <code>target.block_pos</code> as standing terrain, freeing the <code>Thing</code> and its live rigid body.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/bag.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>grid_x</code></td><td>—</td></tr>
+<tr><td><code>grid_y</code></td><td>—</td></tr>
+<tr><td><code>grid_z</code></td><td>—</td></tr>
+<tr><td><code>interior_liters</code></td><td>—</td></tr>
+<tr><td><code>max_long_slots</code></td><td>—</td></tr>
+<tr><td><code>max_contents_kg</code></td><td>—</td></tr>
+<tr><td><code>PackBag</code></td><td>Physical pack bag occupying <code>ThingId</code> <code>bag_id</code> in <code>ThingStore</code>.</td></tr>
+</table>
+
 <p><strong><code>examples/cubyz/entities_fx.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -11797,6 +12042,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>findGroundSurfaceZ</code></td><td>The height of the ground at (<code>x</code>, <code>y</code>), looked for from 10 m above <code>hint_z</code> to 16 m below it, all in meters.</td></tr>
 <tr><td><code>findItemIdForBlock</code></td><td>Map a broken world <code>block_type</code> to the collectible item ID it drops (ores yield coal or metal ingots, grass drops dirt, stone drops cobblestone, ferns and reeds their fibers, and everything else matches its placeable item spec).</td></tr>
 <tr><td><code>player_middle_m</code></td><td>How high the middle of a player's body is above the ground, in meters: half of what <code>physics.zig</code> lets walk through the world, and the skin under the feet.</td></tr>
+<tr><td><code>placeBesideHost</code></td><td>Where the next guest comes into the host's world: on open ground a step and a half from the host, the first one at the right hand, each further one an eighth of the way round, so that nobody stands inside another.</td></tr>
 <tr><td><code>person_scale</code></td><td>What the figure of a person is multiplied by, across, front to back and up: its parts are given for somebody 1.85 m tall and 0.86 m wide over the arms.</td></tr>
 <tr><td><code>YawTrigBasis</code></td><td>Precomputed Z-up yaw trig values shared across all 8..12 body and limb boxes of one mob, or the 3..6 of one trap.</td></tr>
 <tr><td><code>max_remote_hikers</code></td><td>Maximum concurrent remote co-op hikers rendered in 16-player star P2P sessions.</td></tr>
@@ -11821,6 +12067,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>max_bc_particles</code></td><td>—</td></tr>
 <tr><td><code>backcountry_bin_magic</code></td><td>Binary header constants for <code>backcountry.bin</code> stored inside <code>.cubyzsave</code>.</td></tr>
 <tr><td><code>backcountry_bin_version</code></td><td>—</td></tr>
+<tr><td><code>match_heat</code></td><td>How warm a match makes the wood that it is held to, on the scale of <code>FirewoodRecord.surface_heat</code>.</td></tr>
 <tr><td><code>left_fire_radius_m</code></td><td>A fire that the player has left farther behind than this, in meters, burns down to its coals.</td></tr>
 <tr><td><code>FirewoodSize</code></td><td>Three physical firewood tiers balancing quick kindling ignition against long-burning fuel logs.</td></tr>
 <tr><td><code>FirewoodRecord</code></td><td>One persistent piece of firewood in the wilderness, either live in <code>zimrphysics</code> or dehydrated.</td></tr>
@@ -11850,6 +12097,10 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>BackcountryParticle</code></td><td>—</td></tr>
 <tr><td><code>MatchIgniteResult</code></td><td>Result of attempting to strike a match on a raycasted firewood body.</td></tr>
 <tr><td><code>InteractOutcome</code></td><td>Result of pressing <code>E</code> to interact with a backcountry object in front of the crosshair.</td></tr>
+<tr><td><code>TrapFound</code></td><td>A trap as the player found it who emptied it, set it again or took it up.</td></tr>
+<tr><td><code>FlagUntied</code></td><td>A trail flag that was untied, by its trunk and the side of it that the knot was on.</td></tr>
+<tr><td><code>Taken</code></td><td>What a player took out of the world with their hands, or did to a trap, as every other game in the same world finds it (<code>BackcountryState.takeOut</code>).</td></tr>
+<tr><td><code>WoodPoint</code></td><td>A place on a piece of wood: which one of <code>BackcountryState.firewoods</code>, and where on it, in the wood's own frame.</td></tr>
 <tr><td><code>isFlagHostBlock</code></td><td>Check whether <code>block_type</code> is one of the natural tree trunks (or fence post) that can hold flags.</td></tr>
 <tr><td><code>computeOverheadShelter</code></td><td>Look 10 meters straight up (<code>+Z</code>) from <code>world_pos</code> to detect rocky cliff overhangs or spruce canopies that shield campfires (and hikers!) from rain and Alpine wind.</td></tr>
 <tr><td><code>hasFireLineOfSight</code></td><td>Cheap voxel line-of-sight ray from a flame to the player's chest so a fire tucked behind a solid stone cliff does not warm you through rock.</td></tr>
@@ -11910,6 +12161,10 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>net_protocol</code></td><td>—</td></tr>
 <tr><td><code>meshing</code></td><td>—</td></tr>
 <tr><td><code>physics</code></td><td>—</td></tr>
+<tr><td><code>thing_kinds</code></td><td>—</td></tr>
+<tr><td><code>things</code></td><td>—</td></tr>
+<tr><td><code>building</code></td><td>—</td></tr>
+<tr><td><code>bag</code></td><td>—</td></tr>
 <tr><td><code>entities_fx</code></td><td>—</td></tr>
 <tr><td><code>backcountry</code></td><td>—</td></tr>
 <tr><td><code>chat_log</code></td><td>—</td></tr>

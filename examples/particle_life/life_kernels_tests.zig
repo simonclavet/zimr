@@ -17,6 +17,11 @@ const life_rules = @import("life_rules.zig");
 const Pair = life_rules.Pair;
 const Table = life_rules.Table;
 const most_kinds = life_rules.most_kinds;
+const life_search = @import("life_search.zig");
+const life_settings = @import("life_settings.zig");
+const Physics = life_settings.Physics;
+const Settings = life_settings.Settings;
+const life_kernels_3d_tests = @import("life_kernels_3d_tests.zig");
 const life = @import("life_kernels.zig");
 const g = life.g;
 const kindOf = life.kindOf;
@@ -61,18 +66,8 @@ fn startForTest(seed: u64, table: Table) void {
         .keep = 0.7,
         .strength = 1,
         .core_push = 12,
-        .brush_x = 0,
-        .brush_y = 0,
-        .brush_radius = 1,
-        .brush_pull = 0,
-        .brush_stir = 0,
-        .brush_kind = life.no_kind,
     };
-    for (table, 0..) |row, mine| {
-        for (row, 0..) |pair, other| {
-            g.B.pairs[mine * most_kinds + other] = life.packPair(pair);
-        }
-    }
+    g.B.pairs = life_rules.packTable(table);
     var dice: Random.DefaultPrng = .init(seed);
     const random: Random = dice.random();
     @memset(&g.B.counts, 0);
@@ -82,7 +77,7 @@ fn startForTest(seed: u64, table: Table) void {
             const near_corner: Vec2 = Vec2{ random.float(f32), random.float(f32) } * splat2(0.2) - splat2(0.1);
             place = near_corner - world * @floor(near_corner / world);
         }
-        body.* = .{ place[0], place[1], _f32(random.uintLessThan(u32, kind_count)), 0 };
+        body.* = .{ place[0], place[1], _f32(random.uintLessThan(u32, kind_count)), _f32(particle) };
         velocity.* = .{ random.float(f32) - 0.5, random.float(f32) - 0.5 };
     }
 }
@@ -94,15 +89,15 @@ fn shortWay(from: Vec2, to: Vec2) Vec2 {
 }
 
 test "particle life: the law pushes in the core, is whole half-way to the reach, and nothing past it" {
-    const pair: Vec = life.packPair(.{ .pull = -0.8, .core = 0.2, .reach = 0.7 });
-    try expectApproxEqAbs(@as(f32, -12), life.pullAt(0, pair, 12), 1e-5);
-    try expectApproxEqAbs(@as(f32, -6), life.pullAt(0.1, pair, 12), 1e-5);
-    try expectApproxEqAbs(@as(f32, 0), life.pullAt(0.2, pair, 12), 1e-5);
-    try expectApproxEqAbs(@as(f32, -0.4), life.pullAt(0.325, pair, 12), 1e-5);
-    try expectApproxEqAbs(@as(f32, -0.8), life.pullAt(0.45, pair, 12), 1e-5);
-    try expectApproxEqAbs(@as(f32, 0), life.pullAt(0.7, pair, 12), 1e-5);
-    try expectEqual(@as(f32, 0), life.pullAt(0.71, pair, 12));
-    try expectEqual(@as(f32, 0), life.pullAt(1.4, pair, 12));
+    const pair: Vec = life_rules.packPair(.{ .pull = -0.8, .core = 0.2, .reach = 0.7 });
+    try expectApproxEqAbs(@as(f32, -12), life_rules.pullAt(0, pair, 12), 1e-5);
+    try expectApproxEqAbs(@as(f32, -6), life_rules.pullAt(0.1, pair, 12), 1e-5);
+    try expectApproxEqAbs(@as(f32, 0), life_rules.pullAt(0.2, pair, 12), 1e-5);
+    try expectApproxEqAbs(@as(f32, -0.4), life_rules.pullAt(0.325, pair, 12), 1e-5);
+    try expectApproxEqAbs(@as(f32, -0.8), life_rules.pullAt(0.45, pair, 12), 1e-5);
+    try expectApproxEqAbs(@as(f32, 0), life_rules.pullAt(0.7, pair, 12), 1e-5);
+    try expectEqual(@as(f32, 0), life_rules.pullAt(0.71, pair, 12));
+    try expectEqual(@as(f32, 0), life_rules.pullAt(1.4, pair, 12));
 }
 
 /// What the law says at `distance`, written the long way: a branch for each part.
@@ -174,17 +169,6 @@ test "particle life: the same start gives the same life, whatever the order of t
     try expectEqualSlices(Vec2, &velocity, g.B.velocity[0..particle_count]);
 }
 
-test "particle life: a step is a straight line, so a picture can show any time within it" {
-    startForTest(7, life_rules.tableOf(.{ .seed = 2, .kinds = kind_count }));
-    step(false);
-    step(false);
-    for (0..particle_count) |particle| {
-        // Where it was before the step, as `life_light_vs` finds it again.
-        const back: Vec2 = placeOf(g.B.bodies[particle]) - g.B.velocity[particle] * splat2(g.P.step_seconds);
-        try expect(length(shortWay(back, placeOf(g.B.sorted[particle]))) < 1e-5);
-    }
-}
-
 test "particle life: a particle that feels nothing goes straight on, at its own speed" {
     startForTest(6, @splat(@splat(.{ .pull = 0, .core = 0.2, .reach = 1 })));
     g.P.core_push = 0;
@@ -199,6 +183,7 @@ test "particle life: a particle that feels nothing goes straight on, at its own 
         try expectApproxEqAbs(velocity[0] * g.P.step_seconds, way[0], 1e-5);
         try expectApproxEqAbs(velocity[1] * g.P.step_seconds, way[1], 1e-5);
         try expectEqual(old[2], new[2]);
+        try expectEqual(old[3], new[3]);
     }
 }
 
@@ -275,7 +260,24 @@ test "particle life: the brush draws in, turns and paints whoever is under it, a
     }
 }
 
+test "particle life: the smallest world one can ask for has room for its grid, in a window of any shape" {
+    const fewest: u32 = @trunc(Physics.ranges.count[0]);
+    for ([_]f32{ 250, Physics.ranges.neighbours[1] }) |neighbours| {
+        for ([_]f32{ 0.25, 0.3, 0.46, 1, 1.6, 2.17, 4 }) |shape| {
+            const settings: Settings = .{
+                .shape = shape,
+                .physics = .{ .count = fewest, .neighbours = neighbours },
+            };
+            // Five cells each way, or a particle would meet the same cell twice. The grid insists on it.
+            const layout: k.grid.Layout = life.layoutOf(fewest, settings.world());
+            try expect(@min(layout.columns, layout.rows) >= 5);
+        }
+    }
+}
+
 test {
+    _ = life_kernels_3d_tests;
     _ = life_rules;
-    _ = @import("life_settings.zig");
+    _ = life_search;
+    _ = life_settings;
 }

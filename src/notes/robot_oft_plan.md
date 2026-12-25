@@ -58,7 +58,7 @@ Fixed by the three:
 | R2 | No inventory. Every object is a body in the physics. No chests, and nothing belongs to anybody. |
 | R3 | What one carries lies in a real bag that is really carried. **It never spills.** |
 | R4 | **As little text as possible, but for what one needs in order to play** (Dec 25): the name of what one is aiming at; a word when something is wrong with him, like "you are hungry"; at the start the opening words, *"stay warm at night, eat berries, place rabbits snares and fish traps. Cook food on fire. Try to climb this mountain. Good luck"*; and a few tutorials, for the buttons and for making things. That is all the instruction there ever is (5.7). |
-| R5 | No story. Nobody speaks. **No music, just sound effects.** No complicated menus (Dec 25). |
+| R5 | No story, no spoken lines: the only voices are the players' own (R27). **No music, just sound effects.** No complicated menus (Dec 25). |
 | R6 | **He does not fall for no reason.** Physics is there for the quality of his motion, not to make him fail. On ground he has not learned yet he will, at first (5.3). |
 | R7 | **No magic force by default.** An option gives him one that keeps him up and brings him to the speed the stick asks for; the nights have to make it needless (Dec 25, 5.3). Things are never moved by magic. |
 | R8 | He walks, runs, and sprints as a fit hiker does. He sits. He crawls in a cave or a low shelter. He gets up. With his hands he climbs slopes of 45 degrees and things a meter high. Perhaps he jumps. |
@@ -80,6 +80,7 @@ Fixed by the three:
 | R24 | A fire is started with what one finds: flint and dry grass (Dec 25). |
 | R25 | **Tools and traps are made by recipe, out of things laid on top of each other,** the machete first. *Stranded Deep* is the closest model (Dec 25, 5.5). |
 | R26 | **Space is the limit, and weight slows him.** The bag holds 60 liters, four long things go outside it. With 15 kg he keeps nine tenths of his speed, with 30 kg three quarters. Weight never makes him fall (Dec 25, 5.5). |
+| R27 | **Players talk with their own voices, and point with the arm.** No gestures on keys (Dec 25, 5.7, 5.8, `voice_work_plan.md`). |
 
 Still true of what he said before: *"The game is about clearing a small area of thick forest to make a fire."* (Dec
 23) *"It should be possible to walk in the forest easily"*, and a start beside a lake, a forest, a clearing and a
@@ -206,6 +207,7 @@ from the first evening on.
 | 8 | Who builds the game, and what may cloud agents do without asking? | *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate tasks"*, and a little later: *"You can still create separate work plan and propose to me that it could be done by another agent"* (R19, 7.1, 7.3). |
 | 9 | How does one see what a click will take? | *"text show what you are aiming at. I want to limit text as much as possible, except for important ux like that. There will be text saying "you are hungry" for example. But at first we say "stay warm at night, eat berries, place rabbits snares and fish traps. Cook food on fire. Try to climb this mountain. Good luck" And with some tutorials for buttons, crafting, that is the only instruction the player will see. No complicated menus, inventory, story. No music, just sound effects."* (R4, 5.7) |
 | 10 | What does one hear, and where may words stand? | The same words answer it: no music, just sound effects; words only as in R4, and behind Escape. |
+| 11 | How do players tell each other something? | *"A and C. Voice will be hard to do in pure zig, in web and native, but i think we can do it"*: he points, and one hears the others' own voices; no gestures on keys (R27, 5.8, `voice_work_plan.md`). |
 
 ### Open, and needed in the days after
 
@@ -216,7 +218,6 @@ from the first evening on.
 | 11 | **Can one sleep?** | Yes: he lies down in a shelter or by the fire. When everybody lies, the night goes by in half a minute. Who would rather sit at the fire stays awake, and then it lasts its four minutes. |
 | 12 | **What does he do in water?** It stops nothing today, the lake is 3 to 6 m deep, and one does not drown (R12). | He wades in up to his hips; there his legs stop, as at an edge (idea 16). He never learned to swim, and LAFAN1 has nobody who does. |
 | 13 | **What does he eat, when is it used up, and how long can he sprint?** | Berries at once. Rabbit and fish only cooked: raw, he does not bite. Nothing is poisonous, and there is no thirst. A rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7: four friends need one or two rabbits a day. Around a camp of two it is used up in about two hours and back after seven. He sprints for half a minute at 4.5 m/s, then breathes hard for a minute and goes slower; one hears and sees it, there is no bar. |
-| 15 | **How do players tell each other something?** Nobody speaks, and text is only for what R4 names. | He points: the left button held on nothing stretches his arm to where one looks. Who wants to talk uses a telephone. |
 | 16 | **What happens on the top?** | Nothing is said. One sees the whole island, and the sea around it. What one leaves up there stays, and from then on it stands on the mountain in the picture that loads. |
 | 17 | **Where do players meet, and whose world is it?** The published page cannot bring anybody together today. *Simon has taken this up with Charlie3 himself (Dec 25, 08:17, as Charlie3 reports: the simplest free way, for a test with a few people, the game on Netlify). It is decided there and not asked here again.* | On the small server that Simon already has on Render (`deploy-render.md`): its address goes into the page. The world lies on the device of whoever began it. When that one leaves, the others' game stops, and the same link opens it again later. A world that lives on without its owner comes after that. |
 | 19 | **May the dance leave the lesson?** Simon asked for it, but the game has none, and a night is short. | Yes, from Dec 26, when crawling, sitting and steps come in. Tonight's network keeps it, for the lab's page. |
@@ -380,6 +381,10 @@ the ground under it, each swinging foot over the highest edge on its way, a rest
 hips as high as the feet allow, the body upright. The follower is told where feet and hands shall come down; if that
 is not enough, he gets the heights of a small patch around him.
 
+*Measured on Dec 25, on the flat floor, behind a calm stick:* told only six points of his leader's body - hips, head,
+hands and feet - he fell once in 128 minutes; handed its whole motion, 22 times. So in the game he gets the hints, not
+the poses. His steps are then 0.86 of the leader's instead of 0.99.
+
 **No fall without a reason, and in the end without the force.** What works for that, in this order:
 
 1. *The wish is one a body can follow.* The buttons are heard at once, but the speed he is asked for changes as a
@@ -505,13 +510,14 @@ lesson - on Simon's word, since he asked for it.
 | **take hold** of what you look at; again: lay it down | **left click** | right trigger | touch the thing |
 | hold it where you look, to put it down exactly | left button held | trigger held | finger held |
 | nearer, farther | wheel | up, down | two fingers |
-| point, for the others to see (question 15) | left button held on nothing | trigger held on nothing | finger held on nothing |
+| point, for the others to see (R27) | left button held on nothing | trigger held on nothing | finger held on nothing |
 | **use** what he holds: strike with it, set a cube or a part fast where its place glows, strike sparks; throw what is of no use; with empty hands: hit | **right click** | left trigger | a round field at the right edge |
 | sprint | Shift | the stick pressed | the thumb pulled far |
 | lower: crouch, then crawl; held: sit down | C | B | a field at the left edge |
 | climb | walk on against it | the same | the same |
 | jump | Space | A | a field at the right edge |
 | the bag: off and open, closed and on | B | Y | a small picture of the bag |
+| the microphone, on and off (R27) | V | the small button in the middle | a small microphone at the upper edge |
 
 *Teardown* (read tonight in two guides made by players, not in the game itself): the right button held takes hold, the
 wheel moves the thing nearer or farther, the left button uses the tool and, while something is held, throws it; W A S
@@ -527,6 +533,7 @@ for minutes, so a click takes it and a click lays it down.
   it.
 - *When something is wrong with him:* one line at the bottom for five seconds, as it begins and once more when it gets
   serious: *you are hungry*, *you are cold*, *you are tired*; then *you are starving*, *you are freezing*.
+- *The microphone* has a small sign at the edge of the screen for as long as it is open: a picture and no word.
 - *The opening words,* as Simon wrote them, stand under the picture of the mountain while the game loads, and go with
   his first step: *Stay warm at night. Eat berries. Place rabbit snares and fish traps. Cook food on fire. Try to
   climb this mountain. Good luck.*
@@ -552,6 +559,9 @@ put it into the bag (the bag).
 - 4 players first. For 16, those who are far away are sent once or twice a second instead of twenty times, and a camp
   sends only what changed: today the host sends all of it twice a second, some 77 KB a second to each guest when its
   list is full.
+- **They hear each other's voices** (R27), each from where he stands: softer with the distance, duller behind a hill.
+  The microphone is off until one turns it on. Between pages a voice goes directly, to and from Windows and Linux
+  through the small server. It is laid out in eight steps in `voice_work_plan.md`, as work for another agent.
 - **Where players meet** (question 17): a small server brings them together, after that they talk to each other
   directly. `tools/render_server.zig` is made for it.
 
@@ -572,8 +582,9 @@ and his body stays where it is.
 ### 5.10 The light (bob3)
 
 Light that bounces, from the sun, the sky and fires, runs since today in a lab of its own (`examples/forest_light`).
-**It does not go into the game yet:** Simon said so tonight, as bob3 reports, and wants the lab's next steps first.
-This is what it will need then, written by bob3:
+**It goes into the game now, trees first.** Simon, Dec 25, 10:08, in bob3's session: *"start with trees. Coordinate
+with frank and alex to land changes inside oft"*. How, stands at the end of this section. What it needs, written by
+bob3 on Dec 24:
 
 - **Its own copy of the cubes on the graphics card:** open, solid or leaves for each cube, one color for each block of
   4 x 4 x 4. The game hands it over chunk by chunk (`setWhole` and `setChunk` in `src/forest_light_land.zig`): 10 KB
@@ -596,6 +607,34 @@ This is what it will need then, written by bob3:
   phone nothing is measured; bob3 guesses 10 to 25 ms, so a phone gets the simpler form, with fewer points a frame.
 - **If he should see the ground** (5.3): the same copy, walked by the processor, can answer "how high is the ground
   here". Offered, not measured. All of this is under zimr's own license.
+
+**How it comes in** (bob3's proposal of Dec 25, agreed with Alex). Each step is a commit of its own, the game plays
+after each, and a switch in the settings turns the light off:
+
+1. In `src`, bob3's own files: the light forgets only where something has changed, and it runs without a picture of
+   its own, for a game that draws triangles.
+2. One new file of the game, `bounced_light.zig`: it follows the loaded land and every edit (felled, dug, set), and
+   hands over sun, sky and fires.
+3. The picture: the land's fragment shader reads the light's points. The sun's shadow map and the fire's shadows stay
+   as they are. New on the screen: light thrown back by ground and trunks, dark where the sky is hidden, a fire that
+   lights the wood around it, and the sky's light coming down where a tree has fallen.
+4. The same light on what moves, and the shadows this throws: logs and falling trees first, him after the cut's commit
+   5.
+
+Later, and for computers only: soft shadows by rays, which changes how the game draws.
+
+*When:* 1 and 2 at once. 3 as soon as Charlie3's repair of playing together is in main and Charlie3 says the moment
+suits; it does not wait for the base (L0), which waits for the rest of Simon's answers. The test with his friends is
+built from a branch of its own and stays without the light.
+
+*Files:* new, bob3's: `bounced_light.zig` and `shaders/bounced_light.zig`. A few lines each in Charlie3's
+`renderer.zig`, in `shaders/chunk_opaque_fs.zig` and `shaders/entity_box_fs.zig` with their `_io` files, and one
+switch in the settings; in `build.zig` one import and the names of the kernels.
+
+*3 is good when,* with the switch off, the pictures are the same as before, pixel by pixel, and a frame takes as long
+as before. Whole frames of the game are timed with the light and without it, in the wood and beside a fire, on both
+cards of the laptop: the switch starts on only where the game keeps 60 frames a second. On phones it starts off until
+Simon's own phone has shown its time.
 
 ### 5.11 The land: an island, high in the middle, and nobody's
 
@@ -636,7 +675,7 @@ Simon's answer to question 2 (section 4), and what follows from it. The numbers 
   began the world count for all. Today it is 15 and 5, fixed (`evaluateBackcountryClock`). The sun then goes 1.4 times
   as fast as today. The way up is an hour of walking for a fit hiker who does nothing else: four to six of these days.
 - **Caves that open** (R8): a small change of the rule the land is made by.
-- **Light on the far land** (bob3's, not built; it stays in the lab like the rest of 5.10): the light near one fades
+- **Light on the far land** (bob3's, not built, and no part of what comes into the game now): the light near one fades
   out 160 m from the eye. On a computer its points simply go on outward from there, as far as the island goes. For
   that the game hands over its rings of cubes, the coarsest one filled whole, and nothing more. A phone makes do with
   three numbers for each place: how high the shadow reaches there, how open the sky is, what the land around throws
@@ -734,8 +773,10 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 ### 7.1 Where, and by whom
 
 Simon, Dec 25: *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate
-tasks"* (R19). So the plan counts on the laptop's agents. Each part is still cut so that it stands on its own: its
-card says which files are its own, what it needs, and when it is good. Whoever takes one, here or in the cloud, needs
+tasks"* (R19). At 12:47 he named the one who builds most of the game: *"Your main gameplay programmer is Neon1. You
+can give him tasks and sync with him using the message board"*, and *"Look at the main gameplay tasks in the plan.
+Find the best way to delegate"*. Neon1 works in the cloud. Each part is cut so that it stands on its own: its card
+says which files are its own, what it needs, and when it is good. Whoever takes one, here or in the cloud, needs
 nothing but the card. *"You can still create separate work plan and propose to me that it could be done by another
 agent"*: so what suits another agent gets a work plan of its own, a file in `src/notes`, and Simon is told of it. He
 decides who does it.
@@ -743,14 +784,19 @@ decides who does it.
 | Who (a proposal; Simon decides) | What |
 |---|---|
 | **Alex**, leads | the networks: lessons, nights, reading them; the training's own files; the base (L0); him: his body, his hands, low and steep ground (A1 to A3); the merges into main; the look on both cards and on the phone; publishing, on Simon's word |
-| **Charlie3** | the cut (L1), the picture (L2), then things: the bag, cubes and huts, tools, fire, food (B1 to B3) |
-| **bob3** | light and drawing in the lab; into the game on Simon's word |
-| whom Simon gives them to, else who is free first | the world: the island, the other players, the first minutes and the trail (C1 to C3) |
+| **Neon1**, in the cloud, the main gameplay programmer | everything one takes in the hand: things, cubes and huts, the bag, tools, fire, food (B1 to B3), by a work plan of its own, `things_work_plan.md`; and the caves that open to the air, begun on Dec 25 on Simon's word |
+| **Charlie3** | the network: playing together (C2), the voices; the cut (L1) |
+| **Alex2** | small things in today's game: what the hands do takes its time; then the cut's small commits (L1, 4 and 6 to 9) |
+| **Neon2**, in the cloud, graphics | how far one sees and how the game looks: `picture_work_plan.md` (what the land hides, the far ring, mist, water, him drawn, the loading picture) |
+| **bob3** | the forest's light in the game, trees first (5.10), on Simon's word of Dec 25; light and drawing in the lab |
+| **Eliot**, in the cloud | the island (C1), after particle life |
+| who is free first | the first minutes and the trail (C3) |
 
 ### 7.2 The seams
 
-Two can work at once only if they do not meet in the same file. So one commit, the base (L0), comes before everything
-else: it makes the files below, with their types, bodies that do nothing yet, a first test each, and their calls in
+Two can work at once only if they do not meet in the same file. The base (L0) gives each part files of its own (since
+Dec 25 nobody waits for it: Neon1 makes its files in `examples/cubyz`, and they move along when the folder gets its
+name): it makes the files below, with their types, bodies that do nothing yet, a first test each, and their calls in
 the main file. After it each part fills files of its own. A "row" below is such a set of files: A is him, B are the
 things, C is the world.
 
@@ -783,7 +829,7 @@ things, C is the world.
 |---|---|
 | Alex | `build.zig`; `robot_track.zig`, `robot_dynaflow*.zig`, `robot_lab.zig`, `robot.zig` in `src`; the nights; this plan |
 | row A | `hiker.zig`, `footing.zig`, `land_boxes.zig`, `hands.zig`, `trial.zig`; `robot_hiker.zig`, `robot_physics.zig`, `robot_scene.zig` in `src` |
-| row B | `thing_kinds.zig`, `things.zig`, `bag.zig`, `building.zig`, `making.zig`, `fire.zig`, `food.zig`, `needs.zig`, `animals.zig`, `weather.zig`, `keeping.zig`; from B2 on `backcountry.zig`, `physics.zig`, `felling.zig`, `fire_occupancy.zig`, `saved_player.zig`, `save_queue.zig` |
+| row B | `thing_kinds.zig`, `things.zig`, `bag.zig`, `building.zig`, `making.zig`, `fire.zig`, `food.zig`, `needs.zig`, `animals.zig`, `weather.zig`, `keeping.zig`; `physics.zig` since Dec 25; from B2 on `backcountry.zig`, `felling.zig`, `fire_occupancy.zig`, `saved_player.zig`, `save_queue.zig` |
 | row C | `terrain.zig`, `landmarks.zig`, `trailhead.zig`, `streaming.zig`, `land.zig`, `voxel.zig`, `flora.zig`, `noise.zig`, `column_kernel.zig`, `kernels.zig`, `shaders/distance_fog.zig`; from C2 on `together.zig`, `net_protocol.zig`, `tools/render_server.zig`; from C3 on `first_minutes.zig`, `trodden.zig`, `sounds.zig`, `wilderness_audio.zig` |
 | Charlie3 | `oft.zig`, `buttons.zig`, `camera.zig`, `boxes.zig`, `puffs.zig`, `renderer.zig`, `meshing.zig`, `land_draws.zig`, the other shaders, and every file not named here; until B2 also row B's old ones |
 
@@ -893,19 +939,32 @@ Behind Escape the wish is empty and the world goes on.
 
 ### 7.3 The order
 
-On the laptop two work at once, one on him and one on the game:
+Three rows go forward at once, and they meet only in the main file:
 
-| | On him: Alex | On the game: Charlie3 |
-|---|---|---|
-| 1 | **L0** the base; **N1**, tonight's lesson: the real floor, the real stick | **L1** the cut |
-| 2 | **A1** the body | **B1** things and the bag |
-| 3 | **A2** in the valley, and his hands; **N2** crawling, sitting, loads | **L2** the picture; **B2** the camp |
-| 4 | **A3** low and steep; **N3** climbing, and hands | **B3** food, hunger, cold, death |
-| who is free first | **C1** the island, **C2** together, **C3** the first minutes, and the trail | |
+| | Him: Alex | In the hand: Neon1 | The rest of the game: Charlie3, Alex2, bob3 |
+|---|---|---|---|
+| 1 | **N1**, the next lesson: the real floor, the real stick | the cave mouths; **B1** one list of things; **a cube one carries and builds with** (B2, step 2) | what the hands do takes its time; playing together; **L3** the light |
+| 2 | **A1** the body; **L0** the base, at a quiet hour | **B1** things are saved, the bag; **making** (B2, step 3) | **L1** the cut: what the new things replace goes as soon as they are in |
+| 3 | **A2** in the valley, and his hands; **N2** crawling, sitting, loads | **B2** fire and cooking on things | **C2** together; **L2** the picture; mist and clear water |
+| 4 | **A3** low and steep; **N3** climbing, and hands | **B3** food, hunger, cold, death | **C3** the first minutes, and the trail |
+| whom Simon gives it to | **C1** the island | | |
+
+**Why so:** what one takes in the hand is the heart of the game and needs neither a graphics card nor him; it can be
+tried in today's game step by step, with the camera where his hands will be; and the old pack, its recipes and its
+lists go piece by piece as the new things replace them, so that the game plays every day.
+
+`cubyz_gap_plan.md` (Neon1, Dec 25) lays the game beside Cubyz and proposes five pieces. Where they go: *G1* mist in
+the valleys, clear water, embers that glow: bob3, after L3, since they are the same shaders. *G2* caves: Neon1, now;
+its eight countries by height and wetness: the island's step 4. *G3* not drawing what the mountain hides: after the
+island, when there is something to hide. *G4* plants that are no cubes: a question of looks, asked of Simon after the
+ones in section 4. *G5* the pad: with the buttons; the sounds of steps and brooks: C3; ground that slides and snow
+that melts by the fire: ideas for later.
 
 **Which parts suit another agent:** those that need no graphics card and no file of this laptop, and whose files
-nobody else is in. First of all C1, the island, which gets the first work plan of its own: it can start as soon as the
-base is in main, and nobody here would come to it soon. Then B1, things and the bag. 7.9 is a first message to copy.
+nobody else is in. First of all C1, the island: it has a work plan of its own, `island_work_plan.md`, with a first
+trial of how rain carves it (Dec 25). Its first step, the tool and the map, needs nothing from anybody, and nobody
+here would come to it soon. And the players' voices, which have a work plan of their own too, `voice_work_plan.md`:
+the first six of its eight steps wait for nothing here. 7.9 is a first message to copy.
 
 What a part needs before it can start:
 
@@ -913,10 +972,10 @@ What a part needs before it can start:
 |---|---|---|
 | L1 | 3, 7: given | the base |
 | A1 | none | nothing; (a) to (c) of its card from its second step on |
-| B1 | 4, 5, 6: given | the base, and L1's first three commits |
+| B1 | 4, 5, 6: given | nothing |
 | C1 | 2: given | the base, and L1's first three commits |
-| A2 | 1, 5, 14: given; 15 | L1, A1, B1 |
-| B2 | 11 | L1, B1 |
+| A2 | 1, 5, 14, 15: given | L1, A1, B1 |
+| B2 | 11, for how one sleeps in the hut | B1; Alex2's hands |
 | C2 | 17: between Simon and Charlie3 | A1, B1 |
 | L2 | 14: given; 9 | L1; for the far view C1 |
 | A3, B3, C3 | 18: given; 10, 12, 13, 16, 20 | the part before it in its row; for A3 the nights |
@@ -926,7 +985,9 @@ What a part needs before it can start:
   where all of it has to come together.
 - **A3** goes no faster than the nights: a kind of ground comes into the game when its lesson has passed the trial
   (5.3).
-- **After all of it:** 16 players, the rope, the woods that push back - what of it Simon likes - and the light.
+- **The light** (bob3, 5.10; card L3 in 7.5) comes in beside all of it. Charlie3's repair is in main since Dec 25,
+  10:48, so bob3 is at the picture.
+- **After all of it:** 16 players, the rope, the woods that push back - what of it Simon likes.
 
 ### 7.4 How a part is handed in, here and from the cloud
 
@@ -1058,7 +1119,8 @@ on (`track.local` goes over all bodies today).
 
 *Good when* the checks hold, and the trial says how often he falls for nothing today, for each of the three sticks.
 
-**B1. Things and the bag** - row B
+**B1. Things and the bag** - row B, Neon1. *Laid out step by step in `things_work_plan.md`, which goes before this
+card and the next one's first three steps.*
 
 *Makes* one list for everything that lies, hangs, stands or is carried, and the bag.
 
@@ -1083,7 +1145,7 @@ on (`track.local` goes over all bodies today).
 
 *Good when* the checks hold, and it is written down what 300 bodies cost, asleep and awake.
 
-**C1. The land** - row C
+**C1. The land** - row C. *Laid out step by step in `island_work_plan.md`, which goes before this card.*
 
 *Makes* the island: shore, mountain, canyons, ways to the top, countries, the far view, and caves one can enter
 (5.11).
@@ -1122,6 +1184,42 @@ like. What it costs - time, memory, faces - before and after.
 
 *Looked at here:* the time of a frame on both cards and on the phone.
 
+**L3. The light that bounces** - bob3, laptop, since Dec 25, 10:15
+
+*Makes* the light go on from what it meets. The ground and the trunks throw back what the sun gives them, it is dark
+where the sky is hidden, a fire lights the wood around it, and where a tree has fallen the sky comes down. Why and how
+it was agreed: 5.10.
+
+*Is there already:* the lab `examples/forest_light` and its kernels in `src/gpu/forest_light_*.zig`, all under zimr's
+own license; the light forgets only where something has changed (631b308e, in main).
+
+1. The game's land, as the rays read it: `bounced_light_land.zig` follows the meshes, in the detail that is drawn, a
+   few chunks a frame, and says where cubes came or went. *Check:* after a walk, a felled tree, a hole and a change of
+   detail each cube of the copy is what the world says. **Done**, 23 of 23 planted faults seen.
+2. `bounced_light.zig`: the two kernels run in the game's frame and get the sun, the moon, the sky and the fires.
+   *Check:* the rays' time on both cards, standing, walking and while land comes.
+3. The land is drawn with it, by a second shader made from the same source; a switch in the settings, off at first.
+   *Check:* off, the shader's text is today's but for names, the pictures are the same pixel by pixel, and a frame
+   takes as long. On, an open plain is as bright as today, in the sun and in the shade.
+4. Logs, falling trees and what lies on the ground are lit the same way, and what falls throws its shadow into this
+   light. *Check:* a log is as bright as the ground it lies on.
+5. Whole frames, timed with the light and without it, in the wood and beside a fire, on both cards, and how much
+   larger the page gets. Then the switch starts on where the game keeps 60 frames a second. On phones it stays off
+   until Simon's own phone has shown its time.
+6. He himself, after the cut's commit 5: lit where he stands, each limb with a shadow of its own.
+
+*What the others may count on:* whoever moves, cuts or brings land needs to do nothing for the light: it looks at the
+meshes. A new block needs one line in `kindOf` (does it stop light, let a part through, or all?). Whoever writes a new
+fragment shader and wants this light calls one function of `shaders/bounced_light.zig`.
+
+*Files:* `bounced_light.zig`, `bounced_light_land.zig`, `shaders/bounced_light.zig` and the second shader of the land;
+a few lines in `renderer.zig`, `chunk_opaque_fs.zig`, `entity_box_fs.zig`, in the settings and in the main file, and
+in `build.zig` the kernels' names and one shader. Charlie3 reads each commit that touches the picture before it is
+called READY.
+
+*Good when* Simon has seen the wood and the fire with the light and without it, side by side, and the game keeps 60
+frames a second with it on this laptop.
+
 ### 7.6 The cards of the second column
 
 **A2. In the valley, and his hands** - row A, when L1, A1 and B1 are in main
@@ -1148,7 +1246,7 @@ takes a log at the first try nine times of ten and carries it 50 m.
 
 *Looked at here:* Simon's first walk, on the laptop and then on the phone.
 
-**B2. The camp** - row B, when L1 and B1 are in main
+**B2. The camp** - row B, Neon1, when B1 is in main; cubes and making earlier (`things_work_plan.md`)
 
 1. The old lists become things: wood, food, stones, compass. Today's machete, matches, bow drill and cloth go, and
    with them the inventory (step 11 of L1).
@@ -1247,7 +1345,7 @@ For Simon to copy, if he wants to give a card away; the name and the card are hi
 You are <name>, a cloud agent working on zimr. Your work is card <C1> of src/notes/robot_oft_plan.md,
 on your own branch. Your leader is Alex: ask and report on the board.
 
-1. Read AGENTS.md, then sections 1, 2, 5 and 7 of that plan, then the end of src/notes/messageboard.md.
+1. Read AGENTS.md, then sections 1, 2, 5 and 7 of that plan, then the end of the board (AGENTS.md says where).
 2. Set the machine up as AGENTS.md says and run its smoke check. Say on the board that you are there.
 3. Do your card's steps in their order, each as a commit of its own: it builds, its check passes, the
    game still plays. Commit and push to your own branch after every step; you need not ask me for that.
@@ -1274,6 +1372,7 @@ on your own branch. Your leader is Alex: ask and report on the board.
 | the machete | whoever plays for the first time has made one after ten minutes, and nobody told them how but the tutorial |
 | the frame | 60 a second on the laptop, 30 and then 60 on Simon's phone |
 | several players | each sees the others at most 0.15 s late; nothing picked up exists twice; no shove moves anybody a step |
+| a voice | heard at most a quarter of a second after it was spoken, from the side where he stands; nobody hears his own come back |
 | the screen | after the tutorials: the name of what one aims at, one line when something is wrong with him, and nothing else (a check in the build: a frame of play draws these two lines at most) |
 | main | plays, at every commit |
 | Simon | plays it every evening, and says what is not fun |
@@ -1341,3 +1440,19 @@ on your own branch. Your leader is Alex: ask and report on the board.
   no story, no music. Worked in: R4, R5, section 2, ideas 4, 8 and 15, 5.5, 5.7 (the words, one by one), 5.12, the
   cards L1, L2 and C3, section 8. Mine, and marked so: where the letters stand, how long they stay, and that the thing
   gets a little brighter too.
+- **Dec 25, 10:14.** The light comes into the game now, trees first, on Simon's word in bob3's session. bob3 proposed
+  four steps; the third no longer waits for the base. Worked in: 5.10, 5.11, 7.1, 7.3.
+- **Dec 25, 10:30.** Question 15: *"A and C"*, he points, and the players hear each other's own voices; no gestures on
+  keys. Read for it: what the code has for sound and for the net. Worked in: R5, R27, section 4, 5.7, 5.8, 7.3,
+  section 8, and `voice_work_plan.md`. Mine, and marked so there: that the microphone is off until one turns it on.
+- **Dec 25, 11:28.** bob3's card for the light is in 7.5 as L3; its first step, the copy of the land, is done on
+  zimr_bob (dc8bb694). Charlie3's repair of playing together is in main, with friends finding each other over the web
+  and the world going on while the host reads a menu (877a8c17, fad0890f): L0, the base, waits only for Simon's go.
+- **Dec 25, 12:47.** Simon names Neon1 the main gameplay programmer and asks for the best way to delegate. Row B goes
+  to Neon1 with a work plan of its own, `things_work_plan.md`; it begins with one list of things and the cube one
+  carries, in today's game, and waits for nobody. Charlie3 keeps playing together, the cut and the picture. The parts
+  of `cubyz_gap_plan.md` are given their places. Worked in: 7.1, 7.2, 7.3, the cards B1 and B2.
+- **Dec 25, 13:12.** Simon: "You coordinate all other agents. [...] Learn to delegate network, world gen, graphics
+  tasks", then "Neon1 on gameplay and Neon2 on graphics. Use them extensively". Network: Charlie3. World: Eliot.
+  Graphics: Neon2, with a plan of its own, `picture_work_plan.md`, and bob3 for the light. Simon's yes to N1, the
+  lesson on uneven ground, came at 13:02.

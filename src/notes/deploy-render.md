@@ -1,4 +1,67 @@
-# zimr P2P — the shared-cursors demo
+# What runs on Render and Netlify
+
+Two things are online on free plans: the discovery server and the page of *Outfirst Trails*, and the old demo of shared
+cursors, which has a server of its own (second half of this file).
+
+## Outfirst Trails: a discovery server and a page
+
+| What | Address | Built from | Handed out by |
+|---|---|---|---|
+| Discovery server | `wss://outfirst-trails.onrender.com` | `tools/signal_server.zig` | Render, from `server/` |
+| The game | `https://outfirst-trails.netlify.app` | `examples/cubyz/` | Netlify, from `site/` |
+
+Two players say the same code to the server, and it introduces their games to each other. From then on the game goes
+from player to player; only where a network allows no direct way does the server pass it on. The game knows the server's
+address (`public_signal_server` in `examples/cubyz/net_protocol.zig`), so the page on GitHub Pages uses it too.
+
+The branch `online` on GitHub holds nothing but what is built, and it shares no history with `main`:
+
+    render.yaml             tells Render what to make of `server/`
+    server/Dockerfile       takes the program and starts it
+    server/signal_server    the program, for x86_64 Linux
+    netlify.toml            tells Netlify to hand out `site/` as it is
+    site/index.html         the game as one page
+
+### To renew them
+
+1. The server, from the repository's root, in one line:
+
+       zig build-exe --name signal_server -O ReleaseSafe -target x86_64-linux-musl -fstrip --dep cli --dep net_core
+           -Mroot=tools/signal_server.zig -Mcli=src/command_line.zig -Mnet_core=src/net_core.zig
+
+2. The page: `zbuild cubyz -Dplatform=web -Dmode=release`, then `zig-out/standalone/cubyz.html` is the new
+   `site/index.html`.
+3. One commit with these files on `online`, `server/signal_server` with mode 100755, and a push. Render takes a new
+   `server/` from there by itself.
+4. Netlify is not tied to the branch: each version costs credits, so one goes up only when it is wanted. `netlify.toml`
+   and `site/index.html` go into a zip (`git archive --format=zip -o site.zip online netlify.toml site/index.html`),
+   and the zip to Netlify. Simon's Netlify connector hands out the address for it (its operation `deploy-site`; the
+   project is `outfirst-trails`), good for half an hour and for this one project:
+
+       curl -X POST "<address>/api/v1/sites/<project's id>/builds" -F "zip=@site.zip;type=application/zip"
+
+   The connector's own answer is an `npx` command; it is not run here (`claude.md`, "NOTHING FROM OUTSIDE RUNS ON IT").
+
+To make the server anew, open
+`https://render.com/deploy?repo=https://github.com/simonclavet/zimr/tree/online` and approve the one free service.
+Should its address change, it changes in `net_protocol.zig` too, and both pages are built again.
+
+### What the free plans allow (read on Dec 25, 2026)
+
+- **Render** (its page "Deploy for Free"): the server sleeps after 15 minutes in which it hears nothing, and takes about
+  a minute to wake up. The game waits for it and says so (`JoinWait`); while somebody plays, each game says a word every
+  20 seconds, so that it does not fall asleep under them (`Session.sayHere` in `src/net_core.zig`). 750 hours and 5 GB
+  out a month; what is used up stops until the next month. So a visitor gets one line of text from this server and no
+  page.
+- **Netlify** (its page "How credits work"): 300 credits a month. A new version costs 15, so there are about 20 a month,
+  and a page that has used up its credits is offline until the next month. The game is 1.1 MB packed: 1000 visits cost
+  about 25 credits. The credits are the whole team's: used up by the game, they take Simon's other sites offline too.
+  Netlify adds a badge to a free page, at the lower right, over the button for the whole screen; it is switched off in
+  the project's settings, under General (his team is old enough for that).
+
+---
+
+## zimr P2P — the shared-cursors demo
 
 Your signaling server is already live on Render. This new `render_server` now
 serves **three** pages from the same deployment:
@@ -9,13 +72,13 @@ serves **three** pages from the same deployment:
 
 All three use the same server over the same `wss://` address.
 
-## 1. Update your deployment
+### 1. Update your deployment
 Replace **`render_server`** in your GitHub repo (same filename, commit) -> Render
 auto-deploys. The `Dockerfile` is unchanged, so `render_server` is the only file
 to re-upload. Wait for **Live** and the log line:
 `[signal] listening on 0.0.0.0:10000 (serving page + signaling)`
 
-## 2. The shared-cursors demo — two tabs
+### 2. The shared-cursors demo — two tabs
 1. Open your Render URL. You'll see **"Shared cursors"** with the server URL
    pre-filled. In tab 1, tap **Host a new room**.
    - The panel now shows a room name like **`room: brave-otter-42`**. That's the
@@ -33,7 +96,7 @@ This is the whole goal in miniature: one person hosts, shares a room name, and
 anyone who types it is instantly in the same shared space. On two real devices
 (your phone + a friend's) it works the same way over the internet.
 
-## 3. If the cursors don't show up
+### 3. If the cursors don't show up
 Use the diagnostic page to see where it breaks. Open **`/rtc`** in two tabs and
 tap **Connect** in each — it runs the same peer-to-peer handshake but prints a
 detailed step-by-step log:
@@ -53,7 +116,7 @@ channel 0 open ... channel 1 open ... rtc state: connected
 - `/ws` is the lowest level: two tabs, Connect, and you should see `WELCOME` /
   `JOINED` — confirms the signaling server itself is healthy.
 
-## What's under the hood now
+### What's under the hood now
 The cursor demo is built on a new session layer (`net.zig`) that handles the
 whole thing for you: it joins a room, opens a direct connection to **every** peer
 (a full mesh, so more than two can join), and gives the game a simple stream of

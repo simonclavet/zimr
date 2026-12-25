@@ -669,6 +669,7 @@ pub const dom = struct {
     extern "dom" fn js_request_pointer_lock() void;
     extern "dom" fn js_exit_pointer_lock() void;
     extern "dom" fn js_keep_awake(on: u32) void;
+    extern "dom" fn js_run_while_hidden(on: u32) void;
     extern "dom" fn js_request_paste() void;
     extern "dom" fn js_pointer_lock_active() u32;
 
@@ -681,6 +682,9 @@ pub const dom = struct {
     }
     pub fn keep_awake(on: bool) void {
         js_keep_awake(@intFromBool(on));
+    }
+    pub fn run_while_hidden(on: bool) void {
+        js_run_while_hidden(@intFromBool(on));
     }
     pub fn request_paste() void {
         js_request_paste();

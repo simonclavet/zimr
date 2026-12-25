@@ -7,8 +7,10 @@ const std = @import("std");
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
+const indexOfScalar = std.mem.indexOfScalar;
 const zm = @import("zm");
 const _f32 = zm._f32;
+const Vec = zm.Vec;
 const clamp = zm.clamp;
 const cosTurns = zm.cosTurns;
 const hash32 = zm.hash32;
@@ -17,8 +19,27 @@ const sinTurns = zm.sinTurns;
 /// Past eight, the eye no longer tells their colours apart.
 pub const most_kinds: u32 = 8;
 
-/// The two ends of a number: of its slider, and of what a pasted text may ask for.
-pub const Range = struct { f32, f32 };
+/// The seeds "new rules" goes through: worlds full of runners, and of blobs that turn or beat. `life_search` proposed
+/// all but 5 and 14, and each was looked at. They are for the usual sliders. A life begins with the first.
+pub const lively_seeds = [_]u32{ 5, 1757, 4093, 8846, 9297, 11816, 14, 14779, 3405, 4587, 847, 13987 };
+
+/// The same for a room, where not all of them do as well. Those here, and the sixty seeds with the most promising
+/// tables, have lived in one: these twelve were among the fastest, each has ships of its own, and none makes such a
+/// crowd that a phone gets slow.
+pub const lively_seeds_3d = [_]u32{ 8846, 4587, 847, 13987, 4114, 1757, 13666, 980, 14779, 19985, 4271, 9149 };
+
+/// The seed after this one on a list, and after the last the first, or the one before for a `by` of -1. From a seed
+/// that is not on the list one comes to the first, or to the last.
+pub fn livelySeed(list: []const u32, seed: u32, by: i32) u32 {
+    const count: i32 = @intCast(list.len);
+    const outside: i32 = if (by > 0) -1 else count;
+    const place: i32 = if (indexOfScalar(u32, list, seed)) |found| @intCast(found) else outside;
+    return list[@intCast(@mod(place + by, count))];
+}
+
+/// The two ends of a number: of its slider, and of what a pasted text may ask for. Then what it does, in the few words
+/// the panel has room for.
+pub const Range = struct { f32, f32, []const u8 };
 
 /// What one kind feels for another. Lengths are in reaches: 1 is the longest there is.
 pub const Pair = struct {
@@ -30,17 +51,18 @@ pub const Pair = struct {
     reach: f32,
 
     pub const ranges = struct {
-        pub const pull: Range = .{ -1, 1 };
-        pub const core: Range = .{ 0.02, 0.9 };
-        pub const reach: Range = .{ 0.1, 1 };
+        pub const pull: Range = .{ -1, 1, "above 0 it likes, below 0 it flees" };
+        pub const core: Range = .{ 0.02, 0.9, "closer than this they push off" };
+        pub const reach: Range = .{ 0.1, 1, "farther than this it feels nothing" };
     };
 };
 
 /// What the kind `mine` feels for the kind `other` is `table[mine][other]`. The two need not agree.
 pub const Table = [most_kinds][most_kinds]Pair;
 
+/// A seed, and what to make of the numbers it gives.
 pub const Rules = struct {
-    seed: u32 = 5,
+    seed: u32 = lively_seeds[0],
     kinds: u32 = 6,
     /// At 0 two kinds feel the same for each other, and the world comes to rest. At 1 one goes after the other, which
     /// flees it, and nothing holds together. Life is in between.
@@ -51,10 +73,10 @@ pub const Rules = struct {
     variety: f32 = 0.5,
 
     pub const ranges = struct {
-        pub const kinds: Range = .{ 1, most_kinds };
-        pub const chase: Range = .{ 0, 1 };
-        pub const kinship: Range = .{ -1, 1 };
-        pub const variety: Range = .{ 0, 1 };
+        pub const kinds: Range = .{ 1, most_kinds, "how many colours there are" };
+        pub const chase: Range = .{ 0, 1, "one goes after, the other flees" };
+        pub const kinship: Range = .{ -1, 1, "how much each likes its own kind" };
+        pub const variety: Range = .{ 0, 1, "how unlike the pairs are" };
     };
 };
 
@@ -85,6 +107,52 @@ pub fn tableOf(rules: Rules) Table {
         }
     }
     return table;
+}
+
+/// A pair as `pullAt` takes it, ready for a loop that asks it a billion times: the pull, one over the core, the
+/// distance where the pull is whole, and one over the way from there to where it is nothing.
+pub fn packPair(pair: Pair) Vec {
+    const half_way: f32 = (pair.reach - pair.core) / 2;
+    return .{ pair.pull, 1 / pair.core, pair.core + half_way, 1 / half_way };
+}
+
+/// What every kind feels for every other, as the kernels hold it.
+pub fn packTable(table: Table) [most_kinds * most_kinds]Vec {
+    var pairs: [most_kinds * most_kinds]Vec = undefined;
+    for (table, 0..) |row, mine| {
+        for (row, 0..) |pair, other| {
+            pairs[mine * most_kinds + other] = packPair(pair);
+        }
+    }
+    return pairs;
+}
+
+/// How hard a particle goes toward another at `distance`; below zero, away from it. Inside the core everybody pushes,
+/// the closer the harder. From there the pair's own pull grows until half-way to the reach, and is nothing again at the
+/// reach.
+pub fn pullAt(distance: f32, pair: Vec, core_push: f32) f32 {
+    const inside: f32 = @min(distance * pair[1] - 1, 0) * core_push;
+    const outside: f32 = @max(1 - @abs(distance - pair[2]) * pair[3], 0) * pair[0];
+    return inside + outside;
+}
+
+test "life_rules: new rules go round all the lively seeds once, back comes home, and a seed from elsewhere finds them" {
+    for ([_][]const u32{ &lively_seeds, &lively_seeds_3d }) |list| {
+        var seed: u32 = list[0];
+        for (list[1..]) |expected| {
+            const before: u32 = seed;
+            seed = livelySeed(list, seed, 1);
+            try expectEqual(expected, seed);
+            try expectEqual(before, livelySeed(list, seed, -1));
+        }
+        try expectEqual(list[0], livelySeed(list, seed, 1));
+        try expectEqual(list[0], livelySeed(list, 4_000_000_000, 1));
+        try expectEqual(list[list.len - 1], livelySeed(list, 4_000_000_000, -1));
+        // One seed twice, and the way round would never get past it.
+        for (list, 0..) |one, index| {
+            try expectEqual(index, indexOfScalar(u32, list, one));
+        }
+    }
 }
 
 test "life_rules: with no chase two kinds feel the same, with nothing else the opposite" {

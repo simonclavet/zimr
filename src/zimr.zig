@@ -419,6 +419,7 @@ pub const music = sound.music;
 pub const loadTextureFromImage = wgpu_app.loadTextureFromImage;
 /// Re-upload an Image into an existing texture in place (raylib UpdateTexture).
 pub const updateTexture = wgpu_app.updateTexture;
+pub const FastestClock = @import("fastest_clock.zig").FastestClock;
 pub const FixedClock = @import("fixed_clock.zig").FixedClock;
 pub const Pace = @import("fixed_clock.zig").Pace;
 pub const easings = @import("easings.zig");
@@ -1024,6 +1025,7 @@ pub const isGamepadButtonReleased = input_ns.isGamepadButtonReleased;
 pub const getGamepadAxisMovement = input_ns.getGamepadAxisMovement;
 pub const setGamepadVibration = input_ns.setGamepadVibration;
 pub const keepAwake = wgpu_app.keepAwake;
+pub const runWhileHidden = wgpu_app.runWhileHidden;
 pub const openUrl = wgpu_app.openUrl;
 pub const setClipboardText = wgpu_app.setClipboardText;
 pub const userfile = wgpu_app.userfile;

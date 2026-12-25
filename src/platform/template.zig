@@ -59,6 +59,11 @@ pub fn keepAwake(on: bool) void {
     @compileError("template platform: `keepAwake` is not written");
 }
 
+pub fn runWhileHidden(on: bool) void {
+    _ = on;
+    @compileError("template platform: `runWhileHidden` is not written");
+}
+
 pub fn startTextInput(options: TextInputOptions) void {
     _ = options;
     @compileError("template platform: `startTextInput` is not written");

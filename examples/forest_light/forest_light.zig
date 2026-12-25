@@ -8,6 +8,7 @@
 //!     F           the fire, on and off          L      the light straight from sun and fire: by rays, by points, none
 //!     E           the edges of the shadows: soft, sharp         G      goes in a circle by itself
 //!     P           the truth: whole light paths, a few hundred frames
+//!     K           how many points, at most, cast their rays in a frame: all, 8192, 4096, 2048
 //!     T           the GPU's times, written to the log every 30 frames
 //!     C           counts the rays of one frame
 
@@ -49,6 +50,9 @@ const ring_count: u32 = vr.most_rings;
 /// The levels of points (`forest_light_points.zig`): from one point a cube to one for 16 x 16 x 16 of them. A phone
 /// leaves the finest out.
 const most_levels: u32 = 5;
+/// How many points may cast their rays in a frame: a game keeps the light within its time so, when much of it has
+/// changed at once, and the light needs longer to follow.
+const point_budgets = [_]u32{ fl.kernels.most_points_a_frame, 8192, 4096, 2048 };
 /// A window whose shorter side has fewer pixels is a phone's.
 const phone_width: f32 = 500.0;
 /// What a button's words stand on: slate, with the forest shining through.
@@ -139,6 +143,8 @@ const State = struct {
     straight_light: u32 = fl.kernels.straight_by_rays,
     edges: u32 = fl.kernels.edges_soft,
     has_bounces: bool = true,
+    /// Which of `point_budgets`.
+    budget: usize = 0,
     /// The eye goes in a circle by itself, to see what movement does to the light.
     is_circling: bool = false,
     circled_frames: u32 = 0,
@@ -277,6 +283,7 @@ fn paramsOf(s: *const State, walker: Walker, size: [2]u32) fl.Params {
         .straight_light = s.straight_light,
         .edges = s.edges,
         .has_bounces = @intFromBool(s.has_bounces),
+        .points_a_frame = point_budgets[s.budget],
     };
 }
 
@@ -422,6 +429,10 @@ fn handleSwitches(f: *z.Frame, s: *State) void {
     if (z.isKeyPressed(f.input, .v)) {
         s.shown = (s.shown + 1) % fl.kernels.view_count;
     }
+    if (z.isKeyPressed(f.input, .k)) {
+        s.budget = (s.budget + 1) % point_budgets.len;
+        log.info("at most {d} points cast their rays in a frame", .{point_budgets[s.budget]});
+    }
     if (z.isKeyPressed(f.input, .t)) {
         toggleTimes(s);
     }
@@ -467,7 +478,7 @@ fn runKernels(s: *State) void {
         s.pipe.run("tracePaths", pixels);
         s.path_count += 1;
     } else {
-        fl.lightFrame(&s.pipe);
+        fl.lightFrame(&s.pipe, &s.past);
     }
     s.pipe.run("showPicture", pixels);
     if (is_truth or s.straight_light != fl.kernels.straight_by_rays) {
@@ -557,12 +568,13 @@ fn update(f: *z.Frame, s: *State) void {
     }
 
     // The truth holds the flames still, so that its sum is of one picture.
-    fl.sendFires(&s.pipe, &.{.{
+    const fires = [1]fl.Fire{.{
         .place = s.maker.forest.firePlace() + vec(0.0, 0.0, 0.6),
         .size = 1.2,
         .light = vec(150.0, 62.0, 15.0),
         .flames = if (s.is_truth) @splat(1.0) else fl.flamesAt(_f32(s.frame) / 60.0, 0.0),
-    }});
+    }};
+    fl.sendFires(&s.pipe, &s.past, if (s.has_fire) &fires else &.{});
     var walker: Walker = stepWalker(f, s);
     s.circled_frames += @intFromBool(s.is_circling);
     // A circle 6 cubes wide in 10 seconds.

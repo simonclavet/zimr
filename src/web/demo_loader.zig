@@ -1,7 +1,8 @@
 //! src/web/demo_loader.zig - the landing page's demo loader: Zig, carried to JavaScript by c2js.
 //!
 //! The landing page (`src/web/readme.html`) runs examples inline, each in a box of its own: a
-//! `<figure data-demo="<name>/">` holding an empty `<iframe>`. Fifteen apps running at once would hold fifteen GPU
+//! `<figure data-demo="<name>/">` holding an empty `<iframe>`. So does a tutorial that shows its demo live
+//! (`src/notes/tutorials/particle-life-tutorial.html`). Fifteen apps running at once would hold fifteen GPU
 //! devices and fifteen frame loops, so this program starts a demo only when its box comes into view, stops it when the
 //! box is far away, and keeps at most three running (two on a phone):
 //!

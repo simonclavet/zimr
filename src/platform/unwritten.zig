@@ -92,6 +92,11 @@ pub fn keepAwake(on: bool) void {
     refuse("keepAwake");
 }
 
+pub fn runWhileHidden(on: bool) void {
+    _ = on;
+    refuse("runWhileHidden");
+}
+
 pub fn startTextInput(options: TextInputOptions) void {
     _ = options;
     refuse("startTextInput");

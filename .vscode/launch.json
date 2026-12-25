@@ -1685,6 +1685,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: particle-life-3d",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/particle_life_3d/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build particle-life-3d",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: particles",
             "type": "chrome",
             "request": "launch",
@@ -5434,6 +5445,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build particle-life (windows)"
+        },
+        {
+            "name": "Debug: particle-life-3d (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/particle_life_3d.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build particle-life-3d (windows)"
         },
         {
             "name": "Debug: particles (windows)",
