@@ -253,6 +253,7 @@ const pairs = [_]Pair{
             "examples/cubyz/noise.zig",
             "examples/cubyz/landmarks.zig",
             "examples/cubyz/terrain.zig",
+            "examples/cubyz/caves.zig",
             "examples/cubyz/flora.zig",
             "examples/cubyz/column_kernel.zig",
             "examples/cubyz/world_sim.zig",

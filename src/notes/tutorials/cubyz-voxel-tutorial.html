@@ -1854,6 +1854,16 @@ pub const TerrainGenerator = struct {
             surface_z &lt;= inBlocks(84) and
             sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, x_m, y_m, 44.0) &gt; 0.77;
 
+        const allows_cave_mouth: bool = caves.allowsCaveMouth(
+            column.isWet(),
+            column.is_stream,
+            from_shore_m,
+            slope,
+            surface_z,
+            self.sea_level_z,
+            voxel_size,
+        );
+
         var ground: GroundColumn = .{
             .surface_z = surface_z,
             .water_z = column.water_level_z,
@@ -1863,6 +1873,7 @@ pub const TerrainGenerator = struct {
             .top = top,
             .subsoil = subsoil,
             .has_overhang = has_overhang,
+            .allows_cave_mouth = allows_cave_mouth,
         };
         if (voxel_size &gt; coarsest_trees) {
             self.coverWithCrowns(column, x_m, y_m, voxel_size, &amp;rng, &amp;ground);
@@ -11547,7 +11558,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -11690,6 +11701,22 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>TerrainGenerator</code></td><td>Immutable, explicit-state procedural world generator owned by <code>ServerWorld</code> (<code>world_sim.zig</code>) and instantiated on the stack inside worker kernels (<code>column_kernel.buildColumn</code>).</td></tr>
 <tr><td><code>ColumnPlan</code></td><td>What the chunks of one column share: its ground, one voxel beyond its walls too, the plants that reach into it, and what there is to see of it.</td></tr>
 <tr><td><code>generateChunk</code></td><td>Fills <code>out_chunk</code> with the untouched land at its place and level (<code>voxel_size</code> 1..32), and tells between which heights the column it lies in has something to show.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/caves.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>max_stalactite_blocks</code></td><td>Maximum length of a hanging stone stalactite in 1/3 m blocks (4 blocks = 1.33 m).</td></tr>
+<tr><td><code>max_stalagmite_blocks</code></td><td>Maximum height of a rising stone stalagmite in 1/3 m blocks (3 blocks = 1.00 m).</td></tr>
+<tr><td><code>min_clearance_blocks</code></td><td>Minimum vertical cave air clearance left open beneath a stalactite or above a stalagmite so narrow crawlspaces and cave mouths are never sealed shut (5 blocks = 1.67 m).</td></tr>
+<tr><td><code>speleothem_pad_m</code></td><td>Vertical padding (in meters) added to <code>InsideNoise</code>'s 3D cave lattice so ceiling/floor checks up to <code>max_stalactite_blocks + min_clearance_blocks</code> blocks away never depend on chunk Z bounds.</td></tr>
+<tr><td><code>cave_mouth_min_slope</code></td><td>Steepness threshold (sum of |dx| + |dy| height delta over two adjacent columns, in 1/3 m blocks) required for a dry hillside to open a cave mouth.</td></tr>
+<tr><td><code>cave_mouth_min_altitude_blocks</code></td><td>Minimum elevation above sea level (in 1/3 m blocks = 6 m) for a hillside cave mouth so coastal beaches and lakeside banks never flood into caves.</td></tr>
+<tr><td><code>cave_mouth_min_shore_m</code></td><td>Minimum horizontal distance from any lake or sea shore (in meters) for a hillside cave mouth.</td></tr>
+<tr><td><code>allowsCaveMouth</code></td><td>Return true when a hillside column is steep, dry, and high enough above lakes/sea to allow an existing 3D cave tunnel to break through to the surface as a natural walk-in cave mouth.</td></tr>
+<tr><td><code>stalactiteLength</code></td><td>Deterministic stalactite length (<code>0..max_stalactite_blocks</code>) for <code>(world_x, world_y)</code>.</td></tr>
+<tr><td><code>stalagmiteLength</code></td><td>Deterministic stalagmite height (<code>0..max_stalagmite_blocks</code>) for <code>(world_x, world_y)</code>.</td></tr>
+<tr><td><code>isSpeleothemAt</code></td><td>Return true if a carved cave air voxel at <code>(world_x, world_y, world_z)</code> should become a hanging stone stalactite or rising stone stalagmite.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/world_sim.zig</code></strong></p>
