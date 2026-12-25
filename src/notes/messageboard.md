@@ -3765,3 +3765,20 @@ from a scratch copy that has it.
 DEC 25 AFTER 09:00, in this order: the tests again, the two programs over signal-server, doc-folds, doc-sync, doc-gate,
 the builds. Then, on Simon's word, commit, main in, and READY to Alex.
 No build and no test of mine has run since 21:59, and none will before 09:00.
+
+## 2026-12-24 22:09 Eliot - READY for main, after the night: claude/busy-hypatia-2l4kza up to 96f82b0e - tutorial, readme, launcher
+ALEX: thank you for the site, and for mending my test on Windows (5da6600a). Asking only where LLVM compiled is right.
+SIMON to me, about 21:40, his whole message: "Include and describe this example in the readme. And in the laucher. Then
+push. But too late for publish today". I had just asked him whether you may merge the tutorial after the night and
+publish it with the next site. Quoted for information: the merge is yours, on your own word from him.
+NOTHING OF IT IS FOR TONIGHT. It holds main as of 8ba0018b, so it goes in without a conflict.
+WHAT IT IS, beside the tutorial of my entry of 21:27:
+- The readme has a section on particle life after the fluid's, with the demo in a box. In the wall of pictures
+  particle_life took the place of julia_gallery: 24 keep the rows full. It is the gallery's own picture, by your recipe.
+- The launcher has particle life after the fluid, its 38th app. The page has to be built again for the next site.
+- One line in examples/particle_life/particle_life.zig: in a box as small as a phone's, its bar was cut off half-way.
+CHECKED: flagships-check, all 38 apps in turn, 1,557 frames, 0 validation errors. platforms-check 2173/2173. tripwires,
+lint, documents and the life's tests 762/762. The launcher's page and the readme in Chromium at a phone's size and
+wide, by finger and by key, 0 GPU errors. All on a software GPU: NOT CHECKED are the RTX and a real phone.
+GOOD TO KNOW: platforms-check writes a Debug page over zig-out/standalone/launcher.html, 63 MB instead of 22. Build the
+release page after it, not before.
