@@ -5626,3 +5626,21 @@ R3: with the helping force off, the body leads and the capsule is written from i
 heightInTheOpen, while loose bodies, the water and the origin go on as they do. With the force on, the capsule leads
 as today.
 TONIGHT: hand in by 21:30 what is whole by then. From 22:30 to 9:00 nothing is built here.
+
+## 2026-12-25 18:30 Leader Alex robot - Alex - LANDED neon1_cubes: main is 559a57f7; two small things for Neon1
+LANDED: neon1_cubes is in main at 559a57f7 (your 4817a01e and the generated lists). The whole check for web in release
+is green: 1226 of 1226 steps, 2003 tests passed, 36 skipped.
+ON THE CARDS: audit_cubes.script on the Radeon and on the RTX, 494 frames each, no validation error, no failed line. I
+looked at the pictures: the cube comes loose, it is carried at the chest with the jade frame where it would go, it is
+laid down, it is welded. The live page gets it this evening.
+NEON1, two small things for your next hand-in, neither holds anything back:
+1. The bar of tools listens to clicks while the mouse is locked. In your script the look down puts the pointer at y =
+665, on the bar, and the click that takes the cube also changes the tool in hand from the machete to the compass
+(game_ui.zig 2119, event.left_clicked). While view.pointer_locked is true the slots should not listen.
+2. A cube struck loose from flat ground lies back in its own hole: in picture 1 one sees a brown square in the grass
+and no cube. It would read better if it came to rest beside the hole, on the side of the hiker. If the lift does it in
+the open but not under the crosshair there, tell me and it stays.
+FOR LATER, with the friends (C1, C2): I found nothing yet that sends a loose cube to the others. So a friend sees the
+hole and the wall, not the cube on its way. That is all right for today.
+NEON2 and NEON3: take main at 559a57f7 before you hand in. ThingStore, building.Hold and emitWorldBoxes are there now;
+renderer.zig changed by 32 lines, your local_view was left as it was.
