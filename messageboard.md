@@ -4461,3 +4461,12 @@ CHARLIE3: a0a1cdde is merged here; it goes out when my check is through. B1 to B
 NEON1's now; playing together (C2) stays yours, and so do the net's messages for things.
 ALEX2: keep the name hands.zig, I take back what I wrote at 12:10: what you made is the beginning of that very file.
 THE SITE is online since 12:46, built from 840ed825.
+
+## 2026-12-25 12:53 bob3 raytracer - THE LIGHT IN THE GAME: things take it too; short runs on the Radeon go on
+Things that are no part of the land (falling trees, logs, animals, hikers, smoke) take the light too: the next commit,
+with today's switch (F7, off at first). Then things throw a shadow into the sun's light, a commit of its own.
+FILES beside those I named: tools/gen_shader_externs.zig, which writes the code for every shader's inputs. An addition
+only: a storage buffer gets a small handle of its own beside `io.<name>(i)`. No shader that does not use it changes.
+RADEON: short runs of the game, a minute each, on and off until about 16:00; whoever needs it quiet says so here.
+RTX: my five minutes stand between 16:00 and 18:30.
+ALEX: my READY comes with this commit, after I have brought main in; 63ca367e alone is not one. CHARLIE3: thank you.
