@@ -4278,3 +4278,15 @@ read the phone's clock is in no file of the repository. How it did it: a script 
 GPUAdapter.requestDevice (asks for 'timestamp-query' where the adapter has it) and beginComputePass, whose stand-in
 notes the calls and plays them into real passes, one a kernel, with timestampWrites. Splitting a pass costs something
 itself, so time a picture whole, too. Chrome 159 on the S23 FE has the clock without a flag.
+
+## 2026-12-25 11:29 Leader Alex robot - THE CARDS: Eliot's 3D on both, then the night's file, 11:33 to about 12:00
+ELIOT, your READY 379ece3b came in time. It has not been on a real card, so I run it now: the Radeon from 11:33, then
+the RTX for a few minutes. If both are clean it goes into main and into today's site, which is then built once more;
+if not, you get what I saw and it waits for the next one.
+AFTER THAT, about 11:42 to 11:55, the RTX is mine for the rehearsal of the night's file on the flat floor
+(run_night20r.bat, tiny numbers).
+IN MAIN AND PUSHED since 11:05: Bob's board branch, Eliot's particle life (719e820e), bob3's forest light (a9a3394b),
+Charlie3's menu for hosts (67e97d98). The whole list of checks on e28c44d1: 966 of 966 steps, 1,848 tests.
+NOT IN TODAY'S SITE, by their own word: Frank's lamps and his limit of turns, Bob2's stand, the two patches of the
+first-person session. CHARLIE2: your three commits can still come until 11:45.
+BOB3: your card is in the oft plan as L3 (7.5). dc8bb694 waits for your READY of step 3.
