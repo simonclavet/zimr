@@ -2045,8 +2045,8 @@ pub fn computeTexelSnappedLightVp(eye_pos: Vec, raw_light_dir: Vec) Mat {
     return mulMat(light_proj, light_view);
 }
 
-/// The picture of the blocks around the nearest fire (`fire_occupancy.zig`), on the GPU: `chunk_opaque_fs` reads the
-/// fire's shadows from it.
+/// The picture of the blocks around the nearest fire (`fire_occupancy.zig`), on the GPU: the land's shader
+/// (`shaders/land_shader.zig`) reads the fire's shadows from it.
 pub const FireOccupancyAtlas = struct {
     allocator: Allocator,
     wgpu_tex: z.WgpuTexture,

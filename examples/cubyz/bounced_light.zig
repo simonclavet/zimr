@@ -10,8 +10,8 @@
 //!     the light is told what has changed: a tree that was felled, a new fire    `src/forest_light_past.zig`
 //!     the points whose turn it is cast their rays
 //!
-//! After that a shader finds the light by what `step` returns (`shaders/bounced_light.zig`). `BouncedLand` in
-//! `renderer.zig` draws the land with it.
+//! After that a shader finds the light by what `step` returns (`shaders/bounced_light.zig`). `BouncedPicture` in
+//! `renderer.zig` draws the land and the things in it with that light.
 //!
 //! PLACES. The light counts in blocks from a block of the world that `LightLand.zero` names, the game in meters from
 //! its floating origin.

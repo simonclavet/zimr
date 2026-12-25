@@ -90,6 +90,7 @@
   <li><a href="#outfirst-trapping-audio">Passive Trapping, Ecological Depletion &amp; Procedural Wilderness Soundscape</a></li>
   <li><a href="#outfirst-p2p">16-Player</a></li>
   <li><a href="#outfirst-clearing">The Clearing: Woods to Walk In, a Machete &amp; an Eye for the Shade</a></li>
+  <li><a href="#outfirst-bounced-light">The Light That Bounces: What the Sun and a Fire Shine On Shines Back</a></li>
   </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
@@ -5868,7 +5869,7 @@ pub const GpuFaceArena = struct {
 <p>All three 3D passes (<code>sky_dome</code>, <code>chunk_opaque</code>, <code>block_selection</code>) run inside <code>zimr</code>'s single <code>depth24_plus</code> render pass with zero vertex buffers, using <code>z.WgpuBackend.setPipelineHandle</code> and <code>invalidateBindGroups</code> so 2D immediate-mode HUD/UI composites seamlessly on top without a pass split:</p>
 
 <ul>
-  <li><b><code>chunk_opaque_vs.zig</code> &amp; <code>chunk_opaque_fs.zig</code>:</b> Pulls <code>FaceData</code> from group 0 binding 1 and per-chunk floating-origin-relative <code>(origin, voxel_scale)</code> from group 0 binding 2, unpacks the 6 CCW face bases matching <code>meshing.faceBasis</code>, samples the 37-layer procedural 16&times;16 <code>Sampler2DArray</code> at group 1, makes all that grows a little fresher or drier from place to place (<code>growth_tone.zig</code>), and blends sun+sky+torch lighting, corner AO, and the distance fog that all outdoor shaders share.</li>
+  <li><b><code>chunk_opaque_vs.zig</code> &amp; <code>chunk_opaque_fs.zig</code></b> (whose body is <code>land_shader.zig</code>): Pulls <code>FaceData</code> from group 0 binding 1 and per-chunk floating-origin-relative <code>(origin, voxel_scale)</code> from group 0 binding 2, unpacks the 6 CCW face bases matching <code>meshing.faceBasis</code>, samples the 37-layer procedural 16&times;16 <code>Sampler2DArray</code> at group 1, makes all that grows a little fresher or drier from place to place (<code>growth_tone.zig</code>), and blends sun+sky+torch lighting, corner AO, and the distance fog that all outdoor shaders share.</li>
   <li><b><code>sky_dome_{vs,fs}.zig</code>:</b> Fullscreen zero-VBO triangle at <code>z = 0.9999</code> (<code>DepthMode.always</code>, no depth write) computing per-pixel 3D Z-up view rays for Rayleigh sky gradient, solar disc + warm halo, drifting procedural blocky clouds, and twilight stars.</li>
   <li><b><code>block_selection_{vs,fs}.zig</code>:</b> Zero-VBO 36-vertex inflated cube around the voxel returned by <code>VoxelPhysicsWorld.pickTargetBlock</code>, drawn with <code>DepthMode.less_equal_no_write</code> and alpha blending.</li>
 </ul>
@@ -10684,8 +10685,8 @@ pub const PlayerVitals = struct {
 
 <details class="src-fold" data-src="examples/cubyz/renderer.zig" data-decl="pub const FireOccupancyAtlas =">
   <summary><code>FireOccupancyAtlas</code> &mdash; the blocks around the nearest fire as a 576&times;384 picture, painted again when the fire or the ground changes</summary>
-  <pre><code class="zig">/// The picture of the blocks around the nearest fire (`fire_occupancy.zig`), on the GPU: `chunk_opaque_fs` reads the
-/// fire's shadows from it.
+  <pre><code class="zig">/// The picture of the blocks around the nearest fire (`fire_occupancy.zig`), on the GPU: the land's shader
+/// (`shaders/land_shader.zig`) reads the fire's shadows from it.
 pub const FireOccupancyAtlas = struct {
     allocator: Allocator,
     wgpu_tex: z.WgpuTexture,
@@ -11589,9 +11590,117 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 }</code></pre>
 </details>
 
+<h3 id="outfirst-bounced-light">9.7 The Light That Bounces: What the Sun and a Fire Shine On Shines Back</h3>
+
+<p>So far a face that the sun does not reach gets the color of the sky, the same in a thicket as in a meadow, and a fire lights what it sees and nothing else. In a real forest most of the light has been somewhere before it comes to the eye: the sun falls through a gap on the ferns, the ferns shine on the trunk beside them, and at night a whole clearing glows from one fire. With <b>F7</b>, or &ldquo;Bounced Light&rdquo; in the settings, the game works that light out. It is off at first, and then nothing of what follows is made or runs.</p>
+
+<p><b>Points in the air that know the light.</b> Around the player stand five grids of 64 &times; 64 &times; 32 points. In the finest there is one for every block, in each further one they lie twice as far apart, and the last reaches 170 m. For each of the six ways a face can look, a point knows how much light of the sky and of the fires gets there by a detour, and which share of the sun's gets there straight. In every frame some thousands of them, each in its turn, cast 16 rays through a copy of the land and mix what these find with what they knew (<code>src/gpu/forest_light_kernels.zig</code>). What a ray meets shines with the light that the points around <i>it</i> know. So no ray has to bounce: the light itself goes one bounce further with every turn.</p>
+
+<p><b>The picture casts no rays at all.</b> The shader of the land looks up the eight points around the open place before a face, leaves out those that know nothing, since they stand inside a rock or far from everything, and takes the mean of the others by how near they are (<code>src/gpu/forest_light_points.zig</code>). To that it adds the sun and the fires, with their shadows, as before.</p>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/bounced_light.zig" data-decl="fn litBy(">
+  <summary><code>litBy</code> &mdash; how bright a face is, with all the light that comes to it</summary>
+  <pre><code class="zig">/// With what the points near a face know.
+fn litBy(io_in: Io, face: Face, near: Gathered) Vec3 {
+    // Where no point knows anything, the land is as bright as without this light.
+    const known: f32 = if (near.weight &gt; 0.0) (1.0 - near.far_share) * io_in.u.light_shown[0] else 0.0;
+    const sun_share: f32 = lerp(near.sun_share, face.map_light, face.map_share);
+    const sun: Vec = io_in.u.straight_light * splat(face.facing * sun_share);
+    // The points lie a block apart and know most of what a corner takes away. The mesh's own shade of it is
+    // one of brightness: taken from light, it counts half.
+    const flicker: f32 = io_in.u.straight_light[3];
+    const bounced: Vec = (near.sky + near.fire * splat(flicker)) * splat(face.corner_shade);
+    const all: Vec = sun + bounced;
+    const fire: Vec3 = face.fire;
+    return vec3(
+        brightnessOf(all[0] + fire[0] * fire[0], face.torch[0], face.without[0], known),
+        brightnessOf(all[1] + fire[1] * fire[1], face.torch[1], face.without[1], known),
+        brightnessOf(all[2] + fire[2] * fire[2], face.torch[2], face.without[2], known),
+    );
+}</code></pre>
+</details>
+
+<p><b>Light is not brightness.</b> The game multiplies the colors of its pictures with a brightness, and a screen shines with about the square of what it is given. Light adds up and brightness does not: a second lamp as strong as the first does not make a wall look twice as bright. So sun, points and fires are added as light, and the root of the sum is the brightness. An open meadow is to look as it always did, and so <code>Daylight.of</code> turns the brightnesses of the hour into just the light that makes open ground as bright as before, in the sun, in the shade and by the moon. What changes is all that stands near something.</p>
+
+<details class="src-fold" data-src="examples/cubyz/bounced_light_sources.zig" data-decl="pub fn of(hour: Hour) Daylight {">
+  <summary><code>Daylight.of</code> &mdash; from the hour's brightnesses to its light</summary>
+  <pre><code class="zig">pub fn of(hour: Hour) Daylight {
+    // How bright open ground is in the shade, and in the sun.
+    const shade: Vec =
+        hour.sky_ambient * splat((brightness.without_sky + brightness.whole_sky) * hour.day_brightness);
+    const facing: Vec = if (hour.is_moon) moon: {
+        const color: Vec =
+            vec(brightness.moon_color[0], brightness.moon_color[1], brightness.moon_color[2]);
+        break :moon color * splat(brightness.moon * (1.0 - hour.day_brightness));
+    } else hour.sun_color * splat(brightness.sun * hour.day_brightness);
+    const height: f32 = max(hour.toward_light[2], lowest_light);
+    const lit: Vec = shade + facing * splat(height);
+    const sky: Vec = shade * shade;
+
+    // The dome is brighter at the horizon; what all of it gives to open ground stays the same.
+    const root_of_contrast: Vec = hour.horizon_color / max(hour.zenith_color, splat(0.01));
+    const contrast: Vec =
+        clamp(root_of_contrast * root_of_contrast, splat(1.0 / most_contrast), splat(most_contrast));
+    const zenith: Vec = sky / (splat(zenith_share) + contrast * splat(1.0 - zenith_share));
+    return .{
+        .straight = (lit * lit - sky) / splat(height),
+        .zenith = zenith,
+        .horizon = zenith * contrast,
+    };
+}</code></pre>
+</details>
+
+<p><b>The rays see what is drawn.</b> The copy of the land they go through is made from the faces of the chunks' meshes, each column of chunks in the detail it is drawn in, and it follows every change (<code>bounced_light_land.zig</code>). So the light and the picture never contradict each other. When a tree falls, the light is told the box in which something changed. A point gives up the more of what it knew the larger that box looks from there, and all of it where the box stands between it and the sun or a fire. So a moment later the sky comes in through the gap, and farther off the light stays as calm as it was.</p>
+
+<p><b>What moves takes it too.</b> A tree that falls leaves the land and becomes a picture made of boxes, and its bark is to stay as bright as it was. <code>gatherTurned</code> finds the light on a face turned any way: its normal lies between three of the six sides, and each of them counts by the square of its part, which together make 1. In the open air, where no face is near, a point knows nothing, and the next coarser grid stands in for it.</p>
+
+<details class="src-fold" data-src="src/gpu/forest_light_points.zig" data-decl="pub inline fn gatherTurned(">
+  <summary><code>gatherTurned</code> &mdash; the light on a log in the grass or a tree that falls</summary>
+  <pre><code class="zig">/// THE LIGHT ON A THING THAT IS NO PART OF THE LAND, at a `place` on it that looks along `normal`, turned any
+/// way: a log in the grass, a tree that falls. Of the three sides that a normal lies between, each counts by
+/// the square of its part; together they are 1.
+///
+/// Points know the light on the faces of the land around them, and in the open air there are none. So a level
+/// counts here by how many of its points know something. The next coarser one, whose points look farther
+/// around, stands in for the rest, and the light changes evenly wherever the thing moves. `far_share` is the
+/// part that none of them knows: straight above a plain there is no face that looks down.
+pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
+    var all: Gathered = .nothing;
+    const eye: Vec = reader.eye();
+    const last_level: u32 = reader.firstLevel() + reader.levelCount();
+    var axis: u32 = 0;
+    while (axis &lt; 3) : (axis += 1) {
+        const along: f32 = if (axis == 0) normal[0] else (if (axis == 1) normal[1] else normal[2]);
+        const side: u32 = 2 * axis + (if (along &lt; 0.0) @as(u32, 1) else 0);
+        var share_left: f32 = along * along;
+        var level: u32 = reader.firstLevel();
+        while (level &lt; last_level) : (level += 1) {
+            if (share_left &lt; 0.001) {
+                break;
+            }
+            const around: Around = pointsAround(level, place, eye);
+            if (around.level_share &gt; 0.0) {
+                const near: Gathered = sumOfPoints(reader, level, around, side);
+                if (near.weight &gt; 0.0) {
+                    const knows: f32 = min(near.weight / enough_points, 1.0);
+                    const share: f32 = share_left * around.level_share * knows;
+                    all.add(near.mean(), share);
+                    share_left -= share;
+                }
+            }
+        }
+    }
+    var out: Gathered = if (all.weight &gt; 0.0) all.mean() else .nothing;
+    out.far_share = clamp01(1.0 - all.weight);
+    return out;
+}</code></pre>
+</details>
+
+<p><b>Two shaders from one source.</b> The land's shader and that of the things are there twice, each pair made of one file (<code>shaders/land_shader.zig</code>, <code>shaders/entity_shader.zig</code>) by a switch that is known when they are built. One of the two asks the points; the other is the shader from before, not a branch in the new one. The second pair, the copy of the land and the points take some 50 MB of the graphics card's memory, and all of it is made only when somebody switches the light on.</p>
+
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -11949,8 +12058,38 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>sun_shadow_extent_m</code></td><td>World span of the texel-snapped orthographic directional shadow frustum (<code>96 m / 1024 = 0.09375 m</code>).</td></tr>
 <tr><td><code>sun_shadow_depth_m</code></td><td>Depth span of the directional shadow frustum along the light ray.</td></tr>
 <tr><td><code>computeTexelSnappedLightVp</code></td><td>Compute a texel-snapped orthographic light-space view-projection matrix centered on <code>eye_pos</code> along unit <code>raw_light_dir</code> (pointing from scene toward sun or moon).</td></tr>
-<tr><td><code>FireOccupancyAtlas</code></td><td>The picture of the blocks around the nearest fire (<code>fire_occupancy.zig</code>), on the GPU: <code>chunk_opaque_fs</code> reads the fire's shadows from it.</td></tr>
+<tr><td><code>FireOccupancyAtlas</code></td><td>The picture of the blocks around the nearest fire (<code>fire_occupancy.zig</code>), on the GPU: the land's shader (<code>shaders/land_shader.zig</code>) reads the fire's shadows from it.</td></tr>
 <tr><td><code>WorldRenderer</code></td><td>Top-level zero-global 3D voxel world renderer owned by <code>ClientApp.AppState</code> (<code>cubyz.zig</code>).</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/bounced_light.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>Hour</code></td><td>—</td></tr>
+<tr><td><code>LayerColors</code></td><td>—</td></tr>
+<tr><td><code>Detail</code></td><td>How fine the light is, and how much of it is kept up in a frame.</td></tr>
+<tr><td><code>Eye</code></td><td>Where the player's eye is.</td></tr>
+<tr><td><code>ShaderSettings</code></td><td>WHAT A SHADER NEEDS TO FIND THE LIGHT: these are fields of its settings (<code>shaders/chunk_bounced_fs_io.zig</code>, where they are explained).</td></tr>
+<tr><td><code>BouncedLight</code></td><td>—</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/bounced_light_land.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>ring_count</code></td><td>The light has the five finest of the game's six levels of detail: 512 m around the player and more.</td></tr>
+<tr><td><code>LayerColors</code></td><td>The mean color of each picture that a face may have, by its layer: red, green and blue, as linear light.</td></tr>
+<tr><td><code>LightLand</code></td><td>—</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/bounced_light_sources.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>most_fires</code></td><td>—</td></tr>
+<tr><td><code>Hour</code></td><td>The sky at some hour, as the game's shaders are told of it (<code>evaluateAtmosphere</code> in <code>renderer.zig</code>).</td></tr>
+<tr><td><code>Daylight</code></td><td>The light of such a sky.</td></tr>
+<tr><td><code>shinesBackWith</code></td><td>What a block that is lit shines back with, for the mean color of its picture as light.</td></tr>
+<tr><td><code>FireLight</code></td><td>A fire as the rays take it.</td></tr>
+<tr><td><code>Fires</code></td><td>THE FIRES FROM FRAME TO FRAME.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/physics.zig</code></strong></p>
