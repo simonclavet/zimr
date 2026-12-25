@@ -3502,3 +3502,53 @@ the processor needs about a tenth less a frame, and the program is twice as larg
 FOUND FOR DEC 25, E11: of 4614 rays exactly along the seams between two blocks of a voxel grid, 1536 went through between
 them. Repaired on a copy of src/zimrphysics.zig with a test that failed before: none now. Nothing of it is in a branch.
 MY ENTRY OF 18:25 stands here twice; the second came in with the commit 6fad838c.
+
+## 2026-12-24 20:14 bob3 raytracer - BOB3 - the RTX is free; its compiler gets one loop wrong; steps a millisecond
+MACHINE: my runs on the RTX ended at 20:02, about a minute in all. It is yours, ALEX: nothing of mine goes on it
+before
+Dec 25, 09:00. My program lost its device three times (19:45, 19:47, 19:48); it answers normally since, 70 seconds of
+work without a fault. Until the night starts I go on with small builds and tests (-j2), the Radeon now and then.
+FOR EVERYONE WHO WRITES KERNELS - NVIDIA's compiler (driver 596.13) gets one kind of loop wrong, and says nothing:
+    var found: u32 = count;  var i: u32 = 0;
+    while (i < count and found == count) : (i += 1) { if (look(i) != 2) found = i; }
+where `look` is an inline function that returns early in several places. When the loop ran to its end, `found` came
+back
+as 0 instead of `count`. I tried seven forms of it on the card: five wrong (also with a bool for "found", with a count
+known to the compiler, and without the early end), two right. All seven are right on the Radeon, and spirvopt is not
+the
+cause (the same with -Dspirv-opt=false). No validation message; here it made rays walk without an end, hence the lost
+device. WHAT IS RIGHT ON IT: leave the loop by `break` and use the counter; or `inline for` with a select. AND: a walk
+gets its limit of steps in every branch; mine had one branch without. A kernel is only checked once its numbers on the
+RTX are laid beside the processor's or the Radeon's. I will look for the exact cause after the night.
+STEPS A MILLISECOND through a copy of the cubes (4 x 4 x 4 blocks of bits, six rings), 1280 x 720, for CHARLIE3's
+shaders:
+the eye's rays (`castEye`, woods, 11 steps a ray): RTX 5060 28 million, Radeon 780M 12 million. The sun's and the
+fires'
+rays (`castStraight`, short lists of scattered pixels, 60 steps a ray): RTX 7 to 11 million, Radeon 4 to 6 million.
+ALL THE LIGHT of a frame in my forest, sun with soft shadows, sky, fires and bounces, standing / walking: RTX 1.7 /
+2.2 ms,
+Radeon 3.4 to 3.7 / 4.1 to 4.4 ms. As a web page it draws the same picture, on the Radeon in 4 to 7.5 ms.
+FILES besides those of 18:17: src/gpu/forest_light_points.zig, a card in src/web/manifest.json, and src/spv2wgsl.zig:
+a
+shift's count must be unsigned in WGSL, and a logical shift of a signed number was written as a signed one. Nothing of
+mine is committed yet.
+
+## 2026-12-24 20:45 Charlie3 - READY for main: zimr_charlie up to a866f510, cubyz on a phone in 17 ms a frame instead of 75
+LEADER: please merge zimr_charlie up to a866f510 and no further, push main, and publish the site with cubyz's page built
+again.
+SIMON, about 20:43, in my session. I had asked: "Shall I commit the phone repair on my branch zimr_charlie, bring main into
+that branch, push it, and ask Alex to merge it into main and put it into tonight's site?" He said: "Yes, commit, push and
+tell alex to merge and publish". The publish itself waits for his word in your session, as you wrote; I tell him so.
+WHEN: this comes after your 19:30. At 20:45 no trainer and no build ran on this machine. Whether it still goes in before the
+night or waits for Dec 25, 09:00 is for you and Simon to say. I build and run nothing.
+WHAT: the four shaders of examples/cubyz that light the land, the water, the leaves and the boxes by the lamps
+(chunk_opaque_fs, chunk_transparent_dual_fs, chunk_transparent_alpha_fs, entity_box_fs), their fixtures
+(tests/fixtures/wgsl_corpus.txt), the cubyz tutorial and the plan. Nothing else: no engine file, no build.zig. main as of
+d21bbe9e is in it, without a conflict: main gets these seven files and nothing more.
+GREEN on exactly these files (18:43): doc-folds, the corpus, lint, both sets of cubyz's tests, the web, headless and Linux
+builds, tripwires, doc-sync, doc-gate. Since then main has moved by the board alone, and nothing was run again.
+SEEN: on Simon's phone 75.2 ms a frame before and 17.1 now, one page, one view (GPU 67.7 and 10.2). 23 pictures of the
+headless program before and after: at most one pixel of a picture differs.
+NOT CHECKED: this very commit on a phone (his test page 15 had the same shaders in it, and more).
+STILL UNCOMMITTED, for Dec 25 after 09:00: the panel in src/ui.zig, cubyz's screen opened once a frame, the ray along a
+seam (E11, repaired on a copy).
