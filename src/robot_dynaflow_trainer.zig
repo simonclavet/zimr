@@ -589,7 +589,7 @@ pub fn actorSettings(recipe: Recipe, options: learner.Options) learner.ActorSett
         // A policy that reads orders is judged under its reference's own, as it trains, and one that reads the input
         // under what its reference answers.
         .orders = if (told == .order) .{ .reference = options.order_book } else .none,
-        .inputs = if (told == .input) .{ .reference = options.input_book } else .none,
+        .inputs = if (told.readsInput()) .{ .reference = options.input_book } else .none,
         .noise_share = recipe.judge_noise_share,
         .seed = options.seed,
         .replan = recipe.judge_replan,
@@ -1561,7 +1561,7 @@ pub const Player = struct {
     /// which a page built before would play from noise. Every other file is version 1's, as it always was.
     fn playShape(told: dynaflow.AfterSites, is_handed_its_motion: bool) [2]u32 {
         const input_version: u32 = if (is_handed_its_motion) handed_version else 2;
-        const version: u32 = if (told == .input) input_version else 1;
+        const version: u32 = if (told.readsInput()) input_version else 1;
         return .{ version, play_names.len };
     }
 
@@ -1724,7 +1724,7 @@ pub const Player = struct {
         const told: dynaflow.AfterSites = dynaflow.afterSitesOf(layout.condition_width, times_ahead) orelse {
             return error.PlayerRefused;
         };
-        const input_usable: bool = told != .input or try Meaning.readsThisInput(bytes);
+        const input_usable: bool = !told.readsInput() or try Meaning.readsThisInput(bytes);
         if (!input_usable) {
             return error.PlayerRefused;
         }
@@ -1792,7 +1792,7 @@ pub const Player = struct {
 
     /// Whether the policy reads the input (`character_input.CharacterInput`; `learner.ActorSettings.inputs`).
     pub fn readsInput(player: *const Player) bool {
-        return player.told == .input;
+        return player.told.readsInput();
     }
 
     /// WHAT THE ACTOR PLAYS (`learner.ChunkActor.Played`): the slow average through the player's forward, its rows
@@ -2082,7 +2082,7 @@ pub fn Run(comptime M: type) type {
 
         /// Whether the run's policy reads the input.
         fn readsInput(self: *const Self) bool {
-            return self.chunk_learner.options.draws.afterSites() == .input;
+            return self.chunk_learner.options.draws.afterSites().readsInput();
         }
 
         /// THE POLICY AS A PLAYER's FILE's BYTES (`Player`; `player_file_name`): its slow average in its own block and

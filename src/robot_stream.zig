@@ -9,12 +9,16 @@
 //!     Stream        a mover, a player and a SLOT for each character of a fleet: a clip of a round's frames, written
 //!                   again before every round
 //!     Together      how a follower and his leader keep together at play: the judge's rules and the lab's
+//!     Growth        how steep the land becomes under each character of a stream
 //!
 //! THE STREAM. A fleet's character tracks the clip in his slot. Between two rounds each slot's last frames, those the
 //! policy has already been shown, become its first ones, and the rest are played anew - or, for a character who is
 //! told what a game tells and no more, the mover starts again from his simulated body, so that what he is asked to
 //! follow is always what motion matching would do from where he really is (D32). Nothing in a slot changes while a
 //! round runs. Its first characters may have ANOTHER LEADER (`OtherLeader`): the imaginer they are to follow at play.
+//!
+//! ON THE LAND (`Stream.Options.on_land`). The leaders know a flat floor. Their slots stay on it, and the fleet follows
+//! others, each laid on the land under its character (`robot_climb`); a body they go on from is taken down to them.
 //!
 //! COORDINATES: the robot's, z up, metres, Geno's joints in the model's own order; the mover's are y up inside.
 
@@ -30,6 +34,8 @@ const geno = @import("robot_geno.zig");
 const matched_character = @import("matched_character.zig");
 const motion_matching = @import("motion_matching.zig");
 const native_os = @import("native_os.zig");
+const robot_climb = @import("robot_climb.zig");
+const robot_ground = @import("robot_ground.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
 const track = @import("robot_track.zig");
 
@@ -67,6 +73,7 @@ const pi = zm.pi;
 const tau = zm.tau;
 
 const CharacterInput = character_input.CharacterInput;
+const Climber = robot_climb.Climber;
 pub const BodyState = track.BodyState;
 const Doing = matched_character.Doing;
 const MatchedCharacter = matched_character.MatchedCharacter;
@@ -219,9 +226,27 @@ pub const GenoMotions = struct {
         stage.* = undefined;
     }
 
+    /// What of Geno it takes to lay his motions on the land.
+    pub fn figure(stage: *const GenoMotions) robot_climb.Figure {
+        const take: motion_matching.PreparedTake = stage.motions.database.takes.items[0];
+        return .{
+            .model = stage.model,
+            .copier = stage.copier,
+            .resting_turns = stage.resting_turns,
+            .parents = take.skeleton.parents,
+            .offsets = take.skeleton.offsets,
+            .legs = take.roles.legs,
+        };
+    }
+
     /// How many numbers a frame of Geno's coordinates holds.
     pub fn coordinateCount(stage: *const GenoMotions) usize {
         return stage.model.coordinate_count;
+    }
+
+    /// How many numbers a body of his holds, its coordinates and its velocities.
+    fn bodyNumbers(stage: *const GenoMotions) usize {
+        return stage.model.coordinate_count + stage.model.dof_count;
     }
 
     /// The smoothed lift of take `take` at `frame`, between two frames their mix; 0 for a searched take.
@@ -1285,6 +1310,24 @@ const Footing = struct {
     }
 };
 
+/// HOW STEEP THE LAND BECOMES UNDER A CHARACTER, a share of the field's own steps: from a flat floor, a little more
+/// with every round he keeps his feet, and less where he goes down unpushed (`Stream.growSteps`).
+pub const Growth = struct {
+    grows: f32 = 0.002,
+    shrinks: f32 = 0.1,
+    /// Of the characters, how many stay on a flat floor for good; the others' steps end evenly spread up to the whole
+    /// of the field's.
+    flat_share: f32 = 0.25,
+
+    /// The steepest it gets under `character`, one of `count`.
+    fn mostFor(growth: Growth, character: usize, count: usize) f32 {
+        // It goes round every twenty characters: those another leader leads have the same spread as the others.
+        const place: f32 = _f32((character * 7) % 20) / 19;
+        const is_on_the_flat: bool = place < growth.flat_share or count == 1;
+        return if (is_on_the_flat) 0 else (place - growth.flat_share) / (1 - growth.flat_share);
+    }
+};
+
 /// WHAT BECAME OF THOSE ON THEIR FEET (`Footing`), in so many seconds of it: how many went down, and how many lost
 /// their reference first, their episode ended there.
 pub const FallCount = struct {
@@ -1306,6 +1349,15 @@ pub const Stream = struct {
     clips: []dance.Clip,
     inputs: [][]CharacterInput,
     rows: [][]?u16,
+    /// THE SLOTS AS THE FLEET FOLLOWS THEM: `clips` themselves on a flat floor; on the land (`Options.on_land`), clips
+    /// of their own, each laid on the land under its character.
+    followed: []dance.Clip,
+    /// On the land, how high each character's motion is laid, and each one's body as his leader is given it, down on
+    /// the flat floor: its coordinates, then its velocities. Else none.
+    climbers: []Climber,
+    bodies_taken_down: []f32,
+    /// Who went down in the round just run, unasked and unpushed (`Growth`).
+    went_down: []bool,
     book: RowBook,
     /// How many rounds have been played.
     round_number: u32 = 0,
@@ -1394,6 +1446,9 @@ pub const Stream = struct {
         answers_apart_metres: f32 = inf(f32),
         /// Who leads its first characters, if not motion matching; his for as long as the stream lives.
         other_leader: ?OtherLeader = null,
+        /// Its fleet walks on the land (`track.Task.ground`), which grows steeper under each of them.
+        on_land: bool = false,
+        growth: Growth = .{},
         character: matched_character.Settings = default_settings,
         /// How many threads step the movers, and on what: without an `Io`, the caller's own.
         threads: usize = 1,
@@ -1418,6 +1473,10 @@ pub const Stream = struct {
             .clips = try gpa.alloc(dance.Clip, count),
             .inputs = try gpa.alloc([]CharacterInput, count),
             .rows = try gpa.alloc([]?u16, count),
+            .followed = undefined,
+            .climbers = try gpa.alloc(Climber, if (options.on_land) count else 0),
+            .bodies_taken_down = try gpa.alloc(f32, if (options.on_land) count * stage.bodyNumbers() else 0),
+            .went_down = try gpa.alloc(bool, count),
             .book = try RowBook.init(gpa, .of(&stage.motions)),
             .bodies = try gpa.alloc(?BodyState, count),
             .was_told_nothing = try gpa.alloc(bool, count),
@@ -1427,6 +1486,8 @@ pub const Stream = struct {
         @memset(stream.bodies, null);
         @memset(stream.was_told_nothing, false);
         @memset(stream.footings, .{});
+        @memset(stream.climbers, .{});
+        @memset(stream.went_down, false);
         for (stream.rooms) |*room| {
             room.* = try Room.init(gpa, stage);
         }
@@ -1437,6 +1498,13 @@ pub const Stream = struct {
             stream.inputs[character] = try gpa.alloc(CharacterInput, frame_count);
             stream.rows[character] = try gpa.alloc(?u16, frame_count);
             stream.setGoing(character);
+        }
+        stream.followed = if (options.on_land) try gpa.alloc(dance.Clip, count) else stream.clips;
+        if (options.on_land) {
+            for (stream.followed, stream.clips) |*clip, made| {
+                clip.* = try emptyClip(gpa, frame_count, coordinate_count);
+                @memcpy(clip.targets, made.targets);
+            }
         }
         for (0..warm_up_rounds) |_| {
             stream.playRound(&.{});
@@ -1449,6 +1517,15 @@ pub const Stream = struct {
 
     pub fn deinit(stream: *Stream) void {
         const gpa: Allocator = stream.gpa;
+        if (stream.options.on_land) {
+            for (stream.followed) |*clip| {
+                clip.deinit();
+            }
+            gpa.free(stream.followed);
+        }
+        gpa.free(stream.climbers);
+        gpa.free(stream.bodies_taken_down);
+        gpa.free(stream.went_down);
         for (stream.movers, stream.clips, stream.inputs, stream.rows) |*mover, *clip, inputs, rows| {
             mover.deinit(gpa);
             clip.deinit();
@@ -1504,8 +1581,8 @@ pub const Stream = struct {
 
     /// The clips, as a fleet takes them: one pointer a slot, in the characters' order.
     pub fn clipPointers(stream: *const Stream, gpa: Allocator) Allocator.Error![]*const dance.Clip {
-        const pointers: []*const dance.Clip = try gpa.alloc(*const dance.Clip, stream.clips.len);
-        for (pointers, stream.clips) |*pointer, *clip| {
+        const pointers: []*const dance.Clip = try gpa.alloc(*const dance.Clip, stream.followed.len);
+        for (pointers, stream.followed) |*pointer, *clip| {
             pointer.* = clip;
         }
         return pointers;
@@ -1513,9 +1590,19 @@ pub const Stream = struct {
 
     /// THE NEXT ROUND PLAYED, between two of the learner's: each slot's last frames made its first, and the rest played
     /// - on from there, or, where `bodies` holds one for the character, from it. `bodies` holds one for every
-    /// character, or is empty: none.
+    /// character, or is empty: none. Nobody follows him, and he goes over a flat floor.
     pub fn playRound(stream: *Stream, bodies: []const ?BodyState) void {
+        stream.playRoundUnder(null, bodies);
+    }
+
+    /// The same, under the characters of `fleet`, on whose land the slots are laid.
+    fn playRoundUnder(
+        stream: *Stream,
+        fleet: ?*const track.Fleet,
+        bodies: []const ?BodyState,
+    ) void {
         stream.playSlots(bodies, &.{});
+        stream.layOnTheLand(fleet, bodies, &.{});
         stream.countMet();
         stream.round_number += 1;
     }
@@ -1579,18 +1666,161 @@ pub const Stream = struct {
         }
     }
 
+    /// WHAT HAS JUST BEEN PLAYED LAID ON THE LAND, for the fleet to follow (`followed`): every slot's new frames; or,
+    /// with `moments`, the rest of the slots of those who have a body, each from his own. `fleet` says where on the
+    /// land each of them walks; none, and it is a flat floor.
+    fn layOnTheLand(
+        stream: *Stream,
+        fleet: ?*const track.Fleet,
+        bodies: []const ?BodyState,
+        moments: []const u32,
+    ) void {
+        if (!stream.options.on_land) {
+            return;
+        }
+        var queue: track.CharacterQueue = .{ .count = stream.clips.len };
+        const io: Io = stream.options.io orelse {
+            stream.layFromQueue(&queue, fleet, bodies, moments);
+            return;
+        };
+        var group: Io.Group = .init;
+        for (0..@max(stream.options.threads, 1)) |_| {
+            group.async(io, layFromQueue, .{ stream, &queue, fleet, bodies, moments });
+        }
+        group.await(io) catch |err| {
+            assertUnreachable(@src(), "the stream's tasks were canceled: {s}", .{@errorName(err)});
+        };
+    }
+
+    fn layFromQueue(
+        stream: *Stream,
+        queue: *track.CharacterQueue,
+        fleet: ?*const track.Fleet,
+        bodies: []const ?BodyState,
+        moments: []const u32,
+    ) void {
+        const is_a_new_round: bool = moments.len == 0;
+        while (queue.take()) |taken| {
+            for (taken.first..taken.end) |character| {
+                const goes_on_from_a_body: bool = bodies.len > 0 and bodies[character] != null;
+                if (is_a_new_round) {
+                    stream.keepLastPoses(&stream.followed[character]);
+                    stream.laySlot(fleet, character, if (goes_on_from_a_body) SlotShape.present else null);
+                } else if (goes_on_from_a_body) {
+                    stream.laySlot(fleet, character, moments[character]);
+                }
+            }
+        }
+    }
+
+    /// CHARACTER `character`'s SLOT LAID, to its end: from frame `on_body`, where he was put on a body, and the one
+    /// before it; or on from the round before.
+    fn laySlot(
+        stream: *Stream,
+        fleet: ?*const track.Fleet,
+        character: usize,
+        on_body: ?usize,
+    ) void {
+        const figure: robot_climb.Figure = stream.stage.figure();
+        const ground: ?robot_ground.Ground = if (fleet) |its| its.groundOf(character) else null;
+        const climber: *Climber = &stream.climbers[character];
+        const made: dance.Clip = stream.clips[character];
+        const laid: dance.Clip = stream.followed[character];
+        const width: usize = laid.nq;
+        var next: usize = stream.options.shape.keptFrames();
+        if (on_body) |now| {
+            for ([2]usize{ now - 1, now }) |frame| {
+                climber.layAsHeIs(figure, made.pose(frame), laid.targets[frame * width ..][0..width]);
+            }
+            next = now + 1;
+        }
+        for (next..made.frame_count) |frame| {
+            const out_pose: []f32 = laid.targets[frame * width ..][0..width];
+            climber.lay(figure, ground, frame_seconds, made.pose(frame), out_pose);
+        }
+    }
+
+    /// CHARACTER `character`'s SIMULATED BODY, AS HIS LEADER GOES ON FROM IT: the body itself, or, where it stands on
+    /// the land, that body taken down onto the flat floor (`Climber.takeDown`).
+    fn bodyForHisLeader(
+        stream: *Stream,
+        fleet: *const track.Fleet,
+        character: usize,
+    ) BodyState {
+        const data: *const rbt.Data = &fleet.data[character];
+        const body: BodyState = .{ .positions = data.joint_positions, .velocities = data.joint_velocities };
+        const ground: robot_ground.Ground = fleet.groundOf(character) orelse return body;
+        const stage: *const GenoMotions = stream.stage;
+        const numbers: usize = stage.bodyNumbers();
+        const its: []f32 = stream.bodies_taken_down[character * numbers ..][0..numbers];
+        const positions: []f32 = its[0..stage.coordinateCount()];
+        const velocities: []f32 = its[stage.coordinateCount()..];
+        stream.climbers[character].takeDown(stage.figure(), ground, frame_seconds, body, positions, velocities);
+        return .{ .positions = positions, .velocities = velocities };
+    }
+
+    /// THE STEPS GROW UNDER WHOEVER KEPT HIS FEET in the round just run, and shrink under whoever did not (`Growth`):
+    /// the land under each stays where it is, and what is around it rises or falls.
+    fn growSteps(stream: *Stream, fleet: *const track.Fleet) void {
+        const field: robot_ground.Field = fleet.options.task.ground orelse return;
+        const growth: Growth = stream.options.growth;
+        const count: usize = stream.went_down.len;
+        for (fleet.ground_places, stream.went_down, fleet.data, 0..) |*place, *went_down, *data, character| {
+            const most: f32 = growth.mostFor(character, count);
+            const change: f32 = if (went_down.*) -growth.shrinks else growth.grows;
+            const steepness: f32 = clamp(place.steepness + change, 0, most);
+            went_down.* = false;
+            if (steepness != place.steepness) {
+                const as_it_was: robot_ground.Ground = .{ .field = field, .place = place.* };
+                place.* = as_it_was.withSteepness(data.body_positions[fleet.root], steepness).place;
+            }
+        }
+    }
+
+    /// HOW STEEP THE LAND HAS BECOME under the characters of a fleet: the steps under those who climb, on average and
+    /// at the most, in metres, how many climb, and how many of them have come to as steep as theirs get.
+    pub const Steepness = struct { mean_step: f32, highest_step: f32, climbing: usize, at_their_most: usize };
+
+    /// The land under `fleet`, whose hills have steps of `step` metres.
+    pub fn steepnessUnder(
+        stream: *const Stream,
+        fleet: *const track.Fleet,
+        step: f32,
+    ) Steepness {
+        var steepness: Steepness = .{ .mean_step = 0, .highest_step = 0, .climbing = 0, .at_their_most = 0 };
+        const count: usize = fleet.ground_places.len;
+        for (fleet.ground_places, 0..) |place, character| {
+            const most: f32 = stream.options.growth.mostFor(character, count);
+            if (most == 0) {
+                continue;
+            }
+            const his_step: f32 = place.steepness * step;
+            steepness.climbing += 1;
+            steepness.at_their_most += @intFromBool(place.steepness >= most);
+            steepness.mean_step += his_step;
+            steepness.highest_step = @max(steepness.highest_step, his_step);
+        }
+        steepness.mean_step /= _f32(@max(steepness.climbing, 1));
+        return steepness;
+    }
+
     /// CHARACTER `character`'s LAST FRAMES MADE THE FIRST OF HIS NEXT ROUND: the poses, what was asked, the rows.
     pub fn keepLastFrames(stream: *Stream, character: usize) void {
         const shape: SlotShape = stream.options.shape;
         const kept: usize = shape.keptFrames();
         const round_frames: usize = shape.round_frames;
-        const clip: *dance.Clip = &stream.clips[character];
-        const width: usize = clip.nq;
-        @memmove(clip.targets[0 .. kept * width], clip.targets[round_frames * width ..][0 .. kept * width]);
+        stream.keepLastPoses(&stream.clips[character]);
         const inputs: []CharacterInput = stream.inputs[character];
         @memmove(inputs[0..kept], inputs[round_frames..][0..kept]);
         const rows: []?u16 = stream.rows[character];
         @memmove(rows[0..kept], rows[round_frames..][0..kept]);
+    }
+
+    fn keepLastPoses(stream: *const Stream, slot: *dance.Clip) void {
+        const shape: SlotShape = stream.options.shape;
+        const kept_numbers: usize = shape.keptFrames() * slot.nq;
+        const last: []const f32 = slot.targets[shape.round_frames * slot.nq ..][0..kept_numbers];
+        @memmove(slot.targets[0..kept_numbers], last);
     }
 
     /// A SLOT PLAYED ON FROM A BODY, to its end: at frame `now` of the slot he is where `body` is, at the frame before
@@ -1724,11 +1954,12 @@ pub const Stream = struct {
         const head: usize = fleet.head orelse return 1;
         const most_above: usize = fleet.data.len / 4;
         var lowest: f32 = inf(f32);
-        for (fleet.data) |*data| {
-            const height: f32 = data.body_positions[head][2];
+        for (fleet.data, 0..) |*data, character| {
+            const height: f32 = data.body_positions[head][2] - fleet.levelUnder(character);
             var above: usize = 0;
-            for (fleet.data) |*other| {
-                above += @intFromBool(other.body_positions[head][2] > height);
+            for (fleet.data, 0..) |*other, others_index| {
+                const others_height: f32 = other.body_positions[head][2] - fleet.levelUnder(others_index);
+                above += @intFromBool(others_height > height);
             }
             if (above <= most_above) {
                 lowest = @min(lowest, height);
@@ -1755,14 +1986,17 @@ pub const Stream = struct {
                 &stream.turned.behind_matching;
             if (is_over) {
                 const was_on_his_feet: bool = footing.end();
-                count.lost += @intFromBool(was_on_his_feet and fleet.failures[character]);
+                const is_lost: bool = was_on_his_feet and fleet.failures[character];
+                count.lost += @intFromBool(is_lost);
+                stream.went_down[character] = stream.went_down[character] or (is_lost and !is_pushed);
                 continue;
             }
             footing.is_pushed = is_pushed;
-            const height: f32 = data.body_positions[head][2] / stream.standing_height;
+            const height: f32 = (data.body_positions[head][2] - fleet.levelUnder(character)) / stream.standing_height;
             const frame: usize = @min(fleet.frame[character], inputs.len - 1);
             const goes_down: bool = footing.see(height, inputs[frame].action.isLie(), seconds);
             count.went_down += @intFromBool(goes_down);
+            stream.went_down[character] = stream.went_down[character] or (goes_down and !is_pushed);
             count.seconds += if (footing.isOnHisFeet()) seconds else 0;
         }
     }
@@ -1792,28 +2026,29 @@ pub const Stream = struct {
         stream.turned.turns += 1;
         stream.turned.lost += _u32(losses.len);
         @memset(stream.bodies, null);
+        const walks_on_land: bool = fleet.options.task.ground != null;
+        const are_one: bool = walks_on_land == stream.options.on_land;
+        assertf(are_one, @src(), "a stream and its fleet, one on the land and one on a flat floor", .{});
+        stream.growSteps(fleet);
         stream.beginOnBodies(fleet, limp_falls);
         for (stream.bodies, told_nothing, stream.was_told_nothing, 0..) |*body, is_alone, *was_alone, character| {
             const placement: rbt.ReferencePlacement = fleet.placements[character];
             const is_where_it_was_written: bool = placement.isNone();
             const begins_on_a_body: bool = body.* != null;
             const data: *const rbt.Data = &fleet.data[character];
-            const slot_now: []const f32 = stream.clips[character].pose(fleet.frame[character]);
+            const slot_now: []const f32 = stream.followed[character].pose(fleet.frame[character]);
             const may_have_strayed: bool = was_alone.* or stream.options.answers_followers;
             const is_apart: bool = fleet.poseApart(character) > stream.options.answers_apart_metres;
             const has_strayed: bool = may_have_strayed and (is_apart or !isBeside(data.joint_positions, slot_now));
             const is_answered: bool = is_alone or has_strayed or !is_where_it_was_written or begins_on_a_body;
-            body.* = if (is_answered)
-                .{ .positions = data.joint_positions, .velocities = data.joint_velocities }
-            else
-                null;
+            body.* = if (is_answered) stream.bodyForHisLeader(fleet, character) else null;
             if (is_answered) {
                 fleet.noteReferenceOnBody(character);
             }
             was_alone.* = is_alone;
             stream.turned.answered += @intFromBool(is_answered);
         }
-        stream.playRound(stream.bodies);
+        stream.playRoundUnder(fleet, stream.bodies);
         fleet.turnSlotsOver();
     }
 
@@ -1822,17 +2057,15 @@ pub const Stream = struct {
     /// stays asked, and the frames before that moment stay as they were.
     pub fn answerStrayed(stream: *Stream, fleet: *track.Fleet) void {
         var answered: u32 = 0;
-        for (stream.bodies, fleet.went_on, fleet.data) |*body, went_on, *data| {
-            body.* = if (went_on)
-                .{ .positions = data.joint_positions, .velocities = data.joint_velocities }
-            else
-                null;
+        for (stream.bodies, fleet.went_on, 0..) |*body, went_on, character| {
+            body.* = if (went_on) stream.bodyForHisLeader(fleet, character) else null;
             answered += @intFromBool(went_on);
         }
         if (answered == 0) {
             return;
         }
         stream.playSlots(stream.bodies, fleet.frame);
+        stream.layOnTheLand(fleet, stream.bodies, fleet.frame);
         @memset(stream.bodies, null);
         for (fleet.went_on, fleet.clip_of, 0..) |went_on, clip_index, character| {
             if (went_on) {
@@ -1895,6 +2128,7 @@ pub const Stream = struct {
             const data: *const rbt.Data = &fleet.data[character];
             @memcpy(stream.start_pose, fallen.positions);
             @memcpy(stream.start_pose[0..2], data.joint_positions[0..2]);
+            stream.start_pose[2] += fleet.levelUnder(character);
             fleet.startOnSlotBody(character, stream.start_pose, fallen.velocities);
             body.* = .{ .positions = data.joint_positions, .velocities = data.joint_velocities };
             on_bodies += 1;
@@ -2016,6 +2250,12 @@ pub const Stream = struct {
     }
 };
 
+/// THE LAND A TRAINING RUN's CHARACTERS WALK ON (`Recipe.land`): its hills, and how fast their steps grow.
+pub const Land = struct {
+    hills: robot_ground.Hills = .{},
+    growth: Growth = .{},
+};
+
 /// THE STREAM IN A TRAINING RUN's RECIPE (`run.zon`'s `task.stream`). With a `folder`, each character of the training
 /// fleet follows a motion matching character of his own, played anew before every round, and the motion's own clips
 /// are the judge's alone. Without: clips, as ever.
@@ -2024,6 +2264,8 @@ pub const Recipe = struct {
     folder: []const u8 = "",
     player: PlayerSettings = .{},
     body_starts: Stream.BodyStarts = .{},
+    /// The land they walk on; null: a flat floor. The policy sees it with `dynaflow.InputDraw.sees_ground`.
+    land: ?Land = null,
     /// Whether one who follows and has strayed gets his leader back before the next round: begun again from his body,
     /// as his leader at play does. Without, only one who was told the input alone.
     answers_followers: bool = false,
@@ -2086,6 +2328,17 @@ pub const Recipe = struct {
         }
         if (recipe.measured_rounds == 0) {
             return "task.stream.measured_rounds: 1 or more";
+        }
+        if (recipe.land) |land| {
+            const hills: robot_ground.Hills = land.hills;
+            const makes_hills: bool = hills.side_bits >= 3 and hills.side_bits <= 10 and hills.waves > 0;
+            const has_a_flat_share: bool = land.growth.flat_share >= 0 and land.growth.flat_share < 1;
+            if (!makes_hills or !has_a_flat_share) {
+                return "task.stream.land: hills of 3 to 10 side_bits and a wave or more; growth.flat_share under 1";
+            }
+            if (recipe.kept_answers > 0) {
+                return "task.stream.land: an imaginer learns the answers given on a flat floor; no kept_answers";
+            }
         }
         return null;
     }
@@ -3016,6 +3269,335 @@ test "robot_stream: who strays in the middle of a round goes on from his body th
     try expect(@abs(apart) < 0.1);
     const counts: Stream.TurnCounts = stream.takeCounts();
     try expect(std.meta.eql(Stream.TurnCounts{ .answered_midway = 1 }, counts));
+}
+
+/// WHAT A LAID SLOT IS JUDGED BY: how deep the deepest sole is in the top under it and how high a standing one is over
+/// it, in metres, and how fast his hips are lifted at the most, in m/s.
+const LaidMeasures = struct {
+    /// How deep a toe joint came into the ground under it, at the most: under the height it stands at.
+    deepest: f32 = 0,
+    /// In how many frames of how many a toe joint was deeper than 2, 5, 10 and 20 cm.
+    deeper_than: [depths.len]usize = @splat(0),
+    feet_seen: usize = 0,
+    /// How high a standing foot was over the highest place under its sole, at the most; and in how many frames it was
+    /// higher than 2, 5, 10 and 20 cm.
+    highest_standing: f32 = 0,
+    stands_higher_than: [depths.len]usize = @splat(0),
+    fastest_lift: f32 = 0,
+    standing_frames: usize = 0,
+    steps_met: f32 = 0,
+
+    const depths = [_]f32{ 0.02, 0.05, 0.1, 0.2 };
+    /// A toe joint's height where its foot stands, in metres.
+    const toe_height: f32 = 0.036;
+
+    /// The lowest and the highest the ground is within a centimetre of a place: one that near a step's face, on the one
+    /// side or the other, is neither in the step nor over the edge.
+    fn topsNear(ground: robot_ground.Ground, place: Vec) robot_ground.Tops {
+        var lowest: f32 = ground.topUnder(place);
+        var highest: f32 = lowest;
+        for ([4]Vec{ vec(1, 1, 0), vec(1, -1, 0), vec(-1, 1, 0), vec(-1, -1, 0) }) |corner| {
+            const top: f32 = ground.topUnder(place + splat(0.01) * corner);
+            lowest = @min(lowest, top);
+            highest = @max(highest, top);
+        }
+        return .{ .lowest = lowest, .highest = highest };
+    }
+
+    /// The highest the ground is under a sole, from the heel behind `ankle` to `ball`, looked at every 2 cm.
+    fn highestUnder(ground: robot_ground.Ground, ankle: Vec, ball: Vec) f32 {
+        const heel: Vec = ankle + splat(0.3) * (ankle - ball);
+        var highest: f32 = topsNear(ground, ball).highest;
+        for (0..12) |place| {
+            const share: Vec = splat(_f32(place) / 11);
+            highest = @max(highest, topsNear(ground, heel + share * (ball - heel)).highest);
+        }
+        return highest;
+    }
+
+    /// Of the frames of `laid` from `first` on, whose motion was `made` on a flat floor.
+    fn see(
+        measures: *LaidMeasures,
+        model: *const rbt.Model,
+        toes: [2]usize,
+        ankles: [2]usize,
+        ground: robot_ground.Ground,
+        made: dance.Clip,
+        laid: dance.Clip,
+        first: usize,
+        probe: *rbt.Data,
+    ) void {
+        for (first..laid.frame_count) |frame| {
+            const lift: f32 = laid.pose(frame)[2] - made.pose(frame)[2];
+            const lift_before: f32 = laid.pose(frame - 1)[2] - made.pose(frame - 1)[2];
+            measures.fastest_lift = @max(measures.fastest_lift, @abs(lift - lift_before) / frame_seconds);
+            measures.steps_met = @max(measures.steps_met, @abs(lift));
+            for (toes, ankles) |toe, ankle| {
+                poseOf(model, probe, made.pose(frame - 1));
+                const before: Vec = probe.body_positions[toe];
+                poseOf(model, probe, made.pose(frame));
+                const on_the_floor: Vec = probe.body_positions[toe];
+                poseOf(model, probe, laid.pose(frame));
+                const on_land: Vec = probe.body_positions[toe];
+                const speed: f32 = zm.distance(on_the_floor, before) / frame_seconds;
+                const over_its_top: f32 = on_land[2] - topsNear(ground, on_land).lowest;
+                const deep: f32 = @min(on_the_floor[2], toe_height) - over_its_top;
+                measures.deepest = @max(measures.deepest, deep);
+                measures.feet_seen += 1;
+                for (&measures.deeper_than, depths) |*count, depth| {
+                    count.* += @intFromBool(deep > depth);
+                }
+                const stands: bool = speed < 0.1 and on_the_floor[2] < 0.05;
+                if (stands) {
+                    const under_the_sole: f32 = highestUnder(ground, probe.body_positions[ankle], on_land);
+                    const over_it: f32 = on_land[2] - under_the_sole - on_the_floor[2];
+                    measures.standing_frames += 1;
+                    measures.highest_standing = @max(measures.highest_standing, over_it);
+                    for (&measures.stands_higher_than, depths) |*count, height| {
+                        count.* += @intFromBool(over_it > height);
+                    }
+                }
+            }
+        }
+    }
+
+    fn poseOf(model: *const rbt.Model, probe: *rbt.Data, coordinates: []const f32) void {
+        @memcpy(probe.joint_positions, coordinates);
+        rbt.kinematics(model, probe);
+    }
+};
+
+test "robot_stream: a slot laid on a flat place is the slot itself, and on steps each foot stands on its own" {
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const figure: robot_climb.Figure = made.stage.figure();
+    const width: usize = made.stage.coordinateCount();
+    const toes: [2]usize = .{
+        track.bodyIndexByName(made.imported.names, "LeftToeBase").?,
+        track.bodyIndexByName(made.imported.names, "RightToeBase").?,
+    };
+    const ankles: [2]usize = .{
+        track.bodyIndexByName(made.imported.names, "LeftFoot").?,
+        track.bodyIndexByName(made.imported.names, "RightFoot").?,
+    };
+    const characters: usize = 6;
+    const walks: PlayerSettings = .{ .floor_share = 0, .dance_share = 0 };
+    var stream: *Stream = try .init(gpa, &made.stage, .{ .characters = characters, .player = walks });
+    defer stream.deinit();
+    const hills: robot_ground.Hills = .{};
+    const heights: []f32 = try hills.make(gpa);
+    defer gpa.free(heights);
+    const field: robot_ground.Field = .{ .side_bits = hills.side_bits, .heights = heights };
+    var probe: rbt.Data = try .init(gpa, made.stage.model);
+    defer probe.deinit();
+    var laid: dance.Clip = try emptyClip(gpa, stream.clips[0].frame_count, width);
+    defer laid.deinit();
+    var measures: LaidMeasures = .{};
+    const kept: usize = stream.options.shape.keptFrames();
+    var climbers: [characters]Climber = @splat(.{});
+    var climbers_on_the_flat: [characters]Climber = @splat(.{});
+    for (0..12) |_| {
+        stream.playRound(&.{});
+        for (stream.clips, &climbers, &climbers_on_the_flat, 0..) |clip, *climber, *climber_on_the_flat, character| {
+            const flat: robot_ground.Ground = .{ .field = field, .place = .{ .base = 0 } };
+            for (kept..clip.frame_count) |frame| {
+                const out_pose: []f32 = laid.targets[frame * width ..][0..width];
+                climber_on_the_flat.lay(figure, flat, frame_seconds, clip.pose(frame), out_pose);
+                try expectEqualSlices(f32, clip.pose(frame), out_pose);
+            }
+            const shift: robot_ground.Column = .{ @intCast(11 * character), @intCast(17 * character) };
+            const ground: robot_ground.Ground = .{ .field = field, .place = .{ .shift = shift, .steepness = 1 } };
+            const has_just_begun: bool = climber.balls_before == null;
+            if (has_just_begun) {
+                // He begins at the land's height.
+                const level: f32 = ground.levelAt(vec(clip.pose(kept)[0], clip.pose(kept)[1], 0));
+                climber.* = .{ .hips = .atRest(level), .feet = @splat(.atRest(level)) };
+            }
+            for (kept..clip.frame_count) |frame| {
+                const out_pose: []f32 = laid.targets[frame * width ..][0..width];
+                climber.lay(figure, ground, frame_seconds, clip.pose(frame), out_pose);
+            }
+            const settled: bool = !has_just_begun;
+            if (settled) {
+                measures.see(made.stage.model, toes, ankles, ground, clip, laid, kept + 1, &probe);
+            }
+        }
+    }
+    report.print("\n  laid on steps of 33 cm: {any}\n", .{measures});
+    try expect(measures.steps_met > 0.3);
+    try expect(measures.standing_frames > 500);
+    // A foot grazes a step's face in some frames of a thousand, and stepping down it is late in some of a hundred.
+    const grazing: f32 = _f32(measures.deeper_than[0]) / _f32(measures.feet_seen);
+    const late: f32 = _f32(measures.stands_higher_than[1]) / _f32(measures.standing_frames);
+    try expect(grazing < 0.005);
+    try expect(measures.deepest < 0.2);
+    try expect(late < 0.02);
+    try expect(measures.fastest_lift < 2);
+}
+
+test "robot_stream: a body on the land taken down onto the flat floor, and laid again, is where it was" {
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const model: *const rbt.Model = made.stage.model;
+    const figure: robot_climb.Figure = made.stage.figure();
+    const width: usize = made.stage.coordinateCount();
+    const characters: usize = 8;
+    var stream: *Stream = try .init(gpa, &made.stage, .{ .characters = characters });
+    defer stream.deinit();
+    const hills: robot_ground.Hills = .{};
+    const heights: []f32 = try hills.make(gpa);
+    defer gpa.free(heights);
+    const field: robot_ground.Field = .{ .side_bits = hills.side_bits, .heights = heights };
+    const on_land: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(on_land);
+    const a_frame_before: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(a_frame_before);
+    const taken_down: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(taken_down);
+    const laid_again: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(laid_again);
+    const velocities: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(velocities);
+    const velocities_on_the_floor: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(velocities_on_the_floor);
+    var probe: rbt.Data = try .init(gpa, model);
+    defer probe.deinit();
+    var farthest: f32 = 0;
+    var lifted: f32 = 0;
+    for (0..8) |_| {
+        stream.playRound(&.{});
+        for (stream.clips, 0..) |clip, character| {
+            const shift: robot_ground.Column = .{ @intCast(11 * character), @intCast(17 * character) };
+            const ground: robot_ground.Ground = .{ .field = field, .place = .{ .shift = shift, .steepness = 1 } };
+            const level: f32 = ground.levelAt(vec(clip.pose(20)[0], clip.pose(20)[1], 0));
+            var climber: Climber = .{ .hips = .atRest(level), .feet = @splat(.atRest(level)) };
+            for (20..50) |frame| {
+                @memcpy(a_frame_before, on_land);
+                climber.lay(figure, ground, frame_seconds, clip.pose(frame), on_land);
+            }
+            lifted = @max(lifted, @abs(on_land[2] - clip.pose(49)[2]));
+            rbt.differentiatePos(model, velocities, a_frame_before, on_land, frame_seconds);
+            const body: BodyState = .{ .positions = on_land, .velocities = velocities };
+            climber.takeDown(figure, ground, frame_seconds, body, taken_down, velocities_on_the_floor);
+            climber.layAsHeIs(figure, taken_down, laid_again);
+            LaidMeasures.poseOf(model, &probe, on_land);
+            const places: []Vec = try gpa.dupe(Vec, probe.body_positions);
+            defer gpa.free(places);
+            LaidMeasures.poseOf(model, &probe, laid_again);
+            for (places, probe.body_positions) |place, place_again| {
+                farthest = @max(farthest, zm.distance(place, place_again));
+            }
+        }
+    }
+    report.print("\n  taken down and laid again: {d:.4} m off at most, lifted {d:.2} m\n", .{ farthest, lifted });
+    try expect(lifted > 0.3);
+    // A leg asked to be longer than it is gives up some millimetres on the way down.
+    try expect(farthest < 0.01);
+}
+
+test "robot_stream: turned over on the land - each goes on from his body there, his leader from it on a flat floor" {
+    // FOUR CHARACTERS on Geno's fleet, on hills. For four rounds they are told the input alone: as each begins, the
+    // slot one follows is where his body is, and his leader's slot is that body taken down onto a flat floor, over the
+    // same place. THE STEPS under who kept his feet have grown by a quarter of the field's, never past his own most,
+    // those under the one who went down have shrunk by a tenth, and the first's floor stays flat. TOLD EVERYTHING for
+    // two rounds, nobody is answered in the second, and the slot goes on from what its frame 67 held.
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const model: *rbt.Model = &made.imported.model;
+    const characters: usize = 4;
+    const growth: Growth = .{ .grows = 0.25, .shrinks = 0.1, .flat_share = 0.01 };
+    var stream: *Stream = try .init(gpa, &made.stage, .{
+        .characters = characters,
+        .body_starts = .{ .share = 0 },
+        .on_land = true,
+        .growth = growth,
+    });
+    defer stream.deinit();
+    const hills: robot_ground.Hills = .{};
+    const heights: []f32 = try hills.make(gpa);
+    defer gpa.free(heights);
+    const clips: []*const dance.Clip = try stream.clipPointers(gpa);
+    defer gpa.free(clips);
+    var task: track.Task = geno.tracking_task;
+    task.termination.grace_steps = 0;
+    task.drift_end = 0.5;
+    task.ground = .{ .side_bits = hills.side_bits, .heights = heights };
+    const fleet: *track.Fleet = try .init(gpa, model, clips, .{
+        .envs = characters,
+        .capacity = 4,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .command = .pose,
+        .task = task,
+        .body_names = made.imported.names,
+        .clip_assignment = .by_character,
+        .slots = true,
+    });
+    defer fleet.deinit();
+    stream.standing_height = Stream.standingHeadHeight(fleet);
+    try expect(stream.standing_height > 1.3 and stream.standing_height < 1.9);
+    const actions: []f32 = try gpa.alloc(f32, characters * fleet.action_width);
+    defer gpa.free(actions);
+    @memset(actions, 0);
+    const shape: SlotShape = stream.options.shape;
+    const present: usize = SlotShape.present;
+    const width: usize = made.stage.coordinateCount();
+    const ahead: []f32 = try gpa.alloc(f32, characters * width);
+    defer gpa.free(ahead);
+    var farthest_from_his_body: f32 = 0;
+    var highest_lift: f32 = 0;
+    for (0..6) |round| {
+        for (0..shape.round_frames / 2) |_| {
+            _ = fleet.step(actions);
+        }
+        for (stream.followed, 0..) |clip, character| {
+            @memcpy(ahead[character * width ..][0..width], clip.pose(present + shape.round_frames));
+        }
+        const unlucky: usize = 1 + round % 3;
+        @memset(stream.went_down, false);
+        stream.went_down[unlucky] = true;
+        var steepness: [characters]f32 = undefined;
+        for (&steepness, fleet.ground_places) |*before, place| {
+            before.* = place.steepness;
+        }
+        const is_told_nothing: bool = round < 4;
+        stream.turnOver(fleet, &@as([characters]bool, @splat(is_told_nothing)), &.{});
+
+        for (fleet.ground_places, steepness, 0..) |place, before, character| {
+            const change: f32 = if (character == unlucky) -growth.shrinks else growth.grows;
+            const wanted: f32 = clamp(before + change, 0, growth.mostFor(character, characters));
+            try expectEqual(wanted, place.steepness);
+        }
+        try expectEqual(@as(f32, 0), fleet.ground_places[0].steepness);
+        for (stream.followed, stream.clips, fleet.data, 0..) |laid, made_flat, data, character| {
+            const his: []const f32 = laid.pose(present);
+            const leaders: []const f32 = made_flat.pose(present);
+            highest_lift = @max(highest_lift, @abs(his[2] - leaders[2]));
+            const nobody_is_answered: bool = round == 5;
+            if (nobody_is_answered) {
+                try expectEqualSlices(f32, ahead[character * width ..][0..width], his);
+                continue;
+            }
+            if (is_told_nothing) {
+                for (data.joint_positions[0..2], leaders[0..2]) |bodys, wanted_the_same| {
+                    try expectApproxEqAbs(bodys, wanted_the_same, 1.0e-4);
+                }
+                try expect(leaders[2] > 0.03 and leaders[2] < 1.1);
+                for (his, data.joint_positions) |number, bodys| {
+                    farthest_from_his_body = @max(farthest_from_his_body, @abs(number - bodys));
+                }
+            }
+        }
+    }
+    report.print("\n  turned over on the land: {d:.4} m from his body at the most, lifted by {d:.3} m", .{
+        farthest_from_his_body,
+        highest_lift,
+    });
+    try expect(farthest_from_his_body < 0.02);
+    try expect(highest_lift > 0.05);
 }
 
 test "robot_stream: turned over under a fleet - each goes on, from his body where he is told nothing" {

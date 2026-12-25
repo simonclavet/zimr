@@ -170,6 +170,7 @@ const robot_critic = z.robot_critic;
 const dynaflow = z.robot_dynaflow;
 const dynaflow_learner = z.robot_dynaflow_learner;
 const dynaflow_trainer = z.robot_dynaflow_trainer;
+const robot_ground = z.robot_ground;
 const robot_stream = z.robot_stream;
 const robot_course = z.robot_course;
 const Answers = z.robot_imaginer.Answers;
@@ -2848,8 +2849,10 @@ const RunStream = struct {
     imaginer: ?Imaginer,
     leaders: ?Leaders = null,
     stream: *robot_stream.Stream,
-    /// The slots: the stream's own clips, each with a label.
+    /// The slots as the fleet follows them: the stream's own clips, each with a label.
     slots: FlowClips,
+    /// The land's columns, where the recipe has one (`robot_stream.Land`); else none.
+    land_heights: []f32 = &.{},
     /// Each character's first rounds, one clip a character, and a pointer to each.
     sample: []dance.Clip,
     sample_pointers: []*const dance.Clip,
@@ -2937,11 +2940,17 @@ const RunStream = struct {
             .answers_followers = recipe.answers_followers,
             .answers_apart_metres = recipe.answers_apart_metres,
             .other_leader = if (run_stream.leaders) |*leaders| leaders.asOtherLeader() else null,
+            .on_land = recipe.land != null,
+            .growth = if (recipe.land) |land| land.growth else .{},
             .threads = thread_count,
             .io = io,
         });
         errdefer stream.deinit();
         run_stream.stream = stream;
+        if (recipe.land) |land| {
+            run_stream.land_heights = try land.hills.make(gpa);
+        }
+        errdefer gpa.free(run_stream.land_heights);
         if (recipe.kept_answers > 0) {
             run_stream.answers =
                 try Answers.init(gpa, &run_stream.stage, stream.options.shape, recipe.kept_answers);
@@ -2952,7 +2961,7 @@ const RunStream = struct {
         const labels: [][]const u8 = try gpa.alloc([]const u8, stream.clips.len);
         errdefer gpa.free(labels);
         @memset(labels, "stream");
-        run_stream.slots = .{ .clips = stream.clips, .labels = labels };
+        run_stream.slots = .{ .clips = stream.followed, .labels = labels };
         const sample: []dance.Clip = try stream.sampleClips(gpa, recipe.measured_rounds);
         errdefer deinitClips(gpa, sample);
         run_stream.sample = sample;
@@ -2986,6 +2995,12 @@ const RunStream = struct {
             sampled_seconds / 60,
             (wgpu.nowMs() - started_ms) / 1000,
         });
+    }
+
+    /// The land its characters walk on (`track.Task.ground`); null: a flat floor.
+    fn ground(run_stream: *const RunStream) ?robot_ground.Field {
+        const land: robot_stream.Land = run_stream.recipe.land orelse return null;
+        return .{ .side_bits = land.hills.side_bits, .heights = run_stream.land_heights };
     }
 
     /// THE TAKES OF `folder` AS GENO's MOTIONS: what motion matching plays for a stream, and for the course. A take
@@ -3058,6 +3073,7 @@ const RunStream = struct {
         if (run_stream.imaginer) |*imaginer| {
             imaginer.deinit();
         }
+        gpa.free(run_stream.land_heights);
         gpa.free(run_stream.told_nothing);
         gpa.free(run_stream.rotation_boxes);
         run_stream.stage.deinit();
@@ -3114,8 +3130,8 @@ const RunStream = struct {
         stream.answerStrayed(fleet);
     }
 
-    /// What the last turns did, and what is fallen in, by name.
-    fn sayTurns(run_stream: *RunStream, io: Io) void {
+    /// What the last turns did, what is fallen in, by name, and how steep the land has become under `fleet`.
+    fn sayTurns(run_stream: *RunStream, io: Io, fleet: *const track.Fleet) void {
         const counts: robot_stream.Stream.TurnCounts = run_stream.stream.takeCounts();
         var falls_buffer: [800]u8 = undefined;
         var falls: Io.Writer = .fixed(&falls_buffer);
@@ -3137,6 +3153,16 @@ const RunStream = struct {
         // lint:off catch-suppression: a line cut short says what fits
         counts.writeFallCounts(&fall_counts) catch {};
         say(io, "geno_trainer: of those on their feet - {s}", .{fall_counts.buffered()});
+        if (run_stream.recipe.land) |land| {
+            const steepness: robot_stream.Stream.Steepness = run_stream.stream.steepnessUnder(fleet, land.hills.step);
+            say(io, "geno_trainer: the land - steps of {d:.1} cm on average under the {d} who climb, {d:.1} cm at " ++
+                "the most; under {d} of them as steep as it gets", .{
+                100 * steepness.mean_step,
+                steepness.climbing,
+                100 * steepness.highest_step,
+                steepness.at_their_most,
+            });
+        }
     }
 };
 
@@ -16350,7 +16376,7 @@ fn clipInputs(
             null;
         if (slot) |character| {
             const stream: *const robot_stream.Stream = run_stream.?.stream;
-            const is_its_slot: bool = character < stream.clips.len and clip == &stream.clips[character];
+            const is_its_slot: bool = character < stream.followed.len and clip == &stream.followed[character];
             assertf(is_its_slot, @src(), "clip {d} is not slot {d} of the stream", .{ clip_index, character });
             asked.* = stream.inputs[character];
         } else {
@@ -17434,7 +17460,7 @@ fn runDynaFlow(
                 measures.references_moved,
             });
             if (run_stream) |streamed| {
-                streamed.sayTurns(io);
+                streamed.sayTurns(io, training_fleet);
             }
             if (training_fleet.options.carry_on.isOn()) {
                 const carried_starts: u64 = training_fleet.carried_starts;
@@ -17830,6 +17856,14 @@ fn runSuperTrack(
         const policy_path: []const u8 = if (names_one) judged_policy_path else settings.dynaflow.start_from;
         const boxes_of_policy: ?[]const ?rbt.RotationBox = try policyBoxes(arena, io, policy_path);
         fleet_options.rotation_boxes = boxes_of_policy orelse run_stream.rotation_boxes;
+        fleet_options.task.ground = run_stream.ground();
+        const has_a_ground: bool = fleet_options.task.ground != null;
+        const plays_on_the_floor: bool = !settings.dynaflow.enabled or asksForRollouts(&settings.dynaflow);
+        if (has_a_ground and plays_on_the_floor) {
+            say(io, "geno_trainer: refused: task.stream.land: learner.supertrack.dynaflow alone learns on it, and " ++
+                "without the rollouts it plays on a flat floor (generation, getup, getup_fall, steering: 0)", .{});
+            return .refused;
+        }
     }
     // DynaFlow+'s action form, where its switch is on (`robot_dynaflow_trainer.Recipe.command`; dynaflow_plan.md 5.3a).
     if (settings.dynaflow.enabled) {

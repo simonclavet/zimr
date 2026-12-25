@@ -15523,7 +15523,7 @@ pub const ChunkShow = struct {
         const obeying: Obeying = show.obeying orelse return;
         const character: usize = 0;
         const input: CharacterInput = show.wish.input;
-        const reads_input: bool = show.chunk_actor.told == .input;
+        const reads_input: bool = show.chunk_actor.told.readsInput();
         const lies_as_asked: bool = reads_input and input.action.isLie();
         show.watchObeying(obeying, lies_as_asked);
         const steps: u32 = if (show.is_rising) show.wish.rise_steps else show.wish.steps;

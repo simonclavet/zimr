@@ -2,13 +2,13 @@
 
 *Generated 2026-12-25 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1152 .zig files, 1,106,537 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1154 .zig files, 1,109,252 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
-The `src/*.zig` module import graph: **180 modules, 928 edges, 0 cycles** (285 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: `L0` imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the *src (core)* section.
+The `src/*.zig` module import graph: **182 modules, 944 edges, 0 cycles** (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: `L0` imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the *src (core)* section.
 - **L0** (30): `asset_pipeline`, `cli`, `frame_pacer`, `glyph_atlas`, `gpu_abi`, `host`, `jobs_abi`, `leakwatch`, `net_core`, `page_audio`, `physics_common`, `robot_geno_shapes`, `robotgpu_program`, `robotgpu_sizes`, `robotgpu_sizes_bench`, `robotgpu_sizes_page`, `robotgpu_sizes_portable`, `robotgpu_sizes_test`, `robotgpu_sizes_window`, `serialize`, `shader_codegen`, `spv2wgsl`, `spv_vulkan`, `test_report`, `test_runner`, `vk`, `wgpu_runner`, `wgsl_reflect`, `win32`, `zimrmath`
-- **L1** (36): `alsa`, `bvh_synth`, `bvtree`, `character_input`, `command_line`, `easings`, `entities`, `fastest_clock`, `fixed_clock`, `forest_light_fires`, `forest_light_land`, `frame_arena`, `jobs_worker`, `kompute`, `memwatch`, `native_os`, `net_typed`, `plot_core`, `profiler`, `raster_pixel`, `raytracer_lights`, `raytracer_view`, `robot`, `robot_bmpc`, `robot_critic`, `robot_scene`, `robotgpu`, `robotgpu_host`, `shader_builtins`, `shader_connect`, `shader_interface`, `utils`, `vk_hello`, `web`, `zimrnum`, `zimrrl`
+- **L1** (37): `alsa`, `bvh_synth`, `bvtree`, `character_input`, `command_line`, `easings`, `entities`, `fastest_clock`, `fixed_clock`, `forest_light_fires`, `forest_light_land`, `frame_arena`, `jobs_worker`, `kompute`, `memwatch`, `native_os`, `net_typed`, `plot_core`, `profiler`, `raster_pixel`, `raytracer_lights`, `raytracer_view`, `robot`, `robot_bmpc`, `robot_critic`, `robot_ground`, `robot_scene`, `robotgpu`, `robotgpu_host`, `shader_builtins`, `shader_connect`, `shader_interface`, `utils`, `vk_hello`, `web`, `zimrnum`, `zimrrl`
 - **L2** (8): `forest_light_past`, `raster`, `raytracer_world`, `robotgpu_tests`, `types`, `x11`, `zimrphysics`, `zimrphysics2d`
 - **L3** (7): `dom_input`, `draw2d`, `forest_light`, `forest_light_tests`, `native_window`, `raster_shader`, `raytracer`
 - **L4** (5): `bridge`, `native_input`, `platform`, `plot`, `wgpu_vulkan`
@@ -22,18 +22,18 @@ The `src/*.zig` module import graph: **180 modules, 928 edges, 0 cycles** (285 e
 - **L12** (4): `draw3d`, `robot_gym`, `robot_track`, `ui`
 - **L13** (9): `plot3d`, `plot_ui`, `profiler_ui`, `robot_latent`, `robot_policy`, `robot_supertrack`, `robot_track_gradient`, `stream_measures`, `wgpu_app`
 - **L14** (8): `effects2d`, `light_canvas`, `robot_dynaflow`, `robot_geno`, `robot_latent_kit`, `robot_mocap_tutorial`, `robot_track_env`, `robot_world`
-- **L15** (6): `robot_bake_clip`, `robot_ppo_track`, `robot_sac_track`, `robot_st_bench`, `robot_stream`, `robot_track_resident`
-- **L16** (4): `robot_dynaflow_learner`, `robot_imaginer`, `robot_latent_kit_tests`, `steered_character_tutorial`
-- **L17** (1): `robot_dynaflow_trainer`
+- **L15** (6): `robot_bake_clip`, `robot_climb`, `robot_ppo_track`, `robot_sac_track`, `robot_st_bench`, `robot_track_resident`
+- **L16** (3): `robot_dynaflow_learner`, `robot_latent_kit_tests`, `robot_stream`
+- **L17** (3): `robot_dynaflow_trainer`, `robot_imaginer`, `steered_character_tutorial`
 - **L18** (2): `robot_course`, `robot_lab`
 - **L19** (6): `gpu_learn_tests`, `robot_bmpc_dance`, `robot_dynaflow_tests`, `robot_ppo_track_tests`, `robot_track_resident_tests`, `zimr`
 - **L20** (2): `robot_tests`, `tests`
 
-**Out-degree hubs:** `zimr` (88), `tests` (50), `robot_tests` (39), `wgpu_app` (31), `robot_lab` (24), `robot_dynaflow_tests` (21), `gpu_learn_tests` (17), `draw3d` (16)
+**Out-degree hubs:** `zimr` (90), `tests` (50), `robot_tests` (41), `wgpu_app` (31), `robot_lab` (24), `robot_dynaflow_tests` (21), `gpu_learn_tests` (17), `robot_geno` (17)
 
 
 ## Dependency graph
-Transitive reduction of the src import DAG (928 direct `@import` edges reduced to 285 covering edges; an edge already implied by a longer path is dropped). Top-to-bottom: an importer points down to what it directly needs.
+Transitive reduction of the src import DAG (944 direct `@import` edges reduced to 289 covering edges; an edge already implied by a longer path is dropped). Top-to-bottom: an importer points down to what it directly needs.
 
 ```mermaid
 graph TD
@@ -153,6 +153,8 @@ graph TD
   robot_bmpc_dance --> robot_lab
   robot_bmpc_kit --> kit_mlp
   robot_bmpc_kit --> robot_bmpc
+  robot_climb --> motion_matching
+  robot_climb --> robot_geno
   robot_control --> robot_physics
   robot_course --> robot_dynaflow_trainer
   robot_course --> robot_imaginer
@@ -172,6 +174,7 @@ graph TD
   robot_geno --> robot_latent
   robot_geno --> robot_policy
   robot_geno --> robot_track_gradient
+  robot_ground --> zimrmath
   robot_gym --> compute_host
   robot_gym --> robot_dance
   robot_imaginer --> character_flow_kit
@@ -205,7 +208,7 @@ graph TD
   robot_scene --> zimrmath
   robot_st_bench --> robot_geno
   robot_stream --> matched_character
-  robot_stream --> robot_geno
+  robot_stream --> robot_climb
   robot_supertrack --> robot_gym
   robot_tests --> gpu_learn_tests
   robot_tests --> kit_mlp_tests
@@ -220,6 +223,7 @@ graph TD
   robot_tests --> robot_world
   robot_tests --> stream_measures
   robot_track --> robot_dance
+  robot_track --> robot_ground
   robot_track_env --> robot_policy
   robot_track_gradient --> robot_track
   robot_track_resident --> robot_critic
@@ -392,7 +396,7 @@ Project license.
 
 The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.
 
-*13,625 lines · 149 fns*  
+*13,628 lines · 149 fns*  
 **Deps:** `../X.zig`, `../shader_interface.zig`, `../spv2wgsl.zig`, `../x.zig`, `default_shapes_vs.zig`, `math.zig`, `src/asset_pipeline.zig`, `src/gpu/zn_mlp_kernels.zig`, `src/robotgpu_program.zig`, `src/shader_codegen.zig`, `tools/abi_check_c.zig`, `tools/fs_space.zig`, `ui.zig`, `x.zig`, `zimr.zig`, `zn_matmul.zig`, `zn_mlp_kernel_lists.zig`, `<basename>` (module), `<name>_externs` (module), `assets` (module), `build.zig.zon` (module), `build_options` (module), `ex_<name>` (module), `io` (module), `kernels` (module), `math` (module), `shader_interface` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -891,7 +895,7 @@ WHERE A PICTURE LIES ON THE WINDOW, how many pixels it has each way, which ray g
 
 robot.zig - reduced-coordinate articulated-body dynamics, in the style of MuJoCo.
 
-*L1 · 32,589 lines · 688 fns · 213 tests*  
+*L1 · 32,692 lines · 692 fns · 213 tests*  
 **Deps:** `src/tests/fixtures/robot/reference.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -910,6 +914,14 @@ robot_critic - THE CRITIC OF THE POLICY's CONDITION, ON THE HOST (dynaflow_plan.
 *L1 · 795 lines · 21 fns · 4 tests*  
 **Deps:** `zm` (module), `zn` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_lab.zig`, `src/robot_tests.zig`, `src/robot_track_resident.zig`, `src/zimr.zig`
+
+### `src/robot_ground.zig`
+
+THE GROUND UNDER A TRAINING CHARACTER: a forest floor of square columns, a third of a metre wide and flat on top - what the land of Outfirst Trails is made of - and the contacts a robot makes with it (`src/notes/robot_oft_plan.md`, N1).
+
+*L1 · 1,364 lines · 41 fns · 12 tests*  
+**Deps:** `robot` (module), `zm` (module), `zn` (module)  
+**Dependents:** `build.zig (wired)`, `src/robot_climb.zig`, `src/robot_dynaflow.zig`, `src/robot_geno.zig`, `src/robot_stream.zig`, `src/robot_tests.zig`, `src/robot_track.zig`, `src/zimr.zig`
 
 ### `src/robot_scene.zig`
 
@@ -1213,7 +1225,7 @@ THE FLOW-MATCHING CHARACTER's MOTION, READ AND PREPARED ON THE CPU.
 
 *L6 · 5,555 lines · 134 fns · 30 tests*  
 **Deps:** `src/codecs.zig`, `assets` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`, `src/character_flow_kit.zig`, `src/gpu_learn_tests.zig`, `src/matched_character.zig`, `src/motion_code.zig`, `src/motion_matching.zig`, `src/robot_geno.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_stream.zig`, `src/zimr.zig`
+**Dependents:** `build.zig (wired)`, `src/character_flow_kit.zig`, `src/gpu_learn_tests.zig`, `src/matched_character.zig`, `src/motion_code.zig`, `src/motion_matching.zig`, `src/robot_climb.zig`, `src/robot_geno.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_stream.zig`, `src/zimr.zig`
 
 ### `src/errors.zig`
 
@@ -1309,7 +1321,7 @@ MOTION MATCHING, NATIVE TO ZIMR: Simon's flomo (`C:\dev\tests202601\Flomo`, C++ 
 
 *L7 · 11,792 lines · 261 fns · 125 tests*  
 **Deps:** `src/character_flow.zig`, `src/codecs.zig`, `src/test_report.zig`, `assets` (module), `zm` (module), `zn` (module)  
-**Dependents:** `build.zig (wired)`, `src/matched_character.zig`, `src/motion_code.zig`, `src/robot_imaginer.zig`, `src/robot_stream.zig`, `src/steered_character_tutorial.zig`, `src/zimr.zig`
+**Dependents:** `build.zig (wired)`, `src/matched_character.zig`, `src/motion_code.zig`, `src/robot_climb.zig`, `src/robot_imaginer.zig`, `src/robot_stream.zig`, `src/steered_character_tutorial.zig`, `src/zimr.zig`
 
 ### `src/robot_urdf.zig`
 
@@ -1595,9 +1607,9 @@ robot_gym.zig - the classic humanoid locomotion task, as an environment for `zim
 
 robot_track.zig - TRACKING ON THE CPU: what a tracker sees and how a predicted state moves forward, the servo, how well a character tracks, the replay, the fleet of characters that fills it, the judge, and the probes that push a controller off its reference and watch it come back.
 
-*L12 · 14,554 lines · 457 fns · 47 tests*  
-**Deps:** `src/codecs.zig`, `src/mjcf.zig`, `src/robot_dance.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_physics.zig`, `src/test_report.zig`, `src/zimrphysics.zig`, `assets` (module), `build_options` (module), `robot` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`, `src/robot_bake_clip.zig`, `src/robot_bmpc_dance.zig`, `src/robot_course.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_geno.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_latent.zig`, `src/robot_latent_kit.zig`, `src/robot_latent_kit_tests.zig`, `src/robot_policy.zig`, `src/robot_ppo_track.zig`, `src/robot_ppo_track_tests.zig`, `src/robot_st_bench.zig`, `src/robot_stream.zig`, `src/robot_tests.zig`, `src/robot_track_env.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `src/robot_track_resident_tests.zig`, `src/robot_world.zig`, `src/stream_measures.zig`, `src/zimr.zig`
+*L12 · 14,659 lines · 463 fns · 47 tests*  
+**Deps:** `src/codecs.zig`, `src/mjcf.zig`, `src/robot_dance.zig`, `src/robot_ground.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_physics.zig`, `src/test_report.zig`, `src/zimrphysics.zig`, `assets` (module), `build_options` (module), `robot` (module), `zm` (module)  
+**Dependents:** `build.zig (wired)`, `src/robot_bake_clip.zig`, `src/robot_bmpc_dance.zig`, `src/robot_climb.zig`, `src/robot_course.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_geno.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_latent.zig`, `src/robot_latent_kit.zig`, `src/robot_latent_kit_tests.zig`, `src/robot_policy.zig`, `src/robot_ppo_track.zig`, `src/robot_ppo_track_tests.zig`, `src/robot_st_bench.zig`, `src/robot_stream.zig`, `src/robot_tests.zig`, `src/robot_track_env.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `src/robot_track_resident_tests.zig`, `src/robot_world.zig`, `src/stream_measures.zig`, `src/zimr.zig`
 
 ### `src/ui.zig`
 
@@ -1699,17 +1711,17 @@ light_canvas - a picture that adds up light. A pixel of the window stops at 1; h
 
 robot_dynaflow - DynaFlow+ ON GENO (src/notes/dynaflow_plan.md): one policy that tracks and generates, trained through the simulator's own gradient. What a policy's chunk aims at, how far the simulated character landed from it, and that distance's gradient: pure functions of the fleet's values, called by the learner, the judge and the lab (the plan's 5.11). The file grows stage by stage. It holds now:
 
-*L14 · 2,309 lines · 100 fns*  
-**Deps:** `src/character_input.zig`, `src/robot_dance.zig`, `src/robot_latent.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `robot` (module), `zm` (module), `zn` (module)  
+*L14 · 2,345 lines · 102 fns*  
+**Deps:** `src/character_input.zig`, `src/robot_dance.zig`, `src/robot_ground.zig`, `src/robot_latent.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `robot` (module), `zm` (module), `zn` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_course.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_lab.zig`, `src/robot_tests.zig`, `src/zimr.zig`
 
 ### `src/robot_geno.zig`
 
 robot_geno - Geno's own measurements, as the robot's.
 
-*L14 · 13,578 lines · 182 fns · 73 tests*  
-**Deps:** `src/character_flow.zig`, `src/codecs.zig`, `src/mjcf.zig`, `src/robot_dance.zig`, `src/robot_geno_shapes.zig`, `src/robot_gym.zig`, `src/robot_latent.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_physics.zig`, `src/robot_policy.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/test_report.zig`, `src/zimrphysics.zig`, `assets` (module), `build_options` (module), `robot` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`, `src/robot_bake_clip.zig`, `src/robot_bmpc_dance.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_ppo_track_tests.zig`, `src/robot_st_bench.zig`, `src/robot_stream.zig`, `src/robot_tests.zig`, `src/robot_track_resident_tests.zig`, `src/zimr.zig`
+*L14 · 13,669 lines · 183 fns · 75 tests*  
+**Deps:** `src/character_flow.zig`, `src/codecs.zig`, `src/mjcf.zig`, `src/robot_dance.zig`, `src/robot_geno_shapes.zig`, `src/robot_ground.zig`, `src/robot_gym.zig`, `src/robot_latent.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_physics.zig`, `src/robot_policy.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/test_report.zig`, `src/zimrphysics.zig`, `assets` (module), `build_options` (module), `robot` (module), `zm` (module)  
+**Dependents:** `build.zig (wired)`, `src/robot_bake_clip.zig`, `src/robot_bmpc_dance.zig`, `src/robot_climb.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_ppo_track_tests.zig`, `src/robot_st_bench.zig`, `src/robot_stream.zig`, `src/robot_tests.zig`, `src/robot_track_resident_tests.zig`, `src/zimr.zig`
 
 ### `src/robot_latent_kit.zig`
 
@@ -1751,6 +1763,14 @@ robot_bake_clip - a motion capture baked as a robot's clip (ZCLIP001), for the a
 **Deps:** `src/codecs.zig`, `src/mjcf.zig`, `src/robot_dance.zig`, `src/robot_geno.zig`, `src/robot_mjcf.zig`, `src/robot_track.zig`, `cli` (module), `robot` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
+### `src/robot_climb.zig`
+
+robot_climb - A MOTION MADE ON A FLAT FLOOR, LAID ON THE LAND (robotgpu_plan.md, N1)
+
+*L15 · 370 lines · 20 fns*  
+**Deps:** `src/character_flow.zig`, `src/motion_matching.zig`, `src/robot_geno.zig`, `src/robot_ground.zig`, `src/robot_track.zig`, `robot` (module), `zm` (module)  
+**Dependents:** `build.zig (wired)`, `src/robot_stream.zig`, `src/robot_tests.zig`, `src/zimr.zig`
+
 ### `src/robot_ppo_track.zig`
 
 robot_ppo_track - PPO on a residual tracking policy: DReCon's reinforcement-learning half, on one clip.
@@ -1775,19 +1795,11 @@ robot_st_bench - SuperTrack's learning curve on Geno, deterministic, on the CPU.
 **Deps:** `src/robot_dance.zig`, `src/robot_geno.zig`, `src/robot_latent.zig`, `src/robot_track.zig`, `cli` (module), `robot` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
-### `src/robot_stream.zig`
-
-robot_stream - THE MOTION MATCHING CHARACTER ON GENO, AND THE STREAM OF HIM A POLICY TRAINS ON (robotgpu_plan.md v10, 4.1, 4.2 and 4.4 to 4.6)
-
-*L15 · 3,189 lines · 102 fns · 17 tests*  
-**Deps:** `src/character_flow.zig`, `src/character_input.zig`, `src/codecs.zig`, `src/matched_character.zig`, `src/mjcf.zig`, `src/motion_matching.zig`, `src/native_os.zig`, `src/robot_dance.zig`, `src/robot_geno.zig`, `src/robot_mjcf.zig`, `src/robot_track.zig`, `src/test_report.zig`, `assets` (module), `robot` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`, `src/robot_course.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_tests.zig`, `src/steered_character_tutorial.zig`, `src/zimr.zig`
-
 ### `src/robot_track_resident.zig`
 
 robot_track_resident.zig - SUPERTRACK's LEARNER (`Resident`): the loop that acts, records and trains, round after round, its networks on the device in a kit (robot_latent_kit) and its data beside them.
 
-*L15 · 8,127 lines · 215 fns*  
+*L15 · 8,128 lines · 215 fns*  
 **Deps:** `src/compute_host.zig`, `src/kit_mlp.zig`, `src/robot_bmpc_kit.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_latent.zig`, `src/robot_latent_kit.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/wgpu.zig`, `robot` (module), `zm` (module), `zn` (module), `zrl` (module)  
 **Dependents:** `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_lab.zig`, `src/robot_latent_kit_tests.zig`, `src/robot_track_resident_tests.zig`, `src/zimr.zig`
 
@@ -1795,17 +1807,9 @@ robot_track_resident.zig - SUPERTRACK's LEARNER (`Resident`): the loop that acts
 
 robot_dynaflow_learner - DynaFlow+'s LEARNER ON THE CPU's FLEET (src/notes/dynaflow_plan.md: DF3's kit half, DF4's chunked window). It holds now:
 
-*L16 · 3,359 lines · 83 fns*  
+*L16 · 3,373 lines · 83 fns*  
 **Deps:** `src/character_input.zig`, `src/compute_host.zig`, `src/kit_mlp.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `robot` (module), `zm` (module), `zn` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_course.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_lab.zig`, `src/robot_tests.zig`, `src/zimr.zig`
-
-### `src/robot_imaginer.zig`
-
-robot_imaginer - THE MOTION A STICK ASKS FOR, IMAGINED (robotgpu_plan.md 4.23 E, D36)
-
-*L16 · 4,478 lines · 133 fns · 20 tests*  
-**Deps:** `src/character_flow.zig`, `src/character_flow_kit.zig`, `src/character_input.zig`, `src/codecs.zig`, `src/kit_host.zig`, `src/kit_mlp.zig`, `src/matched_character.zig`, `src/motion_code.zig`, `src/motion_matching.zig`, `src/robot_dance.zig`, `src/robot_geno.zig`, `src/robot_stream.zig`, `src/robot_track.zig`, `src/test_report.zig`, `robot` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`, `src/gpu_learn_tests.zig`, `src/robot_course.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_tests.zig`, `src/zimr.zig`
 
 ### `src/robot_latent_kit_tests.zig`
 
@@ -1815,13 +1819,13 @@ robot_latent_kit_tests - the kit's and the resident data's tests, in a file of t
 **Deps:** `src/codecs.zig`, `src/compute_host.zig`, `src/gpu/zn_mlp.zig`, `src/kit_mlp.zig`, `src/mjcf.zig`, `src/robot_bmpc_kit.zig`, `src/robot_dance.zig`, `src/robot_latent.zig`, `src/robot_latent_kit.zig`, `src/robot_mjcf.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `src/robotgpu.zig`, `src/test_report.zig`, `assets` (module), `build_options` (module), `robot` (module), `zm` (module), `zn` (module), `zrl` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_tests.zig`, `src/robot_track_resident_tests.zig`
 
-### `src/steered_character_tutorial.zig`
+### `src/robot_stream.zig`
 
-steered_character_tutorial - every example in steered-character-tutorial.html, as real code that runs.
+robot_stream - THE MOTION MATCHING CHARACTER ON GENO, AND THE STREAM OF HIM A POLICY TRAINS ON (robotgpu_plan.md v10, 4.1, 4.2 and 4.4 to 4.6)
 
-*L16 · 173 lines · 2 fns · 3 tests*  
-**Deps:** `src/character_input.zig`, `src/matched_character.zig`, `src/motion_matching.zig`, `src/robot_stream.zig`, `src/test_report.zig`, `assets` (module), `zm` (module), `zn` (module)  
-**Dependents:** `build.zig (wired)`
+*L16 · 3,771 lines · 117 fns · 20 tests*  
+**Deps:** `src/character_flow.zig`, `src/character_input.zig`, `src/codecs.zig`, `src/matched_character.zig`, `src/mjcf.zig`, `src/motion_matching.zig`, `src/native_os.zig`, `src/robot_climb.zig`, `src/robot_dance.zig`, `src/robot_geno.zig`, `src/robot_ground.zig`, `src/robot_mjcf.zig`, `src/robot_track.zig`, `src/test_report.zig`, `assets` (module), `robot` (module), `zm` (module)  
+**Dependents:** `build.zig (wired)`, `src/robot_course.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_tests.zig`, `src/steered_character_tutorial.zig`, `src/zimr.zig`
 
 ### `src/robot_dynaflow_trainer.zig`
 
@@ -1830,6 +1834,22 @@ robot_dynaflow_trainer - DynaFlow+'s RUN IN THE TRAINER (src/notes/dynaflow_plan
 *L17 · 3,187 lines · 94 fns*  
 **Deps:** `src/character_input.zig`, `src/compute_host.zig`, `src/kit_mlp.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_geno.zig`, `src/robot_latent.zig`, `src/robot_track.zig`, `robot` (module), `zm` (module), `zn` (module)  
 **Dependents:** `src/robot_course.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_lab.zig`, `src/zimr.zig`
+
+### `src/robot_imaginer.zig`
+
+robot_imaginer - THE MOTION A STICK ASKS FOR, IMAGINED (robotgpu_plan.md 4.23 E, D36)
+
+*L17 · 4,478 lines · 133 fns · 20 tests*  
+**Deps:** `src/character_flow.zig`, `src/character_flow_kit.zig`, `src/character_input.zig`, `src/codecs.zig`, `src/kit_host.zig`, `src/kit_mlp.zig`, `src/matched_character.zig`, `src/motion_code.zig`, `src/motion_matching.zig`, `src/robot_dance.zig`, `src/robot_geno.zig`, `src/robot_stream.zig`, `src/robot_track.zig`, `src/test_report.zig`, `robot` (module), `zm` (module)  
+**Dependents:** `build.zig (wired)`, `src/gpu_learn_tests.zig`, `src/robot_course.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_tests.zig`, `src/zimr.zig`
+
+### `src/steered_character_tutorial.zig`
+
+steered_character_tutorial - every example in steered-character-tutorial.html, as real code that runs.
+
+*L17 · 173 lines · 2 fns · 3 tests*  
+**Deps:** `src/character_input.zig`, `src/matched_character.zig`, `src/motion_matching.zig`, `src/robot_stream.zig`, `src/test_report.zig`, `assets` (module), `zm` (module), `zn` (module)  
+**Dependents:** `build.zig (wired)`
 
 ### `src/robot_course.zig`
 
@@ -1891,16 +1911,16 @@ robot_track_resident_tests - the resident learner's tests, in a file of their ow
 
 lint:alias z ============================================================================ zimr WebGPU architecture - THE reference doc for the wgpu stack ============================================================================
 
-*L19 · 1,117 lines · 5 fns · 1 tests*  
-**Deps:** `src/bind_group_cache.zig`, `src/canvas.zig`, `src/character_flow.zig`, `src/character_flow_kit.zig`, `src/character_input.zig`, `src/codecs.zig`, `src/compute_host.zig`, `src/draw3d.zig`, `src/easings.zig`, `src/effects2d.zig`, `src/entities.zig`, `src/fastest_clock.zig`, `src/fixed_clock.zig`, `src/gpu.zig`, `src/gpu_iface.zig`, `src/host.zig`, `src/image.zig`, `src/jobs.zig`, `src/kit_host.zig`, `src/kit_mlp.zig`, `src/light_canvas.zig`, `src/matched_character.zig`, `src/material.zig`, `src/mjcf.zig`, `src/motion_code.zig`, `src/motion_matching.zig`, `src/native_os.zig`, `src/net.zig`, `src/physics_common.zig`, `src/platform.zig`, `src/plot.zig`, `src/plot3d.zig`, `src/plot_core.zig`, `src/plot_ui.zig`, `src/profiler_ui.zig`, `src/raster.zig`, `src/raster_shader.zig`, `src/renderer_2d.zig`, `src/renderer_trait.zig`, `src/robot_control.zig`, `src/robot_course.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_geno.zig`, `src/robot_geno_shapes.zig`, `src/robot_gym.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_latent.zig`, `src/robot_latent_kit.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_mpc.zig`, `src/robot_physics.zig`, `src/robot_policy.zig`, `src/robot_ppo_track.zig`, `src/robot_scene.zig`, `src/robot_stream.zig`, `src/robot_supertrack.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `src/runtime.zig`, `src/serialize.zig`, `src/shader2d.zig`, `src/shader_connect.zig`, `src/shader_introspect.zig`, `src/shader_runtime_wgpu.zig`, `src/shaders/cel_fs.zig`, `src/shaders/decal_fs.zig`, `src/shaders/decal_vs.zig`, `src/shaders/default_shapes_fs.zig`, `src/shaders/default_shapes_vs.zig`, `src/shaders/deferred_shading_fs.zig`, `src/shaders/deferred_shading_vs.zig`, `src/shaders/depth_fs.zig`, `src/shaders/depth_vs.zig`, `src/shaders/depth_write_fs.zig`, `src/shaders/effect_ascii_fs.zig`, `src/shaders/effect_cubes_fs.zig`, `src/shaders/effect_grade_fs.zig`, `src/shaders/effect_mask_fs.zig`, `src/shaders/effect_outline_fs.zig`, `src/shaders/effect_palette_fs.zig`, `src/shaders/effect_sieve_fs.zig`, `src/shaders/effect_spotlight_fs.zig`, `src/shaders/effect_tiling_fs.zig`, `src/shaders/effect_wave_fs.zig`, `src/shaders/fog_fs.zig`, `src/shaders/gbuffer_fs.zig`, `src/shaders/gbuffer_vs.zig`, `src/shaders/hybrid_raymarch_fs.zig`, `src/shaders/lit_shadow_fs.zig`, `src/shaders/lit_shadow_vs.zig`, `src/shaders/maze_fs.zig`, `src/shaders/outline_hull_vs.zig`, `src/shaders/pbr_fs.zig`, `src/shaders/pbr_vs.zig`, `src/shaders/points3d_vs.zig`, `src/shaders/terrain_fs.zig`, `src/shapes2d.zig`, `src/sound.zig`, `src/sprite.zig`, `src/spv2wgsl.zig`, `src/stream_measures.zig`, `src/sw_adapter.zig`, `src/tests/fixtures/robot/sites_and_activations_arm.zig`, `src/text2d.zig`, `src/types.zig`, `src/ui.zig`, `src/utils.zig`, `src/web.zig`, `src/wgpu.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/wgpu_texture.zig`, `src/zimrphysics.zig`, `src/zimrphysics2d.zig`, `bvtree` (module), `profiler` (module), `robot` (module), `zimr` (module)  
+*L19 · 1,122 lines · 5 fns · 1 tests*  
+**Deps:** `src/bind_group_cache.zig`, `src/canvas.zig`, `src/character_flow.zig`, `src/character_flow_kit.zig`, `src/character_input.zig`, `src/codecs.zig`, `src/compute_host.zig`, `src/draw3d.zig`, `src/easings.zig`, `src/effects2d.zig`, `src/entities.zig`, `src/fastest_clock.zig`, `src/fixed_clock.zig`, `src/gpu.zig`, `src/gpu_iface.zig`, `src/host.zig`, `src/image.zig`, `src/jobs.zig`, `src/kit_host.zig`, `src/kit_mlp.zig`, `src/light_canvas.zig`, `src/matched_character.zig`, `src/material.zig`, `src/mjcf.zig`, `src/motion_code.zig`, `src/motion_matching.zig`, `src/native_os.zig`, `src/net.zig`, `src/physics_common.zig`, `src/platform.zig`, `src/plot.zig`, `src/plot3d.zig`, `src/plot_core.zig`, `src/plot_ui.zig`, `src/profiler_ui.zig`, `src/raster.zig`, `src/raster_shader.zig`, `src/renderer_2d.zig`, `src/renderer_trait.zig`, `src/robot_climb.zig`, `src/robot_control.zig`, `src/robot_course.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_geno.zig`, `src/robot_geno_shapes.zig`, `src/robot_ground.zig`, `src/robot_gym.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_latent.zig`, `src/robot_latent_kit.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_mpc.zig`, `src/robot_physics.zig`, `src/robot_policy.zig`, `src/robot_ppo_track.zig`, `src/robot_scene.zig`, `src/robot_stream.zig`, `src/robot_supertrack.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `src/runtime.zig`, `src/serialize.zig`, `src/shader2d.zig`, `src/shader_connect.zig`, `src/shader_introspect.zig`, `src/shader_runtime_wgpu.zig`, `src/shaders/cel_fs.zig`, `src/shaders/decal_fs.zig`, `src/shaders/decal_vs.zig`, `src/shaders/default_shapes_fs.zig`, `src/shaders/default_shapes_vs.zig`, `src/shaders/deferred_shading_fs.zig`, `src/shaders/deferred_shading_vs.zig`, `src/shaders/depth_fs.zig`, `src/shaders/depth_vs.zig`, `src/shaders/depth_write_fs.zig`, `src/shaders/effect_ascii_fs.zig`, `src/shaders/effect_cubes_fs.zig`, `src/shaders/effect_grade_fs.zig`, `src/shaders/effect_mask_fs.zig`, `src/shaders/effect_outline_fs.zig`, `src/shaders/effect_palette_fs.zig`, `src/shaders/effect_sieve_fs.zig`, `src/shaders/effect_spotlight_fs.zig`, `src/shaders/effect_tiling_fs.zig`, `src/shaders/effect_wave_fs.zig`, `src/shaders/fog_fs.zig`, `src/shaders/gbuffer_fs.zig`, `src/shaders/gbuffer_vs.zig`, `src/shaders/hybrid_raymarch_fs.zig`, `src/shaders/lit_shadow_fs.zig`, `src/shaders/lit_shadow_vs.zig`, `src/shaders/maze_fs.zig`, `src/shaders/outline_hull_vs.zig`, `src/shaders/pbr_fs.zig`, `src/shaders/pbr_vs.zig`, `src/shaders/points3d_vs.zig`, `src/shaders/terrain_fs.zig`, `src/shapes2d.zig`, `src/sound.zig`, `src/sprite.zig`, `src/spv2wgsl.zig`, `src/stream_measures.zig`, `src/sw_adapter.zig`, `src/tests/fixtures/robot/sites_and_activations_arm.zig`, `src/text2d.zig`, `src/types.zig`, `src/ui.zig`, `src/utils.zig`, `src/web.zig`, `src/wgpu.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/wgpu_texture.zig`, `src/zimrphysics.zig`, `src/zimrphysics2d.zig`, `bvtree` (module), `profiler` (module), `robot` (module), `zimr` (module)  
 **Dependents:** `build.zig (wired)`, `src/tests.zig`, `src/tests/ext_storage_test.zig`, `src/tests/features_test.zig`
 
 ### `src/robot_tests.zig`
 
 robot_tests.zig - the robot family's tests, compiled once and run once.
 
-*L20 · 75 lines · 0 fns · 1 tests*  
-**Deps:** `src/gpu_learn_tests.zig`, `src/kit_host.zig`, `src/kit_mlp.zig`, `src/kit_mlp_tests.zig`, `src/mjcf.zig`, `src/robot_bmpc.zig`, `src/robot_bmpc_dance.zig`, `src/robot_control.zig`, `src/robot_course.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_geno.zig`, `src/robot_gym.zig`, `src/robot_imaginer.zig`, `src/robot_latent.zig`, `src/robot_latent_kit_tests.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_mocap_tutorial.zig`, `src/robot_mpc.zig`, `src/robot_physics.zig`, `src/robot_policy.zig`, `src/robot_ppo_track.zig`, `src/robot_ppo_track_tests.zig`, `src/robot_sac_track.zig`, `src/robot_scene.zig`, `src/robot_stream.zig`, `src/robot_supertrack.zig`, `src/robot_track.zig`, `src/robot_track_env.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident_tests.zig`, `src/robot_urdf.zig`, `src/robot_world.zig`, `src/stream_measures.zig`, `src/urdf.zig`, `robot` (module)  
+*L20 · 78 lines · 0 fns · 1 tests*  
+**Deps:** `src/gpu_learn_tests.zig`, `src/kit_host.zig`, `src/kit_mlp.zig`, `src/kit_mlp_tests.zig`, `src/mjcf.zig`, `src/robot_bmpc.zig`, `src/robot_bmpc_dance.zig`, `src/robot_climb.zig`, `src/robot_control.zig`, `src/robot_course.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_geno.zig`, `src/robot_ground.zig`, `src/robot_gym.zig`, `src/robot_imaginer.zig`, `src/robot_latent.zig`, `src/robot_latent_kit_tests.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_mocap_tutorial.zig`, `src/robot_mpc.zig`, `src/robot_physics.zig`, `src/robot_policy.zig`, `src/robot_ppo_track.zig`, `src/robot_ppo_track_tests.zig`, `src/robot_sac_track.zig`, `src/robot_scene.zig`, `src/robot_stream.zig`, `src/robot_supertrack.zig`, `src/robot_track.zig`, `src/robot_track_env.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident_tests.zig`, `src/robot_urdf.zig`, `src/robot_world.zig`, `src/stream_measures.zig`, `src/urdf.zig`, `robot` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `src/tests.zig`
@@ -1963,7 +1983,7 @@ robotgpu_probe.zig - the first kernels of robotgpu: the native features its plan
 
 src/gpu/rt_kernels.zig - dual-target GPU compute ray-tracing & BVTree refit kernels (WebGPU WGSL, native Vulkan SPIR-V, and CPU twin from ONE Zig source). Traversal and intersection algorithms adapted from Intel Embree (Apache-2.0, Copyright Intel Corporation); see `LICENSE` at the repository root for full attribution.
 
-*4,354 lines · 109 fns*  
+*4,358 lines · 109 fns*  
 **Deps:** `bvtree` (module), `kompute` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -2603,7 +2623,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,359 lines*  
+*37,374 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2611,7 +2631,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,585 lines*  
+*59,609 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3051,7 +3071,7 @@ Note: > **ACTIVE.** Port plan: **182 DONE / 7 TODO / 28 N/A** of 217. Clusters l
 
 Note: `zimr` Ray Tracer v3 — 60 fps Game Engine & 10-Second Studio Renderer Plan
 
-*732 lines*  
+*733 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3131,7 +3151,7 @@ Note: ★★★ RETARGETING A MOCAP TAKE ONTO A ROBOT — where we are, and wher
 
 Note: Robot oft - our simulated character in Outfirst Trails
 
-*1,466 lines*  
+*1,522 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3555,7 +3575,7 @@ Note: The zimr_app bridge: why your canvas was black
 
 Note: Things, cubes, the bag and making: a work plan of its own (Dec 25, 2026)
 
-*148 lines*  
+*151 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3747,7 +3767,7 @@ Note: How the software renderer works — a tour
 
 (no description yet — add a //! header or a dict entry)
 
-*11,116 lines*  
+*11,119 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3763,7 +3783,7 @@ Note: zimr resources & game entities — a tutorial
 
 (no description yet — add a //! header or a dict entry)
 
-*43,313 lines*  
+*43,406 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3811,7 +3831,7 @@ Note: zimr Shape System — Tutorial
 
 (no description yet — add a //! header or a dict entry)
 
-*2,351 lines*  
+*2,354 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -58310,7 +58330,7 @@ tools/gen_shader_externs.zig - codegen library for the per-shader The binding mo
 
 geno_trainer.zig - Geno trained to track motion, headless, in a run folder: the training that runs for hours, and the queue that runs a night of them.
 
-*19,283 lines · 479 fns · 2 tests*  
+*19,317 lines · 480 fns · 2 tests*  
 **Deps:** `assets` (module), `cli` (module), `robotgpu` (module), `robotgpu_host` (module), `zimr` (module), `zm` (module), `zn_mlp` (module), `zn_mlp_twin` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -59520,6 +59540,17 @@ Note: The reward pictures
 (no description yet — add a //! header or a dict entry)
 
 *181 lines*  
+**Deps:** —  
+**Dependents:** —
+
+
+## runs
+
+### `runs/02b_live_unserved/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*166 lines*  
 **Deps:** —  
 **Dependents:** —
 

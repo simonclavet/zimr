@@ -12491,6 +12491,9 @@ pub fn build(b: *std.Build) void {
             "src/robot_dynaflow.zig",
             "src/robot_dynaflow_learner.zig",
             "src/robot_dynaflow_tests.zig",
+            // The ground of steps he learns to walk on, and its contacts.
+            "src/robot_ground.zig",
+            "src/robot_climb.zig",
             // What a motion asks of Geno that no body can do: sliding toes, the floor, his ranges, jolts.
             "src/stream_measures.zig",
             // The motion matching character on Geno, and the stream a training fleet follows.

@@ -3253,6 +3253,15 @@ pub const ConstraintKind = enum {
     }
 };
 
+/// WHAT A STEP's EDGE HOLDS OF A BODY (`edgeGeometryBackward`): the contact stays at the edge, and the body slides past
+/// it.
+pub const EdgeSlide = struct {
+    /// The way of the step's edge, of unit length; zero for a step's corner, which is a point.
+    edge: Vec,
+    /// The body's straight piece over the edge, from end to end; zero for a ball, a capsule's end.
+    piece: Vec,
+};
+
 /// A contact, as the collision detector reports it. Deliberately a plain value type with
 /// no reference to the shapes that produced it: the row builder needs the geometry of the
 /// touching, not the identity of the touchers, and keeping it that way is what lets
@@ -3303,6 +3312,9 @@ pub const Contact = struct {
     margin: f32 = 0,
     softness: Softness = .{},
     impedance: Impedance = .{},
+    /// Where a step's edge holds the body (`robot_ground.zig`); null against a plane, whose contact is at a point fixed
+    /// in the body.
+    slide: ?EdgeSlide = null,
 };
 
 // ==================================================================================================================
@@ -7388,7 +7400,7 @@ pub const Floor = struct {
 
 /// One slot's contact against the floor, if the slot holds one, pushed with the floor's normal, its frame and the
 /// contact's friction - the world as `body_a`, so the normal points from the floor to `body`.
-fn pushFloorContact(
+pub fn pushFloorContact(
     d: *Data,
     ground: Floor,
     body: u32,
@@ -7411,6 +7423,71 @@ fn pushFloorContact(
     });
 }
 
+/// WHERE A GEOM IS, as kinematics places it: its body's pose composed with its own offset.
+pub fn placedGeom(m: *const Model, d: *const Data, geom: usize) Pose {
+    const body: u32 = m.geom_body[geom];
+    const body_pose: Pose = .{ .pos = d.body_positions[body], .rot = d.body_orientations[body] };
+    const offset_from_body: Pose = .{ .pos = m.geom_local_position[geom], .rot = m.geom_local_rotation[geom] };
+    return body_pose.compose(offset_from_body);
+}
+
+/// ONE GEOM AGAINST THE FLOOR, as `pushFloorContacts` asks every geom in order.
+pub fn pushGeomFloorContacts(
+    m: *const Model,
+    d: *Data,
+    ground: Floor,
+    geom: usize,
+) error{UnsupportedFloorShape}!void {
+    const body: u32 = m.geom_body[geom];
+    if (body == world_body) {
+        return;
+    }
+    const placed: Pose = placedGeom(m, d, geom);
+    const center: Vec = placed.pos;
+    const rotation: Quat = placed.rot;
+    const friction: f32 = @max(m.geom_friction[geom], ground.friction);
+    const geom_key: u64 = @as(u64, geom) << 3;
+    switch (m.geom_shape[geom]) {
+        .sphere => |sphere| {
+            const slot: ?PlaneContact = planeSphere(ground.plane, center, sphere.radius, ground.margin);
+            pushFloorContact(d, ground, body, friction, geom_key, slot);
+        },
+        .capsule => |capsule| {
+            // zimr's capsule lies along its local y.
+            const axis: Vec = rotate(rotation, vec(0, 1, 0));
+            const slots: [2]?PlaneContact =
+                planeCapsule(ground.plane, center, axis, capsule.half_height, capsule.radius, ground.margin);
+            for (slots, 0..) |slot, index| {
+                pushFloorContact(d, ground, body, friction, geom_key | index, slot);
+            }
+        },
+        .box => |box| {
+            const slots: [4]?PlaneContact = planeBox(ground.plane, center, rotation, box.half_extent, ground.margin);
+            for (slots, 0..) |slot, index| {
+                pushFloorContact(d, ground, body, friction, geom_key | index, slot);
+            }
+        },
+        .cylinder => |cylinder| {
+            // zimr's cylinder lies along its local y; its local x is MuJoCo's, taken when its cap lies flat.
+            const axis: Vec = rotate(rotation, vec(0, 1, 0));
+            const side: Vec = rotate(rotation, vec(1, 0, 0));
+            const slots: [4]?PlaneContact = planeCylinder(
+                ground.plane,
+                center,
+                axis,
+                side,
+                cylinder.half_height,
+                cylinder.radius,
+                ground.margin,
+            );
+            for (slots, 0..) |slot, index| {
+                pushFloorContact(d, ground, body, friction, geom_key | index, slot);
+            }
+        },
+        .hull => return error.UnsupportedFloorShape,
+    }
+}
+
 /// EVERY GEOM AGAINST THE FLOOR, pushed as this step's contacts (`Data.pushContact`): MuJoCo's plane functions
 /// (`planeSphere`, `planeCapsule`, `planeBox`) on each geom's pose in the world, the geoms in order and each geom's
 /// slots in theirs - the order robotgpu's collision kernel makes them in - each contact keyed by its geom and slot for
@@ -7425,58 +7502,7 @@ pub fn pushFloorContacts(
     ground: Floor,
 ) error{UnsupportedFloorShape}!void {
     for (0..m.geom_count) |geom| {
-        const body: u32 = m.geom_body[geom];
-        if (body == world_body) {
-            continue;
-        }
-        // The geom placed as kinematics places it: its body's pose composed with its own offset.
-        const body_pose: Pose = .{ .pos = d.body_positions[body], .rot = d.body_orientations[body] };
-        const offset_from_body: Pose = .{ .pos = m.geom_local_position[geom], .rot = m.geom_local_rotation[geom] };
-        const placed: Pose = body_pose.compose(offset_from_body);
-        const center: Vec = placed.pos;
-        const rotation: Quat = placed.rot;
-        const friction: f32 = @max(m.geom_friction[geom], ground.friction);
-        const geom_key: u64 = @as(u64, geom) << 3;
-        switch (m.geom_shape[geom]) {
-            .sphere => |sphere| {
-                const slot: ?PlaneContact = planeSphere(ground.plane, center, sphere.radius, ground.margin);
-                pushFloorContact(d, ground, body, friction, geom_key, slot);
-            },
-            .capsule => |capsule| {
-                // zimr's capsule lies along its local y.
-                const axis: Vec = rotate(rotation, vec(0, 1, 0));
-                const slots: [2]?PlaneContact =
-                    planeCapsule(ground.plane, center, axis, capsule.half_height, capsule.radius, ground.margin);
-                for (slots, 0..) |slot, index| {
-                    pushFloorContact(d, ground, body, friction, geom_key | index, slot);
-                }
-            },
-            .box => |box| {
-                const slots: [4]?PlaneContact =
-                    planeBox(ground.plane, center, rotation, box.half_extent, ground.margin);
-                for (slots, 0..) |slot, index| {
-                    pushFloorContact(d, ground, body, friction, geom_key | index, slot);
-                }
-            },
-            .cylinder => |cylinder| {
-                // zimr's cylinder lies along its local y; its local x is MuJoCo's, taken when its cap lies flat.
-                const axis: Vec = rotate(rotation, vec(0, 1, 0));
-                const side: Vec = rotate(rotation, vec(1, 0, 0));
-                const slots: [4]?PlaneContact = planeCylinder(
-                    ground.plane,
-                    center,
-                    axis,
-                    side,
-                    cylinder.half_height,
-                    cylinder.radius,
-                    ground.margin,
-                );
-                for (slots, 0..) |slot, index| {
-                    pushFloorContact(d, ground, body, friction, geom_key | index, slot);
-                }
-            },
-            .hull => return error.UnsupportedFloorShape,
-        }
+        try pushGeomFloorContacts(m, d, ground, geom);
     }
 }
 
@@ -9268,6 +9294,8 @@ pub const ContactAdjointScratch = struct {
     point_cotangents: []Vec,
     tangent_cotangents: [][2]Vec,
     distance_cotangents: []f32,
+    /// The normal's, for the contacts whose normal turns with the body (`Contact.slide`).
+    normal_cotangents: []Vec,
 
     pub fn init(gpa: Allocator, m: *const Model) !ContactAdjointScratch {
         // `Data.init`'s own capacity for contacts.
@@ -9277,15 +9305,19 @@ pub const ContactAdjointScratch = struct {
         const tangent_cotangents: [][2]Vec = try gpa.alloc([2]Vec, contact_capacity);
         errdefer gpa.free(tangent_cotangents);
         const distance_cotangents: []f32 = try gpa.alloc(f32, contact_capacity);
+        errdefer gpa.free(distance_cotangents);
+        const normal_cotangents: []Vec = try gpa.alloc(Vec, contact_capacity);
         const scratch: ContactAdjointScratch = .{
             .point_cotangents = point_cotangents,
             .tangent_cotangents = tangent_cotangents,
             .distance_cotangents = distance_cotangents,
+            .normal_cotangents = normal_cotangents,
         };
         return scratch;
     }
 
     pub fn deinit(scratch: *ContactAdjointScratch, gpa: Allocator) void {
+        gpa.free(scratch.normal_cotangents);
         gpa.free(scratch.distance_cotangents);
         gpa.free(scratch.tangent_cotangents);
         gpa.free(scratch.point_cotangents);
@@ -9558,6 +9590,56 @@ pub fn contactGeometryBackward(geometry: ContactGeometry, bars: ContactBars) For
     return placed;
 }
 
+/// ONE CONTACT AT A STEP's EDGE BACKWARDS (`Contact.slide`, robotgpu_plan.md's N1), as `contactGeometryBackward` is for
+/// a plane's: the wrench its cotangents leave on its body, about `origin`. The contact stays at the edge while the body
+/// slides past it, and its frame turns about the edge. With x its distance, r the piece's or the ball's `radius`, n its
+/// normal and c = p + (x / 2 + r) n the body's nearest point to the edge, d = x + r off it:
+///
+///     a ball     dc's part along the edge moves the contact as much, the part along n half as much, and the part
+///                across, square to both, x / 2d as much; dx = n . dc, and the frame turns by n x dc / d
+///     a piece    a line that passes over the edge: seen along the edge it goes the way w, over a length of L, and all
+///                of it is W. It turns with the body, by t = omega . (W x n) / L in that view, and the frame with it,
+///                about w x n. dx = n . dc, and the contact moves by half of that along n, by -t x / 2 along w, and
+///                along the edge by dc's part there less what the line slides, (w . dc + d t) (W . edge) / L
+///
+/// `normal_bar` is the normal's own cotangent, beside `bars`.
+pub fn edgeGeometryBackward(
+    contact: Contact,
+    slide: EdgeSlide,
+    radius: f32,
+    origin: Vec,
+    bars: ContactBars,
+    normal_bar: Vec,
+) Force {
+    const normal: Vec = contact.normal;
+    const to_the_edge: f32 = contact.distance + radius;
+    const nearest: Vec = contact.position + splat(contact.distance / 2.0 + radius) * normal;
+    const lever: Vec = nearest - origin;
+    // The frame's three axes' cotangents, as one torque on it.
+    const frame_torque: Vec = cross(normal, normal_bar) + cross(contact.tangent[0], bars.tangents[0]) +
+        cross(contact.tangent[1], bars.tangents[1]);
+    const along_normal: Vec = splat(0.5 * dot3(normal, bars.point) + bars.distance) * normal;
+    const bar_along_edge: f32 = dot3(slide.edge, bars.point);
+    const is_a_ball: bool = dot3(slide.piece, slide.piece) == 0;
+    if (is_a_ball) {
+        const moved: Vec = splat(contact.distance / 2.0) * bars.point + cross(frame_torque, normal);
+        const across: Vec =
+            moved - splat(dot3(normal, moved)) * normal - splat(dot3(slide.edge, moved)) * slide.edge;
+        const force: Vec = along_normal + splat(bar_along_edge) * slide.edge + across / splat(to_the_edge);
+        return .{ .ang = cross(lever, force), .lin = force };
+    }
+    const piece_along_edge: f32 = dot3(slide.piece, slide.edge);
+    const seen: Vec = slide.piece - splat(piece_along_edge) * slide.edge;
+    const seen_length: f32 = length3(seen);
+    const way: Vec = seen / splat(seen_length);
+    const slant: f32 = piece_along_edge / seen_length;
+    const force: Vec = along_normal + splat(bar_along_edge) * (slide.edge - splat(slant) * way);
+    const turned: f32 = dot3(cross(way, normal), frame_torque) - contact.distance / 2.0 * dot3(way, bars.point) -
+        bar_along_edge * slant * to_the_edge;
+    const torque: Vec = cross(lever, force) + splat(turned / seen_length) * cross(slide.piece, normal);
+    return .{ .ang = torque, .lin = force };
+}
+
 /// THE FLOOR's ROWS INTO THE TREE (`contactRowsBackward`'s first pass, nablamimic's N3b): every active row's share
 /// (`contactRowAdjoint`) added in the rows' order - its contact's distance, point and tangent cotangents, the
 /// velocities' (`out_velocity_cotangent`, nv, overwritten), the axes' up its body's chain (`tree.axis_cotangents`) -
@@ -9583,6 +9665,8 @@ pub fn contactRowsIntoTree(
     const point_bars: []Vec = scratch.point_cotangents[0..contact_count];
     const tangent_bars: [][2]Vec = scratch.tangent_cotangents[0..contact_count];
     const distance_bars: []f32 = scratch.distance_cotangents[0..contact_count];
+    const normal_bars: []Vec = scratch.normal_cotangents[0..contact_count];
+    @memset(normal_bars, vec_zero);
     @memset(point_bars, vec_zero);
     @memset(tangent_bars, .{ vec_zero, vec_zero });
     @memset(distance_bars, 0);
@@ -9614,13 +9698,21 @@ pub fn contactRowsIntoTree(
         }
         point_bars[contact_index] += adjoint.point_bar;
         tangent_bars[contact_index][adjoint.tangent_index] += adjoint.tangent_bar;
+        const contact: *const Contact = &d.contacts[contact_index];
+        if (contact.slide != null) {
+            // The row's edge is n + s t: what reaches t reaches n by a share of 1 / s.
+            const along_tangent: f32 = dot3(adjoint.edge_wrench.lin, contact.tangent[adjoint.tangent_index]);
+            assertf(along_tangent != 0, @src(), "a step's edge without friction has no walk back", .{});
+            normal_bars[contact_index] += adjoint.tangent_bar / splat(along_tangent);
+        }
     }
     // ---- each contact's geometry: its point and distance back to the point fixed in its body, a capsule's frame ----
-    for (d.contacts[0..contact_count], point_bars, tangent_bars, distance_bars, 0..) |
+    for (d.contacts[0..contact_count], point_bars, tangent_bars, distance_bars, normal_bars, 0..) |
         contact,
         point_bar,
         tangent_bar,
         distance_bar,
+        normal_bar,
         contact_index,
     | {
         const body: u32 = contact.body_b;
@@ -9635,21 +9727,27 @@ pub fn contactRowsIntoTree(
             .capsule => |capsule| capsule.radius,
             else => 0,
         };
-        const is_capsule: bool = shape == .capsule;
-        // A capsule's contacts take their frame from its axis: its body's pose composed with the geom's.
-        const body_pose: Pose = .{ .pos = d.body_positions[body], .rot = d.body_orientations[body] };
-        const offset_from_body: Pose = .{ .pos = m.geom_local_position[geom], .rot = m.geom_local_rotation[geom] };
-        const axis: Vec = if (is_capsule) rotate(body_pose.compose(offset_from_body).rot, vec(0, 1, 0)) else vec_zero;
+        const bars: ContactBars = .{ .point = point_bar, .tangents = tangent_bar, .distance = distance_bar };
+        const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
+        if (contact.slide) |slide| {
+            const held: Force = edgeGeometryBackward(contact, slide, radius, origin, bars, normal_bar);
+            tree.wrenches[body] = tree.wrenches[body].add(held);
+            continue;
+        }
+        // A capsule's two ends on the ground under it, its first slots, take their frame from its axis. Its others hold
+        // a step's wall (`robot_ground.zig`), whose frame is `contactFrame`'s own and does not turn with it.
+        const slot: u64 = contact.id & 7;
+        const is_capsule: bool = shape == .capsule and slot < floorSlotsOf(shape);
+        const axis: Vec = if (is_capsule) rotate(placedGeom(m, d, geom).rot, vec(0, 1, 0)) else vec_zero;
         const geometry: ContactGeometry = .{
             .position = contact.position,
             .distance = contact.distance,
             .radius = radius,
             .normal = contact.normal,
-            .origin = d.subtree_centres_of_mass[m.body_root[body]],
+            .origin = origin,
             .is_capsule = is_capsule,
             .axis = axis,
         };
-        const bars: ContactBars = .{ .point = point_bar, .tangents = tangent_bar, .distance = distance_bar };
         tree.wrenches[body] = tree.wrenches[body].add(contactGeometryBackward(geometry, bars));
     }
 }
@@ -17861,17 +17959,14 @@ pub fn restLift(clearance: f32, lowest: f32) f32 {
     return if (lift > 0.0) lift else 0.0;
 }
 
-/// Lift a free-rooted robot so its lowest point sits `clearance` above the floor - a pose copied from a
-/// capture puts feet INTO the floor (Geno's soles rest 4.5 mm below it, a walk's heel deeper), and the contact
-/// solver resolves that overlap in one step with an impulse that throws the robot up and spins it. Never
-/// lowers: a clip may start in the air. Returns the lift; the data is forwarded again when it moved.
-pub fn restOnFloor(m: *const Model, d: *Data, clearance: f32) f32 {
+/// A free-rooted robot `lift` metres up, its data forwarded again where that moved it. Returns the lift: 0 for a robot
+/// that has no free root.
+pub fn liftFreeRoot(m: *const Model, d: *Data, lift: f32) f32 {
     const root: usize = for (m.joint_type, 0..) |kind, j| {
         if (kind == .free) {
             break j;
         }
     } else return 0.0;
-    const lift: f32 = restLift(clearance, lowestPoint(m, d));
     if (lift == 0.0) {
         return 0.0;
     }
@@ -17879,6 +17974,14 @@ pub fn restOnFloor(m: *const Model, d: *Data, clearance: f32) f32 {
     d.stage = .stale;
     forward(m, d);
     return lift;
+}
+
+/// Lift a free-rooted robot so its lowest point sits `clearance` above the floor - a pose copied from a
+/// capture puts feet INTO the floor (Geno's soles rest 4.5 mm below it, a walk's heel deeper), and the contact
+/// solver resolves that overlap in one step with an impulse that throws the robot up and spins it. Never
+/// lowers: a clip may start in the air. Returns the lift; the data is forwarded again when it moved.
+pub fn restOnFloor(m: *const Model, d: *Data, clearance: f32) f32 {
+    return liftFreeRoot(m, d, restLift(clearance, lowestPoint(m, d)));
 }
 
 // =============================================================================

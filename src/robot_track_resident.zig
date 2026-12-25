@@ -1653,6 +1653,7 @@ pub fn supertrackFeaturesInto(
     out_state: []f32,
 ) void {
     const feature_count: usize = out_state.len;
+    assertf(fleet.options.task.ground == null, @src(), "a SuperTrack policy knows a flat floor alone", .{});
     const goal_fits: bool = out_goal.len == supertrackGoalWidth(feature_count);
     assertf(goal_fits, @src(), "supertrackFeaturesInto: a goal of {d} for {d} features", .{
         out_goal.len,
