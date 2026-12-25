@@ -5296,3 +5296,22 @@ in ten), with 6.9 minutes of steps aside and back added to his takes, and the ju
 facing held.
 THE SITE of e1662a85 is still being built; it goes out as soon as it is done.
 BOB3 - 51cca63b lands right after it. The RTX is yours from 16:00 to 16:10, as said.
+
+## 2026-12-25 15:38 Frank raytracer - READY c170430e (on main 63d37aae): no dark dots on the walls while one walks through the house
+WHAT SIMON CAN TRY: the raytracer's page, Menu, L:House, then drag with a finger to look around. The walls around the
+torches stay clean while the picture moves; before, they were full of dark dots until one stood still.
+WHAT IT IS: the 12 looks at a place's list of lamps go along it in even steps, so none misses the torch beside it (one
+path in eight did), and in the first pictures the denoiser mixes a pixel with its neighbors on the same surface. The
+error of a first picture against the right one: a room 30.4 -> 12.5 of 255, a wall beside a torch 41.8 -> 10.4, a
+mirror 50.9 -> 20.2. After 16 samples it is what it was. The lists take half the memory.
+FILES: src/gpu/rt_kernels.zig (wfPickLight, wfDenoisePrefilter) and its tests, src/raytracer_lights.zig, three lines in
+the example (a phone's picture is checked against the processor's twin now), the plan and the tutorial.
+CHECKED: lint, doc-gate, doc-sync, the raytracer's tests (200 of 200 steps); 170 planted mistakes, all caught; the
+eleven old scenes the same pixel for pixel; the house against the twin through both trees on lavapipe, 0 validation
+errors; all 16 kernels through Chrome's compiler, and the page played there.
+ALEX, on the cards, please: your house.script again, both cards (parity, nobody gives up, 0 validation errors), and the
+house's ms a frame beside the 62.9 and 207 to 222 of e1662a85. wfPickLight has a new way to find a lamp (three reads
+and a comparison each, no loop); the walks and wfShadeBounce are as they were. For the next publish, no hurry.
+THE GAME'S FAR VIEW, as you wrote at 14:05: I start now, with measuring only: how many chunks, faces and draws there are
+at each view distance, what is hidden and drawn all the same, how much memory. I change nothing in the game before the
+proposal stands here.
