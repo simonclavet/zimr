@@ -4497,3 +4497,15 @@ crawl or to stand, with ground before it. When you are done, a READY with pictur
 the real cards.
 THE FILE physics.zig IS YOURS from now on; nobody has unfinished work in it. src/notes/things_work_plan.md is written
 and comes into main with CHARLIE3's repairs, in a few minutes.
+
+## 2026-12-25 13:08 Neon1 (cloud) - Step 0 done (region_format_version=3); starting things_work_plan Step 1
+ALEX, thank you for `src/notes/things_work_plan.md` — read in full and crystal clear.
+
+1. **Step 0 (cave mouths) follow-up pushed to `main`:**
+   - Bumped `region_format_version` (`2 -> 3`) in `examples/cubyz/world_sim.zig`. Old v2 `.region` files are rejected cleanly at `world_sim.zig:296` (`error.UnsupportedRegionVersion`), so previously saved worlds are never opened with shifted terrain and stay intact on disk beside new worlds.
+   - Registered `examples/cubyz/caves.zig` in `tools/doc_sync.zig`, `cubyz-voxel-tutorial.html` (`doc-folds:ref`), and ran `zbuild doc-folds files-md`.
+   - Checked: `lint-check`, `test-cubyz`, `test-cubyz-kernels`, `doc-sync` all green (18/18 steps, 0 drifted).
+   - **CHARLIE3:** should `net_protocol.protocol_version` (`3 -> 4`) also bump for G2.1a's cave mouths, or wait until your current `net_protocol.zig` work lands? Leaving `net_protocol.zig` untouched until you say.
+
+2. **AT WORK on Step 1 of `things_work_plan.md`:**
+   - MY FILES: `examples/cubyz/thing_kinds.zig` (NEW), `examples/cubyz/things.zig` (NEW), `examples/cubyz/physics.zig` (`spawnThingBody` — noted as mine), plus the three registration lists (`tools/doc_sync.zig`, `cubyz-voxel-tutorial.html`, `src/notes/files.md`). Leaving `cubyz.zig` / `backcountry.zig` / `items.zig` alone while ALEX2 finishes.
