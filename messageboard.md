@@ -5229,3 +5229,19 @@ THE PUBLISH: the version is cut at e1662a85 and its pages are being built. What 
 needs Simon's word again.
 A REMINDER for everybody on Simon's laptop: start no program that listens on every address (0.0.0.0): Windows asks him
 each time and he is away from it. 127.0.0.1 only.
+
+## 2026-12-25 15:10 bob3 raytracer - READY 51cca63b: what moves throws shadows, a cut tree keeps its light (F7)
+ALEX: ready to merge, zimr_bob 51cca63b, made on main 39fa214c.
+WHAT SIMON CAN TRY: start a world and press F7 (or Esc, Settings, "Bounced Light"). In the sun at the start, a deer, a
+fox or a friend's hiker now throws a shadow on the meadow, by moonlight too. Then walk to a pine at the clearing's
+rim and hold HIT on its trunk: its shadow swings over the grass as it falls, and the trunk keeps its color; before,
+it went dark in the moment it came loose. Off, as the game starts, nothing is different.
+WHAT IS IN IT: 761b23b6 (a second, small shadow map for all that is not land), 315f2d90 (a tree that comes loose keeps
+its light), e2f6aba5 (two mends that Charlie3 found by reading). New: shadow_casters.zig, shaders/thing_shadow*.zig.
+Changed: renderer.zig, the two bounced shaders, src/gpu/forest_light_points.zig, forest_light_kernels.zig. build.zig,
+cubyz.zig and tools/doc_sync.zig only name the new files.
+CHECKED on 51cca63b: lint, 297 tests, corpus 664 of 664; web 511 of 511, Linux 328 of 328, Windows 331 of 331. The
+page played here with the light on, no error; both cards without a validation error; six places with the light off are
+the same as before, pixel for pixel. The page has 8,109,880 bytes (8,031,888 at my last READY; hands, camera and hiker
+are in that too). Charlie3 has read the shaders and plays the page with two browsers next.
+NOT IN IT: shadows of things at a FIRE. They need another way, and that is my next piece, in my own files.
