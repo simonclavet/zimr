@@ -5484,7 +5484,15 @@ pub fn meshChunk(
         };
         const strides = [3]usize{ stride_x, stride_y, 1 };
 
+        const is_side_wall: bool = face_direction != .up and face_direction != .down;
+        const outer_slice: usize = switch (face_direction) {
+            .pos_x, .pos_y =&gt; voxel.chunk_size - 1,
+            .neg_x, .neg_y =&gt; 0,
+            .up, .down =&gt; voxel.chunk_size,
+        };
+
         for (0..voxel.chunk_size) |slice| {
+            const can_need_lod_skirt: bool = around.voxel_size &gt; 1 and is_side_wall and slice == outer_slice;
             var has_any_in_slice: bool = false;
             for (0..voxel.chunk_size) |row| {
                 const row_start: usize = first_index + slice * strides[axes[2]] + row * strides[axes[1]];
@@ -5501,13 +5509,35 @@ pub fn meshChunk(
                     const flags: u8 = looks.flags[look];
                     const is_transparent: bool = (flags &amp; block_flag_transparent) != 0;
                     const is_hidden: bool = looks.isOpaque(look_before) or (is_transparent and look_before == look);
+                    var is_lod_skirt: bool = false;
                     if (is_hidden) {
-                        continue;
+                        // Coarse LOD chunks are meshed against their own coarse grid, while an adjacent finer ring
+                        // can sit 1-2 coarse voxels lower (due to sampling and `drawnLowerBy`). Keep a 2-voxel skirt
+                        // right under the surface on outer side walls so rays never slip into the hollow interior.
+                        if (can_need_lod_skirt and !is_transparent) {
+                            const open_1_up: bool = !looks.isOpaque(around.looks[index + 1]);
+                            const open_2_up: bool = row + 2 &lt;= voxel.chunk_size and
+                                !looks.isOpaque(around.looks[index + 2]);
+                            if (open_1_up or open_2_up) {
+                                is_lod_skirt = true;
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            continue;
+                        }
                     }
 
-                    // A torch is lit by itself.
-                    const face_light: Light = @max(light.cells[before], looks.glow[look]);
-                    const corners: [4]u2 = if (is_transparent)
+                    // A torch is lit by itself; an LOD-seam skirt takes the daylight right above its column.
+                    const sampled_light: Light = if (is_lod_skirt)
+                        (if (!looks.isOpaque(around.looks[index + 1]))
+                            light.cells[index + 1]
+                        else
+                            light.cells[index + 2])
+                    else
+                        light.cells[before];
+                    const face_light: Light = @max(sampled_light, looks.glow[look]);
+                    const corners: [4]u2 = if (is_transparent or is_lod_skirt)
                         .{ 0, 0, 0, 0 }
                     else
                         shadeCorners(around, looks, before, stride_u, stride_v);
@@ -5585,10 +5615,11 @@ pub fn meshChunk(
         }
     }
 
+    const solid_cover: [cover_cell_count]u8 = computeSolidCover(around, looks);
     if (past_highest[0] == 0) {
-        return .{};
+        return .{ .solid_cover = solid_cover };
     }
-    var bounds: MeshBounds = .{ .has_geometry = true };
+    var bounds: MeshBounds = .{ .has_geometry = true, .solid_cover = solid_cover };
     for (0..3) |axis| {
         bounds.min_local[axis] = _f32(lowest[axis] * around.voxel_size);
         bounds.max_local[axis] = _f32(past_highest[axis] * around.voxel_size);
@@ -5870,7 +5901,7 @@ pub const GpuFaceArena = struct {
 
 <ul>
   <li><b><code>chunk_opaque_vs.zig</code> &amp; <code>chunk_opaque_fs.zig</code></b> (whose body is <code>land_shader.zig</code>): Pulls <code>FaceData</code> from group 0 binding 1 and per-chunk floating-origin-relative <code>(origin, voxel_scale)</code> from group 0 binding 2, unpacks the 6 CCW face bases matching <code>meshing.faceBasis</code>, samples the 37-layer procedural 16&times;16 <code>Sampler2DArray</code> at group 1, makes all that grows a little fresher or drier from place to place (<code>growth_tone.zig</code>), and blends sun+sky+torch lighting, corner AO, and the distance fog that all outdoor shaders share.</li>
-  <li><b><code>sky_dome_{vs,fs}.zig</code>:</b> Fullscreen zero-VBO triangle at <code>z = 0.9999</code> (<code>DepthMode.always</code>, no depth write) computing per-pixel 3D Z-up view rays for Rayleigh sky gradient, solar disc + warm halo, drifting procedural blocky clouds, and twilight stars.</li>
+  <li><b><code>sky_dome_{vs,fs}.zig</code>:</b> Fullscreen zero-VBO triangle drawn <em>after</em> opaque terrain and entities at <code>z = 1.0</code> (<code>DepthMode.less_equal_no_write</code>, letting hardware Early-Z skip every pixel already covered by land), computing per-pixel 3D Z-up view rays for Rayleigh sky gradient, solar disc + warm halo, drifting procedural blocky clouds, and twilight stars.</li>
   <li><b><code>block_selection_{vs,fs}.zig</code>:</b> Zero-VBO 36-vertex inflated cube around the voxel returned by <code>VoxelPhysicsWorld.pickTargetBlock</code>, drawn with <code>DepthMode.less_equal_no_write</code> and alpha blending.</li>
 </ul>
 
@@ -8727,6 +8758,7 @@ pub fn buildColumn(
             .has_geometry = @intFromBool(bounds.has_geometry),
             .min_local = bounds.min_local,
             .max_local = bounds.max_local,
+            .solid_cover = bounds.solid_cover,
         };
         try out.writeAll(asBytes(&amp;record));
         try out.writeAll(packed_blocks);
@@ -11628,7 +11660,7 @@ const Puff = struct {
 };</code></pre>
 </details>
 
-<p><b>A picture that a phone can draw.</b> Around a player in the woods lie about a million faces, and a GPU works on the six vertices of each one before it finds out that the face points away. A phone feels that most. The mesher leaves the faces of a chunk one direction after the other, so <code>runsOf</code> leaves out whole directions: from beyond the corner of a chunk only three of the six can be seen, from anywhere outside it five at most, and never more than three face the sun. On a phone the nearest chunks also go first, so that most of what they hide is never shaded; on a desktop the GPU writes its own list of draws and takes every direction. And the sun's shadow map, once drawn from all the land around in every frame, is kept until something has changed.</p>
+<p><b>A picture that a phone and desktop alike can draw fast.</b> Around a player in the woods lie about a million faces, and a GPU works on the six vertices of each one before it finds out that the face points away. The mesher leaves the faces of a chunk one direction after the other, so <code>runsOf</code> leaves out whole directions: from beyond the corner of a chunk only three of the six can be seen, from anywhere outside it five at most, and never more than three face the sun. Every platform now shares one unified opaque draw path: frustum culling followed by a zero-temporal-state 4&times;4 solid ground-cover horizon sweep (<code>GroundHorizon</code>, built from actual meshed opaque voxels so trees, caves, and mined tunnels never falsely hide what lies behind them), sorted nearest-first so hardware Early-Z skips hidden fragments and the sky dome drawn afterwards skips every covered pixel. And the sun's shadow map, once drawn from all the land around in every frame, is kept until something has changed.</p>
 
 <details class="src-fold" data-src="examples/cubyz/land_draws.zig" data-decl="pub fn runsOf(">
   <summary><code>runsOf</code> &mdash; the wanted directions of a chunk, in at most three draws</summary>
@@ -12036,6 +12068,11 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 <tr><td><code>partOf</code></td><td>One of <code>part_count</code> parts of a run, which together are the run.</td></tr>
 <tr><td><code>ShadowView</code></td><td>What a shadow map is drawn from.</td></tr>
 <tr><td><code>isShadowDue</code></td><td>Whether the shadow map has to be drawn again.</td></tr>
+<tr><td><code>horizon_sectors</code></td><td>Number of azimuth wedges around 360 degrees for the 4x4 ground-cover horizon (<code>~1.4 deg</code> per wedge).</td></tr>
+<tr><td><code>CoverChunk</code></td><td>Per-slot cover summary handed to <code>GroundHorizon.rebuild</code> when loaded chunks or <code>floating_origin</code> change.</td></tr>
+<tr><td><code>GroundColumn</code></td><td>One loaded <code>(world_x, world_y, voxel_size)</code> column's unbroken solid ground top in each of its 4x4 horizontal sub-cells (<code>8x8</code> voxels each), in meters from <code>floating_origin</code> and already shifted by <code>drawnLowerBy()</code>.</td></tr>
+<tr><td><code>CandidateChunk</code></td><td>One candidate chunk (opaque or transparent) tested against <code>GroundHorizon</code>.</td></tr>
+<tr><td><code>GroundHorizon</code></td><td>CPU 4x4 sub-column ground-cover horizon culler.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/net_protocol.zig</code></strong></p>
@@ -12111,7 +12148,9 @@ pub inline fn gatherTurned(reader: Reader, place: Vec, normal: Vec) Gathered {
 <tr><td><code>Torch</code></td><td>A block that glows, somewhere in the loaded world.</td></tr>
 <tr><td><code>ChunkSurroundings</code></td><td>All that a chunk's light and faces are made of: its blocks and those just beyond its walls, and what shines in from farther away.</td></tr>
 <tr><td><code>ChunkLight</code></td><td>The light in a chunk and in the voxels just beyond its walls: the sun that falls into them, what goes on from there under roofs and into caves, and the glow of torches.</td></tr>
-<tr><td><code>MeshBounds</code></td><td>The box around a chunk's faces, in blocks from the chunk's corner.</td></tr>
+<tr><td><code>cover_cells</code></td><td>Number of horizontal sub-cells per chunk edge for the 4x4 ground-cover grid (<code>32 / 4 = 8</code> voxels a cell).</td></tr>
+<tr><td><code>cover_cell_count</code></td><td>Total 4x4 ground-cover sub-cells per chunk (<code>16</code>).</td></tr>
+<tr><td><code>MeshBounds</code></td><td>The box around a chunk's faces, in blocks from the chunk's corner, plus how high solid opaque ground rises from its floor in each 8x8 horizontal sub-cell.</td></tr>
 <tr><td><code>meshChunk</code></td><td>Main chunk mesher: emits neighbor-culled, greedy-merged (up to 16x16) 8-byte <code>FaceData</code> quads for opaque and transparent geometry (water and glass) and returns tight <code>MeshBounds</code>.</td></tr>
 <tr><td><code>ChunkMeshEntry</code></td><td>CPU-side cached mesh for one chunk.</td></tr>
 <tr><td><code>MeshStorage</code></td><td>Client-side owner of all CPU chunk meshes plus the grids on which chunks are lit and meshed again.</td></tr>

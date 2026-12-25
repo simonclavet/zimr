@@ -1306,6 +1306,7 @@ fn shadeCorners(
 
 /// Number of horizontal sub-cells per chunk edge for the 4x4 ground-cover grid (`32 / 4 = 8` voxels a cell).
 pub const cover_cells: usize = 4;
+/// Total 4x4 ground-cover sub-cells per chunk (`16`).
 pub const cover_cell_count: usize = cover_cells * cover_cells;
 
 /// The box around a chunk's faces, in blocks from the chunk's corner, plus how high solid opaque ground rises from
@@ -2801,7 +2802,7 @@ test "coarse LOD chunks emit a 2-voxel outer-wall skirt under the surface while 
 
     // LOD 0: flat slab with identical solid neighbors emits only upward (+Z) faces and zero side faces.
     around.voxel_size = 1;
-    try light.spread(gpa, around, &looks);
+    try light.solve(gpa, around, &looks);
     _ = try meshChunk(gpa, around, &looks, light, &out_opaque, &out_trans);
     var side_faces_lod0: usize = 0;
     for (out_opaque.items) |f| {
@@ -2815,19 +2816,18 @@ test "coarse LOD chunks emit a 2-voxel outer-wall skirt under the surface while 
     // LOD 2 (`voxel_size = 4`): emits a greedy-merged 2-voxel skirt (`lz = 8..9`) on all 4 outer side walls
     // (2 merged quads of width 16 x height 2 per wall = 8 side quads total), lit from the daylight above.
     around.voxel_size = 4;
-    try light.spread(gpa, around, &looks);
+    try light.solve(gpa, around, &looks);
     _ = try meshChunk(gpa, around, &looks, light, &out_opaque, &out_trans);
     var side_faces_lod2: usize = 0;
     for (out_opaque.items) |f| {
         const dir: u32 = (f.word0 >> 15) & 7;
         if (dir >= 2) {
             const lz: u32 = (f.word0 >> 10) & 31;
-            const sun_nibble: u32 = (f.word1 >> 16) & 15;
+            const sky_nibble: u32 = (f.word0 >> 26) & 15;
             try expectEqual(8, lz);
-            try expect(sun_nibble > 0);
+            try expectEqual(15, sky_nibble);
             side_faces_lod2 += 1;
         }
     }
     try expectEqual(8, side_faces_lod2);
 }
-

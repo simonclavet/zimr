@@ -90,7 +90,6 @@ const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _i32 = zm._i32;
-const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const cross = zm.cross;
 const dot3 = zm.dot3;
@@ -111,7 +110,6 @@ const vec = zm.vec;
 const vec4 = zm.vec4;
 const _u32 = zm._u32;
 const _usize = zm._usize;
-const dot = zm.dot;
 
 /// Default GPU face arena capacity: 2,000,000 faces * 8 bytes = 16,000,000 bytes (~15.26 MiB).
 pub const default_face_arena_capacity: u32 = 2_000_000;

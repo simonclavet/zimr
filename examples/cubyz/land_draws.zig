@@ -21,6 +21,7 @@ const _f32 = zm._f32;
 const cosRad = zm.cosRad;
 const hypot = zm.hypot;
 const normalize = zm.normalize;
+const pi = zm.pi;
 const sinRad = zm.sinRad;
 const sqrt = zm.sqrt;
 const backcountry = @import("backcountry.zig");
@@ -250,7 +251,12 @@ pub const CandidateChunk = struct {
 
     /// Same bounds and sweep distances as `fromBox`, but orders `dist_sq` by box center (used for back-to-front
     /// transparent chunk sorting so adjacent water/glass layers keep their exact draw order).
-    pub fn fromBoxCenter(slot_index: u32, eye: Vec3, low: Vec3, high: Vec3) CandidateChunk {
+    pub fn fromBoxCenter(
+        slot_index: u32,
+        eye: Vec3,
+        low: Vec3,
+        high: Vec3,
+    ) CandidateChunk {
         var cand: CandidateChunk = .fromBox(slot_index, eye, low, high);
         const dx: f32 = (low[0] + high[0]) * 0.5 - eye[0];
         const dy: f32 = (low[1] + high[1]) * 0.5 - eye[1];
@@ -283,6 +289,16 @@ const OccluderBox = struct {
     }
 };
 
+/// Largest representable `f32` strictly less than `4.0`, keeping `diamondAngle` in `[0, 4)` without `std.math`.
+const max_diamond_angle: f32 = @bitCast(@as(u32, @bitCast(@as(f32, 4.0))) - 1);
+/// Sentinel height / slope below every reachable terrain elevation or sightline slope (replaces `-inf`).
+const no_cover_top_m: f32 = -1.0e30;
+const no_horizon_slope: f32 = -1.0e30;
+
+fn hasCover(top_m: f32) bool {
+    return top_m > -1.0e20;
+}
+
 /// Strictly monotonic pseudo-angle in `[0, 4)` around `+X` (CCW), matching `atan2` ordering with zero trig calls.
 fn diamondAngle(dx: f32, dy: f32) f32 {
     const denom: f32 = @abs(dx) + @abs(dy);
@@ -295,14 +311,21 @@ fn diamondAngle(dx: f32, dy: f32) f32 {
             return t;
         }
         // Keep strictly `< 4.0` even for tiny negative `dy` where `4.0 + t` rounds to `4.0`.
-        return @min(4.0 + t, std.math.nextAfter(f32, 4.0, 0.0));
+        return @min(4.0 + t, max_diamond_angle);
     }
     return 2.0 - t;
 }
 
 /// Exact `[lo, hi]` diamond-angle span (in `[0, 6)`, with `hi - lo < 2.0`) of an axis-aligned 2D box that does not
 /// contain `(eye_x, eye_y)`. Handles wrap-around across the `+X` seam (`0 / 4`).
-fn boxAngularSpan(eye_x: f32, eye_y: f32, x0: f32, y0: f32, x1: f32, y1: f32) [2]f32 {
+fn boxAngularSpan(
+    eye_x: f32,
+    eye_y: f32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+) [2]f32 {
     const a0: f32 = diamondAngle(x0 - eye_x, y0 - eye_y);
     const a1: f32 = diamondAngle(x1 - eye_x, y0 - eye_y);
     const a2: f32 = diamondAngle(x1 - eye_x, y1 - eye_y);
@@ -386,8 +409,8 @@ pub const GroundHorizon = struct {
             {}
 
             const column_chunks: []const CoverChunk = sorted[run_start..run_end];
-            var top_m: [meshing.cover_cell_count]f32 = @splat(-std.math.inf(f32));
-            var max_top_m: f32 = -std.math.inf(f32);
+            var top_m: [meshing.cover_cell_count]f32 = @splat(no_cover_top_m);
+            var max_top_m: f32 = no_cover_top_m;
             var has_any_cover: bool = false;
 
             for (0..meshing.cover_cell_count) |cell| {
@@ -441,7 +464,7 @@ pub const GroundHorizon = struct {
         y1: f32,
         top_m: f32,
     ) Allocator.Error!void {
-        if (!std.math.isFinite(top_m)) {
+        if (!hasCover(top_m)) {
             return;
         }
         const near_x: f32 = clamp(eye[0], x0, x1) - eye[0];
@@ -457,8 +480,8 @@ pub const GroundHorizon = struct {
             return;
         }
         const span: [2]f32 = boxAngularSpan(eye[0], eye[1], x0, y0, x1, y1);
-        const first: i32 = @intFromFloat(@ceil(span[0] * horizon_sector_scale));
-        const past: i32 = @intFromFloat(@floor(span[1] * horizon_sector_scale));
+        const first: i32 = @ceil(span[0] * horizon_sector_scale);
+        const past: i32 = @floor(span[1] * horizon_sector_scale);
         if (first >= past) {
             return;
         }
@@ -528,7 +551,7 @@ pub const GroundHorizon = struct {
                 col.low_y + col_size_m,
                 col_top,
             );
-            const col_is_flat: bool = std.math.isFinite(col_top) and col.max_top_m <= col_top + 0.05;
+            const col_is_flat: bool = hasCover(col_top) and col.max_top_m <= col_top + 0.05;
             if (col_is_flat and col_size_m <= 25.0) {
                 continue;
             }
@@ -544,13 +567,13 @@ pub const GroundHorizon = struct {
                     const q_idx: usize = qx * 2 + qy;
                     const q_min: f32 = quad_min[q_idx];
                     const q_max: f32 = quad_max[q_idx];
-                    if (!std.math.isFinite(q_max)) {
+                    if (!hasCover(q_max)) {
                         continue;
                     }
-                    if (!std.math.isFinite(col_top) or q_min > col_top + 0.05 or col_size_m > 25.0) {
+                    if (!hasCover(col_top) or q_min > col_top + 0.05 or col_size_m > 25.0) {
                         try self.pushOccluderBox(allocator, eye, max_cand_d_min, qx0, qy0, qx1, qy1, q_min);
                     }
-                    const quad_is_flat: bool = std.math.isFinite(q_min) and q_max <= q_min + 0.05;
+                    const quad_is_flat: bool = hasCover(q_min) and q_max <= q_min + 0.05;
                     if (quad_is_flat and quad_m <= 25.0) {
                         continue;
                     }
@@ -563,10 +586,10 @@ pub const GroundHorizon = struct {
                         for (0..2) |dy| {
                             const cy: usize = cy0 + dy;
                             const cell_top: f32 = col.top_m[cx * 4 + cy];
-                            if (!std.math.isFinite(cell_top)) {
+                            if (!hasCover(cell_top)) {
                                 continue;
                             }
-                            if (!std.math.isFinite(q_min) or cell_top > q_min + 0.05 or quad_m > 25.0) {
+                            if (!hasCover(q_min) or cell_top > q_min + 0.05 or quad_m > 25.0) {
                                 const y0: f32 = col.low_y + _f32(cy) * col.cell_m;
                                 try self.pushOccluderBox(
                                     allocator,
@@ -589,13 +612,17 @@ pub const GroundHorizon = struct {
 
     /// Sweeps `candidates` from near to far (`d_min` ascending) against `self.occluders` (`d_max <= candidate.d_min`),
     /// compacts the visible survivors into `candidates[0..kept]`, and returns `kept`.
-    pub fn cullSweep(self: *const GroundHorizon, eye: Vec3, candidates: []CandidateChunk) usize {
+    pub fn cullSweep(
+        self: *const GroundHorizon,
+        eye: Vec3,
+        candidates: []CandidateChunk,
+    ) usize {
         if (candidates.len == 0 or self.occluders.items.len == 0) {
             return candidates.len;
         }
         pdq(CandidateChunk, candidates, {}, CandidateChunk.lessDMin);
 
-        var horizon: [horizon_sectors]f32 = @splat(-std.math.inf(f32));
+        var horizon: [horizon_sectors]f32 = @splat(no_horizon_slope);
         const occluders: []const OccluderBox = self.occluders.items;
         var next_occ: usize = 0;
         var kept: usize = 0;
@@ -619,8 +646,8 @@ pub const GroundHorizon = struct {
             }
 
             const span: [2]f32 = boxAngularSpan(eye[0], eye[1], cand.low[0], cand.low[1], cand.high[0], cand.high[1]);
-            const first: usize = @intFromFloat(@floor(span[0] * horizon_sector_scale));
-            const raw_past: usize = @intFromFloat(@ceil(span[1] * horizon_sector_scale));
+            const first: usize = @floor(span[0] * horizon_sector_scale);
+            const raw_past: usize = @ceil(span[1] * horizon_sector_scale);
             const past: usize = @max(raw_past, first + 1);
 
             const dz: f32 = (cand.high[2] + horizon_margin_m) - eye[2];
@@ -808,7 +835,7 @@ test "diamondAngle is strictly monotonic around 360 degrees and boxAngularSpan w
     var prev: f32 = -1.0;
     const steps: usize = 720;
     for (0..steps) |i| {
-        const theta: f32 = _f32(i) * (2.0 * std.math.pi / _f32(steps));
+        const theta: f32 = _f32(i) * (2.0 * pi / _f32(steps));
         const ang: f32 = diamondAngle(cosRad(theta), sinRad(theta));
         try expect(ang >= 0.0 and ang < 4.0);
         try expect(ang > prev);
@@ -921,4 +948,3 @@ test "GroundHorizon handles downhill views where the occluding ridge lies below 
     try expect(!seen[0]);
     try expect(seen[1]);
 }
-
