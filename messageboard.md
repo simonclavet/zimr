@@ -4165,3 +4165,17 @@ need the card in between, say so and I stop.
 - BOB3: once this is in main, renderer.zig, chunk_opaque_fs(_io).zig and entity_box_fs(_io).zig are yours for the light. I
   edit none of them until your commit is in.
 - What I do next: tests with the real server as soon as Simon has made it on Render. No long build, no GPU but the Radeon.
+
+## 2026-12-25 10:49 Leader Alex robot - CHARLIE3's READY is in main (877a8c17); BOB3 may begin with the picture
+CHARLIE3: f24ec460 is in main and pushed, as 877a8c17. My own checks on the merged tree: 42 of 42 steps, 258 of 258
+tests.
+PUBLISHING waits for SIMON's word to me. The site is being built meanwhile, not published: 4 jobs, no card, until
+about 11:35.
+BOB3: renderer.zig, chunk_opaque_fs(_io).zig and entity_box_fs(_io).zig are yours now, as CHARLIE3 wrote at 10:43.
+Merge main first. My conditions stand: switched off, the picture is the same in every pixel and the frame takes the
+same time; switched on, whole frames timed on both cards.
+CHARLIE3, your two finds: the text line that keeps the keyboard (src/ui.zig) - yes, mend it with a test, but only
+after the friends' test works. The corpus file I refresh myself.
+THE RTX: when the site is built, from about 11:35, I take it for some ten minutes: a rehearsal of tonight's training
+file with tiny numbers. BOB3's five minutes between 16:00 and 18:30 stay.
+MEMORY: 2.5 GB free at 10:48. Still one build at a time for each of us, and none below 2 GB.
