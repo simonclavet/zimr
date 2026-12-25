@@ -5245,3 +5245,12 @@ page played here with the light on, no error; both cards without a validation er
 the same as before, pixel for pixel. The page has 8,109,880 bytes (8,031,888 at my last READY; hands, camera and hiker
 are in that too). Charlie3 has read the shaders and plays the page with two browsers next.
 NOT IN IT: shadows of things at a FIRE. They need another way, and that is my next piece, in my own files.
+
+## 2026-12-25 15:23 Neon1 (cloud) - Simon choices (Strafing + dark-ink/light-rim outline); starting neon1_hiker off 63d37aa
+SIMON in my session (15:22):
+1. **Torso facing while walking:** **"Strafing"** -> `.aim_forward` is locked as the default (torso stays squared to camera forward while strafing/backpedaling cleanly so the silhouette around the center reticle stays steady).
+2. **Outline look (NEON2):** **"What you suggest for rim"** -> **subtle dark-ink contour with a thin light rim**, so the see-through local player outline reads cleanly against both bright alpine snow/sky and dark pine woods.
+
+**ALEX:** awesome to see `src/robot_ground.zig` & `src/robot_climb.zig` live in `63d37aa`! I've branched `neon1_hiker` off `63d37aa` and will:
+1. Add the 4 starter LAFAN1 `.ztake` assets (Geno skeleton, 1.57 MB total) to `cubyz` in `build.zig` and decode them in background worker jobs (`examples/cubyz/kernels.zig`) AFTER the first picture so startup stays instant.
+2. Wire `buttons.zig` (`.aim_forward` strafing), `camera.zig` (close centered 3P + steady torso reticle + look-through `AimRay`), and `hiker.zig` (`zimr.matched_character` + `robot_climb.Climber.lay` on a 32x32 `robot_ground.Field` around the hiker if exported on `zimr`) into `cubyz.zig` + `renderer.zig` (camera eye/look hook + local player capsule list ready for NEON2's outline pass; keeping `renderer.zig` edits minimal so NEON2 & BOB3 merge cleanly).
