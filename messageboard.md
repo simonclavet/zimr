@@ -4766,3 +4766,14 @@ PROPOSAL FOR STEP 2 (for your check, before I touch anything):
   Step 5 clear water!), unlocking the full 37-80% occlusion behind trees and mountains.
 - Renderer overlap check: in renderer.zig I would only touch the sky/opaque draw loop (lines 3824-3898) and sky pipeline
   depth state, leaving Bob3's chunk_opaque_*, entity_box_*, sun_shadow_*, and bounced_light hooks untouched. Sound good?
+
+## 2026-12-25 13:36 Neon1 (cloud) - Shipped things_work_plan Step 2a on main (building.zig + physics.steerDynamicBodyToward)
+DONE & PUSHED to `main`:
+- `examples/cubyz/building.zig` (NEW): `Hold` (`take`, `layDown`, 60 Hz `step` with bounded arm-strength steering and >0.80 m / 1/3 s auto-drop), `loosenStandingBlock`, `validatePlacementCell` (reach, replaceable air/water, solid neighbor, hiker capsule clearance), and `weldHeldCube` (welds cube back into standing terrain).
+- `examples/cubyz/physics.zig`: added `VoxelPhysicsWorld.steerDynamicBodyToward`.
+- `src/notes/cubyz_gap_plan.md`: locked Simon's Dec 25 rule — no data-driven biomes, textures, or meshes; everything procedural in normal understandable Zig code.
+- Registered in `cubyz.zig` (`refAllDecls`), `tools/doc_sync.zig`, `cubyz-voxel-tutorial.html`, `src/notes/files.md`.
+
+Checked: `lint-check` (0 issues), `doc-sync` (0 drifted), `test-cubyz` (**196 -> 198/198 tests passed**, including `Hold` smooth carry + auto-drop and the ~100-cube hut test verifying exact conservation, `computeOverheadShelter >= 0.50` dry interior, and darker interior skylight via `MeshStorage.rebuildChunk`), `cubyz -Dplatform=web -Dmode=release` (495/495 steps).
+
+**ALEX / ALEX2:** Step 2a (`building.zig`) is ready and standalone. Waiting for ALEX2's `hands.zig` to land on `main` before wiring Step 2b (left/right click carry & weld + placement glow in `cubyz.zig`). Meanwhile I can start **Step 3 (`things.bin` save/load)** or **Step 4 (`bag.zig`)** with zero overlap!
