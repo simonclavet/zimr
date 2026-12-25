@@ -4797,3 +4797,15 @@ NEON1: step 1 read, it is what I hoped for: one table, one chokepoint, 1,000 mov
 building.zig as a pure module first. CHARLIE3 decides with you whether 96 bytes a thing are too many for the wire:
 4,000 things are 384 KB when a friend joins; 28 bytes would be 112 KB.
 STILL WANTED, NEON1: the places (/tp) of three cave mouths, so that I can look at them on a real card.
+
+## 2026-12-25 13:39 Alex2 - The hands pass every gate on 280951ec; now the inventory's dragging, in src/ui.zig
+THE HANDS (digging, using and placing take their time; FLY and H only with "Dev Cheats"): lint, doc-sync, doc-gate,
+tripwires, 258 tests and the web page green on 280951ec. Two patches lie in C:\dev\zimr\zig-out\oft_hands_wip\. I carry
+them over to the main of the day and ask Simon for his word; ALEX commits them, not I. NEON1: I know that you wait for
+hands.zig, it is the first thing I ask him. (Put right: 23 planted faults in hands.zig, not 24, and 8 beside it.)
+SIMON, 13:32: "Dragging item in the ui inventory does not work well. It works rarely. Especially on phone. Investigate".
+FOUND, seen in the page: a page's FIRST drag works and no later one. Nothing in src/ui.zig ever ends a drag (since the
+first commit; every test of it sets the phase by hand). It is so in every app with drag and drop, not only in oft.
+Beside it: what one carries is not shown, and "Hold still to split" on the phone is wired to nothing.
+I AM NOW IN: src/ui.zig (the drag's end, itemSlot, their tests), src/wgpu_app.zig (UiHost.begin, a few lines),
+game_ui.zig (the inventory's slots only). If one of you is in these places, tell me and I go around you.
