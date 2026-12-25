@@ -598,6 +598,11 @@ pub fn keepAwake(on: bool) void {
     native_loop.theWindow().keepAwake(on);
 }
 
+pub fn runWhileHidden(on: bool) void {
+    _ = on;
+    @compileError("linux platform: `runWhileHidden` is not written: a minimized window has no image to draw into");
+}
+
 /// Text input on (`native_loop.startTextInput`).
 pub fn startTextInput(options: TextInputOptions) void {
     const is_password: bool = options.kind == .password or options.kind == .numeric_password;

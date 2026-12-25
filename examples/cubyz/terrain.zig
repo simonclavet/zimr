@@ -27,6 +27,7 @@ const floori = zm.floori;
 const _usize = zm._usize;
 const smoothStep = zm.smoothStep;
 const splat3 = zm.splat3;
+const caves = @import("caves.zig");
 const flora = @import("flora.zig");
 const landmarks = @import("landmarks.zig");
 const noise = @import("noise.zig");
@@ -483,6 +484,7 @@ fn stampPlant(
 
 /// The noises inside the ground over one box of voxels.
 const InsideNoise = struct {
+    world_seed: u64,
     sea_level_z: i32,
     bedrock_z: i32,
     caves: [cave_seeds.len]ChunkNoiseLattice3D,
@@ -502,14 +504,26 @@ const InsideNoise = struct {
             low_m[axis] = metersAt(box.first[axis] * step);
             high_m[axis] = metersAt((box.past[axis] - 1) * step);
         }
+        var cave_low_m: [3]f32 = low_m;
+        var cave_high_m: [3]f32 = high_m;
+        cave_low_m[2] -= caves.speleothem_pad_m;
+        cave_high_m[2] += caves.speleothem_pad_m;
+
         var inside: InsideNoise = .{
+            .world_seed = world_seed,
             .sea_level_z = sea_level_z,
             .bedrock_z = bedrock_z,
             .caves = undefined,
             .ore_veins = undefined,
         };
         for (cave_seeds, &inside.caves) |seed, *lattice| {
-            lattice.* = ChunkNoiseLattice3D.init(world_seed ^ seed, low_m, high_m, cave_z_scale, cave_wavelength_m);
+            lattice.* = ChunkNoiseLattice3D.init(
+                world_seed ^ seed,
+                cave_low_m,
+                cave_high_m,
+                cave_z_scale,
+                cave_wavelength_m,
+            );
         }
         for (ores, &inside.ore_veins) |ore, *lattice| {
             lattice.* = ChunkNoiseLattice3D.init(world_seed ^ ore.seed, low_m, high_m, 1.0, ore.wavelength_m);
@@ -517,19 +531,42 @@ const InsideNoise = struct {
         return inside;
     }
 
-    /// Carves the caves out of one column of voxels and lays the ores into its stone. `column_slots` holds it from
-    /// `bottom_z` up.
+    /// Carves the caves out of one column of voxels, decorates dry cave ceilings/floors with
+    /// deterministic stalactites and stalagmites, and lays ores into stone. `column_slots` holds
+    /// the column from `bottom_z` up.
     fn workColumn(
         self: *const InsideNoise,
+        world_x: i32,
+        world_y: i32,
         x_m: f32,
         y_m: f32,
         surface_z: i32,
+        allows_cave_mouth: bool,
         bottom_z: i32,
         voxel_size: u31,
         column_slots: []TerrainSlot,
     ) void {
-        const first_cave: ChunkNoiseLattice3D.ColumnZSlice = self.caves[0].sliceForColumn(x_m, y_m);
-        const second_cave: ChunkNoiseLattice3D.ColumnZSlice = self.caves[1].sliceForColumn(x_m, y_m);
+        const CaveQuery = struct {
+            first: ChunkNoiseLattice3D.ColumnZSlice,
+            second: ChunkNoiseLattice3D.ColumnZSlice,
+            max_cave_z: i32,
+            min_cave_z: i32,
+
+            pub fn isCaveAt(query: @This(), z: i32) bool {
+                if (z > query.max_cave_z or z <= query.min_cave_z) {
+                    return false;
+                }
+                const sample_z_m: f32 = metersAt(z);
+                return @abs(query.first.sampleZ(sample_z_m) * 2.0 - 1.0) < cave_half_width and
+                    @abs(query.second.sampleZ(sample_z_m) * 2.0 - 1.0) < cave_half_width;
+            }
+        };
+        const cave_query: CaveQuery = .{
+            .first = self.caves[0].sliceForColumn(x_m, y_m),
+            .second = self.caves[1].sliceForColumn(x_m, y_m),
+            .max_cave_z = if (allows_cave_mouth) surface_z else surface_z - cave_cover - 1,
+            .min_cave_z = self.bedrock_z + inBlocks(2),
+        };
         var veins: [ores.len]?ChunkNoiseLattice3D.ColumnZSlice = @splat(null);
         for (ores, &self.ore_veins, &veins) |ore, *lattice, *vein| {
             if (lattice.max_corner_value > ore.least and bottom_z < ore.top_z) {
@@ -538,19 +575,24 @@ const InsideNoise = struct {
         }
         for (column_slots, 0..) |*slot, up| {
             const world_z: i32 = bottom_z + _i32(up) * voxel_size;
-            const z_m: f32 = metersAt(world_z);
-            const may_be_cave: bool = world_z < surface_z - cave_cover and
-                world_z > self.bedrock_z + inBlocks(2);
-            const is_cave: bool = may_be_cave and
-                @abs(first_cave.sampleZ(z_m) * 2.0 - 1.0) < cave_half_width and
-                @abs(second_cave.sampleZ(z_m) * 2.0 - 1.0) < cave_half_width;
-            if (is_cave) {
-                slot.* = if (world_z < self.sea_level_z - flooded_below_sea) .water else .air;
+            if (cave_query.isCaveAt(world_z)) {
+                if (world_z < self.sea_level_z - flooded_below_sea) {
+                    slot.* = .water;
+                } else if (voxel_size == 1 and
+                    world_z >= self.sea_level_z and
+                    world_z < surface_z - cave_cover and
+                    caves.isSpeleothemAt(self.world_seed, world_x, world_y, world_z, cave_query))
+                {
+                    slot.* = .stone;
+                } else {
+                    slot.* = .air;
+                }
                 continue;
             }
             if (slot.* != .stone) {
                 continue;
             }
+            const z_m: f32 = metersAt(world_z);
             for (ores, &veins) |ore, *maybe_vein| {
                 const vein: *const ChunkNoiseLattice3D.ColumnZSlice = if (maybe_vein.*) |*slice| slice else continue;
                 if (world_z < ore.top_z and vein.sampleZ(z_m) > ore.least) {
@@ -576,6 +618,8 @@ const GroundColumn = struct {
     subsoil: TerrainSlot,
     /// Shelter from the rain in a steep slope: a slot three meters high under a roof of two.
     has_overhang: bool,
+    /// Steep dry mountain flank where an existing 3D cave tunnel may break out to the surface.
+    allows_cave_mouth: bool,
 };
 const overhang_roof: i32 = inBlocks(2);
 const overhang_floor: i32 = inBlocks(5);
@@ -1015,6 +1059,16 @@ pub const TerrainGenerator = struct {
             surface_z <= inBlocks(84) and
             sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, x_m, y_m, 44.0) > 0.77;
 
+        const allows_cave_mouth: bool = caves.allowsCaveMouth(
+            column.isWet(),
+            column.is_stream,
+            from_shore_m,
+            slope,
+            surface_z,
+            self.sea_level_z,
+            voxel_size,
+        );
+
         var ground: GroundColumn = .{
             .surface_z = surface_z,
             .water_z = column.water_level_z,
@@ -1024,6 +1078,7 @@ pub const TerrainGenerator = struct {
             .top = top,
             .subsoil = subsoil,
             .has_overhang = has_overhang,
+            .allows_cave_mouth = allows_cave_mouth,
         };
         if (voxel_size > coarsest_trees) {
             self.coverWithCrowns(column, x_m, y_m, voxel_size, &rng, &ground);
@@ -1739,14 +1794,22 @@ pub const ColumnPlan = struct {
                 }
 
                 // Neither stone nor caves lie above this height.
-                const inside_top_z: i32 = ground.surface_z - @min(ground.subsoil_depth, cave_cover) - 1;
+                const inside_top_z: i32 = if (ground.allows_cave_mouth)
+                    ground.surface_z
+                else
+                    ground.surface_z - @min(ground.subsoil_depth, cave_cover) - 1;
                 if (inside) |*known| {
                     if (bottom_z <= inside_top_z) {
                         const worked: usize = @min(_usize(@divFloor(inside_top_z - bottom_z, step)) + 1, size_z);
+                        const world_x: i32 = (box.first[0] + _i32(x)) * step;
+                        const world_y: i32 = (box.first[1] + _i32(y)) * step;
                         known.workColumn(
+                            world_x,
+                            world_y,
                             x_m,
-                            metersAt((box.first[1] + _i32(y)) * step),
+                            metersAt(world_y),
                             ground.surface_z,
+                            ground.allows_cave_mouth,
                             bottom_z,
                             self.pos.voxel_size,
                             out_slots[column_start..][0..worked],
@@ -2743,4 +2806,8 @@ test "the ground span holds all there is to see of a column" {
             }
         }
     }
+}
+
+test {
+    _ = caves;
 }

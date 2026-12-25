@@ -247,6 +247,11 @@ pub fn keepAwake(on: bool) void {
     _ = on;
 }
 
+/// A headless run is never hidden: its script gives it every frame.
+pub fn runWhileHidden(on: bool) void {
+    _ = on;
+}
+
 /// Text input on, as a text field asks: kept (`isTextInputOn`). A run types its text through its script; there is no
 /// input method to compose with.
 pub fn startTextInput(options: TextInputOptions) void {

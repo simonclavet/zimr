@@ -11130,8 +11130,9 @@ fn followWood(
 
 <details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const JoinWait =">
   <summary><code>JoinWait</code> &mdash; how long to wait for the server, how long for the friend, and what to say meanwhile</summary>
-  <pre><code class="zig">/// How long a player waits for the server, and then for the friend's game. The public server sleeps while nobody plays,
-/// and takes about a minute to wake up.
+  <pre><code class="zig">/// How long a player has waited for the server, and then for the friend's game. Both may be asleep: the public server
+/// while nobody plays, and it takes about a minute to wake up; the friend's game while nobody sees it, for a browser
+/// gives a hidden page no time - and whoever has just sent the code with a messenger is looking at the messenger.
 pub const JoinWait = struct {
     for_server_s: f32 = 0.0,
     for_host_s: f32 = 0.0,
@@ -11139,15 +11140,18 @@ pub const JoinWait = struct {
     /// From then on the player reads that the server is waking up.
     const soon_s: f32 = 3.0;
     const most_for_server_s: f32 = 120.0;
-    /// Where a browser finds no direct way, it says so after about half a minute. Only then does the server pass on
-    /// what the two games have to tell each other.
-    const most_for_host_s: f32 = 60.0;
+    /// Where the two browsers find no direct way, it takes about this long until the server passes on what the games
+    /// have to tell each other. From then on the player reads what the friend has to do. There is no end to it: the
+    /// server knows of a host, who answers as soon as somebody looks at the game again.
+    const host_answers_within_s: f32 = 20.0;
 
     pub const Stage = enum {
         asks_server,
         wakes_server,
         asks_host,
+        host_looks_away,
         no_server,
+        /// Not after some time: the server says it at once.
         no_host,
 
         pub fn text(self: Stage) []const u8 {
@@ -11155,6 +11159,7 @@ pub const JoinWait = struct {
                 .asks_server =&gt; "Asking the server",
                 .wakes_server =&gt; "Waking the server, up to a minute",
                 .asks_host =&gt; "Asking your friend's game",
+                .host_looks_away =&gt; "Waiting for your friend to look at the game",
                 .no_server =&gt; "The server does not answer",
                 .no_host =&gt; "Nobody hosts with this code",
             };
@@ -11165,7 +11170,7 @@ pub const JoinWait = struct {
     pub fn step(self: *JoinWait, delta_seconds: f32, is_in_room: bool) Stage {
         if (is_in_room) {
             self.for_host_s += delta_seconds;
-            return if (self.for_host_s &lt; most_for_host_s) .asks_host else .no_host;
+            return if (self.for_host_s &lt; host_answers_within_s) .asks_host else .host_looks_away;
         }
         self.for_server_s += delta_seconds;
         if (self.for_server_s &lt; soon_s) {
@@ -11175,6 +11180,8 @@ pub const JoinWait = struct {
     }
 };</code></pre>
 </details>
+
+<p><b>A host who looks elsewhere.</b> Whoever has just sent the code with a messenger is looking at the messenger, and a browser gives a page that nobody sees no frames: the friend would wait at the door, and for the friends inside the world would stand still. So while a world is shared, the game asks for frames all the same (<code>z.runWhileHidden</code>). They come from a small worker, whose timer a browser leaves alone: twenty a second, in which the game goes on and draws nothing. A host who is still alone there grows neither hungry nor cold in the meantime. Where that does not help, as on a phone that may put its browser to sleep, <code>JoinWait</code> tells the guest what the friend has to do.</p>
 
 <h3 id="outfirst-clearing">9.6 The Clearing: Woods to Walk In, a Machete &amp; an Eye for the Shade</h3>
 
@@ -11791,7 +11798,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>p2p_max_hikers</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_snapshot_bodies</code></td><td>—</td></tr>
 <tr><td><code>public_signal_server</code></td><td>The discovery server, through which players find each other wherever they have the game from: what hands out a plain web page knows nothing of games.</td></tr>
-<tr><td><code>JoinWait</code></td><td>How long a player waits for the server, and then for the friend's game.</td></tr>
+<tr><td><code>JoinWait</code></td><td>How long a player has waited for the server, and then for the friend's game.</td></tr>
 <tr><td><code>P2pPacketKind</code></td><td>Packet tags carried over <code>z.net.Session</code> Channel 0 (unreliable 15 Hz) and Channel 1 (reliable).</td></tr>
 <tr><td><code>P2pHikerFlags</code></td><td>Compact player pose flags packed into one byte inside <code>P2pGuestPose</code> and <code>P2pHikerPose</code>.</td></tr>
 <tr><td><code>P2pGuestPose</code></td><td>44-byte unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.</td></tr>

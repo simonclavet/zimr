@@ -92,6 +92,11 @@ pub fn keepAwake(on: bool) void {
     _ = win32.SetThreadExecutionState(if (on) awake else win32.ES_CONTINUOUS);
 }
 
+pub fn runWhileHidden(on: bool) void {
+    _ = on;
+    @compileError("windows platform: `runWhileHidden` is not written: a minimized window has no image to draw into");
+}
+
 /// Text input on, through the window's input method (`native_loop.startTextInput`) - except for a password, which
 /// takes its keys straight, as the contract's options ask of a desktop.
 pub fn startTextInput(options: TextInputOptions) void {

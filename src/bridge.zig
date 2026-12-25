@@ -1188,6 +1188,8 @@ const BridgeGlobals = struct {
         /// When the workers were made, on `performance.now()`: a pool none of whose workers has said it is ready
         /// `startup_deadline_ms` later is given up (`checkPoolStarted`).
         spawned_at_ms: f64 = 0,
+        /// The frames begun since then.
+        frames_since_spawned: u32 = 0,
         /// Whether the pool was made and then given up - its workers failed to start - so that a job it took and never
         /// ran reads as failed, not as running for ever.
         abandoned_pool: bool = false,
@@ -5262,11 +5264,17 @@ const ZimrJobs = struct {
         }
         g.jobs.usable = true;
         g.jobs.spawned_at_ms = nowMs();
+        g.jobs.frames_since_spawned = 0;
     }
 
     /// How long a pool's workers have to say they are ready (`checkPoolStarted`). Instantiating the kernel wasm takes a
     /// few milliseconds on a phone; a worker that has not started in seconds will not.
     const startup_deadline_ms: f64 = 3000;
+
+    /// The frames a page must have had by then as well. A worker's word waits in line for as long as a frame runs, and
+    /// a page's first can take seconds, where the browser has yet to compile the shaders: one such frame, and workers
+    /// that had long been ready were given up.
+    const startup_deadline_frames: u32 = 30;
 
     /// `performance.now()`.
     fn nowMs() f64 {
@@ -5295,7 +5303,8 @@ const ZimrJobs = struct {
             return;
         }
         const waited_ms: f64 = nowMs() - g.jobs.spawned_at_ms;
-        if (waited_ms > startup_deadline_ms) {
+        const has_listened: bool = g.jobs.frames_since_spawned >= startup_deadline_frames;
+        if (waited_ms > startup_deadline_ms and has_listened) {
             abandonPool("no worker started within 3 s");
         }
     }
@@ -7648,6 +7657,47 @@ const ZimrBoot = struct {
     }
 
     fn tick(_: Handle) void {
+        runTurn(.of_the_display);
+    }
+
+    /// A frame of a page that is hidden and runs on (`jsRunWhileHidden`). The display's next frame, asked for before
+    /// the page was hidden, comes as soon as it is shown again.
+    fn onHiddenBeat(_: Handle) void {
+        const is_running: bool = g.boot.stage == 4;
+        if (is_running) {
+            runTurn(.of_a_hidden_page);
+        }
+    }
+
+    /// The app runs on while its page is hidden (`z.runWhileHidden`), or no longer. A browser gives a hidden page no
+    /// animation frames, and lets a timer of the page's through once a second. A worker's timer keeps its time, and
+    /// so do the messages it posts: each of them is a frame, twenty a second. The worker lives only while the page is
+    /// hidden. Where a page may have none, it stands still while it is hidden, as every other page. And Chrome may stop
+    /// a page altogether once it has been hidden for five minutes and the machine saves energy, but for one with an
+    /// open WebRTC data channel, which it leaves alone.
+    fn jsRunWhileHidden(on: f64) void {
+        const follow: Value = global().get("Function").new(.{
+            str("on"),
+            str("beat"),
+            str("var h=globalThis.__zimrHidden||" ++
+                "(globalThis.__zimrHidden={wanted:false,worker:null,url:'',follow:null});" ++
+                "h.wanted=!!on;" ++
+                "if(!h.follow){h.follow=function(){" ++
+                "var due=h.wanted&&document.visibilityState==='hidden';" ++
+                "if(!due&&h.worker){h.worker.terminate();h.worker=null;}" ++
+                "if(due&&!h.worker){try{" ++
+                "h.url=h.url||URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0);},50);']," ++
+                "{type:'text/javascript'}));" ++
+                "h.worker=new Worker(h.url);h.worker.onmessage=beat;}catch(e){h.worker=null;}}};" ++
+                "document.addEventListener('visibilitychange',h.follow);}" ++
+                "h.follow();"),
+        });
+        _ = follow.call("call", .{ global(), Value{ .h = js_num(on) }, func(&onHiddenBeat) });
+    }
+
+    const Turn = enum { of_the_display, of_a_hidden_page };
+
+    fn runTurn(turn: Turn) void {
         // A running frame in a handle scope of its own, the whole tick: every handle it mints - each bridge call's
         // numbers, strings and results, and the request for the next frame at its end - is reclaimed as it ends.
         // Without it a page's table grew by thousands of handles a frame until the browser would make it no
@@ -7703,6 +7753,7 @@ const ZimrBoot = struct {
                 // Finish any in-flight GPU-timestamp readback before this frame
                 // records the next one (it reuses the same read buffer).
                 pollGpuTiming();
+                g.jobs.frames_since_spawned +|= 1;
                 // Backing store = CSS box x DPR, applied BEFORE the module
                 // renders so the whole frame sees one surface size.
                 ZimrWgpu.syncCanvasBacking();
@@ -7720,7 +7771,7 @@ const ZimrBoot = struct {
             else => {},
         }
         // Keep the loop alive unless a fatal error set stage 0 above.
-        if (g.boot.stage != 0) {
+        if (g.boot.stage != 0 and turn == .of_the_display) {
             requestAnimationFrame(g.boot.tick_callback);
         }
     }
@@ -7957,6 +8008,7 @@ const ZimrBoot = struct {
                     dom.set("js_request_pointer_lock", funcNum(&ZimrWgpu.jsRequestPointerLock));
                     dom.set("js_exit_pointer_lock", funcNum(&ZimrWgpu.jsExitPointerLock));
                     dom.set("js_keep_awake", funcNum(&ZimrWgpu.jsKeepAwake));
+                    dom.set("js_run_while_hidden", funcNum(&jsRunWhileHidden));
                     dom.set("js_is_fullscreen", funcNum(&ZimrWgpu.jsIsFullscreen));
                     dom.set("js_toggle_fullscreen", funcNum(&ZimrWgpu.jsToggleFullscreen));
                     dom.set("js_request_paste", funcNum(&ZimrWgpu.jsRequestPaste));

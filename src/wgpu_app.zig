@@ -241,6 +241,9 @@ pub const WindowState = struct {
     /// Whether the app has the keyboard's focus - false once the user switches to another window or tab, until they
     /// come back. An app may pause, or mute, while it is false; held keys were released when it became false.
     focused: bool = true,
+    /// Whether nobody can see the app: its page is in a hidden tab, its window minimized. Only an app that asked for it
+    /// has such frames (`runWhileHidden`), and it need not draw in them.
+    hidden: bool = false,
     /// Whether the window is fullscreen, as the platform last reported (`requestFullscreen`'s outcome, or the user
     /// leaving fullscreen).
     fullscreen: bool = false,
@@ -559,6 +562,10 @@ pub const App = struct {
     /// Whether the app has the keyboard's focus, as the platform last reported (`receiveEvent`); each frame's
     /// `WindowState.focused` copies it.
     window_focused: bool = true,
+    /// Whether the app is hidden, as the platform last reported; each frame's `WindowState.hidden` copies it.
+    is_hidden: bool = false,
+    /// Whether the app has asked for frames while it is hidden (`runWhileHidden`).
+    runs_while_hidden: bool = false,
     /// The cursor the platform shows now (`showWantedCursor`); platforms start with the default arrow.
     shown_cursor: contract.Cursor = .default,
     /// The text input last given to the platform (`applyTextInputWish`): on with these options and area, or off.
@@ -815,6 +822,7 @@ pub const App = struct {
                 .screen_width = size.width,
                 .screen_height = size.height,
                 .focused = self.window_focused,
+                .hidden = self.is_hidden,
                 .fullscreen = self.is_fullscreen,
             },
             .random = self.rng.random(),
@@ -2022,6 +2030,17 @@ pub fn setWindowSizeLimits(limits: SizeLimits) void {
 /// Keeps the screen on (`on`) - no dimming, no screen saver, no sleep - as a video player does, or lets it rest again.
 pub fn keepAwake(on: bool) void {
     platform.current.keepAwake(on);
+}
+
+/// Asks for frames also while nobody can see the app (`on`) - its page in a hidden tab - or for none until it is shown
+/// again, as from the start. For an app that others depend on, such as the host of a game: `f.window.hidden` tells it
+/// that it need not draw. A native window has no such frames yet, and there this does not compile.
+pub fn runWhileHidden(on: bool) void {
+    const app: *App = active_app orelse return;
+    if (app.runs_while_hidden != on) {
+        app.runs_while_hidden = on;
+        platform.current.runWhileHidden(on);
+    }
 }
 
 /// Asks for the clipboard's text, delivered as a paste (`getPastedText`) a frame or more later - for a paste button
@@ -4910,6 +4929,7 @@ pub fn pushViewport(f: *Frame, placement: Placement) void {
         .screen_width = @trunc(lw),
         .screen_height = @trunc(lh),
         .focused = app.window_focused,
+        .hidden = app.is_hidden,
         .fullscreen = app.is_fullscreen,
     };
 }
@@ -5775,8 +5795,9 @@ fn receiveEvent(event: contract.Event) void {
         },
         .focus_gained => app.window_focused = true,
         // No frame runs while the app is hidden - the native loop sleeps, the browser stops its animation frames -
-        // so a frame has nothing to read; these are where sound would stop and resume.
-        .hidden, .shown => {},
+        // unless it asked for them (`runWhileHidden`). These are also where sound would stop and resume.
+        .hidden => app.is_hidden = true,
+        .shown => app.is_hidden = false,
         // Each frame reads the drawing area's size from the surface itself, so a resize needs no record here.
         .resized => {},
         // No platform reports these yet, and the engine has nothing to do for them so far.

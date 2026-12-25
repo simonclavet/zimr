@@ -152,6 +152,7 @@ Each is a function in `contract.zig`; each platform module provides it or declar
 | `setCursor(Cursor)` | the canvas's CSS `cursor` | `SetCursor` with `IDC_*`, kept by `WM_SETCURSOR` |
 | `requestPointerLock()`, `releasePointerLock()` | `requestPointerLock`, from the next user gesture | the cursor hidden and confined (`ClipCursor`), movement from raw input |
 | `keepAwake(on)` | `navigator.wakeLock` | `SetThreadExecutionState(ES_DISPLAY_REQUIRED \| ES_CONTINUOUS)` |
+| `runWhileHidden(on)` | a worker's timer, while `document.visibilityState` is `hidden`: twenty frames a second | not written: a minimized window has no image to draw into |
 | `startTextInput(TextInputOptions)` | the text agent focused, its attributes from the options | the IME enabled for the window (`ImmAssociateContextEx`); off for passwords |
 | `setTextInputArea(x, y, width, height, cursor)` | the text agent moved there | `ImmSetCompositionWindow`, `ImmSetCandidateWindow` |
 | `stopTextInput()` | the text agent blurred | the IME disabled |

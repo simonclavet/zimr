@@ -2934,7 +2934,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         if (is_waiting) {
             const stage: net_protocol.JoinWait.Stage = app_state.p2p.join_wait.step(delta_seconds, sess.isReady());
             // A host goes on asking.
-            if (app_state.p2p.role == .guest and (stage == .no_server or stage == .no_host)) {
+            if (app_state.p2p.role == .guest and stage == .no_server) {
                 giveUpJoining(app_state, stage);
                 return;
             }
@@ -4615,6 +4615,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         pollOpfsAndUserfileImports(frame, app_state);
         pollRemoteServerLink(frame, app_state, delta_seconds);
         pollP2pCoop(frame, app_state, delta_seconds);
+        // Friends in this world, and one who is just coming in, need its game also while its player looks elsewhere.
+        if (comptime z.host.is_browser) {
+            z.runWhileHidden(app_state.p2p.role != .none);
+        }
 
         if (comptime z.host.kind == .headless) {
             if (app_state.frame_counter == 10 and app_state.session == null) {
@@ -4635,7 +4639,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         var ambient_targets: wilderness_audio.AmbientMixTargets = .{ .wind_level = 0.25 };
         if (app_state.session) |*active| {
-            if (app_state.ui_state.screen.worldGoesOn(app_state.p2p.playerCount() > 1)) {
+            // Whoever is alone looks for friends while the page is hidden, and grows neither hungry nor cold meanwhile.
+            const has_friends: bool = app_state.p2p.playerCount() > 1;
+            const is_lived_in: bool = has_friends or !frame.window.hidden;
+            if (is_lived_in and app_state.ui_state.screen.worldGoesOn(has_friends)) {
                 if (app_state.ui_state.screen != .pause) {
                     app_state.is_archive_current = false;
                 }
@@ -4682,6 +4689,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             ambient_targets,
             delta_seconds,
         );
+        if (frame.window.hidden) {
+            return;
+        }
 
         z.clearViewport(frame, .{ .r = 10, .g = 14, .b = 22, .a = 255 });
         const has_3d_world: bool = app_state.session != null and app_state.phys_world != null;

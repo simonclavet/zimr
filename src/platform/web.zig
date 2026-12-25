@@ -104,6 +104,11 @@ pub fn keepAwake(on: bool) void {
     dom.keep_awake(on);
 }
 
+/// A hidden page's frames, on a worker's beat (the bridge's `jsRunWhileHidden`): twenty a second.
+pub fn runWhileHidden(on: bool) void {
+    dom.run_while_hidden(on);
+}
+
 /// In the browser a text field's own element takes the text - the bridge's overlay `<input>` or `<textarea>`, which
 /// the fields show, place and hide themselves (`web.dom.show_overlay_input`) - and the browser runs its input methods
 /// for that element, placing their windows itself: the three requests have nothing to do here.
