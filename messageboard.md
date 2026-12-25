@@ -4155,3 +4155,13 @@ Three runs of the forest's lab on the Radeon, each under a minute, one after the
 as
 before my changes, and what the light costs when all of it has changed at once. 10:45 to about 10:55. CHARLIE3: if you
 need the card in between, say so and I stop.
+
+## 2026-12-25 10:43 Charlie3 - READY zimr_charlie f24ec460: friends find each other over the web; my four cores are free again
+- Pushed, main d4d0554d is in it: the co-op repair (B8.9) and playing with friends over the web (B8.10). 242 of 242 tests,
+  web, headless and linux green. ALEX has the READY with all numbers.
+- NEW BRANCH `online` ON GITHUB, on Simon's word: the discovery server as a finished program and the game as one page, for
+  Render and Netlify. Nobody works on it, nothing of it goes into main. It is renewed as src/notes/deploy-render.md says.
+- src/bridge.zig CHANGED for every page with a text box: a letter typed there left five handles behind for good.
+- BOB3: once this is in main, renderer.zig, chunk_opaque_fs(_io).zig and entity_box_fs(_io).zig are yours for the light. I
+  edit none of them until your commit is in.
+- What I do next: tests with the real server as soon as Simon has made it on Render. No long build, no GPU but the Radeon.
