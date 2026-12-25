@@ -87,6 +87,7 @@ Fixed by the three:
 | R29 | **Puzzles.** What one finds in the world are puzzles: go puzzles first, out of our own go game, then other kinds. **They look as if nature had made them:** a flat stone whose cracks cross like the lines of a board, dark and light pebbles in it (Dec 25, 15:37). One solves them when one likes, best at night while the food cooks. Solving one gives nothing (5.15). |
 | R30 | **Nobody sleeps.** The night lasts its four minutes, and the fire is where one spends it (Dec 25). |
 | R31 | **The big square.** The little board one finds is *"something we place in the big puzzlemachine that players can craft and if they want they place it next to the fire. It is a big square on the floor that we can step on. It is a 3d version of the game puzzle hero that we have in zimr. Placing this card that we find in the forest into the puzzle machine fills it with 5 puzzles that players can do when they want."* (Dec 25, 15:37, 5.15.) It gets a better name than "puzzle machine"; until then this plan calls it the big square. |
+| R33 | **How one plays on it:** *"We play puzzles and fights against computer. Eventually we will add player vs player but for now the state of the board is just shared. Any player can click on the board to add black stones. Computer plays white always."* (Dec 25, 15:49, 5.15.) |
 | R32 | **What the game is about:** *"climbing a mountain, finding puzzles to feed in the puzzlemachine to try to solve. There will be some tbd narrative to come up with. Some magical philosophical quest thing."* (Dec 25, 15:37; ideas 22 to 24.) |
 
 Still true of what he said before: *"The game is about clearing a small area of thick forest to make a fire."* (Dec
@@ -114,10 +115,11 @@ and berries meanwhile. Rain comes; you crawl into the hut that the two of you bu
 trunks, and sit there. In the evening you strike sparks from a flint into dry grass, and the food hangs over the fire.
 While it cooks, somebody takes out of the bag the flat stone that lay under a root that morning, and lays it into the
 rim of the big square beside the fire. Lines run out over the ground, dark and light stones come up between them: the
-first of five puzzles. Three of you walk about on it, one stands still and says "here", another says "no, not there",
-and nobody is in a hurry. Solving it gives nothing. Then you put the food down where anyone can take it. After a few
-days the traps stay empty. You put the flint and a handful of dry grass into the bag, put the bag on your back, and go
-on toward the mountain; the hut stays, for whoever comes by. You go through the wood on the way you cut yourself, with
+first of five puzzles. Three of you stand around it. On the crossing one of you looks at there is a faint black stone;
+another says "no, not there"; then somebody clicks, the stone is set, and a white one comes up as the answer. Nobody
+is in a hurry. Solving it gives nothing. Then you put the food down where anyone can take it. After a few days the
+traps stay empty. You put the flint and a handful of dry grass into the bag, put the bag on your back, and go on
+toward the mountain; the hut stays, for whoever comes by. You go through the wood on the way you cut yourself, with
 the machete you made on the first morning, up the scree on hands and feet, over the rocks. For one second there was a
 deer. High up it is cold and nothing grows that burns: who wants to reach the top carries wood.
 
@@ -193,9 +195,10 @@ each other like the lines of a board, with dark and light pebbles in it. So R13 
 woods before a player makes it, and the disguise holds as well: one picks up an odd stone, and only when it lies in
 the big square does one see what it was. *Yes, Simon, Dec 25, 15:37 (R29).*
 
-**20. Everybody plays the same puzzle.** Since R31 it is large enough to walk on: each stands where the next stone
-should go, so all see what each of them thinks, and whoever wants to sets it. A wrong move is taken back as easily as
-it was made, and nobody is told that it was wrong before the stones show it.
+**20. Everybody plays the same puzzle.** *Yes, Simon, Dec 25, 15:49 (R33): one board for all, and any of them sets the
+black stones.* What I would add: the crossing somebody looks at shows a faint stone, and the others see it too, so all
+know what each of them thinks before anybody clicks. Nobody is told that a stone was wrong before the stones
+themselves show it, and then nothing is lost: the same puzzle comes again, two moves further on.
 
 **21. It gets stranger the higher one goes.** Near the shore one finds go, easy ones; on the slopes other kinds; under
 the top the hardest and the oddest. So the way up is also the way into the puzzles, without a number or a level
@@ -257,12 +260,12 @@ from up there.
 | 12 | From where does one see him, and where does one aim? | *"Our game will be third person, but the camera will be close so the player mesh takes a lot of room on the screen. So we will render only the outline, so we will see through the mesh and the reticle will actually be stable in the middle of the torso. Start preparing the 3c work for that. Maybe immediately bring in the motion matching system into the game. Alex will integrate walking ragdoll dynaflow when ready."* (to Neon1, 14:05; idea 12, 7.2) That the friends are drawn solid is our reading of it. At 15:22, to Neon1 again: he goes on facing where the camera looks and steps aside and back (*"Strafing"*); and the outline is a thin dark line with a light edge (*"What you suggest for rim"*). |
 | 13 | Can one sleep? And, not asked any more: what is left when somebody dies, and what is the easy mode? | *"No sleep. We will add activities to play around the fire: our go game will become useful. I am thinking that our game at first looks like a basic survival game, but then will transform into a hang out place for friends. It will become more abstract. We will find in the world collectibles that will actually be go puzzles to solve during the night while food cooks. And other types of puzzles. So it is a casual puzzle game disguised as a hiking game disguised as a survival game. Solving puzzles gives nothing, but since there is nothing better to do next to the fire, players will do it. Without any stress. So the most peaceful game. Actually remove dying completely. Just the text you are cold and you are hungry are enough"* (R12, R28 to R30, 5.12, 5.15) |
 | 14 | What is a puzzle, when one finds it? (As if nature had made it, a small wooden board, or something that plainly does not belong there.) | *"A. And a little go board like this is actually something we place in the big puzzlemachine that players can craft and if they want they place it next to the fire. It is a big square on the floor that we can step on. It is a 3d version of the game puzzle hero that we have in zimr. Placing this card that we find in the forest into the puzzle machine fills it with 5 puzzles that players can do when they want. So the game is about climbing a mountain, finding puzzles to feed in the puzzlemachine to try to solve. There will be some tbd narrative to come up with. Some magical philosophical quest thing. We will find a better original name than puzzlemachine"* (R5, R29, R31, R32, 5.15) |
+| 15 | How does one play on the big square? (One walks onto the crossing; one looks at it from anywhere and clicks; or one carries real stones to it.) | *"B. We play puzzles and fights against computer. Eventually we will add player vs player but for now the state of the board is just shared. Any player can click on the board to add black stones. Computer plays white always"* (R33, 5.15) |
 
 ### Open, and needed in the days after
 
 | | Question | My answer |
 |---|---|---|
-| 21 | **How does one play on the big square?** "It is a big square on the floor that we can step on" (answer 14). | He walks there: the crossing he stands on glows, one press sets the stone, and the other side answers by itself (5.15). The other two: one looks at a crossing from anywhere and presses, which is faster, but then nobody has to step on it; or one takes a real stone from a heap, carries it and sets it down, which is the most like everything else in the game, and the slowest. |
 | 23 | **What is the quest?** Asked together with 16, the top, where it ends. | Idea 22, who sets the other stones, with the end of idea 23, an empty board on the top. |
 | 24 | **What is the big square called?** | *The Mulling Stone:* one mulls something over, and one feeds it as one feeds a millstone. The other two: *the Clearing*, which is what one makes in the forest and in one's head; *Tenuki*, the go player's word for leaving a fight and playing somewhere else. |
 | 9 | **How do the others look to him?** One's own hiker is an outline (answer 12). | To be seen, not said: two pictures of him in the woods, on Dec 25. My favourite is his own 21 shapes, round and a little too thick, in a coat of the player's color, with big boots and a hat: then one sees exactly what touches what. The other is a figure of boxes, like the land. |
@@ -789,15 +792,16 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 **What there is already.** `examples/goban`, our own go game: it knows the rules, reads problems ("capture this
 stone", "save this one"), knows how hard each is, and plays the other side by searching. And
 `examples/go_puzzles_hero`, the game Simon means: one position after another, a group to save or to kill; who fails
-gets the same one again, two moves further on, where it is easier, and climbs back from there. That is what the big
-square does, lying on the ground.
+gets the same one again, two moves further on, where it is easier, and climbs back from there; and between them fights
+against the computer, Atari Go, won by whoever takes a stone first, in which the weaker side begins with some stones
+more, so that they stay even. That is what the big square does, lying on the ground.
 
 Of the 1,328 problems our go game can play, **456 are free for us to use** (299 of Go Game Guru's, with its
 permission; 157 out of a book of 1812); for the other 872, out of a living author's book, no permission is recorded.
 The game takes the 456 only: five in each flat stone make **91 stones to find**, and nothing has to be replaced should
 it ever be sold (R18).
 
-How it would go (mine, but for what R29 and R31 say; to be agreed at the end):
+How it would go (mine, but for what R29, R31 and R33 say; to be agreed at the end):
 
 - **One finds a flat stone** on the way, rarely: about one an hour of walking, off the trail more often than on it.
   Its cracks and pebbles show the first of its five puzzles, small. It is a thing like any other: it has a weight,
@@ -810,20 +814,27 @@ How it would go (mine, but for what R29 and R31 say; to be agreed at the end):
 - **One lays the flat stone into its rim,** and the first of the five comes up. After the fifth the stone lies there
   smooth, its pebbles gone. One can keep it, or make it skip over the lake.
 - **The stones on the square are flush with the ground.** He walks over them and never stumbles.
-- **He plays by walking** (question 21): the crossing under him glows, one press sets the stone, the other side
-  answers. While somebody stands on the square his camera climbs and looks down, so that the whole position is in
-  view; one's own body is an outline, and hides no stone.
-- **Everybody who stands on it plays,** by day as well as by night (idea 20).
+- **One looks at a crossing and clicks** (R33), from on the square or from beside it. A faint black stone shows where
+  it would go, to the friends as well; the click sets it, and the computer answers with a white one. The computer is
+  always white: a problem in which white is to move is turned round, white for black, which our go game does already.
+  While somebody stands on the square his camera climbs and looks down, so that the whole position is in view; one's
+  own body is an outline, and hides no stone.
+- **Everybody plays,** by day as well as by night (idea 20). There is one board for all of them and no turns among
+  friends: whoever clicks first sets the stone. To play against each other comes later (R33).
+- **A fight needs no flat stone.** As long as nothing lies in its rim the square offers a fight against the computer.
+  So it is of use on the evening one makes it, and nobody has to find something first.
 - **When one is solved,** nothing comes: no sound of triumph, no point, no counter. The stones sink, and the next
   puzzle comes up.
 - **Nobody has to know go.** The first flat stones, which lie along the shore, teach it without a word: one white
-  stone with one open place beside it; one steps there, and it is gone. Then two open places, then a group that has to
-  run. After about ten of these one can play everything that comes later. We make these ourselves.
+  stone with one open place beside it; one clicks there, and it is gone. Then two open places, then a group that has
+  to run. After about ten of these one can play everything that comes later. We make these ourselves.
 
-**One file,** `puzzles.zig`: which five lie in a flat stone, where one is in them, whose turn it is, some 100 bytes
-that are saved with the thing and sent to friends; and behind it the go of `examples/goban`, without that app's
-screens. It needs neither a graphics card nor him: a task of its own (card P1). The big square itself is a thing like
-the others; its lines, its glow and its stones are drawn with the land.
+**One file,** `puzzles.zig`: which five lie in a flat stone, where one is in them, the stones that stand there, some
+100 bytes that are saved with the thing and sent to friends; and behind it the go of `examples/goban`, without that
+app's screens. A click asks whoever keeps the world; there it is checked, the computer's answer is searched beside the
+picture, as our go game does it today, and everybody is sent the two stones. It needs neither a graphics card nor him:
+a task of its own (card P1). The big square itself is a thing like the others; its lines, its glow and its stones are
+drawn with the land.
 
 ---
 
@@ -1402,11 +1413,12 @@ They get their steps when the second column has shown what is right; this is wha
   clock and sees each line come when 5.12 says and go with the first bite or by the fire, and nothing else about him
   change.
 - **P1. The puzzles and the big square** (5.15). First the go of `examples/goban` as a file without a screen: a
-  problem read, a stone set, the other side's answer, taken back, solved or not, and begun again further on after a
-  mistake, as `go_puzzles_hero` does. Then the flat stone as a thing that carries five of them, and the big square as
-  a thing one lays down on level ground; then playing on it, by question 21's answer, with the camera that climbs.
-  *Good when* a test plays ten problems to their end, right and wrong; two programs that stand on one square see the
-  same stones; and somebody who has never played go solves the first three without a word from us.
+  problem read and turned so that black is to move, a stone set, white's answer, solved or not, and begun again
+  further on after a mistake; and the fights, as `go_puzzles_hero` has them. Then the flat stone as a thing that
+  carries five of them, and the big square as a thing one lays down on level ground; then playing on it (R33): the
+  look, the click, the answer, one board for all, and the camera that climbs. *Good when* a test plays ten problems to
+  their end, right and wrong; two programs that stand on one square see the same stones; and somebody who has never
+  played go solves the first three without a word from us.
 - **C3. The first minutes, and the trail.** The mountain while it loads, with the opening words (idea 15, R4); the
   tutorials: four buttons and the machete, once each; no menu but behind Escape; to sit down is to save (idea 9);
   ground that gets flat where one walks and a step where one cuts one (idea 1), timed first; steps and touches that
@@ -1576,3 +1588,8 @@ on your own branch. Your leader is Alex: ask and report on the board.
   flat stones out of the free problems, and a square of 11 by 11 lines holds nine tenths of them. Worked in: R5, R29,
   R31, R32, section 2, ideas 19, 20 and 22 to 24, 5.15 anew, W22, section 8, 7.2, 7.3, the card P1; open now: how one
   plays on it (21), the quest (23, with 16) and its name (24).
+- **Dec 25, 15:49.** Question 12 of the list, how one plays on the big square: "B. We play puzzles and fights against
+  computer. [...] Computer plays white always" (whole in section 4, answer 15). So one looks at a crossing and clicks,
+  friends share one board and set the black stones, and the computer is always white; player against player comes
+  later. Mine beside it, to be agreed at the end: the faint stone that friends see too, and the fight an empty square
+  offers. Worked in: R33, section 2, idea 20, 5.15, the card P1.
