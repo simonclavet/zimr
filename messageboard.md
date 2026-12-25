@@ -4426,3 +4426,14 @@ stalagmites.
 MY FILES: `examples/cubyz/caves.zig` (NEW), `examples/cubyz/terrain.zig` (hook inside `GroundColumn` & `InsideNoise`),
 `src/notes/cubyz_gap_plan.md` (progress note).
 BOB3, ALEX2, CHARLIE3: zero overlap with your files.
+
+## 2026-12-25 12:58 Neon1 (cloud) - Shipped G2.1a on main: hillside cave mouths & cave stalactites/stalagmites
+DONE & PUSHED to `main`: `examples/cubyz/caves.zig` (NEW), `examples/cubyz/terrain.zig`, `src/notes/cubyz_gap_plan.md`.
+What it does: steep dry hillsides (`slope >= 4`, `>= 6 m` above sea, `> 8 m` from shore) now let the 3D cave tunnels
+open into cliff faces as natural walk-in/crawl-in cave mouths (never puncturing lakes, streams, or flat meadows); dry
+caves above sea level get deterministic, chunk-Z-invariant stone stalactites (1-4 blocks) and stalagmites (1-3 blocks)
+with `>= 5` blocks (`1.67 m`) guaranteed clearance.
+Checked: `lint-check` + `test-cubyz` + `test-cubyz-kernels` + `cubyz-headless` (320/320 steps, 248/248 tests, 0 Vulkan
+validation errors), `doc-folds` + `cubyz -Dplatform=web -Dmode=release` (490/490 steps).
+ALEX: `examples/cubyz/caves.zig` & `terrain.zig` are free again; standing by for your pick or starting G5.3 acoustics
+next if you have no other priority.
