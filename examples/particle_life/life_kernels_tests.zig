@@ -17,6 +17,9 @@ const life_rules = @import("life_rules.zig");
 const Pair = life_rules.Pair;
 const Table = life_rules.Table;
 const most_kinds = life_rules.most_kinds;
+const life_settings = @import("life_settings.zig");
+const Physics = life_settings.Physics;
+const Settings = life_settings.Settings;
 const life = @import("life_kernels.zig");
 const g = life.g;
 const kindOf = life.kindOf;
@@ -174,17 +177,6 @@ test "particle life: the same start gives the same life, whatever the order of t
     try expectEqualSlices(Vec2, &velocity, g.B.velocity[0..particle_count]);
 }
 
-test "particle life: a step is a straight line, so a picture can show any time within it" {
-    startForTest(7, life_rules.tableOf(.{ .seed = 2, .kinds = kind_count }));
-    step(false);
-    step(false);
-    for (0..particle_count) |particle| {
-        // Where it was before the step, as `life_light_vs` finds it again.
-        const back: Vec2 = placeOf(g.B.bodies[particle]) - g.B.velocity[particle] * splat2(g.P.step_seconds);
-        try expect(length(shortWay(back, placeOf(g.B.sorted[particle]))) < 1e-5);
-    }
-}
-
 test "particle life: a particle that feels nothing goes straight on, at its own speed" {
     startForTest(6, @splat(@splat(.{ .pull = 0, .core = 0.2, .reach = 1 })));
     g.P.core_push = 0;
@@ -275,7 +267,22 @@ test "particle life: the brush draws in, turns and paints whoever is under it, a
     }
 }
 
+test "particle life: the smallest world one can ask for has room for its grid, in a window of any shape" {
+    const fewest: u32 = @trunc(Physics.ranges.count[0]);
+    for ([_]f32{ 250, Physics.ranges.neighbours[1] }) |neighbours| {
+        for ([_]f32{ 0.25, 0.3, 0.46, 1, 1.6, 2.17, 4 }) |shape| {
+            const settings: Settings = .{
+                .shape = shape,
+                .physics = .{ .count = fewest, .neighbours = neighbours },
+            };
+            // Five cells each way, or a particle would meet the same cell twice. The grid insists on it.
+            const layout: k.grid.Layout = life.layoutOf(fewest, settings.world());
+            try expect(@min(layout.columns, layout.rows) >= 5);
+        }
+    }
+}
+
 test {
     _ = life_rules;
-    _ = @import("life_settings.zig");
+    _ = life_settings;
 }

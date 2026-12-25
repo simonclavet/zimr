@@ -39,7 +39,7 @@
 <figure><img width="240" height="240" src="particle_life_pictures/story_400.jpg" alt="Patches have become cells, and dark gaps open between them."><figcaption><b>4.</b> After 7</figcaption></figure>
 <figure><img width="240" height="240" src="particle_life_pictures/story_1200.jpg" alt="Large creatures made of several cells, with space around them."><figcaption><b>5.</b> After 20</figcaption></figure>
 </div>
-<p class="dim">A smaller world from its beginning. Nothing is added on the way.</p>
+<p class="dim">A smaller world from its beginning. Nothing is added on the way. The seconds are the world&rsquo;s own: on your machine they may go by a good deal faster.</p>
 
 <p>The stops:</p>
 
@@ -48,7 +48,7 @@
   <li><a href="#tour-distance">Near and far</a></li>
   <li><a href="#tour-net">How not to ask everybody</a></li>
   <li><a href="#tour-helpers">A thousand helpers, and one long bench</a></li>
-  <li><a href="#tour-clock">A clock of its own</a></li>
+  <li><a href="#tour-clock">As many steps as fit</a></li>
   <li><a href="#tour-lamps">Every dot is a little lamp</a></li>
   <li><a href="#tour-seed">A world in a number</a></li>
   <li><a href="#tour-water">The same net, under water</a></li>
@@ -157,7 +157,7 @@
 
 <h3 id="tour-net">How not to ask everybody</h3>
 
-<p>Now the bad news. On a large screen there are 65,536 particles. If each of them had to look at every other, that would be more than four billion looks, for one tiny step in time. And we want sixty steps a second.</p>
+<p>Now the bad news. On a large screen there are 65,536 particles. If each of them had to look at every other, that would be more than four billion looks, for one tiny step in time. And we want sixty steps a second, at the very least.</p>
 
 <p>But we just said that a particle can only see so far. So nearly all of those looks would find nobody. The question is how to know that <em>before</em> looking.</p>
 
@@ -247,44 +247,48 @@
 
 <p class="dim"><b>In the experts&rsquo; words:</b> the helpers run <b>compute shaders</b>, also called <b>kernels</b>. This way of lining up is a <b>counting sort</b>, adding as you go is a <b>prefix sum</b>, and taking a seat in one instant is an <b>atomic operation</b>. Reading what somebody else is writing is a <b>data race</b>, and a program that always does the same is <b>deterministic</b>. Details: <a href="#three-kernels">3.3</a>, <a href="#fixed-order">3.4</a>, <a href="#runs-repeat">4.4</a>.</p>
 
-<h3 id="tour-clock">A clock of its own</h3>
+<h3 id="tour-clock">As many steps as fit</h3>
 
 <p>Time in this world goes in small steps, a sixtieth of a second each. At every step a particle feels its neighbours, gets a little faster or slower, and moves a little.</p>
 
-<p>It&rsquo;s tempting to make one step for each picture on the screen. But screens differ. An ordinary one shows 60 pictures a second, a good phone 120, a player&rsquo;s monitor 144. On those, the whole world would run in fast motion. That&rsquo;s not a made-up example. Zimr&rsquo;s own water demo had this very mistake, and ran twice as fast on a 120 Hz screen, until we built this one and went looking.</p>
+<p>How many steps for each picture on the screen? One is the easy answer, but not a good one. On a phone that shows 120 pictures a second, the world would run twice as fast as on an ordinary screen. And a strong graphics card, with time for thirty steps, would sleep through most of it.</p>
 
-<p>So the world gets a clock of its own. For every picture, it checks how much time has gone by since the last one, and takes as many steps as fit into it. What&rsquo;s left over is kept for the next picture.</p>
+<p>Some worlds have a right speed. Everybody knows how water falls, so zimr&rsquo;s water demo looks at the clock, and takes as many steps as time has gone by. But nobody knows how fast a creature made of dots ought to live! So here we can ask for all there is: as many steps as this machine can take, as long as the screen still gets its 60 pictures a second.</p>
+
+<p>How many is that? Nobody can say in advance. But the program can try. It begins with one step for each picture, then takes two, four, eight, and all it looks at is whether the pictures still come on time. When they don&rsquo;t, that was too much. It goes back to a little less than what fits, stays there for two seconds, and then, carefully, tries one more.</p>
 
 <figure class="drawing">
-<svg viewBox="0 0 440 234" role="img" aria-label="The path of one particle: five solid dots, one for each step of the world, and between them rings, one for each picture of a faster screen." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
-  <path d="M40 120 L130 62.9 L220 30.8 L310 36.4 L400 74" stroke="#475569" stroke-width="1.5" fill="none"/>
-  <circle cx="58" cy="108.6" r="7" fill="none" stroke="#fde68a" stroke-width="2"/>
-  <circle cx="95.5" cy="84.8" r="7" fill="none" stroke="#fde68a" stroke-width="2"/>
-  <circle cx="133" cy="61.8" r="7" fill="none" stroke="#fde68a" stroke-width="2"/>
-  <circle cx="170.5" cy="48.5" r="7" fill="none" stroke="#fde68a" stroke-width="2"/>
-  <circle cx="208" cy="35.1" r="7" fill="none" stroke="#fde68a" stroke-width="2"/>
-  <circle cx="245.5" cy="32.4" r="7" fill="none" stroke="#fde68a" stroke-width="2"/>
-  <circle cx="283" cy="34.7" r="7" fill="none" stroke="#fde68a" stroke-width="2"/>
-  <circle cx="320.5" cy="40.8" r="7" fill="none" stroke="#fde68a" stroke-width="2"/>
-  <circle cx="358" cy="56.5" r="7" fill="none" stroke="#fde68a" stroke-width="2"/>
-  <circle cx="395.5" cy="72.1" r="7" fill="none" stroke="#fde68a" stroke-width="2"/>
-  <circle cx="40" cy="120" r="9" fill="#38bdf8"/><text x="40" y="148" text-anchor="middle" font-size="12">step 1</text>
-  <circle cx="130" cy="62.9" r="9" fill="#38bdf8"/><text x="130" y="90.9" text-anchor="middle" font-size="12">step 2</text>
-  <circle cx="220" cy="30.8" r="9" fill="#38bdf8"/><text x="220" y="58.8" text-anchor="middle" font-size="12">step 3</text>
-  <circle cx="310" cy="36.4" r="9" fill="#38bdf8"/><text x="310" y="64.4" text-anchor="middle" font-size="12">step 4</text>
-  <circle cx="400" cy="74" r="9" fill="#38bdf8"/><text x="400" y="102" text-anchor="middle" font-size="12">step 5</text>
-  <circle cx="60" cy="190" r="9" fill="#38bdf8"/><text x="78" y="195">where the world&rsquo;s steps put it</text><circle cx="60" cy="216" r="7" fill="none" stroke="#fde68a" stroke-width="2"/><text x="78" y="221">where a fast screen&rsquo;s pictures show it</text>
+<svg viewBox="0 0 440 226" role="img" aria-label="How many steps a picture gets, over twelve seconds: 1, 2, 4, 8, 16, 32, where pictures come late, then 14, slowly up to 17, late again, 13 for four seconds, and up once more. What fits is 14." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <path d="M46 196 V191.1 H58.2 V186.2 H70.9 V176.5 H83.7 V157 H96.4 V118 H109.7 V40 H117.1 V127.8 H183.4 V122.9 H201.5 V118 H221.1 V113.1 H233.3 V132.6 H362.7 V127.8 H380.8 V122.9 H398.8 V118 H418.4 V113.1 H428 V196 Z" fill="#0c4a6e"/>
+  <path d="M46 191.1 H58.2 V186.2 H70.9 V176.5 H83.7 V157 H96.4 V118 H109.7 V40 H117.1 V127.8 H183.4 V122.9 H201.5 V118 H221.1 V113.1 H233.3 V132.6 H362.7 V127.8 H380.8 V122.9 H398.8 V118 H418.4 V113.1 H428" stroke="#38bdf8" stroke-width="2" fill="none"/>
+  <path d="M46 127.8 H428" stroke="#fde68a" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <path d="M103.8 114 v-9 M110.7 36 v-9 M111.8 36 v-9 M113.1 36 v-9 M114.4 36 v-9 M115.5 36 v-9 M116.6 36 v-9 M117.6 123.8 v-9 M204.6 114 v-9 M211.5 114 v-9 M219 114 v-9 M224.3 109.1 v-9 M228.5 109.1 v-9 M232.8 109.1 v-9 M401.5 114 v-9 M408.9 114 v-9 M415.8 114 v-9 M421.6 109.1 v-9 M425.9 109.1 v-9" stroke="#fb7185" stroke-width="2.5"/>
+  <path d="M46 196 H428" stroke="#94a3b8"/>
+  <path d="M46 196 v5" stroke="#94a3b8"/><text x="46" y="216" text-anchor="middle" font-size="12">0 s</text>
+  <path d="M109.7 196 v5" stroke="#94a3b8"/><text x="109.7" y="216" text-anchor="middle" font-size="12">2</text>
+  <path d="M173.3 196 v5" stroke="#94a3b8"/><text x="173.3" y="216" text-anchor="middle" font-size="12">4</text>
+  <path d="M237 196 v5" stroke="#94a3b8"/><text x="237" y="216" text-anchor="middle" font-size="12">6</text>
+  <path d="M300.7 196 v5" stroke="#94a3b8"/><text x="300.7" y="216" text-anchor="middle" font-size="12">8</text>
+  <path d="M364.3 196 v5" stroke="#94a3b8"/><text x="364.3" y="216" text-anchor="middle" font-size="12">10</text>
+  <path d="M428 196 v5" stroke="#94a3b8"/><text x="428" y="216" text-anchor="middle" font-size="12">12</text>
+  <text x="38" y="195.1" text-anchor="end" font-size="12">1</text>
+  <text x="38" y="161" text-anchor="end" font-size="12">8</text>
+  <text x="38" y="122" text-anchor="end" font-size="12">16</text>
+  <text x="38" y="44" text-anchor="end" font-size="12">32</text>
+  <text x="14" y="20" font-size="12" fill="#94a3b8">steps in a picture</text>
+  <text x="428" y="95.8" text-anchor="end" fill="#fde68a">what fits</text>
+  <text x="125.6" y="52" fill="#fb7185">too many: pictures come late</text>
 </svg>
-<figcaption>The steps are few, and the pictures are many. Between two steps, a particle moves in a straight line.</figcaption>
+<figcaption>Twelve seconds on a machine that has time for 14 steps in each picture. Nobody tells it. It finds out.</figcaption>
 </figure>
 
-<p>On a fast screen, most pictures now fall between two steps. That&rsquo;s fine. A particle moves in a straight line from one step to the next, so we know where it is in between, and draw it there. The motion is smooth on any screen, and the world goes at the same speed on all of them.</p>
+<p>Why try again at all? Because things change. A phone gets warm and slows down, and a step takes longer once the particles have gathered in crowds. But each time the clock has to go back, it waits twice as long before the next try: two seconds, four, eight, and in the end two minutes. So you&rsquo;ll hardly ever notice.</p>
 
-<p class="dim"><b>In the experts&rsquo; words:</b> steps that are always equally long are a <b>fixed timestep</b>, what is left over is kept in an <b>accumulator</b>, and drawing between two steps is <b>interpolation</b>. Details: <a href="#clock">6.1</a>, <a href="#between-steps">6.2</a>.</p>
+<p class="dim"><b>In the experts&rsquo; words:</b> steps that are always equally long are a <b>fixed timestep</b>. Taking twice as much until it&rsquo;s too much is a <b>slow start</b>, and waiting twice as long after each failure is <b>exponential backoff</b>. Computers share the internet in much the same way. Details: <a href="#clock">6.1</a>, <a href="#right-speed">6.2</a>.</p>
 
 <h3 id="tour-lamps">Every dot is a little lamp</h3>
 
-<p>Now we have 65,536 places, sixty times a second, and they are in the memory of the graphics card. That&rsquo;s a stroke of luck, because it&rsquo;s the graphics card that has to draw them. So they never travel at all. The rest of the computer only says &ldquo;one more step&rdquo;, and then &ldquo;now draw them&rdquo;.</p>
+<p>Now we have 65,536 new places for every picture, and they are in the memory of the graphics card. That&rsquo;s a stroke of luck, because it&rsquo;s the graphics card that has to draw them. So they never travel at all. The rest of the computer only says &ldquo;one more step&rdquo;, and then &ldquo;now draw them&rdquo;.</p>
 
 <p>We could draw each particle as a coloured disc. That&rsquo;s clear, and a bit dull. So let each of them be a little lamp instead.</p>
 
@@ -373,7 +377,7 @@
 
 <h3 id="tour-try">Try it yourself</h3>
 
-<p><a href="particle_life/">Open the live demo</a>, and give the crowd ten seconds to find itself. The button in the corner opens the panel. The mouse, or one finger, is a brush.</p>
+<p><a href="particle_life/">Open the live demo</a>, and give the crowd a few seconds to find itself. The button in the corner opens the panel. The mouse, or one finger, is a brush.</p>
 
 <table>
   <tr><th>Change this</th><th>How</th><th>And see</th></tr>
@@ -385,10 +389,11 @@
   <tr><td>trail</td><td>slide it up</td><td>who goes where</td></tr>
   <tr><td>The view</td><td>the wheel, or two fingers</td><td>single particles, from close by</td></tr>
   <tr><td>Time</td><td><kbd>Space</kbd></td><td>it stand still. You can still look around</td></tr>
+  <tr><td>most steps</td><td>slide it down to 1</td><td>the same life, but calm</td></tr>
 </table>
 
 <div class="good">
-<b>The whole tour in one breath.</b> Particles of a few kinds, and one table that says who likes whom, one-sided if it wants to be. Up close everybody pushes, and far away there is nothing. A net of squares finds the neighbours, and a long bench keeps them side by side, always in the same order. The world has a clock of its own. Every particle is a little lamp, their light adds up, and it is brought down to the screen with its colours kept. That&rsquo;s all there is. The creatures come by themselves.
+<b>The whole tour in one breath.</b> Particles of a few kinds, and one table that says who likes whom, one-sided if it wants to be. Up close everybody pushes, and far away there is nothing. A net of squares finds the neighbours, and a long bench keeps them side by side, always in the same order. The world takes as many steps as the machine has time for. Every particle is a little lamp, their light adds up, and it is brought down to the screen with its colours kept. That&rsquo;s all there is. The creatures come by themselves.
 </div>
 
 <h2 id="course">The full course</h2>
@@ -444,8 +449,8 @@ Every block of code is copied from the source by a tool when the page is built, 
   </ol></li>
 <li><a href="#part6">Time</a>
   <ol>
-  <li><a href="#clock">A clock with steps of one length</a></li>
-  <li><a href="#between-steps">Between two steps</a></li>
+  <li><a href="#clock">As many steps as fit</a></li>
+  <li><a href="#right-speed">A world with a right speed</a></li>
   </ol></li>
 <li><a href="#part7">To the screen</a>
   <ol>
@@ -491,13 +496,14 @@ Every block of code is copied from the source by a tool when the page is built, 
 
 <h3 id="one-frame">1.1 From the clock to the screen</h3>
 
-<p>Sixty times a second, or as often as the screen asks, <code>update</code> runs once. This is all it sets in motion:</p>
+<p>Sixty times a second, <code>update</code> runs once. This is all it sets in motion:</p>
 
 <pre class="sketch">
 time since the last picture
   |
   v
-FixedClock.stepsFor  how many steps are due
+FastestClock.stepsFor
+                     how many steps fit
   |
   |  each step, for every particle,
   |  on the graphics card:
@@ -543,10 +549,10 @@ endDrawing
 
 <details class="src-fold" data-src="examples/particle_life/particle_life.zig" data-decl="fn advance(">
   <summary><code>advance</code></summary>
-  <pre><code class="zig">/// Lets the world live for as many steps as the time since the last frame asks for.
+  <pre><code class="zig">/// Lets the world live for as many steps as the machine has time for.
 fn advance(f: *z.Frame, s: *State) void {
-    const steps: u32 = if (s.is_paused) 0 else s.clock.stepsFor(f.time.delta_time);
-    s.pace.count(f.time.delta_time, steps);
+    const steps: u32 = if (s.is_paused) 0 else s.clock.stepsFor(f.time.raw_delta_time);
+    s.pace.count(f.time.raw_delta_time, steps);
     if (steps == 0) {
         return;
     }
@@ -561,8 +567,8 @@ fn advance(f: *z.Frame, s: *State) void {
         .rows = s.layout.rows,
         .cell_width = s.layout.cell_size[0],
         .cell_height = s.layout.cell_size[1],
-        .step_seconds = s.clock.step_seconds,
-        .keep = exp2(-s.clock.step_seconds / physics.glide),
+        .step_seconds = step_seconds,
+        .keep = exp2(-step_seconds / physics.glide),
         .strength = physics.strength / physics.neighbours,
         .core_push = physics.core_push,
         .brush_x = touch[0],
@@ -594,7 +600,7 @@ fn advance(f: *z.Frame, s: *State) void {
 <table>
   <tr><th>piece</th><th>what it does</th></tr>
   <tr><td><code>k.grid</code></td><td>finds the neighbours: chapter 3. In <code>src/kompute.zig</code></td></tr>
-  <tr><td><code>z.FixedClock</code></td><td>says when a step is due: chapter 6. In <code>src/fixed_clock.zig</code></td></tr>
+  <tr><td><code>z.FastestClock</code></td><td>finds how many steps fit into a picture: chapter 6. In <code>src/fastest_clock.zig</code></td></tr>
   <tr><td><code>z.DrawStorage</code></td><td>draws from the kernels&rsquo; buffers: chapter 7. In <code>src/draw3d.zig</code></td></tr>
   <tr><td><code>z.LightCanvas</code></td><td>adds up light: chapter 8. In <code>src/light_canvas.zig</code></td></tr>
 </table>
@@ -640,7 +646,7 @@ fn advance(f: *z.Frame, s: *State) void {
   <pre><code class="zig">/// The world's size, in reaches: as large as its particles ask for, to have as many neighbours as they should.
 pub fn world(settings: *const Settings) Vec2 {
     const area: f32 = _f32(settings.physics.count) * pi / settings.physics.neighbours;
-    const height: f32 = @sqrt(area / settings.shape);
+    const height: f32 = @max(@sqrt(area / settings.shape), least_side / @min(settings.shape, 1));
     return .{ height * settings.shape, height };
 }</code></pre>
 </details>
@@ -667,7 +673,7 @@ half_way = (reach - core) / 2
 
 <p>Above zero, a particle goes toward the other one; below zero, away from it. The first line doesn&rsquo;t ask for the kinds: up close, everybody pushes.</p>
 
-<p>The kernels ask this question for every pair they look at, two billion times a second on a large screen. So it is worth a second look. Written with <code>if</code>s, it could send the threads of a graphics card down different paths, and they&rsquo;d have to wait for each other. But both parts are <em>nothing</em> outside their own range, so we can work out both and add them. <code>@min</code> and <code>@max</code> do the cutting:</p>
+<p>The kernels ask this question for every pair they look at, two billion times a second on a large screen, and that&rsquo;s with a single step for each picture. So it is worth a second look. Written with <code>if</code>s, it could send the threads of a graphics card down different paths, and they&rsquo;d have to wait for each other. But both parts are <em>nothing</em> outside their own range, so we can work out both and add them. <code>@min</code> and <code>@max</code> do the cutting:</p>
 
 <pre data-src="examples/particle_life/life_kernels.zig" data-decl="pub fn pullAt("><code class="zig">/// How hard a particle goes toward another at `distance`; below zero, away from it. Inside the core everybody pushes,
 /// the closer the harder. From there the pair's own pull grows until half-way to the reach, and is nothing again at the
@@ -769,7 +775,7 @@ half = step / 2
   <tr><td>262,144</td><td>68,719 million</td><td>132 million</td></tr>
 </table>
 
-<p>And that sixty times a second. In the second column, four times the particles make sixteen times the work. In the third they make four times the work, so a larger card simply gets a larger world.</p>
+<p>And that for every step. In the second column, four times the particles make sixteen times the work. In the third they make four times the work, so a larger card simply gets a larger world.</p>
 
 <h3 id="layout">3.2 The net</h3>
 
@@ -1248,12 +1254,12 @@ pub fn live(particle: u32) void {
 
 <h3 id="runs-repeat">4.4 The same start, the same life</h3>
 
-<p>Start the same seed twice, and thirty seconds later the two pictures are the same, down to the last pixel. That isn&rsquo;t luck. It takes three things, and each of them is easy to lose:</p>
+<p>Start the same seed twice, let both take two thousand steps, and the two pictures are the same, down to the last pixel. That isn&rsquo;t luck. It takes three things, and each of them is easy to lose:</p>
 
 <ul>
   <li>No kernel reads what another thread of the same kernel writes. (<code>live</code> doesn&rsquo;t, as we just saw.)</li>
   <li>The order within a cell is settled, not left to the threads (<a href="#fixed-order">3.4</a>).</li>
-  <li>Every step is equally long, whatever the screen does (<a href="#clock">6.1</a>).</li>
+  <li>Every step is equally long, however many of them a picture gets (<a href="#clock">6.1</a>).</li>
 </ul>
 
 <p>Is it worth the trouble? For the fun of sharing a seed, perhaps. For finding mistakes, always. When two runs must be the same, one can compare a change of the code with the version before it, picture by picture, and ask for zero pixels of difference. While we built this, that question was asked dozens of times.</p>
@@ -1418,11 +1424,263 @@ pub fn keepInRange(values: anytype) void {
 
 <h2 id="part6">6. Time</h2>
 
-<h3 id="clock">6.1 A clock with steps of one length</h3>
+<h3 id="clock">6.1 As many steps as fit</h3>
 
-<p>A screen shows 60 pictures a second, or 90, or 120, or 144, and now and then it misses one. A simulation wants steps of one length, always. If it took one step per picture, the world would run twice as fast on a good phone. That is not a made-up example: the old fluid demo did exactly that.</p>
+<p>At 60 pictures a second there are 16.7 milliseconds for each. Drawing takes some of them, and all the others can go to steps. How many that makes depends on the graphics card, on the number of particles, on how closely they crowd together, and on how warm the phone is. So it&rsquo;s nothing one could write into a program. It has to be found out, and found out again.</p>
 
-<p>So a clock stands in between. It collects the time that went by, hands out whole steps, and keeps the rest for next time:</p>
+<p>What is there to go by? The processor is done with a picture long before the graphics card is, and a browser doesn&rsquo;t have to tell how long the card worked. But one thing every machine tells for free: when it&rsquo;s time for the next picture. If the card has too much to do, that comes late. It&rsquo;s all that <code>z.FastestClock</code> ever looks at:</p>
+
+<pre data-src="src/fastest_clock.zig" data-decl="fn watch(" data-in="pub const FastestClock ="><code class="zig">/// Goes back when the frames fall behind, and tries more when they were in time for long enough.
+fn watch(clock: *FastestClock, delta_time: f32) void {
+    const frame_length: f32 = @min(delta_time * frames_per_second, longest_frame);
+    clock.lateness = @max(clock.lateness + frame_length - 1 - made_good, 0);
+    const frames_seen: u32 = clock.frames - frames_under_way;
+    if (clock.lateness &gt; most_lateness) {
+        clock.goBack(frames_seen);
+    } else if (frames_seen &gt;= clock.tries_after and clock.steps &lt; clock.most_steps) {
+        clock.tryMore();
+    }
+}</code></pre>
+
+<p>Time is counted in pictures here: a <code>frame_length</code> of 1 is on time, and 2 is a whole picture late. A late one alone is no reason to worry. It has many causes, and most have nothing to do with us: a page that is still loading, a message that pops up. So lateness is added up, every picture that is on time makes a little of it good, and only when the pictures are two and a half behind, there were too many steps.</p>
+
+<p><b>How far back?</b> It can be read from how soon it went wrong. If the pictures fell two and a half behind in the course of a hundred, each of them took 2.5&nbsp;% too long, so with 2.5&nbsp;% fewer steps they would just fit. The clock takes eight tenths of that, because the browser wants to draw its own page too.</p>
+
+<pre data-src="src/fastest_clock.zig" data-decl="fn goBack(" data-in="pub const FastestClock ="><code class="zig">/// There were too many: it takes fewer, and stays there for twice as long as the last time.
+fn goBack(clock: *FastestClock, frames_seen: u32) void {
+    // With one step there is nothing to take away.
+    if (clock.steps &gt; 1) {
+        // The sooner the frames fell behind, the more there were too many.
+        const slowness: f32 = 1 + most_lateness / _f32(frames_seen);
+        // On some displays a frame that is a little late waits for a whole one more, and all looks far too slow.
+        // But what was in time a moment ago would be again.
+        const fitting: f32 = @max(_f32(clock.steps) / slowness, _f32(clock.steps_before) + 0.5);
+        const fewer: u32 = @round(share_taken * fitting);
+        clock.steps = clamp(fewer, 1, clock.steps - 1);
+        clock.patience = clamp(clock.patience * 2, first_patience, most_patience);
+        clock.tries_after = clock.patience;
+    }
+    clock.steps_before = 0;
+    clock.frames = 0;
+    clock.lateness = 0;
+}</code></pre>
+
+<p>The comment in the middle tells of a trap. On some screens, a picture that is ready a millisecond too late has to wait for the screen&rsquo;s next beat, and comes a whole one late. A clock that believes what it sees takes the machine for half as fast as it is, and never gets past half of what it could do. This one remembers how many steps were fine a moment ago, and knows that they would be fine again.</p>
+
+<p><b>How much more?</b> At first, twice as many each time. From one step to 64, that takes six tries, each less than half a second long. But once there have been too many, the clock knows about where the edge is, and goes on in small steps:</p>
+
+<pre data-src="src/fastest_clock.zig" data-decl="fn tryMore(" data-in="pub const FastestClock ="><code class="zig">/// In time for long enough: twice as many steps as long as there never were too many, and later a few more.
+fn tryMore(clock: *FastestClock) void {
+    const knows_too_many: bool = clock.patience &gt; 0;
+    const more: u32 = if (knows_too_many) @max(clock.steps / 16, 1) else clock.steps;
+    clock.steps_before = clock.steps;
+    clock.steps += more;
+    clock.tries_after = if (knows_too_many) frames_to_add else frames_to_double;
+    clock.frames = 0;
+    clock.lateness = 0;
+}</code></pre>
+
+<p><b>How often?</b> Less and less. Every try that goes too far costs a few late pictures. That&rsquo;s why the clock stays for two seconds after the first one, four after the second, and in the end two minutes. When the machine gets slower, on the other hand, it doesn&rsquo;t wait at all: the pictures come late, and it goes back.</p>
+
+<details class="src-fold" data-src="src/fastest_clock.zig" data-decl="pub const FastestClock =">
+  <summary><code>z.FastestClock</code>, all of it</summary>
+  <pre><code class="zig">/// Says how many steps a frame takes: as many as the machine can, at 60 frames a second.
+pub const FastestClock = struct {
+    /// More it never takes, however fast the machine is.
+    most_steps: u32 = 64,
+    /// How many steps a frame has now.
+    steps: u32 = 1,
+    /// How many it had before the clock tried more: those were not too many. 0 once it has gone back.
+    steps_before: u32 = 0,
+    /// The frames since the number of steps changed.
+    frames: u32 = 0,
+    /// How far the frames are behind, in frames.
+    lateness: f32 = 0,
+    /// After how many frames in time the clock tries more.
+    tries_after: u32 = frames_to_double,
+    /// How many frames it last stayed after it had gone back; 0 as long as it never had to.
+    patience: u32 = 0,
+
+    pub const frames_per_second: f32 = 60;
+    /// The first frames after a change still show what was before it: a GPU works a little behind.
+    const frames_under_way: u32 = 4;
+    /// So far behind, there were too many steps. A frame or two alone are a hiccup, and those have many reasons.
+    const most_lateness: f32 = 2.5;
+    /// What a frame in time makes good: after a second or two, a hiccup is forgotten.
+    const made_good: f32 = 0.03;
+    /// The longest a single frame counts, in frames: the page was loading, or nobody was looking at it.
+    const longest_frame: f32 = 2.4;
+    /// Of the steps that would just fit, how many it takes: the browser wants to draw its page too.
+    const share_taken: f32 = 0.8;
+    const frames_to_double: u32 = 20;
+    const frames_to_add: u32 = 30;
+    /// Two seconds, and two minutes.
+    const first_patience: u32 = 120;
+    const most_patience: u32 = 7200;
+
+    /// There were too many: it takes fewer, and stays there for twice as long as the last time.
+    fn goBack(clock: *FastestClock, frames_seen: u32) void {
+        // With one step there is nothing to take away.
+        if (clock.steps &gt; 1) {
+            // The sooner the frames fell behind, the more there were too many.
+            const slowness: f32 = 1 + most_lateness / _f32(frames_seen);
+            // On some displays a frame that is a little late waits for a whole one more, and all looks far too slow.
+            // But what was in time a moment ago would be again.
+            const fitting: f32 = @max(_f32(clock.steps) / slowness, _f32(clock.steps_before) + 0.5);
+            const fewer: u32 = @round(share_taken * fitting);
+            clock.steps = clamp(fewer, 1, clock.steps - 1);
+            clock.patience = clamp(clock.patience * 2, first_patience, most_patience);
+            clock.tries_after = clock.patience;
+        }
+        clock.steps_before = 0;
+        clock.frames = 0;
+        clock.lateness = 0;
+    }
+
+    /// In time for long enough: twice as many steps as long as there never were too many, and later a few more.
+    fn tryMore(clock: *FastestClock) void {
+        const knows_too_many: bool = clock.patience &gt; 0;
+        const more: u32 = if (knows_too_many) @max(clock.steps / 16, 1) else clock.steps;
+        clock.steps_before = clock.steps;
+        clock.steps += more;
+        clock.tries_after = if (knows_too_many) frames_to_add else frames_to_double;
+        clock.frames = 0;
+        clock.lateness = 0;
+    }
+
+    /// Goes back when the frames fall behind, and tries more when they were in time for long enough.
+    fn watch(clock: *FastestClock, delta_time: f32) void {
+        const frame_length: f32 = @min(delta_time * frames_per_second, longest_frame);
+        clock.lateness = @max(clock.lateness + frame_length - 1 - made_good, 0);
+        const frames_seen: u32 = clock.frames - frames_under_way;
+        if (clock.lateness &gt; most_lateness) {
+            clock.goBack(frames_seen);
+        } else if (frames_seen &gt;= clock.tries_after and clock.steps &lt; clock.most_steps) {
+            clock.tryMore();
+        }
+    }
+
+    /// How many steps to take in a frame `delta_time` seconds after the last. It wants the time as it was,
+    /// `f.time.raw_delta_time`: in the other one, late frames are smoothed away. Ask once a frame, and not while the
+    /// world stands still.
+    pub fn stepsFor(clock: *FastestClock, delta_time: f32) u32 {
+        if (comptime host.kind == .headless) {
+            // These frames come out of a script: they are never late, and every run has to be the same run.
+            return 1;
+        }
+        clock.frames += 1;
+        if (clock.frames &gt; frames_under_way) {
+            clock.watch(delta_time);
+        }
+        clock.steps = @min(clock.steps, clock.most_steps);
+        return clock.steps;
+    }
+
+    /// Something else is simulated now, more of it or less: the search begins again.
+    pub fn startOver(clock: *FastestClock) void {
+        const most_steps: u32 = clock.most_steps;
+        clock.* = .{ .most_steps = most_steps };
+    }
+};</code></pre>
+</details>
+
+<p>Now, how does one test such a thing? Not on a machine, because everything depends on which one it is. On machines that don&rsquo;t exist! A few numbers describe one: how long its graphics card takes for a step and for a picture, how often its screen shows one, how many pictures the browser may be ahead. A minute on it is over in a fifth of a millisecond, so the test can ask for all kinds of them:</p>
+
+<pre data-src="src/fastest_clock.zig" data-decl="test &quot;FastestClock: most of the steps that fit"><code class="zig">test "FastestClock: most of the steps that fit, at 60 frames a second, on machines of every kind" {
+    for ([_]f64{ 0.5, 1, 3, 6.5 }) |step_ms| {
+        for ([_]f64{ 60, 90, 120, 144 }) |display_frames_per_second| {
+            for ([_]usize{ 1, 2 }) |frames_ahead| {
+                var machine: Machine = .{
+                    .step_ms = step_ms,
+                    .display_frames_per_second = display_frames_per_second,
+                    .frames_ahead = frames_ahead,
+                };
+                var clock: FastestClock = .{};
+                // It is there after a few seconds...
+                const at_first: Machine.Seen = machine.runFor(&amp;clock, 5);
+                try expect(at_first.frames_per_second &gt; 55);
+                // ... and stays.
+                const later: Machine.Seen = machine.runFor(&amp;clock, 60);
+                try expect(later.steps_a_frame &gt; 0.75 * machine.stepsThatFit());
+                // Its trials go a little over it.
+                try expect(later.steps_a_frame &lt; machine.stepsThatFit() + 0.1);
+                try expect(later.frames_per_second &gt; 59.4);
+            }
+        }
+    }
+}</code></pre>
+
+<details class="src-fold" data-src="src/fastest_clock.zig" data-decl="const Machine =">
+  <summary>A machine made of a few numbers</summary>
+  <pre><code class="zig">/// A machine to try the clock on: a GPU that takes its time for each picture and each step, a display, and a browser
+/// that lets the app be a frame or two ahead of the GPU.
+const Machine = struct {
+    step_ms: f64,
+    picture_ms: f64 = 2,
+    display_frames_per_second: f64 = 60,
+    /// How many frames may be under way at once: 1 or 2. With 1, a frame that is a little late makes the next one wait
+    /// for a whole frame of the display.
+    frames_ahead: usize = 2,
+    now_ms: f64 = 0,
+    /// When the GPU is done with the last frame, and with the one before it.
+    done_ms: [2]f64 = .{ 0, 0 },
+    pacer: FramePacer = .{},
+    /// How long the last frame was, in seconds.
+    delta_time: f32 = 0,
+
+    /// What one sees of a machine in some seconds.
+    const Seen = struct { steps_a_frame: f64, frames_per_second: f64 };
+
+    /// How many steps fit in a frame, whole ones: one at least.
+    fn stepsThatFit(machine: Machine) f64 {
+        const display_ms: f64 = 1000 / machine.display_frames_per_second;
+        const frame_ms: f64 = 1000.0 / 60.0;
+        // One at a time, each has to be done when the display wants the next: some are shorter than others where the
+        // display's own rate is no multiple of 60.
+        const shortest_ms: f64 = @floor(frame_ms / display_ms + 1e-6) * display_ms;
+        const time_ms: f64 = if (machine.frames_ahead == 1) shortest_ms else frame_ms;
+        return @max(@floor((time_ms - machine.picture_ms) / machine.step_ms), 1);
+    }
+
+    fn drawFrame(machine: *Machine, steps: u32) void {
+        const one_before_ms: f64 = machine.done_ms[0];
+        const work_ms: f64 = machine.picture_ms + _f64(steps) * machine.step_ms;
+        machine.done_ms = .{ @max(machine.now_ms, one_before_ms) + work_ms, one_before_ms };
+        const last_ms: f64 = machine.now_ms;
+        var is_next_drawn: bool = false;
+        while (!is_next_drawn) {
+            machine.now_ms += 1000 / machine.display_frames_per_second;
+            const may_go_on: bool = machine.done_ms[machine.frames_ahead - 1] &lt;= machine.now_ms;
+            is_next_drawn = may_go_on and machine.pacer.shouldRun(machine.now_ms, 60);
+        }
+        machine.delta_time = @floatCast((machine.now_ms - last_ms) / 1000);
+    }
+
+    fn runFor(machine: *Machine, clock: *FastestClock, seconds: f64) Seen {
+        const begin_ms: f64 = machine.now_ms;
+        var frames: f64 = 0;
+        var steps: f64 = 0;
+        while (machine.now_ms &lt; begin_ms + seconds * 1000) {
+            const steps_now: u32 = clock.stepsFor(machine.delta_time);
+            machine.drawFrame(steps_now);
+            steps += _f64(steps_now);
+            frames += 1;
+        }
+        const seconds_seen: f64 = (machine.now_ms - begin_ms) / 1000;
+        return .{ .steps_a_frame = steps / frames, .frames_per_second = frames / seconds_seen };
+    }
+};</code></pre>
+</details>
+
+<p>Other tests give it hiccups of up to three seconds, make it slower and faster again while it runs, and count how often it is disturbed. The trap from above was found like this too, and not by looking at a screen.</p>
+
+<p>One thing is different when nobody is looking. In a run without a window, for a test or a picture in this tutorial, no picture ever comes late, and each gets exactly one step. So such a run is the same every time (<a href="#runs-repeat">4.4</a>).</p>
+
+<h3 id="right-speed">6.2 A world with a right speed</h3>
+
+<p>Water is another matter. If it falls ten times as fast, it isn&rsquo;t ten times as good, it&rsquo;s wrong, and everybody sees it. In a world like that, the number of steps has to follow the time that really went by. And not the number of pictures: with three steps for each of them, the water would run twice as fast on a phone that shows 120 a second. That is not a made-up example. The old fluid demo did exactly that, until we built this one and went looking.</p>
+
+<p>So the water of <a href="#part10">chapter 10</a> has a clock of another kind. It collects the time that went by, hands out whole steps, and keeps the rest for next time:</p>
 
 <pre data-src="src/fixed_clock.zig" data-decl="pub const FixedClock ="><code class="zig">/// Says how many steps of one length a frame has to take, and keeps the rest of its time for the next.
 pub const FixedClock = struct {
@@ -1455,22 +1713,11 @@ pub const FixedClock = struct {
 
 <p>Two details make it pleasant in practice.</p>
 
-<p><b>It may take a step a little early.</b> Pictures never come at exactly equal times. If a step is due every 16.67 ms and a picture comes after 16.6, a strict clock says &ldquo;not yet&rdquo;, and hands out two steps the next time. One, none, two, one: that stutters. With a tenth of a step of grace, it&rsquo;s one, one, one.</p>
+<p><b>It may take a step a little early.</b> Pictures never come at exactly equal times. The water takes three steps in 16.67 ms. If a picture comes after 16.6, a strict clock hands out two, and the next time four. Three, two, four, three: that stutters. With a tenth of a step of grace, it&rsquo;s three, three, three.</p>
 
 <p><b>It gives up on what it can&rsquo;t catch.</b> If the machine is too slow for its steps, each late picture owes more of them, which makes the next one later still. A limit on the steps in one picture breaks that spiral. The world then runs in slow motion, which is a much nicer way to be too slow than a page that hangs.</p>
 
-<h3 id="between-steps">6.2 Between two steps</h3>
-
-<p>On a screen with 144 pictures a second, most pictures have no step at all. Drawn as they are, the particles would stand still for two or three pictures and then jump. The eye sees that at once, on slow and smooth motion most of all.</p>
-
-<p>But we know where they are in between. A step ends with <code>place += velocity * step</code>, a straight line. So a particle that is <code>t</code> seconds before the end of its step is at <code>place - velocity * t</code>. The clock knows <code>t</code>: it is what a whole step has left after the time already kept. One line in the vertex shader does it, for free:</p>
-
-<pre class="sketch">
-behind_seconds = (1 - left_over) &middot; step
-position = body - velocity &middot; behind_seconds
-</pre>
-
-<p>The picture is therefore always up to one step late, a sixtieth of a second, and perfectly smooth. Nobody can see the first, and everybody sees the second.</p>
+<p>Which of the two does a world need? Imagine it ten times as fast. If you&rsquo;d say &ldquo;that&rsquo;s wrong&rdquo;, it needs the second one. If you&rsquo;d say &ldquo;oh, more!&rdquo;, it needs the first.</p>
 
 <h2 id="part7">7. To the screen</h2>
 
@@ -1488,12 +1735,10 @@ position = body - velocity &middot; behind_seconds
     };
     const particle: u32 = io_in.instance_index();
     const body: Vec = io_in.bodies(particle);
-    // A step is a straight line, so the place between two steps is known: the picture runs smoothly on any screen.
-    const position: Vec2 = Vec2{ body[0], body[1] } - io_in.velocity(particle) * splat2(io_in.u.behind_seconds);
 
     // The world has no edges, so a particle is in many places, a world apart. It is drawn where it is nearest to the
     // middle of the picture: one can go in one direction for ever.
-    const straight: Vec2 = position - io_in.u.center;
+    const straight: Vec2 = Vec2{ body[0], body[1] } - io_in.u.center;
     const away: Vec2 = straight - io_in.u.world * @round(straight / io_in.u.world);
     const place: Vec2 = away * io_in.u.scale + corner * io_in.u.half_light;
 
@@ -1517,10 +1762,7 @@ s.lights = try .init(gpa, f.gpu, .{
     .fragment = @embedFile("life_light_fs.wgsl"),
     .blend = .additive,
     .color_format = z.LightCanvas.format,
-}, .{
-    .bodies = pipe.deviceField(.bodies),
-    .velocity = pipe.deviceField(.velocity),
-});
+}, .{ .bodies = pipe.deviceField(.bodies) });
 
 s.lights.draw(f.gl, .{ ... }, .{
     .corners = 6,
@@ -1528,7 +1770,7 @@ s.lights.draw(f.gl, .{ ... }, .{
 });
 </pre>
 
-<p>The names <code>bodies</code> and <code>velocity</code> come from the interface file. Misspell one, or forget it, and it doesn&rsquo;t compile.</p>
+<p>The name <code>bodies</code> comes from the interface file. Misspell it, or forget it, and it doesn&rsquo;t compile.</p>
 
 <details class="src-fold" data-src="src/draw3d.zig" data-decl="pub fn DrawStorage(" data-in="pub const draw_storage =">
   <summary><code>z.DrawStorage</code></summary>
@@ -1745,14 +1987,19 @@ fn drawLife(f: *z.Frame, s: *State) void {
     // Seen from too far, a light would fall between the pixels. It is drawn larger then, and as much weaker.
     const drawn_radius: f32 = @max(radius, 1);
     const share: f32 = radius / drawn_radius;
-    s.canvas.open(f, .{ .exposure = look.brightness, .glow = look.glow, .trail = look.trail });
+    s.canvas.open(f, .{
+        .exposure = look.brightness,
+        .glow = look.glow,
+        .trail = look.trail,
+        // In the world's time: the life looks the same, however fast it goes.
+        .seconds = if (s.is_paused) f.time.delta_time else _f32(s.clock.steps) * step_seconds,
+    });
     s.lights.draw(f.gl, .{
         .center = s.view.target,
         .world = s.world,
         .scale = splat2(2 * s.view.zoom) / window,
         .half_light = splat2(2 * drawn_radius) / window,
         .brightness = share * share,
-        .behind_seconds = (1 - s.clock.left_over) * s.clock.step_seconds,
         .kinds = _f32(settings.rules.kinds),
     }, .{ .corners = 6, .shapes = settings.physics.count });
     s.canvas.close(f);
@@ -1774,7 +2021,8 @@ pub fn open(canvas: *LightCanvas, f: *Frame, look: Look) void {
     }
     canvas.look = look;
     const is_kept: bool = look.trail &gt; 0 and canvas.frames_held &gt; 0;
-    const keep: f32 = if (is_kept) exp2(-f.time.delta_time / look.trail) else 0;
+    const seconds: f32 = look.seconds orelse f.time.delta_time;
+    const keep: f32 = if (is_kept) exp2(-seconds / look.trail) else 0;
     // lint:off scope-balance: `close` ends it
     wgpu_app.beginTextureModeRaw(f.gl, canvas.pictures[0], if (is_kept) null else dark);
     if (is_kept) {
@@ -1892,9 +2140,11 @@ pub fn close(canvas: *LightCanvas, f: *Frame) void {
 
 <p>A photograph with a long exposure shows a moving light as a line. To have that, don&rsquo;t clear the canvas before a new picture, but lay a dark, almost transparent sheet over the old one. What was drawn long ago lies under many sheets.</p>
 
-<p>How dark is the sheet? As with the honey, the right way to say it is a half-life: <code>keep = 2 ^ (-time / trail)</code>, with the time that really went by. Then a trail is equally long on every screen.</p>
+<p>How dark is the sheet? As with the honey, the right way to say it is a half-life: <code>keep&nbsp;=&nbsp;2&nbsp;^&nbsp;(-time&nbsp;/&nbsp;trail)</code>.</p>
 
-<p>And there&rsquo;s a trap. When old light stays, the canvas holds more of it, so the picture would get brighter with every bit of trail: nine times as bright with the usual one, at 60 pictures a second. The canvas therefore counts how many pictures&rsquo; worth of light it holds, by the very same rule, and shows the sum divided by that number:</p>
+<p>But which time? Not the one on your watch. With twelve steps in each picture, everybody gets twelve times as far from one picture to the next. A trail that fades by your watch would be twelve times as long, and the world would drown in fog. (We looked. It does.) So it fades in the world&rsquo;s own time, by the steps of the picture. Then a trail is as long as ever, on every screen and at any speed.</p>
+
+<p>And there&rsquo;s a trap. When old light stays, the canvas holds more of it, so the picture would get brighter with every bit of trail: nine times as bright with the usual one, at one step for each picture. The canvas therefore counts how many pictures&rsquo; worth of light it holds, by the very same rule, and shows the sum divided by that number:</p>
 
 <pre class="sketch">frames_held = frames_held &middot; keep + 1</pre>
 
@@ -1973,6 +2223,7 @@ fn spawn(f: *const z.Frame, s: *State) void {
     @memset(at_rest[0..count], .{ 0, 0 });
     s.pipe.upload(.velocity, at_rest[0..count]);
     uploadPairs(s);
+    s.clock.startOver();
     s.brush.kind = @min(s.brush.kind, kinds - 1);
     s.panel.chosen = .{ @min(s.panel.chosen[0], kinds - 1), @min(s.panel.chosen[1], kinds - 1) };
     // All of the world, or as much as the window's shape lets one see without an end of it.
@@ -2266,7 +2517,7 @@ pub fn viscosity(particle: u32) void {
 
 <h3 id="real-cards">11.3 What only a real card can say</h3>
 
-<p>Everything on this page was measured on a graphics card made of software, inside a rented computer. It is honest about results, down to the bit, and useless for speed. How many particles <em>your</em> card can take, you&rsquo;ll have to ask your card: the panel shows pictures and steps per second, and outside of a browser the time of every kernel.</p>
+<p>Everything on this page was measured on a graphics card made of software, inside a rented computer. It is honest about results, down to the bit, and useless for speed. How many particles <em>your</em> card can take, you&rsquo;ll have to ask your card: the bar at the top shows how many steps it takes in each picture, and the panel, outside of a browser, the time of every kernel.</p>
 
 <p>Real cards have opinions of their own, too. While this was being written, a colleague found a loop that one maker&rsquo;s compiler gets wrong without a word, while two other cards run it correctly. That&rsquo;s why <code>zbuild vk-host-test</code> exists: it runs the same kernels on whatever card is in the machine, and lays the numbers beside the processor&rsquo;s.</p>
 
@@ -2283,7 +2534,13 @@ pub fn viscosity(particle: u32) void {
 
 <p>Every public declaration of the pieces described here, as its source tells it.</p>
 
-<!--doc-folds:ref src/fixed_clock.zig src/light_canvas.zig examples/particle_life/life_rules.zig examples/particle_life/life_settings.zig examples/particle_life/life_kernels.zig-->
+<!--doc-folds:ref src/fastest_clock.zig src/fixed_clock.zig src/light_canvas.zig examples/particle_life/life_rules.zig examples/particle_life/life_settings.zig examples/particle_life/life_kernels.zig-->
+<p><strong><code>src/fastest_clock.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>FastestClock</code></td><td>Says how many steps a frame takes: as many as the machine can, at 60 frames a second.</td></tr>
+</table>
+
 <p><strong><code>src/fixed_clock.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>

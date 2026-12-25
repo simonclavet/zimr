@@ -48,6 +48,9 @@ const kernel_programs: [life.kernels.len]Pipe.KernelWgsl = blk: {
 const light_io = @import("life_light_vs_io.zig");
 const Lights = z.DrawStorage(light_io);
 
+/// How long a step is, in the world's own seconds.
+const step_seconds: f32 = 1.0 / 60.0;
+
 const Tool = enum { pull, push, stir, paint };
 
 /// What the pointer does to the particles under it.
@@ -104,7 +107,8 @@ const State = struct {
     /// The world's size, in reaches, and the grid over it.
     world: Vec2 = .{ 1, 1 },
     layout: k.grid.Layout = undefined,
-    clock: z.FixedClock = .{ .step_seconds = 1.0 / 60.0, .most_steps = 2 },
+    /// A life has no right speed: a frame has as many steps as the machine can take.
+    clock: z.FastestClock = .{},
     pace: z.Pace = .{},
     is_paused: bool = false,
     /// What the window shows of the world.
@@ -167,6 +171,7 @@ fn spawn(f: *const z.Frame, s: *State) void {
     @memset(at_rest[0..count], .{ 0, 0 });
     s.pipe.upload(.velocity, at_rest[0..count]);
     uploadPairs(s);
+    s.clock.startOver();
     s.brush.kind = @min(s.brush.kind, kinds - 1);
     s.panel.chosen = .{ @min(s.panel.chosen[0], kinds - 1), @min(s.panel.chosen[1], kinds - 1) };
     // All of the world, or as much as the window's shape lets one see without an end of it.
@@ -217,7 +222,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .fragment = @embedFile("life_light_fs.wgsl"),
         .blend = .additive,
         .color_format = z.LightCanvas.format,
-    }, .{ .bodies = pipe.deviceField(.bodies), .velocity = pipe.deviceField(.velocity) });
+    }, .{ .bodies = pipe.deviceField(.bodies) });
     const canvas: z.LightCanvas = try .init(gpa, f);
     const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 24);
     s.* = .{
@@ -232,10 +237,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     beginAsAtFirst(f, s);
 }
 
-/// Lets the world live for as many steps as the time since the last frame asks for.
+/// Lets the world live for as many steps as the machine has time for.
 fn advance(f: *z.Frame, s: *State) void {
-    const steps: u32 = if (s.is_paused) 0 else s.clock.stepsFor(f.time.delta_time);
-    s.pace.count(f.time.delta_time, steps);
+    const steps: u32 = if (s.is_paused) 0 else s.clock.stepsFor(f.time.raw_delta_time);
+    s.pace.count(f.time.raw_delta_time, steps);
     if (steps == 0) {
         return;
     }
@@ -250,8 +255,8 @@ fn advance(f: *z.Frame, s: *State) void {
         .rows = s.layout.rows,
         .cell_width = s.layout.cell_size[0],
         .cell_height = s.layout.cell_size[1],
-        .step_seconds = s.clock.step_seconds,
-        .keep = exp2(-s.clock.step_seconds / physics.glide),
+        .step_seconds = step_seconds,
+        .keep = exp2(-step_seconds / physics.glide),
         .strength = physics.strength / physics.neighbours,
         .core_push = physics.core_push,
         .brush_x = touch[0],
@@ -338,14 +343,19 @@ fn drawLife(f: *z.Frame, s: *State) void {
     // Seen from too far, a light would fall between the pixels. It is drawn larger then, and as much weaker.
     const drawn_radius: f32 = @max(radius, 1);
     const share: f32 = radius / drawn_radius;
-    s.canvas.open(f, .{ .exposure = look.brightness, .glow = look.glow, .trail = look.trail });
+    s.canvas.open(f, .{
+        .exposure = look.brightness,
+        .glow = look.glow,
+        .trail = look.trail,
+        // In the world's time: the life looks the same, however fast it goes.
+        .seconds = if (s.is_paused) f.time.delta_time else _f32(s.clock.steps) * step_seconds,
+    });
     s.lights.draw(f.gl, .{
         .center = s.view.target,
         .world = s.world,
         .scale = splat2(2 * s.view.zoom) / window,
         .half_light = splat2(2 * drawn_radius) / window,
         .brightness = share * share,
-        .behind_seconds = (1 - s.clock.left_over) * s.clock.step_seconds,
         .kinds = _f32(settings.rules.kinds),
     }, .{ .corners = 6, .shapes = settings.physics.count });
     s.canvas.close(f);
@@ -399,6 +409,8 @@ fn showRules(f: *z.Frame, u: Ui, s: *State) void {
     u.sameLine(.{});
     u.alignTextToFramePadding();
     u.text("seed {d}", .{s.settings.rules.seed});
+    // The steps of a frame are as many as the machine can take, but never more than this: with one, life is calm.
+    _ = u.slider("most steps", &s.clock.most_steps, .{ .min = 1, .max = 64 });
     if (slide(u, &s.settings.rules, "kinds")) {
         spawn(f, s);
     }
@@ -601,7 +613,7 @@ fn readPaste(f: *z.Frame, s: *State) void {
 }
 
 fn showTimes(u: Ui, s: *State) void {
-    u.text("{d:.0} steps a second", .{s.pace.steps_per_second});
+    u.text("{d} steps a frame, {d:.0} a second", .{ s.clock.steps, s.pace.steps_per_second });
     u.text("{d} x {d} cells", .{ s.layout.columns, s.layout.rows });
     if (s.pace.is_fresh) {
         s.panel.tells_time = s.pipe.kernelMicroseconds(&s.panel.kernel_microseconds);
@@ -626,7 +638,7 @@ fn showInterface(f: *z.Frame, u: Ui, s: *State) void {
     u.style().window_padding = .{ text_size * 0.6, text_size * 0.4 };
 
     u.setNextWindowPos(.{ 0, 0 }, .{});
-    u.setNextWindowSize(.{ @min(window[0], 340), bar_height }, .{});
+    u.setNextWindowSize(.{ @min(window[0], 360), bar_height }, .{});
     if (u.window("bar", .{ .flags = .{ .no_move = true, .no_resize = true, .no_title_bar = true } })) |bar| {
         defer bar.close();
         if (u.button(if (s.panel.is_open) "X" else "=", .{ .size = splat2(rowHeight(u)) })) {
@@ -642,7 +654,7 @@ fn showInterface(f: *z.Frame, u: Ui, s: *State) void {
         }
         u.sameLine(.{});
         u.alignTextToFramePadding();
-        u.text("{d:.0} fps", .{s.pace.frames_per_second});
+        u.text("{d:.0} fps x {d}", .{ s.pace.frames_per_second, s.clock.steps });
     }
     if (!s.panel.is_open) {
         return;
@@ -704,6 +716,8 @@ pub const app: z.AppSpec(State) = .{
             .height = 600,
             .scale_mode = .responsive,
         },
+        // On a faster display too: the time goes to the steps, not to more pictures.
+        .max_frames_per_second = z.FastestClock.frames_per_second,
     },
     .init = initState,
     .deinit = deinit,

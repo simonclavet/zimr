@@ -783,13 +783,15 @@ try world.setLinearVelocity(world.allocator, held.body, velocity + velocity_chan
             <p>
                 The whole life is on the GPU: 65,536 particles on a large screen, fewer on a small one. Each looks only
                 around itself, on the same sorted grid as the fluid's (<code>k.grid</code>), in a world without edges.
-                They are drawn from the kernels' own buffers as light that adds up (<code>z.LightCanvas</code>), with a
-                glow and a short trail. A seed is a whole world, and a line of text carries one to a friend.
+                A frame takes as many steps as the machine can at 60 frames a second, and <code>z.FastestClock</code>
+                finds out how many. The particles are drawn from the kernels' own buffers as light that adds up
+                (<code>z.LightCanvas</code>), with a glow and a short trail. A seed is a whole world, and a line of text
+                carries one to a friend.
             </p>
 
             <figure class="demo-embed" data-demo="particle_life/">
                 <iframe title="particle_life - six kinds of particles that chase and flee each other, on the GPU"></iframe>
-                <figcaption>Live: the first creatures take some ten seconds. Drag to pull them together; <b>new rules</b> makes another world. <a href="particle_life/">open &#8599;</a> &middot; <a href="index.html#particle_life">code</a></figcaption>
+                <figcaption>Live: next to the frame rate, how many steps your GPU takes in each frame. Drag to pull the particles together; <b>new rules</b> makes another world. <a href="particle_life/">open &#8599;</a> &middot; <a href="index.html#particle_life">code</a></figcaption>
             </figure>
 
             <h3 id="robot">A robot from MuJoCo's files</h3>

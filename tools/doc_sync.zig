@@ -200,6 +200,7 @@ const pairs = [_]Pair{
         .doc = "src/notes/tutorials/particle-life-tutorial.html",
         .srcs = &.{
             "src/kompute.zig",
+            "src/fastest_clock.zig",
             "src/fixed_clock.zig",
             "src/draw3d.zig",
             "src/zimrmath.zig",

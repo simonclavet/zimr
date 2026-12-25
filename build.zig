@@ -12231,6 +12231,9 @@ pub fn build(b: *std.Build) void {
             "src/kompute.zig",
             // `fixed_clock.zig` - how many steps of a simulation a displayed frame owes. Its closure is `zm`.
             "src/fixed_clock.zig",
+            // `fastest_clock.zig` - how many steps a frame has room for at 60 frames a second. Its closure is `zm`, the
+            // host's facts and the frame pacer.
+            "src/fastest_clock.zig",
             // `sound.zig` - the mixer, its renderer, the instrument and the worklet's entry points. Its closure is
             // shader-free; `zig build test-sound` runs it alone, in seconds.
             "src/sound.zig",
