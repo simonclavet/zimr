@@ -1369,7 +1369,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         opfs_list_handle: z.web.storage.Handle = 0,
         opening: ?WorldOpening = null,
         last_archive_bytes: ?[]u8 = null,
-        /// Whether that is the world as it is now. It is until the world goes on.
+        /// Whether the menu offers that as a file: until the menu is left and the world goes on.
         is_archive_current: bool = false,
         remote: RemoteServerLink = RemoteServerLink.initOffline(),
         p2p: P2pCoopLink,
@@ -3738,10 +3738,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const playing: bool = app_state.ui_state.screen == .in_game and !app_state.ui_state.chat_open;
         const pointer_locked: bool = z.isPointerLocked(frame.input);
 
-        if (!playing and pointer_locked) {
-            z.enableCursor(frame.input);
-        }
-
         // The mouse or the fingers, never both: a browser reports every finger as the mouse's left button too.
         var thumbs: touch_controls.Wishes = .{};
         var turns_held_item: bool = false;
@@ -4631,14 +4627,18 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             keepByItself(app_state);
         }
 
+        // The mouse steers only while one plays. Every menu lets go of it, also one that stops the world.
+        const is_steering: bool = app_state.ui_state.screen == .in_game and !app_state.ui_state.chat_open;
+        if (!is_steering and z.isPointerLocked(frame.input)) {
+            z.enableCursor(frame.input);
+        }
+
         var ambient_targets: wilderness_audio.AmbientMixTargets = .{ .wind_level = 0.25 };
         if (app_state.session) |*active| {
-            const world_is_running: bool = app_state.ui_state.screen == .in_game or
-                app_state.ui_state.screen == .inventory or
-                app_state.ui_state.screen == .sign_editor or
-                app_state.ui_state.screen == .frame_costs;
-            if (world_is_running) {
-                app_state.is_archive_current = false;
+            if (app_state.ui_state.screen.worldGoesOn(app_state.p2p.playerCount() > 1)) {
+                if (app_state.ui_state.screen != .pause) {
+                    app_state.is_archive_current = false;
+                }
                 app_state.is_kept = false;
                 app_state.keep_in_s -= delta_seconds;
                 const cycle_mult: f32 = clamp(app_state.ui_state.settings.day_cycle_speed, 0.0, 5.0);
