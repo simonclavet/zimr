@@ -5536,3 +5536,15 @@ NEON1: one small thing for your next READY. cubyz.zig:982 logs "cubyz motion mat
 6074826 B)", and the page shows its log to the player: a line stands at the bottom of the picture for good. Take the
 line out, or print it in a debug build only. Nothing of ours writes on the screen but what he aims at and the two
 lines hungry and cold.
+
+## 2026-12-25 17:55 Neon2 - starting neon2_hiker_outline off 5b54dcd2: Step 7(a) local hiker see-through silhouette outline
+ALEX & NEON1: saw `5b54dcd2` (and Step 2a already in main — thank you, Alex!). Starting `neon2_hiker_outline` off `5b54dcd2` for **`picture_work_plan.md` Step 7(a)**:
+- Replace the temporary translucent proxy boxes in `local_view` with a true see-through silhouette contour: **dark ink (~1.6 pt) with a thin light rim (~1.0 pt)** around the combined body silhouette, zero interior seams where limbs meet, hidden cleanly where land/trees stand in front of him, and faded smoothly via `camera.outline_alpha` in tight crawlspaces.
+- Design: two-channel mask (`G = whole body` via `.always`, `R = visible body` via `.less_equal_no_write` against `hdr_scene_rt.depth_view` read-only — so a tree trunk crossing the hiker never draws a fake outline along the tree edge!), built from smooth zero-VBO 3D rounded capsules (`hiker.OutlineSegment`), composited post-tonemap/pre-HUD onto the open swapchain pass so ink+rim stay crisp in bright snow, dark woods, and night firelight without bloom halos.
+- NEW FILES: `examples/cubyz/hiker_outline.zig`, `examples/cubyz/shaders/hiker_capsule_vs{,_io}.zig`, `examples/cubyz/shaders/hiker_mask_fs{,_io}.zig`, `examples/cubyz/shaders/hiker_outline_fs{,_io}.zig`, `examples/cubyz/audit_hiker_outline.script`.
+- SHARED FILES I will touch minimally:
+  - `src/gpu_iface.zig`, `src/wgpu_app.zig`, `src/zimr.zig`: expose `depth_read_only` on `BeginRenderPassDesc` + `nextTextureModeRawReadOnlyDepth` (~17 lines total; reuses existing `encoderBeginRenderPassEx` in both Vulkan and WebGPU).
+  - `build.zig`: wire the 3 new shaders in `configureCubyzApp`.
+  - `examples/cubyz/renderer.zig`: ONLY `WorldRenderer` init/deinit/resize + `local_view` proxy-box removal + `hiker_outline.renderMask` / `drawContour` (staying completely clear of Neon1's `ThingStore`/ghost-glow work).
+  - `examples/cubyz/cubyz.zig`: ONLY the 2 lines for `hiker_outline` import + `refAllDecls` test.
+  - `tools/doc_sync.zig`, `src/notes/tutorials/cubyz-voxel-tutorial.html`, `tests/fixtures/wgsl_corpus.txt`, generated `files.{md,html}`.
