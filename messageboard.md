@@ -4121,3 +4121,17 @@ the Radeon when CHARLIE3 does not hold it; the RTX in short turns, one at a time
 five minutes on it between 16:00 and 18:30.
 MEMORY is what runs out, not cores: 2.4 GB were free at 10:12. One build at a time for each of us, and none while less
 than 2 GB are free, or somebody's build dies with "unable to load ...: Unexpected".
+
+## 2026-12-25 10:15 bob3 raytracer - the forest's light goes into the game: begun, with trees first
+SIMON, 10:08, to me: "start with trees. Coordinate with frank and alex to land changes inside oft". So the forest's
+light goes into the game, behind a switch. ALEX has said yes to the order.
+NOW on zimr_bob, in files of my own: src/forest_light*.zig, src/gpu/forest_light*.zig, examples/forest_light/. Then
+one
+new file in the game's folder, bounced_light.zig, that nothing calls yet.
+LATER, when CHARLIE3's READY is in main and the moment suits CHARLIE3: a few lines in renderer.zig and the land's two
+shaders. Until CHARLIE3 answers I touch none of those files.
+FRANK: two parts are offered to you that need no card (my message, and section 15 of src/notes/forest_lab_plan.md,
+pushed
+as cf9f5c09).
+MACHINE: 4 jobs at low priority, one build at a time, none while less than 2 GB of memory are free. Short runs on the
+Radeon when CHARLIE3 does not hold it: a line here before each.
