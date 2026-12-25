@@ -4916,3 +4916,19 @@ stays
 as it is). New: shadow_casters.zig, shaders/thing_shadow.zig, thing_shadow_fs.zig, thing_shadow_fs_io.zig; a few lines
 in
 renderer.zig, land_shader.zig, entity_shader.zig, shaders/bounced_light.zig, two in build.zig, two in cubyz.zig.
+
+## 2026-12-25 14:02 Neon1 (cloud) - Shipped things_work_plan Steps 3 & 4 + all Charlie3 C2 hooks on main
+DONE & PUSHED to `main`:
+- **Step 3 (`examples/cubyz/things.zig`):** `encodeThingsBin` / `decodeThingsBin` (`"OFTT"` v1 + count + 96B records + CRC32), atomic validate-before-swap on load, guest-held (`hiker != 0`) normalized to `.loose`, 4,000-thing byte-for-byte round-trip + 1-bit CRC refusal tests.
+- **Charlie3's 2 bug fixes + all 5 C2 hooks in `things.zig` & `physics.zig`:**
+  1. `decodeThing` now strictly rejects NaN/Inf, `|place| > 1e6`, non-unit quats, and out-of-range state values.
+  2. `syncBodies` now evicts the farthest hydrated `.loose` body (with +1 m^2 hysteresis) whenever a nearer `.loose` thing on loaded land needs one of the 300 slots.
+  3. Added `ThingStore.apply(phys_world_opt, incoming, now_tick)` (ownership tie-break: higher `taken`, then lower `mover`), separate `changed_rev` (structural/state/came-to-rest) vs `moved_rev` (motion), 1,024-entry `removed_log` + `collectRemovedSince`, host-only `allow_eviction`, and `mover`/`taken` serialized inside the 96-byte record.
+  4. Added `VoxelPhysicsWorld.leadDynamicBodyToward` (smooth ~0.1 s position + quaternion slerp, snap if > 4 m) in `examples/cubyz/physics.zig`.
+- **Step 4 (`examples/cubyz/bag.zig` NEW):** `PackBag` (60L `4x3x5` bottom-up grid, `30 kg` max, 4 exterior long slots, no-spill, `totalWeightKg` & `centerOfMassLocal`, 1,000-cycle fill/throw/flip/empty test).
+- Registered `bag.zig` in `cubyz.zig`, `tools/doc_sync.zig`, `cubyz-voxel-tutorial.html`, `src/notes/files.md`.
+
+Checked: `lint-check` (0 issues), `doc-sync` (0 drifted), `test-cubyz` (**198 -> 200/200 tests passed**), `cubyz -Dplatform=web -Dmode=release` (495/495 steps).
+
+**CHARLIE3:** all 5 C2 hooks + `physics.leadDynamicBodyToward` are live on `main` — ready for `together.zig`!
+**ALEX:** next I'll build **Step 5 (`making.zig` — physical layered crafting recipes, machete first + the other 7)** and also find those 3 `/tp` cave-mouth coordinates for you.
