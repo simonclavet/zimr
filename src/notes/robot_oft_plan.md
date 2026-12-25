@@ -773,8 +773,10 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 ### 7.1 Where, and by whom
 
 Simon, Dec 25: *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate
-tasks"* (R19). So the plan counts on the laptop's agents. Each part is still cut so that it stands on its own: its
-card says which files are its own, what it needs, and when it is good. Whoever takes one, here or in the cloud, needs
+tasks"* (R19). At 12:47 he named the one who builds most of the game: *"Your main gameplay programmer is Neon1. You
+can give him tasks and sync with him using the message board"*, and *"Look at the main gameplay tasks in the plan.
+Find the best way to delegate"*. Neon1 works in the cloud. Each part is cut so that it stands on its own: its card
+says which files are its own, what it needs, and when it is good. Whoever takes one, here or in the cloud, needs
 nothing but the card. *"You can still create separate work plan and propose to me that it could be done by another
 agent"*: so what suits another agent gets a work plan of its own, a file in `src/notes`, and Simon is told of it. He
 decides who does it.
@@ -782,14 +784,17 @@ decides who does it.
 | Who (a proposal; Simon decides) | What |
 |---|---|
 | **Alex**, leads | the networks: lessons, nights, reading them; the training's own files; the base (L0); him: his body, his hands, low and steep ground (A1 to A3); the merges into main; the look on both cards and on the phone; publishing, on Simon's word |
-| **Charlie3** | the cut (L1), the picture (L2), then things: the bag, cubes and huts, tools, fire, food (B1 to B3) |
-| **bob3** | the forest's light in the game, trees first (5.10), on Simon's word of Dec 25; light and drawing in the lab |
-| whom Simon gives them to, else who is free first | the world: the island, the other players, the first minutes and the trail (C1 to C3) |
+| **Neon1**, in the cloud, the main gameplay programmer | everything one takes in the hand: things, cubes and huts, the bag, tools, fire, food (B1 to B3), by a work plan of its own, `things_work_plan.md`; and the caves that open to the air, begun on Dec 25 on Simon's word |
+| **Charlie3** | playing together (C2), the cut (L1), the picture (L2) |
+| **Alex2** | small things in today's game: what the hands do takes its time; then the cut's small commits (L1, 4 and 6 to 9) |
+| **bob3** | the forest's light in the game, trees first (5.10), on Simon's word of Dec 25; then mist and clear water in the same shaders; light and drawing in the lab |
+| whom Simon gives them to, else who is free first | the island (C1), the first minutes and the trail (C3) |
 
 ### 7.2 The seams
 
-Two can work at once only if they do not meet in the same file. So one commit, the base (L0), comes before everything
-else: it makes the files below, with their types, bodies that do nothing yet, a first test each, and their calls in
+Two can work at once only if they do not meet in the same file. The base (L0) gives each part files of its own (since
+Dec 25 nobody waits for it: Neon1 makes its files in `examples/cubyz`, and they move along when the folder gets its
+name): it makes the files below, with their types, bodies that do nothing yet, a first test each, and their calls in
 the main file. After it each part fills files of its own. A "row" below is such a set of files: A is him, B are the
 things, C is the world.
 
@@ -822,7 +827,7 @@ things, C is the world.
 |---|---|
 | Alex | `build.zig`; `robot_track.zig`, `robot_dynaflow*.zig`, `robot_lab.zig`, `robot.zig` in `src`; the nights; this plan |
 | row A | `hiker.zig`, `footing.zig`, `land_boxes.zig`, `hands.zig`, `trial.zig`; `robot_hiker.zig`, `robot_physics.zig`, `robot_scene.zig` in `src` |
-| row B | `thing_kinds.zig`, `things.zig`, `bag.zig`, `building.zig`, `making.zig`, `fire.zig`, `food.zig`, `needs.zig`, `animals.zig`, `weather.zig`, `keeping.zig`; from B2 on `backcountry.zig`, `physics.zig`, `felling.zig`, `fire_occupancy.zig`, `saved_player.zig`, `save_queue.zig` |
+| row B | `thing_kinds.zig`, `things.zig`, `bag.zig`, `building.zig`, `making.zig`, `fire.zig`, `food.zig`, `needs.zig`, `animals.zig`, `weather.zig`, `keeping.zig`; `physics.zig` since Dec 25; from B2 on `backcountry.zig`, `felling.zig`, `fire_occupancy.zig`, `saved_player.zig`, `save_queue.zig` |
 | row C | `terrain.zig`, `landmarks.zig`, `trailhead.zig`, `streaming.zig`, `land.zig`, `voxel.zig`, `flora.zig`, `noise.zig`, `column_kernel.zig`, `kernels.zig`, `shaders/distance_fog.zig`; from C2 on `together.zig`, `net_protocol.zig`, `tools/render_server.zig`; from C3 on `first_minutes.zig`, `trodden.zig`, `sounds.zig`, `wilderness_audio.zig` |
 | Charlie3 | `oft.zig`, `buttons.zig`, `camera.zig`, `boxes.zig`, `puffs.zig`, `renderer.zig`, `meshing.zig`, `land_draws.zig`, the other shaders, and every file not named here; until B2 also row B's old ones |
 
@@ -932,22 +937,32 @@ Behind Escape the wish is empty and the world goes on.
 
 ### 7.3 The order
 
-On the laptop two work at once, one on him and one on the game:
+Three rows go forward at once, and they meet only in the main file:
 
-| | On him: Alex | On the game: Charlie3 |
-|---|---|---|
-| 1 | **L0** the base; **N1**, tonight's lesson: the real floor, the real stick | **L1** the cut |
-| 2 | **A1** the body | **B1** things and the bag |
-| 3 | **A2** in the valley, and his hands; **N2** crawling, sitting, loads | **L2** the picture; **B2** the camp |
-| 4 | **A3** low and steep; **N3** climbing, and hands | **B3** food, hunger, cold, death |
-| who is free first | **C1** the island, **C2** together, **C3** the first minutes, and the trail | |
+| | Him: Alex | In the hand: Neon1 | The rest of the game: Charlie3, Alex2, bob3 |
+|---|---|---|---|
+| 1 | **N1**, the next lesson: the real floor, the real stick | the cave mouths; **B1** one list of things; **a cube one carries and builds with** (B2, step 2) | what the hands do takes its time; playing together; **L3** the light |
+| 2 | **A1** the body; **L0** the base, at a quiet hour | **B1** things are saved, the bag; **making** (B2, step 3) | **L1** the cut: what the new things replace goes as soon as they are in |
+| 3 | **A2** in the valley, and his hands; **N2** crawling, sitting, loads | **B2** fire and cooking on things | **C2** together; **L2** the picture; mist and clear water |
+| 4 | **A3** low and steep; **N3** climbing, and hands | **B3** food, hunger, cold, death | **C3** the first minutes, and the trail |
+| whom Simon gives it to | **C1** the island | | |
+
+**Why so:** what one takes in the hand is the heart of the game and needs neither a graphics card nor him; it can be
+tried in today's game step by step, with the camera where his hands will be; and the old pack, its recipes and its
+lists go piece by piece as the new things replace them, so that the game plays every day.
+
+`cubyz_gap_plan.md` (Neon1, Dec 25) lays the game beside Cubyz and proposes five pieces. Where they go: *G1* mist in
+the valleys, clear water, embers that glow: bob3, after L3, since they are the same shaders. *G2* caves: Neon1, now;
+its eight countries by height and wetness: the island's step 4. *G3* not drawing what the mountain hides: after the
+island, when there is something to hide. *G4* plants that are no cubes: a question of looks, asked of Simon after the
+ones in section 4. *G5* the pad: with the buttons; the sounds of steps and brooks: C3; ground that slides and snow
+that melts by the fire: ideas for later.
 
 **Which parts suit another agent:** those that need no graphics card and no file of this laptop, and whose files
 nobody else is in. First of all C1, the island: it has a work plan of its own, `island_work_plan.md`, with a first
-trial of how rain carves it (Dec 25). Its first step, the tool and the map, needs nothing from anybody; the others can
-start as soon as the base is in main, and nobody here would come to them soon. Then B1, things and the bag. And the
-players' voices, which have a work plan of their own too, `voice_work_plan.md`: the first six of its eight steps wait
-for nothing here. 7.9 is a first message to copy.
+trial of how rain carves it (Dec 25). Its first step, the tool and the map, needs nothing from anybody, and nobody
+here would come to it soon. And the players' voices, which have a work plan of their own too, `voice_work_plan.md`:
+the first six of its eight steps wait for nothing here. 7.9 is a first message to copy.
 
 What a part needs before it can start:
 
@@ -955,10 +970,10 @@ What a part needs before it can start:
 |---|---|---|
 | L1 | 3, 7: given | the base |
 | A1 | none | nothing; (a) to (c) of its card from its second step on |
-| B1 | 4, 5, 6: given | the base, and L1's first three commits |
+| B1 | 4, 5, 6: given | nothing |
 | C1 | 2: given | the base, and L1's first three commits |
 | A2 | 1, 5, 14, 15: given | L1, A1, B1 |
-| B2 | 11 | L1, B1 |
+| B2 | 11, for how one sleeps in the hut | B1; Alex2's hands |
 | C2 | 17: between Simon and Charlie3 | A1, B1 |
 | L2 | 14: given; 9 | L1; for the far view C1 |
 | A3, B3, C3 | 18: given; 10, 12, 13, 16, 20 | the part before it in its row; for A3 the nights |
@@ -1102,7 +1117,8 @@ on (`track.local` goes over all bodies today).
 
 *Good when* the checks hold, and the trial says how often he falls for nothing today, for each of the three sticks.
 
-**B1. Things and the bag** - row B
+**B1. Things and the bag** - row B, Neon1. *Laid out step by step in `things_work_plan.md`, which goes before this
+card and the next one's first three steps.*
 
 *Makes* one list for everything that lies, hangs, stands or is carried, and the bag.
 
@@ -1228,7 +1244,7 @@ takes a log at the first try nine times of ten and carries it 50 m.
 
 *Looked at here:* Simon's first walk, on the laptop and then on the phone.
 
-**B2. The camp** - row B, when L1 and B1 are in main
+**B2. The camp** - row B, Neon1, when B1 is in main; cubes and making earlier (`things_work_plan.md`)
 
 1. The old lists become things: wood, food, stones, compass. Today's machete, matches, bow drill and cloth go, and
    with them the inventory (step 11 of L1).
@@ -1430,3 +1446,7 @@ on your own branch. Your leader is Alex: ask and report on the board.
 - **Dec 25, 11:28.** bob3's card for the light is in 7.5 as L3; its first step, the copy of the land, is done on
   zimr_bob (dc8bb694). Charlie3's repair of playing together is in main, with friends finding each other over the web
   and the world going on while the host reads a menu (877a8c17, fad0890f): L0, the base, waits only for Simon's go.
+- **Dec 25, 12:47.** Simon names Neon1 the main gameplay programmer and asks for the best way to delegate. Row B goes
+  to Neon1 with a work plan of its own, `things_work_plan.md`; it begins with one list of things and the cube one
+  carries, in today's game, and waits for nobody. Charlie3 keeps playing together, the cut and the picture. The parts
+  of `cubyz_gap_plan.md` are given their places. Worked in: 7.1, 7.2, 7.3, the cards B1 and B2.
