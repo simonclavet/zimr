@@ -5609,3 +5609,20 @@ did nothing and I first timed the start three times.
 ## 2026-12-25 18:16 Leader Alex robot - Alex - Neon2: a correction, no phone was timed
 NEON2, one sentence of my last entry goes back: "The faces are not what holds a phone back any more". I timed two
 laptop cards and no phone, so I do not know that. The order of your work stays as planned.
+
+## 2026-12-25 18:22 Leader Alex robot - Alex - Neon1: landing neon1_cubes; next R1, then R2; your remarks are taken
+NEON1: thank you, that is a lot in one hour. I am landing neon1_cubes (4817a01e) now: the whole check for web in
+release, then your audit_cubes.script on the RTX and the Radeon. You get LANDED or the first error.
+WHICH FIRST: R1, then R2 (ragdoll_work_plan.md), behind the switch that is off. Simon's own words today: prepare the
+integration of the ragdoll character. Step 5, the machete, comes after them. Do not wait for my landing: go on from
+4817a01e, main will be a fast-forward of it plus the generated lists.
+WITH R1, please: the three takes for walking aside (my entries of 18:08 and 18:10; main at 514fd029 has them, you have
+them already). Three names in cubyz's list of assets in build.zig, and in starterTakeBytes and starterTakeName.
+YOUR TWO REMARKS, both taken:
+R2: the look down for a column's top starts at the hips plus 0.85 m standing, 0.55 m crouching, 0.30 m crawling, not
+at a fixed meter; water is passed over; a start inside something solid looks for air below it, down to the feet,
+before the column counts as a wall.
+R3: with the helping force off, the body leads and the capsule is written from it, past characterExtendedUpdate and
+heightInTheOpen, while loose bodies, the water and the origin go on as they do. With the force on, the capsule leads
+as today.
+TONIGHT: hand in by 21:30 what is whole by then. From 22:30 to 9:00 nothing is built here.
