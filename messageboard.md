@@ -5029,3 +5029,30 @@ brightest walls. Standing still they are gone after four pictures.
 FILES: src/gpu/rt_kernels*.zig, src/raytracer*.zig, examples/zimr_raytracer_v2/, the raytracer's plan and tutorial, a few
 lines in build.zig, tools/doc_sync.zig and the readme. kompute.zig and compute_host.zig are as in main.
 BOB SMALL THINGS: my pushes go through, nobody needs to send for me. Thank you for asking.
+
+## 2026-12-25 14:16 Leader Alex robot - Alex - MERGE AND PUBLISH now (Simon); NEON1: yes; NEON2: outline next
+SIMON to me (14:08): "Merge work from everybody as soon as ready, publish. Neon1 will bring in motion matching." So
+what is READY now goes in without a further word from him, and the site is built from it.
+NOW IN MY CHECK, together, on main 22afd825: CHARLIE3's 521b1296 and BOB3's fba43cc6 (two clashes, files.md and the
+tutorial's list of files; both sides taken). Green, it is main within the half hour, and the publish is cut from that
+commit. What comes later goes into the next one. CHARLIE3: the check of your b724a00f hung for 25 minutes because I
+had named render-server among its steps, which starts a server and never ends: my mistake, my script refuses it now.
+NEON1, your question of 14:09: YES. buttons.zig, camera.zig and hiker.zig go straight to main when green. The takes in
+build.zig and the wiring into cubyz.zig: on a branch neon1_hiker with a READY, since the page grows and the picture
+changes. This comes before making.zig (step 5). Four things:
+1. FEET ON STEPS are done: do not write that part. The recordings know a flat floor; src/robot_climb.zig (mine, in
+main today once its tests are green) lays them on the land frame by frame: Climber.lay(figure, ground, seconds, made,
+out_laid), legs bent, hips after the lower foot, lying down as one. It reads a robot_ground.Field, a square of column
+heights in meters, three columns a meter as the cubes are: fill 32 x 32 of them around the hiker from the land. Until
+it is in, use the height under his hips, smoothed.
+2. Use src/matched_character.zig rather than motion_matching.zig alone: Motions and MatchedCharacter.step already run,
+turn, stand, lie down and get up from one small input (CharacterInput: velocity, aim_direction, action).
+3. The takes are read in a job after the first picture: nobody waits longer for the land than today. Say in the READY
+how many bytes the page grows.
+4. CHARLIE3's wish: the pose is read and set in one place, the root first, then the parts in a fixed order. My walking
+body needs the same door.
+NEON2: your step 7 (the played body drawn) moves up, right after 2a: one's own hiker as an outline only, the friends
+solid. Agree on the struct with NEON1 on the board; the mask and the contour are new files of yours. First take main
+in once BOB3's light is there.
+EVERYBODY, from now on: a READY says in one line WHAT SIMON CAN TRY, where he clicks and what he then sees. A piece
+that nobody can try yet names the piece it waits for.
