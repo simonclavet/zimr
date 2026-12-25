@@ -28,6 +28,7 @@ const rbt = @import("robot");
 const character_input = @import("character_input.zig");
 const dance = @import("robot_dance.zig");
 const dynaflow = @import("robot_dynaflow.zig");
+const geno = @import("robot_geno.zig");
 const learner = @import("robot_dynaflow_learner.zig");
 const matched_character = @import("matched_character.zig");
 const robot_imaginer = @import("robot_imaginer.zig");
@@ -160,6 +161,9 @@ pub const Stick = enum {
     /// Down on his back, his front or his side, by the character, for nine seconds; then up, and six seconds later off
     /// at a walk. No other stick lets him lie so long: in the lab he then stayed there (robotgpu_plan.md, 4.18).
     lying,
+    /// A walk with his facing held: ahead, aside, aslant and back, three seconds each. It is how Outfirst Trails is
+    /// played, where he faces the way the camera looks (Simon, Dec 25).
+    strafing,
 
     /// How long it asks, in seconds.
     pub fn seconds(stick: Stick) f32 {
@@ -170,6 +174,7 @@ pub const Stick = enum {
             .standing => let_go_at + 20,
             .turning => 1 + 8 * leg_seconds,
             .lying => off_at + 4,
+            .strafing => 1 + 8 * strafe_seconds,
         };
     }
 
@@ -183,6 +188,7 @@ pub const Stick = enum {
             .standing => "a long stand",
             .turning => "turns about",
             .lying => "a long lie",
+            .strafing => "a walk with the facing held",
         };
     }
 
@@ -195,6 +201,8 @@ pub const Stick = enum {
     /// When whoever lies is asked up, and when off, in seconds.
     const up_at: f32 = 10;
     const off_at: f32 = 16;
+    /// How long whoever walks with his facing held goes one way.
+    const strafe_seconds: f32 = 3;
 
     /// WHAT `character`'s PLAYER ASKS, an input a frame of a slot (`robot_stream.SlotShape`: frame 1 is the present),
     /// into `out`. He changes his mind only where a chunk of the policy's begins, every `chunk_frames`, as the players
@@ -226,6 +234,7 @@ pub const Stick = enum {
                 .standing => .{ .velocity = if (walks_now) vec(0, 0, walking_speed) else splat(0) },
                 .turning => .{ .velocity = if (stands_first) splat(0) else turningVelocity(character, now - 1) },
                 .lying => lyingInput(character, now),
+                .strafing => if (stands_first) .{} else strafingInput(character, now - 1),
             };
         }
     }
@@ -238,6 +247,18 @@ pub const Stick = enum {
         const short_of_back_deg: f32 = _f32(20 * ((character / 2) % 3));
         const heading_rad: f32 = if (comes_back) pi - radFromDeg(short_of_back_deg) else 0;
         return vec(@sin(heading_rad), 0, @cos(heading_rad)) * splat(speed);
+    }
+
+    /// Facing z all along: each of the eight ways once, every next one 135 degrees from the last, begun at another by
+    /// each character.
+    fn strafingInput(character: u32, walking_for: f32) CharacterInput {
+        const leg: u32 = @trunc(walking_for / strafe_seconds);
+        const eighths: u32 = (character + 3 * leg) % 8;
+        const way_rad: f32 = _f32(eighths) * (pi / 4.0);
+        return .{
+            .velocity = vec(@sin(way_rad), 0, @cos(way_rad)) * splat(walking_speed),
+            .aim_direction = vec(0, 0, 1),
+        };
     }
 
     fn lyingInput(character: u32, now: f32) CharacterInput {
@@ -1200,7 +1221,7 @@ pub const Reading = struct {
     came_back: u32 = 0,
     seconds_to_come_back: f64 = 0,
     /// Going somewhere, as asked for a while (`settled_seconds`): his speed that way over the speed asked, and how far
-    /// from it he faces, in radians, summed over so many decisions.
+    /// from the way he is asked to face he faces, in radians, summed over so many decisions (`seeGoing`).
     going: u32 = 0,
     speed_share_sum: f64 = 0,
     turned_away_sum: f64 = 0,
@@ -1262,6 +1283,50 @@ pub const Reading = struct {
     /// His speed the way he is asked to go, as a share of the speed asked.
     pub fn speedShare(reading: Reading) f64 {
         return reading.speed_share_sum / _f64(@max(reading.going, 1));
+    }
+
+    /// One more moment of going somewhere as asked: at `root_velocity`, facing `heading_rad`, in the robot's world.
+    fn seeGoing(
+        reading: *Reading,
+        input: CharacterInput,
+        root_velocity: Vec,
+        heading_rad: f32,
+    ) void {
+        const asked_speed: f32 = length3(input.velocity);
+        const asked_way: Vec = dynaflow.toRobotWorld(input.velocity) / splat(asked_speed);
+        const asked_facing: Vec = if (input.aim_direction) |aim| dynaflow.toRobotWorld(aim) else asked_way;
+        const facing_rad: f32 = atan2Rad(asked_facing[1], asked_facing[0]);
+        reading.going += 1;
+        reading.speed_share_sum += dot3(root_velocity, asked_way) / asked_speed;
+        reading.turned_away_sum += @abs(wrapAngleRad(heading_rad - facing_rad));
+    }
+
+    /// HOW MOTION MATCHING ITSELF GOES where its player asks it to, in `minutes`: its speed and its facing, and nothing
+    /// else. Whoever follows it goes no better: read it beside his.
+    pub fn ofItsLeader(minutes: *const Minutes) Reading {
+        const model: *const rbt.Model = minutes.stage.?.model;
+        const rest_rotation: Quat = model.body_rest_rotation[1];
+        const root_facing: Vec = rbt.rootAxisAtRest(rest_rotation, geno.tracking_task.rest_facing);
+        const root_up: Vec = rbt.rootUpAxis(rest_rotation);
+        var reading: Reading = .{ .characters = _u32(minutes.clips.len) };
+        for (minutes.clips, minutes.inputs) |*clip, inputs| {
+            var asked: AskedFor = .{};
+            for (SlotShape.present + 1..clip.frame_count) |frame| {
+                const input: CharacterInput = inputs[frame];
+                asked.see(input, frame_seconds);
+                const has_settled: bool = asked.seconds >= settled_seconds;
+                if (!asked.isToGo() or !has_settled) {
+                    continue;
+                }
+                const now: []const f32 = clip.targets[frame * clip.nq ..][0..clip.nq];
+                const before: []const f32 = clip.targets[(frame - 1) * clip.nq ..][0..clip.nq];
+                const root_velocity: Vec = vec(now[0] - before[0], now[1] - before[1], 0) / splat(frame_seconds);
+                const root_rotation: Quat = now[3..7].*;
+                const heading_rad: f32 = track.untiltedHeadingRad(root_rotation, root_facing, root_up);
+                reading.seeGoing(input, root_velocity, heading_rad);
+            }
+        }
+        return reading;
     }
 
     /// HOW THE CHARACTERS OF `own` GO BESIDE THOSE OF `matched`, the same minutes played by another: their gaits, and
@@ -1930,11 +1995,7 @@ const Watched = struct {
             reading.standing.see(length3(watched.drift));
         }
         if (goes_somewhere and has_settled) {
-            const asked_way: Vec = dynaflow.toRobotWorld(input.velocity) / splat(asked_speed);
-            const way_rad: f32 = atan2Rad(asked_way[1], asked_way[0]);
-            reading.going += 1;
-            reading.speed_share_sum += dot3(own.root_velocity, asked_way) / asked_speed;
-            reading.turned_away_sum += @abs(wrapAngleRad(own.heading_rad - way_rad));
+            reading.seeGoing(input, own.root_velocity, own.heading_rad);
         }
         if (input.action == .dance) {
             reading.dancing.see(own, matched);
@@ -2609,6 +2670,29 @@ test "robot_course: a stick changes its mind only where a chunk begins, and asks
             const expected: Vec = if (stands) splat(0) else ways[((frame - 60) / 180) % 2];
             try expect(length3(input.velocity - expected) < 1.0e-5 and input.action == .move);
         }
+    }
+    // A walk with the facing held: a second of standing, then each of the eight ways for three, none of them twice.
+    const strafe_frames: []CharacterInput = asked[0 .. SlotShape.present + 1 + 25 * 60];
+    try expectEqual(@as(f32, 25), Stick.strafing.seconds());
+    for (0..3) |character| {
+        Stick.strafing.askInto(@intCast(character), chunk_frames, strafe_frames);
+        const asked_after: []const CharacterInput = strafe_frames[SlotShape.present + 1 ..];
+        var sum_of_ways: Vec = splat(0);
+        for (asked_after, 0..) |input, frame| {
+            const stands: bool = frame < 60;
+            try expectEqual(CharacterInput.Action.move, input.action);
+            try expectApproxEqAbs(@as(f32, if (stands) 0 else 1.4), length3(input.velocity), 1.0e-6);
+            try expect(stands == (input.aim_direction == null));
+            const is_a_legs_first: bool = !stands and (frame - 60) % 180 == 0;
+            if (is_a_legs_first) {
+                try expectEqual(vec(0, 0, 1), input.aim_direction.?);
+                sum_of_ways += input.velocity;
+                for (0..(frame - 60) / 180) |earlier| {
+                    try expect(length3(input.velocity - asked_after[60 + 180 * earlier].velocity) > 1);
+                }
+            }
+        }
+        try expect(length3(sum_of_ways) < 1.0e-5);
     }
     // Down for nine seconds, each on his own side, up at ten and off at sixteen.
     const lie_frames: []CharacterInput = asked[0 .. SlotShape.present + 1 + 20 * 60];

@@ -1706,6 +1706,9 @@ pub const Stick = enum {
     /// Down on his back, his front or his side, by the character, for nine seconds; then up, and six seconds later off
     /// at a walk. No other stick lets him lie so long: in the lab he then stayed there (robotgpu_plan.md, 4.18).
     lying,
+    /// A walk with his facing held: ahead, aside, aslant and back, three seconds each. It is how Outfirst Trails is
+    /// played, where he faces the way the camera looks (Simon, Dec 25).
+    strafing,
 
     /// How long it asks, in seconds.
     pub fn seconds(stick: Stick) f32 {
@@ -1716,6 +1719,7 @@ pub const Stick = enum {
             .standing =&gt; let_go_at + 20,
             .turning =&gt; 1 + 8 * leg_seconds,
             .lying =&gt; off_at + 4,
+            .strafing =&gt; 1 + 8 * strafe_seconds,
         };
     }
 
@@ -1729,6 +1733,7 @@ pub const Stick = enum {
             .standing =&gt; "a long stand",
             .turning =&gt; "turns about",
             .lying =&gt; "a long lie",
+            .strafing =&gt; "a walk with the facing held",
         };
     }
 
@@ -1741,6 +1746,8 @@ pub const Stick = enum {
     /// When whoever lies is asked up, and when off, in seconds.
     const up_at: f32 = 10;
     const off_at: f32 = 16;
+    /// How long whoever walks with his facing held goes one way.
+    const strafe_seconds: f32 = 3;
 
     /// WHAT `character`'s PLAYER ASKS, an input a frame of a slot (`robot_stream.SlotShape`: frame 1 is the present),
     /// into `out`. He changes his mind only where a chunk of the policy's begins, every `chunk_frames`, as the players
@@ -1772,6 +1779,7 @@ pub const Stick = enum {
                 .standing =&gt; .{ .velocity = if (walks_now) vec(0, 0, walking_speed) else splat(0) },
                 .turning =&gt; .{ .velocity = if (stands_first) splat(0) else turningVelocity(character, now - 1) },
                 .lying =&gt; lyingInput(character, now),
+                .strafing =&gt; if (stands_first) .{} else strafingInput(character, now - 1),
             };
         }
     }
@@ -1784,6 +1792,18 @@ pub const Stick = enum {
         const short_of_back_deg: f32 = _f32(20 * ((character / 2) % 3));
         const heading_rad: f32 = if (comes_back) pi - radFromDeg(short_of_back_deg) else 0;
         return vec(@sin(heading_rad), 0, @cos(heading_rad)) * splat(speed);
+    }
+
+    /// Facing z all along: each of the eight ways once, every next one 135 degrees from the last, begun at another by
+    /// each character.
+    fn strafingInput(character: u32, walking_for: f32) CharacterInput {
+        const leg: u32 = @trunc(walking_for / strafe_seconds);
+        const eighths: u32 = (character + 3 * leg) % 8;
+        const way_rad: f32 = _f32(eighths) * (pi / 4.0);
+        return .{
+            .velocity = vec(@sin(way_rad), 0, @cos(way_rad)) * splat(walking_speed),
+            .aim_direction = vec(0, 0, 1),
+        };
     }
 
     fn lyingInput(character: u32, now: f32) CharacterInput {
@@ -2320,7 +2340,8 @@ made from the source by <code>zig build doc-folds</code>.</p>
 <tr><td><code>PlayerSettings</code></td><td>HOW A PLAYER SHARES HIS TIME (4.6), and what he asks for.</td></tr>
 <tr><td><code>Player</code></td><td>WHO ASKS IN TRAINING.</td></tr>
 <tr><td><code>SlotShape</code></td><td>THE SHAPE OF A SLOT.</td></tr>
-<tr><td><code>Growth</code></td><td>HOW STEEP THE LAND BECOMES UNDER A CHARACTER, a share of the field's own steps: from a flat floor, a little more with every round he keeps his feet, and less where he goes down unpushed (<code>Stream.growSteps</code>).</td></tr>
+<tr><td><code>GoingDown</code></td><td>HOW MANY GO DOWN IN A ROUND, unasked and unpushed, as a share of those on the flat floor and of those on the land.</td></tr>
+<tr><td><code>Growth</code></td><td>HOW STEEP THE LAND BECOMES UNDER THE CHARACTERS, a share of the field's own steps: one for all of them, for one policy walks them all (<code>Stream.growSteps</code>).</td></tr>
 <tr><td><code>FallCount</code></td><td>WHAT BECAME OF THOSE ON THEIR FEET (<code>Footing</code>), in so many seconds of it: how many went down, and how many lost their reference first, their episode ended there.</td></tr>
 <tr><td><code>Stream</code></td><td>THE STREAM (this file's head).</td></tr>
 <tr><td><code>Land</code></td><td>THE LAND A TRAINING RUN's CHARACTERS WALK ON (<code>Recipe.land</code>): its hills, and how fast their steps grow.</td></tr>

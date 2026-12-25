@@ -63,6 +63,7 @@ const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
 const inf = zm.inf;
 const length3 = zm.length3;
 const clamp = zm.clamp;
+const lerp = zm.lerp;
 const radFromDeg = zm.radFromDeg;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
@@ -1310,21 +1311,65 @@ const Footing = struct {
     }
 };
 
-/// HOW STEEP THE LAND BECOMES UNDER A CHARACTER, a share of the field's own steps: from a flat floor, a little more
-/// with every round he keeps his feet, and less where he goes down unpushed (`Stream.growSteps`).
-pub const Growth = struct {
-    grows: f32 = 0.002,
-    shrinks: f32 = 0.1,
-    /// Of the characters, how many stay on a flat floor for good; the others' steps end evenly spread up to the whole
-    /// of the field's.
-    flat_share: f32 = 0.25,
+/// HOW MANY GO DOWN IN A ROUND, unasked and unpushed, as a share of those on the flat floor and of those on the land.
+pub const GoingDown = struct {
+    on_the_floor: f32 = 0,
+    on_the_land: f32 = 0,
+};
 
-    /// The steepest it gets under `character`, one of `count`.
-    fn mostFor(growth: Growth, character: usize, count: usize) f32 {
+/// HOW STEEP THE LAND BECOMES UNDER THE CHARACTERS, a share of the field's own steps: one for all of them, for one
+/// policy walks them all (`Stream.growSteps`). ITS MEASURE IS THOSE ON THE FLAT FLOOR, beside them in the same rounds:
+/// while the others go down hardly more often, the steps grow, and else they shrink. A bar in falls a minute would be
+/// another one for every run: with nothing rehearsed he goes down thirty times a minute, after a night three times.
+pub const Growth = struct {
+    /// Where it begins: 0 for who has never climbed.
+    begins: f32 = 0,
+    /// What a round adds or takes away. 0: it stays where it begins.
+    by: f32 = 0.002,
+    /// How many times as often as on the flat floor they may go down while it grows.
+    falls_more: f32 = 2,
+    /// Over about how many rounds both are counted.
+    rounds_counted: f32 = 50,
+    /// Of the characters, how many stay on a flat floor for good, and under how many the land is as steep as this says;
+    /// under the others evenly spread between the two.
+    flat_share: f32 = 0.25,
+    whole_share: f32 = 0.25,
+
+    /// Going down in one round of a hundred is seldom, whatever those on the flat floor do.
+    const seldom: f32 = 0.01;
+
+    /// How much of it is under `character`, one of `count`: from none to all.
+    fn partFor(growth: Growth, character: usize, count: usize) f32 {
         // It goes round every twenty characters: those another leader leads have the same spread as the others.
         const place: f32 = _f32((character * 7) % 20) / 19;
         const is_on_the_flat: bool = place < growth.flat_share or count == 1;
-        return if (is_on_the_flat) 0 else (place - growth.flat_share) / (1 - growth.flat_share);
+        const share_between: f32 = 1 - growth.flat_share - growth.whole_share;
+        return if (is_on_the_flat) 0 else clamp((place - growth.flat_share) / share_between, 0, 1);
+    }
+
+    /// The next round's, after one of `steepness`.
+    fn next(growth: Growth, steepness: f32, going_down: GoingDown) f32 {
+        const may_go_down: f32 = growth.falls_more * @max(going_down.on_the_floor, seldom);
+        const keeps_his_feet: bool = going_down.on_the_land <= may_go_down;
+        return clamp(steepness + (if (keeps_his_feet) growth.by else -growth.by), 0, 1);
+    }
+
+    /// `so_far` with one round more, in which those of `went_down` went down: the rounds before it fade over about
+    /// `rounds_counted`.
+    fn withRound(growth: Growth, so_far: GoingDown, went_down: []const bool) GoingDown {
+        var of_the_floor: [2]f32 = .{ 0, 0 };
+        var of_the_land: [2]f32 = .{ 0, 0 };
+        for (went_down, 0..) |goes_down, character| {
+            const is_on_the_floor: bool = growth.partFor(character, went_down.len) == 0;
+            const of_his: *[2]f32 = if (is_on_the_floor) &of_the_floor else &of_the_land;
+            of_his[0] += _f32(@intFromBool(goes_down));
+            of_his[1] += 1;
+        }
+        const newest: f32 = 1 / growth.rounds_counted;
+        return .{
+            .on_the_floor = lerp(so_far.on_the_floor, of_the_floor[0] / @max(of_the_floor[1], 1), newest),
+            .on_the_land = lerp(so_far.on_the_land, of_the_land[0] / @max(of_the_land[1], 1), newest),
+        };
     }
 };
 
@@ -1368,8 +1413,13 @@ pub const Stream = struct {
     was_told_nothing: []bool,
     start_pose: []f32,
     turned: TurnCounts = .{},
-    /// Whether a learner's round has been played on the slots (`beginRound`).
+    /// Whether a learner's round has been played on the slots (`beginRound`); and, on the land, whether each character
+    /// has his own place on it (`growSteps`).
     has_begun: bool = false,
+    is_on_its_land: bool = false,
+    /// On the land: how steep it is now, and how many go down on it and on the flat floor (`Growth`).
+    steepness: f32 = 0,
+    going_down: GoingDown = .{},
     /// Each character watched for a fall (`watchFalls`), and how high a stander's head is (`standingHeadHeight`).
     footings: []Footing,
     standing_height: f32 = 0,
@@ -1759,49 +1809,77 @@ pub const Stream = struct {
         return .{ .positions = positions, .velocities = velocities };
     }
 
-    /// THE STEPS GROW UNDER WHOEVER KEPT HIS FEET in the round just run, and shrink under whoever did not (`Growth`):
-    /// the land under each stays where it is, and what is around it rises or falls.
+    /// THE STEPS GROW OR SHRINK after a round (`Growth`): the land under each character stays where it is, and what is
+    /// around it rises or falls. After their first round, which is played on a flat floor, each is given his own place
+    /// on the land (`placeToBegin`).
     fn growSteps(stream: *Stream, fleet: *const track.Fleet) void {
         const field: robot_ground.Field = fleet.options.task.ground orelse return;
         const growth: Growth = stream.options.growth;
         const count: usize = stream.went_down.len;
-        for (fleet.ground_places, stream.went_down, fleet.data, 0..) |*place, *went_down, *data, character| {
-            const most: f32 = growth.mostFor(character, count);
-            const change: f32 = if (went_down.*) -growth.shrinks else growth.grows;
-            const steepness: f32 = clamp(place.steepness + change, 0, most);
-            went_down.* = false;
-            if (steepness != place.steepness) {
+        const begins: bool = !stream.is_on_its_land;
+        stream.is_on_its_land = true;
+        if (begins) {
+            stream.steepness = growth.begins;
+        } else {
+            stream.going_down = growth.withRound(stream.going_down, stream.went_down);
+            stream.steepness = growth.next(stream.steepness, stream.going_down);
+        }
+        @memset(stream.went_down, false);
+        for (fleet.ground_places, fleet.data, 0..) |*place, *data, character| {
+            const here: Vec = data.body_positions[fleet.root];
+            const steepness: f32 = stream.steepness * growth.partFor(character, count);
+            if (begins) {
+                place.* = placeToBegin(field, character, here, steepness);
+            } else if (steepness != place.steepness) {
                 const as_it_was: robot_ground.Ground = .{ .field = field, .place = place.* };
-                place.* = as_it_was.withSteepness(data.body_positions[fleet.root], steepness).place;
+                place.* = as_it_was.withSteepness(here, steepness).place;
             }
         }
     }
 
-    /// HOW STEEP THE LAND HAS BECOME under the characters of a fleet: the steps under those who climb, on average and
-    /// at the most, in metres, how many climb, and how many of them have come to as steep as theirs get.
-    pub const Steepness = struct { mean_step: f32, highest_step: f32, climbing: usize, at_their_most: usize };
+    /// WHERE CHARACTER `character` BEGINS ON THE LAND, `here` on a flat floor at 0: on a flat place of the field's,
+    /// another for each, a metre to every side, so that nothing changes under him.
+    fn placeToBegin(
+        field: robot_ground.Field,
+        character: usize,
+        here: Vec,
+        steepness: f32,
+    ) robot_ground.Place {
+        const side: usize = field.side();
+        const from: robot_ground.Column = .{ @intCast(11 * character), @intCast(17 * character + character / side) };
+        const flat: robot_ground.Column = robot_ground.flatPlaceFrom(field, from, 3) orelse from;
+        return .beginningOn(field, flat, here, steepness);
+    }
 
-    /// The land under `fleet`, whose hills have steps of `step` metres.
-    pub fn steepnessUnder(
+    /// `clips` LAID ON THE LAND where its steps are the highest, each from a flat place of its own, as clips of their
+    /// own: what the joints' boxes are to be wide enough for, beside the motions on a flat floor
+    /// (`GenoMotions.jointBoxes`). The caller frees the clips and their list.
+    pub fn laidOnTheLand(
         stream: *const Stream,
-        fleet: *const track.Fleet,
-        step: f32,
-    ) Steepness {
-        var steepness: Steepness = .{ .mean_step = 0, .highest_step = 0, .climbing = 0, .at_their_most = 0 };
-        const count: usize = fleet.ground_places.len;
-        for (fleet.ground_places, 0..) |place, character| {
-            const most: f32 = stream.options.growth.mostFor(character, count);
-            if (most == 0) {
-                continue;
+        gpa: Allocator,
+        clips: []const dance.Clip,
+        field: robot_ground.Field,
+    ) ![]dance.Clip {
+        const width: usize = stream.stage.coordinateCount();
+        const figure: robot_climb.Figure = stream.stage.figure();
+        const laid_clips: []dance.Clip = try gpa.alloc(dance.Clip, clips.len);
+        errdefer gpa.free(laid_clips);
+        var made: usize = 0;
+        errdefer for (laid_clips[0..made]) |*clip| {
+            clip.deinit();
+        };
+        for (laid_clips, clips, 0..) |*laid, clip, character| {
+            laid.* = try emptyClip(gpa, clip.frame_count, width);
+            made += 1;
+            const begun_at: []const f32 = clip.pose(0);
+            const place: robot_ground.Place = placeToBegin(field, character, vec(begun_at[0], begun_at[1], 0), 1);
+            var climber: Climber = .{};
+            for (0..clip.frame_count) |frame| {
+                const out_pose: []f32 = laid.targets[frame * width ..][0..width];
+                climber.lay(figure, .{ .field = field, .place = place }, frame_seconds, clip.pose(frame), out_pose);
             }
-            const his_step: f32 = place.steepness * step;
-            steepness.climbing += 1;
-            steepness.at_their_most += @intFromBool(place.steepness >= most);
-            steepness.mean_step += his_step;
-            steepness.highest_step = @max(steepness.highest_step, his_step);
         }
-        steepness.mean_step /= _f32(@max(steepness.climbing, 1));
-        return steepness;
+        return laid_clips;
     }
 
     /// CHARACTER `character`'s LAST FRAMES MADE THE FIRST OF HIS NEXT ROUND: the poses, what was asked, the rows.
@@ -2332,9 +2410,17 @@ pub const Recipe = struct {
         if (recipe.land) |land| {
             const hills: robot_ground.Hills = land.hills;
             const makes_hills: bool = hills.side_bits >= 3 and hills.side_bits <= 10 and hills.waves > 0;
-            const has_a_flat_share: bool = land.growth.flat_share >= 0 and land.growth.flat_share < 1;
-            if (!makes_hills or !has_a_flat_share) {
-                return "task.stream.land: hills of 3 to 10 side_bits and a wave or more; growth.flat_share under 1";
+            const growth: Growth = land.growth;
+            const has_shares: bool = growth.flat_share >= 0 and growth.whole_share >= 0 and
+                growth.flat_share + growth.whole_share < 1;
+            const begins_in_range: bool = growth.begins >= 0 and growth.begins <= 1;
+            const has_a_measure: bool = growth.by >= 0 and growth.falls_more > 0 and growth.rounds_counted >= 1;
+            if (!makes_hills) {
+                return "task.stream.land.hills: 3 to 10 side_bits, a wave or more";
+            }
+            if (!has_shares or !begins_in_range or !has_a_measure) {
+                return "task.stream.land.growth: flat_share and whole_share under 1 together; begins from 0 to 1; " ++
+                    "by 0 or more, falls_more over 0, rounds_counted 1 or more";
             }
             if (recipe.kept_answers > 0) {
                 return "task.stream.land: an imaginer learns the answers given on a flat floor; no kept_answers";
@@ -3497,18 +3583,57 @@ test "robot_stream: a body on the land taken down onto the flat floor, and laid 
     try expect(farthest < 0.01);
 }
 
+test "robot_stream: the steps grow while those on the land go down hardly more often than those on the flat floor" {
+    const growth: Growth = .{ .by = 0.25, .falls_more = 2, .rounds_counted = 4 };
+    // As often, or twice as often, it grows; more often, it shrinks; and it stays from 0 to 1.
+    try expectEqual(@as(f32, 0.75), growth.next(0.5, .{ .on_the_floor = 0.25, .on_the_land = 0.25 }));
+    try expectEqual(@as(f32, 0.75), growth.next(0.5, .{ .on_the_floor = 0.25, .on_the_land = 0.5 }));
+    try expectEqual(@as(f32, 0.25), growth.next(0.5, .{ .on_the_floor = 0.25, .on_the_land = 0.625 }));
+    try expectEqual(@as(f32, 1), growth.next(0.875, .{ .on_the_floor = 0.25, .on_the_land = 0.25 }));
+    try expectEqual(@as(f32, 0), growth.next(0.125, .{ .on_the_floor = 0.25, .on_the_land = 1 }));
+    // Nobody on the floor went down: seldom is still allowed on the land.
+    try expectEqual(@as(f32, 0.75), growth.next(0.5, .{ .on_the_floor = 0, .on_the_land = 0.015625 }));
+    try expectEqual(@as(f32, 0.25), growth.next(0.5, .{ .on_the_floor = 0, .on_the_land = 0.03125 }));
+    // EACH ROUND COUNTS A QUARTER, over twenty characters. Five are on the flat floor, and all of them go down; of the
+    // fifteen on the land three do. In the next round nobody does.
+    var went_down: [20]bool = @splat(false);
+    var on_the_floor: usize = 0;
+    var on_the_land: usize = 0;
+    for (&went_down, 0..) |*goes_down, character| {
+        const is_on_the_floor: bool = growth.partFor(character, went_down.len) == 0;
+        goes_down.* = is_on_the_floor or on_the_land < 3;
+        on_the_floor += @intFromBool(is_on_the_floor);
+        on_the_land += @intFromBool(!is_on_the_floor);
+    }
+    try expectEqual(@as(usize, 5), on_the_floor);
+    var going_down: GoingDown = growth.withRound(.{}, &went_down);
+    try expectApproxEqAbs(@as(f32, 0.25), going_down.on_the_floor, 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.05), going_down.on_the_land, 1.0e-6);
+    going_down = growth.withRound(going_down, &@as([20]bool, @splat(false)));
+    try expectApproxEqAbs(@as(f32, 0.1875), going_down.on_the_floor, 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.0375), going_down.on_the_land, 1.0e-6);
+}
+
 test "robot_stream: turned over on the land - each goes on from his body there, his leader from it on a flat floor" {
-    // FOUR CHARACTERS on Geno's fleet, on hills. For four rounds they are told the input alone: as each begins, the
-    // slot one follows is where his body is, and his leader's slot is that body taken down onto a flat floor, over the
-    // same place. THE STEPS under who kept his feet have grown by a quarter of the field's, never past his own most,
-    // those under the one who went down have shrunk by a tenth, and the first's floor stays flat. TOLD EVERYTHING for
-    // two rounds, nobody is answered in the second, and the slot goes on from what its frame 67 held.
+    // FOUR CHARACTERS on Geno's fleet, on stairs: every tread two columns wide, eight steps up and eight down, so that
+    // nobody finds a flat place to begin on. For four rounds they are told the input alone: as each begins, the slot
+    // one follows is where his body is, and his leader's slot is that body taken down onto a flat floor, over the same
+    // place. THE STEPS are a quarter of the field's after the first round; then a quarter more after a round in which
+    // everybody kept his feet, and less after one in which somebody on the land did not, each under him as far as his
+    // part goes; and the first's floor stays flat. TOLD EVERYTHING for two rounds, nobody is answered in the second:
+    // the slot goes on from what its frame 67 held.
     const gpa: Allocator = testing_allocator;
     var made: *TestStage = try .init(gpa);
     defer made.deinit(gpa);
     const model: *rbt.Model = &made.imported.model;
     const characters: usize = 4;
-    const growth: Growth = .{ .grows = 0.25, .shrinks = 0.1, .flat_share = 0.01 };
+    const growth: Growth = .{
+        .begins = 0.25,
+        .by = 0.25,
+        .rounds_counted = 1,
+        .flat_share = 0.01,
+        .whole_share = 0,
+    };
     var stream: *Stream = try .init(gpa, &made.stage, .{
         .characters = characters,
         .body_starts = .{ .share = 0 },
@@ -3516,15 +3641,19 @@ test "robot_stream: turned over on the land - each goes on from his body there, 
         .growth = growth,
     });
     defer stream.deinit();
-    const hills: robot_ground.Hills = .{};
-    const heights: []f32 = try hills.make(gpa);
-    defer gpa.free(heights);
+    const side_bits: u5 = 6;
+    const side: usize = 1 << side_bits;
+    var heights: [side * side]f32 = undefined;
+    for (&heights, 0..) |*height, index| {
+        const stair: usize = ((index % side) / 2) % 16;
+        height.* = robot_ground.column_width * _f32(@min(stair, 16 - stair));
+    }
     const clips: []*const dance.Clip = try stream.clipPointers(gpa);
     defer gpa.free(clips);
     var task: track.Task = geno.tracking_task;
     task.termination.grace_steps = 0;
     task.drift_end = 0.5;
-    task.ground = .{ .side_bits = hills.side_bits, .heights = heights };
+    task.ground = .{ .side_bits = side_bits, .heights = &heights };
     const fleet: *track.Fleet = try .init(gpa, model, clips, .{
         .envs = characters,
         .capacity = 4,
@@ -3549,6 +3678,7 @@ test "robot_stream: turned over on the land - each goes on from his body there, 
     defer gpa.free(ahead);
     var farthest_from_his_body: f32 = 0;
     var highest_lift: f32 = 0;
+    var wanted: f32 = 0;
     for (0..6) |round| {
         for (0..shape.round_frames / 2) |_| {
             _ = fleet.step(actions);
@@ -3556,20 +3686,16 @@ test "robot_stream: turned over on the land - each goes on from his body there, 
         for (stream.followed, 0..) |clip, character| {
             @memcpy(ahead[character * width ..][0..width], clip.pose(present + shape.round_frames));
         }
-        const unlucky: usize = 1 + round % 3;
+        const somebody_went_down: bool = round == 3;
         @memset(stream.went_down, false);
-        stream.went_down[unlucky] = true;
-        var steepness: [characters]f32 = undefined;
-        for (&steepness, fleet.ground_places) |*before, place| {
-            before.* = place.steepness;
-        }
+        stream.went_down[2] = somebody_went_down;
+        const change: f32 = if (somebody_went_down) -growth.by else growth.by;
+        wanted = if (round == 0) growth.begins else clamp(wanted + change, 0, 1);
         const is_told_nothing: bool = round < 4;
         stream.turnOver(fleet, &@as([characters]bool, @splat(is_told_nothing)), &.{});
 
-        for (fleet.ground_places, steepness, 0..) |place, before, character| {
-            const change: f32 = if (character == unlucky) -growth.shrinks else growth.grows;
-            const wanted: f32 = clamp(before + change, 0, growth.mostFor(character, characters));
-            try expectEqual(wanted, place.steepness);
+        for (fleet.ground_places, 0..) |place, character| {
+            try expectEqual(wanted * growth.partFor(character, characters), place.steepness);
         }
         try expectEqual(@as(f32, 0), fleet.ground_places[0].steepness);
         for (stream.followed, stream.clips, fleet.data, 0..) |laid, made_flat, data, character| {
@@ -3585,7 +3711,9 @@ test "robot_stream: turned over on the land - each goes on from his body there, 
                 for (data.joint_positions[0..2], leaders[0..2]) |bodys, wanted_the_same| {
                     try expectApproxEqAbs(bodys, wanted_the_same, 1.0e-4);
                 }
-                try expect(leaders[2] > 0.03 and leaders[2] < 1.1);
+                // Over a flat floor, from lying to standing: lying on a tread beside a higher one, half a step lower.
+                const half_a_step: f32 = 0.5 * robot_ground.column_width * fleet.ground_places[character].steepness;
+                try expect(leaders[2] > 0.03 - half_a_step and leaders[2] < 1.1);
                 for (his, data.joint_positions) |number, bodys| {
                     farthest_from_his_body = @max(farthest_from_his_body, @abs(number - bodys));
                 }
