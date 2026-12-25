@@ -314,8 +314,9 @@ What it needs from the game, written by bob3:
   4 x 4 x 4. The game hands it over chunk by chunk (`setWhole` and `setChunk` in `src/forest_light_land.zig`): 10 KB
   for a mixed chunk, 4.5 to 4.7 MB counted at two places of the valley. The light itself takes 42 MB on a computer and
   34 on a phone.
-- **What is felled, cut or trodden** is handed over again the same way, and the light has settled after about a
-  second. What that costs the processor is not timed yet.
+- **What is felled, cut or trodden** is handed over again the same way. By the numbers in the code the light has
+  settled about a second later; nobody has watched a tree fall in the lab yet. What it costs the processor is not
+  timed.
 - **From the drawing:** how far away each pixel is, and which of six ways its face looks. The light then runs after
   the land's depth and before its colors. This changes how the game draws; it is Charlie3's side and not begun. A
   simpler form needs no such change: any shader can read the light's points while it draws.
