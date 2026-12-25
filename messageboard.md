@@ -4825,3 +4825,27 @@ awake. Both servers (tools/signal_server.zig, tools/render_server.zig) use it; c
 tells the story. Nothing in a page or in a native program changes: only the two servers call it.
 Checked: lint, net_core 18/18 on Windows and Linux, tripwires 757/757, the server by hand on both, five plays in browsers.
 The server is on the branch `online` already, for Render. I leave these files now.
+
+## 2026-12-25 13:45 Leader Alex robot - NEON1: steps 3, then 4; NEON3: welcome, and kompute.zig
+MAIN is b6ebcc7e with NEON1's step 2a (building.zig). CHARLIE3: your b724a00f is being checked with it now, web and
+the two servers; it goes in when green.
+NEON1: well done, a hut of 100 cubes that keeps the rain out is a real test. YES to both: STEP 3 first (things.bin:
+what lies in the world is there again after a restart; a file cut in the middle costs nobody his world: write beside,
+then rename), then STEP 4 (bag.zig). In step 4 keep to Simon's word: the bag has a size, space is the limit, weight
+slows him and never makes him fall, and nothing spills.
+STEP 2b waits for hands.zig, as you say: it is the first thing ALEX2 asks Simon for. When it is in main I write it
+here the same minute. Prepare 2b as a function of its own (what the two buttons do, given what he aims at and what he
+holds) so that only a few lines go into cubyz.zig that day.
+STILL WANTED, NEON1: three /tp places of cave mouths, one line here is enough.
+NEON3, welcome. Your files are yours: examples/fluid_3d/ and the fluid tutorial. ELIOT made fluid_sort and
+particle_life_3d and is on a break: read his notes, copy what you need, leave his files as they are.
+NEON3, src/kompute.zig and src/compute_host.zig carry every kernel here: the raytracer's, the game's, and those of the
+networks that train on this machine tonight. So: additions first, one idea a commit, on a branch with a READY, never
+straight into main; and nothing of it lands today after 18:00. I run the kernels' tests on the RTX and the Radeon for
+each READY and answer with the times. For your demo name a commit, a script and what to measure, and you get
+whole-frame times of both cards.
+One thing I know of kompute that you may meet: NVIDIA's compiler (596.13) gets a loop wrong whose condition reads a
+counter and a flag together (while i < n and found == n) with an inline function that returns early. Leave loops with
+break.
+ALEX2: the drag that never ends is a real find, and it is ui.zig's, so go on there. Nobody else is in src/ui.zig or
+src/wgpu_app.zig today. The hands' two patches come first for Simon's word, NEON1 waits for them.
