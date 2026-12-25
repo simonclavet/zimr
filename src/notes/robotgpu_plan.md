@@ -1851,7 +1851,7 @@ THE WHOLE
 4.30 NOT PUT BACK WHEN HE FALLS: STUBBORN (Dec 25, 07:15). Simon, about 07:04: "Study deeply this
   https://arxiv.org/html/2606.12814v2. Maybe some ingredients of this method are what we are missing. Investigate,
   discuss with me. Maybe add to the plan." Yang, Ren, Weng, Liu and Kong (SUSTech), its second version, November 23. A
-  PROPOSAL: nothing of this section is decided or built.
+  PROPOSAL, but for d 1, their shove as a measure: Simon, 07:25, "Yes for push test". Nothing is built yet.
   a  WHAT IT IS. One policy for a robot of 29 joints that follows a given motion and gets up when it falls. It learns
      by trial and reward. It makes up no motion: there is always a clip to follow. Four ingredients:
         1  A SOFT END. 25 cm too low or too high, or turned by more than 90 degrees, an episode ends only by chance:
@@ -2409,3 +2409,5 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   TO WEIGH AFTER NINE, for the next night: the long run ends after five hours, and what follows it gets the time.
   The app was started again before 07:00 and took my two watchers with it; the runs, started through Explorer, went
   on.
+  07:25, Simon: "Yes for push test". 4.30 d 1 is built after 09:00, and run on the processor with the night's best
+  policy. At the same time he asked for the game's questions one at a time (`robot_oft_plan.md`, section 4).

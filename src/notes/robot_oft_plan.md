@@ -2,7 +2,8 @@
 
 **Status:** draft 4, Dec 24: Simon's answers of 22:15 worked in, and the work cut into parts for agents in the cloud,
 as he asked at 22:51. Nothing of it is built and nobody is started. What is still open stands in section 4, each with
-a proposal; section 7 starts on Dec 25, after the night (09:00), on his word.
+a proposal; since Dec 25, 07:25 he answers them one at a time. Section 7 starts on Dec 25, after the night (09:00), on
+his word.
 **What it joins:** the character of `robotgpu_plan.md` (4.27 the follower, 4.28 the generators of motion) and the game
 of `cubyz_hiking_plan.md` (oft: Outfirst Trails). Where the two older plans say otherwise, this one counts.
 **Words used here:** *he* is the character, a body of 24 parts that moves by the strength of his joints. *The leader*
@@ -189,7 +190,7 @@ from the first evening on.
 |---|---|---|
 | 1 | **How real is the ground on the first day?** He has never walked on uneven ground. (a) Real at once: he falls all the time until the nights have taught him. (b) At first his body walks as on a flat floor, and the hills are only in the picture; trunks, stones, logs and pushes are real. Each night then gives him a piece of the real ground, and only what he can walk on without falling (5.3). | b. It is the only way to keep R6 from the first day, and it needs no force. |
 | 2 | **How long is a day, and how far is the mountain?** Today a day has 20 minutes, 5 of them night, and the mountain stands 110 m high just behind the lake. | A day of 40 minutes, 10 of them night. The top 2.5 km from the lake and 500 m above it. A fit hiker who does nothing but walk is up there in about 70 minutes; with traps, wood and camps that is three days, two hours of play. |
-| 3 | **Does one still dig, and build with cubes?** Today every cube can be dug out and set down again, and Simon wanted it so on Dec 23: "what i want is to dig and place small cubes / The game is not about digging anyway". | Yes, but by hand and one at a time: a cube he digs out is a thing like any other, heavy, held in both arms, and where he sets it down it is land again. So one can make a step, a flat place for the tent, a wall against the wind. No cubes in the bag, and no planks, fences, glass or torches out of a recipe. *(My first answer was no. It took back what he had asked for, and its reason was wrong: only 215 lines hang on it.)* |
+| 3 | **Does one still dig, and build with cubes?** Today every cube can be dug out and set down again, and Simon wanted it so on Dec 23: "what i want is to dig and place small cubes / The game is not about digging anyway". | **Settled by his words of Dec 23: one digs and places small cubes.** How follows from R2: by hand and one at a time. A cube he digs out is a thing like any other, heavy, held in both arms, and where he sets it down it is land again. So one can make a step, a flat place for the tent, a wall against the wind. No cubes in the bag, and no planks, fences, glass or torches out of a recipe. *(My first answer was no. It took back what he had asked for, and its reason was wrong: only 215 lines hang on it.)* |
 | 4 | **What does he have when he starts?** Nothing in the world is ours (R13), so he brings it along. | On his back the bag, in it a tent, matches, cord for three snares, strips of cloth, a compass and bread for one day; at his belt a machete. The matches never run out: today there are 30 and then a bow drill, which goes with the recipes, and nobody shall freeze for want of a match. |
 | 5 | **Where is the machete while he does not use it?** | At his belt. The right button with empty hands draws it and strikes, so cutting a way is one button. When he takes hold of something, or needs his hands to climb or crawl, it goes back by itself. A log he has to lay down before he climbs. |
 | 6 | **How much can he carry?** | The bag has 60 places of a liter; what does not fit does not go in; four long things are tied to its outside. More weight makes him slower, never makes him fall: with 15 kg he has nine tenths of his speed, with 30 kg three quarters. |
@@ -1181,3 +1182,5 @@ on your own branch, zimr_felix.
   placing small cubes on Dec 23.
 - **Dec 25, 07:20.** bob3 has planned the lab's next steps in `forest_lab_plan.md` (its own branch) and changed where
   the light of the far land comes from: 5.10 and 5.11 say so now.
+- **Dec 25, 07:25.** Simon: "Ask me the game questions one at a time. Choices pros cons rec". Question 3 is not asked
+  again, he had answered it.
