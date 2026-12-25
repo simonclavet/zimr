@@ -526,6 +526,9 @@ pub const requests = [_]Request{
     .{ .name = "releasePointerLock", .signature = fn () void },
     // The screen kept on while the app runs, or allowed to sleep again.
     .{ .name = "keepAwake", .signature = fn (on: bool) void },
+    // Frames also while nobody can see the app - its page in a hidden tab, its window minimized - or, as from the
+    // start, none until it is shown again.
+    .{ .name = "runWhileHidden", .signature = fn (on: bool) void },
     // Text input on - `text` and `composition` events follow - for a field expecting `options`.
     .{ .name = "startTextInput", .signature = fn (options: TextInputOptions) void },
     .{ .name = "setTextInputArea", .signature = fn (area: TextInputArea) void },

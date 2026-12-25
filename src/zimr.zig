@@ -1025,6 +1025,7 @@ pub const isGamepadButtonReleased = input_ns.isGamepadButtonReleased;
 pub const getGamepadAxisMovement = input_ns.getGamepadAxisMovement;
 pub const setGamepadVibration = input_ns.setGamepadVibration;
 pub const keepAwake = wgpu_app.keepAwake;
+pub const runWhileHidden = wgpu_app.runWhileHidden;
 pub const openUrl = wgpu_app.openUrl;
 pub const setClipboardText = wgpu_app.setClipboardText;
 pub const userfile = wgpu_app.userfile;
