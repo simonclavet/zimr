@@ -3530,6 +3530,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build particle-life-3d",
+        "command": "zig",
+        "args": [
+            "build",
+            "particle-life-3d",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release particle-life-3d",
+        "command": "zig",
+        "args": [
+            "build",
+            "particle-life-3d",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build particles",
         "command": "zig",
         "args": [
@@ -9543,6 +9566,17 @@
         "args": [
             "build",
             "particle-life",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build particle-life-3d (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "particle-life-3d",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

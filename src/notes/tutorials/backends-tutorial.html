@@ -6181,8 +6181,9 @@ fn receiveEvent(event: contract.Event) void {
         },
         .focus_gained =&gt; app.window_focused = true,
         // No frame runs while the app is hidden - the native loop sleeps, the browser stops its animation frames -
-        // so a frame has nothing to read; these are where sound would stop and resume.
-        .hidden, .shown =&gt; {},
+        // unless it asked for them (`runWhileHidden`). These are also where sound would stop and resume.
+        .hidden =&gt; app.is_hidden = true,
+        .shown =&gt; app.is_hidden = false,
         // Each frame reads the drawing area's size from the surface itself, so a resize needs no record here.
         .resized =&gt; {},
         // No platform reports these yet, and the engine has nothing to do for them so far.
@@ -6297,6 +6298,9 @@ pub const requests = [_]Request{
     .{ .name = "releasePointerLock", .signature = fn () void },
     // The screen kept on while the app runs, or allowed to sleep again.
     .{ .name = "keepAwake", .signature = fn (on: bool) void },
+    // Frames also while nobody can see the app - its page in a hidden tab, its window minimized - or, as from the
+    // start, none until it is shown again.
+    .{ .name = "runWhileHidden", .signature = fn (on: bool) void },
     // Text input on - `text` and `composition` events follow - for a field expecting `options`.
     .{ .name = "startTextInput", .signature = fn (options: TextInputOptions) void },
     .{ .name = "setTextInputArea", .signature = fn (area: TextInputArea) void },
@@ -6537,6 +6541,8 @@ user presses Escape. The engine keeps the last outcome reported - <code>f.window
                        pointerlockchange                 and hidden
    keepAwake           the Screen Wake Lock API, asked   SetThreadExecutionState
                        again whenever the page returns
+   runWhileHidden      twenty frames a second on a       not written: a minimized window has no
+                       worker's timer in a hidden tab    image to draw into
    openUrl             a new tab                         ShellExecuteW - http, https and mailto only
    setClipboardText    the Clipboard API                 CF_UNICODETEXT, owned by the window
    requestPaste        clipboard.readText, then paste    CF_UNICODETEXT read, then paste

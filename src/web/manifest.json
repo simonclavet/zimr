@@ -137,6 +137,14 @@
       "functions": []
     },
     {
+      "name": "particle_life_3d",
+      "module": "compute",
+      "stars": 4,
+      "title": "zimr - particle life 3D",
+      "description": "particle life in space: who hardly moves is faint dust, and the creatures that travel are ships, solid, lit by a sun and burning behind, all of it simulated, sorted and drawn on the GPU",
+      "functions": []
+    },
+    {
       "name": "zimr_raytracer_v2",
       "module": "compute",
       "stars": 3,

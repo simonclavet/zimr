@@ -51,6 +51,7 @@
   <li><a href="#tour-clock">As many steps as fit</a></li>
   <li><a href="#tour-lamps">Every dot is a little lamp</a></li>
   <li><a href="#tour-seed">A world in a number</a></li>
+  <li><a href="#tour-search">Runners and wheels</a></li>
   <li><a href="#tour-water">The same net, under water</a></li>
   <li><a href="#tour-beyond">And beyond</a></li>
   <li><a href="#tour-try">Try it yourself</a></li>
@@ -187,7 +188,7 @@
 <figcaption>Everybody that the pink one can see is in the blue squares. In memory, those are five short stretches.</figcaption>
 </figure>
 
-<p>Now everything falls into place. A square is half as wide as the reach, so whoever is near is in a particle&rsquo;s own square or in the 24 around it. That&rsquo;s five rows of five. And because the squares of a row follow each other in memory, each row is one stretch that can be read from one end to the other. In an even crowd, a particle now looks at about 500 others, and half of them are real neighbours. Not 65,536.</p>
+<p>Now everything falls into place. A square is half as wide as the reach, so whoever is near is in a particle&rsquo;s own square or in the 24 around it. That&rsquo;s five rows of five. And because the squares of a row follow each other in memory, each row is one stretch that can be read from one end to the other. And where the circle doesn&rsquo;t reach a row&rsquo;s outer squares, it leaves them out. In an even crowd, a particle now looks at about 430 others, and more than half of them are real neighbours. Not 65,536.</p>
 
 <div class="pictures large">
 <figure><img width="400" height="400" src="particle_life_pictures/shelf_1.jpg" alt="Dots in all colours of the rainbow, thoroughly mixed, like confetti."><figcaption>Every particle in the colour of its place in memory, at the start. Neighbours in the world are strangers in memory.</figcaption></figure>
@@ -320,7 +321,7 @@
 
 <h3 id="tour-seed">A world in a number</h3>
 
-<p>Where do the thirty-six numbers come from? From dice. But these dice are special. Tell them a number, the <b>seed</b>, and they always fall the same way for it. The world at the top of this page is number 5. Press <em>new rules</em>, and you are in number 6. There are more than four billion of them, and nobody has seen them all.</p>
+<p>Where do the thirty-six numbers come from? From dice. But these dice are special. Tell them a number, the <b>seed</b>, and they always fall the same way for it. The world at the top of this page is number 5. Number 6 is another world altogether. There are more than four billion of them, and nobody has seen them all.</p>
 
 <div class="pictures small">
 <figure><img width="240" height="240" src="particle_life_pictures/seed_1.jpg" alt="Round cells of several colours with fringes."><figcaption>1</figcaption></figure>
@@ -349,7 +350,57 @@
 
 <p>When you find a world you like, you can send it to a friend. All that it is fits into one short line of text. Copy it here, paste it there, and the same creatures are born again.</p>
 
-<p class="dim"><b>In the experts&rsquo; words:</b> dice that always fall the same way are <b>pseudo-random numbers</b>, and these come from a <b>hash function</b>. The place between the crystal and the soup is often called the <b>edge of chaos</b>. Details: <a href="#rules-table">5.1</a>, <a href="#life-as-text">5.2</a>.</p>
+<p class="dim"><b>In the experts&rsquo; words:</b> dice that always fall the same way are <b>pseudo-random numbers</b>, and these come from a <b>hash function</b>. The place between the crystal and the soup is often called the <b>edge of chaos</b>. Details: <a href="#rules-table">5.1</a>, <a href="#life-as-text">5.3</a>.</p>
+
+<h3 id="tour-search">Runners and wheels</h3>
+
+<p>In most of these worlds something pretty grows, and then it sits there and trembles a little. In one out of eight, something shoots about like a comet. Can you tell from the table which ones those are? Not for sure. But there are two things to look out for.</p>
+
+<p><b>A runner.</b> Remember yellow, who goes after violet. If violet flees harder than yellow follows, yellow loses it. If violet likes yellow just as much, they hug, and that&rsquo;s the end of the story. But in between there are couples that stay together and never come to rest. Yellow pushes from behind, violet slips away in front, and off they go. The less violet cares, the faster.</p>
+
+<p>There&rsquo;s one catch. Yellow has to like its own kind even more than it likes violet. Otherwise it flows around violet, swallows it, and sits there, full and happy.</p>
+
+<div class="pictures small">
+<figure><img width="240" height="240" src="particle_life_pictures/runner_1.jpg" alt="A comet with a yellow nose, a cyan collar and an orange body that trails off, high in the picture."><figcaption>now</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/runner_2.jpg" alt="The same comet, a little lower."><figcaption>0.2 s later</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/runner_3.jpg" alt="The comet, half-way down. Violet and pink dots make way for it."><figcaption>0.4 s</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/runner_4.jpg" alt="The comet, lower still."><figcaption>0.6 s</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/runner_5.jpg" alt="The comet at the bottom of the picture."><figcaption>0.8 s</figcaption></figure>
+</div>
+<p class="dim">A runner, in world number 1757. Orange goes after cyan with all its might (1.00), and cyan doesn&rsquo;t care (&minus;0.01). Cyan goes after yellow (0.94), who likes it a little (0.30). So orange pushes cyan, cyan pushes yellow, and yellow is the nose of a comet.</p>
+
+<p><b>A wheel.</b> Now take three kinds, each of them after the next, and the last after the first. Nobody ever catches anybody. So they go round and round, like three dogs after each other&rsquo;s tails.</p>
+
+<div class="pictures small">
+<figure><img width="240" height="240" src="particle_life_pictures/wheel_1.jpg" alt="A ball of three colours, cyan, green and orange, with a fringe of yellow streaks. Cyan is at the bottom."><figcaption>now</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/wheel_2.jpg" alt="The same ball. Cyan is on the left now."><figcaption>0.4 s later</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/wheel_3.jpg" alt="Cyan is at the top left."><figcaption>0.8 s</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/wheel_4.jpg" alt="Cyan is at the top right."><figcaption>1.2 s</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/wheel_5.jpg" alt="Cyan is at the bottom right, and soon back where it began."><figcaption>1.6 s</figcaption></figure>
+</div>
+<p class="dim">A wheel, in world number 13987. Cyan goes after orange (1.00), orange after green (1.00), and green after cyan (0.98). Nobody wants the one behind. Follow the cyan one: once round in 1.8 seconds.</p>
+
+<p>So we sent the computer to look. First it only read tables, 20,000 of them, and picked those with the makings of runners and wheels. That takes less time than a blink. Then it let the best 200 of them live, for twenty seconds each, and measured two things. How far does a creature get? And is there a motion that comes back again and again, like a heartbeat? Of worlds picked by chance, one in eight has fast creatures. Of those it picked as runners, two in three do.</p>
+
+<p>Then we had a look ourselves. These twelve are behind the button <em>new rules</em>:</p>
+
+<div class="pictures">
+<figure><img width="240" height="240" src="particle_life_pictures/lively_5.jpg" alt="Lumps of two and three colours in little groups, with bays of scattered dots between them."><figcaption>5</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_1757.jpg" alt="Comets with a yellow nose, a cyan collar and an orange body, among green and pink clouds of dots."><figcaption>1757</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_4093.jpg" alt="Orange eyes with green rims in a sea of yellow dots, and a cyan and pink ball that spins."><figcaption>4093</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_8846.jpg" alt="Two giant comets as long as the world, one with a yellow head, and patchwork beetles between them."><figcaption>8846</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_9297.jpg" alt="Round blue eyes with yellow pupils in a carpet of pink, green and orange dots."><figcaption>9297</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_11816.jpg" alt="Comets like rainbows: a violet core that pushes bows of cyan, orange and green ahead of it."><figcaption>11816</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_14.jpg" alt="A carpet of dots in which yellow, orange and cyan cells huddle together like beetles."><figcaption>14</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_14779.jpg" alt="Jellyfish with orange heads and long pink tails swim through green, cyan and yellow clouds."><figcaption>14779</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_3405.jpg" alt="Pink and orange balls, some with a blue one at their side, spin in a haze of yellow and cyan dots."><figcaption>3405</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_4587.jpg" alt="Eyes of violet, green and orange, and comets with a violet nose and a long yellow tail."><figcaption>4587</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_847.jpg" alt="Pink balls with white tails and rainbow bows chase through a crowd of green, yellow and cyan hairs."><figcaption>847</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/lively_13987.jpg" alt="Round cells with yellow fringes, each a little wheel of green, orange, cyan and pink."><figcaption>13987</figcaption></figure>
+</div>
+<p class="dim">Each after fifteen seconds. Most of them are at their best when they move, so go and see.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> feelings that aren&rsquo;t mutual are <b>non-reciprocal</b> forces, and whatever keeps moving by itself is <b>active matter</b>. Going through many worlds with a program that knows what it wants is a <b>search</b> with an <b>objective function</b>. Details: <a href="#which-rules">5.2</a>.</p>
 
 <h3 id="tour-water">The same net, under water</h3>
 
@@ -364,15 +415,44 @@
 
 <p class="dim"><b>In the experts&rsquo; words:</b> water made of particles is <b>smoothed particle hydrodynamics</b>, <b>SPH</b>, or a close relative of it. This one is <b>double density relaxation</b>, published by Clavet, Beaudoin and Poulin in 2005. Details: <a href="#fluid-kernels">10.1</a>, <a href="#fluid-measured">10.2</a>.</p>
 
+<h3 id="tour-room">Ships in a room</h3>
+
+<p>So far, everybody lived on a table, and we looked at them from above. Now give them a room. The likes and dislikes stay as they are, all thirty-six numbers. The squares of the net become boxes. That&rsquo;s all the creatures need to be round.</p>
+
+<p>But how does one look into a room full of dots? The nearest stand in front of all the others, and you see a wall. So we took a hint from space, where most of what there is can be looked through. Whoever hardly moves is <b>dust</b>, a faint glimmer. Whoever goes somewhere is a <b>ship</b>: solid, lit by a sun, with a flame at its back. So what you see first is what travels.</p>
+
+<div class="pictures large">
+<figure><img width="480" height="330" src="particle_life_pictures/room_solid.jpg" alt="A room packed with coloured balls of all sizes. Nothing stands out."><figcaption>Everybody solid. There are ships in this picture. Can you find them?</figcaption></figure>
+<figure><img width="480" height="330" src="particle_life_pictures/room_ships.jpg" alt="The same moment: striped ships shine in the dark, between faint clouds of dust and stars."><figcaption>The same moment, with dust and ships.</figcaption></figure>
+</div>
+
+<p>What you can look through has to be painted in the right order, like a painter does it: first the sky, then the hills, then the tree in front. So for every picture, all the particles have to stand in line, the farthest first. Sixteen thousand of them, sixty times a second! Luckily we have a machine for this already. It&rsquo;s the long bench. For a step of life, everybody sits down by their square. For a picture, by how far away they are.</p>
+
+<p>And the room has a speed of light. In the first try, the fastest ships crossed the whole room in a second. You saw a flash, and that was that. Now there&rsquo;s a speed that nobody can reach, and the nearer one gets to it, the harder it is to go any faster.</p>
+
+<p>The twelve worlds behind <em>new rules</em> are other ones here, picked for the room. Each has a fleet of its own:</p>
+
+<div class="pictures">
+<figure><img width="240" height="240" src="particle_life_pictures/fleet_8846.jpg" alt="A striped rocket of pink, orange and yellow, with a white flame, flies up past others."><figcaption>8846</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/fleet_4587.jpg" alt="Round ships with violet eyes in pink, orange and yellow rings, among green balls."><figcaption>4587</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/fleet_847.jpg" alt="A pink ball with a cyan collar pulls green and violet tugs behind it."><figcaption>847</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/fleet_13987.jpg" alt="Striped totems in all six colours, some of five bands and more, tumble through the stars."><figcaption>13987</figcaption></figure>
+</div>
+
+<p><a href="particle_life_3d/">Open the room</a>: one finger turns the view, two go nearer.</p>
+
+<p class="dim"><b>In the experts&rsquo; words:</b> painting from the back to the front is the <b>painter&rsquo;s algorithm</b>, and the order matters because of <b>transparency</b>. A net of boxes is a <b>uniform grid</b> in three dimensions. Details: <a href="#room">10.4</a>, <a href="#dust-and-ships">10.5</a>, <a href="#speed-of-light">10.6</a>.</p>
+
 <h3 id="tour-beyond">And beyond</h3>
 
 <p>There is always more to try. This demo has none of these yet.</p>
 
 <ul>
-  <li><b>A third dimension.</b> The squares of the net become boxes, and there are 125 around a particle instead of 25. The rest stays as it is.</li>
+  <li><b>A pilot&rsquo;s seat.</b> Tap a ship in the room, and ride along behind it.</li>
   <li><b>Birth and death.</b> Particles that eat, split and die, so that there is something at stake.</li>
   <li><b>Walls and currents.</b> A maze, a river, a drop on a hot plate.</li>
-  <li><b>A computer that goes looking.</b> Four billion worlds are too many to look at. But a neural network that knows a lot of pictures can pick out those that look alive (<b>automated search for artificial life</b>).</li>
+  <li><b>Breeding.</b> Take two worlds you like, mix their tables, and look at the children. Keep the best, and go on from there (a <b>genetic algorithm</b>).</li>
+  <li><b>A computer with an eye.</b> Ours looks for what is fast and what beats. A neural network that knows a lot of pictures could pick out what looks alive (<b>automated search for artificial life</b>).</li>
 </ul>
 
 <h3 id="tour-try">Try it yourself</h3>
@@ -381,7 +461,8 @@
 
 <table>
   <tr><th>Change this</th><th>How</th><th>And see</th></tr>
-  <tr><td>The rules</td><td><em>new rules</em>, or <kbd>N</kbd></td><td>everybody drop what they were doing and find new friends</td></tr>
+  <tr><td>The rules</td><td><em>new rules</em>, or <kbd>N</kbd></td><td>everybody drop what they were doing and find new friends, in the next of the twelve worlds from above</td></tr>
+  <tr><td>The seed</td><td><kbd>&lt;</kbd> and <kbd>&gt;</kbd> in the panel</td><td>the other four billion worlds, one by one</td></tr>
   <tr><td>chase</td><td>slide it to 0, then to 1</td><td>the world fall asleep, and then come apart</td></tr>
   <tr><td>One square of the table</td><td>drag it up or down</td><td>what a single opinion does to everybody</td></tr>
   <tr><td>The brush: paint</td><td>pick a colour, and dab at a cell</td><td>it try to live with its new core</td></tr>
@@ -445,6 +526,7 @@ Every block of code is copied from the source by a tool when the page is built, 
 <li><a href="#part5">The rules</a>
   <ol>
   <li><a href="#rules-table">A table from a seed</a></li>
+  <li><a href="#which-rules">Which rules make creatures</a></li>
   <li><a href="#life-as-text">A life as a line of text</a></li>
   </ol></li>
 <li><a href="#part6">Time</a>
@@ -474,11 +556,14 @@ Every block of code is copied from the source by a tool when the page is built, 
   <li><a href="#change-live">Changing the rules while it runs</a></li>
   <li><a href="#the-table">The table under your finger</a></li>
   </ol></li>
-<li><a href="#part10">The same pieces, and a fluid</a>
+<li><a href="#part10">The same pieces: a fluid, and a room</a>
   <ol>
   <li><a href="#fluid-kernels">Water from the same grid</a></li>
   <li><a href="#fluid-measured">What the fluid got out of it</a></li>
   <li><a href="#fluid-light">Water made of light</a></li>
+  <li><a href="#room">The same life in a room</a></li>
+  <li><a href="#dust-and-ships">Dust and ships</a></li>
+  <li><a href="#speed-of-light">A speed of light</a></li>
   </ol></li>
 <li><a href="#part11">What it costs, and how one knows</a>
   <ol>
@@ -532,10 +617,10 @@ endDrawing
   <pre><code class="zig">fn update(f: *z.Frame, s: *State) void {
     const u: Ui = s.ui_host.begin(f);
     const is_on_panel: bool = u.wantCaptureMouse();
-    readKeys(f, s);
-    readPaste(f, s);
+    follow(f, s, readKeys(f, s));
+    follow(f, s, s.panel.readPaste(f, s.gpa, &amp;s.settings));
     readPointer(f, s, is_on_panel);
-    showInterface(f, u, s);
+    follow(f, s, showInterface(f, u, s));
     advance(f, s);
     drawLife(f, s);
 
@@ -556,38 +641,27 @@ fn advance(f: *z.Frame, s: *State) void {
     if (steps == 0) {
         return;
     }
-    const physics: life_settings.Physics = s.settings.physics;
     const brush: Brush = s.brush;
-    const touch: Vec2 = brush.touch orelse .{ 0, 0 };
-    const strength: f32 = if (brush.touch == null) 0 else brush.strength;
-    const paints: bool = brush.touch != null and brush.tool == .paint;
-    s.pipe.beginBatch(.{
-        .count = physics.count,
-        .columns = s.layout.columns,
-        .rows = s.layout.rows,
-        .cell_width = s.layout.cell_size[0],
-        .cell_height = s.layout.cell_size[1],
-        .step_seconds = step_seconds,
-        .keep = exp2(-step_seconds / physics.glide),
-        .strength = physics.strength / physics.neighbours,
-        .core_push = physics.core_push,
-        .brush_x = touch[0],
-        .brush_y = touch[1],
-        .brush_radius = brush.radius / s.view.zoom,
-        .brush_pull = switch (brush.tool) {
-            .pull =&gt; strength,
-            .push =&gt; -strength,
-            .stir, .paint =&gt; 0,
-        },
-        .brush_stir = if (brush.tool == .stir) strength else 0,
-        .brush_kind = if (paints) brush.kind else life.no_kind,
-    });
+    var params: life.Params = s.settings.params(s.layout);
+    if (brush.touch) |touch| {
+        params.brush_x = touch[0];
+        params.brush_y = touch[1];
+        params.brush_radius = brush.radius / s.view.zoom;
+        switch (brush.tool) {
+            .pull =&gt; params.brush_pull = brush.strength,
+            .push =&gt; params.brush_pull = -brush.strength,
+            .stir =&gt; params.brush_stir = brush.strength,
+            .paint =&gt; params.brush_kind = brush.kind,
+        }
+    }
+    const count: u32 = params.count;
+    s.pipe.beginBatch(params);
     for (0..steps) |_| {
-        s.pipe.run("countCells", physics.count);
+        s.pipe.run("countCells", count);
         s.pipe.run("sumCells", 1);
-        s.pipe.run("placeInCells", physics.count);
-        s.pipe.run("gather", physics.count);
-        s.pipe.run("live", physics.count);
+        s.pipe.run("placeInCells", count);
+        s.pipe.run("gather", count);
+        s.pipe.run("live", count);
     }
     s.pipe.endBatch();
 }</code></pre>
@@ -612,8 +686,11 @@ fn advance(f: *z.Frame, s: *State) void {
   <tr><td><code>life_kernels.zig</code></td><td>the law, and a step of it: chapters 2 and 4</td></tr>
   <tr><td><code>life_rules.zig</code></td><td>the table, from a seed: chapter 5</td></tr>
   <tr><td><code>life_settings.zig</code></td><td>all that a world is, as a line of text: chapter 5</td></tr>
+  <tr><td><code>life_search.zig</code></td><td>a program of its own that finds lively worlds: chapter 5</td></tr>
   <tr><td><code>shaders/</code></td><td>a light for every particle: chapter 7</td></tr>
   <tr><td><code>particle_life.zig</code></td><td>the app: chapter 9</td></tr>
+  <tr><td><code>life_panel.zig</code></td><td>its panel, for the room as well: chapter 9</td></tr>
+  <tr><td><code>life_kernels_3d.zig</code>, <code>life_settings_3d.zig</code></td><td>the same life in a room: chapter 10. Its app is <code>examples/particle_life_3d/</code></td></tr>
 </table>
 
 <p>The first table is the point of the whole exercise. Every demo with particles has to keep time and draw from a buffer, many have to find neighbours, and each had its own way of doing so. Now there is one of each, with tests, and what is left in the example is the example.</p>
@@ -624,7 +701,9 @@ fn advance(f: *z.Frame, s: *State) void {
   <tr><th>command</th><th>what you get</th></tr>
   <tr><td><code>zbuild run-particle-life</code></td><td>a window, on Windows or Linux</td></tr>
   <tr><td><code>zbuild particle-life -Dplatform=web -Dmode=release</code></td><td>a page for a browser</td></tr>
+  <tr><td><code>zbuild run-particle-life-3d</code></td><td>the room of chapter 10</td></tr>
   <tr><td><code>zbuild test-particle-life</code></td><td>the tests of the rules and the kernels, on the processor</td></tr>
+  <tr><td><code>zbuild life-search</code></td><td>the seeds with the fastest creatures and the steadiest beats, after some minutes of work for all your cores</td></tr>
   <tr><td><code>zbuild test-kompute</code></td><td>the tests of the grid</td></tr>
   <tr><td><code>zbuild vk-host-test</code></td><td>the same kernels on your graphics card, their results compared with the processor&rsquo;s</td></tr>
 </table>
@@ -673,9 +752,9 @@ half_way = (reach - core) / 2
 
 <p>Above zero, a particle goes toward the other one; below zero, away from it. The first line doesn&rsquo;t ask for the kinds: up close, everybody pushes.</p>
 
-<p>The kernels ask this question for every pair they look at, two billion times a second on a large screen, and that&rsquo;s with a single step for each picture. So it is worth a second look. Written with <code>if</code>s, it could send the threads of a graphics card down different paths, and they&rsquo;d have to wait for each other. But both parts are <em>nothing</em> outside their own range, so we can work out both and add them. <code>@min</code> and <code>@max</code> do the cutting:</p>
+<p>The kernels ask this question for every pair they look at, 1.7 billion times a second on a large screen, and that&rsquo;s with a single step for each picture. So it is worth a second look. Written with <code>if</code>s, it could send the threads of a graphics card down different paths, and they&rsquo;d have to wait for each other. But both parts are <em>nothing</em> outside their own range, so we can work out both and add them. <code>@min</code> and <code>@max</code> do the cutting:</p>
 
-<pre data-src="examples/particle_life/life_kernels.zig" data-decl="pub fn pullAt("><code class="zig">/// How hard a particle goes toward another at `distance`; below zero, away from it. Inside the core everybody pushes,
+<pre data-src="examples/particle_life/life_rules.zig" data-decl="pub fn pullAt("><code class="zig">/// How hard a particle goes toward another at `distance`; below zero, away from it. Inside the core everybody pushes,
 /// the closer the harder. From there the pair's own pull grows until half-way to the reach, and is nothing again at the
 /// reach.
 pub fn pullAt(distance: f32, pair: Vec, core_push: f32) f32 {
@@ -686,7 +765,7 @@ pub fn pullAt(distance: f32, pair: Vec, core_push: f32) f32 {
 
 <p>There is no division either. Dividing takes several times as long as multiplying, so everything that can be divided beforehand is, once for each of the 64 pairs, on the processor:</p>
 
-<pre data-src="examples/particle_life/life_kernels.zig" data-decl="pub fn packPair("><code class="zig">/// A pair as `pullAt` takes it, ready for a loop that asks it a billion times: the pull, one over the core, the
+<pre data-src="examples/particle_life/life_rules.zig" data-decl="pub fn packPair("><code class="zig">/// A pair as `pullAt` takes it, ready for a loop that asks it a billion times: the pull, one over the core, the
 /// distance where the pull is whole, and one over the way from there to where it is nothing.
 pub fn packPair(pair: Pair) Vec {
     const half_way: f32 = (pair.reach - pair.core) / 2;
@@ -765,14 +844,14 @@ half = step / 2
 
 <h3 id="all-pairs">3.1 The sum that can&rsquo;t be done</h3>
 
-<p>Asking everybody about everybody takes <code>count&sup2;</code> looks for each step. With the net of squares, a particle looks at about 505 others, however large the world is (<a href="#layout">3.2</a> says why):</p>
+<p>Asking everybody about everybody takes <code>count&sup2;</code> looks for each step. With the net of squares, a particle looks at about 436 others, however large the world is (<a href="#layout">3.2</a> says why):</p>
 
 <table>
   <tr><th>particles</th><th>everybody asks everybody</th><th>everybody asks the squares around</th></tr>
   <tr><td>4,096</td><td>17 million</td><td>2 million</td></tr>
-  <tr><td>16,384</td><td>268 million</td><td>8 million</td></tr>
-  <tr><td>65,536</td><td>4,295 million</td><td>33 million</td></tr>
-  <tr><td>262,144</td><td>68,719 million</td><td>132 million</td></tr>
+  <tr><td>16,384</td><td>268 million</td><td>7 million</td></tr>
+  <tr><td>65,536</td><td>4,295 million</td><td>29 million</td></tr>
+  <tr><td>262,144</td><td>68,719 million</td><td>114 million</td></tr>
 </table>
 
 <p>And that for every step. In the second column, four times the particles make sixteen times the work. In the third they make four times the work, so a larger card simply gets a larger world.</p>
@@ -782,29 +861,33 @@ half = step / 2
 <p>Any net will do as long as a particle&rsquo;s neighbours are all in the squares around it. The obvious choice is squares, or <b>cells</b>, as wide as the reach, and to look at 3 by 3 of them. But look at how much ground that is. The circle we care about has the area &pi; = 3.14, and nine such cells have the area 9. Two of three particles we look at are strangers. Cells <em>half</em> as wide fit the circle better:</p>
 
 <table>
-  <tr><th>cells</th><th>looked at</th><th>their ground</th><th>stretches to read</th><th>strangers</th></tr>
-  <tr><td>as wide as the reach</td><td>3 &times; 3</td><td>9.00</td><td>3</td><td>65 %</td></tr>
-  <tr><td><b>half as wide</b></td><td>5 &times; 5</td><td>6.25</td><td>5</td><td>50 %</td></tr>
-  <tr><td>a third as wide</td><td>7 &times; 7</td><td>5.44</td><td>7</td><td>42 %</td></tr>
+  <tr><th>cells</th><th>looked at</th><th>their ground</th><th>rows cut to the circle</th><th>stretches to read</th><th>strangers left</th></tr>
+  <tr><td>as wide as the reach</td><td>3 &times; 3</td><td>9.00</td><td>8.14</td><td>3</td><td>61 %</td></tr>
+  <tr><td><b>half as wide</b></td><td>5 &times; 5</td><td>6.25</td><td><b>5.39</b></td><td>5</td><td>42 %</td></tr>
+  <tr><td>a third as wide</td><td>7 &times; 7</td><td>5.44</td><td>4.59</td><td>7</td><td>31 %</td></tr>
 </table>
 
-<p>In a clustered world of 64,000 particles, a particle looked at 1,094 others with cells as wide as the reach, at 727 with half of that, and at 624 with a third (measured on the processor). Half is the best bargain: most of the gain, and only two stretches more to read. For the fluid of chapter 10, half cells alone made the whole frame 15 % shorter.</p>
+<p>In a clustered world of 64,000 particles, a particle looked at 1,094 others with cells as wide as the reach, at 727 with half of that, and at 624 with a third (measured on the processor, with whole rows). Half is the best bargain: most of the gain, and only two stretches more to read. For the fluid of chapter 10, half cells alone made the whole frame 15 % shorter.</p>
 
-<p>With 250 neighbours on every &pi; of ground, 6.25 of it holds 497. That&rsquo;s the 500 of the tour. In practice it is a little more, 505, because the cells are a little wider than half a reach. A row of cells must divide the world without a rest. If the last column were cut short by the world&rsquo;s edge, a particle that looks across the seam would look through a narrow cell, and miss somebody behind it. So we take the largest whole number of cells that fits, and make each of them as wide as that asks for:</p>
+<p>The column with the cut rows is a second look at the same circle. It is round, and the farther a row is from me, the less of that row it covers. How far away the row begins is known, so Pythagoras says how far along it the circle still comes, and what lies beyond is left out. It costs one square root for each row, and it saves a seventh of all the looks. In a room it will save a third (<a href="#room">10.4</a>).</p>
 
-<details class="src-fold" data-src="src/kompute.zig" data-decl="pub const Layout =" data-in="pub const grid =">
+<p>With 250 neighbours on every &pi; of ground, 5.39 of it holds 429. That&rsquo;s the 430 of the tour. In practice it is a little more, 436, because the cells are a little wider than half a reach. A row of cells must divide the world without a rest. If the last column were cut short by the world&rsquo;s edge, a particle that looks across the seam would look through a narrow cell, and miss somebody behind it. So we take the largest whole number of cells that fits, and make each of them as wide as that asks for:</p>
+
+<details class="src-fold" data-src="src/kompute.zig" data-decl="pub const Layout =" data-in="fn GridIn(">
   <summary><code>k.grid.Layout</code></summary>
   <pre><code class="zig">/// The grid over a world, as one step uses it: what a module's `gridOf` answers.
 pub const Layout = struct {
     particle_count: u32,
     columns: u32,
     rows: u32,
-    /// The columns and the rows divide the world exactly, so a world that wraps has no narrow cell at its seam.
-    cell_size: Vec2,
+    /// One, in a flat world.
+    layers: u32 = 1,
+    /// The cells divide the world exactly, so a world that wraps has no narrow cell at its seam.
+    cell_size: Place,
     /// How many cells away a neighbour can be: 1 with cells as wide as the reach, 2 with cells half as wide.
     cells_out: i32,
     /// True when the world's sides join: who leaves on the right comes back on the left. It takes at least
-    /// `2 * cells_out + 1` columns and rows, or a neighbour would be met twice.
+    /// `2 * cells_out + 1` cells each way, or a neighbour would be met twice.
     wraps: bool,
 };</code></pre>
 </details>
@@ -815,23 +898,29 @@ pub const Layout = struct {
 /// wider. On the host.
 pub fn layoutFor(options: LayoutOptions) Layout {
     const least_size: f32 = options.reach / _f32(options.cells_out);
+    const depth: f32 = if (is_room) options.world[2] else least_size;
     var columns: f32 = @max(1, @floor(options.world[0] / least_size));
     var rows: f32 = @max(1, @floor(options.world[1] / least_size));
-    const most_cells: f32 = _f32(options.most_cells);
-    if (columns * rows &gt; most_cells) {
-        // More cells than there is room for: wider ones, by the same factor both ways.
-        const shrink: f32 = @sqrt(most_cells / (columns * rows));
+    var layers: f32 = @max(1, @floor(depth / least_size));
+    const excess: f32 = columns * rows * layers / _f32(options.most_cells);
+    if (excess &gt; 1) {
+        // More cells than there is room for: wider ones, by the same factor every way.
+        const shrink: f32 = if (is_room) 1 / cbrt(excess) else 1 / @sqrt(excess);
         columns = @max(1, @floor(columns * shrink));
         rows = @max(1, @floor(rows * shrink));
+        layers = @max(1, @floor(layers * shrink));
     }
     if (options.wraps) {
-        assert(@min(columns, rows) &gt;= _f32(2 * options.cells_out + 1), @src());
+        const fewest: f32 = if (is_room) @min(columns, rows, layers) else @min(columns, rows);
+        assert(fewest &gt;= _f32(2 * options.cells_out + 1), @src());
     }
+    const cells: Place = if (is_room) .{ columns, rows, layers, 1 } else .{ columns, rows };
     return .{
         .particle_count = options.particle_count,
         .columns = @trunc(columns),
         .rows = @trunc(rows),
-        .cell_size = options.world / Vec2{ columns, rows },
+        .layers = @trunc(layers),
+        .cell_size = options.world / cells,
         .cells_out = @intCast(options.cells_out),
         .wraps = options.wraps,
     };
@@ -855,19 +944,19 @@ pub fn countCells(particle: u32) void {
 
 <p><b>Add up.</b> A cell&rsquo;s stretch begins where all the cells before it end. So the starts are the running sum of the counts. One thread does it, for some three thousand cells. There are clever ways to share a running sum among many threads, but they take several passes, and this takes one.</p>
 
-<p>There&rsquo;s a catch, though. A graphics card is built to have many things under way at once, and a single thread that reads a number, waits for it, adds it, and reads the next one is the worst customer it can have. So it asks for sixteen at a time, and waits once for all of them:</p>
+<p>There&rsquo;s a catch, though. A graphics card is built to have many things under way at once, and a single thread that reads a number, waits for it, adds it, and reads the next one is the worst customer it can have. So it asks for sixty-four at a time, and waits once for all of them:</p>
 
 <details class="src-fold" data-src="src/kompute.zig" data-decl="pub fn sumCells(">
   <summary><code>sumCells</code></summary>
   <pre><code class="zig">/// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the
-/// last. One thread does it, and a GPU's thread waits long for what it reads: it asks for several counts at
-/// a time, and waits once for all of them.
+/// last. One thread does it, and a GPU's thread waits long for what it reads: it asks for many counts
+/// at a time, and waits once for all of them.
 pub fn sumCells(id: u32) void {
     if (id != 0) {
         return;
     }
     const layout: Layout = M.gridOf();
-    const cells: u32 = layout.columns * layout.rows;
+    const cells: u32 = layout.columns * layout.rows * layout.layers;
     var sum: u32 = 0;
     var first: u32 = 0;
     while (first &lt; cells) : (first += counts_at_a_time) {
@@ -886,9 +975,9 @@ pub fn sumCells(id: u32) void {
 
 <p><b>Sit down.</b> Every particle takes one <em>away</em> from its cell&rsquo;s count, and what was there before tells it which slot is its own: with three in the cell, they get the third, the second and the first slot of the stretch, as they come.</p>
 
-<pre data-src="src/kompute.zig" data-decl="pub fn placeInCells("><code class="zig">/// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to zero,
-/// so nothing is left to clear before the next step. Who comes before whom is chance here; `move` settles
-/// it.
+<pre data-src="src/kompute.zig" data-decl="pub fn placeInCells("><code class="zig">/// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to
+/// zero, so nothing is left to clear before the next step. Who comes before whom is chance here; `move`
+/// settles it.
 pub fn placeInCells(particle: u32) void {
     const layout: Layout = M.gridOf();
     if (particle &gt;= layout.particle_count) {
@@ -948,7 +1037,7 @@ pub fn gather(slot: u32) void {
 
 <h3 id="stretches">3.5 Five stretches</h3>
 
-<p>The cells of a row follow each other, so their particles do as well. Five cells of one row are therefore a single stretch of the sorted array: from the start of the first cell up to the start of the one after the last. Five rows, five stretches. This is all a kernel has to write to meet its neighbours:</p>
+<p>The cells of a row follow each other, so their particles do as well. Five cells of one row are therefore a single stretch of the sorted array: from the start of the first cell up to the start of the one after the last. Five rows, five stretches, each cut to where the circle comes. This is all a kernel has to write to meet its neighbours:</p>
 
 <pre class="sketch">
 var near = cells.near(position, ...);
@@ -967,20 +1056,38 @@ while (near.next()) |stretch| {
 
 <details class="src-fold" data-src="src/kompute.zig" data-decl="pub const Near =">
   <summary><code>Near</code>, the stretches one after another</summary>
-  <pre><code class="zig">/// The stretches that hold every neighbour of a position, one after another (`near`).
+  <pre><code class="zig">/// The stretches that hold every neighbour of a position, one after another (`near`): from each row of
+/// cells around it, those the reach comes to. So the farther a row, the shorter its stretch.
 pub const Near = struct {
     layout: Layout,
+    /// The position, in cells, and the cell it is in.
+    at: Place,
     column: i32,
     row: i32,
-    /// How many stretches there may be, and the next to look at.
-    parts: u32,
-    part: u32 = 0,
+    layer: i32,
+    /// The row to look at next: so many rows and layers on from the position's own.
+    rows_on: i32,
+    layers_on: i32,
+    /// Whether a row may reach over the seam. What lies across it is a stretch of its own, and
+    /// `is_across` while that one is next.
+    crosses_seam: bool,
+    is_across: bool = false,
 
     /// The next stretch, or null after the last.
     pub inline fn next(self: *Near) ?Stretch {
-        while (self.part &lt; self.parts) {
-            const found: Stretch = self.stretchAt(self.part);
-            self.part += 1;
+        const last_layer_on: i32 = if (is_room) self.layout.cells_out else 0;
+        while (self.layers_on &lt;= last_layer_on) {
+            const found: Stretch = self.stretch();
+            if (self.crosses_seam and !self.is_across) {
+                self.is_across = true;
+            } else {
+                self.is_across = false;
+                self.rows_on += 1;
+                if (self.rows_on &gt; self.layout.cells_out) {
+                    self.rows_on = -self.layout.cells_out;
+                    self.layers_on += 1;
+                }
+            }
             if (found.first &lt; found.end) {
                 return found;
             }
@@ -988,16 +1095,33 @@ pub const Near = struct {
         return null;
     }
 
-    /// The `part`-th stretch, empty where there is none.
-    fn stretchAt(self: Near, part: u32) Stretch {
+    /// The stretch to look at next, empty where there is none.
+    fn stretch(self: Near) Stretch {
         const layout: Layout = self.layout;
+        const nothing: Stretch = .{ .first = 0, .end = 0, .shift = @splat(0) };
         const columns: i32 = @intCast(layout.columns);
         const rows: i32 = @intCast(layout.rows);
-        const rows_down: i32 = @intCast(if (layout.wraps) part / 2 else part);
-        var row: i32 = self.row - layout.cells_out + rows_down;
-        var first: i32 = self.column - layout.cells_out;
-        var last: i32 = self.column + layout.cells_out;
-        var shift: Vec2 = .{ 0, 0 };
+        const layers: i32 = @intCast(layout.layers);
+        var row: i32 = self.row + self.rows_on;
+        var layer: i32 = self.layer + self.layers_on;
+
+        // The reach is a ball, `cells_out` cells wide each way. What is left of it at this row's
+        // distance says how far along the row it comes.
+        const reach: f32 = _f32(layout.cells_out);
+        const y_away: f32 = @max(_f32(row) - self.at[1], self.at[1] - _f32(row + 1), 0);
+        const z_away: f32 = if (is_room)
+            @max(_f32(layer) - self.at[2], self.at[2] - _f32(layer + 1), 0)
+        else
+            0;
+        const left: f32 = reach * reach - y_away * y_away - z_away * z_away;
+        if (left &lt;= 0) {
+            return nothing;
+        }
+        const half: f32 = @sqrt(left);
+        var first: i32 = @max(floori(i32, self.at[0] - half), self.column - layout.cells_out);
+        var last: i32 = @min(floori(i32, self.at[0] + half), self.column + layout.cells_out);
+
+        var shift: Place = @splat(0);
         if (layout.wraps) {
             if (row &lt; 0) {
                 row += rows;
@@ -1006,8 +1130,16 @@ pub const Near = struct {
                 row -= rows;
                 shift[1] = _f32(layout.rows) * layout.cell_size[1];
             }
-            const is_past_the_seam: bool = part % 2 == 1;
-            if (is_past_the_seam) {
+            if (is_room) {
+                if (layer &lt; 0) {
+                    layer += layers;
+                    shift[2] = -_f32(layout.layers) * layout.cell_size[2];
+                } else if (layer &gt;= layers) {
+                    layer -= layers;
+                    shift[2] = _f32(layout.layers) * layout.cell_size[2];
+                }
+            }
+            if (self.is_across) {
                 if (first &lt; 0) {
                     first += columns;
                     last = columns - 1;
@@ -1017,15 +1149,15 @@ pub const Near = struct {
                     last -= columns;
                     shift[0] = _f32(layout.columns) * layout.cell_size[0];
                 } else {
-                    return .{ .first = 0, .end = 0, .shift = shift };
+                    return nothing;
                 }
             }
-        } else if (row &lt; 0 or row &gt;= rows) {
-            return .{ .first = 0, .end = 0, .shift = shift };
+        } else if (row &lt; 0 or row &gt;= rows or layer &lt; 0 or layer &gt;= layers) {
+            return nothing;
         }
-        const row_start: i32 = row * columns;
-        const first_cell: u32 = @intCast(row_start + @max(first, 0));
-        const end_cell: u32 = @intCast(row_start + @min(last, columns - 1) + 1);
+        const row_start: i32 = (layer * rows + row) * columns;
+        const first_cell: u32 = @intCast(row_start + clamp(first, 0, columns - 1));
+        const end_cell: u32 = @intCast(row_start + clamp(last, 0, columns - 1) + 1);
         return .{ .first = b_places[first_cell], .end = b_places[end_cell], .shift = shift };
     }
 };</code></pre>
@@ -1033,15 +1165,27 @@ pub const Near = struct {
 
 <details class="src-fold" data-src="src/kompute.zig" data-decl="pub fn near(">
   <summary><code>near</code></summary>
-  <pre><code class="zig">/// Where the neighbours of `position` are: a stretch for each row of cells around it, and in a world that
-/// wraps a second one for what is across the seam.
-pub fn near(position: Vec2, layout: Layout) Near {
-    const rows_around: u32 = @intCast(2 * layout.cells_out + 1);
+  <pre><code class="zig">/// Where the neighbours of `position` are: a stretch for each row of cells around it that the reach
+/// comes to, and near the seam of a world that wraps a second one for what is across it.
+pub fn near(position: Place, layout: Layout) Near {
+    const columns: i32 = @intCast(layout.columns);
+    var at: Place = @splat(0);
+    at[0] = along(position[0], layout.cell_size[0], layout.columns);
+    at[1] = along(position[1], layout.cell_size[1], layout.rows);
+    if (is_room) {
+        at[2] = along(position[2], layout.cell_size[2], layout.layers);
+    }
+    const column: i32 = cellAlong(at[0], layout.columns);
+    const is_near_seam: bool = column &lt; layout.cells_out or column + layout.cells_out &gt;= columns;
     return .{
         .layout = layout,
-        .column = columnOf(position[0], layout),
-        .row = rowOf(position[1], layout),
-        .parts = if (layout.wraps) 2 * rows_around else rows_around,
+        .at = at,
+        .column = column,
+        .row = cellAlong(at[1], layout.rows),
+        .layer = if (is_room) cellAlong(at[2], layout.layers) else 0,
+        .rows_on = -layout.cells_out,
+        .layers_on = if (is_room) -layout.cells_out else 0,
+        .crosses_seam = layout.wraps and is_near_seam,
     };
 }</code></pre>
 </details>
@@ -1108,28 +1252,30 @@ pub fn gridPosition(particle: u32) Vec2 {
   <pre><code class="zig">/// Checks every particle's neighbours, as its grid finds them, against a look at everybody: the same number of them
 /// within the reach, each met once, and the same sum of the ways to them.
 fn expectSameNeighbours(
-    layout: grid.Layout,
-    positions: []const Vec2,
-    world: Vec2,
+    comptime Place: type,
+    layout: GridIn(Place).Layout,
+    positions: []const Place,
+    world: Place,
     reach: f32,
 ) !void {
+    const Test: type = GridTest(Place);
     for (positions) |mine| {
         var right_count: u32 = 0;
-        var right_sum: Vec2 = .{ 0, 0 };
+        var right_sum: Place = @splat(0);
         for (positions) |other| {
-            const way: Vec2 = shortestWay(mine, other, world, layout.wraps);
+            const way: Place = shortestWay(mine, other, world, layout.wraps);
             if (dot(way, way) &lt; reach * reach) {
                 right_count += 1;
                 right_sum += way;
             }
         }
         var found_count: u32 = 0;
-        var found_sum: Vec2 = .{ 0, 0 };
+        var found_sum: Place = @splat(0);
         var is_met: [grid_test_particles]bool = @splat(false);
-        var near: GridTest.cells.Near = GridTest.cells.near(mine, layout);
+        var near: Test.cells.Near = Test.cells.near(mine, layout);
         while (near.next()) |stretch| {
             for (stretch.first..stretch.end) |slot| {
-                const toward: Vec2 = GridTest.g.B.sorted[slot] + stretch.shift - mine;
+                const toward: Place = Test.g.B.sorted[slot] + stretch.shift - mine;
                 if (dot(toward, toward) &lt; reach * reach) {
                     try expect(!is_met[slot]);
                     is_met[slot] = true;
@@ -1139,8 +1285,8 @@ fn expectSameNeighbours(
             }
         }
         try expectEqual(right_count, found_count);
-        try expectApproxEqAbs(right_sum[0], found_sum[0], 1e-3);
-        try expectApproxEqAbs(right_sum[1], found_sum[1], 1e-3);
+        const missed: Place = @abs(right_sum - found_sum);
+        try expect(@reduce(.Max, missed) &lt; 1e-3);
     }
 }</code></pre>
 </details>
@@ -1152,8 +1298,8 @@ fn expectSameNeighbours(
 <p>Everything a kernel can read or write lives in a buffer, and a module lists its buffers in one struct. Particle life has seven. That&rsquo;s one less than a browser allows.</p>
 
 <pre data-src="examples/particle_life/life_kernels.zig" data-decl="pub const Buffers ="><code class="zig">pub const Buffers = struct {
-    /// The particles: where each one is (x, y), and its kind. A GPU reads four numbers as fast as three, so the fourth
-    /// is left over. The lights are drawn from this.
+    /// The particles: where each one is (x, y), its kind, and a number of its own, by which one can follow it: every
+    /// step puts them in another order. The lights are drawn from this.
     bodies: [most_particles]Vec,
     velocity: [most_particles]Vec2,
     /// The same two, in the order of the cells.
@@ -1183,15 +1329,15 @@ pub const Params = extern struct {
     strength: f32,
     /// How hard a core pushes, beside a pull of 1.
     core_push: f32,
-    brush_x: f32,
-    brush_y: f32,
-    brush_radius: f32,
+    brush_x: f32 = 0,
+    brush_y: f32 = 0,
+    brush_radius: f32 = 1,
     /// Toward the brush, or away from it below zero.
-    brush_pull: f32,
+    brush_pull: f32 = 0,
     /// Around the brush.
-    brush_stir: f32,
+    brush_stir: f32 = 0,
     /// The kind it gives to whoever is under it, or `no_kind`.
-    brush_kind: u32,
+    brush_kind: u32 = no_kind,
     /// A uniform is a multiple of sixteen bytes.
     _pad: u32 = 0,
 };</code></pre>
@@ -1229,7 +1375,7 @@ pub fn live(particle: u32) void {
     velocity *= splat2(@min(1, most_speed / @max(length(velocity), 1e-6)));
     const moved: Vec2 = placeOf(me) + velocity * splat2(params.step_seconds);
     const kept: Vec2 = moved - world * @floor(moved / world);
-    b_bodies[particle] = .{ kept[0], kept[1], kind, 0 };
+    b_bodies[particle] = .{ kept[0], kept[1], kind, me[3] };
     b_velocity[particle] = velocity;
 }</code></pre>
 
@@ -1347,7 +1493,226 @@ pub fn tableOf(rules: Rules) Table {
 
 <p>The other two sliders are plainer. <code>kinship</code> is added to what each kind feels for its own: more of it, and the world falls into bunches of one colour. <code>variety</code> lets the pairs have their own cores and reaches. With none of it, all of them are the same, and structures are simpler.</p>
 
-<h3 id="life-as-text">5.2 A life as a line of text</h3>
+<h3 id="which-rules">5.2 Which rules make creatures</h3>
+
+<p>No theory looks at thirty-six pulls and tells you what you will see. But for two blobs there is one, and it fits into a few lines. Blob A has <code>a</code> particles, blob B has <code>b</code>, and they lie side by side. Every particle feels the whole other blob, so a pull counts as often as the other blob has particles. Where the two touch, the cores push, and a core pushes both ways alike. And in honey, a force is a speed:</p>
+
+<pre class="sketch">
+speed of A, toward B    = b &middot; (pull_AB &minus; push)
+speed of B, away from A = a &middot; (push &minus; pull_BA)
+</pre>
+
+<p>As long as they stay together, the two speeds are the same. That settles how hard they press against each other, and with it how fast they go:</p>
+
+<pre class="sketch">
+push  = (b &middot; pull_AB + a &middot; pull_BA) / (a + b)
+speed = (pull_AB &minus; pull_BA) &middot; a &middot; b / (a + b)
+</pre>
+
+<p>So what they feel for each other <em>in all</em> holds them together. If that comes out below zero, they part. And the <em>difference</em> makes them run. Without one there is no speed, however much they like each other. That&rsquo;s <a href="#one-sided">2.5</a> once more, now with a number.</p>
+
+<p>Does the real thing obey? We put two blobs of 200 into an empty world, and let the kernels run:</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 226" role="img" aria-label="Speed over the difference of the two feelings, from 0 to 1.4. Seven dots lie on a straight line up to 2.4 reaches a second, and the last one is back at 0. Of a kind that likes itself half as much, three dots lie near the same line, and all from 0.6 on at 0." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <path d="M46.0 196.0 L372.7 44.6" stroke="#fde68a" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <path d="M46 196 H434" stroke="#94a3b8"/>
+  <path d="M46.0 196 v5" stroke="#94a3b8"/><text x="46.0" y="216" text-anchor="middle" font-size="12">0</text>
+  <path d="M151.4 196 v5" stroke="#94a3b8"/><text x="151.4" y="216" text-anchor="middle" font-size="12">0.4</text>
+  <path d="M256.8 196 v5" stroke="#94a3b8"/><text x="256.8" y="216" text-anchor="middle" font-size="12">0.8</text>
+  <path d="M362.1 196 v5" stroke="#94a3b8"/><text x="362.1" y="216" text-anchor="middle" font-size="12">1.2</text>
+  <text x="38" y="200.0" text-anchor="end" font-size="12">0</text>
+  <text x="38" y="140.0" text-anchor="end" font-size="12">1</text>
+  <text x="38" y="80.0" text-anchor="end" font-size="12">2</text>
+  <g fill="none" stroke="#fb7185" stroke-width="2"><circle cx="46.0" cy="196.0" r="7"/><circle cx="98.7" cy="173.0" r="7"/><circle cx="151.4" cy="150.8" r="7"/><circle cx="204.1" cy="196.0" r="7"/><circle cx="256.8" cy="196.0" r="7"/><circle cx="309.4" cy="195.4" r="7"/><circle cx="362.1" cy="195.3" r="7"/><circle cx="414.8" cy="195.2" r="7"/></g>
+  <g fill="#38bdf8"><circle cx="46.0" cy="196.0" r="4"/><circle cx="98.7" cy="171.0" r="4"/><circle cx="151.4" cy="146.2" r="4"/><circle cx="204.1" cy="121.5" r="4"/><circle cx="256.8" cy="97.2" r="4"/><circle cx="309.4" cy="73.6" r="4"/><circle cx="362.1" cy="51.5" r="4"/><circle cx="414.8" cy="195.3" r="4"/></g>
+  <text x="14" y="20" font-size="12" fill="#94a3b8">speed, in reaches a second</text>
+  <text x="434" y="158" text-anchor="end" font-size="12" fill="#94a3b8">swallowed</text><path d="M414.8 164 V184" stroke="#94a3b8" marker-end="url(#life-tip-way)"/>
+</svg>
+<figcaption>How fast a couple runs, over the difference of the two feelings. Their sum is always 0.2. Blue: both kinds like themselves with 1. Red: with 0.5. The line goes up in proportion, as the formula says.</figcaption>
+</figure>
+
+<p>Seven blue dots on a line. A blob of 100 and one of 300 should run at three quarters of that speed, and the kernels say 0.7, give or take a little. When 300 go after 100, they should lose them as soon as the difference is above 0.4, because then the push comes out below zero. They do. But look at the last dot. There, A wants B with 0.8, almost as much as it wants its own kind. So it doesn&rsquo;t push B along any more. It flows around it, and the two become one ball with a nucleus, at rest. Kinds that like themselves only half as much get there much sooner. A runner needs both, then: a one-sided couple, and kinds that like their own.</p>
+
+<p>All that is in a test, too, with smaller blobs. So if somebody changes the kernels and it is no longer true, we&rsquo;ll know:</p>
+
+<details class="src-fold" data-src="examples/particle_life/life_search.zig" data-decl="test &quot;life_search: a couple runs by the difference of its feelings, if it holds together and likes its own&quot;">
+  <summary>the test, <code>life_search.zig</code></summary>
+  <pre><code class="zig">test "life_search: a couple runs by the difference of its feelings, if it holds together and likes its own" {
+    const slow: f32 = (Couple{ .after = 0.3, .back = -0.1 }).speed();
+    try expectApproxEqAbs(0.415, slow, 0.005);
+    // Twice the difference, twice the speed. And three quarters of it for 50 and 150: 50 x 150 / 200 instead of 50.
+    const fast: f32 = (Couple{ .after = 0.5, .back = -0.3 }).speed();
+    try expectApproxEqRel(2 * slow, fast, 0.03);
+    const unequal: f32 = (Couple{ .after = 0.3, .back = -0.1, .sizes = .{ 50, 150 } }).speed();
+    try expectApproxEqRel(0.75 * slow, unequal, 0.1);
+    // Friends stay where they are. Where one flees harder than the other follows, the two part, and come to rest.
+    const friends: f32 = (Couple{ .after = 0.1, .back = 0.1 }).speed();
+    try expect(friends &lt; 0.001);
+    const parted: f32 = (Couple{ .after = 0.1, .back = -0.3 }).speed();
+    try expect(parted &lt; 0.1 * slow);
+    // The fast ones again, but the chaser likes its own too little: it flows around the other, and that is the end.
+    const swallowed: f32 = (Couple{ .after = 0.5, .back = -0.3, .own = 0.25 }).speed();
+    try expect(swallowed &lt; 0.1 * fast);
+}</code></pre>
+</details>
+
+<p>Three blobs in a ring, each after the next one, can&rsquo;t run anywhere. They go round instead. Every link of the ring has to hold, and every link has to run, so a ring is as good as its weakest part. As code, a link and the makings of the two look like this:</p>
+
+<pre data-src="examples/particle_life/life_search.zig" data-decl="fn link("><code class="zig">/// How well `mine` runs after `other`. Two kinds hold together by what they feel for each other in all, and run by the
+/// difference: a link is only as good as the weaker of the two.
+fn link(table: *const Table, mine: usize, other: usize) f32 {
+    const there: f32 = table[mine][other].pull;
+    const back: f32 = table[other][mine].pull;
+    return @min(there + back, there - back);
+}</code></pre>
+
+<details class="src-fold" data-src="examples/particle_life/life_search.zig" data-decl="fn runnerPromise(">
+  <summary><code>runnerPromise</code></summary>
+  <pre><code class="zig">/// The makings of runners: kinds that like their own make blobs, and linked blobs run. A kind that likes its own too
+/// little flows around the one it goes after, and both come to rest. Of a few weights, a half foretold best.
+fn runnerPromise(table: *const Table) f32 {
+    var promise: f32 = 0;
+    for (0..kinds) |mine| {
+        promise += @max(table[mine][mine].pull, 0);
+        for (0..mine) |other| {
+            const best_link: f32 = @max(link(table, mine, other), link(table, other, mine), 0);
+            const fondest: f32 = @max(table[mine][mine].pull, table[other][other].pull, 0);
+            promise += best_link * fondest / 2;
+        }
+    }
+    return promise;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/particle_life/life_search.zig" data-decl="fn wheelPromise(">
+  <summary><code>wheelPromise</code></summary>
+  <pre><code class="zig">/// The makings of a wheel: three blobs, each linked to the next one round. A ring is as good as its weakest part.
+fn wheelPromise(table: *const Table) f32 {
+    var promise: f32 = 0;
+    for (0..kinds) |a| {
+        for (0..kinds) |b| {
+            for (0..kinds) |c| {
+                if (a == b or b == c or c == a) {
+                    continue;
+                }
+                const weakest_link: f32 = @min(link(table, a, b), link(table, b, c), link(table, c, a));
+                const least_fond: f32 = @min(table[a][a].pull, table[b][b].pull, table[c][c].pull);
+                const ring: f32 = @min(weakest_link, least_fond + 0.5);
+                promise = @max(promise, ring);
+            }
+        }
+    }
+    return promise;
+}</code></pre>
+</details>
+
+<p>In a full world six kinds get in each other&rsquo;s way, and two blobs are rarely alone. So these are no predictions, only good guesses. How good? We let some worlds live and measured them:</p>
+
+<table>
+  <tr><th>Which worlds</th><th>With fast creatures</th></tr>
+  <tr><td>200 seeds as they come</td><td>12 %</td></tr>
+  <tr><td>the 48 with the best couples, of 20,000</td><td>33 %</td></tr>
+  <tr><td>the 48 whose kinds like themselves most</td><td>46 %</td></tr>
+  <tr><td>the 48 with the best of both, as in <code>runnerPromise</code></td><td><b>65 %</b></td></tr>
+</table>
+<p class="dim">Fast is more than 0.4 reaches a second, on the measure below. With so few worlds, each number may be off by 7 or so.</p>
+
+<p>For that, a program has to see a creature. How? It looks at one particle, and at who is around it. Two seconds later it looks again. In a gas, the particle has got far, but its company is gone. In a crystal its company is all there, but it got nowhere. In a creature, it got somewhere <em>and</em> its company came along. So the score is the one times the other:</p>
+
+<details class="src-fold" data-src="examples/particle_life/life_search.zig" data-decl="fn travelOf(">
+  <summary><code>travelOf</code></summary>
+  <pre><code class="zig">/// How fast its creatures are, in reaches a second. What counts is how far a particle gets in two seconds in the
+/// company it has. In a gas one gets far, but alone. In a crystal one keeps one's company, and stays. In a creature one
+/// does both. It is the mean over the tenth of them that does it best.
+fn travelOf(film: Film, scores: []f32) f32 {
+    const looks: usize = 3;
+    const moments_away: usize = 20;
+    @memset(scores, 0);
+    for (0..looks) |look| {
+        const first: usize = look * (film.momentCount() - moments_away - 1) / (looks - 1);
+        const before: []const Vec2 = film.moment(first);
+        const after: []const Vec2 = film.moment(first + moments_away);
+        const drift: Vec2 = meanOf(after) - meanOf(before);
+        for (before, after, scores) |start, end, *score| {
+            var company: u32 = 0;
+            var kept: u32 = 0;
+            for (before, after) |other_start, other_end| {
+                if (film.areNear(start, other_start, company_radius)) {
+                    company += 1;
+                    kept += @intFromBool(film.areNear(end, other_end, 1.5 * company_radius));
+                }
+            }
+            // One is in one's own company, and is not to count.
+            const others: f32 = _f32(company - 1);
+            const share_kept: f32 = _f32(kept - 1) / @max(others, 1);
+            const crowded: f32 = @min(others / (2 * film.evenCrowd(company_radius)), 1);
+            const speed: f32 = length(end - start - drift) / (_f32(moments_away) * moment_seconds);
+            score.* += share_kept * crowded * speed / _f32(looks);
+        }
+    }
+    return meanOfBest(scores, 0.1);
+}</code></pre>
+</details>
+
+<p>A wheel gets nowhere, but its motion comes back. To see that, take the way a particle went and lay it over itself, a little later, and later still. At first the two agree. After half a turn they go against each other. After a whole turn they agree again, and that is the beat:</p>
+
+<details class="src-fold" data-src="examples/particle_life/life_search.zig" data-decl="fn beatIn(">
+  <summary><code>beatIn</code></summary>
+  <pre><code class="zig">/// How well a motion comes back: `ways` is laid over itself, later and later. First the two go against each other, and
+/// after one beat they agree again.
+fn beatIn(ways: []const Vec2) Beat {
+    const steady: Vec2 = meanOf(ways);
+    var energy: f32 = 0;
+    for (ways) |way| {
+        energy += dot(way - steady, way - steady);
+    }
+    // Any wild motion comes back this well by chance, and that does not count.
+    const by_chance: f32 = 0.35;
+    var clearness: f32 = 0;
+    var beat_moments: usize = 0;
+    var lowest: f32 = 1;
+    for (1..ways.len * 9 / 20) |later| {
+        var agreement: f32 = 0;
+        var of_first: f32 = 1e-12;
+        var of_second: f32 = 1e-12;
+        for (ways[0 .. ways.len - later], ways[later..]) |first, second| {
+            agreement += dot(first - steady, second - steady);
+            of_first += dot(first - steady, first - steady);
+            of_second += dot(second - steady, second - steady);
+        }
+        agreement /= @sqrt(of_first * of_second);
+        lowest = @min(lowest, agreement);
+        const comes_back: f32 = @min(agreement, -lowest);
+        if (comes_back &gt; clearness) {
+            clearness = comes_back;
+            beat_moments = later;
+        } else if (clearness &gt; by_chance and agreement &lt; clearness - 0.2) {
+            // That was the beat. It is no clearer after two of them, or three.
+            break;
+        }
+    }
+    const speed: f32 = @sqrt(energy / _f32(ways.len)) / moment_seconds;
+    return .{ .strength = @max(clearness - by_chance, 0) * speed, .seconds = _f32(beat_moments) * moment_seconds };
+}</code></pre>
+</details>
+
+<p>Such a measure is easily fooled. One of the first took every change for a beat, and another fell for a wave that went through an even mist, without a creature in sight. That&rsquo;s why its tests are made-up worlds with a known answer: blobs that travel, that stay, that swell, that turn once in a second and a half; a gas; a drift of everybody; and something that wanders about and never comes back.</p>
+
+<p><code>zig build life-search</code> does it all. It reads 20,000 tables, lets the 200 most promising ones live for twenty seconds each, by the app&rsquo;s own kernels on all the cores of the processor, and prints the best, each with what a step in it costs. That matters, too: in some of the fastest worlds nearly everybody ends up in one giant comet, where each particle has four times as many others to feel, and a phone may begin to stutter. And in the end somebody has to look, because no number knows what is beautiful. What passed is a list of twelve seeds, and <em>new rules</em> goes round it:</p>
+
+<pre data-src="examples/particle_life/life_rules.zig" data-decl="pub fn livelySeed("><code class="zig">/// The seed after this one on a list, and after the last the first, or the one before for a `by` of -1. From a seed
+/// that is not on the list one comes to the first, or to the last.
+pub fn livelySeed(list: []const u32, seed: u32, by: i32) u32 {
+    const count: i32 = @intCast(list.len);
+    const outside: i32 = if (by &gt; 0) -1 else count;
+    const place: i32 = if (indexOfScalar(u32, list, seed)) |found| @intCast(found) else outside;
+    return list[@intCast(@mod(place + by, count))];
+}</code></pre>
+
+<p>Physicists have been at this for a while. In 2015, Soto and Golestanian showed that <a href="https://arxiv.org/abs/1502.07144">a few active beads can join into little molecules</a>, some of which propel themselves, while one bends to and fro all by itself. In a mixture of two fluids, how one-sided their feelings are decides whether they simply part or <a href="https://arxiv.org/abs/2005.07101">form waves that travel</a>. One-sidedness even makes <a href="https://arxiv.org/abs/2003.13176">states of matter that never come to rest</a>. And our swallowed runners have cousins, too: in one mixture of two kinds, things travel <a href="https://arxiv.org/abs/2212.05618">only if the chasers form a solid cluster</a>, and the more one-sided the kinds are, the faster. If you&rsquo;d rather leave the looking to a computer as well, <a href="https://arxiv.org/abs/2412.17799">a search for artificial life</a> had a neural network that knows pictures judge many worlds, those of particle life among them.</p>
+
+<h3 id="life-as-text">5.3 A life as a line of text</h3>
 
 <p>You found a beautiful world, and want to send it to somebody. All that a world is sits in one struct, <code>Settings</code>: the rules, the physics, the look, the shape of the window, and what you changed by hand. Zig can write any struct as text and read it back, so there is no format to invent:</p>
 
@@ -1358,8 +1723,8 @@ pub fn tableOf(rules: Rules) Table {
 
 <p>Only what isn&rsquo;t as usual gets written. The usual life is just <code>.{}</code>, three characters.</p>
 
-<pre data-src="examples/particle_life/life_settings.zig" data-decl="pub fn writeText(" data-in="pub const Settings ="><code class="zig">/// The settings as one line of text, with only what is not as usual in it.
-pub fn writeText(settings: *const Settings, buffer: []u8) error{WriteFailed}![]const u8 {
+<pre data-src="examples/particle_life/life_settings.zig" data-decl="pub fn writeText("><code class="zig">/// Settings as one line of text, with only what is not as usual in it. `settings` points to a world's own.
+pub fn writeText(settings: anytype, buffer: []u8) error{WriteFailed}![]const u8 {
     var writer: Io.Writer = .fixed(buffer);
     try std.zon.stringify.serialize(settings.*, .{
         .whitespace = false,
@@ -1370,14 +1735,19 @@ pub fn writeText(settings: *const Settings, buffer: []u8) error{WriteFailed}![]c
 
 <p>Reading takes more care, because the text can come from anywhere. What if it asks for four billion particles? Every number has a range, and the slider in the panel uses the same one. So <code>keepInRange</code> goes through the struct while it compiles, and holds each number between its two ends. Even <code>nan</code>, which is a perfectly legal number in such a text and poison in a simulation, comes out as the lowest value there is.</p>
 
-<details class="src-fold" data-src="examples/particle_life/life_settings.zig" data-decl="pub fn readText(" data-in="pub const Settings =">
+<details class="src-fold" data-src="examples/particle_life/life_settings.zig" data-decl="pub fn readText(">
   <summary><code>readText</code></summary>
-  <pre><code class="zig">/// The settings a text tells, each number kept within its range: a text can come from anywhere.
-pub fn readText(gpa: Allocator, text: []const u8) error{ OutOfMemory, NotALife }!Settings {
+  <pre><code class="zig">/// The settings a text tells, each number kept within its range: a text can come from anywhere. `World` is the
+/// `Settings` of the world it is read for.
+pub fn readText(
+    comptime World: type,
+    gpa: Allocator,
+    text: []const u8,
+) error{ OutOfMemory, NotALife }!World {
     var arena: ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var diagnostics: std.zon.parse.Diagnostics = undefined;
-    var settings: Settings = std.zon.parse.fromSlice(Settings, .{
+    var settings: World = std.zon.parse.fromSlice(World, .{
         .gpa = gpa,
         .arena = arena.allocator(),
         .source = try arena.allocator().dupeSentinel(u8, text, 0),
@@ -1909,18 +2279,26 @@ pub fn DrawStorage(comptime io: type) type {
 
 <p>Its colour comes from its kind, and all kinds lie evenly around a wheel. The first version looked it up in a list of eight colours that came with the shader&rsquo;s settings, which is what anybody would do. Then a colleague found that on a phone, reading such a list at a place that is only known while drawing can cost more than all the rest of a shader: 75 milliseconds a picture instead of 17, in their case. So the colour is worked out instead, from three cosines.</p>
 
-<pre data-src="examples/particle_life/shaders/life_light_vs_io.zig" data-decl="pub fn colorOf("><code class="zig">/// The colour of a kind's light: the kinds lie evenly around the wheel.
+<pre data-src="src/zimrmath.zig" data-decl="pub fn colorWheel("><code class="zig">/// The colour at `turn` of a wheel of lights: red at 0, green a third of the way around, blue at two thirds, and their
+/// mixtures between them. Each of the three rises and falls as a cosine does, to the power of 3/2, which keeps
+/// neighbours on the wheel apart. None is ever quite out, so any light can grow to white. The fourth number is 1.
 ///
-/// It is worked out for every particle, and not looked up in a list of eight. Phones have few places for the numbers
-/// a shader is given, and to read one whose place is only known while drawing can cost them more than all the rest.
-pub fn colorOf(kind: f32, kinds: f32) Vec {
-    const turn: f32 = kind / kinds + 0.02;
+/// For a few colours as different as can be: `colorWheel(_f32(nth) / _f32(count))`.
+pub fn colorWheel(turn: f32) Vec {
     var color: Vec = .{ 0, 0, 0, 1 };
     inline for (0..3) |channel| {
         const lit: f32 = 0.5 + 0.5 * cosTurns(turn - _f32(channel) / 3.0);
         color[channel] = lit * @sqrt(lit) + 0.05;
     }
     return color;
+}</code></pre>
+
+<pre data-src="examples/particle_life/shaders/life_light_vs_io.zig" data-decl="pub fn colorOf("><code class="zig">/// The colour of a kind's light: the kinds lie evenly around the wheel.
+///
+/// It is worked out for every particle, and not looked up in a list of eight. Phones have few places for the numbers
+/// a shader is given, and to read one whose place is only known while drawing can cost them more than all the rest.
+pub fn colorOf(kind: f32, kinds: f32) Vec {
+    return colorWheel(kind / kinds + 0.02);
 }</code></pre>
 
 <h3 id="view">7.3 A world without an end</h3>
@@ -2205,19 +2583,14 @@ fn sizeFor(f: *Frame) wgpu.SurfaceSize {
 
 <details class="src-fold" data-src="examples/particle_life/particle_life.zig" data-decl="fn spawn(">
   <summary><code>spawn</code></summary>
-  <pre><code class="zig">/// Starts the life of the settings: everybody anywhere, and always the same way for the same settings.
+  <pre><code class="zig">/// Starts the life of the settings.
 fn spawn(f: *const z.Frame, s: *State) void {
     const count: u32 = s.settings.physics.count;
     const kinds: u32 = s.settings.rules.kinds;
     s.world = s.settings.world();
     s.layout = life.layoutOf(count, s.world);
-    var dice: Random.DefaultPrng = .init(s.settings.rules.seed);
-    const random: Random = dice.random();
     const bodies: []Vec = s.scratch[0..count];
-    for (bodies, 0..) |*body, particle| {
-        const place: Vec2 = s.world * Vec2{ random.float(f32), random.float(f32) };
-        body.* = .{ place[0], place[1], _f32(particle % kinds), 0 };
-    }
+    s.settings.scatter(bodies);
     s.pipe.upload(.bodies, bodies);
     const at_rest: []Vec2 = @ptrCast(s.scratch);
     @memset(at_rest[0..count], .{ 0, 0 });
@@ -2225,7 +2598,7 @@ fn spawn(f: *const z.Frame, s: *State) void {
     uploadPairs(s);
     s.clock.startOver();
     s.brush.kind = @min(s.brush.kind, kinds - 1);
-    s.panel.chosen = .{ @min(s.panel.chosen[0], kinds - 1), @min(s.panel.chosen[1], kinds - 1) };
+    s.panel.keepChosen(kinds);
     // All of the world, or as much as the window's shape lets one see without an end of it.
     const window: Vec2 = windowOf(f);
     s.view = .{
@@ -2255,65 +2628,60 @@ fn usualCount(window: Vec2) u32 {
 
 <p>&ldquo;new rules&rdquo; doesn&rsquo;t start over. Everybody stays where they are, and only their feelings change. It&rsquo;s the most rewarding button of the demo: cells that lived in peace fall apart, and something else grows from the pieces. In code it is almost nothing, because the rules are 64 small vectors in a buffer of their own:</p>
 
-<pre data-src="examples/particle_life/particle_life.zig" data-decl="fn changeSeed("><code class="zig">/// The next seed's rules, or an earlier one's. Everybody stays where they are, and finds other friends.
-fn changeSeed(s: *State, by: i32) void {
-    s.settings.rules.seed +%= @bitCast(by);
-    s.settings.changes = @splat(@splat(null));
-    uploadPairs(s);
+<pre data-src="examples/particle_life/life_panel.zig" data-decl="pub fn changeSeed("><code class="zig">/// The rules of another seed. Everybody stays where they are, and finds other friends.
+pub fn changeSeed(settings: anytype, seed: u32) Change {
+    settings.rules.seed = seed;
+    settings.changes = @splat(@splat(null));
+    return .pairs;
 }</code></pre>
 
 <pre data-src="examples/particle_life/particle_life.zig" data-decl="fn uploadPairs("><code class="zig">/// Gives the kernels the feelings of every kind.
 fn uploadPairs(s: *State) void {
-    const table: Table = s.settings.table();
-    var pairs: [most_kinds * most_kinds]Vec = undefined;
-    for (table, 0..) |row, mine| {
-        for (row, 0..) |pair, other| {
-            pairs[mine * most_kinds + other] = life.packPair(pair);
-        }
-    }
-    s.pipe.upload(.pairs, &amp;pairs);
+    s.pipe.upload(.pairs, &amp;life_rules.packTable(s.settings.table()));
 }</code></pre>
 
 <h3 id="the-table">9.3 The table under your finger</h3>
 
 <p>The panel shows the rules as a table: a row for each kind, a column for whom it is about. A disc means &ldquo;goes after&rdquo;, a ring &ldquo;flees&rdquo;, and a larger one means more. Press a cell and drag, and you change what that one kind feels for that other one, while the world goes on.</p>
 
-<details class="src-fold" data-src="examples/particle_life/particle_life.zig" data-decl="fn showTable(">
+<details class="src-fold" data-src="examples/particle_life/life_panel.zig" data-decl="pub fn showTable(" data-in="pub const Panel =">
   <summary><code>showTable</code></summary>
-  <pre><code class="zig">/// Who goes after whom. A row is a kind, and each cell of it what the kind feels for its column's: a disc if it goes
-/// after it, a ring if it flees it, larger for more. A press picks a pair, and a drag changes it.
-fn showTable(f: *z.Frame, u: Ui, s: *State) void {
-    const kinds: u32 = s.settings.rules.kinds;
+  <pre><code class="zig">/// Who goes after whom. A row is a kind, and each cell of it what the kind feels for its column's: a disc if it
+/// goes after it, a ring if it flees it, larger for more. A press picks a pair, and a drag changes it.
+pub fn showTable(panel: *Panel, f: *z.Frame, u: Ui, settings: anytype) Change {
+    const kinds: u32 = settings.rules.kinds;
     const cells_across: f32 = _f32(kinds + 1);
     const cell: f32 = @min(u.getContentRegionAvail()[0] / cells_across, 38);
     const corner: Vec2 = u.cursorScreenPos();
     const pointer: Vec2 = z.getMousePosition(f.input);
-    const panel: *Panel = &amp;s.panel;
+    var change: Change = .nothing;
     _ = u.invisibleButton("who goes after whom", splat2(cell * cells_across));
     if (u.isItemActivated()) {
-        const pressed: Vec2 = clamp((pointer - corner) / splat2(cell) - splat2(1), splat2(0), splat2(_f32(kinds - 1)));
+        const pressed: Vec2 =
+            clamp((pointer - corner) / splat2(cell) - splat2(1), splat2(0), splat2(_f32(kinds - 1)));
         panel.chosen = .{ @trunc(pressed[1]), @trunc(pressed[0]) };
         panel.press = pointer;
-        panel.pull_at_press = s.settings.table()[panel.chosen[0]][panel.chosen[1]].pull;
+        panel.pull_at_press = settings.table()[panel.chosen[0]][panel.chosen[1]].pull;
     } else if (u.isItemActive()) {
         const moved: Vec2 = pointer - panel.press;
         const pull: f32 = clamp(panel.pull_at_press + (moved[0] - moved[1]) / 100, -1, 1);
-        var pair: Pair = s.settings.table()[panel.chosen[0]][panel.chosen[1]];
+        var pair: Pair = settings.table()[panel.chosen[0]][panel.chosen[1]];
         // A press alone changes nothing.
         if (pull != panel.pull_at_press) {
             pair.pull = @round(pull * 100) / 100;
-            changePair(s, pair);
+            change = panel.changePair(settings, pair);
         }
     }
 
     const list: z.ui_real.DrawListHandle = u.getWindowDrawList();
-    const table: Table = s.settings.table();
+    const table: Table = settings.table();
     const middle: Vec2 = corner + splat2(cell / 2);
     for (0..kinds) |index| {
         const kind: u32 = @intCast(index);
         const along: f32 = _f32(kind + 1) * cell;
-        list.circle(middle + Vec2{ along, 0 }, cell * 0.22, .{ .color = kindColor(s, kind) });
-        list.circle(middle + Vec2{ 0, along }, cell * 0.22, .{ .color = kindColor(s, kind) });
+        const color: Color = panel.kindColor(kind, kinds);
+        list.circle(middle + Vec2{ along, 0 }, cell * 0.22, .{ .color = color });
+        list.circle(middle + Vec2{ 0, along }, cell * 0.22, .{ .color = color });
     }
     for (table[0..kinds], 1..) |row, down| {
         for (row[0..kinds], 1..) |pair, across| {
@@ -2332,12 +2700,13 @@ fn showTable(f: *z.Frame, u: Ui, s: *State) void {
             });
         }
     }
+    return change;
 }</code></pre>
 </details>
 
 <p>The interface is built <em>before</em> the world is advanced and drawn, and painted at the very end. So a slider that you move in this picture already counts in this picture, and not in the next one.</p>
 
-<h2 id="part10">10. The same pieces, and a fluid</h2>
+<h2 id="part10">10. The same pieces: a fluid, and a room</h2>
 
 <h3 id="fluid-kernels">10.1 Water from the same grid</h3>
 
@@ -2456,6 +2825,187 @@ pub fn viscosity(particle: u32) void {
 
 <p>The tour shows both, <a href="#tour-water">the discs and the lights</a>, at the same moment of the same splash.</p>
 
+<h3 id="room">10.4 The same life in a room</h3>
+
+<p>What does it take to give the particles a third direction? Less than we thought. The law never knew about directions: <code>pullAt</code> (<a href="#the-curve">2.2</a>) is given a distance, and that&rsquo;s all. So the rules, their panel, the clock and the canvas of light are the same files in both demos. Two things are new: a net of boxes, and a picture one can look into.</p>
+
+<p>The net first. It is the one of <a href="#part3">chapter 3</a>. That one was written for any kind of place, and only here and there does it have to ask how many numbers a place has:</p>
+
+<pre class="sketch">
+pub const grid      = GridIn(Vec2);   // a flat world
+pub const room_grid = GridIn(Vec);    // a room
+</pre>
+
+<p>Count, add up, sit down: nothing changes. The boxes are numbered along a row, then row after row, then floor after floor. So the boxes of a row still lie side by side in memory, and a particle reads them in one stretch. Only there are twenty-five rows around it now, not five.</p>
+
+<p>Here it pays even more to leave out what the reach doesn&rsquo;t touch, because a ball fills less of its box than a circle does of its square. The ball is 4.19 large:</p>
+
+<table>
+  <tr><th>cells</th><th>looked at</th><th>their space</th><th>rows cut to the ball</th><th>rows left</th><th>strangers left</th></tr>
+  <tr><td>as wide as the reach</td><td>3 &times; 3 &times; 3</td><td>27.0</td><td>20.6</td><td>8 of 9</td><td>80 %</td></tr>
+  <tr><td><b>half as wide</b></td><td>5 &times; 5 &times; 5</td><td>15.6</td><td><b>10.5</b></td><td>22 of 25</td><td>60 %</td></tr>
+  <tr><td>a third as wide</td><td>7 &times; 7 &times; 7</td><td>12.7</td><td>8.0</td><td>41 of 49</td><td>48 %</td></tr>
+</table>
+
+<p>Still, 250 neighbours would mean 630 looks for everybody. So a particle in a room feels 60. That is enough for creatures, and with 16,384 particles in a room of a phone&rsquo;s shape, each looks at 163 others. With whole rows it would be 242.</p>
+
+<p>The step itself is the one of <a href="#live">4.2</a>, with one line more, which is the subject of <a href="#speed-of-light">10.6</a>, and one arrow more, which is for the picture:</p>
+
+<details class="src-fold" data-src="examples/particle_life/life_kernels_3d.zig" data-decl="pub fn live(">
+  <summary>A step of life in a room</summary>
+  <pre><code class="zig">/// One step of a particle's life. It is written where the grid put it, not where it was: so neighbours in the room stay
+/// neighbours in memory, and the next sort has little to do.
+pub fn live(particle: u32) void {
+    if (particle &gt;= params.count) {
+        return;
+    }
+    const me: Vec = b_sorted[particle];
+    const before: Vec = b_sorted_velocity[particle];
+    const felt: Felt = feel(particle);
+    var velocity: Vec = only3(before) + felt.pull * splat(params.strength * params.step_seconds);
+    velocity *= splat(params.keep);
+    // Nobody goes faster than the top speed, and the nearer to it, the harder it is to gain some more.
+    velocity /= splat(@sqrt(1 + dot3(velocity, velocity) / (params.top_speed * params.top_speed)));
+    const moved: Vec = me + velocity * splat(params.step_seconds);
+    const size: Vec = roomSize();
+    const kept: Vec = moved - size * @floor(moved / size);
+    const lively: f32 = lerp(length3(velocity), before[3], params.remember);
+    b_bodies[particle] = .{ kept[0], kept[1], kept[2], me[3] };
+    b_velocity[particle] = .{ velocity[0], velocity[1], velocity[2], lively };
+
+    // On a flat skin, the nearest are 0.3 of their distance to one side, all in all.
+    const outward: Vec = felt.toward_nearest * splat(-1 / (0.3 * skin * felt.crowd));
+    const facing: Vec = outward * splat(1 / @max(1, length3(outward)));
+    b_facing[particle] = .{ facing[0], facing[1], facing[2], felt.crowd };
+}</code></pre>
+</details>
+
+<p>And the seeds? The reasoning of <a href="#which-rules">5.2</a> doesn&rsquo;t ask how many directions there are, so it should hold in a room, too. We let 78 worlds live there, 26 seconds each, and measured them as before. Of the flat world&rsquo;s twelve favourites, ten travel faster than 0.8 reaches a second. Of 54 others whose tables promise much, thirty do. Of twelve seeds taken as they come, none. The room got twelve favourites of its own out of these.</p>
+
+<h3 id="dust-and-ships">10.5 Dust and ships</h3>
+
+<p>Every particle remembers how fast it has been during the last quarter of a second or so. That number alone decides how it is drawn. Below a third of <code>ship speed</code>, it is dust: a faint light, added to whatever is behind it. Above, it is a ball that hides what is behind it. In between, it is some of both, so nobody jumps from one to the other.</p>
+
+<p>Light that adds and surfaces that hide, in one go? The graphics card can do it without being told who is what. The fourth number of a colour says how much of the background is hidden. A ball says 1, dust says 0 and still has a colour. That is called <b>premultiplied alpha</b>.</p>
+
+<p>If every ball were lit for itself, a ship would look like a bag of marbles. So the kernel finds out for each particle which way is <em>out</em>. If its nearest neighbours are all on one side, then out is the other one. It has to look at them anyway, so this costs next to nothing. The sun then falls on something half-way between the ball and the creature&rsquo;s skin, and a hundred balls are one body, with a bright side and a dark one.</p>
+
+<p>The same arrow lights the engines. If I sit on the skin, and out is where we come from, then I am at the back, and I burn:</p>
+
+<details class="src-fold" data-src="examples/particle_life_3d/shaders/life_ball_vs.zig" data-decl="fn drawParticle(">
+  <summary>From a particle to dust, or to a ball with a flame</summary>
+  <pre><code class="zig">fn drawParticle(io_in: Io, particle: Particle, corner: Vec2) Out {
+    const body: Vec = particle.body;
+    const velocity: Vec = particle.velocity;
+    const facing: Vec = particle.facing;
+
+    // The room has no walls, so a particle is in many places, a room apart. It is drawn where it is nearest to the
+    // middle of the picture.
+    const straight: Vec = Vec{ body[0], body[1], body[2], 0 } - io_in.u.center;
+    const way: Vec = straight - io_in.u.room * @round(straight / io_in.u.room);
+    const place: Vec = seen(io_in, way);
+    const ahead: f32 = io_in.u.distance - place[2];
+
+    // Out there where the room begins again, everything fades: nobody is seen jumping from one side to the other.
+    const outermost: Vec = @abs(way) / (io_in.u.room * splat(0.5));
+    const rim: f32 = 1 - smoothStep(0.8, 1, @max(outermost[0], @max(outermost[1], outermost[2])));
+    // Neither does one fly into anybody's face.
+    const presence: f32 = rim * smoothStep(0.4, 1.6, ahead);
+    // The farther, the darker: the eye knows by it how deep the room is.
+    const nearness: f32 = clamp01(0.5 + place[2] / length3(io_in.u.room));
+    const clearness: f32 = 0.3 + 0.8 * nearness;
+
+    const lively: f32 = smoothStep(io_in.u.slow, io_in.u.fast, velocity[3]);
+    const radius: f32 = io_in.u.radius * (0.7 + 0.3 * lively);
+    // Seen from too far, a ball would fall between the pixels. It is drawn larger then, and as much fainter.
+    const drawn_radius: f32 = @max(radius, ahead * io_in.u.pixel);
+    const share: f32 = radius / drawn_radius;
+    const strength: f32 = presence * share * share;
+
+    // What pushes from behind burns.
+    const speed: f32 = @max(length3(velocity), 1e-6);
+    const behind: f32 = -dot3(facing, velocity) / speed;
+    const heat: f32 = smoothStep(0.2, 0.8, behind) * smoothStep(io_in.u.fast, 3 * io_in.u.fast, speed);
+
+    // The ball's square, turned the way it goes, and longer at its back by as much as the flame needs.
+    const going: Vec = seen(io_in, velocity);
+    const seen_speed: f32 = @sqrt(going[0] * going[0] + going[1] * going[1]);
+    const heading: Vec2 = if (seen_speed &gt; 1e-4) .{ going[0] / seen_speed, going[1] / seen_speed } else .{ 1, 0 };
+    const flame: f32 = heat * flame_seconds * seen_speed / drawn_radius;
+    const along: f32 = if (corner[0] &lt; 0) -1 - flame else 1;
+    const right: f32 = place[0] + (along * heading[0] - corner[1] * heading[1]) * drawn_radius;
+    const up: f32 = place[1] + (along * heading[1] + corner[1] * heading[0]) * drawn_radius;
+
+    var out: Out = undefined;
+    out.position = inPicture(io_in, right, up, ahead);
+    const color: Vec = shader_io.colorOf(body[3], io_in.u.kinds) * splat(clearness);
+    out.color = .{ color[0], color[1], color[2], 1 };
+    out.corner = .{ along, corner[1] };
+    out.heading = heading;
+    out.flame = flame;
+    out.pixels = 2 * drawn_radius / (ahead * io_in.u.pixel);
+    out.solid = lively * strength;
+    out.light = io_in.u.dust * (1 - lively) * strength;
+    const outward: Vec = seen(io_in, facing);
+    out.outward = .{ outward[0], outward[1], outward[2], heat * io_in.u.engine * strength };
+    out.sun = io_in.u.sun;
+    return out;
+}</code></pre>
+</details>
+
+<p>Now for the order. What one can look through must be painted from the back to the front, so for every picture, all particles are sorted by how far away they are. Sorting by a number&hellip; we have had that. The net sorts by the number of a cell. So take a net that has a single row of 8,192 thin slices, from the far end of the room to the near one. Count, add up, sit down, and there they are in line:</p>
+
+<details class="src-fold" data-src="examples/particle_life/life_kernels_3d.zig" data-decl="const Slices =">
+  <summary>The room in slices, the farthest first</summary>
+  <pre><code class="zig">/// The particles by how far away they are in the picture: a grid of one row, along the way one looks, the farthest
+/// first.
+const Slices = struct {
+    pub const g = file.g;
+
+    /// Half the way through the room, from corner to corner.
+    fn halfWay() f32 {
+        return length3(roomSize()) / 2;
+    }
+
+    pub fn gridOf() k.grid.Layout {
+        return .{
+            .particle_count = params.count,
+            .columns = slice_count,
+            .rows = 1,
+            .cell_size = .{ 2 * halfWay() / _f32(slice_count), 1 },
+            .cells_out = 1,
+            .wraps = false,
+        };
+    }
+
+    pub fn gridPosition(particle: u32) Vec2 {
+        // The room has no end, so a particle is in many places, a room apart. It is drawn where it is nearest to the
+        // middle of the picture.
+        const size: Vec = roomSize();
+        const straight: Vec = b_bodies[particle] - Vec{ params.center_x, params.center_y, params.center_z, 0 };
+        const from_center: Vec = straight - size * @round(straight / size);
+        const look: Vec = .{ params.look_x, params.look_y, params.look_z, 0 };
+        return .{ halfWay() - dot3(from_center, look), 0 };
+    }
+};</code></pre>
+</details>
+
+<p>So one file of kernels uses the grid twice, once in boxes and once in slices, and even in the same two buffers. By the time a picture is painted, the steps have no more use for them.</p>
+
+<h3 id="speed-of-light">10.6 A speed of light</h3>
+
+<p>In a creature that travels, everybody is pulled the same way. In a room there are more of them within reach of each other than on a table, because creatures are lumps and not flakes. So they were fast. The fastest went 8.7 reaches a second, and a room of a phone&rsquo;s shape is 8 wide and 17 high. A ship was a flash.</p>
+
+<p>Weaker pulls would slow down the ships, but everything else as well: after half a minute, most rooms were still full of loose crumbs. What we wanted was to leave the slow ones alone and to hold back the fast ones. Nature does that with a speed that nobody reaches, and so do we, at the end of every step:</p>
+
+<pre class="sketch">
+velocity /= sqrt(1 + velocity&sup2; / top_speed&sup2;)
+</pre>
+
+<p>At a tenth of the top speed, this takes away half a percent. At the top speed itself, it takes away almost a third, sixty times a second. The slider goes from 0.5, a room in slow motion, to 12, where rockets leave long trails of those who couldn&rsquo;t hold on.</p>
+
+<p>For the same reason, the clock is modest here. In the flat world, a picture shows as many steps as the machine can take (<a href="#clock">6.1</a>). In the room it is three at most, unless you ask for more.</p>
+
 <h2 id="part11">11. What it costs, and how one knows</h2>
 
 <h3 id="times">11.1 Where the time goes</h3>
@@ -2464,17 +3014,17 @@ pub fn viscosity(particle: u32) void {
 
 <table>
   <tr><th>particles</th><th>4,096</th><th>16,384</th><th>65,536</th></tr>
-  <tr><td><code>countCells</code></td><td>0.3</td><td>0.5</td><td>0.8</td></tr>
-  <tr><td><code>sumCells</code></td><td>0.6</td><td>0.4</td><td>0.4</td></tr>
-  <tr><td><code>placeInCells</code></td><td>0.3</td><td>0.4</td><td>0.7</td></tr>
-  <tr><td><code>gather</code></td><td>0.3</td><td>0.6</td><td>1.5</td></tr>
-  <tr><td><code>live</code></td><td>5.6</td><td>19.7</td><td>59.3</td></tr>
-  <tr><td><b>a whole step</b></td><td><b>7.0</b></td><td><b>21.6</b></td><td><b>62.7</b></td></tr>
+  <tr><td><code>countCells</code></td><td>0.2</td><td>0.4</td><td>0.7</td></tr>
+  <tr><td><code>sumCells</code></td><td>0.5</td><td>0.4</td><td>0.4</td></tr>
+  <tr><td><code>placeInCells</code></td><td>0.3</td><td>0.3</td><td>0.6</td></tr>
+  <tr><td><code>gather</code></td><td>0.3</td><td>0.5</td><td>1.4</td></tr>
+  <tr><td><code>live</code></td><td>4.6</td><td>15.7</td><td>46.5</td></tr>
+  <tr><td><b>a whole step</b></td><td><b>5.9</b></td><td><b>17.4</b></td><td><b>49.5</b></td></tr>
 </table>
 
-<p>The first four rows are the whole net: counting, adding up, sitting down and moving, at every single step. In a large world, all of it is a twentieth of the work. That&rsquo;s what the tour meant by &ldquo;cheaper than it sounds&rdquo;.</p>
+<p>The first four rows are the whole net: counting, adding up, sitting down and moving, at every single step. In a large world, all of it is a sixteenth of the work. That&rsquo;s what the tour meant by &ldquo;cheaper than it sounds&rdquo;.</p>
 
-<p>The rest is <code>live</code>, asking the neighbours. From one column to the next there are four times as many particles, and it takes 3.5 and 3.0 times as long. Had everybody asked everybody, it would be sixteen times.</p>
+<p>The rest is <code>live</code>, asking the neighbours. From one column to the next there are four times as many particles, and it takes 3.4 and 3.0 times as long. Had everybody asked everybody, it would be sixteen times.</p>
 
 <p>So whoever wants it faster has to make <code>live</code> faster, and nearly everything in this course does: fewer strangers to look at (<a href="#layout">3.2</a>), no division (<a href="#the-curve">2.2</a>), neighbours side by side in memory (<a href="#fixed-order">3.4</a>), and a firm core that keeps the crowds thin (<a href="#core-push">2.3</a>).</p>
 
@@ -2489,11 +3039,12 @@ pub fn viscosity(particle: u32) void {
   <tr><td>particle life&rsquo;s kernels and rules</td><td>14</td><td>13</td><td>14</td></tr>
   <tr><td>its settings, and the camera</td><td>11</td><td>10</td><td>11</td></tr>
   <tr><td>the canvas of light</td><td>6</td><td>5</td><td>6</td></tr>
+  <tr><td>the room&rsquo;s kernels, settings and grid</td><td>21</td><td>19</td><td>21</td></tr>
 </table>
 
 <p>They are the mistakes one really makes: a loop that ends one too early, a row and a column swapped, a sign, a shift across the seam left out, a kernel that reads what it writes.</p>
 
-<p>Four of the 48 got through at first. One of them gave every particle the speed of another, and all tests stayed green. On the screen it would have looked like a slightly different world, and who could have said that it&rsquo;s the wrong one? Now a test throws particles that feel nothing, each at a speed that belongs to its place, and asks whether they fly straight on.</p>
+<p>Six of the 69 got through at first. One of them gave every particle the speed of another, and all tests stayed green. On the screen it would have looked like a slightly different world, and who could have said that it&rsquo;s the wrong one? Now a test throws particles that feel nothing, each at a speed that belongs to its place, and asks whether they fly straight on. The room came a day later, and its tests had missed the very same mistake.</p>
 
 <details class="src-fold" data-src="examples/particle_life/life_kernels_tests.zig" data-decl="test &quot;particle life: a particle that feels nothing goes straight on, at its own speed&quot;">
   <summary>The test that was missing</summary>
@@ -2511,6 +3062,7 @@ pub fn viscosity(particle: u32) void {
         try expectApproxEqAbs(velocity[0] * g.P.step_seconds, way[0], 1e-5);
         try expectApproxEqAbs(velocity[1] * g.P.step_seconds, way[1], 1e-5);
         try expectEqual(old[2], new[2]);
+        try expectEqual(old[3], new[3]);
     }
 }</code></pre>
 </details>
@@ -2519,12 +3071,12 @@ pub fn viscosity(particle: u32) void {
 
 <p>Everything on this page was measured on a graphics card made of software, inside a rented computer. It is honest about results, down to the bit, and useless for speed. How many particles <em>your</em> card can take, you&rsquo;ll have to ask your card: the bar at the top shows how many steps it takes in each picture, and the panel, outside of a browser, the time of every kernel.</p>
 
-<p>Real cards have opinions of their own, too. While this was being written, a colleague found a loop that one maker&rsquo;s compiler gets wrong without a word, while two other cards run it correctly. That&rsquo;s why <code>zbuild vk-host-test</code> exists: it runs the same kernels on whatever card is in the machine, and lays the numbers beside the processor&rsquo;s.</p>
+<p>Real cards have opinions of their own, too. While this was being written, a colleague found a loop that one maker&rsquo;s compiler gets wrong without a word, while two other cards run it correctly. That&rsquo;s why <code>zbuild vk-host-test</code> exists: it runs the same kernels on whatever card is in the machine, and lays the numbers beside the processor&rsquo;s. The flat world&rsquo;s kernels have met two real cards that way, of two makers. Both sorted as the processor does, to the bit, and put everybody within a millionth of a reach of where the processor had them.</p>
 
 <h3 id="further">11.4 Where to go from here</h3>
 
 <ul>
-  <li><b>A third dimension.</b> The law doesn&rsquo;t change at all. The grid needs a third index, and 25 cells become 125.</li>
+  <li><b>A camera that follows.</b> The room&rsquo;s ships know which way they go. Tap one, read its place back from the graphics card, and fly along.</li>
   <li><b>Walls and stones.</b> The brush already is a force that depends on a place. A wall is one that stays.</li>
   <li><b>Feelings that change.</b> Let a particle remember whom it met, and turn into another kind after a while. The paint brush shows how little that takes.</li>
   <li><b>Your own particles.</b> Fireflies, birds, dust, a crowd in a station: give a module a grid, write the loop over the stretches, and start with one formula.</li>
@@ -2534,7 +3086,7 @@ pub fn viscosity(particle: u32) void {
 
 <p>Every public declaration of the pieces described here, as its source tells it.</p>
 
-<!--doc-folds:ref src/fastest_clock.zig src/fixed_clock.zig src/light_canvas.zig examples/particle_life/life_rules.zig examples/particle_life/life_settings.zig examples/particle_life/life_kernels.zig-->
+<!--doc-folds:ref src/fastest_clock.zig src/fixed_clock.zig src/light_canvas.zig examples/particle_life/life_rules.zig examples/particle_life/life_settings.zig examples/particle_life/life_kernels.zig examples/particle_life/life_panel.zig examples/particle_life/life_kernels_3d.zig examples/particle_life/life_settings_3d.zig-->
 <p><strong><code>src/fastest_clock.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -2558,27 +3110,38 @@ pub fn viscosity(particle: u32) void {
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>most_kinds</code></td><td>Past eight, the eye no longer tells their colours apart.</td></tr>
+<tr><td><code>lively_seeds</code></td><td>The seeds "new rules" goes through: worlds full of runners, and of blobs that turn or beat.</td></tr>
+<tr><td><code>lively_seeds_3d</code></td><td>The same for a room, where not all of them do as well.</td></tr>
+<tr><td><code>livelySeed</code></td><td>The seed after this one on a list, and after the last the first, or the one before for a <code>by</code> of -1.</td></tr>
 <tr><td><code>Range</code></td><td>The two ends of a number: of its slider, and of what a pasted text may ask for.</td></tr>
 <tr><td><code>Pair</code></td><td>What one kind feels for another.</td></tr>
 <tr><td><code>Table</code></td><td>What the kind <code>mine</code> feels for the kind <code>other</code> is <code>table[mine][other]</code>.</td></tr>
 <tr><td><code>Rules</code></td><td>A seed, and what to make of the numbers it gives.</td></tr>
 <tr><td><code>tableOf</code></td><td>The table of all eight kinds, however many are in use: one kind more leaves the others as they are.</td></tr>
+<tr><td><code>packPair</code></td><td>A pair as <code>pullAt</code> takes it, ready for a loop that asks it a billion times: the pull, one over the core, the distance where the pull is whole, and one over the way from there to where it is nothing.</td></tr>
+<tr><td><code>packTable</code></td><td>What every kind feels for every other, as the kernels hold it.</td></tr>
+<tr><td><code>pullAt</code></td><td>How hard a particle goes toward another at <code>distance</code>; below zero, away from it.</td></tr>
 </table>
 
 <p><strong><code>examples/particle_life/life_settings.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>step_seconds</code></td><td>How long a step is, in the world's own seconds.</td></tr>
 <tr><td><code>Physics</code></td><td>The laws of a world, beside its rules.</td></tr>
 <tr><td><code>Look</code></td><td>How a life is shown.</td></tr>
 <tr><td><code>keepInRange</code></td><td>Keeps every number of <code>values</code> that has a range within it.</td></tr>
 <tr><td><code>keepPairInRange</code></td><td>A pair as it may be: each number within its range, and the core inside the reach.</td></tr>
 <tr><td><code>Changes</code></td><td>The pairs that were changed by hand; null where the pair is as the seed has it.</td></tr>
+<tr><td><code>tableWith</code></td><td>What every kind feels for every other: the seed's table, and over it what was changed by hand.</td></tr>
+<tr><td><code>writeText</code></td><td>Settings as one line of text, with only what is not as usual in it.</td></tr>
+<tr><td><code>readText</code></td><td>The settings a text tells, each number kept within its range: a text can come from anywhere.</td></tr>
 <tr><td><code>Settings</code></td><td>All that a life is.</td></tr>
 </table>
 
 <p><strong><code>examples/particle_life/life_kernels.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>packPair</code></td><td>For whoever has only the kernels.</td></tr>
 <tr><td><code>most_particles</code></td><td>What the buffers have room for.</td></tr>
 <tr><td><code>most_cells</code></td><td>A wide world where each has few neighbours would have more: its cells are made larger then.</td></tr>
 <tr><td><code>most_speed</code></td><td>No particle goes faster, in reaches a second: a fifth of a reach in a step, whatever the sliders say.</td></tr>
@@ -2596,11 +3159,59 @@ pub fn viscosity(particle: u32) void {
 <tr><td><code>kindOf</code></td><td>—</td></tr>
 <tr><td><code>gridPosition</code></td><td>What the particles are sorted by.</td></tr>
 <tr><td><code>gather</code></td><td>Puts the particles in the order of their cells.</td></tr>
-<tr><td><code>packPair</code></td><td>A pair as <code>pullAt</code> takes it, ready for a loop that asks it a billion times: the pull, one over the core, the distance where the pull is whole, and one over the way from there to where it is nothing.</td></tr>
-<tr><td><code>pullAt</code></td><td>How hard a particle goes toward another at <code>distance</code>; below zero, away from it.</td></tr>
 <tr><td><code>pullOn</code></td><td>The pull of all its neighbours on a particle.</td></tr>
 <tr><td><code>live</code></td><td>One step of a particle's life.</td></tr>
 <tr><td><code>kernels</code></td><td>The kernels of one step, in order.</td></tr>
+</table>
+
+<p><strong><code>examples/particle_life/life_panel.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>Change</code></td><td>What has to follow from what was changed, the more the later.</td></tr>
+<tr><td><code>Part</code></td><td>The parts a panel can have.</td></tr>
+<tr><td><code>rowHeight</code></td><td>The height of a button and of a slider: enough for a finger.</td></tr>
+<tr><td><code>setStyle</code></td><td>Letters and rows as large as the window asks for.</td></tr>
+<tr><td><code>slide</code></td><td>A slider for one number, between the two ends of its range.</td></tr>
+<tr><td><code>changeSeed</code></td><td>The rules of another seed.</td></tr>
+<tr><td><code>showCounts</code></td><td>A button for each of a few numbers of particles: a slider from a thousand to a quarter of a million cannot be dragged to a number with a finger.</td></tr>
+<tr><td><code>Times</code></td><td>How long each kernel runs, where the machine tells it.</td></tr>
+<tr><td><code>Panel</code></td><td>What is open in the panel, and what was picked in it.</td></tr>
+<tr><td><code>showRules</code></td><td>The seed, and what is made of it.</td></tr>
+</table>
+
+<p><strong><code>examples/particle_life/life_kernels_3d.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>most_particles</code></td><td>What the buffers have room for.</td></tr>
+<tr><td><code>most_cells</code></td><td>A wide room where each has few neighbours would have more: its cells are made larger then.</td></tr>
+<tr><td><code>config</code></td><td>—</td></tr>
+<tr><td><code>Buffers</code></td><td>—</td></tr>
+<tr><td><code>first_drawn</code></td><td>Where the particles' numbers begin in <code>Buffers.places</code>.</td></tr>
+<tr><td><code>Params</code></td><td>Numbers alone: a uniform's vectors would need padding.</td></tr>
+<tr><td><code>g</code></td><td>—</td></tr>
+<tr><td><code>countCells</code></td><td>—</td></tr>
+<tr><td><code>sumCells</code></td><td>—</td></tr>
+<tr><td><code>placeInCells</code></td><td>—</td></tr>
+<tr><td><code>layoutOf</code></td><td>The grid over a room of this size, for whoever fills <code>Params</code>.</td></tr>
+<tr><td><code>gridOf</code></td><td>The same grid, as <code>k.room_grid</code> asks for it.</td></tr>
+<tr><td><code>kindOf</code></td><td>—</td></tr>
+<tr><td><code>gridPosition</code></td><td>What the particles are sorted by.</td></tr>
+<tr><td><code>gather</code></td><td>Puts the particles in the order of their cells.</td></tr>
+<tr><td><code>Felt</code></td><td>What a particle's neighbours are to it.</td></tr>
+<tr><td><code>feel</code></td><td>All that a particle feels of its neighbours.</td></tr>
+<tr><td><code>live</code></td><td>One step of a particle's life.</td></tr>
+<tr><td><code>countSlices</code></td><td>—</td></tr>
+<tr><td><code>sumSlices</code></td><td>—</td></tr>
+<tr><td><code>placeInSlices</code></td><td>—</td></tr>
+<tr><td><code>kernels</code></td><td>The kernels of one step, in order, and then those of a picture.</td></tr>
+</table>
+
+<p><strong><code>examples/particle_life/life_settings_3d.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>Physics</code></td><td>The laws of a room, beside its rules.</td></tr>
+<tr><td><code>Look</code></td><td>How a room is shown.</td></tr>
+<tr><td><code>Settings</code></td><td>All that a life in a room is.</td></tr>
 </table>
 <!--doc-folds:ref-end-->
 </body>

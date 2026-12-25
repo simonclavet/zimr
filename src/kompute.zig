@@ -35,8 +35,10 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const zm = @import("zm");
 const _f32 = zm._f32;
+const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const assert = zm.assert;
+const cbrt = zm.cbrt;
 const clamp = zm.clamp;
 const dot = zm.dot;
 const floori = zm.floori;
@@ -1202,6 +1204,334 @@ pub fn installKernels(comptime Module: type) void {
 
 // ===== The neighbour grid =====
 
+/// The neighbour grid of a world whose places are `Place`: `Vec2` in a flat one, `Vec` in a room.
+fn GridIn(comptime Place: type) type {
+    const is_room: bool = Place == Vec;
+    if (!is_room and Place != Vec2) {
+        @compileError("GridIn: a place is a Vec2 or a Vec, and not " ++ @typeName(Place));
+    }
+    return struct {
+        /// The grid over a world, as one step uses it: what a module's `gridOf` answers.
+        pub const Layout = struct {
+            particle_count: u32,
+            columns: u32,
+            rows: u32,
+            /// One, in a flat world.
+            layers: u32 = 1,
+            /// The cells divide the world exactly, so a world that wraps has no narrow cell at its seam.
+            cell_size: Place,
+            /// How many cells away a neighbour can be: 1 with cells as wide as the reach, 2 with cells half as wide.
+            cells_out: i32,
+            /// True when the world's sides join: who leaves on the right comes back on the left. It takes at least
+            /// `2 * cells_out + 1` cells each way, or a neighbour would be met twice.
+            wraps: bool,
+        };
+
+        /// One stretch of the sorted array, from `first` up to `end` (not in it), and what to add to the positions in
+        /// it to see them where they are nearest, across the seam of a world that wraps.
+        pub const Stretch = struct { first: u32, end: u32, shift: Place };
+
+        /// Which particle goes where: from its number to its slot in the sorted arrays.
+        pub const Move = struct { from: u32, to: u32 };
+
+        /// What a grid is made for (`layoutFor`).
+        pub const LayoutOptions = struct {
+            particle_count: u32,
+            world: Place,
+            /// The longest distance at which two particles matter to each other.
+            reach: f32,
+            /// Cells half as wide as the reach cover less ground around a particle than cells as wide as it, a third
+            /// less in a flat world and half in a room: fewer strangers to look at, for more rows to read.
+            cells_out: u32 = 2,
+            wraps: bool = false,
+            /// The cells the module's buffers have room for.
+            most_cells: u32,
+        };
+
+        /// The finest grid that still finds every neighbour within the reach: cells of `reach / cells_out` or a little
+        /// wider. On the host.
+        pub fn layoutFor(options: LayoutOptions) Layout {
+            const least_size: f32 = options.reach / _f32(options.cells_out);
+            const depth: f32 = if (is_room) options.world[2] else least_size;
+            var columns: f32 = @max(1, @floor(options.world[0] / least_size));
+            var rows: f32 = @max(1, @floor(options.world[1] / least_size));
+            var layers: f32 = @max(1, @floor(depth / least_size));
+            const excess: f32 = columns * rows * layers / _f32(options.most_cells);
+            if (excess > 1) {
+                // More cells than there is room for: wider ones, by the same factor every way.
+                const shrink: f32 = if (is_room) 1 / cbrt(excess) else 1 / @sqrt(excess);
+                columns = @max(1, @floor(columns * shrink));
+                rows = @max(1, @floor(rows * shrink));
+                layers = @max(1, @floor(layers * shrink));
+            }
+            if (options.wraps) {
+                const fewest: f32 = if (is_room) @min(columns, rows, layers) else @min(columns, rows);
+                assert(fewest >= _f32(2 * options.cells_out + 1), @src());
+            }
+            const cells: Place = if (is_room) .{ columns, rows, layers, 1 } else .{ columns, rows };
+            return .{
+                .particle_count = options.particle_count,
+                .columns = @trunc(columns),
+                .rows = @trunc(rows),
+                .layers = @trunc(layers),
+                .cell_size = options.world / cells,
+                .cells_out = @intCast(options.cells_out),
+                .wraps = options.wraps,
+            };
+        }
+
+        /// How many cells `sumCells` reads at a time.
+        const counts_at_a_time: u32 = 64;
+
+        /// The length of a module's `places` field: the cells' starts and the end of the last, then a slot a particle.
+        pub fn placesLength(comptime most_cells: u32, comptime most_particles: u32) u32 {
+            return most_cells + 1 + most_particles;
+        }
+
+        /// The grid of the kernel module `M`, of at most `most_cells` cells, a multiple of 64. `counts` names its field
+        /// of `most_cells` u32; `places` names its field of `placesLength` u32. The counts start at zero, and every
+        /// step leaves them at zero.
+        pub fn CellGrid(
+            comptime M: type,
+            comptime counts: anytype,
+            comptime places: anytype,
+            comptime most_cells: u32,
+        ) type {
+            return struct {
+                const b_counts = M.g.bind(counts);
+                const b_places = M.g.bind(places);
+                /// Where the slots begin in `places`, behind the cells' starts.
+                const slots_at: u32 = most_cells + 1;
+
+                comptime {
+                    if (most_cells % counts_at_a_time != 0) {
+                        @compileError("CellGrid: `most_cells` is a multiple of 64");
+                    }
+                }
+
+                /// The place along one side of the world, in cells: outside of it, the nearest end. Sorting and looking
+                /// both ask here, so a particle pushed through a wall still finds its neighbours, and they find it.
+                fn along(place: f32, cell_size: f32, cells: u32) f32 {
+                    return clamp(place / cell_size, 0, _f32(cells));
+                }
+
+                /// The cell that place is in.
+                fn cellAlong(cells_along: f32, cells: u32) i32 {
+                    const last: i32 = @intCast(cells - 1);
+                    return @min(floori(i32, cells_along), last);
+                }
+
+                /// The cell of a position; outside the world, the nearest one.
+                fn cellOf(position: Place, layout: Layout) u32 {
+                    const x: f32 = along(position[0], layout.cell_size[0], layout.columns);
+                    const y: f32 = along(position[1], layout.cell_size[1], layout.rows);
+                    const column: u32 = @intCast(cellAlong(x, layout.columns));
+                    const row: u32 = @intCast(cellAlong(y, layout.rows));
+                    if (!is_room) {
+                        return row * layout.columns + column;
+                    }
+                    const z: f32 = along(position[2], layout.cell_size[2], layout.layers);
+                    const layer: u32 = @intCast(cellAlong(z, layout.layers));
+                    return (layer * layout.rows + row) * layout.columns + column;
+                }
+
+                /// For every particle: one more in its cell.
+                pub fn countCells(particle: u32) void {
+                    const layout: Layout = M.gridOf();
+                    if (particle >= layout.particle_count) {
+                        return;
+                    }
+                    _ = atomicAdd(b_counts, cellOf(M.gridPosition(particle), layout), 1);
+                }
+
+                /// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the
+                /// last. One thread does it, and a GPU's thread waits long for what it reads: it asks for many counts
+                /// at a time, and waits once for all of them.
+                pub fn sumCells(id: u32) void {
+                    if (id != 0) {
+                        return;
+                    }
+                    const layout: Layout = M.gridOf();
+                    const cells: u32 = layout.columns * layout.rows * layout.layers;
+                    var sum: u32 = 0;
+                    var first: u32 = 0;
+                    while (first < cells) : (first += counts_at_a_time) {
+                        var read: [counts_at_a_time]u32 = undefined;
+                        inline for (0..counts_at_a_time) |offset| {
+                            read[offset] = b_counts[first + offset];
+                        }
+                        inline for (0..counts_at_a_time) |offset| {
+                            b_places[first + offset] = sum;
+                            sum += read[offset];
+                        }
+                    }
+                    b_places[cells] = sum;
+                }
+
+                /// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to
+                /// zero, so nothing is left to clear before the next step. Who comes before whom is chance here; `move`
+                /// settles it.
+                pub fn placeInCells(particle: u32) void {
+                    const layout: Layout = M.gridOf();
+                    if (particle >= layout.particle_count) {
+                        return;
+                    }
+                    const cell: u32 = cellOf(M.gridPosition(particle), layout);
+                    const left: u32 = atomicSub(b_counts, cell, 1);
+                    b_places[slots_at + b_places[cell] + left - 1] = particle;
+                }
+
+                /// The particle placed in `slot`, and the slot it goes to so that the order is the same on every run:
+                /// behind the particles of its cell with a smaller number.
+                pub fn move(slot: u32, layout: Layout) Move {
+                    const from: u32 = b_places[slots_at + slot];
+                    const cell: u32 = cellOf(M.gridPosition(from), layout);
+                    const first: u32 = b_places[cell];
+                    const end: u32 = b_places[cell + 1];
+                    var before: u32 = 0;
+                    var other: u32 = first;
+                    while (other < end) : (other += 1) {
+                        if (b_places[slots_at + other] < from) {
+                            before += 1;
+                        }
+                    }
+                    return .{ .from = from, .to = first + before };
+                }
+
+                /// The stretches that hold every neighbour of a position, one after another (`near`): from each row of
+                /// cells around it, those the reach comes to. So the farther a row, the shorter its stretch.
+                pub const Near = struct {
+                    layout: Layout,
+                    /// The position, in cells, and the cell it is in.
+                    at: Place,
+                    column: i32,
+                    row: i32,
+                    layer: i32,
+                    /// The row to look at next: so many rows and layers on from the position's own.
+                    rows_on: i32,
+                    layers_on: i32,
+                    /// Whether a row may reach over the seam. What lies across it is a stretch of its own, and
+                    /// `is_across` while that one is next.
+                    crosses_seam: bool,
+                    is_across: bool = false,
+
+                    /// The next stretch, or null after the last.
+                    pub inline fn next(self: *Near) ?Stretch {
+                        const last_layer_on: i32 = if (is_room) self.layout.cells_out else 0;
+                        while (self.layers_on <= last_layer_on) {
+                            const found: Stretch = self.stretch();
+                            if (self.crosses_seam and !self.is_across) {
+                                self.is_across = true;
+                            } else {
+                                self.is_across = false;
+                                self.rows_on += 1;
+                                if (self.rows_on > self.layout.cells_out) {
+                                    self.rows_on = -self.layout.cells_out;
+                                    self.layers_on += 1;
+                                }
+                            }
+                            if (found.first < found.end) {
+                                return found;
+                            }
+                        }
+                        return null;
+                    }
+
+                    /// The stretch to look at next, empty where there is none.
+                    fn stretch(self: Near) Stretch {
+                        const layout: Layout = self.layout;
+                        const nothing: Stretch = .{ .first = 0, .end = 0, .shift = @splat(0) };
+                        const columns: i32 = @intCast(layout.columns);
+                        const rows: i32 = @intCast(layout.rows);
+                        const layers: i32 = @intCast(layout.layers);
+                        var row: i32 = self.row + self.rows_on;
+                        var layer: i32 = self.layer + self.layers_on;
+
+                        // The reach is a ball, `cells_out` cells wide each way. What is left of it at this row's
+                        // distance says how far along the row it comes.
+                        const reach: f32 = _f32(layout.cells_out);
+                        const y_away: f32 = @max(_f32(row) - self.at[1], self.at[1] - _f32(row + 1), 0);
+                        const z_away: f32 = if (is_room)
+                            @max(_f32(layer) - self.at[2], self.at[2] - _f32(layer + 1), 0)
+                        else
+                            0;
+                        const left: f32 = reach * reach - y_away * y_away - z_away * z_away;
+                        if (left <= 0) {
+                            return nothing;
+                        }
+                        const half: f32 = @sqrt(left);
+                        var first: i32 = @max(floori(i32, self.at[0] - half), self.column - layout.cells_out);
+                        var last: i32 = @min(floori(i32, self.at[0] + half), self.column + layout.cells_out);
+
+                        var shift: Place = @splat(0);
+                        if (layout.wraps) {
+                            if (row < 0) {
+                                row += rows;
+                                shift[1] = -_f32(layout.rows) * layout.cell_size[1];
+                            } else if (row >= rows) {
+                                row -= rows;
+                                shift[1] = _f32(layout.rows) * layout.cell_size[1];
+                            }
+                            if (is_room) {
+                                if (layer < 0) {
+                                    layer += layers;
+                                    shift[2] = -_f32(layout.layers) * layout.cell_size[2];
+                                } else if (layer >= layers) {
+                                    layer -= layers;
+                                    shift[2] = _f32(layout.layers) * layout.cell_size[2];
+                                }
+                            }
+                            if (self.is_across) {
+                                if (first < 0) {
+                                    first += columns;
+                                    last = columns - 1;
+                                    shift[0] = -_f32(layout.columns) * layout.cell_size[0];
+                                } else if (last >= columns) {
+                                    first = 0;
+                                    last -= columns;
+                                    shift[0] = _f32(layout.columns) * layout.cell_size[0];
+                                } else {
+                                    return nothing;
+                                }
+                            }
+                        } else if (row < 0 or row >= rows or layer < 0 or layer >= layers) {
+                            return nothing;
+                        }
+                        const row_start: i32 = (layer * rows + row) * columns;
+                        const first_cell: u32 = @intCast(row_start + clamp(first, 0, columns - 1));
+                        const end_cell: u32 = @intCast(row_start + clamp(last, 0, columns - 1) + 1);
+                        return .{ .first = b_places[first_cell], .end = b_places[end_cell], .shift = shift };
+                    }
+                };
+
+                /// Where the neighbours of `position` are: a stretch for each row of cells around it that the reach
+                /// comes to, and near the seam of a world that wraps a second one for what is across it.
+                pub fn near(position: Place, layout: Layout) Near {
+                    const columns: i32 = @intCast(layout.columns);
+                    var at: Place = @splat(0);
+                    at[0] = along(position[0], layout.cell_size[0], layout.columns);
+                    at[1] = along(position[1], layout.cell_size[1], layout.rows);
+                    if (is_room) {
+                        at[2] = along(position[2], layout.cell_size[2], layout.layers);
+                    }
+                    const column: i32 = cellAlong(at[0], layout.columns);
+                    const is_near_seam: bool = column < layout.cells_out or column + layout.cells_out >= columns;
+                    return .{
+                        .layout = layout,
+                        .at = at,
+                        .column = column,
+                        .row = cellAlong(at[1], layout.rows),
+                        .layer = if (is_room) cellAlong(at[2], layout.layers) else 0,
+                        .rows_on = -layout.cells_out,
+                        .layers_on = if (is_room) -layout.cells_out else 0,
+                        .crosses_seam = layout.wraps and is_near_seam,
+                    };
+                }
+            };
+        }
+    };
+}
+
 /// THE NEIGHBOUR GRID of a kernel module of particles, `k.grid` in the kernels: who is near whom, without comparing
 /// everybody with everybody.
 ///
@@ -1237,255 +1567,11 @@ pub fn installKernels(comptime Module: type) void {
 ///             const toward: Vec2 = b_sorted[other] + stretch.shift - my_position;
 ///
 /// A particle meets itself there too: its own `toward` is zero.
-pub const grid = struct {
-    /// The grid over a world, as one step uses it: what a module's `gridOf` answers.
-    pub const Layout = struct {
-        particle_count: u32,
-        columns: u32,
-        rows: u32,
-        /// The columns and the rows divide the world exactly, so a world that wraps has no narrow cell at its seam.
-        cell_size: Vec2,
-        /// How many cells away a neighbour can be: 1 with cells as wide as the reach, 2 with cells half as wide.
-        cells_out: i32,
-        /// True when the world's sides join: who leaves on the right comes back on the left. It takes at least
-        /// `2 * cells_out + 1` columns and rows, or a neighbour would be met twice.
-        wraps: bool,
-    };
+pub const grid = GridIn(Vec2);
 
-    /// One stretch of the sorted array, from `first` up to `end` (not in it), and what to add to the positions in it to
-    /// see them where they are nearest, across the seam of a world that wraps.
-    pub const Stretch = struct { first: u32, end: u32, shift: Vec2 };
-
-    /// Which particle goes where: from its number to its slot in the sorted arrays.
-    pub const Move = struct { from: u32, to: u32 };
-
-    /// What a grid is made for (`layoutFor`).
-    pub const LayoutOptions = struct {
-        particle_count: u32,
-        world: Vec2,
-        /// The longest distance at which two particles matter to each other.
-        reach: f32,
-        /// Cells half as wide as the reach cover a third less ground around a particle than cells as wide as it: fewer
-        /// strangers to look at, for five rows to read in place of three.
-        cells_out: u32 = 2,
-        wraps: bool = false,
-        /// The cells the module's buffers have room for.
-        most_cells: u32,
-    };
-
-    /// The finest grid that still finds every neighbour within the reach: cells of `reach / cells_out` or a little
-    /// wider. On the host.
-    pub fn layoutFor(options: LayoutOptions) Layout {
-        const least_size: f32 = options.reach / _f32(options.cells_out);
-        var columns: f32 = @max(1, @floor(options.world[0] / least_size));
-        var rows: f32 = @max(1, @floor(options.world[1] / least_size));
-        const most_cells: f32 = _f32(options.most_cells);
-        if (columns * rows > most_cells) {
-            // More cells than there is room for: wider ones, by the same factor both ways.
-            const shrink: f32 = @sqrt(most_cells / (columns * rows));
-            columns = @max(1, @floor(columns * shrink));
-            rows = @max(1, @floor(rows * shrink));
-        }
-        if (options.wraps) {
-            assert(@min(columns, rows) >= _f32(2 * options.cells_out + 1), @src());
-        }
-        return .{
-            .particle_count = options.particle_count,
-            .columns = @trunc(columns),
-            .rows = @trunc(rows),
-            .cell_size = options.world / Vec2{ columns, rows },
-            .cells_out = @intCast(options.cells_out),
-            .wraps = options.wraps,
-        };
-    }
-
-    /// How many cells `sumCells` reads at a time.
-    const counts_at_a_time: u32 = 16;
-
-    /// The length of a module's `places` field: the cells' starts and the end of the last, then a slot a particle.
-    pub fn placesLength(comptime most_cells: u32, comptime most_particles: u32) u32 {
-        return most_cells + 1 + most_particles;
-    }
-
-    /// The grid of the kernel module `M`, of at most `most_cells` cells, a multiple of 16. `counts` names its field of
-    /// `most_cells` u32; `places` names its field of `placesLength` u32. The counts start at zero, and every step
-    /// leaves them at zero.
-    pub fn CellGrid(
-        comptime M: type,
-        comptime counts: anytype,
-        comptime places: anytype,
-        comptime most_cells: u32,
-    ) type {
-        return struct {
-            const b_counts = M.g.bind(counts);
-            const b_places = M.g.bind(places);
-            /// Where the slots begin in `places`, behind the cells' starts.
-            const slots_at: u32 = most_cells + 1;
-
-            comptime {
-                if (most_cells % counts_at_a_time != 0) {
-                    @compileError("CellGrid: `most_cells` is a multiple of 16");
-                }
-            }
-
-            fn columnOf(x: f32, layout: Layout) i32 {
-                const last: i32 = @intCast(layout.columns - 1);
-                return clamp(floori(i32, x / layout.cell_size[0]), 0, last);
-            }
-
-            fn rowOf(y: f32, layout: Layout) i32 {
-                const last: i32 = @intCast(layout.rows - 1);
-                return clamp(floori(i32, y / layout.cell_size[1]), 0, last);
-            }
-
-            /// The cell of a position; outside the world, the nearest one. Sorting and looking both ask here, so a
-            /// particle pushed through a wall still finds its neighbours, and they find it.
-            fn cellOf(position: Vec2, layout: Layout) u32 {
-                const column: u32 = @intCast(columnOf(position[0], layout));
-                const row: u32 = @intCast(rowOf(position[1], layout));
-                return row * layout.columns + column;
-            }
-
-            /// For every particle: one more in its cell.
-            pub fn countCells(particle: u32) void {
-                const layout: Layout = M.gridOf();
-                if (particle >= layout.particle_count) {
-                    return;
-                }
-                _ = atomicAdd(b_counts, cellOf(M.gridPosition(particle), layout), 1);
-            }
-
-            /// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the
-            /// last. One thread does it, and a GPU's thread waits long for what it reads: it asks for several counts at
-            /// a time, and waits once for all of them.
-            pub fn sumCells(id: u32) void {
-                if (id != 0) {
-                    return;
-                }
-                const layout: Layout = M.gridOf();
-                const cells: u32 = layout.columns * layout.rows;
-                var sum: u32 = 0;
-                var first: u32 = 0;
-                while (first < cells) : (first += counts_at_a_time) {
-                    var read: [counts_at_a_time]u32 = undefined;
-                    inline for (0..counts_at_a_time) |offset| {
-                        read[offset] = b_counts[first + offset];
-                    }
-                    inline for (0..counts_at_a_time) |offset| {
-                        b_places[first + offset] = sum;
-                        sum += read[offset];
-                    }
-                }
-                b_places[cells] = sum;
-            }
-
-            /// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to zero,
-            /// so nothing is left to clear before the next step. Who comes before whom is chance here; `move` settles
-            /// it.
-            pub fn placeInCells(particle: u32) void {
-                const layout: Layout = M.gridOf();
-                if (particle >= layout.particle_count) {
-                    return;
-                }
-                const cell: u32 = cellOf(M.gridPosition(particle), layout);
-                const left: u32 = atomicSub(b_counts, cell, 1);
-                b_places[slots_at + b_places[cell] + left - 1] = particle;
-            }
-
-            /// The particle placed in `slot`, and the slot it goes to so that the order is the same on every run:
-            /// behind the particles of its cell with a smaller number.
-            pub fn move(slot: u32, layout: Layout) Move {
-                const from: u32 = b_places[slots_at + slot];
-                const cell: u32 = cellOf(M.gridPosition(from), layout);
-                const first: u32 = b_places[cell];
-                const end: u32 = b_places[cell + 1];
-                var before: u32 = 0;
-                var other: u32 = first;
-                while (other < end) : (other += 1) {
-                    if (b_places[slots_at + other] < from) {
-                        before += 1;
-                    }
-                }
-                return .{ .from = from, .to = first + before };
-            }
-
-            /// The stretches that hold every neighbour of a position, one after another (`near`).
-            pub const Near = struct {
-                layout: Layout,
-                column: i32,
-                row: i32,
-                /// How many stretches there may be, and the next to look at.
-                parts: u32,
-                part: u32 = 0,
-
-                /// The next stretch, or null after the last.
-                pub inline fn next(self: *Near) ?Stretch {
-                    while (self.part < self.parts) {
-                        const found: Stretch = self.stretchAt(self.part);
-                        self.part += 1;
-                        if (found.first < found.end) {
-                            return found;
-                        }
-                    }
-                    return null;
-                }
-
-                /// The `part`-th stretch, empty where there is none.
-                fn stretchAt(self: Near, part: u32) Stretch {
-                    const layout: Layout = self.layout;
-                    const columns: i32 = @intCast(layout.columns);
-                    const rows: i32 = @intCast(layout.rows);
-                    const rows_down: i32 = @intCast(if (layout.wraps) part / 2 else part);
-                    var row: i32 = self.row - layout.cells_out + rows_down;
-                    var first: i32 = self.column - layout.cells_out;
-                    var last: i32 = self.column + layout.cells_out;
-                    var shift: Vec2 = .{ 0, 0 };
-                    if (layout.wraps) {
-                        if (row < 0) {
-                            row += rows;
-                            shift[1] = -_f32(layout.rows) * layout.cell_size[1];
-                        } else if (row >= rows) {
-                            row -= rows;
-                            shift[1] = _f32(layout.rows) * layout.cell_size[1];
-                        }
-                        const is_past_the_seam: bool = part % 2 == 1;
-                        if (is_past_the_seam) {
-                            if (first < 0) {
-                                first += columns;
-                                last = columns - 1;
-                                shift[0] = -_f32(layout.columns) * layout.cell_size[0];
-                            } else if (last >= columns) {
-                                first = 0;
-                                last -= columns;
-                                shift[0] = _f32(layout.columns) * layout.cell_size[0];
-                            } else {
-                                return .{ .first = 0, .end = 0, .shift = shift };
-                            }
-                        }
-                    } else if (row < 0 or row >= rows) {
-                        return .{ .first = 0, .end = 0, .shift = shift };
-                    }
-                    const row_start: i32 = row * columns;
-                    const first_cell: u32 = @intCast(row_start + @max(first, 0));
-                    const end_cell: u32 = @intCast(row_start + @min(last, columns - 1) + 1);
-                    return .{ .first = b_places[first_cell], .end = b_places[end_cell], .shift = shift };
-                }
-            };
-
-            /// Where the neighbours of `position` are: a stretch for each row of cells around it, and in a world that
-            /// wraps a second one for what is across the seam.
-            pub fn near(position: Vec2, layout: Layout) Near {
-                const rows_around: u32 = @intCast(2 * layout.cells_out + 1);
-                return .{
-                    .layout = layout,
-                    .column = columnOf(position[0], layout),
-                    .row = rowOf(position[1], layout),
-                    .parts = if (layout.wraps) 2 * rows_around else rows_around,
-                };
-            }
-        };
-    }
-};
+/// The neighbour grid of a room: as `k.grid`, with places of three numbers. They are `Vec`, whose fourth number nobody
+/// reads here.
+pub const room_grid = GridIn(Vec);
 
 test "kompute: the atomics take a pointer to an array of u32, and nothing else" {
     try expect(isU32ArrayPointer(*[8]u32));
@@ -1522,98 +1608,132 @@ test "kompute: all ten atomic operations match WGSL and SPIR-V return-old semant
 }
 
 const grid_test_particles: u32 = 700;
-const grid_test_cells: u32 = 400;
+const grid_test_cells: u32 = 1024;
 
-/// A module of particles with nothing but a grid: what the tests run on the CPU twin.
-const GridTest = struct {
-    pub const config: Config = .{ .max = grid_test_particles };
-    pub const Buffers = struct {
-        position: [grid_test_particles]Vec2,
-        sorted: [grid_test_particles]Vec2,
-        /// The number each particle started with, in the order of the cells.
-        number: [grid_test_particles]u32,
-        counts: [grid_test_cells]u32,
-        places: [grid.placesLength(grid_test_cells, grid_test_particles)]u32,
+/// A module of particles with nothing but a grid, in a flat world or in a room: what the tests run on the CPU twin.
+fn GridTest(comptime Place: type) type {
+    return struct {
+        const Grid: type = GridIn(Place);
+        pub const config: Config = .{ .max = grid_test_particles };
+        pub const Buffers = struct {
+            position: [grid_test_particles]Place,
+            sorted: [grid_test_particles]Place,
+            /// The number each particle started with, in the order of the cells.
+            number: [grid_test_particles]u32,
+            counts: [grid_test_cells]u32,
+            places: [Grid.placesLength(grid_test_cells, grid_test_particles)]u32,
+        };
+        /// The grid itself: a test has no uniform to fill.
+        pub const Params = Grid.Layout;
+        pub const g = Globals(@This());
+        const b_position = g.bind(.position);
+        const b_sorted = g.bind(.sorted);
+        const b_number = g.bind(.number);
+
+        pub const cells = Grid.CellGrid(@This(), .counts, .places, grid_test_cells);
+
+        pub fn gridOf() Grid.Layout {
+            return g.P;
+        }
+
+        pub fn gridPosition(particle: u32) Place {
+            return b_position[particle];
+        }
+
+        fn gather(slot: u32) void {
+            const move: Grid.Move = cells.move(slot, gridOf());
+            b_sorted[move.to] = b_position[move.from];
+            b_number[move.to] = move.from;
+        }
+
+        /// One step of the grid over `positions`, its particles placed from the first to the last or the other way
+        /// round, as threads might.
+        fn sort(
+            layout: Grid.Layout,
+            positions: []const Place,
+            places_backwards: bool,
+        ) void {
+            g.P = layout;
+            @memcpy(g.B.position[0..positions.len], positions);
+            @memset(&g.B.counts, 0);
+            const count: u32 = @intCast(positions.len);
+            for (0..count) |particle| {
+                cells.countCells(@intCast(particle));
+            }
+            cells.sumCells(0);
+            for (0..count) |turn| {
+                const particle: usize = if (places_backwards) count - 1 - turn else turn;
+                cells.placeInCells(@intCast(particle));
+            }
+            for (0..count) |slot| {
+                gather(@intCast(slot));
+            }
+        }
     };
-    /// The grid itself: a test has no uniform to fill.
-    pub const Params = grid.Layout;
-    pub const g = Globals(@This());
-    const b_position = g.bind(.position);
-    const b_sorted = g.bind(.sorted);
-    const b_number = g.bind(.number);
+}
 
-    pub const cells = grid.CellGrid(@This(), .counts, .places, grid_test_cells);
+/// A place somewhere in a world.
+fn anywhere(random: Random, world: anytype) @TypeOf(world) {
+    var shares: [@typeInfo(@TypeOf(world)).vector.len]f32 = undefined;
+    for (&shares) |*share| {
+        share.* = random.float(f32);
+    }
+    return world * @as(@TypeOf(world), shares);
+}
 
-    pub fn gridOf() grid.Layout {
-        return g.P;
-    }
-
-    pub fn gridPosition(particle: u32) Vec2 {
-        return b_position[particle];
-    }
-
-    fn gather(slot: u32) void {
-        const move: grid.Move = cells.move(slot, gridOf());
-        b_sorted[move.to] = b_position[move.from];
-        b_number[move.to] = move.from;
-    }
-};
-
-/// One step of the grid over `positions`, its particles placed from the first to the last or the other way round, as
-/// threads might.
-fn sortForTest(
-    layout: grid.Layout,
-    positions: []const Vec2,
-    places_backwards: bool,
-) void {
-    GridTest.g.P = layout;
-    @memcpy(GridTest.g.B.position[0..positions.len], positions);
-    @memset(&GridTest.g.B.counts, 0);
-    const count: u32 = @intCast(positions.len);
-    for (0..count) |particle| {
-        GridTest.cells.countCells(@intCast(particle));
-    }
-    GridTest.cells.sumCells(0);
-    for (0..count) |turn| {
-        const particle: usize = if (places_backwards) count - 1 - turn else turn;
-        GridTest.cells.placeInCells(@intCast(particle));
-    }
-    for (0..count) |slot| {
-        GridTest.gather(@intCast(slot));
-    }
+/// The same place, but behind one of the world's walls.
+fn throughAWall(
+    random: Random,
+    place: anytype,
+    world: @TypeOf(place),
+    walls: usize,
+) @TypeOf(place) {
+    const sides: [@typeInfo(@TypeOf(world)).vector.len]f32 = world;
+    var moved: [@typeInfo(@TypeOf(world)).vector.len]f32 = place;
+    const wall: usize = random.uintLessThan(usize, walls);
+    const behind: f32 = 0.3 * random.float(f32);
+    moved[wall] = if (random.boolean()) sides[wall] + behind else -behind;
+    return moved;
 }
 
 /// The way from `from` to `to`, the shortest one in a world that wraps.
-fn shortestWay(from: Vec2, to: Vec2, world: Vec2, wraps: bool) Vec2 {
-    const direct: Vec2 = to - from;
+fn shortestWay(
+    from: anytype,
+    to: @TypeOf(from),
+    world: @TypeOf(from),
+    wraps: bool,
+) @TypeOf(from) {
+    const direct: @TypeOf(from) = to - from;
     return if (wraps) direct - world * @round(direct / world) else direct;
 }
 
 /// Checks every particle's neighbours, as its grid finds them, against a look at everybody: the same number of them
 /// within the reach, each met once, and the same sum of the ways to them.
 fn expectSameNeighbours(
-    layout: grid.Layout,
-    positions: []const Vec2,
-    world: Vec2,
+    comptime Place: type,
+    layout: GridIn(Place).Layout,
+    positions: []const Place,
+    world: Place,
     reach: f32,
 ) !void {
+    const Test: type = GridTest(Place);
     for (positions) |mine| {
         var right_count: u32 = 0;
-        var right_sum: Vec2 = .{ 0, 0 };
+        var right_sum: Place = @splat(0);
         for (positions) |other| {
-            const way: Vec2 = shortestWay(mine, other, world, layout.wraps);
+            const way: Place = shortestWay(mine, other, world, layout.wraps);
             if (dot(way, way) < reach * reach) {
                 right_count += 1;
                 right_sum += way;
             }
         }
         var found_count: u32 = 0;
-        var found_sum: Vec2 = .{ 0, 0 };
+        var found_sum: Place = @splat(0);
         var is_met: [grid_test_particles]bool = @splat(false);
-        var near: GridTest.cells.Near = GridTest.cells.near(mine, layout);
+        var near: Test.cells.Near = Test.cells.near(mine, layout);
         while (near.next()) |stretch| {
             for (stretch.first..stretch.end) |slot| {
-                const toward: Vec2 = GridTest.g.B.sorted[slot] + stretch.shift - mine;
+                const toward: Place = Test.g.B.sorted[slot] + stretch.shift - mine;
                 if (dot(toward, toward) < reach * reach) {
                     try expect(!is_met[slot]);
                     is_met[slot] = true;
@@ -1623,29 +1743,38 @@ fn expectSameNeighbours(
             }
         }
         try expectEqual(right_count, found_count);
-        try expectApproxEqAbs(right_sum[0], found_sum[0], 1e-3);
-        try expectApproxEqAbs(right_sum[1], found_sum[1], 1e-3);
+        const missed: Place = @abs(right_sum - found_sum);
+        try expect(@reduce(.Max, missed) < 1e-3);
     }
 }
 
-test "kompute: the grid - every neighbour is found once, in a box and across the seams" {
+/// Worlds of many shapes, crowded and even, with walls and without: `expectSameNeighbours` in each.
+fn expectNeighboursFound(comptime Place: type) !void {
+    const Grid: type = GridIn(Place);
+    const is_room: bool = Place == Vec;
     var dice: Random.DefaultPrng = .init(11);
     const random: Random = dice.random();
-    var positions: [grid_test_particles]Vec2 = undefined;
+    var positions: [grid_test_particles]Place = undefined;
     for (0..24) |turn| {
-        const world: Vec2 = .{ 6 + 5 * random.float(f32), 6 + 5 * random.float(f32) };
+        // In a room the sides are shorter, or nobody would have a neighbour.
+        const least: Place = if (is_room) .{ 3, 3, 3, 1 } else splat2(6);
+        const more: Place = if (is_room) .{ 2, 2, 2, 0 } else splat2(5);
+        const world: Place = least + anywhere(random, more);
         const wraps: bool = turn % 2 == 0;
         // A third of the worlds have all their particles in one corner, a few in one cell.
-        const spread: f32 = if (turn % 3 == 0) 0.15 else 1;
+        const spread: Place = @splat(if (turn % 3 == 0) 0.15 else 1);
         for (&positions) |*position| {
-            position.* = world * splat2(spread) * Vec2{ random.float(f32), random.float(f32) };
-            if (!wraps and random.float(f32) < 0.05) {
-                // Pushed through a wall, for the instant it takes to be brought back.
-                position.*[0] = -0.3 * random.float(f32);
+            position.* = anywhere(random, world * spread);
+            if (is_room) {
+                position.*[3] = 0;
+            }
+            if (!wraps and random.float(f32) < 0.1) {
+                // For the instant it takes to be brought back.
+                position.* = throughAWall(random, position.*, world, if (is_room) 3 else 2);
             }
         }
         const reach: f32 = 1;
-        const layout: grid.Layout = grid.layoutFor(.{
+        const layout: Grid.Layout = Grid.layoutFor(.{
             .particle_count = grid_test_particles,
             .world = world,
             .reach = reach,
@@ -1653,8 +1782,53 @@ test "kompute: the grid - every neighbour is found once, in a box and across the
             .wraps = wraps,
             .most_cells = grid_test_cells,
         });
-        sortForTest(layout, &positions, false);
-        try expectSameNeighbours(layout, &positions, world, reach);
+        GridTest(Place).sort(layout, &positions, false);
+        try expectSameNeighbours(Place, layout, &positions, world, reach);
+    }
+}
+
+test "kompute: the grid - every neighbour is found once, in a box and across the seams" {
+    try expectNeighboursFound(Vec2);
+}
+
+test "kompute: the grid of a room - every neighbour is found once, in a box and across the seams" {
+    try expectNeighboursFound(Vec);
+}
+
+test "kompute: the grid - hardly anybody is looked at in vain" {
+    // Everybody in a circle, and in a ball, of one reach around the middle of an even world.
+    var dice: Random.DefaultPrng = .init(13);
+    const random: Random = dice.random();
+    inline for (.{ Vec2, Vec }, .{ 2, 3 }) |Place, times| {
+        const is_room: bool = Place == Vec;
+        const world: Place = if (is_room) .{ 4, 4, 4, 0 } else splat2(8);
+        var positions: [grid_test_particles]Place = undefined;
+        for (&positions) |*position| {
+            position.* = anywhere(random, world);
+        }
+        const layout: GridIn(Place).Layout = GridIn(Place).layoutFor(.{
+            .particle_count = grid_test_particles,
+            .world = world,
+            .reach = 1,
+            .wraps = true,
+            .most_cells = grid_test_cells,
+        });
+        const Test: type = GridTest(Place);
+        Test.sort(layout, &positions, false);
+        var looked_at: u32 = 0;
+        var within_reach: u32 = 0;
+        for (positions) |mine| {
+            var near: Test.cells.Near = Test.cells.near(mine, layout);
+            while (near.next()) |stretch| {
+                looked_at += stretch.end - stretch.first;
+            }
+            for (positions) |other| {
+                const way: Place = shortestWay(mine, other, if (is_room) .{ 4, 4, 4, 1 } else world, true);
+                within_reach += @intFromBool(dot(way, way) < 1);
+            }
+        }
+        // All of the rows' cells would be 2 times as many in a flat world, and 3.7 times in a room.
+        try expect(looked_at < times * within_reach);
     }
 }
 
@@ -1664,7 +1838,7 @@ test "kompute: the grid - the order does not depend on the threads, and the coun
     const world: Vec2 = .{ 7, 5 };
     var positions: [grid_test_particles]Vec2 = undefined;
     for (&positions) |*position| {
-        position.* = world * Vec2{ random.float(f32), random.float(f32) };
+        position.* = anywhere(random, world);
     }
     const layout: grid.Layout = grid.layoutFor(.{
         .particle_count = grid_test_particles,
@@ -1672,33 +1846,45 @@ test "kompute: the grid - the order does not depend on the threads, and the coun
         .reach = 1,
         .most_cells = grid_test_cells,
     });
-    sortForTest(layout, &positions, false);
-    const first_order: [grid_test_particles]u32 = GridTest.g.B.number;
-    sortForTest(layout, &positions, true);
-    try expectEqualSlices(u32, &first_order, &GridTest.g.B.number);
-    for (GridTest.g.B.counts) |count| {
+    const Test: type = GridTest(Vec2);
+    Test.sort(layout, &positions, false);
+    const first_order: [grid_test_particles]u32 = Test.g.B.number;
+    Test.sort(layout, &positions, true);
+    try expectEqualSlices(u32, &first_order, &Test.g.B.number);
+    for (Test.g.B.counts) |count| {
         try expectEqual(@as(u32, 0), count);
     }
     // Within a cell the particles stay in the order of their numbers.
     for (first_order[0 .. first_order.len - 1], first_order[1..]) |before, after| {
-        const is_same_cell: bool = GridTest.cells.cellOf(positions[before], layout) ==
-            GridTest.cells.cellOf(positions[after], layout);
+        const is_same_cell: bool = Test.cells.cellOf(positions[before], layout) ==
+            Test.cells.cellOf(positions[after], layout);
         try expect(!is_same_cell or before < after);
     }
 }
 
 test "kompute: the grid - a grid too fine for its buffers gets wider cells, never too many" {
-    const world: Vec2 = .{ 64, 36 };
-    const layout: grid.Layout = grid.layoutFor(.{
+    const flat: grid.Layout = grid.layoutFor(.{
         .particle_count = grid_test_particles,
-        .world = world,
+        .world = .{ 64, 36 },
         .reach = 1,
         .wraps = true,
         .most_cells = grid_test_cells,
     });
-    try expect(layout.columns * layout.rows <= grid_test_cells);
+    const room: room_grid.Layout = room_grid.layoutFor(.{
+        .particle_count = grid_test_particles,
+        .world = .{ 10, 8, 6, 0 },
+        .reach = 1,
+        .wraps = true,
+        .most_cells = grid_test_cells,
+    });
+    try expect(flat.columns * flat.rows <= grid_test_cells and flat.layers == 1);
+    try expect(room.columns * room.rows * room.layers <= grid_test_cells);
     // Two cells are still at least a reach, and the columns still make up the whole world.
-    try expect(2 * layout.cell_size[0] >= 1 and 2 * layout.cell_size[1] >= 1);
-    try expectApproxEqAbs(world[0], _f32(layout.columns) * layout.cell_size[0], 1e-4);
-    try expectApproxEqAbs(world[1], _f32(layout.rows) * layout.cell_size[1], 1e-4);
+    try expect(2 * @reduce(.Min, flat.cell_size) >= 1);
+    try expect(2 * @min(room.cell_size[0], room.cell_size[1], room.cell_size[2]) >= 1);
+    try expectApproxEqAbs(64, _f32(flat.columns) * flat.cell_size[0], 1e-4);
+    try expectApproxEqAbs(36, _f32(flat.rows) * flat.cell_size[1], 1e-4);
+    try expectApproxEqAbs(10, _f32(room.columns) * room.cell_size[0], 1e-4);
+    try expectApproxEqAbs(8, _f32(room.rows) * room.cell_size[1], 1e-4);
+    try expectApproxEqAbs(6, _f32(room.layers) * room.cell_size[2], 1e-4);
 }

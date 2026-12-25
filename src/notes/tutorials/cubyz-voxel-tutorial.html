@@ -1854,6 +1854,16 @@ pub const TerrainGenerator = struct {
             surface_z &lt;= inBlocks(84) and
             sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, x_m, y_m, 44.0) &gt; 0.77;
 
+        const allows_cave_mouth: bool = caves.allowsCaveMouth(
+            column.isWet(),
+            column.is_stream,
+            from_shore_m,
+            slope,
+            surface_z,
+            self.sea_level_z,
+            voxel_size,
+        );
+
         var ground: GroundColumn = .{
             .surface_z = surface_z,
             .water_z = column.water_level_z,
@@ -1863,6 +1873,7 @@ pub const TerrainGenerator = struct {
             .top = top,
             .subsoil = subsoil,
             .has_overhang = has_overhang,
+            .allows_cave_mouth = allows_cave_mouth,
         };
         if (voxel_size &gt; coarsest_trees) {
             self.coverWithCrowns(column, x_m, y_m, voxel_size, &amp;rng, &amp;ground);
@@ -11163,8 +11174,9 @@ fn followWood(
 
 <details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const JoinWait =">
   <summary><code>JoinWait</code> &mdash; how long to wait for the server, how long for the friend, and what to say meanwhile</summary>
-  <pre><code class="zig">/// How long a player waits for the server, and then for the friend's game. The public server sleeps while nobody plays,
-/// and takes about a minute to wake up.
+  <pre><code class="zig">/// How long a player has waited for the server, and then for the friend's game. Both may be asleep: the public server
+/// while nobody plays, and it takes about a minute to wake up; the friend's game while nobody sees it, for a browser
+/// gives a hidden page no time - and whoever has just sent the code with a messenger is looking at the messenger.
 pub const JoinWait = struct {
     for_server_s: f32 = 0.0,
     for_host_s: f32 = 0.0,
@@ -11172,15 +11184,18 @@ pub const JoinWait = struct {
     /// From then on the player reads that the server is waking up.
     const soon_s: f32 = 3.0;
     const most_for_server_s: f32 = 120.0;
-    /// Where a browser finds no direct way, it says so after about half a minute. Only then does the server pass on
-    /// what the two games have to tell each other.
-    const most_for_host_s: f32 = 60.0;
+    /// Where the two browsers find no direct way, it takes about this long until the server passes on what the games
+    /// have to tell each other. From then on the player reads what the friend has to do. There is no end to it: the
+    /// server knows of a host, who answers as soon as somebody looks at the game again.
+    const host_answers_within_s: f32 = 20.0;
 
     pub const Stage = enum {
         asks_server,
         wakes_server,
         asks_host,
+        host_looks_away,
         no_server,
+        /// Not after some time: the server says it at once.
         no_host,
 
         pub fn text(self: Stage) []const u8 {
@@ -11188,6 +11203,7 @@ pub const JoinWait = struct {
                 .asks_server =&gt; "Asking the server",
                 .wakes_server =&gt; "Waking the server, up to a minute",
                 .asks_host =&gt; "Asking your friend's game",
+                .host_looks_away =&gt; "Waiting for your friend to look at the game",
                 .no_server =&gt; "The server does not answer",
                 .no_host =&gt; "Nobody hosts with this code",
             };
@@ -11198,7 +11214,7 @@ pub const JoinWait = struct {
     pub fn step(self: *JoinWait, delta_seconds: f32, is_in_room: bool) Stage {
         if (is_in_room) {
             self.for_host_s += delta_seconds;
-            return if (self.for_host_s &lt; most_for_host_s) .asks_host else .no_host;
+            return if (self.for_host_s &lt; host_answers_within_s) .asks_host else .host_looks_away;
         }
         self.for_server_s += delta_seconds;
         if (self.for_server_s &lt; soon_s) {
@@ -11208,6 +11224,8 @@ pub const JoinWait = struct {
     }
 };</code></pre>
 </details>
+
+<p><b>A host who looks elsewhere.</b> Whoever has just sent the code with a messenger is looking at the messenger, and a browser gives a page that nobody sees no frames: the friend would wait at the door, and for the friends inside the world would stand still. So while a world is shared, the game asks for frames all the same (<code>z.runWhileHidden</code>). They come from a small worker, whose timer a browser leaves alone: twenty a second, in which the game goes on and draws nothing. A host who is still alone there grows neither hungry nor cold in the meantime. Where that does not help, as on a phone that may put its browser to sleep, <code>JoinWait</code> tells the guest what the friend has to do.</p>
 
 <h3 id="outfirst-clearing">9.6 The Clearing: Woods to Walk In, a Machete &amp; an Eye for the Shade</h3>
 
@@ -11573,7 +11591,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -11718,6 +11736,22 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>generateChunk</code></td><td>Fills <code>out_chunk</code> with the untouched land at its place and level (<code>voxel_size</code> 1..32), and tells between which heights the column it lies in has something to show.</td></tr>
 </table>
 
+<p><strong><code>examples/cubyz/caves.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>max_stalactite_blocks</code></td><td>Maximum length of a hanging stone stalactite in 1/3 m blocks (4 blocks = 1.33 m).</td></tr>
+<tr><td><code>max_stalagmite_blocks</code></td><td>Maximum height of a rising stone stalagmite in 1/3 m blocks (3 blocks = 1.00 m).</td></tr>
+<tr><td><code>min_clearance_blocks</code></td><td>Minimum vertical cave air clearance left open beneath a stalactite or above a stalagmite so narrow crawlspaces and cave mouths are never sealed shut (5 blocks = 1.67 m).</td></tr>
+<tr><td><code>speleothem_pad_m</code></td><td>Vertical padding (in meters) added to <code>InsideNoise</code>'s 3D cave lattice so ceiling/floor checks up to <code>max_stalactite_blocks + min_clearance_blocks</code> blocks away never depend on chunk Z bounds.</td></tr>
+<tr><td><code>cave_mouth_min_slope</code></td><td>Steepness threshold (sum of |dx| + |dy| height delta over two adjacent columns, in 1/3 m blocks) required for a dry hillside to open a cave mouth.</td></tr>
+<tr><td><code>cave_mouth_min_altitude_blocks</code></td><td>Minimum elevation above sea level (in 1/3 m blocks = 6 m) for a hillside cave mouth so coastal beaches and lakeside banks never flood into caves.</td></tr>
+<tr><td><code>cave_mouth_min_shore_m</code></td><td>Minimum horizontal distance from any lake or sea shore (in meters) for a hillside cave mouth.</td></tr>
+<tr><td><code>allowsCaveMouth</code></td><td>Return true when a hillside column is steep, dry, and high enough above lakes/sea to allow an existing 3D cave tunnel to break through to the surface as a natural walk-in cave mouth.</td></tr>
+<tr><td><code>stalactiteLength</code></td><td>Deterministic stalactite length (<code>0..max_stalactite_blocks</code>) for <code>(world_x, world_y)</code>.</td></tr>
+<tr><td><code>stalagmiteLength</code></td><td>Deterministic stalagmite height (<code>0..max_stalagmite_blocks</code>) for <code>(world_x, world_y)</code>.</td></tr>
+<tr><td><code>isSpeleothemAt</code></td><td>Return true if a carved cave air voxel at <code>(world_x, world_y, world_z)</code> should become a hanging stone stalactite or rising stone stalagmite.</td></tr>
+</table>
+
 <p><strong><code>examples/cubyz/world_sim.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -11824,7 +11858,7 @@ pub fn isShadowDue(shown: ?ShadowView, wished: ShadowView, frames_since: u32) bo
 <tr><td><code>p2p_max_hikers</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_snapshot_bodies</code></td><td>—</td></tr>
 <tr><td><code>public_signal_server</code></td><td>The discovery server, through which players find each other wherever they have the game from: what hands out a plain web page knows nothing of games.</td></tr>
-<tr><td><code>JoinWait</code></td><td>How long a player waits for the server, and then for the friend's game.</td></tr>
+<tr><td><code>JoinWait</code></td><td>How long a player has waited for the server, and then for the friend's game.</td></tr>
 <tr><td><code>P2pPacketKind</code></td><td>Packet tags carried over <code>z.net.Session</code> Channel 0 (unreliable 15 Hz) and Channel 1 (reliable).</td></tr>
 <tr><td><code>P2pHikerFlags</code></td><td>Compact player pose flags packed into one byte inside <code>P2pGuestPose</code> and <code>P2pHikerPose</code>.</td></tr>
 <tr><td><code>P2pGuestPose</code></td><td>44-byte unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.</td></tr>

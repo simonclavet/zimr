@@ -2,6 +2,7 @@
 //! machine, and there is the same kind of life.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Random = std.Random;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
@@ -10,17 +11,24 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const expectEqualDeep = std.testing.expectEqualDeep;
 const testing_allocator = std.testing.allocator;
+const k = @import("kompute");
 const zm = @import("zm");
 const _f32 = zm._f32;
+const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const clamp = zm.clamp;
+const exp2 = zm.exp2;
 const pi = zm.pi;
+const life = @import("life_kernels.zig");
 const life_rules = @import("life_rules.zig");
 const Pair = life_rules.Pair;
 const Range = life_rules.Range;
 const Rules = life_rules.Rules;
 const Table = life_rules.Table;
 const most_kinds = life_rules.most_kinds;
+
+/// How long a step is, in the world's own seconds.
+pub const step_seconds: f32 = 1.0 / 60.0;
 
 /// The laws of a world, beside its rules.
 pub const Physics = struct {
@@ -87,6 +95,60 @@ pub fn keepPairInRange(pair: *Pair) void {
 /// The pairs that were changed by hand; null where the pair is as the seed has it.
 pub const Changes = [most_kinds][most_kinds]?Pair;
 
+/// What every kind feels for every other: the seed's table, and over it what was changed by hand.
+pub fn tableWith(rules: Rules, changes: Changes) Table {
+    var result: Table = life_rules.tableOf(rules);
+    for (&result, changes) |*row, changed_row| {
+        for (row, changed_row) |*pair, changed| {
+            pair.* = changed orelse pair.*;
+        }
+    }
+    return result;
+}
+
+/// Settings as one line of text, with only what is not as usual in it. `settings` points to a world's own.
+pub fn writeText(settings: anytype, buffer: []u8) error{WriteFailed}![]const u8 {
+    var writer: Io.Writer = .fixed(buffer);
+    try std.zon.stringify.serialize(settings.*, .{
+        .whitespace = false,
+        .emit_default_optional_fields = false,
+    }, &writer);
+    return writer.buffered();
+}
+
+/// The settings a text tells, each number kept within its range: a text can come from anywhere. `World` is the
+/// `Settings` of the world it is read for.
+pub fn readText(
+    comptime World: type,
+    gpa: Allocator,
+    text: []const u8,
+) error{ OutOfMemory, NotALife }!World {
+    var arena: ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    var settings: World = std.zon.parse.fromSlice(World, .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .source = try arena.allocator().dupeSentinel(u8, text, 0),
+        .diagnostics = &diagnostics,
+    }) catch |reason| switch (reason) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseZon => return error.NotALife,
+    };
+    keepInRange(&settings);
+    keepInRange(&settings.rules);
+    keepInRange(&settings.physics);
+    keepInRange(&settings.look);
+    for (&settings.changes) |*row| {
+        for (row) |*changed| {
+            if (changed.*) |*pair| {
+                keepPairInRange(pair);
+            }
+        }
+    }
+    return settings;
+}
+
 /// All that a life is. As text, it is what one sends to a friend.
 pub const Settings = struct {
     rules: Rules = .{},
@@ -104,15 +166,8 @@ pub const Settings = struct {
     /// In a smaller one, a particle would meet another from both sides at once.
     const least_side: f32 = 2.6;
 
-    /// What every kind feels for every other: the seed's table, and over it what was changed by hand.
     pub fn table(settings: *const Settings) Table {
-        var result: Table = life_rules.tableOf(settings.rules);
-        for (&result, settings.changes) |*row, changed_row| {
-            for (row, changed_row) |*pair, changed| {
-                pair.* = changed orelse pair.*;
-            }
-        }
-        return result;
+        return tableWith(settings.rules, settings.changes);
     }
 
     /// The world's size, in reaches: as large as its particles ask for, to have as many neighbours as they should.
@@ -122,54 +177,44 @@ pub const Settings = struct {
         return .{ height * settings.shape, height };
     }
 
-    /// The settings as one line of text, with only what is not as usual in it.
-    pub fn writeText(settings: *const Settings, buffer: []u8) error{WriteFailed}![]const u8 {
-        var writer: Io.Writer = .fixed(buffer);
-        try std.zon.stringify.serialize(settings.*, .{
-            .whitespace = false,
-            .emit_default_optional_fields = false,
-        }, &writer);
-        return writer.buffered();
+    /// What a step of this life is to the kernels, with no brush in it.
+    pub fn params(settings: *const Settings, layout: k.grid.Layout) life.Params {
+        const physics: Physics = settings.physics;
+        return .{
+            .count = physics.count,
+            .columns = layout.columns,
+            .rows = layout.rows,
+            .cell_width = layout.cell_size[0],
+            .cell_height = layout.cell_size[1],
+            .step_seconds = step_seconds,
+            .keep = exp2(-step_seconds / physics.glide),
+            .strength = physics.strength / physics.neighbours,
+            .core_push = physics.core_push,
+        };
     }
 
-    /// The settings a text tells, each number kept within its range: a text can come from anywhere.
-    pub fn readText(gpa: Allocator, text: []const u8) error{ OutOfMemory, NotALife }!Settings {
-        var arena: ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-        var diagnostics: std.zon.parse.Diagnostics = undefined;
-        var settings: Settings = std.zon.parse.fromSlice(Settings, .{
-            .gpa = gpa,
-            .arena = arena.allocator(),
-            .source = try arena.allocator().dupeSentinel(u8, text, 0),
-            .diagnostics = &diagnostics,
-        }) catch |reason| switch (reason) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.ParseZon => return error.NotALife,
-        };
-        keepInRange(&settings);
-        keepInRange(&settings.rules);
-        keepInRange(&settings.physics);
-        keepInRange(&settings.look);
-        for (&settings.changes) |*row| {
-            for (row) |*changed| {
-                if (changed.*) |*pair| {
-                    keepPairInRange(pair);
-                }
-            }
+    /// Puts everybody anywhere, and always the same way for the same settings. The kinds are dealt out one after
+    /// another, like cards.
+    pub fn scatter(settings: *const Settings, bodies: []Vec) void {
+        const size: Vec2 = settings.world();
+        var dice: Random.DefaultPrng = .init(settings.rules.seed);
+        const random: Random = dice.random();
+        for (bodies, 0..) |*body, particle| {
+            const place: Vec2 = size * Vec2{ random.float(f32), random.float(f32) };
+            body.* = .{ place[0], place[1], _f32(particle % settings.rules.kinds), _f32(particle) };
         }
-        return settings;
     }
 };
 
 test "life_settings: a life told and read again is the same life, and the usual one takes three characters" {
     const usual: Settings = .{};
     var buffer: [16 * 1024]u8 = undefined;
-    try expectEqualStrings(".{}", try usual.writeText(&buffer));
+    try expectEqualStrings(".{}", try writeText(&usual, &buffer));
 
     var told: Settings = .{ .rules = .{ .seed = 1234, .chase = 0.61 }, .physics = .{ .count = 16_384 } };
     told.changes[2][5] = .{ .pull = -0.25, .core = 0.2, .reach = 0.75 };
-    const text: []const u8 = try told.writeText(&buffer);
-    const read: Settings = try .readText(testing_allocator, text);
+    const text: []const u8 = try writeText(&told, &buffer);
+    const read: Settings = try readText(Settings, testing_allocator, text);
     try expectEqualDeep(told, read);
     try expectEqual(told.changes[2][5].?, read.table()[2][5]);
     try expectEqual(usual.table()[0].len, read.table()[0].len);
@@ -181,12 +226,12 @@ test "life_settings: a life told and read again is the same life, and the usual 
             changed.* = .{ .pull = -share, .core = share / 7, .reach = share };
         }
     }
-    _ = try told.writeText(&buffer);
+    _ = try writeText(&told, &buffer);
 }
 
 test "life_settings: a text from anywhere makes a life that can be lived, or none" {
     const gpa: Allocator = testing_allocator;
-    const wild: Settings = try .readText(gpa,
+    const wild: Settings = try readText(Settings, gpa,
         \\.{
         \\    .rules = .{ .kinds = 99, .chase = nan, .variety = -3 },
         \\    .physics = .{ .count = 4000000000, .neighbours = 0, .glide = inf },
@@ -220,9 +265,9 @@ test "life_settings: a text from anywhere makes a life that can be lived, or non
     const world: Vec2 = wild.world();
     try expectApproxEqRel(0.25, world[0] / world[1], 1e-5);
 
-    try expectError(error.NotALife, Settings.readText(gpa, "https://ziglang.org"));
-    try expectError(error.NotALife, Settings.readText(gpa, ".{ .rulez = 3 }"));
-    try expectError(error.NotALife, Settings.readText(gpa, ""));
+    try expectError(error.NotALife, readText(Settings, gpa, "https://ziglang.org"));
+    try expectError(error.NotALife, readText(Settings, gpa, ".{ .rulez = 3 }"));
+    try expectError(error.NotALife, readText(Settings, gpa, ""));
 }
 
 test "life_settings: the world is as large as its particles ask for" {

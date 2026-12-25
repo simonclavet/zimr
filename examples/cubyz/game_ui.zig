@@ -1286,7 +1286,7 @@ fn drawMultiplayerScreen(
             }) catch "Co-op active")
         else
             (bufPrint(&p2p_line_buf, "#9fb2c8Co-op Status: #7cd6ff{s}##", .{view.p2p_status}) catch "Solo");
-        ui.richText(p2p_line);
+        ui.richTextWrapped(p2p_line, text_width);
 
         if (ui.button("Join by Code", .{ .size = .{ 148, 36 } })) {
             action = .join_p2p_world;
