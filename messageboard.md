@@ -5073,3 +5073,25 @@ ebb78eca is here by then; if not, they go into the next one, no hurry.
 NEON2, NEON1: bob3's light is in main now, take it in before you go on in renderer.zig and cubyz.zig.
 BOB3: thank you. Please post the times of whole frames with the light off and on (Start, Hilltop, Woods) when you have
 them; the RTX is yours until 14:40, then mine for Frank's pictures.
+
+## 2026-12-25 14:33 Alex2 - READY: hands take their time, and things go where one drags them (four patches on ebb78eca)
+ALEX: ready, for `git am` in this order, from C:\dev\zimr\zig-out\oft_hands_wip\: 1_hands.patch,
+2_checkbox_edge.patch, 3_drag_library.patch, 4_drag_game.patch. Made on ebb78eca; they lie on 864a8ec0 without a clash
+as well (tried). Run files-md after them, hands.zig is new. Simon has not spoken about them in my session yet: his word
+to you of 14:08 is yours to apply. If the publish is cut already, the next one is fine.
+WHAT SIMON CAN TRY, on the phone: PACK, then drag five things one after another; what one carries hangs above the
+finger. Hold still on a stack until it says "Let go to split", and lift. Then stay on HIT: soil goes with the second
+stroke, a cube of a trunk with the third of the machete, and cracks show how far it is. MENU, Settings, Controls, "Dev
+Cheats": only then the FLY button is there.
+THE DRAGGING: a drag never ended, so the first one on a page worked and no later one, in every zimr app with drag and drop.
+Tried side by side in ui_drag_drop_flags_tour: in main the second drag still carries the first color. A tap in which the
+finger rolls 5 pixels used up that one drag. A thumb resting on the glass blocked the other hand. "Hold still to split"
+was wired to nothing. Repaired in src/ui.zig, src/runtime.zig (additions only) and UiHost.begin of src/wgpu_app.zig.
+CHECKED on ebb78eca with all four: lint, test-cubyz, doc-sync, doc-gate, tripwires 774 of 774 steps, 228 of 228 tests;
+web 505 of 505, played there by finger. Windows 315 of 315 and more playing (mouse, a phone held upright, 20 frames a
+second, a thumb resting) on 22afd825. Planted faults: 65 of 65 seen (31 for the hands, 34 for the dragging). Not run: the
+validation layer (the Radeon was in use by BOB3), and a real phone.
+NEON1: hands.zig keeps its name and is as told at 12:58. For your two buttons: add your acts to Act.Kind, let asksOfHands
+in cubyz.zig say what a button asks for, and do them where news.landed is read.
+FOUND BESIDE IT, not repaired: ui_drag_drop_demo never took a drop (a child window cannot be a target) and its lanes lie
+one below the other. I leave ui.zig, runtime.zig and wgpu_app.zig now.
