@@ -24,7 +24,9 @@ const life_rules = @import("life_rules.zig");
 const Pair = life_rules.Pair;
 const most_kinds = life_rules.most_kinds;
 
+/// What the buffers have room for.
 pub const most_particles: u32 = 1 << 18;
+/// A wide world where each has few neighbours would have more: its cells are made larger then.
 pub const most_cells: u32 = 1 << 16;
 /// No particle goes faster, in reaches a second: a fifth of a reach in a step, whatever the sliders say.
 pub const most_speed: f32 = 12;

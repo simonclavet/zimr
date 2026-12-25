@@ -41,7 +41,7 @@
                 <a href="#imgui" title="ui_full_showcase"><img src="shots/ui_full_showcase.png" alt="ui_full_showcase" /></a>
                 <a href="#physics" title="physics_sidebyside"><img src="shots/physics_sidebyside.png" alt="physics_sidebyside" /></a>
                 <a href="index.html#deferred_render" title="deferred_render"><img src="shots/deferred_render.png" alt="deferred_render" /></a>
-                <a href="index.html#julia_gallery" title="julia_gallery"><img src="shots/julia_gallery.png" alt="julia_gallery" /></a>
+                <a href="#life" title="particle_life"><img src="shots/particle_life.png" alt="particle_life" /></a>
                 <a href="index.html#geno_mirror" title="geno_mirror"><img src="shots/geno_mirror.png" alt="geno_mirror" /></a>
                 <a href="#sink" title="fractal_tree"><img src="shots/fractal_tree.png" alt="fractal_tree" /></a>
                 <a href="index.html#shadowmap" title="shadowmap"><img src="shots/shadowmap.png" alt="shadowmap" /></a>
@@ -762,6 +762,38 @@ try world.setLinearVelocity(world.allocator, held.body, velocity + velocity_chan
                 <figcaption>Live: twenty thousand particles, every step on the GPU. <a href="fluid_sort/">open &#8599;</a> &middot; <a href="index.html#fluid_sort">code</a></figcaption>
             </figure>
 
+            <h3 id="life">Life from thirty-six numbers</h3>
+            <p class="tut"><a href="particle-life-tutorial.html">Particle life on the GPU, from scratch</a> &mdash; how thirty-six numbers make a world that looks alive: a friendly tour, then the neighbour grid, the clock and the light, with all the code.</p>
+
+            <p>
+                Six kinds of particles, and a table of thirty-six numbers: how much one kind goes after another, or
+                flees it. The two need not agree, so one can hunt and the other run. No line of the code describes a
+                creature, and yet cells, worms and hunters come by themselves, and never rest. What a particle feels
+                for another takes two lines: very close, everybody pushes; farther out it is the table's number for
+                their two kinds, at its strongest half-way and nothing at their reach. <code>pair</code> holds that
+                number and those distances:
+            </p>
+
+            <pre><code class="language-zig">pub fn pullAt(distance: f32, pair: Vec, core_push: f32) f32 {
+    const inside: f32 = @min(distance * pair[1] - 1, 0) * core_push;
+    const outside: f32 = @max(1 - @abs(distance - pair[2]) * pair[3], 0) * pair[0];
+    return inside + outside;
+}</code></pre>
+
+            <p>
+                The whole life is on the GPU: 65,536 particles on a large screen, fewer on a small one. Each looks only
+                around itself, on the same sorted grid as the fluid's (<code>k.grid</code>), in a world without edges.
+                A frame takes as many steps as the machine can at 60 frames a second, and <code>z.FastestClock</code>
+                finds out how many. The particles are drawn from the kernels' own buffers as light that adds up
+                (<code>z.LightCanvas</code>), with a glow and a short trail. A seed is a whole world, and a line of text
+                carries one to a friend.
+            </p>
+
+            <figure class="demo-embed" data-demo="particle_life/">
+                <iframe title="particle_life - six kinds of particles that chase and flee each other, on the GPU"></iframe>
+                <figcaption>Live: next to the frame rate, how many steps your GPU takes in each frame. Drag to pull the particles together; <b>new rules</b> makes another world. <a href="particle_life/">open &#8599;</a> &middot; <a href="index.html#particle_life">code</a></figcaption>
+            </figure>
+
             <h3 id="robot">A robot from MuJoCo's files</h3>
             <p class="tut"><a href="robots.html">Robot dynamics</a> &mdash; articulated-body simulation, built up through <code>src/robot.zig</code>.</p>
             <p class="tut"><a href="mujoco-tutorial.html">MuJoCo and robot.zig</a> &mdash; what MuJoCo's model and data contain, and how each part maps onto the Zig port.</p>
@@ -1273,7 +1305,7 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
             <h2 id="launcher">Every flagship, one page</h2>
 
             <p>
-                The launcher is the big one: thirty-seven flagship examples compiled into one wasm module, each
+                The launcher is the big one: thirty-eight flagship examples compiled into one wasm module, each
                 booting the first time you reach it. Switch with the pill at the bottom of its frame
                 (&#9666;&nbsp;&#9656;), or with Page Up and Page Down. The <a href="index.html">example gallery</a>
                 has every example, each with its source beside it.
@@ -1312,6 +1344,7 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
             <h3>Compute and learning</h3>
             <ul class="tut-index">
                 <li><a href="gpu-compute-tutorial.html">GPU compute</a> &mdash; kernels written once in Zig, run on the GPU and on the CPU, and a fluid of 20,000 particles built from them</li>
+                <li><a href="particle-life-tutorial.html">Particle life on the GPU, from scratch</a> &mdash; how thirty-six numbers make a world that looks alive: a friendly tour, then the neighbour grid, the clock and the light, with all the code</li>
                 <li><a href="zimrnum-tutorial.html">zimrnum</a> &mdash; numerics, statistics and neural networks, on the CPU and the GPU</li>
                 <li><a href="zimrrl-tutorial.html">zimrrl</a> &mdash; reinforcement learning, built on zimrnum</li>
             </ul>

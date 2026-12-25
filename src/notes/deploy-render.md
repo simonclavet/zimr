@@ -32,7 +32,15 @@ The branch `online` on GitHub holds nothing but what is built, and it shares no 
 2. The page: `zbuild cubyz -Dplatform=web -Dmode=release`, then `zig-out/standalone/cubyz.html` is the new
    `site/index.html`.
 3. One commit with these files on `online`, `server/signal_server` with mode 100755, and a push. Render takes a new
-   `server/` from there by itself, and Netlify a new `site/`.
+   `server/` from there by itself.
+4. Netlify is not tied to the branch: each version costs credits, so one goes up only when it is wanted. `netlify.toml`
+   and `site/index.html` go into a zip (`git archive --format=zip -o site.zip online netlify.toml site/index.html`),
+   and the zip to Netlify. Simon's Netlify connector hands out the address for it (its operation `deploy-site`; the
+   project is `outfirst-trails`), good for half an hour and for this one project:
+
+       curl -X POST "<address>/api/v1/sites/<project's id>/builds" -F "zip=@site.zip;type=application/zip"
+
+   The connector's own answer is an `npx` command; it is not run here (`claude.md`, "NOTHING FROM OUTSIDE RUNS ON IT").
 
 To make the server anew, open
 `https://render.com/deploy?repo=https://github.com/simonclavet/zimr/tree/online` and approve the one free service.
@@ -46,8 +54,10 @@ Should its address change, it changes in `net_protocol.zig` too, and both pages 
   out a month; what is used up stops until the next month. So a visitor gets one line of text from this server and no
   page.
 - **Netlify** (its page "How credits work"): 300 credits a month. A new version costs 15, so there are about 20 a month,
-  and a page that has used up its credits is offline until the next month. The game is 1.2 MB packed: 1000 visits cost
-  about 25 credits.
+  and a page that has used up its credits is offline until the next month. The game is 1.1 MB packed: 1000 visits cost
+  about 25 credits. The credits are the whole team's: used up by the game, they take Simon's other sites offline too.
+  Netlify adds a badge to a free page, at the lower right, over the button for the whole screen; it is switched off in
+  the project's settings, under General (his team is old enough for that).
 
 ---
 

@@ -2378,6 +2378,10 @@ pub fn gather(slot: u32) void {
 unsorted. And as each cell's range is exact, no cell has a fixed capacity to overflow: a dense clump keeps every
 neighbour.</p>
 
+<p>The same grid carries another demo, whose world has no walls. How a particle there finds its neighbours across the
+edge, why the order in a cell matters, and how the grid is tested:
+<a href="particle-life-tutorial.html#part3">Particle life on the GPU, chapter 3</a>.</p>
+
 <h3 id="density">9.3 Density</h3>
 
 <p><code>density</code> sums how close each particle's neighbours are, into two numbers. One is the <em>density</em>.
