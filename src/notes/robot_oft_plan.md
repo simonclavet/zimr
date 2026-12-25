@@ -386,6 +386,30 @@ What it needs from the game, written by bob3:
 bob3's light comes in where it is ready (5.10): the fires, then his shadow, then the lantern. *A good day:* 1 to 5 are
 done, 6 works for a stick and a log, 9 runs in the night.
 
+### Step 3, closer (read in the code tonight, nothing built)
+
+Most of it exists. `robot_lab.ChunkShow`, started with `.ordered`, is "he alone, told the stick" already: `start` from
+the model, a clip, the policy's file and a place, then each frame `wish.input`, `stepForFrame` and `drawnPoseInto`
+(the lab's page does it at `geno_lab.zig:2206`). What the game needs beyond that, in this order, each its own commit:
+
+1. **One physics step at a time.** `decide` takes his two steps at once, 30 times a second. The game steps 60 times,
+   and each of his steps has to see what the game's world has just found: so `Fleet.step` in three parts - begin, one
+   step, end - and `step` stays, made of them.
+2. **His floor and the world's contacts together:** a third `robot_track.ContactSource`. `applyServo` is the only
+   place where contacts are made: first `pushFloorContacts` with a floor of his own (tilted, with its friction), then
+   what the world's owner adds.
+3. **The game's world handed in:** no `floorWorld` of his own then, his `Bridge` laid into the game's world, and the
+   game steps that world once for everybody.
+4. **One listener for several bodies.** A world tells one listener what touches; a small one in front hands each
+   contact to the body it belongs to.
+5. **He sees his own 24 parts only:** `track.local` goes over all the bodies of the model today, the taken-on things
+   too.
+6. **He moves along** when the game moves its origin: his root and what he remembers, then `Bridge.teleported`.
+
+*The check for 1 to 5:* with nothing but a flat floor, the same start and the same stick give the same numbers as
+`ChunkShow` today, to the last bit, over a thousand steps. Then a second check with a body in the way: he walks into a
+trunk, and nothing of him is inside it.
+
 ### After that
 
 Dec 26: the bag, both hands at work, G2, trodden ground, two players at one log. Dec 27: G3 and with it the trail,
@@ -414,3 +438,4 @@ back.
 - **Dec 24, 21:00 to 21:45.** Drafts 1 and 2, written while the site was built. Charlie3 and a reader read the game's
   side for it, a reader and Alex the robot's. Nothing measured yet: the numbers in 5.1 are older ones. bob3 wrote what
   the light needs (5.10).
+- **Dec 24, 21:40.** Step 3 of the day read in the code and written down closer (section 7).
