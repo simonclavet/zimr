@@ -4,121 +4,131 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Particle Life on the GPU, from Scratch</title>
-<meta name="description" content="How thirty-six numbers make a world that looks alive: a friendly tour in plain words and pictures, then a ground-up course in pure Zig - one-sided forces, an exact neighbour grid on WebGPU and Vulkan, runs that repeat to the last bit, a clock of its own, drawing straight from the kernels' buffers, and a canvas that adds up light - with every code block embedded verbatim from shipped source." />
+<meta name="description" content="Thirty-six numbers go in, and ships come out: the live demo, how a ship is made in simple drawings, what to make of it, how a computer does it, and then a ground-up course in pure Zig - one-sided forces, an exact neighbour grid on WebGPU and Vulkan, runs that repeat to the last bit, a clock of its own, drawing straight from the kernels&rsquo; buffers, and a canvas that adds up light - with every code block embedded verbatim from shipped source." />
 <!--docfmt:style-->
 </head>
 <body>
 <h1>Particle Life on the GPU, from Scratch</h1>
-<p class="sub">How thirty-six numbers make a world that looks alive: first a friendly tour, then the full course.</p>
+<p class="sub">Thirty-six numbers go in, and ships come out. How that works, what to make of it, and how to build it.</p>
 
-<div class="note">
-<b>This page tells the story twice.</b>
-<br><br>
-<b><a href="#tour">The friendly tour</a></b> comes first. It takes about a quarter of an hour, in plain words and pictures, without code or formulas. If you have never written a simulation, start here.
-<br><br>
-<b><a href="#course">The full course</a></b> goes over the same ground in depth, with the formulas, the measurements and the code. Nearly every stop of the tour ends with the names the experts use, and with links to the places in the course that have the details.
-</div>
-
-<h2 id="tour">The friendly tour</h2>
-
-<figure class="picture wide">
-<img width="960" height="600" src="particle_life_pictures/hero.jpg" alt="A dark world full of small glowing creatures: round cells with a bright core and a skin of another colour, clumps of several cells, waving fringes, and an orange comet with a yellow tail.">
-<figcaption>A world that has been running for 25 seconds. Nobody designed what lives in it.</figcaption>
+<figure class="demo-embed opening" data-demo="particle_life_3d/">
+<iframe title="particle_life_3d - ships made of particles, crossing a room of dust, on the GPU"></iframe>
+<figcaption>Live, on your own graphics card. One finger or the mouse turns the view, two fingers or the wheel go nearer. <b>new rules</b> makes another world, and <b>reset</b> lets this one be born again. <a href="particle_life_3d/">open &#8599;</a> &middot; <a href="index.html#particle_life_3d">code</a></figcaption>
 </figure>
 
-<p>Take a good look around. There are round cells with a bright core and a skin of another colour. There are bigger things made of several cells, with fringes that wave. And an orange comet is on its way, dragging a yellow tail, while everybody in its path gets out of the way.</p>
+<p>Give it ten or twenty seconds. It starts as a mist of sixteen thousand balls or more, in six colours, scattered through a room at random. The mist goes lumpy, the lumps get stripes, and after a while one of them lights up at the back and leaves.</p>
 
-<p>Nobody drew any of these creatures, and no line of the program mentions them. The program knows 16,384 dots in six colours, and one small table: how much each colour likes each other colour. That&rsquo;s thirty-six numbers. Everything else follows by itself.</p>
+<p>All that drives it is a table, six rows by six, that says how hard a ball of one colour is pulled toward a ball of another, or pushed away from it. The numbers in it come from dice. This is throw 8846, which turned out well.</p>
 
-<p>How can that be? And how does a computer move so many dots sixty times a second, when each of them keeps an eye on hundreds of others? That&rsquo;s what the next quarter of an hour is about.</p>
-
-<div class="pictures small">
-<figure><img width="240" height="240" src="particle_life_pictures/story_1.jpg" alt="A crowd of tiny dots in six colours, all mixed up."><figcaption><b>1.</b> A crowd, thrown down anywhere</figcaption></figure>
-<figure><img width="240" height="240" src="particle_life_pictures/story_40.jpg" alt="The dots have moved apart evenly; still all mixed."><figcaption><b>2.</b> Less than a second later</figcaption></figure>
-<figure><img width="240" height="240" src="particle_life_pictures/story_150.jpg" alt="Small patches of one colour appear."><figcaption><b>3.</b> After 2&frac12; seconds</figcaption></figure>
-<figure><img width="240" height="240" src="particle_life_pictures/story_400.jpg" alt="Patches have become cells, and dark gaps open between them."><figcaption><b>4.</b> After 7</figcaption></figure>
-<figure><img width="240" height="240" src="particle_life_pictures/story_1200.jpg" alt="Large creatures made of several cells, with space around them."><figcaption><b>5.</b> After 20</figcaption></figure>
-</div>
-<p class="dim">A smaller world from its beginning. Nothing is added on the way. The seconds are the world&rsquo;s own: on your machine they may go by a good deal faster.</p>
-
-<p>The stops:</p>
-
+<div class="note">
+<b>This page goes from easy to deep.</b> Get off wherever you like.
 <ul>
-  <li><a href="#tour-likes">Likes and dislikes</a></li>
-  <li><a href="#tour-distance">Near and far</a></li>
-  <li><a href="#tour-net">How not to ask everybody</a></li>
-  <li><a href="#tour-helpers">A thousand helpers, and one long bench</a></li>
-  <li><a href="#tour-clock">As many steps as fit</a></li>
-  <li><a href="#tour-lamps">Every dot is a little lamp</a></li>
-  <li><a href="#tour-seed">A world in a number</a></li>
-  <li><a href="#tour-search">Runners and wheels</a></li>
-  <li><a href="#tour-water">The same net, under water</a></li>
-  <li><a href="#tour-beyond">And beyond</a></li>
-  <li><a href="#tour-try">Try it yourself</a></li>
+  <li><b><a href="#ships">How a ship is made</a>.</b> A few minutes, mostly pictures.</li>
+  <li><b><a href="#meaning">What to make of it</a>.</b> Some old questions, and what the balls have to say about them.</li>
+  <li><b><a href="#tour">How the computer does it</a>.</b> The machinery, without code or formulas. If you have never written a simulation, this is for you.</li>
+  <li><b><a href="#course">The full course</a>.</b> The same ground with the formulas, the measurements and all of the code. A number in the text, like <a href="#one-sided">2.5</a>, leads to the chapter with the details.</li>
 </ul>
+</div>
 
-<h3 id="tour-likes">Likes and dislikes</h3>
+<h2 id="ships">How a ship is made</h2>
 
-<p>The dots are called <b>particles</b>. Each belongs to a kind, and its colour tells you which. And every kind has an opinion about every kind, its own included. If it likes it, it moves toward it. If it doesn&rsquo;t, it moves away. That&rsquo;s the whole table.</p>
+<h3 id="tour-likes">One ball</h3>
+
+<p>Take one ball out of the crowd, a yellow one. It&rsquo;s a <b>particle</b> from here on, and it reacts to whoever is inside its circle.</p>
 
 <figure class="drawing">
-<svg viewBox="0 0 440 304" role="img" aria-label="A table of six rows and six columns, one for each colour. A disc means that the row&rsquo;s colour likes the column&rsquo;s, a ring that it flees it. Yellow likes violet, but violet flees yellow." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
-  <text x="173.0" y="16" text-anchor="middle">what it feels for</text>
-  <text x="14" y="179.0" text-anchor="middle" transform="rotate(-90 14 179)">who feels</text>
+<svg viewBox="0 0 440 252" role="img" aria-label="A yellow particle in the middle of a dashed circle, its reach. An orange one inside pulls it to the right, a green one below drives it up, a pink one does nothing, and those outside the circle are grey. All together it goes to the upper right." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <defs>
+    <marker id="ship-tip-like" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#fde68a"/></marker>
+    <marker id="ship-tip-flee" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#7dd3fc"/></marker>
+    <marker id="ship-tip-way" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#f8fafc"/></marker>
+  </defs>
+  <circle cx="134" cy="126" r="104" fill="#111827" stroke="#94a3b8" stroke-dasharray="6 5"/>
+  <circle cx="18" cy="30" r="9" fill="#475569"/><circle cx="30" cy="226" r="9" fill="#475569"/><circle cx="244" cy="22" r="9" fill="#475569"/><circle cx="252" cy="222" r="9" fill="#475569"/><circle cx="258" cy="120" r="9" fill="#475569"/><circle cx="15" cy="130" r="9" fill="#475569"/>
+  <circle cx="208" cy="136" r="11" fill="#ff8168"/><circle cx="122" cy="200" r="11" fill="#68ff81"/><circle cx="72" cy="92" r="11" fill="#e33fd0"/>
+  <path d="M146.1 117.1 L195.1 80.7" stroke="#f8fafc" stroke-width="5" marker-end="url(#ship-tip-way)"/>
+  <path d="M148.9 128 L183.5 132.7" stroke="#fde68a" stroke-width="2.5" marker-end="url(#ship-tip-like)"/><path d="M136.4 111.2 L142 76.6" stroke="#7dd3fc" stroke-width="2.5" marker-end="url(#ship-tip-flee)"/>
+  <circle cx="134" cy="126" r="13" fill="#d0e33f"/>
+  <circle cx="286" cy="44" r="8" fill="#ff8168"/><text x="304" y="49">likes it: go there</text>
+  <circle cx="286" cy="78" r="8" fill="#68ff81"/><text x="304" y="83">flees it: go away</text>
+  <circle cx="286" cy="112" r="8" fill="#e33fd0"/><text x="304" y="117">doesn&rsquo;t care</text>
+  <circle cx="286" cy="146" r="8" fill="#475569"/><text x="304" y="151">too far to see</text>
+  <path d="M278 180 H296" stroke="#f8fafc" stroke-width="5" marker-end="url(#ship-tip-way)"/><text x="310" y="185">so it goes here</text>
+</svg>
+<figcaption>One particle and its neighbours.</figcaption>
+</figure>
+
+<p>There&rsquo;s an orange one in there, and yellow is drawn to orange. There&rsquo;s a green one, and yellow can&rsquo;t stand green. Pink makes no difference to it. The particle adds up the pulls and pushes, moves a tiny step along the sum, and looks again, sixty times in every second of its world.</p>
+
+<p>Who is drawn to whom is in the table, the <b>interaction matrix</b>. Each row is one colour&rsquo;s view of all six, its own included:</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 304" role="img" aria-label="A table of six rows and six columns, one for each colour. A disc means that the row&rsquo;s colour likes the column&rsquo;s, a ring that it flees it. Yellow likes orange a lot, orange likes yellow only a little. Orange likes pink a lot, and pink hardly cares for orange." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <text x="173" y="16" text-anchor="middle">what it feels for</text>
+  <text x="14" y="179" text-anchor="middle" transform="rotate(-90 14 179)">who feels</text>
   <circle cx="78" cy="42" r="8" fill="#ff8168"/><circle cx="38" cy="84" r="8" fill="#ff8168"/>
   <circle cx="116" cy="42" r="8" fill="#d0e33f"/><circle cx="38" cy="122" r="8" fill="#d0e33f"/>
   <circle cx="154" cy="42" r="8" fill="#68ff81"/><circle cx="38" cy="160" r="8" fill="#68ff81"/>
   <circle cx="192" cy="42" r="8" fill="#3fd0e3"/><circle cx="38" cy="198" r="8" fill="#3fd0e3"/>
   <circle cx="230" cy="42" r="8" fill="#8168ff"/><circle cx="38" cy="236" r="8" fill="#8168ff"/>
   <circle cx="268" cy="42" r="8" fill="#e33fd0"/><circle cx="38" cy="274" r="8" fill="#e33fd0"/>
-  <rect x="60" y="66" width="36" height="36" fill="#1e293b"/><rect x="98" y="66" width="36" height="36" fill="#1e293b"/><rect x="136" y="66" width="36" height="36" fill="#1e293b"/><rect x="174" y="66" width="36" height="36" fill="#1e293b"/><rect x="212" y="66" width="36" height="36" fill="#1e293b"/><rect x="250" y="66" width="36" height="36" fill="#1e293b"/><rect x="60" y="104" width="36" height="36" fill="#1e293b"/><rect x="98" y="104" width="36" height="36" fill="#1e293b"/><rect x="136" y="104" width="36" height="36" fill="#1e293b"/><rect x="174" y="104" width="36" height="36" fill="#1e293b"/><rect x="212" y="104" width="36" height="36" fill="#1e293b" stroke="#f8fafc" stroke-width="2"/><rect x="250" y="104" width="36" height="36" fill="#1e293b"/><rect x="60" y="142" width="36" height="36" fill="#1e293b"/><rect x="98" y="142" width="36" height="36" fill="#1e293b"/><rect x="136" y="142" width="36" height="36" fill="#1e293b"/><rect x="174" y="142" width="36" height="36" fill="#1e293b"/><rect x="212" y="142" width="36" height="36" fill="#1e293b"/><rect x="250" y="142" width="36" height="36" fill="#1e293b"/><rect x="60" y="180" width="36" height="36" fill="#1e293b"/><rect x="98" y="180" width="36" height="36" fill="#1e293b"/><rect x="136" y="180" width="36" height="36" fill="#1e293b"/><rect x="174" y="180" width="36" height="36" fill="#1e293b"/><rect x="212" y="180" width="36" height="36" fill="#1e293b"/><rect x="250" y="180" width="36" height="36" fill="#1e293b"/><rect x="60" y="218" width="36" height="36" fill="#1e293b"/><rect x="98" y="218" width="36" height="36" fill="#1e293b" stroke="#f8fafc" stroke-width="2"/><rect x="136" y="218" width="36" height="36" fill="#1e293b"/><rect x="174" y="218" width="36" height="36" fill="#1e293b"/><rect x="212" y="218" width="36" height="36" fill="#1e293b"/><rect x="250" y="218" width="36" height="36" fill="#1e293b"/><rect x="60" y="256" width="36" height="36" fill="#1e293b"/><rect x="98" y="256" width="36" height="36" fill="#1e293b"/><rect x="136" y="256" width="36" height="36" fill="#1e293b"/><rect x="174" y="256" width="36" height="36" fill="#1e293b"/><rect x="212" y="256" width="36" height="36" fill="#1e293b"/><rect x="250" y="256" width="36" height="36" fill="#1e293b"/>
-  <circle cx="78" cy="84" r="12.2" fill="#fde68a"/><circle cx="116" cy="84" r="1" fill="#fde68a"/><circle cx="154" cy="84" r="3.8" fill="#fde68a"/><circle cx="192" cy="84" r="9.2" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="230" cy="84" r="5" fill="#fde68a"/><circle cx="268" cy="84" r="15.2" fill="#fde68a"/><circle cx="78" cy="122" r="10.3" fill="#fde68a"/><circle cx="116" cy="122" r="4.4" fill="#fde68a"/><circle cx="154" cy="122" r="14" fill="#fde68a"/><circle cx="192" cy="122" r="5" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="230" cy="122" r="9.2" fill="#fde68a"/><circle cx="268" cy="122" r="10" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="78" cy="160" r="3.9" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="116" cy="160" r="1" fill="#fde68a"/><circle cx="154" cy="160" r="12.8" fill="#fde68a"/><circle cx="192" cy="160" r="2.4" fill="#fde68a"/><circle cx="230" cy="160" r="8.8" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="268" cy="160" r="15.2" fill="#fde68a"/><circle cx="78" cy="198" r="1.8" fill="#fde68a"/><circle cx="116" cy="198" r="5.5" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="154" cy="198" r="3.3" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="192" cy="198" r="9.7" fill="#fde68a"/><circle cx="230" cy="198" r="15.2" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="268" cy="198" r="15.2" fill="#fde68a"/><circle cx="78" cy="236" r="8" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="116" cy="236" r="5.5" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="154" cy="236" r="2.9" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="192" cy="236" r="2.8" fill="#fde68a"/><circle cx="230" cy="236" r="15.2" fill="#fde68a"/><circle cx="268" cy="236" r="7.1" fill="#fde68a"/><circle cx="78" cy="274" r="1" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="116" cy="274" r="5.6" fill="#fde68a"/><circle cx="154" cy="274" r="4.7" fill="#fde68a"/><circle cx="192" cy="274" r="2.9" fill="#fde68a"/><circle cx="230" cy="274" r="13.3" fill="#fde68a"/><circle cx="268" cy="274" r="6.6" fill="#fde68a"/>
+  <rect x="60" y="66" width="36" height="36" fill="#1e293b"/><rect x="98" y="66" width="36" height="36" fill="#1e293b"/><rect x="136" y="66" width="36" height="36" fill="#1e293b"/><rect x="174" y="66" width="36" height="36" fill="#1e293b"/><rect x="212" y="66" width="36" height="36" fill="#1e293b"/><rect x="250" y="66" width="36" height="36" fill="#1e293b"/><rect x="60" y="104" width="36" height="36" fill="#1e293b"/><rect x="98" y="104" width="36" height="36" fill="#1e293b"/><rect x="136" y="104" width="36" height="36" fill="#1e293b"/><rect x="174" y="104" width="36" height="36" fill="#1e293b"/><rect x="212" y="104" width="36" height="36" fill="#1e293b"/><rect x="250" y="104" width="36" height="36" fill="#1e293b"/><rect x="60" y="142" width="36" height="36" fill="#1e293b"/><rect x="98" y="142" width="36" height="36" fill="#1e293b"/><rect x="136" y="142" width="36" height="36" fill="#1e293b"/><rect x="174" y="142" width="36" height="36" fill="#1e293b"/><rect x="212" y="142" width="36" height="36" fill="#1e293b"/><rect x="250" y="142" width="36" height="36" fill="#1e293b"/><rect x="60" y="180" width="36" height="36" fill="#1e293b"/><rect x="98" y="180" width="36" height="36" fill="#1e293b"/><rect x="136" y="180" width="36" height="36" fill="#1e293b"/><rect x="174" y="180" width="36" height="36" fill="#1e293b"/><rect x="212" y="180" width="36" height="36" fill="#1e293b"/><rect x="250" y="180" width="36" height="36" fill="#1e293b"/><rect x="60" y="218" width="36" height="36" fill="#1e293b"/><rect x="98" y="218" width="36" height="36" fill="#1e293b"/><rect x="136" y="218" width="36" height="36" fill="#1e293b"/><rect x="174" y="218" width="36" height="36" fill="#1e293b"/><rect x="212" y="218" width="36" height="36" fill="#1e293b"/><rect x="250" y="218" width="36" height="36" fill="#1e293b"/><rect x="60" y="256" width="36" height="36" fill="#1e293b"/><rect x="98" y="256" width="36" height="36" fill="#1e293b"/><rect x="136" y="256" width="36" height="36" fill="#1e293b"/><rect x="174" y="256" width="36" height="36" fill="#1e293b"/><rect x="212" y="256" width="36" height="36" fill="#1e293b"/><rect x="250" y="256" width="36" height="36" fill="#1e293b"/>
+  <rect x="98" y="66" width="36" height="36" fill="none" stroke="#f8fafc" stroke-width="2"/><rect x="250" y="66" width="36" height="36" fill="none" stroke="#f8fafc" stroke-width="2"/><rect x="60" y="104" width="36" height="36" fill="none" stroke="#f8fafc" stroke-width="2"/><rect x="60" y="256" width="36" height="36" fill="none" stroke="#f8fafc" stroke-width="2"/>
+  <circle cx="78" cy="84" r="9.2" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="116" cy="84" r="5.9" fill="#fde68a"/><circle cx="154" cy="84" r="7.6" fill="#fde68a"/><circle cx="192" cy="84" r="6.1" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="230" cy="84" r="13.6" fill="#fde68a"/><circle cx="268" cy="84" r="15.2" fill="#fde68a"/><circle cx="78" cy="122" r="15.2" fill="#fde68a"/><circle cx="116" cy="122" r="15.2" fill="#fde68a"/><circle cx="154" cy="122" r="15.2" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="192" cy="122" r="15.2" fill="#fde68a"/><circle cx="230" cy="122" r="15.2" fill="#fde68a"/><circle cx="268" cy="122" r="1.5" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="78" cy="160" r="14.5" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="116" cy="160" r="1.5" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="154" cy="160" r="12.5" fill="#fde68a"/><circle cx="192" cy="160" r="7.8" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="230" cy="160" r="12.3" fill="#fde68a"/><circle cx="268" cy="160" r="15.1" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="78" cy="198" r="4.3" fill="#fde68a"/><circle cx="116" cy="198" r="7.8" fill="#fde68a"/><circle cx="154" cy="198" r="13.2" fill="#fde68a"/><circle cx="192" cy="198" r="15.2" fill="#fde68a"/><circle cx="230" cy="198" r="15.2" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="268" cy="198" r="7" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="78" cy="236" r="4" fill="#fde68a"/><circle cx="116" cy="236" r="7.4" fill="#fde68a"/><circle cx="154" cy="236" r="7.1" fill="#fde68a"/><circle cx="192" cy="236" r="5.9" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="230" cy="236" r="10.4" fill="#fde68a"/><circle cx="268" cy="236" r="12.5" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="78" cy="274" r="3.7" fill="#fde68a"/><circle cx="116" cy="274" r="15" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><circle cx="154" cy="274" r="1" fill="#fde68a"/><circle cx="192" cy="274" r="9.6" fill="#fde68a"/><circle cx="230" cy="274" r="10.4" fill="#fde68a"/><circle cx="268" cy="274" r="15.2" fill="#fde68a"/>
   <circle cx="322" cy="84" r="10" fill="#fde68a"/><text x="342" y="89">likes it</text>
   <circle cx="322" cy="118" r="10" fill="none" stroke="#7dd3fc" stroke-width="1.6"/><text x="342" y="123">flees it</text>
-  <circle cx="316" cy="152" r="4" fill="#fde68a"/><text x="342" y="157">a little</text>
+  <circle cx="322" cy="152" r="4" fill="#fde68a"/><text x="342" y="157">a little</text>
   <circle cx="322" cy="188" r="15" fill="#fde68a"/><text x="346" y="193">a lot</text>
-  <rect x="312" y="222" width="20" height="20" fill="#1e293b" stroke="#f8fafc" stroke-width="2"/><text x="342" y="237">an odd</text><text x="342" y="254">couple</text>
+  <rect x="312" y="222" width="20" height="20" fill="#1e293b" stroke="#f8fafc" stroke-width="2"/><text x="342" y="237">two odd</text><text x="342" y="254">couples</text>
 </svg>
-<figcaption>The table of the world above. Yellow likes violet, but violet flees yellow.</figcaption>
+<figcaption>The table of the world at the top of this page.</figcaption>
 </figure>
 
-<p>Look at the two framed squares. There is something odd about them. In nature, such a thing can&rsquo;t happen: when the earth pulls the moon, the moon pulls the earth just as hard. But this is our world, and we make the rules. So yellow may run after violet while violet runs away from yellow.</p>
+<p>The framed squares belong to two odd couples. Yellow is drawn to orange as strongly as the rules allow, 1.00, and orange hardly answers, 0.15. Orange is just as keen on pink, and gets 0.06 back. Two bodies alone in space can&rsquo;t do that. The moon pulls the earth exactly as hard as the earth pulls the moon; that&rsquo;s Newton&rsquo;s third law, and our particles don&rsquo;t keep it. Their forces are <b>non-reciprocal</b>, and <a href="#one-sided">2.5</a> shows where that leads. Jeffrey Ventrella played with such one-sided tastes in his <em>Clusters</em>, and worlds of this kind have become known as <b>particle life</b>.</p>
+
+<h3 id="tour-couples">Hug, part, or run</h3>
+
+<p>Two colours that meet can do one of three things:</p>
 
 <figure class="drawing">
-<svg viewBox="0 0 440 164" role="img" aria-label="A yellow dot goes after a violet one, which runs away from it. Three moments: both move to the right, and the distance stays the same." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+<svg viewBox="0 0 440 216" role="img" aria-label="Three couples. Two that like each other end side by side. Two that flee each other end apart. One that likes and one that flees end up running, one behind the other." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
   <defs>
-    <marker id="life-tip-like" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#fde68a"/></marker>
-    <marker id="life-tip-flee" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#7dd3fc"/></marker>
+    <marker id="fate-tip-like" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#fde68a"/></marker>
+    <marker id="fate-tip-flee" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#7dd3fc"/></marker>
+    <marker id="fate-tip-so" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#94a3b8"/></marker>
+    <marker id="fate-tip-way" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#f8fafc"/></marker>
   </defs>
-  <circle cx="96" cy="30" r="12" fill="#d0e33f"/><path d="M110 30 H142" stroke="#fde68a" stroke-width="2.5" marker-end="url(#life-tip-like)"/>
-  <circle cx="166" cy="30" r="12" fill="#8168ff"/><path d="M180 30 H212" stroke="#7dd3fc" stroke-width="2.5" marker-end="url(#life-tip-flee)"/>
-  <circle cx="96" cy="84" r="12" fill="#d0e33f" opacity="0.22"/><circle cx="166" cy="84" r="12" fill="#8168ff" opacity="0.3"/>
-  <circle cx="141" cy="84" r="12" fill="#d0e33f"/><path d="M155 84 H187" stroke="#fde68a" stroke-width="2.5" marker-end="url(#life-tip-like)"/>
-  <circle cx="211" cy="84" r="12" fill="#8168ff"/><path d="M225 84 H257" stroke="#7dd3fc" stroke-width="2.5" marker-end="url(#life-tip-flee)"/>
-  <circle cx="141" cy="138" r="12" fill="#d0e33f" opacity="0.22"/><circle cx="211" cy="138" r="12" fill="#8168ff" opacity="0.3"/>
-  <circle cx="186" cy="138" r="12" fill="#d0e33f"/><path d="M200 138 H232" stroke="#fde68a" stroke-width="2.5" marker-end="url(#life-tip-like)"/>
-  <circle cx="256" cy="138" r="12" fill="#8168ff"/><path d="M270 138 H302" stroke="#7dd3fc" stroke-width="2.5" marker-end="url(#life-tip-flee)"/>
-  <text x="14" y="35">now</text><text x="14" y="89">then</text><text x="14" y="143">and then</text>
+  <circle cx="24" cy="34" r="11" fill="#ff8168"/><circle cx="104" cy="34" r="11" fill="#3fd0e3"/><path d="M38 34 L58 34" stroke="#fde68a" stroke-width="2.5" marker-end="url(#fate-tip-like)"/><path d="M90 34 L70 34" stroke="#fde68a" stroke-width="2.5" marker-end="url(#fate-tip-like)"/>
+  <path d="M132 34 H152" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#fate-tip-so)"/>
+  <circle cx="200" cy="34" r="11" fill="#ff8168"/><circle cx="222" cy="34" r="11" fill="#3fd0e3"/>
+  <text x="282" y="31">They hug,</text><text x="282" y="50">and rest.</text>
+  <text x="13" y="66" font-size="12" fill="#94a3b8">both like each other</text>
+  <circle cx="47" cy="104" r="11" fill="#ff8168"/><circle cx="81" cy="104" r="11" fill="#3fd0e3"/><path d="M33 104 L13 104" stroke="#7dd3fc" stroke-width="2.5" marker-end="url(#fate-tip-flee)"/><path d="M95 104 L115 104" stroke="#7dd3fc" stroke-width="2.5" marker-end="url(#fate-tip-flee)"/>
+  <path d="M132 104 H152" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#fate-tip-so)"/>
+  <circle cx="176" cy="104" r="11" fill="#ff8168"/><circle cx="250" cy="104" r="11" fill="#3fd0e3"/>
+  <text x="282" y="101">They part,</text><text x="282" y="120">and rest.</text>
+  <text x="13" y="136" font-size="12" fill="#94a3b8">neither likes the other</text>
+  <circle cx="24" cy="174" r="11" fill="#ff8168"/><circle cx="77" cy="174" r="11" fill="#3fd0e3"/><path d="M38 174 L60 174" stroke="#fde68a" stroke-width="2.5" marker-end="url(#fate-tip-like)"/><path d="M91 174 L113 174" stroke="#7dd3fc" stroke-width="2.5" marker-end="url(#fate-tip-flee)"/>
+  <path d="M132 174 H152" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#fate-tip-so)"/>
+  <path d="M170 167 H196" stroke="#cbd5e1" stroke-width="2" opacity="0.35"/><path d="M170 174 H196" stroke="#cbd5e1" stroke-width="2" opacity="0.7"/><path d="M170 181 H196" stroke="#cbd5e1" stroke-width="2" opacity="0.35"/><circle cx="212" cy="174" r="11" fill="#ff8168"/><circle cx="234" cy="174" r="11" fill="#3fd0e3"/><path d="M250 174 H268" stroke="#f8fafc" stroke-width="2.5" marker-end="url(#fate-tip-way)"/>
+  <text x="282" y="171">They run,</text><text x="282" y="190">and never rest.</text>
+  <text x="13" y="206" font-size="12" fill="#94a3b8">one likes, the other flees</text>
 </svg>
-<figcaption>A one-sided love is a motor. Neither of them ever gets anywhere, and neither ever stops.</figcaption>
+<figcaption>No distance suits both of the third couple, so they keep going.</figcaption>
 </figure>
 
-<p>It takes only two kinds to see what that does to a whole crowd:</p>
+<p>And this is what the same three look like in a crowd:</p>
 
 <div class="pictures large">
 <figure><img width="400" height="400" src="particle_life_pictures/pair_friends.jpg" alt="A few round balls, each of orange and blue dots in rings, and empty space between them."><figcaption>Both like each other. They huddle, and come to rest.</figcaption></figure>
-<figure><img width="400" height="400" src="particle_life_pictures/pair_strangers.jpg" alt="Orange balls and blue balls, well apart from each other."><figcaption>Neither can stand the other. Everybody finds their own kind.</figcaption></figure>
-<figure><img width="400" height="400" src="particle_life_pictures/pair_chase.jpg" alt="The whole picture is full of flowing streaks of orange and blue."><figcaption>One runs after the other, which flees. This never ends.</figcaption></figure>
+<figure><img width="400" height="400" src="particle_life_pictures/pair_strangers.jpg" alt="Orange balls and blue balls, well apart from each other."><figcaption>Neither can stand the other. They sort themselves by colour.</figcaption></figure>
+<figure><img width="400" height="400" src="particle_life_pictures/pair_chase.jpg" alt="The whole picture is full of flowing streaks of orange and blue."><figcaption>One runs after the other, which flees.</figcaption></figure>
 </div>
 <p class="dim">Three worlds of only two kinds, after ten seconds. What moves leaves a streak, as in a photograph that takes its time.</p>
 
-<p>Now take six kinds, with thirty-six opinions, some shared and some one-sided. The shared ones build things. The one-sided ones make them move. Together that&rsquo;s enough for cells, worms and comets, and you can&rsquo;t tell by looking at the table which of them will come.</p>
-
-<p class="dim"><b>In the experts&rsquo; words:</b> the table is an <b>interaction matrix</b>, and one-sided feelings are <b>asymmetric</b> or <b>non-reciprocal</b> forces. Order that nobody planned is called <b>emergence</b>. The idea goes back to Jeffrey Ventrella&rsquo;s <em>Clusters</em>, and got around as <b>particle life</b>. Details: <a href="#one-sided">2.5</a>, <a href="#rules-table">5.1</a>.</p>
-
 <h3 id="tour-distance">Near and far</h3>
 
-<p>How strongly one particle feels another also depends on how far away it is.</p>
+<p>How hard a pull is depends on the distance, too.</p>
 
 <figure class="drawing">
 <svg viewBox="0 0 440 256" role="img" aria-label="A curve over the distance to another particle. Too close, a push, harder the closer. Near, a pull toward it or a push away, strongest half-way. Far, nothing." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
@@ -139,30 +149,247 @@
 <figcaption>What one particle does about another, as the other one gets farther away.</figcaption>
 </figure>
 
-<ul>
-  <li><b>Too close,</b> and all opinions end. Everybody pushes, friends too, and the closer, the harder.</li>
-  <li><b>Near,</b> the table counts. The pull is strongest half-way, and fades to both sides.</li>
-  <li><b>Far away,</b> there is nothing at all. A particle can see only so far. We call that distance its <b>reach</b>.</li>
-</ul>
+<p>Up close everybody pushes, whatever the table says, and the closer, the harder. This <b>repulsive core</b> is what gives a crowd some volume. Farther out the table has its say. The force is strongest half-way and fades to nothing at the <b>reach</b>, the cutoff beyond which a particle feels nobody (<a href="#the-curve">2.2</a>).</p>
 
-<p>That push may look like a detail, but it does most for the beauty of it. If it is too weak, crowds fall in on themselves, until a thousand particles sit in one bright spot.</p>
+<p>The look depends a lot on how firm the core is (<a href="#core-push">2.3</a>). If it&rsquo;s too soft, crowds fall in on themselves, until a thousand particles sit in one bright spot:</p>
 
 <div class="pictures large">
-<figure><img width="400" height="400" src="particle_life_pictures/core_2.jpg" alt="Few small bright balls and two thick bright beams on a nearly empty black background."><figcaption>With a weak push up close: a few blinding spots, and emptiness.</figcaption></figure>
-<figure><img width="400" height="400" src="particle_life_pictures/core_12.jpg" alt="The picture is full of cells of many colours, and every single dot can be seen."><figcaption>The same world with a firm push. Now you can see every particle, and what it is up to.</figcaption></figure>
+<figure><img width="400" height="400" src="particle_life_pictures/core_2.jpg" alt="Few small bright balls and two thick bright beams on a nearly empty black background."><figcaption>A soft core: a few blinding spots, and emptiness.</figcaption></figure>
+<figure><img width="400" height="400" src="particle_life_pictures/core_12.jpg" alt="The picture is full of cells of many colours, and every single dot can be seen."><figcaption>The same world with a firm one.</figcaption></figure>
 </div>
 
-<p>One more thing. Our particles don&rsquo;t fly through empty space; they swim in something like honey. A particle that nobody pulls has lost half its speed after a thirtieth of a second. Without the honey, they would shoot past each other like billiard balls, and nothing would hold together.</p>
+<p>And everything swims in something like honey. This <b>damping</b> is given as a <b>half-life</b>: a particle that nobody pulls has lost half its speed after about a thirtieth of a second (<a href="#half-life">2.4</a>). Without it they would shoot past each other like billiard balls, and nothing would hold together.</p>
 
-<p class="dim"><b>In the experts&rsquo; words:</b> the push up close is a <b>repulsive core</b>, a force that ends somewhere has a <b>cutoff</b>, and the honey is <b>damping</b>, given here as a <b>half-life</b>. Details: <a href="#the-curve">2.2</a>, <a href="#core-push">2.3</a>, <a href="#half-life">2.4</a>.</p>
+<h3 id="tour-rocket">A rocket in three stages</h3>
+
+<p>Now take the two odd couples from the table, and line them up.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 222" role="img" aria-label="Above, three lumps side by side: yellow, orange and pink. Yellow is drawn to orange with 1.00, orange to yellow with 0.15. Orange is drawn to pink with 1.00, pink to orange with 0.06. Pink flees yellow. Below, the three sit together in a row, with a white flame behind the yellow one, and fly to the right." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <defs>
+    <marker id="stage-tip-like" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#fde68a"/></marker>
+    <marker id="stage-tip-small" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#fde68a"/></marker>
+    <marker id="stage-tip-flee" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#7dd3fc"/></marker>
+    <marker id="stage-tip-way" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#f8fafc"/></marker>
+  </defs>
+  <circle cx="52" cy="62" r="6.5" fill="#d0e33f"/><circle cx="39.6" cy="62" r="6.5" fill="#d0e33f"/><circle cx="64.3" cy="62" r="6.5" fill="#d0e33f"/><circle cx="45.8" cy="51.3" r="6.5" fill="#d0e33f"/><circle cx="45.8" cy="72.7" r="6.5" fill="#d0e33f"/><circle cx="58.2" cy="51.3" r="6.5" fill="#d0e33f"/><circle cx="58.2" cy="72.7" r="6.5" fill="#d0e33f"/><circle cx="33.5" cy="51.3" r="6.5" fill="#d0e33f"/><circle cx="33.5" cy="72.7" r="6.5" fill="#d0e33f"/><circle cx="70.5" cy="51.3" r="6.5" fill="#d0e33f"/><circle cx="70.5" cy="72.7" r="6.5" fill="#d0e33f"/><circle cx="52" cy="40.5" r="6.5" fill="#d0e33f"/><circle cx="52" cy="83.5" r="6.5" fill="#d0e33f"/><circle cx="27.3" cy="62" r="6.5" fill="#d0e33f"/><circle cx="76.7" cy="62" r="6.5" fill="#d0e33f"/><circle cx="39.6" cy="40.5" r="6.5" fill="#d0e33f"/><circle cx="39.6" cy="83.5" r="6.5" fill="#d0e33f"/><circle cx="64.3" cy="40.5" r="6.5" fill="#d0e33f"/><circle cx="64.3" cy="83.5" r="6.5" fill="#d0e33f"/>
+  <circle cx="186" cy="62" r="6.5" fill="#ff8168"/><circle cx="173.7" cy="62" r="6.5" fill="#ff8168"/><circle cx="198.3" cy="62" r="6.5" fill="#ff8168"/><circle cx="179.8" cy="51.3" r="6.5" fill="#ff8168"/><circle cx="179.8" cy="72.7" r="6.5" fill="#ff8168"/><circle cx="192.2" cy="51.3" r="6.5" fill="#ff8168"/><circle cx="192.2" cy="72.7" r="6.5" fill="#ff8168"/><circle cx="167.5" cy="51.3" r="6.5" fill="#ff8168"/><circle cx="167.5" cy="72.7" r="6.5" fill="#ff8168"/><circle cx="204.5" cy="51.3" r="6.5" fill="#ff8168"/><circle cx="204.5" cy="72.7" r="6.5" fill="#ff8168"/><circle cx="186" cy="40.5" r="6.5" fill="#ff8168"/><circle cx="186" cy="83.5" r="6.5" fill="#ff8168"/><circle cx="161.3" cy="62" r="6.5" fill="#ff8168"/><circle cx="210.7" cy="62" r="6.5" fill="#ff8168"/><circle cx="173.7" cy="40.5" r="6.5" fill="#ff8168"/><circle cx="173.7" cy="83.5" r="6.5" fill="#ff8168"/><circle cx="198.3" cy="40.5" r="6.5" fill="#ff8168"/><circle cx="198.3" cy="83.5" r="6.5" fill="#ff8168"/>
+  <circle cx="320" cy="62" r="6.5" fill="#e33fd0"/><circle cx="307.6" cy="62" r="6.5" fill="#e33fd0"/><circle cx="332.4" cy="62" r="6.5" fill="#e33fd0"/><circle cx="313.8" cy="51.3" r="6.5" fill="#e33fd0"/><circle cx="313.8" cy="72.7" r="6.5" fill="#e33fd0"/><circle cx="326.2" cy="51.3" r="6.5" fill="#e33fd0"/><circle cx="326.2" cy="72.7" r="6.5" fill="#e33fd0"/><circle cx="301.5" cy="51.3" r="6.5" fill="#e33fd0"/><circle cx="301.5" cy="72.7" r="6.5" fill="#e33fd0"/><circle cx="338.5" cy="51.3" r="6.5" fill="#e33fd0"/><circle cx="338.5" cy="72.7" r="6.5" fill="#e33fd0"/><circle cx="320" cy="40.5" r="6.5" fill="#e33fd0"/><circle cx="320" cy="83.5" r="6.5" fill="#e33fd0"/><circle cx="295.3" cy="62" r="6.5" fill="#e33fd0"/><circle cx="344.7" cy="62" r="6.5" fill="#e33fd0"/><circle cx="307.6" cy="40.5" r="6.5" fill="#e33fd0"/><circle cx="307.6" cy="83.5" r="6.5" fill="#e33fd0"/><circle cx="332.4" cy="40.5" r="6.5" fill="#e33fd0"/><circle cx="332.4" cy="83.5" r="6.5" fill="#e33fd0"/>
+  <path d="M88 52 L148 52" stroke="#fde68a" stroke-width="4" marker-end="url(#stage-tip-like)"/><text x="114" y="39" text-anchor="middle">1.00</text><path d="M148 74 L138 74" stroke="#fde68a" stroke-width="1.5" marker-end="url(#stage-tip-small)"/><text x="114" y="92" text-anchor="middle" font-size="12" fill="#94a3b8">0.15</text>
+  <path d="M222 52 L282 52" stroke="#fde68a" stroke-width="4" marker-end="url(#stage-tip-like)"/><text x="248" y="39" text-anchor="middle">1.00</text><path d="M282 74 L272 74" stroke="#fde68a" stroke-width="1.5" marker-end="url(#stage-tip-small)"/><text x="248" y="92" text-anchor="middle" font-size="12" fill="#94a3b8">0.06</text>
+  <path d="M354 62 L394 62" stroke="#7dd3fc" stroke-width="4" marker-end="url(#stage-tip-flee)"/><text x="360" y="48">&minus;0.98</text><text x="358" y="88" font-size="12" fill="#94a3b8">flees yellow</text>
+  <path d="M121 162 L121 190 L69 176 z" fill="#f8fafc" opacity="0.25"/><path d="M121 167 L121 185 L85 176 z" fill="#f8fafc" opacity="0.5"/><path d="M121 171 L121 181 L99 176 z" fill="#f8fafc" opacity="0.9"/>
+  <circle cx="150" cy="176" r="6.5" fill="#d0e33f"/><circle cx="137.7" cy="176" r="6.5" fill="#d0e33f"/><circle cx="162.3" cy="176" r="6.5" fill="#d0e33f"/><circle cx="143.8" cy="165.3" r="6.5" fill="#d0e33f"/><circle cx="143.8" cy="186.7" r="6.5" fill="#d0e33f"/><circle cx="156.2" cy="165.3" r="6.5" fill="#d0e33f"/><circle cx="156.2" cy="186.7" r="6.5" fill="#d0e33f"/><circle cx="131.5" cy="165.3" r="6.5" fill="#d0e33f"/><circle cx="131.5" cy="186.7" r="6.5" fill="#d0e33f"/><circle cx="168.5" cy="165.3" r="6.5" fill="#d0e33f"/><circle cx="168.5" cy="186.7" r="6.5" fill="#d0e33f"/><circle cx="150" cy="154.6" r="6.5" fill="#d0e33f"/><circle cx="150" cy="197.4" r="6.5" fill="#d0e33f"/><circle cx="125.3" cy="176" r="6.5" fill="#d0e33f"/><circle cx="174.7" cy="176" r="6.5" fill="#d0e33f"/><circle cx="137.7" cy="154.6" r="6.5" fill="#d0e33f"/><circle cx="137.7" cy="197.4" r="6.5" fill="#d0e33f"/><circle cx="162.3" cy="154.6" r="6.5" fill="#d0e33f"/><circle cx="162.3" cy="197.4" r="6.5" fill="#d0e33f"/>
+  <circle cx="200" cy="176" r="6.5" fill="#ff8168"/><circle cx="187.7" cy="176" r="6.5" fill="#ff8168"/><circle cx="212.3" cy="176" r="6.5" fill="#ff8168"/><circle cx="193.8" cy="165.3" r="6.5" fill="#ff8168"/><circle cx="193.8" cy="186.7" r="6.5" fill="#ff8168"/><circle cx="206.2" cy="165.3" r="6.5" fill="#ff8168"/><circle cx="206.2" cy="186.7" r="6.5" fill="#ff8168"/><circle cx="181.5" cy="165.3" r="6.5" fill="#ff8168"/><circle cx="181.5" cy="186.7" r="6.5" fill="#ff8168"/><circle cx="218.5" cy="165.3" r="6.5" fill="#ff8168"/><circle cx="218.5" cy="186.7" r="6.5" fill="#ff8168"/><circle cx="200" cy="154.6" r="6.5" fill="#ff8168"/><circle cx="200" cy="197.4" r="6.5" fill="#ff8168"/><circle cx="175.3" cy="176" r="6.5" fill="#ff8168"/><circle cx="224.7" cy="176" r="6.5" fill="#ff8168"/><circle cx="187.7" cy="154.6" r="6.5" fill="#ff8168"/><circle cx="187.7" cy="197.4" r="6.5" fill="#ff8168"/><circle cx="212.3" cy="154.6" r="6.5" fill="#ff8168"/><circle cx="212.3" cy="197.4" r="6.5" fill="#ff8168"/>
+  <circle cx="250" cy="176" r="6.5" fill="#e33fd0"/><circle cx="237.7" cy="176" r="6.5" fill="#e33fd0"/><circle cx="262.4" cy="176" r="6.5" fill="#e33fd0"/><circle cx="243.8" cy="165.3" r="6.5" fill="#e33fd0"/><circle cx="243.8" cy="186.7" r="6.5" fill="#e33fd0"/><circle cx="256.2" cy="165.3" r="6.5" fill="#e33fd0"/><circle cx="256.2" cy="186.7" r="6.5" fill="#e33fd0"/><circle cx="231.5" cy="165.3" r="6.5" fill="#e33fd0"/><circle cx="231.5" cy="186.7" r="6.5" fill="#e33fd0"/><circle cx="268.5" cy="165.3" r="6.5" fill="#e33fd0"/><circle cx="268.5" cy="186.7" r="6.5" fill="#e33fd0"/><circle cx="250" cy="154.6" r="6.5" fill="#e33fd0"/><circle cx="250" cy="197.4" r="6.5" fill="#e33fd0"/><circle cx="225.3" cy="176" r="6.5" fill="#e33fd0"/><circle cx="274.7" cy="176" r="6.5" fill="#e33fd0"/><circle cx="237.7" cy="154.6" r="6.5" fill="#e33fd0"/><circle cx="237.7" cy="197.4" r="6.5" fill="#e33fd0"/><circle cx="262.4" cy="154.6" r="6.5" fill="#e33fd0"/><circle cx="262.4" cy="197.4" r="6.5" fill="#e33fd0"/>
+  <path d="M290 176 H326" stroke="#f8fafc" stroke-width="4" marker-end="url(#stage-tip-way)"/><text x="342" y="181">off it goes</text>
+</svg>
+<figcaption>The numbers are those of the table.</figcaption>
+</figure>
+
+<p>Yellow presses against orange from behind, orange against pink, and pink wants to get away from yellow. All that pulls the other way is the 0.15 and the 0.06. The stages don&rsquo;t mix, because yellow and pink are drawn to their own kind at full strength as well, so each holds together as a blob. If yellow weren&rsquo;t, it would flow around orange and swallow it, and a ball that is yellow all over has no back to push from (<a href="#which-rules">5.2</a>).</p>
+
+<p>That&rsquo;s the striped ship in the demo: pink nose, orange waist, yellow tail.</p>
+
+<div class="pictures small">
+<figure><img width="240" height="240" src="particle_life_pictures/birth_1.jpg" alt="An even mist of faint dots in all colours."><figcaption><b>1.</b> Mist</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/birth_2.jpg" alt="The mist has thin and thick places."><figcaption><b>2.</b> After 4 seconds</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/birth_3.jpg" alt="The first solid lumps, of two and three colours."><figcaption><b>3.</b> After 6</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/birth_4.jpg" alt="Lumps with stripes of yellow, orange and pink."><figcaption><b>4.</b> After 12</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/birth_5.jpg" alt="Striped ships with white flames at their yellow ends, flying in all directions."><figcaption><b>5.</b> After 20</figcaption></figure>
+</div>
+<p class="dim">One room, from its first moment on. The seconds are the world&rsquo;s own: on your machine they may go by a good deal faster.</p>
+
+<p>For the first few seconds everybody just backs away from whoever is too close, until they&rsquo;re evenly spread. Then the kinds that like their own begin to clump, and the clumps bump into each other. Whenever yellow, orange and pink end up side by side in that order, another ship takes off.</p>
+
+<h3 id="tour-dust">Dust and ships</h3>
+
+<p>In a room full of solid balls you&rsquo;d see the nearest ones and nothing else. So we draw each particle by how fast it has been going. The slow ones are <b>dust</b>, faint enough to look through. The fast ones are solid, with the sun on one side and a flame where they push.</p>
+
+<div class="pictures large">
+<figure><img width="480" height="330" src="particle_life_pictures/room_solid.jpg" alt="A room packed with coloured balls of all sizes. Nothing stands out."><figcaption>Everybody solid.</figcaption></figure>
+<figure><img width="480" height="330" src="particle_life_pictures/room_ships.jpg" alt="The same moment: striped ships shine in the dark, between faint clouds of dust and stars."><figcaption>The same balls in the same places, as dust and ships.</figcaption></figure>
+</div>
+
+<h2 id="meaning">What to make of it</h2>
+
+<p>We know the laws of this world completely. They fit on a postcard, and we typed them in ourselves.</p>
+
+<h3 id="what-is-a-ship">Where is the ship?</h3>
+
+<p>Spread two fingers and fly into one. There are yellow balls, orange balls and pink balls in there, each reacting to its neighbours. Leibniz took the same trip in 1714. Suppose a machine could think, he wrote, and suppose it were so large that you could walk into it as into a mill: you&rsquo;d see parts pushing on each other, and nothing that would explain a thought.</p>
+
+<p>We wanted to know how many ships there are, so we stopped a room and had the computer count. It has to be told how close two balls must be to belong to the same ship. Say 0.15 of a reach, and it finds fifteen ships under way. At 0.2 it finds twelve, at 0.3 six, and at 0.5 four. Nothing had moved in between.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 200" role="img" aria-label="Above, two ships, and an arrow to one long ship made of both. Below, one ship, and an arrow to two smaller ones." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <defs>
+    <marker id="which-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#94a3b8"/></marker>
+  </defs>
+  <path d="M41.1 21.7 L41.1 34.3 L22.6 28 z" fill="#f8fafc" opacity="0.7"/><circle cx="52" cy="28" r="4.2" fill="#d0e33f"/><circle cx="44" cy="28" r="4.2" fill="#d0e33f"/><circle cx="60" cy="28" r="4.2" fill="#d0e33f"/><circle cx="48" cy="21.1" r="4.2" fill="#d0e33f"/><circle cx="48" cy="34.9" r="4.2" fill="#d0e33f"/><circle cx="56" cy="21.1" r="4.2" fill="#d0e33f"/><circle cx="56" cy="34.9" r="4.2" fill="#d0e33f"/><circle cx="71.3" cy="28" r="4.2" fill="#ff8168"/><circle cx="63.3" cy="28" r="4.2" fill="#ff8168"/><circle cx="79.3" cy="28" r="4.2" fill="#ff8168"/><circle cx="67.3" cy="21.1" r="4.2" fill="#ff8168"/><circle cx="67.3" cy="34.9" r="4.2" fill="#ff8168"/><circle cx="75.3" cy="21.1" r="4.2" fill="#ff8168"/><circle cx="75.3" cy="34.9" r="4.2" fill="#ff8168"/><circle cx="90.6" cy="28" r="4.2" fill="#e33fd0"/><circle cx="82.7" cy="28" r="4.2" fill="#e33fd0"/><circle cx="98.6" cy="28" r="4.2" fill="#e33fd0"/><circle cx="86.7" cy="21.1" r="4.2" fill="#e33fd0"/><circle cx="86.7" cy="34.9" r="4.2" fill="#e33fd0"/><circle cx="94.6" cy="21.1" r="4.2" fill="#e33fd0"/><circle cx="94.6" cy="34.9" r="4.2" fill="#e33fd0"/><path d="M41.1 61.7 L41.1 74.3 L22.6 68 z" fill="#f8fafc" opacity="0.7"/><circle cx="52" cy="68" r="4.2" fill="#68ff81"/><circle cx="44" cy="68" r="4.2" fill="#68ff81"/><circle cx="60" cy="68" r="4.2" fill="#68ff81"/><circle cx="48" cy="61.1" r="4.2" fill="#68ff81"/><circle cx="48" cy="74.9" r="4.2" fill="#68ff81"/><circle cx="56" cy="61.1" r="4.2" fill="#68ff81"/><circle cx="56" cy="74.9" r="4.2" fill="#68ff81"/><circle cx="71.3" cy="68" r="4.2" fill="#3fd0e3"/><circle cx="63.3" cy="68" r="4.2" fill="#3fd0e3"/><circle cx="79.3" cy="68" r="4.2" fill="#3fd0e3"/><circle cx="67.3" cy="61.1" r="4.2" fill="#3fd0e3"/><circle cx="67.3" cy="74.9" r="4.2" fill="#3fd0e3"/><circle cx="75.3" cy="61.1" r="4.2" fill="#3fd0e3"/><circle cx="75.3" cy="74.9" r="4.2" fill="#3fd0e3"/><circle cx="90.6" cy="68" r="4.2" fill="#8168ff"/><circle cx="82.7" cy="68" r="4.2" fill="#8168ff"/><circle cx="98.6" cy="68" r="4.2" fill="#8168ff"/><circle cx="86.7" cy="61.1" r="4.2" fill="#8168ff"/><circle cx="86.7" cy="74.9" r="4.2" fill="#8168ff"/><circle cx="94.6" cy="61.1" r="4.2" fill="#8168ff"/><circle cx="94.6" cy="74.9" r="4.2" fill="#8168ff"/><path d="M128 48 H158" stroke="#94a3b8" stroke-width="2" marker-end="url(#which-tip)"/><path d="M211.1 41.7 L211.1 54.3 L192.6 48 z" fill="#f8fafc" opacity="0.7"/><circle cx="222" cy="48" r="4.2" fill="#d0e33f"/><circle cx="214" cy="48" r="4.2" fill="#d0e33f"/><circle cx="230" cy="48" r="4.2" fill="#d0e33f"/><circle cx="218" cy="41.1" r="4.2" fill="#d0e33f"/><circle cx="218" cy="54.9" r="4.2" fill="#d0e33f"/><circle cx="226" cy="41.1" r="4.2" fill="#d0e33f"/><circle cx="226" cy="54.9" r="4.2" fill="#d0e33f"/><circle cx="241.3" cy="48" r="4.2" fill="#ff8168"/><circle cx="233.3" cy="48" r="4.2" fill="#ff8168"/><circle cx="249.3" cy="48" r="4.2" fill="#ff8168"/><circle cx="237.3" cy="41.1" r="4.2" fill="#ff8168"/><circle cx="237.3" cy="54.9" r="4.2" fill="#ff8168"/><circle cx="245.3" cy="41.1" r="4.2" fill="#ff8168"/><circle cx="245.3" cy="54.9" r="4.2" fill="#ff8168"/><circle cx="260.6" cy="48" r="4.2" fill="#e33fd0"/><circle cx="252.7" cy="48" r="4.2" fill="#e33fd0"/><circle cx="268.6" cy="48" r="4.2" fill="#e33fd0"/><circle cx="256.6" cy="41.1" r="4.2" fill="#e33fd0"/><circle cx="256.6" cy="54.9" r="4.2" fill="#e33fd0"/><circle cx="264.6" cy="41.1" r="4.2" fill="#e33fd0"/><circle cx="264.6" cy="54.9" r="4.2" fill="#e33fd0"/><circle cx="280" cy="48" r="4.2" fill="#68ff81"/><circle cx="272" cy="48" r="4.2" fill="#68ff81"/><circle cx="287.9" cy="48" r="4.2" fill="#68ff81"/><circle cx="276" cy="41.1" r="4.2" fill="#68ff81"/><circle cx="276" cy="54.9" r="4.2" fill="#68ff81"/><circle cx="283.9" cy="41.1" r="4.2" fill="#68ff81"/><circle cx="283.9" cy="54.9" r="4.2" fill="#68ff81"/><circle cx="299.3" cy="48" r="4.2" fill="#3fd0e3"/><circle cx="291.3" cy="48" r="4.2" fill="#3fd0e3"/><circle cx="307.3" cy="48" r="4.2" fill="#3fd0e3"/><circle cx="295.3" cy="41.1" r="4.2" fill="#3fd0e3"/><circle cx="295.3" cy="54.9" r="4.2" fill="#3fd0e3"/><circle cx="303.3" cy="41.1" r="4.2" fill="#3fd0e3"/><circle cx="303.3" cy="54.9" r="4.2" fill="#3fd0e3"/><circle cx="318.6" cy="48" r="4.2" fill="#8168ff"/><circle cx="310.6" cy="48" r="4.2" fill="#8168ff"/><circle cx="326.6" cy="48" r="4.2" fill="#8168ff"/><circle cx="314.6" cy="41.1" r="4.2" fill="#8168ff"/><circle cx="314.6" cy="54.9" r="4.2" fill="#8168ff"/><circle cx="322.6" cy="41.1" r="4.2" fill="#8168ff"/><circle cx="322.6" cy="54.9" r="4.2" fill="#8168ff"/>
+  <text x="354" y="53">a merger</text>
+  <path d="M41.1 143.7 L41.1 156.3 L22.6 150 z" fill="#f8fafc" opacity="0.7"/><circle cx="52" cy="150" r="4.2" fill="#d0e33f"/><circle cx="44" cy="150" r="4.2" fill="#d0e33f"/><circle cx="60" cy="150" r="4.2" fill="#d0e33f"/><circle cx="48" cy="143.1" r="4.2" fill="#d0e33f"/><circle cx="48" cy="156.9" r="4.2" fill="#d0e33f"/><circle cx="56" cy="143.1" r="4.2" fill="#d0e33f"/><circle cx="56" cy="156.9" r="4.2" fill="#d0e33f"/><circle cx="71.3" cy="150" r="4.2" fill="#ff8168"/><circle cx="63.3" cy="150" r="4.2" fill="#ff8168"/><circle cx="79.3" cy="150" r="4.2" fill="#ff8168"/><circle cx="67.3" cy="143.1" r="4.2" fill="#ff8168"/><circle cx="67.3" cy="156.9" r="4.2" fill="#ff8168"/><circle cx="75.3" cy="143.1" r="4.2" fill="#ff8168"/><circle cx="75.3" cy="156.9" r="4.2" fill="#ff8168"/><circle cx="90.6" cy="150" r="4.2" fill="#e33fd0"/><circle cx="82.7" cy="150" r="4.2" fill="#e33fd0"/><circle cx="98.6" cy="150" r="4.2" fill="#e33fd0"/><circle cx="86.7" cy="143.1" r="4.2" fill="#e33fd0"/><circle cx="86.7" cy="156.9" r="4.2" fill="#e33fd0"/><circle cx="94.6" cy="143.1" r="4.2" fill="#e33fd0"/><circle cx="94.6" cy="156.9" r="4.2" fill="#e33fd0"/><path d="M128 150 H158" stroke="#94a3b8" stroke-width="2" marker-end="url(#which-tip)"/><path d="M211.1 121.7 L211.1 134.3 L192.6 128 z" fill="#f8fafc" opacity="0.7"/><circle cx="222" cy="128" r="4.2" fill="#d0e33f"/><circle cx="214" cy="128" r="4.2" fill="#d0e33f"/><circle cx="230" cy="128" r="4.2" fill="#d0e33f"/><circle cx="218" cy="121.1" r="4.2" fill="#d0e33f"/><circle cx="218" cy="134.9" r="4.2" fill="#d0e33f"/><circle cx="226" cy="121.1" r="4.2" fill="#d0e33f"/><circle cx="226" cy="134.9" r="4.2" fill="#d0e33f"/><circle cx="241.3" cy="128" r="4.2" fill="#ff8168"/><circle cx="233.3" cy="128" r="4.2" fill="#ff8168"/><circle cx="249.3" cy="128" r="4.2" fill="#ff8168"/><circle cx="237.3" cy="121.1" r="4.2" fill="#ff8168"/><circle cx="237.3" cy="134.9" r="4.2" fill="#ff8168"/><circle cx="245.3" cy="121.1" r="4.2" fill="#ff8168"/><circle cx="245.3" cy="134.9" r="4.2" fill="#ff8168"/><path d="M211.1 165.7 L211.1 178.3 L192.6 172 z" fill="#f8fafc" opacity="0.7"/><circle cx="222" cy="172" r="4.2" fill="#ff8168"/><circle cx="214" cy="172" r="4.2" fill="#ff8168"/><circle cx="230" cy="172" r="4.2" fill="#ff8168"/><circle cx="218" cy="165.1" r="4.2" fill="#ff8168"/><circle cx="218" cy="178.9" r="4.2" fill="#ff8168"/><circle cx="226" cy="165.1" r="4.2" fill="#ff8168"/><circle cx="226" cy="178.9" r="4.2" fill="#ff8168"/><circle cx="241.3" cy="172" r="4.2" fill="#e33fd0"/><circle cx="233.3" cy="172" r="4.2" fill="#e33fd0"/><circle cx="249.3" cy="172" r="4.2" fill="#e33fd0"/><circle cx="237.3" cy="165.1" r="4.2" fill="#e33fd0"/><circle cx="237.3" cy="178.9" r="4.2" fill="#e33fd0"/><circle cx="245.3" cy="165.1" r="4.2" fill="#e33fd0"/><circle cx="245.3" cy="178.9" r="4.2" fill="#e33fd0"/><text x="354" y="155">a split</text>
+</svg>
+<figcaption>In a room with some fifty large lumps, we saw 87 mergers and 87 splits in a minute.</figcaption>
+</figure>
+
+<p>The Athenians had a different problem. They kept the ship of Theseus for centuries and put in a new plank for every rotten one, while the philosophers argued over whether it was still the same ship. We called a lump the same as long as it didn&rsquo;t lose half of its balls, or disappear into something larger, from one quarter of a second to the next. Of 85 lumps, 34 got through ten seconds that way, and a typical one still had 98 of 100 of its first balls. Five got through thirty.</p>
+
+<p>Your body does it the Athenian way, with about four million new cells a second.</p>
+
+<h3 id="why-awake">What keeps it going</h3>
+
+<p>We ran one room twice from the same start. The first time it had its usual table. The second time the slider <b>chase</b> was at 0, which makes the table symmetric: whatever yellow feels for orange, orange feels for yellow.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 226" role="img" aria-label="Two curves over a minute. Both begin at about 0.2 reaches a second. With the usual table the speed climbs to 1.96. With the symmetric one it falls to 0.013." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <path d="M48 110 H300 M48 24 H300" stroke="#334155" stroke-width="1"/>
+  <path d="M48 196 H300" stroke="#94a3b8"/>
+  <text x="40" y="200" text-anchor="end" font-size="12" fill="#94a3b8">0</text>
+  <text x="40" y="114" text-anchor="end" font-size="12" fill="#94a3b8">1</text>
+  <text x="40" y="28" text-anchor="end" font-size="12" fill="#94a3b8">2</text>
+  <text x="48" y="214" text-anchor="middle" font-size="12" fill="#94a3b8">0</text>
+  <text x="132" y="214" text-anchor="middle" font-size="12" fill="#94a3b8">20 s</text>
+  <text x="216" y="214" text-anchor="middle" font-size="12" fill="#94a3b8">40 s</text>
+  <text x="300" y="214" text-anchor="middle" font-size="12" fill="#94a3b8">60 s</text>
+  <text x="14" y="14" font-size="12" fill="#94a3b8">average speed, in reaches a second</text>
+  <path d="M48 196 L52.2 178.2 L56.4 179.7 L60.6 181.9 L64.8 184.3 L69 186.3 L73.2 187.7 L77.4 189.6 L81.6 190.3 L85.8 190.1 L90 190.5 L94.2 190.7 L98.4 191.4 L102.6 191.4 L106.8 192.2 L111 192.9 L115.2 192.7 L119.4 192.5 L123.6 192.8 L127.8 193.4 L132 193.9 L136.2 194 L140.4 194.2 L144.6 194.3 L148.8 194.3 L153 194.3 L157.2 193.8 L161.4 194.3 L165.6 194.2 L169.8 194.2 L174 194.4 L178.2 194.5 L182.4 194.6 L186.6 194 L190.8 194.6 L195 194.3 L199.2 194.8 L203.4 194.9 L207.6 194.4 L211.8 194.8 L216 194.7 L220.2 194.6 L224.4 194.4 L228.6 194.8 L232.8 194.8 L237 194.5 L241.2 194.9 L245.4 194.7 L249.6 194.2 L253.8 194.6 L258 195.2 L262.2 195.2 L266.4 195.2 L270.6 195.3 L274.8 195.2 L279 195.1 L283.2 195.4 L287.4 195.4 L291.6 195.3 L295.8 194.9 L300 194.9" stroke="#3987e5" stroke-width="2.5" fill="none" stroke-linejoin="round"/><circle cx="300" cy="194.9" r="4.5" fill="#3987e5"/>
+  <path d="M48 196 L52.2 178.9 L56.4 179.5 L60.6 179.3 L64.8 178.6 L69 177 L73.2 174.5 L77.4 170.1 L81.6 166.8 L85.8 161.6 L90 156.7 L94.2 151.3 L98.4 142.6 L102.6 137.8 L106.8 126.8 L111 120.9 L115.2 116.4 L119.4 112.6 L123.6 102.3 L127.8 98.1 L132 94.5 L136.2 95.1 L140.4 95.5 L144.6 89.9 L148.8 90.5 L153 90.9 L157.2 84.7 L161.4 80.2 L165.6 76.7 L169.8 74.5 L174 76.2 L178.2 68.5 L182.4 67.5 L186.6 68.3 L190.8 67.9 L195 71.7 L199.2 72.4 L203.4 89.6 L207.6 88.1 L211.8 81.2 L216 82.4 L220.2 79.7 L224.4 68.7 L228.6 66.4 L232.8 66 L237 62.7 L241.2 64.4 L245.4 54.6 L249.6 53.9 L253.8 53.3 L258 53.5 L262.2 52.8 L266.4 52.9 L270.6 45.9 L274.8 43.7 L279 35.5 L283.2 36 L287.4 35.8 L291.6 28.1 L295.8 29.4 L300 27.5" stroke="#c98500" stroke-width="2.5" fill="none" stroke-linejoin="round"/><circle cx="300" cy="27.5" r="4.5" fill="#c98500"/>
+  <text x="312" y="28.5">the usual</text><text x="312" y="45.5">table</text><text x="312" y="182">a symmetric</text><text x="312" y="199">one</text>
+</svg>
+<figcaption>How fast the balls are, on average.</figcaption>
+</figure>
+
+<p>For a second you couldn&rsquo;t have told them apart. After a minute the symmetric room was 150 times slower than the other. We did the same to all twelve worlds behind <em>new rules</em>, and every one of them went quiet. You can try it in the demo above: <b>chase</b> is in the panel.</p>
+
+<p>Symmetric forces come with an <b>energy</b>, a landscape in which every step goes downhill. The honey uses up what the fall gives, and at the bottom, in <b>equilibrium</b>, there&rsquo;s nothing left to do. One-sided forces have no such landscape. What is downhill for the one that chases is uphill for the one that flees, and they can keep that up forever, like the monks on Escher&rsquo;s staircase.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 176" role="img" aria-label="Left, a ball rolls down into a valley and lies at the bottom. Right, a ball runs in a ring whose arrows all point the same way round." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <defs>
+    <marker id="ring-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#c98500"/></marker>
+  </defs>
+  <path d="M20 30 C50 128 72 134 105 134 C138 134 160 128 190 30" fill="none" stroke="#3987e5" stroke-width="3"/>
+  <circle cx="34" cy="51" r="9" fill="#ff8168" opacity="0.25"/><circle cx="57" cy="97" r="9" fill="#ff8168" opacity="0.45"/><circle cx="105" cy="122" r="10" fill="#ff8168"/><text x="105" y="166" text-anchor="middle">symmetric: a valley</text>
+  <path d="M340.8 29.1 A52 52 0 0 1 380.5 67.4" fill="none" stroke="#c98500" stroke-width="3" marker-end="url(#ring-tip)"/>
+  <path d="M380.9 90.8 A52 52 0 0 1 342.6 130.5" fill="none" stroke="#c98500" stroke-width="3" marker-end="url(#ring-tip)"/>
+  <path d="M319.2 130.9 A52 52 0 0 1 279.5 92.6" fill="none" stroke="#c98500" stroke-width="3" marker-end="url(#ring-tip)"/>
+  <path d="M279.1 69.2 A52 52 0 0 1 317.4 29.5" fill="none" stroke="#c98500" stroke-width="3" marker-end="url(#ring-tip)"/>
+  <circle cx="311.5" cy="48" r="9" fill="#ff8168" opacity="0.2"/><circle cx="333.2" cy="43.1" r="9" fill="#ff8168" opacity="0.45"/><circle cx="353.8" cy="51.7" r="9" fill="#ff8168" opacity="1"/><text x="330" y="166" text-anchor="middle">one-sided: always downhill</text>
+</svg>
+<figcaption>With an energy, and without one.</figcaption>
+</figure>
+
+<p>In here the push comes for free, because we allowed pulls that aren&rsquo;t returned. Outside, somebody has to pay for it: the fox runs on hares, the hare on grass, and the grass on sunlight. Out of equilibrium, four physicists wrote in 2021, a lack of reciprocity &ldquo;is the rule rather than the exception&rdquo;.</p>
+
+<h3 id="what-comes">A hair to the side</h3>
+
+<p>Press <b>reset</b>, and the same world is born again, crash by crash. The dice only decide on the table and on where everybody starts, and from there on it&rsquo;s all <b>deterministic</b> (<a href="#runs-repeat">4.4</a>). So we ran a room twice, and the second time we moved one ball out of 16,384 to the side, by half a millionth of a reach.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 232" role="img" aria-label="How far the twins are apart, on average, over 40 seconds, on a scale where each line is a thousand times the one below. It climbs straight from less than a billionth of a reach to a whole reach in about 16 seconds, and then stays at about four." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <path d="M112 37.3 H420" stroke="#334155" stroke-width="1"/><text x="104" y="41.3" text-anchor="end" font-size="12" fill="#94a3b8">a reach</text>
+  <path d="M112 83.3 H420" stroke="#334155" stroke-width="1"/><text x="104" y="87.3" text-anchor="end" font-size="12" fill="#94a3b8">a thousandth</text>
+  <path d="M112 129.3 H420" stroke="#334155" stroke-width="1"/><text x="104" y="133.3" text-anchor="end" font-size="12" fill="#94a3b8">a millionth</text>
+  <path d="M112 175.3 H420" stroke="#334155" stroke-width="1"/><text x="104" y="179.3" text-anchor="end" font-size="12" fill="#94a3b8">a billionth</text>
+  <path d="M112 206 H420" stroke="#94a3b8"/>
+  <text x="112" y="224" text-anchor="middle" font-size="12" fill="#94a3b8">0</text>
+  <text x="189" y="224" text-anchor="middle" font-size="12" fill="#94a3b8">10 s</text>
+  <text x="266" y="224" text-anchor="middle" font-size="12" fill="#94a3b8">20 s</text>
+  <text x="343" y="224" text-anchor="middle" font-size="12" fill="#94a3b8">30 s</text>
+  <text x="420" y="224" text-anchor="middle" font-size="12" fill="#94a3b8">40 s</text>
+  <path d="M112 198.9 L119.7 175.7 L127.4 155.4 L135.1 139.4 L142.8 128.4 L150.5 119.3 L158.2 107.4 L165.9 93.8 L173.6 82.6 L181.3 72.6 L189 64.8 L196.7 58 L204.4 52.5 L212.1 48 L219.8 42.9 L227.5 38.3 L235.2 35.2 L242.9 33.9 L250.6 33 L258.3 31.8 L266 30.9 L273.7 30.6 L281.4 30.3 L289.1 30.1 L296.8 30 L304.5 29.3 L312.2 29.3 L319.9 29.2 L327.6 29.1 L335.3 28.7 L343 28.5 L350.7 28.4 L358.4 28.8 L366.1 28.2 L373.8 28.2 L381.5 28.3 L389.2 28.3 L396.9 27.8 L404.6 27.8 L412.3 27.9 L420 27.7" stroke="#c98500" stroke-width="2.5" fill="none" stroke-linejoin="round"/>
+  <text x="212.1" y="101.3">the news runs</text><text x="212.1" y="118.3">through the room</text><text x="281.4" y="59.3">two different worlds</text>
+</svg>
+<figcaption>How far apart the balls of the two rooms are, on average. Each line is a thousand times the one below it.</figcaption>
+</figure>
+
+<p>After five seconds nearly every ball in the room had felt it. The difference grows about fourfold every second, which makes the room <b>chaotic</b> in the mathematical sense, and after twenty seconds the two had different ships on different courses. We know of no formula that says where a ship will be in a minute.</p>
+
+<p>But the ships of both rooms had pink noses and yellow tails, and in both about 84 of 100 balls were in lumps.</p>
+
+<h3 id="is-it-alive">Is it alive?</h3>
+
+<p>Schr&ouml;dinger had an answer in 1944. A piece of matter is alive, he wrote, when it goes on &ldquo;doing something&rdquo; for much longer than we would expect of a dead one. NASA&rsquo;s working definition asks for more: &ldquo;a self-sustaining chemical system capable of Darwinian evolution&rdquo;. Our ships have no offspring that take after them. Neither has a mule, as critics of the definition like to point out.</p>
+
+<p>Still, we&rsquo;ve been writing about them as if they were alive. Yellow <em>likes</em> orange, pink <em>can&rsquo;t stand</em> yellow. In the year of Schr&ouml;dinger&rsquo;s book, Fritz Heider and Marianne Simmel showed 34 people a short film of two triangles and a disc moving about, and asked them to write down what happened. 33 of them wrote about living beings.</p>
+
+<p>In our program, &ldquo;likes&rdquo; means that a number is above zero. In a bacterium there&rsquo;s more to it. It compares how much sugar it has met in the last second with the three seconds before, and if things are getting better, it swims straight on for a little longer before it turns. That&rsquo;s <b>chemotaxis</b>, and we say the bacterium likes sugar. We say it of snails too, and of dogs.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 132" role="img" aria-label="In a row: a plus sign, a ball, a bacterium, a snail, a dog, and you. Above it: it likes, and three dots." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <path d="M14 100 H426" stroke="#334155" stroke-width="1.5"/>
+  <path d="M36 47 v22 M25 58 h22" stroke="#fde68a" stroke-width="4"/>
+  <circle cx="106" cy="58" r="11" fill="#d0e33f"/>
+  <rect x="170" y="51" width="32" height="15" rx="7.5" fill="#86efac"/><path d="M170 58 q-5 -9 -10 0 t-10 0 t-10 0" fill="none" stroke="#86efac" stroke-width="2"/>
+  <path d="M232 72 H270 Q278 72 278 64 V54" fill="none" stroke="#fdba74" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M277 52 l-4 -11 M279 52 l5 -10" stroke="#fdba74" stroke-width="2" stroke-linecap="round"/><circle cx="253" cy="55" r="15" fill="#b45309"/><path d="M250 56 a4 4 0 0 1 8 0 a7 7 0 0 1 -14 0 a10 10 0 0 1 19 -4" fill="none" stroke="#fdba74" stroke-width="2"/>
+  <ellipse cx="313" cy="56" rx="7" ry="14" fill="#92400e" transform="rotate(18 313 56)"/><ellipse cx="347" cy="56" rx="7" ry="14" fill="#92400e" transform="rotate(-18 347 56)"/><circle cx="330" cy="57" r="17" fill="#d6a06a"/><circle cx="324" cy="53" r="2.4" fill="#111827"/><circle cx="336" cy="53" r="2.4" fill="#111827"/><ellipse cx="330" cy="61" rx="4" ry="3" fill="#111827"/><path d="M330 64 q-4 6 -8 2 M330 64 q4 6 8 2" fill="none" stroke="#111827" stroke-width="1.6"/>
+  <circle cx="404" cy="57" r="18" fill="#f5d0a9"/><circle cx="398" cy="53" r="2.2" fill="#111827"/><circle cx="410" cy="53" r="2.2" fill="#111827"/><path d="M397 62 q7 7 14 0" fill="none" stroke="#111827" stroke-width="2" stroke-linecap="round"/>
+  <text x="36" y="120" text-anchor="middle" font-size="12" fill="#94a3b8">a plus sign</text>
+  <text x="106" y="120" text-anchor="middle" font-size="12" fill="#94a3b8">a ball</text>
+  <text x="180" y="120" text-anchor="middle" font-size="12" fill="#94a3b8">a bacterium</text>
+  <text x="256" y="120" text-anchor="middle" font-size="12" fill="#94a3b8">a snail</text>
+  <text x="330" y="120" text-anchor="middle" font-size="12" fill="#94a3b8">a dog</text>
+  <text x="404" y="120" text-anchor="middle" font-size="12" fill="#94a3b8">you</text>
+  <text x="14" y="20">&ldquo;It likes &hellip;&rdquo;</text>
+</svg>
+<figcaption>The same word, six times.</figcaption>
+</figure>
+
+<h3 id="and-we">Thirty-one numbers</h3>
+
+<p>Physicists count thirty-one numbers in our own universe that they can measure but not derive: how strong the forces are, how heavy the particles, how much there is of what. Some of them look <b>fine-tuned</b>. Change them a little, and you may get a universe with nobody in it to ask about them.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 440 212" role="img" aria-label="Above, 36 little squares, 36 numbers, and an arrow to a ship. Below, 31 little squares, 31 numbers, and an arrow to: stars, oceans, cats, and somebody who is reading this." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
+  <defs>
+    <marker id="list-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#94a3b8"/></marker>
+  </defs>
+  <rect x="16" y="14" width="11" height="11" fill="#fde68a"/><rect x="30" y="14" width="11" height="11" fill="#fde68a"/><rect x="44" y="14" width="11" height="11" fill="#fde68a"/><rect x="58" y="14" width="11" height="11" fill="#fde68a"/><rect x="72" y="14" width="11" height="11" fill="#fde68a"/><rect x="86" y="14" width="11" height="11" fill="#fde68a"/><rect x="16" y="28" width="11" height="11" fill="#fde68a"/><rect x="30" y="28" width="11" height="11" fill="#fde68a"/><rect x="44" y="28" width="11" height="11" fill="#fde68a"/><rect x="58" y="28" width="11" height="11" fill="#fde68a"/><rect x="72" y="28" width="11" height="11" fill="#fde68a"/><rect x="86" y="28" width="11" height="11" fill="#fde68a"/><rect x="16" y="42" width="11" height="11" fill="#fde68a"/><rect x="30" y="42" width="11" height="11" fill="#fde68a"/><rect x="44" y="42" width="11" height="11" fill="#fde68a"/><rect x="58" y="42" width="11" height="11" fill="#fde68a"/><rect x="72" y="42" width="11" height="11" fill="#fde68a"/><rect x="86" y="42" width="11" height="11" fill="#fde68a"/><rect x="16" y="56" width="11" height="11" fill="#fde68a"/><rect x="30" y="56" width="11" height="11" fill="#fde68a"/><rect x="44" y="56" width="11" height="11" fill="#fde68a"/><rect x="58" y="56" width="11" height="11" fill="#fde68a"/><rect x="72" y="56" width="11" height="11" fill="#fde68a"/><rect x="86" y="56" width="11" height="11" fill="#fde68a"/><rect x="16" y="70" width="11" height="11" fill="#fde68a"/><rect x="30" y="70" width="11" height="11" fill="#fde68a"/><rect x="44" y="70" width="11" height="11" fill="#fde68a"/><rect x="58" y="70" width="11" height="11" fill="#fde68a"/><rect x="72" y="70" width="11" height="11" fill="#fde68a"/><rect x="86" y="70" width="11" height="11" fill="#fde68a"/><rect x="16" y="84" width="11" height="11" fill="#fde68a"/><rect x="30" y="84" width="11" height="11" fill="#fde68a"/><rect x="44" y="84" width="11" height="11" fill="#fde68a"/><rect x="58" y="84" width="11" height="11" fill="#fde68a"/><rect x="72" y="84" width="11" height="11" fill="#fde68a"/><rect x="86" y="84" width="11" height="11" fill="#fde68a"/><text x="116" y="50">36 numbers</text><path d="M206 45 H236" stroke="#94a3b8" stroke-width="2" marker-end="url(#list-tip)"/>
+  <path d="M289.6 39 L289.6 51 L268 45 z" fill="#f8fafc" opacity="0.7"/><circle cx="300" cy="45" r="4" fill="#d0e33f"/><circle cx="292.4" cy="45" r="4" fill="#d0e33f"/><circle cx="307.6" cy="45" r="4" fill="#d0e33f"/><circle cx="296.2" cy="38.4" r="4" fill="#d0e33f"/><circle cx="296.2" cy="51.6" r="4" fill="#d0e33f"/><circle cx="303.8" cy="38.4" r="4" fill="#d0e33f"/><circle cx="303.8" cy="51.6" r="4" fill="#d0e33f"/><circle cx="318.4" cy="45" r="4" fill="#ff8168"/><circle cx="310.8" cy="45" r="4" fill="#ff8168"/><circle cx="326" cy="45" r="4" fill="#ff8168"/><circle cx="314.6" cy="38.4" r="4" fill="#ff8168"/><circle cx="314.6" cy="51.6" r="4" fill="#ff8168"/><circle cx="322.2" cy="38.4" r="4" fill="#ff8168"/><circle cx="322.2" cy="51.6" r="4" fill="#ff8168"/><circle cx="336.8" cy="45" r="4" fill="#e33fd0"/><circle cx="329.2" cy="45" r="4" fill="#e33fd0"/><circle cx="344.4" cy="45" r="4" fill="#e33fd0"/><circle cx="333" cy="38.4" r="4" fill="#e33fd0"/><circle cx="333" cy="51.6" r="4" fill="#e33fd0"/><circle cx="340.6" cy="38.4" r="4" fill="#e33fd0"/><circle cx="340.6" cy="51.6" r="4" fill="#e33fd0"/><text x="364" y="50">ships</text>
+  <rect x="16" y="124" width="11" height="11" fill="#7dd3fc"/><rect x="30" y="124" width="11" height="11" fill="#7dd3fc"/><rect x="44" y="124" width="11" height="11" fill="#7dd3fc"/><rect x="58" y="124" width="11" height="11" fill="#7dd3fc"/><rect x="72" y="124" width="11" height="11" fill="#7dd3fc"/><rect x="86" y="124" width="11" height="11" fill="#7dd3fc"/><rect x="16" y="138" width="11" height="11" fill="#7dd3fc"/><rect x="30" y="138" width="11" height="11" fill="#7dd3fc"/><rect x="44" y="138" width="11" height="11" fill="#7dd3fc"/><rect x="58" y="138" width="11" height="11" fill="#7dd3fc"/><rect x="72" y="138" width="11" height="11" fill="#7dd3fc"/><rect x="86" y="138" width="11" height="11" fill="#7dd3fc"/><rect x="16" y="152" width="11" height="11" fill="#7dd3fc"/><rect x="30" y="152" width="11" height="11" fill="#7dd3fc"/><rect x="44" y="152" width="11" height="11" fill="#7dd3fc"/><rect x="58" y="152" width="11" height="11" fill="#7dd3fc"/><rect x="72" y="152" width="11" height="11" fill="#7dd3fc"/><rect x="86" y="152" width="11" height="11" fill="#7dd3fc"/><rect x="16" y="166" width="11" height="11" fill="#7dd3fc"/><rect x="30" y="166" width="11" height="11" fill="#7dd3fc"/><rect x="44" y="166" width="11" height="11" fill="#7dd3fc"/><rect x="58" y="166" width="11" height="11" fill="#7dd3fc"/><rect x="72" y="166" width="11" height="11" fill="#7dd3fc"/><rect x="86" y="166" width="11" height="11" fill="#7dd3fc"/><rect x="16" y="180" width="11" height="11" fill="#7dd3fc"/><rect x="30" y="180" width="11" height="11" fill="#7dd3fc"/><rect x="44" y="180" width="11" height="11" fill="#7dd3fc"/><rect x="58" y="180" width="11" height="11" fill="#7dd3fc"/><rect x="72" y="180" width="11" height="11" fill="#7dd3fc"/><rect x="86" y="180" width="11" height="11" fill="#7dd3fc"/><rect x="16" y="194" width="11" height="11" fill="#7dd3fc"/><text x="116" y="160">31 numbers</text><path d="M206 155 H236" stroke="#94a3b8" stroke-width="2" marker-end="url(#list-tip)"/><text x="262" y="142">stars, oceans, cats,</text><text x="262" y="162">and somebody who is</text><text x="262" y="182">reading this</text>
+</svg>
+<figcaption>Thirty-six from dice, and thirty-one measured.</figcaption>
+</figure>
+
+<p>Those who counted them say that four answers are going round. It&rsquo;s a fluke. Or there are a great many universes with other numbers, and we can only find ourselves in one that allows us. Or somebody made this one, or simulates it, and chose them. Or it takes no luck at all, because something would have come to life with nearly any numbers.</p>
+
+<p>The last one we could try, on worlds in two dimensions. With the dice set as they are in the demo, about one table in eight makes something that runs.</p>
+
+<p>There are more than four billion tables, one for every number you can give the dice. Ten seconds for each would take you 1,361 years, and we&rsquo;ve looked at a few hundred. In the panel, under <em>more</em>, the <kbd>&gt;</kbd> goes on to the next. After a few taps you&rsquo;re most likely the first to see what is in there.</p>
+
+<p class="dim"><b>Where the quotes and numbers come from.</b> Leibniz, <em>Monadology</em> (1714), section 17. Plutarch, <em>Life of Theseus</em>, 23. R. Sender and R. Milo, <a href="https://www.nature.com/articles/s41591-020-01182-9">The distribution of cellular turnover in the human body</a>, <em>Nature Medicine</em> 27 (2021). E. Schr&ouml;dinger, <em>What Is Life?</em> (1944), chapter 6. M. Fruchart, R. Hanai, P. B. Littlewood and V. Vitelli, <a href="https://arxiv.org/abs/2003.13176">Non-reciprocal phase transitions</a>, <em>Nature</em> 592 (2021). The mule: <a href="https://plato.stanford.edu/entries/life/">Life</a>, <em>Stanford Encyclopedia of Philosophy</em>. F. Heider and M. Simmel, <em>An Experimental Study of Apparent Behavior</em>, <em>American Journal of Psychology</em> 57 (1944). J. E. Segall, S. M. Block and H. C. Berg, <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC387059">Temporal comparisons in bacterial chemotaxis</a>, <em>PNAS</em> 83 (1986). M. Tegmark, A. Aguirre, M. J. Rees and F. Wilczek, <a href="https://arxiv.org/abs/astro-ph/0511774">Dimensionless constants, cosmology and other dark matters</a>, <em>Physical Review D</em> 73 (2006). The rest is our own: world number 8846 with 16,384 particles, and 200 flat worlds. The lumps were found with DBSCAN, and a ship under way is one of at least 40 balls that does more than a reach a second. Not quoted above, and only four pages long: P. W. Anderson&rsquo;s classic on <b>emergence</b>, <a href="https://doi.org/10.1126/science.177.4047.393">More Is Different</a>, <em>Science</em> 177 (1972).</p>
+
+<h2 id="tour">How the computer does it</h2>
+<p>Tens of thousands of particles, and each has to look at everybody around it, sixty times a second and more. To see how a computer keeps up with that, we go to a flat world, where they all live on a tabletop and we look down on them. It came first, and it&rsquo;s easier to draw.</p>
+
+<figure class="picture wide">
+<img width="960" height="600" src="particle_life_pictures/hero.jpg" alt="A dark world full of small glowing creatures: round cells with a bright core and a skin of another colour, clumps of several cells, waving fringes, and an orange comet with a yellow tail.">
+<figcaption>A flat world that has been running for 25 seconds.</figcaption>
+</figure>
+
+<p>There are round cells in it with a bright core and a skin of another colour, and bigger things made of several cells, with fringes that wave. An orange comet is on its way, dragging a yellow tail, and everybody in its path gets out of the way.</p>
+
+<p>The stops:</p>
+
+<ul>
+  <li><a href="#tour-net">How not to ask everybody</a></li>
+  <li><a href="#tour-helpers">A thousand helpers, and one long bench</a></li>
+  <li><a href="#tour-clock">As many steps as fit</a></li>
+  <li><a href="#tour-lamps">Every dot is a little lamp</a></li>
+  <li><a href="#tour-seed">A world in a number</a></li>
+  <li><a href="#tour-search">Runners and wheels</a></li>
+  <li><a href="#tour-water">The same net, under water</a></li>
+  <li><a href="#tour-room">From a tabletop to a room</a></li>
+  <li><a href="#tour-beyond">And beyond</a></li>
+  <li><a href="#tour-try">Try it yourself</a></li>
+</ul>
 
 <h3 id="tour-net">How not to ask everybody</h3>
 
-<p>Now the bad news. On a large screen there are 65,536 particles. If each of them had to look at every other, that would be more than four billion looks, for one tiny step in time. And we want sixty steps a second, at the very least.</p>
+<p>On a large screen there are 65,536 particles. If each of them looked at every other, that would be more than four billion looks for one tiny step in time, and we want sixty steps a second at the very least. But nobody feels anything beyond the reach, so nearly all of those looks would be for nothing.</p>
 
-<p>But we just said that a particle can only see so far. So nearly all of those looks would find nobody. The question is how to know that <em>before</em> looking.</p>
-
-<p>How do you find a book in a library? You don&rsquo;t walk past every shelf. Books about the same thing stand side by side, and a mark tells you where. We do the same. We lay a net of squares over the world, and number the squares row by row, the way you read a page. Then we line up all particles in the computer&rsquo;s memory by the number of their square.</p>
+<p>Libraries have solved this. Books about the same thing stand side by side, and a mark tells you where. So we lay a net of squares over the world, a <b>uniform grid</b>, and number the squares row by row, the way you read a page. Then we line up all particles in the computer&rsquo;s memory by the number of their square (<a href="#layout">3.2</a>).</p>
 
 <figure class="drawing">
 <svg viewBox="0 0 440 300" role="img" aria-label="A net of squares over a crowd of dots. A circle around one of them touches only the five by five squares around it. Below, all squares in one long line: the twenty-five are five short stretches of it." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
@@ -185,29 +412,27 @@
   <text x="25" y="242">the same squares, lined up in memory</text>
   <text x="25" y="290" font-size="12" fill="#94a3b8">row 1</text><text x="73.8" y="290" font-size="12" fill="#94a3b8">row 2</text><text x="415" y="290" font-size="12" fill="#94a3b8" text-anchor="end">row 8</text>
 </svg>
-<figcaption>Everybody that the pink one can see is in the blue squares. In memory, those are five short stretches.</figcaption>
+<figcaption>Everybody that the pink one can feel is in the blue squares. In memory, those are five short stretches.</figcaption>
 </figure>
 
-<p>Now everything falls into place. A square is half as wide as the reach, so whoever is near is in a particle&rsquo;s own square or in the 24 around it. That&rsquo;s five rows of five. And because the squares of a row follow each other in memory, each row is one stretch that can be read from one end to the other. And where the circle doesn&rsquo;t reach a row&rsquo;s outer squares, it leaves them out. In an even crowd, a particle now looks at about 430 others, and more than half of them are real neighbours. Not 65,536.</p>
+<p>A square is half as wide as the reach, so whoever is near is in a particle&rsquo;s own square or in the 24 around it, five rows of five. The squares of a row follow each other in memory, so a row is one stretch that can be read from one end to the other, and where the circle doesn&rsquo;t reach a row&rsquo;s outer squares, they are left out (<a href="#stretches">3.5</a>). In an even crowd a particle now looks at about 430 others, and more than half of them are real neighbours.</p>
 
 <div class="pictures large">
-<figure><img width="400" height="400" src="particle_life_pictures/shelf_1.jpg" alt="Dots in all colours of the rainbow, thoroughly mixed, like confetti."><figcaption>Every particle in the colour of its place in memory, at the start. Neighbours in the world are strangers in memory.</figcaption></figure>
-<figure><img width="400" height="400" src="particle_life_pictures/shelf_3.jpg" alt="The same dots, now in bands: red at the top, then yellow, green, blue, and pink at the bottom."><figcaption>The same particles after two steps. Who is near in the world is near in memory.</figcaption></figure>
+<figure><img width="400" height="400" src="particle_life_pictures/shelf_1.jpg" alt="Dots in all colours of the rainbow, thoroughly mixed, like confetti."><figcaption>Every particle in the colour of its place in memory. At the start, neighbours in the world are far apart in there.</figcaption></figure>
+<figure><img width="400" height="400" src="particle_life_pictures/shelf_3.jpg" alt="The same dots, now in bands: red at the top, then yellow, green, blue, and pink at the bottom."><figcaption>After two steps, who is near in the world is near in memory.</figcaption></figure>
 </div>
 
-<p>Lining them up brings a second gift. A computer doesn&rsquo;t fetch its memory number by number, but in large gulps. When neighbours lie side by side, one gulp brings a whole crowd of them.</p>
+<p>This <b>locality</b> helps a second time when the memory is read. A computer fetches it in larger gulps, the <b>cache lines</b>, and one gulp now brings several neighbours.</p>
 
-<p>Of course everybody keeps moving, so the line is made anew at every step. That&rsquo;s cheaper than it sounds, and the next stop shows how it&rsquo;s done.</p>
+<p>The particles keep moving, so the line is made anew at every step. That&rsquo;s cheaper than it sounds, as the next stop shows.</p>
 
-<p>By the way: this world has no edges. Who leaves on the right comes back on the left, and who leaves at the top comes back at the bottom, as in old video games. A particle at the edge looks across it, too. And so can you: drag the view as far as you like, it never ends.</p>
-
-<p class="dim"><b>In the experts&rsquo; words:</b> this is <b>neighbour search</b> on a <b>uniform grid</b>. Memory that is read in gulps has <b>cache lines</b>, and data that lies the way it is read has good <b>locality</b>. A world without edges has <b>periodic boundaries</b>, and its shape is a <b>torus</b>. Details: <a href="#layout">3.2</a>, <a href="#stretches">3.5</a>.</p>
+<p>By the way, this world has no edges. Who leaves on the right comes back on the left, and who leaves at the top comes back at the bottom, as in old video games. A particle at the edge feels those across it, too. With such <b>periodic boundaries</b>, the world has the shape of a <b>torus</b>, the skin of a doughnut. You can drag the view as far as you like, and it never ends.</p>
 
 <h3 id="tour-helpers">A thousand helpers, and one long bench</h3>
 
-<p>All of this runs on the graphics card, which has thousands of small helpers that work at the same time. For most of the job that&rsquo;s wonderful: one helper for each particle, and off they go. But how do thousands of helpers line up a crowd <em>together</em>? If each simply takes the next free place, two will take the same one.</p>
+<p>All of this runs on the graphics card, which has thousands of small helpers. They work at the same time and on the same little program, a <b>compute shader</b> or <b>kernel</b>. For most of the job that&rsquo;s simple: one helper takes care of one particle, and none of them needs to know about the others. Lining up a crowd is something they have to do <em>together</em>, though. If each just took the next free place, two would take the same one.</p>
 
-<p>Here is the trick. Think of a long bench, and guests that should sit down square by square.</p>
+<p>A <b>counting sort</b> gets around that in three rounds (<a href="#three-kernels">3.3</a>). Think of a long bench, and of guests who are to sit down square by square.</p>
 
 <figure class="drawing">
 <svg viewBox="0 0 440 242" role="img" aria-label="Four squares hold three, none, two and three dots. Added up, their first seats are 0, 3, 3 and 5. Below, eight seats in a row, taken square by square." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
@@ -233,30 +458,28 @@
   <rect x="350" y="184" width="31" height="31" fill="#1e293b" stroke="#3fd0e3" stroke-width="1.5"/><circle cx="365.5" cy="199.5" r="5.5" fill="#3fd0e3"/><text x="365.5" y="232" text-anchor="middle" font-size="12" fill="#94a3b8">6</text>
   <rect x="384" y="184" width="31" height="31" fill="#1e293b" stroke="#3fd0e3" stroke-width="1.5"/><circle cx="399.5" cy="199.5" r="5.5" fill="#3fd0e3"/><text x="399.5" y="232" text-anchor="middle" font-size="12" fill="#94a3b8">7</text>
 </svg>
-<figcaption>The green ones know that their part of the bench begins at seat 3, although none of them ever met a red one.</figcaption>
+<figcaption>Eight particles from four squares, and the bench they end up on.</figcaption>
 </figure>
 
 <ol>
   <li><b>Count.</b> Every particle calls out its square, and we count how many there are in each.</li>
-  <li><b>Add up.</b> One helper walks along the counts and adds them as it goes. Before the green ones there are three red ones, so green begins at seat 3.</li>
-  <li><b>Sit down.</b> Every particle goes to its square&rsquo;s part of the bench, takes the last seat that is still free there, and crosses it off <em>in the same instant</em>, before anybody else can look.</li>
+  <li><b>Add up.</b> One helper walks along the counts and adds them as it goes, a <b>prefix sum</b>. Before the green ones there are three red ones, so green begins at seat 3.</li>
+  <li><b>Sit down.</b> Every particle goes to its square&rsquo;s part of the bench. In one <b>atomic operation</b>, before anybody else can look, it takes the last seat that is still free there and crosses it off.</li>
 </ol>
 
-<p>Who sits next to whom within a square is now a matter of luck: whoever has the faster helper is first. That sounds harmless, but it isn&rsquo;t. Computers round their numbers, so the same numbers added in another order give another sum, off by a hair. In a world like this one, a hair is enough: half a minute later it&rsquo;s a different world. So in the end each particle has a look at who else is in its square, and they settle on a fixed order. Then the same beginning always gives the same world, down to the last dot.</p>
+<p>Who sits next to whom within a square is now a matter of luck: whoever has the faster helper is first. That sounds harmless. But computers round their numbers, so the same numbers added in another order give another sum, off by a hair, and you know what <a href="#what-comes">a hair</a> does. So in the end each particle has a look at who else is in its square, and they settle on a fixed order (<a href="#fixed-order">3.4</a>). Then the same beginning always gives the same world, down to the last dot (<a href="#runs-repeat">4.4</a>).</p>
 
-<p>For the same reason, nobody ever writes where somebody else is reading. Everybody reads from the old bench, and writes to their own seat on a new one.</p>
-
-<p class="dim"><b>In the experts&rsquo; words:</b> the helpers run <b>compute shaders</b>, also called <b>kernels</b>. This way of lining up is a <b>counting sort</b>, adding as you go is a <b>prefix sum</b>, and taking a seat in one instant is an <b>atomic operation</b>. Reading what somebody else is writing is a <b>data race</b>, and a program that always does the same is <b>deterministic</b>. Details: <a href="#three-kernels">3.3</a>, <a href="#fixed-order">3.4</a>, <a href="#runs-repeat">4.4</a>.</p>
+<p>For the same reason no particle may write where another one is reading, or it would be a <b>data race</b>. Each reads from the old bench, and writes to its own seat on a new one.</p>
 
 <h3 id="tour-clock">As many steps as fit</h3>
 
-<p>Time in this world goes in small steps, a sixtieth of a second each. At every step a particle feels its neighbours, gets a little faster or slower, and moves a little.</p>
+<p>The <b>timestep</b> is always a sixtieth of a second: with a longer or a shorter one, the same start would lead to another life.</p>
 
-<p>How many steps for each picture on the screen? One is the easy answer, but not a good one. On a phone that shows 120 pictures a second, the world would run twice as fast as on an ordinary screen. And a strong graphics card, with time for thirty steps, would sleep through most of it.</p>
+<p>With one step for each picture on the screen, the world would run twice as fast on a phone that shows 120 pictures a second as on an ordinary one, and a strong graphics card, with time for thirty, would sleep through most of it.</p>
 
-<p>Some worlds have a right speed. Everybody knows how water falls, so zimr&rsquo;s water demo looks at the clock, and takes as many steps as time has gone by. But nobody knows how fast a creature made of dots ought to live! So here we can ask for all there is: as many steps as this machine can take, as long as the screen still gets its 60 pictures a second.</p>
+<p>Some worlds have a right speed. Everybody knows how water falls, so our water demo looks at the clock, and takes as many steps as time has gone by (<a href="#right-speed">6.2</a>). How fast a creature made of dots ought to live, nobody knows. So here we take all we can get: as many steps as this machine manages, as long as the screen still gets its 60 pictures a second.</p>
 
-<p>How many is that? Nobody can say in advance. But the program can try. It begins with one step for each picture, then takes two, four, eight, and all it looks at is whether the pictures still come on time. When they don&rsquo;t, that was too much. It goes back to a little less than what fits, stays there for two seconds, and then, carefully, tries one more.</p>
+<p>The program finds that number by trying. It begins with one step for each picture, then takes two, four, eight, and watches whether the pictures still come on time. Computers find out in the same way how fast they can send over the internet, where it has the name <b>slow start</b>. Once the pictures come late, the clock goes back to a little less than what fits, stays there for two seconds, and then, carefully, tries one more.</p>
 
 <figure class="drawing">
 <svg viewBox="0 0 440 226" role="img" aria-label="How many steps a picture gets, over twelve seconds: 1, 2, 4, 8, 16, 32, where pictures come late, then 14, slowly up to 17, late again, 13 for four seconds, and up once more. What fits is 14." font-family="system-ui, sans-serif" font-size="14" fill="#cbd5e1">
@@ -280,48 +503,44 @@
   <text x="428" y="95.8" text-anchor="end" fill="#fde68a">what fits</text>
   <text x="125.6" y="52" fill="#fb7185">too many: pictures come late</text>
 </svg>
-<figcaption>Twelve seconds on a machine that has time for 14 steps in each picture. Nobody tells it. It finds out.</figcaption>
+<figcaption>Twelve seconds on a machine that has time for 14 steps in each picture. The red marks are pictures that came late. It takes a few of them before the clock goes back.</figcaption>
 </figure>
 
-<p>Why try again at all? Because things change. A phone gets warm and slows down, and a step takes longer once the particles have gathered in crowds. But each time the clock has to go back, it waits twice as long before the next try: two seconds, four, eight, and in the end two minutes. So you&rsquo;ll hardly ever notice.</p>
-
-<p class="dim"><b>In the experts&rsquo; words:</b> steps that are always equally long are a <b>fixed timestep</b>. Taking twice as much until it&rsquo;s too much is a <b>slow start</b>, and waiting twice as long after each failure is <b>exponential backoff</b>. Computers share the internet in much the same way. Details: <a href="#clock">6.1</a>, <a href="#right-speed">6.2</a>.</p>
+<p>It has to keep trying, because things change. A phone gets warm and slows down, and a step takes longer once the particles have gathered in crowds. But after each failure the clock waits twice as long before the next try: two seconds, four, eight, and in the end two minutes. This <b>exponential backoff</b> makes the tries so rare that you&rsquo;ll hardly ever notice one (<a href="#clock">6.1</a>).</p>
 
 <h3 id="tour-lamps">Every dot is a little lamp</h3>
 
-<p>Now we have 65,536 new places for every picture, and they are in the memory of the graphics card. That&rsquo;s a stroke of luck, because it&rsquo;s the graphics card that has to draw them. So they never travel at all. The rest of the computer only says &ldquo;one more step&rdquo;, and then &ldquo;now draw them&rdquo;.</p>
+<p>Now there are 65,536 new places for every picture, and they are in the memory of the graphics card, which does the drawing as well. So they never travel at all. The rest of the computer only says &ldquo;one more step&rdquo;, and then &ldquo;now draw them&rdquo; (<a href="#draw-storage">7.1</a>).</p>
 
-<p>We could draw each particle as a coloured disc. That&rsquo;s clear, and a bit dull. So let each of them be a little lamp instead.</p>
+<p>We could draw each particle as a coloured disc. That&rsquo;s clear, and a bit dull. So each of them is a little lamp instead, and where lamps overlap, their light adds up (<b>additive blending</b>).</p>
 
 <div class="pictures large">
-<figure><img width="400" height="400" src="particle_life_pictures/lamps_add.jpg" alt="Crisp dots in six colours on black."><figcaption>Lamps. Where they overlap, their light adds up.</figcaption></figure>
+<figure><img width="400" height="400" src="particle_life_pictures/lamps_add.jpg" alt="Crisp dots in six colours on black."><figcaption>Lamps, and nothing else.</figcaption></figure>
 <figure><img width="400" height="400" src="particle_life_pictures/lamps_glow.jpg" alt="The same dots, each crowd with a soft halo around it."><figcaption>With a glow around what is bright.</figcaption></figure>
 <figure><img width="400" height="400" src="particle_life_pictures/lamps_trail.jpg" alt="The same dots; those that move have become short streaks."><figcaption>With a trail behind what moves.</figcaption></figure>
 </div>
 
-<p>Light that adds up has a catch. A screen has a brightest white, and a crowd of lamps soon goes beyond it. The usual way is to cut off what is too much. But then the red of an orange lamp is cut off first, while its green goes on growing. So orange turns yellow, and then white, and in the end every crowd looks the same.</p>
+<p>Light that adds up has a catch. A screen has a brightest white, and a crowd of lamps soon goes beyond it. The usual way is to cut off what is too much. But then the red of an orange lamp is cut off first, while its green goes on growing, so orange turns yellow, then white, and in the end every crowd looks the same.</p>
 
 <div class="pictures large">
 <figure><img width="400" height="400" src="particle_life_pictures/dense_usual.jpg" alt="Crowds of lamps whose middles are pale or white."><figcaption>Cut off at the brightest white. The middle of every crowd is washed out.</figcaption></figure>
-<figure><img width="400" height="400" src="particle_life_pictures/dense_keeps.jpg" alt="The same crowds in strong colours."><figcaption>The same light, pressed down gently, and its colour kept.</figcaption></figure>
+<figure><img width="400" height="400" src="particle_life_pictures/dense_keeps.jpg" alt="The same crowds in strong colours."><figcaption>The same light, pressed down gently, with its colour kept.</figcaption></figure>
 </div>
 
-<p>So we add up the light in a picture that knows no brightest white. Only at the very end do we press the sum down to what a screen can show, all three colours together. An orange crowd stays orange, however many there are.</p>
+<p>So we add up the light in a picture that knows no brightest white, a <b>high dynamic range</b> buffer, or <b>HDR</b>. Only at the very end does the <b>tone mapping</b> press the sum down to what a screen can show, all three colours together, so that an orange crowd stays orange however many there are (<a href="#film-curve">8.2</a>).</p>
 
-<p><b>The glow.</b> Around a street lamp at night you see a halo, because some of its light goes astray in your eye. To smear every lamp over its surroundings would take an age. But a small picture is quickly smeared. So we make our picture half as large, and half again, five times, and blur it a tiny bit on the way. In the smallest one, a tiny blur is as wide as a whole creature. Then we go back up the stairs, and each picture gets what the smaller one holds added to it.</p>
+<p><b>The glow.</b> Around a street lamp at night you see a halo, because some of its light goes astray in your eye. For such a <b>bloom</b>, every lamp would have to be smeared over its surroundings, and that would take an age. But a small picture is quickly smeared. So we make our picture half as large, and half again, five times, and blur it a tiny bit on the way. In the smallest one, a tiny blur is as wide as a whole creature. Then we go back up these stairs, the <b>mip chain</b>, and each picture gets what the smaller one holds added to it (<a href="#glow-stairs">8.3</a>).</p>
 
 <figure class="picture">
 <img width="497" height="240" src="particle_life_pictures/stair.jpg" alt="The same picture five times in a row, each half as large as the one before.">
-<figcaption>All five together have a third as many dots as the large one. That&rsquo;s why the glow is cheap.</figcaption>
+<figcaption>All five together have a third as many dots as the large one, so the glow is cheap.</figcaption>
 </figure>
 
-<p><b>The trail.</b> For every new picture we don&rsquo;t throw the old light away. We let it fade. What moves leaves a streak, and what stands still looks as before.</p>
-
-<p class="dim"><b>In the experts&rsquo; words:</b> adding light is <b>additive blending</b>, and a picture without a brightest white is a <b>high dynamic range</b> buffer, <b>HDR</b>. Pressing it down is <b>tone mapping</b>, the halo is <b>bloom</b>, and the stairs are a <b>mip chain</b>. Details: <a href="#draw-storage">7.1</a>, <a href="#film-curve">8.2</a>, <a href="#glow-stairs">8.3</a>, <a href="#trail">8.4</a>.</p>
+<p><b>The trail.</b> The old light isn&rsquo;t thrown away when a new picture begins. It fades (<a href="#trail">8.4</a>).</p>
 
 <h3 id="tour-seed">A world in a number</h3>
 
-<p>Where do the thirty-six numbers come from? From dice. But these dice are special. Tell them a number, the <b>seed</b>, and they always fall the same way for it. The world at the top of this page is number 5. Number 6 is another world altogether. There are more than four billion of them, and nobody has seen them all.</p>
+<p>The dice behind the table are special ones. Tell them a number, the <b>seed</b>, and they always fall the same way for it. They&rsquo;re <b>pseudo-random</b>: a <b>hash function</b> stirs the number until what comes out looks like chance (<a href="#rules-table">5.1</a>). The flat world up there is number 5, and the room at the top of this page is number 8846. Numbers 6 and 8847 are other worlds altogether.</p>
 
 <div class="pictures small">
 <figure><img width="240" height="240" src="particle_life_pictures/seed_1.jpg" alt="Round cells of several colours with fringes."><figcaption>1</figcaption></figure>
@@ -335,10 +554,10 @@
 </div>
 <p class="dim">Eight of them, each after fifteen seconds.</p>
 
-<p>With plain dice alone, most worlds would be boring. They freeze, or they boil over. After trying many, we found out what makes the difference: how one-sided the feelings are. So there is a slider for just that, called <b>chase</b>.</p>
+<p>With plain dice alone, most worlds would be boring. They freeze, or they boil over. After trying many, we found out what makes the difference: how one-sided the table is, which is what <b>chase</b> sets.</p>
 
 <div class="pictures small">
-<figure><img width="240" height="240" src="particle_life_pictures/chase_0.jpg" alt="Round violet balls and caterpillars of several colours, sharp to the last dot."><figcaption><b>chase 0</b><br>All feelings are shared. Everybody has come to rest.</figcaption></figure>
+<figure><img width="240" height="240" src="particle_life_pictures/chase_0.jpg" alt="Round violet balls and caterpillars of several colours, sharp to the last dot."><figcaption><b>chase 0</b><br>Whatever one feels, the other feels too. All has come to rest.</figcaption></figure>
 <figure><img width="240" height="240" src="particle_life_pictures/chase_0_25.jpg" alt="A few round cells in an empty dark, and something large and bright at the edge."><figcaption><b>0.25</b><br>A few quiet ones, and a giant on the move.</figcaption></figure>
 <figure><img width="240" height="240" src="particle_life_pictures/chase_0_45.jpg" alt="Cells of several colours, with manes of streaks around them."><figcaption><b>0.45</b><br>Creatures that live and move.</figcaption></figure>
 <figure><img width="240" height="240" src="particle_life_pictures/chase_0_7.jpg" alt="Crowds of streaks that flow past each other."><figcaption><b>0.7</b><br>Crowds that stream. Nothing lasts for long.</figcaption></figure>
@@ -346,19 +565,15 @@
 </div>
 <p class="dim">The same world five times, each after a minute. Only the chase is different.</p>
 
-<p>Life, it turns out, is a little less than half-way between a crystal and a soup. Two more sliders season it. <b>Kinship</b> is how much each kind likes its own, and <b>variety</b> is how much the kinds differ in how far they can see.</p>
+<p>The stretch around 0.45, between a crystal and a soup, is the <b>edge of chaos</b>. Two more sliders season it: <b>kinship</b> is how much each kind likes its own, and <b>variety</b> is how much the kinds differ in how far they can feel.</p>
 
-<p>When you find a world you like, you can send it to a friend. All that it is fits into one short line of text. Copy it here, paste it there, and the same creatures are born again.</p>
-
-<p class="dim"><b>In the experts&rsquo; words:</b> dice that always fall the same way are <b>pseudo-random numbers</b>, and these come from a <b>hash function</b>. The place between the crystal and the soup is often called the <b>edge of chaos</b>. Details: <a href="#rules-table">5.1</a>, <a href="#life-as-text">5.3</a>.</p>
+<p>When you find a world you like, you can send it to a friend. All that it is fits into one short line of text (<a href="#life-as-text">5.3</a>). Copy it here, paste it there, and the same creatures are born again.</p>
 
 <h3 id="tour-search">Runners and wheels</h3>
 
-<p>In most of these worlds something pretty grows, and then it sits there and trembles a little. In one out of eight, something shoots about like a comet. Can you tell from the table which ones those are? Not for sure. But there are two things to look out for.</p>
+<p>In most of these worlds something pretty grows, and then it sits there and trembles a little. In a few, something shoots about like a comet. The table can&rsquo;t tell you for sure which ones those are, but there are two things to look out for.</p>
 
-<p><b>A runner.</b> Remember yellow, who goes after violet. If violet flees harder than yellow follows, yellow loses it. If violet likes yellow just as much, they hug, and that&rsquo;s the end of the story. But in between there are couples that stay together and never come to rest. Yellow pushes from behind, violet slips away in front, and off they go. The less violet cares, the faster.</p>
-
-<p>There&rsquo;s one catch. Yellow has to like its own kind even more than it likes violet. Otherwise it flows around violet, swallows it, and sits there, full and happy.</p>
+<p><b>A runner</b> is the <a href="#tour-couples">third couple</a> again, where one goes after another that would rather be somewhere else. If the one in front flees too hard, the other loses it. If it likes the other just as much, they hug and stop. In between there are couples that stay together and never come to rest, and the less the one in front cares, the faster they go. As with the <a href="#tour-rocket">rocket</a>, each has to like its own kind at least as much, or the one behind flows around the one in front.</p>
 
 <div class="pictures small">
 <figure><img width="240" height="240" src="particle_life_pictures/runner_1.jpg" alt="A comet with a yellow nose, a cyan collar and an orange body that trails off, high in the picture."><figcaption>now</figcaption></figure>
@@ -369,7 +584,7 @@
 </div>
 <p class="dim">A runner, in world number 1757. Orange goes after cyan with all its might (1.00), and cyan doesn&rsquo;t care (&minus;0.01). Cyan goes after yellow (0.94), who likes it a little (0.30). So orange pushes cyan, cyan pushes yellow, and yellow is the nose of a comet.</p>
 
-<p><b>A wheel.</b> Now take three kinds, each of them after the next, and the last after the first. Nobody ever catches anybody. So they go round and round, like three dogs after each other&rsquo;s tails.</p>
+<p><b>A wheel</b> takes three kinds, each of them after the next, and the last after the first. They go round and round, like three dogs after each other&rsquo;s tails.</p>
 
 <div class="pictures small">
 <figure><img width="240" height="240" src="particle_life_pictures/wheel_1.jpg" alt="A ball of three colours, cyan, green and orange, with a fringe of yellow streaks. Cyan is at the bottom."><figcaption>now</figcaption></figure>
@@ -380,7 +595,7 @@
 </div>
 <p class="dim">A wheel, in world number 13987. Cyan goes after orange (1.00), orange after green (1.00), and green after cyan (0.98). Nobody wants the one behind. Follow the cyan one: once round in 1.8 seconds.</p>
 
-<p>So we sent the computer to look. First it only read tables, 20,000 of them, and picked those with the makings of runners and wheels. That takes less time than a blink. Then it let the best 200 of them live, for twenty seconds each, and measured two things. How far does a creature get? And is there a motion that comes back again and again, like a heartbeat? Of worlds picked by chance, one in eight has fast creatures. Of those it picked as runners, two in three do.</p>
+<p>To find more of such <b>active matter</b>, we sent the computer to look. First it only read tables, 20,000 of them in less than a tenth of a second, and picked those with the makings of runners and wheels. Then it let the best 200 of them live, for twenty seconds each, and gave marks. The <b>objective function</b> of this search has two parts: how far a creature gets, and whether there is a motion that comes back again and again, like a heartbeat. Of worlds picked by chance, one in eight has fast creatures. Of those it picked as runners, two in three do (<a href="#which-rules">5.2</a>).</p>
 
 <p>Then we had a look ourselves. These twelve are behind the button <em>new rules</em>:</p>
 
@@ -400,37 +615,26 @@
 </div>
 <p class="dim">Each after fifteen seconds. Most of them are at their best when they move, so go and see.</p>
 
-<p class="dim"><b>In the experts&rsquo; words:</b> feelings that aren&rsquo;t mutual are <b>non-reciprocal</b> forces, and whatever keeps moving by itself is <b>active matter</b>. Going through many worlds with a program that knows what it wants is a <b>search</b> with an <b>objective function</b>. Details: <a href="#which-rules">5.2</a>.</p>
-
 <h3 id="tour-water">The same net, under water</h3>
 
-<p>Forget the likes and dislikes for a moment. Let every particle mind just one thing: how crowded it is. Where it&rsquo;s too crowded, they push each other apart. Where it&rsquo;s too empty, they pull together. Add gravity and four walls, and you have water.</p>
+<p>Forget the likes and dislikes for a moment. Let every particle mind just one thing: how crowded it is. Where it&rsquo;s too crowded, they push each other apart. Where it&rsquo;s too empty, they pull together. Add gravity and four walls, and you have water. The recipe is the <b>double density relaxation</b> of Clavet, Beaudoin and Poulin (2005), a close relative of <b>smoothed particle hydrodynamics</b>, or <b>SPH</b>.</p>
 
 <div class="pictures large">
 <figure><img width="480" height="330" src="particle_life_pictures/water_plain.jpg" alt="Pale blue discs, piled up into waves with spray above them."><figcaption>20,000 particles, a moment after a big splash.</figcaption></figure>
 <figure><img width="480" height="330" src="particle_life_pictures/water_shines.jpg" alt="The same waves as glowing blue-green light, with deep blue spray."><figcaption>The same water, made of light.</figcaption></figure>
 </div>
 
-<p>That&rsquo;s another of zimr&rsquo;s demos, and it had a net of its own, a clock of its own and a way of drawing of its own. When we built these parts well for the little creatures, we built them for everybody. So the water got them too. It takes nearly a third less time for each step now, it runs at the same speed on every screen, and it can shine.</p>
+<p>That&rsquo;s another of zimr&rsquo;s demos. It used to have a net, a clock and a way of drawing of its own, and now it shares the ones we built for the little creatures. Each of its steps takes nearly a third less time, it runs at the same speed on every screen, and it can shine (<a href="#fluid-kernels">10.1</a>, <a href="#fluid-measured">10.2</a>).</p>
 
-<p class="dim"><b>In the experts&rsquo; words:</b> water made of particles is <b>smoothed particle hydrodynamics</b>, <b>SPH</b>, or a close relative of it. This one is <b>double density relaxation</b>, published by Clavet, Beaudoin and Poulin in 2005. Details: <a href="#fluid-kernels">10.1</a>, <a href="#fluid-measured">10.2</a>.</p>
+<h3 id="tour-room">From a tabletop to a room</h3>
 
-<h3 id="tour-room">Ships in a room</h3>
+<p>In a room, like the one at the top of this page, the table with the thirty-six numbers stays as it is, and the squares of the net become boxes. That&rsquo;s all the creatures need to be round (<a href="#room">10.4</a>).</p>
 
-<p>So far, everybody lived on a table, and we looked at them from above. Now give them a room. The likes and dislikes stay as they are, all thirty-six numbers. The squares of the net become boxes. That&rsquo;s all the creatures need to be round.</p>
+<p>The dust needs more thought. What you can look through has to be painted from the back to the front: first the sky, then the hills, then the tree. This <b>painter&rsquo;s algorithm</b> wants all sixteen thousand particles in line for every picture, the farthest first. We have a machine for that already, the long bench. For a step of life, the particles sit down by their square, and for a picture, by how far away they are (<a href="#dust-and-ships">10.5</a>).</p>
 
-<p>But how does one look into a room full of dots? The nearest stand in front of all the others, and you see a wall. So we took a hint from space, where most of what there is can be looked through. Whoever hardly moves is <b>dust</b>, a faint glimmer. Whoever goes somewhere is a <b>ship</b>: solid, lit by a sun, with a flame at its back. So what you see first is what travels.</p>
+<p>And the room has a speed of light. In the first try, the fastest ships crossed the whole room in a second. You saw a flash, and that was that. Now there&rsquo;s a speed that nobody can reach, and the nearer one gets to it, the harder it is to go any faster (<a href="#speed-of-light">10.6</a>).</p>
 
-<div class="pictures large">
-<figure><img width="480" height="330" src="particle_life_pictures/room_solid.jpg" alt="A room packed with coloured balls of all sizes. Nothing stands out."><figcaption>Everybody solid. There are ships in this picture. Can you find them?</figcaption></figure>
-<figure><img width="480" height="330" src="particle_life_pictures/room_ships.jpg" alt="The same moment: striped ships shine in the dark, between faint clouds of dust and stars."><figcaption>The same moment, with dust and ships.</figcaption></figure>
-</div>
-
-<p>What you can look through has to be painted in the right order, like a painter does it: first the sky, then the hills, then the tree in front. So for every picture, all the particles have to stand in line, the farthest first. Sixteen thousand of them, sixty times a second! Luckily we have a machine for this already. It&rsquo;s the long bench. For a step of life, everybody sits down by their square. For a picture, by how far away they are.</p>
-
-<p>And the room has a speed of light. In the first try, the fastest ships crossed the whole room in a second. You saw a flash, and that was that. Now there&rsquo;s a speed that nobody can reach, and the nearer one gets to it, the harder it is to go any faster.</p>
-
-<p>The twelve worlds behind <em>new rules</em> are other ones here, picked for the room. Each has a fleet of its own:</p>
+<p>The room has twelve worlds of its own behind <em>new rules</em>. Six of them are among the flat ones, too. Here are four of those, so you can compare:</p>
 
 <div class="pictures">
 <figure><img width="240" height="240" src="particle_life_pictures/fleet_8846.jpg" alt="A striped rocket of pink, orange and yellow, with a white flame, flies up past others."><figcaption>8846</figcaption></figure>
@@ -439,43 +643,42 @@
 <figure><img width="240" height="240" src="particle_life_pictures/fleet_13987.jpg" alt="Striped totems in all six colours, some of five bands and more, tumble through the stars."><figcaption>13987</figcaption></figure>
 </div>
 
-<p><a href="particle_life_3d/">Open the room</a>: one finger turns the view, two go nearer.</p>
-
-<p class="dim"><b>In the experts&rsquo; words:</b> painting from the back to the front is the <b>painter&rsquo;s algorithm</b>, and the order matters because of <b>transparency</b>. A net of boxes is a <b>uniform grid</b> in three dimensions. Details: <a href="#room">10.4</a>, <a href="#dust-and-ships">10.5</a>, <a href="#speed-of-light">10.6</a>.</p>
-
 <h3 id="tour-beyond">And beyond</h3>
 
-<p>There is always more to try. This demo has none of these yet.</p>
+<p>None of these is in the demo yet.</p>
 
 <ul>
   <li><b>A pilot&rsquo;s seat.</b> Tap a ship in the room, and ride along behind it.</li>
   <li><b>Birth and death.</b> Particles that eat, split and die, so that there is something at stake.</li>
   <li><b>Walls and currents.</b> A maze, a river, a drop on a hot plate.</li>
-  <li><b>Breeding.</b> Take two worlds you like, mix their tables, and look at the children. Keep the best, and go on from there (a <b>genetic algorithm</b>).</li>
-  <li><b>A computer with an eye.</b> Ours looks for what is fast and what beats. A neural network that knows a lot of pictures could pick out what looks alive (<b>automated search for artificial life</b>).</li>
+  <li><b>Breeding.</b> Take two worlds you like, mix their tables, look at the children, keep the best, and go on from there, as a <b>genetic algorithm</b> does.</li>
+  <li><b>A computer with an eye.</b> Ours looks for what is fast and what beats. A neural network that knows a lot of pictures could pick out what looks alive. It has been done, under the name of <a href="https://arxiv.org/abs/2412.17799">automated search for artificial life</a>.</li>
 </ul>
 
 <h3 id="tour-try">Try it yourself</h3>
 
-<p><a href="particle_life/">Open the live demo</a>, and give the crowd a few seconds to find itself. The button in the corner opens the panel. The mouse, or one finger, is a brush.</p>
+<figure class="demo-embed opening" data-demo="particle_life/">
+<iframe title="particle_life - six kinds of particles that chase and flee each other, on the GPU"></iframe>
+<figcaption>The flat world, live. Give the crowd a few seconds to find itself. <a href="particle_life/">open &#8599;</a> &middot; <a href="index.html#particle_life">code</a></figcaption>
+</figure>
+
+<p>What you&rsquo;ll want most is at the top: another world, the one before it, the same one from its beginning, and time itself. The button in the corner opens the rest, in five parts. Touch the name of anything in there, and the line under it says what it does. Here the mouse, or one finger, is a brush. In the <a href="particle_life_3d/">room</a> it turns the view.</p>
 
 <table>
   <tr><th>Change this</th><th>How</th><th>And see</th></tr>
   <tr><td>The rules</td><td><em>new rules</em>, or <kbd>N</kbd></td><td>everybody drop what they were doing and find new friends, in the next of the twelve worlds from above</td></tr>
-  <tr><td>The seed</td><td><kbd>&lt;</kbd> and <kbd>&gt;</kbd> in the panel</td><td>the other four billion worlds, one by one</td></tr>
-  <tr><td>chase</td><td>slide it to 0, then to 1</td><td>the world fall asleep, and then come apart</td></tr>
-  <tr><td>One square of the table</td><td>drag it up or down</td><td>what a single opinion does to everybody</td></tr>
+  <tr><td>Nothing at all</td><td><em>reset</em></td><td>the same world being born once more</td></tr>
+  <tr><td>Time</td><td>the button with the two bars, or <kbd>Space</kbd></td><td>it stand still. You can still look around</td></tr>
+  <tr><td>speed</td><td>&times;1, in <em>play</em></td><td>the same life, but calm</td></tr>
+  <tr><td>chase</td><td>slide it to 0, then to 1, in <em>play</em></td><td>the world fall asleep, and then come apart</td></tr>
+  <tr><td>One square of the table</td><td>drag it up or down, in <em>likes</em></td><td>what a single opinion does to everybody</td></tr>
   <tr><td>The brush: paint</td><td>pick a colour, and dab at a cell</td><td>it try to live with its new core</td></tr>
   <tr><td>The brush: stir</td><td>hold it in a crowd</td><td>a whirlpool, and what is left of the cells</td></tr>
-  <tr><td>trail</td><td>slide it up</td><td>who goes where</td></tr>
+  <tr><td>dust, in the room</td><td>slide it up, in <em>play</em></td><td>everybody who is going nowhere</td></tr>
+  <tr><td>trail, in the flat world</td><td>slide it up, in <em>look</em></td><td>who goes where</td></tr>
   <tr><td>The view</td><td>the wheel, or two fingers</td><td>single particles, from close by</td></tr>
-  <tr><td>Time</td><td><kbd>Space</kbd></td><td>it stand still. You can still look around</td></tr>
-  <tr><td>most steps</td><td>slide it down to 1</td><td>the same life, but calm</td></tr>
+  <tr><td>The seed</td><td><kbd>&lt;</kbd> and <kbd>&gt;</kbd>, in <em>more</em></td><td>the other four billion worlds, one by one</td></tr>
 </table>
-
-<div class="good">
-<b>The whole tour in one breath.</b> Particles of a few kinds, and one table that says who likes whom, one-sided if it wants to be. Up close everybody pushes, and far away there is nothing. A net of squares finds the neighbours, and a long bench keeps them side by side, always in the same order. The world takes as many steps as the machine has time for. Every particle is a little lamp, their light adds up, and it is brought down to the screen with its colours kept. That&rsquo;s all there is. The creatures come by themselves.
-</div>
 
 <h2 id="course">The full course</h2>
 <p class="sub">From one function of a distance to a world of 65,536 lights, with the code as it ships.</p>
@@ -555,6 +758,7 @@ Every block of code is copied from the source by a tool when the page is built, 
   <li><a href="#spawn">A start</a></li>
   <li><a href="#change-live">Changing the rules while it runs</a></li>
   <li><a href="#the-table">The table under your finger</a></li>
+  <li><a href="#the-bar">What you want most, at the top</a></li>
   </ol></li>
 <li><a href="#part10">The same pieces: a fluid, and a room</a>
   <ol>
@@ -636,7 +840,7 @@ endDrawing
   <summary><code>advance</code></summary>
   <pre><code class="zig">/// Lets the world live for as many steps as the machine has time for.
 fn advance(f: *z.Frame, s: *State) void {
-    const steps: u32 = if (s.is_paused) 0 else s.clock.stepsFor(f.time.raw_delta_time);
+    const steps: u32 = if (s.panel.is_paused) 0 else s.clock.stepsFor(f.time.raw_delta_time);
     s.pace.count(f.time.raw_delta_time, steps);
     if (steps == 0) {
         return;
@@ -2341,6 +2545,7 @@ fn readPointer(f: *z.Frame, s: *State, is_on_panel: bool) void {
         }
         if (is_down and !s.has_pinched) {
             s.brush.touch = s.view.screenToWorld(pointer);
+            s.panel.hint = "";
         }
     }
     // The window may have grown.
@@ -2370,7 +2575,7 @@ fn drawLife(f: *z.Frame, s: *State) void {
         .glow = look.glow,
         .trail = look.trail,
         // In the world's time: the life looks the same, however fast it goes.
-        .seconds = if (s.is_paused) f.time.delta_time else _f32(s.clock.steps) * step_seconds,
+        .seconds = if (s.panel.is_paused) f.time.delta_time else _f32(s.clock.steps) * step_seconds,
     });
     s.lights.draw(f.gl, .{
         .center = s.view.target,
@@ -2597,6 +2802,8 @@ fn spawn(f: *const z.Frame, s: *State) void {
     s.pipe.upload(.velocity, at_rest[0..count]);
     uploadPairs(s);
     s.clock.startOver();
+    // Nobody starts a life to see it stand still.
+    s.panel.is_paused = false;
     s.brush.kind = @min(s.brush.kind, kinds - 1);
     s.panel.keepChosen(kinds);
     // All of the world, or as much as the window's shape lets one see without an end of it.
@@ -2609,7 +2816,7 @@ fn spawn(f: *const z.Frame, s: *State) void {
 }</code></pre>
 </details>
 
-<p>How many particles? As many as the window shows well. A creature is one or two reaches wide, and it should be about as large as a fingertip, on a phone as on a large screen. That gives 16,384 for a phone, and 65,536 for a desktop. A slider goes up to 262,144.</p>
+<p>How many particles? As many as the window shows well. A creature is one or two reaches wide, and it should be about as large as a fingertip, on a phone as on a large screen. That gives 16,384 for a phone, and 65,536 for a desktop. With a button in the panel it&rsquo;s up to 262,144.</p>
 
 <details class="src-fold" data-src="examples/particle_life/particle_life.zig" data-decl="fn usualCount(">
   <summary><code>usualCount</code></summary>
@@ -2626,12 +2833,14 @@ fn usualCount(window: Vec2) u32 {
 
 <h3 id="change-live">9.2 Changing the rules while it runs</h3>
 
-<p>&ldquo;new rules&rdquo; doesn&rsquo;t start over. Everybody stays where they are, and only their feelings change. It&rsquo;s the most rewarding button of the demo: cells that lived in peace fall apart, and something else grows from the pieces. In code it is almost nothing, because the rules are 64 small vectors in a buffer of their own:</p>
+<p>&ldquo;new rules&rdquo; doesn&rsquo;t start over. Everybody stays where they are, and only their feelings change. It&rsquo;s the most rewarding button of the demo: cells that lived in peace fall apart, and something else grows from the pieces. (To see a world from its beginning, there&rsquo;s &ldquo;reset&rdquo; next to it.) In code it is almost nothing, because the rules are 64 small vectors in a buffer of their own:</p>
 
-<pre data-src="examples/particle_life/life_panel.zig" data-decl="pub fn changeSeed("><code class="zig">/// The rules of another seed. Everybody stays where they are, and finds other friends.
-pub fn changeSeed(settings: anytype, seed: u32) Change {
+<pre data-src="examples/particle_life/life_panel.zig" data-decl="fn changeSeed("><code class="zig">/// The rules of another seed. Everybody stays where they are, and finds other friends. If time stood still, it goes
+/// on, or one would see nothing of it.
+fn changeSeed(panel: *Panel, settings: anytype, seed: u32) Change {
     settings.rules.seed = seed;
     settings.changes = @splat(@splat(null));
+    panel.is_paused = false;
     return .pairs;
 }</code></pre>
 
@@ -2642,20 +2851,28 @@ fn uploadPairs(s: *State) void {
 
 <h3 id="the-table">9.3 The table under your finger</h3>
 
-<p>The panel shows the rules as a table: a row for each kind, a column for whom it is about. A disc means &ldquo;goes after&rdquo;, a ring &ldquo;flees&rdquo;, and a larger one means more. Press a cell and drag, and you change what that one kind feels for that other one, while the world goes on.</p>
+<p>The panel shows the rules as a table: a row for each kind, a column for whom it is about. A disc means &ldquo;likes&rdquo;, a ring &ldquo;flees&rdquo;, and a larger one means more. Press a cell and drag, and you change what that one kind feels for that other one, while the world goes on.</p>
 
-<details class="src-fold" data-src="examples/particle_life/life_panel.zig" data-decl="pub fn showTable(" data-in="pub const Panel =">
+<details class="src-fold" data-src="examples/particle_life/life_panel.zig" data-decl="fn showTable(" data-in="pub const Panel =">
   <summary><code>showTable</code></summary>
-  <pre><code class="zig">/// Who goes after whom. A row is a kind, and each cell of it what the kind feels for its column's: a disc if it
-/// goes after it, a ring if it flees it, larger for more. A press picks a pair, and a drag changes it.
-pub fn showTable(panel: *Panel, f: *z.Frame, u: Ui, settings: anytype) Change {
+  <pre><code class="zig">/// Who likes whom. A row is a kind, and each cell of it what the kind feels for its column's: a disc if it likes it
+/// and goes after it, a ring if it flees it, larger for more. A press picks a pair, and a drag changes it.
+fn showTable(
+    panel: *Panel,
+    f: *z.Frame,
+    u: Ui,
+    settings: anytype,
+    room: Vec2,
+) Change {
     const kinds: u32 = settings.rules.kinds;
     const cells_across: f32 = _f32(kinds + 1);
-    const cell: f32 = @min(u.getContentRegionAvail()[0] / cells_across, 38);
+    // All of it is to be seen at once, as long as a finger still finds a cell.
+    const cell: f32 = @min(room[0] / cells_across, clamp(room[1] / cells_across, 28, 38));
     const corner: Vec2 = u.cursorScreenPos();
     const pointer: Vec2 = z.getMousePosition(f.input);
     var change: Change = .nothing;
-    _ = u.invisibleButton("who goes after whom", splat2(cell * cells_across));
+    _ = u.invisibleButton("who likes whom", splat2(cell * cells_across));
+    panel.explain(u, about_table);
     if (u.isItemActivated()) {
         const pressed: Vec2 =
             clamp((pointer - corner) / splat2(cell) - splat2(1), splat2(0), splat2(_f32(kinds - 1)));
@@ -2693,10 +2910,10 @@ pub fn showTable(panel: *Panel, f: *z.Frame, u: Ui, settings: anytype) Change {
                 .width = cell - 2,
                 .height = cell - 2,
             }, .{ .color = if (is_chosen) .rgbHex(0x475569) else .rgbHex(0x1e293b) });
-            const goes_after: bool = pair.pull &gt; 0;
+            const likes: bool = pair.pull &gt; 0;
             list.circle(middle + at, @max(1, 0.4 * cell * @abs(pair.pull)), .{
-                .color = if (goes_after) .rgbHex(0xfde68a) else .rgbHex(0x7dd3fc),
-                .outline = if (goes_after) 0 else 1.5,
+                .color = if (likes) .rgbHex(0xfde68a) else .rgbHex(0x7dd3fc),
+                .outline = if (likes) 0 else 1.5,
             });
         }
     }
@@ -2704,7 +2921,56 @@ pub fn showTable(panel: *Panel, f: *z.Frame, u: Ui, settings: anytype) Change {
 }</code></pre>
 </details>
 
+<h3 id="the-bar">9.4 What you want most, at the top</h3>
+
+<p>Our first panel was a list of all there is, in the order in which we had built it. On a phone it was three times as long as its place. So we made another list: what do you really <em>do</em> here, and how often?</p>
+
+<ul>
+  <li><b>All the time:</b> another world. The one before, if the new one is dull. The same one from its beginning. Hold it still, to look around.</li>
+  <li><b>Now and then:</b> pick another brush, or raise the dust. How fast, how many, how one-sided.</li>
+  <li><b>Once in an evening:</b> how firm a core is, and how thick the honey.</li>
+</ul>
+
+<p>The first four have their place at the top of the picture now, always there and large enough for a finger. The others are in the panel, in five parts, the most useful first, and it&rsquo;s never higher than the part it shows. On a phone the names of the parts are at the very bottom, because that&rsquo;s where the thumb is.</p>
+
+<p>Both worlds have the same bar and the same panel. Each says only what is different about it: what there is to play with first, how it looks, and what its laws are.</p>
+
+<pre data-src="examples/particle_life/particle_life.zig" data-decl="fn showInterface("><code class="zig">/// The bar, and the panel if it is open. What has to follow from what was changed in them.
+fn showInterface(f: *z.Frame, u: Ui, s: *State) Change {
+    const panel: *life_panel.Panel = &amp;s.panel;
+    life_panel.setStyle(f, u);
+    const change: Change = panel.showBar(f, u, &amp;s.settings, s.pace, s.clock.steps);
+    const opened: life_panel.Panel.Opened = panel.open(f, u) orelse return change;
+    defer opened.close();
+    return change.also(switch (panel.part) {
+        .play =&gt; showPlay(u, s),
+        .likes =&gt; panel.showLikes(f, u, &amp;s.settings),
+        .look =&gt; showLook(u, s),
+        .laws =&gt; showLaws(u, s),
+        .more =&gt; showMore(u, s),
+    });
+}</code></pre>
+
 <p>The interface is built <em>before</em> the world is advanced and drawn, and painted at the very end. So a slider that you move in this picture already counts in this picture, and not in the next one.</p>
+
+<p>A name like <em>kinship</em> tells you nothing when you open the panel for the first time, and a finger can&rsquo;t hover over it for a tooltip. So a line under the sliders says in a few words what the one you touch does. The words stand where the number is declared, next to the two ends of its slider:</p>
+
+<pre data-src="examples/particle_life/life_rules.zig" data-decl="pub const Range ="><code class="zig">/// The two ends of a number: of its slider, and of what a pasted text may ask for. Then what it does, in the few words
+/// the panel has room for.
+pub const Range = struct { f32, f32, []const u8 };</code></pre>
+
+<p>Every row, once it&rsquo;s shown, asks whether it is the one under the finger. And because no phone has room for a long sentence, words that wouldn&rsquo;t fit don&rsquo;t compile:</p>
+
+<pre data-src="examples/particle_life/life_panel.zig" data-decl="fn explain(" data-in="pub const Panel ="><code class="zig">/// What was just shown says what it does, if somebody asks about its row.
+fn explain(panel: *Panel, u: Ui, comptime words: []const u8) void {
+    if (words.len &gt; most_letters) {
+        @compileError("the panel has no room for: " ++ words);
+    }
+    const asked_at: f32 = panel.asked_at orelse return;
+    if (asked_at &gt;= u.getItemRectMin()[1] and asked_at &lt; u.getItemRectMax()[1]) {
+        panel.says = words;
+    }
+}</code></pre>
 
 <h2 id="part10">10. The same pieces: a fluid, and a room</h2>
 
@@ -3069,9 +3335,9 @@ velocity /= sqrt(1 + velocity&sup2; / top_speed&sup2;)
 
 <h3 id="real-cards">11.3 What only a real card can say</h3>
 
-<p>Everything on this page was measured on a graphics card made of software, inside a rented computer. It is honest about results, down to the bit, and useless for speed. How many particles <em>your</em> card can take, you&rsquo;ll have to ask your card: the bar at the top shows how many steps it takes in each picture, and the panel, outside of a browser, the time of every kernel.</p>
+<p>Everything on this page was measured on a graphics card made of software, inside a rented computer. It is honest about results, down to the bit, and useless for speed. How many particles <em>your</em> card can take, you&rsquo;ll have to ask your card: the bar at the top shows how many steps it takes in each picture, and the panel, outside of a browser, the time of every kernel. One answer we have: a picture of the room, with the steps that go before it, took a Radeon 4.2 milliseconds, and an RTX 0.9.</p>
 
-<p>Real cards have opinions of their own, too. While this was being written, a colleague found a loop that one maker&rsquo;s compiler gets wrong without a word, while two other cards run it correctly. That&rsquo;s why <code>zbuild vk-host-test</code> exists: it runs the same kernels on whatever card is in the machine, and lays the numbers beside the processor&rsquo;s. The flat world&rsquo;s kernels have met two real cards that way, of two makers. Both sorted as the processor does, to the bit, and put everybody within a millionth of a reach of where the processor had them.</p>
+<p>Real cards have opinions of their own, too. While this was being written, a colleague found a loop that one maker&rsquo;s compiler gets wrong without a word, while two other cards run it correctly. That&rsquo;s why <code>zbuild vk-host-test</code> exists: it runs the kernels of both worlds on whatever card is in the machine, and lays the numbers beside the processor&rsquo;s. The flat world&rsquo;s have met two real cards that way, of two makers. Both sorted as the processor does, to the bit, and put everybody within a millionth of a reach of where the processor had them.</p>
 
 <h3 id="further">11.4 Where to go from here</h3>
 
@@ -3168,15 +3434,11 @@ velocity /= sqrt(1 + velocity&sup2; / top_speed&sup2;)
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>Change</code></td><td>What has to follow from what was changed, the more the later.</td></tr>
-<tr><td><code>Part</code></td><td>The parts a panel can have.</td></tr>
-<tr><td><code>rowHeight</code></td><td>The height of a button and of a slider: enough for a finger.</td></tr>
+<tr><td><code>Part</code></td><td>The parts of the panel, in the order one wants them.</td></tr>
+<tr><td><code>rowHeight</code></td><td>The height of a button and of a slider in the panel: enough for a finger.</td></tr>
 <tr><td><code>setStyle</code></td><td>Letters and rows as large as the window asks for.</td></tr>
-<tr><td><code>slide</code></td><td>A slider for one number, between the two ends of its range.</td></tr>
-<tr><td><code>changeSeed</code></td><td>The rules of another seed.</td></tr>
-<tr><td><code>showCounts</code></td><td>A button for each of a few numbers of particles: a slider from a thousand to a quarter of a million cannot be dragged to a number with a finger.</td></tr>
 <tr><td><code>Times</code></td><td>How long each kernel runs, where the machine tells it.</td></tr>
 <tr><td><code>Panel</code></td><td>What is open in the panel, and what was picked in it.</td></tr>
-<tr><td><code>showRules</code></td><td>The seed, and what is made of it.</td></tr>
 </table>
 
 <p><strong><code>examples/particle_life/life_kernels_3d.zig</code></strong></p>
@@ -3214,5 +3476,6 @@ velocity /= sqrt(1 + velocity&sup2; / top_speed&sup2;)
 <tr><td><code>Settings</code></td><td>All that a life in a room is.</td></tr>
 </table>
 <!--doc-folds:ref-end-->
+<script src="demo_loader.js" defer></script>
 </body>
 </html>

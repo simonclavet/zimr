@@ -196,6 +196,8 @@ const style =
     \\   frame is the browser default 300x150 and the app boots that small. */
     \\.demo-embed{margin:1.6em 0;}
     \\.demo-embed iframe{display:block;width:100%;aspect-ratio:16/9;}
+    \\/* one the page is about: on a phone it is higher than wide, or its buttons would leave little of the picture */
+    \\@media(max-width:620px){.demo-embed.opening iframe{aspect-ratio:4/5;}}
     \\.demo-embed figcaption{color:var(--dim);font-size:.9em;margin-top:.5em;}
     \\/* Inline marks the pages already use, mapped onto the SAME token colours
     \\   rather than given colours of their own — cheatsheet's signature rows,

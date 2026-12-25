@@ -215,15 +215,16 @@ pub const DynamicBodyKind = enum(u8) {
     firewood_log,
     hearth_stone,
     cooking_food,
+    thing,
 
     /// True for any of the three physical firewood classes (kindling twig, medium branch, thick log).
     pub fn isFirewood(self: DynamicBodyKind) bool {
         return self == .firewood_twig or self == .firewood_branch or self == .firewood_log;
     }
 
-    /// Small enough to be picked up by hand: firewood, food, a hearth stone.
+    /// Small enough to be picked up by hand: firewood, food, a hearth stone, or any unified Thing.
     pub fn fitsInHand(self: DynamicBodyKind) bool {
-        return self.isFirewood() or self == .cooking_food or self == .hearth_stone;
+        return self.isFirewood() or self == .cooking_food or self == .hearth_stone or self == .thing;
     }
 };
 
@@ -1369,6 +1370,38 @@ pub const VoxelPhysicsWorld = struct {
         return null;
     }
 
+    /// Steer an active dynamic rigid body toward `target_world_pos` with bounded velocity (person's
+    /// strength, never teleporting through walls or trunks). Returns the current distance in meters
+    /// to `target_world_pos`, or `null` if `entity_id` is not active. Called by `building.Hold.step`
+    /// inside the 60 Hz physics fixed step.
+    pub fn steerDynamicBodyToward(
+        self: *VoxelPhysicsWorld,
+        entity_id: u32,
+        target_world_pos: [3]f64,
+        gain_per_sec: f32,
+        max_speed_mps: f32,
+    ) !?f32 {
+        const pose: DynamicBodyPose = self.findDynamicBodyPose(entity_id) orelse return null;
+        try self.phys_world.wakeBody(self.allocator, pose.body_index);
+        const dx: f32 = _f32(target_world_pos[0] - pose.world_pos[0]);
+        const dy: f32 = _f32(target_world_pos[1] - pose.world_pos[1]);
+        const dz: f32 = _f32(target_world_pos[2] - pose.world_pos[2]);
+        const dist: f32 = @sqrt(dx * dx + dy * dy + dz * dz);
+        var vx: f32 = dx * gain_per_sec;
+        var vy: f32 = dy * gain_per_sec;
+        var vz: f32 = dz * gain_per_sec + 0.16; // gentle gravity compensation at 60 Hz
+        const speed: f32 = @sqrt(vx * vx + vy * vy + vz * vz);
+        if (speed > max_speed_mps and speed > 1e-5) {
+            const scale: f32 = max_speed_mps / speed;
+            vx *= scale;
+            vy *= scale;
+            vz *= scale;
+        }
+        self.phys_world.motion[pose.body_index].lin_vel = vec(vx, vy, vz);
+        self.phys_world.motion[pose.body_index].ang_vel *= @splat(0.80);
+        return dist;
+    }
+
     /// Spawn a physical firewood rigid body (`firewood_twig`, `firewood_branch`, or `firewood_log`)
     /// with high wood friction, low restitution, settling damping, and `inertia_multiplier = 1.35`
     /// so freeform campfire piles stack tightly and sleep cleanly without jitter.
@@ -1422,6 +1455,61 @@ pub const VoxelPhysicsWorld = struct {
             .handle = handle,
             .half_extent = half_extent,
             .item_id = item_id,
+        });
+        return entity_id;
+    }
+
+    /// Spawn a dynamic rigid body for one loose `Thing` (`things.zig`), owning a dedicated box
+    /// shape recycled automatically on `removeDynamicBodyByEntityId`. Registered in
+    /// `self.dynamic_bodies` so `wakeBodiesAt`, `holdBodiesWithoutLand`, `freeCaughtBodies`, and
+    /// floating-origin rebase all keep it grounded and stable.
+    pub fn spawnThingBody(
+        self: *VoxelPhysicsWorld,
+        world_pos: [3]f64,
+        rot: Quat,
+        initial_vel: [3]f32,
+        half_extent: [3]f32,
+        mass_kg: f32,
+        block_type: u16,
+        thing_kind_raw: u16,
+    ) !u32 {
+        const shape_id: phys.ShapeId = try self.phys_world.shapes.add(self.allocator, .{
+            .box = .{
+                .half_extent = vec(half_extent[0], half_extent[1], half_extent[2]),
+                .convex_radius = 0.015,
+            },
+        });
+        errdefer self.phys_world.shapes.removeShape(self.allocator, shape_id);
+
+        const entity_id: u32 = self.next_entity_id;
+        self.next_entity_id += 1;
+
+        const handle: phys.BodyHandle = try self.phys_world.createBody(.{
+            .shape = shape_id,
+            .position = self.worldToLocal(world_pos),
+            .rotation = rot,
+            .motion_type = .dynamic,
+            .override_mass = @max(mass_kg, 0.1),
+            .inertia_multiplier = 1.35,
+            .friction = 0.85,
+            .restitution = 0.04,
+            .linear_damping = 0.35,
+            .angular_damping = 0.65,
+            .category = collision_layer_dynamic,
+            .user_data = entity_id,
+        });
+        errdefer _ = self.phys_world.removeBody(handle.index());
+
+        const body_index: phys.BodyIndex = handle.index();
+        self.phys_world.motion[body_index].lin_vel = vec(initial_vel[0], initial_vel[1], initial_vel[2]);
+        try self.dynamic_bodies.append(self.allocator, .{
+            .entity_id = entity_id,
+            .kind = .thing,
+            .handle = handle,
+            .owned_shape = shape_id,
+            .half_extent = half_extent,
+            .block_type = block_type,
+            .item_id = thing_kind_raw,
         });
         return entity_id;
     }
@@ -2903,9 +2991,9 @@ pub const VoxelPhysicsWorld = struct {
                     );
                     io_count.* += 1;
                 },
-                // Firewood (char/glow crust) and cooking food (raw -> golden -> charred) are emitted
-                // in Tier 1 priority by `backcountry.BackcountryState.emitTier1Boxes` so they never double-draw.
-                .firewood_twig, .firewood_branch, .firewood_log, .cooking_food => {},
+                // Firewood (char/glow crust), cooking food, and unified Things are emitted from their
+                // dedicated box specs so they never double-draw.
+                .firewood_twig, .firewood_branch, .firewood_log, .cooking_food, .thing => {},
             }
         }
     }

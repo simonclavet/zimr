@@ -2,6 +2,7 @@
 
 **Status:** Draft 1 (Dec 25, 2026) — written by `neon1oft` on Simon's Dec 24 request (*"Merge and investigate the status of our game and plan for outfirst trails. Study again cubyz. What do they have that we dont have. Make a separate plan for bridging the gap. We want to go much further than cubyz but we need to make sure we are not forgetting important pieces."*).
 **Nothing here starts before Simon's explicit go.** Open decisions are in §6, to be asked one at a time.
+**Locked architectural rule (Simon, Dec 25):** *"Contrairy to cubyz, we wont have data driven biomes or textures or meshes. Everything is made procedurally in normal understandable code."* Every biome, cave, flora shape, block texture, sound, and gameplay rule is plain, readable Zig code — never `.zon`/JSON data tables or external asset files.
 **Scope:** Strictly additive — bridges the high-value foundations upstream `PixelGuys/Cubyz` (inspected at commit head Dec 23, 2026) has that *Outfirst Trails* (`examples/cubyz/`) does not yet have, filtered through Simon's Dec 24–25 vision (`robot_oft_plan.md`, `island_work_plan.md`, `voice_work_plan.md`).
 
 ---
