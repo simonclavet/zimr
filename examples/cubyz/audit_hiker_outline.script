@@ -1,0 +1,82 @@
+// Step 7(a) local hiker silhouette outline audit:
+//   1. outline_standing.png  - sunlit clearing overlooking lake & mountain (dark ink + light rim, see-through torso)
+//   2. outline_walking.png   - mid-stride diagonal walk with LAFAN1 motion matching + robot_climb (zero joint seams)
+//   3. outline_crouch.png    - crouched posture via short tap of C
+//   4. outline_occluded.png  - foreground fallen birch log crossing lower legs (depth-hidden, zero fake trunk seam)
+//   5. outline_woods.png     - turned into shaded pine woods (thin light rim readability against dark pines)
+//   6. outline_night.png     - twilight/night lighting via /time 19500 (ink + rim readability in the dark)
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 240 }
+.{ .capture_to = "outline_standing.png" }
+// Walk diagonally forward-right (W + D) so arms and legs separate clearly mid-stride right before the birch log.
+.{ .key_down = .w }
+.{ .key_down = .d }
+.{ .advance = 45 }
+.{ .capture_to = "outline_walking.png" }
+.{ .key_up = .w }
+.{ .key_up = .d }
+.{ .advance = 20 }
+// Short tap C to enter crouched stance, let blend settle, and capture.
+.{ .key_down = .c }
+.{ .advance = 2 }
+.{ .key_up = .c }
+.{ .advance = 35 }
+.{ .capture_to = "outline_crouch.png" }
+// Stand back up (tap C twice: crouch -> crawl -> upright), hop over the fallen birch log so it stands between the
+// camera and the hiker's legs, and verify depth occlusion + zero fake contour along the foreground log edge.
+.{ .key_down = .c }
+.{ .advance = 2 }
+.{ .key_up = .c }
+.{ .advance = 5 }
+.{ .key_down = .c }
+.{ .advance = 2 }
+.{ .key_up = .c }
+.{ .advance = 20 }
+.{ .key_down = .w }
+.{ .advance = 8 }
+.{ .key_down = .space }
+.{ .advance = 6 }
+.{ .key_up = .space }
+.{ .advance = 18 }
+.{ .key_up = .w }
+.{ .advance = 35 }
+.{ .key_down = .s }
+.{ .advance = 12 }
+.{ .key_up = .s }
+.{ .advance = 15 }
+.{ .capture_to = "outline_occluded.png" }
+// Turn ~180 deg, hop back over the log, and walk into the shaded pine woods.
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 800, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 800, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .key_down = .w }
+.{ .advance = 10 }
+.{ .key_down = .space }
+.{ .advance = 6 }
+.{ .key_up = .space }
+.{ .advance = 240 }
+.{ .key_up = .w }
+.{ .advance = 20 }
+.{ .capture_to = "outline_woods.png" }
+// Switch to night (/time 19500) and verify the dark-ink + thin-light-rim silhouette in low light.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 19500" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 30 }
+.{ .capture_to = "outline_night.png" }
+.quit

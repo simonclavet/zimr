@@ -2,7 +2,7 @@
 
 *Generated 2026-12-25 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1175 .zig files, 1,118,140 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1182 .zig files, 1,119,114 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -396,7 +396,7 @@ Project license.
 
 The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.
 
-*13,675 lines · 150 fns*  
+*13,681 lines · 150 fns*  
 **Deps:** `../X.zig`, `../shader_interface.zig`, `../spv2wgsl.zig`, `../x.zig`, `default_shapes_vs.zig`, `math.zig`, `src/asset_pipeline.zig`, `src/gpu/zn_mlp_kernels.zig`, `src/robotgpu_program.zig`, `src/shader_codegen.zig`, `tools/abi_check_c.zig`, `tools/fs_space.zig`, `ui.zig`, `x.zig`, `zimr.zig`, `zn_matmul.zig`, `zn_mlp_kernel_lists.zig`, `<basename>` (module), `<name>_externs` (module), `assets` (module), `build.zig.zon` (module), `build_options` (module), `ex_<name>` (module), `io` (module), `kernels` (module), `math` (module), `shader_interface` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -1343,7 +1343,7 @@ compute_host.zig - `z.Compute(M)`: run a kompute kernel module `M` on the CPU (a
 
 WgpuBackend — the backend handle the app/frame layer threads through draw3d, renderer_2d and friends; device/queue access plus PassState.
 
-*L8 · 1,005 lines · 29 fns · 4 tests*  
+*L8 · 1,008 lines · 29 fns · 4 tests*  
 **Deps:** `src/gpu.zig`, `src/wgpu.zig`, `zm` (module)  
 **Dependents:** `src/draw3d.zig`, `src/effects2d.zig`, `src/material.zig`, `src/renderer_2d.zig`, `src/shader_runtime_wgpu.zig`, `src/sw_runtime.zig`, `src/tests.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/wgpu_smoke_test.zig`, `src/zimr.zig`
 
@@ -1687,7 +1687,7 @@ HOW GOOD A MOTION IS ON GENO, BEFORE ANY TRAINING (`src/notes/robotgpu_plan.md` 
 
 lint:alias wgpu_app src/wgpu_app.zig - the WebGPU `App` + `Frame` run-loop.
 
-*L13 · 5,860 lines · 274 fns · 1 tests*  
+*L13 · 5,887 lines · 275 fns · 1 tests*  
 **Deps:** `src/bind_group_cache.zig`, `src/codecs.zig`, `src/dom_input.zig`, `src/draw3d.zig`, `src/frame_pacer.zig`, `src/gpu.zig`, `src/gpu_iface.zig`, `src/host.zig`, `src/image.zig`, `src/leakwatch.zig`, `src/memwatch.zig`, `src/native_loop.zig`, `src/native_os.zig`, `src/platform.zig`, `src/platform/console.zig`, `src/raster.zig`, `src/renderer_2d.zig`, `src/runtime.zig`, `src/shader2d.zig`, `src/shader_introspect.zig`, `src/shader_runtime_wgpu.zig`, `src/shapes2d.zig`, `src/sound.zig`, `src/text2d.zig`, `src/types.zig`, `src/ui.zig`, `src/web.zig`, `src/wgpu.zig`, `src/wgpu_gl.zig`, `src/wgpu_texture.zig`, `profiler` (module), `shader_interface` (module), `zm` (module)  
 **Dependents:** `src/effects2d.zig`, `src/light_canvas.zig`, `src/tests.zig`, `src/zimr.zig`
 
@@ -1911,7 +1911,7 @@ robot_track_resident_tests - the resident learner's tests, in a file of their ow
 
 lint:alias z ============================================================================ zimr WebGPU architecture - THE reference doc for the wgpu stack ============================================================================
 
-*L19 · 1,122 lines · 5 fns · 1 tests*  
+*L19 · 1,123 lines · 5 fns · 1 tests*  
 **Deps:** `src/bind_group_cache.zig`, `src/canvas.zig`, `src/character_flow.zig`, `src/character_flow_kit.zig`, `src/character_input.zig`, `src/codecs.zig`, `src/compute_host.zig`, `src/draw3d.zig`, `src/easings.zig`, `src/effects2d.zig`, `src/entities.zig`, `src/fastest_clock.zig`, `src/fixed_clock.zig`, `src/gpu.zig`, `src/gpu_iface.zig`, `src/host.zig`, `src/image.zig`, `src/jobs.zig`, `src/kit_host.zig`, `src/kit_mlp.zig`, `src/light_canvas.zig`, `src/matched_character.zig`, `src/material.zig`, `src/mjcf.zig`, `src/motion_code.zig`, `src/motion_matching.zig`, `src/native_os.zig`, `src/net.zig`, `src/physics_common.zig`, `src/platform.zig`, `src/plot.zig`, `src/plot3d.zig`, `src/plot_core.zig`, `src/plot_ui.zig`, `src/profiler_ui.zig`, `src/raster.zig`, `src/raster_shader.zig`, `src/renderer_2d.zig`, `src/renderer_trait.zig`, `src/robot_climb.zig`, `src/robot_control.zig`, `src/robot_course.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_geno.zig`, `src/robot_geno_shapes.zig`, `src/robot_ground.zig`, `src/robot_gym.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_latent.zig`, `src/robot_latent_kit.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_mpc.zig`, `src/robot_physics.zig`, `src/robot_policy.zig`, `src/robot_ppo_track.zig`, `src/robot_scene.zig`, `src/robot_stream.zig`, `src/robot_supertrack.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `src/runtime.zig`, `src/serialize.zig`, `src/shader2d.zig`, `src/shader_connect.zig`, `src/shader_introspect.zig`, `src/shader_runtime_wgpu.zig`, `src/shaders/cel_fs.zig`, `src/shaders/decal_fs.zig`, `src/shaders/decal_vs.zig`, `src/shaders/default_shapes_fs.zig`, `src/shaders/default_shapes_vs.zig`, `src/shaders/deferred_shading_fs.zig`, `src/shaders/deferred_shading_vs.zig`, `src/shaders/depth_fs.zig`, `src/shaders/depth_vs.zig`, `src/shaders/depth_write_fs.zig`, `src/shaders/effect_ascii_fs.zig`, `src/shaders/effect_cubes_fs.zig`, `src/shaders/effect_grade_fs.zig`, `src/shaders/effect_mask_fs.zig`, `src/shaders/effect_outline_fs.zig`, `src/shaders/effect_palette_fs.zig`, `src/shaders/effect_sieve_fs.zig`, `src/shaders/effect_spotlight_fs.zig`, `src/shaders/effect_tiling_fs.zig`, `src/shaders/effect_wave_fs.zig`, `src/shaders/fog_fs.zig`, `src/shaders/gbuffer_fs.zig`, `src/shaders/gbuffer_vs.zig`, `src/shaders/hybrid_raymarch_fs.zig`, `src/shaders/lit_shadow_fs.zig`, `src/shaders/lit_shadow_vs.zig`, `src/shaders/maze_fs.zig`, `src/shaders/outline_hull_vs.zig`, `src/shaders/pbr_fs.zig`, `src/shaders/pbr_vs.zig`, `src/shaders/points3d_vs.zig`, `src/shaders/terrain_fs.zig`, `src/shapes2d.zig`, `src/sound.zig`, `src/sprite.zig`, `src/spv2wgsl.zig`, `src/stream_measures.zig`, `src/sw_adapter.zig`, `src/tests/fixtures/robot/sites_and_activations_arm.zig`, `src/text2d.zig`, `src/types.zig`, `src/ui.zig`, `src/utils.zig`, `src/web.zig`, `src/wgpu.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/wgpu_texture.zig`, `src/zimrphysics.zig`, `src/zimrphysics2d.zig`, `bvtree` (module), `profiler` (module), `robot` (module), `zimr` (module)  
 **Dependents:** `build.zig (wired)`, `src/tests.zig`, `src/tests/ext_storage_test.zig`, `src/tests/features_test.zig`
 
@@ -2623,7 +2623,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,508 lines*  
+*37,519 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2631,7 +2631,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,821 lines*  
+*59,840 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3679,7 +3679,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*12,722 lines*  
+*12,736 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -6183,6 +6183,14 @@ cubicmap - raylib's `models_cubicmap_rendering`, the zimr way.
 **Deps:** —  
 **Dependents:** —
 
+### `examples/cubyz/audit_hiker_outline.script`
+
+(no description yet — add a //! header or a dict entry)
+
+*83 lines*  
+**Deps:** —  
+**Dependents:** —
+
 ### `examples/cubyz/audit_look.script`
 
 (no description yet — add a //! header or a dict entry)
@@ -6299,8 +6307,8 @@ A column of untouched land on its way from the seed to the world (`examples/cuby
 
 Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server & Benchmarks (examples/cubyz/cubyz.zig)
 
-*5,918 lines · 133 fns · 10 tests*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/buttons.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/needs.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `assets` (module), `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
+*5,920 lines · 133 fns · 10 tests*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/buttons.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/hiker_outline.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/needs.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `assets` (module), `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `examples/cubyz/cubyz_compute.zig`
@@ -6381,6 +6389,14 @@ Single Hiker Door: Physics Capsule, MatchedCharacter & Outline Silhouette Skelet
 
 *1,738 lines · 65 fns · 3 tests*  
 **Deps:** `examples/cubyz/buttons.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `zimr` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/hiker_outline.zig`, `examples/cubyz/renderer.zig`
+
+### `examples/cubyz/hiker_outline.zig`
+
+examples/cubyz/hiker_outline.zig - Step 7(a) see-through silhouette outline for the local hiker.
+
+*577 lines · 10 fns · 2 tests*  
+**Deps:** `examples/cubyz/hiker.zig`, `cubyz_hiker_capsule_vs_io` (module), `cubyz_hiker_mask_fs_io` (module), `cubyz_hiker_outline_fs_io` (module), `cubyz_opts` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/renderer.zig`
 
 ### `examples/cubyz/items.zig`
@@ -6475,8 +6491,8 @@ examples/cubyz/player_names.zig - who is who among friends: the names that playe
 
 Cubyz 3D Voxel World Renderer (examples/cubyz/renderer.zig)
 
-*4,494 lines · 80 fns*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/shaders/growth_tone.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_block_selection_fs_io` (module), `cubyz_block_selection_vs_io` (module), `cubyz_chunk_bounced_fs_io` (module), `cubyz_chunk_opaque_fs_io` (module), `cubyz_chunk_opaque_vs_io` (module), `cubyz_chunk_trans_alpha_fs_io` (module), `cubyz_chunk_trans_dual_fs_io` (module), `cubyz_entity_bounced_fs_io` (module), `cubyz_entity_box_fs_io` (module), `cubyz_entity_box_vs_io` (module), `cubyz_hdr_bloom_blur_fs_io` (module), `cubyz_hdr_bloom_bright_fs_io` (module), `cubyz_hdr_composite_fs_io` (module), `cubyz_sky_dome_fs_io` (module), `cubyz_sky_dome_vs_io` (module), `cubyz_sun_shadow_vs_io` (module), `cubyz_thing_shadow_fs_io` (module), `zimr` (module), `zm` (module)  
+*4,508 lines · 80 fns*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/hiker_outline.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/shaders/growth_tone.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_block_selection_fs_io` (module), `cubyz_block_selection_vs_io` (module), `cubyz_chunk_bounced_fs_io` (module), `cubyz_chunk_opaque_fs_io` (module), `cubyz_chunk_opaque_vs_io` (module), `cubyz_chunk_trans_alpha_fs_io` (module), `cubyz_chunk_trans_dual_fs_io` (module), `cubyz_entity_bounced_fs_io` (module), `cubyz_entity_box_fs_io` (module), `cubyz_entity_box_vs_io` (module), `cubyz_hdr_bloom_blur_fs_io` (module), `cubyz_hdr_bloom_bright_fs_io` (module), `cubyz_hdr_composite_fs_io` (module), `cubyz_sky_dome_fs_io` (module), `cubyz_sky_dome_vs_io` (module), `cubyz_sun_shadow_vs_io` (module), `cubyz_thing_shadow_fs_io` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/save_queue.zig`
@@ -6790,6 +6806,54 @@ examples/cubyz/shaders/hdr_fullscreen_vs_io.zig - zero-VBO fullscreen post-proce
 *[shader-safe] · 16 lines · 0 fns*  
 **Deps:** `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/hdr_fullscreen_vs.zig`
+
+### `examples/cubyz/shaders/hiker_capsule_vs.zig`
+
+examples/cubyz/shaders/hiker_capsule_vs.zig - zero-VBO instanced smooth 3D rounded capsule VS.
+
+*119 lines · 1 fns*  
+**Deps:** `examples/cubyz/shaders/hiker_capsule_vs_io.zig`, `hiker_capsule_vs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/hiker_capsule_vs_io.zig`
+
+examples/cubyz/shaders/hiker_capsule_vs_io.zig - zero-VBO instanced smooth 3D capsule VS schema.
+
+*[shader-safe] · 27 lines · 0 fns*  
+**Deps:** `shader_interface` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/hiker_capsule_vs.zig`
+
+### `examples/cubyz/shaders/hiker_mask_fs.zig`
+
+examples/cubyz/shaders/hiker_mask_fs.zig - writes a constant channel flag into `hiker_mask_rt`.
+
+*23 lines · 1 fns*  
+**Deps:** `examples/cubyz/shaders/hiker_mask_fs_io.zig`, `hiker_mask_fs_externs` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/hiker_mask_fs_io.zig`
+
+examples/cubyz/shaders/hiker_mask_fs_io.zig - constant-channel silhouette mask FS schema.
+
+*[shader-safe] · 16 lines · 0 fns*  
+**Deps:** `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/hiker_mask_fs.zig`
+
+### `examples/cubyz/shaders/hiker_outline_fs.zig`
+
+examples/cubyz/shaders/hiker_outline_fs.zig - see-through dark-ink + thin-light-rim hiker contour.
+
+*126 lines · 2 fns*  
+**Deps:** `examples/cubyz/shaders/hiker_outline_fs_io.zig`, `hiker_outline_fs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/hiker_outline_fs_io.zig`
+
+examples/cubyz/shaders/hiker_outline_fs_io.zig - dark-ink + thin-light-rim silhouette contour FS schema.
+
+*[shader-safe] · 29 lines · 0 fns*  
+**Deps:** `shader_interface` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/hiker_outline_fs.zig`
 
 ### `examples/cubyz/shaders/land_shader.zig`
 
@@ -58417,7 +58481,7 @@ doc_gate - the build's check that every published page follows the shared docume
 
 doc_sync - check that the code shown in a tutorial is the code that actually ships.
 
-*528 lines · 5 fns · 1 tests*  
+*532 lines · 5 fns · 1 tests*  
 **Deps:** `cli` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -59740,17 +59804,6 @@ Note: The reward pictures
 (no description yet — add a //! header or a dict entry)
 
 *181 lines*  
-**Deps:** —  
-**Dependents:** —
-
-
-## runs
-
-### `runs/02b_live_unserved/run.zon`
-
-(no description yet — add a //! header or a dict entry)
-
-*166 lines*  
 **Deps:** —  
 **Dependents:** —
 

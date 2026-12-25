@@ -238,6 +238,30 @@ shader examples/cubyz/shaders/hdr_fullscreen_vs
   interface entry out @location(0) v_uv: vec2<f32>
   output 62d4fa6984938dd9aaa34fd2149474b0 b1c8760a3734a33cafcdbc6f99afbe21
 
+shader examples/cubyz/shaders/hiker_capsule_vs
+  interface @vertex entry
+  interface entry in @builtin(instance_index) instance_index: u32
+  interface entry in @builtin(vertex_index) vertex_index: u32
+  interface entry out @builtin(position) position: vec4<f32>
+  interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
+  interface @group(0) @binding(1) var<storage, read> capsules: {array<vec4<f32>>}
+  output f7ef368534f84070d2acb61160001dc1 b959796c5fdc7e1d88d692a916981e4d
+
+shader examples/cubyz/shaders/hiker_mask_fs
+  interface @fragment entry
+  interface entry out @location(0) out_color: vec4<f32>
+  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>}
+  output a3ac7c1978b4434672000c09e0758417 5d7c6038075ad050e647f2f00e7ec947
+
+shader examples/cubyz/shaders/hiker_outline_fs
+  interface @fragment entry
+  interface entry in @location(0) v_uv: vec2<f32>
+  interface entry out @location(0) out_color: vec4<f32>
+  interface @group(1) @binding(0) var mask: texture_2d<f32>
+  interface @group(1) @binding(1) var mask_sampler: sampler
+  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>}
+  output 400160e29087dbc168c3c5c38b6950fb 92417170eaffd13c844ec4280cff6dfc
+
 shader examples/cubyz/shaders/menu_background_fs
   interface @fragment entry
   interface entry in @location(0) frag_tex_coord: vec2<f32>
@@ -286,6 +310,60 @@ shader examples/cubyz/shaders/thing_shadow_fs
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
   output ff232a00b93dbbd857574f472d10a6fe 7dadf4c96666312fb63d98fc290342b7
+
+shader examples/fluid_3d/shaders/fluid_bg_fs
+  interface @fragment entry
+  interface entry in @location(0) ndc: vec2<f32>
+  interface entry out @location(0) final_color: vec4<f32>
+  interface @group(0) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec2<f32>, f32, f32, f32, u32, u32, u32}
+  interface @group(0) @binding(1) var<storage, read> bodies: {array<vec4<f32>>}
+  interface @group(0) @binding(2) var<storage, read> places: {array<u32>}
+  output e00890c0d825f3f829d848dfc790dc2e 8a55234b28a4df8801bbc27b4399f9d0
+
+shader examples/fluid_3d/shaders/fluid_bg_vs
+  interface @vertex entry
+  interface entry in @builtin(vertex_index) vertex_index: u32
+  interface entry out @builtin(position) position: vec4<f32>
+  interface entry out @location(0) ndc: vec2<f32>
+  output f9c9fdb49408640a9472105b6ebb331c 783edb0656c6c4e8d011f7fad9f56d5c
+
+shader examples/fluid_3d/shaders/fluid_drop_fs
+  interface @fragment entry
+  interface entry in @location(0) color: vec4<f32>
+  interface entry in @location(1) corner: vec2<f32>
+  interface entry in @location(2) heading: vec2<f32>
+  interface entry in @location(3) pixels: f32
+  interface entry in @location(4) alpha: f32
+  interface entry in @location(5) glow: f32
+  interface entry in @location(6) stretch: f32
+  interface entry in @location(7) outward: vec4<f32>
+  interface entry in @location(8) sun: vec4<f32>
+  interface entry in @location(9) sky_tint: vec4<f32>
+  interface entry out @location(0) final_color: vec4<f32>
+  output 80fc78eff7e7a4e26fc1f9c0dc8751bd 0bfe25899b546349a858c3fdf69253cb
+
+shader examples/fluid_3d/shaders/fluid_drop_vs
+  interface @vertex entry
+  interface entry in @builtin(instance_index) instance_index: u32
+  interface entry in @builtin(vertex_index) vertex_index: u32
+  interface entry out @builtin(position) position: vec4<f32>
+  interface entry out @location(0) color: vec4<f32>
+  interface entry out @location(1) corner: vec2<f32>
+  interface entry out @location(2) heading: vec2<f32>
+  interface entry out @location(3) pixels: f32
+  interface entry out @location(4) alpha: f32
+  interface entry out @location(5) glow: f32
+  interface entry out @location(6) stretch: f32
+  interface entry out @location(7) outward: vec4<f32>
+  interface entry out @location(8) sun: vec4<f32>
+  interface entry out @location(9) sky_tint: vec4<f32>
+  interface @group(0) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec2<f32>, f32, f32, f32, f32, f32, f32, f32, f32, f32, u32, u32, u32}
+  interface @group(0) @binding(1) var<storage, read> bodies: {array<vec4<f32>>}
+  interface @group(0) @binding(2) var<storage, read> velocity: {array<vec4<f32>>}
+  interface @group(0) @binding(3) var<storage, read> ahead: {array<vec4<f32>>}
+  interface @group(0) @binding(4) var<storage, read> density: {array<vec4<f32>>}
+  interface @group(0) @binding(5) var<storage, read> places: {array<u32>}
+  output 636ee9193f2d59a6e32b3243802fbd32 2751788cc9f73babb6b7dd095871302f
 
 shader examples/instancing_vs
   interface @vertex entry

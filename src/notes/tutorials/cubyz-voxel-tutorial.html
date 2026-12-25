@@ -11917,7 +11917,7 @@ pub fn packDepth(depth: f32) Vec {
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/hands.zig examples/cubyz/needs.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/player_names.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/shadow_casters.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/buttons.zig examples/cubyz/camera.zig examples/cubyz/hiker.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/hands.zig examples/cubyz/needs.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/player_names.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/shadow_casters.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/buttons.zig examples/cubyz/camera.zig examples/cubyz/hiker.zig examples/cubyz/hiker_outline.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -12542,6 +12542,19 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>Hiker</code></td><td>Single hiker body door combining voxel physics locomotion, matched character, unified pose read/set (<code>PoseSnapshot</code>), and outline capsule output.</td></tr>
 </table>
 
+<p><strong><code>examples/cubyz/hiker_outline.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>max_capsules</code></td><td>Maximum capsule instances uploaded per frame (matches <code>hiker.max_outline_segments</code>).</td></tr>
+<tr><td><code>capsule_vertex_count</code></td><td>Vertices emitted per smooth capsule instance in <code>hiker_capsule_vs.zig</code> (16 slices x 7 bands x 6 verts).</td></tr>
+<tr><td><code>stroke_width_pt</code></td><td>Logical contour stroke width in points (scaled by DPR on HiDPI displays -&gt; ~1.8 pt dark ink + ~1.1 pt light rim).</td></tr>
+<tr><td><code>min_visible_alpha</code></td><td>Minimum <code>outline_alpha</code> below which both the mask pass and contour draw are skipped entirely.</td></tr>
+<tr><td><code>default_ink_color</code></td><td>Deep cool-charcoal ink drawn along the interior edge of the silhouette (reads against sky, snow, grass, stone).</td></tr>
+<tr><td><code>default_rim_color</code></td><td>Crisp light outer rim drawn just outside visible silhouette edges (reads in dark pine woods and night firelight).</td></tr>
+<tr><td><code>packSegments</code></td><td>Convert <code>segments</code> into floating-origin-local <code>[2 * count]Vec</code> SSBO pairs (<code>(from, radius)</code> and <code>(to, 0)</code>).</td></tr>
+<tr><td><code>HikerOutline</code></td><td>GPU owner of the two-pass local hiker silhouette outline (mask target + capsule SSBO + contour pipeline).</td></tr>
+</table>
+
 <p><strong><code>examples/cubyz/entities_fx.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -12683,6 +12696,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>buttons</code></td><td>—</td></tr>
 <tr><td><code>camera</code></td><td>—</td></tr>
 <tr><td><code>hiker</code></td><td>—</td></tr>
+<tr><td><code>hiker_outline</code></td><td>—</td></tr>
 <tr><td><code>entities_fx</code></td><td>—</td></tr>
 <tr><td><code>backcountry</code></td><td>—</td></tr>
 <tr><td><code>chat_log</code></td><td>—</td></tr>

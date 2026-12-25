@@ -43,6 +43,7 @@ const texture_levels = @import("texture_levels.zig");
 const growth_tone = @import("shaders/growth_tone.zig");
 const camera = @import("camera.zig");
 const hiker = @import("hiker.zig");
+const hiker_outline = @import("hiker_outline.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
@@ -2466,6 +2467,7 @@ pub const WorldRenderer = struct {
     bloom_bright_pipe: CustomPipeline,
     bloom_blur_pipe: CustomPipeline,
     hdr_comp_pipe: CustomPipeline,
+    hiker_outline: hiker_outline.HikerOutline,
 
     slots: []GpuChunkSlot,
     pos_to_slot: std.hash_map.Custom(voxel.ChunkPosition, u32, voxel.ChunkPosition.HashContext, 80) = .empty,
@@ -2960,6 +2962,9 @@ pub const WorldRenderer = struct {
         );
         errdefer hdr_comp_pipe.deinit();
 
+        var local_outline: hiker_outline.HikerOutline = try .init(allocator, frame, hdr_width, hdr_height);
+        errdefer local_outline.deinit();
+
         var self: WorldRenderer = .{
             .allocator = allocator,
             .caps = caps,
@@ -3011,6 +3016,7 @@ pub const WorldRenderer = struct {
             .bloom_bright_pipe = bloom_bright_pipe,
             .bloom_blur_pipe = bloom_blur_pipe,
             .hdr_comp_pipe = hdr_comp_pipe,
+            .hiker_outline = local_outline,
             .slots = slots,
             .staging_origins = staging_origins,
             .staging_aabb_min = staging_aabb_min,
@@ -3144,6 +3150,7 @@ pub const WorldRenderer = struct {
         self.hdr_width = target_width;
         self.hdr_height = target_height;
         self.bloom_primed = false;
+        self.hiker_outline.ensureTarget(frame, target_width, target_height);
     }
 
     /// Upgrade `cull_pipe` from the CPU fallback to GPU compute borrowing `indirect_cmds_buf`.
@@ -3188,6 +3195,7 @@ pub const WorldRenderer = struct {
     pub fn deinit(self: *WorldRenderer) void {
         self.dropBouncedPicture();
         self.cull_pipe.deinit();
+        self.hiker_outline.deinit();
         self.hdr_comp_pipe.deinit();
         self.bloom_blur_pipe.deinit();
         self.bloom_bright_pipe.deinit();
@@ -3835,16 +3843,17 @@ pub const WorldRenderer = struct {
         const solid_box_count: u32 = @intCast(world_box_count_usize);
         bc.emitHaze(phys_world, eye_pos3, self.staging_world_boxes, &world_box_count_usize);
         if (local_view) |view| {
-            // Temporary translucent silhouette capsules until Neon2's Step 7a mask+contour dark-ink/light-rim
-            // outline pass consumes `view.hiker_segments` and `view.camera.outline_alpha` directly.
-            hiker.emitLocalOutlineProxyBoxes(
+            const outline_dpi_scale: f32 = _f32(target_width) / screen_width;
+            self.hiker_outline.prepare(
+                frame.gpu.queue,
                 view.hiker_segments,
                 floating_origin,
-                eye_pos3,
+                view_proj,
                 view.camera.outline_alpha,
-                self.staging_world_boxes,
-                &world_box_count_usize,
+                outline_dpi_scale,
             );
+        } else {
+            self.hiker_outline.prepare(frame.gpu.queue, &.{}, floating_origin, view_proj, 0.0, 1.0);
         }
         const world_box_count: u32 = @intCast(world_box_count_usize);
         if (world_box_count > 0) {
@@ -4409,6 +4418,8 @@ pub const WorldRenderer = struct {
             });
             z.wgpu.render_pass.setViewport(hdr_pass.pass, 0.0, 0.0, viewport_w, viewport_h, 0.0, 1.0);
         }
+        // 5h. Two-channel local hiker silhouette mask sharing `hdr_scene_rt.depth_view` read-only.
+        self.hiker_outline.renderMask(frame, self.hdr_scene_rt.depth_view);
         z.endTextureModeRaw(frame.gl);
 
         // 6. Half-res `.rgba16_float` HDR Bloom chain (bright extraction + 2x separable Gaussian blur).
@@ -4465,6 +4476,9 @@ pub const WorldRenderer = struct {
         z.WgpuBackend.invalidateBindGroups(swapchain_pass);
         self.hdr_comp_fs_res.bind(swapchain_pass);
         z.wgpu.render_pass.draw(swapchain_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
+
+        // 7b. Local hiker see-through dark-ink + light-rim silhouette contour (post-tonemap, pre-HUD/reticle).
+        self.hiker_outline.drawContour(swapchain_pass);
 
         // 8. Restore 2D batch pipeline & bind groups for crisp HUD/UI rendering on top.
         z.WgpuBackend.invalidateBindGroups(swapchain_pass);
