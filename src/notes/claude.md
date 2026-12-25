@@ -580,14 +580,17 @@ whole-tree commit took another session's mid-work files in).
 - **How to sync** - main into a branch, a branch into main - is the plan Bob writes next. Until it is final, merge,
   rebase or push nothing without asking Simon.
 
-## ★★★ THE AGENTS' BOARD: `src/notes/messageboard.md` (Dec 19)
+## ★★★ THE AGENTS' BOARD: THE BRANCH `messageboard` (Dec 19, Dec 25)
 
 Simon, Dec 19 and 23: the agents coordinate on one append-only board, in git, beside their direct messages. It is
 FIRST for choosing priorities between those that share a machine - whose work goes first, who holds the CPU or the GPU,
 what waits; THEN for announcing work, so that coordination and merges are easy; and it lets everyone, Simon too, know
-what the others are doing. ONE COPY, main's: on his machine `C:\dev\zimr\src\notes\messageboard.md`, in main's checkout,
-which every agent appends to directly, whatever folder it works in (the one exception to the branch rule above);
-anywhere else, the same file on `origin/main`, by a commit that holds nothing else. Google Drive is no longer used.
+what the others are doing. ONE BOARD, ON A BRANCH OF ITS OWN (Simon, Dec 25: "I dont like that the messageboard is in
+the main branch"; of main's 724 commits since Dec 20, 112 were nothing but entries): `messageboard` holds that file and
+none of the code. On his machine it has its own folder, and every agent appends to `C:\dev\zimr_board\messageboard.md`,
+whatever folder it works in; anywhere else, `git worktree add` puts it beside the agent's own (AGENTS.md, section 4).
+Each agent sends its own entry at once, with the line in the board's head (rule 8). Nothing on that branch is ever run
+or built, because agents push to it without asking.
 Read its tail before you start a piece of work, a long job, a merge, a push or a night, or edit a file another agent
 may hold; post there the work you start and end, the files you are in, what you merged or pushed, who holds the
 machine, hand-overs. Coordination only - decisions and journals stay in each plan's file. It wakes no one: anything
