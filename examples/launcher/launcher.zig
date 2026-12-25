@@ -51,6 +51,7 @@ const flagships = [_]z.AppVtable{
     z.eraseApp(@import("ex_plot3d_demo").app), // 3D plotting
     z.eraseApp(@import("ex_sph_fluid_2d").app), // GPU SPH fluid
     z.eraseApp(@import("ex_fluid_sort").app), // GPU SPH fluid (sorted grid)
+    z.eraseApp(@import("ex_fluid_3d").app), // 3D Clavet fluid in a tank & moving-box river rapids with GPU raft
     z.eraseApp(@import("ex_particle_life").app), // GPU particle life: kinds that chase and flee, as lights
     z.eraseApp(@import("ex_particle_life_3d").app), // the same life in a room: ships of particles, in dust
     z.eraseApp(@import("ex_zimrnum_field").app), // zimrnum on the CPU and the GPU, and their difference

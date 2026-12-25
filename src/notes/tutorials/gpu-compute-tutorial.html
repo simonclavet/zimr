@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GPU programming in Zig — a course, with kompute</title>
+<title>GPU programming in Zig &mdash; kompute, 3D particle fluids, and river rapids</title>
+<meta name="description" content="A course in GPU compute from pure Zig with kompute: one kernel source runs on WebGPU and Vulkan as a compute shader and on the CPU as a plain loop, building from a first dispatch and portable workgroup collectives all the way to Clavet 3D double-density relaxation fluids, translucent depth-sorted shading, and a moving-box voxel-SDF river rapids raft built for 60 fps on a phone." />
 <!--docfmt:style-->
 <!--
   Editing this page? Its CODE is generated, so never paste code into it.
@@ -17,88 +18,134 @@
 </head>
 <body>
 <h1>GPU programming in Zig</h1>
-<p class="sub">A course in programming the GPU from Zig, as zimr does it. A kernel is written once, with the kompute
-library. It runs on the GPU as a compute shader and, from the same source, on the CPU as a plain loop.</p>
+<p class="sub">One kernel source in pure Zig runs on WebGPU and Vulkan as a compute shader and on the CPU as a plain
+loop &mdash; from a first dispatch and workgroup collectives to 3D double-density relaxation fluids and a moving-box
+river rapids raft designed for 60&nbsp;fps on a phone.</p>
 
-<p>Chapters 1 to 3 say how a GPU executes, what memory it has, and what a kernel file holds. Chapter 4 collects the
-practices that make a kernel correct, portable and fast, each with its reason. Chapter 5 shows how the threads of a GPU
-work together. Chapters 6 and 7 follow a kernel from Zig to the device, and its results back. Chapter 8 explains why
-the GPU's answers differ from the CPU's, and how to measure by how much. Chapters 9 and 10 are a worked example: a
-fluid of 20,000 particles, from its first kernel to its performance.</p>
+<figure class="demo-embed opening" data-demo="fluid_3d/">
+<iframe title="fluid_3d - 3D double-density relaxation fluid and moving-box voxel river rapids on the GPU"></iframe>
+<figcaption>Live, straight from your GPU&rsquo;s compute buffers. Drag to orbit, wheel or pinch to zoom,
+<b>Shift+drag</b> to stir the liquid in 3D. Press <b>1&ndash;5</b> (or tap the scenario button) to jump from the glass
+tank to <b>river rapids</b> and paddle the floating log raft with <b>W/A/S/D</b> or the touch paddles; <b>M</b> switches
+between water, honey, liquid mercury, and luminous plasma. <a href="fluid_3d/">open &#8599;</a> &middot;
+<a href="index.html#fluid_3d">code</a></figcaption>
+</figure>
+
+<p>Everything moving in that frame &mdash; 16,384 water particles on desktop or 8,192 on a phone, the 3D spatial
+counting sort, double-density pressure relaxation, symmetric viscoelastic damping, smoothed free-surface normals,
+back-to-front depth sorting, 3D voxel signed-distance terrain collisions, and the two-way floating cedar raft &mdash;
+runs in twelve pure-Zig compute kernels with zero bytes read back to the CPU. The renderer reads the kernels&rsquo; own
+storage buffers directly.</p>
+
+<div class="pictures large">
+<figure><img width="960" height="600" src="fluid_3d_pictures/double_wave.jpg" alt="Two opposing 3D waves of translucent blue-turquoise water colliding in a dark studio glass tank, throwing a bright whitewater foam crest upward."><figcaption><b>Double wave:</b> two opposing surges collide and erupt into whitewater foam, shaded from GPU-smoothed surface normals without building a triangle mesh.</figcaption></figure>
+<figure><img width="960" height="600" src="fluid_3d_pictures/water_drop.jpg" alt="A 3D sphere of water splashing into a shallow pool inside a glass aquarium, raising a crown ring with turquoise subsurface scatter and bright specular highlights."><figcaption><b>Water drop:</b> an equilibrium droplet lattice strikes a calm pool, raising a ring of spray and Beer-Lambert turquoise depth.</figcaption></figure>
+</div>
+
+<div class="note">
+<b>How this course is built.</b> Every concept moves freely between visual intuition and the exact hardware and math
+underneath &mdash; whether you are writing your first compute shader or tuning memory coalescing for mobile GPUs.
+<ul>
+  <li><b>Chapters 1&ndash;5 (<a href="#gpu">1</a>&ndash;<a href="#cooperation">5</a>):</b> how a GPU schedules
+  invocations, workgroups, and subgroups, how <code>kompute</code> shares one Zig file between device and CPU twin, and
+  how lanes cooperate through shared memory and portable branchless collectives (<code>k.group</code>).</li>
+  <li><b>Chapters 6&ndash;8 (<a href="#toshader">6</a>&ndash;<a href="#precision">8</a>):</b> compiling Zig to SPIR-V
+  and WGSL, batching and timing dispatches on the host, and measuring floating-point parity and determinism.</li>
+  <li><b>Chapter 9 (<a href="#fluid">9</a>):</b> Clavet, Beaudoin &amp; Poulin&rsquo;s double-density relaxation from
+  2D water (<code>fluid_sort</code>) to 3D translucent liquids (<a href="#fluid3d">9.8</a>) and a moving-box voxel-SDF
+  river rapids raft (<a href="#rafting">9.9</a>) built for local 60&nbsp;fps gameplay.</li>
+  <li><b>Chapters 10&ndash;11 (<a href="#performance">10</a>&ndash;<a href="#reference">11</a>):</b> real measured
+  per-kernel timings, coalescing, device-vs-twin parity, real bugs caught along the way, and the generated API
+  reference.</li>
+</ul>
+</div>
 
 <p>Two pages go on from here. The <a href="backends-tutorial.html#compute">backends tutorial</a> says how the build and
-each platform turn a kernel into a GPU's code. <a href="robots.html#s45">The robot course's last part</a> builds a robot
-simulator from these pieces.</p>
-
-<p>Code is shown in folds, generated from the source files on every build, so it is always the code that ships. A
-closed fold opens with a click; the prose reads straight through without opening any.</p>
+each platform turn a kernel into a GPU&rsquo;s code. <a href="robots.html#s45">The robot course&rsquo;s last part</a>
+builds a robot simulator from these pieces. Every code fold on this page is generated verbatim from the shipped source
+files on every build; click any fold to inspect the full Zig implementation, or read straight through.</p>
 
 <nav>
-<strong>Contents</strong>
+<strong>Contents</strong><!--doc-folds:toc-->
 <ol>
-  <li><a href="#gpu">Compute on the GPU</a>
-    <ol>
-        <li><a href="#model">The execution model</a></li>
-        <li><a href="#memory">Memory</a></li></ol></li>
-  <li><a href="#builds">The CPU and GPU builds</a></li>
-  <li><a href="#kernelfiles">Kernel files</a>
-    <ol>
-        <li><a href="#buffers">Buffers and parameters</a></li>
-        <li><a href="#context">The context</a></li>
-        <li><a href="#entries">Entry points</a></li></ol></li>
-  <li><a href="#practices">Writing kernels well</a>
-    <ol>
-        <li><a href="#guards">One invocation per element, and its guard</a></li>
-        <li><a href="#uniformflow">Uniform control flow</a></li>
-        <li><a href="#pointers">Helpers and storage pointers</a></li>
-        <li><a href="#asserts">Assertions on the GPU</a></li>
-        <li><a href="#libraries">Libraries in kernels</a></li>
-        <li><a href="#layout">Data layout</a></li></ol></li>
-  <li><a href="#cooperation">Cooperation inside a workgroup</a>
-    <ol>
-        <li><a href="#sharedmemory">Shared memory and barriers</a></li>
-        <li><a href="#subgroups">Subgroups</a></li>
-        <li><a href="#cooptwin">The twin of a cooperative kernel</a></li>
-        <li><a href="#factorisation">A matrix factorisation in a workgroup</a></li>
-        <li><a href="#workgroupdecisions">Decisions a workgroup makes together</a></li></ol></li>
-  <li><a href="#toshader">From kernel to shader</a>
-    <ol>
-        <li><a href="#legaliser">The legaliser and native-only kernels</a></li></ol></li>
-  <li><a href="#running">Running kernels</a>
-    <ol>
-        <li><a href="#dispatch">Dispatch</a></li>
-        <li><a href="#batching">Batching</a></li>
-        <li><a href="#ongpu">Data on the GPU</a></li>
-        <li><a href="#results">Reading results</a></li>
-        <li><a href="#large">Large dispatches</a></li>
-        <li><a href="#ranges">Reading ranges</a></li>
-        <li><a href="#requests">Reading back without waiting</a></li>
-        <li><a href="#capabilities">Device capabilities</a></li>
-        <li><a href="#pushconstants">Push constants</a></li>
-        <li><a href="#timings">Timings</a></li>
-        <li><a href="#lending">Sharing buffers between pipes</a></li>
-        <li><a href="#sizedatruntime">Buffers sized while the program runs</a></li></ol></li>
-  <li><a href="#precision">Precision and determinism</a>
-    <ol>
-        <li><a href="#whydiffer">Why the device and the twin differ</a></li>
-        <li><a href="#epsilons">Measuring in epsilons</a></li>
-        <li><a href="#repeatability">Determinism</a></li></ol></li>
-  <li><a href="#fluid">The SPH fluid</a>
-    <ol>
-        <li><a href="#state">The simulation state</a></li>
-        <li><a href="#grid">The neighbour grid</a></li>
-        <li><a href="#density">Density</a></li>
-        <li><a href="#pressure">Pressure</a></li>
-        <li><a href="#viscosity">Viscosity</a></li>
-        <li><a href="#walls">Gravity, prediction and walls</a></li>
-        <li><a href="#substep">The sub-step</a></li></ol></li>
-  <li><a href="#performance">Performance</a>
-    <ol>
-        <li><a href="#measured">Measured effects</a></li>
-        <li><a href="#coalesced">Coalesced memory</a></li>
-        <li><a href="#techniques">Other techniques</a></li>
-        <li><a href="#tiling">Tiling and sorting</a></li></ol></li>
+<li><a href="#gpu">Compute on the GPU</a>
+  <ol>
+  <li><a href="#model">The execution model</a></li>
+  <li><a href="#memory">Memory</a></li>
+  </ol></li>
+<li><a href="#builds">The CPU and GPU builds</a></li>
+<li><a href="#kernelfiles">Kernel files</a>
+  <ol>
+  <li><a href="#buffers">Buffers and parameters</a></li>
+  <li><a href="#context">The context</a></li>
+  <li><a href="#entries">Entry points</a></li>
+  </ol></li>
+<li><a href="#practices">Writing kernels well</a>
+  <ol>
+  <li><a href="#guards">One invocation per element, and its guard</a></li>
+  <li><a href="#uniformflow">Uniform control flow</a></li>
+  <li><a href="#pointers">Helpers and storage pointers</a></li>
+  <li><a href="#asserts">Assertions on the GPU</a></li>
+  <li><a href="#libraries">Libraries in kernels</a></li>
+  <li><a href="#layout">Data layout</a></li>
+  </ol></li>
+<li><a href="#cooperation">Cooperation inside a workgroup</a>
+  <ol>
+  <li><a href="#sharedmemory">Shared memory and barriers</a></li>
+  <li><a href="#subgroups">Subgroups</a></li>
+  <li><a href="#cooptwin">The twin of a cooperative kernel</a></li>
+  <li><a href="#factorisation">A matrix factorisation in a workgroup</a></li>
+  <li><a href="#workgroupdecisions">Decisions a workgroup makes together</a></li>
+  <li><a href="#collectives">Portable workgroup collectives</a></li>
+  </ol></li>
+<li><a href="#toshader">From kernel to shader</a>
+  <ol>
+  <li><a href="#legaliser">The legaliser and native-only kernels</a></li>
+  </ol></li>
+<li><a href="#running">Running kernels</a>
+  <ol>
+  <li><a href="#dispatch">Dispatch</a></li>
+  <li><a href="#batching">Batching</a></li>
+  <li><a href="#ongpu">Data on the GPU</a></li>
+  <li><a href="#results">Reading results</a></li>
+  <li><a href="#large">Large dispatches</a></li>
+  <li><a href="#ranges">Reading ranges</a></li>
+  <li><a href="#requests">Reading back without waiting</a></li>
+  <li><a href="#capabilities">Device capabilities</a></li>
+  <li><a href="#pushconstants">Push constants</a></li>
+  <li><a href="#timings">Timings</a></li>
+  <li><a href="#lending">Sharing buffers between pipes</a></li>
+  <li><a href="#sizedatruntime">Buffers sized while the program runs</a></li>
+  </ol></li>
+<li><a href="#precision">Precision and determinism</a>
+  <ol>
+  <li><a href="#whydiffer">Why the device and the twin differ</a></li>
+  <li><a href="#epsilons">Measuring in epsilons</a></li>
+  <li><a href="#repeatability">Determinism</a></li>
+  </ol></li>
+<li><a href="#fluid">The SPH fluid: from a 2D box to 3D river rapids</a>
+  <ol>
+  <li><a href="#state">The simulation state</a></li>
+  <li><a href="#grid">The neighbour grid</a></li>
+  <li><a href="#density">Density, near-density, and free surface normals</a></li>
+  <li><a href="#pressure">Pressure</a></li>
+  <li><a href="#viscosity">Viscosity</a></li>
+  <li><a href="#walls">Gravity, the pointer and the walls</a></li>
+  <li><a href="#substep">The step</a></li>
+  <li><a href="#fluid3d">Translucent 3D liquid shading without a mesh</a></li>
+  <li><a href="#rafting">Moving-box voxel river rapids and 2-way GPU rafting</a></li>
+  </ol></li>
+<li><a href="#performance">Performance</a>
+  <ol>
+  <li><a href="#measured">Measured effects</a></li>
+  <li><a href="#coalesced">Coalesced memory</a></li>
+  <li><a href="#techniques">Other techniques</a></li>
+  <li><a href="#tiling">Tiling and sorting</a></li>
+  <li><a href="#parity">Device parity and real bugs caught</a></li>
+  </ol></li>
+<li><a href="#reference">API Reference</a></li>
 </ol>
+<!--doc-folds:toc-end-->
 </nav>
 
 <h2 id="gpu">1. Compute on the GPU</h2>
@@ -118,10 +165,13 @@ each particle.</p>
 <p>A program run this way is a <em>compute shader</em>. It draws nothing: it reads and writes buffers in GPU memory,
 where a renderer can then draw from them. Each function a compute shader starts from is a <em>kernel</em>.</p>
 
-<p>The example throughout is a fluid simulated by SPH - <em>smoothed-particle hydrodynamics</em> - in which the water
-is 20,000 particles that push on their neighbours. Every frame, each particle measures how crowded its neighbourhood
-is and moves to relieve the pressure. On the CPU that is 20,000 particles, each against dozens of neighbours, several
-times a frame; on the GPU the particles are handled together.</p>
+<p>The running example throughout is particle-based fluid simulation by SPH &mdash; <em>smoothed-particle
+hydrodynamics</em> &mdash; specifically Clavet, Beaudoin &amp; Poulin&rsquo;s double-density relaxation. We start with
+the 2D glass box (<code>fluid_sort</code>, 20,000 particles) where every mechanic is easiest to read, then scale the
+same ideas to 3D translucent water, honey, mercury, and a moving-box voxel river with a floating raft
+(<code>fluid_3d</code>, up to 65,532 particles). Every sub-step, each particle measures how crowded its neighbourhood
+is, relieves pressure, damps incoming shockwaves, and slides smoothly over walls or riverbeds &mdash; all in parallel on
+the GPU.</p>
 
 
 <h3 id="model">1.1 The execution model</h3>
@@ -898,6 +948,164 @@ pub fn uniform_loop(invocation: u32) void {
     }
     if (holds_a_value) {
         sums[invocation] = lane_sum;
+    }
+}</code></pre></details>
+
+<h3 id="collectives">5.6 Portable workgroup collectives</h3>
+
+<p>Subgroups (<a href="#subgroups">5.2</a>) are fast, but WebGPU does not guarantee subgroup arithmetic on every browser
+and phone. Meanwhile, hand-writing a shared-memory prefix sum or reduction in every kernel is notorious for one subtle
+trap: if you put <code>if (lane &gt;= offset)</code> around a read and a <code>k.workgroupBarrier()</code> sits inside
+the loop, Chrome&rsquo;s WGSL validator (Tint) rejects the shader for non-uniform control flow, and a carelessly placed
+guard deadlocks Vulkan.</p>
+
+<p><code>kompute</code> solves both portability and uniformity in one reusable namespace, <code>k.group</code>. Its
+primitives &mdash; <code>inclusiveSum</code>, <code>exclusiveSum</code>, <code>reduceAdd</code> (for <code>u32</code>
+and <code>f32</code>), and <code>exclusivePrefixSum</code> &mdash; work identically on WebGPU, Vulkan, and the CPU twin
+without subgroup extensions. Every lane executes the exact same power-of-two loop count, converts predicates into
+<code>0</code>/<code>1</code> integer or float masks (<code>@intFromBool(lane &gt;= offset)</code>), computes the partner
+index branchlessly as <code>(lane -% offset) *% has_left</code> so inactive lanes harmlessly read lane&nbsp;0 and
+multiply by zero, and separates reads from writes with a double barrier (read &rarr; barrier &rarr; write &rarr;
+barrier) so no lane overwrites a neighbour&rsquo;s input while it is still being read.</p>
+
+<figure class="drawing">
+<svg viewBox="0 0 640 246" role="img" aria-label="Three phases of k.group.exclusivePrefixSum across a 256-lane workgroup. Phase 1: each lane sums its own contiguous slice of counts into a private total. Phase 2: all 256 lanes run a branchless Hillis-Steele inclusiveSum over their totals in shared memory with log2(256) = 8 double-barrier rounds. Phase 3: each lane subtracts its own slice total to get its starting offset and writes its slice of prefix sums in parallel." font-family="system-ui, sans-serif" font-size="13" fill="#cbd5e1">
+  <defs>
+    <marker id="grp-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#94a3b8"/></marker>
+    <marker id="grp-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#38bdf8"/></marker>
+  </defs>
+  <text x="16" y="22" font-weight="bold" fill="#f8fafc">k.group.exclusivePrefixSum &mdash; 65,536 cells across 256 GPU lanes</text>
+
+  <text x="16" y="50" font-size="11" fill="#94a3b8">Phase 1: parallel chunk sums</text>
+  <g fill="#1e293b" stroke="#475569">
+    <rect x="16" y="58" width="136" height="30" rx="3"/><rect x="160" y="58" width="136" height="30" rx="3"/>
+    <rect x="304" y="58" width="136" height="30" rx="3"/><rect x="486" y="58" width="138" height="30" rx="3"/>
+  </g>
+  <g font-size="11" text-anchor="middle" font-family="monospace">
+    <text x="84" y="77" fill="#7dd3fc">lane 0: [0..255]</text>
+    <text x="228" y="77" fill="#7dd3fc">lane 1: [256..511]</text>
+    <text x="372" y="77" fill="#7dd3fc">lane 2: [512..767]</text>
+    <text x="463" y="77" fill="#94a3b8">&hellip;</text>
+    <text x="555" y="77" fill="#7dd3fc">lane 255: tail</text>
+  </g>
+
+  <g stroke="#94a3b8" stroke-width="1.4" marker-end="url(#grp-tip)">
+    <path d="M84 88 V110"/><path d="M228 88 V110"/><path d="M372 88 V110"/><path d="M555 88 V110"/>
+  </g>
+
+  <text x="16" y="108" font-size="11" fill="#fde68a">Phase 2: branchless Hillis-Steele scan in k.shared (8 rounds, zero divergent branches)</text>
+  <rect x="16" y="114" width="608" height="44" rx="4" fill="#172554" stroke="#38bdf8" stroke-width="1.5"/>
+  <g font-size="11" text-anchor="middle" font-family="monospace" fill="#e2e8f0">
+    <text x="84" y="133">s[0] = c0</text>
+    <text x="228" y="133">s[1] = c0+c1</text>
+    <text x="372" y="133">s[2] = c0+c1+c2</text>
+    <text x="555" y="133">s[255] = total</text>
+    <text x="320" y="150" font-size="10" fill="#93c5fd">stride = 1, 2, 4, 8, 16, 32, 64, 128 &nbsp;&middot;&nbsp; read &rarr; barrier &rarr; write &rarr; barrier</text>
+  </g>
+
+  <g stroke="#38bdf8" stroke-width="1.4" marker-end="url(#grp-cyan)">
+    <path d="M84 158 V182"/><path d="M228 158 V182"/><path d="M372 158 V182"/><path d="M555 158 V182"/>
+  </g>
+
+  <text x="16" y="178" font-size="11" fill="#94a3b8">Phase 3: each lane writes its own slice offsets in parallel (start = s[lane] &minus; c[lane])</text>
+  <g fill="#052e16" stroke="#4ade80">
+    <rect x="16" y="186" width="136" height="30" rx="3"/><rect x="160" y="186" width="136" height="30" rx="3"/>
+    <rect x="304" y="186" width="136" height="30" rx="3"/><rect x="486" y="186" width="138" height="30" rx="3"/>
+  </g>
+  <g font-size="11" text-anchor="middle" font-family="monospace" fill="#bbf7d0">
+    <text x="84" y="205">starts[0..255]</text>
+    <text x="228" y="205">starts[256..511]</text>
+    <text x="372" y="205">starts[512..767]</text>
+    <text x="555" y="205">starts[..N], total</text>
+  </g>
+  <text x="320" y="236" text-anchor="middle" font-size="11" fill="#94a3b8">Used directly by k.grid / k.room_grid sumCells and k.slices sumSlices; deterministic tree order on every GPU.</text>
+</svg>
+<figcaption>How one workgroup turns up to 65,536 per-cell counts into exact starting offsets in parallel, with strict
+uniform control flow across WebGPU and Vulkan.</figcaption>
+</figure>
+
+<p>The same pattern powers two very different steps in <code>fluid_3d</code>: <code>k.group.exclusivePrefixSum</code>
+turns 62,730 3D spatial cell counts (and 4,096 depth-slice counts) into prefix offsets in ~0.24&ndash;0.51&nbsp;ms even
+on software Vulkan, while <code>k.group.reduceAdd</code> sums 64 parallel buoyancy and drag sample points on the
+floating raft&rsquo;s hull into net force and torque in a single workgroup with zero float atomics and repeatable
+tree-reduction order (<a href="#rafting">9.9</a>).</p>
+
+<details class="src-fold" data-src="src/kompute.zig" data-in="pub const group = struct {" data-decl="pub inline fn reduceAdd("><summary><code>k.group.reduceAdd</code></summary><pre><code class="zig">/// Branchless, uniform-control-flow sum reduction across all `width` lanes of one workgroup, for `u32` or `f32`.
+/// Returns the total in every lane. On the CPU twin, returns `value`.
+pub inline fn reduceAdd(
+    comptime T: type,
+    comptime width: u32,
+    scratch: SharedPtr(T, width),
+    value: T,
+) T {
+    comptime {
+        if (T != u32 and T != f32) {
+            @compileError("kompute.workgroup.reduceAdd: element type must be u32 or f32");
+        }
+        if (width &lt; 2 or !isPowerOfTwo(width)) {
+            @compileError("kompute.workgroup.reduceAdd: width must be a power of two &gt;= 2");
+        }
+    }
+    if (!is_gpu) {
+        return value;
+    }
+    const lane: u32 = localId();
+    scratch[lane] = value;
+    workgroupBarrier();
+    var stride: u32 = width / 2;
+    while (stride &gt; 0) : (stride /= 2) {
+        const partner: u32 = (lane + stride) % width;
+        const merged: T = if (T == u32) blk: {
+            const is_active: u32 = @intFromBool(lane &lt; stride);
+            break :blk scratch[lane] +% scratch[partner] *% is_active;
+        } else blk: {
+            const is_active: f32 = _f32(@intFromBool(lane &lt; stride));
+            break :blk scratch[lane] + scratch[partner] * is_active;
+        };
+        workgroupBarrier();
+        scratch[lane] = merged;
+        workgroupBarrier();
+    }
+    return scratch[0];
+}</code></pre></details>
+<details class="src-fold" data-src="src/kompute.zig" data-in="pub const group = struct {" data-decl="pub inline fn exclusivePrefixSum("><summary><code>k.group.exclusivePrefixSum</code></summary><pre><code class="zig">/// Exclusive prefix sum of `counts[0..item_count]` written into `out_starts[0..item_count + 1]` (with the total at
+/// `out_starts[item_count]`), run in parallel across all `width` lanes of one workgroup on GPU. Every lane sums
+/// its own contiguous chunk with branchless range guarding (uniform control flow before the barrier), then all
+/// `width` lanes combine chunk totals via `inclusiveSum`, then each lane writes its chunk's offsets in parallel.
+pub inline fn exclusivePrefixSum(
+    comptime width: u32,
+    scratch: SharedPtr(u32, width),
+    counts: anytype,
+    out_starts: anytype,
+    item_count: u32,
+) void {
+    comptime {
+        requireU32ArrayPointer(@TypeOf(counts));
+        requireU32ArrayPointer(@TypeOf(out_starts));
+    }
+    const lane: u32 = localId();
+    // Ceiling division written out: Zig's SPIR-V backend does not lower `@divCeil`.
+    const per_lane: u32 = (item_count + width - 1) / width;
+    const chunk_start: u32 = lane * per_lane;
+    var chunk_sum: u32 = 0;
+    var step: u32 = 0;
+    while (step &lt; per_lane) : (step += 1) {
+        const index: u32 = chunk_start + step;
+        const in_range: u32 = @intFromBool(index &lt; item_count);
+        chunk_sum +%= counts[index * in_range] *% in_range;
+    }
+    const inclusive: u32 = inclusiveSum(width, scratch, chunk_sum);
+    var running: u32 = inclusive -% chunk_sum;
+    step = 0;
+    while (step &lt; per_lane) : (step += 1) {
+        const index: u32 = chunk_start + step;
+        if (index &lt; item_count) {
+            out_starts[index] = running;
+            running +%= counts[index];
+        }
+    }
+    if (lane == width - 1) {
+        out_starts[item_count] = inclusive;
     }
 }</code></pre></details>
 
@@ -2234,19 +2442,26 @@ add into one value, the order of their additions is whatever order they happened
 from run to run. A simulation whose state must repeat exactly, so that two runs from the same start stay the same run,
 lets no atomic add feed its state, and sums through a fixed tree instead.</p>
 
-<h2 id="fluid">9. The SPH fluid</h2>
+<h2 id="fluid">9. The SPH fluid: from a 2D box to 3D river rapids</h2>
 
-<p>The fluid follows <em>double-density relaxation</em> (Clavet, Beaudoin and Poulin, 2005), a particle method that is
-stable and cheap enough for real time. It advances by steps, 180 a second on any screen (<code>z.FixedClock</code>): a
-short sequence of kernels, each started over every particle.</p>
+<p>Both fluids in zimr &mdash; the 2D glass box (<code>fluid_sort</code>, 20,000 particles at 180&nbsp;Hz) and the 3D
+demo at the top of this page (<code>fluid_3d</code>, up to 65,532 particles at 120&nbsp;Hz) &mdash; implement
+<em>double-density relaxation</em> (Clavet, Beaudoin &amp; Poulin, 2005). Unlike classic Navier-Stokes grid solvers,
+every fluid parcel is a free particle that carries its own momentum and relaxes local crowding straight in position
+space: no global Poisson matrix, no fixed mesh bounds, unconditionally stable splashes, and a clean mapping onto GPU
+compute. Every step runs on a deterministic fixed clock (<code>z.FixedClock</code>) as a short chain of kernels over
+every particle.</p>
 
 <h3 id="state">9.1 The simulation state</h3>
 
-<p>The kernels share their data through one <code>Buffers</code>: the particles' positions, velocities and densities,
-the places they are headed for, a copy in the order of the grid, and the grid's own two arrays. Lengths are pixels and
-the step is the unit of time, so a velocity is what a particle moves in one step.</p>
+<p>WebGPU guarantees at most <strong>eight storage buffers</strong> per compute stage, so both 2D and 3D fluids live
+strictly inside that ceiling. In 2D (<code>fluid_sort</code>), each field of <code>Buffers</code> holds one array:
+positions, velocities, predicted destinations (<code>ahead</code>), their grid-sorted copies (<code>sorted</code> and
+<code>before</code>), the two density values, and the spatial grid&rsquo;s <code>counts</code> and
+<code>places</code>. Lengths are pixels and one sub-step is the unit of time, so velocity is directly the displacement
+per step.</p>
 
-<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub const Buffers = struct {"><summary><code>Buffers</code>, the fluid's state</summary><pre><code class="zig">/// Eight buffers, which is as many as WebGPU promises a kernel.
+<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub const Buffers = struct {"><summary><code>fluid_sort</code> <code>Buffers</code> (2D)</summary><pre><code class="zig">/// Eight buffers, which is as many as WebGPU promises a kernel.
 pub const Buffers = struct {
     /// The discs are drawn from `position` and `density` (`z.FluidDiscs`).
     position: [num_particles]Vec2,
@@ -2264,29 +2479,126 @@ pub const Buffers = struct {
     places: [k.grid.placesLength(most_cells, num_particles)]u32,
 };</code></pre></details>
 
+<p>Scaling to 3D water with smooth normals, translucent depth sorting, a 3D voxel riverbed, and a floating wooden raft
+looks at first glance like twelve or fourteen buffers. Instead, <code>fluid_3d</code> packs the entire simulation into
+the <strong>exact same eight storage bindings</strong> (6.78&nbsp;MiB total at 65,536 capacity) by exploiting
+non-overlapping lifetimes and unused vector lanes:</p>
+
+<table>
+<tr><th>field</th><th>layout (65,536 cap)</th><th>what lives in it, and when</th></tr>
+<tr><td><code>position</code></td><td><code>[65536]Vec</code></td><td>World <code>(x, y, z)</code> + whitewater <code>foam</code> in <code>w</code>. Tail slots <code>65532..65535</code> store the GPU raft&rsquo;s position, velocity, unit quaternion, and angular velocity.</td></tr>
+<tr><td><code>velocity</code></td><td><code>[65536]Vec</code></td><td>Velocity in reaches/step <code>(vx, vy, vz)</code> + smoothed speed in <code>w</code>.</td></tr>
+<tr><td><code>ahead</code></td><td><code>[65536]Vec</code></td><td><b>Dual-use:</b> predicted position between <code>predict</code> and <code>gather</code>; then smoothed outward fluid surface normal <code>(nx, ny, nz, skin)</code> from <code>density</code> through rendering.</td></tr>
+<tr><td><code>sorted</code></td><td><code>[65536]Vec</code></td><td>Predicted positions in deterministic cell order + carried <code>foam</code>.</td></tr>
+<tr><td><code>before</code></td><td><code>[65536]Vec</code></td><td><b>Dual-use:</b> pre-step positions before <code>pressure</code>; then raw post-pressure velocities read race-free by <code>viscosity</code>.</td></tr>
+<tr><td><code>density</code></td><td><code>[65536]Vec</code></td><td><code>(rho, rho_near, neighbour_count, surface_exposure)</code> from <code>density</code>.</td></tr>
+<tr><td><code>counts</code></td><td><code>[65536]u32</code></td><td>Atomic per-cell counts during physics, then per-slice counts during depth sort; always decremented back to zero.</td></tr>
+<tr><td><code>places</code></td><td><code>[138753]u32</code></td><td><code>[0..65536]</code> prefix sums, <code>[65537..131072]</code> sorted particle indices (or depth-sorted draw order), and <code>[131073..138752]</code> the 30&nbsp;KB packed 8-bit 3D voxel SDF.</td></tr>
+</table>
+
+<details class="src-fold" data-src="examples/fluid_3d/fluid_3d_kernels.zig" data-decl="pub const Buffers = struct {"><summary><code>fluid_3d</code> <code>Buffers</code> (3D fluid, normals, voxel SDF, and raft in 8 bindings)</summary><pre><code class="zig">/// Exactly eight storage buffers, matching WebGPU's guaranteed per-stage minimum.
+pub const Buffers = struct {
+    /// Particle world position (xyz) and whitewater foam intensity (w). Tail slots `raft_slot..+4` hold raft state.
+    position: [most_particles]Vec,
+    /// Particle velocity in reaches/step (xyz) and smoothed speed (w).
+    velocity: [most_particles]Vec,
+    /// Dual-use by non-overlapping live range: predicted position between `predict` and `gather`, then smoothed
+    /// outward fluid surface normal `(nx, ny, nz, skin)` from `density` through rendering.
+    ahead: [most_particles]Vec,
+    /// Predicted positions in deterministic cell order (xyz) and carried foam (w).
+    sorted: [most_particles]Vec,
+    /// Previous positions in cell order before `pressure`; raw post-pressure velocities `(vx, vy, vz, smooth_speed)`
+    /// for `viscosity` (eliminates read/write velocity races without an extra buffer).
+    before: [most_particles]Vec,
+    /// `(rho, rho_near, neighbour_count, surface_exposure)` computed by `density`.
+    density: [most_particles]Vec,
+    /// Atomic per-cell / per-slice counts; always returned to zero after `placeInCells` and `placeInSlices`.
+    counts: [most_cells]u32,
+    /// Cell/slice prefix sums `[0..most_cells]`, placed slots `[most_cells + 1 .. voxel_base_word]`, and packed 8-bit
+    /// 3D voxel SDF `[voxel_base_word ..]`.
+    places: [voxel_base_word + voxel_words]u32,
+};</code></pre></details>
+
 <h3 id="grid">9.2 The neighbour grid</h3>
 
-<p>A particle only interacts with particles closer than a <em>reach</em>. Comparing every particle with every other
-would be 400 million comparisons for 20,000 particles. Instead the domain is divided into square cells half as wide as
-the reach, and a particle looks only in its own cell and in two cells each way, since anything farther is out of reach:
-25 small cells, which cover a third less ground than nine cells as wide as the reach.</p>
+<p>A particle only interacts with neighbours closer than one <em>reach</em> (<code>h = 1.0</code> in 3D). Testing every
+pair would mean 400 million checks per pass for 20,000 particles. Dividing the box into cells <strong>half as wide as
+the reach</strong> (<code>cells_out = 2</code>) pays off even more in 3D than in 2D: a <code>3 &times; 3 &times; 3</code>
+cube of full-reach cells has volume 27&nbsp;h&sup3;, whereas a <code>5 &times; 5 &times; 5</code> cube of half-reach
+cells has volume 15.6&nbsp;h&sup3; &mdash; and because <code>cells.near</code> trims each X-row to the exact circular
+chord of the sphere (and clips out-of-bounds rows and layers up front in walled boxes where <code>!layout.wraps</code>),
+the inner loop visits less than 3&times; the true sphere neighbours.</p>
 
-<p>How a cell's particles are stored decides the speed. A list of indices per cell sends every neighbour read to
-wherever that particle happens to sit in memory. The fluid instead moves the particles themselves into the order of
-the cells, every step, so that each cell's particles occupy one contiguous run of the arrays. The reordering is a
-<em>counting sort</em>. It is no part of the fluid: any kernel file of particles can have it, from
-<code>k.grid</code> (<code>src/kompute.zig</code>). With six particles in three cells:</p>
+<p>How a cell&rsquo;s particles sit in memory decides the GPU&rsquo;s speed. Storing per-cell index lists forces every
+neighbour lookup to chase random pointers across VRAM. Instead, both demos reorder the particle arrays themselves into
+cell order on every sub-step using a deterministic <em>counting sort</em> provided once for all particle demos by
+<code>k.grid</code> (2D) and <code>k.room_grid</code> (3D) in <code>src/kompute.zig</code>:</p>
 
-<pre class="sketch"><code>   the particles' cells:     p0: 2   p1: 0   p2: 1   p3: 0   p4: 2   p5: 2
+<figure class="drawing">
+<svg viewBox="0 0 640 242" role="img" aria-label="Deterministic spatial counting sort pipeline: countCells increments per-cell counters with atomicAdd, parallel sumCells scans counts into starting offsets using k.group.exclusivePrefixSum, placeInCells assigns slots with atomicSub returning counts to zero, and gather ranks particles inside each cell by ID so row stretches in b_sorted are contiguous and thread-order independent." font-family="system-ui, sans-serif" font-size="13" fill="#cbd5e1">
+  <defs>
+    <marker id="grid-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#94a3b8"/></marker>
+    <marker id="grid-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#38bdf8"/></marker>
+  </defs>
+  <text x="16" y="22" font-weight="bold" fill="#f8fafc">Half-reach cell grid + deterministic counting sort (k.grid / k.room_grid)</text>
 
-   countCells     counts = [2, 1, 3]                      one thread per particle, atomic adds
-   sumCells       starts = [0, 2, 3, 6]                   one thread: cell c owns slots
-                                                          starts[c] to starts[c+1]
-   placeInCells   slot = starts[cell]                     one thread per particle: the first to
-                         + atomicSub(counts[cell], 1)     come takes the last slot of its cell
-                         - 1
-                  counts = [0, 0, 0]                      down to zero again, for the next step
-   gather         p1 p3 | p2 | p0 p4 p5                   in each cell, by their numbers</code></pre>
+  <!-- Left: 5x5 half-reach cell grid with sphere chord -->
+  <g stroke="#334155" fill="#1e293b">
+    <rect x="20" y="42" width="28" height="28"/><rect x="48" y="42" width="28" height="28"/><rect x="76" y="42" width="28" height="28"/><rect x="104" y="42" width="28" height="28"/><rect x="132" y="42" width="28" height="28"/>
+    <rect x="20" y="70" width="28" height="28"/><rect x="48" y="70" width="28" height="28"/><rect x="76" y="70" width="28" height="28"/><rect x="104" y="70" width="28" height="28"/><rect x="132" y="70" width="28" height="28"/>
+    <rect x="20" y="98" width="28" height="28"/><rect x="48" y="98" width="28" height="28"/><rect x="76" y="98" width="28" height="28"/><rect x="104" y="98" width="28" height="28"/><rect x="132" y="98" width="28" height="28"/>
+    <rect x="20" y="126" width="28" height="28"/><rect x="48" y="126" width="28" height="28"/><rect x="76" y="126" width="28" height="28"/><rect x="104" y="126" width="28" height="28"/><rect x="132" y="126" width="28" height="28"/>
+    <rect x="20" y="154" width="28" height="28"/><rect x="48" y="154" width="28" height="28"/><rect x="76" y="154" width="28" height="28"/><rect x="104" y="154" width="28" height="28"/><rect x="132" y="154" width="28" height="28"/>
+  </g>
+  <!-- Highlighted chord cells -->
+  <g fill="#0c4a6e" fill-opacity="0.7" stroke="#38bdf8">
+    <rect x="48" y="42" width="84" height="28"/>
+    <rect x="20" y="70" width="140" height="28"/>
+    <rect x="20" y="98" width="140" height="28"/>
+    <rect x="20" y="126" width="140" height="28"/>
+    <rect x="48" y="154" width="84" height="28"/>
+  </g>
+  <circle cx="90" cy="112" r="56" fill="none" stroke="#fde68a" stroke-width="2" stroke-dasharray="5 4"/>
+  <circle cx="90" cy="112" r="5" fill="#fde68a"/>
+  <text x="90" y="200" text-anchor="middle" font-size="11" fill="#fde68a">reach = 2 cells</text>
+  <text x="90" y="216" text-anchor="middle" font-size="10" fill="#94a3b8">corner cells skipped;</text>
+  <text x="90" y="230" text-anchor="middle" font-size="10" fill="#94a3b8">1 row = 1 contiguous stretch</text>
+
+  <!-- Right: 4-kernel pipeline -->
+  <g fill="#1e293b" stroke="#475569">
+    <rect x="202" y="42" width="194" height="36" rx="4"/>
+    <rect x="202" y="90" width="194" height="36" rx="4"/>
+    <rect x="202" y="138" width="194" height="36" rx="4"/>
+    <rect x="202" y="186" width="194" height="36" rx="4"/>
+  </g>
+  <g font-family="monospace" font-size="12" fill="#f8fafc">
+    <text x="214" y="64">1. countCells</text>
+    <text x="214" y="112">2. sumCells</text>
+    <text x="214" y="160">3. placeInCells</text>
+    <text x="214" y="208">4. gather</text>
+  </g>
+  <g font-size="11" fill="#94a3b8">
+    <text x="410" y="56"><tspan fill="#7dd3fc">atomicAdd</tspan> per particle</text>
+    <text x="410" y="72">counts = [2, 1, 3, &hellip;]</text>
+    <text x="410" y="104"><tspan fill="#fde68a">parallel prefix sum</tspan> (256 lanes)</text>
+    <text x="410" y="120">starts = [0, 2, 3, 6, &hellip;]</text>
+    <text x="410" y="152"><tspan fill="#7dd3fc">atomicSub</tspan> takes a cell slot</text>
+    <text x="410" y="168">counts returns to [0, 0, 0, &hellip;]</text>
+    <text x="410" y="200"><tspan fill="#4ade80">deterministic rank</tspan> by ID</text>
+    <text x="410" y="216">b_sorted contiguous per cell</text>
+  </g>
+  <g stroke="#38bdf8" stroke-width="1.5" marker-end="url(#grid-cyan)">
+    <path d="M299 78 V88"/><path d="M299 126 V136"/><path d="M299 174 V184"/>
+  </g>
+</svg>
+<figcaption>Left: half-reach cells let <code>cells.near</code> clip corners and hand out each row as one contiguous memory
+stretch. Right: four kernels turn arbitrary world positions into sorted, coalesced arrays with zero separate clear pass.</figcaption>
+</figure>
+
+<p>Because <code>k.room_grid.Layout</code> also carries a world-space <code>origin: Vec</code> (defaulting to zero),
+the exact same grid supports a <strong>sliding local simulation box</strong> around a moving player or boat
+(<a href="#rafting">9.9</a>): shifting <code>origin</code> each frame moves the cell lattice through world space without
+touching a single particle&rsquo;s coordinates.</p>
 
 <p>Counting is an atomic add, so thousands of particles can count into the same cell at once and none is lost:</p>
 
@@ -2299,36 +2611,43 @@ pub fn countCells(particle: u32) void {
     _ = atomicAdd(b_counts, cellOf(M.gridPosition(particle), layout), 1);
 }</code></pre>
 
-<p>The sum turns the counts into each cell's first slot. It is one running total over about 4,400 cells, so one
-invocation does it. It reads sixty-four counts at a time: a thread waits long for memory, and hardly longer for
-sixty-four numbers than for one.</p>
+<p>Turning cell counts into each cell&rsquo;s starting slot used to be a single-thread loop &mdash; fine for 4,400 cells
+in 2D, but a real bottleneck once a 3D river box reaches 62,730 cells. On the GPU, <code>sumCells</code> now runs
+<code>k.group.exclusivePrefixSum</code> (<a href="#collectives">5.6</a>) across all lanes of the workgroup in parallel;
+on the CPU twin, lane&nbsp;0 sweeps 64 counts at a time sequentially and produces the exact same prefix sums:</p>
 
 <pre data-src="src/kompute.zig" data-decl="pub fn sumCells(id: u32) void {"><code class="zig">/// Once: where each cell's stretch starts, which is the sum of the counts before it, and the end of the
-/// last. One thread does it, and a GPU's thread waits long for what it reads: it asks for many counts
-/// at a time, and waits once for all of them.
+/// last. On GPU, all lanes of the workgroup scan their chunks in parallel and combine them via
+/// `group.exclusivePrefixSum`; on the CPU twin, lane 0 sums sequentially.
 pub fn sumCells(id: u32) void {
-    if (id != 0) {
-        return;
-    }
-    const layout: Layout = M.gridOf();
-    const cells: u32 = layout.columns * layout.rows * layout.layers;
-    var sum: u32 = 0;
-    var first: u32 = 0;
-    while (first &lt; cells) : (first += counts_at_a_time) {
-        var read: [counts_at_a_time]u32 = undefined;
-        inline for (0..counts_at_a_time) |offset| {
-            read[offset] = b_counts[first + offset];
+    if (comptime uses_parallel_scan) {
+        const layout: Layout = M.gridOf();
+        const cells: u32 = layout.columns * layout.rows * layout.layers;
+        group.exclusivePrefixSum(scan_lanes, scan_scratch, b_counts, b_places, cells);
+    } else {
+        if (id != 0) {
+            return;
         }
-        inline for (0..counts_at_a_time) |offset| {
-            b_places[first + offset] = sum;
-            sum += read[offset];
+        const layout: Layout = M.gridOf();
+        const cells: u32 = layout.columns * layout.rows * layout.layers;
+        var sum: u32 = 0;
+        var first: u32 = 0;
+        while (first &lt; cells) : (first += counts_at_a_time) {
+            var read: [counts_at_a_time]u32 = undefined;
+            inline for (0..counts_at_a_time) |offset| {
+                read[offset] = b_counts[first + offset];
+            }
+            inline for (0..counts_at_a_time) |offset| {
+                b_places[first + offset] = sum;
+                sum += read[offset];
+            }
         }
+        b_places[cells] = sum;
     }
-    b_places[cells] = sum;
 }</code></pre>
 
 <p>Each particle then takes a free slot in its cell, counting back down with an atomic subtraction. When all have a
-slot, the counts are all zero, so no kernel has to clear them:</p>
+slot, every entry in <code>counts</code> is back to zero, so no kernel ever has to clear it:</p>
 
 <pre data-src="src/kompute.zig" data-decl="pub fn placeInCells(particle: u32) void {"><code class="zig">/// For every particle: a slot in its cell's stretch, taken from the end. The counts come back down to
 /// zero, so nothing is left to clear before the next step. Who comes before whom is chance here; `move`
@@ -2343,9 +2662,9 @@ pub fn placeInCells(particle: u32) void {
     b_places[slots_at + b_places[cell] + left - 1] = particle;
 }</code></pre>
 
-<p>Which particle of a cell takes which slot depends on the threads' luck, and a sum of floats depends on its order:
-left so, two runs of one program would drift apart. So <code>move</code> gives each particle its rank among the numbers
-of its cell, and <code>gather</code>, the fluid's own kernel, writes the sorted copy in that order:</p>
+<p>Which particle of a cell grabs which slot depends on atomic arrival order, and floating-point addition is not
+associative: left alone, two identical runs would slowly drift apart. So <code>move</code> ranks each particle inside
+its own small cell by its index, and <code>gather</code> copies the particle state into that deterministic order:</p>
 
 <pre data-src="src/kompute.zig" data-decl="pub fn move(slot: u32, layout: Layout) Move {"><code class="zig">/// The particle placed in `slot`, and the slot it goes to so that the order is the same on every run:
 /// behind the particles of its cell with a smaller number.
@@ -2374,23 +2693,82 @@ pub fn gather(slot: u32) void {
     b_before[move.to] = b_position[move.from];
 }</code></pre>
 
-<p>The particles are interchangeable, so the sorted order simply becomes the order of the next step; nothing is ever
-unsorted. And as each cell's range is exact, no cell has a fixed capacity to overflow: a dense clump keeps every
-neighbour.</p>
-
-<p>The same grid carries another demo, whose world has no walls. How a particle there finds its neighbours across the
-edge, why the order in a cell matters, and how the grid is tested:
+<p>Because particles are interchangeable, the sorted order simply becomes the order of the next step &mdash; nothing is
+ever unsorted, and because each cell&rsquo;s slice is exact, no dense splash can ever overflow a fixed cell bucket. For
+how the same grid handles periodic wrap-around worlds without walls, see
 <a href="particle-life-tutorial.html#part3">Particle life on the GPU, chapter 3</a>.</p>
 
-<h3 id="density">9.3 Density</h3>
+<h3 id="density">9.3 Density, near-density, and free surface normals</h3>
 
-<p><code>density</code> sums how close each particle's neighbours are, into two numbers. One is the <em>density</em>.
-The other is a sharper <em>near-density</em>, which rises steeply as particles come close to touching, and keeps the
-fluid from collapsing into itself. The five cells of a row are one contiguous range after the sort, so
-<code>near</code> hands out the neighbours in five stretches, and the inner loop reads consecutive particles from
-consecutive memory.</p>
+<p>If you only compute one bulk density &rho; and push particles wherever &rho;&nbsp;&gt;&nbsp;&rho;<sub>0</sub>,
+particles on a free surface (where &rho;&nbsp;&lt;&nbsp;&rho;<sub>0</sub>) pull inward smoothly &mdash; giving nice
+surface tension &mdash; until two neighbouring particles wander slightly too close, pull each other even harder, and
+collapse into ugly pearl-like strings (<em>tensile clustering</em>). Clavet&rsquo;s insight is to accumulate a second,
+steeper <strong>near-density</strong> &rho;<sub>near</sub> alongside &rho;, using two simple powers of normalized
+closeness <code>q = 1 &minus; r/h</code>:</p>
 
-<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn density(particle: u32) void {"><summary><code>density</code></summary><pre><code class="zig">pub fn density(particle: u32) void {
+<figure class="drawing">
+<svg viewBox="0 0 640 250" role="img" aria-label="Plot of Clavet double density relaxation kernels over normalized distance r/h from 0 to 1. Quadratic (1-r/h)^2 drives bulk pressure and mild cohesion; steeper cubic (1-r/h)^3 drives strictly repulsive near-pressure that surges near r=0 to stop particles clumping. On the right, a visual comparison shows single-density clumping into strings versus smooth evenly spaced double-density droplets." font-family="system-ui, sans-serif" font-size="13" fill="#cbd5e1">
+  <defs>
+    <marker id="ddr-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#94a3b8"/></marker>
+  </defs>
+  <text x="16" y="22" font-weight="bold" fill="#f8fafc">Clavet (2005) Double Density Relaxation: two kernels, one neighbour loop</text>
+
+  <!-- Axes -->
+  <path d="M52 204 H348" stroke="#94a3b8" marker-end="url(#ddr-tip)"/>
+  <path d="M52 204 V42" stroke="#94a3b8" marker-end="url(#ddr-tip)"/>
+  <path d="M52 128 H332 M52 54 H332" stroke="#1e293b" stroke-dasharray="4 4"/>
+  <text x="44" y="208" text-anchor="end" font-size="11" fill="#94a3b8">0</text>
+  <text x="44" y="132" text-anchor="end" font-size="11" fill="#94a3b8">0.5</text>
+  <text x="44" y="58" text-anchor="end" font-size="11" fill="#94a3b8">1.0</text>
+  <text x="52" y="222" text-anchor="middle" font-size="11" fill="#94a3b8">0</text>
+  <text x="192" y="222" text-anchor="middle" font-size="11" fill="#94a3b8">0.5 h</text>
+  <text x="332" y="222" text-anchor="middle" font-size="11" fill="#94a3b8">h (reach)</text>
+  <text x="192" y="240" text-anchor="middle" font-size="11" fill="#94a3b8">distance r between two particles</text>
+
+  <!-- Quadratic (1-x)^2 curve: x in 0..1 -> px = 52 + 280*x, py = 204 - 150*(1-x)^2 -->
+  <path d="M52 54 Q164 134 332 204" fill="none" stroke="#38bdf8" stroke-width="3"/>
+  <!-- Cubic (1-x)^3 curve: steeper near 0, drops faster -->
+  <path d="M52 54 C108 138 192 192 332 204" fill="none" stroke="#fb7185" stroke-width="3"/>
+
+  <text x="160" y="96" font-size="12" fill="#38bdf8" font-weight="bold">q&sup2; = (1 &minus; r/h)&sup2;</text>
+  <text x="160" y="112" font-size="11" fill="#7dd3fc">bulk pressure + cohesion</text>
+  <text x="104" y="164" font-size="12" fill="#fb7185" font-weight="bold">q&sup3; = (1 &minus; r/h)&sup3;</text>
+  <text x="104" y="180" font-size="11" fill="#fda4af">near-pressure (always repels)</text>
+
+  <!-- Right comparison boxes -->
+  <rect x="378" y="42" width="246" height="86" rx="4" fill="#1e1b2e" stroke="#475569"/>
+  <text x="390" y="60" font-size="11" fill="#fda4af" font-weight="bold">Single density only (k_near = 0)</text>
+  <g fill="#64748b">
+    <circle cx="408" cy="86" r="6"/><circle cx="418" cy="88" r="6"/><circle cx="428" cy="84" r="6"/><circle cx="436" cy="91" r="6"/>
+    <circle cx="496" cy="96" r="6"/><circle cx="505" cy="93" r="6"/><circle cx="513" cy="98" r="6"/><circle cx="522" cy="92" r="6"/>
+    <circle cx="574" cy="82" r="6"/><circle cx="582" cy="87" r="6"/><circle cx="592" cy="84" r="6"/>
+  </g>
+  <text x="390" y="118" font-size="10" fill="#94a3b8">Cohesion pulls pairs together into clumps &amp; gaps</text>
+
+  <rect x="378" y="140" width="246" height="86" rx="4" fill="#0f293a" stroke="#38bdf8"/>
+  <text x="390" y="158" font-size="11" fill="#7dd3fc" font-weight="bold">Double density relaxation (k + k_near)</text>
+  <g fill="#38bdf8">
+    <circle cx="406" cy="184" r="6"/><circle cx="432" cy="184" r="6"/><circle cx="458" cy="184" r="6"/><circle cx="484" cy="184" r="6"/><circle cx="510" cy="184" r="6"/><circle cx="536" cy="184" r="6"/><circle cx="562" cy="184" r="6"/><circle cx="588" cy="184" r="6"/>
+    <circle cx="419" cy="202" r="6"/><circle cx="445" cy="202" r="6"/><circle cx="471" cy="202" r="6"/><circle cx="497" cy="202" r="6"/><circle cx="523" cy="202" r="6"/><circle cx="549" cy="202" r="6"/><circle cx="575" cy="202" r="6"/>
+  </g>
+  <text x="390" y="220" font-size="10" fill="#bae6fd">Even spacing, smooth surface tension, crisp splashes</text>
+</svg>
+<figcaption>Why double density works: the quadratic kernel holds the fluid at rest density &rho;<sub>0</sub> and gives
+surface tension, while the cubic near-density kernel has zero rest target and repels whenever droplets crowd too close.</figcaption>
+</figure>
+
+<p>In 2D, <code>density</code> writes <code>(rho, rho_near)</code> straight into <code>b_density</code>. In 3D, a
+particle packed on an equilibrium lattice of spacing <code>0.464&nbsp;h</code> has roughly 42 neighbours inside its unit
+sphere, giving an analytical rest density of <code>rest_density = 4.2</code>. Even better: while walking those exact
+same neighbours, <code>fluid_3d</code> also accumulates the weighted vector toward neighbours,
+<code>&sum; (1 &minus; r/h)(x<sub>j</sub> &minus; x<sub>i</sub>)</code>. Deep inside bulk water, neighbours surround you
+on all sides so that sum cancels to zero; on a free wave crest or flying splash, neighbours sit only behind you, so
+negating the sum hands you a <strong>smoothed outward surface normal</strong> and a continuous <code>skin</code> weight
+in <code>[0, 1]</code> for free &mdash; stored directly into <code>b_ahead</code> for the fragment shader
+(<a href="#fluid3d">9.8</a>) with zero extra memory pass!</p>
+
+<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn density(particle: u32) void {"><summary><code>density</code> (2D <code>fluid_sort</code>)</summary><pre><code class="zig">pub fn density(particle: u32) void {
     if (particle &gt;= params.count) {
         return;
     }
@@ -2410,15 +2788,68 @@ consecutive memory.</p>
     }
     b_density[particle] = crowd;
 }</code></pre></details>
+<details class="src-fold" data-src="examples/fluid_3d/fluid_3d_kernels.zig" data-decl="pub fn density(particle: u32) void {"><summary><code>density</code> (3D <code>fluid_3d</code> &mdash; density, near-density, and free surface normal)</summary><pre><code class="zig">/// Kernel 6: compute Clavet 3D quadratic density, cubic near-density, neighbour count, and smoothed outward fluid
+/// surface normal (written into `b_ahead`, whose predicted positions were already consumed by `gather`).
+pub fn density(particle: u32) void {
+    if (particle &gt;= params.count) {
+        return;
+    }
+    const position: Vec = only3(b_sorted[particle]);
+    var rho: f32 = 0;
+    var rho_near: f32 = 0;
+    var crowd: f32 = 0;
+    var toward_neighbors: Vec = splat(0);
+    var weight_sum: f32 = 0;
+
+    var near: cells.Near = cells.near(position, gridOf());
+    while (near.next()) |stretch| {
+        var other: u32 = stretch.first;
+        while (other &lt; stretch.end) : (other += 1) {
+            const toward: Vec = only3(b_sorted[other]) - position;
+            const squared: f32 = dot3(toward, toward);
+            if (other != particle and squared &lt; reach * reach) {
+                const dist: f32 = @sqrt(squared);
+                const closeness: f32 = 1.0 - dist;
+                const q2: f32 = closeness * closeness;
+                rho += q2;
+                rho_near += q2 * closeness;
+                crowd += 1.0;
+                toward_neighbors += toward * splat(closeness);
+                weight_sum += closeness;
+            }
+        }
+    }
+
+    // Outward fluid surface normal points opposite the weighted neighbour center-of-mass.
+    // Zero inside bulk water (neighbours surround all sides); approaches unit length on free wave surfaces.
+    const denom: f32 = @max(0.28 * weight_sum, 1e-4);
+    const outward: Vec = toward_neighbors * splat(-1.0 / denom);
+    const outward_len: f32 = length3(outward);
+    const skin: f32 = clamp01(outward_len);
+    const unit_normal: Vec = if (outward_len &gt; 1e-4)
+        outward * splat(1.0 / outward_len)
+    else
+        .{ 0, 1, 0, 0 };
+    const exposure: f32 = clamp01(1.0 - rho / @max(params.rest_density, 0.5));
+
+    b_density[particle] = .{ rho, rho_near, crowd, exposure };
+    b_ahead[particle] = .{ unit_normal[0], unit_normal[1], unit_normal[2], skin };
+}</code></pre></details>
 
 <h3 id="pressure">9.4 Pressure</h3>
 
-<p><code>pushOf</code> turns the densities into movement: a crowded particle pushes its neighbours away, harder the
-closer they are, and one with few neighbours pulls on them. What it gives is not a velocity but a correction of the
-particle's position. Both particles of a pair compute the same strength, in opposite directions, so the pushes of the
-whole fluid add up to nothing, as they must.</p>
+<p><code>pushOf</code> turns the two densities into a position correction rather than a raw force: crowded pairs push
+apart harder the closer they are, and sparse pairs on a free surface pull gently together. Every pair
+<code>(i, j)</code> uses the symmetric sum <code>mine + theirs</code> along opposite unit directions, so the internal
+pushes of the whole fluid cancel identically and linear momentum is conserved. When two particles land on top of each
+other (<code>dist &lt; 0.02</code>), a deterministic anti-symmetric fallback direction
+(<code>anyDirection3(i, j) == &minus;anyDirection3(j, i)</code>) separates them cleanly without introducing net drift.</p>
 
-<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn pushOf(particle: u32) Vec2 {"><summary><code>pushOf</code></summary><pre><code class="zig">/// The push of all its neighbours on a particle.
+<p>In <code>fluid_3d</code>, scaling only the negative (attractive) half of <code>far_diff</code> by
+<code>params.cohesion</code> gives one clean slider from dry spray (<code>0</code>) to water (<code>1.0</code>) to
+high-surface-tension liquid mercury (<code>1.75</code>), which beads into coherent mirror-like blobs in zero gravity.</p>
+
+<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn pushOf(particle: u32) Vec2 {"><summary><code>pushOf</code> (2D <code>fluid_sort</code>)</summary><pre><code class="zig">/// The push of all its neighbours on a particle.
 pub fn pushOf(particle: u32) Vec2 {
     const position: Vec2 = b_sorted[particle];
     const mine: Vec2 = b_density[particle];
@@ -2446,20 +2877,68 @@ pub fn pushOf(particle: u32) Vec2 {
     }
     return push;
 }</code></pre></details>
+<details class="src-fold" data-src="examples/fluid_3d/fluid_3d_kernels.zig" data-decl="pub fn pushOf(particle: u32) Vec {"><summary><code>pushOf</code> (3D <code>fluid_3d</code> &mdash; cohesion scaling &amp; symmetric 3D fallback)</summary><pre><code class="zig">/// Pairwise Clavet double density relaxation displacement for `particle` on the sorted array.
+pub fn pushOf(particle: u32) Vec {
+    const position: Vec = only3(b_sorted[particle]);
+    const mine: Vec = b_density[particle];
+    var push: Vec = splat(0);
+
+    var near: cells.Near = cells.near(position, gridOf());
+    while (near.next()) |stretch| {
+        var other: u32 = stretch.first;
+        while (other &lt; stretch.end) : (other += 1) {
+            const toward: Vec = only3(b_sorted[other]) - position;
+            const squared: f32 = dot3(toward, toward);
+            if (other == particle or squared &gt;= reach * reach) {
+                continue;
+            }
+            const dist: f32 = @sqrt(squared);
+            const direction: Vec = if (dist &gt; 0.02)
+                toward * splat(1.0 / dist)
+            else
+                anyDirection3(particle, other);
+            const closeness: f32 = 1.0 - dist;
+            const theirs: Vec = b_density[other];
+            const far_diff: f32 = (mine[0] + theirs[0]) - 2.0 * params.rest_density;
+            const far_scale: f32 = if (far_diff &lt; 0) params.cohesion else 1.0;
+            const far: f32 = params.far_stiffness * far_diff * far_scale;
+            const nearest: f32 = params.near_stiffness * (mine[1] + theirs[1]);
+            push -= direction * splat(0.5 * closeness * (far + nearest * closeness));
+        }
+    }
+    return push;
+}</code></pre></details>
 
 <h3 id="viscosity">9.5 Viscosity</h3>
 
-<p><code>viscosity</code> makes the fluid behave like water rather than a gas: a drag between particles moving toward
-each other. It acts only on a pair that is approaching, and grows with the square of the approach speed. It is limited,
-so that at most it brings the pair's approach to rest: it can calm the fluid, and never add energy to it. It runs as its
-own kernel, before the prediction, in the order of Clavet's method, which is more stable than combining it with the
-pressure.</p>
+<p>Without viscosity, pressure relaxation alone behaves like an inviscid, jittery gas. Clavet&rsquo;s Algorithm&nbsp;5
+applies a pairwise impulse strictly along the line between two <em>approaching</em> particles
+(<code>closing = dot(v<sub>i</sub> &minus; v<sub>j</sub>, dir) &gt; 0</code>), controlled by two distinct coefficients:</p>
 
-<p>It reads its neighbours' velocities while other threads run the same kernel on those neighbours. So it does not
-write a velocity: some threads would read the old one and some the new one. It writes to another buffer the place each
-particle is now headed for.</p>
+<ul>
+  <li><b>Linear viscosity &sigma; (<code>linear_viscosity</code>):</b> scales with
+  <code>(1 &minus; r/h) &middot; &sigma; &middot; closing</code>. It acts even at gentle shear speeds, turning fast,
+  splashy water (<code>&sigma; = 0.008</code>) into heavy, ribbon-folding honey (<code>&sigma; = 0.30</code>).</li>
+  <li><b>Quadratic viscosity &beta; (<code>quad_viscosity</code>):</b> scales with
+  <code>(1 &minus; r/h) &middot; &beta; &middot; closing&sup2;</code>. Nearly invisible in calm waves, it slams the
+  brakes on violent waterfall impacts and collisions so streams never punch through each other.</li>
+</ul>
 
-<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn viscosity(particle: u32) void {"><summary><code>viscosity</code></summary><pre><code class="zig">/// Two particles that come together lose some of the speed between them, half of it each: more the faster they come,
+<div class="pictures large">
+<figure><img width="960" height="600" src="fluid_3d_pictures/dam_break.jpg" alt="3D dam break with water preset: fast translucent cobalt-to-turquoise wave plunging across a glass aquarium with whitewater spray."><figcaption><b>Water (&sigma; = 0.008, &beta; = 0.085):</b> low linear drag lets the dam collapse into a rapid wave and flying spray, while &beta; damps shock impacts.</figcaption></figure>
+<figure><img width="960" height="600" src="fluid_3d_pictures/honey_dam.jpg" alt="3D dam break with honey preset at the same step: thick glossy golden-amber caramel folding sluggishly with minimal splashing."><figcaption><b>Honey (&sigma; = 0.30, &beta; = 0.12):</b> the exact same initial dam and step count &mdash; raising linear viscosity &sigma; turns splashes into slow, thick folds.</figcaption></figure>
+</div>
+
+<p>Notice the data-race discipline required on a GPU: thousands of threads read their neighbours&rsquo; velocities at the
+same time, so no thread may write into the velocity buffer it reads. In 2D, <code>viscosity</code> runs before the sort
+and writes predicted destinations into <code>b_ahead</code>. In 3D, <code>pressure</code> writes the post-wall velocity
+into <code>b_before</code> (whose old positions are already consumed), and <code>viscosity</code> runs right afterward
+on the <em>fresh</em> sorted grid, reading <code>b_before</code> and writing into <code>b_velocity</code>. Because every
+pair reads the exact same pre-viscosity velocities and caps its pairwise impulse symmetrically
+(<code>@min(closing * 0.12, ...)</code>), every impulse is strictly equal and opposite and momentum stays conserved across
+all threads.</p>
+
+<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn viscosity(particle: u32) void {"><summary><code>viscosity</code> (2D <code>fluid_sort</code>)</summary><pre><code class="zig">/// Two particles that come together lose some of the speed between them, half of it each: more the faster they come,
 /// never so much that they bounce.
 pub fn viscosity(particle: u32) void {
     if (particle &gt;= params.count) {
@@ -2489,19 +2968,65 @@ pub fn viscosity(particle: u32) void {
     }
     b_ahead[particle] = position + velocity;
 }</code></pre></details>
+<details class="src-fold" data-src="examples/fluid_3d/fluid_3d_kernels.zig" data-decl="pub fn viscosity(particle: u32) void {"><summary><code>viscosity</code> (3D <code>fluid_3d</code> &mdash; Clavet Algorithm 5, race-free on fresh grid)</summary><pre><code class="zig">/// Kernel 8: Clavet Algorithm 5 pairwise linear (`sigma`) + quadratic (`beta`) viscosity damping, evaluated on the
+/// exact sorted grid (`b_sorted` / `b_before`) and written race-free into `b_velocity`. Every pair `(i, j)` reads
+/// the same pre-viscosity velocities `b_before`, so impulses are strictly equal and opposite (conserving momentum).
+pub fn viscosity(particle: u32) void {
+    if (particle &gt;= params.count) {
+        return;
+    }
+    const position: Vec = only3(b_sorted[particle]);
+    const raw_vel: Vec = b_before[particle];
+    const my_vel: Vec = only3(raw_vel);
+    var delta_vel: Vec = splat(0);
+    const sigma: f32 = params.linear_viscosity;
+    const beta: f32 = params.quad_viscosity;
+    const has_viscosity: bool = sigma &gt; 0 or beta &gt; 0;
+
+    if (has_viscosity) {
+        var near: cells.Near = cells.near(position, gridOf());
+        while (near.next()) |stretch| {
+            var other: u32 = stretch.first;
+            while (other &lt; stretch.end) : (other += 1) {
+                const toward: Vec = only3(b_sorted[other]) - position;
+                const squared: f32 = dot3(toward, toward);
+                if (squared &lt; 1e-4 or squared &gt;= reach * reach) {
+                    continue;
+                }
+                const dist: f32 = @sqrt(squared);
+                const direction: Vec = toward * splat(1.0 / dist);
+                const closing: f32 = dot3(my_vel - only3(b_before[other]), direction);
+                if (closing &lt;= 0) {
+                    continue;
+                }
+                const weight: f32 = 1.0 - dist;
+                // Symmetric cap keeps impulses equal-and-opposite while preventing multi-neighbour overshoot.
+                const impulse: f32 = @min(closing * 0.12, weight * (sigma * closing + beta * closing * closing));
+                delta_vel -= direction * splat(0.5 * impulse);
+            }
+        }
+    }
+
+    const vel: Vec = my_vel + delta_vel;
+    b_velocity[particle] = .{ vel[0], vel[1], vel[2], raw_vel[3] };
+}</code></pre></details>
 
 <h3 id="walls">9.6 Gravity, the pointer and the walls</h3>
 
-<p>Two kernels surround the neighbour work. <code>accelerate</code>, first, adds gravity and any push from the pointer
-to each velocity. <code>pressure</code>, last, adds the correction, keeps the particle inside the box, and recovers its
-velocity from how far it actually moved.</p>
+<p>External forces and boundary constraints bookend the neighbour passes. In 2D, <code>accelerate</code> applies gravity
+and pointer forces while <code>pressure</code> applies the density push, enforces the box walls, and recovers velocity
+directly from how far each particle actually moved (<code>v = x<sub>new</sub> &minus; x<sub>old</sub></code>) &mdash;
+the position-based Verlet trick that keeps colliding droplets from gaining spurious energy.</p>
 
-<p>The walls are constraints on position. A hard clamp alone would pin a particle in a corner to the corner point on
-both axes. Several particles sharing one point make the near-density grow without bound, and they fly apart. So the
-walls push softly over a band near each wall. The clamp that follows stops each particle at a slightly different place,
-so that no two share a point. The velocity is computed after the walls, from the movement that remains.</p>
+<p>Walls require one subtle touch: a hard clamp alone pins wall particles onto a single flat plane or corner point,
+causing near-density to spike and blast droplets back across the tank. Both 2D and 3D apply a soft cushion within a
+band of each wall, followed by a hard clamp offset by a tiny deterministic per-particle jitter (<code>uneven</code>) so
+no two stopped particles ever share the exact same boundary plane. In <code>fluid_3d</code>, <code>predict</code> also
+supports a 3D whirlpool vortex, a 3D push/pull pointer sphere, wave-maker gravity tilt (or phone accelerometer), gentle
+radial self-gravity in Zero-G mode so liquid orbs float coherently in space, and open X-ends in moving-box river mode
+where exiting particles recycle seamlessly into the upstream waterfall.</p>
 
-<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn pressure(particle: u32) void {"><summary><code>pressure</code></summary><pre><code class="zig">/// Where each particle ends the step, and the velocity that brought it there.
+<details class="src-fold" data-src="examples/fluid_sort/sort_kernels.zig" data-decl="pub fn pressure(particle: u32) void {"><summary><code>pressure</code> (2D <code>fluid_sort</code>)</summary><pre><code class="zig">/// Where each particle ends the step, and the velocity that brought it there.
 pub fn pressure(particle: u32) void {
     if (particle &gt;= params.count) {
         return;
@@ -2538,21 +3063,415 @@ pub fn pressure(particle: u32) void {
 
 <h3 id="substep">9.7 The step</h3>
 
-<p>Together, one step is eight dispatches, recorded into the frame's batch:</p>
+<p>Putting it together, a 2D step is eight dispatches in one batch; a 3D step adds the 2-way GPU raft kernel
+(<code>stepRaft</code>) and runs a 3-dispatch per-frame depth sort (<code>k.slices</code>) right before drawing:</p>
 
-<pre class="sketch"><code>   accelerate     per particle   gravity and the pointer, into the velocities
-   viscosity      per particle   the drag, on the last step's grid; where each particle is headed
-   countCells     per particle   \
-   sumCells       one thread      |  the counting sort: particles into the order of the cells
-   placeInCells   per particle    |
-   gather         per particle   /
-   density        per particle   density and near-density, from the neighbours
-   pressure       per particle   the correction, the walls, the velocity</code></pre>
+<pre class="sketch"><code>   2D fluid_sort (8 dispatches / step, 180 Hz)        3D fluid_3d (9 dispatches / step, 120 Hz)
+   -----------------------------------------------    ----------------------------------------------------------
+   accelerate     gravity &amp; pointer                   predict        gravity, vortex, pointer, river inflow
+   viscosity      drag on previous grid               countCells  \
+   countCells  \                                      sumCells     | 3D counting sort (256-lane parallel scan)
+   sumCells     | 2D counting sort                    placeInCells | deterministic rank inside each cell
+   placeInCells | into cell order                     gather      /
+   gather      /                                      density        3D rho, rho_near, smoothed surface normal
+   density        rho &amp; rho_near                      pressure       DDR push, voxel SDF, raft hull, walls, foam
+   pressure       DDR push, walls, velocity           viscosity      linear + quadratic damping (race-free)
+                                                      stepRaft       1 workgroup: 64-pt buoyancy via reduceAdd
+                                                      ----------------------------------------------------------
+                                                      once / frame:  countSlices -&gt; sumSlices -&gt; placeInSlices</code></pre>
 
-<p>Viscosity runs before the sort, so it reads the grid built in the previous step. That does no harm: a damping term is
-not disturbed by a grid a few particle movements old. Density and pressure run after the sort, on the fresh grid. At 60
-frames a second the sequence runs three times a frame for 20,000 particles, in one submission, and the renderer draws
-the result straight from GPU memory.</p>
+<p>At 60 frames per second, <code>fluid_3d</code> runs two sub-steps per frame in a single command batch submission,
+followed by one depth sort, and the renderer draws every droplet, the glass tank or voxel canyon, and the wooden raft
+directly out of GPU memory with zero CPU readback.</p>
+
+<h3 id="fluid3d">9.8 Translucent 3D liquid shading without a mesh</h3>
+
+<p>Turning 8,192 or 16,384 coarse particles into convincing glossy water, amber honey, liquid mercury, or glowing plasma
+on a phone at 60&nbsp;fps rules out marching cubes and expensive multi-pass screen-space fluid smoothing. Instead,
+<code>fluid_3d</code> combines three lightweight GPU techniques that share the simulation&rsquo;s own buffers:</p>
+
+<ol>
+  <li><b>Zero-extra-buffer depth sorting (<code>k.slices</code>):</b> translucent premultiplied alpha blending needs
+  particles drawn back-to-front from the camera. Once per frame, <code>k.slices.SliceSort</code> maps each
+  particle&rsquo;s depth along the camera look ray into 4,096 buckets, runs the same parallel
+  <code>k.group.exclusivePrefixSum</code>, and writes the sorted draw indices into <code>b_places</code> &mdash;
+  reusing <code>counts</code> and <code>places</code> and leaving <code>counts</code> at zero for the next physics step.</li>
+  <li><b>Smoothed surface normal + skin-gated specular:</b> shading each particle as an isolated little sphere makes a
+  fluid look like shiny ball bearings (polka-dot highlights on every particle). Blending the billboard sphere normal
+  with the GPU-smoothed fluid surface normal from <code>density</code> (<code>surf_w = 0.90 * skin</code>) turns
+  neighbouring droplets into one continuous reflective wave sheet, and gating Fresnel sky reflection and Blinn-Phong
+  sun glints by <code>0.08 + 0.92 * skin * skin</code> suppresses interior dotty sparkles while keeping sharp sun
+  highlights across free crests.</li>
+  <li><b>Beer-Lambert depth absorption + HDR <code>LightCanvas</code>:</b> dense bulk droplets shift toward deep ocean
+  cobalt, thin exposed crests glow turquoise, fast agitated droplets accumulate decaying whitewater foam, and
+  <code>luminous</code> injects additive light straight into <code>z.LightCanvas</code>&rsquo;s bloom and motion trail.</li>
+</ol>
+
+<div class="pictures large">
+<figure><img width="960" height="600" src="fluid_3d_pictures/mercury_orb.jpg" alt="Liquid chrome mercury orb floating in zero gravity against a deep indigo starfield, with crisp mirror-like sky reflections and smooth metallic surface tension."><figcaption><b>Zero-G mercury:</b> cohesion <code>1.75</code> + gentle radial self-gravity + metallic Fresnel turn 16k droplets into a reflective liquid chrome sphere against pinpoint stars.</figcaption></figure>
+<figure><img width="960" height="600" src="fluid_3d_pictures/luminous_drop.jpg" alt="Bioluminescent cyan-indigo glowing fluid splash inside a dark studio tank, surrounded by soft HDR bloom and glowing spray streaks."><figcaption><b>Luminous drop:</b> low optical opacity + additive emissive energy into <code>LightCanvas</code> bloom and a 35&nbsp;ms motion trail.</figcaption></figure>
+</div>
+
+<details class="src-fold" data-src="src/kompute.zig" data-in="pub const slices = struct {" data-decl="pub fn sumSlices(id: u32) void {"><summary><code>k.slices.sumSlices</code> (parallel 1D depth-sort scan)</summary><pre><code class="zig">/// Prefix-sum the slice counts into `places[0..slice_count + 1]` in parallel across the workgroup on GPU.
+pub fn sumSlices(id: u32) void {
+    if (comptime uses_parallel_scan) {
+        const layout: Layout = M.sliceLayout();
+        group.exclusivePrefixSum(scan_lanes, scan_scratch, b_counts, b_places, layout.slice_count);
+    } else {
+        if (id != 0) {
+            return;
+        }
+        const layout: Layout = M.sliceLayout();
+        var sum: u32 = 0;
+        var slice: u32 = 0;
+        while (slice &lt; layout.slice_count) : (slice += 1) {
+            b_places[slice] = sum;
+            sum +%= b_counts[slice];
+        }
+        b_places[layout.slice_count] = sum;
+    }
+}</code></pre></details>
+<details class="src-fold" data-src="examples/fluid_3d/shaders/fluid_drop_fs.zig" data-decl="pub fn shaderMain(io_in: Io) Out {"><summary><code>fluid_drop_fs.shaderMain</code> (smoothed normal blending, skin-gated Fresnel, HDR foam)</summary><pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
+    // Undo gentle spray elongation so the ellipse stays smoothly rounded.
+    const stretch_inv: f32 = 1.0 / (1.0 + io_in.stretch * 0.65);
+    const local_x: f32 = io_in.corner[0] * stretch_inv;
+    const local_y: f32 = io_in.corner[1];
+    const r_sq: f32 = local_x * local_x + local_y * local_y;
+    const left: f32 = @max(1.0 - r_sq, 0.0);
+    const dist: f32 = @sqrt(r_sq);
+
+    // Smooth anti-aliased droplet boundary (softens interior blending, crisp on high-DPI displays).
+    const edge_aa: f32 = clamp01((1.0 - dist) * @max(0.45 * io_in.pixels, 1.35));
+    const soft_core: f32 = edge_aa * (0.55 + 0.45 * left);
+
+    const heading: Vec2 = io_in.heading;
+    const sphere_x: f32 = local_x * heading[0] - local_y * heading[1];
+    const sphere_y: f32 = local_x * heading[1] + local_y * heading[0];
+    const ball_n: Vec = .{ sphere_x, sphere_y, @sqrt(left), 0 };
+
+    // Blend sphere normal with smoothed fluid surface normal where `skin` is strong -&gt; cohesive glossy liquid skin!
+    const skin: f32 = clamp01(io_in.outward[3]);
+    const surf_w: f32 = 0.90 * skin;
+    const surf_n: Vec = .{ io_in.outward[0], io_in.outward[1], io_in.outward[2], 0 };
+    const blended: Vec = ball_n * splat(1.0 - surf_w) + surf_n * splat(surf_w);
+    const normal: Vec = blended * splat(1.0 / @max(length3(blended), 1e-3));
+
+    const sun_dir: Vec = .{ io_in.sun[0], io_in.sun[1], io_in.sun[2], 0 };
+    const spec_mult: f32 = io_in.sun[3];
+    const foam: f32 = io_in.color[3];
+    const base_rgb: Vec = .{ io_in.color[0], io_in.color[1], io_in.color[2], 0 };
+    const sky_rgb: Vec = .{ io_in.sky_tint[0], io_in.sky_tint[1], io_in.sky_tint[2], 0 };
+    const metallic: f32 = io_in.sky_tint[3];
+
+    // Diffuse sun + sky hemisphere + subtle backlit subsurface water glow.
+    const ndotl: f32 = clamp01(0.75 * dot3(normal, sun_dir) + 0.25);
+    const up_lit: f32 = clamp01(normal[1] * 0.5 + 0.5);
+    const sss: f32 = (1.0 - foam) * (1.0 - metallic) * 0.20 * clamp01(0.6 - dot3(normal, sun_dir) * 0.4);
+    const diff_light: f32 = 0.18 + 0.94 * ndotl + 0.16 * up_lit + sss;
+    var lit: Vec = base_rgb * splat(diff_light);
+
+    // Gate Fresnel &amp; specular by surface `skin` so bulk interior keeps Beer-Lambert depth without dotty glints.
+    const skin_gate: f32 = 0.08 + 0.92 * skin * skin;
+    const ndotv: f32 = clamp01(normal[2]);
+    const one_minus_v: f32 = 1.0 - ndotv;
+    const fresnel_base: f32 = 0.04 + 0.58 * metallic;
+    const fresnel: f32 = (fresnel_base + (1.0 - fresnel_base) * pow(one_minus_v, 3.6)) *
+        (1.0 - foam * 0.85) * skin_gate;
+    const env_col: Vec = sky_rgb * splat(0.55 + 0.70 * up_lit);
+    lit = lit * splat(1.0 - fresnel * 0.75) + env_col * splat(fresnel * (0.95 + 0.65 * metallic));
+
+    // Crisp Blinn-Phong HDR sun glint across the smoothed wave surface.
+    const halfway: Vec = sun_dir + Vec{ 0, 0, 1, 0 };
+    const ndoth: f32 = clamp01(dot3(normal, halfway) / @max(length3(halfway), 1e-3));
+    const shininess: f32 = 28.0 + 48.0 * skin + 26.0 * metallic;
+    const spec: f32 = pow(ndoth, shininess) * spec_mult * (1.0 - foam * 0.82) * skin_gate;
+    lit += Vec{ 1.18, 1.12, 1.04, 0 } * splat(spec);
+
+    // Premultiplied alpha compositing + optional luminous additive energy.
+    const cover: f32 = clamp01(io_in.alpha * soft_core);
+    const surface: Vec = lit * splat(cover);
+    const emissive: Vec = base_rgb * splat(io_in.glow * left * left);
+
+    var out: Out = undefined;
+    out.final_color = .{ surface[0] + emissive[0], surface[1] + emissive[1], surface[2] + emissive[2], cover };
+    return out;
+}</code></pre></details>
+
+<h3 id="rafting">9.9 Moving-box voxel river rapids and 2-way GPU rafting</h3>
+
+<p>A fluid trapped inside a static box is a great tech demo, but real gameplay &mdash; like running whitewater rapids in
+a wooden raft down a procedural voxel river in <em>Outfirst Trails</em> (<code>examples/cubyz/</code>) &mdash; needs
+water to flow over kilometres of canyon ledges and boulders while staying fast and local on a phone. Simulating the
+whole river is impossible; simulating a <strong>moving local box around the player</strong> is effortless once every
+piece speaks world coordinates.</p>
+
+<figure class="picture wide">
+<img width="960" height="600" src="fluid_3d_pictures/river_rapids.jpg" alt="3D voxel canyon river rapids with sunlit layered sandstone cliffs, mossy boulders splitting rushing turquoise whitewater, and a five-log cedar raft with supply crate, side oar, and coral-red pennant riding atop the churning crest.">
+<figcaption><b>River rapids in <code>fluid_3d</code>:</b> a sliding 30&nbsp;KB voxel-SDF canyon box follows the floating
+five-log cedar raft downstream. Mossy boulders split the rapids into whitewater foam, the raft carves a bow wave in
+<code>pressure</code>, and 64 wetted-skin buoyancy samples drive its pitch, roll, and surge in <code>stepRaft</code>
+&mdash; all on the GPU with zero CPU readback.</figcaption>
+</figure>
+
+<figure class="drawing">
+<svg viewBox="0 0 640 278" role="img" aria-label="Architecture of the moving-box voxel-SDF river rapids and 2-way GPU raft. An infinite voxel river canyon is sampled inside a local sliding box snapped to voxel_size. Particles leaving the downstream edge recycle deterministically into the upstream waterfall inflow. A 30 KB packed 8-bit 3D Euclidean Distance Transform (k.voxel_field) sits at the tail of b_places and drives both smooth particle/raft collisions and canyon sphere-tracing. In a closed GPU loop, pressure pushes water around the raft hull SDF to raise bow waves, while stepRaft evaluates 64 wetted outer-keel sample points and sums force and torque via k.group.reduceAdd." font-family="system-ui, sans-serif" font-size="12.5" fill="#cbd5e1">
+  <defs>
+    <marker id="raft-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#94a3b8"/></marker>
+    <marker id="raft-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#38bdf8"/></marker>
+    <marker id="raft-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#fbbf24"/></marker>
+  </defs>
+  <text x="16" y="22" font-weight="bold" font-size="13" fill="#f8fafc">Moving-box voxel-SDF river &amp; 2-way GPU raft loop (zero CPU readback)</text>
+
+  <!-- Infinite river backdrop + sliding box -->
+  <rect x="16" y="38" width="608" height="122" rx="4" fill="#0b1220" stroke="#334155"/>
+  <text x="26" y="54" font-size="10.5" fill="#64748b">infinite procedural voxel canyon (Outfirst Trails riverbed, 1.25 m ledges, boulders)</text>
+
+  <!-- Sliding local sim box -->
+  <rect x="96" y="60" width="448" height="92" rx="4" fill="#0f293a" fill-opacity="0.72" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="6 4"/>
+  <text x="106" y="75" font-size="11" fill="#7dd3fc" font-weight="bold">Sliding local box (Layout.origin snapped to voxel_size)</text>
+
+  <!-- Riverbed profile inside box -->
+  <path d="M96 122 L210 122 L232 136 L380 136 L402 146 L544 146 L544 152 L96 152 Z" fill="#475569"/>
+  <!-- Boulder -->
+  <ellipse cx="426" cy="134" rx="18" ry="12" fill="#64748b" stroke="#94a3b8"/>
+  <text x="426" y="150" text-anchor="middle" font-size="9.5" fill="#cbd5e1">boulder</text>
+
+  <!-- Water flow arrows -->
+  <path d="M124 106 H212 L238 120 H306" fill="none" stroke="#38bdf8" stroke-width="2.5" marker-end="url(#raft-cyan)"/>
+  <path d="M386 120 H474" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#raft-cyan)"/>
+
+  <!-- Raft icon on crest -->
+  <rect x="314" y="106" width="66" height="13" rx="3" fill="#b45309" stroke="#fde68a" stroke-width="1.5"/>
+  <line x1="347" y1="106" x2="347" y2="82" stroke="#fde68a" stroke-width="2"/>
+  <polygon points="347,82 370,88 347,94" fill="#f87171"/>
+  <!-- Wetted skin dots under hull -->
+  <g fill="#4ade80">
+    <circle cx="322" cy="123" r="2.5"/><circle cx="334" cy="123" r="2.5"/><circle cx="346" cy="123" r="2.5"/><circle cx="358" cy="123" r="2.5"/><circle cx="370" cy="123" r="2.5"/>
+  </g>
+  <text x="347" y="137" text-anchor="middle" font-size="9.5" fill="#4ade80">64 wetted-skin samples</text>
+
+  <!-- Upstream recycle arrow -->
+  <path d="M530 116 C560 116 560 46 318 46 C112 46 112 78 124 96" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#raft-tip)"/>
+  <text x="320" y="42" text-anchor="middle" font-size="10" fill="#cbd5e1">downstream exit recycles into upstream inflow (predict, deterministic hash)</text>
+
+  <!-- Bottom two boxes: 2-way GPU feedback + 30 KB Voxel SDF -->
+  <rect x="16" y="174" width="294" height="90" rx="4" fill="#1e293b" stroke="#475569"/>
+  <text x="28" y="192" font-weight="bold" fill="#fde68a">30 KB 3D Voxel SDF (k.voxel_field)</text>
+  <text x="28" y="210" font-size="11">40 &times; 24 &times; 32 voxels = 7,680 u32 words (4 &times; u8)</text>
+  <text x="28" y="226" font-size="11">Exact O(V) separable 3D EDT on re-bake (~0.4 ms)</text>
+  <text x="28" y="242" font-size="11" fill="#7dd3fc">1 trilinear read &rarr; distance + analytical normal</text>
+  <text x="28" y="256" font-size="10.5" fill="#94a3b8">Shared by pressure, stepRaft, AND fluid_bg_fs!</text>
+
+  <rect x="330" y="174" width="294" height="90" rx="4" fill="#1e293b" stroke="#fbbf24"/>
+  <text x="342" y="192" font-weight="bold" fill="#fbbf24">2-Way GPU Coupling (b_position[65532..+4])</text>
+  <text x="342" y="210" font-size="11"><tspan fill="#38bdf8">Boat &rarr; Fluid:</tspan> pressure pushes water off hull SDF</text>
+  <text x="342" y="226" font-size="11"><tspan fill="#4ade80">Fluid &rarr; Boat:</tspan> stepRaft sums 64 points (reduceAdd)</text>
+  <text x="342" y="242" font-size="11"><tspan fill="#fde68a">Draw:</tspan> fluid_bg_fs traces cedar logs, crate, mast</text>
+  <text x="342" y="256" font-size="10.5" fill="#94a3b8">Zero CPU readback; paddle inputs travel in Params</text>
+</svg>
+<figcaption>How local 60&nbsp;fps river rafting works inside 8 storage buffers: a sliding voxel-snapped origin, deterministic
+inflow recycling, a shared 30&nbsp;KB packed 3D Euclidean Distance Transform, and closed-loop 2-way GPU raft physics.</figcaption>
+</figure>
+
+<p>Four engineering decisions make this feel smooth and stay fast enough for phones:</p>
+
+<ol>
+  <li><b>Exact 3D Euclidean Distance Transform instead of blocky cubes (<code>k.voxel_field</code>):</b> bouncing fluid
+  particles directly off raw voxel boxes snags droplets on stair-step edges and produces noisy normals. Whenever the
+  sliding box advances by one voxel, the host bakes the local <code>40 &times; 24 &times; 32</code> solid occupancy grid
+  through a 3-pass separable Felzenszwalb-Huttenlocher exact <code>O(V)</code> 3D EDT (<code>bakeFromSolids</code>) and
+  packs four bias-128 unsigned bytes per <code>u32</code> (<code>7,680</code> words = 30&nbsp;KB, uploaded into the tail
+  of <code>b_places</code>). On the GPU, <code>k.voxel_field.sample</code> decodes 8 corners once and returns
+  <strong>both</strong> trilinear signed distance and its exact analytical unit normal &mdash; zero finite-difference
+  extra reads, smooth slides over waterfall ledges and boulders, and the exact same 30&nbsp;KB field is sphere-traced
+  by <code>fluid_bg_fs</code> to render the canyon walls, mossy rims, and ambient occlusion.</li>
+  <li><b>Sliding world-space origin with zero coordinate shifts:</b> <code>Layout.origin</code> snaps to multiples of
+  <code>voxel_size</code> as the raft drifts downstream. Particles keep their true world coordinates; anything exiting
+  the downstream face wraps into the upstream waterfall inflow deterministically inside <code>predict</code> via
+  <code>unitHash</code>, so the canyon streams endlessly without a single CPU particle rewrite.</li>
+  <li><b>The wetted-skin buoyancy lesson:</b> in the first prototype, <code>pressure</code> displaced water out of a dry
+  cavity around the raft hull (to raise a real bow wave), while <code>stepRaft</code> sampled fluid density
+  <em>inside</em> that hull box. Because <code>pressure</code> had just cleared the water out of the hull,
+  <code>stepRaft</code> read nearly zero density and the raft sank straight to the riverbed! Moving the 64 buoyancy
+  sample points outside the dry cavity onto the <strong>wetted outer keel and waterline skin</strong>
+  (<code>&minus;raft_half.y &minus; 0.35</code> and <code>&minus;0.05</code>) immediately lifted the cedar logs onto
+  the wave crests while keeping the bow wave intact.</li>
+  <li><b>Zero-readback 2-way rigid body:</b> <code>stepRaft</code> launches one workgroup; lanes <code>0..63</code>
+  evaluate the 64 hull points in parallel against the sorted water grid, seven calls to <code>k.group.reduceAdd</code>
+  sum net force, torque, and submerged fraction deterministically, and lane&nbsp;0 integrates linear velocity, unit
+  quaternion orientation, paddle thrust/yaw from <code>Params</code>, and 8-corner boulder collisions into
+  <code>b_position[raft_slot..+4]</code>. The background fragment shader reads those four vectors directly to
+  ray-trace the five cedar logs, rope-lashed crossbeams, supply crate, animated side oar, and fluttering pennant.</li>
+</ol>
+
+<details class="src-fold" data-src="src/kompute.zig" data-in="pub const voxel_field = struct {" data-decl="pub inline fn sample("><summary><code>k.voxel_field.sample</code> (trilinear SDF + analytical gradient from 1 read of 8 packed corners)</summary><pre><code class="zig">/// Trilinearly sample the signed distance and analytical unit gradient of the voxel field at `world_pos`.
+/// Works identically in GPU kernels (WebGPU + Vulkan) and on the CPU twin.
+pub inline fn sample(
+    packed_words: anytype,
+    base_word: u32,
+    dims: Dims,
+    world_pos: Vec,
+    origin: Vec,
+    voxel_size: f32,
+    max_voxels: f32,
+) Sample {
+    comptime requireU32ArrayPointer(@TypeOf(packed_words));
+    const gx: f32 = clamp((world_pos[0] - origin[0]) / voxel_size - 0.5, 0, _f32(dims.columns - 1) - 1e-4);
+    const gy: f32 = clamp((world_pos[1] - origin[1]) / voxel_size - 0.5, 0, _f32(dims.rows - 1) - 1e-4);
+    const gz: f32 = clamp((world_pos[2] - origin[2]) / voxel_size - 0.5, 0, _f32(dims.layers - 1) - 1e-4);
+    const x0: u32 = @intCast(floori(i32, gx));
+    const y0: u32 = @intCast(floori(i32, gy));
+    const z0: u32 = @intCast(floori(i32, gz));
+    const x1: u32 = @min(x0 + 1, dims.columns - 1);
+    const y1: u32 = @min(y0 + 1, dims.rows - 1);
+    const z1: u32 = @min(z0 + 1, dims.layers - 1);
+    const fx: f32 = gx - _f32(x0);
+    const fy: f32 = gy - _f32(y0);
+    const fz: f32 = gz - _f32(z0);
+
+    const stride_y: u32 = dims.columns;
+    const stride_z: u32 = dims.columns * dims.rows;
+    const idx000: u32 = z0 * stride_z + y0 * stride_y + x0;
+    const idx100: u32 = z0 * stride_z + y0 * stride_y + x1;
+    const idx010: u32 = z0 * stride_z + y1 * stride_y + x0;
+    const idx110: u32 = z0 * stride_z + y1 * stride_y + x1;
+    const idx001: u32 = z1 * stride_z + y0 * stride_y + x0;
+    const idx101: u32 = z1 * stride_z + y0 * stride_y + x1;
+    const idx011: u32 = z1 * stride_z + y1 * stride_y + x0;
+    const idx111: u32 = z1 * stride_z + y1 * stride_y + x1;
+
+    const c000: f32 = readVoxel(packed_words, base_word, idx000, max_voxels);
+    const c100: f32 = readVoxel(packed_words, base_word, idx100, max_voxels);
+    const c010: f32 = readVoxel(packed_words, base_word, idx010, max_voxels);
+    const c110: f32 = readVoxel(packed_words, base_word, idx110, max_voxels);
+    const c001: f32 = readVoxel(packed_words, base_word, idx001, max_voxels);
+    const c101: f32 = readVoxel(packed_words, base_word, idx101, max_voxels);
+    const c011: f32 = readVoxel(packed_words, base_word, idx011, max_voxels);
+    const c111: f32 = readVoxel(packed_words, base_word, idx111, max_voxels);
+
+    const c00: f32 = c000 + (c100 - c000) * fx;
+    const c10: f32 = c010 + (c110 - c010) * fx;
+    const c01: f32 = c001 + (c101 - c001) * fx;
+    const c11: f32 = c011 + (c111 - c011) * fx;
+    const c0: f32 = c00 + (c10 - c00) * fy;
+    const c1: f32 = c01 + (c11 - c01) * fy;
+    const dist_voxels: f32 = c0 + (c1 - c0) * fz;
+
+    // Analytical gradient of the trilinear interpolant from the exact same 8 corner reads.
+    const dx0: f32 = (c100 - c000) + ((c110 - c010) - (c100 - c000)) * fy;
+    const dx1: f32 = (c101 - c001) + ((c111 - c011) - (c101 - c001)) * fy;
+    const grad_x: f32 = dx0 + (dx1 - dx0) * fz;
+    const grad_y: f32 = (c10 - c00) + ((c11 - c01) - (c10 - c00)) * fz;
+    const grad_z: f32 = c1 - c0;
+    const grad_len_sq: f32 = grad_x * grad_x + grad_y * grad_y + grad_z * grad_z;
+    const normal: Vec = if (grad_len_sq &gt; 1e-10) blk: {
+        const inv_len: f32 = 1.0 / @sqrt(grad_len_sq);
+        break :blk .{ grad_x * inv_len, grad_y * inv_len, grad_z * inv_len, 0 };
+    } else .{ 0, 1, 0, 0 };
+    return .{ .normal = normal, .distance = dist_voxels * voxel_size };
+}</code></pre></details>
+<details class="src-fold" data-src="examples/fluid_3d/fluid_3d_kernels.zig" data-decl="fn evaluateHullSample("><summary><code>evaluateHullSample</code> (wetted outer-keel buoyancy &amp; hydrodynamic drag)</summary><pre><code class="zig">fn evaluateHullSample(
+    sample_idx: u32,
+    raft_pos: Vec,
+    raft_vel: Vec,
+    raft_quat: Vec,
+    raft_angvel: Vec,
+) HullForce {
+    // 8 along X (length) x 2 along Y (wetted keel &amp; waterline) x 4 along Z (beam) = 64 hull points.
+    // Positioned outside the dry cavity cleared by `pressure` so buoyancy measures the water under the hull.
+    const ix: u32 = sample_idx &amp; 7;
+    const iz: u32 = (sample_idx &gt;&gt; 3) &amp; 3;
+    const iy: u32 = (sample_idx &gt;&gt; 5) &amp; 1;
+    const fx: f32 = (_f32(ix) + 0.5) / 8.0 * 2.0 - 1.0;
+    const fz: f32 = (_f32(iz) + 0.5) / 4.0 * 2.0 - 1.0;
+    const local_y: f32 = if (iy == 0) -raft_half[1] - 0.35 else -0.05;
+    const local_offset: Vec = .{ fx * raft_half[0] * 1.04, local_y, fz * raft_half[2] * 1.04, 0 };
+    const world_offset: Vec = quatRotate(raft_quat, local_offset);
+    const sample_pos: Vec = raft_pos + world_offset;
+    const point_vel: Vec = raft_vel + cross(raft_angvel, world_offset);
+
+    var local_rho: f32 = 0;
+    var weighted_vel: Vec = splat(0);
+    var weight_sum: f32 = 0;
+    var near: cells.Near = cells.near(sample_pos, gridOf());
+    while (near.next()) |stretch| {
+        var other: u32 = stretch.first;
+        while (other &lt; stretch.end) : (other += 1) {
+            const toward: Vec = only3(b_position[other]) - sample_pos;
+            const sq: f32 = dot3(toward, toward);
+            if (sq &lt; reach * reach) {
+                const q: f32 = 1.0 - @sqrt(sq);
+                const q2: f32 = q * q;
+                local_rho += q2;
+                weighted_vel += only3(b_velocity[other]) * splat(q2);
+                weight_sum += q2;
+            }
+        }
+    }
+
+    const wet: f32 = clamp01(local_rho / @max(params.rest_density * 0.45, 0.4));
+    if (wet &lt;= 0.001) {
+        return .{ .force = splat(0), .torque = splat(0), .submerged = 0 };
+    }
+    const fluid_vel: Vec = if (weight_sum &gt; 1e-5) weighted_vel * splat(1.0 / weight_sum) else splat(0);
+    const rel_vel: Vec = fluid_vel - point_vel;
+
+    // Strong hull buoyancy lifts the wooden log raft cleanly onto the free surface (~30-45% wetted draft).
+    const grav_mag: f32 = @max(@abs(params.gravity_y), 0.001);
+    const inv_samples: f32 = 1.0 / _f32(raft_sample_count);
+    const buoyancy: Vec = .{ 0, wet * grav_mag * 6.8 * inv_samples, 0, 0 };
+    const drag: Vec = rel_vel * splat(wet * 0.14 * inv_samples);
+    const total_f: Vec = buoyancy + drag;
+    const total_t: Vec = cross(world_offset, total_f);
+    return .{ .force = total_f, .torque = total_t, .submerged = wet * inv_samples };
+}</code></pre></details>
+<details class="src-fold" data-src="examples/fluid_3d/fluid_3d_kernels.zig" data-decl="pub fn stepRaft(id: u32) void {"><summary><code>stepRaft</code> (cooperative 64-point workgroup reduction + GPU rigid-body integration)</summary><pre><code class="zig">/// Kernel 9 (1 workgroup): 2-way GPU raft rigid-body coupling. Evaluates 64 hull sample points in parallel across
+/// lanes 0..63, sums force/torque/submerged fraction via `k.group.reduceAdd` (zero divergent barriers), and
+/// integrates the raft on lane 0. On the CPU twin, lane 0 sums the exact same 64 points sequentially.
+pub fn stepRaft(id: u32) void {
+    if (comptime k.is_gpu) {
+        const lane: u32 = k.localId();
+        var contrib: HullForce = .{ .force = splat(0), .torque = splat(0), .submerged = 0 };
+        if (params.has_raft != 0 and lane &lt; raft_sample_count) {
+            contrib = evaluateHullSample(
+                lane,
+                only3(b_position[raft_slot]),
+                only3(b_position[raft_slot + 1]),
+                b_position[raft_slot + 2],
+                only3(b_position[raft_slot + 3]),
+            );
+        }
+        const fx: f32 = k.group.reduceAdd(f32, config.workgroup, raft_reduce_scratch, contrib.force[0]);
+        const fy: f32 = k.group.reduceAdd(f32, config.workgroup, raft_reduce_scratch, contrib.force[1]);
+        const fz: f32 = k.group.reduceAdd(f32, config.workgroup, raft_reduce_scratch, contrib.force[2]);
+        const tx: f32 = k.group.reduceAdd(f32, config.workgroup, raft_reduce_scratch, contrib.torque[0]);
+        const ty: f32 = k.group.reduceAdd(f32, config.workgroup, raft_reduce_scratch, contrib.torque[1]);
+        const tz: f32 = k.group.reduceAdd(f32, config.workgroup, raft_reduce_scratch, contrib.torque[2]);
+        const sub: f32 = k.group.reduceAdd(f32, config.workgroup, raft_reduce_scratch, contrib.submerged);
+        if (lane == 0 and params.has_raft != 0) {
+            integrateRaft(.{ fx, fy, fz, 0 }, .{ tx, ty, tz, 0 }, sub);
+        }
+    } else {
+        if (id != 0 or params.has_raft == 0) {
+            return;
+        }
+        const raft_pos: Vec = only3(b_position[raft_slot]);
+        const raft_vel: Vec = only3(b_position[raft_slot + 1]);
+        const raft_quat: Vec = b_position[raft_slot + 2];
+        const raft_angvel: Vec = only3(b_position[raft_slot + 3]);
+        var total_f: Vec = splat(0);
+        var total_t: Vec = splat(0);
+        var total_sub: f32 = 0;
+        var sample_idx: u32 = 0;
+        while (sample_idx &lt; raft_sample_count) : (sample_idx += 1) {
+            const contrib: HullForce = evaluateHullSample(sample_idx, raft_pos, raft_vel, raft_quat, raft_angvel);
+            total_f += contrib.force;
+            total_t += contrib.torque;
+            total_sub += contrib.submerged;
+        }
+        integrateRaft(total_f, total_t, total_sub);
+    }
+}</code></pre></details>
 
 <h2 id="performance">10. Performance</h2>
 
@@ -2561,23 +3480,23 @@ stop at the display's refresh rate, while the sub-step's time keeps showing ever
 
 <h3 id="measured">10.1 Measured effects</h3>
 
-<p>Measured on one phone's GPU (an Adreno), each technique's effect on the time of one sub-step:</p>
+<p>Measured on one phone's GPU (an Adreno) for the 2D fluid, each technique's effect on the time of one sub-step:</p>
 
-<pre class="sketch"><code>   the grid                                                       ms per sub-step
+<pre class="sketch"><code>   the grid (2D, 20,000 particles on Adreno)                      ms per sub-step
    ------------------------------------------------------------   ---------------
    built by one thread                                            15.5
    built in parallel, with atomic adds                            11.9
    with workgroups of 256 threads, and the arithmetic trimmed     about 10
    with the counting sort: each cell's neighbours contiguous      3.8</code></pre>
 
-<p>A frame at 60 frames per second has 16.7 ms for the simulation and the drawing together. The measure is per
-sub-step because a frame may hold several, when the simulation needs a smaller time step.</p>
+<p>A frame at 60 frames per second has 16.7&nbsp;ms for simulation and drawing together. The measure is per sub-step
+because a frame holds two or three sub-steps when the simulation needs a tighter time step.</p>
 
-<p>The fluid of chapter 9 came after this table. Its cells are half as wide, it reads a row of them at a time, cut to
+<p>The 2D fluid of chapter 9 came after this table. Its cells are half as wide, it reads a row of them at a time cut to
 where the reach comes, and its eight kernels do what twelve did. Kernel by kernel, against the fluid of the table's last
-line, both on the same processor playing the GPU (four cores, 20,000 particles, the mean of 120 frames):</p>
+line, both on the same processor playing the GPU (four cores, 20,000 particles, mean of 120 frames):</p>
 
-<pre class="sketch"><code>   microseconds per step                          before    now
+<pre class="sketch"><code>   2D fluid_sort: microseconds per step           before    now
    --------------------------------------------   ------   ------
    viscosity                                      12,260    8,300
    density                                         4,800    3,220
@@ -2586,6 +3505,34 @@ line, both on the same processor playing the GPU (four cores, 20,000 particles, 
    gravity, prediction and walls, on their own     1,130      420
    --------------------------------------------   ------   ------
    all                                            28,150   19,540</code></pre>
+
+<p>Now compare <strong>3D <code>fluid_3d</code></strong> (16,384 particles, release build, Vulkan hardware timestamps on
+software Vulkan <em>lavapipe</em> via <code>examples/fluid_3d/tutorial_shots.script</code>, 0 validation errors) across
+both the fixed glass tank (<code>44 &times; 30 &times; 30 = 39,600</code> cells) and moving-box voxel river rapids
+(<code>51 &times; 30 &times; 41 = 62,730</code> cells + 30&nbsp;KB voxel SDF + 2-way GPU raft):</p>
+
+<table>
+<tr><th>kernel</th><th>Dam Break (16,384 pt, &mu;s)</th><th>River Rapids (16,384 pt, &mu;s)</th><th>notes</th></tr>
+<tr><td><code>predict</code></td><td>986.6</td><td>1,007.1</td><td>gravity, vortex, pointer + river inflow recycling (+20&nbsp;&mu;s)</td></tr>
+<tr><td><code>countCells</code></td><td>319.7</td><td>358.3</td><td>atomic cell histogram across 3D box</td></tr>
+<tr><td><code>sumCells</code></td><td>385.7</td><td>510.6</td><td>parallel 256-lane <code>k.group.exclusivePrefixSum</code> over 39.6k / 62.7k cells</td></tr>
+<tr><td><code>placeInCells</code></td><td>382.5</td><td>336.6</td><td>atomic slot scatter (zeros <code>counts</code> automatically)</td></tr>
+<tr><td><code>gather</code></td><td>342.1</td><td>308.6</td><td>deterministic rank-sorted copy into cell order</td></tr>
+<tr><td><code>density</code></td><td>4,325.6</td><td>4,299.8</td><td>3D quadratic &rho;, cubic &rho;<sub>near</sub>, smoothed surface normal</td></tr>
+<tr><td><code>pressure</code></td><td>4,859.3</td><td>5,086.8</td><td>DDR push + box walls (+227&nbsp;&mu;s adds 3D voxel SDF + raft hull!)</td></tr>
+<tr><td><code>viscosity</code></td><td>5,582.9</td><td>6,325.8</td><td>Clavet Algorithm 5 linear + quadratic damping (race-free)</td></tr>
+<tr><td><code>stepRaft</code></td><td>&mdash;</td><td>615.2</td><td>1 workgroup: 64 wetted-skin points summed via <code>k.group.reduceAdd</code></td></tr>
+<tr><td><b>one physics sub-step</b></td><td><b>17,184 &mu;s (17.18&nbsp;ms)</b></td><td><b>18,849 &mu;s (18.85&nbsp;ms)</b></td><td><b>3D SDF + 2-way raft adds &lt;10% overhead over an empty box</b></td></tr>
+<tr><td><code>k.slices</code> (once / frame)</td><td>1,087.6</td><td>1,011.6</td><td>4,096-slice back-to-front depth sort (<code>count + sum + place</code>)</td></tr>
+</table>
+
+<p>Two lessons jump straight out of those real timestamps. First, adding a full 3D voxel canyon SDF and 2-way floating
+raft hull collisions to <code>pressure</code> costs only <strong>227&nbsp;&mu;s</strong> (less than 5% of that pass),
+because the 30&nbsp;KB packed 8-bit SDF fits completely inside L1/L2 cache! Second, even emulated on CPU cores by
+lavapipe, 16,384 3D particles takes ~18&nbsp;ms per sub-step; on real discrete and mobile GPUs (with 10&ndash;50&times;
+more compute throughput), the mobile default of <strong>8,192 coarse particles</strong> (<code>usualCount</code>) cuts
+the neighbour loops roughly in half, leaving generous headroom inside a 16.7&nbsp;ms 60&nbsp;fps frame for 2 sub-steps,
+1 depth sort, canyon sphere-tracing, and translucent droplet drawing.</p>
 
 <h3 id="coalesced">10.2 Coalesced memory</h3>
 
@@ -2601,32 +3548,176 @@ addresses are scattered, it needs a transaction for each. The bytes are the same
    thread 3: pos[15020]                        thread 3: pos[815]
    one transaction for each thread             one transaction for the group</code></pre>
 
-<p>The neighbour walks are nearly the whole cost of the fluid, so their reads decide its speed. Through an index list,
-every neighbour read is a scattered jump. After the sort, a cell's particles are consecutive in memory and the reads
-coalesce: those of the positions, and those of the densities and velocities too. The sort costs four small kernels, each
-of them cheap, and the three neighbour walks repay them many times over.</p>
+<p>The neighbour walks are nearly the whole cost of the fluid &mdash; over 82% of every 3D sub-step &mdash; so their
+reads decide its speed. Through an index list, every neighbour read is a scattered jump. After the sort, a cell's
+particles are consecutive in memory and the reads coalesce: positions, densities, and post-pressure velocities alike.
+The sort costs four tiny kernels (~1.5&nbsp;ms total even on lavapipe), and the three neighbour walks repay them many
+times over.</p>
 
 <h3 id="techniques">10.3 Other techniques</h3>
 
-<p>Three other techniques contribute:</p>
+<p>Four other techniques contribute across both 2D and 3D:</p>
 
 <pre class="sketch"><code>   atomic adds          countCells and placeInCells let every particle count into, and take a slot in,
                         a shared cell at once, with the hardware ensuring that no two collide
    workgroups of 256    enough threads in flight that while some wait for memory, others compute:
                         what hides the memory latency the sort does not remove
    squared distances    a neighbour's range is tested on the squared distance, so the candidates
-                        out of range - the corners of the 5 x 5 cells, always - cost no square root</code></pre>
+                        out of range - the corners of the 5 x 5 (or 5 x 5 x 5) cells - cost no square root
+   8-bit packed SDF     packing 4 voxel distances per u32 keeps the whole 40 x 24 x 32 river canyon in
+                        30 KB so every trilinear read hits L1/L2 cache with zero extra buffer binding</code></pre>
 
 <h3 id="tiling">10.4 Tiling and sorting</h3>
 
 <p><em>Tiling</em> is the usual way to make repeated neighbour reads cheap. One workgroup takes one cell, copies the
 cell's neighbourhood once into workgroup memory (<code>k.shared</code>), and every invocation reads its neighbours from
 there. On this fluid it is slower, by about a fifth. A workgroup has 256 invocations, and a cell holds 17 to 30
-particles, so fewer than one invocation in eight has a particle. The rest hold the workgroup open with nothing to do,
-and the GPU is mostly idle. Tiling saves memory traffic and loses more than it saves.</p>
+particles in 2D (and often fewer than 8 in a 3D half-reach cell), so most lanes hold the workgroup open with nothing to
+do, and the GPU sits mostly idle. Tiling saves memory traffic and loses more than it saves.</p>
 
 <p>The counting sort reaches the same goal from the other side. Rather than copy scattered data into fast memory, it
-stops the data from being scattered, and it keeps one invocation for each particle, so every one of them has work.</p>
+stops the data from being scattered, and it keeps one invocation for each particle, so every lane has real work.</p>
 
+<h3 id="parity">10.5 Device parity and real bugs caught</h3>
+
+<p>Because every <code>fluid_3d</code> kernel runs on both the Vulkan device and the CPU twin from the exact same Zig
+file, <code>tools/vk_host_test.zig</code> drives all twelve kernels side by side in moving-box voxel-SDF river rapids
+mode (4,096 particles, shifted box <code>origin.x = 14</code>, 30&nbsp;KB baked canyon SDF, 2-way GPU raft, and
+<code>k.slices</code> depth sort) under the Vulkan validation layer:</p>
+
+<table>
+<tr><th>output checked (GPU Vulkan vs CPU twin)</th><th>max absolute gap</th><th>verdict</th></tr>
+<tr><td>3D cell prefix sums (<code>sumCells</code>, <code>k.group.exclusivePrefixSum</code>)</td><td><code>0</code> (bit-exact)</td><td>pass</td></tr>
+<tr><td>1D depth-slice draw order (<code>k.slices</code>)</td><td><code>0</code> (bit-exact)</td><td>pass</td></tr>
+<tr><td>3D density &amp; near-density (<code>b_density</code>)</td><td><code>0.0e0</code></td><td>pass</td></tr>
+<tr><td>smoothed outward surface normal (<code>b_ahead</code>)</td><td><code>0.0e0</code></td><td>pass</td></tr>
+<tr><td>particle world positions (<code>b_position</code>)</td><td><code>9.5e-7</code></td><td>pass</td></tr>
+<tr><td>post-viscosity velocities (<code>b_velocity</code>)</td><td><code>9.2e-7</code></td><td>pass</td></tr>
+<tr><td>GPU raft rigid body (<code>pos, vel, quat, angvel</code> via <code>reduceAdd</code>)</td><td><code>9.3e-10</code></td><td>pass</td></tr>
+<tr><td>Vulkan validation layer errors &amp; warnings (390-frame headless suite)</td><td><code>0</code></td><td>pass</td></tr>
+</table>
+
+<p>Running both the CPU twin, Vulkan validation, WebGPU WGSL translation (<code>spv2wgsl</code> + Naga), and headless
+frame inspection caught four instructive bugs before a single line shipped:</p>
+
+<ul>
+  <li><b>SPIR-V <code>BuiltIn Position</code> storage-field collision:</b> naming a graphics shader&rsquo;s storage
+  binding field <code>position</code> caused SPIR-V extern generation to treat it as <code>BuiltIn Position</code>,
+  tripping Vulkan validation (<code>VUID-Position-Position-04320</code>). Naming the storage field <code>bodies</code>
+  (still bound to <code>pipe.deviceField(.position)</code>) cleared every validation error cleanly.</li>
+  <li><b>Wetted-skin buoyancy cavity:</b> clearing a dry hull margin in <code>pressure</code> while sampling density
+  inside the hull caused the raft to read zero water and sink; moving the 64 samples onto the wetted outer keel skin
+  lifted the raft cleanly onto wave crests (<a href="#rafting">9.9</a>).</li>
+  <li><b>Uniform control flow in workgroup scans:</b> writing <code>if (lane &gt;= offset)</code> before a barrier
+  passes casual CPU tests and fails WebGPU&rsquo;s static uniformity validator. Branchless index masking in
+  <code>k.group</code> compiles cleanly to WebGPU WGSL and Vulkan SPIR-V alike.</li>
+  <li><b>Stale default <code>element_count</code> on zero-readback pipes:</b> because <code>fluid_3d</code> uploads its
+  buffers directly without calling <code>Compute.write</code>, <code>pipe.element_count</code> stayed at 0 until set
+  explicitly, causing diagnostic readbacks to return empty slices. Setting <code>pipe.element_count = most_particles</code>
+  fixed diagnostics and kept the raft tail slots readable whenever inspection is enabled.</li>
+</ul>
+
+<h2 id="reference">11. API Reference</h2>
+
+<p>Every public declaration of <code>kompute</code>, the 3D fluid kernels, and the 3D scenario/river settings, generated
+verbatim from the shipped source files.</p>
+
+<!--doc-folds:ref src/kompute.zig examples/fluid_3d/fluid_3d_kernels.zig examples/fluid_3d/fluid_3d_settings.zig-->
+<p><strong><code>src/kompute.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>is_gpu</code></td><td>True when compiling for SPIR-V (the GPU dispatch).</td></tr>
+<tr><td><code>matrix_side</code></td><td>A cooperative matrix's side here: 16 x 16, every factor and every sum - the shape every device with tensor cores offers for 16-bit factors and f32 sums.</td></tr>
+<tr><td><code>MatrixUse</code></td><td>What a cooperative matrix is in a product (SPIR-V's <code>CooperativeMatrixUse</code>): the left factor, the right factor, or the sums they are added into.</td></tr>
+<tr><td><code>MatrixLayout</code></td><td>How a cooperative matrix lies in memory (SPIR-V's <code>CooperativeMatrixLayout</code>): row after row, each row's numbers together and rows <code>stride</code> apart, or column after column.</td></tr>
+<tr><td><code>matrixPlaceholderLength</code></td><td>The placeholder's length for a <code>use</code> matrix of <code>rows</code> x <code>columns</code> (the section's head): what the legaliser decodes.</td></tr>
+<tr><td><code>CooperativeMatrix</code></td><td>The type of a cooperative matrix of <code>use</code>, <code>matrix_side</code> x <code>matrix_side</code> (the section's head): its placeholder on the GPU; on the CPU, the matrix itself, row after row.</td></tr>
+<tr><td><code>SharedWordPointer</code></td><td>A pointer to a word of workgroup memory - where a matrix's first number lies - on the GPU; a plain pointer on the CPU, where the operations below are never compiled, so that their declarations stay valid there too.</td></tr>
+<tr><td><code>LeftMatrix</code></td><td>—</td></tr>
+<tr><td><code>RightMatrix</code></td><td>—</td></tr>
+<tr><td><code>SumsMatrix</code></td><td>—</td></tr>
+<tr><td><code>Readback</code></td><td>HOW A MODULE'S BUFFERS COME BACK TO THE CPU (<code>Config.readback</code>):</td></tr>
+<tr><td><code>Config</code></td><td>Per-kernel-file configuration.</td></tr>
+<tr><td><code>Ctx</code></td><td>The compute context handed to a kernel: <code>c.id</code> is this invocation's global index, <code>c.params</code> is the kernel's <code>Params</code> by value.</td></tr>
+<tr><td><code>uniform_shared_prefix</code></td><td>The name prefix of a UNIFORM workgroup array (<code>sharedUniform</code>).</td></tr>
+<tr><td><code>group</code></td><td>—</td></tr>
+<tr><td><code>Uniform</code></td><td>The type <code>g.uniform()</code> returns: a pointer to the kernel's <code>Params</code>.</td></tr>
+<tr><td><code>params_binding</code></td><td>The binding of a kernel's <code>Params</code> uniform, in descriptor set 0.</td></tr>
+<tr><td><code>bufferBinding</code></td><td>The binding of a <code>Buffers</code> field's storage buffer, in descriptor set 0: one past the <code>Params</code> uniform, then the fields in declaration order.</td></tr>
+<tr><td><code>Globals</code></td><td>The module-level globals namespace.</td></tr>
+<tr><td><code>installKernelLean</code></td><td>The lean twin of <code>installKernel</code>: generate the SPIR-V compute entry for kernel <code>name</code>, but invoke it as <code>Module.&lt;name&gt;(id)</code> with the raw thread index instead of constructing and passing a <code>Ctx</code>.</td></tr>
+<tr><td><code>installKernel</code></td><td>Generate the SPIR-V compute entry point for kernel <code>name</code> in <code>Module</code>.</td></tr>
+<tr><td><code>installKernels</code></td><td>Install EVERY kernel the module lists in its <code>pub const kernels</code> - the one-call form of <code>installKernel</code>.</td></tr>
+<tr><td><code>grid</code></td><td>THE NEIGHBOUR GRID of a kernel module of particles, <code>k.grid</code> in the kernels: who is near whom, without comparing everybody with everybody.</td></tr>
+<tr><td><code>room_grid</code></td><td>The neighbour grid of a room: as <code>k.grid</code>, with places of three numbers.</td></tr>
+<tr><td><code>slices</code></td><td>1D BUCKET / DEPTH SORT (<code>k.slices</code>), sharing the spatial grid's <code>.counts</code> and <code>.places</code> buffers with zero extra storage bindings.</td></tr>
+<tr><td><code>voxel_field</code></td><td>PACKED 3D VOXEL SIGNED DISTANCE FIELD (<code>k.voxel_field</code>) for smooth fluid/particle collisions against arbitrary 3D voxel geometry (riverbeds, 1 m waterfall ledges, boulders, overhangs, caves).</td></tr>
+</table>
+
+<p><strong><code>examples/fluid_3d/fluid_3d_kernels.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>most_particles</code></td><td>Total particle capacity including 4 reserved tail slots for the GPU-resident raft rigid body.</td></tr>
+<tr><td><code>max_water_particles</code></td><td>Maximum simulated water particles (slots 0..65531); slots 65532..65535 hold the raft state.</td></tr>
+<tr><td><code>raft_slot</code></td><td>First of 4 reserved <code>Vec</code> slots in <code>Buffers.position</code> storing the raft's rigid body state: +0: position (xyz), submerged fraction (w) +1: linear velocity (xyz), forward speed (w) +2: orientation unit quaternion (xyzw) +3: angular velocity (xyz), paddle stroke phase (w)</td></tr>
+<tr><td><code>most_cells</code></td><td>Maximum 3D grid cells (<code>48 x 32 x 40 = 61,440</code> fits with room to spare).</td></tr>
+<tr><td><code>slice_count</code></td><td>Back-to-front rendering depth slices (reuses <code>.counts</code> and <code>.places</code>).</td></tr>
+<tr><td><code>voxel_dims</code></td><td>Coarse 3D voxel signed distance field dimensions (0.6-0.75 m voxels for phone-fast river canyons &amp; ledges).</td></tr>
+<tr><td><code>voxel_words</code></td><td>Number of <code>u32</code> words storing the packed 8-bit voxel SDF (7,680 words = 30 KB).</td></tr>
+<tr><td><code>voxel_base_word</code></td><td>Starting word offset of the voxel SDF inside <code>Buffers.places</code> (strictly past the grid/slice slots).</td></tr>
+<tr><td><code>voxel_max_dist</code></td><td>Quantization half-range of the packed voxel SDF, in voxel units.</td></tr>
+<tr><td><code>reach</code></td><td>Interaction radius <code>h</code> in simulation units (1.0 reach).</td></tr>
+<tr><td><code>first_drawn</code></td><td>Where depth-sorted particle indices begin in <code>Buffers.places</code>.</td></tr>
+<tr><td><code>raft_half</code></td><td>Half-extents of the floating wooden log raft, in reaches (local X = length/bow, Y = thickness, Z = beam).</td></tr>
+<tr><td><code>config</code></td><td>—</td></tr>
+<tr><td><code>Buffers</code></td><td>Exactly eight storage buffers, matching WebGPU's guaranteed per-stage minimum.</td></tr>
+<tr><td><code>Params</code></td><td>Scalar-only uniform parameters (explicitly padded to a multiple of 16 bytes for WebGPU + Vulkan std140).</td></tr>
+<tr><td><code>g</code></td><td>—</td></tr>
+<tr><td><code>countCells</code></td><td>—</td></tr>
+<tr><td><code>sumCells</code></td><td>—</td></tr>
+<tr><td><code>placeInCells</code></td><td>—</td></tr>
+<tr><td><code>countSlices</code></td><td>—</td></tr>
+<tr><td><code>sumSlices</code></td><td>—</td></tr>
+<tr><td><code>placeInSlices</code></td><td>—</td></tr>
+<tr><td><code>layoutOf</code></td><td>Computes the 3D spatial grid layout for a box of <code>box_size</code> starting at <code>origin</code>.</td></tr>
+<tr><td><code>gridOf</code></td><td>Current 3D spatial grid layout from <code>Params</code> (used by <code>k.room_grid</code> kernels).</td></tr>
+<tr><td><code>gridPosition</code></td><td>Position indexed by <code>k.room_grid</code>: predicted positions <code>b_ahead</code>.</td></tr>
+<tr><td><code>sliceLayout</code></td><td>Current 1D depth-slice layout from <code>Params</code> (used by <code>k.slices</code> kernels).</td></tr>
+<tr><td><code>sliceKey</code></td><td>Scalar sort key for back-to-front rendering: signed distance along the camera look vector.</td></tr>
+<tr><td><code>quatRotate</code></td><td>Rotate 3D vector <code>v</code> by unit quaternion <code>q = (qx, qy, qz, qw)</code>.</td></tr>
+<tr><td><code>quatInvRotate</code></td><td>Rotate 3D vector <code>v</code> by the conjugate (inverse) of unit quaternion <code>q</code>.</td></tr>
+<tr><td><code>predict</code></td><td>Kernel 1: apply gravity, vortex swirl, and 3D interactive pointer force, recycle trailing particles in moving-box river mode, and write predicted positions into <code>b_ahead</code>.</td></tr>
+<tr><td><code>gather</code></td><td>Kernel 5: reorder <code>ahead</code> and <code>position</code> into deterministic cell order so neighbours sit contiguously in memory.</td></tr>
+<tr><td><code>density</code></td><td>Kernel 6: compute Clavet 3D quadratic density, cubic near-density, neighbour count, and smoothed outward fluid surface normal (written into <code>b_ahead</code>, whose predicted positions were already consumed by <code>gather</code>).</td></tr>
+<tr><td><code>pushOf</code></td><td>Pairwise Clavet double density relaxation displacement for <code>particle</code> on the sorted array.</td></tr>
+<tr><td><code>pressure</code></td><td>Kernel 7: apply double density relaxation push, box walls, 3D voxel SDF terrain, and raft hull displacement; recover post-pressure velocity into <code>b_before</code> (read race-free by <code>viscosity</code>) and update whitewater foam.</td></tr>
+<tr><td><code>viscosity</code></td><td>Kernel 8: Clavet Algorithm 5 pairwise linear (<code>sigma</code>) + quadratic (<code>beta</code>) viscosity damping, evaluated on the exact sorted grid (<code>b_sorted</code> / <code>b_before</code>) and written race-free into <code>b_velocity</code>.</td></tr>
+<tr><td><code>stepRaft</code></td><td>Kernel 9 (1 workgroup): 2-way GPU raft rigid-body coupling.</td></tr>
+<tr><td><code>kernels</code></td><td>All 12 kernels in execution order: 9 per substep, then 3 per frame for depth sorting.</td></tr>
+</table>
+
+<p><strong><code>examples/fluid_3d/fluid_3d_settings.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>fk</code></td><td>—</td></tr>
+<tr><td><code>Scenario</code></td><td>Available 3D fluid scenarios: fixed glass tank classics + moving-box voxel river rapids with a buoyant raft.</td></tr>
+<tr><td><code>Material</code></td><td>Material presets showcasing Clavet (2005) double density relaxation + linear/quadratic viscosity.</td></tr>
+<tr><td><code>Physics</code></td><td>Physical parameters of the 3D Clavet fluid.</td></tr>
+<tr><td><code>Look</code></td><td>Visual look and rendering settings.</td></tr>
+<tr><td><code>Settings</code></td><td>Full configuration of a <code>fluid_3d</code> run.</td></tr>
+<tr><td><code>riverCenterZ</code></td><td>Winding river centerline Z coordinate at world X.</td></tr>
+<tr><td><code>riverBedY</code></td><td>Stepped downhill riverbed elevation at world X (gentle slope plus crisp 1.2 m waterfall ledges every 15 reaches).</td></tr>
+<tr><td><code>riverHalfWidth</code></td><td>Half-width of the carved river channel at world X (6.2 to 7.4 reaches wide so water runs ~3 reaches deep).</td></tr>
+<tr><td><code>isRiverVoxelSolid</code></td><td>True when the voxel centered at world <code>(wx, wy, wz)</code> is solid canyon rock or river boulder.</td></tr>
+<tr><td><code>riverOriginFor</code></td><td>Optimal sliding-box origin for a given downstream river travel <code>travel_x</code> (snapped to <code>voxel_size</code> so the voxel grid never shimmers as the box advances downriver).</td></tr>
+<tr><td><code>bakeRiverVoxels</code></td><td>Fill a <code>fk.voxel_dims</code> solid occupancy grid for <code>[origin, origin + dims * voxel_size]</code> and bake the packed 8-bit 3D signed distance field into <code>out_packed</code> (<code>fk.voxel_words</code> words).</td></tr>
+<tr><td><code>spawnParticles</code></td><td>Fill initial particle positions and velocities for <code>settings.scenario</code> at equilibrium spacing (~0.464 reaches).</td></tr>
+<tr><td><code>initialRaftState</code></td><td>Initial 4-<code>Vec</code> rigid-body state of the GPU floating raft (uploaded to <code>position[fk.raft_slot ..</code></td></tr>
+<tr><td><code>usualCount</code></td><td>Choose a smooth 60 fps starting particle count for the viewport size: 8,192 coarse particles on phones, 16,384 on desktop screens.</td></tr>
+<tr><td><code>buildParams</code></td><td>Build <code>fk.Params</code> for a substep from settings, current grid layout, sliding box origin, and interaction state.</td></tr>
+</table>
+<!--doc-folds:ref-end-->
+
+<script src="demo_loader.js" defer></script>
 </body>
 </html>

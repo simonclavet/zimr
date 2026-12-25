@@ -3158,6 +3158,12 @@ const host_test_kernels = [_]HostTestKernel{
     .{ .import_name = "sort_min", .source = "examples/sort_smoke/sort_min.zig", .entry = "clearGrid" },
     .{ .import_name = "fluid", .source = "examples/fluid_sort/sort_kernels.zig", .entry = "accelerate" },
     .{
+        .import_name = "fluid_3d",
+        .source = "examples/fluid_3d/fluid_3d_kernels.zig",
+        .entry = "predict",
+        .twin = "examples/fluid_3d/fluid_3d_settings.zig",
+    },
+    .{
         .import_name = "life",
         .source = "examples/particle_life/life_kernels.zig",
         .entry = "live",
@@ -4659,6 +4665,15 @@ fn configureParticleLife3d(ctx: AppContext, mod: *Module) void {
     const shader_dir: LazyPath = ctx.b.path("examples/particle_life_3d/shaders");
     ctx.addShaderDepFrom(mod, "life_ball_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "life_ball_fs", shader_dir);
+}
+
+/// The shaders of the 3D fluid & moving-box river rapids demo, in `examples/fluid_3d/shaders/`.
+fn configureFluid3d(ctx: AppContext, mod: *Module) void {
+    const shader_dir: LazyPath = ctx.b.path("examples/fluid_3d/shaders");
+    ctx.addShaderDepFrom(mod, "fluid_bg_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "fluid_bg_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "fluid_drop_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "fluid_drop_fs", shader_dir);
 }
 
 /// Cubyz GUI client app: wires its custom shaders under `examples/cubyz/shaders/` and turns on
@@ -8065,7 +8080,11 @@ pub fn build(b: *std.Build) void {
         .{ .source = b.path("src/notes/tutorials/robots.html"), .name = "robots.html" },
         .{ .source = b.path("src/notes/tutorials/zimrrl-tutorial.html"), .name = "zimrrl-tutorial.html" },
         .{ .source = b.path("src/notes/tutorials/mujoco-tutorial.html"), .name = "mujoco-tutorial.html" },
-        .{ .source = b.path("src/notes/tutorials/gpu-compute-tutorial.html"), .name = "gpu-compute-tutorial.html" },
+        .{
+            .source = b.path("src/notes/tutorials/gpu-compute-tutorial.html"),
+            .name = "gpu-compute-tutorial.html",
+            .pictures = "src/notes/tutorials/fluid_3d_pictures",
+        },
         .{ .source = b.path("src/notes/tutorials/rtt-tutorial.html"), .name = "rtt-tutorial.html" },
         .{
             .source = b.path("src/notes/tutorials/shader_authoring_tutorial.html"),
@@ -9678,6 +9697,20 @@ pub fn build(b: *std.Build) void {
                 },
             }},
         },
+        // 3D Clavet double density relaxation fluid: fixed glass tank + moving-box voxel river rapids & GPU raft.
+        .{
+            .name = "fluid_3d",
+            .title = "zimr - 3D GPU Fluid & Rapids",
+            .compute_kernels = &.{.{
+                .basename = "fluid_3d_kernels",
+                .entries = &.{
+                    "predict",  "countCells",  "sumCells",  "placeInCells",
+                    "gather",   "density",     "pressure",  "viscosity",
+                    "stepRaft", "countSlices", "sumSlices", "placeInSlices",
+                },
+            }},
+            .configure = configureFluid3d,
+        },
         // Particle life: a few kinds of particles, how much each goes after each, and the creatures that come of it, on
         // the same grid.
         .{
@@ -10070,6 +10103,7 @@ pub fn build(b: *std.Build) void {
         "plot3d_demo",
         "sph_fluid_2d",
         "fluid_sort",
+        "fluid_3d",
         "particle_life",
         "particle_life_3d",
         "zimrnum_field",
@@ -11297,6 +11331,11 @@ pub fn build(b: *std.Build) void {
             .step = "test-fluid-sort",
             .root = "examples/fluid_sort/sort_kernels_tests.zig",
             .says = "fluid_sort's kernels against a look at everybody",
+        },
+        .{
+            .step = "test-fluid-3d",
+            .root = "examples/fluid_3d/fluid_3d_kernels_tests.zig",
+            .says = "fluid_3d's 3D Clavet kernels, voxel river SDF, and GPU raft coupling",
         },
         .{
             .step = "test-particle-life",

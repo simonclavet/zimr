@@ -129,6 +129,14 @@
       "functions": []
     },
     {
+      "name": "fluid_3d",
+      "module": "compute",
+      "stars": 4,
+      "title": "zimr - 3D GPU Fluid & Rapids",
+      "description": "3D Clavet double density relaxation on the GPU: fixed glass tank (dam break, double wave, water drop, zero-G) and moving-box voxel river rapids with a 2-way GPU wooden raft, 60 fps on phones",
+      "functions": []
+    },
+    {
       "name": "particle_life",
       "module": "compute",
       "stars": 4,

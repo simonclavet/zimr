@@ -45,9 +45,14 @@ const marker: []const u8 = "<!--docfmt:style-->";
 /// application code that happens to live in a page this gate covers.  Named
 /// here so the exception is visible rather than implied.  readme.html's is
 /// its demo loader, Zig made JavaScript by c2js (src/web/demo_loader.zig),
-/// loaded from beside the page. The particle life tutorial opens with a live
-/// demo, by the same loader.
-const script_ok = [_][]const u8{ "index.html", "readme.html", "particle-life-tutorial.html" };
+/// loaded from beside the page. The particle life and GPU compute tutorials
+/// open with a live demo, by the same loader.
+const script_ok = [_][]const u8{
+    "index.html",
+    "readme.html",
+    "particle-life-tutorial.html",
+    "gpu-compute-tutorial.html",
+};
 
 fn scriptAllowed(path: []const u8) bool {
     for (script_ok) |name| {
