@@ -60,8 +60,8 @@ Fixed by the three:
 | R3 | What one carries lies in a real bag that is really carried. **It never spills.** |
 | R4 | No text on the screen, but for a tutorial at the start that teaches the buttons, and "try to climb this mountain" under a picture of the mountain while the game loads. |
 | R5 | No story. Nobody speaks. |
-| R6 | **He does not fall for no reason.** Physics is there for the quality of his motion, not to make him fail. |
-| R7 | **No magic force** holds him up or moves things. Perhaps later, if he answers the buttons too slowly. |
+| R6 | **He does not fall for no reason.** Physics is there for the quality of his motion, not to make him fail. On ground he has not learned yet he will, at first (5.3). |
+| R7 | **No magic force by default.** An option gives him one that keeps him up and brings him to the speed the stick asks for; the nights have to make it needless (Dec 25, 5.3). Things are never moved by magic. |
 | R8 | He walks, runs, and sprints as a fit hiker does. He sits. He crawls in a cave or a tent. He gets up. With his hands he climbs slopes of 45 degrees and things a meter high. Perhaps he jumps. |
 | R9 | The left mouse button takes hold, the right one uses. This may change; perhaps it goes as in Teardown (5.7). |
 | R10 | Several players in one world, 4 at first and 16 some day - **but nothing that needs two.** |
@@ -184,13 +184,18 @@ from the first evening on.
 | A new page beside the old one? | No: a single game. The old one at most as a copy to look things up. |
 | How many at once? | 4 first, 16 some day. |
 
+### Answered since Dec 25, 07:25, one at a time
+
+| | Question | Simon's answer |
+|---|---|---|
+| 1 | How real is the ground on the first day? | *"B. Real by default. But there is an option for magic force that keeps him up and brings his speed to the gameplay speed. Then the goal of the training is to get the same result without the magic force"* (5.3) |
+| 3 | Does one still dig, and build with cubes? Today every cube can be dug out and set down again, and Simon wanted it so on Dec 23: "what i want is to dig and place small cubes / The game is not about digging anyway". | **Settled by his words of Dec 23: one digs and places small cubes.** How follows from R2: by hand and one at a time. A cube he digs out is a thing like any other, heavy, held in both arms, and where he sets it down it is land again. So one can make a step, a flat place for the tent, a wall against the wind. No cubes in the bag, and no planks, fences, glass or torches out of a recipe. *(My first answer was no. It took back what he had asked for, and its reason was wrong: only 215 lines hang on it.)* |
+
 ### Open, and needed before the first agents start
 
 | | Question | My answer |
 |---|---|---|
-| 1 | **How real is the ground on the first day?** He has never walked on uneven ground. (a) Real at once: he falls all the time until the nights have taught him. (b) At first his body walks as on a flat floor, and the hills are only in the picture; trunks, stones, logs and pushes are real. Each night then gives him a piece of the real ground, and only what he can walk on without falling (5.3). | b. It is the only way to keep R6 from the first day, and it needs no force. |
 | 2 | **How long is a day, and how far is the mountain?** Today a day has 20 minutes, 5 of them night, and the mountain stands 110 m high just behind the lake. | A day of 40 minutes, 10 of them night. The top 2.5 km from the lake and 500 m above it. A fit hiker who does nothing but walk is up there in about 70 minutes; with traps, wood and camps that is three days, two hours of play. |
-| 3 | **Does one still dig, and build with cubes?** Today every cube can be dug out and set down again, and Simon wanted it so on Dec 23: "what i want is to dig and place small cubes / The game is not about digging anyway". | **Settled by his words of Dec 23: one digs and places small cubes.** How follows from R2: by hand and one at a time. A cube he digs out is a thing like any other, heavy, held in both arms, and where he sets it down it is land again. So one can make a step, a flat place for the tent, a wall against the wind. No cubes in the bag, and no planks, fences, glass or torches out of a recipe. *(My first answer was no. It took back what he had asked for, and its reason was wrong: only 215 lines hang on it.)* |
 | 4 | **What does he have when he starts?** Nothing in the world is ours (R13), so he brings it along. | On his back the bag, in it a tent, matches, cord for three snares, strips of cloth, a compass and bread for one day; at his belt a machete. The matches never run out: today there are 30 and then a bow drill, which goes with the recipes, and nobody shall freeze for want of a match. |
 | 5 | **Where is the machete while he does not use it?** | At his belt. The right button with empty hands draws it and strikes, so cutting a way is one button. When he takes hold of something, or needs his hands to climb or crawl, it goes back by itself. A log he has to lay down before he climbs. |
 | 6 | **How much can he carry?** | The bag has 60 places of a liter; what does not fit does not go in; four long things are tied to its outside. More weight makes him slower, never makes him fall: with 15 kg he has nine tenths of his speed, with 30 kg three quarters. |
@@ -292,8 +297,8 @@ from the first evening on.
 
 ### 5.2 One world: what is near him is in his equations
 
-- He keeps the engine he was trained in, `robot.zig`, step for step. The game's world finds what he touches, but for
-  the floor under him (5.3).
+- He keeps the engine he was trained in, `robot.zig`, step for step. The game's world finds all that he touches, the
+  ground too.
 - His model gets **a few empty places for things**, 8 to begin with. Each frame the nearest loose things, within a
   meter of any part of him, get a place: *taken on*, with their weight, shape, place and speed. What leaves the meter
   is *let go*, back into the game's world with the speed it has. So a push, a kick and a lifted log are always exact,
@@ -304,40 +309,58 @@ from the first evening on.
 
 What stands in the way today, each a piece of work of its own (the reader's list): each character makes a world of its
 own with a flat box in it, and steps it by himself - the game must hand in its world and step it once for all; a world
-tells only one listener what touches, so two bodies in one world silence each other; his floor and the world's
-contacts are either or, never both; his network looks at *every* body of his model, so the things he has taken on must
-be left out of what he sees; the game moves its origin every 256 m, and he has to move along; and his shapes would
-carry the layer of the land, so that a look from behind him takes his back for a cube - he needs a layer of his own.
+tells only one listener what touches, so two bodies in one world silence each other; his network looks at *every* body
+of his model, so the things he has taken on must be left out of what he sees; the game moves its origin every 256 m,
+and he has to move along; and his shapes would carry the layer of the land, so that a look from behind him takes his
+back for a cube - he needs a layer of his own.
 
-### 5.3 The ground: he gets what he can walk on
+### 5.3 The ground is real, and a force can help him
 
-He was trained on a flat floor. A 33 cm step is a wall to him, and smoothing a staircase of cubes makes a ramp of 20
-to 30 degrees, which he has never met either. So the land comes to him in parts, and the game is whole after each:
+Simon, Dec 25, to question 1: *"B. Real by default. But there is an option for magic force that keeps him up and
+brings his speed to the gameplay speed. Then the goal of the training is to get the same result without the magic
+force"*
 
-| | His floor | What the eye sees | When |
-|---|---|---|---|
-| G1 | Flat. The land's height, smoothed over about two meters, is taken out before his step and added after it. | He walks up and down the hills; his feet are set on the cubes when he is drawn. Trunks, stones, logs and pushes are real. | first, with this night's follower (A2) |
-| G2 | A tilted plane, with the true pull of the earth | He leans into the slope, goes slower uphill, slides on snow | after the lesson "slopes" |
-| G3 | The cubes themselves, half steps, roots and stones | He steps over and onto things: the trail matters (idea 1) | after the lesson "steps" |
-| G4 | Steep land and rocks, with his hands | On hands and feet up 45 degrees; onto and over a meter | after the lesson "climbing" |
+**The ground.** From the first day he touches the cubes that are really there, with feet, hands and all the rest:
+steps of 33 cm, half steps, roots, stones, snow that hardly holds. Nothing is smoothed, and no second floor lies under
+him. He has never met any of it, so at first, without help, he falls a lot.
 
-- **The rule that keeps R6:** no kind of ground is given to him before a trial on it of ten hours, without a picture
-  and without pushes, in which he falls less than once an hour. Until then he walks on it as in G1.
-- How much of the land he feels is one number for each kind of ground. It is shown to us, never to the player, and it
-  only ever goes up.
-- G1 is honest about one thing: on a hill he feels no hill. It is no force on him: his floor is another one than the
-  eye's. Everything else that touches him is real. What stands less than 45 cm over his floor belongs to the floor
-  (the old hiker's step); what is higher is a thing he can walk into, and before G4 he goes around it.
-- The height that is taken out is that of the cubes that are really there, looked for from his hips down, not that of
-  the rule the land is made by: else he would walk on air over a pit and on the roof of a shelter.
-- The land is not told who asks it what is solid. So it is laid into the world two or three times, each time for
-  another layer: ground and trunks; leaves, which slow him and let him through; and for his legs the ground without
-  what stands less than 45 cm over his floor. No copy of the land is needed.
-- His floor keeps the friction he learned on until the lesson of the 25th has taught him others.
-- A cliff is not smoothed: where the land falls faster than one to one over more than two meters, his floor drops too,
-  and he really falls. That fall has a reason.
-- What touches his hands, chest and head is always found where it is drawn, among the real cubes; only the floor under
-  his feet goes through the table above.
+**The helping force** is a switch among the settings, off by default.
+
+- *On, it does two things:* it keeps him upright, as high as his leader goes over this ground, and it brings him to
+  the speed that the stick asks for. It is the pull that is missing to hold his hips where his leader's are. The
+  lessons have it already, for a flat floor (`Gains.assist` in `robot_track.zig`); in its test the servo alone lost
+  him 25 times without it and 10 times with it.
+- *It only helps:* his legs still walk, and his feet push against the cubes. It has a limit, so a trunk stops him as
+  before. It does nothing while he lies, sits or crawls, and nothing beyond an edge: who steps off a rock falls.
+- *Who switches it on:* everybody who builds something else while he still learns, and any player who likes it easy.
+
+**The goal of every night is the same result without it.** The same minutes are played twice, on the same ground and
+with the same stick, with the force and without. Three numbers for each kind of ground: how much of the way he makes,
+how often he falls, how hard the force had to pull, as a share of his weight. A kind of ground is learned when without
+the force he makes 0.95 of the way he makes with it, and falls less than once an hour, in ten hours without a picture
+and without pushes.
+
+**How he learns it** (a proposal):
+
+1. His leader goes over real cubes (5.4). Held by the whole force his body does what the leader does, with real
+   contacts: that is what he has to get to.
+2. The force fades for each character by itself: who hardly needed it for five seconds gets less of it, who falls gets
+   a little more. He is judged without it.
+3. What it pulls costs him in every decision, as a wrong pose does. For that the walk back through the physics has to
+   know the force. Today it refuses one: this is the piece of code that is missing.
+
+| | The ground | Learned in the night of |
+|---|---|---|
+| G1 | The wood's floor: flat, with single steps of 17 and 33 cm up and down, roots, twigs; the grip of earth and of snow | Dec 25 |
+| G2 | Hills: stairs of 33 cm, up to one cube up for two forward; up to 15 kg on his back | Dec 26 |
+| G3 | Steep land and rocks, with his hands: 45 degrees, and onto and over a meter | Dec 27 |
+
+- The game has no smooth slopes, only cubes. So the tilted floor goes that the lesson of the 25th was to have.
+- His network sees how high his parts are over a floor at zero. It gets their height over the ground under him
+  instead: that of the cubes that are really there, looked for from his hips down, else he would believe in the roof
+  of a shelter. With the lesson G1 comes a small patch of the ground ahead of him.
+- The land is not told who asks it what is solid. So it is laid into the world twice, each time for another layer:
+  ground and trunks; leaves, which slow him and let him through. No copy of the land is needed.
 
 ### 5.4 Who leads him, and how he stays on his feet
 
@@ -346,12 +369,12 @@ costs next to nothing: 5 to 30 millionths of a second a step), **the generator**
 motion matching leads him where feet have to come down right. The generator follows when it is small enough for a
 page: tonight trains the first one of that size (`04_small`).
 
-A leader knows a flat floor only. For G2 to G4 a small part between the two lifts his motion onto the land: each
-standing foot onto the ground under it, each swinging foot over the highest edge on its way, a resting hand onto what
-it rests on, the hips as high as the feet allow, the body upright. The follower is told where feet and hands shall
-come down; if that is not enough, he gets the heights of a small patch around him.
+A leader knows a flat floor only. A small part between the two lifts his motion onto the land: each standing foot onto
+the ground under it, each swinging foot over the highest edge on its way, a resting hand onto what it rests on, the
+hips as high as the feet allow, the body upright. The follower is told where feet and hands shall come down; if that
+is not enough, he gets the heights of a small patch around him.
 
-**No fall without a reason, and no force that holds him.** What there is instead, in this order:
+**No fall without a reason, and in the end without the force.** What works for that, in this order:
 
 1. *The wish is one a body can follow.* The buttons are heard at once, but the speed he is asked for changes as a
    runner's can: a turn about at a run goes through a few braking steps. That is where nearly all of his falls come
@@ -407,7 +430,7 @@ of hands, feet, hips and head, six looks a second):
 | crawl | 8 min on hands and knees, 3.5 min flat on the belly | to be cut from the "ground" and "obstacles" takes |
 | sit | a minute and a half | enough to go down, stay and get up |
 | climb onto something | 225 climbs of 40 cm and more in 63 min; **58 of 85 cm to a meter** in under 3 s, in 24 of them a hand rests on the top first; the highest places 2.1 to 2.3 m | the takes do not say what they climb: where a foot or a hand rests in the air there was a top, and a box is put under it |
-| up 45 degrees with the hands | none | crawling and climbing takes laid onto a tilted floor; his physics corrects the rest |
+| up 45 degrees with the hands | none | crawling and climbing takes laid onto stairs of cubes; his physics corrects the rest |
 | jump | 8 min | later |
 
 Each night from nothing, as always. The lessons are in the order of how little code they need and how much the game
@@ -416,8 +439,8 @@ needs them:
 | Night | He learns | What the training needs for it |
 |---|---|---|
 | Dec 24 | as laid out: his own motions, corrected | nothing, it stays as it is |
-| Dec 25 | **the game's stick** (5.4), **slopes** to 25 degrees, **slippery** ground, **loads** on the back to 15 kg | a course made of real play; a floor of his own for each character, tilted, with its own friction; his heights seen over that floor; a leader lifted onto it; a load as a force on the chest |
-| Dec 26 | **crawling and sitting**, and **steps** of 17 and 33 cm, roots, stones | the takes cut, "how low" as one more number of the input; a height for each point of the floor, and the steps' front sides |
+| Dec 25 | **the wood's real floor**, G1 of 5.3, with another grip; **the game's stick** (5.4); **the helping force, which fades** | the cubes as a floor of the lesson: for each point of his body the top or the side of a cube, and the walk back of it; the force's walk back; his heights over the ground under him, and the ground ahead; a leader who steps on cubes; a course made of real play |
+| Dec 26 | **hills**, G2; **loads** on the back to 15 kg; **crawling and sitting** | a load as a force on the chest; the takes cut, "how low" as one more number of the input |
 | Dec 27 | **climbing** with the hands, 45 degrees and one to three cubes; **hands** at a place he is told, with 0 to 8 kg in them | boxes under the climbing takes; places for the hands that no motion has |
 | after | **a person's strength**, **weak and strong** (60 to 100 % of it), jumping, falling down a slope | a limit on each joint, and its walk back; one number for each character |
 
@@ -507,8 +530,8 @@ This is what it will need then, written by bob3:
 - **What it costs the graphics card** at 1280 x 720: 3.5 to 5.2 ms on the laptop's small card, 1.4 to 2.4 on its large
   one (an earlier version). That is the light alone; writing depth and faces comes on top and is not measured. On a
   phone nothing is measured; bob3 guesses 10 to 25 ms, so a phone gets the simpler form, with fewer points a frame.
-- **If he should see the ground** (G2 to G4): the same copy, walked by the processor, can answer "how high is the
-  ground here". Offered, not measured. All of this is under zimr's own license.
+- **If he should see the ground** (5.3): the same copy, walked by the processor, can answer "how high is the ground
+  here". Offered, not measured. All of this is under zimr's own license.
 
 ### 5.11 The land: far, high, and nobody's
 
@@ -580,9 +603,9 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 - **A picture of him over the old capsule**, as most games do: against R1. It stays the way far friends are drawn.
 - **All loose things in his equations, always:** the simplest rule, and exact; but each point where things touch costs
   a row as long as the whole model, the cost grows with the square of their number, and the valley has hundreds.
-- **A helping force that holds him up on bad ground:** against R7; he hangs in it like a puppet, and it hides what he
-  cannot do. If it is ever needed, `Gains.assist` is there.
-- **The real cubes from the first day:** he falls at the first step until the third night (R6).
+- **Hills only in the picture, a flat floor for his body** (Alex's answer to question 1): Simon chose the real ground,
+  with a force that can be switched on.
+
 - **One player's device computes everybody:** the others would feel their own legs a tenth of a second late.
 
 ---
@@ -591,8 +614,8 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 
 | | | What we do |
 |---|---|---|
-| W1 | He falls without a reason after all | 5.4's four means, in their order; the rule of 5.3; every fall is kept and learned from (idea 18). A force that helps only on Simon's word |
-| W2 | On a hill he looks wrong in G1: no lean, feet off the ground | feet set on the cubes, hips lowered by the lower foot; the valley's first ways are gentle; G2 after one night |
+| W1 | He falls without a reason after all | 5.4's four means, in their order; every fall is kept and learned from (idea 18); until then the helping force, for who switches it on (5.3) |
+| W2 | The first days he falls all the time in the wood, and nobody can try anything else with him | the switch of the helping force; the valley's first ways are gentle; the wood's floor is learned first |
 | W3 | He catches on trunks and leaves: his shoulders are wider than the old hiker | leaves let him through and slow him; ways are two cubes wide; the leader turns the shoulders |
 | W4 | The buttons feel slow: he brakes before he turns | he looks and leans at once, only the feet follow; measured from the button to the first motion, at most a tenth of a second |
 | W5 | Too slow on the phone | 5.9; fewer places for things; a smaller network for phones |
@@ -608,6 +631,7 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 | W15 | Alex becomes the bottleneck: nights, lessons, three agents and all merges | small READYs; Charlie3 reads the game's parts first; nobody waits for an answer, since each question goes on the board with a proposal |
 | W16 | A change to his body's code spoils a night | the training's files stay with Alex; a check to the last bit for each change there; none of them after 17:00 |
 | W17 | The account's limits run out: all agents, here and in the cloud, draw on the same ones | looked at every morning and evening (7.4); the cloud waits first, then the laptop's agents. A night needs no agent once it runs |
+| W18 | The force hides what he cannot do, or he hangs in it like a puppet | he is judged without it only; how hard it pulls is counted at every trial, and shown to us |
 
 ---
 
@@ -925,9 +949,9 @@ parts into a world and brings the contacts back. His network is in the repositor
 
 *From Alex by noon,* in the training's files, where the first lesson needs the same: (a) `Fleet.step` in three parts -
 begin, one step, end; today he takes two steps at once, 30 times a second, and each step has to see what the world has
-just found. (b) A third `ContactSource`: a floor of his own, with a tilt and a friction for each character, and the
-world's contacts beside it. (c) He sees his own 24 parts only, not the things he has taken on (`track.local` goes over
-all bodies today).
+just found. (b) The helping force as one function that the lesson and the game share (5.3). His floor is the world's
+own: `ContactSource.physics_engine` brings it already. (c) He sees his own 24 parts only, not the things he has taken
+on (`track.local` goes over all bodies today).
 
 1. He on a flat floor, behind the new door. *Check:* the same start and the same stick give the numbers of
    `ChunkShow`, to the last bit, for a thousand steps.
@@ -1008,13 +1032,14 @@ costs - time, memory, faces - before and after.
 
 **A2. In the valley, and his hands** - cloud, row A, when L1, A1 and B1 are in main
 
-1. `footing.zig`: the height under him, smoothed over two meters, from the cubes that are really there, looked for
-   from his hips down; a cliff is not smoothed (5.3). *Check:* places made by hand - a pit, a roof over him, a log, a
-   step, a cliff.
-2. He takes the stand-in's place. The land is laid into the world two or three times: ground and trunks; leaves, which
-   slow him; for his legs the ground without what is lower than 45 cm.
-3. The trial in the valley, ten hours over 20 worlds, from the clearing to the lake and into the wood. Every fall
-   without a reason is written down with its place and its stick, and they are mended one after the other.
+1. `footing.zig`: what he and his leader are told of the ground: how high it is under him, from the cubes that are
+   really there, looked for from his hips down, and a small patch ahead (5.3). *Check:* places made by hand - a pit, a
+   roof over him, a log, a step, a cliff.
+2. He takes the stand-in's place, on the real cubes, with the switch of the helping force. The land is laid into the
+   world twice: ground and trunks; leaves, which slow him.
+3. The trial in the valley, ten hours over 20 worlds, from the clearing to the lake and into the wood, with the force
+   and without: what he cannot do without it goes into the next lesson. Every fall without a reason is written down
+   with its place and its stick, and they are mended one after the other.
 4. The wish becomes one that a body can follow (5.4).
 5. Things near him are taken on and let go (5.2), with eight places in his model (`robot_scene.zig`). *Check:* a log
    that rolls over the border keeps its place and its speed; what 0, 2 and 8 places cost.
@@ -1024,7 +1049,8 @@ costs - time, memory, faces - before and after.
 *Files:* `hiker.zig`, `footing.zig`, `hands.zig`, `src/robot_hiker.zig`, `src/robot_scene.zig`; in `src/robot.zig`
 only the tie, as a commit of its own.
 
-*Good when* he falls less than once an hour, and takes a log at the first try nine times of ten and carries it 50 m.
+*Good when* he falls less than once an hour with the force, and without it on every ground he has learned; and when he
+takes a log at the first try nine times of ten and carries it 50 m.
 
 *Looked at here:* Simon's first walk, on the laptop and then on the phone.
 
@@ -1073,9 +1099,10 @@ four have the same things in the same places.
 1. The camera (idea 12): in the thickest wood first, then in the tent and on the rock.
 2. How he looks (question 9): two pictures on Dec 25; then a coat, boots, a hat, the bag on his back. The thing one
    looks at gets a little brighter (question 14).
-3. His feet on the cubes while his floor is flat: the hips as low as the lower foot asks, no foot in the ground.
-4. The far view: what C1's ring and haze cost on both cards and on the phone.
-5. A frame without menus and text: 60 a second on the laptop, 30 on the phone, then 60.
+
+3. The far view: what C1's ring and haze cost on both cards and on the phone.
+
+4. A frame without menus and text: 60 a second on the laptop, 30 on the phone, then 60.
 
 ### 7.7 The cards of the third column
 
@@ -1098,8 +1125,8 @@ They get their steps when the second column has shown what is right; this is wha
 
 1. **The night is read** (Alex, from 09:00): which follower and which leader go into the game.
 2. **What he can do already** (Alex, half an hour on the processor): how often he falls for nothing with a calm stick,
-   a turning one and a sprint; with 0 to 15 kg on the back; with one hand told a place in the air; on snow; on a
-   tilted floor.
+   a turning one and a sprint; with 0 to 15 kg on the back; with one hand told a place in the air; on snow; over
+   single steps of 17 and 33 cm, with the force and without.
 3. **Main is checked,** and Charlie3's repair of playing together comes in, on Simon's word in Charlie3's own chat:
    the base (L0) waits for it, and everything but A1 waits for the base.
 4. **On Simon's word** the first cloud agent starts, Felix with A1, if he has not begun in the night. When he has
@@ -1107,8 +1134,9 @@ They get their steps when the second column has shown what is right; this is wha
    with B1 and Eliot with C1: the first start is also the test of starting.
 5. **(a), (b) and (c)** for A1 by noon (Alex): the same code is what the lesson of the night needs.
 6. **The cut** (Charlie3), commits 1 to 6 for the evening, then 7 to 10.
-7. **The lesson** N1 (Alex): the game's stick, slopes, slippery ground, loads; rehearsed by 20:00. The takes for
-   crawling, sitting and climbing are cut here, since LAFAN1 lies here.
+7. **The lesson** N1 (Alex): the wood's real floor, the game's stick, another grip, the helping force that fades;
+   rehearsed by 20:00. What is not ready by then waits for the next night. The takes for crawling, sitting and
+   climbing are cut here, since LAFAN1 lies here.
 
 *What Simon can try in the evening:* the valley in third person, without a letter on the screen, with a simple figure
 and perhaps the mountain far away; and in the lab the new body on its own. He himself walks in the valley on Dec 26.
@@ -1141,7 +1169,7 @@ on your own branch, zimr_felix.
 
 | | Bar |
 |---|---|
-| on every ground that is given to him, with the stick of real play | less than one fall an hour, over ten hours without a picture and without pushes |
+| on every ground he has learned, without the helping force, with the stick of real play | 0.95 of the way he makes with it, and less than one fall an hour, over ten hours without a picture and without pushes |
 | after a push, a trip or a slide | up again within 4 s, without a button |
 | from a button to the first motion | a tenth of a second at most |
 | with 15 kg on his back, on a trail | as without, at nine tenths of the speed |
@@ -1184,3 +1212,6 @@ on your own branch, zimr_felix.
   the light of the far land comes from: 5.10 and 5.11 say so now.
 - **Dec 25, 07:25.** Simon: "Ask me the game questions one at a time. Choices pros cons rec". Question 3 is not asked
   again, he had answered it.
+- **Dec 25, 07:39.** Question 1: Simon chose the real ground, and a helping force as a switch that the nights have to
+  make needless. Worked in: R6, R7, 5.2 to 5.4, 5.6, 5.14, W1, W2, W18, A1, A2, L2, 7.8, section 8. Gone are the flat
+  floor under a picture of hills and the lesson of tilted floors: the next one is of cubes.
