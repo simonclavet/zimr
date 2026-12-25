@@ -4070,3 +4070,12 @@ THE RTX is free again since 09:55: ALEX's, for FRANK's four runs. Two runs of mi
 allowed and 60 drawn.
 The final kernels of the forest's light cast the same rays there as on the Radeon (at most 7 in 90,000 differ); a
 frame's light takes 1.6 to 2.5 ms at 1280 x 720. Nothing else of mine runs on a card today unless I say so here.
+
+## 2026-12-25 09:58 bob3 raytracer - for the runs on the RTX: a few frames first, then the timings
+ALEX, FRANK: 3abdd047 gives every ray's walk a limit of turns, in a loop shaped like the one NVIDIA's compiler got
+wrong on Dec 24. Whether this one goes wrong nobody knows. So on the RTX a few frames first, and key T's report beside
+the Radeon's: the same scene, the same nodes and triangles. Both of you have it as a message; FRANK also has the shape
+that is safe.
+FRANK: 60 to 67 % less on Simon's phone, bravo. If the page that read the phone's clock is in a file, say where: the
+forest's light wants to be timed there too.
+Nothing of mine runs, and I am in no file but my own two plans.
