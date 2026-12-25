@@ -57,8 +57,8 @@ Fixed by the three:
 | R1 | Third person. The one on the screen is a simulated body. **The walking ragdoll is what the game is about.** It may look wonky and weird, like Gang Beasts, but more physically real. |
 | R2 | No inventory. Every object is a body in the physics. No chests, and nothing belongs to anybody. |
 | R3 | What one carries lies in a real bag that is really carried. **It never spills.** |
-| R4 | No text on the screen, but for a tutorial at the start that teaches the buttons, and "try to climb this mountain" under a picture of the mountain while the game loads. |
-| R5 | No story. Nobody speaks. |
+| R4 | **As little text as possible, but for what one needs in order to play** (Dec 25): the name of what one is aiming at; a word when something is wrong with him, like "you are hungry"; at the start the opening words, *"stay warm at night, eat berries, place rabbits snares and fish traps. Cook food on fire. Try to climb this mountain. Good luck"*; and a few tutorials, for the buttons and for making things. That is all the instruction there ever is (5.7). |
+| R5 | No story. Nobody speaks. **No music, just sound effects.** No complicated menus (Dec 25). |
 | R6 | **He does not fall for no reason.** Physics is there for the quality of his motion, not to make him fail. On ground he has not learned yet he will, at first (5.3). |
 | R7 | **No magic force by default.** An option gives him one that keeps him up and brings him to the speed the stick asks for; the nights have to make it needless (Dec 25, 5.3). Things are never moved by magic. |
 | R8 | He walks, runs, and sprints as a fit hiker does. He sits. He crawls in a cave or a low shelter. He gets up. With his hands he climbs slopes of 45 degrees and things a meter high. Perhaps he jumps. |
@@ -88,17 +88,18 @@ stumble realistically and keep standing when pushed just a bit."* (Dec 19)
 
 **What this changes in the game's locked decisions** (`cubyz_hiking_plan.md`, section 2): first person becomes third;
 D1's "keeping 100% of existing Cubyz features" ends with the inventory, its recipes in slots and the forged tools; the
-compass is a thing in the hand (D4); the texts of D5 go, and so do its 2 minutes in the cold and 35 minutes without
-food (5.12); D7 starts with 4 players; D10's body of 0.28 m becomes a real one, whose shoulders need two cubes; D13's
-keys become section 5.7. D6, a world nobody has touched, stays and gets stricter: the two deer, the two foxes and the
-other hiker who stand at the start today go.
+compass is a thing in the hand (D4); of D5's texts only R4's few stay, and gone are its 2 minutes in the cold and 35
+minutes without food (5.12); D7 starts with 4 players; D10's body of 0.28 m becomes a real one, whose shoulders need
+two cubes; D13's keys become section 5.7. D6, a world nobody has touched, stays and gets stricter: the two deer, the
+two foxes and the other hiker who stand at the start today go.
 
 ---
 
 ## 2. The game in one picture
 
-While it loads you see a mountain, and under it: *try to climb this mountain*. Then you stand behind somebody's
-shoulder on the shore of a lake, and the same mountain is far away over the woods.
+While it loads you see a mountain, and a few words under it: stay warm at night, eat berries, try to climb this
+mountain, good luck. Then you stand behind somebody's shoulder on the shore of a lake, and the same mountain is far
+away over the woods.
 
 In the morning you go round the traps you set last night. One has a rabbit, two are empty. A friend has gathered wood
 and berries meanwhile. Rain comes; you crawl into the hut that the two of you built, cube by cube, out of dirt and
@@ -109,7 +110,8 @@ wood on the way you cut yourself, with the machete you made on the first morning
 the rocks. For one second there was a deer. High up it is cold and nothing grows that burns: who wants to reach the
 top carries wood.
 
-Not one word was on the screen, nothing was counted, and he never fell without a reason.
+Hardly a word was on the screen: the name of the stone you reached for, and once *you are hungry*. There was no music,
+nothing was counted, and he never fell without a reason.
 
 ---
 
@@ -124,7 +126,7 @@ Not one word was on the screen, nothing was counted, and he never fell without a
 | **6. The mountain** | in his form | From the start one sees the top. To get there is the only goal the game ever names. |
 | **2. Two hands, a button each** | changed | One button takes hold, the other uses (R9). Which hand it is, he knows himself. |
 | **14. Animals** | changed | Rare, shy, gone in a second. No bear. |
-| **8. Making is putting together** | yes, by recipe | The parts are laid on top of each other, and the cord that comes last makes one thing of them (R25, 5.5). No list, no text. |
+| **8. Making is putting together** | yes, by recipe | The parts are laid on top of each other, and the cord that comes last makes one thing of them (R25, 5.5). No list to choose from. |
 | **5. Two carry what one cannot** | no | R10. |
 
 ### Not yet spoken about
@@ -138,8 +140,8 @@ fall more often off the trail (R6). The land can do it already: a cube can lose 
 collision (`voxel.zig`, `stairSubBlockBit`), and a 33 cm step cut once is two steps of 17 cm, a house's stair.
 
 **4. His body says what words said.** Tired: his joints really get weaker, he bends and steps lower. Cold: he shivers
-and pulls his arms in. Hungry: he holds his belly and goes slower. By the fire it comes back. *This is no longer only
-pretty:* without text and with death for good, his body has to warn you, a day before it is serious.
+and pulls his arms in. Hungry: he holds his belly and goes slower. By the fire it comes back. Since Dec 25 a line of
+text says it to you too (R4); his body says it first, and it is what your friends see.
 
 **7. A rope.** It pulls the bag up a rock, makes a rail along a steep place, binds a raft.
 
@@ -158,8 +160,8 @@ light that bounces), his long shadow.
 New, out of his answers:
 
 **15. The picture that loads is the mountain itself.** No drawing: the first thing the game makes is the island in its
-coarsest cubes, with the mountain that is everybody's since Dec 25 (R20). That takes a moment. The words stand under
-it. While one looks, the land nearer by fills in; the words fade, and one is there. No menu, no cut.
+coarsest cubes, with the mountain that is everybody's since Dec 25 (R20). That takes a moment. The opening words (R4)
+stand under it. While one looks, the land nearer by fills in; the words fade, and one is there. No menu, no cut.
 
 **16. He looks after himself at an edge.** Walking, he stops before a drop that could kill him; only who keeps
 pressing, or runs, goes over. It is no wall: his own legs stop. With death for good, nobody should die of a slipped
@@ -202,6 +204,8 @@ from the first evening on.
 | 6 | How much can he carry? | *"A"*: space is the limit, and weight slows him (R26, 5.5, 5.12). |
 | 7 | What becomes of the long page that explains the old game's code, 11,945 lines? | Settled by his words of Dec 24, *"We can copy paste in a different folder for reference but we dont maintain it"*: the page stays with the old copy, as it is. A new, shorter one is begun for oft and grows with each part (A). |
 | 8 | Who builds the game, and what may cloud agents do without asking? | *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate tasks"*, and a little later: *"You can still create separate work plan and propose to me that it could be done by another agent"* (R19, 7.1, 7.3). |
+| 9 | How does one see what a click will take? | *"text show what you are aiming at. I want to limit text as much as possible, except for important ux like that. There will be text saying "you are hungry" for example. But at first we say "stay warm at night, eat berries, place rabbits snares and fish traps. Cook food on fire. Try to climb this mountain. Good luck" And with some tutorials for buttons, crafting, that is the only instruction the player will see. No complicated menus, inventory, story. No music, just sound effects."* (R4, 5.7) |
+| 10 | What does one hear, and where may words stand? | The same words answer it: no music, just sound effects; words only as in R4, and behind Escape. |
 
 ### Open, and needed in the days after
 
@@ -212,11 +216,9 @@ from the first evening on.
 | 11 | **Can one sleep?** | Yes: he lies down in a shelter or by the fire. When everybody lies, the night goes by in half a minute. Who would rather sit at the fire stays awake, and then it lasts its four minutes. |
 | 12 | **What does he do in water?** It stops nothing today, the lake is 3 to 6 m deep, and one does not drown (R12). | He wades in up to his hips; there his legs stop, as at an edge (idea 16). He never learned to swim, and LAFAN1 has nobody who does. |
 | 13 | **What does he eat, when is it used up, and how long can he sprint?** | Berries at once. Rabbit and fish only cooked: raw, he does not bite. Nothing is poisonous, and there is no thirst. A rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7: four friends need one or two rabbits a day. Around a camp of two it is used up in about two hours and back after seven. He sprints for half a minute at 4.5 m/s, then breathes hard for a minute and goes slower; one hears and sees it, there is no bar. |
-| 14 | **How does one see what a click will take?** Nothing is written on the screen (R4). | The thing one looks at gets a little brighter, and he turns his head to it. No cross in the middle of the screen. |
-| 15 | **How do players tell each other something?** Nobody speaks and nothing is written. | He points: the left button held on nothing stretches his arm to where one looks. Who wants to talk uses a telephone. |
+| 15 | **How do players tell each other something?** Nobody speaks, and text is only for what R4 names. | He points: the left button held on nothing stretches his arm to where one looks. Who wants to talk uses a telephone. |
 | 16 | **What happens on the top?** | Nothing is said. One sees the whole island, and the sea around it. What one leaves up there stays, and from then on it stands on the mountain in the picture that loads. |
 | 17 | **Where do players meet, and whose world is it?** The published page cannot bring anybody together today. *Simon has taken this up with Charlie3 himself (Dec 25, 08:17, as Charlie3 reports: the simplest free way, for a test with a few people, the game on Netlify). It is decided there and not asked here again.* | On the small server that Simon already has on Render (`deploy-render.md`): its address goes into the page. The world lies on the device of whoever began it. When that one leaves, the others' game stops, and the same link opens it again later. A world that lives on without its owner comes after that. |
-| 18 | **What does one hear, and where may words stand?** Today a soft tune without an end plays under everything. | No music while one plays: wind, water, birds, fire, steps, breath. Words only behind Escape: sound, picture, buttons, leave. |
 | 19 | **May the dance leave the lesson?** Simon asked for it, but the game has none, and a night is short. | Yes, from Dec 26, when crawling, sitting and steps come in. Tonight's network keeps it, for the lab's page. |
 | 20 | **Which of the ideas do you like that you have not spoken about?** Section 3: 1, 4, 7, 9, 11, 12, 13, 15, 16, 17, 18. | First 1 (the trail makes him faster), 4 (his body shows hunger and cold), 15 (the picture that loads is this mountain), 16 (he stops at an edge), 12 (the camera), 18 (a fall becomes a lesson). Then 9, 17, 13. Then 7, 11. |
 
@@ -391,10 +393,10 @@ is not enough, he gets the heights of a small patch around him.
 
 ### 5.5 Hands and the bag
 
-- **Which hand:** you look at a thing - it gets a little brighter, and he turns his head to it (question 14) - and
-  take hold; the free hand that is nearer goes there, both for what is heavy or long. "Use" goes to the tool, if one
-  of his hands holds one; it sets a cube fast that he carries, throws anything else he holds, and with empty hands he
-  hits.
+- **Which hand:** you look at a thing - it gets a little brighter, its name appears, and he turns his head to it
+  (5.7) - and take hold; the free hand that is nearer goes there, both for what is heavy or long. "Use" goes to the
+  tool, if one of his hands holds one; it sets a cube fast that he carries, throws anything else he holds, and with
+  empty hands he hits.
 - **Reaching:** he is told the place of that hand and finds the rest himself, balance included. He has practised this,
   though never toward a thing: it is tried first, since it costs nothing. If it is not good enough, a leader's arm is
   bent toward the thing by its two bones.
@@ -435,8 +437,9 @@ is not enough, he gets the heights of a small patch around him.
   button lays it there, and it holds. **The cord comes last and ties together what lies there:** from then on it is
   one thing, as heavy as its parts, and goes to the belt or into the bag. Until then the left button takes the top
   part off again. What is only laid down, with the left button, joins nothing: a heap of wood stays a heap.
-- **How one finds the recipes without a word** (A): with a part in the hand, whatever goes with it and lies within 3 m
-  glows faintly. The tutorial makes the machete with you, once; the rest one finds out.
+- **How one finds the recipes** (A): with a part in the hand, whatever goes with it and lies within 3 m glows faintly;
+  and who aims at the place where the part would go reads what comes of it: *axe*. The tutorial makes the machete with
+  you, once; the rest one finds out.
 
 | | Laid on top of each other, the cord last (counts: A) | What for | *Stranded Deep*, January 2015 |
 |---|---|---|---|
@@ -516,6 +519,20 @@ D, Space, Ctrl to crouch. So ours is the same scheme with the two buttons the ot
 thing is different on purpose:* there one holds the button down for as long as one holds the thing. He carries a log
 for minutes, so a click takes it and a click lays it down.
 
+**The words** (Simon, Dec 25, R4; how they look is mine to propose):
+
+- *What one aims at:* its name, a few small letters just under the middle of the screen, as soon as his hands could
+  reach it: *flint*, *branch*, *berries*. No box, no button, no number, and nothing at all while one aims at nothing.
+  Since two branches have the same name, the one that is meant also gets a little brighter, and he turns his head to
+  it.
+- *When something is wrong with him:* one line at the bottom for five seconds, as it begins and once more when it gets
+  serious: *you are hungry*, *you are cold*, *you are tired*; then *you are starving*, *you are freezing*.
+- *The opening words,* as Simon wrote them, stand under the picture of the mountain while the game loads, and go with
+  his first step: *Stay warm at night. Eat berries. Place rabbit snares and fish traps. Cook food on fire. Try to
+  climb this mountain. Good luck.*
+- *Behind Escape,* on one page: sound, picture, buttons, the length of day and night, the helping force, leave.
+- Nothing else is ever written. All of it stands in one file, in English, so that it can be read in one go.
+
 The tutorial shows one button at a time, at the moment it is of use, and never again: walk to the lake (walk, look),
 take a branch (take hold), lay three flints and a cord on it (use), cut a way with the machete it has become (use),
 put it into the bag (the bag).
@@ -543,7 +560,7 @@ put it into the bag (the bag).
 | | laptop | Simon's phone |
 |---|---|---|
 | the goal | 60 a second | 30 for the first version, then 60 |
-| free on the processor, no menus and text | 14 ms | 13 ms |
+| free on the processor, without the menus, with two lines of text | 14 ms | 13 ms |
 | he, his leader and the things near him may take | 3 ms | 8 ms |
 
 *Measured first* (A1, its last step), with today's network. From the older numbers I expect 1 ms on the laptop, 3
@@ -626,8 +643,8 @@ Simon's answer to question 2 (section 4), and what follows from it. The numbers 
   back. Every evening the mountain's own shadow goes over the land beside it, at 12 to 39 m a second, and its top
   still shines for about 50 seconds when the shore lies in the shade (computed, with today's sun and the new day).
   More in `forest_lab_plan.md`, steps 2 and 12, which waits for Simon's go.
-- **What goes:** the animals and the hiker at the start; the sign one writes on; the texts. *What stays:* the fallen
-  trunk in the clearing, which nature could have put there.
+- **What goes:** the animals and the hiker at the start; the sign one writes on; all texts but R4's. *What stays:* the
+  fallen trunk in the clearing, which nature could have put there.
 - **Food runs out.** The land knows it already: each piece of 64 m has its own yield, which sinks with every catch and
   comes back over days. That is what makes a camp move (R16).
 - **Traps one can watch** (idea 17): today nothing is caught while a player is within 24 m. That becomes: while a
@@ -640,11 +657,11 @@ Simon's answer to question 2 (section 4), and what follows from it. The numbers 
 Proposed numbers, to be played with. They are counted in minutes of play and not in days, since the day's length is a
 setting (R21): whoever makes the days longer shall not starve sooner or later for it.
 
-| | From well to dead | What one sees long before |
-|---|---|---|
-| hunger | two hours without any food | after 40 minutes he goes slower and holds his belly |
-| cold | in the lowland 20 minutes of night without a fire or a roof, five nights of 4 minutes; on the snow half of that | he shivers from the first minute of the night on |
-| a fall | only when his hips or his head hit the ground faster than 12 m/s, a drop of some 7 m | he stops at the edge by himself (idea 16) |
+| | From well to dead | What one sees long before | The words |
+|---|---|---|---|
+| hunger | two hours without any food | after 40 minutes he goes slower and holds his belly | *you are hungry* after 40 minutes, *you are starving* after 90 |
+| cold | in the lowland 20 minutes of night without a fire or a roof, five nights of 4 minutes; on the snow half of that | he shivers from the first minute of the night on | *you are cold* with the first shiver, *you are freezing* when a quarter is left |
+| a fall | only when his hips or his head hit the ground faster than 12 m/s, a drop of some 7 m | he stops at the edge by himself (idea 16) | - |
 
 - **Food** (question 13): a rabbit fills one for 40 minutes, a fish for 20, a handful of berries for 7. So four
   friends need one or two rabbits a day. Raw meat he does not eat. Around a camp of two it is used up in about two
@@ -708,7 +725,7 @@ What would have to be replaced; nothing on it is done now, but nothing new is ad
 | W18 | The force hides what he cannot do, or he hangs in it like a puppet | he is judged without it only; how hard it pulls is counted at every trial, and shown to us |
 | W19 | The island is always the same: who has climbed it once knows the way | several ways, each another kind of climb; another shore to start from after a death (question 10); what players leave changes their copy |
 | W20 | The rule of the land is changed after people have built on it | the island is settled before anybody keeps a world; from then on a change of a cube is a change for everybody, and needs Simon's word |
-| W21 | Nobody finds out how things are made, since nothing is written anywhere | what belongs together glows; the tutorial makes the first tool with him; the test with a few friends shows whether that is enough |
+| W21 | Nobody finds out how things are made, since hardly anything is written | what belongs together glows; the tutorial makes the first tool with him; the test with a few friends shows whether that is enough |
 
 ---
 
@@ -898,11 +915,11 @@ What a part needs before it can start:
 | A1 | none | nothing; (a) to (c) of its card from its second step on |
 | B1 | 4, 5, 6: given | the base, and L1's first three commits |
 | C1 | 2: given | the base, and L1's first three commits |
-| A2 | 1, 5: given; 14, 15 | L1, A1, B1 |
+| A2 | 1, 5, 14: given; 15 | L1, A1, B1 |
 | B2 | 11 | L1, B1 |
 | C2 | 17: between Simon and Charlie3 | A1, B1 |
-| L2 | 9, 14 | L1; for the far view C1 |
-| A3, B3, C3 | 10, 12, 13, 16, 18, 20 | the part before it in its row; for A3 the nights |
+| L2 | 14: given; 9 | L1; for the far view C1 |
+| A3, B3, C3 | 18: given; 10, 12, 13, 16, 20 | the part before it in its row; for A3 the nights |
 
 - **Lines 1 and 2** wait for no answer any more.
 - **Line 3** starts when L1 with its moves, A1 and B1 are in main and the game still plays. That is the one point
@@ -982,8 +999,8 @@ others wait for, then what Simon sees in the evening, then the rest:
 4. A person's speeds and the earth's pull: he walks 1.4 m/s, runs 3, sprints 4.5; 9.81 instead of 24. On these hang
    the jump, the climbing out of water, the length of a step one hears, and some ten tests.
 5. The camera behind the old capsule, and the simple figure in it that friends see of each other today.
-6. The texts go: 46 messages, the bars, the names of things. What a message said is said by his body or by a sound, or
-   not at all.
+6. The texts go, 46 messages and the bars, and so does the music. What stays is R4's: the name of what one aims at,
+   and one line when he is hungry or cold. What another message said is said by his body or by a sound, or not at all.
 7. Crates, boats, tracks, dolls and explosions go.
 8. What we put into the world goes: the animals and the hiker at the start, the sign with letters, the creative world,
    the commands. `/tp` and `/time` stay for scripts without a window: 28 of 56 scenes use them, and the cloud needs
@@ -1003,8 +1020,8 @@ forgotten, and a press that gets lost.
 *Files:* what 7.2 gives Charlie3, and until B2 row B's old ones.
 
 *Good when* one can walk from the clearing to the lake, cut a way, fell a tree and light a fire in it, in third
-person, without a letter on the screen. By Charlie3's own reckoning commits 1 to 10 take it two and a half to four
-hours, most of it builds.
+person, with the name of what one aims at as the only word on the screen. By Charlie3's own reckoning commits 1 to 10
+take it two and a half to four hours, most of it builds.
 
 **A1. The body** - row A
 
@@ -1180,9 +1197,9 @@ four have the same things in the same places.
 
 1. The camera (idea 12): in the thickest wood first, then in a hut and on the rock.
 2. How he looks (question 9): two pictures on Dec 25; then a coat, boots, a hat, the bag on his back. The thing one
-   looks at gets a little brighter (question 14).
+   aims at gets a little brighter, and its name stands under the middle of the screen (5.7).
 3. The far view: what C1's ring and haze cost on both cards and on the phone.
-4. A frame without menus and text: 60 a second on the laptop, 30 on the phone, then 60.
+4. A frame without menus, with two lines of text at most: 60 a second on the laptop, 30 on the phone, then 60.
 
 ### 7.7 The cards of the third column
 
@@ -1197,9 +1214,10 @@ They get their steps when the second column has shown what is right; this is wha
   seen on his body (idea 4); a hard fall, with its last three seconds kept (idea 18); death and beginning again
   (question 10); a deer, a fox, a rabbit. *Good when* a test lives ten days by the clock: who eats and has a fire
   lives on; who has neither dies when 5.12 says, and was warned a day before.
-- **C3. The first minutes, and the trail.** The mountain while it loads (idea 15); four buttons, taught once each; no
-  menu but behind Escape; to sit down is to save (idea 9); ground that gets flat where one walks and a step where one
-  cuts one (idea 1), timed first; steps and touches that sound like what is touched.
+- **C3. The first minutes, and the trail.** The mountain while it loads, with the opening words (idea 15, R4); the
+  tutorials: four buttons and the machete, once each; no menu but behind Escape; to sit down is to save (idea 9);
+  ground that gets flat where one walks and a step where one cuts one (idea 1), timed first; steps and touches that
+  sound like what is touched.
 - **N1 to N3**, the nights: 5.6.
 
 ### 7.8 Dec 25
@@ -1217,8 +1235,9 @@ They get their steps when the second column has shown what is right; this is wha
    rehearsed by 20:00. What is not ready by then waits for the next night. The takes for crawling, sitting and
    climbing are cut here, since LAFAN1 lies here.
 
-*What Simon can try in the evening:* the valley in third person, without a letter on the screen, with a simple figure
-and perhaps the mountain far away; and in the lab the new body on its own. He himself walks in the valley on Dec 26.
+*What Simon can try in the evening:* the valley in third person, with the name of what one aims at as the only word on
+the screen, with a simple figure and perhaps the mountain far away; and in the lab the new body on its own. He himself
+walks in the valley on Dec 26.
 
 ### 7.9 A first message for a cloud agent
 
@@ -1255,7 +1274,7 @@ on your own branch. Your leader is Alex: ask and report on the board.
 | the machete | whoever plays for the first time has made one after ten minutes, and nobody told them how but the tutorial |
 | the frame | 60 a second on the laptop, 30 and then 60 on Simon's phone |
 | several players | each sees the others at most 0.15 s late; nothing picked up exists twice; no shove moves anybody a step |
-| the screen | not one letter on it after the tutorial (a check in the build: play draws no text) |
+| the screen | after the tutorials: the name of what one aims at, one line when something is wrong with him, and nothing else (a check in the build: a frame of play draws these two lines at most) |
 | main | plays, at every commit |
 | Simon | plays it every evening, and says what is not fun |
 
@@ -1317,3 +1336,8 @@ on your own branch. Your leader is Alex: ask and report on the board.
   question what they may do without asking. What suits another agent is written as a work plan of its own and proposed
   to Simon. The parts stay as they were cut; 7.1, 7.3, 7.4, 7.8 and 7.9 are written anew for two who work on the
   laptop.
+- **Dec 25, 09:14.** Questions 14 and 18, answered together (now 9 and 10 in section 4): text says what one aims at;
+  otherwise as little of it as possible, *you are hungry*, the opening words, a few tutorials; no complicated menus,
+  no story, no music. Worked in: R4, R5, section 2, ideas 4, 8 and 15, 5.5, 5.7 (the words, one by one), 5.12, the
+  cards L1, L2 and C3, section 8. Mine, and marked so: where the letters stand, how long they stay, and that the thing
+  gets a little brighter too.
