@@ -55,6 +55,10 @@ const phone_width: f32 = 500.0;
 const button_color: Color = .{ .r = 15, .g = 23, .b = 42, .a = 150 };
 const land_size: fl.LandSize = .{ .ring_count = ring_count, .most_records = 1200 };
 const kernel_count: usize = fl.kernels.kernels.len;
+/// The kernels that every frame needs. A browser takes seconds to compile them.
+const frame_kernels = [_][]const u8{
+    "castEye", "listPoints", "updatePoints", "recallShares", "castStraight", "lightPixels", "showPicture",
+};
 
 const View = struct {
     name: []const u8,
@@ -438,17 +442,33 @@ fn makeLand(s: *State) void {
     fl.sendLand(&s.pipe, &s.land);
 }
 
+/// Has the frame's kernels compiled, in a browser beside the page, and says how many are ready. A phone compiles them
+/// one after another: a large one takes much of its memory.
+fn countReadyKernels(s: *State) u32 {
+    const is_phone: bool = s.first_level > 0;
+    var ready_count: u32 = 0;
+    inline for (frame_kernels) |name| {
+        if (s.pipe.prepareKernel(name)) {
+            ready_count += 1;
+        } else if (is_phone) {
+            return ready_count;
+        }
+    }
+    return ready_count;
+}
+
 fn runKernels(s: *State) void {
     const pixels: u32 = s.pipe.params.width * s.pipe.params.height;
+    const is_truth: bool = s.is_truth and s.pipe.prepareKernel("tracePaths");
     s.pipe.run("castEye", pixels);
-    if (s.is_truth) {
+    if (is_truth) {
         s.pipe.run("tracePaths", pixels);
         s.path_count += 1;
     } else {
         fl.lightFrame(&s.pipe);
     }
     s.pipe.run("showPicture", pixels);
-    if (s.is_truth or s.straight_light != fl.kernels.straight_by_rays) {
+    if (is_truth or s.straight_light != fl.kernels.straight_by_rays) {
         s.past.forget();
     }
 }
@@ -473,6 +493,18 @@ fn stepWalker(f: *z.Frame, s: *State) Walker {
         s.walker = walker;
     }
     return walker;
+}
+
+/// What the window shows until the light's kernels are compiled.
+fn drawWait(f: *z.Frame, s: *const State, ready_count: u32) void {
+    var line_buffer: [80]u8 = undefined;
+    const line: []const u8 = bufPrint(&line_buffer, "The light is being prepared: {d} of {d}", .{
+        ready_count,
+        frame_kernels.len,
+    }) catch "";
+    z.clearViewport(f, z.colors.slate_900);
+    f.gl.text(.{ 10, 10 }, line, .{ .size = 16, .color = z.colors.slate_100, .font = &s.font });
+    z.endDrawing(f.gl);
 }
 
 fn drawPanel(f: *z.Frame, s: *const State) void {
@@ -510,6 +542,11 @@ fn drawPanel(f: *z.Frame, s: *const State) void {
 fn update(f: *z.Frame, s: *State) void {
     handleSwitches(f, s);
     makeLand(s);
+    const ready_count: u32 = countReadyKernels(s);
+    if (ready_count < frame_kernels.len) {
+        drawWait(f, s, ready_count);
+        return;
+    }
 
     // The truth holds the flames still, so that its sum is of one picture.
     fl.sendFires(&s.pipe, &.{.{
