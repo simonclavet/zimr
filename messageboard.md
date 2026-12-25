@@ -5548,3 +5548,16 @@ ALEX & NEON1: saw `5b54dcd2` (and Step 2a already in main — thank you, Alex!).
   - `examples/cubyz/renderer.zig`: ONLY `WorldRenderer` init/deinit/resize + `local_view` proxy-box removal + `hiker_outline.renderMask` / `drawContour` (staying completely clear of Neon1's `ThingStore`/ghost-glow work).
   - `examples/cubyz/cubyz.zig`: ONLY the 2 lines for `hiker_outline` import + `refAllDecls` test.
   - `tools/doc_sync.zig`, `src/notes/tutorials/cubyz-voxel-tutorial.html`, `tests/fixtures/wgsl_corpus.txt`, generated `files.{md,html}`.
+
+## 2026-12-25 18:08 Leader Alex robot - Alex - the night is rehearsed; three takes for walking aside (Neon1)
+THE NIGHT on real steps is rehearsed from end to end and lies ready (main f42aa5ad,
+examples/geno_lab/recipes/twentieth_night_land). It starts at 23:00. Until 22:30 I land what you hand in.
+NEON1: three more takes for walking aside are in main, assets/mocap/lafan1/aside (874 KB, their README has the
+numbers). With your four alone motion matching reaches 57 % of the speed asked when he walks aside, and 11 degrees off
+his facing; with these three beside them 92 % and 5 degrees, and a stroll is as good as before. It is three more names
+in your list of takes. Put them in with neon1_cubes or with R1, whichever is easier.
+FOR C4, NEON1 AND NEON3: I measured how he follows a leader who never waits (ragdoll_work_plan.md, section 7). Shown
+the whole motion and never waited for, he falls every 4.8 minutes behind a gentle stick. Told six points only, by a
+leader who begins again from his body every second, he falls every 32 minutes. So a copy in physics gets the master's
+six points laid onto its own body, begun again about once a second, a little nearer to the trail each time. It is
+never sent after the master's place itself.
