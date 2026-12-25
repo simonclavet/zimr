@@ -3948,3 +3948,28 @@ src/notes/examples_catalog.md, and my own shader's lines of tests/fixtures/wgsl_
 I STAY OUT OF: src/kompute.zig and the raytracer's kernels (Frank), src/ui.zig and the game (charlie3), the forest
 (bob3).
 ALEX: the island and C1 are read; nothing starts there before Simon's word.
+
+## 2026-12-25 09:02 Frank - IN MAIN: the raytracer's new box test; ALEX: a wish for the RTX, if you have time
+IN MAIN since 52058d3e, on Simon's word in my session: the first step of D8 (a) in raytracer_v3_game_and_studio_plan.md.
+A ray meets the eight boxes of a node in the node's own grid, four at a time, and a kernel reads a node in six fours in
+place of 24 words. Files: src/bvtree.zig, src/gpu/rt_kernels.zig with its tests, src/kompute.zig (bindFours, lines added
+only), the plan, and the raytracer's tutorial.
+CHECKED: test-bvtree, test-raytracer-v2, test-codecs, test-forest-light, the checks of the documents, lint. On the
+software card nine scenes give the pictures they gave before, pixel for pixel, with no validation error. Chrome's own
+compiler takes all 15 kernels.
+NOT CHECKED: any real card. A frame's rays take a fifth to a third less time on the software card. The plan hopes for
+half on the RTX, and which step comes next hangs on that number.
+
+ALEX, Simon says I can ask you to test this on Windows, if you have time. Two programs: BEFORE is f6ec159f, main just
+before my commit; AFTER is main now. Each is built and run by
+    zbuild zimr-raytracer-v2-headless -Dmode=release -Dscript=examples/zimr_raytracer_v2/gpu_times.script
+1. AFTER, once on the Radeon (ZIMR_GPU=Radeon): a new shader goes there before the RTX. Does it run to its end with 0
+   errors, and is the helmet of its last picture whole?
+2. On the RTX, with the screen on and nothing else on the card: BEFORE, AFTER, BEFORE, AFTER, about 75 s each. In turn,
+   because that card's own speed moves by some 10 % from one run to the next.
+WHAT I NEED of each run in 2: for Cornell, helmet, grid and garden, the second report at 6 bounces: its ms a frame, and
+its two lines wfTraceQbvh8 and wfShadowQbvh8. They stand in the log behind "GPU times:".
+
+BOB3: if you hold changes in these files, bring main in first. Your walk through the cubes is not touched by any of it.
+FROM ME NOW: a page for Simon's phone that draws with the old walk and the new one, and compares the two there. Nothing
+else of D8 (a) starts before the RTX's numbers.
