@@ -26,6 +26,7 @@ const physics = @import("physics.zig");
 const backcountry = @import("backcountry.zig");
 const chat_log = @import("chat_log.zig");
 const frame_costs = @import("frame_costs.zig");
+const player_names = @import("player_names.zig");
 const touch_controls = @import("touch_controls.zig");
 const world_list = @import("world_list.zig");
 const WorldSummary = world_list.WorldSummary;
@@ -134,6 +135,9 @@ pub const UiAction = union(enum) {
     join_p2p_world: void,
     stop_p2p_world: void,
     copy_p2p_code: void,
+    /// The player has typed at the name.
+    keep_name: void,
+    take_another_name: void,
     measure_frame_costs: void,
     copy_frame_costs: void,
     throw_crate: void,
@@ -204,6 +208,8 @@ pub const LiveWorldView = struct {
     p2p_code: []const u8 = "",
     p2p_player_count: usize = 1,
     p2p_status: []const u8 = "Solo",
+    /// The names of those friends whom the player looks at.
+    friend_labels: []const player_names.Label = &.{},
     audio_active: bool = false,
     phys_telemetry: physics.PhysicsDebugTelemetry = .{},
     targeted_entity_kind: ?physics.DynamicBodyKind = null,
@@ -546,8 +552,7 @@ pub const UiState = struct {
     p2p_join_code_len: usize = 0,
     server_addr_buf: [96]u8 = @splat(0),
     server_addr_len: usize = 0,
-    player_name_buf: [32]u8 = @splat(0),
-    player_name_len: usize = 0,
+    player_name: player_names.PlayerName = .{},
     account_phrase_buf: [64]u8 = @splat(0),
     account_phrase_len: usize = 0,
     account_fingerprint_buf: [32]u8 = @splat(0),
@@ -656,6 +661,11 @@ pub const UiState = struct {
         self.account_fingerprint_len = formatted.len;
     }
 
+    /// Puts a code into the line from which "Join by Code" takes it.
+    pub fn setJoinCode(self: *UiState, code: []const u8) void {
+        copyIntoBuf(&self.p2p_join_code_buf, &self.p2p_join_code_len, code);
+    }
+
     /// Seed default local worlds ("Emerald Valley" and "Creative Citadel"), sensible multiplayer
     /// defaults, and the welcome chat hint. Called once during `ClientApp.initState` in `cubyz.zig`.
     pub fn initDefault() UiState {
@@ -667,7 +677,6 @@ pub const UiState = struct {
         copyIntoBuf(&state.new_world_seed_buf, &state.new_world_seed_len, "20261221");
         copyIntoBuf(&state.p2p_signal_url_buf, &state.p2p_signal_url_len, net_protocol.public_signal_server);
         copyIntoBuf(&state.server_addr_buf, &state.server_addr_len, "ws://127.0.0.1:47649");
-        copyIntoBuf(&state.player_name_buf, &state.player_name_len, "Explorer");
         copyIntoBuf(&state.account_phrase_buf, &state.account_phrase_len, "zimr-pure-zig-voxel-key");
         state.refreshAccountFingerprint();
         state.chat = chat_log.ChatLog.init();
@@ -1254,6 +1263,32 @@ fn drawWorldsScreen(
     return action;
 }
 
+/// The line with the player's name, which may change at any time: friends see it as it is typed. A given name is the
+/// line's hint, in the color of all text: it reads like any name, and is gone as soon as one types. "Another" gives
+/// the next one without a keyboard.
+fn drawNameLine(ui: Ui, state: *UiState, width: f32) UiAction {
+    var action: UiAction = .none;
+    const label: []const u8 = "Your Name";
+    const button_width: f32 = 80.0;
+    const gaps: f32 = 2.0 * ui.style().item_spacing[0];
+    const mine: *player_names.PlayerName = &state.player_name;
+    ui.pushStyle("text_disabled", ui.style().text);
+    const is_changed: bool = ui.inputText(label, &mine.typed, &mine.typed_len, .{
+        .width = width - ui.calcTextSize(label)[0] - button_width - gaps,
+        .hint = mine.given,
+    });
+    ui.popStyle();
+    if (is_changed) {
+        action = .keep_name;
+    }
+    const line_height: f32 = ui.getItemRectSize()[1];
+    ui.sameLine(.{});
+    if (ui.button("Another", .{ .size = .{ button_width, line_height } })) {
+        action = .take_another_name;
+    }
+    return action;
+}
+
 /// Render the Co-op P2P Join-by-Code & Dedicated Multiplayer screen (16-player star P2P hosting
 /// and direct code join on Native + WebGPU, plus encrypted binary WebSocket server cross-play).
 fn drawMultiplayerScreen(
@@ -1274,7 +1309,7 @@ fn drawMultiplayerScreen(
         defer window.close();
         const text_width: f32 = panel_width - 28.0;
         ui.richTextWrapped("#ffd264**16-Player Peer-to-Peer Co-op** ##(Native + WebGPU, No Accounts)", text_width);
-        _ = ui.inputText("Hiker Name", &state.player_name_buf, &state.player_name_len, .{});
+        action = drawNameLine(ui, state, text_width);
         _ = ui.inputText("Join Code", &state.p2p_join_code_buf, &state.p2p_join_code_len, .{});
         _ = ui.inputText("Relay URL", &state.p2p_signal_url_buf, &state.p2p_signal_url_len, .{});
 
@@ -1654,9 +1689,10 @@ fn submitChatLine(state: *UiState, view: LiveWorldView) void {
         }
     } else {
         var line_buf: [192]u8 = undefined;
-        const player_name: []const u8 = state.player_name_buf[0..state.player_name_len];
-        const formatted: []const u8 = bufPrint(&line_buf, "#ffd264<{s}>## {s}", .{ player_name, raw_input }) catch
-            raw_input;
+        const formatted: []const u8 = bufPrint(&line_buf, "#ffd264<{s}>## {s}", .{
+            state.player_name.text(),
+            raw_input,
+        }) catch raw_input;
         state.pushChat(formatted);
         copyIntoBuf(&state.pending_p2p_chat_buf, &state.pending_p2p_chat_len, formatted);
     }
@@ -1819,6 +1855,22 @@ fn drawThumbControls(
     }
 }
 
+/// The names of the friends whom the player looks at, each over its head, in the color that the chat gives to names.
+fn drawFriendLabels(ui: Ui, view: LiveWorldView) void {
+    const list: z.ui_real.DrawListHandle = ui.getBackgroundDrawList();
+    const size: f32 = 1.2 * ui.style().font_size;
+    for (view.friend_labels) |label| {
+        const measured: Vec2 = drawnTextSize(ui, label.text, size);
+        const corner: Vec2 = label.place - measured * Vec2{ 0.5, 1.0 } - Vec2{ 0, 4 };
+        // A dark rim, so that the name reads before leaves and clouds alike.
+        const rim: Color = .{ .r = 12, .g = 14, .b = 18, .a = @trunc(170.0 * label.strength) };
+        for ([_]Vec2{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } }) |aside| {
+            list.addText(label.text, corner + aside, size, rim);
+        }
+        list.addText(label.text, corner, size, .{ .r = 255, .g = 214, .b = 110, .a = @trunc(255.0 * label.strength) });
+    }
+}
+
 /// Draw the full gameplay HUD: center reticle, contextual interaction prompt, top-left day/biome
 /// ribbon, quiet lower-center survival cues (zero progress bars!), 9-slot hotbar, bottom-left chat
 /// box, and compact top-right quick action buttons.
@@ -1833,6 +1885,8 @@ fn drawInGameHud(
     const canvas_h: f32 = _f32(@max(ui.ctx.canvas_h, 1));
     _ = screen_width;
     _ = screen_height;
+
+    drawFriendLabels(ui, view);
 
     // 1. Center reticle + quiet contextual prompt directly beneath it.
     if (state.screen == .in_game and !state.chat_open) {
@@ -2262,6 +2316,10 @@ fn drawPauseModal(
             const stop_lbl: []const u8 = if (view.p2p_is_host) "Stop Hosting" else "Leave Co-op";
             if (ui.button(stop_lbl, .{ .size = .{ half_width, 34 } })) {
                 action = .stop_p2p_world;
+            }
+            const name_action: UiAction = drawNameLine(ui, state, button_width);
+            if (name_action != .none) {
+                action = name_action;
             }
         } else {
             if (ui.button("Host World (16p P2P Join Code)", .{ .size = .{ button_width, 36 } })) {

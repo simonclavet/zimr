@@ -17,8 +17,9 @@
 //! Deploy notes:
 //!   * Hosts like Render terminate TLS at their edge and forward plain traffic
 //!     (including the WebSocket upgrade) to this process on the port given by
-//!     the PORT environment variable. We read PORT and listen on 0.0.0.0, which
-//!     is exactly what the platform expects. Locally, PORT defaults to 7777.
+//!     the PORT environment variable. With PORT set we listen on 0.0.0.0, which
+//!     is exactly what the platform expects. Without it we listen on port 7777
+//!     of this machine alone, or of its whole network with --lan.
 //!   * A plain HTTP GET (a browser hitting "/", or a platform health check)
 //!     gets the page back with a 200, so health checks pass too.
 //!
@@ -44,9 +45,10 @@ const Io = std.Io;
 // The WebSocket protocol - its frames and its opening handshake - shared with the other server and the engine's
 // native client (`net_core.websocket`).
 const websocket = @import("net_core").websocket;
-const Opcode = websocket.Opcode;
 const Frame = websocket.Frame;
+const FrameMeaning = websocket.FrameMeaning;
 const Line = websocket.Line;
+const MessageGatherer = websocket.MessageGatherer;
 const readFrame = websocket.readFrame;
 const findHeaderValue = websocket.findHeaderValue;
 const computeAccept = websocket.computeAccept;
@@ -336,19 +338,21 @@ fn handleConnection(io: Io, stream: net.Stream) void {
 
     std.log.info("[signal] peer {d} connected", .{peer.id});
 
+    // A machine on the way may have cut a message into several frames (see signal_server.zig).
+    var gatherer: MessageGatherer = .{ .allocator = registry.gpa, .largest_message = max_message_bytes };
+    defer gatherer.deinit();
     while (true) {
         const frame: Frame = readFrame(reader, msg_buf) catch break;
-        if (frame.opcode == Opcode.close) {
-            break;
-        }
-        if (frame.opcode == Opcode.ping) {
-            peer.line.say(io, .pong, msg_buf[0..frame.payload_len], .must_arrive);
-            continue;
-        }
-        if (frame.opcode != Opcode.text) {
-            continue;
-        }
-        const message: []const u8 = msg_buf[0..frame.payload_len];
+        const meaning: FrameMeaning = gatherer.take(frame, msg_buf[0..frame.payload_len]) catch break;
+        const message: []const u8 = switch (meaning) {
+            .message => |whole| whole,
+            .ping => |payload| {
+                peer.line.say(io, .pong, payload, .must_arrive);
+                continue;
+            },
+            .nothing => continue,
+            .close, .broken => break,
+        };
         if (startsWith(u8, message, "JOIN ")) {
             handleJoin(io, peer, message[5..]) catch break;
         } else if (startsWith(u8, message, "SIGNAL ")) {
@@ -362,22 +366,29 @@ fn handleConnection(io: Io, stream: net.Stream) void {
     std.log.info("[signal] peer {d} disconnected", .{peer.id});
 }
 
-/// The command line (std's cli, `src/command_line.zig`): `--port`, as `signal_server` takes it - without it, the PORT
-/// variable (what the hosting platform sets), then 7777.
+/// The command line (std's cli, `src/command_line.zig`), as `signal_server` takes it: `--port`, without it the PORT
+/// variable (what the hosting platform sets), then 7777; and `--lan`.
 const ServerArgs = struct {
     @"--port": ?u16 = null,
+    @"--lan": bool = false,
 };
 
 const server_cli: cli.Config(ServerArgs) = .{
     .prog = "zig build render-server --",
     .description = "The deployable server: the demo pages and the signaling, on one port.",
-    .args = .{ .@"--port" = .{ .description = "where to listen; without it, the PORT variable, then 7777" } },
+    .args = .{
+        .@"--port" = .{ .description = "where to listen; without it, the PORT variable, then 7777" },
+        .@"--lan" = .{ .description = "let other machines in too; without it only this one, unless PORT is set" },
+    },
 };
 
 pub fn main(init: std.process.Init) !void {
     const args: ServerArgs = cli.args(&init, ServerArgs, server_cli);
-    const port_text: []const u8 = init.environ_map.get("PORT") orelse default_port;
-    const port: u16 = args.@"--port" orelse try parseInt(u16, port_text, 10);
+    const platform_port: ?[]const u8 = init.environ_map.get("PORT");
+    const port: u16 = args.@"--port" orelse try parseInt(u16, platform_port orelse default_port, 10);
+    // This machine alone, unless a hosting platform or --lan wants more (see signal_server.zig).
+    const is_for_others: bool = args.@"--lan" or platform_port != null;
+    const address: net.IpAddress = .{ .ip4 = if (is_for_others) .unspecified(port) else .loopback(port) };
     registry = .{ .gpa = std.heap.smp_allocator };
 
     // See signal_server.zig for why we build our own pool (the default sizes it
@@ -385,9 +396,8 @@ pub fn main(init: std.process.Init) !void {
     var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{ .async_limit = .limited(512) });
     const io: Io = threaded.io();
 
-    const address: net.IpAddress = try .parseIp4("0.0.0.0", port);
     var server: net.Server = try address.listen(io, .{ .reuse_address = true });
-    std.log.info("[signal] listening on 0.0.0.0:{d} (serving page + signaling)", .{port});
+    std.log.info("[signal] listening on {f} (serving page + signaling)", .{server.socket.address});
 
     while (true) {
         const stream: net.Stream = server.accept(io) catch continue;

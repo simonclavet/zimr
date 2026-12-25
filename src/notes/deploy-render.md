@@ -47,6 +47,13 @@ To make the server anew, open
 `https://render.com/deploy?repo=https://github.com/simonclavet/zimr/tree/online` and approve the one free service.
 Should its address change, it changes in `net_protocol.zig` too, and both pages are built again.
 
+### What Render's front does to the messages (measured on Dec 25, 2026)
+
+- It cuts every message longer than 4096 bytes into frames of 4096, on the way to the server and on the way back. The
+  server puts them together again (`websocket.MessageGatherer` in `src/net_core.zig`), and so does a browser by itself.
+- When somebody leaves, the server hears of it 10 seconds later, or 20 when there was no goodbye. Until then they count
+  as in the room.
+
 ### What the free plans allow (read on Dec 25, 2026)
 
 - **Render** (its page "Deploy for Free"): the server sleeps after 15 minutes in which it hears nothing, and takes about
@@ -82,7 +89,7 @@ to re-upload. Wait for **Live** and the log line:
 ### 2. The shared-cursors demo — two tabs
 1. Open your Render URL. You'll see **"Shared cursors"** with the server URL
    pre-filled. In tab 1, tap **Host a new room**.
-   - The panel now shows a room name like **`room: brave-otter-42`**. That's the
+   - The panel now shows a room name like **`room: witty-5`**. That's the
      name to share.
 2. Open the **same URL in a second tab**. Type that room name into **Room name**
    and tap **Join room**.

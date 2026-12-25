@@ -10862,7 +10862,84 @@ pub const AmbientMixTargets = struct {
 
 <h3 id="outfirst-p2p">9.5 16-Player <code>.star</code> P2P Co-op by Join Code (Native + WebGPU)</h3>
 
-<p>Dedicated servers are great for permanent worlds, but hiking with friends works best when one player simply clicks <b>Host World (16p P2P Join Code)</b> right from the Pause menu, copies a human-readable code like <code>brave-otter-42</code>, and sends it to friends who paste it into <b>Join by Code</b> &mdash; with zero port forwarding, no friend list, and identical code on Native and WebGPU.</p>
+<p>Dedicated servers are great for permanent worlds, but hiking with friends works best when one player simply clicks <b>Host World (16p P2P Join Code)</b> right from the Pause menu, copies a human-readable code like <code>witty-5</code>, one word and a number, and sends it to friends who write it into <b>Join by Code</b> &mdash; with zero port forwarding, no friend list, and identical code on Native and WebGPU. There are some 17,000 such codes, so once in a while two worlds come by the same one: the discovery server then tells the later host that others are in that room already, and the host takes another code (<code>.room_taken</code>).</p>
+
+<p>Nobody has to type a name either. Whoever has none gets one of 200, a god, a hero or somebody from a videogame, and keeps it for the next time; a line in the Co-op screen and in the pause menu changes it at any moment, and friends see it change, because the name travels with every pose. It stands over a friend's head while one looks that way. When a guest comes into a world where somebody has the same given name, the guest takes the next free one.</p>
+
+<details class="src-fold" data-src="examples/cubyz/player_names.zig" data-decl="pub const PlayerName =">
+  <summary><code>PlayerName</code> &mdash; what the player is called: typed, or else given, and never the same given name as a friend's</summary>
+  <pre><code class="zig">/// What the one who plays here is called.
+pub const PlayerName = struct {
+    /// What they have typed into the line; empty for as long as the given name will do.
+    typed: [longest_name]u8 = @splat(0),
+    typed_len: usize = 0,
+    given: []const u8 = given_names[0],
+
+    pub fn text(self: *const PlayerName) []const u8 {
+        const typed: []const u8 = tidy(self.typed[0..self.typed_len]);
+        return if (typed.len &gt; 0) typed else self.given;
+    }
+
+    /// Takes the name of last time. A given one is not put into the line, so that there is nothing to wipe out before
+    /// one can type.
+    pub fn set(self: *PlayerName, name: []const u8) void {
+        const wanted: []const u8 = tidy(name);
+        self.typed_len = 0;
+        if (placeOf(wanted)) |place| {
+            self.given = given_names[place];
+        } else {
+            @memcpy(self.typed[0..wanted.len], wanted);
+            self.typed_len = wanted.len;
+        }
+    }
+
+    /// Takes the next given name that none of the friends has, whatever was typed.
+    pub fn takeAnother(self: *PlayerName, friends: []const Friend) void {
+        self.given = firstFree(another(self.given), friends);
+        self.typed_len = 0;
+    }
+
+    /// Two with the same given name would not know who is meant, so the one who came later takes another. Says whether
+    /// that was this player. A name that somebody has typed stays theirs.
+    pub fn makeWay(self: *PlayerName, friends: []const Friend) bool {
+        if (tidy(self.typed[0..self.typed_len]).len &gt; 0) {
+            return false;
+        }
+        const is_taken: bool = for (friends) |friend| {
+            if (friend.was_first and eqlIgnoreCase(tidy(friend.name), self.given)) {
+                break true;
+            }
+        } else false;
+        if (is_taken) {
+            self.given = firstFree(self.given, friends);
+        }
+        return is_taken;
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/player_names.zig" data-decl="pub fn labelFor">
+  <summary><code>labelFor</code> &mdash; where a friend's name stands on the screen, and how plainly</summary>
+  <pre><code class="zig">/// The name of the friend whose head is at `head`; null where there is none to show.
+pub fn labelFor(eye: Eye, name: []const u8, head: [3]f64) ?Label {
+    const text: []const u8 = tidy(name);
+    if (text.len == 0) {
+        return null;
+    }
+    const place: Vec2 = eye.see(.{ head[0], head[1], head[2] + above_head_m }) orelse return null;
+    const from_eye: Vec3 = .{
+        _f32(head[0] - eye.position[0]),
+        _f32(head[1] - eye.position[1]),
+        _f32(head[2] - eye.position[2]),
+    };
+    const heights_off: f32 = length(place - eye.screen * splat2(0.5)) / eye.screen[1];
+    const near: f32 = clamp01((readable_up_to_m - length(from_eye)) / (readable_up_to_m - plain_up_to_m));
+    const looked_at: f32 =
+        clamp01((readable_up_to_heights - heights_off) / (readable_up_to_heights - plain_up_to_heights));
+    const strength: f32 = near * looked_at;
+    return if (strength &gt; 0.0) .{ .text = text, .place = place, .strength = strength } else null;
+}</code></pre>
+</details>
 
 <p>A full mesh of 16 players would open 120 peer-to-peer connections and multiply state traffic quadratically. Instead, we extended <code>zimr</code>'s clean-room <code>src/net_core.zig</code> with <code>Topology.star</code> (<code>max_peers = 16</code>): the host opens at most 15 links, each guest opens exactly 1 link to the pinned <code>host_id</code> (no host migration &mdash; when the host closes the world the guests are out of it: they stand on the Co-op screen, where the code is still in its box, and read why), and the <b>Ghost-Room Guard</b> rejects mistyped empty codes instead of silently promoting a guest into a blank solo room. Channel 0 carries 15 Hz unreliable coalesced world snapshots (up to 16 articulated hiker avatars + 48 live firewood bodies in under <code>2.8 KiB</code>), while Channel 1 carries reliable block edits, backcountry actions, co-op chat, paced <code>2 chunks/tick/guest</code> sync, and <code>&lt;= 8 KiB</code> fragmented <code>WelcomeState</code> / <code>backcountry.bin</code> transfers via <code>P2pReassembler</code>.</p>
 
@@ -11841,7 +11918,7 @@ pub fn packDepth(depth: f32) Vec {
 
 <h2 id="reference">10. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/hands.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/shadow_casters.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/buttons.zig examples/cubyz/camera.zig examples/cubyz/hiker.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/flora.zig examples/cubyz/noise.zig examples/cubyz/landmarks.zig examples/cubyz/terrain.zig examples/cubyz/caves.zig examples/cubyz/world_sim.zig examples/cubyz/streaming.zig examples/cubyz/land.zig examples/cubyz/trailhead.zig examples/cubyz/felling.zig examples/cubyz/hands.zig examples/cubyz/land_draws.zig examples/cubyz/net_protocol.zig examples/cubyz/player_names.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/eye_adaptation.zig examples/cubyz/renderer.zig examples/cubyz/bounced_light.zig examples/cubyz/bounced_light_land.zig examples/cubyz/bounced_light_sources.zig examples/cubyz/shadow_casters.zig examples/cubyz/physics.zig examples/cubyz/thing_kinds.zig examples/cubyz/things.zig examples/cubyz/building.zig examples/cubyz/bag.zig examples/cubyz/buttons.zig examples/cubyz/camera.zig examples/cubyz/hiker.zig examples/cubyz/entities_fx.zig examples/cubyz/backcountry.zig examples/cubyz/wilderness_audio.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -12147,6 +12224,19 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>decodeP2pChat</code></td><td>—</td></tr>
 <tr><td><code>sendFragmentedP2p</code></td><td>Split <code>payload</code> into <code>&lt;= 8000 B</code> Channel 1 frames (zero-copy single frame when <code>&lt;= 8000 B</code>, otherwise 8-byte <code>0xF7</code> fragment headers capped at <code>32</code> fragments = <code>255 KiB</code>), invoking <code>sendFn(ctx, frame)</code> for each piece.</td></tr>
 <tr><td><code>P2pReassembler</code></td><td>Per-peer Channel 1 fragment reassembler supporting up to 16 simultaneous P2P peers cleanly.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/player_names.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>longest_name</code></td><td>The longest name of a player, in bytes: what the message about a hiker has room for (<code>net_protocol.P2pGuestPose</code>).</td></tr>
+<tr><td><code>tidy</code></td><td>The name in what somebody has typed or a friend's game has sent: no blanks around it, no longer than a name may be, and no half of a character at its end.</td></tr>
+<tr><td><code>pick</code></td><td>A name for somebody who has none yet, by any number.</td></tr>
+<tr><td><code>Friend</code></td><td>A friend in the same world, as far as names go.</td></tr>
+<tr><td><code>PlayerName</code></td><td>What the one who plays here is called.</td></tr>
+<tr><td><code>Eye</code></td><td>From where a frame looks at the world.</td></tr>
+<tr><td><code>Label</code></td><td>A friend's name on the screen.</td></tr>
+<tr><td><code>labelFor</code></td><td>The name of the friend whose head is at <code>head</code>; null where there is none to show.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/meshing.zig</code></strong></p>
@@ -12597,6 +12687,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>saved_player</code></td><td>—</td></tr>
 <tr><td><code>save_queue</code></td><td>—</td></tr>
 <tr><td><code>world_list</code></td><td>—</td></tr>
+<tr><td><code>player_names</code></td><td>—</td></tr>
 <tr><td><code>eye_adaptation</code></td><td>—</td></tr>
 <tr><td><code>felling</code></td><td>—</td></tr>
 <tr><td><code>hands</code></td><td>—</td></tr>
@@ -12606,7 +12697,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>ServerSession</code></td><td>Self-contained running Cubyz world pairing an <code>AssetStore</code>, its backing <code>VirtualFs</code> (in-memory or native disk directory), and the live <code>ServerWorld</code>.</td></tr>
 <tr><td><code>SmokeSummary</code></td><td>Verification metrics returned by <code>runHeadlessSmoke</code>, printed by <code>cubyz-server --smoke</code>, shown in the Multiplayer screen's "Test Local Handshake" button, and asserted in unit tests.</td></tr>
 <tr><td><code>runHeadlessSmoke</code></td><td>End-to-end headless verification exercised by <code>cubyz-server --smoke</code>, <code>runReleaseBenchmarks</code>, the Multiplayer screen's "Test Local Handshake" button, and the unit test below.</td></tr>
-<tr><td><code>parseServerArgs</code></td><td>Parse CLI flags for <code>cubyz-server</code> (<code>--world</code>, <code>--seed</code>, <code>--save-dir</code>, <code>--ticks</code>, <code>--spawn-radius</code>, <code>--smoke</code>, <code>--bench</code>, <code>--listen</code>, <code>--port</code>).</td></tr>
+<tr><td><code>parseServerArgs</code></td><td>Parse CLI flags for <code>cubyz-server</code> (<code>--world</code>, <code>--seed</code>, <code>--save-dir</code>, <code>--ticks</code>, <code>--spawn-radius</code>, <code>--smoke</code>, <code>--bench</code>, <code>--listen</code>, <code>--port</code>, <code>--lan</code>).</td></tr>
 <tr><td><code>runReleaseBenchmarks</code></td><td>Reproducible ReleaseSafe microbenchmark suite invoked via <code>cubyz-server --bench</code> (called from <code>runServerCli</code>).</td></tr>
 <tr><td><code>main</code></td><td>Process entry point for the standalone headless <code>cubyz-server</code> executable.</td></tr>
 <tr><td><code>app</code></td><td>Public <code>zimr</code> entry-point binding picked up by <code>zimr</code>'s platform runner (<code>cubyz</code> target).</td></tr>

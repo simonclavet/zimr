@@ -62,6 +62,10 @@ pub const Topology = enum(u8) {
 /// Configuration passed to `Session.initWithConfig` (defaults to `.mesh` for backward compatibility).
 pub const SessionConfig = struct {
     topology: Topology = .mesh,
+    /// In a star: this end is its middle, the host. It stays the host whatever number the server gives it, and tells
+    /// everybody in the room. Without it, whoever has been in the room the longest is taken for the host - and that may
+    /// be the host's own old line, which broke a moment ago and which the server has not missed yet.
+    is_host: bool = false,
 };
 
 const sdp_cap: usize = 16384; // SDP offers/answers run a few KB; ICE candidates are tiny
@@ -106,13 +110,27 @@ pub const Event = union(enum) {
     /// The room's host changed to this peer id. The host is simply the
     /// lowest-id (longest-present) peer, recomputed as peers come and go - useful
     /// if your game wants one authority. Check `isHost()` for whether it's you.
+    /// In a star it is whoever says so (`SessionConfig.is_host`).
     host_changed: u32,
     /// The room is full (already at `max_peers`); the server turned us away. The
     /// session stops here - try `connect()` with a different room.
     room_full,
+    /// We came to host a star (`SessionConfig.is_host`), and somebody is in the
+    /// room already: it is another one's. The session stops here - `connect()`
+    /// with a different room.
+    room_taken,
 };
 
-const ControlKind = enum { joined_as, peer_joined, peer_state, channel_open, peer_left, host_changed, room_full };
+const ControlKind = enum {
+    joined_as,
+    peer_joined,
+    peer_state,
+    channel_open,
+    peer_left,
+    host_changed,
+    room_full,
+    room_taken,
+};
 // `channel` doubles as the ConnState value for peer_state events (both fit u8).
 const ControlEvent = struct { kind: ControlKind, peer: u32, channel: u8 };
 
@@ -260,6 +278,76 @@ pub const websocket = struct {
             byte.* ^= key[payload_position % 4];
         }
     }
+
+    /// What a frame read means to whoever reads it (`MessageGatherer.take`).
+    pub const FrameMeaning = union(enum) {
+        /// A whole message: a frame of its own, or the last of a message's parts, the earlier ones gathered.
+        message: []const u8,
+        /// A ping, to answer with a pong carrying its bytes.
+        ping: []const u8,
+        /// The other end closing, with its status, when it gave one.
+        close: []const u8,
+        /// Nothing complete yet - a message's part before its last - or a pong.
+        nothing,
+        /// A frame that breaks the protocol: a continuation with no message begun, a message begun inside another,
+        /// a message longer than the gatherer takes, or a reserved opcode. The connection ends.
+        broken,
+    };
+
+    /// Gathers the parts of messages sent in several frames into whole messages, and tells what each frame means.
+    /// Whoever reads frames needs one, a server too. That the other end sends each message whole does not help: a
+    /// machine on the way may cut it - the front of a web host does, Render's after every 4096 bytes.
+    pub const MessageGatherer = struct {
+        allocator: Allocator,
+        /// The longest message it puts together.
+        largest_message: usize,
+        parts: ArrayList(u8) = .empty,
+        is_gathering: bool = false,
+
+        pub fn deinit(gatherer: *MessageGatherer) void {
+            gatherer.parts.deinit(gatherer.allocator);
+        }
+
+        /// What `frame`, with its payload `payload`, means. A message's bytes hold until the next call.
+        pub fn take(
+            gatherer: *MessageGatherer,
+            frame: Frame,
+            payload: []const u8,
+        ) Allocator.Error!FrameMeaning {
+            switch (frame.opcode) {
+                .text, .binary => {
+                    if (gatherer.is_gathering) {
+                        return .broken;
+                    }
+                    if (frame.is_final) {
+                        return .{ .message = payload };
+                    }
+                    gatherer.parts.clearRetainingCapacity();
+                    try gatherer.parts.appendSlice(gatherer.allocator, payload);
+                    gatherer.is_gathering = true;
+                    return .nothing;
+                },
+                .continuation => {
+                    if (!gatherer.is_gathering) {
+                        return .broken;
+                    }
+                    try gatherer.parts.appendSlice(gatherer.allocator, payload);
+                    if (gatherer.parts.items.len > gatherer.largest_message) {
+                        return .broken;
+                    }
+                    if (!frame.is_final) {
+                        return .nothing;
+                    }
+                    gatherer.is_gathering = false;
+                    return .{ .message = gatherer.parts.items };
+                },
+                .ping => return .{ .ping = payload },
+                .close => return .{ .close = payload },
+                .pong => return .nothing,
+                _ => return .broken,
+            }
+        }
+    };
 
     /// Writes one whole message as a single frame, FIN set: the header - 2, 4 or 10 bytes by the payload's length,
     /// then the 4 bytes of `mask` when there is one - and the payload. A client masks every frame with a fresh random
@@ -1047,71 +1135,6 @@ pub const native_websocket = struct {
         return is_switching and is_upgrade and is_connection_upgrade and is_accept_right;
     }
 
-    /// What a frame read means to the client (`MessageGatherer.take`).
-    const FrameMeaning = union(enum) {
-        /// A whole message: a frame of its own, or the last of a message's parts, the earlier ones gathered.
-        message: []const u8,
-        /// A ping, to answer with a pong carrying its bytes.
-        ping: []const u8,
-        /// The other end closing, with its status, when it gave one.
-        close: []const u8,
-        /// Nothing complete yet - a message's part before its last - or a pong.
-        nothing,
-        /// A frame that breaks the protocol: a continuation with no message begun, a message begun inside another,
-        /// a message past `largest_message`, or a reserved opcode. The connection ends.
-        broken,
-    };
-
-    /// Gathers the parts of messages sent in several frames into whole messages, and tells what each frame means.
-    const MessageGatherer = struct {
-        parts: ArrayList(u8) = .empty,
-        is_gathering: bool = false,
-
-        fn deinit(gatherer: *MessageGatherer) void {
-            gatherer.parts.deinit(heap);
-        }
-
-        /// What `frame`, with its payload `payload`, means. A message's bytes hold until the next call.
-        fn take(
-            gatherer: *MessageGatherer,
-            frame: websocket.Frame,
-            payload: []const u8,
-        ) Allocator.Error!FrameMeaning {
-            switch (frame.opcode) {
-                .text, .binary => {
-                    if (gatherer.is_gathering) {
-                        return .broken;
-                    }
-                    if (frame.is_final) {
-                        return .{ .message = payload };
-                    }
-                    gatherer.parts.clearRetainingCapacity();
-                    try gatherer.parts.appendSlice(heap, payload);
-                    gatherer.is_gathering = true;
-                    return .nothing;
-                },
-                .continuation => {
-                    if (!gatherer.is_gathering) {
-                        return .broken;
-                    }
-                    try gatherer.parts.appendSlice(heap, payload);
-                    if (gatherer.parts.items.len > largest_message) {
-                        return .broken;
-                    }
-                    if (!frame.is_final) {
-                        return .nothing;
-                    }
-                    gatherer.is_gathering = false;
-                    return .{ .message = gatherer.parts.items };
-                },
-                .ping => return .{ .ping = payload },
-                .close => return .{ .close = payload },
-                .pong => return .nothing,
-                _ => return .broken,
-            }
-        }
-    };
-
     /// The reading task's part: reads frames until the connection ends - blocked in each read until bytes arrive.
     /// Whole messages join the received queue; a ping's pong is handed to the writing task. Returns whether the end
     /// was the server's close frame, which the writing task then echoes (`says_goodbye`); any other end - the app's
@@ -1120,13 +1143,13 @@ pub const native_websocket = struct {
     fn readUntilEnd(io: Io, socket: *Socket, connection: *Connection) bool {
         const frame_buffer: []u8 = heap.alloc(u8, largest_message) catch return false;
         defer heap.free(frame_buffer);
-        var gatherer: MessageGatherer = .{};
+        var gatherer: websocket.MessageGatherer = .{ .allocator = heap, .largest_message = largest_message };
         defer gatherer.deinit();
         while (true) {
             connection.waitForEncryptedBytes() catch return false;
             const frame: websocket.Frame = readFrameInTurn(io, connection, frame_buffer) catch return false;
             const payload: []const u8 = frame_buffer[0..frame.payload_len];
-            const meaning: FrameMeaning = gatherer.take(frame, payload) catch return false;
+            const meaning: websocket.FrameMeaning = gatherer.take(frame, payload) catch return false;
             switch (meaning) {
                 .message => |message| enqueueReceivedMessage(io, socket, message),
                 .ping => |ping_payload| owePong(io, socket, ping_payload),
@@ -1332,6 +1355,9 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
             polls_since_here: u32, // poll-calls since we last said that we are still there
             host_id: u32, // lowest active id (incl us) = the room host; 0 = unknown
             topology: Topology, // .mesh (default) or .star (host-only links, no host migration)
+            is_declared_host: bool, // in a star: we are its host, whatever our id (SessionConfig.is_host)
+            host_has_spoken: bool, // in a star: the host has told us so; before that, host_id is a guess
+            has_hosted: bool, // in a star: this room has been ours, so whoever is in it came to us
 
             pub fn init() Session {
                 return initWithConfig(.{});
@@ -1358,6 +1384,9 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     .polls_since_here = 0,
                     .host_id = 0,
                     .topology = config.topology,
+                    .is_declared_host = config.is_host,
+                    .host_has_spoken = false,
+                    .has_hosted = false,
                 };
             }
 
@@ -1383,6 +1412,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.joined = false;
                 self.my_id = 0;
                 self.host_id = 0;
+                self.host_has_spoken = false;
             }
 
             /// Close every connection and the signaling socket, and stop trying to
@@ -1403,6 +1433,8 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.joined = false;
                 self.my_id = 0;
                 self.host_id = 0;
+                self.host_has_spoken = false;
+                self.has_hosted = false;
                 self.control = ControlQueue.init();
             }
 
@@ -1430,6 +1462,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 self.joined = false;
                 self.my_id = 0;
                 self.host_id = 0;
+                self.host_has_spoken = false;
                 self.reconnect_wait = reconnect_cooldown;
             }
 
@@ -1476,12 +1509,13 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
 
             /// The current host's peer id (the lowest-id peer in the room), or 0
             /// if we don't know yet. The host is a deterministic choice everyone
-            /// agrees on - useful if your game wants a single authority.
+            /// agrees on - useful if your game wants a single authority. In a star
+            /// it is whoever says so (`SessionConfig.is_host`).
             pub fn hostId(self: *const Session) u32 {
                 return self.host_id;
             }
 
-            /// True if WE are the host (the lowest-id peer in the room right now).
+            /// True if WE are the host (see `hostId`).
             pub fn isHost(self: *const Session) bool {
                 return self.my_id != 0 and self.my_id == self.host_id;
             }
@@ -1663,13 +1697,14 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     .channel_open => .{ .channel_open = .{ .peer = ce.peer, .channel = ce.channel } },
                     .host_changed => .{ .host_changed = ce.peer },
                     .room_full => .room_full,
+                    .room_taken => .room_taken,
                 };
             }
 
             // The host is the lowest-id peer in the room, counting us. Recompute
             // it and, if it changed, queue a host_changed event. Everyone runs the
             // same rule over the same membership, so they agree without any vote.
-            // In `.star` topology, `host_id` is pinned once on WELCOME (no host migration).
+            // In `.star` topology the host stays the same (no host migration): see `followHost`.
             fn recomputeHost(self: *Session) void {
                 if (self.topology == .star) {
                     return;
@@ -1691,6 +1726,39 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                         self.control.push(.{ .kind = .host_changed, .peer = lowest, .channel = 0 });
                     }
                 }
+            }
+
+            // Somebody in our star says that they are its host. Before the host speaks we take
+            // the lowest id for it and wait for that one's offer. When that was wrong - it was
+            // the host's old line, on which nobody answers any more - the guess is given up
+            // here. Whoever spoke first stays the host.
+            fn followHost(self: *Session, id: u32) void {
+                if (self.host_has_spoken) {
+                    return;
+                }
+                self.host_has_spoken = true;
+                if (id == self.host_id) {
+                    return;
+                }
+                const guess: u32 = self.host_id;
+                self.host_id = id;
+                self.control.push(.{ .kind = .host_changed, .peer = id, .channel = 0 });
+                self.removePeer(guess);
+                _ = self.addPeer(id, false);
+            }
+
+            // Leaves the server for good, and tells the game why.
+            fn stopWith(self: *Session, why: ControlKind) void {
+                self.disconnect();
+                self.control.push(.{ .kind = why, .peer = 0, .channel = 0 });
+            }
+
+            // The host of a star connects to somebody in the room, and says first who it is.
+            fn reachGuest(self: *Session, id: u32) void {
+                if (self.is_declared_host) {
+                    self.signal(id, "host", "-");
+                }
+                _ = self.addPeer(id, true);
             }
 
             fn findPeer(self: *Session, id: u32) ?*Peer {
@@ -1764,16 +1832,9 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
 
             fn handleSignaling(self: *Session, msg: []const u8) void {
                 if (startsWith(u8, msg, "FULL")) {
-                    // The room is full; the server turned us away. Stop here - tear
-                    // down (without clearing the queue, so room_full survives) so we
+                    // The room is full; the server turned us away. Stop here, so that we
                     // don't keep trying to rejoin a room that has no space.
-                    self.want_connected = false;
-                    if (self.sock != 0) {
-                        ws.close(self.sock);
-                        self.sock = 0;
-                    }
-                    self.joined = false;
-                    self.control.push(.{ .kind = .room_full, .peer = 0, .channel = 0 });
+                    self.stopWith(.room_full);
                 } else if (startsWith(u8, msg, "WELCOME ")) {
                     // WELCOME <my_id> [existing ids...]. Everyone already here joined
                     // before us (lower ids), so by convention they offer to us.
@@ -1794,21 +1855,29 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                         rest = s.rest;
                     }
                     if (self.topology == .star) {
-                        var lowest: u32 = self.my_id;
+                        if (self.is_declared_host and !self.has_hosted and existing_count > 0) {
+                            // It is another one's: their friends and ours would meet in it.
+                            self.stopWith(.room_taken);
+                            return;
+                        }
+                        self.has_hosted = self.is_declared_host;
+                        // Whose room is it? A host knows. A guest takes the lowest id for the
+                        // host until the host speaks (`followHost`).
+                        var host: u32 = self.my_id;
                         var k: usize = 0;
-                        while (k < existing_count) : (k += 1) {
-                            if (lowest == 0 or existing_ids[k] < lowest) {
-                                lowest = existing_ids[k];
+                        while (k < existing_count and !self.is_declared_host) : (k += 1) {
+                            if (host == 0 or existing_ids[k] < host) {
+                                host = existing_ids[k];
                             }
                         }
-                        if (lowest != 0 and lowest != self.host_id) {
-                            self.host_id = lowest;
-                            self.control.push(.{ .kind = .host_changed, .peer = lowest, .channel = 0 });
+                        if (host != 0 and host != self.host_id) {
+                            self.host_id = host;
+                            self.control.push(.{ .kind = .host_changed, .peer = host, .channel = 0 });
                         }
-                        if (self.my_id != 0 and self.my_id == self.host_id) {
+                        if (self.isHost()) {
                             k = 0;
                             while (k < existing_count) : (k += 1) {
-                                _ = self.addPeer(existing_ids[k], true);
+                                self.reachGuest(existing_ids[k]);
                             }
                         } else if (self.host_id != 0) {
                             _ = self.addPeer(self.host_id, false);
@@ -1825,8 +1894,8 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     const id: u32 = parseInt(u32, splitFirst(msg[7..]).tok, 10) catch 0;
                     if (id != 0) {
                         if (self.topology == .star) {
-                            if (self.my_id != 0 and self.my_id == self.host_id) {
-                                _ = self.addPeer(id, true);
+                            if (self.isHost()) {
+                                self.reachGuest(id);
                             }
                         } else {
                             _ = self.addPeer(id, self.my_id < id);
@@ -1839,12 +1908,17 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     // FROM <from> <kind> <data> - the peer's half of the handshake.
                     const a: Split = splitFirst(msg[5..]); // from id
                     const from: u32 = parseInt(u32, a.tok, 10) catch 0;
-                    if (self.topology == .star and !self.isHost() and from != self.host_id) {
-                        return;
-                    }
                     const b: Split = splitFirst(a.rest); // kind
                     const kind: []const u8 = b.tok;
                     const data: []const u8 = b.rest;
+                    if (self.topology == .star) {
+                        if (eql(u8, kind, "host") and !self.is_declared_host) {
+                            self.followHost(from);
+                        }
+                        if (!self.isHost() and from != self.host_id) {
+                            return;
+                        }
+                    }
                     // An offer - or a peer's saying it relays - may arrive from a peer we haven't added yet
                     // (ordering); adopt it as the answerer so the connection can proceed.
                     var peer: ?*Peer = self.findPeer(from);
@@ -1945,28 +2019,42 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
 
 // ---- room names -----------------------------------------------------------
 //
-// Human-shareable room names like "brave-otter-42": easy to read out loud or
-// type on a phone. Deterministic given a seed, so the same seed always makes
-// the same name (handy for tests); pass something varying (a timestamp, a frame
-// count) for a fresh room. The seed is mixed first (splitmix64 finalizer) so
-// even sequential seeds spread across the whole word space.
+// Human-shareable room names like "witty-5", one word and a number: easy to read
+// out loud or type on a phone. Deterministic given a seed, so the same seed
+// always makes the same name (handy for tests); pass something varying (a
+// timestamp, a frame count) for a fresh room. The seed is mixed first
+// (splitmix64 finalizer) so even sequential seeds spread across all the names.
+// There are some 17,000 of them, so two rooms may come by the same one: the host
+// of a star hears of that (`Event.room_taken`) and takes another.
 
-const adjectives = [_][]const u8{
-    "brave", "calm",   "clever", "bold",   "bright", "swift",  "quiet", "sunny",
-    "lucky", "merry",  "gentle", "jolly",  "keen",   "witty",  "eager", "fancy",
-    "happy", "mighty", "nimble", "proud",  "shiny",  "spry",   "tidy",  "vivid",
-    "warm",  "wise",   "zesty",  "cosmic", "golden", "silver", "royal", "wild",
+const room_words = [_][]const u8{
+    "acorn",   "amber",  "apple",  "arrow",   "badger",  "bamboo", "banjo",   "beaver",
+    "berry",   "birch",  "bison",  "bold",    "brave",   "breezy", "bright",  "bronze",
+    "bubble",  "button", "cabin",  "camel",   "candle",  "canoe",  "canyon",  "castle",
+    "cedar",   "cheery", "cherry", "clever",  "cloudy",  "clover", "cobalt",  "cocoa",
+    "comet",   "cookie", "copper", "coral",   "cosmic",  "cozy",   "cricket", "crunchy",
+    "curly",   "daisy",  "dizzy",  "dolphin", "donkey",  "dragon", "dusty",   "eagle",
+    "ember",   "falcon", "fancy",  "feather", "fluffy",  "foggy",  "forest",  "fossil",
+    "frosty",  "fuzzy",  "galaxy", "garden",  "gecko",   "gentle", "giant",   "ginger",
+    "glacier", "golden", "goose",  "granite", "grumpy",  "happy",  "harvest", "hazel",
+    "honey",   "island", "jolly",  "jungle",  "kettle",  "kiwi",   "koala",   "lantern",
+    "lemon",   "lucky",  "lunar",  "magic",   "mango",   "maple",  "marble",  "meadow",
+    "mellow",  "merry",  "meteor", "mighty",  "minty",   "misty",  "moose",   "mossy",
+    "muffin",  "nimble", "noodle", "ocean",   "olive",   "orange", "otter",   "panda",
+    "pancake", "peach",  "pebble", "penguin", "pepper",  "pickle", "planet",  "polar",
+    "popcorn", "potato", "proud",  "puddle",  "pumpkin", "purple", "quiet",   "rabbit",
+    "rainy",   "raven",  "river",  "robin",   "rocket",  "royal",  "rusty",   "salmon",
+    "salty",   "sandy",  "shiny",  "silver",  "sleepy",  "snowy",  "solar",   "speedy",
+    "spicy",   "sprout", "starry", "stormy",  "sunny",   "super",  "swift",   "teapot",
+    "thunder", "tidy",   "tiger",  "timber",  "tiny",    "toasty", "tulip",   "tundra",
+    "turtle",  "valley", "velvet", "violet",  "waffle",  "walnut", "whale",   "wild",
+    "willow",  "windy",  "winter", "wise",    "witty",   "wobbly", "wolf",    "yellow",
+    "zebra",   "zippy",
 };
+const largest_room_number: u64 = 99;
 
-const nouns = [_][]const u8{
-    "otter", "falcon", "koala",  "panda", "tiger",  "eagle",  "wolf",  "fox",
-    "lynx",  "moose",  "raven",  "heron", "badger", "beaver", "cobra", "dingo",
-    "gecko", "ibis",   "jaguar", "kiwi",  "lemur",  "marmot", "newt",  "osprey",
-    "puma",  "quokka", "robin",  "seal",  "toad",   "urchin", "viper", "wombat",
-};
-
-/// Write a room name like "brave-otter-42" into `out` and return the slice.
-/// `out` needs ~24 bytes; longer names are truncated to fit.
+/// Write a room name like "witty-5" into `out` and return the slice. Where `out`
+/// has no room for it - 16 bytes are enough - it comes back empty.
 pub fn generateRoomName(seed: u64, out: []u8) []const u8 {
     var x: u64 = seed;
     x ^= x >> 30;
@@ -1975,14 +2063,36 @@ pub fn generateRoomName(seed: u64, out: []u8) []const u8 {
     x *%= 0x94d049bb133111eb;
     x ^= x >> 31;
 
-    const adj: []const u8 = adjectives[@intCast(x % adjectives.len)];
-    x /= adjectives.len;
-    const noun: []const u8 = nouns[@intCast(x % nouns.len)];
-    x /= nouns.len;
-    const num: u64 = x % 100;
+    const word: []const u8 = room_words[@intCast(x % room_words.len)];
+    x /= room_words.len;
+    const number: u64 = 1 + x % largest_room_number;
+    return bufPrint(out, "{s}-{d}", .{ word, number }) catch out[0..0];
+}
 
-    const name: []const u8 = bufPrint(out, "{s}-{s}-{d:0>2}", .{ adj, noun, num }) catch out[0..0];
-    return name;
+/// The room name that somebody means who has heard it or types it on a phone, written into `out`: "Witty 5", "witty5"
+/// and " WITTY-5 " are all "witty-5". What has no room in `out` is left away.
+pub fn tidyRoomName(typed: []const u8, out: []u8) []const u8 {
+    var used: usize = 0;
+    var is_apart: bool = false;
+    for (typed) |byte| {
+        const letter: u8 = std.ascii.toLower(byte);
+        if (!std.ascii.isAlphanumeric(letter)) {
+            is_apart = used > 0;
+            continue;
+        }
+        const is_word_over: bool = used > 0 and std.ascii.isDigit(letter) and std.ascii.isAlphabetic(out[used - 1]);
+        const needed: usize = if (is_apart or is_word_over) 2 else 1;
+        if (used + needed > out.len) {
+            break;
+        }
+        if (needed == 2) {
+            out[used] = '-';
+        }
+        used += needed;
+        out[used - 1] = letter;
+        is_apart = false;
+    }
+    return out[0..used];
 }
 
 test "websocket: the accept value for RFC 6455's example key is the RFC's" {
@@ -2079,8 +2189,8 @@ test "websocket: a head that fills the reader's buffer without ending is refused
     try expect(websocket.readHead(&limited.interface) == null);
 }
 
-test "native_websocket: the parts of a message are gathered, a ping between them, and broken orders refused" {
-    var gatherer: native_websocket.MessageGatherer = .{};
+test "websocket: the parts of a message are gathered, a ping between them; broken orders and lengths refused" {
+    var gatherer: websocket.MessageGatherer = .{ .allocator = testing_allocator, .largest_message = 6 };
     defer gatherer.deinit();
     const first_part: websocket.Frame = .{ .opcode = .text, .is_final = false, .payload_len = 4 };
     const ping: websocket.Frame = .{ .opcode = .ping, .is_final = true, .payload_len = 1 };
@@ -2092,6 +2202,8 @@ test "native_websocket: the parts of a message are gathered, a ping between them
     try expect((try gatherer.take(last_part, "x")) == .broken);
     _ = try gatherer.take(first_part, "a");
     try expect((try gatherer.take(first_part, "b")) == .broken);
+    // So does a message longer than what is taken: parts without an end would otherwise fill the memory.
+    try expect((try gatherer.take(last_part, "bcdefg")) == .broken);
 }
 
 test "native_websocket: an answer is accepted only with the status, both upgrade headers, and the right accept" {
@@ -2853,7 +2965,7 @@ test "a session in a room says now and then that it is still there, also while n
     };
     var session: Net(Line, NoDirectLine).Session = .initWithConfig(.{ .topology = .star });
     var buffer: [64]u8 = undefined;
-    session.connect("ws://127.0.0.1:7777", "brave-otter-42");
+    session.connect("ws://127.0.0.1:7777", "witty-5");
 
     // While the server still wakes up there is nobody to say it to.
     for (0..3 * here_every) |_| {

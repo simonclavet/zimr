@@ -25,7 +25,7 @@
 //! ROOMS
 //! -----
 //! Peers find each other by ROOM NAME. A host makes up a room name (later we'll
-//! auto-generate friendly ones like "brave-otter-42"), tells a friend, the
+//! auto-generate friendly ones like "witty-5"), tells a friend, the
 //! friend types it in, and now they're in the same room and can see each other.
 //! A room is just "all the peers who sent us the same JOIN name."
 //!
@@ -58,9 +58,12 @@
 //! HOW TO RUN IT
 //! -------------
 //!   zig build signal-server -- --port=7777
-//! (--port is optional; without it the PORT environment variable decides, then 7777 - hosting platforms set PORT,
-//! and this keeps working there. Before std's cli parser was vendored, PORT was the only way in, because
-//! the new std doesn't ship command-line arg parsing in this build.)
+//! (--port is optional; without it the PORT environment variable decides, then 7777.)
+//!
+//! Only this machine can reach it then, at ws://127.0.0.1:7777: enough for two
+//! browsers side by side, and Windows has nothing to ask about. For a phone in
+//! the same network add --lan. A hosting platform sets PORT, and there everybody
+//! may come (see main).
 //!
 //! WHY THE NEW `Io` MODEL
 //! ----------------------
@@ -92,9 +95,10 @@ const Io = std.Io;
 // The WebSocket protocol - its frames and its opening handshake - shared with the other server and the engine's
 // native client (`net_core.websocket`).
 const websocket = @import("net_core").websocket;
-const Opcode = websocket.Opcode;
 const Frame = websocket.Frame;
+const FrameMeaning = websocket.FrameMeaning;
 const Line = websocket.Line;
+const MessageGatherer = websocket.MessageGatherer;
 const readFrame = websocket.readFrame;
 const findHeaderValue = websocket.findHeaderValue;
 const computeAccept = websocket.computeAccept;
@@ -110,8 +114,8 @@ const startsWith = std.mem.startsWith;
 const default_port: []const u8 = "7777";
 
 // Signaling messages are tiny - an SDP offer is a couple KB, an ICE candidate
-// is a few hundred bytes. 16 KB is comfortably roomy. If a peer ever tries to
-// send something bigger than this we just drop that frame (see readFrame).
+// is a few hundred bytes. 16 KB is comfortably roomy. A peer that sends
+// something bigger than this is hung up on.
 const max_message_bytes: usize = 16 * 1024;
 
 // The read buffer needs to hold a whole message PLUS its frame header and mask,
@@ -451,23 +455,28 @@ fn handleConnection(io: Io, stream: net.Stream) void {
     // task spends almost all its life - parked in readFrame, awaiting the next
     // message. Because it's a green thread awaiting an async read, it costs us
     // nothing while idle (given a properly-sized async pool - see main).
+    //
+    // A frame is not always a whole message. The peers send each message in one
+    // frame, but a machine on the way may cut it: Render's front passes nothing
+    // on in frames of more than 4096 bytes. So the parts are put together first.
+    var gatherer: MessageGatherer = .{ .allocator = registry.gpa, .largest_message = max_message_bytes };
+    defer gatherer.deinit();
     while (true) {
         const frame: Frame = readFrame(reader, msg_buf) catch break; // the peer left, or its line was given up
-
-        if (frame.opcode == Opcode.close) {
-            break; // peer politely asked to close
-        }
-        if (frame.opcode == Opcode.ping) {
-            // Keep-alive: answer pings with a pong echoing the payload.
-            peer.line.say(io, .pong, msg_buf[0..frame.payload_len], .must_arrive);
-            continue;
-        }
-        if (frame.opcode != Opcode.text) {
-            continue; // ignore anything that isn't a text message
-        }
+        const meaning: FrameMeaning = gatherer.take(frame, msg_buf[0..frame.payload_len]) catch break;
+        const message: []const u8 = switch (meaning) {
+            .message => |whole| whole,
+            .ping => |payload| {
+                // Keep-alive: answer pings with a pong echoing the payload.
+                peer.line.say(io, .pong, payload, .must_arrive);
+                continue;
+            },
+            .nothing => continue, // a part of a message, the rest is still to come
+            .close => break, // peer politely asked to close
+            .broken => break, // whatever this is, it isn't WebSocket
+        };
 
         // Dispatch on the verb at the front of the message.
-        const message: []const u8 = msg_buf[0..frame.payload_len];
         if (startsWith(u8, message, "JOIN ")) {
             handleJoin(io, peer, message[5..]) catch break;
         } else if (startsWith(u8, message, "SIGNAL ")) {
@@ -493,18 +502,29 @@ fn handleConnection(io: Io, stream: net.Stream) void {
 /// The command line (std's cli, `src/command_line.zig`).
 const ServerArgs = struct {
     @"--port": ?u16 = null,
+    @"--lan": bool = false,
 };
 
 const server_cli: cli.Config(ServerArgs) = .{
     .prog = "zig build signal-server --",
     .description = "The WebSocket signaling server for zimr multiplayer: peers find each other through it.",
-    .args = .{ .@"--port" = .{ .description = "where to listen; without it, the PORT variable, then 7777" } },
+    .args = .{
+        .@"--port" = .{ .description = "where to listen; without it, the PORT variable, then 7777" },
+        .@"--lan" = .{ .description = "let other machines in too; without it only this one, unless PORT is set" },
+    },
 };
 
 pub fn main(init: std.process.Init) !void {
     const args: ServerArgs = cli.args(&init, ServerArgs, server_cli);
-    const port_text: []const u8 = init.environ_map.get("PORT") orelse default_port;
-    const port: u16 = args.@"--port" orelse try parseInt(u16, port_text, 10);
+    const platform_port: ?[]const u8 = init.environ_map.get("PORT");
+    const port: u16 = args.@"--port" orelse try parseInt(u16, platform_port orelse default_port, 10);
+
+    // Who may come in: on a hosting platform everybody, for its front, which
+    // passes the visitors on, is another machine. Elsewhere this machine alone.
+    // Windows stops every new program that lets others in and asks its user
+    // about it, and each build of this one is a new program to it.
+    const is_for_others: bool = args.@"--lan" or platform_port != null;
+    const address: net.IpAddress = .{ .ip4 = if (is_for_others) .unspecified(port) else .loopback(port) };
 
     // smp_allocator is the thread-safe global allocator, which is what we want
     // since green threads may run across real OS threads in the pool.
@@ -535,9 +555,8 @@ pub fn main(init: std.process.Init) !void {
     var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{ .async_limit = .limited(512) });
     const io: Io = threaded.io();
 
-    const address: net.IpAddress = try .parseIp4("0.0.0.0", port);
     var server: net.Server = try address.listen(io, .{ .reuse_address = true });
-    std.log.info("[signal] listening on 0.0.0.0:{d}", .{port});
+    std.log.info("[signal] listening on {f}", .{server.socket.address});
 
     // Accept forever. Each connection becomes its own green thread; the loop
     // itself just keeps grabbing the next one.

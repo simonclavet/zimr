@@ -22,6 +22,7 @@ const std = @import("std");
 const zm = @import("zm");
 const voxel = @import("voxel.zig");
 const items = @import("items.zig");
+const player_names = @import("player_names.zig");
 const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
 const hands = @import("hands.zig");
@@ -434,6 +435,9 @@ pub fn placeBesideHost(
 /// tall and 0.86 m wide over the arms. A player is 1.62 m tall and fits between two trunks that stand a third of a
 /// meter apart.
 pub const person_scale: [3]f32 = .{ 0.55, 0.62, 0.875 };
+/// How tall the figure is before that, and how much lower when it crouches, in meters.
+const person_height_m: f32 = 1.85;
+const person_crouches_by_m: f32 = 0.22;
 
 /// Precomputed Z-up yaw trig values shared across all 8..12 body and limb boxes of one mob, or the 3..6 of one trap.
 /// Computing `sin`/`cos` of `yaw` and `yaw/2` once per creature in `appendMobBoxes` avoids calling
@@ -1009,11 +1013,22 @@ pub const RemoteHikerAvatar = struct {
     flags: u8 = 0,
     held_item_id: u16 = 0,
     age_since_update_sec: f32 = 0.0,
-    name_buf: [16]u8 = @splat(0),
+    name_buf: [player_names.longest_name]u8 = @splat(0),
     name_len: u8 = 0,
 
     pub fn nameSlice(self: *const RemoteHikerAvatar) []const u8 {
         return self.name_buf[0..@min(self.name_len, self.name_buf.len)];
+    }
+
+    /// How much lower than upright the figure's upper parts are, before it is made as small as a player.
+    fn crouchZ(self: *const RemoteHikerAvatar) f32 {
+        return if (self.flags & 1 != 0) -person_crouches_by_m else 0.0;
+    }
+
+    /// The top of the head, in meters from the world's corner.
+    pub fn headTop(self: *const RemoteHikerAvatar) [3]f64 {
+        const above_feet_m: f32 = (person_height_m + self.crouchZ()) * person_scale[2];
+        return .{ self.world_pos[0], self.world_pos[1], self.world_pos[2] + _f64(above_feet_m - player_middle_m) };
     }
 };
 
@@ -1271,10 +1286,9 @@ pub const WorldFxState = struct {
             if (io_count.* + 12 > out_boxes.len) {
                 break;
             }
-            const crouching: bool = (h.flags & 1) != 0;
             const match_lit: bool = (h.flags & 4) != 0;
             const compass_held: bool = (h.flags & 8) != 0;
-            const crouch_z: f32 = if (crouching) -0.22 else 0.0;
+            const crouch_z: f32 = h.crouchZ();
             // `world_pos` is the middle of the body, and the figure stands on its feet.
             const local_base: [3]f32 = .{
                 @floatCast(h.world_pos[0] - _f64(floating_origin[0])),

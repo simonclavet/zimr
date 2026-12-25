@@ -5704,6 +5704,18 @@ test "a co-op hiker stands on the ground, as tall as a player, and is half a met
     try expect(@abs(low_m - feet_m) < 0.015);
     try expect(@abs(high_m - feet_m - player_height_m) < 0.015);
     try expect(aside_m > 0.2 and aside_m < 0.25);
+
+    // The name stands over the head, and comes down with it when the hiker crouches (flag 1).
+    for ([_]u8{ 0, 1 }) |flags| {
+        fx.upsertRemoteHiker(7, middle_m, 0.0, 0.0, 0.0, flags, 0, "Tester");
+        box_count = 0;
+        fx.emitTier1RemoteHikers(.{ 0, 0, 0 }, &boxes, &box_count);
+        var top_m: f32 = feet_m;
+        for (boxes[0..box_count]) |box| {
+            top_m = @max(top_m, box.center_pad[2] + box.half_pad[2]);
+        }
+        try expect(@abs(_f32(fx.remote_hikers[0].headTop()[2]) - top_m) < 0.001);
+    }
 }
 
 /// The middle of the face of `box` that its local axis `axis` (0 x, 1 y, 2 z) leaves through, on the side of `sign`.
