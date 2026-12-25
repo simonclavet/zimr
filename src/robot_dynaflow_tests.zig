@@ -7489,7 +7489,9 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
     const led_up: robot_course.Reading =
         try robot_course.judge(gpa, never_lost, &long_minute, .answered, to_the_floor, .{}, null);
     try expectEqual([4]u32{ 1, 0, 0, 2 }, [4]u32{ led_up.floored, led_up.got_up, led_up.fell, led_up.answers });
+    try expectEqual([2]u32{ 1, 0 }, [2]u32{ led_up.shoved, led_up.came_back });
     const unshoved: robot_course.Reading =
         try robot_course.judge(gpa, never_lost, &long_minute, .answered, null, .{}, null);
     try expectEqual([2]u32{ 0, 0 }, [2]u32{ unshoved.floored, unshoved.answers });
+    try expectEqual(@as(u32, 0), unshoved.shoved);
 }

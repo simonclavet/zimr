@@ -1674,6 +1674,7 @@ const TrainerArgs = struct {
     @"--course-start-time": f32 = 0,
     @"--course-steps": u32 = 0,
     @"--course-noise": f32 = 1,
+    @"--course-shove": f32 = robot_course.Shove.in_a_dance.speed,
     @"--flow-views": []const u8 = "",
     @"--keep-flow": []const u8 = "",
     @"--compare": []const u8 = "",
@@ -1806,6 +1807,10 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
         .@"--course-noise" = .{
             .description = "with a judgement by the course: how much of the recipe's noise a chunk begins from that " ++
                 "is not handed to him; 0, the middle of what he would do",
+        },
+        .@"--course-shove" = .{
+            .description = "with a judgement by the course: how hard whoever is shoved in the middle of a dance is " ++
+                "shoved, in m/s; 0, he dances on, and is read as one who was",
         },
         .@"--course-steps" = .{
             .description = "with a judgement by the course: in how many steps a chunk that he is handed is made - " ++
@@ -3181,6 +3186,8 @@ const RunCourse = struct {
         .{ .stick = .dancing, .way = .alone },
         .{ .stick = .dancing, .way = .answered },
         .{ .stick = .dancing, .way = .imagined },
+        .{ .stick = .dancing, .way = .answered, .shove = .in_a_dance },
+        .{ .stick = .dancing, .way = .imagined, .shove = .in_a_dance },
         .{ .stick = .standing, .way = .from_noise },
         .{ .stick = .standing, .way = .alone },
         .{ .stick = .standing, .way = .answered },
@@ -3277,6 +3284,17 @@ const RunCourse = struct {
         saves_steps: u32 = 0,
         /// How much of the noise a chunk begins from that is not handed to him (`ActorSettings.noise_share`).
         noise_share: f32 = 1,
+        /// How hard whoever is shoved in the middle of a dance is shoved, in m/s.
+        dance_shove_speed: f32 = robot_course.Shove.in_a_dance.speed,
+
+        /// `trial`'s shove as this judgement gives it.
+        fn shoveOf(watch: Watch, trial: Trial) ?robot_course.Shove {
+            var shove: robot_course.Shove = trial.shove orelse return null;
+            if (trial.stick == .dancing) {
+                shove.speed = watch.dance_shove_speed;
+            }
+            return shove;
+        }
     };
 
     /// Whether `names`, commas between them, holds `name`; where it names none, they are all meant.
@@ -3349,6 +3367,7 @@ const RunCourse = struct {
                 continue;
             }
             const minutes: *const robot_course.Minutes = course.minutes.getPtrConst(trial.stick);
+            const own_shove: ?robot_course.Shove = watch.shoveOf(trial);
             // Every body of every character: a trial's are let go before the next one's are kept.
             var trial_arena: ArenaAllocator = .init(gpa);
             defer trial_arena.deinit();
@@ -3358,13 +3377,13 @@ const RunCourse = struct {
                 null;
             const kept: ?*const robot_course.Recording = if (recording) |*one| one else null;
             const reading: robot_course.Reading =
-                try robot_course.judge(gpa, judged, minutes, trial.way, trial.shove, course.threads, kept);
+                try robot_course.judge(gpa, judged, minutes, trial.way, own_shove, course.threads, kept);
             if (kept) |one| {
                 const arena: Allocator = watched_arena.allocator();
                 try watched.append(arena, .{
                     .stick = trial.stick,
                     .way = trial.way,
-                    .is_shoved = trial.shove != null,
+                    .is_shoved = own_shove != null,
                     .characters = try WatchedCourse.charactersOf(arena, one, body_count, watched_characters),
                 });
             }
@@ -3372,13 +3391,13 @@ const RunCourse = struct {
             var line: Io.Writer = .fixed(&line_buffer);
             // lint:off catch-suppression: a line cut short says what fits
             reading.write(&line, trial.stick, trial.way) catch {};
-            if (trial.shove) |shove| {
+            if (own_shove) |shove| {
                 // lint:off catch-suppression: a line cut short says what fits
                 line.print(", shoved at {d} m/s", .{shove.speed}) catch {};
             }
             say(io, "judged at iteration {d}, {s}", .{ iteration, line.buffered() });
             try rows.writer.print("{d},{d:.2},", .{ iteration, training_minutes });
-            try reading.writeRow(&rows.writer, trial.stick, trial.way, trial.shove);
+            try reading.writeRow(&rows.writer, trial.stick, trial.way, own_shove);
         }
         say(io, "geno_trainer: the course judged in {d:.1} s", .{(wgpu.nowMs() - started_ms) / 1000});
         if (folder) |named| {
@@ -19166,6 +19185,7 @@ pub fn main(init: std.process.Init) !u8 {
         .saves_from = arguments.@"--course-saves-from",
         .saves_steps = arguments.@"--course-saves-steps",
         .noise_share = arguments.@"--course-noise",
+        .dance_shove_speed = arguments.@"--course-shove",
     };
     RunCourse.refuseUnknown(io, robot_course.Way, course_watch.ways, "--course-ways") catch
         return Exit.refused.code();
