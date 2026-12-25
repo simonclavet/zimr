@@ -2,7 +2,7 @@
 
 *Generated 2026-12-25 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1135 .zig files, 1,094,377 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1146 .zig files, 1,097,725 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -391,7 +391,7 @@ Project license.
 
 The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.
 
-*13,542 lines · 148 fns*  
+*13,593 lines · 149 fns*  
 **Deps:** `../X.zig`, `../shader_interface.zig`, `../spv2wgsl.zig`, `../x.zig`, `default_shapes_vs.zig`, `math.zig`, `src/asset_pipeline.zig`, `src/gpu/zn_mlp_kernels.zig`, `src/robotgpu_program.zig`, `src/shader_codegen.zig`, `tools/abi_check_c.zig`, `tools/fs_space.zig`, `ui.zig`, `x.zig`, `zimr.zig`, `zn_matmul.zig`, `zn_mlp_kernel_lists.zig`, `<basename>` (module), `<name>_externs` (module), `assets` (module), `build.zig.zon` (module), `build_options` (module), `ex_<name>` (module), `io` (module), `kernels` (module), `math` (module), `shader_interface` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -538,7 +538,7 @@ lint:alias leakwatch LeakWatch - an allocator wrapper that says WHERE a leak cam
 
 lint:alias net_core src/net.zig - the P2P session layer. This is the friendly front door to the whole multiplayer stack: you call `connect(url, room)`, then each frame you drain `poll()` for events (peers joining/leaving, messages) and use `broadcast()` / `sendTo()` to talk. Everything underneath - the WebSocket signaling handshake and the WebRTC offer/answer/ICE dance - is handled for you, for every peer in the…
 
-*L0 · 2,952 lines · 135 fns · 16 tests*  
+*L0 · 3,143 lines · 143 fns · 18 tests*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`, `src/net.zig`, `src/platform/linux.zig`, `src/platform/windows.zig`, `src/tests.zig`
 
@@ -634,7 +634,7 @@ lint:alias serialize serialize.zig - comptime protobuf-style serialization for p
 
 lint:alias shader_codegen src/shader_codegen.zig - public build-time API for zimr.
 
-*L0 · 1,110 lines · 22 fns*  
+*L0 · 1,129 lines · 22 fns*  
 **Deps:** `src/....zig`, `src/foo_fs.zig`, `src/robotgpu_program.zig`, `src/src/shader_codegen.zig`, `<basename>_externs` (module), `<externs_module_name>` (module), `cube_split_vs_externs` (module), `gen` (module), `io` (module), `shader_builtins` (module), `shader_interface` (module), `shader_io` (module), `shadermath` (module), `zm` (module)  
 **Dependents:** `build.zig`, `build.zig (wired)`, `src/tests.zig`
 
@@ -794,7 +794,7 @@ The fires of the light in the forest, on the host's side: what one is, how its f
 
 THE COPY OF THE CUBES THAT LIGHT's RAYS READ, on the processor's side: which chunk of which ring is in it, where its record lies, and which of its words the GPU does not have yet. `gpu/voxel_ray.zig` lays it out and walks through it.
 
-*L1 · 341 lines · 22 fns*  
+*L1 · 407 lines · 24 fns*  
 **Deps:** `forest_light_kernels` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/forest_light.zig`, `src/forest_light_tests.zig`
 
@@ -1082,7 +1082,7 @@ lint:alias draw2d Unified 2D primitive surface - the shared Options structs for 
 
 The light in the forest on the host's side: the pipe of its kernels (`gpu/forest_light_kernels.zig`), what it is sent of the land (`forest_light_land.zig`), and what it keeps from frame to frame (`forest_light_past.zig`).
 
-*L3 · 103 lines · 5 fns*  
+*L3 · 111 lines · 6 fns*  
 **Deps:** `src/forest_light_fires.zig`, `src/forest_light_land.zig`, `src/forest_light_past.zig`, `forest_light_kernels` (module), `zimr` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -1090,7 +1090,7 @@ The light in the forest on the host's side: the pipe of its kernels (`gpu/forest
 
 The tests of the light in the forest, and the root of `zbuild test-forest-light`: the walk through the cubes (`gpu/voxel_ray.zig`), the copy it reads (`forest_light_land.zig`), and the kernels run on the processor (`gpu/forest_light_kernels.zig`).
 
-*L3 · 2,021 lines · 55 fns · 31 tests*  
+*L3 · 2,243 lines · 64 fns · 35 tests*  
 **Deps:** `src/forest_light_fires.zig`, `src/forest_light_land.zig`, `src/forest_light_past.zig`, `forest_light_kernels` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -1938,9 +1938,9 @@ src/gpu/forest_light_kernels.zig - the light of a sun, a sky and fires in a worl
 
 POINTS OF LIGHT IN THE AIR: what light comes to a place from each of six sides, known at the points of a few grids around the eye. Some of them cast rays in every frame; whoever draws a surface reads the points around it.
 
-*347 lines · 22 fns*  
+*412 lines · 24 fns*  
 **Deps:** `src/gpu/voxel_ray.zig`, `zm` (module)  
-**Dependents:** `src/gpu/forest_light_kernels.zig`
+**Dependents:** `build.zig (wired)`, `src/gpu/forest_light_kernels.zig`
 
 ### `src/gpu/robotgpu_probe.zig`
 
@@ -1970,7 +1970,7 @@ src/gpu/rt_kernels_tests.zig - the tests of `rt_kernels.zig`, and the root of `z
 
 Rays through a world of cubes: the copy of the cubes that a ray reads, and its walk through them. One source for the browser, the native GPU and the processor; it reaches the copy only through the functions its user hands it, so a compute kernel, a fragment shader and a test can all use it.
 
-*649 lines · 30 fns*  
+*658 lines · 31 fns*  
 **Deps:** `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/gpu/forest_light_kernels.zig`, `src/gpu/forest_light_points.zig`
 
@@ -2506,7 +2506,7 @@ Note: shaders_deferred_render port — MRT arc plan
 
 Note: What runs on Render and Netlify
 
-*145 lines*  
+*146 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2594,7 +2594,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*36,687 lines*  
+*37,333 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2602,7 +2602,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,456 lines*  
+*59,464 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3634,7 +3634,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*12,201 lines*  
+*12,374 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3714,7 +3714,7 @@ Note: Tutorial — Mandelbrot, end-to-end
 
 Note: Building P2P Multiplayer in zimr — Part 1: The Signaling Server
 
-*643 lines*  
+*668 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6160,15 +6160,39 @@ Outfirst Trails Backcountry Simulation (`examples/cubyz/backcountry.zig`)
 
 *6,178 lines · 122 fns · 28 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/renderer.zig`
+**Dependents:** `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/renderer.zig`
 
 ### `examples/cubyz/bag.zig`
 
 Physical Carried Pack Bag (`examples/cubyz/bag.zig`)
 
-*410 lines · 12 fns · 1 tests*  
+*428 lines · 12 fns · 1 tests*  
 **Deps:** `examples/cubyz/physics.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`
+
+### `examples/cubyz/bounced_light.zig`
+
+examples/cubyz/bounced_light.zig - THE LIGHT THAT BOUNCES: what the sun, the moon, the sky and the fires shine on shines back, and so there is light under the crowns and around the corner of a rock.
+
+*230 lines · 6 fns*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/voxel.zig`, `forest_light_host` (module), `zimr` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/renderer.zig`
+
+### `examples/cubyz/bounced_light_land.zig`
+
+examples/cubyz/bounced_light_land.zig - the game's land, as the rays of the light that bounces read it.
+
+*1,285 lines · 46 fns · 9 tests*  
+**Deps:** `examples/cubyz/column_kernel.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `forest_light_host` (module), `forest_light_land` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/bounced_light.zig`, `examples/cubyz/cubyz.zig`
+
+### `examples/cubyz/bounced_light_sources.zig`
+
+examples/cubyz/bounced_light_sources.zig - what shines in the game, in the numbers of the light that bounces.
+
+*314 lines · 4 fns · 4 tests*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/shaders/daylight.zig`, `examples/cubyz/voxel.zig`, `zm` (module)  
+**Dependents:** `examples/cubyz/bounced_light.zig`, `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/building.zig`
 
@@ -6200,14 +6224,14 @@ A column of untouched land on its way from the seed to the world (`examples/cuby
 
 *483 lines · 7 fns · 4 tests*  
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`
+**Dependents:** `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`
 
 ### `examples/cubyz/cubyz.zig`
 
 Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server & Benchmarks (examples/cubyz/cubyz.zig)
 
-*5,414 lines · 113 fns · 10 tests*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
+*5,429 lines · 113 fns · 10 tests*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `examples/cubyz/cubyz_compute.zig`
@@ -6270,7 +6294,7 @@ examples/cubyz/frame_costs.zig - what the parts of a frame cost on a device, mea
 
 Cubyz Game UI, HUD, Inventory, Crafting, Chat & Debug Overlays (examples/cubyz/game_ui.zig)
 
-*2,816 lines · 53 fns*  
+*2,824 lines · 53 fns*  
 **Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `zimr` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`
 
@@ -6280,7 +6304,7 @@ Items, procedural tools, crafting recipes, inventories, drops, and block entitie
 
 *1,250 lines · 49 fns · 2 tests*  
 **Deps:** `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_sim.zig`
 
 ### `examples/cubyz/kernels.zig`
 
@@ -6296,7 +6320,7 @@ The land that is loaded around the player, kept in step (`examples/cubyz/land.zi
 
 *513 lines · 17 fns · 3 tests*  
 **Deps:** `examples/cubyz/column_kernel.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`
+**Dependents:** `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/land_draws.zig`
 
@@ -6320,7 +6344,7 @@ Voxel face meshing, sky + torch RGB lighting solver, and CPU mesh cache (`exampl
 
 *2,637 lines · 72 fns · 14 tests*  
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`
 
 ### `examples/cubyz/net_protocol.zig`
 
@@ -6342,7 +6366,7 @@ The noises that the land is made of (`examples/cubyz/noise.zig`): smooth random 
 
 Cubyz Native 3D Voxel Physics, Player Controller & Rigid-Body Sandbox (examples/cubyz/physics.zig)
 
-*4,328 lines · 82 fns · 21 tests*  
+*4,333 lines · 82 fns · 21 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `zimr` (module), `zimrphysics` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/things.zig`
 
@@ -6350,8 +6374,8 @@ Cubyz Native 3D Voxel Physics, Player Controller & Rigid-Body Sandbox (examples/
 
 Cubyz 3D Voxel World Renderer (examples/cubyz/renderer.zig)
 
-*4,060 lines · 72 fns*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/shaders/growth_tone.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_block_selection_fs_io` (module), `cubyz_block_selection_vs_io` (module), `cubyz_chunk_opaque_fs_io` (module), `cubyz_chunk_opaque_vs_io` (module), `cubyz_chunk_trans_alpha_fs_io` (module), `cubyz_chunk_trans_dual_fs_io` (module), `cubyz_entity_box_fs_io` (module), `cubyz_entity_box_vs_io` (module), `cubyz_hdr_bloom_blur_fs_io` (module), `cubyz_hdr_bloom_bright_fs_io` (module), `cubyz_hdr_composite_fs_io` (module), `cubyz_sky_dome_fs_io` (module), `cubyz_sky_dome_vs_io` (module), `cubyz_sun_shadow_vs_io` (module), `zimr` (module), `zm` (module)  
+*4,355 lines · 79 fns*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/shaders/growth_tone.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_block_selection_fs_io` (module), `cubyz_block_selection_vs_io` (module), `cubyz_chunk_bounced_fs_io` (module), `cubyz_chunk_opaque_fs_io` (module), `cubyz_chunk_opaque_vs_io` (module), `cubyz_chunk_trans_alpha_fs_io` (module), `cubyz_chunk_trans_dual_fs_io` (module), `cubyz_entity_bounced_fs_io` (module), `cubyz_entity_box_fs_io` (module), `cubyz_entity_box_vs_io` (module), `cubyz_hdr_bloom_blur_fs_io` (module), `cubyz_hdr_bloom_bright_fs_io` (module), `cubyz_hdr_composite_fs_io` (module), `cubyz_sky_dome_fs_io` (module), `cubyz_sky_dome_vs_io` (module), `cubyz_sun_shadow_vs_io` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/save_queue.zig`
@@ -6408,14 +6432,38 @@ examples/cubyz/shaders/block_size.zig - how large a block is, for the shaders.
 
 *28 lines · 1 fns*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/shaders/chunk_opaque_vs.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/fire_shadow.zig`, `examples/cubyz/shaders/sun_shadow_vs.zig`
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/shaders/bounced_light.zig`, `examples/cubyz/shaders/chunk_opaque_vs.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/fire_shadow.zig`, `examples/cubyz/shaders/sun_shadow_vs.zig`
+
+### `examples/cubyz/shaders/bounced_light.zig`
+
+examples/cubyz/shaders/bounced_light.zig - the light that bounces, as the shaders of the picture read it.
+
+*147 lines · 12 fns*  
+**Deps:** `examples/cubyz/shaders/block_size.zig`, `light_points` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/entity_shader.zig`, `examples/cubyz/shaders/land_shader.zig`
+
+### `examples/cubyz/shaders/chunk_bounced_fs.zig`
+
+examples/cubyz/shaders/chunk_bounced_fs.zig - the land's fragment shader (`land_shader.zig`) with the light that bounces: the same as `chunk_opaque_fs.zig`, and it reads the points of `src/gpu/forest_light_points.zig`.
+
+*16 lines · 0 fns*  
+**Deps:** `examples/cubyz/shaders/chunk_bounced_fs_io.zig`, `examples/cubyz/shaders/land_shader.zig`, `chunk_bounced_fs_externs` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/chunk_bounced_fs_io.zig`
+
+examples/cubyz/shaders/chunk_bounced_fs_io.zig - the schema of the land's fragment shader with the light that bounces: all that `chunk_opaque_fs_io.zig` has, which cannot be imported here (a file belongs to one module), and at the end what leads to the points of light. `BouncedPicture.settingsOf` in `renderer.zig` puts the settings together.
+
+*[shader-safe] · 76 lines · 0 fns*  
+**Deps:** `shader_interface` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/chunk_bounced_fs.zig`
 
 ### `examples/cubyz/shaders/chunk_opaque_fs.zig`
 
-examples/cubyz/shaders/chunk_opaque_fs.zig - opaque voxel chunk fragment shader (pure Zig).
+examples/cubyz/shaders/chunk_opaque_fs.zig - opaque voxel chunk fragment shader (pure Zig): the land's (`land_shader.zig`), without the light that bounces.
 
-*268 lines · 2 fns*  
-**Deps:** `examples/cubyz/shaders/chunk_opaque_fs_io.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/fire_shadow.zig`, `examples/cubyz/shaders/growth_tone.zig`, `examples/cubyz/shaders/shadow_map.zig`, `chunk_opaque_fs_externs` (module), `zm` (module)  
+*16 lines · 0 fns*  
+**Deps:** `examples/cubyz/shaders/chunk_opaque_fs_io.zig`, `examples/cubyz/shaders/land_shader.zig`, `chunk_opaque_fs_externs` (module)  
 **Dependents:** —
 
 ### `examples/cubyz/shaders/chunk_opaque_fs_io.zig`
@@ -6488,7 +6536,15 @@ examples/cubyz/shaders/crisp_texels.zig - a block's 16x16 picture, square up clo
 
 *75 lines · 5 fns*  
 **Deps:** `examples/cubyz/shaders/block_size.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/shaders/chunk_opaque_fs.zig`, `examples/cubyz/shaders/chunk_transparent_alpha_fs.zig`, `examples/cubyz/shaders/chunk_transparent_dual_fs.zig`, `examples/cubyz/shaders/closed_seams.zig`
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/shaders/chunk_transparent_alpha_fs.zig`, `examples/cubyz/shaders/chunk_transparent_dual_fs.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/land_shader.zig`
+
+### `examples/cubyz/shaders/daylight.zig`
+
+examples/cubyz/shaders/daylight.zig - how strong the sky, the sun and the moon shine on the land and on things.
+
+*19 lines · 0 fns*  
+**Deps:** `zm` (module)  
+**Dependents:** `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/shaders/entity_shader.zig`, `examples/cubyz/shaders/land_shader.zig`
 
 ### `examples/cubyz/shaders/distance_fog.zig`
 
@@ -6496,14 +6552,30 @@ examples/cubyz/shaders/distance_fog.zig - the one distance fog of the outdoors.
 
 *33 lines · 2 fns*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/shaders/chunk_opaque_fs.zig`, `examples/cubyz/shaders/chunk_transparent_alpha_fs.zig`, `examples/cubyz/shaders/chunk_transparent_dual_fs.zig`, `examples/cubyz/shaders/entity_box_fs.zig`, `examples/cubyz/shaders/sky_dome_fs.zig`
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/shaders/chunk_transparent_alpha_fs.zig`, `examples/cubyz/shaders/chunk_transparent_dual_fs.zig`, `examples/cubyz/shaders/entity_shader.zig`, `examples/cubyz/shaders/land_shader.zig`, `examples/cubyz/shaders/sky_dome_fs.zig`
+
+### `examples/cubyz/shaders/entity_bounced_fs.zig`
+
+examples/cubyz/shaders/entity_bounced_fs.zig - the fragment shader of the things that are no part of the land (`entity_shader.zig`) with the light that bounces: the same as `entity_box_fs.zig`, and it reads the points of `src/gpu/forest_light_points.zig`.
+
+*17 lines · 0 fns*  
+**Deps:** `examples/cubyz/shaders/entity_bounced_fs_io.zig`, `examples/cubyz/shaders/entity_shader.zig`, `entity_bounced_fs_externs` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/entity_bounced_fs_io.zig`
+
+examples/cubyz/shaders/entity_bounced_fs_io.zig - the schema of the things' fragment shader with the light that bounces: all that `entity_box_fs_io.zig` has, which cannot be imported here (a file belongs to one module), and at the end what leads to the points of light, as in `chunk_bounced_fs_io.zig`. `BouncedPicture.settingsOf` in `renderer.zig` puts the settings together.
+
+*[shader-safe] · 65 lines · 0 fns*  
+**Deps:** `shader_interface` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/entity_bounced_fs.zig`
 
 ### `examples/cubyz/shaders/entity_box_fs.zig`
 
-examples/cubyz/shaders/entity_box_fs.zig - textured/colored 3D entity, firewood, flame, and held-item FS.
+examples/cubyz/shaders/entity_box_fs.zig - the fragment shader (pure Zig) of the things that are no part of the land, and of what the hand holds: `entity_shader.zig`, without the light that bounces.
 
-*157 lines · 2 fns*  
-**Deps:** `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/entity_box_fs_io.zig`, `examples/cubyz/shaders/shadow_map.zig`, `entity_box_fs_externs` (module), `zm` (module)  
+*16 lines · 0 fns*  
+**Deps:** `examples/cubyz/shaders/entity_box_fs_io.zig`, `examples/cubyz/shaders/entity_shader.zig`, `entity_box_fs_externs` (module)  
 **Dependents:** —
 
 ### `examples/cubyz/shaders/entity_box_fs_io.zig`
@@ -6530,13 +6602,21 @@ examples/cubyz/shaders/entity_box_vs_io.zig - zero-VBO instanced 3D oriented box
 **Deps:** `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/entity_box_vs.zig`
 
+### `examples/cubyz/shaders/entity_shader.zig`
+
+examples/cubyz/shaders/entity_shader.zig - how the things are colored and lit that are no part of the land, one pixel at a time (pure Zig): animals and hikers, firewood, falling trees, flames, and what the hand holds. All of them are boxes.
+
+*210 lines · 3 fns*  
+**Deps:** `examples/cubyz/shaders/bounced_light.zig`, `examples/cubyz/shaders/daylight.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/entity_bounced_fs.zig`, `examples/cubyz/shaders/entity_box_fs.zig`
+
 ### `examples/cubyz/shaders/fire_shadow.zig`
 
 examples/cubyz/shaders/fire_shadow.zig - what a campfire's light passes through on its way to a point.
 
 *147 lines · 6 fns*  
 **Deps:** `examples/cubyz/shaders/block_size.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/shaders/chunk_opaque_fs.zig`
+**Dependents:** `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/shaders/land_shader.zig`
 
 ### `examples/cubyz/shaders/growth_tone.zig`
 
@@ -6544,7 +6624,7 @@ examples/cubyz/shaders/growth_tone.zig - grass and leaves are not equally green 
 
 *29 lines · 1 fns*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/felling.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/shaders/chunk_opaque_fs.zig`
+**Dependents:** `examples/cubyz/felling.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/shaders/land_shader.zig`
 
 ### `examples/cubyz/shaders/hdr_bloom_blur_fs.zig`
 
@@ -6610,6 +6690,14 @@ examples/cubyz/shaders/hdr_fullscreen_vs_io.zig - zero-VBO fullscreen post-proce
 **Deps:** `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/hdr_fullscreen_vs.zig`
 
+### `examples/cubyz/shaders/land_shader.zig`
+
+examples/cubyz/shaders/land_shader.zig - how the land is colored and lit, one pixel at a time (pure Zig).
+
+*309 lines · 3 fns*  
+**Deps:** `examples/cubyz/shaders/bounced_light.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/daylight.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/fire_shadow.zig`, `examples/cubyz/shaders/growth_tone.zig`, `examples/cubyz/shaders/shadow_map.zig`, `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/chunk_bounced_fs.zig`, `examples/cubyz/shaders/chunk_opaque_fs.zig`
+
 ### `examples/cubyz/shaders/menu_background_fs.zig`
 
 examples/cubyz/shaders/menu_background_fs.zig - procedural voxel horizon panorama shader.
@@ -6632,7 +6720,7 @@ examples/cubyz/shaders/shadow_map.zig - how much of the sun or the moon comes th
 
 *84 lines · 2 fns · 1 tests*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/shaders/chunk_opaque_fs.zig`, `examples/cubyz/shaders/entity_box_fs.zig`
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/shaders/entity_shader.zig`, `examples/cubyz/shaders/land_shader.zig`
 
 ### `examples/cubyz/shaders/sky_dome_fs.zig`
 
@@ -6704,7 +6792,7 @@ examples/cubyz/streaming.zig - which columns of chunks are there around the play
 
 *690 lines · 29 fns · 5 tests*  
 **Deps:** `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/land.zig`
+**Dependents:** `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/land.zig`
 
 ### `examples/cubyz/terrain.zig`
 
@@ -6712,7 +6800,7 @@ Deterministic procedural terrain generator (`examples/cubyz/terrain.zig`).
 
 *2,814 lines · 76 fns · 13 tests*  
 **Deps:** `examples/cubyz/caves.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/noise.zig`, `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/world_sim.zig`
 
 ### `examples/cubyz/texture_levels.zig`
 
@@ -6734,7 +6822,7 @@ Unified Physical Thing Kind Table (`examples/cubyz/thing_kinds.zig`)
 
 Unified Physical Thing Registry, Body Lifecycle, Wire Codec & `things.bin` (`examples/cubyz/things.zig`)
 
-*1,210 lines · 34 fns · 5 tests*  
+*1,213 lines · 34 fns · 5 tests*  
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`
 
@@ -6760,7 +6848,7 @@ Cubyz Voxel Core (examples/cubyz/voxel.zig)
 
 *2,559 lines · 103 fns · 6 tests*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/caves.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/noise.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/caves.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/noise.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/world_sim.zig`
 
 ### `examples/cubyz/wilderness_audio.zig`
 
@@ -6784,7 +6872,7 @@ Authoritative voxel world state, 4x4x4 region storage, and simulation (`examples
 
 *2,174 lines · 57 fns · 11 tests*  
 **Deps:** `examples/cubyz/flora.zig`, `examples/cubyz/items.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_list.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/things.zig`, `examples/cubyz/world_list.zig`
 
 ### `examples/damaged_helmet/damaged_helmet.zig`
 
@@ -7070,7 +7158,7 @@ The lab's forest: hills under birches, oaks and spruces, young trees and bushes 
 
 The lab of the light in the forest: small cubes, a sun, a sky and fires, and rays through the cubes on the GPU.
 
-*632 lines · 19 fns*  
+*640 lines · 19 fns*  
 **Deps:** `examples/forest_light/forest.zig`, `examples/forest_light/land_maker.zig`, `examples/forest_light/walker.zig`, `forest_light_host` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -58052,7 +58140,7 @@ doc_gate - the build's check that every published page follows the shared docume
 
 doc_sync - check that the code shown in a tutorial is the code that actually ships.
 
-*492 lines · 5 fns · 1 tests*  
+*499 lines · 5 fns · 1 tests*  
 **Deps:** `cli` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -58132,7 +58220,7 @@ Editor-config generator (Zig port of build_launch_json.py): reads the wgpu_examp
 
 This generator (Zig port of the old gen_files_md.py): walks the tree, computes per-file line/fn/test counts + deps/dependents, and assembles src/notes/files.md from //! headers + the curated table in file_descriptions.zig. Run via `zig build files-md`.
 
-*878 lines · 26 fns*  
+*893 lines · 27 fns*  
 **Deps:** `tools/file_descriptions.zig`, `tools/import_graph.zig`, `X` (module), `cli` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -58148,7 +58236,7 @@ Regenerates the RTT tutorial HTML from its sources.
 
 tools/gen_shader_externs.zig - codegen library for the per-shader The binding model this codegen implements (VS uniforms=group 0, samplers=group 1, FS uniforms=group 2) is documented centrally in src/zimr.zig (section 3) - the single source of truth for the wgpu stack.
 
-*1,618 lines · 7 fns · 5 tests*  
+*1,687 lines · 8 fns · 6 tests*  
 **Deps:** `tools/mandelbrot_fs_io.zig`, `foo_fs.
     // zig` (module), `gen` (module), `iface` (module), `io` (module), `shader_builtins` (module), `shader_interface` (module), `wgsl_reflect` (module)  
 **Dependents:** —
@@ -58293,7 +58381,7 @@ rename_pub_fn - rename a top-level function within its defining file.
 
 ============================================================================ render_server.zig - the signaling server, packaged to deploy on a host ============================================================================
 
-*412 lines · 15 fns*  
+*397 lines · 14 fns*  
 **Deps:** `cli` (module), `net_core` (module)  
 **Dependents:** —
 
@@ -58317,7 +58405,7 @@ share_card - the picture a link to zimr shows in a chat (`og:image`): twelve of 
 
 ============================================================================ signal_server.zig - a tiny WebSocket "signaling" server for zimr multiplayer ============================================================================
 
-*555 lines · 13 fns*  
+*549 lines · 12 fns*  
 **Deps:** `cli` (module), `net_core` (module)  
 **Dependents:** —
 

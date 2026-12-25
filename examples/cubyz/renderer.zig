@@ -31,6 +31,7 @@ const meshing = @import("meshing.zig");
 const physics = @import("physics.zig");
 const entities_fx = @import("entities_fx.zig");
 const backcountry = @import("backcountry.zig");
+const bounced_light = @import("bounced_light.zig");
 const cubyz_compute = @import("cubyz_compute.zig");
 const eye_adaptation = @import("eye_adaptation.zig");
 const felling = @import("felling.zig");
@@ -42,10 +43,12 @@ const growth_tone = @import("shaders/growth_tone.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
 const chunk_fs_io = @import("cubyz_chunk_opaque_fs_io");
+const chunk_bounced_fs_io = @import("cubyz_chunk_bounced_fs_io");
 const chunk_trans_dual_fs_io = @import("cubyz_chunk_trans_dual_fs_io");
 const chunk_trans_alpha_fs_io = @import("cubyz_chunk_trans_alpha_fs_io");
 const entity_vs_io = @import("cubyz_entity_box_vs_io");
 const entity_fs_io = @import("cubyz_entity_box_fs_io");
+const entity_bounced_fs_io = @import("cubyz_entity_bounced_fs_io");
 const sky_vs_io = @import("cubyz_sky_dome_vs_io");
 const sky_fs_io = @import("cubyz_sky_dome_fs_io");
 const sel_vs_io = @import("cubyz_block_selection_vs_io");
@@ -57,10 +60,12 @@ const sun_shadow_vs_io = @import("cubyz_sun_shadow_vs_io");
 
 const chunk_vs_wgsl = @embedFile("chunk_opaque_vs.wgsl");
 const chunk_fs_wgsl = @embedFile("chunk_opaque_fs.wgsl");
+const chunk_bounced_fs_wgsl = @embedFile("chunk_bounced_fs.wgsl");
 const chunk_trans_dual_fs_wgsl = @embedFile("chunk_transparent_dual_fs.wgsl");
 const chunk_trans_alpha_fs_wgsl = @embedFile("chunk_transparent_alpha_fs.wgsl");
 const entity_vs_wgsl = @embedFile("entity_box_vs.wgsl");
 const entity_fs_wgsl = @embedFile("entity_box_fs.wgsl");
+const entity_bounced_fs_wgsl = @embedFile("entity_bounced_fs.wgsl");
 const sky_vs_wgsl = @embedFile("sky_dome_vs.wgsl");
 const sky_fs_wgsl = @embedFile("sky_dome_fs.wgsl");
 const sel_vs_wgsl = @embedFile("block_selection_vs.wgsl");
@@ -76,6 +81,7 @@ const cull_wgsl = @embedFile("buildChunkIndirectDraws_wgsl");
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const eql = std.mem.eql;
+const fieldNames = std.meta.fieldNames;
 const findIgnoreCase = std.ascii.findIgnoreCase;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const Mat = zm.Mat;
@@ -893,6 +899,25 @@ pub const BlockTextureArray = struct {
             synthesizeLayer(layer_enum, &layers[layer_index]);
         }
         return layers;
+    }
+
+    /// The mean color of each layer's picture, as light: a color as the screen shows it is about the root of its light.
+    fn lightColors() bounced_light.LayerColors {
+        const layers: AllLayerPixels = synthesizeAllLayers();
+        var colors: bounced_light.LayerColors = undefined;
+        for (&layers, &colors) |*pixels, *out_color| {
+            var sum: Vec = splat(0.0);
+            var covered: f32 = 0.0;
+            for (0..tile_size * tile_size) |pixel| {
+                const texel: [4]u8 = pixels[pixel * 4 ..][0..4].*;
+                const shown: Vec = vec(_f32(texel[0]), _f32(texel[1]), _f32(texel[2])) / splat(255.0);
+                const cover: f32 = _f32(texel[3]) / 255.0;
+                sum += shown * shown * splat(cover);
+                covered += cover;
+            }
+            out_color.* = sum / splat(@max(covered, 1.0));
+        }
+        return colors;
     }
 
     /// Creates the texture array and its two samplers, and uploads every layer, with its smaller copies, inside one
@@ -1783,6 +1808,13 @@ const GpuChunkSlot = struct {
     is_hidden: bool = false,
 };
 
+/// What the light that bounces is made from, handed to `WorldRenderer.renderWorld` while the setting is on.
+pub const BouncedLightWish = struct {
+    /// The land that its rays go through is read back from these.
+    meshes: *const meshing.MeshStorage,
+    detail: bounced_light.Detail,
+};
+
 /// Per-frame draw telemetry written at the end of `WorldRenderer.renderWorld` and forwarded by
 /// `ClientApp.updateFrame` (`cubyz.zig`) into `game_ui.zig`'s F3 overlay.
 pub const RenderStats = struct {
@@ -1802,6 +1834,8 @@ pub const RenderStats = struct {
     using_dual_source: bool = false,
     bloom_active: bool = true,
     shadows_active: bool = true,
+    /// Whether the land was drawn with the light that bounces.
+    has_bounced_light: bool = false,
     eye_in_water: bool = false,
 };
 
@@ -2011,8 +2045,8 @@ pub fn computeTexelSnappedLightVp(eye_pos: Vec, raw_light_dir: Vec) Mat {
     return mulMat(light_proj, light_view);
 }
 
-/// The picture of the blocks around the nearest fire (`fire_occupancy.zig`), on the GPU: `chunk_opaque_fs` reads the
-/// fire's shadows from it.
+/// The picture of the blocks around the nearest fire (`fire_occupancy.zig`), on the GPU: the land's shader
+/// (`shaders/land_shader.zig`) reads the fire's shadows from it.
 pub const FireOccupancyAtlas = struct {
     allocator: Allocator,
     wgpu_tex: z.WgpuTexture,
@@ -2109,6 +2143,143 @@ pub const FireOccupancyAtlas = struct {
     }
 };
 
+/// THE PICTURE WITH THE LIGHT THAT BOUNCES: that light, and the shaders of the land and of the things in it that read
+/// it. Made when a world first wants it, since it takes some fifty megabytes on the GPU.
+const BouncedPicture = struct {
+    light: bounced_light.BouncedLight,
+    land_res: z.shader.Resources(chunk_bounced_fs_io),
+    land_pipeline: CustomPipeline,
+    boxes_res: z.shader.Resources(entity_bounced_fs_io),
+    boxes_pipeline: CustomPipeline,
+    haze_pipeline: CustomPipeline,
+
+    /// What it shares with the shaders without that light.
+    const Shared = struct {
+        /// The faces and the chunks, and the boxes, as the vertex shaders read them.
+        faces_layout: z.wgpu.BindGroupLayoutHandle,
+        boxes_layout: z.wgpu.BindGroupLayoutHandle,
+        ground_atlas: z.WgpuTexture,
+        boxes_atlas: z.WgpuTexture,
+        sun_shadow: z.WgpuTexture,
+        fire_occ: z.WgpuTexture,
+    };
+
+    fn init(
+        allocator: Allocator,
+        gpu: *z.GpuFrame,
+        shared: Shared,
+        detail: bounced_light.Detail,
+    ) !BouncedPicture {
+        const picture_colors: bounced_light.LayerColors = BlockTextureArray.lightColors();
+        var light: bounced_light.BouncedLight = try .init(allocator, gpu.device, gpu.queue, &picture_colors, detail);
+        errdefer light.deinit();
+
+        var land_res: z.shader.Resources(chunk_bounced_fs_io) = try .init(allocator, gpu, .{
+            .initial_ubo = null,
+            .block_atlas = shared.ground_atlas,
+            .sun_shadow = shared.sun_shadow,
+            .fire_occ = shared.fire_occ,
+            .points = light.points(),
+        });
+        errdefer land_res.deinit();
+        var land_pipeline: CustomPipeline = try .init(
+            allocator,
+            gpu,
+            chunk_vs_wgsl,
+            chunk_bounced_fs_wgsl,
+            .{ shared.faces_layout, land_res.bg_layouts[1], land_res.bg_layouts[2], .invalid },
+            3,
+            .none,
+            .less,
+            .back,
+            .rgba16_float,
+            .depth24_plus,
+            "cubyz_chunk_bounced",
+        );
+        errdefer land_pipeline.deinit();
+
+        var boxes_res: z.shader.Resources(entity_bounced_fs_io) = try .init(allocator, gpu, .{
+            .initial_ubo = null,
+            .block_atlas = shared.boxes_atlas,
+            .sun_shadow = shared.sun_shadow,
+            .points = light.points(),
+        });
+        errdefer boxes_res.deinit();
+        const boxes_layouts: [4]z.wgpu.BindGroupLayoutHandle =
+            .{ shared.boxes_layout, boxes_res.bg_layouts[1], boxes_res.bg_layouts[2], .invalid };
+        var boxes_pipeline: CustomPipeline = try .init(
+            allocator,
+            gpu,
+            entity_vs_wgsl,
+            entity_bounced_fs_wgsl,
+            boxes_layouts,
+            3,
+            .none,
+            .less,
+            .back,
+            .rgba16_float,
+            .depth24_plus,
+            "cubyz_entity_boxes_bounced",
+        );
+        errdefer boxes_pipeline.deinit();
+        const haze_pipeline: CustomPipeline = try .init(
+            allocator,
+            gpu,
+            entity_vs_wgsl,
+            entity_bounced_fs_wgsl,
+            boxes_layouts,
+            3,
+            .alpha,
+            .less_no_write,
+            .back,
+            .rgba16_float,
+            .depth24_plus,
+            "cubyz_haze_boxes_bounced",
+        );
+        return .{
+            .light = light,
+            .land_res = land_res,
+            .land_pipeline = land_pipeline,
+            .boxes_res = boxes_res,
+            .boxes_pipeline = boxes_pipeline,
+            .haze_pipeline = haze_pipeline,
+        };
+    }
+
+    fn deinit(self: *BouncedPicture) void {
+        self.haze_pipeline.deinit();
+        self.boxes_pipeline.deinit();
+        self.boxes_res.deinit();
+        self.land_pipeline.deinit();
+        self.land_res.deinit();
+        self.light.deinit();
+        self.* = undefined;
+    }
+
+    /// The settings of a shader that reads the points: those of the shader without this light, and the light's own
+    /// behind them.
+    fn settingsOf(
+        comptime Settings: type,
+        comptime Plain: type,
+        plain: Plain,
+        light: bounced_light.ShaderSettings,
+    ) Settings {
+        const plain_fields: []const [:0]const u8 = comptime fieldNames(Plain);
+        const light_fields: []const [:0]const u8 = comptime fieldNames(bounced_light.ShaderSettings);
+        if (comptime fieldNames(Settings).len != plain_fields.len + light_fields.len) {
+            @compileError(@typeName(Settings) ++ " has other fields than " ++ @typeName(Plain) ++ " and the light");
+        }
+        var settings: Settings = undefined;
+        inline for (plain_fields) |name| {
+            @field(settings, name) = @field(plain, name);
+        }
+        inline for (light_fields) |name| {
+            @field(settings, name) = @field(light, name);
+        }
+        return settings;
+    }
+};
+
 /// Top-level zero-global 3D voxel world renderer owned by `ClientApp.AppState` (`cubyz.zig`).
 /// Holds the opaque and transparent GPU face arenas, block texture array, baked UI icon atlas,
 /// offscreen HDR + bloom render targets, directional sun/moon shadow map, the picture of the blocks
@@ -2149,6 +2320,14 @@ pub const WorldRenderer = struct {
     chunk_vs_res: z.shader.Resources(chunk_vs_io),
     chunk_fs_res: z.shader.Resources(chunk_fs_io),
     chunk_pipeline: CustomPipeline,
+
+    /// There once this world has wanted the light that bounces.
+    bounced: ?BouncedPicture = null,
+    /// Its world has been closed. It goes when the next frame begins: a browser refuses a frame whose buffers are
+    /// destroyed before it is sent.
+    is_bounced_old: bool = false,
+    /// There was no memory for it. Nobody tries again in this world.
+    has_bounced_failed: bool = false,
 
     chunk_trans_vs_res: z.shader.Resources(chunk_vs_io),
     chunk_trans_dual_fs_res: z.shader.Resources(chunk_trans_dual_fs_io),
@@ -2898,6 +3077,7 @@ pub const WorldRenderer = struct {
     /// Destroy every pipeline, bind-group resource, staging buffer, GPU buffer, render target, and
     /// texture atlas in strict reverse dependency order. Called by `ClientApp.deinitState` (`cubyz.zig`).
     pub fn deinit(self: *WorldRenderer) void {
+        self.dropBouncedPicture();
         self.cull_pipe.deinit();
         self.hdr_comp_pipe.deinit();
         self.bloom_blur_pipe.deinit();
@@ -2980,8 +3160,55 @@ pub const WorldRenderer = struct {
         self.last_uploaded_origin = .{ 0x7FFF_FFFF, 0, 0 };
         self.fire_occ_atlas.has_data = false;
         self.shadow_view = null;
+        self.is_bounced_old = true;
         self.descriptors_dirty = true;
         self.last_stats = .{};
+    }
+
+    fn dropBouncedPicture(self: *WorldRenderer) void {
+        if (self.bounced) |*picture| {
+            picture.deinit();
+        }
+        self.bounced = null;
+        self.is_bounced_old = false;
+        self.has_bounced_failed = false;
+    }
+
+    /// Lets the light that bounces do its part of a frame, and returns what the shaders need of it: null while there is
+    /// none to show.
+    fn stepBouncedLight(
+        self: *WorldRenderer,
+        frame: *z.Frame,
+        wish: BouncedLightWish,
+        eye: bounced_light.Eye,
+        hour: bounced_light.Hour,
+        lamps: []const backcountry.ClusteredFireLight,
+    ) ?bounced_light.ShaderSettings {
+        if (self.has_bounced_failed) {
+            return null;
+        }
+        if (self.bounced == null) {
+            self.bounced = BouncedPicture.init(self.allocator, frame.gpu, .{
+                .faces_layout = self.chunk_vs_res.bg_layouts[0],
+                .boxes_layout = self.entity_world_vs_res.bg_layouts[0],
+                .ground_atlas = self.block_atlas.ground_tex,
+                .boxes_atlas = self.block_atlas.boxes_tex,
+                .sun_shadow = self.sun_shadow_rt.asTexture(),
+                .fire_occ = self.fire_occ_atlas.wgpu_tex,
+            }, wish.detail) catch |err| {
+                self.giveUpBouncedLight(err);
+                return null;
+            };
+        }
+        return self.bounced.?.light.step(wish.meshes, eye, hour, lamps, frame.time.delta_time) catch |err| {
+            self.giveUpBouncedLight(err);
+            return null;
+        };
+    }
+
+    fn giveUpBouncedLight(self: *WorldRenderer, err: anyerror) void {
+        std.log.warn("cubyz: no light that bounces in this world: {s}", .{@errorName(err)});
+        self.has_bounced_failed = true;
     }
 
     /// Return the existing GPU slot index for `pos`, or claim the lowest free slot in `self.slots`.
@@ -3312,8 +3539,12 @@ pub const WorldRenderer = struct {
         bloom_enabled: bool,
         shadows_enabled: bool,
         eye: *const eye_adaptation.EyeAdaptation,
+        bounced_light_wish: ?BouncedLightWish,
         changes: frame_costs.Changes,
     ) void {
+        if (self.is_bounced_old) {
+            self.dropBouncedPicture();
+        }
         const screen_width: f32 = @max(frame.window.widthf(), 1.0);
         const screen_height: f32 = @max(frame.window.heightf(), 1.0);
         const aspect: f32 = screen_width / screen_height;
@@ -3678,13 +3909,35 @@ pub const WorldRenderer = struct {
             if (moon_active) 1.0 else 0.0,
         );
 
+        // 4d. The light that bounces. Its rays go out before anything is drawn with it.
+        var bounced_settings: ?bounced_light.ShaderSettings = null;
+        if (bounced_light_wish) |wish| {
+            bounced_settings = self.stepBouncedLight(
+                frame,
+                wish,
+                .{ .floating_origin = floating_origin, .local = eye_pos3 },
+                .{
+                    .toward_light = raw_shadow_dir,
+                    .is_moon = moon_active,
+                    .sun_color = atmosphere.sun_color,
+                    .sky_ambient = atmosphere.sky_ambient,
+                    .zenith_color = atmosphere.zenith_color,
+                    .horizon_color = atmosphere.horizon_color,
+                    .day_brightness = atmosphere.day_brightness,
+                },
+                clustered_lights[0..fire_light_count],
+            );
+        } else if (self.bounced) |*picture| {
+            picture.light.rest();
+        }
+
         self.chunk_vs_res.writeUbo(.{
             .view_proj = view_proj,
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
             .view_axis = view_axis,
         });
         const tone_turn_m: i32 = @trunc(growth_tone.turn_m);
-        self.chunk_fs_res.writeUbo(.{
+        const land_settings: chunk_fs_io.Ubo = .{
             .sun_dir = active_sun_dir,
             .sun_color = active_sun_color,
             .sky_ambient = atmosphere.sky_ambient,
@@ -3703,7 +3956,17 @@ pub const WorldRenderer = struct {
                 0.0,
                 0.0,
             ),
-        });
+        };
+        if (bounced_settings) |light_settings| {
+            self.bounced.?.land_res.writeUbo(BouncedPicture.settingsOf(
+                chunk_bounced_fs_io.Ubo,
+                chunk_fs_io.Ubo,
+                land_settings,
+                light_settings,
+            ));
+        } else {
+            self.chunk_fs_res.writeUbo(land_settings);
+        }
 
         const use_dual_source: bool = self.caps.flags.dual_source_blend and
             self.chunk_trans_dual_pipe.handle != .invalid;
@@ -3749,7 +4012,7 @@ pub const WorldRenderer = struct {
                 .view_proj = view_proj,
                 .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
             });
-            self.entity_world_fs_res.writeUbo(.{
+            const box_settings: entity_fs_io.Ubo = .{
                 .sun_dir = active_sun_dir,
                 .sun_color = active_sun_color,
                 .sky_ambient = atmosphere.sky_ambient,
@@ -3761,7 +4024,17 @@ pub const WorldRenderer = struct {
                 .daylight = vec4(eye.skyLight(), 1.0, 0.0, 0.0),
                 .sun_shadow_params = sun_shadow_params,
                 .sun_light_vp = self.shadow_light_vp,
-            });
+            };
+            if (bounced_settings) |light_settings| {
+                self.bounced.?.boxes_res.writeUbo(BouncedPicture.settingsOf(
+                    entity_bounced_fs_io.Ubo,
+                    entity_fs_io.Ubo,
+                    box_settings,
+                    light_settings,
+                ));
+            } else {
+                self.entity_world_fs_res.writeUbo(box_settings);
+            }
         }
 
         if (held_box_count > 0) {
@@ -3828,12 +4101,21 @@ pub const WorldRenderer = struct {
         self.sky_fs_res.bind(hdr_pass);
         z.wgpu.render_pass.draw(hdr_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
 
+        // The land and the boxes are drawn by the shaders that read the light that bounces, as soon as there is any.
+        const bounced: ?*BouncedPicture = if (bounced_settings != null) &self.bounced.? else null;
+
         // 5b. Opaque voxel terrain chunks (vertex-pulled, depth-tested, back-face culled).
         if (slot_count > 0 and changes.has_land) {
-            z.WgpuBackend.setPipelineHandle(hdr_pass, self.chunk_pipeline.handle);
+            const land_pipeline: CustomPipeline =
+                if (bounced) |picture| picture.land_pipeline else self.chunk_pipeline;
+            z.WgpuBackend.setPipelineHandle(hdr_pass, land_pipeline.handle);
             z.WgpuBackend.invalidateBindGroups(hdr_pass);
             self.chunk_vs_res.bind(hdr_pass);
-            self.chunk_fs_res.bind(hdr_pass);
+            if (bounced) |picture| {
+                picture.land_res.bind(hdr_pass);
+            } else {
+                self.chunk_fs_res.bind(hdr_pass);
+            }
 
             if (use_gpu_indirect) {
                 var slot_index: u32 = 0;
@@ -3899,10 +4181,16 @@ pub const WorldRenderer = struct {
 
         // 5c. 3D world entities (articulated mobs, spinning drops, voxel break particles, 3D signs).
         if (solid_box_count > 0) {
-            z.WgpuBackend.setPipelineHandle(hdr_pass, self.entity_pipeline.handle);
+            const boxes_pipeline: CustomPipeline =
+                if (bounced) |picture| picture.boxes_pipeline else self.entity_pipeline;
+            z.WgpuBackend.setPipelineHandle(hdr_pass, boxes_pipeline.handle);
             z.WgpuBackend.invalidateBindGroups(hdr_pass);
             self.entity_world_vs_res.bind(hdr_pass);
-            self.entity_world_fs_res.bind(hdr_pass);
+            if (bounced) |picture| {
+                picture.boxes_res.bind(hdr_pass);
+            } else {
+                self.entity_world_fs_res.bind(hdr_pass);
+            }
             z.wgpu.render_pass.draw(hdr_pass.pass, .{
                 .vertex_count = 36,
                 .instance_count = solid_box_count,
@@ -3939,10 +4227,16 @@ pub const WorldRenderer = struct {
 
         // 5e. Smoke, steam and breath over all that, back to front.
         if (world_box_count > solid_box_count) {
-            z.WgpuBackend.setPipelineHandle(hdr_pass, self.haze_pipeline.handle);
+            const haze_pipeline: CustomPipeline =
+                if (bounced) |picture| picture.haze_pipeline else self.haze_pipeline;
+            z.WgpuBackend.setPipelineHandle(hdr_pass, haze_pipeline.handle);
             z.WgpuBackend.invalidateBindGroups(hdr_pass);
             self.entity_world_vs_res.bind(hdr_pass);
-            self.entity_world_fs_res.bind(hdr_pass);
+            if (bounced) |picture| {
+                picture.boxes_res.bind(hdr_pass);
+            } else {
+                self.entity_world_fs_res.bind(hdr_pass);
+            }
             z.wgpu.render_pass.draw(hdr_pass.pass, .{
                 .vertex_count = 36,
                 .instance_count = world_box_count - solid_box_count,
@@ -4053,6 +4347,7 @@ pub const WorldRenderer = struct {
             .using_dual_source = use_dual_source,
             .bloom_active = bloom_enabled,
             .shadows_active = shadows_enabled,
+            .has_bounced_light = bounced_settings != null,
             .eye_in_water = eye_in_water,
         };
     }

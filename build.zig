@@ -4297,6 +4297,17 @@ pub const AppContext = struct {
         basename: []const u8,
         dir: LazyPath,
     ) void {
+        ctx.addShaderDepWith(target_mod, basename, dir, &.{});
+    }
+
+    /// `addShaderDepFrom` for a shader that imports files of zimr's own by name.
+    pub fn addShaderDepWith(
+        ctx: AppContext,
+        target_mod: *Module,
+        basename: []const u8,
+        dir: LazyPath,
+        library: []const ShaderPipeline.LibraryFile,
+    ) void {
         const b: *std.Build = ctx.b;
         const dep: ShaderDep = ctx.shader_cache.get(basename) orelse blk: {
             const src: LazyPath = dir.path(b, b.fmt("{s}.zig", .{basename}));
@@ -4306,6 +4317,7 @@ pub const AppContext = struct {
                 .shader_basename = basename,
                 .emit_wgsl = !ctx.vulkan_shaders,
                 .wgsl_strict = true,
+                .library = library,
             });
             // The shader's bytes, under its WGSL name either way: the web embeds the WGSL, the native host the
             // compiler's SPIR-V.
@@ -4339,6 +4351,12 @@ pub const AppContext = struct {
                         .{ .name = externs_name, .module = externs_mod },
                     },
                 });
+                for (library) |file| {
+                    src_mod.?.addImport(file.name, b.createModule(.{
+                        .root_source_file = ctx.shader_pipeline.b.path(file.path),
+                        .imports = &.{.{ .name = "zm", .module = ctx.zimrmath_mod }},
+                    }));
+                }
             }
             const d: ShaderDep = .{ .wgsl_mod = wgsl_mod, .io_mod = io_mod, .io_name = io_name, .src_mod = src_mod };
             ctx.shader_cache.put(b.allocator, basename, d) catch @panic("oom");
@@ -4651,10 +4669,16 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "menu_background_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "chunk_opaque_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "chunk_opaque_fs", shader_dir);
+    ctx.addShaderDepWith(mod, "chunk_bounced_fs", shader_dir, &.{
+        .{ .name = "light_points", .path = "src/gpu/forest_light_points.zig" },
+    });
     ctx.addShaderDepFrom(mod, "chunk_transparent_dual_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "chunk_transparent_alpha_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "entity_box_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "entity_box_fs", shader_dir);
+    ctx.addShaderDepWith(mod, "entity_bounced_fs", shader_dir, &.{
+        .{ .name = "light_points", .path = "src/gpu/forest_light_points.zig" },
+    });
     ctx.addShaderDepFrom(mod, "sky_dome_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "sky_dome_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "block_selection_vs", shader_dir);
@@ -4669,10 +4693,12 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     mod.addImport("cubyz_trivial_vs_io", ctx.shader_cache.get("trivial_vs").?.io_mod);
     mod.addImport("cubyz_chunk_opaque_vs_io", ctx.shader_cache.get("chunk_opaque_vs").?.io_mod);
     mod.addImport("cubyz_chunk_opaque_fs_io", ctx.shader_cache.get("chunk_opaque_fs").?.io_mod);
+    mod.addImport("cubyz_chunk_bounced_fs_io", ctx.shader_cache.get("chunk_bounced_fs").?.io_mod);
     mod.addImport("cubyz_chunk_trans_dual_fs_io", ctx.shader_cache.get("chunk_transparent_dual_fs").?.io_mod);
     mod.addImport("cubyz_chunk_trans_alpha_fs_io", ctx.shader_cache.get("chunk_transparent_alpha_fs").?.io_mod);
     mod.addImport("cubyz_entity_box_vs_io", ctx.shader_cache.get("entity_box_vs").?.io_mod);
     mod.addImport("cubyz_entity_box_fs_io", ctx.shader_cache.get("entity_box_fs").?.io_mod);
+    mod.addImport("cubyz_entity_bounced_fs_io", ctx.shader_cache.get("entity_bounced_fs").?.io_mod);
     mod.addImport("cubyz_sky_dome_vs_io", ctx.shader_cache.get("sky_dome_vs").?.io_mod);
     mod.addImport("cubyz_sky_dome_fs_io", ctx.shader_cache.get("sky_dome_fs").?.io_mod);
     mod.addImport("cubyz_block_selection_vs_io", ctx.shader_cache.get("block_selection_vs").?.io_mod);
@@ -8995,10 +9021,19 @@ pub fn build(b: *std.Build) void {
             .title = "Outfirst Trails - Pure-Zig Wilderness Voxel Survival (zimr)",
             .shaders = &.{"trivial_vs"},
             .job_kernels = true,
-            .compute_kernels = &.{.{
-                .basename = "cubyz_compute",
-                .entries = &.{"buildChunkIndirectDraws"},
-            }},
+            .compute_kernels = &.{
+                .{
+                    .basename = "cubyz_compute",
+                    .entries = &.{"buildChunkIndirectDraws"},
+                },
+                // The light that bounces, as in `forest_light`: the game draws its own picture.
+                .{
+                    .basename = "forest_light_kernels",
+                    .source_path = "src/gpu/forest_light_kernels.zig",
+                    .host = .{ .import_name = "forest_light_host", .source = "src/forest_light.zig" },
+                    .entries = &.{ "listPoints", "updatePoints" },
+                },
+            },
             .configure = configureCubyzApp,
         },
         // Own-frame 3D demos: the example IS the exe and drives its own GPU
@@ -11107,6 +11142,22 @@ pub fn build(b: *std.Build) void {
         cubyz_test_mod.addImport("net_core", cubyz_net_core_test_mod);
         cubyz_test_mod.addImport("zimrphysics", cubyz_phys_test_mod);
         cubyz_test_mod.addImport("kompute", cubyz_kompute_test_mod);
+        // The light that bounces: a test holds its copy of the land against the land itself.
+        const cubyz_light_kernels_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/gpu/forest_light_kernels.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        cubyz_light_kernels_test_mod.addImport("zm", zimrmath_mod);
+        cubyz_light_kernels_test_mod.addImport("kompute", cubyz_kompute_test_mod);
+        const cubyz_light_land_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/forest_light_land.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        cubyz_light_land_test_mod.addImport("zm", zimrmath_mod);
+        cubyz_light_land_test_mod.addImport("forest_light_kernels", cubyz_light_kernels_test_mod);
+        cubyz_test_mod.addImport("forest_light_land", cubyz_light_land_test_mod);
         const cubyz_test: *Compile = b.addTest(.{ .root_module = cubyz_test_mod });
         if (test_filter) |f| {
             cubyz_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");

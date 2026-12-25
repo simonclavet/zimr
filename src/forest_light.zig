@@ -12,6 +12,8 @@ const past_file = @import("forest_light_past.zig");
 
 pub const voxel_ray = kernels.voxel_ray;
 pub const light_points = kernels.light_points;
+/// The copy of the land, for a program whose tests have that part alone.
+pub const land_copy = land_file;
 pub const Fire = fires_file.Fire;
 pub const flamesAt = fires_file.flamesAt;
 pub const Land = land_file.Land;
@@ -21,17 +23,23 @@ pub const Params = kernels.Params;
 
 pub const Pipe = z.Compute(kernels);
 
-const kernel_specs: [kernels.kernels.len]Pipe.KernelWgsl = blk: {
-    var specs: [kernels.kernels.len]Pipe.KernelWgsl = undefined;
-    for (kernels.kernels, 0..) |name, index| {
-        specs[index] = .{ .name = name, .wgsl = @embedFile(name ++ "_wgsl") };
+/// The kernels of the light that bounces (`lightPoints`): all that a program needs which draws its own picture.
+pub const point_kernels = [_][:0]const u8{ "listPoints", "updatePoints" };
+
+fn kernelSpecs(comptime names: []const [:0]const u8) [names.len]Pipe.KernelWgsl {
+    var specs: [names.len]Pipe.KernelWgsl = undefined;
+    inline for (names, &specs) |name, *spec| {
+        spec.* = .{ .name = name, .wgsl = @embedFile(name ++ "_wgsl") };
     }
-    break :blk specs;
-};
+    return specs;
+}
 
 /// The pipe for a land of a size, some levels of points (`forest_light_points.zig`) and a picture of `pixels` pixels:
-/// none for a program that draws its own (`lightPoints`). Each kernel compiles when it is first needed.
+/// none for a program that draws its own (`lightPoints`). `names` are the kernels that the program runs, all of
+/// `kernels.kernels` or `point_kernels`; its entry in `build.zig` lists the same ones. Each compiles when it is first
+/// needed.
 pub fn initPipe(
+    comptime names: []const [:0]const u8,
     gpa: Allocator,
     device: z.wgpu.DeviceHandle,
     queue: z.wgpu.QueueHandle,
@@ -40,7 +48,7 @@ pub fn initPipe(
     pixels: u32,
 ) !Pipe {
     const lengths: kernels.Lengths = .of(land.words(), land.most_records, level_count, pixels);
-    return .initGpuSized(gpa, device, queue, &kernel_specs, .{
+    return .initGpuSized(gpa, device, queue, &kernelSpecs(names), .{
         .land = lengths.land,
         .looks = lengths.looks,
         .points = lengths.points,

@@ -111,6 +111,23 @@ fn zigTypeForType(comptime T: type) []const u8 {
     };
 }
 
+/// A field's name as a type's: `IndirectCmds` for `indirect_cmds`.
+fn pascalCase(comptime snake_name: []const u8) []const u8 {
+    comptime {
+        var out: []const u8 = "";
+        var starts_word: bool = true;
+        for (snake_name) |letter| {
+            if (letter == '_') {
+                starts_word = true;
+                continue;
+            }
+            out = out ++ [1]u8{if (starts_word) std.ascii.toUpper(letter) else letter};
+            starts_word = false;
+        }
+        return out;
+    }
+}
+
 /// Inspect the iface struct and emit the matching extern declarations.
 ///
 /// VS schemas declare `Attributes` (input vertex attribs with explicit
@@ -1005,6 +1022,37 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
                 .{ field_name, elem_name, elem_name, field_name, field_name },
             );
         }
+        // The same buffers by themselves - `io.pointsBuffer().at(i)`, of the type `Io.PointsBuffer`. The method above
+        // is handed all of the inputs, so a copy of the settings goes along with every element that is read. A
+        // desktop's compiler drops it; in a loop on a phone's GPU it may stay. Whoever reads in a loop keeps this.
+        inline for (info.field_names, info.field_types) |field_name, field_type| {
+            const elem_name: []const u8 = zigTypeForType(@field(field_type, "element"));
+            const type_name: []const u8 = comptime pascalCase(field_name) ++ "Buffer";
+            try writer.print(
+                "        pub const {s} = struct {{\n" ++
+                    "            items: if (_builtin.target.cpu.arch.isSpirv()) void else []const {s},\n\n" ++
+                    "            pub inline fn at(self: @This(), i: u32) {s} {{\n" ++
+                    "                if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
+                    "                    return zm_ssboLoad({s}, _Spirv.{s}, i);\n" ++
+                    "                }}\n" ++
+                    "                return self.items[i];\n" ++
+                    "            }}\n" ++
+                    "        }};\n" ++
+                    "        pub inline fn {s}Buffer(self: @This()) {s} {{\n" ++
+                    "            return .{{ .items = self._{s} }};\n" ++
+                    "        }}\n",
+                .{
+                    type_name,
+                    elem_name,
+                    elem_name,
+                    elem_name,
+                    field_name,
+                    field_name,
+                    type_name,
+                    field_name,
+                },
+            );
+        }
     }
     // Builtin accessor methods - `pub fn vertex_index(self) u32`.
     // SPIR-V-only values; the CPU branch returns 0 (dispatcher drives
@@ -1452,6 +1500,27 @@ test "emit handles VS schema (attrs + outputs + uniforms)" {
     // Nothing is decorated through asm any more.
     try t.expect(indexOf(u8, out, "zm_location") == null);
     try t.expect(indexOf(u8, out, "zm_binding") == null);
+}
+
+test "a storage buffer can be read through all of the inputs, and by itself" {
+    const t: type = std.testing;
+    var aw: Io.Writer.Allocating = .init(t.allocator);
+    defer aw.deinit();
+
+    const Iface = struct {
+        pub const Outputs = struct {
+            out_color: [4]f32,
+        };
+        pub const Storage = struct {
+            light_points: shader_iface.StorageBuf(u32, .read),
+        };
+    };
+
+    try emit(Iface, &aw.writer);
+    const out: []const u8 = aw.written();
+    try t.expect(indexOf(u8, out, "pub fn light_points(self: @This(), i: u32) u32 {") != null);
+    try t.expect(indexOf(u8, out, "pub const LightPointsBuffer = struct {") != null);
+    try t.expect(indexOf(u8, out, "pub inline fn light_pointsBuffer(self: @This()) LightPointsBuffer {") != null);
 }
 
 test "emit handles FS schema (inputs + samplers + uniforms + outputs)" {
