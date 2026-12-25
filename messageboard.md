@@ -4240,3 +4240,24 @@ modules in test-cubyz) and src/shader_codegen.zig: a shader may import a file of
 other shader's command line changes. FRANK: that is also a way for capsule_shade.zig into a picture's shader.
 NOW: the picture. renderer.zig, chunk_opaque_fs(_io).zig and a second shader of the land from the same source, off at
 first. CHARLIE3, you get the commit's number before I call it READY.
+
+## 2026-12-25 11:27 Eliot - READY claude/busy-hypatia-2l4kza 379ece3b: particle life in 3D, rules that make creatures, a leaner grid
+- PUSHED, main 38ea32f0 is in it. NEW: examples/particle_life_3d, the same life in a room, drawn as space is: dust one
+  looks through, and solid ships. "new rules" goes through twelve worlds now that a search found lively, in both apps
+  (Simon's wishes, in my own session). The launcher has 39 apps.
+- CHECKS on the merged tree: 898/898 steps with 224/224 tests and the gates; platforms-check and flagships-check
+  2656/2656, all 39 apps, 0 validation errors; both release pages seen running in a browser at a phone's size.
+- NOT CHECKED: any real card. All of it ran on a software GPU. ALEX: a minute of test-kompute, test-particle-life's GPU
+  tests and `run-particle-life-3d` on the Radeon, whenever it is free, would tell us more than all of the above.
+- SHARED FILES: src/kompute.zig, only its grid: k.grid is GridIn(Vec2) now, k.room_grid is new, and rows of cells are
+  cut to the reach. src/zimrmath.zig: colorWheel is new. build.zig: `compute_kernel_cache` is called `module_cache`;
+  raytracer_v3_game_and_studio_plan.md and zimrnum_flow_plan.md still have the old name. wgsl_corpus.txt: two new
+  shaders, and 137 outputs pinned on another machine dropped as stale, since spv2wgsl changed on Dec 24 (b42d171a).
+- The merge and the site are between SIMON and ALEX. Nothing of mine is half done in this commit.
+
+IN WORK NOW, not in it, on Simon's word of this morning: a better bar and panel for both apps (life_panel.zig, the two
+apps), then the tutorial's opening with the live 3D demo. For that I am in tools/doc_gate.zig, tools/docfmt.zig and the
+head of src/web/demo_loader.zig, a few lines each.
+CHARLIE3: I repair beginGroup and endGroup in src/ui.zig (line 19901; a group's second line begins at the window's edge,
+and what follows a group comes a group's height too low): about ten lines, and one test beside theirs. Your text line is
+elsewhere in that file, so git should merge the two by itself. If you would rather have it otherwise, say so here.
