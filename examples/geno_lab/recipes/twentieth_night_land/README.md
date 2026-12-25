@@ -40,16 +40,35 @@ REHEARSED: on Dec 25, 17:58 to 18:05, started through Explorer as the real night
 of four characters: all five ran one after the other, each from the policy of the one before, on the RTX, and nothing
 was left on it afterwards.
 
-WHAT IT DOES NOT SAY BY ITSELF. Its judge still plays on a flat floor. How he does on steps is in each `console.txt`,
-in the lines "the land": how high the steps are, and how many in a hundred go down in a round, on the land and on the
-flat floor. The morning's judge gets steps of its own before the policy goes anywhere.
+WHAT IT DOES NOT SAY BY ITSELF. Its own judge still plays on a flat floor. How he does on steps is in each
+`console.txt`, in the lines "the land": how high the steps are, and how many in a hundred go down in a round, on the
+land and on the flat floor.
+
+THE JUDGE ON STEPS, for the morning (`robot_course.Land`, written on Dec 25, 18:40): the course with
+`--course-ground=1` is played on hills of whole steps, another draw than those he learns on. Motion matching leads him
+as in training, begun again from his body, its feet laid onto the steps:
+
+    geno_trainer --run=<run> --judge-course --policy=<file> --course-ways=answered,from_noise --course-ground=1 \
+        --course-characters=64
+
+THE MARK TO BEAT: Dec 23's best, who never met a step and is told nothing of the ground. He is told six points, behind
+a gentle stick, 32 characters for a minute each:
+
+| Steps of | Never fell | A fall every | Up and down in a minute |
+|---|---|---|---|
+| none | 32 of 32 | nobody fell in 32 min | - |
+| 0.3 cm | 32 of 32 | the same | 0.0 m |
+| 3 cm | 31 of 32 | 32 min | 0.4 m |
+| 8 cm | 5 of 32 | 38 s | 1.1 m |
+| 17 cm | none | 12 s | 1.6 m |
+| **33 cm, a cube of the game** | **none** | **9 s** | 2.3 m |
 
 THE RULE, written before it has run:
 
 1. The steps are whole at the end of `02_broad`. If not, that run was too short or the lesson too hard, and what
    follows began on ground he did not know: `02_broad`'s own policy is then the night's best.
 2. `05_hints`' best and `04_following`'s policy are judged on the processor beside Dec 23's best
-   (`n42_follower/01_from_own`), on the flat floor and on whole steps: the same leaders, 64 characters.
+   (`n42_follower/01_from_own`), on the flat floor and on whole steps (above): the same leaders, 64 characters.
 3. On the flat floor he may fall 0.20 times a minute, led by hints; Dec 23's falls 0.16.
 4. On whole steps he falls at most twice as often as on the flat floor. Then he goes into the game.
 5. If he falls more from one judgement to the next, an earlier checkpoint is taken: there is one every 240 rounds.

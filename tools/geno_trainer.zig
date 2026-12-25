@@ -1669,6 +1669,7 @@ const TrainerArgs = struct {
     @"--course-again": f32 = (robot_stream.Together{}).begins_again_seconds,
     @"--course-apart": f32 = (robot_stream.Together{}).begins_again_apart_metres,
     @"--course-gives-way": f32 = (robot_stream.Together{}).gives_way_seconds,
+    @"--course-ground": f32 = 0,
     @"--course-saves": f32 = (robot_stream.Together{}).saves_himself_apart_metres,
     @"--course-saves-from": f32 = 0,
     @"--course-saves-steps": u32 = 0,
@@ -1821,6 +1822,11 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
             .description = "with a judgement by the course: a leader who begins again from him gives way to him " ++
                 "besides, its place over the floor going over to his at this time constant, in seconds " ++
                 "(robot_stream.Together); 0, it keeps its place",
+        },
+        .@"--course-ground" = .{
+            .description = "with a judgement by the course: on hills of steps this many times as high as the " ++
+                "game's, which are a third of a metre, and other hills than the training's; led by motion matching " ++
+                "that begins again from him alone (--course-ways=answered,from_noise). 0, on a flat floor",
         },
         .@"--course-strayed" = .{
             .description = "with a judgement by the course: a leader begins again from him once he is farther " ++
@@ -3329,6 +3335,11 @@ const RunCourse = struct {
         noise_share: f32 = 1,
         /// How hard whoever is shoved in the middle of a dance is shoved, in m/s.
         dance_shove_speed: f32 = robot_course.Shove.in_a_dance.speed,
+        /// How high the steps are that he is judged on, beside the game's (`robot_course.Land`); 0, a flat floor.
+        steepness: f32 = 0,
+
+        /// The hills he is judged on: not those he was trained on.
+        const hills: robot_ground.Hills = .{ .seed = 2 };
 
         /// `trial`'s shove as this judgement gives it.
         fn shoveOf(watch: Watch, trial: Trial) ?robot_course.Shove {
@@ -3396,6 +3407,14 @@ const RunCourse = struct {
             saving.sampler.steps = watch.saves_steps;
         }
         judged.saving = saving;
+        const is_on_the_land: bool = watch.steepness > 0;
+        if (is_on_the_land) {
+            const hills: robot_ground.Hills = Watch.hills;
+            const heights: []const f32 = try hills.make(watched_arena.allocator());
+            const field: robot_ground.Field = .{ .side_bits = hills.side_bits, .heights = heights };
+            judged.land = .{ .field = field, .steepness = watch.steepness };
+            say(io, "geno_trainer: judged on hills of steps of {d:.0} cm", .{100 * hills.step * watch.steepness});
+        }
         const ways: []const u8 = if (watch.ways.len > 0) watch.ways else course.ways;
         if (course.rows.items.len == 0) {
             try course.rows.appendSlice(gpa, robot_course.Reading.csv_header);
@@ -19237,6 +19256,7 @@ pub fn main(init: std.process.Init) !u8 {
         .saves_steps = arguments.@"--course-saves-steps",
         .noise_share = arguments.@"--course-noise",
         .dance_shove_speed = arguments.@"--course-shove",
+        .steepness = arguments.@"--course-ground",
     };
     RunCourse.refuseUnknown(io, robot_course.Way, course_watch.ways, "--course-ways") catch
         return Exit.refused.code();

@@ -246,7 +246,7 @@ pub const GenoMotions = struct {
     }
 
     /// How many numbers a body of his holds, its coordinates and its velocities.
-    fn bodyNumbers(stage: *const GenoMotions) usize {
+    pub fn bodyNumbers(stage: *const GenoMotions) usize {
         return stage.model.coordinate_count + stage.model.dof_count;
     }
 
@@ -1839,7 +1839,7 @@ pub const Stream = struct {
 
     /// WHERE CHARACTER `character` BEGINS ON THE LAND, `here` on a flat floor at 0: on a flat place of the field's,
     /// another for each, a metre to every side, so that nothing changes under him.
-    fn placeToBegin(
+    pub fn placeToBegin(
         field: robot_ground.Field,
         character: usize,
         here: Vec,
