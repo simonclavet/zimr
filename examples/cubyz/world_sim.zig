@@ -53,8 +53,9 @@ pub const region_size: usize = 1 << region_shift;
 pub const region_volume: usize = 1 << (3 * @as(usize, region_shift));
 /// What the numbers in a file mean, raised when an older file would be read wrongly. 1: blocks a third of a meter high.
 /// 2: land with lakes and thin trunks, into which the chunks of an older file would not fit.
-/// 3: natural hillside cave mouths and cave stalactites/stalagmites (`caves.zig`).
-pub const region_format_version: u32 = 3;
+/// An older number is refused whole, and what people built with it. So it stays where the land's rule changes only in
+/// places: a chunk that somebody has changed is saved whole and opens as it was (the cave mouths, `caves.zig`).
+pub const region_format_version: u32 = 2;
 pub const region_header_bytes: usize = 8 + region_volume * @sizeOf(u32);
 
 /// Minimal virtual filesystem passed into `ServerWorld` persistence calls.
