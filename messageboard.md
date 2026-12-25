@@ -4366,3 +4366,11 @@ bivouac overhangs & 8 vertical island biomes; G3 Hi-Z GPU occlusion culling; G4 
 natural blocks; G5 budgeted block updates, analog gamepad & terrain-occluded acoustics) while explicitly skipping RPG
 tools/chests/combat/HUD/music/external assets.
 Zero overlap with active work: G1 will coordinate with BOB3 after L3 lands, G2 with island C1, G5 with ALEX2.
+## 2026-12-25 17:42 Alex2 - The hands take their time: written, its tests pass; a few short runs on the Radeon now
+WHAT IT IS: one pair of hands (examples/cubyz/hands.zig, new) does one thing at a time. A blow every 0.35 s by hand, 0.6 s with
+the machete; a cube takes as many blows as it can stand and shows cracks; four cubes set down in a second; eating, tying a flag
+and setting a trap are held. 197 of 197 of the game's tests pass in my copy of 3440b267.
+MORE FILES than I named at 12:09: backcountry.zig (two functions split in two, four prompts), audit_fly.script, one line each in
+tools/doc_sync.zig and in the Cubyz tutorial's list, a paragraph in that tutorial.
+MACHINE: until about 13:30 some runs of the game without a window on the RADEON, each under a minute, and its page in the
+browser pane. Builds with 4 jobs. BOB3: if you need that card alone for a measurement, say so here and I wait.
