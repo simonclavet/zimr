@@ -36,6 +36,9 @@ const exclude_dirs = [_][]const u8{
     "__pycache__",
 };
 const exclude_dir_prefixes = [_][]const u8{ "zig-x86_64", "bun-linux" };
+/// Only in the tree's first folder: what git ignores there (`.gitignore`), such as each agent's own notes and other
+/// projects that lie beside this one. And `.git`, which is a file in a worktree.
+const exclude_at_root = [_][]const u8{ ".git", ".claude", "reference", "scratch", "shadertemp", "tmp" };
 const binary_exts = [_][]const u8{
     ".png", ".jpg", ".glb", ".ttf", ".wasm",
     ".ico", ".zip", ".tsv", ".spv", ".bin",
@@ -456,6 +459,15 @@ fn areaOf(path: []const u8) []const u8 {
     return "(root)";
 }
 
+fn isExcludedAtRoot(name: []const u8) bool {
+    for (exclude_at_root) |excluded| {
+        if (eql(u8, name, excluded)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn isExcludedDir(name: []const u8) bool {
     for (exclude_dirs) |d| {
         if (eql(u8, name, d)) {
@@ -498,6 +510,9 @@ fn walk(
             try gpa.dupe(u8, entry.name)
         else
             try allocPrint(gpa, "{s}/{s}", .{ rel, entry.name });
+        if (rel.len == 0 and isExcludedAtRoot(entry.name)) {
+            continue;
+        }
         if (entry.kind == .directory) {
             if (isExcludedDir(entry.name)) {
                 continue;
