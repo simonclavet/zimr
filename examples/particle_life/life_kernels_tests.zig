@@ -174,6 +174,17 @@ test "particle life: the same start gives the same life, whatever the order of t
     try expectEqualSlices(Vec2, &velocity, g.B.velocity[0..particle_count]);
 }
 
+test "particle life: a step is a straight line, so a picture can show any time within it" {
+    startForTest(7, life_rules.tableOf(.{ .seed = 2, .kinds = kind_count }));
+    step(false);
+    step(false);
+    for (0..particle_count) |particle| {
+        // Where it was before the step, as `life_light_vs` finds it again.
+        const back: Vec2 = placeOf(g.B.bodies[particle]) - g.B.velocity[particle] * splat2(g.P.step_seconds);
+        try expect(length(shortWay(back, placeOf(g.B.sorted[particle]))) < 1e-5);
+    }
+}
+
 test "particle life: a particle that feels nothing goes straight on, at its own speed" {
     startForTest(6, @splat(@splat(.{ .pull = 0, .core = 0.2, .reach = 1 })));
     g.P.core_push = 0;
@@ -267,4 +278,5 @@ test "particle life: the brush draws in, turns and paints whoever is under it, a
 
 test {
     _ = life_rules;
+    _ = @import("life_settings.zig");
 }

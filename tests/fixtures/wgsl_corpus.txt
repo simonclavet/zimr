@@ -307,8 +307,10 @@ shader examples/particle_life/shaders/life_light_vs
   interface entry out @builtin(position) position: vec4<f32>
   interface entry out @location(0) color: vec4<f32>
   interface entry out @location(1) corner: vec2<f32>
-  interface @group(0) @binding(0) var<uniform> u: {vec2<f32>, vec2<f32>, vec2<f32>, vec2<f32>, array<vec4<f32>, 8>}
+  interface @group(0) @binding(0) var<uniform> u: {vec2<f32>, vec2<f32>, vec2<f32>, vec2<f32>, f32, array<vec4<f32>, 8>}
   interface @group(0) @binding(1) var<storage, read> bodies: {array<vec4<f32>>}
+  interface @group(0) @binding(2) var<storage, read> velocity: {array<vec2<f32>>}
+  output f38c6edfbd699715852ad8e984a0cf06 3e7fb6c08f49b4efb206c9e34ee239f5
   output 2f73c57d566543eca2dab2ed026c937d 3fac28cb9203e6885d5f23a390e0a3dd
 
 shader examples/pipeline_basic_fs

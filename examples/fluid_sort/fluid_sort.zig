@@ -18,7 +18,6 @@ const length = zm.length;
 const splat2 = zm.splat2;
 const cosTurns = zm.cosTurns;
 const sinTurns = zm.sinTurns;
-const _f64 = zm._f64;
 const fk = @import("sort_kernels.zig");
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -49,29 +48,6 @@ const Knobs = struct {
     attract: bool = false,
 };
 
-/// How fast the frames and the steps come, over the last half second: numbers one can read, not the flicker of each
-/// frame.
-const Pace = struct {
-    frames_per_second: f32 = 0,
-    steps_per_second: f32 = 0,
-    seconds: f32 = 0,
-    frames: u32 = 0,
-    steps: u32 = 0,
-
-    fn count(pace: *Pace, delta_time: f32, steps: u32) void {
-        pace.seconds += delta_time;
-        pace.frames += 1;
-        pace.steps += steps;
-        if (pace.seconds >= 0.5) {
-            pace.frames_per_second = _f32(pace.frames) / pace.seconds;
-            pace.steps_per_second = _f32(pace.steps) / pace.seconds;
-            pace.seconds = 0;
-            pace.frames = 0;
-            pace.steps = 0;
-        }
-    }
-};
-
 /// What the diagnostics show, measured twice a second while they are open.
 const Report = struct {
     mean_density: Vec2 = .{ 0, 0 },
@@ -83,6 +59,7 @@ const Report = struct {
     fullest_cell: u32 = 0,
     /// The GPU's time for one run of each kernel, in microseconds, where the machine tells it.
     kernel_microseconds: [fk.kernels.len]f64 = @splat(0),
+    tells_time: bool = false,
 };
 
 const State = struct {
@@ -99,10 +76,9 @@ const State = struct {
     clock: z.FixedClock = .{ .step_seconds = 1.0 / 180.0, .most_steps = 4 },
     knobs: Knobs = .{},
     is_paused: bool = false,
-    pace: Pace = .{},
+    pace: z.Pace = .{},
     report: Report = .{},
     gravity: Vec2 = .{ 0, 0 },
-    frame_count: u32 = 0,
     // What is open. The panel starts closed: the fluid has the screen to itself.
     shows_panel: bool = false,
     shows_advanced: bool = false,
@@ -242,19 +218,7 @@ fn advance(f: *z.Frame, s: *State, is_on_panel: bool) void {
 /// fluid goes on.
 fn measure(s: *State) void {
     const pipe: *Pipe = s.activePipe();
-    if (comptime !z.host.is_browser) {
-        const tells_time: bool = pipe.enableTimings(.{ .per_dispatch = true }) catch false;
-        if (tells_time) {
-            var phase_microseconds: [1]f64 = .{0};
-            var phase_segments: [1]u32 = .{0};
-            var microseconds: [fk.kernels.len]f64 = @splat(0);
-            var runs: [fk.kernels.len]u64 = @splat(0);
-            _ = pipe.readTimings(&phase_microseconds, &phase_segments, &microseconds, &runs);
-            for (&s.report.kernel_microseconds, microseconds, runs) |*mean, sum, count| {
-                mean.* = if (count > 0) sum / _f64(count) else mean.*;
-            }
-        }
-    }
+    s.report.tells_time = pipe.kernelMicroseconds(&s.report.kernel_microseconds);
     const count: u32 = s.knobs.count;
     const positions: []const Vec2 = (pipe.readLatest(.position) orelse return)[0..count];
     const velocities: []const Vec2 = (pipe.readLatest(.velocity) orelse return)[0..count];
@@ -263,6 +227,7 @@ fn measure(s: *State) void {
     var report: Report = .{
         .lowest = fk.domain,
         .kernel_microseconds = s.report.kernel_microseconds,
+        .tells_time = s.report.tells_time,
     };
     for (positions, velocities, densities) |position, velocity, density| {
         if (zm.isNan(position[0] + position[1])) {
@@ -312,7 +277,7 @@ fn showDiagnostics(u: Ui, s: *State) void {
         report.lowest[0], report.highest[0], report.lowest[1], report.highest[1],
     });
     u.text("fullest cell {d}, lost {d}", .{ report.fullest_cell, report.lost });
-    if (comptime !z.host.is_browser) {
+    if (report.tells_time) {
         for (fk.kernels, report.kernel_microseconds) |name, microseconds| {
             u.text("{s} {d:.0} us", .{ name, microseconds });
         }
@@ -406,9 +371,7 @@ fn showInterface(f: *z.Frame, u: Ui, s: *State) void {
 fn update(f: *z.Frame, s: *State) void {
     const u: Ui = s.ui_host.begin(f);
     advance(f, s, u.wantCaptureMouse());
-    s.frame_count += 1;
-    const is_measuring: bool = s.shows_panel and s.shows_diagnostics and s.frame_count % 30 == 0;
-    if (is_measuring) {
+    if (s.shows_panel and s.shows_diagnostics and s.pace.is_fresh) {
         measure(s);
     }
 

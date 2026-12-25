@@ -45,6 +45,44 @@ pub const FixedClock = struct {
     }
 };
 
+/// How fast the frames and the steps come, over the last half second: numbers one can read, not the flicker of each
+/// frame. Count every frame.
+pub const Pace = struct {
+    frames_per_second: f32 = 0,
+    steps_per_second: f32 = 0,
+    /// Whether the last frame counted brought new numbers: a good moment to measure other things too.
+    is_fresh: bool = false,
+    seconds: f32 = 0,
+    frames: u32 = 0,
+    steps: u32 = 0,
+
+    pub fn count(pace: *Pace, delta_time: f32, steps: u32) void {
+        pace.seconds += delta_time;
+        pace.frames += 1;
+        pace.steps += steps;
+        pace.is_fresh = pace.seconds >= 0.5;
+        if (pace.is_fresh) {
+            pace.frames_per_second = _f32(pace.frames) / pace.seconds;
+            pace.steps_per_second = _f32(pace.steps) / pace.seconds;
+            pace.seconds = 0;
+            pace.frames = 0;
+            pace.steps = 0;
+        }
+    }
+};
+
+test "Pace: the frames and the steps of a second" {
+    var pace: Pace = .{};
+    var fresh_numbers: u32 = 0;
+    for (0..96) |_| {
+        pace.count(1.0 / 90.0, 2);
+        fresh_numbers += @intFromBool(pace.is_fresh);
+    }
+    try expectApproxEqAbs(90, pace.frames_per_second, 0.01);
+    try expectApproxEqAbs(180, pace.steps_per_second, 0.01);
+    try expectEqual(2, fresh_numbers);
+}
+
 test "FixedClock: a world goes at one speed on every screen" {
     for ([_]f32{ 24, 59.94, 60, 75, 90, 120, 144, 240 }) |frames_per_second| {
         var clock: FixedClock = .{ .step_seconds = 1.0 / 180.0, .most_steps = 8 };

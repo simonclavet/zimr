@@ -13074,6 +13074,19 @@ pub const Camera2D = struct {
         return .{ .offset = (window - world * splat2(zoom)) * splat2(0.5), .zoom = zoom };
     }
 
+    /// Zooms in by `factor`, or out below 1, about `fixed`: the point of the window that stays over the same point of
+    /// the world. That is where a wheel points, or the middle between two fingers.
+    pub fn zoomAbout(cam: *Camera2D, fixed: Vec2, factor: f32) void {
+        const held: Vec2 = cam.screenToWorld(fixed);
+        cam.zoom *= factor;
+        cam.target += held - cam.screenToWorld(fixed);
+    }
+
+    /// Moves the world by `pixels` in the window, as a finger drags a map.
+    pub fn slide(cam: *Camera2D, pixels: Vec2) void {
+        cam.target += cam.screenToWorld(.{ 0, 0 }) - cam.screenToWorld(pixels);
+    }
+
     /// World->screen matrix: T(offset) * S(zoom) * R(rotation) * T(-target).
     pub fn matrix(cam: Camera2D) Mat {
         const to_origin: Mat = translation(-cam.target[0], -cam.target[1], 0);
@@ -13109,6 +13122,22 @@ test "zm.Camera2D fitting: the whole world in the window's middle, touching two 
     try expectApproxEqAbs(@as(f32, 50), corner[1], 1.0e-3);
     try expectApproxEqAbs(@as(f32, 400), opposite[0], 1.0e-3);
     try expectApproxEqAbs(@as(f32, 150), opposite[1], 1.0e-3);
+}
+
+test "zm.Camera2D zoomAbout and slide: what is under the finger stays under it" {
+    // Turned and mirrored too: a map in any position.
+    var cam: Camera2D = .{ .target = .{ 3, -2 }, .offset = .{ 200, 100 }, .zoom = 20, .rotation = 0.5, .flip_y = true };
+    const finger: Vec2 = .{ 310, 45 };
+    const held: Vec2 = cam.screenToWorld(finger);
+    cam.zoomAbout(finger, 2.5);
+    try expectApproxEqAbs(@as(f32, 50), cam.zoom, 1.0e-3);
+    const after_zoom: Vec2 = cam.worldToScreen(held);
+    try expectApproxEqAbs(finger[0], after_zoom[0], 1.0e-2);
+    try expectApproxEqAbs(finger[1], after_zoom[1], 1.0e-2);
+    cam.slide(.{ -30, 12 });
+    const after_slide: Vec2 = cam.worldToScreen(held);
+    try expectApproxEqAbs(finger[0] - 30, after_slide[0], 1.0e-2);
+    try expectApproxEqAbs(finger[1] + 12, after_slide[1], 1.0e-2);
 }
 
 test "zm.Camera2D flip_y" {

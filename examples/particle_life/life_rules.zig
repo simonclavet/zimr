@@ -17,6 +17,9 @@ const sinTurns = zm.sinTurns;
 /// Past eight, the eye no longer tells their colours apart.
 pub const most_kinds: u32 = 8;
 
+/// The two ends of a number: of its slider, and of what a pasted text may ask for.
+pub const Range = struct { f32, f32 };
+
 /// What one kind feels for another. Lengths are in reaches: 1 is the longest there is.
 pub const Pair = struct {
     /// From -1, it flees it, to 1, it goes after it.
@@ -25,6 +28,12 @@ pub const Pair = struct {
     core: f32,
     /// Farther than this, it feels nothing.
     reach: f32,
+
+    pub const ranges = struct {
+        pub const pull: Range = .{ -1, 1 };
+        pub const core: Range = .{ 0.02, 0.9 };
+        pub const reach: Range = .{ 0.1, 1 };
+    };
 };
 
 /// What the kind `mine` feels for the kind `other` is `table[mine][other]`. The two need not agree.
@@ -40,6 +49,13 @@ pub const Rules = struct {
     kinship: f32 = 0.3,
     /// At 0 all the pairs have the same core and the same reach. At 1 each has its own.
     variety: f32 = 0.5,
+
+    pub const ranges = struct {
+        pub const kinds: Range = .{ 1, most_kinds };
+        pub const chase: Range = .{ 0, 1 };
+        pub const kinship: Range = .{ -1, 1 };
+        pub const variety: Range = .{ 0, 1 };
+    };
 };
 
 /// A number from 0 to 1, always the same one for the same seed and the same place.

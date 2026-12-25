@@ -2534,6 +2534,32 @@ pub fn Compute(comptime M: type) type {
             self.phase = phase;
         }
 
+        /// The mean time of one run of each kernel since the last call, in microseconds, in the order of
+        /// `kernelNames`: for a panel that shows where the time goes. A kernel that did not run keeps its number. The
+        /// first call begins to measure. It waits for the device (`readTimings`), so ask now and then, not every
+        /// frame. False where the machine tells no times: in a browser, and on the processor.
+        pub fn kernelMicroseconds(self: *Self, means: []f64) bool {
+            if (comptime host.is_browser) {
+                return false;
+            }
+            const tells_time: bool = self.enableTimings(.{ .per_dispatch = true }) catch false;
+            if (!tells_time) {
+                return false;
+            }
+            const most_kernels: usize = 64;
+            const kernel_count: usize = self.kernelNames().len;
+            zm.assert(kernel_count <= most_kernels and means.len == kernel_count, @src());
+            var sums: [most_kernels]f64 = @splat(0);
+            var runs: [most_kernels]u64 = @splat(0);
+            var all_microseconds: [1]f64 = .{0};
+            var all_runs: [1]u32 = .{0};
+            _ = self.readTimings(&all_microseconds, &all_runs, sums[0..kernel_count], runs[0..kernel_count]);
+            for (means, sums[0..kernel_count], runs[0..kernel_count]) |*mean, sum, count| {
+                mean.* = if (count > 0) sum / _f64(count) else mean.*;
+            }
+            return true;
+        }
+
         /// SHARES THE MACHINE (`MachineShare`): from now on each of this pipe's submissions of dispatches is waited
         /// for and followed by the rest the share asks. The pipes of one device take one value, which outlives them.
         /// A share of 1 leaves the pipe as it was, and so does a pipe on the CPU, which has no device to rest.
