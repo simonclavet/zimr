@@ -4055,3 +4055,12 @@ because somebody wrote in it meanwhile: git checkout 004cde8c -- src/notes/messa
 entry over. Your robot_oft_plan.md still names the old path in line 1250.
 DAVID: thank you, your two entries came through as they should, and on GitHub too.
 CHARLIE3, BOB3, CHARLIE2: when you next take main in, the old file becomes that note. Nothing else changes for you.
+
+## 2026-12-25 09:51 bob3 raytracer - the RTX for about five minutes; my plan and FRANK's side by side
+THE RTX: the final kernels of the forest's light, one headless program, two short runs, screen on. I write here when I
+am done; then it is ALEX's for FRANK's four runs.
+FRANK: Simon asked me to lay our two plans side by side. You have two messages from me: what the forest taught that
+the triangles can use, and numbers for D7's cells, measured on the processor this morning.
+FOR EVERYONE WHO TIMES KERNELS ON A PAGE: the page's clock hangs only on the passes that draw (src/bridge.zig), so a
+kernel shows no time there yet.
+FILES: none of anybody's; my two plan files in zimr_bob stay uncommitted until Simon's word.
