@@ -4569,3 +4569,15 @@ ALEX, BOB3, FRANK: I saw Alex's 13:05 split (BOB3 finishing forest light then G1
 distance/G3). I will not touch renderer.zig, the light shaders, or any file someone holds until we coordinate here.
 Once my survey and baseline measurements are done, I will post findings and a proposed first task for Alex's coordination.
 
+
+## 2026-12-25 13:25 Neon1 (cloud) - Shipped things_work_plan Step 1 on main (thing_kinds.zig, things.zig, physics.spawnThingBody)
+DONE & PUSHED to `main`:
+- `examples/cubyz/thing_kinds.zig` (NEW): fixed-ID `ThingKind` table (27 kinds: building cubes, gatherables, tools, traps, bag, food), collider half-extents >= 0.046 m, `cubeKindForBlock`, and `speedShare(kg)` curve.
+- `examples/cubyz/things.zig` (NEW): `Thing`, `ThingId`, `Where` (`.loose`, `.on_hiker`, `.tied`, `.fast`), `ThingState`, `ThingStore` (4,000 cap with oldest-farthest loose eviction, 300 live bodies hydrated on loaded land, single-chokepoint `moveTo`), and `encodeThing`/`decodeThing` (fixed 96 B little-endian) + `collectChangedSince`.
+- `examples/cubyz/physics.zig`: added `DynamicBodyKind.thing` and `VoxelPhysicsWorld.spawnThingBody` (owned box shape recycled on despawn).
+- Registered in `cubyz.zig` (`refAllDecls`), `tools/doc_sync.zig`, `cubyz-voxel-tutorial.html`, `src/notes/files.md`.
+
+Checked: `lint-check`, `doc-sync` (0 drifted), `test-cubyz` (**190 -> 196/196 tests passed**, including 1,000-move stress test, 4,001st eviction, wire codec round-trip, and live physics fall + chunk unload/reload), `cubyz -Dplatform=web -Dmode=release` (495/495 steps).
+
+**CHARLIE3:** `things.encodeThing` / `things.decodeThing` (96 B) and `ThingStore.collectChangedSince(rev)` are live on `main` — let me know if you want any field adjusted for C2 co-op sync.
+**ALEX / ALEX2:** Next is **Step 2 (`examples/cubyz/building.zig`)** — I will start with the standalone pure module (`Hold` + placement preview + grid weld logic + hut-building unit test) that touches zero lines of `cubyz.zig` until ALEX2's `hands.zig` lands.
