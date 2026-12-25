@@ -7315,6 +7315,11 @@ pub const UiContext = struct {
     /// Set the frame `active_id` was set non-zero - used for one-
     /// shot logic like "did the user just start a drag?"
     active_id_just_activated: bool = false,
+    /// The field one types in, and the last frame that drew it with the keyboard (`keepTyping`).
+    typing_id: Id = 0,
+    typing_frame: u64 = 0,
+    /// Whether the last frame saw the mouse button up (`letGoOfVanishedItem`).
+    saw_button_up: bool = true,
     /// When true, the NEXT focusable widget submitted this frame
     /// claims keyboard focus (`active_id` set to that widget's id).
     /// Set by `ui.setKeyboardFocusHere()`; cleared either by the
@@ -8021,6 +8026,8 @@ pub const UiContext = struct {
         if (self.frame_count == 0) {
             tryAutoLoad(self);
         }
+        letGoOfVanishedItem(self);
+        self.saw_button_up = !self.input.mouse_left_down;
         self.frame_count += 1;
         // clear per-frame dockspace tracking.
         // Apps using docking re-submit their `dockSpace(...)` widgets
@@ -8674,6 +8681,36 @@ pub fn widgetId(
 ) Id {
     const seed: Id = ctx.id_stack.top() orelse w.id;
     return hashStr(seed, label);
+}
+
+/// A field that has the keyboard says in every frame that it is still there (`letGoOfVanishedItem`).
+fn keepTyping(ctx: *UiContext, id: Id) void {
+    if (ctx.active_id == id) {
+        ctx.typing_id = id;
+        ctx.typing_frame = ctx.frame_count;
+    }
+}
+
+/// Takes the keyboard or the mouse back, at the start of a frame, from an item that went away with it. An item lets go
+/// by itself, but only where it is drawn: a field at Enter, at Escape or at a click elsewhere, all others once the
+/// mouse button is up. One whose window closed before that held on for ever: `wantCaptureKeyboard` and
+/// `wantCaptureMouse` never said no again, and no key reached the program. Dear ImGui does the same in `NewFrame`
+/// (`ActiveIdIsAlive`).
+fn letGoOfVanishedItem(ctx: *UiContext) void {
+    const is_typing: bool = ctx.active_id != 0 and ctx.active_id == ctx.typing_id;
+    const is_gone: bool = if (is_typing)
+        ctx.typing_frame != ctx.frame_count
+    else
+        ctx.saw_button_up and !ctx.input.mouse_left_released;
+    if (!is_gone) {
+        return;
+    }
+    ctx.active_id = 0;
+    if (is_typing) {
+        // In a browser the page's own field still lies where this one was.
+        hideOverlayInput();
+        hideOverlayTextarea();
+    }
 }
 
 /// The vertical scrollbar's width, and the gap between it and the window's right edge (`renderScrollbar`).
@@ -15591,6 +15628,7 @@ fn inputScalarInRect(
         }
         ctx.scalar_edit_len = 0;
     }
+    keepTyping(ctx, id);
 
     // Render frame.
     const bg_col: Color = if (is_focused)
@@ -24639,6 +24677,80 @@ test "P9.2: enter_returns_true + escape_clears: Esc cancels (returns false, buf 
 }
 
 // ============================================================================
+// An item that goes away while it holds the keyboard or the mouse
+// ============================================================================
+
+/// What the tests below draw in their window, one at a time.
+const HoldingItem = enum { text_line, text_lines, number, slider, button };
+
+/// A window with one item in it, and what the item works on.
+const HoldingTest = struct {
+    env: TestEnv,
+    text: [16]u8 = @splat(0),
+    text_length: usize = 0,
+    number: i32 = 7,
+    amount: f32 = 0.5,
+
+    /// One frame that sees `snapshot`: the window with `item`, or empty. Returns the item's middle.
+    fn drawFrame(self: *HoldingTest, snapshot: InputSnapshot, item: ?HoldingItem) Vec2 {
+        const ui: Ui = self.env.beginFrameWith(snapshot);
+        const options: WindowOpts = .{ .initial_pos = .{ 20, 20 }, .initial_size = .{ 400, 300 } };
+        const window: WindowHandle = ui.window("items", options) orelse unreachable;
+        defer window.close();
+        const drawn: HoldingItem = item orelse return .{ 0, 0 };
+        _ = switch (drawn) {
+            .text_line => ui.inputText("##item", &self.text, &self.text_length, .{}),
+            .text_lines => ui.inputTextMultiline("##item", &self.text, &self.text_length, .{ 200, 60 }, .{}),
+            .number => ui.inputInt("##item", &self.number, .{}),
+            .slider => ui.slider("##item", &self.amount, .{}),
+            .button => ui.button("item", .{}),
+        };
+        const rect: Rectangle = window.win.layout.last_item_rect;
+        return .{ rect.x + 0.5 * rect.width, rect.y + 0.5 * rect.height };
+    }
+
+    fn holdsKeyboard(self: *HoldingTest) bool {
+        const ui: Ui = .{ .ctx = &self.env.ctx };
+        return ui.wantCaptureKeyboard();
+    }
+};
+
+test "a field that goes away while one types in it lets go of the keyboard" {
+    for ([_]HoldingItem{ .text_line, .text_lines, .number }) |item| {
+        var held: HoldingTest = .{ .env = TestEnv.init(testing_allocator) };
+        defer held.env.deinit();
+        const middle: Vec2 = held.drawFrame(.{}, item);
+        _ = held.drawFrame(.{ .mouse_pos = middle, .mouse_left_down = true, .mouse_left_clicked = true }, item);
+        _ = held.drawFrame(.{ .mouse_pos = middle, .mouse_left_released = true }, item);
+        // As long as it is drawn it has the keyboard, whatever the mouse does.
+        for (0..3) |_| {
+            _ = held.drawFrame(.{ .mouse_pos = middle }, item);
+            try expect(held.holdsKeyboard());
+        }
+        _ = held.drawFrame(.{}, null);
+        _ = held.drawFrame(.{}, null);
+        try expect(!held.holdsKeyboard());
+    }
+}
+
+test "an item that goes away under the mouse button lets go once the button is up" {
+    for ([_]HoldingItem{ .slider, .button }) |item| {
+        var held: HoldingTest = .{ .env = TestEnv.init(testing_allocator) };
+        defer held.env.deinit();
+        const middle: Vec2 = held.drawFrame(.{}, item);
+        _ = held.drawFrame(.{ .mouse_pos = middle, .mouse_left_down = true, .mouse_left_clicked = true }, item);
+        // The press was the item's: until the button is up the program does not get what is left of it.
+        for ([_]?HoldingItem{ item, null, null }) |drawn| {
+            _ = held.drawFrame(.{ .mouse_pos = middle, .mouse_left_down = true }, drawn);
+            try expect(held.holdsKeyboard());
+        }
+        _ = held.drawFrame(.{ .mouse_pos = middle, .mouse_left_released = true }, null);
+        _ = held.drawFrame(.{ .mouse_pos = middle }, null);
+        try expect(!held.holdsKeyboard());
+    }
+}
+
+// ============================================================================
 // Animation primitive tests - tween + spring (label-keyed, dt-driven)
 // ============================================================================
 
@@ -33414,6 +33526,7 @@ fn inputTextImpl(
         // Advance the blink timer (host-only cursor blink).
         ctx.input_text_state.blink_t += ctx.input.delta_time;
     }
+    keepTyping(ctx, id);
 
     // ---- Render
     const bg: Color = if (ctx.active_id == id)
@@ -34001,6 +34114,7 @@ fn inputTextMultilineImpl(
 
         ctx.input_text_state.blink_t += ctx.input.delta_time;
     }
+    keepTyping(ctx, id);
 
     // ---- Render
     const bg: Color = if (ctx.active_id == id)
