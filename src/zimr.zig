@@ -494,6 +494,11 @@ pub const robot_dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 /// What a motion asks of Geno that no body can do - toes that slide, the floor, his joints' ranges, jolts - measured
 /// before any training (`src/notes/robotgpu_plan.md` 4.7).
 pub const stream_measures = @import("stream_measures.zig");
+/// The ground a training character walks on, columns with flat tops as the game's land, and a robot's contacts with it.
+pub const robot_ground = @import("robot_ground.zig");
+/// A motion made on a flat floor laid on that ground: each foot on its step, the hips after them, the legs bent to
+/// reach.
+pub const robot_climb = @import("robot_climb.zig");
 pub const robot_policy = @import("robot_policy.zig");
 pub const robot_ppo_track = @import("robot_ppo_track.zig");
 /// The latent world model and its normaliser - a page needs the normaliser to build a learner.

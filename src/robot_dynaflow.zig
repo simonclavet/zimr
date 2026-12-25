@@ -64,6 +64,7 @@ const zm = @import("zm");
 const zn = @import("zn");
 const rbt = @import("robot");
 const track = @import("robot_track.zig");
+const robot_ground = @import("robot_ground.zig");
 const dance = @import("robot_dance.zig");
 const latent = @import("robot_latent.zig");
 const gradient = @import("robot_track_gradient.zig");
@@ -185,6 +186,7 @@ pub fn targetBlock(
     const clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
     const clock: rbt.ReferenceClock = fleet.clockAhead(character, decisions_ahead * rule.decision_steps);
     fleet.referenceFeaturesOfClock(clip, clock, scratch.raw_features, scratch.reference);
+    track.lowerHeights(scratch.raw_features, fleet.m.body_count, fleet.levels[character]);
     rule.normalizer.toNormal(scratch.raw_features, out_block[0..feature_count]);
     const root_slots: *[rbt.root_target_size]f32 = out_block[feature_count..][0..rbt.root_target_size];
     if (!rule.root_target) {
@@ -195,18 +197,22 @@ pub fn targetBlock(
     root_slots.* = poseSeenFrom(viewer, bodyPose(scratch.reference.state, fleet.root));
 }
 
-/// THE STATE AS THE POLICY READS IT, of a character's data `data` - a fleet's character or a look-ahead's copy
-/// (`track.CharacterApart`), forward-current: its bodies in its root's frame (`track.local`), normalised - into
-/// `out_features` (`scratch.raw_features.len` numbers), the state left in `scratch.simulated`.
+/// THE STATE AS THE POLICY READS IT, of `data` - character `character` of `fleet`, or a look-ahead's copy of it
+/// (`track.CharacterApart`), forward-current: its bodies in its root's frame (`track.local`), their heights from its
+/// level (`Fleet.levels`), normalised - into `out_features` (`scratch.raw_features.len` numbers). The state is left in
+/// `scratch.simulated`, its lowest points over the ground the character walks on.
 pub fn dataFeaturesInto(
     fleet: *const track.Fleet,
+    character: usize,
     data: *const rbt.Data,
     rule: BlockRule,
     scratch: BlockScratch,
     out_features: []f32,
 ) void {
     track.stateOf(fleet.m, data, scratch.simulated);
+    fleet.readOverGround(character, scratch.simulated);
     track.local(scratch.simulated.*, fleet.root, scratch.raw_features);
+    track.lowerHeights(scratch.raw_features, fleet.m.body_count, fleet.levels[character]);
     rule.normalizer.toNormal(scratch.raw_features, out_features);
 }
 
@@ -220,14 +226,15 @@ pub fn stateFeaturesInto(
     scratch: BlockScratch,
     out_features: []f32,
 ) void {
-    dataFeaturesInto(fleet, &fleet.data[character], rule, scratch, out_features);
+    dataFeaturesInto(fleet, character, &fleet.data[character], rule, scratch, out_features);
 }
 
-/// X1-hat's BLOCK OF A CHARACTER's DATA `data` - a fleet's character or a look-ahead's copy, forward-current: its
+/// X1-hat's BLOCK OF `data` - character `character` of `fleet` or a look-ahead's copy of it, forward-current: its
 /// features, normalised, then its root seen from `viewer` - into `out_block` (`blockWidth`). The features are the
 /// state the policy reads (`dataFeaturesInto`); the same numbers as X_1's block, made from the simulated character.
 pub fn rolledBlockOfData(
     fleet: *const track.Fleet,
+    character: usize,
     data: *const rbt.Data,
     rule: BlockRule,
     scratch: BlockScratch,
@@ -239,7 +246,7 @@ pub fn rolledBlockOfData(
         out_block.len,
         feature_count,
     });
-    dataFeaturesInto(fleet, data, rule, scratch, out_block[0..feature_count]);
+    dataFeaturesInto(fleet, character, data, rule, scratch, out_block[0..feature_count]);
     const root_slots: *[rbt.root_target_size]f32 = out_block[feature_count..][0..rbt.root_target_size];
     if (!rule.root_target) {
         @memset(root_slots, 0);
@@ -257,7 +264,7 @@ pub fn rolledBlock(
     viewer: rbt.Pose,
     out_block: []f32,
 ) void {
-    rolledBlockOfData(fleet, &fleet.data[character], rule, scratch, viewer, out_block);
+    rolledBlockOfData(fleet, character, &fleet.data[character], rule, scratch, viewer, out_block);
 }
 
 /// THE SQUARED TERM OF ONE BLOCK (5.5): l = the sum over the block's numbers of w (x-hat - x)^2, over their count |X|
@@ -318,6 +325,7 @@ pub fn rolledBlockBackward(
         feature_count,
     });
     track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
+    fleet.readOverGround(character, scratch.simulated);
     const features_gradient: []const f32 = block_gradient[0..feature_count];
     for (scratch.raw_features, features_gradient, rule.normalizer.spread) |*raw_entry, normalised, feature_spread| {
         raw_entry.* = normalised / feature_spread;
@@ -946,8 +954,9 @@ pub fn referenceOrder(
         const clip_index: usize = fleet.clip_of[character];
         order.style = book.styleOf(fleet.clips[clip_index], fleet.frame[character]);
         const reference_root: rbt.Pose = fleet.referenceRootAt(clip_index, fleet.clockOf(character));
-        const root_height: f32 = fleet.data[character].body_positions[fleet.root][2];
-        const is_down: bool = root_height < down_share * reference_root.pos[2];
+        const level: f32 = fleet.levels[character];
+        const root_height: f32 = fleet.data[character].body_positions[fleet.root][2] - level;
+        const is_down: bool = root_height < down_share * (reference_root.pos[2] - level);
         if (is_down and order.style != null) {
             order.style = .rise;
         }
@@ -1074,12 +1083,14 @@ pub const Steering = struct {
 /// behind, its bit - 22.
 pub const input_width: usize = character_input.number_count + path_width + 1;
 
-/// WHAT A CONDITION TELLS AFTER ITS SITES: nothing more; the order (`orderInto`), which v9's policies read; or the
-/// input (`inputInto`), v10's.
+/// WHAT A CONDITION TELLS AFTER ITS SITES: nothing more; the order (`orderInto`), which v9's policies read; the input
+/// (`inputInto`), v10's; or the input and then the ground before him (`groundInto`), for who walks on more than a
+/// floor.
 pub const AfterSites = enum {
     nothing,
     order,
     input,
+    input_on_ground,
 
     /// How many numbers it takes.
     pub fn width(told: AfterSites) usize {
@@ -1087,13 +1098,19 @@ pub const AfterSites = enum {
             .nothing => 0,
             .order => order_width,
             .input => input_width,
+            .input_on_ground => input_width + robot_ground.look_width,
         };
+    }
+
+    /// Whether the input is told, with the ground or without.
+    pub fn readsInput(told: AfterSites) bool {
+        return told == .input or told == .input_on_ground;
     }
 
     /// How a fleet reads a heading for a policy told this: untilted for the input's, flattened for every other, as
     /// they were trained.
     fn heading(told: AfterSites) track.Heading {
-        return if (told == .input) .untilted else .flattened;
+        return if (told.readsInput()) .untilted else .flattened;
     }
 
     /// `base` AS THE OPTIONS OF THE FLEET A POLICY TOLD THIS IS TRAINED, JUDGED OR PLAYED ON: its heading, and the path
@@ -1101,13 +1118,13 @@ pub const AfterSites = enum {
     pub fn fleetOptions(told: AfterSites, base: track.Fleet.Options) track.Fleet.Options {
         var options: track.Fleet.Options = base;
         options.heading = told.heading();
-        options.keeps_path = told == .input;
+        options.keeps_path = told.readsInput();
         return options;
     }
 
     /// Whether a fleet of `options` is one for a policy told this (`fleetOptions`).
     pub fn fitsFleet(told: AfterSites, options: track.Fleet.Options) bool {
-        const has_path: bool = options.keeps_path or told != .input;
+        const has_path: bool = options.keeps_path or !told.readsInput();
         return has_path and options.heading == told.heading();
     }
 };
@@ -1120,7 +1137,7 @@ pub fn toldConditionWidth(times_ahead: []const u32, told: AfterSites) usize {
 /// WHAT A CONDITION OF `condition_width` NUMBERS TELLS AFTER ITS SITES: a policy's file keeps its condition's width,
 /// and no two of the kinds are as wide. Null: no condition is so wide.
 pub fn afterSitesOf(condition_width: usize, times_ahead: []const u32) ?AfterSites {
-    for ([_]AfterSites{ .nothing, .order, .input }) |told| {
+    for ([_]AfterSites{ .nothing, .order, .input, .input_on_ground }) |told| {
         if (condition_width == toldConditionWidth(times_ahead, told)) {
             return told;
         }
@@ -1242,6 +1259,18 @@ pub fn inputInto(input: CharacterInput, behind: ?Path, frame: rbt.Pose, out: []f
     }
 }
 
+/// THE GROUND AS CHARACTER `character` SEES IT, into `out` (`robot_ground.look_width` numbers), after the input in the
+/// condition of a policy told `.input_on_ground`: from his heading frame `frame`, over the level his heights are read
+/// from (`track.Fleet.levels`). On a floor, zeros.
+pub fn groundInto(
+    fleet: *const track.Fleet,
+    character: usize,
+    frame: rbt.Pose,
+    out: []f32,
+) void {
+    robot_ground.lookInto(fleet.groundOf(character), frame, fleet.levels[character], out);
+}
+
 /// The time a plain clip's velocity is averaged over (`inputsOfClip`): about half a step, so that what is asked is
 /// where the body goes, not how its hips sway.
 const asked_velocity_seconds: f32 = 0.25;
@@ -1286,10 +1315,12 @@ pub fn inputsOfClip(
 }
 
 /// WHETHER A RUN's POLICY READS THE INPUT, and in how many of its windows a character is told the path behind it as
-/// well: the rest of the time it learns to do without. What is asked is told in every one.
+/// well: the rest of the time it learns to do without. What is asked is told in every one - and where it `sees_ground`,
+/// the ground before it (`AfterSites.input_on_ground`).
 pub const InputDraw = struct {
     enabled: bool = false,
     path_behind: f32 = 0.5,
+    sees_ground: bool = false,
 };
 
 // =============================================================================
@@ -1652,7 +1683,10 @@ pub const WindowDraw = struct {
         if (rule.order_draw.enabled) {
             return .order;
         }
-        return if (rule.input_draw.enabled) .input else .nothing;
+        if (!rule.input_draw.enabled) {
+            return .nothing;
+        }
+        return if (rule.input_draw.sees_ground) .input_on_ground else .input;
     }
 
     /// WHETHER THE POLICY LEARNS TO FOLLOW WHAT IT IS HANDED: most of its flow times tracking's, and most of its
@@ -2003,6 +2037,8 @@ pub const ChunkTerms = struct {
         scratch: BlockScratch,
     ) void {
         const fleet: *const track.Fleet = terms.fleet;
+        // First of all: X_1 below, and every state the chunk's decisions end in, are read from this level.
+        fleet.takeLevel(character);
         track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
         const viewer: rbt.Pose = bodyPose(scratch.simulated.*, fleet.root);
         terms.viewers[character] = viewer;

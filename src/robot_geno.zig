@@ -53,6 +53,7 @@ const latent = @import("robot_latent.zig");
 const robot_policy = @import("robot_policy.zig");
 const robot_gym = @import("robot_gym.zig");
 /// The task's servo - the law a policy acts through - which Geno must be driven by unchanged (R8a).
+const robot_ground = @import("robot_ground.zig");
 const robot_track = @import("robot_track.zig");
 const gradient = @import("robot_track_gradient.zig");
 const rbt = @import("robot");
@@ -96,6 +97,7 @@ const normalize4 = zm.normalize4;
 const isFinite = zm.isFinite;
 const atan2Rad = zm.atan2Rad;
 const trunci = zm.trunci;
+const inf = zm.inf;
 const _f32 = zm._f32;
 const pow = zm.pow;
 const _f64 = zm._f64;
@@ -11630,17 +11632,8 @@ const DecisionProbe = struct {
     }
 };
 
-test "robot_geno: a decision backwards - the state, the choice and the actions before, by the fleet's decision (N1d)" {
-    // Geno on the dance's floor, 2 s into its 5-15 s stretch, the decision as the nights' trainer makes it: the choice
-    // blended into the action given before at 0.25 (the offsets) and 0.5 (the limbs' stiffnesses), two physics steps,
-    // the physics-rate filter at 0.8 and 0.6, the limbs' stiffness on, the floor's contacts, the servo's bound out of
-    // reach; the solve converged (a hundred rounds), so the implicit function theorem holds. Two balls' boxes drawn
-    // tight round their start in one lane - 0.02 rad - and wide in the others, so their targets are held in that lane
-    // and free in the rest. The backward's cotangents against central differences of `decideRecorded` itself along
-    // random directions in each of the decision's inputs - the positions (along their tangents, extrapolated from h and
-    // 3h as the floor's step test does), the velocities, the choice, the action given before and the filter's state
-    // before - every step's active rows the same across each difference (`DecisionProbe`). And the record replays its
-    // decision to the bit (`stepStartRemade`, then `rbt.step`).
+/// N1D's DECISION WALKED BACKWARDS AND HELD AGAINST DIFFERENCES, on the floor or, with a `ground`, on its columns.
+fn expectDecisionBackward(ground: ?robot_ground.Field) !void {
     const gpa: Allocator = testing_allocator;
     const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
@@ -11651,6 +11644,7 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
     m.opt.solver.tolerance = 1.0e-10;
     var task_options: robot_track.Task = .{};
     task_options.gains.max_acceleration = 1.0e6;
+    task_options.ground = ground;
     const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
         .envs = 1,
         .capacity = 16,
@@ -11661,8 +11655,15 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
         .task = task_options,
     });
     defer fleet.deinit();
+    if (ground != null) {
+        fleet.ground_places[0].steepness = 1;
+    }
     fleet.startAt(0, 0, 120);
     const d: *rbt.Data = &fleet.data[0];
+    if (ground != null) {
+        // Rested on the higher columns he would touch no other: let down until the lower ones carry him too.
+        _ = rbt.liftFreeRoot(m, d, -0.006);
+    }
     const width: usize = fleet.action_width;
     const joint_numbers: usize = rbt.actionSize(m);
     const dof_count: usize = m.dof_count;
@@ -11778,8 +11779,16 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
     }
     try expect(held_balls >= 1);
     // The record replays its decision to the bit.
+    var lowest_contact: f32 = inf(f32);
+    var highest_contact: f32 = -inf(f32);
+    var at_edges: usize = 0;
     for (unperturbed.steps, 0..) |step_record, physics_step| {
         try fleet.stepStartRemade(0, unperturbed.frame_time, step_record, 0);
+        for (d.contacts[0..d.contact_count]) |contact| {
+            lowest_contact = @min(lowest_contact, contact.position[2]);
+            highest_contact = @max(highest_contact, contact.position[2]);
+            at_edges += @intFromBool(contact.slide != null);
+        }
         rbt.step(m, d);
         const is_last: bool = physics_step + 1 == unperturbed.steps.len;
         const next_step: usize = @min(physics_step + 1, unperturbed.steps.len - 1);
@@ -11787,6 +11796,15 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
         const next_velocities: []const f32 = if (is_last) end_velocities else unperturbed.steps[next_step].velocities;
         try expectEqualSlices(f32, next_positions, d.joint_positions);
         try expectEqualSlices(f32, next_velocities, d.joint_velocities);
+    }
+    if (ground != null) {
+        report.print("\n  N1d on uneven ground: contacts from {d:.4} m to {d:.4} m, {d} at an edge", .{
+            lowest_contact,
+            highest_contact,
+            at_edges,
+        });
+        try expect(highest_contact - lowest_contact > 0.002);
+        try expect(at_edges > 0);
     }
     // The backward.
     var scratch: robot_track.DecisionAdjointScratch = try .init(gpa, m, width);
@@ -11915,6 +11933,79 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
         }
     }
     try expect(all_agree);
+}
+
+test "robot_geno: a decision backwards - the state, the choice and the actions before, by the fleet's decision (N1d)" {
+    // Geno on the dance's floor, 2 s into its 5-15 s stretch, the decision as the nights' trainer makes it: the choice
+    // blended into the action given before at 0.25 (the offsets) and 0.5 (the limbs' stiffnesses), two physics steps,
+    // the physics-rate filter at 0.8 and 0.6, the limbs' stiffness on, the floor's contacts, the servo's bound out of
+    // reach; the solve converged (a hundred rounds), so the implicit function theorem holds. Two balls' boxes drawn
+    // tight round their start in one lane - 0.02 rad - and wide in the others, so their targets are held in that lane
+    // and free in the rest. The backward's cotangents against central differences of `decideRecorded` itself along
+    // random directions in each of the decision's inputs - the positions (along their tangents, extrapolated from h and
+    // 3h as the floor's step test does), the velocities, the choice, the action given before and the filter's state
+    // before - every step's active rows the same across each difference (`DecisionProbe`). And the record replays its
+    // decision to the bit (`stepStartRemade`, then `rbt.step`).
+    try expectDecisionBackward(null);
+}
+
+test "robot_geno: a decision backwards on uneven ground - his feet on columns of two heights" {
+    // N1d once more, his feet on a board of columns a third of a metre wide, every other one 4 mm higher: they touch
+    // tops of two heights in the same step.
+    var heights: [64]f32 = undefined;
+    for (&heights, 0..) |*height, index| {
+        const is_high: bool = (index / 8 + index % 8) % 2 == 1;
+        height.* = if (is_high) 0.004 else 0;
+    }
+    try expectDecisionBackward(.{ .side_bits = 3, .heights = &heights });
+}
+
+test "robot_geno: on uneven ground whose steps have not grown a fleet is a fleet on the floor, to the bit" {
+    // Two fleets on the dance, the same actions at random for a second: one on the floor, one on a field of hills
+    // whose steps have not grown (`robot_ground.Place.steepness` 0).
+    const gpa: Allocator = testing_allocator;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
+    defer task.deinit();
+    const hills: robot_ground.Hills = .{};
+    const heights: []f32 = try hills.make(gpa);
+    defer gpa.free(heights);
+    const grounds = [2]?robot_ground.Field{ null, .{ .side_bits = hills.side_bits, .heights = heights } };
+    var fleets: [2]*robot_track.Fleet = undefined;
+    var made: usize = 0;
+    defer {
+        for (fleets[0..made]) |fleet| {
+            fleet.deinit();
+        }
+    }
+    for (&fleets, grounds) |*fleet, ground| {
+        var task_options: robot_track.Task = .{};
+        task_options.ground = ground;
+        fleet.* = try robot_track.Fleet.init(gpa, &task.imported.model, &.{&task.clip}, .{
+            .envs = 3,
+            .capacity = 16,
+            .decide_every = 2,
+            .limb_stiffness = true,
+            .task = task_options,
+        });
+        made += 1;
+    }
+    var prng: Random.DefaultPrng = .init(5);
+    const random: Random = prng.random();
+    const actions: []f32 = try gpa.alloc(f32, 3 * fleets[0].action_width);
+    defer gpa.free(actions);
+    for (0..60) |_| {
+        for (actions) |*action| {
+            action.* = 0.3 * random.floatNorm(f32);
+        }
+        for (fleets) |fleet| {
+            _ = fleet.step(actions);
+        }
+        for (fleets[0].data, fleets[1].data) |*on_the_floor, *on_land| {
+            try expectEqualSlices(f32, on_the_floor.joint_positions, on_land.joint_positions);
+            try expectEqualSlices(f32, on_the_floor.joint_velocities, on_land.joint_velocities);
+        }
+        try expectEqualSlices(f32, fleets[0].rewards, fleets[1].rewards);
+    }
 }
 
 /// A DECISION BACKWARDS COMMANDED BY POSE, in form `command` (dynaflow_plan.md's DF2; robotgpu_plan.md's D21 for

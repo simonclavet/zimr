@@ -78,6 +78,7 @@ const dance = @import("robot_dance.zig");
 const zimrphysics = @import("zimrphysics.zig");
 const robot_physics = @import("robot_physics.zig");
 const rmx = @import("robot_maximal.zig");
+const robot_ground = @import("robot_ground.zig");
 
 const Allocator = std.mem.Allocator;
 const Vec = zm.Vec;
@@ -497,6 +498,15 @@ pub fn local(state: State, root: usize, out: []f32) void {
     // The world's up, in the root's frame: everything else here is blind to how the character is
     // tilted, and this is what tells it.
     writeVecAt(out, up_at, rotate(to_local, vec(0, 0, 1)));
+}
+
+/// THE HEIGHTS AMONG A STATE's FEATURES (`local`) READ FROM `level` and not from the world's 0 (`Fleet.levels`): the
+/// same body on a hill as on a floor. The level is no part of the body, so the features' backward is the same.
+pub fn lowerHeights(features: []f32, body_count: usize, level: f32) void {
+    const layout: rbt.LocalLayout = .of(@intCast(body_count));
+    for (features[layout.heights_at..layout.up_at]) |*height| {
+        height.* -= level;
+    }
 }
 
 /// THE STATE's FEATURES' GRADIENT TAKEN BACK (`local`, backward): the road from a network that reads the state - a
@@ -2233,6 +2243,9 @@ pub const Task = struct {
     /// Where a step's contacts come from (`ContactSource`); the floor's friction is `floor_friction` either way,
     /// combined with each geom's by the source's own rule - robot.zig's MuJoCo's, the larger of the two.
     contacts: ContactSource = .robot_floor,
+    /// THE LAND THEY WALK ON (`robot_ground.zig`), which each character meets from a place of his own
+    /// (`Fleet.ground_places`) with `floor_friction`; null, a flat floor at 0. Made by `.robot_floor` alone.
+    ground: ?robot_ground.Field = null,
     /// Rest every reset ON the floor (`rbt.restOnFloor`, 1 mm clear): a pose copied from a capture sinks its feet
     /// into the simulated floor, and the solver kicks the body out of it on the first step - at every episode
     /// start. Off for the old robot; Geno's task sets it.
@@ -3540,6 +3553,11 @@ pub const Fleet = struct {
     /// its BLEND (`rbt.ReferenceBlend`), the motion it is leaving while one lasts.
     placements: []rbt.ReferencePlacement,
     blends: []rbt.ReferenceBlend,
+    /// EACH CHARACTER's OWN PLACE ON THE LAND (`Task.ground`), its owner's to change between two decisions - never
+    /// between a decision and its backward - and THE LEVEL his heights are read from (`takeLevel`), which a chunk's
+    /// learner takes as the chunk begins and which stands still until the next. A flat floor's are 0.
+    ground_places: []robot_ground.Place,
+    levels: []f32,
     /// HOME AND THE WAY. A character that lost its reference may be given A WAY back - another motion placed on it,
     /// for its tracker to follow home (`beginWay`): a get-up where it lies, a walk toward where its reference went.
     /// From then on its reference IS the way: what the servo aims at, what the policy reads as its goal, what the
@@ -3852,6 +3870,8 @@ pub const Fleet = struct {
             .playheads = undefined,
             .placements = undefined,
             .blends = undefined,
+            .ground_places = undefined,
+            .levels = undefined,
             .follows_way = undefined,
             .home_clips = undefined,
             .home_clocks = undefined,
@@ -3951,6 +3971,8 @@ pub const Fleet = struct {
             .phase = try owned.alloc(f32, options.envs),
             .placements = try owned.alloc(rbt.ReferencePlacement, options.envs),
             .blends = try owned.alloc(rbt.ReferenceBlend, options.envs),
+            .ground_places = try owned.alloc(robot_ground.Place, options.envs),
+            .levels = try owned.alloc(f32, options.envs),
             .follows_way = try owned.alloc(bool, options.envs),
             .home_clips = try owned.alloc(usize, options.envs),
             .home_clocks = try owned.alloc(rbt.ReferenceClock, options.envs),
@@ -4153,6 +4175,12 @@ pub const Fleet = struct {
         @memset(fleet.steps_since_loss, 0);
         @memset(fleet.returned, false);
         @memset(fleet.watched_push_left, 0);
+        @memset(fleet.ground_places, .{});
+        @memset(fleet.levels, 0);
+        const has_a_ground: bool = options.task.ground != null;
+        const starts_unmoved: bool = options.start_noise.pose == 0 and options.start_noise.velocity == 0;
+        const ground_is_met: bool = options.task.contacts == .robot_floor and starts_unmoved;
+        assertf(!has_a_ground or ground_is_met, @src(), "a ground's contacts are robot.zig's, its starts unmoved", .{});
         if (options.keeps_path) {
             fleet.places_behind = try owned.alloc(PlaceBehind, options.envs * decisions_kept_behind);
         }
@@ -4270,6 +4298,50 @@ pub const Fleet = struct {
         if (has_room) {
             self.slot_losses[self.slot_loss_count] = .{ .character = @intCast(env), .frame = self.frame[env] };
             self.slot_loss_count += 1;
+        }
+    }
+
+    /// THE GROUND CHARACTER `env` WALKS ON (`Task.ground`), seen from his own place on it; null, a flat floor at 0.
+    pub fn groundOf(self: *const Fleet, env: usize) ?robot_ground.Ground {
+        const field: robot_ground.Field = self.options.task.ground orelse return null;
+        return .{ .field = field, .place = self.ground_places[env] };
+    }
+
+    /// THE LEVEL HIS HEIGHTS ARE READ FROM, taken where character `env` stands now (`levels`): what he and his
+    /// reference are measured from until it is taken again, so a policy sees the same body on a hill as on a floor.
+    pub fn takeLevel(self: *const Fleet, env: usize) void {
+        self.levels[env] = self.levelUnder(env);
+    }
+
+    /// The ground's level where character `env` stands (`robot_ground.Ground.levelAt` under his root): 0 on a floor.
+    pub fn levelUnder(self: *const Fleet, env: usize) f32 {
+        const ground: robot_ground.Ground = self.groundOf(env) orelse return 0;
+        return ground.levelAt(self.data[env].body_positions[self.root]);
+    }
+
+    /// THE LOWEST POINTS OF A STATE, his own or his reference's, READ OVER THE GROUND character `env` walks on and not
+    /// over a floor at 0, where he has one (`robot_ground.bodyClearances`).
+    pub fn readOverGround(self: *const Fleet, env: usize, state: *State) void {
+        const ground: robot_ground.Ground = self.groundOf(env) orelse return;
+        const is_flat: bool = ground.place.steepness == 0;
+        if (is_flat) {
+            for (state.lowest) |*height| {
+                height.* -= ground.place.base;
+            }
+            return;
+        }
+        robot_ground.bodyClearances(self.m, state.positions, state.rotations, ground, state.lowest);
+    }
+
+    /// CHARACTER `env` RESTED on what he stands on, as the task rests a start (`Task.rest_clearance`).
+    fn restWhereHeStands(self: *Fleet, env: usize) void {
+        const clearance: f32 = self.options.task.rest_clearance;
+        const data: *rbt.Data = &self.data[env];
+        const is_on_a_slope: bool = self.ground_places[env].steepness != 0;
+        if (is_on_a_slope) {
+            _ = robot_ground.restOnGround(self.m, data, self.groundOf(env).?, clearance);
+        } else {
+            _ = rbt.restOnFloor(self.m, data, clearance + self.ground_places[env].base);
         }
     }
 
@@ -4996,6 +5068,9 @@ pub const Fleet = struct {
         const action_size: usize = self.action_width;
         const left: LeftBody = self.left_bodies[self.bodies_left % self.left_bodies.len];
         @memcpy(left.positions, data.joint_positions);
+        // As on a floor at 0, wherever he lay: the next one's ground is another.
+        const root_height_at: usize = self.m.joint_first_coordinate[0] + 2;
+        left.positions[root_height_at] -= self.levelUnder(env);
         @memcpy(left.velocities, data.joint_velocities);
         @memcpy(left.applied_action, self.applied_actions[env * action_size ..][0..action_size]);
         @memcpy(left.previous_action, self.previous_actions[env * action_size ..][0..action_size]);
@@ -5105,7 +5180,7 @@ pub const Fleet = struct {
         self.clip_of[env] = clip_index;
         resetToFrame(self.m, &self.data[env], clip, frame);
         if (self.options.task.rest_on_floor) {
-            _ = rbt.restOnFloor(self.m, &self.data[env], self.options.task.rest_clearance);
+            self.restWhereHeStands(env);
         }
         // The start's noise from its own draws: the character, its episode (`rbt.drawNormal`).
         const world: u32 = @intCast(env);
@@ -5206,6 +5281,11 @@ pub const Fleet = struct {
         @memcpy(data.joint_velocities, velocities);
         data.stage = .stale;
         rbt.forward(self.m, data);
+        // A body that lay across a step elsewhere may reach into the ground here.
+        const lies_on_land: bool = self.options.task.ground != null;
+        if (lies_on_land) {
+            self.restWhereHeStands(env);
+        }
         self.commandStartPose(env);
     }
 
@@ -5772,6 +5852,7 @@ pub const Fleet = struct {
         d: *rbt.Data,
         world: *zimrphysics.World,
         bridge: *robot_physics.Bridge,
+        place: robot_ground.Place,
         clip: *const dance.Clip,
         aim: ReferenceAim,
         action: []const f32,
@@ -5828,7 +5909,7 @@ pub const Fleet = struct {
             referenceVelocity(self.m, clip, frame, drive.target_velocity);
             break :blk drive.target_velocity;
         } else null;
-        try self.applyServo(d, world, bridge, clip.frame_time, applied, moving, drive);
+        try self.applyServo(d, world, bridge, place, clip.frame_time, applied, moving, drive);
         // A hand pulling the character, when someone holds one (`pulls`): its force at this state, on the servo's.
         if (pull) |held| {
             _ = rbt.addPullForce(self.m, d, held, drive.pull_jacobian, d.applied_joint_forces);
@@ -5875,6 +5956,7 @@ pub const Fleet = struct {
         d: *rbt.Data,
         world: *zimrphysics.World,
         bridge: *robot_physics.Bridge,
+        place: robot_ground.Place,
         frame_time: f32,
         applied: []const f32,
         moving: ?[]const f32,
@@ -5892,8 +5974,14 @@ pub const Fleet = struct {
         switch (self.options.task.contacts) {
             .robot_floor => {
                 d.clearContacts();
-                const ground: rbt.Floor = .{ .friction = self.options.task.floor_friction };
-                try rbt.pushFloorContacts(self.m, d, ground);
+                const friction: f32 = self.options.task.floor_friction;
+                if (self.options.task.ground) |field| {
+                    const land: robot_ground.Ground = .{ .field = field, .place = place };
+                    try robot_ground.pushGroundContacts(self.m, d, land, friction, 0);
+                } else {
+                    const ground: rbt.Floor = .{ .friction = friction };
+                    try rbt.pushFloorContacts(self.m, d, ground);
+                }
             },
             .physics_engine => {
                 try bridge.sync(world, self.m, d);
@@ -5965,6 +6053,7 @@ pub const Fleet = struct {
                 d,
                 &self.worlds[env],
                 &self.bridges[env],
+                self.ground_places[env],
                 clip,
                 self.aimOf(env),
                 asked,
@@ -6001,7 +6090,16 @@ pub const Fleet = struct {
         self.commandTargets(step_record.reference_pose, step_record.applied[0..joint_numbers], drive);
         const feeds_forward: bool = self.options.task.gains.velocity_feedforward;
         const moving: ?[]const f32 = if (feeds_forward) step_record.target_velocity else null;
-        try self.applyServo(d, &self.worlds[env], &self.bridges[env], frame_time, step_record.applied, moving, drive);
+        try self.applyServo(
+            d,
+            &self.worlds[env],
+            &self.bridges[env],
+            self.ground_places[env],
+            frame_time,
+            step_record.applied,
+            moving,
+            drive,
+        );
         rbt.forward(self.m, d);
     }
 
@@ -6562,6 +6660,7 @@ pub const Fleet = struct {
                 character,
                 world,
                 bridge,
+                self.ground_places[env],
                 clip,
                 aim,
                 action,
@@ -7485,6 +7584,8 @@ pub const Fleet = struct {
             self.decisions_since_push[env] +|= 1;
             stateOf(self.m, d, &self.sim_state);
             self.referenceAt(clip, env);
+            self.readOverGround(env, &self.sim_state);
+            self.readOverGround(env, &self.reference.state);
             // The decision's end kept for its backward, before any restart replaces the state (`StepRecording`), where
             // the recording measures it.
             if (self.recording) |recording| {
@@ -7719,6 +7820,8 @@ pub const CharacterApart = struct {
     /// What the copy's decision is driven toward where it is not the given (`Fleet.askedAction`).
     asked: []f32,
     effort: rbt.EffortSums = .{},
+    /// The character's own place on the land (`Fleet.ground_places`).
+    place: robot_ground.Place = .{},
     /// THE SCRATCH ITS PHYSICS STEPS WORK IN: null, the fleet's first. A copy that decides on a thread, beside others
     /// on theirs, is given its thread's own (`Fleet.drive_scratches`) - and is made in an arena of its own.
     drive: ?*DriveScratch = null,
@@ -7760,6 +7863,7 @@ pub const CharacterApart = struct {
         @memcpy(apart.applied, fleet.applied_actions[env * width ..][0..width]);
         @memcpy(apart.given, given_before);
         apart.effort = .{};
+        apart.place = fleet.ground_places[env];
     }
 
     /// ONE DECISION OF THE COPY, as the fleet's step runs a character's (`Fleet.step`, `Fleet.decideRecorded`):
@@ -7790,6 +7894,7 @@ pub const CharacterApart = struct {
                 apart.data,
                 apart.world,
                 apart.bridge,
+                apart.place,
                 clip,
                 fleet.aimAt(carried),
                 asked,
