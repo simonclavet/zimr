@@ -1331,6 +1331,9 @@ pub fn groundAt(
             ground_m = lerp(bank_m, ground_m, smoothStep(14.0, 84.0, from_shore_m));
             // Whatever the land around does, the water stays in.
             ground_m = lerp(@max(ground_m, rim_m), ground_m, smoothStep(20.0, 60.0, from_shore_m));
+            if (self.chute.active) {
+                ground_m = self.chute.carveGround(place, from_shore_m, ground_m);
+            }
         } else {
             ground_m = water_m - 0.40 - self.deepest_m * smoothStep(0.0, 26.0, -from_shore_m);
             if (self.islet_radius_m &gt; 0.0) {
@@ -1577,8 +1580,40 @@ pub const TerrainGenerator = struct {
         const lake_x: i32 = @floor(landmark.lake[0] * voxel.blocks_per_m);
         const lake_y: i32 = @floor(landmark.lake[1] * voxel.blocks_per_m);
         const climate: ClimateSample = climateInValley(self.sampleClimate(lake_x, lake_y), 1.0);
-        landmark.water_z = landmarks.waterLevelIn(meanHeight(climate, shapeOf(climate)));
+        landmark.attachWaterLevel(landmarks.waterLevelIn(meanHeight(climate, shapeOf(climate))));
         return landmark;
+    }
+
+    /// Nearest active waterfall/rapids `StreamSource` to `player_pos` (world meters, Z-up).
+    /// Checks the landmark chute of the enclosing cell first; Phase S3b plugs steep backcountry `is_stream`
+    /// cascades into this exact same `StreamSource` return type.
+    pub fn nearestStreamSource(
+        self: *const TerrainGenerator,
+        player_pos: Vec3,
+        box_half_xy_m: f32,
+    ) stream_chute.StreamSource {
+        const cell: [2]i32 = landmarks.cellOf(.{ player_pos[0], player_pos[1] });
+        if (self.landmarkIn(cell[0], cell[1])) |landmark| {
+            if (landmark.chute.active) {
+                return landmark.chute.buildStreamSource(player_pos, box_half_xy_m);
+            }
+        }
+        return .{};
+    }
+
+    /// Unified `WaterSample` query for active stream chutes at `world_pos` (world meters, Z-up).
+    /// Returns `.{}` (dry) outside any active waterfall/stream chute in O(1) via the chute AABB guard.
+    pub fn streamFlowAt(
+        self: *const TerrainGenerator,
+        world_pos: Vec3,
+    ) stream_chute.WaterSample {
+        const cell: [2]i32 = landmarks.cellOf(.{ world_pos[0], world_pos[1] });
+        if (self.landmarkIn(cell[0], cell[1])) |landmark| {
+            if (landmark.chute.active) {
+                return landmark.chute.flowAt(world_pos);
+            }
+        }
+        return .{};
     }
 
     /// Works out one column of blocks from its climate and its noises. `sampleColumn` and `ColumnPlan` both ask here,
@@ -1823,7 +1858,10 @@ pub const TerrainGenerator = struct {
             0.0;
         const is_strand: bool = from_shore_m &gt; 0.0 and from_shore_m &lt; 7.0 * patches - 2.2 + 0.5 * grain;
 
-        const top: TerrainSlot = if (column.is_stream)
+        const in_chute: bool = column.imprint.chute_bed &gt; 0.05 or column.imprint.chute_cliff &gt; 0.05;
+        const top: TerrainSlot = if (column.imprint.chute_cliff &gt; 0.35)
+            .stone
+        else if (column.is_stream or column.imprint.chute_bed &gt; 0.30)
             .river_pebbles
         else if (from_shore_m &lt;= 0.0 and surface_z &lt;= column.water_level_z)
             (if (patches + 0.1 * grain &gt; 0.5) .river_pebbles else .sand)
@@ -1849,13 +1887,14 @@ pub const TerrainGenerator = struct {
         };
         const has_overhang: bool = voxel_size == 1 and
             !column.is_stream and
+            !in_chute and
             from_shore_m &gt; 6.0 and
             slope &gt;= 6 and
             surface_z &gt;= inBlocks(10) and
             surface_z &lt;= inBlocks(84) and
             sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, x_m, y_m, 44.0) &gt; 0.77;
 
-        const allows_cave_mouth: bool = caves.allowsCaveMouth(
+        const allows_cave_mouth: bool = !in_chute and caves.allowsCaveMouth(
             column.isWet(),
             column.is_stream,
             from_shore_m,
@@ -3630,6 +3669,87 @@ pub const ServerWorld = struct {
                 out_reply,
                 "Teleported to ({d}, {d}, {d})",
                 .{ target_x, target_y, target_z },
+            ) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/waterfall") and player_index &lt; self.players.items.len) {
+            const cur_pos: [3]f64 = self.players.items[player_index].position;
+            const cell: [2]i32 = landmarks.cellOf(.{ @floatCast(cur_pos[0]), @floatCast(cur_pos[1]) });
+            const mark: landmarks.Landmark = self.terrain_generator.landmarkIn(cell[0], cell[1]) orelse
+                return "No landmark waterfall in this cell";
+            if (!mark.chute.active) {
+                return "This landmark has no waterfall chute";
+            }
+            const spot_arg: []const u8 = tokens.next() orelse "falls";
+            const is_lake: bool = startsWith(u8, spot_arg, "lake");
+            const is_crest: bool = startsWith(u8, spot_arg, "crest");
+            const is_rapids: bool = startsWith(u8, spot_arg, "rapid");
+            var bank_x: f32 = 0.0;
+            var bank_y: f32 = 0.0;
+            const look_node: stream_chute.Node = if (is_crest)
+                mark.chute.nodes[5]
+            else if (is_rapids)
+                mark.chute.nodes[12]
+            else
+                mark.chute.nodes[4];
+            if (is_lake) {
+                // Walk outward across the lake from the stream mouth until hitting the dry opposite beach (&gt; 55 m).
+                const mouth: stream_chute.Node = mark.chute.nodes[16];
+                const out_x: f32 = mouth.xy[0] - look_node.xy[0];
+                const out_y: f32 = mouth.xy[1] - look_node.xy[1];
+                const out_len: f32 = @max(@sqrt(out_x * out_x + out_y * out_y), 1.0e-3);
+                const ux: f32 = out_x / out_len;
+                const uy: f32 = out_y / out_len;
+                var d: f32 = 58.0;
+                bank_x = mouth.xy[0] + ux * d;
+                bank_y = mouth.xy[1] + uy * d;
+                while (d &lt;= 140.0) : (d += 2.0) {
+                    const tx: f32 = mouth.xy[0] + ux * d;
+                    const ty: f32 = mouth.xy[1] + uy * d;
+                    const probe: terrain.ColumnSample = self.terrain_generator.sampleColumn(
+                        floori(i32, tx * voxel.blocks_per_m),
+                        floori(i32, ty * voxel.blocks_per_m),
+                    );
+                    if (probe.surface_height &gt;= probe.water_level_z + 1) {
+                        bank_x = tx;
+                        bank_y = ty;
+                        break;
+                    }
+                }
+            } else {
+                const stand_node: stream_chute.Node = if (is_crest)
+                    mark.chute.nodes[3]
+                else if (is_rapids)
+                    mark.chute.nodes[9]
+                else
+                    mark.chute.nodes[8];
+                const to_look_x: f32 = look_node.xy[0] - stand_node.xy[0];
+                const to_look_y: f32 = look_node.xy[1] - stand_node.xy[1];
+                const len_xy: f32 = @max(@sqrt(to_look_x * to_look_x + to_look_y * to_look_y), 1.0e-3);
+                // Crest stands on the dry rock canyon rim overlooking the drop; falls/rapids stand on dry banks.
+                const side_off: f32 = if (is_crest) 3.1 else if (is_rapids) 3.4 else 3.0;
+                bank_x = stand_node.xy[0] + (to_look_y / len_xy) * side_off;
+                bank_y = stand_node.xy[1] - (to_look_x / len_xy) * side_off;
+            }
+            const col = self.terrain_generator.sampleColumn(
+                floori(i32, bank_x * voxel.blocks_per_m),
+                floori(i32, bank_y * voxel.blocks_per_m),
+            );
+            const stand_z: f64 = _f64(@max(col.surface_height, col.water_level_z) + 1) * voxel.block_m + 0.95;
+            const aim_dx: f32 = look_node.xy[0] - bank_x;
+            const aim_dy: f32 = look_node.xy[1] - bank_y;
+            const look_z_m: f32 = mark.chute.water_m + look_node.bed_rise_m + (if (is_lake) @as(f32, 1.5) else 0.8);
+            const aim_horiz: f32 = @max(@sqrt(aim_dx * aim_dx + aim_dy * aim_dy), 1.0);
+            const eye_z_m: f32 = _f32(stand_z) + 0.69;
+            self.players.items[player_index].position = .{ _f64(bank_x), _f64(bank_y), stand_z };
+            self.players.items[player_index].yaw_rad = atan2Rad(aim_dx, aim_dy);
+            self.players.items[player_index].pitch_rad = if (is_crest)
+                -0.68
+            else
+                atan2Rad(look_z_m - eye_z_m, aim_horiz);
+            return bufPrint(
+                out_reply,
+                "Waterfall ({s}) at ({d:.0}, {d:.0}, {d:.0})",
+                .{ spot_arg, bank_x, bank_y, stand_z },
             ) catch out_reply[0..0];
         }
         return "Unknown command";
@@ -7195,6 +7315,21 @@ pub fn stepSimulation(
             vel_y *= water_drag;
             vel_z = clamp(vel_z * water_drag, -8.0, 6.5);
         } else {
+            // Gentle, escapable downstream current when wading through active waterfall spray or rapids.
+            const feet_world: Vec3 = .{
+                @floatCast(_f64(self.floating_origin[0]) + _f64(self.player.position[0])),
+                @floatCast(_f64(self.floating_origin[1]) + _f64(self.player.position[1])),
+                @floatCast(_f64(self.floating_origin[2]) + _f64(self.player.position[2]) - 0.45),
+            };
+            const stream_flow: stream_chute.WaterSample = world.terrain_generator.streamFlowAt(feet_world);
+            if (stream_flow.wet) {
+                const push_gain: f32 = (0.55 + 0.35 * stream_flow.turbulence) * delta_seconds;
+                vel_x += (stream_flow.velocity[0] * 0.65 - vel_x * 0.25) * push_gain;
+                vel_y += (stream_flow.velocity[1] * 0.65 - vel_y * 0.25) * push_gain;
+                if (stream_flow.kind == .waterfall and vel_z &gt; -4.0) {
+                    vel_z -= 2.2 * delta_seconds;
+                }
+            }
             if (was_grounded and vel_z &lt; 0.0) {
                 vel_z = 0.0;
             }
@@ -7317,7 +7452,7 @@ pub fn stepSimulation(
         self.off_ground_s += delta_seconds;
     }
 
-    // Age dynamic bodies and apply multi-point voxel buoyancy forces to floating boats.
+    // Age dynamic bodies and apply lake buoyancy plus active waterfall/rapids flow forces.
     for (self.dynamic_bodies.items) |*entry| {
         entry.age_sec += delta_seconds;
         if (entry.kind == .boat) {
@@ -7330,6 +7465,14 @@ pub fn stepSimulation(
                 delta_seconds,
             );
         }
+        stepStreamBodyFlow(
+            &amp;self.phys_world,
+            self.allocator,
+            world,
+            self.floating_origin,
+            entry.*,
+            delta_seconds,
+        );
     }
 
     self.eye_spring.update(delta_seconds);
@@ -13122,6 +13265,8 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>felling</code></td><td>—</td></tr>
 <tr><td><code>hands</code></td><td>—</td></tr>
 <tr><td><code>needs</code></td><td>—</td></tr>
+<tr><td><code>stream_chute</code></td><td>—</td></tr>
+<tr><td><code>stream_fluid</code></td><td>—</td></tr>
 <tr><td><code>texture_levels</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Launch parameters for a <code>ServerSession</code> (populated either from CLI flags via <code>parseServerArgs</code> or from a world selection card in <code>ClientApp.launchSelectedWorld</code>).</td></tr>
 <tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting recipe registries.</td></tr>

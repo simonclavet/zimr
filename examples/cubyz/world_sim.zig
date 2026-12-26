@@ -21,11 +21,15 @@ const _f64 = zm._f64;
 const _f32 = zm._f32;
 const _i32 = zm._i32;
 const _usize = zm._usize;
+const atan2Rad = zm.atan2Rad;
+const floori = zm.floori;
 const pi = zm.pi;
 const trunci = zm.trunci;
 const flora = @import("flora.zig");
+const landmarks = @import("landmarks.zig");
 const voxel = @import("voxel.zig");
 const items = @import("items.zig");
+const stream_chute = @import("stream_chute.zig");
 const terrain = @import("terrain.zig");
 const trailhead = @import("trailhead.zig");
 
@@ -45,6 +49,7 @@ const expectError = std.testing.expectError;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const testing_allocator = std.testing.allocator;
 const Io = std.Io;
+const startsWith = std.mem.startsWith;
 
 /// Every `.region` file packs a 4 x 4 x 4 cube of 64 compressed chunks so disk and archive
 /// saves stay compact instead of creating thousands of tiny per-chunk files.
@@ -1435,6 +1440,87 @@ pub const ServerWorld = struct {
                 out_reply,
                 "Teleported to ({d}, {d}, {d})",
                 .{ target_x, target_y, target_z },
+            ) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/waterfall") and player_index < self.players.items.len) {
+            const cur_pos: [3]f64 = self.players.items[player_index].position;
+            const cell: [2]i32 = landmarks.cellOf(.{ @floatCast(cur_pos[0]), @floatCast(cur_pos[1]) });
+            const mark: landmarks.Landmark = self.terrain_generator.landmarkIn(cell[0], cell[1]) orelse
+                return "No landmark waterfall in this cell";
+            if (!mark.chute.active) {
+                return "This landmark has no waterfall chute";
+            }
+            const spot_arg: []const u8 = tokens.next() orelse "falls";
+            const is_lake: bool = startsWith(u8, spot_arg, "lake");
+            const is_crest: bool = startsWith(u8, spot_arg, "crest");
+            const is_rapids: bool = startsWith(u8, spot_arg, "rapid");
+            var bank_x: f32 = 0.0;
+            var bank_y: f32 = 0.0;
+            const look_node: stream_chute.Node = if (is_crest)
+                mark.chute.nodes[5]
+            else if (is_rapids)
+                mark.chute.nodes[12]
+            else
+                mark.chute.nodes[4];
+            if (is_lake) {
+                // Walk outward across the lake from the stream mouth until hitting the dry opposite beach (> 55 m).
+                const mouth: stream_chute.Node = mark.chute.nodes[16];
+                const out_x: f32 = mouth.xy[0] - look_node.xy[0];
+                const out_y: f32 = mouth.xy[1] - look_node.xy[1];
+                const out_len: f32 = @max(@sqrt(out_x * out_x + out_y * out_y), 1.0e-3);
+                const ux: f32 = out_x / out_len;
+                const uy: f32 = out_y / out_len;
+                var d: f32 = 58.0;
+                bank_x = mouth.xy[0] + ux * d;
+                bank_y = mouth.xy[1] + uy * d;
+                while (d <= 140.0) : (d += 2.0) {
+                    const tx: f32 = mouth.xy[0] + ux * d;
+                    const ty: f32 = mouth.xy[1] + uy * d;
+                    const probe: terrain.ColumnSample = self.terrain_generator.sampleColumn(
+                        floori(i32, tx * voxel.blocks_per_m),
+                        floori(i32, ty * voxel.blocks_per_m),
+                    );
+                    if (probe.surface_height >= probe.water_level_z + 1) {
+                        bank_x = tx;
+                        bank_y = ty;
+                        break;
+                    }
+                }
+            } else {
+                const stand_node: stream_chute.Node = if (is_crest)
+                    mark.chute.nodes[3]
+                else if (is_rapids)
+                    mark.chute.nodes[9]
+                else
+                    mark.chute.nodes[8];
+                const to_look_x: f32 = look_node.xy[0] - stand_node.xy[0];
+                const to_look_y: f32 = look_node.xy[1] - stand_node.xy[1];
+                const len_xy: f32 = @max(@sqrt(to_look_x * to_look_x + to_look_y * to_look_y), 1.0e-3);
+                // Crest stands on the dry rock canyon rim overlooking the drop; falls/rapids stand on dry banks.
+                const side_off: f32 = if (is_crest) 3.1 else if (is_rapids) 3.4 else 3.0;
+                bank_x = stand_node.xy[0] + (to_look_y / len_xy) * side_off;
+                bank_y = stand_node.xy[1] - (to_look_x / len_xy) * side_off;
+            }
+            const col = self.terrain_generator.sampleColumn(
+                floori(i32, bank_x * voxel.blocks_per_m),
+                floori(i32, bank_y * voxel.blocks_per_m),
+            );
+            const stand_z: f64 = _f64(@max(col.surface_height, col.water_level_z) + 1) * voxel.block_m + 0.95;
+            const aim_dx: f32 = look_node.xy[0] - bank_x;
+            const aim_dy: f32 = look_node.xy[1] - bank_y;
+            const look_z_m: f32 = mark.chute.water_m + look_node.bed_rise_m + (if (is_lake) @as(f32, 1.5) else 0.8);
+            const aim_horiz: f32 = @max(@sqrt(aim_dx * aim_dx + aim_dy * aim_dy), 1.0);
+            const eye_z_m: f32 = _f32(stand_z) + 0.69;
+            self.players.items[player_index].position = .{ _f64(bank_x), _f64(bank_y), stand_z };
+            self.players.items[player_index].yaw_rad = atan2Rad(aim_dx, aim_dy);
+            self.players.items[player_index].pitch_rad = if (is_crest)
+                -0.68
+            else
+                atan2Rad(look_z_m - eye_z_m, aim_horiz);
+            return bufPrint(
+                out_reply,
+                "Waterfall ({s}) at ({d:.0}, {d:.0}, {d:.0})",
+                .{ spot_arg, bank_x, bank_y, stand_z },
             ) catch out_reply[0..0];
         }
         return "Unknown command";

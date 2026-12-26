@@ -27,6 +27,7 @@ const chat_log = @import("chat_log.zig");
 const frame_costs = @import("frame_costs.zig");
 const player_names = @import("player_names.zig");
 const touch_controls = @import("touch_controls.zig");
+const stream_fluid = @import("stream_fluid.zig");
 const world_list = @import("world_list.zig");
 const WorldSummary = world_list.WorldSummary;
 
@@ -88,6 +89,8 @@ pub const ClientSettings = struct {
     shadows_enabled: bool = true,
     /// The light of sun, sky and fires that bounces (`bounced_light.zig`).
     bounced_light_enabled: bool = false,
+    /// Local GPU waterfall & rocky stream particle density (`Auto (60 fps)` adapts to frame budget).
+    stream_detail: stream_fluid.StreamDetail = .auto,
     crosshair_style: CrosshairStyle = .plus,
     day_cycle_speed: f32 = 1.0,
     master_volume: f32 = 0.80,
@@ -177,6 +180,7 @@ pub const LiveWorldView = struct {
     using_dual_source: bool = false,
     bloom_active: bool = true,
     has_bounced_light: bool = false,
+    stream_status: stream_fluid.HudStatus = .{},
     eye_in_water: bool = false,
     player_world_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
     floating_origin: [3]i32 = .{ 0, 0, 0 },
@@ -1486,6 +1490,15 @@ fn drawSettingsScreen(
                     .circle_dot => .plus,
                 };
             }
+            var stream_btn_buf: [64]u8 = undefined;
+            const stream_btn_label: []const u8 = bufPrint(
+                &stream_btn_buf,
+                "Stream Detail: {s}",
+                .{state.settings.stream_detail.label()},
+            ) catch "Stream Detail";
+            if (ui.button(stream_btn_label, .{ .size = .{ 290, 32 } })) {
+                state.settings.stream_detail = state.settings.stream_detail.next();
+            }
         } else if (state.settings_tab == 1) {
             _ = ui.slider("Master Volume", &state.settings.master_volume, .{
                 .min = 0.0,
@@ -2547,7 +2560,7 @@ fn drawF3DebugHud(ui: Ui, state: *const UiState, view: LiveWorldView) void {
     if (ui.beginHudLayer("##f3_debug", .{
         .anchor = .top_left,
         .offset = .{ 16, 112 },
-        .size = .{ 640, 236 },
+        .size = .{ 640, 256 },
         .show_background = true,
     })) |hud_layer| {
         defer hud_layer.close();
@@ -2570,6 +2583,20 @@ fn drawF3DebugHud(ui: Ui, state: *const UiState, view: LiveWorldView) void {
             if (view.using_gpu_indirect) "gpu-compute" else "cpu-twin",
             if (view.has_bounced_light) "bounced" else "flat",
         }) catch "GPU");
+        var stream_buf: [144]u8 = undefined;
+        const st: stream_fluid.HudStatus = view.stream_status;
+        const state_name: []const u8 = switch (st.state) {
+            .sleeping => "sleep",
+            .warming => "warm",
+            .active => "active",
+        };
+        ui.richText(bufPrint(&stream_buf, "Stream: {s} [{s}] | drops={d} | dist={d:.1}m | sdf={d}", .{
+            state_name,
+            st.notch.shortLabel(),
+            st.active_particles,
+            st.distance_m,
+            st.sdf_bakes,
+        }) catch "Stream");
         var line3_buf: [144]u8 = undefined;
         ui.richText(bufPrint(&line3_buf, "3D: visible={d}/{d} | opq={d} trans={d} | boxes={d}", .{
             view.visible_chunks,

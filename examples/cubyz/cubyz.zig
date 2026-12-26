@@ -67,6 +67,8 @@ pub const eye_adaptation = @import("eye_adaptation.zig");
 pub const felling = @import("felling.zig");
 pub const hands = @import("hands.zig");
 pub const needs = @import("needs.zig");
+pub const stream_chute = @import("stream_chute.zig");
+pub const stream_fluid = @import("stream_fluid.zig");
 pub const texture_levels = @import("texture_levels.zig");
 const block_size = @import("shaders/block_size.zig");
 const closed_seams = @import("shaders/closed_seams.zig");
@@ -2839,6 +2841,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             std.log.warn("cubyz edit failed: {s}", .{@errorName(err)});
             return 0;
         };
+        if (changed > 0) {
+            app_state.world_renderer.stream_fluid.notifyBlockEdit(edit.box.low);
+            app_state.world_renderer.stream_fluid.notifyBlockEdit(edit.box.high);
+        }
         if (app_state.phys_world) |*phys_world| {
             phys_world.wakeBodiesAt(edit.box) catch |err| {
                 std.log.warn("cubyz bodies sleep on beside an edit: {s}", .{@errorName(err)});
@@ -5407,6 +5413,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             app_state.voxel_audio.playWildernessSfx(.branch_snap, app_state.ui_state.settings, 0.96);
                         }
                         ambient_targets = app_state.bc.computeAmbientMixTargets(&active.world, phys_world, clock);
+                        ambient_targets.brook_level = @max(
+                            ambient_targets.brook_level,
+                            app_state.world_renderer.stream_fluid.activeAudioBoost(),
+                        );
                     }
                 }
             }
@@ -5467,6 +5477,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .{ .box = edit.box, .is_placement = false }
             else
                 null;
+            var stream_obs_buf: [stream_chute.max_water_obstacles]stream_chute.WaterObstacle = undefined;
+            const stream_obs_count: usize = phys_world.collectStreamObstacles(&stream_obs_buf);
+            const stream_opts: renderer.WorldRenderer.StreamViewOptions = .{
+                .detail = app_state.ui_state.settings.stream_detail,
+                .is_phone = app_state.touch.is_in_use,
+                .allow_auto_adapt = (z.host.kind != .headless) and app_state.costs.running == null,
+                .whole_frame_ms = app_state.last_frame.whole_ms,
+                .obstacles = stream_obs_buf[0..stream_obs_count],
+            };
             const drawing_began_ms: f64 = z.monotonicMilliseconds();
             app_state.world_renderer.renderWorld(
                 frame,
@@ -5488,6 +5507,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 bounced_light_wish,
                 changes,
                 local_view,
+                stream_opts,
             );
             app_state.last_frame.drawing_ms = @floatCast(z.monotonicMilliseconds() - drawing_began_ms);
             app_state.frames_in_world +|= 1;
@@ -5551,6 +5571,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .using_dual_source = render_stats.using_dual_source,
             .bloom_active = render_stats.bloom_active,
             .has_bounced_light = render_stats.has_bounced_light,
+            .stream_status = app_state.world_renderer.stream_fluid.hudStatus(),
             .eye_in_water = render_stats.eye_in_water,
             .pointer_locked = z.isPointerLocked(frame.input),
             .thumbs = if (app_state.touch.is_in_use) &app_state.touch else null,
@@ -5577,6 +5598,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         };
         var prev_world_time_ticks: u64 = 0;
         var prev_player_pos: [3]f64 = .{ 0.0, 0.0, 0.0 };
+        var prev_player_yaw: f32 = 0.0;
+        var prev_player_pitch: f32 = 0.0;
         if (app_state.session) |*active| {
             view.world = &active.world;
             view.blocks = &active.assets.blocks;
@@ -5589,6 +5612,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             view.clock_day_number = clock.day_number;
             if (active.world.players.items.len > 0) {
                 prev_player_pos = active.world.players.items[0].position;
+                prev_player_yaw = active.world.players.items[0].yaw_rad;
+                prev_player_pitch = active.world.players.items[0].pitch_rad;
             }
             if (app_state.phys_world) |*phys_world| {
                 if (app_state.hold.isHolding()) {
@@ -5658,7 +5683,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             sendP2pChat(app_state, app_state.ui_state.pending_p2p_chat_buf[0..chat_len]);
         }
 
-        // Synchronize `/time` and `/tp` slash-command mutations into the renderer and physics engine.
+        // Synchronize `/time`, `/tp`, and `/waterfall` slash-command mutations into the renderer and physics engine.
         if (app_state.session) |*active| {
             if (active.world.world_time_ticks != prev_world_time_ticks) {
                 const clock: backcountry.BackcountryClock =
@@ -5666,7 +5691,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.ui_state.day_phase = clock.render_day_phase;
             }
             if (active.world.players.items.len > 0) {
-                const new_pos: [3]f64 = active.world.players.items[0].position;
+                const p0: world_sim.PlayerRecord = active.world.players.items[0];
+                const new_pos: [3]f64 = p0.position;
                 const moved_by_cmd: bool = @abs(new_pos[0] - prev_player_pos[0]) > 0.01 or
                     @abs(new_pos[1] - prev_player_pos[1]) > 0.01 or
                     @abs(new_pos[2] - prev_player_pos[2]) > 0.01;
@@ -5674,6 +5700,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     if (app_state.phys_world) |*phys_world| {
                         phys_world.player.position = phys_world.worldToLocal(new_pos);
                         phys_world.player.linear_velocity = vec(0.0, 0.0, 0.0);
+                        if (@abs(p0.yaw_rad - prev_player_yaw) > 1.0e-4 or
+                            @abs(p0.pitch_rad - prev_player_pitch) > 1.0e-4)
+                        {
+                            phys_world.yaw_rad = p0.yaw_rad;
+                            phys_world.pitch_rad = p0.pitch_rad;
+                        }
                         _ = phys_world.maybeRebaseOrigin();
                         snapLocalCameraAndHiker(app_state, active, phys_world);
                     }
@@ -5782,6 +5814,8 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(backcountry);
     refAllDecls(touch_controls);
     refAllDecls(chat_log);
+    refAllDecls(stream_chute);
+    refAllDecls(stream_fluid);
     refAllDecls(texture_levels);
     refAllDecls(fire_occupancy);
     refAllDecls(frame_costs);

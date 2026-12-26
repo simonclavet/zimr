@@ -33,6 +33,8 @@ const items = @import("items.zig");
 const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
 const entities_fx = @import("entities_fx.zig");
+const landmarks = @import("landmarks.zig");
+const stream_chute = @import("stream_chute.zig");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -851,6 +853,90 @@ fn stepBoatBuoyancy(
         const motion: *phys.Motion = &phys_world.motion[body_index];
         const angular_damping: f32 = clamp(1.0 - delta_seconds * 3.0, 0.2, 1.0);
         motion.ang_vel *= splat(angular_damping);
+    }
+}
+
+/// Apply unified `stream_chute.WaterSample` buoyancy, downstream rapids current, and turbulence torque to
+/// dynamic bodies inside an active waterfall or rocky stream (Decision 4 = C & future canoe seam).
+/// Wood (twigs, branches, logs, crates, boats) floats buoyantly down the falls and rapids into the lake;
+/// heavy stones sink and tumble gently along the pebble bed.
+fn stepStreamBodyFlow(
+    phys_world: *phys.World,
+    allocator: Allocator,
+    world: *const world_sim.ServerWorld,
+    floating_origin: [3]i32,
+    entry: DynamicBodyEntry,
+    delta_seconds: f32,
+) void {
+    const body_index: phys.BodyIndex = entry.handle.index();
+    const body: *const phys.Body = &phys_world.bodies.data[body_index];
+    if (!body.in_broadphase) {
+        return;
+    }
+    const world_pos: Vec3 = .{
+        @floatCast(_f64(floating_origin[0]) + _f64(body.com_pos[0])),
+        @floatCast(_f64(floating_origin[1]) + _f64(body.com_pos[1])),
+        @floatCast(_f64(floating_origin[2]) + _f64(body.com_pos[2])),
+    };
+    const flow: stream_chute.WaterSample = world.terrain_generator.streamFlowAt(world_pos);
+    if (!flow.wet) {
+        return;
+    }
+
+    const body_mass: f32 = phys_world.mass_props[body_index].mass;
+    const motion: *phys.Motion = &phys_world.motion[body_index];
+    const is_buoyant: bool = switch (entry.kind) {
+        .firewood_twig, .firewood_branch, .firewood_log, .boat, .crate, .cooking_food, .item_drop => true,
+        else => false,
+    };
+
+    const rel_vx: f32 = flow.velocity[0] - motion.lin_vel[0];
+    const rel_vy: f32 = flow.velocity[1] - motion.lin_vel[1];
+    const rel_vz: f32 = flow.velocity[2] - motion.lin_vel[2];
+
+    if (is_buoyant) {
+        // Two-point (bow/stern) buoyancy for elongated logs & boats so they align and pitch over rapids!
+        const long_half: f32 = @max(entry.half_extent[0], entry.half_extent[1]) * 0.72;
+        const axis_local: Vec = if (entry.half_extent[0] >= entry.half_extent[1])
+            vec(long_half, 0.0, 0.0)
+        else
+            vec(0.0, long_half, 0.0);
+        const offsets = [2]Vec{ axis_local, vec(-axis_local[0], -axis_local[1], 0.0) };
+        const half_buoy: f32 = body_mass * (-gravity_z) * 0.88;
+        for (offsets) |off| {
+            const pt_local: Vec = body.com_pos + rotate(body.rot, off);
+            const pt_world: Vec3 = .{
+                @floatCast(_f64(floating_origin[0]) + _f64(pt_local[0])),
+                @floatCast(_f64(floating_origin[1]) + _f64(pt_local[1])),
+                @floatCast(_f64(floating_origin[2]) + _f64(pt_local[2])),
+            };
+            const pt_flow: stream_chute.WaterSample = world.terrain_generator.streamFlowAt(pt_world);
+            if (!pt_flow.wet) {
+                continue;
+            }
+            const sub_m: f32 = pt_flow.surface_z - pt_world[2];
+            const sub_ratio: f32 = clamp(sub_m / @max(entry.half_extent[2] * 1.6, 0.22), 0.0, 1.0);
+            if (sub_ratio <= 0.0) {
+                continue;
+            }
+            const pt_vel: Vec = phys_world.getPointVelocity(body_index, pt_local);
+            const drag_scale: f32 = body_mass * (1.85 + 1.15 * pt_flow.turbulence) * sub_ratio;
+            const force: Vec = vec(
+                (pt_flow.velocity[0] - pt_vel[0]) * drag_scale,
+                (pt_flow.velocity[1] - pt_vel[1]) * drag_scale,
+                half_buoy * sub_ratio + (pt_flow.velocity[2] - pt_vel[2]) * body_mass * 1.6 * sub_ratio,
+            );
+            // lint:off catch-suppression: dynamic water impulse degrades gracefully under OOM
+            phys_world.addForceAtPosition(allocator, body_index, force, pt_local) catch {};
+        }
+        const ang_damp: f32 = clamp(1.0 - delta_seconds * 2.6, 0.25, 1.0);
+        motion.ang_vel *= splat(ang_damp);
+    } else {
+        // Heavy stones & boulders sink to the pebble bed and roll gently with strong rapids.
+        const stone_drag: f32 = body_mass * 0.55 * (0.4 + 0.6 * flow.turbulence);
+        const stone_force: Vec = vec(rel_vx * stone_drag, rel_vy * stone_drag, rel_vz * body_mass * 0.15);
+        // lint:off catch-suppression: dynamic water impulse degrades gracefully under OOM
+        phys_world.addForceAtPosition(allocator, body_index, stone_force, body.com_pos) catch {};
     }
 }
 
@@ -2577,6 +2663,21 @@ pub const VoxelPhysicsWorld = struct {
                 vel_y *= water_drag;
                 vel_z = clamp(vel_z * water_drag, -8.0, 6.5);
             } else {
+                // Gentle, escapable downstream current when wading through active waterfall spray or rapids.
+                const feet_world: Vec3 = .{
+                    @floatCast(_f64(self.floating_origin[0]) + _f64(self.player.position[0])),
+                    @floatCast(_f64(self.floating_origin[1]) + _f64(self.player.position[1])),
+                    @floatCast(_f64(self.floating_origin[2]) + _f64(self.player.position[2]) - 0.45),
+                };
+                const stream_flow: stream_chute.WaterSample = world.terrain_generator.streamFlowAt(feet_world);
+                if (stream_flow.wet) {
+                    const push_gain: f32 = (0.55 + 0.35 * stream_flow.turbulence) * delta_seconds;
+                    vel_x += (stream_flow.velocity[0] * 0.65 - vel_x * 0.25) * push_gain;
+                    vel_y += (stream_flow.velocity[1] * 0.65 - vel_y * 0.25) * push_gain;
+                    if (stream_flow.kind == .waterfall and vel_z > -4.0) {
+                        vel_z -= 2.2 * delta_seconds;
+                    }
+                }
                 if (was_grounded and vel_z < 0.0) {
                     vel_z = 0.0;
                 }
@@ -2699,7 +2800,7 @@ pub const VoxelPhysicsWorld = struct {
             self.off_ground_s += delta_seconds;
         }
 
-        // Age dynamic bodies and apply multi-point voxel buoyancy forces to floating boats.
+        // Age dynamic bodies and apply lake buoyancy plus active waterfall/rapids flow forces.
         for (self.dynamic_bodies.items) |*entry| {
             entry.age_sec += delta_seconds;
             if (entry.kind == .boat) {
@@ -2712,6 +2813,14 @@ pub const VoxelPhysicsWorld = struct {
                     delta_seconds,
                 );
             }
+            stepStreamBodyFlow(
+                &self.phys_world,
+                self.allocator,
+                world,
+                self.floating_origin,
+                entry.*,
+                delta_seconds,
+            );
         }
 
         self.eye_spring.update(delta_seconds);
@@ -2720,6 +2829,115 @@ pub const VoxelPhysicsWorld = struct {
         try self.freeCaughtBodies();
         try phys.step(&self.phys_world, delta_seconds);
         _ = self.maybeRebaseOrigin();
+    }
+
+    /// Pack the player capsule plus up to three nearby floating logs, boats, crates, or boulders into the
+    /// shared `stream_chute.WaterObstacle` array consumed by GPU water particle `pressure` (and later the
+    /// local 2D shallow-water ripple solver). Zero allocations, deterministic priority order.
+    pub fn collectStreamObstacles(
+        self: *const VoxelPhysicsWorld,
+        out: *[stream_chute.max_water_obstacles]stream_chute.WaterObstacle,
+    ) usize {
+        for (out) |*slot| {
+            slot.* = .{};
+        }
+        const player_world: [3]f64 = self.worldPositionF64();
+        const player_pos: Vec3 = .{
+            @floatCast(player_world[0]),
+            @floatCast(player_world[1]),
+            @floatCast(player_world[2]),
+        };
+        out[0] = .{
+            .center_m = player_pos,
+            .axis_m = .{ 0.0, 0.0, 1.0 },
+            .half_length_m = 0.62,
+            .radius_m = 0.34,
+            .velocity = .{
+                self.player.linear_velocity[0],
+                self.player.linear_velocity[1],
+                self.player.linear_velocity[2],
+            },
+            .active = true,
+        };
+        var count: usize = 1;
+
+        var best_scores: [stream_chute.max_water_obstacles]f32 = @splat(0.0);
+        for (self.dynamic_bodies.items) |entry| {
+            const weight: f32 = switch (entry.kind) {
+                .boat => 5.0,
+                .firewood_log => 2.6,
+                .crate, .boulder => 2.2,
+                .firewood_branch => 1.5,
+                .thing => 1.1,
+                else => 0.0,
+            };
+            if (weight <= 0.0) {
+                continue;
+            }
+            const body_index: phys.BodyIndex = entry.handle.index();
+            const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
+            if (!body.in_broadphase) {
+                continue;
+            }
+            const center: Vec3 = .{
+                @floatCast(_f64(self.floating_origin[0]) + _f64(body.com_pos[0])),
+                @floatCast(_f64(self.floating_origin[1]) + _f64(body.com_pos[1])),
+                @floatCast(_f64(self.floating_origin[2]) + _f64(body.com_pos[2])),
+            };
+            const dx: f32 = center[0] - player_pos[0];
+            const dy: f32 = center[1] - player_pos[1];
+            const dz: f32 = center[2] - player_pos[2];
+            const dist_sq: f32 = dx * dx + dy * dy + dz * dz;
+            if (dist_sq > 18.0 * 18.0) {
+                continue;
+            }
+            const hx: f32 = entry.half_extent[0];
+            const hy: f32 = entry.half_extent[1];
+            const hz: f32 = entry.half_extent[2];
+            const major: f32 = @max(hx, @max(hy, hz));
+            const score: f32 = weight * (0.4 + major) / (1.0 + 0.14 * sqrt(dist_sq));
+
+            // Pick either an unused slot or the lowest-scoring active dynamic slot (`1..max-1`).
+            var target_slot: ?usize = null;
+            if (count < stream_chute.max_water_obstacles) {
+                target_slot = count;
+                count += 1;
+            } else {
+                var worst_idx: usize = 1;
+                var slot_i: usize = 2;
+                while (slot_i < stream_chute.max_water_obstacles) : (slot_i += 1) {
+                    if (best_scores[slot_i] < best_scores[worst_idx]) {
+                        worst_idx = slot_i;
+                    }
+                }
+                if (score > best_scores[worst_idx]) {
+                    target_slot = worst_idx;
+                }
+            }
+            const dst: usize = target_slot orelse continue;
+
+            var local_axis: Vec = vec(1.0, 0.0, 0.0);
+            var radius: f32 = @max(hy, hz);
+            if (hy >= hx and hy >= hz) {
+                local_axis = vec(0.0, 1.0, 0.0);
+                radius = @max(hx, hz);
+            } else if (hz >= hx and hz >= hy) {
+                local_axis = vec(0.0, 0.0, 1.0);
+                radius = @max(hx, hy);
+            }
+            const world_axis: Vec = rotate(body.rot, local_axis);
+            const motion: *const phys.Motion = &self.phys_world.motion[body_index];
+            best_scores[dst] = score;
+            out[dst] = .{
+                .center_m = center,
+                .axis_m = .{ world_axis[0], world_axis[1], world_axis[2] },
+                .half_length_m = @max(major - radius, 0.0),
+                .radius_m = @max(radius, 0.16),
+                .velocity = .{ motion.lin_vel[0], motion.lin_vel[1], motion.lin_vel[2] },
+                .active = true,
+            };
+        }
+        return count;
     }
 
     /// The block that the eye looks at, at most `max_reach` meters away: the first one on the line of sight that is
@@ -4639,4 +4857,88 @@ test "PathConstraint minecart, 4-corner buoyant boat, entity raycast, explosion 
     // Verify radial explosion wakes and imparts impulse to nearby dynamic bodies.
     const blasted: u32 = bubble.sim.applyRadialExplosion(.{ 5.0, 8.0, 11.2 }, 6.0, 140.0);
     try expect(blasted >= 2);
+}
+
+test "stream chute floats firewood logs downstream and exports WaterObstacles" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+
+    var sw: world_sim.ServerWorld = .init(gpa, 42, &blocks, &items_reg);
+    defer sw.deinit();
+
+    const lm: landmarks.Landmark = sw.terrain_generator.landmarkIn(0, 0) orelse return error.TestUnexpectedResult;
+    const chute: stream_chute.StreamChute = lm.chute;
+    try expect(chute.active);
+    const mid: stream_chute.Node = chute.nodes[9];
+    const mid_z: f32 = chute.water_m + mid.bed_rise_m;
+    const start_pos: [3]f64 = .{
+        _f64(mid.xy[0]),
+        _f64(mid.xy[1]),
+        _f64(mid_z + 0.55),
+    };
+    const mid_block: [3]i32 = .{
+        @floor(mid.xy[0] * _f32(blocks_per_m)),
+        @floor(mid.xy[1] * _f32(blocks_per_m)),
+        @floor(mid_z * _f32(blocks_per_m)),
+    };
+    const base_cp: voxel.ChunkPosition = .{
+        .world_x = @divFloor(mid_block[0], voxel.chunk_size) * voxel.chunk_size,
+        .world_y = @divFloor(mid_block[1], voxel.chunk_size) * voxel.chunk_size,
+        .world_z = @divFloor(mid_block[2], voxel.chunk_size) * voxel.chunk_size,
+    };
+    var cx: i32 = -1;
+    while (cx <= 1) : (cx += 1) {
+        var cy: i32 = -1;
+        while (cy <= 1) : (cy += 1) {
+            var cz: i32 = -1;
+            while (cz <= 1) : (cz += 1) {
+                _ = try sw.getOrGenerateChunk(&vfs, .{
+                    .world_x = base_cp.world_x + cx * voxel.chunk_size,
+                    .world_y = base_cp.world_y + cy * voxel.chunk_size,
+                    .world_z = base_cp.world_z + cz * voxel.chunk_size,
+                });
+            }
+        }
+    }
+
+    var pw: VoxelPhysicsWorld = try .init(gpa, &sw, .{
+        _f64(mid.xy[0]) + 2.5,
+        _f64(mid.xy[1]),
+        _f64(mid_z) + 1.5,
+    });
+    defer pw.deinit();
+    pw.bindQueryPointers(&sw);
+
+    const log_id: u32 = try pw.spawnFirewoodBody(
+        start_pos,
+        quat_identity,
+        .{ 0.0, 0.0, 0.0 },
+        .firewood_log,
+        0,
+    );
+
+    const input: PlayerInput = .{};
+    var tick: usize = 0;
+    while (tick < 90) : (tick += 1) {
+        try pw.stepSimulation(&sw, input, 1.0 / 60.0);
+    }
+
+    const pose: DynamicBodyPose = pw.findDynamicBodyPose(log_id) orelse return error.TestUnexpectedResult;
+    const end_dx: f32 = @floatCast(pose.world_pos[0] - start_pos[0]);
+    const end_dy: f32 = @floatCast(pose.world_pos[1] - start_pos[1]);
+    const drift_m: f32 = sqrt(end_dx * end_dx + end_dy * end_dy);
+    try expect(drift_m > 0.6);
+
+    // Move player near the log so `collectStreamObstacles` captures both player and floating log.
+    pw.player.position = pw.worldToLocal(.{ pose.world_pos[0] + 1.5, pose.world_pos[1], pose.world_pos[2] + 0.5 });
+    var obstacles: [stream_chute.max_water_obstacles]stream_chute.WaterObstacle = undefined;
+    const obs_count: usize = pw.collectStreamObstacles(&obstacles);
+    try expect(obs_count >= 2);
+    try expect(obstacles[0].active and obstacles[1].active);
+    try expect(obstacles[1].radius_m > 0.1);
 }

@@ -309,6 +309,64 @@ shader examples/cubyz/shaders/sky_dome_vs
   output 5bdc51b6fa7cd9faf62af7e3e9505785 8e531aafbf9c7050129cc326a424a273
   output ede746c140ad92973bc6d4f00d2dc72d fbcf68617de15eab76bb127eabf714fc
 
+shader examples/cubyz/shaders/stream_drop_fs
+  interface @fragment entry
+  interface entry in @location(0) color_foam: vec4<f32>
+  interface entry in @location(1) corner: vec2<f32>
+  interface entry in @location(2) heading: vec2<f32>
+  interface entry in @location(3) outward: vec4<f32>
+  interface entry in @location(4) sun_spec: vec4<f32>
+  interface entry in @location(5) sun_rgb_day: vec4<f32>
+  interface entry in @location(6) sky_fog: vec4<f32>
+  interface entry in @location(7) fog_alpha: vec4<f32>
+  interface entry in @location(8) fire_stretch: vec4<f32>
+  interface entry in @location(9) pixels: f32
+  interface entry out @location(0) out_color: vec4<f32>
+  output 4771b40a6786ed82737cd4fbbacc40e1 ed049b71e992aaa08a897273de241c98
+
+shader examples/cubyz/shaders/stream_drop_vs
+  interface @vertex entry
+  interface entry in @builtin(instance_index) instance_index: u32
+  interface entry in @builtin(vertex_index) vertex_index: u32
+  interface entry out @builtin(position) position: vec4<f32>
+  interface entry out @location(0) color_foam: vec4<f32>
+  interface entry out @location(1) corner: vec2<f32>
+  interface entry out @location(2) heading: vec2<f32>
+  interface entry out @location(3) outward: vec4<f32>
+  interface entry out @location(4) sun_spec: vec4<f32>
+  interface entry out @location(5) sun_rgb_day: vec4<f32>
+  interface entry out @location(6) sky_fog: vec4<f32>
+  interface entry out @location(7) fog_alpha: vec4<f32>
+  interface entry out @location(8) fire_stretch: vec4<f32>
+  interface entry out @location(9) pixels: f32
+  interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, u32, u32, u32, u32}
+  interface @group(0) @binding(1) var<storage, read> bodies: {array<vec4<f32>>}
+  interface @group(0) @binding(2) var<storage, read> velocity: {array<vec4<f32>>}
+  interface @group(0) @binding(3) var<storage, read> ahead: {array<vec4<f32>>}
+  interface @group(0) @binding(4) var<storage, read> density: {array<vec4<f32>>}
+  interface @group(0) @binding(5) var<storage, read> places: {array<u32>}
+  output 029481ffe44ac925147544ce1a7556d8 055dd8728604398263ddf615f54cc460
+
+shader examples/cubyz/shaders/stream_ribbon_fs
+  interface @fragment entry
+  interface entry in @location(0) uv_arc: vec2<f32>
+  interface entry in @location(1) fx_fog: vec4<f32>
+  interface entry in @location(2) water_day: vec4<f32>
+  interface entry in @location(3) fog_spec: vec4<f32>
+  interface entry out @location(0) out_color: vec4<f32>
+  output 282eb1068a16f93bed2bbefa9ccecbac 5658213f8825f6eef2a0def23f992e0d
+
+shader examples/cubyz/shaders/stream_ribbon_vs
+  interface @vertex entry
+  interface entry in @builtin(vertex_index) vertex_index: u32
+  interface entry out @builtin(position) position: vec4<f32>
+  interface entry out @location(0) uv_arc: vec2<f32>
+  interface entry out @location(1) fx_fog: vec4<f32>
+  interface entry out @location(2) water_day: vec4<f32>
+  interface entry out @location(3) fog_spec: vec4<f32>
+  interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 17>, array<vec4<f32>, 17>}
+  output 19f3918a975d40caa911a6fba5ec611b 64f54774980fbc8993eed46cd507556c
+
 shader examples/cubyz/shaders/sun_shadow_fs
   interface @fragment entry
   interface entry in @location(0) light_depth: vec4<f32>
