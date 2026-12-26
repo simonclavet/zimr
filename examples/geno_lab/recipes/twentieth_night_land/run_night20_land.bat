@@ -1,10 +1,10 @@
 @echo off
 rem THE TWENTIETH NIGHT ON THE FOREST's FLOOR (examples/geno_lab/recipes/twentieth_night_land/README.md): he learns on
 rem land with steps. TO START IT: a double click on this file, on Simon's word alone, with the lab closed and the charger
-rem in. It ends by itself at nine in the morning; closing its window ends it at once.
+rem in. It ends by itself at noon; closing its window ends it at once.
 rem
 rem     night20_land_first\01_follow      from nothing, he learns to follow: about fifty minutes
-rem     night20_land_on\02_broad          everything he may be asked for: five hours at most
+rem     night20_land_on\02_broad          everything he may be asked for: six hours and a half at most
 rem     night20_land_end\03_own_motion    nobody rehearses alone any more: about half an hour
 rem     night20_land_end\04_following     he follows what is shown him: about half an hour
 rem     night20_land_end\05_hints         he is only told where six points of him go: until the end
@@ -13,10 +13,10 @@ cd /d "%~dp0"
 rem The validation layer off: installed, it checks every call and slows the training several times over.
 set ZIMR_VK_VALIDATE=0
 set TRAINER=geno_trainer_land.exe
-rem Until when, as year month day hour minute: the next nine o'clock that is two hours away or more; the long run
+rem Until when, as year month day hour minute: the next noon that is two hours away or more; the long run
 rem leaves the last two and a half hours to the three after it.
-for /f "usebackq delims=" %%e in (`powershell -NoProfile -Command "$end = (Get-Date).Date.AddHours(9); if ($end -lt (Get-Date).AddHours(2)) { $end = $end.AddDays(1) }; $end.ToString('yyyy M d H m')"`) do set ENDS=%%e
-for /f "usebackq delims=" %%e in (`powershell -NoProfile -Command "$end = (Get-Date).Date.AddHours(9); if ($end -lt (Get-Date).AddHours(2)) { $end = $end.AddDays(1) }; $end.AddHours(-2.5).ToString('yyyy M d H m')"`) do set BROAD_ENDS=%%e
+for /f "usebackq delims=" %%e in (`powershell -NoProfile -Command "$end = (Get-Date).Date.AddHours(12); if ($end -lt (Get-Date).AddHours(2)) { $end = $end.AddDays(1) }; $end.ToString('yyyy M d H m')"`) do set ENDS=%%e
+for /f "usebackq delims=" %%e in (`powershell -NoProfile -Command "$end = (Get-Date).Date.AddHours(12); if ($end -lt (Get-Date).AddHours(2)) { $end = $end.AddDays(1) }; $end.AddHours(-2.5).ToString('yyyy M d H m')"`) do set BROAD_ENDS=%%e
 
 for %%f in (
     %TRAINER%
@@ -41,7 +41,7 @@ if exist night20_land_gpu_log.stop del night20_land_gpu_log.stop
 start "night20_land_gpu_log" /min cmd /c gpu_log_night20_land.bat
 
 call :play night20_land_first %BROAD_ENDS% 12
-call :play night20_land_on %BROAD_ENDS% 5
+call :play night20_land_on %BROAD_ENDS% 6.5
 call :play night20_land_end %ENDS% 12
 
 nvidia-smi -q -d PERFORMANCE,CLOCK,TEMPERATURE,POWER,MEMORY > night20_land_gpu_after.txt 2>&1

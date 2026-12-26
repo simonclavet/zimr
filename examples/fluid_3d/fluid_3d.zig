@@ -140,7 +140,11 @@ const State = struct {
     paddle_forward: f32 = 0,
     paddle_turn: f32 = 0,
 
-    // UI state (panel starts closed so the fluid fills the screen cleanly).
+    // UI & phone state (panel starts closed so the fluid fills the screen cleanly).
+    is_phone: bool = false,
+    was_portrait: bool = false,
+    has_real_motion: bool = false,
+    last_window: Vec2 = .{ 960, 600 },
     is_paused: bool = false,
     shows_hud: bool = true,
     shows_panel: bool = false,
@@ -224,8 +228,31 @@ fn uploadRiverVoxels(s: *State) void {
     }
 }
 
+fn detectPhone(f: *const z.Frame) bool {
+    const win: Vec2 = windowOf(f);
+    return fs.isPhoneViewport(win[0], win[1]) or f.input.motion.ok;
+}
+
+/// Frame the rectangular glass prism straight-on so its front face (`z = box.z`) fits snugly to the phone screen.
+fn framePhonePrismCamera(s: *State) void {
+    const center: Vec = s.origin + s.box * Vec{ 0.5, 0.5, 0.5, 0 };
+    const half_h: f32 = halfHeight();
+    const win_aspect: f32 = s.last_window[0] / @max(s.last_window[1], 1.0);
+    const fit_fill: f32 = 0.96;
+    const d_y: f32 = (s.box[1] * 0.5) / (half_h * fit_fill);
+    const d_x: f32 = (s.box[0] * 0.5) / (half_h * win_aspect * fit_fill);
+    const d_front: f32 = @max(d_x, d_y);
+    s.camera = z.OrbitCamera.init(center, d_front + s.box[2] * 0.5);
+    s.camera.yaw = 0.0;
+    s.camera.pitch = 0.0;
+}
+
 /// Configure a dramatic camera pose framed for the active scenario.
 fn frameScenarioCamera(s: *State) void {
+    if (s.settings.usesPhonePrism()) {
+        framePhonePrismCamera(s);
+        return;
+    }
     const center: Vec = s.origin + s.box * Vec{ 0.5, 0.44, 0.5, 0 };
     const box_span: f32 = @max(s.box[0], @max(s.box[1], s.box[2]));
     switch (s.settings.scenario) {
@@ -316,6 +343,43 @@ fn switchScenario(s: *State, scenario: Scenario) void {
     spawn(s, true);
 }
 
+/// Enable phone-only 3D accelerometer & screen-fit prism mode on phones, and adapt cleanly on portrait/landscape flips.
+fn syncPhoneMode(f: *const z.Frame, s: *State) void {
+    const win: Vec2 = windowOf(f);
+    s.last_window = win;
+    if (f.input.motion.ok) {
+        const ax: f32 = f.input.motion.accel_x;
+        const ay: f32 = f.input.motion.accel_y;
+        const az: f32 = f.input.motion.accel_z;
+        if (ax * ax + ay * ay + az * az > 0.01) {
+            s.has_real_motion = true;
+        }
+    }
+    const now_phone: bool = s.is_phone or detectPhone(f);
+    if (now_phone and !s.is_phone) {
+        s.is_phone = true;
+        s.was_portrait = win[1] > win[0];
+        s.settings.physics.phone_gravity = true;
+        s.settings.physics.phone_prism = true;
+        s.settings.phone_aspect = win[0] / @max(win[1], 1.0);
+        if (s.settings.usesPhonePrism()) {
+            spawn(s, true);
+        }
+        return;
+    }
+    if (!s.is_phone) {
+        return;
+    }
+    const portrait: bool = win[1] > win[0];
+    if (portrait != s.was_portrait) {
+        s.was_portrait = portrait;
+        s.settings.phone_aspect = win[0] / @max(win[1], 1.0);
+        if (s.settings.usesPhonePrism()) {
+            spawn(s, true);
+        }
+    }
+}
+
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     var pipe: Pipe = try .initGpu(gpa, f.gpu.device, f.gpu.queue, &kernel_programs);
     pipe.element_count = fk.most_particles;
@@ -362,7 +426,15 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .voxel_packed = try gpa.alloc(u32, fk.voxel_words),
     };
     const win: Vec2 = windowOf(f);
+    s.last_window = win;
+    s.is_phone = detectPhone(f);
+    s.was_portrait = win[1] > win[0];
     s.settings.physics.count = fs.usualCount(win[0], win[1]);
+    if (s.is_phone) {
+        s.settings.physics.phone_gravity = true;
+        s.settings.physics.phone_prism = true;
+        s.settings.phone_aspect = win[0] / @max(win[1], 1.0);
+    }
     spawn(s, true);
 }
 
@@ -371,7 +443,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 /// Compute a 3D world point where the pointer ray intersects the view-aligned plane passing through `camera.target`.
 fn computePointerStir(f: *z.Frame, s: *const State, is_on_panel: bool) Vec {
     const shift_down: bool = z.isKeyDown(f.input, .left_shift) or z.isKeyDown(f.input, .right_shift);
-    const is_stirring: bool = !is_on_panel and z.isMouseButtonDown(f.input, .left) and (shift_down or s.stir_mode);
+    const is_stirring: bool = !is_on_panel and z.isMouseButtonDown(f.input, .left) and
+        (s.settings.usesPhonePrism() or shift_down or s.stir_mode);
     if (!is_stirring) {
         return .{ 0, 0, 0, 0 };
     }
@@ -477,6 +550,11 @@ fn readPaddleKeys(f: *z.Frame, s: *State) void {
 }
 
 fn moveCamera(f: *z.Frame, s: *State, is_on_panel: bool) void {
+    if (s.settings.usesPhonePrism()) {
+        // Keep the rectangular glass prism squarely fitted to the phone screen even as browser chrome resizes.
+        framePhonePrismCamera(s);
+        return;
+    }
     const shift_down: bool = z.isKeyDown(f.input, .left_shift) or z.isKeyDown(f.input, .right_shift);
     const block_orbit: bool = is_on_panel or shift_down or s.stir_mode;
     const max_dist: f32 = @max(s.box[0], @max(s.box[1], s.box[2])) * 3.2;
@@ -488,15 +566,35 @@ fn moveCamera(f: *z.Frame, s: *State, is_on_panel: bool) void {
 
 // ---- Physics stepping & moving-box river advancement ----
 
+/// Full 3D effective gravity (m/s^2) in camera/screen space `(right, up, out-of-screen)`: mirrors `fluid_sort`'s
+/// equivalence-principle `getDeviceGravity` in XY (rotated by `screen.orientation.angle`) and restores `-accel_z` so
+/// tilting forward/back, laying the phone flat, or shaking in 3D sloshes across all six prism walls.
+fn deviceGravity3(f: *const z.Frame, has_real_motion: bool) Vec {
+    if (!has_real_motion) {
+        return .{ 0.0, -9.8, 0.0, 0.0 };
+    }
+    const felt2: Vec2 = z.getDeviceGravity(f.input);
+    const felt_z: f32 = -f.input.motion.accel_z;
+    return .{
+        clamp(felt2[0], -35.0, 35.0),
+        clamp(-felt2[1], -35.0, 35.0),
+        clamp(felt_z, -35.0, 35.0),
+        0.0,
+    };
+}
+
 fn computeGravity(f: *z.Frame, s: *const State) Vec {
     const mag: f32 = s.settings.physics.gravity;
     if (s.settings.scenario == .zero_g_orb or mag <= 0) {
         return .{ 0, 0, 0, 0 };
     }
-    if (s.settings.physics.phone_gravity) {
-        const felt: Vec2 = z.getDeviceGravity(f.input);
+    if (s.is_phone and s.settings.physics.phone_gravity and s.settings.scenario != .river_rapids) {
+        const felt: Vec = deviceGravity3(f, s.has_real_motion);
         const scale: f32 = mag / 9.8;
-        return .{ felt[0] * scale, -felt[1] * scale, 0, 0 };
+        const basis: CameraBasis = basisOf(s.camera);
+        return basis.right * splat(felt[0] * scale) +
+            basis.up * splat(felt[1] * scale) +
+            basis.toward_eye * splat(felt[2] * scale);
     }
     var gx: f32 = 0;
     var gz: f32 = 0;
@@ -831,7 +929,15 @@ fn showPlayTab(u: Ui, s: *State) void {
     } else {
         u.text("raft: WASD / arrows or Forces tab", .{});
     }
-    u.text("Shift+drag: stir  |  1-5: scene  M: mat", .{});
+    if (s.is_phone) {
+        if (s.settings.usesPhonePrism()) {
+            u.text("tilt phone to slosh  |  drag to stir", .{});
+        } else {
+            u.text("drag to orbit  |  pinch to zoom", .{});
+        }
+    } else {
+        u.text("Shift+drag: stir  |  1-5: scene  M: mat", .{});
+    }
 }
 
 fn showFluidTab(u: Ui, s: *State) void {
@@ -849,18 +955,29 @@ fn showFluidTab(u: Ui, s: *State) void {
 fn showForcesTab(f: *z.Frame, u: Ui, s: *State) void {
     const p: *fs.Physics = &s.settings.physics;
     _ = u.slider("gravity", &p.gravity, .{ .min = 0.0, .max = 0.008, .fmt = "{d:.4}" });
-    _ = u.checkbox("phone gravity", &p.phone_gravity);
-    if (p.phone_gravity) {
-        const felt: Vec2 = z.getDeviceGravity(f.input);
-        u.text("sensor ({d:.1}, {d:.1})", .{ felt[0], felt[1] });
+    if (s.is_phone) {
+        _ = u.checkbox("phone gravity", &p.phone_gravity);
+        if (s.settings.scenario != .river_rapids and s.settings.scenario != .zero_g_orb) {
+            if (u.checkbox("fit prism to screen", &p.phone_prism)) {
+                s.settings.phone_aspect = s.last_window[0] / @max(s.last_window[1], 1.0);
+                spawn(s, true);
+            }
+        }
+        if (s.has_real_motion) {
+            const felt: Vec = deviceGravity3(f, true);
+            u.text("the phone feels ({d:.1}, {d:.1}, {d:.1})", .{ felt[0], felt[1], felt[2] });
+        } else {
+            u.text("tilt sensor waiting (needs https)", .{});
+        }
     }
     _ = u.checkbox("wave maker (K)", &p.wave_maker);
     u.sameLine(.{});
     _ = u.checkbox("vortex (V)", &p.vortex);
-    _ = u.checkbox("touch stir mode", &s.stir_mode);
-    if (s.stir_mode) {
-        u.sameLine(.{});
-        _ = u.checkbox("pull inward", &s.stir_pull);
+    if (!s.settings.usesPhonePrism()) {
+        _ = u.checkbox("touch stir mode", &s.stir_mode);
+    }
+    if (s.settings.usesPhonePrism() or s.stir_mode) {
+        _ = u.checkbox("attract (pull inward)", &s.stir_pull);
     }
     if (s.settings.scenario == .river_rapids) {
         _ = u.slider("river flow", &p.river_flow, .{ .min = 0.04, .max = 0.28, .fmt = "{d:.3}" });
@@ -910,6 +1027,7 @@ fn showMoreTab(u: Ui, s: *State) void {
     });
     u.text("density {d:.2}  near {d:.2}  nbrs {d:.0}", .{ r.mean_density, r.mean_near, r.mean_neighbors });
     u.text("speed {d:.3}  foam {d:.0}%  lost {d}", .{ r.mean_speed, r.foam_share * 100.0, r.lost });
+    u.text("gravity ({d:.4}, {d:.4}, {d:.4})", .{ s.gravity[0], s.gravity[1], s.gravity[2] });
     u.text("fullest cell {d}  box {d:.0}x{d:.0}x{d:.0}", .{ r.fullest_cell, s.box[0], s.box[1], s.box[2] });
     if (s.settings.usesRaft()) {
         u.text("raft y {d:.2}  submerged {d:.0}%", .{ r.raft_y, r.raft_submerged * 100.0 });
@@ -1015,6 +1133,7 @@ fn showInterface(f: *z.Frame, u: Ui, s: *State) void {
 }
 
 fn update(f: *z.Frame, s: *State) void {
+    syncPhoneMode(f, s);
     const u: Ui = s.ui_host.begin(f);
     const is_on_panel: bool = u.wantCaptureMouse();
     readKeyboard(f, s);

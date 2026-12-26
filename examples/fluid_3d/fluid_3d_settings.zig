@@ -69,8 +69,10 @@ pub const Physics = struct {
     speed: f32 = 1.0,
     /// Gravity magnitude in reaches / step^2 (at 120 steps/s, 0.0028 gives crisp, weighty splashes).
     gravity: f32 = 0.0028,
-    /// Use phone accelerometer gravity when available.
+    /// Use full 3D phone accelerometer gravity (enabled automatically on phones only).
     phone_gravity: bool = false,
+    /// Fit the rectangular glass prism to the phone's screen aspect ratio and lock straight-on view (phones only).
+    phone_prism: bool = false,
     /// Target 3D quadratic rest density (~4.2 matches ~42 neighbours inside a unit sphere).
     rest_density: f32 = 4.2,
     /// Compression/cohesion pressure stiffness `k`.
@@ -129,6 +131,8 @@ pub const Settings = struct {
     material: Material = .water,
     physics: Physics = .{},
     look: Look = .{},
+    /// Phone viewport aspect ratio (`width / height`) used when `usesPhonePrism()` is active; `0` on desktop.
+    phone_aspect: f32 = 0.0,
 
     /// Apply a material preset's viscosity, cohesion, and optical appearance, keeping count and scenario.
     pub fn applyMaterial(settings: *Settings, material: Material) void {
@@ -198,8 +202,8 @@ pub const Settings = struct {
     }
 
     /// Simulation box size in reaches. Scales smoothly with `cbrt(count)` in tank scenarios so 4k to 65k particles
-    /// keep identical physical rest density and dramatic fill proportions; uses exact voxel-aligned dimensions in
-    /// river rapids mode.
+    /// keep identical physical rest density and dramatic fill proportions; fits a volume-preserving rectangular prism
+    /// to the phone screen when `usesPhonePrism()` is active; uses exact voxel-aligned dimensions in river rapids mode.
     pub fn boxSize(settings: *const Settings) Vec {
         if (settings.scenario == .river_rapids) {
             const voxel_size: f32 = settings.voxelSize();
@@ -210,7 +214,16 @@ pub const Settings = struct {
                 1,
             };
         }
-        const scale: f32 = cbrt(_f32(settings.physics.count) / 16_384.0);
+        const count_ratio: f32 = _f32(settings.physics.count) / 16_384.0;
+        if (settings.usesPhonePrism()) {
+            const base_volume: f32 = 22.0 * 15.0 * 15.0 * count_ratio;
+            const aspect: f32 = clamp(settings.phone_aspect, 0.42, 2.40);
+            const depth_ratio: f32 = 0.56;
+            const face_mean: f32 = cbrt(base_volume / depth_ratio);
+            const sqrt_aspect: f32 = @sqrt(aspect);
+            return .{ face_mean * sqrt_aspect, face_mean / sqrt_aspect, face_mean * depth_ratio, 1 };
+        }
+        const scale: f32 = cbrt(count_ratio);
         return .{ 22.0 * scale, 15.0 * scale, 15.0 * scale, 1 };
     }
 
@@ -228,6 +241,14 @@ pub const Settings = struct {
     /// Whether the active scenario includes the 2-way GPU raft.
     pub fn usesRaft(settings: *const Settings) bool {
         return settings.scenario == .river_rapids or settings.physics.has_raft;
+    }
+
+    /// Whether the closed glass tank reshapes into a screen-fit rectangular prism (phone-only tank scenarios).
+    pub fn usesPhonePrism(settings: *const Settings) bool {
+        return settings.physics.phone_prism and
+            settings.phone_aspect > 0.0 and
+            settings.scenario != .river_rapids and
+            settings.scenario != .zero_g_orb;
     }
 };
 
@@ -425,7 +446,8 @@ pub fn spawnParticles(
             }
             const drop_count: usize = count - pool_count;
             const drop_vol: f32 = _f32(drop_count) * spacing * spacing * spacing;
-            const drop_r: f32 = @min(cbrt(drop_vol / (4.0 / 3.0 * pi)), box[1] * 0.28);
+            const min_side: f32 = @min(box[0], @min(box[1], box[2]));
+            const drop_r: f32 = @min(cbrt(drop_vol / (4.0 / 3.0 * pi)), @min(box[1] * 0.28, min_side * 0.36));
             const drop_center: Vec = .{ box[0] * 0.5, box[1] - drop_r - 0.85, box[2] * 0.5, 0 };
             const side_n: i32 = @max(1, trunci(i32, @ceil((2.0 * drop_r) / spacing)));
             var placed: usize = pool_count;
@@ -574,11 +596,15 @@ pub fn initialRaftState(settings: *const Settings, origin: Vec) [4]Vec {
     };
 }
 
+/// True for phone-sized viewports (portrait or short landscape screens), false for desktop windows.
+pub fn isPhoneViewport(width: f32, height: f32) bool {
+    return @min(width, height) < 560.0 or height > width;
+}
+
 /// Choose a smooth 60 fps starting particle count for the viewport size: 8,192 coarse particles on phones, 16,384 on
 /// desktop screens.
 pub fn usualCount(width: f32, height: f32) u32 {
-    const is_phone_sized: bool = @min(width, height) < 560 or height > width;
-    return if (is_phone_sized) 8_192 else 16_384;
+    return if (isPhoneViewport(width, height)) 8_192 else 16_384;
 }
 
 /// Build `fk.Params` for a substep from settings, current grid layout, sliding box origin, and interaction state.

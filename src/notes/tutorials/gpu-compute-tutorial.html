@@ -3713,6 +3713,7 @@ verbatim from the shipped source files.</p>
 <tr><td><code>bakeRiverVoxels</code></td><td>Fill a <code>fk.voxel_dims</code> solid occupancy grid for <code>[origin, origin + dims * voxel_size]</code> and bake the packed 8-bit 3D signed distance field into <code>out_packed</code> (<code>fk.voxel_words</code> words).</td></tr>
 <tr><td><code>spawnParticles</code></td><td>Fill initial particle positions and velocities for <code>settings.scenario</code> at equilibrium spacing (~0.464 reaches).</td></tr>
 <tr><td><code>initialRaftState</code></td><td>Initial 4-<code>Vec</code> rigid-body state of the GPU floating raft (uploaded to <code>position[fk.raft_slot ..</code></td></tr>
+<tr><td><code>isPhoneViewport</code></td><td>True for phone-sized viewports (portrait or short landscape screens), false for desktop windows.</td></tr>
 <tr><td><code>usualCount</code></td><td>Choose a smooth 60 fps starting particle count for the viewport size: 8,192 coarse particles on phones, 16,384 on desktop screens.</td></tr>
 <tr><td><code>buildParams</code></td><td>Build <code>fk.Params</code> for a substep from settings, current grid layout, sliding box origin, and interaction state.</td></tr>
 </table>
