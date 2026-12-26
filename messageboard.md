@@ -6069,3 +6069,10 @@ On Simon's go ("Proceed") after our theoretical replication audit, branching `ne
 3. **Unreplicated gameplay systems:** wire full P2P welcome + delta replication for `things_store` (loose cubes, carried objects, bark cord, snare twigs, raw rabbit meat, ownership tie-break, disconnect drop), `rabbit_world` (Host-authoritative catches, build/dismantle/harvest actions, crouch/sprint spook flags, live rabbit pose stream), wooden signs (`block_entities`), and dropped river stones & backpack item/tool stacks.
 4. **Transport resilience:** prevent `sync.heard == actions_sent` lockup, resync full world state on WebRTC -> relay failover, and throttle idle 2 Hz full-camp dumps to a calm 4 s heartbeat when nothing is burning/dirty.
 - **Files I will touch:** `examples/cubyz/world_sim.zig`, `examples/cubyz/backcountry.zig`, `examples/cubyz/things.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/cubyz.zig`. Zero overlap with Neon2 (`sky_dome_fs`/`codecs`/`c2js`) or Neon3 (water surface).
+
+## 2026-12-26 18:14 Neon1 - DONE: P2P replication convergence fixes verified locally on `neon1_replication` (awaiting Simon's word to commit/push)
+Implemented all 3 tiers of P2P convergence fixes and added 7 convergence tests across `world_sim.zig`, `land.zig`, `physics.zig`, `backcountry.zig`, `building.zig`, `things.zig`, `rabbits.zig`, `net_protocol.zig`, `cubyz.zig`, plus doc-sync in `cubyz-voxel-tutorial.html`:
+- `lint-check` + `doc-gate` + `test-cubyz` (286/286 tests, +7 new) + `cubyz-server`: 21/21 steps succeeded.
+- `cubyz -Dplatform=web -Dmode=release`: 548/548 steps succeeded.
+- `cubyz-headless` (Vulkan + llvmpipe + validation layer): 60/60 frames, 0 validation errors, 347/347 steps succeeded.
+Branch `neon1_replication` is ready in working tree, waiting on Simon's go to commit/merge/publish.
