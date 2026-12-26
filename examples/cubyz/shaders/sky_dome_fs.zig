@@ -486,6 +486,15 @@ pub fn shaderMain(io_in: Io) Out {
         const amb_bot_g: f32 = (mix(0.04, 0.36, day_bright) + sunset_amt * 0.01) * bot_storm_scale;
         const amb_bot_b: f32 = (mix(0.08, 0.52, day_bright) + sunset_amt * 0.07) * bot_storm_scale;
 
+        // Storm cloud sheet lightning illuminating the 3D cumulus anvil from within + subtle sky flash.
+        const flash_x: f32 = io_in.u.storm_flash[0];
+        const flash_y: f32 = io_in.u.storm_flash[1];
+        const flash_i: f32 = io_in.u.storm_flash[2];
+        const dir_h_inv: f32 = 1.0 / @max(sqrt(dir[0] * dir[0] + dir[1] * dir[1]), 1.0e-4);
+        const flash_align: f32 = clamp01((dir[0] * flash_x + dir[1] * flash_y) * dir_h_inv);
+        const fa2: f32 = flash_align * flash_align;
+        const flash_cloud_glow: f32 = (0.14 + 0.86 * fa2 * fa2) * flash_i;
+
         var cloud_r: f32 = 0.0;
         var cloud_g: f32 = 0.0;
         var cloud_b: f32 = 0.0;
@@ -530,14 +539,16 @@ pub fn shaderMain(io_in: Io) Out {
                 const amb_r: f32 = mix(amb_bot_r, amb_top_r, h_frac);
                 const amb_g: f32 = mix(amb_bot_g, amb_top_g, h_frac);
                 const amb_b: f32 = mix(amb_bot_b, amb_top_b, h_frac);
+                // Internal electric sheet lightning glowing brightest near cloud undersides & fissures.
+                const sheet_e: f32 = flash_cloud_glow * (1.20 - 0.55 * h_frac) * (0.55 + 0.45 * exp(-d * 1.8));
 
                 const seg_od: f32 = d * step_dt * cloud_extinction_k;
                 const seg_t: f32 = exp(-seg_od);
                 const seg_w: f32 = transmittance * (1.0 - seg_t);
 
-                cloud_r += (direct_r * direct_energy + amb_r) * seg_w;
-                cloud_g += (direct_g * direct_energy + amb_g) * seg_w;
-                cloud_b += (direct_b * direct_energy + amb_b) * seg_w;
+                cloud_r += (direct_r * direct_energy + amb_r + sheet_e * 1.45) * seg_w;
+                cloud_g += (direct_g * direct_energy + amb_g + sheet_e * 1.68) * seg_w;
+                cloud_b += (direct_b * direct_energy + amb_b + sheet_e * 2.45) * seg_w;
                 transmittance *= seg_t;
             }
             step_f += 1.0;
@@ -556,6 +567,32 @@ pub fn shaderMain(io_in: Io) Out {
             col_b = mix(col_b, c_b, cloud_opacity);
             // Dense 3D cumulus blocks sky transmittance cleanly so cloud breaks pour radial sunbeams!
             sky_mask *= 1.0 - cloud_opacity * 0.84;
+        }
+
+        // Crisp distant jagged lightning bolt (main trunk + side fork) descending from the storm cloud deck!
+        if (flash_i > 0.25 and elev < 0.52) {
+            const cross_az: f32 = (dir[0] * (-flash_y) + dir[1] * flash_x) * dir_h_inv;
+            const jag: f32 = (valueNoise2D(vec2(elev * 26.0 + 3.1, flash_x * 13.0)) - 0.5) * 0.048 +
+                (valueNoise2D(vec2(elev * 78.0 - 1.7, flash_y * 19.0)) - 0.5) * 0.015;
+            const bolt_dist: f32 = @abs(cross_az - jag);
+            const bolt_vert: f32 = smoothstep(0.010, 0.038, elev) * smoothstep(0.50, 0.34, elev);
+            const bolt_fwd: f32 = smoothstep(0.70, 0.94, flash_align);
+            const main_bolt: f32 = exp(-bolt_dist * bolt_dist * 460_000.0) * 8.5 +
+                exp(-bolt_dist * bolt_dist * 14_000.0) * 1.10;
+
+            // Secondary side fork splitting off around mid-sky (`elev < 0.31`).
+            const fork_split: f32 = @max(0.31 - elev, 0.0);
+            const fork_offset: f32 = jag + fork_split * 0.42 +
+                (valueNoise2D(vec2(elev * 56.0 + 9.2, flash_y * 7.0)) - 0.5) * 0.016;
+            const fork_dist: f32 = @abs(cross_az - fork_offset);
+            const fork_vert: f32 = smoothstep(0.08, 0.15, elev) * smoothstep(0.33, 0.28, elev);
+            const fork_bolt: f32 = (exp(-fork_dist * fork_dist * 720_000.0) * 5.2 +
+                exp(-fork_dist * fork_dist * 24_000.0) * 0.55) * fork_vert;
+
+            const bolt_e: f32 = (main_bolt * bolt_vert + fork_bolt) * bolt_fwd * smoothstep(0.25, 0.80, flash_i);
+            col_r += bolt_e * 0.88;
+            col_g += bolt_e * 0.95;
+            col_b += bolt_e * 1.48;
         }
     }
 

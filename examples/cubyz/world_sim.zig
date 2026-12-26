@@ -459,13 +459,14 @@ pub const ServerWorld = struct {
     pub const GroundMap =
         std.hash_map.Custom(voxel.ChunkPosition, voxel.GroundSpan, voxel.ChunkPosition.HashContext, 80);
 
-    /// Client-side alpine weather override set by `/weather clear|mist|rain|snow|auto`.
+    /// Client-side alpine weather override set by `/weather clear|mist|rain|storm|snow|auto`.
     /// Purely visual (physics, blocks, and saves stay 100% pure cubes and deterministic).
     pub const WeatherPreset = enum(u8) {
         auto,
         clear,
         mist,
         rain,
+        storm,
         snow,
 
         pub fn label(self: WeatherPreset) []const u8 {
@@ -474,7 +475,29 @@ pub const ServerWorld = struct {
                 .clear => "clear",
                 .mist => "mist",
                 .rain => "rain",
+                .storm => "storm",
                 .snow => "snow",
+            };
+        }
+    };
+
+    /// Client-side dynamic quality scaler mode set by `/quality auto|ultra|high|balanced|perf|min`.
+    pub const QualityMode = enum(u8) {
+        auto,
+        ultra,
+        high,
+        balanced,
+        performance,
+        minimal,
+
+        pub fn label(self: QualityMode) []const u8 {
+            return switch (self) {
+                .auto => "auto",
+                .ultra => "ultra",
+                .high => "high",
+                .balanced => "balanced",
+                .performance => "perf",
+                .minimal => "min",
             };
         }
     };
@@ -500,6 +523,8 @@ pub const ServerWorld = struct {
     world_time_ticks: u64 = 6000,
     weather_preset: WeatherPreset = .auto,
     weather_command_seq: u32 = 0,
+    quality_mode: QualityMode = .auto,
+    quality_command_seq: u32 = 0,
     next_player_id: u32 = 1,
     total_chunks_generated: u64 = 0,
     total_chunks_loaded_from_disk: u64 = 0,
@@ -1410,18 +1435,43 @@ pub const ServerWorld = struct {
                     .clear
                 else if (eql(u8, mode_text, "mist") or eql(u8, mode_text, "fog"))
                     .mist
-                else if (eql(u8, mode_text, "rain") or eql(u8, mode_text, "storm"))
+                else if (eql(u8, mode_text, "rain"))
                     .rain
+                else if (eql(u8, mode_text, "storm") or eql(u8, mode_text, "thunder"))
+                    .storm
                 else if (eql(u8, mode_text, "snow"))
                     .snow
                 else {
-                    return "Usage: /weather <auto|clear|mist|rain|snow>";
+                    return "Usage: /weather <auto|clear|mist|rain|storm|snow>";
                 };
                 self.weather_preset = next_preset;
                 self.weather_command_seq +%= 1;
                 return bufPrint(out_reply, "Weather set to {s}", .{next_preset.label()}) catch out_reply[0..0];
             }
             return bufPrint(out_reply, "Weather: {s}", .{self.weather_preset.label()}) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/quality")) {
+            if (tokens.next()) |mode_text| {
+                const next_mode: QualityMode = if (eql(u8, mode_text, "auto"))
+                    .auto
+                else if (eql(u8, mode_text, "ultra"))
+                    .ultra
+                else if (eql(u8, mode_text, "high"))
+                    .high
+                else if (eql(u8, mode_text, "balanced") or eql(u8, mode_text, "med"))
+                    .balanced
+                else if (eql(u8, mode_text, "perf") or eql(u8, mode_text, "performance"))
+                    .performance
+                else if (eql(u8, mode_text, "min") or eql(u8, mode_text, "minimal"))
+                    .minimal
+                else {
+                    return "Usage: /quality <auto|ultra|high|balanced|perf|min>";
+                };
+                self.quality_mode = next_mode;
+                self.quality_command_seq +%= 1;
+                return bufPrint(out_reply, "Quality set to {s}", .{next_mode.label()}) catch out_reply[0..0];
+            }
+            return bufPrint(out_reply, "Quality: {s}", .{self.quality_mode.label()}) catch out_reply[0..0];
         }
         if (eql(u8, verb, "/tp") and player_index < self.players.items.len) {
             const x_text: []const u8 = tokens.next() orelse return "Usage: /tp <x> <y> <z>";

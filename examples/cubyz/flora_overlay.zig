@@ -31,6 +31,7 @@ const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const atan2Rad = zm.atan2Rad;
+const clamp = zm.clamp;
 const vec4 = zm.vec4;
 const _i32 = zm._i32;
 
@@ -615,6 +616,7 @@ pub const FloraOverlayRenderer = if (has_client) struct {
     last_floating_origin: [3]i32 = .{ 0x7FFF_FFFF, 0, 0 },
     last_chunk_count: usize = 0,
     last_mesh_revision: u64 = 0,
+    last_flora_density: f32 = 1.0,
     has_scanned: bool = false,
 
     fn createPipeline(
@@ -824,6 +826,7 @@ pub const FloraOverlayRenderer = if (has_client) struct {
         self.last_floating_origin = .{ 0x7FFF_FFFF, 0, 0 };
         self.last_chunk_count = 0;
         self.last_mesh_revision = 0;
+        self.last_flora_density = 1.0;
         self.has_scanned = false;
     }
 
@@ -837,6 +840,7 @@ pub const FloraOverlayRenderer = if (has_client) struct {
         eye_pos_local: Vec3,
         mesh_revision: u64,
         resolution_scale: f32,
+        flora_density: f32,
     ) void {
         const eye_wx: f64 = _f64(floating_origin[0]) + _f64(eye_pos_local[0]);
         const eye_wy: f64 = _f64(floating_origin[1]) + _f64(eye_pos_local[1]);
@@ -853,10 +857,17 @@ pub const FloraOverlayRenderer = if (has_client) struct {
         const world_changed: bool = world.loaded_chunks.count() != self.last_chunk_count or
             mesh_revision != self.last_mesh_revision;
 
-        if (!self.has_scanned or moved_far or origin_shifted or world_changed) {
+        const clamped_dens: f32 = clamp(flora_density, 0.25, 1.0);
+        const density_changed: bool = @abs(clamped_dens - self.last_flora_density) > 0.10;
+
+        if (!self.has_scanned or moved_far or origin_shifted or world_changed or density_changed) {
             const is_mobile: bool = resolution_scale < 0.70;
-            const t_cap: usize = if (is_mobile) max_trunks_mobile else max_trunks_desktop;
-            const f_cap: usize = if (is_mobile) max_flora_mobile else max_flora_desktop;
+            const base_t: f32 = _f32(if (is_mobile) max_trunks_mobile else max_trunks_desktop);
+            const base_f: f32 = _f32(if (is_mobile) max_flora_mobile else max_flora_desktop);
+            const raw_t_cap: usize = @trunc(base_t * clamped_dens);
+            const raw_f_cap: usize = @trunc(base_f * clamped_dens);
+            const t_cap: usize = @min(max_trunks_desktop, @max(@as(usize, 64), raw_t_cap));
+            const f_cap: usize = @min(max_flora_desktop, @max(@as(usize, 800), raw_f_cap));
 
             const counts: ScanCounts = scanNearbyFloraAndTrunks(
                 world,
@@ -891,6 +902,7 @@ pub const FloraOverlayRenderer = if (has_client) struct {
             self.last_floating_origin = floating_origin;
             self.last_chunk_count = world.loaded_chunks.count();
             self.last_mesh_revision = mesh_revision;
+            self.last_flora_density = clamped_dens;
             self.has_scanned = true;
         }
     }
@@ -913,6 +925,7 @@ pub const FloraOverlayRenderer = if (has_client) struct {
         sun_light_vp: Mat,
         origin_weather: Vec,
         resolution_scale: f32,
+        flora_density: f32,
         time_sec: f32,
     };
 
@@ -924,10 +937,11 @@ pub const FloraOverlayRenderer = if (has_client) struct {
         args: DrawArgs,
     ) void {
         const is_mobile: bool = args.resolution_scale < 0.70;
+        const horizon_scale: f32 = 0.65 + 0.35 * clamp(args.flora_density, 0.25, 1.0);
 
         if (self.trunk_count > 0) {
-            const t_fade_start: f32 = if (is_mobile) 34.0 else 44.0;
-            const t_fade_end: f32 = if (is_mobile) 44.0 else 54.0;
+            const t_fade_start: f32 = (if (is_mobile) @as(f32, 34.0) else @as(f32, 44.0)) * horizon_scale;
+            const t_fade_end: f32 = (if (is_mobile) @as(f32, 44.0) else @as(f32, 54.0)) * horizon_scale;
             self.trunk_vs_res.writeUbo(.{
                 .view_proj = args.view_proj,
                 .camera_pos_time = vec4(
@@ -963,10 +977,10 @@ pub const FloraOverlayRenderer = if (has_client) struct {
         }
 
         if (self.flora_count > 0) {
-            const g_start: f32 = if (is_mobile) 22.0 else 30.0;
-            const g_end: f32 = if (is_mobile) 32.0 else 44.0;
-            const c_start: f32 = if (is_mobile) 26.0 else 38.0;
-            const c_end: f32 = if (is_mobile) 36.0 else 50.0;
+            const g_start: f32 = (if (is_mobile) @as(f32, 22.0) else @as(f32, 30.0)) * horizon_scale;
+            const g_end: f32 = (if (is_mobile) @as(f32, 32.0) else @as(f32, 44.0)) * horizon_scale;
+            const c_start: f32 = (if (is_mobile) @as(f32, 26.0) else @as(f32, 38.0)) * horizon_scale;
+            const c_end: f32 = (if (is_mobile) @as(f32, 36.0) else @as(f32, 50.0)) * horizon_scale;
             self.flora_vs_res.writeUbo(.{
                 .view_proj = args.view_proj,
                 .camera_pos_time = vec4(

@@ -36,7 +36,7 @@ pub const Ubo = struct {
     view_axis: Vec,
     /// x = fog_start, y = fog_end, z = day_brightness, w = time_sec.
     params: Vec,
-    /// x = camera_underwater (0 or 1), y = unused, z = unused, w = unused.
+    /// x = camera_underwater (0 or 1), y = sunset_amount, z = wetness (chop + raindrop rings), w = overcast.
     water_state: Vec,
     /// 8 dynamic campfire/match point lights: xyz = floating-origin-local pos, w = radius_m (0 = off).
     fire_pos_rad: [8]Vec,

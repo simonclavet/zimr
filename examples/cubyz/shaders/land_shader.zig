@@ -34,6 +34,7 @@ const distance_fog = @import("distance_fog.zig");
 const fire_shadow = @import("fire_shadow.zig");
 const growth_tone = @import("growth_tone.zig");
 const shadow_map = @import("shadow_map.zig");
+const water_fx = @import("water_fx.zig");
 
 /// The light that a fire, a match or a torch gives to a point of the land that looks along `normal`. `place` is where
 /// it burns and, in w, how far it reaches; `color` is its color and, in w, its strength. Both are 0 where none burns.
@@ -301,8 +302,27 @@ pub fn LandShader(
                 lit_b = lit[2];
             }
 
+            // Decode fragment flags stripped of `wind_sway_flag` (`1=underwater_caustic, 2=torch, 4=turned`).
+            const flag_bits: u32 = @trunc(clamp(bl_anim[3] + 0.5, 0.0, 7.0));
+            const is_underwater_bed: bool = (flag_bits & 1) != 0;
+            const is_torch: bool = (flag_bits & 2) != 0;
+
+            // Shimmering underwater sunlight caustics dancing on submerged pebbles, golden sand, and sunken logs.
+            if (is_underwater_bed and !moon_active) {
+                const caustic: f32 = water_fx.sunCaustics(
+                    world_pos,
+                    normal,
+                    sun_dir,
+                    day_bright,
+                    io_in.u.params[3],
+                ) * (0.25 + 0.75 * sun_vis) * sky_light;
+                lit_r += io_in.u.sun_color[0] * caustic * 0.72;
+                lit_g += io_in.u.sun_color[1] * caustic * 0.96;
+                lit_b += io_in.u.sun_color[2] * caustic * 0.92;
+            }
+
             // Emissive torches emit true HDR radiance into rgba16_float so they bloom warmly.
-            if (bl_anim[3] > 1.5 and bl_anim[3] < 2.5) {
+            if (is_torch) {
                 lit_r = @max(lit_r, 2.35);
                 lit_g = @max(lit_g, 1.72);
                 lit_b = @max(lit_b, 0.72);

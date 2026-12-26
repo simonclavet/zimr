@@ -55,6 +55,7 @@ pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
 pub const fire_occupancy = @import("fire_occupancy.zig");
 pub const frame_costs = @import("frame_costs.zig");
+pub const quality_scaler = @import("quality_scaler.zig");
 pub const flora = @import("flora.zig");
 pub const streaming = @import("streaming.zig");
 pub const column_kernel = @import("column_kernel.zig");
@@ -1556,6 +1557,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         frame_began_ms: f64 = 0.0,
         last_frame: frame_costs.Frame = .{},
         costs: frame_costs.FrameCosts = .{},
+        quality: quality_scaler.QualityScaler = .{},
         frame_counter: u32 = 0,
         e_interact_consumed: bool = false,
     };
@@ -2160,6 +2162,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         app_state.sim_accum_sec = 0.0;
         app_state.phys_accum_sec = 0.0;
+        app_state.quality.reset(app_state.touch.is_in_use);
         app_state.ui_state.active_world_index = world_index;
         app_state.is_kept = true;
         app_state.keep_in_s = first_keep_after_s;
@@ -5443,6 +5446,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             else
                 wished_scale;
             const changes: frame_costs.Changes = app_state.costs.changes();
+            const quality_paused: bool = app_state.costs.running != null or z.host.kind == .headless;
+            const quality_budgets: quality_scaler.QualityBudgets = app_state.quality.step(
+                active.world.quality_mode,
+                active.world.quality_command_seq,
+                app_state.last_frame.whole_ms,
+                app_state.last_frame.gpu_ms,
+                quality_paused,
+            );
             var bounced_light_wish: ?renderer.BouncedLightWish = null;
             if (app_state.mesh_storage) |*mesh_storage| {
                 if (app_state.ui_state.settings.bounced_light_enabled) {
@@ -5488,6 +5499,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 &app_state.eye,
                 bounced_light_wish,
                 changes,
+                quality_budgets,
                 local_view,
             );
             app_state.last_frame.drawing_ms = @floatCast(z.monotonicMilliseconds() - drawing_began_ms);
@@ -5787,6 +5799,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(texture_levels);
     refAllDecls(fire_occupancy);
     refAllDecls(frame_costs);
+    refAllDecls(quality_scaler);
     refAllDecls(flora);
     refAllDecls(streaming);
     refAllDecls(column_kernel);
