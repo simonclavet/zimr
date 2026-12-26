@@ -1670,6 +1670,12 @@ const TrainerArgs = struct {
     @"--course-apart": f32 = (robot_stream.Together{}).begins_again_apart_metres,
     @"--course-gives-way": f32 = (robot_stream.Together{}).gives_way_seconds,
     @"--course-ground": f32 = 0,
+    @"--course-wall-grip": f32 = 1,
+    @"--course-help": f32 = 0,
+    @"--course-help-frequency": f32 = (track.Help{}).frequency,
+    @"--course-help-joints": f32 = 0,
+    @"--course-help-lever": f32 = (track.Help{}).lever,
+    @"--course-help-turning": f32 = (track.Help{}).turning_frequency,
     @"--course-saves": f32 = (robot_stream.Together{}).saves_himself_apart_metres,
     @"--course-saves-from": f32 = 0,
     @"--course-saves-steps": u32 = 0,
@@ -1827,6 +1833,26 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
             .description = "with a judgement by the course: on hills of steps this many times as high as the " ++
                 "game's, which are a third of a metre, and other hills than the training's; led by motion matching " ++
                 "that begins again from him alone (--course-ways=answered,from_noise). 0, on a flat floor",
+        },
+        .@"--course-wall-grip" = .{
+            .description = "with --course-ground: how much of the floor's friction the steps' walls have",
+        },
+        .@"--course-help" = .{
+            .description = "with a judgement by the course: a force from outside helps him stay up and keep up with " ++
+                "his leader, never larger than this share of his weight (robot_track.Help). 0, nobody helps him",
+        },
+        .@"--course-help-joints" = .{
+            .description = "with a judgement by the course: how far his joints aim at his leader's pose instead of " ++
+                "at his policy's (robot_track.Help.joints_share). 0, he moves himself; 1, he is a puppet",
+        },
+        .@"--course-help-lever" = .{
+            .description = "with --course-help: the lever its turn has, in metres (robot_track.Help.lever)",
+        },
+        .@"--course-help-turning" = .{
+            .description = "with --course-help: the frequency of its turn's spring, in Hz",
+        },
+        .@"--course-help-frequency" = .{
+            .description = "with --course-help: the frequency of its pull's spring, in Hz",
         },
         .@"--course-strayed" = .{
             .description = "with a judgement by the course: a leader begins again from him once he is farther " ++
@@ -3337,6 +3363,10 @@ const RunCourse = struct {
         dance_shove_speed: f32 = robot_course.Shove.in_a_dance.speed,
         /// How high the steps are that he is judged on, beside the game's (`robot_course.Land`); 0, a flat floor.
         steepness: f32 = 0,
+        /// How much of the floor's friction the steps' walls have (`robot_ground.Field.wall_grip`).
+        wall_grip: f32 = 1,
+        /// The force that helps him; none, unless asked for.
+        help: track.Help = .{},
 
         /// The hills he is judged on: not those he was trained on.
         const hills: robot_ground.Hills = .{ .seed = 2 };
@@ -3407,11 +3437,16 @@ const RunCourse = struct {
             saving.sampler.steps = watch.saves_steps;
         }
         judged.saving = saving;
+        judged.options.task.help = watch.help;
         const is_on_the_land: bool = watch.steepness > 0;
         if (is_on_the_land) {
             const hills: robot_ground.Hills = Watch.hills;
             const heights: []const f32 = try hills.make(watched_arena.allocator());
-            const field: robot_ground.Field = .{ .side_bits = hills.side_bits, .heights = heights };
+            const field: robot_ground.Field = .{
+                .side_bits = hills.side_bits,
+                .heights = heights,
+                .wall_grip = watch.wall_grip,
+            };
             judged.land = .{ .field = field, .steepness = watch.steepness };
             say(io, "geno_trainer: judged on hills of steps of {d:.0} cm", .{100 * hills.step * watch.steepness});
         }
@@ -19257,6 +19292,14 @@ pub fn main(init: std.process.Init) !u8 {
         .noise_share = arguments.@"--course-noise",
         .dance_shove_speed = arguments.@"--course-shove",
         .steepness = arguments.@"--course-ground",
+        .wall_grip = arguments.@"--course-wall-grip",
+        .help = .{
+            .most_share = arguments.@"--course-help",
+            .frequency = arguments.@"--course-help-frequency",
+            .joints_share = arguments.@"--course-help-joints",
+            .lever = arguments.@"--course-help-lever",
+            .turning_frequency = arguments.@"--course-help-turning",
+        },
     };
     RunCourse.refuseUnknown(io, robot_course.Way, course_watch.ways, "--course-ways") catch
         return Exit.refused.code();

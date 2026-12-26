@@ -47,6 +47,7 @@ const _f32 = zm._f32;
 const _u32 = zm._u32;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
+const lerp = zm.lerp;
 const pi = zm.pi;
 
 /// How many columns lie on a metre: a column is as wide as a cube of the game.
@@ -84,6 +85,9 @@ pub const Field = struct {
     side_bits: u5,
     /// Each column's top in metres, row after row: x runs along a row.
     heights: []const f32,
+    /// How much of the floor's friction a wall has: 1, a toe that meets a step sticks to it as to the ground; 0, it
+    /// slides along it and up. An edge has as much of both as its way out is level and up.
+    wall_grip: f32 = 1,
 
     /// How many columns a side.
     pub fn side(field: Field) usize {
@@ -588,23 +592,30 @@ const AtAStep = struct {
 
     /// The contact against a top, in the geom's slot `slot`.
     fn pushTop(at: AtAStep, slot: u64, contact: ?rbt.PlaneContact) void {
-        at.push(slot, vec(0, 0, 1), contact);
+        at.push(slot, vec(0, 0, 1), at.friction, contact);
     }
 
     /// A contact against a wall or an edge, if there is one, in the geom's slot `slot`.
     fn pushTouch(at: AtAStep, slot: u64, touch: ?Touch) void {
         const held: Touch = touch orelse return;
-        at.push(slot, held.normal, held.contact);
+        const grip: f32 = lerp(at.ground.field.wall_grip, 1, @max(held.normal[2], 0));
+        at.push(slot, held.normal, grip * at.friction, held.contact);
         at.d.contacts[at.d.contact_count - 1].slide = held.slide;
     }
 
-    fn push(at: AtAStep, slot: u64, normal: Vec, contact: ?rbt.PlaneContact) void {
+    fn push(
+        at: AtAStep,
+        slot: u64,
+        normal: Vec,
+        friction: f32,
+        contact: ?rbt.PlaneContact,
+    ) void {
         const pushed_by: rbt.Floor = .{
             .plane = .{ .point = vec_zero, .normal = normal },
-            .friction = at.friction,
+            .friction = friction,
             .margin = at.margin,
         };
-        rbt.pushFloorContact(at.d, pushed_by, at.body, at.friction, at.geom_key | slot, contact);
+        rbt.pushFloorContact(at.d, pushed_by, at.body, friction, at.geom_key | slot, contact);
     }
 };
 
@@ -935,6 +946,16 @@ const OneBox = rbt.Spec(.{
     }},
 });
 
+/// A ball alone, free to move.
+const OneBall = rbt.Spec(.{
+    .options = .{ .timestep = 1.0 / 240.0, .gravity = vec(0, 0, -9.81), .max_contacts = 8 },
+    .bodies = &.{.{
+        .name = "ball",
+        .joints = &.{.{ .name = "root", .kind = .free }},
+        .geoms = &.{.{ .shape = .{ .sphere = .{ .radius = 0.12 } } }},
+    }},
+});
+
 /// A field with one step: columns 0 to 3 along x at 0, 4 to 7 at 0.3 m.
 fn oneStep(out_heights: *[64]f32) Field {
     for (out_heights, 0..) |*height, index| {
@@ -1020,6 +1041,38 @@ test "robot_ground: a ball at a step touches its top, its wall and its edge" {
     const upstairs: BallTouches = touchBall(ground, vec(step_at + 0.01, 0.5, 0.35), 0.1, 0);
     try expectApproxEqAbs(@as(f32, -0.05), upstairs.top.?.distance, near);
     try expect(upstairs.sides[0] == null and upstairs.sides[1] == null);
+}
+
+test "robot_ground: a wall holds by its own share of the friction, an edge by more the more its way out is up" {
+    const gpa: Allocator = testing_allocator;
+    var m: rbt.Model = try OneBall.build(gpa);
+    defer m.deinit();
+    var d: rbt.Data = try .init(gpa, &m);
+    defer d.deinit();
+    var heights: [64]f32 = undefined;
+    var ground: Ground = .{ .field = oneStep(&heights), .place = .{ .steepness = 1 } };
+    // Low beside the wall, in it and in the lower ground; then over the edge, whose way out is 0.6 back and 0.8 up.
+    const Held = struct { centre: Vec, grip: f32, frictions: []const f32 };
+    const low: Vec = vec(step_at - 0.06, 0.5, 0.05);
+    const over: Vec = vec(step_at - 0.06, 0.5, 0.38);
+    for ([_]Held{
+        .{ .centre = low, .grip = 1, .frictions = &.{ 2, 2 } },
+        .{ .centre = low, .grip = 0.25, .frictions = &.{ 2, 0.5 } },
+        .{ .centre = low, .grip = 0, .frictions = &.{ 2, 0 } },
+        .{ .centre = over, .grip = 1, .frictions = &.{2} },
+        .{ .centre = over, .grip = 0.25, .frictions = &.{1.7} },
+    }) |held| {
+        ground.field.wall_grip = held.grip;
+        d.joint_positions[0..3].* = .{ held.centre[0], held.centre[1], held.centre[2] };
+        rbt.kinematics(&m, &d);
+        d.clearContacts();
+        try pushGroundContacts(&m, &d, ground, 2, 0);
+        try expectEqual(held.frictions.len, d.contact_count);
+        for (held.frictions, d.contacts[0..d.contact_count]) |friction, contact| {
+            try expectApproxEqAbs(friction, contact.friction[0], 1.0e-5);
+            try expectApproxEqAbs(friction, contact.friction[1], 1.0e-5);
+        }
+    }
 }
 
 test "robot_ground: a point inside a step goes out the shortest way" {

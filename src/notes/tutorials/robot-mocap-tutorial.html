@@ -8065,6 +8065,8 @@ a time. SuperTrack's policy acts on the targets directly.</p>
 /// The defaults are the OLD robot's, whose tests pin its exact behaviour.
 pub const Task = struct {
     gains: Gains = .{},
+    /// What helps him stay up and keep up, beside his own joints: nothing, unless asked for.
+    help: Help = .{},
     /// The floor's friction - a contact's combined with its shape's by the contact source's own rule (`contacts`):
     /// robot.zig's floor takes the larger of the two, MuJoCo's; the physics engine their geometric mean. The old
     /// robot's 0.7; Geno's feet skate at that under its servo, and use `robot_geno.floor_friction`.
@@ -17392,6 +17394,8 @@ pub const Fleet = struct {
     asked_actions: []f32,
     /// EACH CHARACTER's EFFORT through the current decision (`rbt.EffortSums`), zeroed at each decision's start.
     effort_sums: []rbt.EffortSums,
+    /// How hard each was helped in its last decision (`Task.help`), as a share of its weight: its physics steps' mean.
+    helped_shares: []f32,
     /// The character's weight, its effort's torque scale (`rbt.characterWeight`).
     character_weight: f32,
     /// EACH BALL's ROTATION BOX over all the fleet's clips (`rbt.rotationBoxes`): its servo's targets clamped into it,
@@ -17581,6 +17585,7 @@ pub const Fleet = struct {
             .applied_actions = undefined,
             .asked_actions = undefined,
             .effort_sums = undefined,
+            .helped_shares = undefined,
             .character_weight = undefined,
             .rotation_boxes = undefined,
             .draw_seed = undefined,
@@ -17663,6 +17668,7 @@ pub const Fleet = struct {
             .applied_actions = try owned.alloc(f32, options.envs * action_width),
             .asked_actions = try owned.alloc(f32, options.envs * action_width),
             .effort_sums = try owned.alloc(rbt.EffortSums, options.envs),
+            .helped_shares = try owned.alloc(f32, options.envs),
             .character_weight = rbt.characterWeight(m),
             .rotation_boxes = try owned.alloc(?rbt.RotationBox, m.joint_count),
             .ended_this_decision = try owned.alloc(bool, options.envs),
@@ -17716,6 +17722,7 @@ pub const Fleet = struct {
             .pulls = try owned.alloc(?rbt.Pull, options.envs),
         };
         @memset(fleet.pulls, null);
+        @memset(fleet.helped_shares, 0);
         @memset(fleet.rise_origins, null);
         @memset(fleet.episode_numbers, 0);
         @memset(fleet.playheads, .{});
@@ -19575,17 +19582,44 @@ pub const Fleet = struct {
         } else {
             self.trackerTargets(reference_pose, applied_joints, drive);
         }
+        const help: Help = self.options.task.help;
+        if (help.joints_share &gt; 0) {
+            rbt.interpolatePose(self.m, drive.targets, reference_pose, help.joints_share, drive.targets);
+        }
         const gains: Gains = self.options.task.gains;
         // With feedforward, the velocity of the step the servo aims along: `frame` -&gt; `frame + 1`. At the clip's end
         // the aim is clamped to the last pose - held still - and `referenceVelocity` is zero there, as it must be.
         // (It once asked for `at - 1`: at the end that was the last MOVING step's velocity, telling a joint that
         // should come to rest to keep going - and a one-frame clip underflowed.)
-        const moving: ?[]const f32 = if (gains.velocity_feedforward) blk: {
+        // Joints held to the reference's pose by a share are not braked by that share either.
+        const fed_forward: f32 = if (gains.velocity_feedforward) 1 else help.joints_share;
+        const moving: ?[]const f32 = if (fed_forward &gt; 0) blk: {
             const frame: u32 = head.clipTime(last_frame).frame;
             referenceVelocity(self.m, clip, frame, drive.target_velocity);
+            for (drive.target_velocity) |*velocity| {
+                velocity.* *= fed_forward;
+            }
             break :blk drive.target_velocity;
         } else null;
         try self.applyServo(d, world, bridge, place, clip.frame_time, applied, moving, drive);
+        // The helping force, where the task has one: toward the reference's hips a step ahead, at their speed. The
+        // servo has just left the way to them in its scratch.
+        drive.helped_share = 0;
+        if (help.most_share &gt; 0) {
+            const apart: []const f32 = drive.scratch;
+            const frame: u32 = head.clipTime(last_frame).frame;
+            referenceVelocity(self.m, clip, frame, drive.target_velocity);
+            const own: []const f32 = d.joint_positions;
+            const hips: Vec = vec(own[0] + apart[0], own[1] + apart[1], own[2] + apart[2]);
+            const level: f32 = if (self.options.task.ground) |field| on_the_land: {
+                const land: robot_ground.Ground = .{ .field = field, .place = place };
+                break :on_the_land land.levelAt(hips);
+            } else 0;
+            const forces: []f32 = d.applied_joint_forces;
+            const weight: f32 = self.character_weight;
+            const speed: []const f32 = drive.target_velocity;
+            drive.helped_share = help.give(self.m, d, apart, speed, hips[2] - level, weight, drive.dense, forces);
+        }
         // A hand pulling the character, when someone holds one (`pulls`): its force at this state, on the servo's.
         if (pull) |held| {
             _ = rbt.addPullForce(self.m, d, held, drive.pull_jacobian, d.applied_joint_forces);
@@ -19881,10 +19915,11 @@ pub const Fleet = struct {
     ) !void {
         const m: *const rbt.Model = self.m;
         const gains: Gains = self.options.task.gains;
-        const is_differentiable: bool = self.options.task.contacts == .robot_floor and gains.assist == 0 and
+        const is_helped: bool = gains.assist &gt; 0 or self.options.task.help.isOn();
+        const is_differentiable: bool = self.options.task.contacts == .robot_floor and !is_helped and
             self.pulls[env] == null;
         assertf(is_differentiable, @src(), "a decision backwards: on the robot's floor, no root assist ({d}), no " ++
-            "pull", .{gains.assist});
+            "helping force, no pull", .{gains.assist});
         const joint_numbers: usize = actionSize(m);
         @memcpy(scratch.after_positions, at_end.positions);
         @memcpy(scratch.after_velocities, at_end.velocities);
@@ -20348,6 +20383,7 @@ pub const Fleet = struct {
             ) catch {
                 self.drive_failed[env] = true;
             };
+            self.helped_shares[env] += drive.helped_share / _f32(self.options.decide_every);
             if (step_record) |kept| {
                 kept.keepTaken(character, applied, drive);
             }
@@ -20475,8 +20511,9 @@ pub const Fleet = struct {
         // damped toward the reference's velocity, the assist. A fleet with any of them is refused, not half-mirrored.
         const floor_contacts_only: bool = task.contacts == .robot_floor;
         assertf(floor_contacts_only, @src(), "trackingSettings: a device takes the robot's floor contacts only", .{});
-        const plain_servo: bool = !task.gains.velocity_feedforward and task.gains.assist == 0.0;
-        assertf(plain_servo, @src(), "trackingSettings: a device's servo has no velocity feedforward, no assist", .{});
+        const is_helped: bool = task.gains.assist &gt; 0 or task.help.isOn();
+        const plain_servo: bool = !task.gains.velocity_feedforward and !is_helped;
+        assertf(plain_servo, @src(), "trackingSettings: a device's servo has no velocity feedforward, no help", .{});
         // The characters that live on through an aftermath are the first ones (`keepsAftermath`): their count.
         var living_on: u32 = 0;
         for (0..self.options.envs) |env| {
@@ -21196,6 +21233,7 @@ pub const Fleet = struct {
         var reward_total: f32 = 0.0;
         // Each character's effort counted afresh for this decision.
         @memset(self.effort_sums, .{});
+        @memset(self.helped_shares, 0);
         // Every character's state recorded, in order.
         for (0..self.options.envs) |env| {
             const d: *rbt.Data = &amp;self.data[env];
@@ -31847,8 +31885,9 @@ pub fn trackingSettings(self: *const Fleet, trainer_acting: rbt.TrainerActing) r
     // damped toward the reference's velocity, the assist. A fleet with any of them is refused, not half-mirrored.
     const floor_contacts_only: bool = task.contacts == .robot_floor;
     assertf(floor_contacts_only, @src(), "trackingSettings: a device takes the robot's floor contacts only", .{});
-    const plain_servo: bool = !task.gains.velocity_feedforward and task.gains.assist == 0.0;
-    assertf(plain_servo, @src(), "trackingSettings: a device's servo has no velocity feedforward, no assist", .{});
+    const is_helped: bool = task.gains.assist &gt; 0 or task.help.isOn();
+    const plain_servo: bool = !task.gains.velocity_feedforward and !is_helped;
+    assertf(plain_servo, @src(), "trackingSettings: a device's servo has no velocity feedforward, no help", .{});
     // The characters that live on through an aftermath are the first ones (`keepsAftermath`): their count.
     var living_on: u32 = 0;
     for (0..self.options.envs) |env| {
@@ -42741,6 +42780,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>clampHinges</code></td><td>Every hinge put back inside its range (<code>rbt.clampHinges</code>, in robot.zig so the device's kernel shares it).</td></tr>
 <tr><td><code>CommandForm</code></td><td>HOW A FLEET's ACTION COMMANDS ITS SERVO (<code>Fleet.Options.command</code>), the joints' numbers read one of three ways:</td></tr>
 <tr><td><code>Gains</code></td><td>What a joint servo is set to: a spring frequency and a damping ratio - the same two knobs the dance's <code>Tracker</code> uses, rather than a gain per joint.</td></tr>
+<tr><td><code>Help</code></td><td>A HELPING FORCE - the game's option (Simon, Dec 25: "magic force that keeps him up and brings his speed to the gameplay speed"), which the nights' training is to make needless.</td></tr>
 <tr><td><code>referenceVelocity</code></td><td>The reference's velocity over frames <code>f</code> -&gt; <code>f + 1</code> - <code>rbt.differentiatePos</code>, the tangent difference <code>resetToFrame</code> launches with (a rotation's rate is a quaternion logarithm, not a subtraction).</td></tr>
 <tr><td><code>pdTorquesToward</code></td><td><code>pdTorques</code> with VELOCITY FEEDFORWARD when <code>target_velocity</code> is given (<code>m.dof_count</code> long, the velocity the body should END the step with - for a target at clip frame g, the difference g-1 -&gt; g, since semi-implicit Euler moves a body by its new velocity and that is the one that lands exactly on g): each joint's spring damps toward the reference's velocity instead of zero (<code>rmx.stableSpringAccelToward</code>).</td></tr>
 <tr><td><code>pdTorques</code></td><td>The torques that drive the robot toward <code>target</code> - the law the policy acts through.</td></tr>

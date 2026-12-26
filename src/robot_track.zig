@@ -112,6 +112,7 @@ const normalize3 = zm.normalize3;
 const normalize4 = zm.normalize4;
 const quatFromNormAxisAngle = zm.quatFromNormAxisAngle;
 const wrapAngleRad = zm.wrapAngleRad;
+const smoothStep01 = zm.smoothStep01;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const _i64 = zm._i64;
@@ -722,6 +723,113 @@ pub const Gains = struct {
             .max_acceleration = gains.max_acceleration,
         };
         return servo_law;
+    }
+};
+
+/// A HELPING FORCE - the game's option (Simon, Dec 25: "magic force that keeps him up and brings his speed to the
+/// gameplay speed"), which the nights' training is to make needless. It has two parts, each with its own share.
+///
+/// THE PULL (`most_share`). Where his hips are not where the reference's are, not turned as they are or not as fast, a
+/// spring pulls the whole of him there and turns him: critically damped toward the reference's own speed, so that it
+/// brakes nobody who keeps up, and never with more than a share of his weight. Who is where he should be gets nothing:
+/// his weight stays on his own legs. And nobody is lifted off the floor: toward hips that lie or sit there is none,
+/// and as they rise it comes in.
+///
+/// Its turn is what keeps him up. A foot caught on a step holds him there while the pull goes on at his middle, and so
+/// tips him over his own foot: the turn has to be far stronger than the pull is on a lever of a man's size. On hills of
+/// the game's steps, a third of a metre, behind a gentle stick, Dec 23's policy falls every 9 s by himself; pulled by
+/// at most his weight, every 9 s with a lever of 0.3 m, every 30 s with 2 m, every 68 s with 5 m (the turn's spring at
+/// 1.5, 6 and 10 Hz).
+///
+/// THE HOLD (`joints_share`). His joints' aim gives way to the reference's own pose by this share. At 1 he is a puppet
+/// of his leader's whose body still meets the ground, the walls and whoever shoves him. On those steps, with 5 m, he
+/// falls every 158 s at 0.5, and no less often at 1.
+///
+/// AT PLAY it does its best behind a leader who goes on without waiting for him, on steps whose walls hold no toe back
+/// (`robot_ground.Field.wall_grip` 0): pulled by at most twice his weight and held by half he fell twice in 32 minutes
+/// and made 98 % of the speed asked; not held, he never fell, for a little more force.
+pub const Help = struct {
+    /// The most it pulls, as a share of his weight; 0: nobody helps him.
+    most_share: f32 = 0,
+    /// The most it turns him: that much of his weight on a lever so long, in metres.
+    lever: f32 = 5,
+    /// The springs' frequencies, in Hz: the pull's, and the turn's.
+    frequency: f32 = 1.5,
+    turning_frequency: f32 = 10,
+    /// Toward hips so high over the ground or lower, in metres, there is none; so high or higher, all of it.
+    none_under: f32 = 0.45,
+    all_over: f32 = 0.65,
+    /// How far his joints aim at the reference's pose instead of at his network's: 0, he moves himself; 1, his joints
+    /// play what the reference does, and of his network only how stiff his limbs are is left.
+    joints_share: f32 = 0,
+
+    pub fn isOn(help: Help) bool {
+        return help.most_share > 0 or help.joints_share > 0;
+    }
+
+    /// ONE PHYSICS STEP OF IT, added to `forces`, the joint forces; returns how hard it pulls, as a share of his
+    /// weight. `apart` is the way from his root to where the reference's is at the step's end, `speed` the reference's:
+    /// both in the root's six, a place's three in the world, then a turn's three in his own frame. `height` is how high
+    /// the reference's hips are over the ground.
+    ///
+    /// Every part of him is taken along alike, as by a second gravity: the mass matrix times what is asked of his root,
+    /// on every row, so that his joints bear nothing of it. (Pulled by his hips alone, which weigh little, they are
+    /// flung about under a body that stays behind.) He is turned about his centre of mass, so that the pull is all the
+    /// force there is.
+    fn give(
+        help: Help,
+        m: *const rbt.Model,
+        d: *const rbt.Data,
+        apart: []const f32,
+        speed: []const f32,
+        height: f32,
+        weight: f32,
+        dense: []f32,
+        forces: []f32,
+    ) f32 {
+        const frequencies: [6]f32 = @as([3]f32, @splat(help.frequency)) ++ @as([3]f32, @splat(help.turning_frequency));
+        const own_speeds: []const f32 = d.joint_velocities[0..6];
+        var asked: [6]f32 = undefined;
+        for (&asked, frequencies, apart[0..6], speed[0..6], own_speeds) |*rate, hertz, way, asked_speed, own_speed| {
+            rate.* = rbt.stableSpringAccelToward(way, own_speed, asked_speed, hertz, 1, m.opt.timestep);
+        }
+        rbt.massMatrixDense(m, d, dense);
+        // What takes the whole of him along so, on row `row`.
+        const whole = struct {
+            fn on(mass: []const f32, row: usize, dof_count: usize, rates: [6]f32) f32 {
+                var sum: f32 = 0;
+                for (mass[row * dof_count ..][0..6], rates) |inertia, rate| {
+                    sum += inertia * rate;
+                }
+                return sum;
+            }
+        };
+        const root: u32 = 1;
+        const from_hips: Vec = d.subtree_centres_of_mass[root] - d.body_positions[root];
+        const turning: Vec = rotate(d.body_orientations[root], vec(asked[3], asked[4], asked[5]));
+        const hips_turning: Vec = -cross(turning, from_hips);
+        const pulls: [6]f32 = .{ asked[0], asked[1], asked[2], 0, 0, 0 };
+        const turns: [6]f32 = .{ hips_turning[0], hips_turning[1], hips_turning[2], asked[3], asked[4], asked[5] };
+        const count: usize = m.dof_count;
+        var force: Vec = vec_zero;
+        var couple: Vec = vec_zero;
+        inline for (0..3) |axis| {
+            force[axis] = whole.on(dense, axis, count, pulls);
+            couple[axis] = whole.on(dense, 3 + axis, count, turns);
+        }
+        const share: f32 = smoothStep01((height - help.none_under) / (help.all_over - help.none_under));
+        const most_pull: f32 = share * help.most_share * weight;
+        const pulled: f32 = @min(length3(force), most_pull);
+        const pull_share: f32 = pulled / @max(length3(force), 1.0e-6);
+        const turn_share: f32 = @min(1, most_pull * help.lever / @max(length3(couple), 1.0e-6));
+        var given: [6]f32 = undefined;
+        for (&given, pulls, turns) |*rate, pull, turn| {
+            rate.* = pull * pull_share + turn * turn_share;
+        }
+        for (forces, 0..) |*joint_force, row| {
+            joint_force.* += whole.on(dense, row, count, given);
+        }
+        return pulled / weight;
     }
 };
 
@@ -2236,6 +2344,8 @@ pub const TerminationRule = enum {
 /// The defaults are the OLD robot's, whose tests pin its exact behaviour.
 pub const Task = struct {
     gains: Gains = .{},
+    /// What helps him stay up and keep up, beside his own joints: nothing, unless asked for.
+    help: Help = .{},
     /// The floor's friction - a contact's combined with its shape's by the contact source's own rule (`contacts`):
     /// robot.zig's floor takes the larger of the two, MuJoCo's; the physics engine their geometric mean. The old
     /// robot's 0.7; Geno's feet skate at that under its servo, and use `robot_geno.floor_friction`.
@@ -2606,6 +2716,8 @@ pub const DriveScratch = struct {
     torque: []f32,
     /// A pull's point Jacobian (`rbt.addPullForce`), a column per dof.
     pull_jacobian: []Vec,
+    /// How hard the task's helping force pulled in the last step driven, as a share of his weight (`Help`).
+    helped_share: f32 = 0,
 
     /// Scratch for model `m`. Memory: `owned`, the fleet's.
     pub fn init(owned: Allocator, m: *const rbt.Model) !DriveScratch {
@@ -3716,6 +3828,8 @@ pub const Fleet = struct {
     asked_actions: []f32,
     /// EACH CHARACTER's EFFORT through the current decision (`rbt.EffortSums`), zeroed at each decision's start.
     effort_sums: []rbt.EffortSums,
+    /// How hard each was helped in its last decision (`Task.help`), as a share of its weight: its physics steps' mean.
+    helped_shares: []f32,
     /// The character's weight, its effort's torque scale (`rbt.characterWeight`).
     character_weight: f32,
     /// EACH BALL's ROTATION BOX over all the fleet's clips (`rbt.rotationBoxes`): its servo's targets clamped into it,
@@ -3905,6 +4019,7 @@ pub const Fleet = struct {
             .applied_actions = undefined,
             .asked_actions = undefined,
             .effort_sums = undefined,
+            .helped_shares = undefined,
             .character_weight = undefined,
             .rotation_boxes = undefined,
             .draw_seed = undefined,
@@ -3987,6 +4102,7 @@ pub const Fleet = struct {
             .applied_actions = try owned.alloc(f32, options.envs * action_width),
             .asked_actions = try owned.alloc(f32, options.envs * action_width),
             .effort_sums = try owned.alloc(rbt.EffortSums, options.envs),
+            .helped_shares = try owned.alloc(f32, options.envs),
             .character_weight = rbt.characterWeight(m),
             .rotation_boxes = try owned.alloc(?rbt.RotationBox, m.joint_count),
             .ended_this_decision = try owned.alloc(bool, options.envs),
@@ -4040,6 +4156,7 @@ pub const Fleet = struct {
             .pulls = try owned.alloc(?rbt.Pull, options.envs),
         };
         @memset(fleet.pulls, null);
+        @memset(fleet.helped_shares, 0);
         @memset(fleet.rise_origins, null);
         @memset(fleet.episode_numbers, 0);
         @memset(fleet.playheads, .{});
@@ -5899,17 +6016,44 @@ pub const Fleet = struct {
         } else {
             self.trackerTargets(reference_pose, applied_joints, drive);
         }
+        const help: Help = self.options.task.help;
+        if (help.joints_share > 0) {
+            rbt.interpolatePose(self.m, drive.targets, reference_pose, help.joints_share, drive.targets);
+        }
         const gains: Gains = self.options.task.gains;
         // With feedforward, the velocity of the step the servo aims along: `frame` -> `frame + 1`. At the clip's end
         // the aim is clamped to the last pose - held still - and `referenceVelocity` is zero there, as it must be.
         // (It once asked for `at - 1`: at the end that was the last MOVING step's velocity, telling a joint that
         // should come to rest to keep going - and a one-frame clip underflowed.)
-        const moving: ?[]const f32 = if (gains.velocity_feedforward) blk: {
+        // Joints held to the reference's pose by a share are not braked by that share either.
+        const fed_forward: f32 = if (gains.velocity_feedforward) 1 else help.joints_share;
+        const moving: ?[]const f32 = if (fed_forward > 0) blk: {
             const frame: u32 = head.clipTime(last_frame).frame;
             referenceVelocity(self.m, clip, frame, drive.target_velocity);
+            for (drive.target_velocity) |*velocity| {
+                velocity.* *= fed_forward;
+            }
             break :blk drive.target_velocity;
         } else null;
         try self.applyServo(d, world, bridge, place, clip.frame_time, applied, moving, drive);
+        // The helping force, where the task has one: toward the reference's hips a step ahead, at their speed. The
+        // servo has just left the way to them in its scratch.
+        drive.helped_share = 0;
+        if (help.most_share > 0) {
+            const apart: []const f32 = drive.scratch;
+            const frame: u32 = head.clipTime(last_frame).frame;
+            referenceVelocity(self.m, clip, frame, drive.target_velocity);
+            const own: []const f32 = d.joint_positions;
+            const hips: Vec = vec(own[0] + apart[0], own[1] + apart[1], own[2] + apart[2]);
+            const level: f32 = if (self.options.task.ground) |field| on_the_land: {
+                const land: robot_ground.Ground = .{ .field = field, .place = place };
+                break :on_the_land land.levelAt(hips);
+            } else 0;
+            const forces: []f32 = d.applied_joint_forces;
+            const weight: f32 = self.character_weight;
+            const speed: []const f32 = drive.target_velocity;
+            drive.helped_share = help.give(self.m, d, apart, speed, hips[2] - level, weight, drive.dense, forces);
+        }
         // A hand pulling the character, when someone holds one (`pulls`): its force at this state, on the servo's.
         if (pull) |held| {
             _ = rbt.addPullForce(self.m, d, held, drive.pull_jacobian, d.applied_joint_forces);
@@ -6205,10 +6349,11 @@ pub const Fleet = struct {
     ) !void {
         const m: *const rbt.Model = self.m;
         const gains: Gains = self.options.task.gains;
-        const is_differentiable: bool = self.options.task.contacts == .robot_floor and gains.assist == 0 and
+        const is_helped: bool = gains.assist > 0 or self.options.task.help.isOn();
+        const is_differentiable: bool = self.options.task.contacts == .robot_floor and !is_helped and
             self.pulls[env] == null;
         assertf(is_differentiable, @src(), "a decision backwards: on the robot's floor, no root assist ({d}), no " ++
-            "pull", .{gains.assist});
+            "helping force, no pull", .{gains.assist});
         const joint_numbers: usize = actionSize(m);
         @memcpy(scratch.after_positions, at_end.positions);
         @memcpy(scratch.after_velocities, at_end.velocities);
@@ -6672,6 +6817,7 @@ pub const Fleet = struct {
             ) catch {
                 self.drive_failed[env] = true;
             };
+            self.helped_shares[env] += drive.helped_share / _f32(self.options.decide_every);
             if (step_record) |kept| {
                 kept.keepTaken(character, applied, drive);
             }
@@ -6799,8 +6945,9 @@ pub const Fleet = struct {
         // damped toward the reference's velocity, the assist. A fleet with any of them is refused, not half-mirrored.
         const floor_contacts_only: bool = task.contacts == .robot_floor;
         assertf(floor_contacts_only, @src(), "trackingSettings: a device takes the robot's floor contacts only", .{});
-        const plain_servo: bool = !task.gains.velocity_feedforward and task.gains.assist == 0.0;
-        assertf(plain_servo, @src(), "trackingSettings: a device's servo has no velocity feedforward, no assist", .{});
+        const is_helped: bool = task.gains.assist > 0 or task.help.isOn();
+        const plain_servo: bool = !task.gains.velocity_feedforward and !is_helped;
+        assertf(plain_servo, @src(), "trackingSettings: a device's servo has no velocity feedforward, no help", .{});
         // The characters that live on through an aftermath are the first ones (`keepsAftermath`): their count.
         var living_on: u32 = 0;
         for (0..self.options.envs) |env| {
@@ -7520,6 +7667,7 @@ pub const Fleet = struct {
         var reward_total: f32 = 0.0;
         // Each character's effort counted afresh for this decision.
         @memset(self.effort_sums, .{});
+        @memset(self.helped_shares, 0);
         // Every character's state recorded, in order.
         for (0..self.options.envs) |env| {
             const d: *rbt.Data = &self.data[env];
@@ -13899,6 +14047,66 @@ test "robot_track: the root assist holds the character up, and nothing at zero" 
     // character held up well reaches the end sooner - what this guards is the DIRECTION: a wrench
     // with its sign wrong would end more episodes, not fewer. (Measured: 25 unassisted, 10 held.)
     try expect(ended[1] * 2 < ended[0]);
+}
+
+test "robot_track: the helping force turns him by a couple, and pulls him by his centre of mass" {
+    // Read off the free root's six rows, whose first three are all the force from outside.
+    const gpa: Allocator = testing_allocator;
+    var rig: Rig = undefined;
+    try rig.init(gpa, 1.0 / 60.0);
+    defer rig.deinit();
+    const m: *rbt.Model = rig.model();
+    const d: *rbt.Data = &rig.data;
+    // Tipped over, so that his own frame is not the world's.
+    const tipped: Quat = quatFromAxisAngle(vec(0.6, 0, 0.8), 1.0);
+    d.joint_positions[3..7].* = .{ tipped[0], tipped[1], tipped[2], tipped[3] };
+    rbt.forward(m, d);
+    const dense: []f32 = try gpa.alloc(f32, m.dof_count * m.dof_count);
+    defer gpa.free(dense);
+    const forces: []f32 = try gpa.alloc(f32, m.dof_count);
+    defer gpa.free(forces);
+    const help: Help = .{ .most_share = 0.25, .lever = 0.2 };
+    const weight: f32 = rbt.characterWeight(m);
+    const still: [6]f32 = @splat(0);
+    // Asked only to turn, by more than it may: as hard as it may, and no force.
+    @memset(forces, 0);
+    const pulled_to_turn: f32 = help.give(m, d, &.{ 0, 0, 0, 0.9, -1.5, 0.6 }, &still, 1, weight, dense, forces);
+    try expectEqual(@as(f32, 0), pulled_to_turn);
+    try expectApproxEqAbs(0, length3(vec(forces[0], forces[1], forces[2])) / weight, 1.0e-5);
+    try expectApproxEqRel(0.25 * 0.2 * weight, length3(vec(forces[3], forces[4], forces[5])), 1.0e-3);
+    // Asked only to go: there, as hard as it may, and turning nobody about his centre of mass, which is added up here
+    // from his parts.
+    @memset(forces, 0);
+    const pulled_to_go: f32 = help.give(m, d, &.{ 0.8, 0.4, -0.2, 0, 0, 0 }, &still, 1, weight, dense, forces);
+    try expectApproxEqAbs(0.25, pulled_to_go, 1.0e-5);
+    const pull: Vec = vec(forces[0], forces[1], forces[2]);
+    const way: Vec = normalize3(vec(0.8, 0.4, -0.2));
+    try expectApproxEqAbs(0, length3(pull / splat(weight) - way * splat(0.25)), 1.0e-4);
+    var mass_sum: f32 = 0;
+    var weighed: Vec = vec_zero;
+    for (1..m.body_count) |body| {
+        mass_sum += m.body_mass[body];
+        weighed += d.body_centres_of_mass[body] * splat(m.body_mass[body]);
+    }
+    const lever: Vec = weighed / splat(mass_sum) - d.body_positions[1];
+    try expect(length3(lever) > 0.05);
+    const about_hips: Vec = rotate(conjugate(d.body_orientations[1]), cross(lever, pull));
+    const met: Vec = vec(forces[3], forces[4], forces[5]);
+    try expectApproxEqAbs(0, length3(met - about_hips) / weight, 1.0e-4);
+    // Its turn is a spring of its own, whatever the pull's: one twice as stiff asks for (w / (1 + w dt))^2 as much, its
+    // step taken at its own end.
+    var couples: [2]f32 = undefined;
+    var stiffnesses: [2]f32 = undefined;
+    for ([2]f32{ 2, 4 }, &couples, &stiffnesses) |hertz, *couple, *stiffness| {
+        const springs: Help = .{ .most_share = 1, .frequency = 7, .turning_frequency = hertz };
+        @memset(forces, 0);
+        _ = springs.give(m, d, &.{ 0, 0, 0, 0.01, 0, 0 }, &still, 1, weight, dense, forces);
+        couple.* = length3(vec(forces[3], forces[4], forces[5]));
+        const turns_a_second: f32 = 2 * pi * hertz;
+        const at_its_end: f32 = turns_a_second / (1 + turns_a_second * m.opt.timestep);
+        stiffness.* = at_its_end * at_its_end;
+    }
+    try expectApproxEqRel(stiffnesses[1] / stiffnesses[0], couples[1] / couples[0], 1.0e-3);
 }
 
 test "robot_track: the gravity gate - a body lying with the right joint angles no longer scores like one standing" {

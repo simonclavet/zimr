@@ -1236,6 +1236,8 @@ pub const Reading = struct {
     seconds_saving_himself: f64 = 0,
     /// ON THE LAND: how far the ground's level went up and down under his hips, both ways added up, until he fell.
     metres_climbed: f64 = 0,
+    /// WHERE A FORCE HELPS HIM (`track.Help`): how hard it pulled, as a share of his weight, times how long.
+    helped_share_seconds: f64 = 0,
     /// ALONE, OR WITH A LEADER WHO BEGINS AGAIN FROM HIM. Asked to lie down: how many were, how many lay as it was last
     /// asked, and how many were up again in time.
     asked_to_lie: u32 = 0,
@@ -1294,7 +1296,7 @@ pub const Reading = struct {
             "lay",             "rose",                   "going",   "speed_share_sum", "turned_away_sum",
             "up_at_the_end",   "strayed",                "answers", "floored",         "got_up",
             "seconds_to_rise", "seconds_saving_himself", "shoved",  "came_back",       "seconds_to_come_back",
-            "metres_climbed",
+            "metres_climbed",  "helped_share_seconds",
         }) |name| {
             @field(reading, name) += @field(other, name);
         }
@@ -1629,6 +1631,10 @@ pub const Reading = struct {
         if (reading.metres_climbed > 0) {
             const minutes_watched: f64 = @max(reading.seconds_watched, 1.0e-9) / 60;
             try writer.print("; {d:.1} m up and down a minute", .{reading.metres_climbed / minutes_watched});
+        }
+        if (reading.helped_share_seconds > 0) {
+            const helped_share: f64 = reading.helped_share_seconds / @max(reading.seconds_watched, 1.0e-9);
+            try writer.print("; helped with {d:.1}% of his weight", .{100 * helped_share});
         }
         if (way == .following) {
             return reading.writeGait(writer);
@@ -2430,6 +2436,7 @@ const Seat = struct {
             const level: f32 = seat.levelUnder(seat.own);
             reading.metres_climbed += if (seat.watched.has_fallen) 0 else @abs(level - seat.level);
             seat.level = level;
+            reading.helped_share_seconds += if (seat.watched.has_fallen) 0 else fleet.helped_shares[0] * seconds;
             const own: BodyMoment = .of(seat.own, fleet, seat.head, level);
             const his_leaders: track.State = seat.matched.state;
             const matched: BodyMoment = .of(his_leaders, fleet, seat.head, seat.levelUnder(his_leaders));

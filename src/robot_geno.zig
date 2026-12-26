@@ -11949,6 +11949,210 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
     try expectDecisionBackward(null);
 }
 
+test "robot_geno: a force that helps him holds him by a share of his weight, and lets who keeps up alone" {
+    const gpa: Allocator = testing_allocator;
+    var document: codecs.xml.Document = try codecs.xml.parse(gpa, assets.geno_xml.bytes(), null);
+    defer document.deinit();
+    var described: mjcf.Robot = try mjcf.readRobot(gpa, &document);
+    defer described.deinit();
+    var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &described, physicsOptions());
+    defer imported.deinit();
+    const m: *rbt.Model = &imported.model;
+    var bind: Posed = try readPose(gpa, bind_bvh);
+    defer bind.deinit(gpa);
+    var stance: codecs.bvh.Data = try codecs.bvh.parse(gpa, stance_bvh.bytes(), null);
+    defer stance.deinit();
+    var on_the_floor: dance.Clip = try heldClip(gpa, &imported, bind, stance, 10.0, 1.0 / 60.0);
+    defer on_the_floor.deinit();
+    var high_up: dance.Clip = try heldClip(gpa, &imported, bind, stance, 10.0, 1.0 / 60.0);
+    defer high_up.deinit();
+    for (0..high_up.frame_count) |frame| {
+        high_up.targets[frame * high_up.nq + 2] += 40;
+    }
+    // The same, going on at a walk; long enough for four seconds from any frame an episode begins at.
+    var going: dance.Clip = try heldClip(gpa, &imported, bind, stance, 20.0, 1.0 / 60.0);
+    defer going.deinit();
+    for (0..going.frame_count) |frame| {
+        going.targets[frame * going.nq] += 1.5 * _f32(frame) / 60;
+        going.targets[frame * going.nq + 2] += 40;
+    }
+    const nothing_chosen: []f32 = try gpa.alloc(f32, robot_track.actionSize(m));
+    defer gpa.free(nothing_chosen);
+    @memset(nothing_chosen, 0);
+    const gravity: f32 = 9.81;
+    const dt: f32 = m.opt.timestep;
+    const half_a_second: usize = @round(0.5 / dt);
+    // FORTY METRES UP, nothing but gravity and the force acts on him. Held in the air by half his weight at the most,
+    // he falls at half the pace; not helped, or toward hips the force does not go to, as anything falls. How hard he
+    // was helped is his decisions', of two steps each.
+    const Falling = struct { help: robot_track.Help, share_of_gravity: f32 };
+    for ([_]Falling{
+        .{ .help = .{}, .share_of_gravity = 1 },
+        .{ .help = .{ .most_share = 0.5 }, .share_of_gravity = 0.5 },
+        .{ .help = .{ .most_share = 0.5, .none_under = 100, .all_over = 101 }, .share_of_gravity = 1 },
+    }) |falling| {
+        const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&high_up}, .{
+            .envs = 1,
+            .capacity = 16,
+            .restarts_episodes = false,
+            .decide_every = 2,
+            .task = .{ .gains = servo_gains, .help = falling.help },
+        });
+        defer fleet.deinit();
+        var speeds: [2]f32 = undefined;
+        for (&speeds) |*speed| {
+            for (0..half_a_second / 2) |_| {
+                _ = fleet.step(nothing_chosen);
+            }
+            speed.* = fleet.data[0].joint_velocities[2];
+        }
+        const gained: f32 = speeds[0] - speeds[1];
+        try expectApproxEqRel(falling.share_of_gravity * gravity * 0.5, gained, 0.01);
+        try expectApproxEqAbs(1 - falling.share_of_gravity, fleet.helped_shares[0], 0.001);
+    }
+    // Held by as much as it takes, by one who goes on, and begun a foot aside, too fast and turning: he comes to be
+    // where he should be, no step behind, turned as he should be, and as far below as the spring gives way under his
+    // weight, g (1/w + dt)^2 - its step is taken at its own end.
+    {
+        const help: robot_track.Help = .{ .most_share = 5 };
+        const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&going}, .{
+            .envs = 1,
+            .capacity = 16,
+            .restarts_episodes = false,
+            .task = .{ .gains = servo_gains, .help = help },
+        });
+        defer fleet.deinit();
+        const d: *rbt.Data = &fleet.data[0];
+        d.joint_positions[0] += 0.3;
+        d.joint_velocities[0] += 1;
+        d.joint_velocities[3] += 2;
+        d.stage = .stale;
+        for (0..8 * half_a_second) |_| {
+            _ = fleet.step(nothing_chosen);
+        }
+        try expect(fleet.frame[0] + 1 < going.frame_count);
+        const held: []const f32 = going.pose(fleet.frame[0]);
+        const own: []const f32 = d.joint_positions;
+        const spring_seconds: f32 = 1 / (2 * pi * help.frequency) + dt;
+        const gives_way: f32 = gravity * spring_seconds * spring_seconds;
+        try expectApproxEqAbs(held[0], own[0], 0.002);
+        try expectApproxEqAbs(held[1], own[1], 0.002);
+        try expectApproxEqAbs(held[2] - gives_way, own[2], 0.002);
+        var turned_alike: f32 = 0;
+        for (held[3..7], own[3..7]) |held_turn, own_turn| {
+            turned_alike += held_turn * own_turn;
+        }
+        try expectApproxEqAbs(1, @abs(turned_alike), 0.0001);
+        try expectApproxEqAbs(1, fleet.helped_shares[0], 0.001);
+    }
+    // ON THE FLOOR, where the servo alone cannot keep him on his feet: helped by a third of his weight at the most,
+    // which is too little to carry him, he stands.
+    for ([_]robot_track.Help{ .{}, .{ .most_share = 0.3 } }) |help| {
+        var standing: robot_track.Task = tracking_task;
+        standing.help = help;
+        const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&on_the_floor}, .{
+            .envs = 1,
+            .capacity = 16,
+            .restarts_episodes = false,
+            .task = standing,
+            .body_names = imported.names,
+        });
+        defer fleet.deinit();
+        var helped_sum: f32 = 0;
+        const steps: usize = 16 * half_a_second;
+        for (0..steps) |_| {
+            _ = fleet.step(nothing_chosen);
+            helped_sum += fleet.helped_shares[0];
+        }
+        const height_share: f32 = fleet.data[0].joint_positions[2] / on_the_floor.pose(0)[2];
+        const helped_share: f32 = helped_sum / _f32(steps);
+        report.print("  helped by at most {d} of his weight: his hips at {d:.3} of their height, helped by {d:.3}\n", .{
+            help.most_share,
+            height_share,
+            helped_share,
+        });
+        if (help.isOn()) {
+            try expect(height_share > 0.95);
+        } else {
+            try expect(height_share < 0.5);
+        }
+    }
+}
+
+test "robot_geno: held by a share to his leader's pose, his joints settle that far from what his network commands" {
+    const gpa: Allocator = testing_allocator;
+    var document: codecs.xml.Document = try codecs.xml.parse(gpa, assets.geno_xml.bytes(), null);
+    defer document.deinit();
+    var described: mjcf.Robot = try mjcf.readRobot(gpa, &document);
+    defer described.deinit();
+    var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &described, physicsOptions());
+    defer imported.deinit();
+    const m: *rbt.Model = &imported.model;
+    var bind: Posed = try readPose(gpa, bind_bvh);
+    defer bind.deinit(gpa);
+    var stance: codecs.bvh.Data = try codecs.bvh.parse(gpa, stance_bvh.bytes(), null);
+    defer stance.deinit();
+    // His leader, forty metres up, where nothing touches anybody and the pull holds his hips, turns every joint about
+    // each of its axes, four tenths of a radian a second.
+    const frame_time: f32 = 1.0 / 60.0;
+    var turning: dance.Clip = try heldClip(gpa, &imported, bind, stance, 2.0, frame_time);
+    defer turning.deinit();
+    const turn: []f32 = try gpa.alloc(f32, m.dof_count);
+    defer gpa.free(turn);
+    @memset(turn[0..6], 0);
+    @memset(turn[6..], 0.4);
+    for (0..turning.frame_count) |frame| {
+        const pose: []f32 = turning.targets[frame * turning.nq ..][0..turning.nq];
+        pose[2] += 40;
+        rbt.integratePos(m, pose, turn, _f32(frame) * frame_time);
+    }
+    // What his network commands: every joint at the end of its range, which is where his leader's comes to.
+    const commanded: []f32 = try gpa.alloc(f32, robot_track.actionSize(m));
+    defer gpa.free(commanded);
+    @memset(commanded, 1);
+    // How far each of his joints is from his leader's, held by nothing, by half and whole.
+    const shares: [3]f32 = .{ 0, 0.5, 1 };
+    const apart: []f32 = try gpa.alloc(f32, shares.len * m.dof_count);
+    defer gpa.free(apart);
+    for (shares, 0..) |share, index| {
+        const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&turning}, .{
+            .envs = 1,
+            .capacity = 16,
+            .restarts_episodes = false,
+            .command = .pose,
+            .task = .{ .gains = servo_gains, .help = .{ .most_share = 5, .joints_share = share } },
+        });
+        defer fleet.deinit();
+        fleet.startAt(0, 0, 1);
+        while (fleet.frame[0] < 60) {
+            _ = fleet.step(commanded);
+        }
+        const own: []const f32 = fleet.data[0].joint_positions;
+        rbt.differentiatePos(m, apart[index * m.dof_count ..][0..m.dof_count], turning.pose(fleet.frame[0]), own, 1);
+    }
+    const alone: []const f32 = apart[0..m.dof_count];
+    const by_half: []const f32 = apart[m.dof_count..][0..m.dof_count];
+    const by_all: []const f32 = apart[2 * m.dof_count ..][0..m.dof_count];
+    var compared: usize = 0;
+    var worst_half: f32 = 0;
+    var worst_held: f32 = 0;
+    for (alone[6..], by_half[6..], by_all[6..]) |way, half_way, held_way| {
+        worst_held = @max(worst_held, @abs(held_way));
+        if (@abs(way) > 0.2) {
+            compared += 1;
+            worst_half = @max(worst_half, @abs(half_way / way - 0.5));
+        }
+    }
+    report.print("  held by half: {d} joints' ways at half to {d:.4}; held whole: within {d:.4} rad\n", .{
+        compared,
+        worst_half,
+        worst_held,
+    });
+    try expectEqual(m.dof_count - 6, compared);
+    try expect(worst_half < 0.02);
+    try expect(worst_held < 0.006);
+}
+
 test "robot_geno: a decision backwards on uneven ground - his feet on columns of two heights" {
     // N1d once more, his feet on a board of columns a third of a metre wide, every other one 4 mm higher: they touch
     // tops of two heights in the same step.
