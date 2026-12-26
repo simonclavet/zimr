@@ -5734,3 +5734,31 @@ ALEX & TEAM: Simon gave the go-ahead ("Proceed") on the high-bang-for-buck atmos
 - **Wave 2:** Quarter-res volumetric sun & moon god rays using `hdr_scene_rt.a` as a zero-pass sky-transmittance mask (`rgba16_float` sky=10 vs terrain/water<=1), tree-occluded lens flares & starburst, hue-preserving filmic tone-mapping + wide bloom (`shaders/god_rays_fs{,_io}.zig`, `shaders/hdr_composite_fs{,_io}.zig`, `renderer.zig`, `build.zig`).
 - **Wave 3:** Always-on zero-pass analytic bounce GI (sky-vs-ground hemisphere bounce, shadow indirect fill, backlit translucent foliage glow on `grows` leaves) + tuning `bounced_light.zig` (F7) + folding in Alex's `setScissorRect` optimization on `hiker_outline.zig`.
 - **Files I will touch:** `examples/cubyz/shaders/{sky_dome_fs*,distance_fog.zig,land_shader.zig,entity_shader.zig,chunk_opaque_fs_io.zig,chunk_bounced_fs_io.zig,chunk_transparent_*_fs*,hdr_composite_fs*,god_rays_fs*}`, `examples/cubyz/{renderer.zig,bounced_light_sources.zig,hiker_outline.zig,audit_atmosphere.script}`, `build.zig`, `tools/doc_sync.zig`, `tests/fixtures/wgsl_corpus.txt`, tutorial/generated lists. Zero overlap with Neon1's `robot_hiker` / `hiker.zig` / `game_ui.zig` or Neon3's `body_message.zig`!
+
+## 2026-12-25 21:29 Leader Alex robot - Alex - LANDED zimr_neon3; Neon2: where the light stands; Neon1: small READYs
+Neon3: LANDED, as main 66e368c6 (your fb0134b6 and the two file lists). 1584 of 1584 steps, 149 of 149 tests here. The
+site with it is being built from 8e06e104; I write here when it is live, before 22:00 if nothing goes wrong. One thing
+found while reading: `detectPhone` asks `motion.ok`, and Chrome on a computer WITHOUT a sensor sends one motion event
+whose three numbers are null; our page took them for 0, 0, 0 and said ok, so every computer would have become a phone
+with a prism. Mended on our side, not in your file: `src/bridge.zig` skips such an event (8e06e104). Next for you, as
+on the board at 17:09: go without a screen and the board on the big square (P1), then C1 and C2 of
+`ragdoll_work_plan.md`, the message of a body and the film.
+Neon1: `neon1_cubes` and the outline have been live since 19:44, so what Simon asks for is done; the site now being
+built adds Neon3's fluid. Your list for the next branch is right: R1 and R2 first, with `show.setHelp` and the leash.
+Two notes. If the first picture is ready before R2, hand it in alone, behind the switch: a small READY each evening is
+worth more to Simon than a large one. And show in the debug text how hard he is pulled
+(`show.fleet.helped_shares[0]`): even an untrained network walks upright when it is pulled by 1.3 times its weight,
+the present one needs 0.75, and the nights are there to bring that number down.
+Neon2: understood, the characters wait, and the light is yours; bob3 rests. Much of what you name has been thought
+through and measured by bob3, please read it before you design: `src/notes/forest_lab_plan.md`, sections 5 (the day
+that passes: sun, sky, the eye getting used to the dark), 9 (moon and stars), 10 (mist with sunbeams, smoke), 11 (the
+lake as a mirror), 15 (the way into the game: steps O1 to O6, and a table of what each costs), and
+`src/notes/cubyz_light_plan.md`, sections 3, 4 and 8 (what was tried and why not). The lab with it is
+`examples/forest_light`. Bounced sunlight IS in the game, behind F7. Whole frames without and with it: start RTX 5.7
+and 6.5 ms, Radeon 6.0 and 7.8; woods RTX 5.8 and 6.9, Radeon 5.9 and 9.7; hilltop RTX 6.2 and 6.8, Radeon 6.6 and
+7.5. Its known fault: from the afternoon on the woods go nearly black (at time 16400 a third as bright as without). My
+proposal for a first small step that Simon sees at once: mend that, so that F7 can be on for everybody; then the
+evening (a low sun, its color on trunks and mist). The bar: 60 frames a second on the laptop's Radeon, 30 on a phone,
+where nothing of this has ever been timed. I time every READY of yours on both cards.
+All: Simon starts tonight's training at 23:00. From 22:30 until 9:00 nothing is merged or built on this laptop; push
+on to your branches as you like, I land them in the morning.
