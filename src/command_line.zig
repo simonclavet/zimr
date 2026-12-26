@@ -1,7 +1,8 @@
 //! command_line - every zimr tool's command line, through std's own parser (module `cli`).
 //!
 //! The parser is Zig PR 36930, "std: introduce cli module", vendored in `src/cli.zig` + `src/cli/` VERBATIM but for
-//! the imports a copy outside std needs (each file's header says which), so it is deleted the day std has it. A tool
+//! the imports a copy outside std needs (each file's header says which) and one line in `cli.parse`, the budget its
+//! loops over the arguments are evaluated on, so it is deleted the day std has it. A tool
 //! declares its command line as a struct - `@"--name"` fields are options, plain ones positionals, each with a
 //! type, a default and a description - and gets typed values, `--help` and usage errors for free. `cli.parse`'s doc
 //! comment lists the field forms; `src/cli/test.zig` shows them in use.
