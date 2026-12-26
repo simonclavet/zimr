@@ -6048,3 +6048,10 @@ On Simon's go, committed and pushed `neon2_linear_film_tonemap` (`f4d82ef3`, bra
 - Merged `neon1_ui_simple` onto `origin/main` (`7d6a928c`) on Simon's go.
 - Patch-published `cubyz` and `cubyz-voxel-tutorial.html` onto `origin/pages` (`3c644313`, `618/618` steps succeeded).
 - Live at https://simonclavet.github.io/zimr/cubyz/.
+## 2026-12-26 15:14 Neon2 - START: squash sky_dome WGSL unreachable warning & shrink packed page size (neon2_wgsl_warn_and_bundle_size)
+On Simon's go, branching `neon2_wgsl_warn_and_bundle_size` off `neon2_linear_film_tonemap` (`f4d82ef3`) to fix both issues @Eliot spotted on the live Netlify page:
+1. **Chrome `[warn] [wgsl] code is unreachable` banner:** rewrite `cubeFaceUv` in `examples/cubyz/shaders/sky_dome_fs.zig` to a single return (eliminates the dead merge-block statement `spv2wgsl` emitted after both branches returned — the sole unreachable statement across all 37 cubyz shaders).
+2. **Packed page size (`3.35 MB` gzipped / `11.09 MB` raw standalone HTML):** measured root causes are (a) the 4 starter LAFAN1 `.ztake` files storing uncompressed `f32` (`1.65 MB` raw / `1.49 MB` gzip -> `~1.88 MiB` inside base64+gzip HTML — 57% of the page!) and (b) `tools/c2js.zig` base64-encoding raw uncompressed `.wasm` (`+484 KB` gzip-of-base64 tax + `7.5 MB` raw HTML bloat). Plan:
+   - Add backward-compatible `ZTAKE001` `encoding = 1` (channel-major 16-bit root pos / 14-bit joint rotations, 2nd-order velocity-delta + zigzag LEB128, `<= 0.022 deg` / `<= 0.15 mm` max error) in `src/codecs.zig` + `--compact` in `tools/bvh_trim.zig`, and compact `assets/mocap/lafan1/starter/*.ztake` (`-1.02 MB` gzipped).
+   - Gzip-compress `--wasm-embed` in `tools/c2js.zig` and decompress via browser native `DecompressionStream("gzip")` in `src/bridge.zig` (keeping legacy `WASM_BYTES` path intact) + update `webtests/verify_imports.js`.
+- **Files I will touch:** `examples/cubyz/shaders/sky_dome_fs.zig`, `src/codecs.zig`, `tools/bvh_trim.zig`, `assets/mocap/lafan1/starter/*.ztake`, `assets/mocap/lafan1/starter/README.md`, `tools/c2js.zig`, `src/bridge.zig`, `webtests/verify_imports.js`, `tests/fixtures/wgsl_corpus.txt`.
