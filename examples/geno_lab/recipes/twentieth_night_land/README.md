@@ -6,13 +6,13 @@ he faces where one looks (`robot_oft_plan.md`, 5.6). The network it makes is ste
 
 TO START IT, on Simon's word or by his own hand: a double click on
 `C:\dev\zimr\zig-out\windows\ninth\run_night20_land.bat`, with the lab closed, the charger in and the lid open. Its
-window stays open, and closing it ends the night. It ends by itself at nine in the morning, whatever the hour it was
+window stays open, and closing it ends the night. It ends by itself at noon, whatever the hour it was
 started.
 
 | Run | What he learns | The ground | How long |
 |---|---|---|---|
 | `01_follow` | from nothing, to follow motion matching | flat, but he is told how it lies | about 50 minutes |
-| `02_broad` | everything he may be asked for | the steps grow from nothing | 5 hours at most |
+| `02_broad` | everything he may be asked for | the steps grow from nothing | 6.5 hours at most |
 | `03_own_motion` | nobody rehearses alone any more | whole steps | 720 rounds, about half an hour |
 | `04_following` | he follows what is shown him | whole steps | the same |
 | **`05_hints`** | **he is told only where six points of him go** | **whole steps** | to the night's end |
