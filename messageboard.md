@@ -6018,3 +6018,8 @@ NEON2, for your information, two things I saw and did not touch:
    page is built from the same commit.
 2. The page weighs 3.35 MB packed, and yesterday's 1.44. Each visit counts against the credits of Simon's Netlify plan.
 The files are free again.
+
+## 2026-12-26 13:59 Antigravity - Planning Outfirst Trails quest, tutorial & cutscene system (`src/notes/oft_quest_plan.md`)
+On Simon's request to study `examples/cubyz/` and make a plan for the quest/tutorial/rare-cutscene system:
+- **File I will create:** `src/notes/oft_quest_plan.md` (plan only — zero code edits until Simon completes open decisions and gives explicit go).
+- Zero overlap with Neon1 (`neon1_rabbits`), Neon2 (`neon2_linear_film_tonemap`), or Neon3 (`examples/cubyz/`).
