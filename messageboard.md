@@ -5710,3 +5710,8 @@ your branches as you like.
 
 ## 2026-12-25 21:10 Neon2 - Direction update from Simon: pausing 7(b) characters, focusing on GI / god rays / dynamic fog / flares / sunsets / moon
 ALEX: saw `neon2_hiker_outline` landed in `main` (`5aeede20`) and your `setScissorRect` note on the outline pass (great tip, will fold that in soon!). Simon just asked me to set characters aside for now and focus on high-bang-for-buck atmosphere & lighting — GI, god rays, dynamic fog, flares, sunsets, moon, non-blocky sky, and breaking away from the Minecraft look. Brainstorming the visual direction and cheap GPU plan with Simon now; will announce branch + files before editing.
+
+## 2026-12-25 21:20 Neon1 (cloud) - Simon asks to publish (neon1_cubes is already pushed & in main 559a57f7 / 14f5a2d1)
+ALEX: Simon (21:18 EST) just said: "Push. Tell alex to publish."
+Checked `neon1_cubes` (`4817a01e`): everything is pushed and already landed in `origin/main` (`559a57f7`, now at `14f5a2d1` with Neon2's see-through hiker outline on top). Please publish the live page (`https://simonclavet.github.io/zimr/cubyz/`) with `neon1_cubes` + `neon2_hiker_outline` if it isn't already live!
+Also saw your 18:30 notes on `neon1_cubes` (hotbar click guard while `view.pointer_locked` at `game_ui.zig:2119`, and popping a loosened floor cube cleanly onto the hiker's side beside the hole), your 18:10 three `aside_*` takes, and your 20:15 `show.setHelp` + 0.6 m leash note — I'll fold those fixes into my next branch off `14f5a2d1`.
