@@ -1,0 +1,1738 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>zimr — No C, No C++, Just Zig &amp; WebGPU</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230a0a0a'/%3E%3Ctext x='16' y='23' font-family='monospace' font-weight='700' font-size='21' text-anchor='middle' fill='%2382d8ef'%3Ez%3C/text%3E%3C/svg%3E" />
+<meta name="description" content="Replacing C, C++, raylib, SDL, ImGui, Box2D, Jolt, MuJoCo, Embree, and spirv-opt with pure Zig — shaders to robots, live on WebGPU." />
+<style>
+:root{
+  /* two surfaces, one ink */
+  --bg:#0a0a0a;          /* the page */
+  --panel:#141414;       /* anything set apart: code, callout, device side */
+  --panel-2:#1b1b1b;     /* a panel on a panel (figcaption, summary) */
+  --fg:#e8e8e8;          /* body text */
+  --dim:#9aa0a8;         /* secondary text, captions */
+  --faint:#6b7280;       /* labels, line numbers, table headers */
+  --rule:#262626;        /* every border in the document */
+  --link:#82d8ef;
+  /* tokens — the one set, shared by the Zig and WGSL highlighters */
+  --tok-comment:#6b7a8c;
+  --tok-kw:#c792ea;
+  --tok-fn:#82d8ef;
+  --tok-str:#9ad08a;
+  --tok-num:#f5a35e;
+  --tok-type:#6fb6ff;
+  --tok-builtin:#e9a23b;
+  /* one font: mono, from whatever ships on the device. No download. */
+  --mono:ui-monospace,"SF Mono","Cascadia Mono","Segoe UI Mono",Menlo,Consolas,monospace;
+  --maxw:860px;
+}
+*{box-sizing:border-box;}
+html{-webkit-text-size-adjust:100%;}
+body{
+  margin:0 auto;padding:2.2rem 1.1rem 6rem;max-width:var(--maxw);
+  background:var(--bg);color:var(--fg);
+  font-family:var(--mono);font-size:15px;line-height:1.65;
+  overflow-wrap:break-word; /* a path longer than a phone's line breaks, instead of widening the page */
+}
+h1,h2,h3,h4{font-family:var(--mono);font-weight:700;line-height:1.25;margin:2.2em 0 .7em;}
+h1{font-size:1.6rem;margin-top:0;}
+h2{font-size:1.25rem;border-bottom:1px solid var(--rule);padding-bottom:.35em;}
+h3{font-size:1.05rem;}
+h4{font-size:.95rem;color:var(--dim);}
+p{margin:0 0 1.1em;}
+a{color:var(--link);text-decoration:none;border-bottom:1px solid var(--rule);}
+a:hover{border-bottom-color:var(--link);}
+strong,b{color:#fff;font-weight:700;}
+em,i{color:var(--dim);font-style:italic;}
+hr{border:0;border-top:1px solid var(--rule);margin:2.4em 0;}
+small,.dim{color:var(--dim);font-size:.87em;}
+.faint{color:var(--faint);}
+ul,ol{margin:0 0 1.1em;padding-left:1.5em;}
+li{margin:.3em 0;}
+blockquote{margin:1.2em 0;padding:.1em 0 .1em 1em;border-left:2px solid var(--rule);color:var(--dim);}
+/* code */
+pre{
+  margin:1.1em 0;padding:14px 16px;background:var(--panel);
+  border:1px solid var(--rule);border-radius:3px;
+  overflow-x:auto;font-size:13px;line-height:1.6;
+}
+pre,code,kbd,samp{font-family:var(--mono);}
+pre code{background:none;padding:0;border:0;font-size:inherit;color:var(--fg);}
+code{background:var(--panel);padding:.1em .35em;border-radius:2px;font-size:.92em;color:#fff;}
+.tok-comment{color:var(--tok-comment);font-style:italic;}
+.tok-kw{color:var(--tok-kw);}
+.tok-fn{color:var(--tok-fn);}
+.tok-str{color:var(--tok-str);}
+.tok-num{color:var(--tok-num);}
+.tok-type{color:var(--tok-type);}
+.tok-builtin{color:var(--tok-builtin);}
+/* a captioned code block: <figure class="code"><figcaption>… */
+figure{margin:1.3em 0;}
+figure.code{margin:1.3em 0;}
+figure.code figcaption{
+  background:var(--panel-2);border:1px solid var(--rule);border-bottom:0;
+  border-radius:3px 3px 0 0;padding:6px 12px;font-size:11.5px;color:var(--faint);
+  display:flex;justify-content:space-between;gap:1em;
+}
+figure.code figcaption .path{min-width:0;} /* so that a long one can break */
+figure.code figcaption .lang{color:var(--dim);text-transform:uppercase;letter-spacing:.16em;}
+figure.code pre{margin:0;border-radius:0 0 3px 3px;}
+/* folds — pure CSS, no JS. The summary text is just the name; the prose
+   comes from ::before, which is zimrnum-tutorial's trick and a good one. */
+details{border:1px solid var(--rule);border-radius:3px;margin:.5em 0;background:var(--panel);}
+details[open]{background:var(--bg);}
+summary{
+  cursor:pointer;padding:.4em .8em;color:var(--dim);font-size:.9em;
+  list-style:none;user-select:none;
+}
+summary::-webkit-details-marker{display:none;}
+summary::before{content:"\25b8\00a0";color:var(--faint);}
+details[open]>summary::before{content:"\25be\00a0";}
+summary:hover{color:var(--fg);}
+details>pre{margin:0;border:0;border-top:1px solid var(--rule);border-radius:0;}
+.src-fold>summary::after{content:" \2014 source";color:var(--faint);}
+/* callouts — one box, a coloured left rule says which kind */
+.note,.warn,.good,.bad{
+  margin:1.2em 0;padding:.7em 1em;background:var(--panel);
+  border:1px solid var(--rule);border-left-width:3px;border-radius:3px;
+}
+.note{border-left-color:var(--tok-fn);}
+.warn{border-left-color:var(--tok-builtin);}
+.good{border-left-color:var(--tok-str);}
+.bad{border-left-color:#e0555f;}
+/* tables */
+table{border-collapse:collapse;width:100%;margin:1.2em 0;font-size:13px;}
+th,td{border:1px solid var(--rule);padding:.45em .7em;text-align:left;vertical-align:top;}
+th{color:var(--faint);font-weight:700;background:var(--panel);}
+/* the CPU/GPU split: two surfaces, same two colours as everything else */
+.split{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:1.3em 0;}
+.split>*{min-width:0;}
+.split-cpu,.split-gpu{border:1px solid var(--rule);border-radius:3px;padding:2px;}
+.split-cpu{background:var(--bg);}
+.split-gpu{background:var(--panel);}
+.split-cpu>pre,.split-gpu>pre{margin:0;border:0;background:none;}
+.split h4,.split .lab{
+  margin:.2em 0 .4em;padding:4px 10px;font-size:11px;letter-spacing:.16em;
+  text-transform:uppercase;color:var(--faint);border-bottom:1px solid var(--rule);
+}
+@media(max-width:700px){.split{grid-template-columns:1fr;}}
+/* media */
+img,svg,canvas,video{max-width:100%;height:auto;}
+iframe{max-width:100%;border:1px solid var(--rule);border-radius:3px;background:#000;}
+/* a live demo embedded in a page: the full column, 16:9. Without a size the
+   frame is the browser default 300x150 and the app boots that small. */
+.demo-embed{margin:1.6em 0;}
+.demo-embed iframe{display:block;width:100%;aspect-ratio:16/9;}
+/* one the page is about: on a phone it is higher than wide, or its buttons would leave little of the picture */
+@media(max-width:620px){.demo-embed.opening iframe{aspect-ratio:4/5;}}
+.demo-embed figcaption{color:var(--dim);font-size:.9em;margin-top:.5em;}
+/* Inline marks the pages already use, mapped onto the SAME token colours
+   rather than given colours of their own — cheatsheet's signature rows,
+   the reference tables, and the two semantic marks that carry teaching
+   weight in shader-authoring (`hazard` = the hand-counted integer, and the
+   old/new path contrast). One palette, reused. */
+.sig{margin:1.2em 0 .2em;padding-top:.8em;border-top:1px solid var(--rule);}
+.k{color:var(--tok-kw);}
+.nm{color:var(--tok-fn);font-weight:700;}
+.ns{color:var(--faint);}
+.eq{color:var(--dim);}
+.doc{color:var(--dim);margin:.2em 0 .6em;}
+.num,.n{color:var(--tok-num);}
+.host,.lab,.lang,.path,.tag,.stage,.sec-num,.lesson-num{
+  color:var(--faint);font-size:.85em;letter-spacing:.12em;text-transform:uppercase;
+}
+.anchor{border:0;color:var(--faint);opacity:0;padding-left:.4em;}
+h1:hover .anchor,h2:hover .anchor,h3:hover .anchor{opacity:1;}
+.chip{
+  display:inline-block;padding:.05em .5em;margin:0 .15em;border:1px solid var(--rule);
+  border-radius:2px;color:var(--dim);font-size:.82em;
+}
+.chip.on{color:var(--fg);border-color:var(--tok-fn);}
+.hazard{color:#e0555f;font-weight:700;}
+.hl-old{color:var(--tok-builtin);}
+.hl-new{color:var(--tok-fn);}
+.yes,.good-mark{color:var(--tok-str);}
+.callout{
+  margin:1.2em 0;padding:.7em 1em;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid var(--tok-fn);border-radius:3px;
+}
+.zn-source{margin:.6em 0 1.4em;}
+.lesson{margin:2em 0;}
+.lesson-title{font-weight:700;color:#fff;}
+.lesson-goal{color:var(--dim);}
+/* page furniture: the landing page and the tutorials' own scaffolding */
+.blog-container,.wrap,.max{max-width:var(--maxw);margin:0 auto;}
+.title{font-size:1.8rem;margin:0 0 .2em;}
+.subtitle,.lede,.sub{
+  border:0;font-size:1rem;font-weight:400;color:var(--dim);
+  margin:0 0 1.6em;line-height:1.6;
+}
+.eyebrow{color:var(--faint);font-size:.85em;letter-spacing:.14em;text-transform:uppercase;}
+.toplinks{
+  display:flex;flex-wrap:wrap;gap:.1em 1.1em;margin:0 0 2em;
+  padding:.9em 0;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);
+  font-size:.88em;
+}
+.toplinks a{border:0;color:var(--dim);}
+.toplinks a:hover,.toplinks a.offsite{color:var(--link);}
+.wip-warning{
+  margin:0 0 2em;padding:.8em 1em;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid var(--tok-builtin);border-radius:3px;
+  color:var(--dim);font-size:.9em;
+}
+.wip-warning strong{display:block;color:var(--tok-builtin);margin-bottom:.2em;}
+/* cheatsheet: one declaration per .fn row */
+.fn{margin:1.1em 0;}
+.what,.body{color:var(--dim);}
+.sketch{color:var(--dim);}
+.pane{border:1px solid var(--rule);border-radius:3px;margin:1.1em 0;}
+.pane-head{
+  padding:5px 11px;background:var(--panel-2);border-bottom:1px solid var(--rule);
+  color:var(--faint);font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;
+}
+.cell{padding:.5em .8em;}
+.swatch{display:inline-block;width:.9em;height:.9em;border:1px solid var(--rule);vertical-align:-1px;}
+.old,.meh{color:var(--tok-builtin);}
+.new,.win{color:var(--tok-str);}
+.crit{
+  margin:1.2em 0;padding:.7em 1em;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid #e0555f;border-radius:3px;
+}
+/* The examples gallery (index.html): the list of examples on the left, the
+   selected one running in a frame that fills the rest. On a phone the list
+   is a drawer over the example, under the bar. `list-open` shows the list. */
+body.gallery{
+  max-width:none;margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;
+  display:grid;grid-template-columns:1fr;grid-template-rows:minmax(0,1fr);
+  color-scheme:dark;
+}
+body.gallery.list-open{grid-template-columns:minmax(300px,28%) 1fr;}
+.gallery a{border:0;}
+.g-side{display:none;flex-direction:column;min-height:0;background:var(--bg);border-right:1px solid var(--rule);}
+.list-open .g-side{display:flex;}
+.g-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 1em;padding:.7em 1em .6em;font-size:.85em;}
+.g-head a{color:var(--dim);}
+.g-head a:hover{color:var(--link);}
+.g-head .g-logo{margin-right:auto;font-size:1.1rem;font-weight:700;color:var(--fg);white-space:nowrap;}
+.g-filters{display:flex;flex-wrap:wrap;gap:.4em;padding:0 1em;}
+.g-filters input,.g-filters select{
+  min-width:0;padding:.35em .5em;background:var(--panel);color:var(--fg);
+  border:1px solid var(--rule);border-radius:3px;font:inherit;font-size:.85em;
+}
+.g-filters input{flex:1 1 10em;}
+.g-filters select{flex:1 1 auto;}
+.g-filters input:focus,.g-filters select:focus{outline:none;border-color:var(--tok-fn);}
+.g-count{padding:.45em 1em;color:var(--faint);font-size:.75em;border-bottom:1px solid var(--rule);}
+.g-list{flex:1;overflow-y:auto;padding-bottom:3em;font-size:13px;}
+.g-group{
+  position:sticky;top:0;padding:.8em 1em .3em;background:var(--bg);
+  color:var(--faint);font-size:.8em;letter-spacing:.14em;text-transform:uppercase;
+}
+/* A row: the example's screenshot (web/shots/<name>.png, which `zig build
+   gallery-shots` saves), and beside it the name, the stars and the first
+   three lines of the description. The picture is cropped to its box, so
+   every row is the same height whatever the example's shape. scroll-margin:
+   scrolled into view, a row clears the sticky module heading. */
+.g-item{
+  display:flex;align-items:flex-start;gap:.7em;padding:.3em 1em;
+  color:var(--dim);border-left:2px solid transparent;scroll-margin-top:2.4em;
+}
+.g-item:hover{color:var(--fg);background:var(--panel);}
+.g-item.on{color:#fff;background:var(--panel-2);border-left-color:var(--tok-fn);}
+.g-shot{
+  flex:none;display:block;width:80px;height:60px;max-width:none;object-fit:cover;
+  background:var(--panel);border:1px solid var(--rule);border-radius:2px;
+}
+.g-text{flex:1;min-width:0;line-height:1.3;}
+.g-name{display:flex;justify-content:space-between;gap:.6em;}
+.g-name span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.g-about{
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;
+  overflow:hidden;color:var(--faint);font-size:11px;
+}
+.g-item:hover .g-about,.g-item.on .g-about{color:var(--dim);}
+.g-stars{color:var(--faint);font-size:.8em;white-space:nowrap;}
+.g-none{padding:1em;color:var(--faint);}
+.g-main{display:flex;flex-direction:column;min-width:0;min-height:0;}
+.g-bar{
+  flex:none;display:flex;align-items:center;gap:.4em;height:44px;padding:0 .6em;
+  border-bottom:1px solid var(--rule);white-space:nowrap;
+}
+.g-btn{
+  flex:none;width:30px;height:30px;padding:0;background:var(--panel);color:var(--dim);
+  border:1px solid var(--rule);border-radius:3px;font:inherit;cursor:pointer;
+}
+.g-btn:hover{color:var(--fg);border-color:var(--tok-fn);}
+.g-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;padding-left:.4em;}
+.g-desc{margin-left:.6em;color:var(--dim);font-size:.9em;}
+.g-open{flex:none;padding:0 .4em;font-size:.9em;}
+.g-stage{flex:1;position:relative;min-height:0;}
+.g-stage iframe{position:absolute;inset:0;width:100%;height:100%;max-width:none;border:0;border-radius:0;}
+.g-intro{max-width:36em;margin:12vh auto 0;padding:0 1.5em;}
+/* The code pane under the example: web/<name>/source.json, highlighted at
+   build time by this file's highlightZig. `code-open` shows it; --f is the
+   stage's share of the height below the bar, set by dragging the divider. */
+.g-main{--f:.58;}
+.code-open .g-stage{flex:0 0 calc((100% - 44px) * var(--f));}
+.g-btn.g-wide{width:auto;padding:0 .7em;font-size:.85em;}
+.g-btn.on{color:var(--fg);border-color:var(--tok-fn);}
+.g-split{
+  display:none;flex:none;height:9px;margin:-4px 0;position:relative;z-index:2;
+  cursor:row-resize;touch-action:none;
+}
+.g-split::after{content:"";position:absolute;left:0;right:0;top:4px;height:1px;background:var(--rule);}
+.g-split:hover::after,.dragging .g-split::after{top:3px;height:3px;background:var(--tok-fn);}
+.code-open .g-split{display:block;}
+.dragging{cursor:row-resize;user-select:none;}
+.dragging iframe{pointer-events:none;}
+.g-code{display:none;flex:1 1 0;min-height:0;flex-direction:column;background:var(--bg);}
+.code-open .g-code{display:flex;}
+.g-tabs{
+  flex:none;display:flex;overflow-x:auto;background:var(--panel);
+  border-bottom:1px solid var(--rule);font-size:12px;
+}
+.g-tab{
+  flex:none;padding:.45em .9em;background:none;color:var(--dim);font:inherit;cursor:pointer;white-space:nowrap;
+  border:0;border-right:1px solid var(--rule);border-bottom:2px solid transparent;
+}
+.g-tab:hover{color:var(--fg);}
+.g-tab.on{color:#fff;background:var(--bg);border-bottom-color:var(--tok-fn);}
+.g-tab .n{margin-left:.6em;color:var(--faint);font-size:.9em;}
+.g-tab.g-copy{margin-left:auto;border-left:1px solid var(--rule);border-right:0;}
+.g-src{flex:1;min-height:0;overflow:auto;}
+.g-src:focus{outline:none;}
+.g-src:focus-visible{outline:1px solid var(--tok-fn);outline-offset:-1px;}
+.g-src pre{
+  margin:0;padding:8px 0 3em;background:none;border:0;border-radius:0;overflow:visible;
+  font-size:12.5px;line-height:1.55;
+}
+/* one row per source line; the number is a CSS counter, so it is never
+   selected or copied, and it stays on the first row of a wrapped line */
+.g-src code{display:block;counter-reset:ln;padding:0;}
+.g-src .l{display:block;position:relative;min-height:1.55em;padding:0 1.2em 0 calc(4ch + 2.2em);}
+.g-src .l::before{
+  counter-increment:ln;content:counter(ln);position:absolute;left:0;top:0;bottom:0;
+  width:calc(4ch + 1em);padding-right:.9em;box-sizing:border-box;
+  text-align:right;color:var(--faint);border-right:1px solid var(--rule);
+}
+.g-src-msg{padding:1em 1.2em;color:var(--faint);}
+@media(max-width:700px){
+  body.gallery.list-open{grid-template-columns:1fr;}
+  .g-side{position:fixed;inset:44px 0 0 0;z-index:3;border-right:0;}
+  .g-desc{display:none;}
+  .g-src .l{white-space:pre-wrap;overflow-wrap:anywhere;}
+}
+/* A tutorial pointer, sitting directly under the heading whose subject it
+   covers rather than pooled in a list at the foot of the page. */
+.tut{
+  margin:.2em 0 1.3em;padding:.55em .9em;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid var(--tok-fn);border-radius:3px;
+  color:var(--dim);font-size:.9em;
+}
+.tut a{color:var(--link);border:0;font-weight:700;}
+.tut-index{list-style:none;padding-left:0;}
+.tut-index li{padding:.25em 0;border-bottom:1px solid var(--rule);}
+.tut-index a{border:0;}
+/* a wall of small pictures, each a link to what it shows */
+.wall{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin:0 0 1.8em;}
+.wall a{display:block;border:0;line-height:0;}
+.wall img{
+  width:100%;aspect-ratio:16/9;object-fit:cover;border:1px solid var(--rule);border-radius:2px;
+}
+.wall a:hover img{border-color:var(--link);}
+@media(max-width:700px){.wall{grid-template-columns:repeat(4,1fr);}}
+/* pictures in a text: one in the middle of the column (`picture`, or `drawing` for an <svg>), or several beside
+   each other (`pictures`): two on a phone, more if they are `small`, one below the other if they are `large`. */
+.picture,.drawing{margin:1.6em auto;max-width:560px;}
+.picture.wide{max-width:none;}
+.picture img,.pictures img,.drawing svg{display:block;width:100%;border-radius:4px;}
+.drawing svg{background:#0f172a;border:1px solid #334155;}
+.pictures{
+  display:grid;gap:.9em .7em;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:1.4em 0;
+}
+.pictures.small{grid-template-columns:repeat(auto-fit,minmax(100px,1fr));}
+.pictures.large{grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));}
+.pictures figure{margin:0;}
+.picture figcaption,.pictures figcaption,.drawing figcaption{
+  color:var(--dim);font-size:.87em;line-height:1.5;margin-top:.5em;
+}
+/* a picture of a few dots, shown large: each dot stays a square */
+.dots{image-rendering:pixelated;}
+/* a page's contents (docfmt's `contents` marker), beside the page where the window has the room for it */
+.side{display:none;}
+@media(min-width:1300px){
+  .side{
+    display:block;position:fixed;top:2.2rem;bottom:1.5rem;left:max(1rem,calc(50% - 430px - 13.5rem));
+    width:12rem;overflow-y:auto;font-size:.74em;line-height:1.45;scrollbar-width:thin;
+    scrollbar-color:var(--rule) transparent;
+  }
+  .side a{display:block;border:0;color:var(--faint);padding:.12em 0 .12em .9em;}
+  .side a.of-h2{color:var(--dim);margin-top:.55em;padding-left:0;}
+  .side a:hover{color:var(--link);}
+}
+/* `.reveal` was animated in by the JS that docfmt replaced; without a rule
+   it is simply visible, which is the correct end state. */
+@media(max-width:700px){body{font-size:14px;padding:1.4rem .8rem 4rem;}pre{font-size:12px;}}
+/* a table wider than a phone scrolls in its own box: it would make the whole page wider, and its text smaller */
+@media(max-width:700px){table{display:block;overflow-x:auto;}}
+/* The slide presentation (presentation.html): 16:9 full-viewport deck, hard cuts,
+   live single-iframe WebGPU demo stages, and an optional overview grid. */
+body.deck-page{
+  --strong:#fff;--rule-hi:#3a3a3a;--accent:var(--link);--warm:var(--tok-num);
+  --green:var(--tok-str);--red:#e0555f;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  max-width:none;margin:0;padding:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;
+  font-family:var(--sans);font-size:16px;line-height:normal;color-scheme:dark;
+  -webkit-font-smoothing:antialiased;
+}
+body.deck-page h1,body.deck-page h2,body.deck-page h3{
+  font-family:var(--sans);border:0;padding:0;
+}
+body.deck-page a{border-bottom:1px solid var(--rule);}
+body.deck-page a:hover{border-bottom-color:var(--accent);}
+body.deck-page code{
+  font-family:var(--mono);font-size:.88em;background:var(--panel);
+  border:1px solid var(--rule);border-radius:2px;padding:.06em .34em;color:var(--strong);
+}
+body.deck-page pre{margin:0;}
+body.deck-page pre code{border:0;padding:0;background:none;color:var(--fg);}
+body.deck-page iframe{max-width:none;border:0;border-radius:0;}
+body.deck-page table{width:100%;border-collapse:collapse;margin:0;}
+.dk-deck{position:relative;width:100vw;height:100vh;height:100dvh;display:flex;flex-direction:column;}
+.dk-viewport{position:relative;flex:1;min-height:0;width:100%;}
+.dk-slide{
+  display:none;width:100%;height:100%;overflow:hidden;flex-direction:column;justify-content:center;
+  padding:clamp(24px,3.2vw,48px) clamp(28px,4vw,64px) clamp(54px,6vh,68px);
+}
+.dk-slide.active{display:flex;}
+.dk-slide.dk-demo-slide{
+  padding:clamp(16px,2vw,28px) clamp(20px,2.5vw,36px) clamp(52px,5.8vh,64px);justify-content:stretch;
+}
+.dk-slide.dk-full-demo{padding:16px 24px 54px;justify-content:stretch;}
+.dk-eyebrow{
+  font-family:var(--mono);font-size:clamp(11px,.92vw,13px);letter-spacing:.14em;
+  text-transform:uppercase;color:var(--faint);margin:0 0 10px;
+}
+.dk-eyebrow .dk-num{color:var(--accent);}
+body.deck-page h1.dk-hero{
+  font-family:var(--mono);font-size:clamp(60px,9vw,126px);font-weight:700;
+  letter-spacing:-.04em;line-height:1;color:var(--strong);margin:0 0 18px;
+}
+body.deck-page h2.dk-title{
+  font-size:clamp(30px,3.6vw,52px);font-weight:700;letter-spacing:-.028em;
+  line-height:1.1;color:var(--strong);margin:0 0 22px;
+}
+.dk-rail h2.dk-title{font-size:clamp(22px,2.2vw,34px);margin:0 0 14px;}
+.dk-subtitle{
+  font-size:clamp(18px,1.9vw,28px);line-height:1.4;color:var(--dim);
+  font-weight:400;max-width:38ch;margin:0;
+}
+ul.dk-points{
+  list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:clamp(12px,1.5vh,20px);
+}
+ul.dk-points li{
+  position:relative;margin:0;padding-left:20px;font-size:clamp(16px,1.35vw,21px);
+  line-height:1.4;color:var(--fg);
+}
+.dk-rail ul.dk-points{gap:clamp(9px,1.15vh,14px);}
+.dk-rail ul.dk-points li{font-size:clamp(13.5px,1.05vw,16px);line-height:1.42;}
+ul.dk-points li::before{content:"\2014";position:absolute;left:0;color:var(--accent);font-family:var(--mono);}
+ul.dk-points li strong{color:var(--strong);font-weight:600;}
+pre.dk-code{
+  padding:clamp(12px,1.2vw,16px) clamp(14px,1.4vw,18px);background:var(--panel);
+  border:1px solid var(--rule);border-radius:3px;font-family:var(--mono);
+  font-size:clamp(11.5px,.92vw,14px);line-height:1.5;color:var(--fg);overflow-x:auto;tab-size:4;
+}
+pre.dk-code.dk-compact{font-size:clamp(10.8px,.82vw,12.8px);line-height:1.44;padding:10px 12px;}
+.dk-code-wrap{display:flex;flex-direction:column;}
+.dk-code-cap{
+  display:flex;justify-content:space-between;align-items:center;padding:5px 11px;
+  background:var(--panel-2);border:1px solid var(--rule);border-bottom:0;
+  border-radius:3px 3px 0 0;font-family:var(--mono);font-size:11px;color:var(--faint);
+}
+.dk-code-cap .dk-lang{letter-spacing:.14em;text-transform:uppercase;color:var(--dim);}
+.dk-code-wrap pre.dk-code{border-radius:0 0 3px 3px;}
+.dk-title-layout{
+  display:flex;flex-direction:column;height:100%;justify-content:space-between;
+  max-width:1320px;width:100%;margin:0 auto;
+}
+.dk-title-top{padding-top:clamp(20px,6vh,72px);}
+.dk-title-meta{
+  margin-top:26px;font-family:var(--mono);font-size:clamp(12px,1vw,14px);
+  color:var(--dim);display:flex;flex-wrap:wrap;gap:8px 24px;
+}
+.dk-mosaic{
+  display:grid;grid-template-columns:repeat(8,1fr);gap:6px;border-top:1px solid var(--rule);padding-top:14px;
+}
+.dk-mosaic img{
+  display:block;width:100%;aspect-ratio:16/10;object-fit:cover;background:var(--panel);
+  border:1px solid var(--rule);border-radius:2px;
+}
+.dk-max{max-width:1240px;width:100%;margin:0 auto;}
+table.dk-replace{font-family:var(--mono);font-size:clamp(13px,1.15vw,17px);}
+table.dk-replace th,table.dk-replace td{
+  padding:clamp(9px,1.2vh,14px) 16px;border:0;border-bottom:1px solid var(--rule);
+  text-align:left;background:none;
+}
+table.dk-replace th{
+  font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);
+  border-bottom-color:var(--rule-hi);
+}
+table.dk-replace .dk-gone{color:var(--dim);text-decoration:line-through;text-decoration-color:var(--red);}
+table.dk-replace .dk-zig{color:var(--strong);font-weight:600;}
+table.dk-replace .dk-loc{color:var(--accent);text-align:right;font-variant-numeric:tabular-nums;}
+.dk-stats{
+  display:grid;grid-template-columns:repeat(4,1fr);gap:16px;
+  margin-top:clamp(18px,2.8vh,30px);padding-top:clamp(14px,2vh,22px);border-top:1px solid var(--rule);
+}
+.dk-stat-val{
+  font-family:var(--mono);font-size:clamp(26px,2.8vw,42px);font-weight:700;
+  color:var(--strong);line-height:1.05;letter-spacing:-.03em;
+}
+.dk-stat-val.dk-accent{color:var(--accent);}
+.dk-stat-lab{font-family:var(--mono);font-size:clamp(11px,.88vw,13px);color:var(--dim);margin-top:5px;}
+.dk-two-col{
+  display:grid;grid-template-columns:1.18fr .82fr;gap:clamp(24px,3.2vw,52px);align-items:center;
+}
+.dk-diag{
+  background:var(--panel);border:1px solid var(--rule);border-radius:3px;
+  padding:clamp(12px,1.6vw,22px) clamp(14px,2vw,28px);
+  display:flex;flex-direction:column;align-items:center;
+}
+.dk-diag svg{width:100%;height:auto;max-height:54vh;display:block;}
+.dk-diag-strip{
+  display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 24px;
+  margin-top:14px;font-family:var(--mono);font-size:clamp(12px,1vw,14px);color:var(--dim);
+}
+.dk-diag-strip strong{color:var(--strong);}
+.dk-split{
+  display:grid;grid-template-columns:minmax(270px,31%) 1fr;gap:clamp(16px,2vw,26px);
+  width:100%;height:100%;min-height:0;
+}
+.dk-split.dk-code-rail{grid-template-columns:minmax(340px,38%) 1fr;}
+.dk-rail{
+  display:flex;flex-direction:column;justify-content:space-between;
+  min-height:0;padding:2px 0;overflow-y:auto;
+}
+.dk-rail-body{display:flex;flex-direction:column;gap:12px;}
+.dk-hint{
+  margin-top:12px;padding-top:10px;border-top:1px solid var(--rule);
+  font-family:var(--mono);font-size:11.5px;line-height:1.45;color:var(--faint);
+}
+.dk-hint strong{color:var(--dim);font-weight:600;}
+.dk-machines{display:flex;flex-direction:column;gap:6px;}
+.dk-mrow{
+  display:flex;align-items:baseline;gap:10px;padding:7px 10px;background:var(--panel);
+  border:1px solid var(--rule);border-radius:2px;font-size:clamp(12.5px,.98vw,14.5px);
+}
+.dk-mtag{
+  font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.08em;
+  color:var(--accent);min-width:74px;flex-shrink:0;
+}
+.dk-mrow.dk-warm .dk-mtag{color:var(--warm);}
+.dk-mrow.dk-green .dk-mtag{color:var(--green);}
+.dk-bg-strip{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-family:var(--mono);font-size:11px;}
+.dk-bg-cell{
+  background:var(--panel);border:1px solid var(--rule);border-radius:2px;padding:6px 8px;color:var(--dim);
+}
+.dk-bg-cell strong{
+  display:block;color:var(--accent);font-size:10.5px;letter-spacing:.08em;margin-bottom:2px;
+}
+.dk-stage{
+  display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;
+  border:1px solid var(--rule);border-radius:3px;background:#000;overflow:hidden;
+}
+.dk-bar{
+  flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  min-height:36px;padding:4px 8px;background:var(--panel-2);border-bottom:1px solid var(--rule);
+  font-family:var(--mono);font-size:12px;
+}
+.dk-tabs{display:flex;align-items:center;gap:4px;overflow-x:auto;min-width:0;scrollbar-width:none;}
+.dk-tabs::-webkit-scrollbar{display:none;}
+.dk-tab{
+  appearance:none;background:transparent;color:var(--dim);border:1px solid transparent;border-radius:2px;
+  padding:3px 8px;font-family:var(--mono);font-size:11.5px;cursor:pointer;white-space:nowrap;
+}
+.dk-tab:hover{color:var(--fg);border-color:var(--rule-hi);}
+.dk-tab.active{background:var(--bg);color:var(--strong);border-color:var(--accent);}
+.dk-single{color:var(--fg);padding:0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.dk-acts{display:flex;align-items:center;gap:6px;flex-shrink:0;}
+.dk-dot{width:7px;height:7px;border-radius:50%;background:var(--faint);display:inline-block;margin-right:2px;}
+.dk-dot.live{background:var(--green);}
+.dk-btn{
+  appearance:none;background:var(--panel);color:var(--dim);border:1px solid var(--rule);border-radius:2px;
+  padding:3px 8px;font-family:var(--mono);font-size:11px;cursor:pointer;text-decoration:none;line-height:1.3;
+}
+body.deck-page a.dk-btn{border:1px solid var(--rule);}
+.dk-btn:hover,body.deck-page a.dk-btn:hover{color:var(--strong);border-color:var(--accent);}
+.dk-fbox{position:relative;flex:1;min-height:0;width:100%;background:#000;}
+.dk-poster{
+  position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#050505;opacity:.75;
+}
+.dk-plabel{
+  position:absolute;left:14px;bottom:14px;padding:5px 10px;background:rgba(10,10,10,.9);
+  border:1px solid var(--rule);border-radius:2px;font-family:var(--mono);font-size:11.5px;color:var(--dim);
+}
+.dk-fbox iframe{position:absolute;inset:0;width:100%;height:100%;background:#000;z-index:2;}
+.dk-full-head{
+  display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:10px;flex-wrap:wrap;
+}
+body.deck-page .dk-full-head h2{
+  font-size:clamp(20px,2vw,28px);font-weight:700;color:var(--strong);margin:0;letter-spacing:-.02em;
+}
+.dk-full-links{font-family:var(--mono);font-size:12.5px;color:var(--dim);display:flex;gap:18px;}
+.dk-chrome{
+  position:fixed;left:0;right:0;bottom:0;height:44px;padding:0 20px;display:flex;align-items:center;
+  justify-content:space-between;background:#0a0a0a;border-top:1px solid var(--rule);
+  font-family:var(--mono);font-size:12px;color:var(--faint);z-index:40;user-select:none;
+}
+.dk-cleft{display:flex;align-items:center;gap:14px;min-width:0;}
+.dk-brand{color:var(--fg);font-weight:700;cursor:pointer;}
+body.deck-page .dk-home-link{color:var(--dim);border:0;font-size:11.5px;}
+body.deck-page .dk-home-link:hover{color:var(--accent);}
+.dk-csec{color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.dk-cright{display:flex;align-items:center;gap:6px;flex-shrink:0;}
+.dk-nav{
+  appearance:none;background:var(--panel);color:var(--dim);border:1px solid var(--rule);border-radius:2px;
+  height:28px;min-width:28px;padding:0 8px;font-family:var(--mono);font-size:12px;cursor:pointer;
+}
+.dk-nav:hover{color:var(--strong);border-color:var(--accent);}
+.dk-nav.active{color:var(--strong);border-color:var(--accent);background:var(--panel-2);}
+.dk-count{
+  appearance:none;background:transparent;border:1px solid transparent;color:var(--fg);
+  font-family:var(--mono);font-size:12px;padding:3px 8px;border-radius:2px;
+  cursor:pointer;font-variant-numeric:tabular-nums;
+}
+.dk-count:hover{border-color:var(--rule-hi);}
+.dk-prog{position:fixed;left:0;right:0;bottom:0;height:2px;background:var(--panel-2);z-index:45;}
+.dk-prog-fill{height:100%;background:var(--accent);width:0%;}
+.dk-drawer{
+  display:none;position:fixed;right:16px;bottom:54px;width:min(460px,calc(100vw - 32px));max-height:46vh;
+  background:var(--panel);border:1px solid var(--rule-hi);border-radius:3px;z-index:50;flex-direction:column;
+}
+.dk-drawer.open{display:flex;}
+.dk-dhead{
+  display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--panel-2);
+  border-bottom:1px solid var(--rule);font-family:var(--mono);font-size:11px;color:var(--dim);
+  text-transform:uppercase;letter-spacing:.1em;
+}
+.dk-dbody{padding:12px 14px;overflow-y:auto;font-size:13.5px;line-height:1.55;color:var(--fg);}
+.dk-dbody p{margin:0 0 10px;}
+.dk-dbody p:last-child{margin-bottom:0;}
+.dk-dcue{
+  margin-top:10px;padding:7px 10px;background:var(--bg);border-left:2px solid var(--accent);
+  font-family:var(--mono);font-size:11.5px;color:var(--dim);
+}
+.dk-modal{
+  display:none;position:fixed;inset:0;background:var(--bg);z-index:60;padding:22px 32px 48px;overflow-y:auto;
+}
+.dk-modal.open{display:block;}
+.dk-mhead{
+  display:flex;align-items:center;justify-content:space-between;gap:16px;max-width:1320px;
+  margin:0 auto 16px;padding-bottom:10px;border-bottom:1px solid var(--rule);font-family:var(--mono);
+}
+body.deck-page .dk-mhead h3{
+  margin:0;font-family:var(--mono);font-size:14px;color:var(--strong);
+  letter-spacing:.08em;text-transform:uppercase;
+}
+.dk-mctrl{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--dim);}
+.dk-ovgrid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));
+  gap:10px;max-width:1320px;margin:0 auto;
+}
+.dk-ovcard{
+  appearance:none;text-align:left;background:var(--panel);border:1px solid var(--rule);border-radius:3px;
+  padding:12px 14px;cursor:pointer;display:flex;flex-direction:column;gap:5px;
+}
+.dk-ovcard:hover{border-color:var(--rule-hi);background:var(--panel-2);}
+.dk-ovcard.current{border-color:var(--accent);}
+.dk-ovnum{font-family:var(--mono);font-size:11px;color:var(--accent);}
+.dk-ovtitle{font-size:14px;font-weight:600;color:var(--strong);line-height:1.3;}
+.dk-ovmeta{font-family:var(--mono);font-size:11px;color:var(--faint);}
+.dk-help{
+  max-width:500px;margin:12vh auto 0;background:var(--panel);
+  border:1px solid var(--rule-hi);border-radius:3px;padding:20px 24px;
+}
+body.deck-page .dk-help h3{
+  margin:0 0 14px;font-family:var(--mono);font-size:13px;text-transform:uppercase;
+  letter-spacing:.1em;color:var(--strong);
+}
+.dk-hgrid{display:grid;grid-template-columns:110px 1fr;gap:8px 14px;font-size:13.5px;color:var(--dim);}
+.dk-hgrid kbd{
+  font-family:var(--mono);font-size:12px;color:var(--strong);background:var(--bg);
+  border:1px solid var(--rule);border-radius:2px;padding:1px 6px;justify-self:start;
+}
+@media(max-width:960px){
+  .dk-slide{overflow-y:auto;justify-content:flex-start;}
+  .dk-split,.dk-split.dk-code-rail,.dk-two-col{grid-template-columns:1fr;height:auto;}
+  .dk-stage{height:54vh;min-height:320px;}
+  .dk-stats{grid-template-columns:repeat(2,1fr);}
+  .dk-mosaic{grid-template-columns:repeat(4,1fr);}
+  .dk-csec{display:none;}
+}
+@media(max-width:700px){
+  body.deck-page{padding:0;font-size:16px;}
+  body.deck-page table.dk-replace{display:table;}
+}
+</style>
+</head>
+<body class="deck-page">
+<div class="dk-deck" id="deck">
+  <div class="dk-viewport" id="viewport">
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 1: TITLE                                                    -->
+    <!-- ================================================================ -->
+    <section class="dk-slide active" data-section="Intro" data-title="zimr">
+      <div class="dk-title-layout">
+        <div class="dk-title-top">
+          <p class="dk-eyebrow"><span class="dk-num">01</span> · NO C · NO C++ · ZERO DEPENDENCIES</p>
+          <h1 class="dk-hero">zimr</h1>
+          <p class="dk-subtitle">
+            Shaders to robots in pure Zig — live on WebGPU.
+          </p>
+          <div class="dk-title-meta">
+            <span>Simon Clavet</span>
+            <a href="readme.html">readme</a>
+            <a href="index.html">all 351 demos</a>
+            <a href="https://github.com/simonclavet/zimr" target="_blank" rel="noopener">github.com/simonclavet/zimr</a>
+          </div>
+        </div>
+        <div class="dk-mosaic" id="title-mosaic" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 2: WE DON'T NEED C OR C++ ANYMORE                           -->
+    <!-- ================================================================ -->
+    <section class="dk-slide" data-section="Thesis" data-title="We don't need C or C++ anymore">
+      <div class="dk-max">
+        <p class="dk-eyebrow"><span class="dk-num">02</span> · NO LIBC · NO BINDINGS · NO WRAPPERS</p>
+        <h2 class="dk-title">We don't need C or C++ anymore</h2>
+        <table class="dk-replace">
+          <thead>
+            <tr><th>Deleted from the stack</th><th>Pure Zig in zimr</th><th style="text-align:right">Size</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="dk-gone">SDL · GLFW · raylib</td><td class="dk-zig">platform · wgpu_vulkan · draw3d · raster</td><td class="dk-loc">43k</td></tr>
+            <tr><td class="dk-gone">Dear ImGui · ImPlot · ImPlot3D</td><td class="dk-zig">ui · plot · plot3d</td><td class="dk-loc">58k</td></tr>
+            <tr><td class="dk-gone">Box2D · Jolt · MuJoCo · Warp</td><td class="dk-zig">zimrphysics2d · zimrphysics · robot · robotgpu</td><td class="dk-loc">95k</td></tr>
+            <tr><td class="dk-gone">Embree · spirv-opt · Tint / Naga</td><td class="dk-zig">bvtree · spirvopt · spv2wgsl</td><td class="dk-loc">77k</td></tr>
+            <tr><td class="dk-gone">Emscripten · CMake · Node · Python</td><td class="dk-zig">zig · build.zig · c2js · zimrlint</td><td class="dk-loc">38k</td></tr>
+          </tbody>
+        </table>
+        <div class="dk-stats">
+          <div><div class="dk-stat-val dk-accent">1.12M</div><div class="dk-stat-lab">lines of Zig</div></div>
+          <div><div class="dk-stat-val">351</div><div class="dk-stat-lab">live demos</div></div>
+          <div><div class="dk-stat-val">5,692</div><div class="dk-stat-lab">tests</div></div>
+          <div><div class="dk-stat-val dk-accent">0</div><div class="dk-stat-lab">C / C++ deps</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 3: ZERO-DEPENDENCY MONOREPO + WHY ZIG                       -->
+    <!-- ================================================================ -->
+    <section class="dk-slide" data-section="Monorepo" data-title="One monorepo. Zero dependencies.">
+      <div class="dk-max">
+        <p class="dk-eyebrow"><span class="dk-num">03</span> · MONOREPO</p>
+        <h2 class="dk-title">One monorepo. Zero dependencies.</h2>
+        <div class="dk-two-col">
+          <ul class="dk-points">
+            <li><strong>Zero FFI</strong> — one allocator, one <code>zimrmath</code> everywhere.</li>
+            <li><strong>Four Zig backends</strong> — <code>wasm32</code>, <code>spirv32</code>, <code>-ofmt=c</code>, native.</li>
+            <li><strong>Lazy compilation</strong> — Hello World = <code>0.2 MB</code> WASM.</li>
+            <li><strong>One-commit Zig bumps</strong> — zero upstream lag.</li>
+            <li><strong>AI flips build-vs-buy</strong> — own the stack, skip C++ build hell.</li>
+          </ul>
+          <div class="dk-code-wrap">
+            <div class="dk-code-cap"><span>build.zig.zon</span><span class="dk-lang">zig</span></div>
+            <pre class="dk-code"><code class="language-zig">.{
+    .name = .zimr,
+    .minimum_zig_version = <span class="tok-str">"0.18.0-dev.1829"</span>,
+    .dependencies = .{},
+}
+
+<span class="tok-comment">// Only dependency: zig.</span>
+<span class="tok-comment">// link_libc = false</span>
+<span class="tok-comment">// link_libcpp = false</span></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 4: FOUR ZIG TARGETS -> WEBGPU & VULKAN                      -->
+    <!-- ================================================================ -->
+    <section class="dk-slide" data-section="Pipeline" data-title="Four Zig backends, zero hand-written JS or WGSL">
+      <div class="dk-max">
+        <p class="dk-eyebrow"><span class="dk-num">04</span> · COMPILER PIPELINE</p>
+        <h2 class="dk-title" style="margin-bottom:16px">One compiler &rarr; WebGPU &amp; Vulkan</h2>
+        <div class="dk-diag">
+          <svg viewBox="0 0 960 282" role="img" aria-label="Zig compiling to WebAssembly, SPIR-V to WGSL, C to JS, and native Vulkan">
+            <g fill="none" stroke="#6b7280" stroke-width="1.2">
+              <path d="M115 62 V104 M111 98 l4 6 4-6"/>
+              <path d="M115 144 V224 M111 218 l4 6 4-6"/>
+              <path d="M375 62 V104 M371 98 l4 6 4-6"/>
+              <path d="M375 144 V178 M371 172 l4 6 4-6"/>
+              <path d="M375 212 V224 M371 218 l4 6 4-6"/>
+              <path d="M645 62 V104 M641 98 l4 6 4-6"/>
+              <path d="M645 144 V224 M641 218 l4 6 4-6"/>
+              <line x1="774" y1="14" x2="774" y2="268" stroke="#262626" stroke-dasharray="4 4"/>
+            </g>
+
+            <rect x="14" y="12" width="202" height="50" rx="3" fill="#0a0a0a" stroke="#f5a35e" stroke-width="1.2"/>
+            <text x="115" y="34" fill="#ffffff" font-family="ui-monospace, monospace" font-size="14" font-weight="700" text-anchor="middle">app + engine</text>
+            <text x="115" y="51" fill="#9aa0a8" font-family="ui-monospace, monospace" font-size="11.5" text-anchor="middle">src/*.zig</text>
+
+            <rect x="274" y="12" width="202" height="50" rx="3" fill="#0a0a0a" stroke="#f5a35e" stroke-width="1.2"/>
+            <text x="375" y="34" fill="#ffffff" font-family="ui-monospace, monospace" font-size="14" font-weight="700" text-anchor="middle">shaders + kernels</text>
+            <text x="375" y="51" fill="#9aa0a8" font-family="ui-monospace, monospace" font-size="11.5" text-anchor="middle">shaderMain / kompute</text>
+
+            <rect x="544" y="12" width="202" height="50" rx="3" fill="#0a0a0a" stroke="#f5a35e" stroke-width="1.2"/>
+            <text x="645" y="34" fill="#ffffff" font-family="ui-monospace, monospace" font-size="14" font-weight="700" text-anchor="middle">browser host</text>
+            <text x="645" y="51" fill="#9aa0a8" font-family="ui-monospace, monospace" font-size="11.5" text-anchor="middle">bridge.zig · workers</text>
+
+            <text x="125" y="88" fill="#82d8ef" font-family="ui-monospace, monospace" font-size="11.5">wasm32-wasi</text>
+            <text x="385" y="88" fill="#82d8ef" font-family="ui-monospace, monospace" font-size="11.5">spirv32-vulkan (-fno-llvm)</text>
+            <text x="655" y="88" fill="#82d8ef" font-family="ui-monospace, monospace" font-size="11.5">zig -ofmt=c</text>
+
+            <rect x="14" y="104" width="202" height="40" rx="3" fill="#0a0a0a" stroke="#3a3a3a" stroke-width="1.2"/>
+            <text x="115" y="129" fill="#e8e8e8" font-family="ui-monospace, monospace" font-size="13.5" text-anchor="middle">WebAssembly (.wasm)</text>
+
+            <rect x="274" y="104" width="202" height="40" rx="3" fill="#0a0a0a" stroke="#3a3a3a" stroke-width="1.2"/>
+            <text x="375" y="129" fill="#e8e8e8" font-family="ui-monospace, monospace" font-size="13.5" text-anchor="middle">SPIR-V (.spv)</text>
+
+            <rect x="544" y="104" width="202" height="40" rx="3" fill="#0a0a0a" stroke="#3a3a3a" stroke-width="1.2"/>
+            <text x="645" y="129" fill="#e8e8e8" font-family="ui-monospace, monospace" font-size="13.5" text-anchor="middle">C source (.c)</text>
+
+            <text x="385" y="165" fill="#82d8ef" font-family="ui-monospace, monospace" font-size="11.5">spirvopt &rarr; spv2wgsl</text>
+            <rect x="274" y="178" width="202" height="34" rx="3" fill="#0a0a0a" stroke="#3a3a3a" stroke-width="1.2"/>
+            <text x="375" y="200" fill="#e8e8e8" font-family="ui-monospace, monospace" font-size="13.5" text-anchor="middle">WGSL (build-time)</text>
+
+            <text x="655" y="189" fill="#82d8ef" font-family="ui-monospace, monospace" font-size="11.5">c2js &rarr; JS</text>
+
+            <rect x="14" y="224" width="732" height="44" rx="3" fill="#0a0a0a" stroke="#9ad08a" stroke-width="1.4"/>
+            <text x="380" y="251" fill="#ffffff" font-family="ui-monospace, monospace" font-size="14.5" font-weight="700" text-anchor="middle">WebGPU page — zero hand-written JS, zero hand-written WGSL</text>
+
+            <rect x="794" y="12" width="152" height="256" rx="3" fill="#0a0a0a" stroke="#262626" stroke-width="1.2"/>
+            <text x="870" y="42" fill="#82d8ef" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700" text-anchor="middle">NATIVE</text>
+            <line x1="814" y1="54" x2="926" y2="54" stroke="#262626"/>
+            <text x="870" y="84" fill="#ffffff" font-family="ui-monospace, monospace" font-size="12.5" text-anchor="middle">Windows</text>
+            <text x="870" y="106" fill="#ffffff" font-family="ui-monospace, monospace" font-size="12.5" text-anchor="middle">Linux</text>
+            <text x="870" y="128" fill="#ffffff" font-family="ui-monospace, monospace" font-size="12.5" text-anchor="middle">Headless</text>
+            <line x1="814" y1="148" x2="926" y2="148" stroke="#262626"/>
+            <text x="870" y="178" fill="#9aa0a8" font-family="ui-monospace, monospace" font-size="11.5" text-anchor="middle">Machine code</text>
+            <text x="870" y="196" fill="#9aa0a8" font-family="ui-monospace, monospace" font-size="11.5" text-anchor="middle">+ raw SPIR-V</text>
+            <text x="870" y="224" fill="#9ad08a" font-family="ui-monospace, monospace" font-size="13.5" font-weight="700" text-anchor="middle">Vulkan</text>
+            <text x="870" y="248" fill="#6b7280" font-family="ui-monospace, monospace" font-size="10.5" text-anchor="middle">same WebGPU ABI</text>
+          </svg>
+        </div>
+        <div class="dk-diag-strip">
+          <span><strong>spirvopt</strong> 51.6k LoC</span>
+          <span><strong>spv2wgsl</strong> 13.4k LoC</span>
+          <span><strong>c2js</strong> 11.6k LoC</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 5: ZIG SHADERS + WEBGPU IN PRACTICE                         -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="Zig Shaders" data-title="Shaders are just Zig + comptime"
+             data-demos='[{"slug":"cel_shading","label":"cel_shading"},{"slug":"bone_socket","label":"bone_socket"},{"slug":"shapes_gallery","label":"shapes_gallery"}]'>
+      <div class="dk-split dk-code-rail">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">05</span> · ZIG SHADERS + WEBGPU</p>
+              <h2 class="dk-title">Shaders are just Zig</h2>
+            </div>
+            <div class="dk-code-wrap">
+              <div class="dk-code-cap"><span>cel_fs_io.zig — typed schema</span><span class="dk-lang">zig</span></div>
+              <pre class="dk-code dk-compact"><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">const</span> Inputs = common.Interp;
+<span class="tok-kw">pub</span> <span class="tok-kw">const</span> Ubo = <span class="tok-kw">struct</span> {
+    base_color: Vec, light_dir: Vec, params: Vec,
+};
+<span class="tok-kw">pub</span> <span class="tok-kw">const</span> Outputs = <span class="tok-kw">struct</span> { final_color: Vec };</code></pre>
+            </div>
+            <div class="dk-code-wrap">
+              <div class="dk-code-cap"><span>cel_fs.zig — CPU math + comptime SPIR-V</span><span class="dk-lang">zig</span></div>
+              <pre class="dk-code dk-compact"><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">shaderMain</span>(io: Io) Out {
+    <span class="tok-kw">const</span> ndl: f32 = <span class="tok-builtin">@max</span>(<span class="tok-fn">dot</span>(n, dir), <span class="tok-num">0.0</span>);
+    <span class="tok-kw">const</span> q: f32 = <span class="tok-builtin">@min</span>(<span class="tok-builtin">@floor</span>(ndl * b), b - <span class="tok-num">1</span>) / (b - <span class="tok-num">1</span>);
+    <span class="tok-kw">const</span> lit: f32 = <span class="tok-builtin">@min</span>(<span class="tok-num">0.08</span> + q, <span class="tok-num">1.0</span>);
+    <span class="tok-kw">return</span> .{ .final_color = c * <span class="tok-fn">splat</span>(lit) };
+}
+<span class="tok-kw">comptime</span> {
+    _ = shader_externs.<span class="tok-fn">installSpirvEntry</span>(shaderMain);
+}</code></pre>
+            </div>
+            <div class="dk-bg-strip">
+              <div class="dk-bg-cell"><strong>GROUP 0</strong>VS uniforms</div>
+              <div class="dk-bg-cell"><strong>GROUP 1</strong>samplers</div>
+              <div class="dk-bg-cell"><strong>GROUP 2</strong>FS uniforms</div>
+            </div>
+          </div>
+          <div class="dk-hint"><code>@sizeOf</code>/<code>@offsetOf</code> layouts · zero GLSL/WGSL.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 6: ONE SHADER, THREE MACHINES                               -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="Zig Shaders" data-title="One shader, three machines"
+             data-demos='[{"slug":"helmet_sw","label":"helmet_sw (PBR)"},{"slug":"mandel_sidebyside","label":"mandel_sidebyside"},{"slug":"rt_sidebyside","label":"rt_sidebyside"}]'>
+      <div class="dk-split dk-code-rail">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">06</span> · ONE SHADER, THREE MACHINES</p>
+              <h2 class="dk-title">GPU &middot; CPU &middot; Comptime</h2>
+            </div>
+            <div class="dk-machines">
+              <div class="dk-mrow"><span class="dk-mtag">GPU</span><span>SPIR-V &rarr; WGSL (right)</span></div>
+              <div class="dk-mrow dk-warm"><span class="dk-mtag">CPU</span><span>Same <code>shaderMain</code> (left)</span></div>
+              <div class="dk-mrow dk-green"><span class="dk-mtag">COMPTIME</span><span>Baked by <code>zig</code> (corner)</span></div>
+            </div>
+            <div class="dk-code-wrap">
+              <div class="dk-code-cap"><span>examples/helmet_sw — compile-time raster</span><span class="dk-lang">zig</span></div>
+              <pre class="dk-code dk-compact"><code class="language-zig"><span class="tok-kw">const</span> corner: [N * N * <span class="tok-num">4</span>]u8 = blk: {
+    <span class="tok-builtin">@setEvalBranchQuota</span>(<span class="tok-num">2_000_000_000</span>);
+    out.* = pbr.vs.<span class="tok-fn">shaderMain</span>(vs_io);
+    <span class="tok-kw">const</span> img = z.raster_shader.<span class="tok-fn">rasterizeToImage</span>(
+        pbr.vs, pbr.fs, ...
+    );
+    <span class="tok-kw">break</span> :blk <span class="tok-builtin">@bitCast</span>(img);
+};</code></pre>
+            </div>
+          </div>
+          <div class="dk-hint">Drag to orbit · sweep split · keys <code>1–3</code>.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 7: WEBGPU COMPUTE — ONE FUNCTION, FOUR MACHINES             -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="WebGPU Compute" data-title="One function, four machines"
+             data-demos='[{"slug":"four_ways","label":"four_ways"}]'>
+      <div class="dk-split dk-code-rail">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">07</span> · WEBGPU COMPUTE</p>
+              <h2 class="dk-title">One function, four machines</h2>
+            </div>
+            <div class="dk-code-wrap">
+              <div class="dk-code-cap"><span>examples/four_ways/escape.zig</span><span class="dk-lang">zig</span></div>
+              <pre class="dk-code dk-compact"><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">escape</span>(cx: f32, cy: f32, max: u32) u32 {
+    <span class="tok-kw">var</span> x: f32 = <span class="tok-num">0.0</span>;
+    <span class="tok-kw">var</span> y: f32 = <span class="tok-num">0.0</span>;
+    <span class="tok-kw">var</span> i: u32 = <span class="tok-num">0</span>;
+    <span class="tok-kw">while</span> (i &lt; max <span class="tok-kw">and</span> x * x + y * y &lt; <span class="tok-num">4.0</span>) : (i += <span class="tok-num">1</span>) {
+        <span class="tok-kw">const</span> t: f32 = x * x - y * y + cx;
+        y = <span class="tok-num">2.0</span> * x * y + cy;
+        x = t;
+    }
+    <span class="tok-kw">return</span> i;
+}</code></pre>
+            </div>
+            <ul class="dk-points">
+              <li>Zero <code>__device__</code>, zero <code>#pragma</code>.</li>
+              <li><code>p.run</code> &rarr; <strong>comptime</strong> &middot; <strong>CPU</strong> &middot; <strong>Worker</strong> &middot; <strong>WebGPU</strong>.</li>
+            </ul>
+          </div>
+          <div class="dk-hint">Switch backends · watch frame gaps.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 8: EMBREE ON WEBGPU COMPUTE                                 -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="Ray Tracing" data-title="Embree on WebGPU Compute"
+             data-demos='[{"slug":"zimr_raytracer_v2","label":"zimr_raytracer_v2"},{"slug":"forest_light","label":"forest_light (Voxel GI)"}]'>
+      <div class="dk-split">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">08</span> · NO C++ EMBREE</p>
+              <h2 class="dk-title">Embree on WebGPU</h2>
+            </div>
+            <ul class="dk-points">
+              <li><strong>BVH2 &amp; QBVH8</strong> — Morton, SAH, spatial splits, refit, TLAS/BLAS.</li>
+              <li><strong>Watertight</strong> triangles; <code>comptime</code>-specialized traversal.</li>
+              <li><strong>CPU twin</strong> checks GPU pixels live.</li>
+            </ul>
+          </div>
+          <div class="dk-hint">Orbit · try <strong>Nodes</strong> heatmap · tab <code>2</code> = voxel GI.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 9: WEBGPU COMPUTE — 65K FLUIDS & PARTICLE LIFE              -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="WebGPU Compute" data-title="65k Fluids, River Rapids & Particle Life"
+             data-demos='[{"slug":"fluid_3d","label":"fluid_3d (Rapids)"},{"slug":"particle_life","label":"particle_life (65k)"},{"slug":"particle_life_3d","label":"particle_life_3d"}]'>
+      <div class="dk-split">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">09</span> · WEBGPU COMPUTE</p>
+              <h2 class="dk-title">65k fluids &amp; particle life</h2>
+            </div>
+            <ul class="dk-points">
+              <li><strong>Clavet (2005) 3D fluids</strong> — voxel canyon SDF + GPU raft.</li>
+              <li>Prefix sum &amp; spatial sort in 8 WebGPU buffers — <strong>60 fps on phones</strong>.</li>
+              <li>Same grid drives 65k <strong>Particle Life</strong> (3-line law).</li>
+            </ul>
+          </div>
+          <div class="dk-hint"><code>Shift+drag</code> stir · <code>5</code> Rapids · <code>M</code> material · tabs <code>2–3</code>.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 10: DEAR IMGUI & IMPLOT — ZERO C++                          -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="UI" data-title="Dear ImGui & ImPlot in Pure Zig"
+             data-demos='[{"slug":"ui_full_showcase","label":"ui_full_showcase"},{"slug":"plot_demo","label":"ImPlot"},{"slug":"plot3d_demo","label":"ImPlot3D"}]'>
+      <div class="dk-split">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">10</span> · NO C++ IMGUI</p>
+              <h2 class="dk-title">Dear ImGui &amp; ImPlot</h2>
+            </div>
+            <ul class="dk-points">
+              <li><strong><code>src/ui.zig</code></strong> (48k LoC) — pure Zig, zero bindings, zero globals.</li>
+              <li>Docking, tables, drag &amp; drop, ImPlot, ImPlot3D.</li>
+              <li><strong>709 tests</strong> — software-rasterized pixel diffs.</li>
+            </ul>
+          </div>
+          <div class="dk-hint">Explore widgets · tabs <code>2–3</code> = 2D &amp; 3D plots.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 11: BOX2D V3 & JOLT — ZERO C/C++ PHYSICS                    -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="Physics" data-title="Box2D v3 & Jolt in Pure Zig"
+             data-demos='[{"slug":"physics_sidebyside","label":"2D vs 3D"},{"slug":"fps_playground","label":"FPS Playground"},{"slug":"zimrphysics2d_demo","label":"Box2D (137)"}]'>
+      <div class="dk-split">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">11</span> · NO C / C++ PHYSICS</p>
+              <h2 class="dk-title">Box2D v3 &amp; Jolt</h2>
+            </div>
+            <ul class="dk-points">
+              <li><strong>Box2D 3.1</strong> — 4-wide <code>@Vector(4, f32)</code> SIMD (SSE / <code>wasm128</code>).</li>
+              <li><strong>Jolt 3D</strong> — GJK/EPA, deterministic solver, capsule controller.</li>
+              <li>Shared ECS + <code>comptime</code> API parity check.</li>
+            </ul>
+          </div>
+          <div class="dk-hint">Box2D left · Jolt right · tab <code>2</code> = grab &amp; throw.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 12: ROBOTICS & MOTION MATCHING — ZERO MUJOCO C              -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="Robotics" data-title="MuJoCo, GPU Rollouts & Motion Matching"
+             data-demos='[{"slug":"motion_matching","label":"Motion Matching"},{"slug":"quadruped","label":"Go1 (MuJoCo)"},{"slug":"geno_dance","label":"Retargeting"},{"slug":"mpc_cartpole","label":"iLQR MPC"}]'>
+      <div class="dk-split">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">12</span> · NO C MUJOCO</p>
+              <h2 class="dk-title">Robotics &amp; mocap</h2>
+            </div>
+            <ul class="dk-points">
+              <li><strong><code>robot.zig</code></strong> — MuJoCo dynamics (MJCF/URDF), 11-model oracle.</li>
+              <li><strong><code>robotgpu</code></strong> — batched WebGPU rollouts + iLQR MPC.</li>
+              <li><strong>Motion matching</strong> — LAFAN1 ball tree + point-cloud IK.</li>
+            </ul>
+          </div>
+          <div class="dk-hint"><code>WASD</code> + <code>Shift</code> to steer · drop <code>.bvh</code>/<code>.fbx</code>.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 13: ML, AUDIOWORKLET WASM & TOOLBOX                         -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="ML & Audio" data-title="Tensors, AudioWorklet WASM & Workers"
+             data-demos='[{"slug":"zimrnum_flow","label":"Flow Matching"},{"slug":"zimrnum_fit","label":"Live Net"},{"slug":"audio_scale_star_hands","label":"AudioWorklet"},{"slug":"go_puzzles_hero","label":"Go MCTS"},{"slug":"profiler_flamegraph","label":"Profiler"}]'>
+      <div class="dk-split">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">13</span> · NO PYTORCH · NO FMOD · NO STB</p>
+              <h2 class="dk-title">ML, audio &amp; engine kit</h2>
+            </div>
+            <ul class="dk-points">
+              <li><strong><code>zimrnum</code> + <code>zimrrl</code></strong> — autograd, flow matching, GPU RL.</li>
+              <li><strong><code>z.mixer</code></strong> — AudioWorklet (2nd WASM) + Vorbis/FBX/glTF/PNG.</li>
+              <li><strong><code>goban</code> &middot; <code>z.net</code> &middot; <code>z.profiler</code></strong> — MCTS worker, WebRTC P2P, <code>0</code>-byte <code>ship</code> profiler.</li>
+            </ul>
+          </div>
+          <div class="dk-hint">Sketch a density · switch tabs <code>2–5</code>.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 14: STRESS TEST — OUTFIRST TRAILS (CUBYZ)                   -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="Real Game" data-title="Outfirst Trails (Cubyz in Pure Zig)"
+             data-demos='[{"slug":"cubyz","label":"cubyz — Outfirst Trails"}]'>
+      <div class="dk-split">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">14</span> · REAL GAME PROOF</p>
+              <h2 class="dk-title">Outfirst Trails (Cubyz)</h2>
+            </div>
+            <ul class="dk-points">
+              <li>Multiplayer voxel survival — <strong>zero C deps, zero globals</strong>.</li>
+              <li>5-LOD horizons, weather, GPU firelight, worker chunks, P2P co-op.</li>
+              <li>One source: WebGPU, Vulkan, headless server.</li>
+            </ul>
+          </div>
+          <div class="dk-hint">Click to enter · <code>WASD</code> + <code>Space</code>.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 15: VERIFICATION, LINTER & HONEST LIMITS                    -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-demo-slide" data-section="Verification" data-title="Trust nothing — verify against oracles"
+             data-demos='[{"slug":"import_map","label":"import_map — Live Module DAG"}]'>
+      <div class="dk-split">
+        <div class="dk-rail">
+          <div class="dk-rail-body">
+            <div>
+              <p class="dk-eyebrow"><span class="dk-num">15</span> · DISCIPLINE &amp; LIMITS</p>
+              <h2 class="dk-title">Trust nothing &mdash; use oracles</h2>
+            </div>
+            <ul class="dk-points">
+              <li><strong>Oracles</strong> — CPU/GPU twins, MuJoCo, byte-for-byte <code>spirvopt</code>.</li>
+              <li><strong><code>zimrlint</code></strong> — 82 <code>std.zig.Ast</code> rules, zero import cycles.</li>
+              <li><strong>Headless Vulkan</strong> — 1 warning or leaked byte fails; 5,692 tests.</li>
+              <li><strong>Limits</strong> — no native iOS/macOS; RL falls; Zig master pin.</li>
+            </ul>
+          </div>
+          <div class="dk-hint">Hover <code>zimrmath</code> or <code>zimr</code> in the DAG.</div>
+        </div>
+        <div class="dk-stage"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE 16: CLOSING & Q&A — FLAGSHIP LAUNCHER                       -->
+    <!-- ================================================================ -->
+    <section class="dk-slide dk-full-demo" data-section="Q&amp;A" data-title="39+ flagships, one lazy WASM"
+             data-demos='[{"slug":"launcher","label":"launcher — 39+ flagship demos","poster":"share_card.png"}]'>
+      <div class="dk-full-head">
+        <h2>Questions? &mdash; 39+ flagships, one lazy WASM</h2>
+        <div class="dk-full-links">
+          <a href="readme.html">readme.html</a>
+          <a href="index.html">all 351 demos</a>
+          <a href="https://github.com/simonclavet/zimr" target="_blank" rel="noopener">github.com/simonclavet/zimr &#8599;</a>
+        </div>
+      </div>
+      <div class="dk-stage"></div>
+    </section>
+
+  </div>
+
+  <!-- Optional inline notes drawer (hidden by default; toggle with N) -->
+  <aside class="dk-drawer" id="notes-drawer" aria-label="Speaker notes">
+    <div class="dk-dhead">
+      <span id="notes-title">Speaker cue</span>
+      <button class="dk-btn" id="notes-close" type="button">close (N)</button>
+    </div>
+    <div class="dk-dbody" id="notes-body"></div>
+  </aside>
+
+  <!-- Minimal Bottom Chrome -->
+  <footer class="dk-chrome" id="chrome">
+    <div class="dk-cleft">
+      <span class="dk-brand" id="brand-home" title="First slide (Home)">zimr</span>
+      <a class="dk-home-link" href="readme.html">readme</a>
+      <span class="dk-csec" id="chrome-section">Intro</span>
+    </div>
+    <div class="dk-cright">
+      <button class="dk-nav" id="btn-notes" type="button" title="Toggle quick cues (N)">notes</button>
+      <button class="dk-nav" id="btn-presenter" type="button" title="Open synced presenter window (P)">presenter</button>
+      <button class="dk-nav" id="btn-overview" type="button" title="All slides (G)">grid</button>
+      <button class="dk-nav" id="btn-help" type="button" title="Shortcuts (?)">?</button>
+      <button class="dk-nav" id="btn-prev" type="button" title="Previous (Left)">&#8249;</button>
+      <button class="dk-count" id="slide-counter" type="button" title="Jump to slide (G)">01 / 16</button>
+      <button class="dk-nav" id="btn-next" type="button" title="Next (Right / Space)">&#8250;</button>
+    </div>
+  </footer>
+  <div class="dk-prog"><div class="dk-prog-fill" id="progress-fill"></div></div>
+
+  <!-- Slide Overview Modal (G) -->
+  <div class="dk-modal" id="overview-modal" role="dialog" aria-modal="true" aria-label="Slide overview">
+    <div class="dk-mhead">
+      <h3>Slides (16)</h3>
+      <div class="dk-mctrl">
+        <span id="demo-source-label">demos: ./</span>
+        <button class="dk-btn" id="btn-toggle-source" type="button">switch local / live</button>
+        <button class="dk-btn" id="btn-close-overview" type="button">close (Esc)</button>
+      </div>
+    </div>
+    <div class="dk-ovgrid" id="overview-grid"></div>
+  </div>
+
+  <!-- Shortcuts Modal (?) -->
+  <div class="dk-modal" id="help-modal" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+    <div class="dk-help">
+      <h3>Shortcuts</h3>
+      <div class="dk-hgrid">
+        <kbd>&rarr; / Space</kbd><span>Next slide</span>
+        <kbd>&larr;</kbd><span>Previous slide</span>
+        <kbd>1 &ndash; 5</kbd><span>Switch demo tab on current slide</span>
+        <kbd>X / R / F</kbd><span>Stop-start / reload / fullscreen demo</span>
+        <kbd>G</kbd><span>Slide overview grid &amp; demo source</span>
+        <kbd>N / P</kbd><span>Inline cues / synced Presenter Window</span>
+        <kbd>Esc</kbd><span>Close overlay / return focus</span>
+      </div>
+      <div style="margin-top:16px;text-align:right">
+        <button class="dk-btn" id="btn-close-help" type="button">close</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const LIVE_BASE = "https://simonclavet.github.io/zimr/";
+  const MOSAIC_SLUGS = [
+    "zimr_raytracer_v2", "helmet_sw", "fluid_3d", "particle_life",
+    "quadruped", "cubyz", "ui_full_showcase", "import_map"
+  ];
+
+  const CUES = [
+    { lead: "Hi everyone — I'm Simon Clavet. This is zimr: a pure-Zig engine with zero C, zero C++, zero dependencies, running live in the browser on WebGPU.",
+      cue: "Keep it punchy; jump straight into the core thesis on Slide 2." },
+    { lead: "Conventional wisdom says you write gameplay in Zig and link C/C++ for the hard stuff — SDL, raylib, ImGui, Box2D, Jolt, MuJoCo, Embree, spirv-opt, Emscripten. We deleted every single one of them. Built mostly on my phone commuting & watching TV ($150/mo AI), porting code I almost understand so I actually learn it.",
+      cue: "Let the crossed-out C/C++ column sink in — zero linkLibC, zero bindings." },
+    { lead: "Why does one zero-dep monorepo work? Literally `.dependencies = .{}`. One allocator, one math library across shaders/physics/ML, four Zig compiler backends in one binary, lazy stripping to 0.2 MB WASM, one-commit Zig bumps, and AI flips build-vs-buy.",
+      cue: "Point at `build.zig.zon`: the compiler is the ONLY tool installed." },
+    { lead: "Here's what Zig's own compiler backends are doing in one build: wasm32-wasi for the app, Zig's self-hosted spirv32-vulkan (-fno-llvm!) through our own 51.6k-line byte-for-byte spirvopt and spv2wgsl to WebGPU WGSL, and Zig's C backend (-ofmt=c) through our own c2js so we write zero JavaScript. Natively, straight to Vulkan under the exact same WebGPU ABI.",
+      cue: "Emphasize that ALL FOUR Zig targets are running in production in one build.zig." },
+    { lead: "Look how clean Zig shaders on WebGPU actually are. No GLSL, no WGSL, no hand-counted binding slots. `_io.zig` declares plain Zig structs; `shaderMain` uses the exact same `zm` math as the CPU; `installSpirvEntry` runs at comptime only for SPIR-V; and bind groups split cleanly by stage (0 VS, 1 samplers, 2 FS) so collisions are impossible.",
+      cue: "DEMO: Show cel_shading live; optionally tap tab 2 (bone_socket) or 3 (shapes_gallery)." },
+    { lead: "This is the thing I think is only possible in Zig. One PBR `shaderMain` executing on three machines simultaneously: WebGPU on the right, CPU software rasterizer on the left, and the Zig compiler itself at comptime in the corner inset (`@setEvalBranchQuota(2_000_000_000)`).",
+      cue: "DEMO: Orbit Damaged Helmet, sweep CPU|GPU split. Press 2 (Mandelbrot) or 3 (Path Tracer)." },
+    { lead: "Same idea for WebGPU compute and Web Workers. Look at `escape()` — plain Zig, zero annotations. One call switches between comptime, main thread (hitches!), Web Worker (smooth 60fps), and WebGPU compute. Debug any kernel or neural net on CPU with a real debugger.",
+      cue: "DEMO: Switch CPU -> Worker -> GPU and watch the frame-gap strip smooth out." },
+    { lead: "Pushing WebGPU compute hard: Intel Embree ported to pure Zig — BVH2, byte-quantized QBVH8, Morton/SAH/spatial splits/refit, TLAS/BLAS, watertight triangles, comptime-specialized traversal loops — plus a live CPU twin checking the GPU's pixels.",
+      cue: "DEMO: Orbit scene, toggle 'Nodes' traversal heatmap. Tab 2 = forest_light bouncing voxel GI." },
+    { lead: "More WebGPU compute — and personal to me: my 2005 Clavet, Beaudoin & Poulin double-density relaxation fluid paper running 65,532 3D particles with workgroup prefix sums, spatial sort, voxel canyon SDF, and a 2-way GPU raft — inside WebGPU's 8-buffer floor at 60 fps on phones. Same sorted grid drives 65k Particle Life from 3 lines of Zig.",
+      cue: "DEMO: Shift+drag to stir, hit `5` for River Rapids, `M` for honey/mercury. Tabs 2-3 = Particle Life." },
+    { lead: "The 'Im' in zimr: Dear ImGui rewritten in 48k lines of pure Zig — no C++, no bindings, no globals — verified by 709 tests including software-rasterized pixel diffs. Plus ImPlot and ImPlot3D in the same draw lists.",
+      cue: "DEMO: Click tabs in ui_full_showcase; quick peek at ImPlot / ImPlot3D." },
+    { lead: "Big C++ physics engines? Replaced too. Box2D 3.1 with graph coloring and 4-wide `@Vector(4, f32)` SIMD (SSE + wasm128), and Jolt 3D with GJK/EPA and swept capsule controller — both sharing our ECS and checked for API parity at comptime.",
+      cue: "DEMO: Box2D left vs Jolt right. Click tab 2 (FPS Playground) to grab and throw a cube!" },
+    { lead: "Robotics and character animation: MuJoCo's reduced-coordinate dynamics verified on 11 models, MuJoCo Warp batched on WebGPU compute, live iLQR MPC, and Motion Matching over LAFAN1 — fun fact, I co-initiated LAFAN at Ubisoft and I'm the guy in the mocap suit for most of the dances real humanoid robots perform today.",
+      cue: "DEMO: Click canvas and steer with WASD+Shift. Quick peek at Go1 (tab 2) and geno_dance retargeting (tab 3)." },
+    { lead: "Rounding out the stack: zimrnum & zimrrl (autograd, flow matching, GPU RL — debug on CPU, train on GPU); a 48 kHz mixer running inside a browser AudioWorklet via a second WASM instance; pure-Zig codecs (Vorbis via zimrnum MDCT, FBX, glTF, PNG); Go MCTS on a worker; WebRTC P2P; and a hitch flame graph that compiles to 0 bytes in ship mode.",
+      cue: "DEMO: Sketch a density in Flow Matching; click tab 3 (AudioWorklet) or tab 5 (Profiler)." },
+    { lead: "To prove this isn't toy demos: Outfirst Trails — a port of Cubyz, a full multiplayer voxel survival game, zero C deps, zero globals, 5-LOD horizons, weather, GPU firelight, worker chunking, OPFS saves, P2P co-op. Same codebase builds WebGPU browser, native Vulkan, and dedicated server.",
+      cue: "DEMO: Click in, look around alpine terrain & walk/jump for 15 seconds." },
+    { lead: "Honest engineering reality: AI wrote most of these 1.1M lines under my direction, so we trust nothing. Every port is held to an oracle — CPU/GPU twins, MuJoCo recordings, byte-for-byte spirvopt, `zimrlint` (82 `std.zig.Ast` rules, zero cycles), headless Vulkan validation + leak checks, `doc_sync`, 5,692 tests. And we're upfront about what isn't done yet.",
+      cue: "DEMO: Hover `zimrmath` (bottom) and `zimr` (top) in import_map to show the zero-cycle DAG." },
+    { lead: "And for Q&A, here's the launcher — 39+ flagship apps compiled into one lazy WASM module. Ask me anything and we can jump right into any demo live.",
+      cue: "DEMO: Use `< >` in the launcher to pull up whatever the audience asks about." }
+  ];
+
+  const slides = Array.from(document.querySelectorAll(".dk-slide"));
+  const totalSlides = slides.length;
+  const counterEl = document.getElementById("slide-counter");
+  const sectionEl = document.getElementById("chrome-section");
+  const progressEl = document.getElementById("progress-fill");
+  const overviewModal = document.getElementById("overview-modal");
+  const overviewGrid = document.getElementById("overview-grid");
+  const helpModal = document.getElementById("help-modal");
+  const notesDrawer = document.getElementById("notes-drawer");
+  const notesTitle = document.getElementById("notes-title");
+  const notesBody = document.getElementById("notes-body");
+  const sourceLabel = document.getElementById("demo-source-label");
+  const btnNotes = document.getElementById("btn-notes");
+
+  let demoBase = "./";
+  let currentIndex = 0;
+  let activeDemoIndex = {};
+  let mountTimer = 0;
+  let demoStopped = {};
+  let presenterWin = null;
+  let channel = null;
+
+  try {
+    if ("BroadcastChannel" in window) {
+      channel = new BroadcastChannel("zimr-talk-sync");
+      channel.onmessage = (ev) => {
+        const msg = ev.data || {};
+        if (msg.type === "goto" && typeof msg.index === "number") {
+          goTo(msg.index, { fromSync: true });
+        } else if (msg.type === "tab" && typeof msg.tab === "number") {
+          selectDemoTab(currentIndex, msg.tab);
+        } else if (msg.type === "hello") {
+          broadcastState();
+        }
+      };
+    }
+  } catch (_) {}
+
+  function pad2(n) { return n < 10 ? "0" + n : String(n); }
+  function getDemos(slideEl) {
+    const raw = slideEl.getAttribute("data-demos");
+    if (!raw) return [];
+    try { return JSON.parse(raw); } catch (_) { return []; }
+  }
+  function demoUrl(slug) { return demoBase + slug + "/"; }
+  function posterUrl(demo) { return demoBase + (demo.poster ? demo.poster : "shots/" + demo.slug + ".png"); }
+
+  function buildTitleMosaic() {
+    const el = document.getElementById("title-mosaic");
+    if (!el) return;
+    el.innerHTML = "";
+    MOSAIC_SLUGS.forEach((slug) => {
+      const img = document.createElement("img");
+      img.src = demoBase + "shots/" + slug + ".png";
+      img.alt = slug;
+      img.loading = "eager";
+      el.appendChild(img);
+    });
+  }
+
+  function unmountAllDemos() {
+    clearTimeout(mountTimer);
+    slides.forEach((slide) => {
+      const wrap = slide.querySelector(".dk-stage");
+      if (!wrap) return;
+      const frame = wrap.querySelector("iframe");
+      if (frame) frame.remove();
+      const dot = wrap.querySelector(".dk-dot");
+      if (dot) dot.classList.remove("live");
+      const toggleBtn = wrap.querySelector('[data-action="toggle"]');
+      if (toggleBtn) toggleBtn.textContent = "run";
+      const label = wrap.querySelector(".dk-plabel");
+      if (label) label.textContent = "Stopped — click run to start live demo";
+    });
+  }
+
+  function renderDemoStage(slideIdx, autoRun) {
+    const slide = slides[slideIdx];
+    const demos = getDemos(slide);
+    const wrap = slide.querySelector(".dk-stage");
+    if (!wrap || demos.length === 0) return;
+
+    const tabIdx = activeDemoIndex[slideIdx] || 0;
+    const demo = demos[tabIdx] || demos[0];
+    const isStopped = !!demoStopped[slideIdx];
+    const shouldRun = autoRun && !isStopped;
+
+    wrap.innerHTML = "";
+
+    const bar = document.createElement("div");
+    bar.className = "dk-bar";
+
+    const tabsWrap = document.createElement("div");
+    tabsWrap.className = "dk-tabs";
+    if (demos.length > 1) {
+      demos.forEach((d, i) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "dk-tab" + (i === tabIdx ? " active" : "");
+        btn.textContent = d.label;
+        btn.title = "Switch demo (" + (i + 1) + ")";
+        btn.addEventListener("click", () => selectDemoTab(slideIdx, i));
+        tabsWrap.appendChild(btn);
+      });
+    } else {
+      const span = document.createElement("span");
+      span.className = "dk-single";
+      span.textContent = demo.label;
+      tabsWrap.appendChild(span);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "dk-acts";
+
+    const dot = document.createElement("span");
+    dot.className = "dk-dot" + (shouldRun ? " live" : "");
+    actions.appendChild(dot);
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "dk-btn";
+    toggleBtn.setAttribute("data-action", "toggle");
+    toggleBtn.textContent = shouldRun ? "stop" : "run";
+    toggleBtn.addEventListener("click", () => {
+      demoStopped[slideIdx] = !demoStopped[slideIdx];
+      renderDemoStage(slideIdx, true);
+    });
+    actions.appendChild(toggleBtn);
+
+    const reloadBtn = document.createElement("button");
+    reloadBtn.type = "button";
+    reloadBtn.className = "dk-btn";
+    reloadBtn.textContent = "reload";
+    reloadBtn.addEventListener("click", () => {
+      demoStopped[slideIdx] = false;
+      renderDemoStage(slideIdx, true);
+    });
+    actions.appendChild(reloadBtn);
+
+    const fsBtn = document.createElement("button");
+    fsBtn.type = "button";
+    fsBtn.className = "dk-btn";
+    fsBtn.textContent = "fullscreen";
+    fsBtn.addEventListener("click", () => fullscreenActiveDemo());
+    actions.appendChild(fsBtn);
+
+    const openLink = document.createElement("a");
+    openLink.className = "dk-btn";
+    openLink.href = demoUrl(demo.slug);
+    openLink.target = "_blank";
+    openLink.rel = "noopener";
+    openLink.textContent = "open \u2197";
+    actions.appendChild(openLink);
+
+    bar.appendChild(tabsWrap);
+    bar.appendChild(actions);
+
+    const frameBox = document.createElement("div");
+    frameBox.className = "dk-fbox";
+
+    const poster = document.createElement("img");
+    poster.className = "dk-poster";
+    poster.src = posterUrl(demo);
+    poster.alt = demo.slug;
+    frameBox.appendChild(poster);
+
+    const posterLabel = document.createElement("div");
+    posterLabel.className = "dk-plabel";
+    posterLabel.textContent = shouldRun
+      ? "Loading " + demo.slug + " (WebGPU)..."
+      : "Paused — click run to launch " + demo.slug;
+    frameBox.appendChild(posterLabel);
+
+    wrap.appendChild(bar);
+    wrap.appendChild(frameBox);
+
+    if (shouldRun) {
+      clearTimeout(mountTimer);
+      mountTimer = setTimeout(() => {
+        if (currentIndex !== slideIdx || demoStopped[slideIdx]) return;
+        const iframe = document.createElement("iframe");
+        iframe.title = demo.label;
+        iframe.allow = "autoplay; fullscreen; accelerometer; gyroscope; gamepad";
+        iframe.src = demoUrl(demo.slug);
+        frameBox.appendChild(iframe);
+      }, 110);
+    }
+  }
+
+  function selectDemoTab(slideIdx, tabIdx) {
+    const demos = getDemos(slides[slideIdx]);
+    if (tabIdx < 0 || tabIdx >= demos.length) return;
+    activeDemoIndex[slideIdx] = tabIdx;
+    demoStopped[slideIdx] = false;
+    if (slideIdx === currentIndex) {
+      renderDemoStage(slideIdx, true);
+      updateHash();
+      broadcastState();
+    }
+  }
+
+  function fullscreenActiveDemo() {
+    const slide = slides[currentIndex];
+    const wrap = slide.querySelector(".dk-stage");
+    if (!wrap) return;
+    const target = wrap.querySelector("iframe") || wrap;
+    if (target.requestFullscreen) target.requestFullscreen().catch(() => {});
+  }
+
+  function updateNotes() {
+    const slide = slides[currentIndex];
+    const cue = CUES[currentIndex] || { lead: "", cue: "" };
+    notesTitle.textContent = "Slide " + pad2(currentIndex + 1) + " — " + (slide.getAttribute("data-title") || "");
+    notesBody.innerHTML =
+      "<p>" + escapeHtml(cue.lead) + "</p>" +
+      "<div class=\"dk-dcue\">" + escapeHtml(cue.cue) + "</div>";
+  }
+
+  function updateHash() {
+    const demos = getDemos(slides[currentIndex]);
+    const tab = activeDemoIndex[currentIndex] || 0;
+    const suffix = demos.length > 1 && tab > 0 ? "/" + demos[tab].slug : "";
+    const target = "#" + (currentIndex + 1) + suffix;
+    if (window.location.hash !== target) history.replaceState(null, "", target);
+  }
+
+  function broadcastState() {
+    if (!channel) return;
+    const slide = slides[currentIndex];
+    const nextSlide = slides[currentIndex + 1];
+    channel.postMessage({
+      type: "state",
+      index: currentIndex,
+      total: totalSlides,
+      title: slide.getAttribute("data-title") || "",
+      section: slide.getAttribute("data-section") || "",
+      nextTitle: nextSlide ? (nextSlide.getAttribute("data-title") || "") : "End of deck",
+      cue: CUES[currentIndex] || { lead: "", cue: "" },
+      demos: getDemos(slide),
+      tab: activeDemoIndex[currentIndex] || 0
+    });
+  }
+
+  function goTo(idx, opts) {
+    const clamped = Math.max(0, Math.min(totalSlides - 1, idx));
+    unmountAllDemos();
+    slides[currentIndex].classList.remove("active");
+    currentIndex = clamped;
+    const slide = slides[currentIndex];
+    slide.classList.add("active");
+
+    counterEl.textContent = pad2(currentIndex + 1) + " / " + pad2(totalSlides);
+    sectionEl.textContent = (slide.getAttribute("data-section") || "") + " — " + (slide.getAttribute("data-title") || "");
+    progressEl.style.width = (((currentIndex + 1) / totalSlides) * 100).toFixed(2) + "%";
+
+    renderDemoStage(currentIndex, true);
+    updateNotes();
+    updateOverviewHighlight();
+    if (!opts || !opts.skipHash) updateHash();
+    if (!opts || !opts.fromSync) broadcastState();
+    window.focus();
+  }
+
+  function next() { if (currentIndex < totalSlides - 1) goTo(currentIndex + 1); }
+  function prev() { if (currentIndex > 0) goTo(currentIndex - 1); }
+
+  function buildOverview() {
+    overviewGrid.innerHTML = "";
+    slides.forEach((slide, i) => {
+      const demos = getDemos(slide);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "dk-ovcard" + (i === currentIndex ? " current" : "");
+      const meta = demos.length > 0
+        ? "LIVE: " + demos.map((d) => d.slug).join(", ")
+        : (slide.getAttribute("data-section") || "");
+      btn.innerHTML =
+        "<span class=\"dk-ovnum\">" + pad2(i + 1) + " · " + escapeHtml(slide.getAttribute("data-section") || "") + "</span>" +
+        "<span class=\"dk-ovtitle\">" + escapeHtml(slide.getAttribute("data-title") || "") + "</span>" +
+        "<span class=\"dk-ovmeta\">" + escapeHtml(meta) + "</span>";
+      btn.addEventListener("click", () => { closeModals(); goTo(i); });
+      overviewGrid.appendChild(btn);
+    });
+  }
+
+  function updateOverviewHighlight() {
+    overviewGrid.querySelectorAll(".dk-ovcard").forEach((c, i) => c.classList.toggle("current", i === currentIndex));
+  }
+  function closeModals() { overviewModal.classList.remove("open"); helpModal.classList.remove("open"); }
+  function toggleOverview() { helpModal.classList.remove("open"); overviewModal.classList.toggle("open"); updateOverviewHighlight(); }
+  function toggleHelp() { overviewModal.classList.remove("open"); helpModal.classList.toggle("open"); }
+  function toggleNotes() { const o = notesDrawer.classList.toggle("open"); btnNotes.classList.toggle("active", o); }
+
+  function openPresenterWindow() {
+    if (presenterWin && !presenterWin.closed) { presenterWin.focus(); broadcastState(); return; }
+    presenterWin = window.open("", "zimr-presenter", "width=760,height=640");
+    if (!presenterWin) return;
+    const doc = presenterWin.document;
+    doc.open();
+    doc.write("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>zimr — Presenter View</title></head><body></body></html>");
+    doc.close();
+    const sheet = doc.createElement("style");
+    sheet.textContent =
+      ":root{--bg:#0a0a0a;--panel:#141414;--fg:#e8e8e8;--dim:#9aa0a8;--rule:#262626;--accent:#82d8ef;" +
+      "--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;}" +
+      "*{box-sizing:border-box}body{margin:0;padding:24px 28px;background:var(--bg);color:var(--fg);font-family:var(--sans);display:flex;flex-direction:column;min-height:100vh;gap:18px}" +
+      ".top{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--rule);padding-bottom:14px;font-family:var(--mono)}" +
+      ".timer{font-size:28px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums}" +
+      ".ctrls{display:flex;gap:8px}button{background:var(--panel);color:var(--fg);border:1px solid var(--rule);border-radius:3px;padding:7px 14px;font-family:var(--mono);font-size:13px;cursor:pointer}" +
+      "button:hover{border-color:var(--accent)}.meta{font-family:var(--mono);font-size:13px;color:var(--accent);text-transform:uppercase;letter-spacing:.1em}" +
+      "h1{margin:4px 0 0;font-size:26px;color:#fff}.lead{font-size:20px;line-height:1.55;color:var(--fg);background:var(--panel);border:1px solid var(--rule);border-radius:3px;padding:20px 22px}" +
+      ".cue{font-family:var(--mono);font-size:14px;line-height:1.55;color:var(--dim);padding:14px 16px;background:var(--panel);border:1px solid var(--rule);border-left:3px solid var(--accent);border-radius:3px}" +
+      ".tabs{display:flex;flex-wrap:wrap;gap:8px}.tabs button.on{border-color:var(--accent);color:#fff}" +
+      ".foot{margin-top:auto;padding-top:14px;border-top:1px solid var(--rule);font-family:var(--mono);font-size:13px;color:var(--dim);display:flex;justify-content:space-between}";
+    doc.head.appendChild(sheet);
+    doc.body.innerHTML =
+      "<div class=\"top\"><div><span class=\"timer\" id=\"timer\">00:00</span> <button id=\"reset-t\" style=\"margin-left:10px\">reset</button></div>" +
+      "<div class=\"ctrls\"><button id=\"prev\">&larr; prev</button><button id=\"next\">next &rarr;</button></div></div>" +
+      "<div><div class=\"meta\" id=\"meta\">Slide 01</div><h1 id=\"title\">zimr</h1></div>" +
+      "<div class=\"lead\" id=\"lead\"></div><div class=\"cue\" id=\"cue\"></div><div class=\"tabs\" id=\"tabs\"></div>" +
+      "<div class=\"foot\"><span id=\"pos\">01 / 16</span><span id=\"next-up\">Next: —</span></div>";
+    const sc = doc.createElement("script");
+    sc.textContent =
+      "const ch=new BroadcastChannel('zimr-talk-sync');let cur=0,tot=16,t0=Date.now();" +
+      "setInterval(()=>{const s=Math.floor((Date.now()-t0)/1000);const m=Math.floor(s/60);const r=s%60;document.getElementById('timer').textContent=(m<10?'0':'')+m+':'+(r<10?'0':'')+r;},500);" +
+      "document.getElementById('reset-t').onclick=()=>{t0=Date.now();};" +
+      "document.getElementById('prev').onclick=()=>{if(cur>0)ch.postMessage({type:'goto',index:cur-1});};" +
+      "document.getElementById('next').onclick=()=>{if(cur<tot-1)ch.postMessage({type:'goto',index:cur+1});};" +
+      "document.addEventListener('keydown',(e)=>{if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();document.getElementById('next').click();}else if(e.key==='ArrowLeft'){e.preventDefault();document.getElementById('prev').click();}});" +
+      "ch.onmessage=(ev)=>{const d=ev.data;if(!d||d.type!=='state')return;cur=d.index;tot=d.total;const p=n=>n<10?'0'+n:String(n);" +
+      "document.getElementById('meta').textContent='Slide '+p(d.index+1)+' · '+d.section;document.getElementById('title').textContent=d.title;" +
+      "document.getElementById('lead').textContent=d.cue.lead||'';document.getElementById('cue').textContent=d.cue.cue||'';" +
+      "document.getElementById('pos').textContent=p(d.index+1)+' / '+p(d.total);document.getElementById('next-up').textContent='Next: '+d.nextTitle;" +
+      "const tabs=document.getElementById('tabs');tabs.innerHTML='';" +
+      "if(d.demos&&d.demos.length>1){d.demos.forEach((dm,i)=>{const b=document.createElement('button');b.textContent=(i+1)+'. '+dm.label;if(i===d.tab)b.className='on';b.onclick=()=>ch.postMessage({type:'tab',tab:i});tabs.appendChild(b);});}};" +
+      "ch.postMessage({type:'hello'});";
+    doc.body.appendChild(sc);
+    setTimeout(broadcastState, 150);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function parseInitialHash() {
+    const raw = (window.location.hash || "").replace(/^#/, "");
+    if (!raw) return 0;
+    const parts = raw.split("/");
+    const num = parseInt(parts[0], 10);
+    const idx = isNaN(num) ? 0 : Math.max(0, Math.min(totalSlides - 1, num - 1));
+    if (parts[1]) {
+      const demos = getDemos(slides[idx]);
+      const found = demos.findIndex((d) => d.slug === parts[1]);
+      if (found >= 0) activeDemoIndex[idx] = found;
+    }
+    return idx;
+  }
+
+  async function detectDemoBase() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("base")) {
+      let b = params.get("base") || LIVE_BASE;
+      if (b && !b.endsWith("/")) b += "/";
+      demoBase = b;
+      updateSourceLabel();
+      return;
+    }
+    if (window.location.hostname === "simonclavet.github.io") {
+      demoBase = "./";
+      updateSourceLabel();
+      return;
+    }
+    if ((window.location.protocol === "http:" || window.location.protocol === "https:") &&
+        (window.location.port === "8080" || window.location.port === "8081")) {
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 500);
+        const res = await fetch("./zimr.js", { method: "HEAD", signal: ctrl.signal });
+        clearTimeout(tid);
+        if (res.ok) { demoBase = "./"; updateSourceLabel(); return; }
+      } catch (_) {}
+    }
+    demoBase = LIVE_BASE;
+    updateSourceLabel();
+  }
+
+  function updateSourceLabel() { sourceLabel.textContent = "demos: " + (demoBase === "./" ? "local ./" : demoBase); }
+
+  document.getElementById("btn-next").addEventListener("click", next);
+  document.getElementById("btn-prev").addEventListener("click", prev);
+  document.getElementById("slide-counter").addEventListener("click", toggleOverview);
+  document.getElementById("btn-overview").addEventListener("click", toggleOverview);
+  document.getElementById("btn-close-overview").addEventListener("click", closeModals);
+  document.getElementById("btn-help").addEventListener("click", toggleHelp);
+  document.getElementById("btn-close-help").addEventListener("click", closeModals);
+  document.getElementById("btn-notes").addEventListener("click", toggleNotes);
+  document.getElementById("notes-close").addEventListener("click", toggleNotes);
+  document.getElementById("btn-presenter").addEventListener("click", openPresenterWindow);
+  document.getElementById("brand-home").addEventListener("click", () => goTo(0));
+  document.getElementById("btn-toggle-source").addEventListener("click", () => {
+    demoBase = demoBase === LIVE_BASE ? "./" : LIVE_BASE;
+    updateSourceLabel();
+    buildTitleMosaic();
+    renderDemoStage(currentIndex, true);
+  });
+  document.getElementById("deck").addEventListener("pointerdown", () => window.focus());
+  overviewModal.addEventListener("click", (e) => { if (e.target === overviewModal) closeModals(); });
+  helpModal.addEventListener("click", (e) => { if (e.target === helpModal) closeModals(); });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (e.key === "Escape") { closeModals(); if (notesDrawer.classList.contains("open")) toggleNotes(); return; }
+    if (overviewModal.classList.contains("open") || helpModal.classList.contains("open")) return;
+    switch (e.key) {
+      case "ArrowRight": case "ArrowDown": case "PageDown": case " ": e.preventDefault(); next(); break;
+      case "ArrowLeft": case "ArrowUp": case "PageUp": e.preventDefault(); prev(); break;
+      case "Home": e.preventDefault(); goTo(0); break;
+      case "End": e.preventDefault(); goTo(totalSlides - 1); break;
+      case "g": case "G": e.preventDefault(); toggleOverview(); break;
+      case "n": case "N": e.preventDefault(); toggleNotes(); break;
+      case "p": case "P": e.preventDefault(); openPresenterWindow(); break;
+      case "?": case "h": case "H": e.preventDefault(); toggleHelp(); break;
+      case "x": case "X": {
+        if (getDemos(slides[currentIndex]).length > 0) {
+          demoStopped[currentIndex] = !demoStopped[currentIndex];
+          renderDemoStage(currentIndex, true);
+        }
+        break;
+      }
+      case "r": case "R": {
+        if (getDemos(slides[currentIndex]).length > 0) {
+          demoStopped[currentIndex] = false;
+          renderDemoStage(currentIndex, true);
+        }
+        break;
+      }
+      case "f": case "F": fullscreenActiveDemo(); break;
+      default:
+        if (e.key >= "1" && e.key <= "9") {
+          const tab = parseInt(e.key, 10) - 1;
+          const demos = getDemos(slides[currentIndex]);
+          if (demos.length > 1 && tab < demos.length) selectDemoTab(currentIndex, tab);
+        }
+        break;
+    }
+  });
+
+  window.addEventListener("hashchange", () => {
+    const idx = parseInitialHash();
+    if (idx !== currentIndex) goTo(idx, { skipHash: true });
+  });
+
+  (async () => {
+    await detectDemoBase();
+    buildTitleMosaic();
+    buildOverview();
+    goTo(parseInitialHash(), { skipHash: true });
+  })();
+})();
+</script>
+</body>
+</html>

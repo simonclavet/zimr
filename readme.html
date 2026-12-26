@@ -1,0 +1,2435 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>zimr</title>
+        <meta
+            name="description"
+            content="Zig ports of raylib, Dear ImGui, ImPlot, Box2D, Jolt and MuJoCo, with a numpy/pandas/PyTorch-style numerics library - one source for WebGPU in the browser, Vulkan on Windows and Linux, and Android."
+        />
+        <!-- what a link to this page shows in a chat: drawn by zimr (`zig build share-card`) -->
+        <meta property="og:type" content="website" />
+        <meta property="og:title" content="zimr" />
+        <meta property="og:description" content="Graphics, UI, physics, robots and neural networks, all in Zig, shaders included - live in your browser." />
+        <meta property="og:image" content="https://simonclavet.github.io/zimr/share_card.png" />
+        <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+        <meta name="twitter:card" content="summary_large_image" />
+<style>
+:root{
+  /* two surfaces, one ink */
+  --bg:#0a0a0a;          /* the page */
+  --panel:#141414;       /* anything set apart: code, callout, device side */
+  --panel-2:#1b1b1b;     /* a panel on a panel (figcaption, summary) */
+  --fg:#e8e8e8;          /* body text */
+  --dim:#9aa0a8;         /* secondary text, captions */
+  --faint:#6b7280;       /* labels, line numbers, table headers */
+  --rule:#262626;        /* every border in the document */
+  --link:#82d8ef;
+  /* tokens — the one set, shared by the Zig and WGSL highlighters */
+  --tok-comment:#6b7a8c;
+  --tok-kw:#c792ea;
+  --tok-fn:#82d8ef;
+  --tok-str:#9ad08a;
+  --tok-num:#f5a35e;
+  --tok-type:#6fb6ff;
+  --tok-builtin:#e9a23b;
+  /* one font: mono, from whatever ships on the device. No download. */
+  --mono:ui-monospace,"SF Mono","Cascadia Mono","Segoe UI Mono",Menlo,Consolas,monospace;
+  --maxw:860px;
+}
+*{box-sizing:border-box;}
+html{-webkit-text-size-adjust:100%;}
+body{
+  margin:0 auto;padding:2.2rem 1.1rem 6rem;max-width:var(--maxw);
+  background:var(--bg);color:var(--fg);
+  font-family:var(--mono);font-size:15px;line-height:1.65;
+  overflow-wrap:break-word; /* a path longer than a phone's line breaks, instead of widening the page */
+}
+h1,h2,h3,h4{font-family:var(--mono);font-weight:700;line-height:1.25;margin:2.2em 0 .7em;}
+h1{font-size:1.6rem;margin-top:0;}
+h2{font-size:1.25rem;border-bottom:1px solid var(--rule);padding-bottom:.35em;}
+h3{font-size:1.05rem;}
+h4{font-size:.95rem;color:var(--dim);}
+p{margin:0 0 1.1em;}
+a{color:var(--link);text-decoration:none;border-bottom:1px solid var(--rule);}
+a:hover{border-bottom-color:var(--link);}
+strong,b{color:#fff;font-weight:700;}
+em,i{color:var(--dim);font-style:italic;}
+hr{border:0;border-top:1px solid var(--rule);margin:2.4em 0;}
+small,.dim{color:var(--dim);font-size:.87em;}
+.faint{color:var(--faint);}
+ul,ol{margin:0 0 1.1em;padding-left:1.5em;}
+li{margin:.3em 0;}
+blockquote{margin:1.2em 0;padding:.1em 0 .1em 1em;border-left:2px solid var(--rule);color:var(--dim);}
+/* code */
+pre{
+  margin:1.1em 0;padding:14px 16px;background:var(--panel);
+  border:1px solid var(--rule);border-radius:3px;
+  overflow-x:auto;font-size:13px;line-height:1.6;
+}
+pre,code,kbd,samp{font-family:var(--mono);}
+pre code{background:none;padding:0;border:0;font-size:inherit;color:var(--fg);}
+code{background:var(--panel);padding:.1em .35em;border-radius:2px;font-size:.92em;color:#fff;}
+.tok-comment{color:var(--tok-comment);font-style:italic;}
+.tok-kw{color:var(--tok-kw);}
+.tok-fn{color:var(--tok-fn);}
+.tok-str{color:var(--tok-str);}
+.tok-num{color:var(--tok-num);}
+.tok-type{color:var(--tok-type);}
+.tok-builtin{color:var(--tok-builtin);}
+/* a captioned code block: <figure class="code"><figcaption>… */
+figure{margin:1.3em 0;}
+figure.code{margin:1.3em 0;}
+figure.code figcaption{
+  background:var(--panel-2);border:1px solid var(--rule);border-bottom:0;
+  border-radius:3px 3px 0 0;padding:6px 12px;font-size:11.5px;color:var(--faint);
+  display:flex;justify-content:space-between;gap:1em;
+}
+figure.code figcaption .path{min-width:0;} /* so that a long one can break */
+figure.code figcaption .lang{color:var(--dim);text-transform:uppercase;letter-spacing:.16em;}
+figure.code pre{margin:0;border-radius:0 0 3px 3px;}
+/* folds — pure CSS, no JS. The summary text is just the name; the prose
+   comes from ::before, which is zimrnum-tutorial's trick and a good one. */
+details{border:1px solid var(--rule);border-radius:3px;margin:.5em 0;background:var(--panel);}
+details[open]{background:var(--bg);}
+summary{
+  cursor:pointer;padding:.4em .8em;color:var(--dim);font-size:.9em;
+  list-style:none;user-select:none;
+}
+summary::-webkit-details-marker{display:none;}
+summary::before{content:"\25b8\00a0";color:var(--faint);}
+details[open]>summary::before{content:"\25be\00a0";}
+summary:hover{color:var(--fg);}
+details>pre{margin:0;border:0;border-top:1px solid var(--rule);border-radius:0;}
+.src-fold>summary::after{content:" \2014 source";color:var(--faint);}
+/* callouts — one box, a coloured left rule says which kind */
+.note,.warn,.good,.bad{
+  margin:1.2em 0;padding:.7em 1em;background:var(--panel);
+  border:1px solid var(--rule);border-left-width:3px;border-radius:3px;
+}
+.note{border-left-color:var(--tok-fn);}
+.warn{border-left-color:var(--tok-builtin);}
+.good{border-left-color:var(--tok-str);}
+.bad{border-left-color:#e0555f;}
+/* tables */
+table{border-collapse:collapse;width:100%;margin:1.2em 0;font-size:13px;}
+th,td{border:1px solid var(--rule);padding:.45em .7em;text-align:left;vertical-align:top;}
+th{color:var(--faint);font-weight:700;background:var(--panel);}
+/* the CPU/GPU split: two surfaces, same two colours as everything else */
+.split{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:1.3em 0;}
+.split>*{min-width:0;}
+.split-cpu,.split-gpu{border:1px solid var(--rule);border-radius:3px;padding:2px;}
+.split-cpu{background:var(--bg);}
+.split-gpu{background:var(--panel);}
+.split-cpu>pre,.split-gpu>pre{margin:0;border:0;background:none;}
+.split h4,.split .lab{
+  margin:.2em 0 .4em;padding:4px 10px;font-size:11px;letter-spacing:.16em;
+  text-transform:uppercase;color:var(--faint);border-bottom:1px solid var(--rule);
+}
+@media(max-width:700px){.split{grid-template-columns:1fr;}}
+/* media */
+img,svg,canvas,video{max-width:100%;height:auto;}
+iframe{max-width:100%;border:1px solid var(--rule);border-radius:3px;background:#000;}
+/* a live demo embedded in a page: the full column, 16:9. Without a size the
+   frame is the browser default 300x150 and the app boots that small. */
+.demo-embed{margin:1.6em 0;}
+.demo-embed iframe{display:block;width:100%;aspect-ratio:16/9;}
+/* one the page is about: on a phone it is higher than wide, or its buttons would leave little of the picture */
+@media(max-width:620px){.demo-embed.opening iframe{aspect-ratio:4/5;}}
+.demo-embed figcaption{color:var(--dim);font-size:.9em;margin-top:.5em;}
+/* Inline marks the pages already use, mapped onto the SAME token colours
+   rather than given colours of their own — cheatsheet's signature rows,
+   the reference tables, and the two semantic marks that carry teaching
+   weight in shader-authoring (`hazard` = the hand-counted integer, and the
+   old/new path contrast). One palette, reused. */
+.sig{margin:1.2em 0 .2em;padding-top:.8em;border-top:1px solid var(--rule);}
+.k{color:var(--tok-kw);}
+.nm{color:var(--tok-fn);font-weight:700;}
+.ns{color:var(--faint);}
+.eq{color:var(--dim);}
+.doc{color:var(--dim);margin:.2em 0 .6em;}
+.num,.n{color:var(--tok-num);}
+.host,.lab,.lang,.path,.tag,.stage,.sec-num,.lesson-num{
+  color:var(--faint);font-size:.85em;letter-spacing:.12em;text-transform:uppercase;
+}
+.anchor{border:0;color:var(--faint);opacity:0;padding-left:.4em;}
+h1:hover .anchor,h2:hover .anchor,h3:hover .anchor{opacity:1;}
+.chip{
+  display:inline-block;padding:.05em .5em;margin:0 .15em;border:1px solid var(--rule);
+  border-radius:2px;color:var(--dim);font-size:.82em;
+}
+.chip.on{color:var(--fg);border-color:var(--tok-fn);}
+.hazard{color:#e0555f;font-weight:700;}
+.hl-old{color:var(--tok-builtin);}
+.hl-new{color:var(--tok-fn);}
+.yes,.good-mark{color:var(--tok-str);}
+.callout{
+  margin:1.2em 0;padding:.7em 1em;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid var(--tok-fn);border-radius:3px;
+}
+.zn-source{margin:.6em 0 1.4em;}
+.lesson{margin:2em 0;}
+.lesson-title{font-weight:700;color:#fff;}
+.lesson-goal{color:var(--dim);}
+/* page furniture: the landing page and the tutorials' own scaffolding */
+.blog-container,.wrap,.max{max-width:var(--maxw);margin:0 auto;}
+.title{font-size:1.8rem;margin:0 0 .2em;}
+.subtitle,.lede,.sub{
+  border:0;font-size:1rem;font-weight:400;color:var(--dim);
+  margin:0 0 1.6em;line-height:1.6;
+}
+.eyebrow{color:var(--faint);font-size:.85em;letter-spacing:.14em;text-transform:uppercase;}
+.toplinks{
+  display:flex;flex-wrap:wrap;gap:.1em 1.1em;margin:0 0 2em;
+  padding:.9em 0;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);
+  font-size:.88em;
+}
+.toplinks a{border:0;color:var(--dim);}
+.toplinks a:hover,.toplinks a.offsite{color:var(--link);}
+.wip-warning{
+  margin:0 0 2em;padding:.8em 1em;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid var(--tok-builtin);border-radius:3px;
+  color:var(--dim);font-size:.9em;
+}
+.wip-warning strong{display:block;color:var(--tok-builtin);margin-bottom:.2em;}
+/* cheatsheet: one declaration per .fn row */
+.fn{margin:1.1em 0;}
+.what,.body{color:var(--dim);}
+.sketch{color:var(--dim);}
+.pane{border:1px solid var(--rule);border-radius:3px;margin:1.1em 0;}
+.pane-head{
+  padding:5px 11px;background:var(--panel-2);border-bottom:1px solid var(--rule);
+  color:var(--faint);font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;
+}
+.cell{padding:.5em .8em;}
+.swatch{display:inline-block;width:.9em;height:.9em;border:1px solid var(--rule);vertical-align:-1px;}
+.old,.meh{color:var(--tok-builtin);}
+.new,.win{color:var(--tok-str);}
+.crit{
+  margin:1.2em 0;padding:.7em 1em;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid #e0555f;border-radius:3px;
+}
+/* The examples gallery (index.html): the list of examples on the left, the
+   selected one running in a frame that fills the rest. On a phone the list
+   is a drawer over the example, under the bar. `list-open` shows the list. */
+body.gallery{
+  max-width:none;margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;
+  display:grid;grid-template-columns:1fr;grid-template-rows:minmax(0,1fr);
+  color-scheme:dark;
+}
+body.gallery.list-open{grid-template-columns:minmax(300px,28%) 1fr;}
+.gallery a{border:0;}
+.g-side{display:none;flex-direction:column;min-height:0;background:var(--bg);border-right:1px solid var(--rule);}
+.list-open .g-side{display:flex;}
+.g-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 1em;padding:.7em 1em .6em;font-size:.85em;}
+.g-head a{color:var(--dim);}
+.g-head a:hover{color:var(--link);}
+.g-head .g-logo{margin-right:auto;font-size:1.1rem;font-weight:700;color:var(--fg);white-space:nowrap;}
+.g-filters{display:flex;flex-wrap:wrap;gap:.4em;padding:0 1em;}
+.g-filters input,.g-filters select{
+  min-width:0;padding:.35em .5em;background:var(--panel);color:var(--fg);
+  border:1px solid var(--rule);border-radius:3px;font:inherit;font-size:.85em;
+}
+.g-filters input{flex:1 1 10em;}
+.g-filters select{flex:1 1 auto;}
+.g-filters input:focus,.g-filters select:focus{outline:none;border-color:var(--tok-fn);}
+.g-count{padding:.45em 1em;color:var(--faint);font-size:.75em;border-bottom:1px solid var(--rule);}
+.g-list{flex:1;overflow-y:auto;padding-bottom:3em;font-size:13px;}
+.g-group{
+  position:sticky;top:0;padding:.8em 1em .3em;background:var(--bg);
+  color:var(--faint);font-size:.8em;letter-spacing:.14em;text-transform:uppercase;
+}
+/* A row: the example's screenshot (web/shots/<name>.png, which `zig build
+   gallery-shots` saves), and beside it the name, the stars and the first
+   three lines of the description. The picture is cropped to its box, so
+   every row is the same height whatever the example's shape. scroll-margin:
+   scrolled into view, a row clears the sticky module heading. */
+.g-item{
+  display:flex;align-items:flex-start;gap:.7em;padding:.3em 1em;
+  color:var(--dim);border-left:2px solid transparent;scroll-margin-top:2.4em;
+}
+.g-item:hover{color:var(--fg);background:var(--panel);}
+.g-item.on{color:#fff;background:var(--panel-2);border-left-color:var(--tok-fn);}
+.g-shot{
+  flex:none;display:block;width:80px;height:60px;max-width:none;object-fit:cover;
+  background:var(--panel);border:1px solid var(--rule);border-radius:2px;
+}
+.g-text{flex:1;min-width:0;line-height:1.3;}
+.g-name{display:flex;justify-content:space-between;gap:.6em;}
+.g-name span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.g-about{
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;
+  overflow:hidden;color:var(--faint);font-size:11px;
+}
+.g-item:hover .g-about,.g-item.on .g-about{color:var(--dim);}
+.g-stars{color:var(--faint);font-size:.8em;white-space:nowrap;}
+.g-none{padding:1em;color:var(--faint);}
+.g-main{display:flex;flex-direction:column;min-width:0;min-height:0;}
+.g-bar{
+  flex:none;display:flex;align-items:center;gap:.4em;height:44px;padding:0 .6em;
+  border-bottom:1px solid var(--rule);white-space:nowrap;
+}
+.g-btn{
+  flex:none;width:30px;height:30px;padding:0;background:var(--panel);color:var(--dim);
+  border:1px solid var(--rule);border-radius:3px;font:inherit;cursor:pointer;
+}
+.g-btn:hover{color:var(--fg);border-color:var(--tok-fn);}
+.g-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;padding-left:.4em;}
+.g-desc{margin-left:.6em;color:var(--dim);font-size:.9em;}
+.g-open{flex:none;padding:0 .4em;font-size:.9em;}
+.g-stage{flex:1;position:relative;min-height:0;}
+.g-stage iframe{position:absolute;inset:0;width:100%;height:100%;max-width:none;border:0;border-radius:0;}
+.g-intro{max-width:36em;margin:12vh auto 0;padding:0 1.5em;}
+/* The code pane under the example: web/<name>/source.json, highlighted at
+   build time by this file's highlightZig. `code-open` shows it; --f is the
+   stage's share of the height below the bar, set by dragging the divider. */
+.g-main{--f:.58;}
+.code-open .g-stage{flex:0 0 calc((100% - 44px) * var(--f));}
+.g-btn.g-wide{width:auto;padding:0 .7em;font-size:.85em;}
+.g-btn.on{color:var(--fg);border-color:var(--tok-fn);}
+.g-split{
+  display:none;flex:none;height:9px;margin:-4px 0;position:relative;z-index:2;
+  cursor:row-resize;touch-action:none;
+}
+.g-split::after{content:"";position:absolute;left:0;right:0;top:4px;height:1px;background:var(--rule);}
+.g-split:hover::after,.dragging .g-split::after{top:3px;height:3px;background:var(--tok-fn);}
+.code-open .g-split{display:block;}
+.dragging{cursor:row-resize;user-select:none;}
+.dragging iframe{pointer-events:none;}
+.g-code{display:none;flex:1 1 0;min-height:0;flex-direction:column;background:var(--bg);}
+.code-open .g-code{display:flex;}
+.g-tabs{
+  flex:none;display:flex;overflow-x:auto;background:var(--panel);
+  border-bottom:1px solid var(--rule);font-size:12px;
+}
+.g-tab{
+  flex:none;padding:.45em .9em;background:none;color:var(--dim);font:inherit;cursor:pointer;white-space:nowrap;
+  border:0;border-right:1px solid var(--rule);border-bottom:2px solid transparent;
+}
+.g-tab:hover{color:var(--fg);}
+.g-tab.on{color:#fff;background:var(--bg);border-bottom-color:var(--tok-fn);}
+.g-tab .n{margin-left:.6em;color:var(--faint);font-size:.9em;}
+.g-tab.g-copy{margin-left:auto;border-left:1px solid var(--rule);border-right:0;}
+.g-src{flex:1;min-height:0;overflow:auto;}
+.g-src:focus{outline:none;}
+.g-src:focus-visible{outline:1px solid var(--tok-fn);outline-offset:-1px;}
+.g-src pre{
+  margin:0;padding:8px 0 3em;background:none;border:0;border-radius:0;overflow:visible;
+  font-size:12.5px;line-height:1.55;
+}
+/* one row per source line; the number is a CSS counter, so it is never
+   selected or copied, and it stays on the first row of a wrapped line */
+.g-src code{display:block;counter-reset:ln;padding:0;}
+.g-src .l{display:block;position:relative;min-height:1.55em;padding:0 1.2em 0 calc(4ch + 2.2em);}
+.g-src .l::before{
+  counter-increment:ln;content:counter(ln);position:absolute;left:0;top:0;bottom:0;
+  width:calc(4ch + 1em);padding-right:.9em;box-sizing:border-box;
+  text-align:right;color:var(--faint);border-right:1px solid var(--rule);
+}
+.g-src-msg{padding:1em 1.2em;color:var(--faint);}
+@media(max-width:700px){
+  body.gallery.list-open{grid-template-columns:1fr;}
+  .g-side{position:fixed;inset:44px 0 0 0;z-index:3;border-right:0;}
+  .g-desc{display:none;}
+  .g-src .l{white-space:pre-wrap;overflow-wrap:anywhere;}
+}
+/* A tutorial pointer, sitting directly under the heading whose subject it
+   covers rather than pooled in a list at the foot of the page. */
+.tut{
+  margin:.2em 0 1.3em;padding:.55em .9em;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid var(--tok-fn);border-radius:3px;
+  color:var(--dim);font-size:.9em;
+}
+.tut a{color:var(--link);border:0;font-weight:700;}
+.tut-index{list-style:none;padding-left:0;}
+.tut-index li{padding:.25em 0;border-bottom:1px solid var(--rule);}
+.tut-index a{border:0;}
+/* a wall of small pictures, each a link to what it shows */
+.wall{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin:0 0 1.8em;}
+.wall a{display:block;border:0;line-height:0;}
+.wall img{
+  width:100%;aspect-ratio:16/9;object-fit:cover;border:1px solid var(--rule);border-radius:2px;
+}
+.wall a:hover img{border-color:var(--link);}
+@media(max-width:700px){.wall{grid-template-columns:repeat(4,1fr);}}
+/* pictures in a text: one in the middle of the column (`picture`, or `drawing` for an <svg>), or several beside
+   each other (`pictures`): two on a phone, more if they are `small`, one below the other if they are `large`. */
+.picture,.drawing{margin:1.6em auto;max-width:560px;}
+.picture.wide{max-width:none;}
+.picture img,.pictures img,.drawing svg{display:block;width:100%;border-radius:4px;}
+.drawing svg{background:#0f172a;border:1px solid #334155;}
+.pictures{
+  display:grid;gap:.9em .7em;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:1.4em 0;
+}
+.pictures.small{grid-template-columns:repeat(auto-fit,minmax(100px,1fr));}
+.pictures.large{grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));}
+.pictures figure{margin:0;}
+.picture figcaption,.pictures figcaption,.drawing figcaption{
+  color:var(--dim);font-size:.87em;line-height:1.5;margin-top:.5em;
+}
+/* a picture of a few dots, shown large: each dot stays a square */
+.dots{image-rendering:pixelated;}
+/* a page's contents (docfmt's `contents` marker), beside the page where the window has the room for it */
+.side{display:none;}
+@media(min-width:1300px){
+  .side{
+    display:block;position:fixed;top:2.2rem;bottom:1.5rem;left:max(1rem,calc(50% - 430px - 13.5rem));
+    width:12rem;overflow-y:auto;font-size:.74em;line-height:1.45;scrollbar-width:thin;
+    scrollbar-color:var(--rule) transparent;
+  }
+  .side a{display:block;border:0;color:var(--faint);padding:.12em 0 .12em .9em;}
+  .side a.of-h2{color:var(--dim);margin-top:.55em;padding-left:0;}
+  .side a:hover{color:var(--link);}
+}
+/* `.reveal` was animated in by the JS that docfmt replaced; without a rule
+   it is simply visible, which is the correct end state. */
+@media(max-width:700px){body{font-size:14px;padding:1.4rem .8rem 4rem;}pre{font-size:12px;}}
+/* a table wider than a phone scrolls in its own box: it would make the whole page wider, and its text smaller */
+@media(max-width:700px){table{display:block;overflow-x:auto;}}
+/* The slide presentation (presentation.html): 16:9 full-viewport deck, hard cuts,
+   live single-iframe WebGPU demo stages, and an optional overview grid. */
+body.deck-page{
+  --strong:#fff;--rule-hi:#3a3a3a;--accent:var(--link);--warm:var(--tok-num);
+  --green:var(--tok-str);--red:#e0555f;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  max-width:none;margin:0;padding:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;
+  font-family:var(--sans);font-size:16px;line-height:normal;color-scheme:dark;
+  -webkit-font-smoothing:antialiased;
+}
+body.deck-page h1,body.deck-page h2,body.deck-page h3{
+  font-family:var(--sans);border:0;padding:0;
+}
+body.deck-page a{border-bottom:1px solid var(--rule);}
+body.deck-page a:hover{border-bottom-color:var(--accent);}
+body.deck-page code{
+  font-family:var(--mono);font-size:.88em;background:var(--panel);
+  border:1px solid var(--rule);border-radius:2px;padding:.06em .34em;color:var(--strong);
+}
+body.deck-page pre{margin:0;}
+body.deck-page pre code{border:0;padding:0;background:none;color:var(--fg);}
+body.deck-page iframe{max-width:none;border:0;border-radius:0;}
+body.deck-page table{width:100%;border-collapse:collapse;margin:0;}
+.dk-deck{position:relative;width:100vw;height:100vh;height:100dvh;display:flex;flex-direction:column;}
+.dk-viewport{position:relative;flex:1;min-height:0;width:100%;}
+.dk-slide{
+  display:none;width:100%;height:100%;overflow:hidden;flex-direction:column;justify-content:center;
+  padding:clamp(24px,3.2vw,48px) clamp(28px,4vw,64px) clamp(54px,6vh,68px);
+}
+.dk-slide.active{display:flex;}
+.dk-slide.dk-demo-slide{
+  padding:clamp(16px,2vw,28px) clamp(20px,2.5vw,36px) clamp(52px,5.8vh,64px);justify-content:stretch;
+}
+.dk-slide.dk-full-demo{padding:16px 24px 54px;justify-content:stretch;}
+.dk-eyebrow{
+  font-family:var(--mono);font-size:clamp(11px,.92vw,13px);letter-spacing:.14em;
+  text-transform:uppercase;color:var(--faint);margin:0 0 10px;
+}
+.dk-eyebrow .dk-num{color:var(--accent);}
+body.deck-page h1.dk-hero{
+  font-family:var(--mono);font-size:clamp(60px,9vw,126px);font-weight:700;
+  letter-spacing:-.04em;line-height:1;color:var(--strong);margin:0 0 18px;
+}
+body.deck-page h2.dk-title{
+  font-size:clamp(30px,3.6vw,52px);font-weight:700;letter-spacing:-.028em;
+  line-height:1.1;color:var(--strong);margin:0 0 22px;
+}
+.dk-rail h2.dk-title{font-size:clamp(22px,2.2vw,34px);margin:0 0 14px;}
+.dk-subtitle{
+  font-size:clamp(18px,1.9vw,28px);line-height:1.4;color:var(--dim);
+  font-weight:400;max-width:38ch;margin:0;
+}
+ul.dk-points{
+  list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:clamp(12px,1.5vh,20px);
+}
+ul.dk-points li{
+  position:relative;margin:0;padding-left:20px;font-size:clamp(16px,1.35vw,21px);
+  line-height:1.4;color:var(--fg);
+}
+.dk-rail ul.dk-points{gap:clamp(9px,1.15vh,14px);}
+.dk-rail ul.dk-points li{font-size:clamp(13.5px,1.05vw,16px);line-height:1.42;}
+ul.dk-points li::before{content:"\2014";position:absolute;left:0;color:var(--accent);font-family:var(--mono);}
+ul.dk-points li strong{color:var(--strong);font-weight:600;}
+pre.dk-code{
+  padding:clamp(12px,1.2vw,16px) clamp(14px,1.4vw,18px);background:var(--panel);
+  border:1px solid var(--rule);border-radius:3px;font-family:var(--mono);
+  font-size:clamp(11.5px,.92vw,14px);line-height:1.5;color:var(--fg);overflow-x:auto;tab-size:4;
+}
+pre.dk-code.dk-compact{font-size:clamp(10.8px,.82vw,12.8px);line-height:1.44;padding:10px 12px;}
+.dk-code-wrap{display:flex;flex-direction:column;}
+.dk-code-cap{
+  display:flex;justify-content:space-between;align-items:center;padding:5px 11px;
+  background:var(--panel-2);border:1px solid var(--rule);border-bottom:0;
+  border-radius:3px 3px 0 0;font-family:var(--mono);font-size:11px;color:var(--faint);
+}
+.dk-code-cap .dk-lang{letter-spacing:.14em;text-transform:uppercase;color:var(--dim);}
+.dk-code-wrap pre.dk-code{border-radius:0 0 3px 3px;}
+.dk-title-layout{
+  display:flex;flex-direction:column;height:100%;justify-content:space-between;
+  max-width:1320px;width:100%;margin:0 auto;
+}
+.dk-title-top{padding-top:clamp(20px,6vh,72px);}
+.dk-title-meta{
+  margin-top:26px;font-family:var(--mono);font-size:clamp(12px,1vw,14px);
+  color:var(--dim);display:flex;flex-wrap:wrap;gap:8px 24px;
+}
+.dk-mosaic{
+  display:grid;grid-template-columns:repeat(8,1fr);gap:6px;border-top:1px solid var(--rule);padding-top:14px;
+}
+.dk-mosaic img{
+  display:block;width:100%;aspect-ratio:16/10;object-fit:cover;background:var(--panel);
+  border:1px solid var(--rule);border-radius:2px;
+}
+.dk-max{max-width:1240px;width:100%;margin:0 auto;}
+table.dk-replace{font-family:var(--mono);font-size:clamp(13px,1.15vw,17px);}
+table.dk-replace th,table.dk-replace td{
+  padding:clamp(9px,1.2vh,14px) 16px;border:0;border-bottom:1px solid var(--rule);
+  text-align:left;background:none;
+}
+table.dk-replace th{
+  font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);
+  border-bottom-color:var(--rule-hi);
+}
+table.dk-replace .dk-gone{color:var(--dim);text-decoration:line-through;text-decoration-color:var(--red);}
+table.dk-replace .dk-zig{color:var(--strong);font-weight:600;}
+table.dk-replace .dk-loc{color:var(--accent);text-align:right;font-variant-numeric:tabular-nums;}
+.dk-stats{
+  display:grid;grid-template-columns:repeat(4,1fr);gap:16px;
+  margin-top:clamp(18px,2.8vh,30px);padding-top:clamp(14px,2vh,22px);border-top:1px solid var(--rule);
+}
+.dk-stat-val{
+  font-family:var(--mono);font-size:clamp(26px,2.8vw,42px);font-weight:700;
+  color:var(--strong);line-height:1.05;letter-spacing:-.03em;
+}
+.dk-stat-val.dk-accent{color:var(--accent);}
+.dk-stat-lab{font-family:var(--mono);font-size:clamp(11px,.88vw,13px);color:var(--dim);margin-top:5px;}
+.dk-two-col{
+  display:grid;grid-template-columns:1.18fr .82fr;gap:clamp(24px,3.2vw,52px);align-items:center;
+}
+.dk-diag{
+  background:var(--panel);border:1px solid var(--rule);border-radius:3px;
+  padding:clamp(12px,1.6vw,22px) clamp(14px,2vw,28px);
+  display:flex;flex-direction:column;align-items:center;
+}
+.dk-diag svg{width:100%;height:auto;max-height:54vh;display:block;}
+.dk-diag-strip{
+  display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 24px;
+  margin-top:14px;font-family:var(--mono);font-size:clamp(12px,1vw,14px);color:var(--dim);
+}
+.dk-diag-strip strong{color:var(--strong);}
+.dk-split{
+  display:grid;grid-template-columns:minmax(270px,31%) 1fr;gap:clamp(16px,2vw,26px);
+  width:100%;height:100%;min-height:0;
+}
+.dk-split.dk-code-rail{grid-template-columns:minmax(340px,38%) 1fr;}
+.dk-rail{
+  display:flex;flex-direction:column;justify-content:space-between;
+  min-height:0;padding:2px 0;overflow-y:auto;
+}
+.dk-rail-body{display:flex;flex-direction:column;gap:12px;}
+.dk-hint{
+  margin-top:12px;padding-top:10px;border-top:1px solid var(--rule);
+  font-family:var(--mono);font-size:11.5px;line-height:1.45;color:var(--faint);
+}
+.dk-hint strong{color:var(--dim);font-weight:600;}
+.dk-machines{display:flex;flex-direction:column;gap:6px;}
+.dk-mrow{
+  display:flex;align-items:baseline;gap:10px;padding:7px 10px;background:var(--panel);
+  border:1px solid var(--rule);border-radius:2px;font-size:clamp(12.5px,.98vw,14.5px);
+}
+.dk-mtag{
+  font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.08em;
+  color:var(--accent);min-width:74px;flex-shrink:0;
+}
+.dk-mrow.dk-warm .dk-mtag{color:var(--warm);}
+.dk-mrow.dk-green .dk-mtag{color:var(--green);}
+.dk-bg-strip{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-family:var(--mono);font-size:11px;}
+.dk-bg-cell{
+  background:var(--panel);border:1px solid var(--rule);border-radius:2px;padding:6px 8px;color:var(--dim);
+}
+.dk-bg-cell strong{
+  display:block;color:var(--accent);font-size:10.5px;letter-spacing:.08em;margin-bottom:2px;
+}
+.dk-stage{
+  display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;
+  border:1px solid var(--rule);border-radius:3px;background:#000;overflow:hidden;
+}
+.dk-bar{
+  flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  min-height:36px;padding:4px 8px;background:var(--panel-2);border-bottom:1px solid var(--rule);
+  font-family:var(--mono);font-size:12px;
+}
+.dk-tabs{display:flex;align-items:center;gap:4px;overflow-x:auto;min-width:0;scrollbar-width:none;}
+.dk-tabs::-webkit-scrollbar{display:none;}
+.dk-tab{
+  appearance:none;background:transparent;color:var(--dim);border:1px solid transparent;border-radius:2px;
+  padding:3px 8px;font-family:var(--mono);font-size:11.5px;cursor:pointer;white-space:nowrap;
+}
+.dk-tab:hover{color:var(--fg);border-color:var(--rule-hi);}
+.dk-tab.active{background:var(--bg);color:var(--strong);border-color:var(--accent);}
+.dk-single{color:var(--fg);padding:0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.dk-acts{display:flex;align-items:center;gap:6px;flex-shrink:0;}
+.dk-dot{width:7px;height:7px;border-radius:50%;background:var(--faint);display:inline-block;margin-right:2px;}
+.dk-dot.live{background:var(--green);}
+.dk-btn{
+  appearance:none;background:var(--panel);color:var(--dim);border:1px solid var(--rule);border-radius:2px;
+  padding:3px 8px;font-family:var(--mono);font-size:11px;cursor:pointer;text-decoration:none;line-height:1.3;
+}
+body.deck-page a.dk-btn{border:1px solid var(--rule);}
+.dk-btn:hover,body.deck-page a.dk-btn:hover{color:var(--strong);border-color:var(--accent);}
+.dk-fbox{position:relative;flex:1;min-height:0;width:100%;background:#000;}
+.dk-poster{
+  position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#050505;opacity:.75;
+}
+.dk-plabel{
+  position:absolute;left:14px;bottom:14px;padding:5px 10px;background:rgba(10,10,10,.9);
+  border:1px solid var(--rule);border-radius:2px;font-family:var(--mono);font-size:11.5px;color:var(--dim);
+}
+.dk-fbox iframe{position:absolute;inset:0;width:100%;height:100%;background:#000;z-index:2;}
+.dk-full-head{
+  display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:10px;flex-wrap:wrap;
+}
+body.deck-page .dk-full-head h2{
+  font-size:clamp(20px,2vw,28px);font-weight:700;color:var(--strong);margin:0;letter-spacing:-.02em;
+}
+.dk-full-links{font-family:var(--mono);font-size:12.5px;color:var(--dim);display:flex;gap:18px;}
+.dk-chrome{
+  position:fixed;left:0;right:0;bottom:0;height:44px;padding:0 20px;display:flex;align-items:center;
+  justify-content:space-between;background:#0a0a0a;border-top:1px solid var(--rule);
+  font-family:var(--mono);font-size:12px;color:var(--faint);z-index:40;user-select:none;
+}
+.dk-cleft{display:flex;align-items:center;gap:14px;min-width:0;}
+.dk-brand{color:var(--fg);font-weight:700;cursor:pointer;}
+body.deck-page .dk-home-link{color:var(--dim);border:0;font-size:11.5px;}
+body.deck-page .dk-home-link:hover{color:var(--accent);}
+.dk-csec{color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.dk-cright{display:flex;align-items:center;gap:6px;flex-shrink:0;}
+.dk-nav{
+  appearance:none;background:var(--panel);color:var(--dim);border:1px solid var(--rule);border-radius:2px;
+  height:28px;min-width:28px;padding:0 8px;font-family:var(--mono);font-size:12px;cursor:pointer;
+}
+.dk-nav:hover{color:var(--strong);border-color:var(--accent);}
+.dk-nav.active{color:var(--strong);border-color:var(--accent);background:var(--panel-2);}
+.dk-count{
+  appearance:none;background:transparent;border:1px solid transparent;color:var(--fg);
+  font-family:var(--mono);font-size:12px;padding:3px 8px;border-radius:2px;
+  cursor:pointer;font-variant-numeric:tabular-nums;
+}
+.dk-count:hover{border-color:var(--rule-hi);}
+.dk-prog{position:fixed;left:0;right:0;bottom:0;height:2px;background:var(--panel-2);z-index:45;}
+.dk-prog-fill{height:100%;background:var(--accent);width:0%;}
+.dk-drawer{
+  display:none;position:fixed;right:16px;bottom:54px;width:min(460px,calc(100vw - 32px));max-height:46vh;
+  background:var(--panel);border:1px solid var(--rule-hi);border-radius:3px;z-index:50;flex-direction:column;
+}
+.dk-drawer.open{display:flex;}
+.dk-dhead{
+  display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--panel-2);
+  border-bottom:1px solid var(--rule);font-family:var(--mono);font-size:11px;color:var(--dim);
+  text-transform:uppercase;letter-spacing:.1em;
+}
+.dk-dbody{padding:12px 14px;overflow-y:auto;font-size:13.5px;line-height:1.55;color:var(--fg);}
+.dk-dbody p{margin:0 0 10px;}
+.dk-dbody p:last-child{margin-bottom:0;}
+.dk-dcue{
+  margin-top:10px;padding:7px 10px;background:var(--bg);border-left:2px solid var(--accent);
+  font-family:var(--mono);font-size:11.5px;color:var(--dim);
+}
+.dk-modal{
+  display:none;position:fixed;inset:0;background:var(--bg);z-index:60;padding:22px 32px 48px;overflow-y:auto;
+}
+.dk-modal.open{display:block;}
+.dk-mhead{
+  display:flex;align-items:center;justify-content:space-between;gap:16px;max-width:1320px;
+  margin:0 auto 16px;padding-bottom:10px;border-bottom:1px solid var(--rule);font-family:var(--mono);
+}
+body.deck-page .dk-mhead h3{
+  margin:0;font-family:var(--mono);font-size:14px;color:var(--strong);
+  letter-spacing:.08em;text-transform:uppercase;
+}
+.dk-mctrl{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--dim);}
+.dk-ovgrid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));
+  gap:10px;max-width:1320px;margin:0 auto;
+}
+.dk-ovcard{
+  appearance:none;text-align:left;background:var(--panel);border:1px solid var(--rule);border-radius:3px;
+  padding:12px 14px;cursor:pointer;display:flex;flex-direction:column;gap:5px;
+}
+.dk-ovcard:hover{border-color:var(--rule-hi);background:var(--panel-2);}
+.dk-ovcard.current{border-color:var(--accent);}
+.dk-ovnum{font-family:var(--mono);font-size:11px;color:var(--accent);}
+.dk-ovtitle{font-size:14px;font-weight:600;color:var(--strong);line-height:1.3;}
+.dk-ovmeta{font-family:var(--mono);font-size:11px;color:var(--faint);}
+.dk-help{
+  max-width:500px;margin:12vh auto 0;background:var(--panel);
+  border:1px solid var(--rule-hi);border-radius:3px;padding:20px 24px;
+}
+body.deck-page .dk-help h3{
+  margin:0 0 14px;font-family:var(--mono);font-size:13px;text-transform:uppercase;
+  letter-spacing:.1em;color:var(--strong);
+}
+.dk-hgrid{display:grid;grid-template-columns:110px 1fr;gap:8px 14px;font-size:13.5px;color:var(--dim);}
+.dk-hgrid kbd{
+  font-family:var(--mono);font-size:12px;color:var(--strong);background:var(--bg);
+  border:1px solid var(--rule);border-radius:2px;padding:1px 6px;justify-self:start;
+}
+@media(max-width:960px){
+  .dk-slide{overflow-y:auto;justify-content:flex-start;}
+  .dk-split,.dk-split.dk-code-rail,.dk-two-col{grid-template-columns:1fr;height:auto;}
+  .dk-stage{height:54vh;min-height:320px;}
+  .dk-stats{grid-template-columns:repeat(2,1fr);}
+  .dk-mosaic{grid-template-columns:repeat(4,1fr);}
+  .dk-csec{display:none;}
+}
+@media(max-width:700px){
+  body.deck-page{padding:0;font-size:16px;}
+  body.deck-page table.dk-replace{display:table;}
+}
+</style>
+    </head>
+    <body>
+<nav class="side" aria-label="contents">
+<a class="of-h2" href="#everywhere">One source, every machine</a>
+<a class="of-h3" href="#pbr">One shader, three machines</a>
+<a class="of-h3" href="#mandelbrot">One loop, and its three callers</a>
+<a class="of-h3" href="#app">An app is a struct and three functions</a>
+<a class="of-h3" href="#coming">Coming from raylib, or from Dear ImGui</a>
+<a class="of-h2" href="#graphics">Graphics</a>
+<a class="of-h3" href="#sink">One drawing routine, any target</a>
+<a class="of-h3" href="#threed">Models, skeletons, animation</a>
+<a class="of-h3" href="#toon">Toon shading in one fragment file</a>
+<a class="of-h3" href="#shapes">Shapes from functions</a>
+<a class="of-h3" href="#fractals">Fractals</a>
+<a class="of-h3" href="#raytracer">A path tracer</a>
+<a class="of-h3" href="#embree">Embree, ported</a>
+<a class="of-h2" href="#interface">User interface</a>
+<a class="of-h3" href="#imgui">Dear ImGui, ported</a>
+<a class="of-h3" href="#plots">Plots</a>
+<a class="of-h2" href="#simulation">Simulation</a>
+<a class="of-h3" href="#physics">Two physics engines, one scene</a>
+<a class="of-h3" href="#playground">A world to walk in</a>
+<a class="of-h3" href="#testbeds">Each engine's own demos</a>
+<a class="of-h3" href="#fluid">Fluids on the GPU: 2D box to 3D river rapids</a>
+<a class="of-h3" href="#life">Life from thirty-six numbers</a>
+<a class="of-h3" href="#robot">A robot from MuJoCo's files</a>
+<a class="of-h3" href="#mpc">A planner thinking in real time</a>
+<a class="of-h3" href="#mocap">Motion capture on a robot</a>
+<a class="of-h3" href="#motionmatching">Motion matching</a>
+<a class="of-h2" href="#learning">Machine learning</a>
+<a class="of-h3" href="#fit">A network learns what you draw</a>
+<a class="of-h3" href="#flow">Noise flowing into a drawing</a>
+<a class="of-h2" href="#sound">Sound</a>
+<a class="of-h2" href="#go">Go, and the computer that plays it</a>
+<a class="of-h2" href="#underneath">Under the hood</a>
+<a class="of-h3" href="#ports">What was ported</a>
+<a class="of-h3" href="#pipeline">How Zig becomes a web page</a>
+<a class="of-h3" href="#math">One math library</a>
+<a class="of-h3" href="#linter">A linter with reasons</a>
+<a class="of-h3" href="#entities">Entities</a>
+<a class="of-h3" href="#workers">Web Workers, in Zig too</a>
+<a class="of-h3" href="#toolbox">The rest of the box</a>
+<a class="of-h3" href="#checks">How it is checked</a>
+<a class="of-h3" href="#map">The map</a>
+<a class="of-h2" href="#launcher">Every flagship, one page</a>
+<a class="of-h2" href="#docs">Tutorials</a>
+<a class="of-h2" href="#limits">Status</a>
+<a class="of-h3" href="#notyet">What does not work yet</a>
+<a class="of-h2" href="#build">Building zimr, and a project of your own</a>
+<a class="of-h3" href="#setup">One compiler, nothing else</a>
+<a class="of-h3" href="#commands">The commands</a>
+<a class="of-h3" href="#template">A project of your own</a>
+<a class="of-h2" href="#credits">Credits</a>
+</nav>
+        <div class="blog-container">
+            <h1 class="title">zimr</h1>
+            <h2 class="subtitle">
+                A Zig port of many things.
+            </h2>
+
+            <nav class="toplinks">
+                <a class="offsite" href="index.html">demos &rarr;</a>
+                <a class="offsite" href="presentation.html">presentation &rarr;</a>
+                <a class="offsite" href="https://github.com/simonclavet/zimr">github &#8599;</a>
+            </nav>
+
+            <!-- the gallery's own thumbnails (`zig build gallery-shots`), each a link to its demo -->
+            <div class="wall">
+                <a href="#embree" title="zimr_raytracer_v2"><img src="shots/zimr_raytracer_v2.png" alt="zimr_raytracer_v2" /></a>
+                <a href="#pbr" title="helmet_sw"><img src="shots/helmet_sw.png" alt="helmet_sw" /></a>
+                <a href="#fluid" title="fluid_sort"><img src="shots/fluid_sort.png" alt="fluid_sort" /></a>
+                <a href="index.html#comptime_mandelbrot" title="comptime_mandelbrot"><img src="shots/comptime_mandelbrot.png" alt="comptime_mandelbrot" /></a>
+                <a href="#sound" title="audio_scale_star_hands"><img src="shots/audio_scale_star_hands.png" alt="audio_scale_star_hands" /></a>
+                <a href="#robot" title="quadruped"><img src="shots/quadruped.png" alt="quadruped" /></a>
+                <a href="#playground" title="fps_playground"><img src="shots/fps_playground.png" alt="fps_playground" /></a>
+                <a href="#toon" title="cel_shading"><img src="shots/cel_shading.png" alt="cel_shading" /></a>
+                <a href="#flow" title="zimrnum_flow"><img src="shots/zimrnum_flow.png" alt="zimrnum_flow" /></a>
+                <a href="#raytracer" title="rt_sidebyside"><img src="shots/rt_sidebyside.png" alt="rt_sidebyside" /></a>
+                <a href="#imgui" title="ui_full_showcase"><img src="shots/ui_full_showcase.png" alt="ui_full_showcase" /></a>
+                <a href="#physics" title="physics_sidebyside"><img src="shots/physics_sidebyside.png" alt="physics_sidebyside" /></a>
+                <a href="index.html#deferred_render" title="deferred_render"><img src="shots/deferred_render.png" alt="deferred_render" /></a>
+                <a href="#life" title="particle_life"><img src="shots/particle_life.png" alt="particle_life" /></a>
+                <a href="index.html#geno_mirror" title="geno_mirror"><img src="shots/geno_mirror.png" alt="geno_mirror" /></a>
+                <a href="#sink" title="fractal_tree"><img src="shots/fractal_tree.png" alt="fractal_tree" /></a>
+                <a href="index.html#shadowmap" title="shadowmap"><img src="shots/shadowmap.png" alt="shadowmap" /></a>
+                <a href="#sound" title="magic_isomorphic_keyboard"><img src="shots/magic_isomorphic_keyboard.png" alt="magic_isomorphic_keyboard" /></a>
+                <a href="index.html#hybrid_render" title="hybrid_render"><img src="shots/hybrid_render.png" alt="hybrid_render" /></a>
+                <a href="index.html#plot3d_demo" title="plot3d_demo"><img src="shots/plot3d_demo.png" alt="plot3d_demo" /></a>
+                <a href="index.html#bullet_hell" title="bullet_hell"><img src="shots/bullet_hell.png" alt="bullet_hell" /></a>
+                <a href="index.html#instancing" title="instancing"><img src="shots/instancing.png" alt="instancing" /></a>
+                <a href="index.html#rl_humanoid" title="rl_humanoid"><img src="shots/rl_humanoid.png" alt="rl_humanoid" /></a>
+                <a href="#map" title="import_map"><img src="shots/import_map.png" alt="import_map" /></a>
+            </div>
+
+            <p class="lede">
+
+                This is a zig port of most of the c and c++ code I like and have used in my hobby projects and professional career.
+                I tried to unify everything in a consistent style in
+                a giant monorepo, so there is no dependency management, and it all
+                fits together without having to deal with version mismatch or anything annoying like that.
+                Compiling everything at the same time also allows some optimizations, since there are no boundaries between libraries.
+            </p>
+            <p>
+                I spend most of my free time on this,
+                even if AI writes most of the code, following my directions. You are welcome to call it slop, but still, I have fun architecting that
+                and I think it can be interesting to know that this type of project can now exist.
+            </p>
+            <p>
+                Porting code I almost understand into
+                my favorite language (and asking the AI to write a tutorial for me about it, with lots of nice diagrams)
+                makes me understand it a bit more.
+            </p>
+            <p>
+                I do most of that on my phone
+                during my commute to work, and while watching TV. This is a bit crazy. I spend $150 per month on AI, which
+                is a number I am comfortable defending when my wife asks about it. Hopefully it makes sense somehow,
+                and I am not just too deep into AI psychosis.
+            </p>
+            <p>
+                Anyways,
+            </p>
+            <p>
+                Zimr includes zig-idiomatic equivalents of:
+            </p>
+            <p>
+                Raylib, Dear ImGui, ImPlot, ImPlot3D,
+                Box2D, Jolt (efficient 3D physics), MuJoCo (reduced coordinates sim), MuJoCo Warp (robot sim on gpu).
+            </p>
+            <p>
+                We can read and write tens of file formats including fbx.
+                We have a complete sound library, a single file opinionated math library that works unchanged
+                on cpu and gpu, and a complete numerics library in the style of numpy, pandas, pytorch, jax.
+            </p>
+            <p>
+                We have a reinforcement
+                learning library that includes diffusion, transformers, etc., and
+                for training robots to follow motion capture, following recent papers, all resident on gpu.
+            </p>
+            <p>
+                The same code runs in the browser on WebGPU and
+                natively on Vulkan (Windows and Linux), and on Android using WebView. I will support ios and consoles eventually.
+            </p>
+            <p>
+                Everything is Zig, down to the shaders. We have a spv2wgsl
+                transpiler for webgpu (because the browser wants wgsl and not the spirv shader bytecode that the zig compiler emits),
+                and a zig port of spirv-opt to optimize them.
+            </p>
+            <p>
+                I also don't want to read or write javascript, so
+                we made a transpiler from zig into javascript. Most of the system is compiled to wasm and put in the webpage,
+                but some javascript glue is still needed to call browser functions from wasm. (More precisely, there is a c2js
+                transpiler using the compiler's c target). So, the compiler is the only dependency, and all code
+                including web and shader is in the same style.
+            </p>
+            <p>
+                I think this is the coolest idea, and to my knowledge it is only possible in zig, which is why I like this language.
+            </p>
+            <p>
+                To reiterate: A shader written in Zig runs unchanged on the GPU, on the CPU in a software renderer,
+                and even at compile time.
+            </p>
+            <p>
+                The demos include ray
+                tracing, physically based rendering and fractals.
+                Neural networks work the same way: debug
+                the training on the CPU, then run the same code on the GPU.
+            </p>
+            <p>
+                I wrote this part of the readme myself, but the rest is claude's words.... There are definitely some
+                AI mistakes and weird phrasings everywhere...
+            </p>
+            <p>
+                (By the way Zimr stands for zig imgui raylib, because I started with these two libraries, which I love particularly)
+
+            </p>
+
+            <nav class="toplinks">
+                <a class="offsite" href="index.html">example gallery &rarr;</a>
+                <a href="#contents">contents</a>
+                <a href="#docs">tutorials</a>
+                <a href="cheatsheet.html">cheatsheet</a>
+                <a href="#underneath">under the hood</a>
+                <a href="#limits">status</a>
+                <a href="#build">build</a>
+            </nav>
+
+            <p>
+                Each section below is one part of zimr: a few lines of its real code, checked against their source by
+                the build, and under them a live demo. A demo starts when you reach it and stops once you scroll away;
+                most have a fullscreen button in a corner, "open &#8599;" gives each a page of its own, and "code" shows
+                it in the example gallery with all of its source. The script that starts and stops them is Zig too,
+                <a href="#pipeline">carried to JavaScript by c2js</a>.
+            </p>
+
+            <nav class="toplinks" id="contents">
+                <a href="#everywhere">one source, every machine</a>
+                <a href="#graphics">graphics</a>
+                <a href="#interface">user interface</a>
+                <a href="#simulation">simulation</a>
+                <a href="#learning">machine learning</a>
+                <a href="#sound">sound</a>
+                <a href="#go">go</a>
+                <a href="#underneath">under the hood</a>
+                <a href="#launcher">every flagship, one page</a>
+                <a href="#docs">tutorials</a>
+                <a href="#limits">status</a>
+                <a href="#build">building, and your own project</a>
+            </nav>
+
+            <h2 id="everywhere">One source, every machine</h2>
+
+            <p>
+                The idea under all the rest: one piece of Zig, run wherever it is needed - on the GPU, on the CPU,
+                inside the compiler, and on every platform an app builds for.
+            </p>
+
+            <h3 id="pbr">One shader, three machines</h3>
+            <p class="tut"><a href="shader-authoring-tutorial.html">Writing shaders</a> &mdash; a shader's bindings, wired by hand or derived from a typed schema.</p>
+
+            <p>
+                A shader in zimr is an ordinary Zig function, <code>shaderMain</code>, over typed inputs and outputs.
+                The build compiles it to SPIR-V and <a href="#pipeline">translates that to WGSL</a> for the browser's
+                GPU. The same function runs on the CPU too, once per pixel, in zimr's software rasterizer - and in the
+                compiler, which runs it while compiling a constant:
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">const</span> corner_image: [corner_size * corner_size * <span class="tok-num">4</span>]u8 = blk: {
+    <span class="tok-builtin">@setEvalBranchQuota</span>(<span class="tok-num">2_000_000_000</span>);
+    ...
+        out.* = pbr.vs.<span class="tok-fn">shaderMain</span>(vs_io);
+    ...
+    <span class="tok-kw">const</span> img: [corner_size * corner_size][<span class="tok-num">4</span>]u8 = z.raster_shader.<span class="tok-fn">rasterizeToImage</span>(
+        pbr.vs,
+        pbr.fs,
+        ...
+    );
+    <span class="tok-kw">break</span> :blk <span class="tok-builtin">@bitCast</span>(img);
+};</code></pre>
+
+            <p>
+                Below, one physically based shader draws the Damaged Helmet three ways at once: the left half on the
+                CPU, the right half on the GPU, and the inset in the corner from that constant, baked into the program
+                by the compiler.
+            </p>
+
+            <figure class="demo-embed" data-demo="helmet_sw/">
+                <iframe title="helmet_sw - one PBR shader on the CPU, on the GPU and at compile time"></iframe>
+                <figcaption>
+                    Live: drag to orbit, pinch or scroll to zoom; the split follows the pointer.
+                    <a href="helmet_sw/">open &#8599;</a> &middot; <a href="index.html#helmet_sw">code</a>
+                </figcaption>
+            </figure>
+
+            <h3 id="mandelbrot">One loop, and its three callers</h3>
+
+            <p>
+                The same three machines, on a shader small enough to read. This loop is the Mandelbrot set: a point is
+                squared and shifted, again and again, until it flies away or is taken to stay forever.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">while</span> (i &lt; <span class="tok-num">1024</span>) : (i +%= <span class="tok-num">1</span>) {
+    <span class="tok-kw">if</span> (<span class="tok-fn">_f32</span>(i) &gt;= io_in.u.max_iter) {
+        <span class="tok-kw">break</span>;
+    }
+    ...
+    <span class="tok-kw">if</span> (<span class="tok-fn">cnorm2</span>(z) &gt; <span class="tok-num">128.0</span>) {
+        escaped = <span class="tok-num">1</span>;
+        <span class="tok-kw">break</span>;
+    }
+    z = <span class="tok-fn">cmandelbrotStep</span>(z, c_complex);
+    n += <span class="tok-num">1.0</span>;
+}</code></pre>
+
+            <p>
+                And here are its callers. The compiler calls the shader like any other function, a pixel at a time, while
+                it builds a constant. The software rasterizer calls it for each pixel of a small picture, every frame.
+                The GPU runs it over the whole screen:
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-comment">// ---- Comptime corner: the SAME shaderMain, run by the Zig COMPILER ----------</span>
+...
+<span class="tok-kw">const</span> corner_image: [corner_rows * corner_cols]Color = blk: {
+    ...
+            <span class="tok-kw">const</span> out: shader.Out = shader.<span class="tok-fn">shaderMain</span>(io);
+    ...
+};
+...
+<span class="tok-comment">// ---- CPU side: dispatch the SAME shaderMain per pixel into raster ---------</span>
+...
+z.raster_shader.<span class="tok-fn">dispatchFragmentShader</span>(&amp;s.sw, shader, base_io, .{
+    .x = <span class="tok-num">0</span>,
+    .y = <span class="tok-num">0</span>,
+    .w = <span class="tok-builtin">@intCast</span>(sw_dims[<span class="tok-num">0</span>]),
+    .h = <span class="tok-builtin">@intCast</span>(sw_dims[<span class="tok-num">1</span>]),
+});
+...
+<span class="tok-comment">// ---- GPU side: the SAME shaderMain as a full-res fullscreen pass --------</span>
+...
+z.<span class="tok-fn">bindFullscreenShader</span>(f.gl, shader_io, &amp;s.gpu_shader);
+z.<span class="tok-fn">drawFullscreenTriangle</span>(f.gl);</code></pre>
+
+            <figure class="demo-embed" data-demo="mandel_sidebyside/">
+                <iframe title="mandel_sidebyside - one Mandelbrot shader on the CPU, on the GPU and at compile time"></iframe>
+                <figcaption>Live: the CPU left of the line, the GPU right of it, and in the corner the picture the compiler made. Drag to pan, scroll or pinch to zoom; the line follows the pointer. <a href="mandel_sidebyside/">open &#8599;</a> &middot; <a href="index.html#mandel_sidebyside">code</a></figcaption>
+            </figure>
+
+            <h3 id="app">An app is a struct and three functions</h3>
+            <p class="tut"><a href="backends-tutorial.html">Graphics backends</a> &mdash; how zimr reaches the GPU: WebGPU in the browser, Vulkan on Windows and Linux.</p>
+            <p class="tut"><a href="native-bootstrap-tutorial.html">Native bootstrap</a> &mdash; a Windows program from its first instruction to the app's <code>update</code>, line by line.</p>
+
+            <p>
+                An app is a struct of state and three functions - <code>init</code>, <code>update</code> and
+                <code>deinit</code> - named in an <code>AppSpec</code>. The host calls <code>update</code> once a frame
+                with the frame's input, time and drawing context; the same source builds for the browser, Windows,
+                Linux and Android. The slider is the Dear ImGui port's.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">fn</span> <span class="tok-fn">update</span>(f: *z.Frame, s: *State) void {
+    z.<span class="tok-fn">clearViewport</span>(f, .{ .r = <span class="tok-num">30</span>, .g = <span class="tok-num">30</span>, .b = <span class="tok-num">40</span>, .a = <span class="tok-num">255</span> });
+    ...
+    <span class="tok-kw">const</span> u: z.ui_real.Ui = s.ui_host.<span class="tok-fn">begin</span>(f);
+    <span class="tok-kw">if</span> (u.<span class="tok-fn">window</span>(<span class="tok-str">"Circle"</span>, .{})) |w| {
+        <span class="tok-kw">defer</span> w.<span class="tok-fn">close</span>();
+        _ = u.<span class="tok-fn">slider</span>(<span class="tok-str">"radius"</span>, &amp;s.circle_radius, .{ .min = <span class="tok-num">4</span>, .max = <span class="tok-num">120</span>, .fmt = <span class="tok-str">"{d:.0} px"</span> });
+    }
+    ...
+    f.gl.<span class="tok-fn">text</span>(.{ cx - <span class="tok-num">90</span>, cy - <span class="tok-num">18</span> }, <span class="tok-str">"Hello, World!"</span>, .{ .size = <span class="tok-num">32</span>, .color = white, .font = &amp;s.font });
+    ...
+        <span class="tok-kw">const</span> mouse: Vec2 = z.<span class="tok-fn">getMousePosition</span>(f.input);
+        ...
+        f.gl.<span class="tok-fn">circle</span>(mouse, s.circle_radius, .{ .color = circle_color });
+    ...
+    s.ui_host.<span class="tok-fn">render</span>(f);
+}
+
+<span class="tok-kw">pub</span> <span class="tok-kw">const</span> app: z.<span class="tok-fn">AppSpec</span>(State) = .{
+    ...
+    .init = initState,
+    ...
+    .deinit = deinit,
+    .update = update,
+};</code></pre>
+
+            <figure class="demo-embed" data-demo="hello_world/">
+                <iframe title="hello_world - an app's whole shape"></iframe>
+                <figcaption>Live: move the pointer, drag the slider. <a href="hello_world/">open &#8599;</a> &middot; <a href="index.html#hello_world">code</a></figcaption>
+            </figure>
+
+            <h3 id="coming">Coming from raylib, or from Dear ImGui</h3>
+
+            <p>
+                The calls are the ones you know, with two changes. Nothing is global: what a raylib call finds by itself,
+                the input, the clock, the window, comes from the frame, <code>f</code>. And what was a longer row of
+                arguments, or a second function ending in <code>Ex</code>, is one set of named options with defaults.
+                Each original line below stands over zimr's:
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-comment">// raylib: Vector2 mouse = GetMousePosition();</span>
+<span class="tok-kw">const</span> mouse: Vec2 = z.<span class="tok-fn">getMousePosition</span>(f.input);
+<span class="tok-comment">// raylib: DrawCircleV(mouse, circle_radius, circle_color);</span>
+f.gl.<span class="tok-fn">circle</span>(mouse, s.circle_radius, .{ .color = circle_color });
+<span class="tok-comment">// raylib: DrawTextEx(font, "Hello, World!", (Vector2){ cx - 90, cy - 18 }, 32, 0, WHITE);</span>
+f.gl.<span class="tok-fn">text</span>(.{ cx - <span class="tok-num">90</span>, cy - <span class="tok-num">18</span> }, <span class="tok-str">"Hello, World!"</span>, .{ .size = <span class="tok-num">32</span>, .color = white, .font = &amp;s.font });
+<span class="tok-comment">// raylib: float dt = GetFrameTime();</span>
+<span class="tok-kw">const</span> dt: f32 = f.time.delta_time;
+<span class="tok-comment">// raylib: bool jump = IsKeyPressed(KEY_SPACE);</span>
+wishes.jump = z.<span class="tok-fn">isKeyPressed</span>(f.input, .space);
+
+<span class="tok-comment">// ImGui: ImGui::SameLine();</span>
+u.<span class="tok-fn">sameLine</span>(.{});
+<span class="tok-comment">// ImGui: if (ImGui::Button("Reset")) { counter = 0; }</span>
+<span class="tok-kw">if</span> (u.<span class="tok-fn">button</span>(<span class="tok-str">"Reset"</span>, .{})) {
+    s.counter = <span class="tok-num">0</span>;
+}
+<span class="tok-comment">// ImGui: ImGui::Text("Counter: %d", counter);</span>
+u.<span class="tok-fn">text</span>(<span class="tok-str">"Counter: {d}"</span>, .{s.counter});
+<span class="tok-comment">// ImGui: ImGui::Checkbox("Show advanced", &amp;show_advanced);</span>
+_ = u.<span class="tok-fn">checkbox</span>(<span class="tok-str">"Show advanced"</span>, &amp;s.show_advanced);
+<span class="tok-comment">// ImGui: ImGui::SliderFloat("Volume (slider)", &amp;volume, 0, 1, "%.2f");</span>
+_ = u.<span class="tok-fn">slider</span>(<span class="tok-str">"Volume (slider)"</span>, &amp;s.volume, .{ .max = <span class="tok-num">1</span>, .fmt = <span class="tok-str">"{d:.2}"</span> });</code></pre>
+
+            <h2 id="graphics">Graphics</h2>
+            <p class="tut"><a href="tutorial.html">Graphics from scratch</a> &mdash; from a first triangle to reading a raymarched shader, for a reader new to GPUs.</p>
+
+            <h3 id="sink">One drawing routine, any target</h3>
+
+            <p>
+                2D drawing is a set of methods on a sink - <code>line</code>, <code>circle</code>, <code>rect</code>,
+                <code>text</code> and some thirty more. A routine written against one draws through the GPU, through the
+                CPU's software rasterizer, into the UI's draw lists, or into a PNG with no GPU at all: <code>gl</code>
+                below can be any of them. This tree is one recursive function, and the call stack is the tree.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">fn</span> <span class="tok-fn">branch</span>(
+    gl: <span class="tok-kw">anytype</span>,
+    ...
+) void {
+    ...
+    <span class="tok-kw">const</span> ex: f32 = x + <span class="tok-builtin">@sin</span>(a) * len;
+    <span class="tok-kw">const</span> ey: f32 = y - <span class="tok-builtin">@cos</span>(a) * len;
+    ...
+    gl.<span class="tok-fn">line</span>(.{ x, y }, .{ ex, ey }, .{ .color = c.<span class="tok-fn">init</span>(r8, g8, b8, <span class="tok-num">255</span>), .thickness = <span class="tok-builtin">@max</span>(thick, <span class="tok-num">1.0</span>) });
+
+    <span class="tok-kw">if</span> (depth == <span class="tok-num">0</span>) {
+        <span class="tok-kw">const</span> blossom: Color = z.<span class="tok-fn">colorFromHSV</span>(<span class="tok-builtin">@mod</span>(<span class="tok-num">320.0</span> + ex * <span class="tok-num">0.12</span>, <span class="tok-num">360.0</span>), <span class="tok-num">0.45</span>, <span class="tok-num">1.0</span>);
+        gl.<span class="tok-fn">circle</span>(.{ ex, ey }, <span class="tok-num">3.0</span>, .{ .color = blossom, .segments = <span class="tok-num">16</span> });
+        <span class="tok-kw">return</span>;
+    }
+    <span class="tok-fn">branch</span>(gl, ex, ey, a - <span class="tok-num">0.40</span>, len * <span class="tok-num">0.76</span>, thick * <span class="tok-num">0.72</span>, depth - <span class="tok-num">1</span>, t);
+    <span class="tok-fn">branch</span>(gl, ex, ey, a + <span class="tok-num">0.50</span>, len * <span class="tok-num">0.76</span>, thick * <span class="tok-num">0.72</span>, depth - <span class="tok-num">1</span>, t);
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="fractal_tree/">
+                <iframe title="fractal_tree - one recursive function on a sink"></iframe>
+                <figcaption>Live: the tree sways, a ripple running up to its blossoms. <a href="fractal_tree/">open &#8599;</a> &middot; <a href="index.html#fractal_tree">code</a></figcaption>
+            </figure>
+
+            <h3 id="threed">Models, skeletons, animation</h3>
+
+            <p>
+                The 3D side is raylib's: glTF models, skeletal animation, cameras and lights. This rigged character
+                plays its attack - each bone's world matrix taken parent before child, the skin blended on the CPU -
+                and the sword it swings rides its hand bone, found by name.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">var</span> world: [max_nodes]Mat = undefined;
+<span class="tok-kw">for</span> (s.order[<span class="tok-num">0</span>..s.node_count]) |ni| {
+    <span class="tok-kw">const</span> local: Mat = <span class="tok-fn">composeN</span>(<span class="tok-fn">scalingV</span>(scal[ni]), <span class="tok-fn">matFromQuat</span>(rot[ni]), <span class="tok-fn">translationV</span>(trans[ni]));
+    <span class="tok-kw">const</span> p: i32 = s.parent[ni];
+    world[ni] = <span class="tok-kw">if</span> (p &lt; <span class="tok-num">0</span>) local <span class="tok-kw">else</span> <span class="tok-fn">compose</span>(local, world[<span class="tok-builtin">@intCast</span>(p)]);
+}
+...
+<span class="tok-kw">for</span> (<span class="tok-num">0</span>..s.joint_count) |ji| {
+    skin_mat[ji] = <span class="tok-fn">compose</span>(s.inverse_bind[ji], world[s.joint_nodes[ji]]);
+}
+...
+<span class="tok-kw">const</span> socket: Mat = world[s.socket_node];</code></pre>
+
+            <figure class="demo-embed" data-demo="bone_socket/">
+                <iframe title="bone_socket - a rigged glTF character and a socketed sword"></iframe>
+                <figcaption>Live: raylib's bone socket example, ported. <a href="bone_socket/">open &#8599;</a> &middot; <a href="index.html#bone_socket">code</a></figcaption>
+            </figure>
+
+            <h3 id="toon">Toon shading in one fragment file</h3>
+
+            <p>
+                A material is one fragment file on a shared vertex stage. This is raylib's cel shading: the light snapped
+                to a few flat bands, and an ink outline drawn as a second pass of the mesh, inflated along its normals
+                with its front faces culled, so only the shell peeking past the silhouette survives.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">const</span> n_dot_l: f32 = <span class="tok-builtin">@max</span>(<span class="tok-fn">dot</span>(normal, light_dir), <span class="tok-num">0.0</span>);
+...
+<span class="tok-kw">const</span> bands: f32 = <span class="tok-builtin">@max</span>(io_in.u.params[<span class="tok-num">0</span>], <span class="tok-num">2.0</span>);
+<span class="tok-kw">const</span> quantized: f32 = <span class="tok-builtin">@min</span>(<span class="tok-builtin">@floor</span>(n_dot_l * bands), bands - <span class="tok-num">1.0</span>) / (bands - <span class="tok-num">1.0</span>);
+
+<span class="tok-comment">// Ambient floor + the banded light, clamped - raylib's lightAccum.</span>
+<span class="tok-kw">const</span> lighting: f32 = <span class="tok-builtin">@min</span>(ambient_floor + quantized, <span class="tok-num">1.0</span>);</code></pre>
+
+            <figure class="demo-embed" data-demo="cel_shading/">
+                <iframe title="cel_shading - a toon-shaded bunny with an ink outline"></iframe>
+                <figcaption>Live: the Stanford bunny, toon-shaded and inked. <a href="cel_shading/">open &#8599;</a> &middot; <a href="index.html#cel_shading">code</a></figcaption>
+            </figure>
+
+            <h3 id="shapes">Shapes from functions</h3>
+
+            <p>
+                Every curved primitive - sphere, torus, trefoil knot, Klein bottle - is a function from two angles to a
+                point, which <code>parametricMesh</code> turns into a mesh with its seams welded and its normals smooth.
+                The angles are in turns, the house unit for angles that are drawn.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">fn</span> <span class="tok-fn">kleinUv</span>(uu_turns: f32, vv_turns: f32, ctx: ?*<span class="tok-kw">const</span> anyopaque) [<span class="tok-num">3</span>]f32 {
+    <span class="tok-kw">const</span> p: *<span class="tok-kw">const</span> KleinParams = <span class="tok-builtin">@ptrCast</span>(<span class="tok-builtin">@alignCast</span>(ctx.?));
+    <span class="tok-kw">const</span> u: f32 = uu_turns;
+    <span class="tok-kw">const</span> v: f32 = vv_turns;
+    <span class="tok-kw">var</span> x: f32 = <span class="tok-num">0</span>;
+    <span class="tok-kw">var</span> zc: f32 = <span class="tok-num">0</span>;
+    <span class="tok-kw">if</span> (u &lt; <span class="tok-num">0.5</span>) {
+        x = <span class="tok-num">3.0</span> * <span class="tok-fn">cosTurns</span>(u) * (<span class="tok-num">1.0</span> + <span class="tok-fn">sinTurns</span>(u)) +
+            (<span class="tok-num">2.0</span> * (<span class="tok-num">1.0</span> - <span class="tok-fn">cosTurns</span>(u) / <span class="tok-num">2.0</span>)) * <span class="tok-fn">cosTurns</span>(u) * <span class="tok-fn">cosTurns</span>(v);
+        zc = -<span class="tok-num">8.0</span> * <span class="tok-fn">sinTurns</span>(u) - <span class="tok-num">2.0</span> * (<span class="tok-num">1.0</span> - <span class="tok-fn">cosTurns</span>(u) / <span class="tok-num">2.0</span>) * <span class="tok-fn">sinTurns</span>(u) * <span class="tok-fn">cosTurns</span>(v);
+    } <span class="tok-kw">else</span> {
+        x = <span class="tok-num">3.0</span> * <span class="tok-fn">cosTurns</span>(u) * (<span class="tok-num">1.0</span> + <span class="tok-fn">sinTurns</span>(u)) +
+            (<span class="tok-num">2.0</span> * (<span class="tok-num">1.0</span> - <span class="tok-fn">cosTurns</span>(u) / <span class="tok-num">2.0</span>)) * <span class="tok-fn">cosTurns</span>(v + <span class="tok-num">0.5</span>);
+        zc = -<span class="tok-num">8.0</span> * <span class="tok-fn">sinTurns</span>(u);
+    }
+    <span class="tok-kw">const</span> y: f32 = -<span class="tok-num">2.0</span> * (<span class="tok-num">1.0</span> - <span class="tok-fn">cosTurns</span>(u) / <span class="tok-num">2.0</span>) * <span class="tok-fn">sinTurns</span>(v);
+    <span class="tok-kw">return</span> .{ p.scale * x, p.scale * y, p.scale * zc };
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="shapes_gallery/">
+                <iframe title="shapes_gallery - the parametric primitives"></iframe>
+                <figcaption>Live: the eight parametric primitives and a shape built from parts. <a href="shapes_gallery/">open &#8599;</a> &middot; <a href="index.html#shapes_gallery">code</a></figcaption>
+            </figure>
+
+            <h3 id="fractals">Fractals</h3>
+
+            <p>
+                The Mandelbrot set starts every pixel at zero and shifts it by its own place; a Julia set starts it at
+                its place and shifts every pixel alike. The loop is <a href="#mandelbrot">the one above</a>, so sliding between
+                the two takes two lines before it:
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">var</span> z: Complex = pixel_complex * t_vec;
+<span class="tok-kw">const</span> c: Complex = pixel_complex * one_minus_t + julia_c * t_vec;</code></pre>
+
+            <figure class="demo-embed" data-demo="mandel_julia/">
+                <iframe title="mandel_julia - a shader morphing between the Mandelbrot and Julia sets"></iframe>
+                <figcaption>Live: the Mandelbrot set turning into a Julia set and back. <a href="mandel_julia/">open &#8599;</a> &middot; <a href="index.html#mandel_julia">code</a></figcaption>
+            </figure>
+
+            <h3 id="raytracer">A path tracer</h3>
+
+            <p>
+                Glass, metal and matte spheres, path traced by one shader on three machines: the CPU left of the line,
+                in coarser pixels, the GPU right of it, and in the corner the compiler, which traced four samples a
+                pixel while it built the program. The live halves trace one sample a pixel each frame, so their grain
+                keeps moving. A shader cannot recurse, so the bounces are a loop: a ray that hits something scatters
+                by its material and goes on, its colour carried along; a ray that misses takes the sky's colour.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">var</span> bounce: u32 = <span class="tok-num">0</span>;
+<span class="tok-kw">while</span> (bounce &lt; max_bounces) : (bounce += <span class="tok-num">1</span>) {
+    ...
+    <span class="tok-kw">if</span> (hit_i == no_hit) {
+        <span class="tok-comment">// Miss -&gt; sky, modulated by attenuation so far.</span>
+        color = color + attenuation * <span class="tok-fn">skyColor</span>(rd);
+        <span class="tok-kw">break</span>;
+    }
+    ...
+    <span class="tok-kw">if</span> (mat &lt; <span class="tok-num">0.5</span>) {
+        <span class="tok-comment">// Lambertian: scatter around the normal.</span>
+        ...
+        attenuation = attenuation * albedo;
+    } <span class="tok-kw">else</span> <span class="tok-kw">if</span> (mat &lt; <span class="tok-num">1.5</span>) {
+        <span class="tok-comment">// Metal: reflect with fuzz.</span>
+        ...
+    } <span class="tok-kw">else</span> {
+        <span class="tok-comment">// Dielectric: refract or reflect (Schlick).</span>
+        ...
+        <span class="tok-comment">// glass doesn't tint (attenuation unchanged)</span>
+    }
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="rt_sidebyside/">
+                <iframe title="rt_sidebyside - one path-tracing shader on the CPU, on the GPU and at compile time"></iframe>
+                <figcaption>Live: drag to orbit, scroll or pinch to zoom; the line follows the pointer. <a href="rt_sidebyside/">open &#8599;</a> &middot; <a href="index.html#rt_sidebyside">code</a></figcaption>
+            </figure>
+
+            <h3 id="embree">Embree, ported</h3>
+            <p class="tut"><a href="raytracer-v2-tutorial.html">Modern GPU ray tracing, from scratch</a> &mdash; Embree ported in pure Zig: its BVH2 and QBVH8, watertight ray-triangle tests, and the tracer on GPU compute. It begins with a friendly tour, without code or formulas.</p>
+
+            <p>
+                Embree is Intel's ray tracing library: the trees that let a ray skip most of a scene, and the code
+                that builds them and walks them. Its ideas are ported here to Zig, in the engine as
+                <code>z.bvtree</code>, and to the GPU's compute shaders. A tree splits each node in two (BVH2) or in
+                eight (QBVH8, its children's boxes stored in bytes). It is built three ways - LOW orders the triangles
+                along a space-filling curve, MEDIUM splits them by the surface area heuristic, HIGH also cuts the
+                triangles that straddle a split - and it is refit in place when the scene moves. A scene of many
+                copies is a tree of trees: one over the copies, each copy pointing into its mesh's own tree. The
+                triangle tests are watertight: no ray slips through the seam between two triangles that share an
+                edge, as the fast test lets some do.
+            </p>
+
+            <p>
+                By default the demo traces paths of light that bounce several times ("Path GI" on its panel).
+                The kernels are written once and compiled three ways: WGSL for the browser, SPIR-V for Vulkan, and a
+                CPU twin that the panel can switch to and that checks the GPU's pixels. Both the tree's layout and
+                whether a ray seeks the nearest hit or only asks if anything blocks it are compile-time parameters,
+                so each Wavefront stage holds one tight traversal loop, while the triangle test and back-face culling
+                stay uniform for the whole frame so threads running side by side never branch apart over them:
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-comment">/// Comptime-specialized dispatch wrapper around `traceBvh2Gpu` and `traceQbvh8Gpu`:</span>
+<span class="tok-comment">/// specializes on both `node_format` (`.bvh2` vs `.qbvh8`) and `query_kind`</span>
+<span class="tok-comment">/// (`.closest` vs `.occluded`), passing warp-uniform `mode` and `cull` at runtime.</span>
+<span class="tok-kw">inline</span> <span class="tok-kw">fn</span> <span class="tok-fn">dispatchTrace</span>(
+    <span class="tok-kw">comptime</span> node_format: bvh.NodeFormat,
+    <span class="tok-kw">comptime</span> query_kind: bvh.QueryKind,
+    cfg: TraceConfig,
+    ray: bvh.TraceRay,
+) GpuHit {
+    <span class="tok-comment">// Shadow rays always test both sides so thin single-sided walls cast shadows.</span>
+    <span class="tok-kw">const</span> cull: bvh.BackfaceCull = <span class="tok-kw">if</span> (<span class="tok-kw">comptime</span> query_kind == .closest) cfg.cull_primary <span class="tok-kw">else</span> .none;
+    <span class="tok-kw">const</span> all: u32 = bvh.default_instance_mask;
+    <span class="tok-kw">const</span> mask: u32 = <span class="tok-kw">if</span> (<span class="tok-kw">comptime</span> query_kind == .closest) all <span class="tok-kw">else</span> all &amp; ~mask_seen_only;
+    <span class="tok-kw">return</span> <span class="tok-kw">switch</span> (node_format) {
+        .bvh2 =&gt; <span class="tok-fn">traceBvh2Gpu</span>(
+            query_kind,
+            cfg.mode,
+            cull,
+            cfg.root_idx,
+            cfg.node_count,
+            cfg.tlas_enabled,
+            mask,
+            ray,
+        ),
+        .qbvh8 =&gt; <span class="tok-fn">traceQbvh8Gpu</span>(
+            query_kind,
+            cfg.mode,
+            cull,
+            cfg.root_idx,
+            cfg.node_count,
+            cfg.tlas_enabled,
+            mask,
+            ray,
+        ),
+    };
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="zimr_raytracer_v2/">
+                <iframe title="zimr_raytracer_v2 - Embree's trees and traversal, ported to Zig, on GPU compute"></iframe>
+                <figcaption>Live: drag to orbit, scroll or pinch to zoom; the panel picks the scene, the tree, how it is built and the triangle test, and "Nodes" colours each pixel by how many tree nodes its ray visited. <a href="zimr_raytracer_v2/">open &#8599;</a> &middot; <a href="index.html#zimr_raytracer_v2">code</a></figcaption>
+            </figure>
+
+            <h2 id="interface">User interface</h2>
+
+            <h3 id="imgui">Dear ImGui, ported</h3>
+
+            <p>
+                <code>src/ui.zig</code> is Dear ImGui rewritten in Zig, not a binding: windows, the ID stack, layout,
+                tables, docking, drag and drop, text editing. A button is an <code>if</code> that is true on the frame
+                it was clicked, and a slider takes a pointer to your own value; the whole UI is rebuilt every frame
+                from the app's state.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">fn</span> <span class="tok-fn">panelWidgets</span>(u: ui.Ui, s: *WidgetsState) void {
+    u.<span class="tok-fn">text</span>(<span class="tok-str">"Buttons + counters + tooltips"</span>, .{});
+    <span class="tok-kw">if</span> (u.<span class="tok-fn">button</span>(<span class="tok-str">"Click me"</span>, .{})) {
+        s.counter += <span class="tok-num">1</span>;
+    }
+    <span class="tok-kw">if</span> (u.<span class="tok-fn">isItemHovered</span>(.{})) {
+        u.<span class="tok-fn">setTooltip</span>(<span class="tok-str">"Increments the counter below."</span>, .{});
+    }
+    u.<span class="tok-fn">sameLine</span>(.{});
+    <span class="tok-kw">if</span> (u.<span class="tok-fn">button</span>(<span class="tok-str">"Reset"</span>, .{})) {
+        s.counter = <span class="tok-num">0</span>;
+    }
+    u.<span class="tok-fn">sameLine</span>(.{});
+    u.<span class="tok-fn">text</span>(<span class="tok-str">"Counter: {d}"</span>, .{s.counter});
+    ...
+    _ = u.<span class="tok-fn">checkbox</span>(<span class="tok-str">"Show advanced"</span>, &amp;s.show_advanced);
+    _ = u.<span class="tok-fn">slider</span>(<span class="tok-str">"Volume (slider)"</span>, &amp;s.volume, .{ .max = <span class="tok-num">1</span>, .fmt = <span class="tok-str">"{d:.2}"</span> });
+    ...
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="ui_full_showcase/">
+                <iframe title="ui_full_showcase - the Dear ImGui port, every widget"></iframe>
+                <figcaption>Live: every widget, table feature, plot and drag-and-drop pattern, a tab each. <a href="ui_full_showcase/">open &#8599;</a> &middot; <a href="index.html#ui_full_showcase">code</a></figcaption>
+            </figure>
+
+            <h3 id="plots">Plots</h3>
+
+            <p>
+                ImPlot and ImPlot3D, ported: a plot is a slice of series - lines, scatter, bars, stairs, shaded areas,
+                heatmaps and more - drawn into the same draw lists as the UI, with pan, zoom, pinch and readouts.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">const</span> series = [_]z.plot_ui.Series{
+    .{
+        .kind = .shaded,
+        .xs = &amp;s.sxs,
+        .ys = &amp;s.area,
+        .shaded = .{ .color = .{ .r = <span class="tok-num">76</span>, .g = <span class="tok-num">175</span>, .b = <span class="tok-num">80</span>, .a = <span class="tok-num">50</span> }, .y_ref = <span class="tok-num">0</span> },
+    },
+    .{
+        .kind = .line,
+        ...
+        .label = <span class="tok-str">"area"</span>,
+    },
+    .{
+        .kind = .bars,
+        ...
+        .bars = .{ .color = .{ .r = <span class="tok-num">0</span>, .g = <span class="tok-num">188</span>, .b = <span class="tok-num">212</span>, .a = <span class="tok-num">120</span> }, .width = <span class="tok-num">0.6</span> },
+        .label = <span class="tok-str">"bars"</span>,
+    },
+    ...
+};</code></pre>
+
+            <figure class="demo-embed" data-demo="plot_demo/">
+                <iframe title="plot_demo - the ImPlot port, one tab per feature"></iframe>
+                <figcaption>Live: one tab per feature. <a href="plot_demo/">open &#8599;</a> &middot; <a href="index.html#plot_demo">code</a></figcaption>
+            </figure>
+
+            <h2 id="simulation">Simulation</h2>
+
+            <h3 id="physics">Two physics engines, one scene</h3>
+
+            <p>
+                Two rigid-body engines, both pure Zig: Box2D v3's for 2D, its soft contacts and four-wide SIMD solver
+                ported term for term, and Jolt's for 3D, collision by GJK and EPA and an island solver. The same ten
+                boxes fall in both, made the same way and stepped the same way.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">const</span> body: p2.BodyHandle = <span class="tok-kw">try</span> p2.<span class="tok-fn">createBody</span>(world, .{
+    .motion_type = .dynamic,
+    .position = .{ <span class="tok-fn">dropX</span>(i), <span class="tok-num">1.0</span> + fi * <span class="tok-num">1.25</span> },
+});
+...
+<span class="tok-kw">const</span> body: p3.BodyHandle = <span class="tok-kw">try</span> p3.<span class="tok-fn">createBody</span>(world, .{
+    .motion_type = .dynamic,
+    .position = <span class="tok-fn">vec</span>(<span class="tok-fn">dropX</span>(i), <span class="tok-num">1.0</span> + fi * <span class="tok-num">1.25</span>, <span class="tok-fn">dropX</span>(i) * <span class="tok-num">0.5</span>),
+    .shape = box_geom,
+});
+...
+p2.<span class="tok-fn">step</span>(&amp;s.world2d, fixed_dt) <span class="tok-kw">catch</span> <span class="tok-fn">assertUnreachable</span>(<span class="tok-builtin">@src</span>(), <span class="tok-str">"OOM"</span>, .{});
+p3.<span class="tok-fn">step</span>(&amp;s.world3d, fixed_dt) <span class="tok-kw">catch</span> <span class="tok-fn">assertUnreachable</span>(<span class="tok-builtin">@src</span>(), <span class="tok-str">"OOM"</span>, .{});</code></pre>
+
+            <figure class="demo-embed" data-demo="physics_sidebyside/">
+                <iframe title="physics_sidebyside - the same falling boxes in the 2D and the 3D engine"></iframe>
+                <figcaption>Live: Box2D's port on the left, Jolt's on the right. <a href="physics_sidebyside/">open &#8599;</a> &middot; <a href="index.html#physics_sidebyside">code</a></figcaption>
+            </figure>
+
+            <h3 id="playground">A world to walk in</h3>
+
+            <p>
+                Jolt's port again, from inside: walk among falling cubes, jump on them, pick them up, stack them, throw
+                them. You are a capsule swept through the world, Jolt's character controller. A cube in your hand stays
+                a body like the others: at each step the hand sets the speed that would bring it to its place in front
+                of you, held to a limit, and the solver does the rest. So it knocks against the floor and the other
+                cubes, where a cube simply placed there would pass through them.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-comment">// The player's own velocity comes on top, or a body carried at a run would trail behind.</span>
+<span class="tok-kw">const</span> wanted_velocity: Vec = <span class="tok-fn">atMost</span>(to_place * <span class="tok-fn">splat</span>(carry_stiffness), carry_speed) + carrier_velocity;
+<span class="tok-kw">const</span> velocity: Vec = world.<span class="tok-fn">getLinearVelocity</span>(index);
+<span class="tok-kw">const</span> velocity_change: Vec = <span class="tok-fn">atMost</span>(wanted_velocity - velocity, carry_acceleration * step_time);
+<span class="tok-comment">// The world's step adds gravity to what is set here. Taken off beforehand, it does not make the body sag.</span>
+<span class="tok-kw">const</span> against_gravity: Vec = world.gravity * <span class="tok-fn">splat</span>(-step_time);
+<span class="tok-kw">try</span> world.<span class="tok-fn">setLinearVelocity</span>(world.allocator, held.body, velocity + velocity_change + against_gravity);</code></pre>
+
+            <figure class="demo-embed" data-demo="fps_playground/">
+                <iframe title="fps_playground - walk, jump, grab, stack and throw"></iframe>
+                <figcaption>Live: a click goes fullscreen and aims with the mouse, Escape gives both back; WASD walks, Space jumps, the left button grabs, then, held and let go, throws. On a phone, go fullscreen and use two thumbs. <a href="fps_playground/">open &#8599;</a> &middot; <a href="index.html#fps_playground">code</a></figcaption>
+            </figure>
+
+            <h3 id="testbeds">Each engine's own demos</h3>
+
+            <p>
+                Box2D's 137 sample scenes came over with the engine - stacking, joints, characters, continuous collision -
+                and Jolt's 3D scenes with its own: pyramids, stacks, restitution, friction, a funnel. A scene is a
+                function that builds a world; a shared debug renderer draws whatever the world holds.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">fn</span> <span class="tok-fn">stackPyramid</span>(world: *phys.World) !void {
+    _ = <span class="tok-kw">try</span> <span class="tok-fn">groundBox</span>(world, <span class="tok-num">40</span>, <span class="tok-num">1</span>);
+    ...
+    <span class="tok-kw">while</span> (row &lt; count) : (row += <span class="tok-num">1</span>) {
+        <span class="tok-kw">var</span> p: Vec2 = x;
+        <span class="tok-kw">var</span> col: usize = row;
+        <span class="tok-kw">while</span> (col &lt; count) : (col += <span class="tok-num">1</span>) {
+            <span class="tok-kw">const</span> b: BodyHandle = <span class="tok-kw">try</span> <span class="tok-fn">addBody</span>(world, .{ .x = p[<span class="tok-num">0</span>], .y = p[<span class="tok-num">1</span>] });
+            <span class="tok-kw">try</span> <span class="tok-fn">attachBox</span>(world, b, .{ .hw = a, .hh = a });
+            p = .{ p[<span class="tok-num">0</span>] + dy[<span class="tok-num">0</span>], p[<span class="tok-num">1</span>] + dy[<span class="tok-num">1</span>] };
+        }
+        x = .{ x[<span class="tok-num">0</span>] + dx[<span class="tok-num">0</span>], x[<span class="tok-num">1</span>] + dx[<span class="tok-num">1</span>] };
+    }
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="zimrphysics2d_demo/">
+                <iframe title="zimrphysics2d_demo - Box2D's sample scenes"></iframe>
+                <figcaption>Live: Box2D's samples; pick a scene. <a href="zimrphysics2d_demo/">open &#8599;</a> &middot; <a href="index.html#zimrphysics2d_demo">code</a></figcaption>
+            </figure>
+
+            <figure class="demo-embed" data-demo="zimrphysics_demo/">
+                <iframe title="zimrphysics_demo - Jolt's 3D scenes"></iframe>
+                <figcaption>Live: Jolt's scenes; Space launches a body. <a href="zimrphysics_demo/">open &#8599;</a> &middot; <a href="index.html#zimrphysics_demo">code</a></figcaption>
+            </figure>
+
+            <h3 id="fluid">Fluids on the GPU: 2D box to 3D river rapids</h3>
+            <p class="tut"><a href="gpu-compute-tutorial.html">GPU compute</a> &mdash; kernels written once in Zig for GPU and CPU, portable workgroup collectives, 2D/3D Clavet double-density relaxation fluids, translucent depth-sorted shading, and a moving-box voxel river rapids raft.</p>
+
+            <p>
+                Viscoelastic particle fluids &mdash; double-density relaxation (Clavet, Beaudoin &amp; Poulin, 2005) &mdash;
+                run straight from GPU compute buffers in both 2D (<code>fluid_sort</code>, 20,000 particles) and 3D
+                (<code>fluid_3d</code>, up to 65,532 particles with smoothed surface normals, water/honey/mercury/luminous
+                presets, and a moving-box 3D voxel-SDF canyon with a two-way floating cedar raft designed for local 60 fps
+                rafting on phones). Every kernel is a plain Zig function that also runs in a loop on the CPU for bit-exact
+                testing.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">density</span>(particle: u32) void {
+    ...
+    <span class="tok-kw">const</span> position: Vec2 = b_sorted[particle];
+    <span class="tok-kw">var</span> crowd: Vec2 = .{ <span class="tok-num">0</span>, <span class="tok-num">0</span> };
+    <span class="tok-kw">var</span> near: cells.Near = cells.<span class="tok-fn">near</span>(position, <span class="tok-fn">gridOf</span>());
+    <span class="tok-kw">while</span> (near.<span class="tok-fn">next</span>()) |stretch| {
+        <span class="tok-kw">var</span> other: u32 = stretch.first;
+        <span class="tok-kw">while</span> (other &lt; stretch.end) : (other += <span class="tok-num">1</span>) {
+            <span class="tok-kw">const</span> toward: Vec2 = b_sorted[other] - position;
+            <span class="tok-kw">const</span> squared: f32 = <span class="tok-fn">dot</span>(toward, toward);
+            <span class="tok-kw">if</span> (other != particle <span class="tok-kw">and</span> squared &lt; reach * reach) {
+                <span class="tok-kw">const</span> closeness: f32 = <span class="tok-num">1</span> - <span class="tok-builtin">@sqrt</span>(squared) / reach;
+                crowd += Vec2{ closeness * closeness, closeness * closeness * closeness };
+            }
+        }
+    }
+    b_density[particle] = crowd;
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="fluid_3d/">
+                <iframe title="fluid_3d - 3D double-density relaxation fluid and moving-box voxel river rapids on the GPU"></iframe>
+                <figcaption>Live: 3D Clavet water, honey, mercury, and moving-box voxel river rapids with a paddleable GPU raft. <a href="fluid_3d/">open &#8599;</a> &middot; <a href="index.html#fluid_3d">code</a></figcaption>
+            </figure>
+
+            <figure class="demo-embed" data-demo="fluid_sort/">
+                <iframe title="fluid_sort - 20,000 particles of fluid on the GPU"></iframe>
+                <figcaption>Live: twenty thousand 2D particles, every step on the GPU. <a href="fluid_sort/">open &#8599;</a> &middot; <a href="index.html#fluid_sort">code</a></figcaption>
+            </figure>
+
+            <h3 id="life">Life from thirty-six numbers</h3>
+            <p class="tut"><a href="particle-life-tutorial.html">Particle life on the GPU, from scratch</a> &mdash; thirty-six numbers go in, and ships come out: how that works, what to make of it, and how to build it, from simple drawings to the neighbour grid, the clock and the light, with all the code.</p>
+
+            <p>
+                Six kinds of particles, and a table of thirty-six numbers: how much one kind goes after another, or
+                flees it. The two need not agree, so one can hunt and the other run. No line of the code describes a
+                creature, and yet cells, worms and hunters come by themselves, and never rest. What a particle feels
+                for another takes two lines: very close, everybody pushes; farther out it is the table's number for
+                their two kinds, at its strongest half-way and nothing at their reach. <code>pair</code> holds that
+                number and those distances:
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">pullAt</span>(distance: f32, pair: Vec, core_push: f32) f32 {
+    <span class="tok-kw">const</span> inside: f32 = <span class="tok-builtin">@min</span>(distance * pair[<span class="tok-num">1</span>] - <span class="tok-num">1</span>, <span class="tok-num">0</span>) * core_push;
+    <span class="tok-kw">const</span> outside: f32 = <span class="tok-builtin">@max</span>(<span class="tok-num">1</span> - <span class="tok-builtin">@abs</span>(distance - pair[<span class="tok-num">2</span>]) * pair[<span class="tok-num">3</span>], <span class="tok-num">0</span>) * pair[<span class="tok-num">0</span>];
+    <span class="tok-kw">return</span> inside + outside;
+}</code></pre>
+
+            <p>
+                The whole life is on the GPU: 65,536 particles on a large screen, fewer on a small one. Each looks only
+                around itself, on the same sorted grid as the fluid's (<code>k.grid</code>), in a world without edges.
+                A frame takes as many steps as the machine can at 60 frames a second, and <code>z.FastestClock</code>
+                finds out how many. The particles are drawn from the kernels' own buffers as light that adds up
+                (<code>z.LightCanvas</code>), with a glow and a short trail. A seed is a whole world, and a line of text
+                carries one to a friend. Which of four billion are worth a look? <code>life_search.zig</code> reads the
+                rules of 20,000 worlds, lets the 200 most promising live, and measures what travels and what turns.
+                <b>new rules</b> goes through twelve of the liveliest.
+            </p>
+
+            <figure class="demo-embed" data-demo="particle_life/">
+                <iframe title="particle_life - six kinds of particles that chase and flee each other, on the GPU"></iframe>
+                <figcaption>Live: next to the frame rate, how many steps your GPU takes in each frame. Drag to pull the particles together; <b>new rules</b> makes another world. <a href="particle_life/">open &#8599;</a> &middot; <a href="index.html#particle_life">code</a></figcaption>
+            </figure>
+
+            <p>
+                The same life in a room, as space would show it. The kinds, the rules and the law are the same files;
+                only the neighbours now come from all sides (<code>k.room_grid</code>). Who hardly moves is dust, a
+                faint light one looks through. Who goes somewhere is solid, lit by a sun, and burns where it pushes. So
+                what one sees first is what travels: the ships. What can be looked through has to be drawn from the back
+                to the front, and the grid that finds the neighbours puts the particles in that order, too, for every
+                picture. Nobody goes faster than the room's speed of light, or one could not follow them.
+            </p>
+
+            <figure class="demo-embed" data-demo="particle_life_3d/">
+                <iframe title="particle_life_3d - ships made of particles, crossing a room of dust, on the GPU"></iframe>
+                <figcaption>Live: one finger turns the view, two go nearer. <b>new rules</b> makes another fleet. <a href="particle_life_3d/">open &#8599;</a> &middot; <a href="index.html#particle_life_3d">code</a></figcaption>
+            </figure>
+
+            <h3 id="robot">A robot from MuJoCo's files</h3>
+            <p class="tut"><a href="robots.html">Robot dynamics</a> &mdash; articulated-body simulation, built up through <code>src/robot.zig</code>.</p>
+            <p class="tut"><a href="mujoco-tutorial.html">MuJoCo and robot.zig</a> &mdash; what MuJoCo's model and data contain, and how each part maps onto the Zig port.</p>
+
+            <p>
+                <code>src/robot.zig</code> follows MuJoCo's design in Zig - generalized coordinates, the
+                composite-rigid-body mass matrix, one solver for contact, friction and joint limits - and is checked
+                against MuJoCo's own numbers. This Unitree Go1 is read from the MuJoCo Menagerie's MJCF file and
+                stands under its own controller.
+            </p>
+
+            <pre><code class="language-zig">s.doc = <span class="tok-kw">try</span> z.codecs.xml.<span class="tok-fn">parse</span>(gpa, s.xml_text, null);
+s.robot = <span class="tok-kw">try</span> mjcf.<span class="tok-fn">readRobot</span>(gpa, &amp;s.doc);
+...
+s.data = <span class="tok-kw">try</span> rbt.Data.<span class="tok-fn">init</span>(gpa, &amp;s.imported.model);
+...
+<span class="tok-kw">while</span> (s.accumulator &gt;= timestep) : (s.accumulator -= timestep) {
+    rbt.<span class="tok-fn">forward</span>(&amp;s.imported.model, &amp;s.data);
+    ...
+    <span class="tok-fn">control</span>(s);
+    rbt.<span class="tok-fn">step</span>(&amp;s.imported.model, &amp;s.data);
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="quadruped/">
+                <iframe title="quadruped - Unitree's Go1 from MJCF, standing under its own controller"></iframe>
+                <figcaption>Live: the Go1, its readouts beside it. <a href="quadruped/">open &#8599;</a> &middot; <a href="index.html#quadruped">code</a></figcaption>
+            </figure>
+
+            <h3 id="mpc">A planner thinking in real time</h3>
+
+            <p>
+                iLQR trajectory optimization, from <code>src/robot_mpc.zig</code>: a cartpole planning its own swing-up.
+                The solve never takes a whole frame - a few iterations each frame, as many as it can afford - and
+                between plans the robot acts through the plan's feedback gains, so a plan made a moment ago still
+                answers for where the robot is now.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">const</span> result: mpc.Result = mpc.<span class="tok-fn">optimize</span>(&amp;s.model, &amp;s.data, &amp;s.plan, <span class="tok-fn">costOf</span>(s), .{
+    .iterations = iterations,
+});
+...
+<span class="tok-kw">while</span> (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
+    ...
+    mpc.<span class="tok-fn">feedbackControl</span>(&amp;s.model, &amp;s.data, &amp;s.plan, s.applied);
+    <span class="tok-builtin">@memcpy</span>(s.data.controls, s.applied);
+    rbt.<span class="tok-fn">step</span>(&amp;s.model, &amp;s.data);
+    ...
+    mpc.<span class="tok-fn">shift</span>(&amp;s.plan);
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="mpc_cartpole/">
+                <iframe title="mpc_cartpole - iLQR planning a swing-up, replanned every frame"></iframe>
+                <figcaption>Live: it swings itself up, replanning every frame. <a href="mpc_cartpole/">open &#8599;</a> &middot; <a href="index.html#mpc_cartpole">code</a></figcaption>
+            </figure>
+
+            <h3 id="mocap">Motion capture on a robot</h3>
+            <p class="tut"><a href="robot-mocap-tutorial.html">Robot motion capture</a> &mdash; from a capture file to a simulated body that performs it.</p>
+            <p class="tut"><a href="steered-character-tutorial.html">A character you steer</a> &mdash; from the stick to the feet: a simulated body that walks, runs, dances and gets up as a player asks.</p>
+
+            <p>
+                A capture read from BVH or FBX plays on a skinned character and drives a MuJoCo robot at the same
+                time. Each frame, one solve over the robot's whole configuration matches points on its bodies to where
+                the capture puts them, with joint limits as soft barriers rather than walls.
+            </p>
+
+            <pre><code class="language-zig">z.robot.<span class="tok-fn">solvePointCloud</span>(
+    &amp;s.robot.model,
+    &amp;s.robot_data,
+    s.robot_samples[<span class="tok-num">0</span>..s.robot_sample_count],
+    .{
+        .positions = positions_robot[<span class="tok-num">0</span>..joint_count],
+        .rotations = rotations_robot[<span class="tok-num">0</span>..joint_count],
+        ...
+        .previous_qpos = <span class="tok-kw">if</span> (s.robot_has_previous) s.robot_previous_qpos <span class="tok-kw">else</span> null,
+        .posture_weight = <span class="tok-num">0.15</span>,
+        ...
+    },
+);</code></pre>
+
+            <figure class="demo-embed" data-demo="geno_dance/">
+                <iframe title="geno_dance - a capture on a skinned character and on a MuJoCo robot"></iframe>
+                <figcaption>Live: a dance capture on Geno and on the robot. <a href="geno_dance/">open &#8599;</a> &middot; <a href="index.html#geno_dance">code</a></figcaption>
+            </figure>
+
+            <h3 id="motionmatching">Motion matching</h3>
+
+            <p>
+                Steer a character, and every pose it takes comes from motion capture. There is no animation graph and
+                no network. About four times a second, and at once when the stick turns, the controller sums up the
+                moment in 34 numbers: how the feet stand and move, where the body just was, and what the stick asks
+                for a fifth, two fifths and four fifths of a second from now. It then searches three minutes of
+                captured walking and running for the frame whose own 34 numbers come nearest, and the capture plays
+                on from there, blended in over the one before. A foot that stands in the capture is held to the
+                ground, and the leg bends to reach it. The captures do not do all that the stick asks: two sliders
+                steer the character a part of the rest of the way, or all of it. And a switch plays every capture in
+                a mirror as well, its left side for its right, read from the same numbers. The search, in the
+                controller's step:
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-fn">writeFeatureRow</span>(features, inputs, out_query);
+table.normalisation.<span class="tok-fn">normaliseRow</span>(features, out_query, out_normalised_query);
+<span class="tok-kw">const</span> as_captured: SearchResult = table.<span class="tok-fn">search</span>(heap, out_normalised_query, .{}) <span class="tok-kw">orelse</span> <span class="tok-kw">return</span> null;
+...
+<span class="tok-kw">if</span> (controller.<span class="tok-fn">searchNow</span>(database, heap, input)) |found| {
+    controller.<span class="tok-fn">spawnCursor</span>(database, found.take_frame, false);
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="motion_matching/">
+                <iframe title="motion_matching - a character steered over a database of captured motion"></iframe>
+                <figcaption>Live: click into it, then WASD walks, Shift runs and the arrows choose where it faces; a gamepad works, and so do two thumbs. Drop a BVH or FBX of your own on it and it moves by that. The captures are Ubisoft La Forge's LAFAN1 (CC BY-NC-ND 4.0). <a href="motion_matching/">open &#8599;</a> &middot; <a href="index.html#motion_matching">code</a></figcaption>
+            </figure>
+
+            <h2 id="learning">Machine learning</h2>
+            <p class="tut"><a href="zimrnum-tutorial.html">zimrnum</a> &mdash; numerics, statistics and neural networks, on the CPU and the GPU.</p>
+            <p class="tut"><a href="zimrrl-tutorial.html">zimrrl</a> &mdash; reinforcement learning, built on zimrnum.</p>
+
+            <h3 id="fit">A network learns what you draw</h3>
+
+            <p>
+                Draw a curve and a small network learns it as you watch. A toggle trains it on the GPU or on the CPU;
+                on the CPU, the GPU's own kernels run through their CPU twin inside a job - a Web Worker in a browser, a
+                thread natively - so the page keeps its sixty frames a second, and a breakpoint in a kernel stops in the
+                very code the GPU runs. The job, on the CPU's side:
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">trainSteps</span>(
+    gpa: Allocator,
+    header: TrainHeader,
+    payload: []<span class="tok-kw">const</span> u8,
+    out: *Io.Writer,
+) !void {
+    ...
+    <span class="tok-kw">var</span> pipe: Pipe = .<span class="tok-fn">initCpu</span>();
+    <span class="tok-kw">const</span> network: *Network = <span class="tok-kw">try</span> Network.<span class="tok-fn">init</span>(gpa, &amp;pipe, spec);
+    <span class="tok-kw">defer</span> network.<span class="tok-fn">deinit</span>();
+    ...
+    network.<span class="tok-fn">setBatch</span>(&amp;inputs, payload_floats[state_floats..][<span class="tok-num">0</span>..sketch.sample_count]);
+    network.<span class="tok-fn">trainSteps</span>(header.step_count);
+    ...
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="zimrnum_fit/">
+                <iframe title="zimrnum_fit - draw a curve, a network learns it"></iframe>
+                <figcaption>Live: draw with the pointer; the network fits your curve. <a href="zimrnum_fit/">open &#8599;</a> &middot; <a href="index.html#zimrnum_fit">code</a></figcaption>
+            </figure>
+
+            <h3 id="flow">Noise flowing into a drawing</h3>
+
+            <p>
+                Draw a density and watch Gaussian noise flow into it. This is flow matching in one dimension, where
+                every answer can be checked against an exact one: the velocity field is worked out in closed form,
+                counted from noise-to-data pairs, or learned by a network. Beside it runs the mean flow, the average
+                velocity over a whole interval, which lets a sampler cross it in one step (MeanFlow, Improved Mean
+                Flows). The exact mean flow is a chord's slope, and its limit the velocity:
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">averageVelocity</span>(mixture: Mixture, time: f64, place: f64, landing_time: f64) f64 {
+    <span class="tok-kw">const</span> chord_length: f64 = time - landing_time;
+    <span class="tok-kw">const</span> is_the_boundary: bool = chord_length &lt; shortest_chord;
+    <span class="tok-kw">if</span> (is_the_boundary) {
+        <span class="tok-kw">return</span> <span class="tok-fn">answerAt</span>(mixture, time, place).velocity;
+    }
+    <span class="tok-kw">const</span> landing: f64 = <span class="tok-fn">pathPlace</span>(mixture, time, place, landing_time);
+    <span class="tok-kw">return</span> (place - landing) / chord_length;
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="zimrnum_flow/">
+                <iframe title="zimrnum_flow - noise flowing into a drawn density"></iframe>
+                <figcaption>Live: the noise flows into the drawing. <a href="zimrnum_flow/">open &#8599;</a> &middot; <a href="index.html#zimrnum_flow">code</a></figcaption>
+            </figure>
+
+            <h2 id="sound">Sound</h2>
+            <p class="tut"><a href="sound_tutorial.html">Sound</a> &mdash; samples, the mixer and its two sides, each platform's output, latency from a key to its sound, and instruments.</p>
+
+            <p>
+                The mixer is zimr's own: voices with their volume, pan and pitch, rendered on Windows' audio thread, in
+                a browser's audio worklet running a second copy of the app's module, or headless into a WAV file. This
+                keyboard lays the notes out so that a chord has one shape in every key - fifths to the right, thirds on
+                the diagonals - and plays them in Shepard tones.
+            </p>
+
+            <pre><code class="language-zig">f.mixer.<span class="tok-fn">setInstrument</span>(z.mixer.shepard_instrument);
+...
+<span class="tok-kw">switch</span> (after) {
+    .silent =&gt; _ = f.mixer.<span class="tok-fn">sendNote</span>(.{ .key = sound_key, .is_down = false }),
+    ...
+    .full =&gt; _ = f.mixer.<span class="tok-fn">sendNote</span>(.{
+        .key = sound_key,
+        .is_down = true,
+        .velocity = full_velocity,
+        .pressed_at_ms = pressed_at_ms,
+    }),
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="magic_isomorphic_keyboard/">
+                <iframe title="magic_isomorphic_keyboard - the computer keyboard as an instrument"></iframe>
+                <figcaption>Live: click into it for sound, then play the keys. <a href="magic_isomorphic_keyboard/">open &#8599;</a> &middot; <a href="index.html#magic_isomorphic_keyboard">code</a></figcaption>
+            </figure>
+
+            <p>
+                And the scale star: the major scale around a circle in thirds, so every chord of the key is three
+                neighbours - the left hand picks a chord, the right plays its notes, every view lighting the same notes
+                in the same colours.
+            </p>
+
+            <figure class="demo-embed" data-demo="audio_scale_star_hands/">
+                <iframe title="audio_scale_star_hands - the scale played with two hands"></iframe>
+                <figcaption>Live: click into it for sound, then pick a chord and play. <a href="audio_scale_star_hands/">open &#8599;</a> &middot; <a href="index.html#audio_scale_star_hands">code</a></figcaption>
+            </figure>
+
+            <h2 id="go">Go, and the computer that plays it</h2>
+            <p class="tut"><a href="goban_tutorial.html">goban</a> &mdash; a Go board: naming the points, the disjoint-set forest that keeps the groups, and the rules on top of it.</p>
+
+            <p>
+                Go puzzles against the computer - fights, then life and kill problems, in turn. The computer plays by
+                Monte Carlo tree search: random games played out to the end, their results kept in a tree that grows
+                toward the moves that win. Each step down the tree takes the child with the highest upper confidence
+                bound, its win rate plus c&middot;&radic;(ln N / n), so a move rarely tried still gets its turn. The
+                search runs on a Web Worker and keeps its tree between moves.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">runIteration</span>(
+    tree: *SearchTree,
+    root_position: *<span class="tok-kw">const</span> Position,
+    settings: SearchSettings,
+    scratch: *Position,
+    ladder_pool: []Position,
+) void {
+    ...
+        node_index = <span class="tok-fn">childWithHighestBound</span>(tree, node_index, settings.exploration);
+    ...
+            node_index = <span class="tok-fn">addChild</span>(tree, node_index, move, mover);
+    ...
+    <span class="tok-comment">// 3. Simulation: a playout from the node's position.</span>
+    <span class="tok-kw">const</span> winner: Stone = <span class="tok-fn">playOut</span>(scratch, random, settings, ladder_pool);
+
+    <span class="tok-comment">// 4. Backpropagation: every node from there up to the root counts the playout.</span>
+    <span class="tok-kw">var</span> climbing_index: u32 = node_index;
+    <span class="tok-kw">while</span> (climbing_index != SearchNode.none) {
+        <span class="tok-kw">const</span> node: *SearchNode = &amp;tree.nodes[climbing_index];
+        node.visits += <span class="tok-num">1</span>;
+        node.half_wins += <span class="tok-fn">halfWinsFor</span>(node.mover, winner);
+        climbing_index = node.parent;
+    }
+    ...
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="go_puzzles_hero/">
+                <iframe title="go_puzzles_hero - Go puzzles against the computer"></iframe>
+                <figcaption>Live: a fight, then a life puzzle, then a kill. <a href="go_puzzles_hero/">open &#8599;</a> &middot; <a href="index.html#go_puzzles_hero">code</a></figcaption>
+            </figure>
+
+            <h2 id="underneath">Under the hood</h2>
+
+            <p>
+                What the rest stands on, all of it Zig in the same repository.
+            </p>
+
+            <h3 id="ports">What was ported</h3>
+
+            <table>
+                <tr><th>the original</th><th>here</th><th>held to</th></tr>
+                <tr><td>raylib</td><td><code>shapes2d</code>, <code>text2d</code>, <code>image</code>, <code>draw3d</code>, <code>runtime</code><br />29,400 lines</td><td>some fifty of its own examples, ported too</td></tr>
+                <tr><td>raylib's software renderer</td><td><code>raster</code><br />7,300 lines</td><td>the GPU's picture, beside it</td></tr>
+                <tr><td>Dear ImGui</td><td><code>ui</code><br />46,000 lines</td><td>709 tests, some of whole windows, drawn to a picture and compared pixel by pixel</td></tr>
+                <tr><td>ImPlot, ImPlot3D</td><td><code>plot</code>, <code>plot_ui</code>, <code>plot3d</code><br />9,400 lines</td><td>tests of its axes, ticks and cameras</td></tr>
+                <tr><td>Box2D 3.1</td><td><code>zimrphysics2d</code><br />14,600 lines</td><td>its 137 sample scenes</td></tr>
+                <tr><td>Jolt</td><td><code>zimrphysics</code><br />18,600 lines</td><td>small worlds whose outcome is known: rest heights, bounces, energy kept</td></tr>
+                <tr><td>MuJoCo</td><td><code>robot</code>, <code>mjcf</code>, <code>robot_mjcf</code><br />42,100 lines</td><td>numbers recorded from MuJoCo itself, on eleven models</td></tr>
+                <tr><td>MuJoCo Warp</td><td><code>robotgpu</code><br />18,100 lines</td><td>the same kernels on the CPU</td></tr>
+                <tr><td>Embree</td><td><code>bvtree</code>, <code>rt_kernels</code><br />12,100 lines</td><td>the CPU's pixels against the GPU's</td></tr>
+                <tr><td>spirv-opt</td><td><code>spirvopt</code><br />51,600 lines</td><td>aims at its output, byte for byte</td></tr>
+                <tr><td>stb_truetype, stb_image's JPEG</td><td><code>codecs</code>, in part<br />21,800 lines</td><td>for its own Vorbis decoder, stb_vorbis, frame by frame</td></tr>
+                <tr><td>in the style of numpy, pandas, PyTorch</td><td><code>zimrnum</code>, <code>zimrrl</code><br />48,100 lines</td><td>numpy's results, in places; the GPU's against the CPU's</td></tr>
+            </table>
+
+            <h3 id="pipeline">How Zig becomes a web page</h3>
+
+            <p>
+                A browser takes WebAssembly, WGSL and JavaScript. Zig compiles to the first; three tools of zimr's own
+                make the other two. <code>spirvopt</code>, run on every compute kernel, is Khronos's SPIR-V optimizer
+                ported: 51,600 lines in one file, aiming at the original's output byte for byte. <code>spv2wgsl</code>
+                turns SPIR-V, where control flow is a graph of jumps, back into the <code>if</code>s and loops that WGSL
+                wants. <code>c2js</code> turns the C that Zig can write into JavaScript.
+            </p>
+
+            <figure class="demo-embed">
+                <svg viewBox="0 0 480 382" width="100%" style="max-width:600px" role="img" font-size="14" aria-label="Three roads from Zig to a web page. The app and the engine: compiled by Zig to WebAssembly. Shaders and compute kernels: compiled by Zig to SPIR-V, the kernels made smaller by spirvopt, then translated to WGSL by spv2wgsl. The browser's side, bridge.zig: compiled by Zig to C, then turned into JavaScript by c2js. All three meet in one web page, drawing through WebGPU.">
+                    <g fill="none" stroke="currentColor" stroke-opacity="0.5"><path d="M80 58V106M76 100l4 6 4-6"/><path d="M240 58V106M236 100l4 6 4-6"/><path d="M400 58V106M396 100l4 6 4-6"/><path d="M240 140V184M236 178l4 6 4-6"/><path d="M240 218V262M236 256l4 6 4-6"/><path d="M400 140V262M396 256l4 6 4-6"/><path d="M80 140V336M76 330l4 6 4-6"/><path d="M240 296V336M236 330l4 6 4-6"/><path d="M400 296V336M396 330l4 6 4-6"/></g>
+                    <rect x="6" y="10" width="148" height="48" rx="3" fill="var(--panel)" stroke="var(--tok-num)" stroke-width="1"/>
+                    <text x="80" y="30" fill="currentColor" text-anchor="middle">app, engine</text>
+                    <text x="80" y="48" fill="var(--dim)" text-anchor="middle">.zig</text>
+                    <rect x="166" y="10" width="148" height="48" rx="3" fill="var(--panel)" stroke="var(--tok-num)" stroke-width="1"/>
+                    <text x="240" y="30" fill="currentColor" text-anchor="middle">shaders, kernels</text>
+                    <text x="240" y="48" fill="var(--dim)" text-anchor="middle">.zig</text>
+                    <rect x="326" y="10" width="148" height="48" rx="3" fill="var(--panel)" stroke="var(--tok-num)" stroke-width="1"/>
+                    <text x="400" y="30" fill="currentColor" text-anchor="middle">browser side</text>
+                    <text x="400" y="48" fill="var(--dim)" text-anchor="middle">bridge.zig</text>
+                    <rect x="6" y="106" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="80" y="128" fill="currentColor" text-anchor="middle">WebAssembly</text>
+                    <rect x="166" y="106" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="240" y="128" fill="currentColor" text-anchor="middle">SPIR-V</text>
+                    <rect x="326" y="106" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="400" y="128" fill="currentColor" text-anchor="middle">C</text>
+                    <rect x="166" y="184" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="240" y="206" fill="currentColor" text-anchor="middle">smaller SPIR-V</text>
+                    <rect x="166" y="262" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="240" y="284" fill="currentColor" text-anchor="middle">WGSL</text>
+                    <rect x="326" y="262" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="400" y="284" fill="currentColor" text-anchor="middle">JavaScript</text>
+                    <text x="89" y="86" fill="var(--link)" text-anchor="start">zig</text>
+                    <text x="249" y="86" fill="var(--link)" text-anchor="start">zig</text>
+                    <text x="409" y="86" fill="var(--link)" text-anchor="start">zig</text>
+                    <text x="249" y="166" fill="var(--link)" text-anchor="start">spirvopt</text>
+                    <text x="249" y="244" fill="var(--link)" text-anchor="start">spv2wgsl</text>
+                    <text x="409" y="205" fill="var(--link)" text-anchor="start">c2js</text>
+                    <rect x="6" y="336" width="468" height="40" rx="3" fill="var(--panel)" stroke="var(--tok-str)" stroke-width="1"/>
+                    <text x="240" y="361" fill="currentColor" text-anchor="middle">one web page, drawing through WebGPU</text>
+                </svg>
+                <figcaption>In cyan, the tools. A Windows or Linux program takes a shorter road: machine code, its SPIR-V inside for Vulkan.</figcaption>
+            </figure>
+
+            <p>
+                One function, taken down two of those roads: <code>escape</code>, which <a href="#workers">four machines
+                run</a> further down. The build wrote both of these while it made this page. They are for machines to
+                read, which is why they are folded.
+            </p>
+
+            <details><summary>its WGSL, by spv2wgsl: the loop rebuilt from SPIR-V's jumps</summary>
+<pre><code class="wgsl"><span class="tok-kw">fn</span> <span class="tok-fn">escape_escape</span>(p751: <span class="tok-type">f32</span>, p753: <span class="tok-type">f32</span>, p755: <span class="tok-type">u32</span>) -&gt; <span class="tok-type">u32</span> {
+  <span class="tok-kw">var</span> phi1045: <span class="tok-type">f32</span>;
+  <span class="tok-kw">var</span> phi1044: <span class="tok-type">f32</span>;
+  <span class="tok-kw">var</span> phi1043: <span class="tok-type">u32</span>;
+  <span class="tok-kw">var</span> phi1046: <span class="tok-type">u32</span>;
+  <span class="tok-kw">var</span> phi1057: <span class="tok-type">f32</span>;
+  <span class="tok-kw">var</span> phi1054: <span class="tok-type">f32</span>;
+  <span class="tok-kw">var</span> phi1051: <span class="tok-type">u32</span>;
+  <span class="tok-kw">var</span> _851: <span class="tok-type">bool</span>;
+  phi1045 = <span class="tok-num">0.0</span>;
+  phi1044 = <span class="tok-num">0.0</span>;
+  phi1043 = <span class="tok-num">0u</span>;
+  <span class="tok-kw">loop</span> {
+  <span class="tok-kw">let</span> _786: <span class="tok-type">bool</span> = phi1043 &lt; p755;
+    <span class="tok-kw">if</span> (_786) {
+  <span class="tok-kw">let</span> _799: <span class="tok-type">f32</span> = phi1044 * phi1044;
+  <span class="tok-kw">let</span> _806: <span class="tok-type">f32</span> = phi1045 * phi1045;
+  <span class="tok-kw">let</span> _809: <span class="tok-type">f32</span> = _799 + _806;
+  <span class="tok-kw">let</span> _813: <span class="tok-type">bool</span> = _809 &lt; <span class="tok-num">4.0</span>;
+  <span class="tok-kw">let</span> _819: <span class="tok-type">u32</span> = <span class="tok-fn">select</span>(<span class="tok-num">0u</span>, <span class="tok-num">1u</span>, _813);
+      phi1046 = _819;
+    } <span class="tok-kw">else</span> {
+      phi1046 = <span class="tok-num">0u</span>;
+    }
+  _851 = phi1046 != <span class="tok-num">0u</span>;
+    <span class="tok-kw">if</span> (_851) {
+  <span class="tok-kw">let</span> _862: <span class="tok-type">f32</span> = phi1044 * phi1044;
+  <span class="tok-kw">let</span> _869: <span class="tok-type">f32</span> = phi1045 * phi1045;
+  <span class="tok-kw">let</span> _872: <span class="tok-type">f32</span> = _862 - _869;
+  <span class="tok-kw">let</span> _875: <span class="tok-type">f32</span> = _872 + p751;
+  <span class="tok-kw">let</span> _883: <span class="tok-type">f32</span> = <span class="tok-num">2.0</span> * phi1044;
+  <span class="tok-kw">let</span> _888: <span class="tok-type">f32</span> = _883 * phi1045;
+  <span class="tok-kw">let</span> _891: <span class="tok-type">f32</span> = _888 + p753;
+  <span class="tok-kw">let</span> _913: <span class="tok-type">u32</span> = phi1043 + <span class="tok-num">1u</span>;
+      phi1057 = _891;
+      phi1054 = _875;
+      phi1051 = _913;
+    } <span class="tok-kw">else</span> {
+      phi1057 = phi1045;
+      phi1054 = phi1044;
+      phi1051 = phi1043;
+    }
+  <span class="tok-kw">let</span> _1060: <span class="tok-type">u32</span> = <span class="tok-fn">select</span>(<span class="tok-num">15u</span>, <span class="tok-num">17u</span>, _851);
+  <span class="tok-kw">let</span> _1061: <span class="tok-type">bool</span> = <span class="tok-kw">true</span>;
+  <span class="tok-kw">let</span> _1062: <span class="tok-type">bool</span> = <span class="tok-kw">false</span>;
+    <span class="tok-kw">if</span> (_851) {
+      <span class="tok-kw">continue</span>;
+    } <span class="tok-kw">else</span> {
+      <span class="tok-kw">break</span>;
+    }
+    continuing {
+      phi1045 = phi1057;
+      phi1044 = phi1054;
+      phi1043 = phi1051;
+    }
+  }
+  <span class="tok-kw">let</span> _1065: <span class="tok-type">bool</span> = <span class="tok-kw">false</span>;
+  <span class="tok-kw">let</span> _1066: <span class="tok-type">bool</span> = <span class="tok-kw">true</span>;
+  <span class="tok-kw">let</span> _939: <span class="tok-type">bool</span> = !(_851);
+  <span class="tok-kw">if</span> (_939) {
+    <span class="tok-kw">return</span> phi1051;
+  } <span class="tok-kw">else</span> {
+  }
+  <span class="tok-kw">return</span> <span class="tok-type">u32</span>();
+}</code></pre>
+            </details>
+            <details><summary>its JavaScript, by c2js: every jump a case of one switch</summary>
+<pre><code class="language-js">function escape_escape__289(a0, a1, a2) {
+  let t3 = 0, t2 = 0, t6 = 0, t7 = 0, t8 = 0, t0 = 0, t1 = 0, t4 = false, t5 = false;
+  let __s = 0;
+  __loop: while (true) {
+    switch (__s) {
+      case 0: {
+        (t0 = 0);
+        (t1 = 0);
+        (t2 = ((0) &gt;&gt;&gt; 0));
+        __s = 1; break;
+      }
+      case 1: {
+        (t3 = ((t2) &gt;&gt;&gt; 0));
+        (t4 = (t3 &lt; a2));
+        if (!(t4)) { __s = 2; break; }
+        (t6 = t0);
+        (t7 = t0);
+        (t7 = Math.fround(t6 * t7));
+        (t6 = t1);
+        (t8 = t1);
+        (t8 = Math.fround(t6 * t8));
+        (t8 = Math.fround(t7 + t8));
+        (t4 = (((t8) &lt; (4) ? -1 : 0) &lt; 0));
+        (t5 = t4);
+        __s = 3; break;
+      }
+      case 2: {
+        (t5 = false);
+        __s = 3; break;
+      }
+      case 3: {
+        if (!(t5)) { __s = 6; break; }
+        (t8 = t0);
+        (t7 = t0);
+        (t7 = Math.fround(t8 * t7));
+        (t8 = t1);
+        (t6 = t1);
+        (t6 = Math.fround(t8 * t6));
+        (t6 = Math.fround(t7 - t6));
+        (t6 = Math.fround(t6 + a0));
+        (t7 = t0);
+        (t7 = Math.fround(2 * t7));
+        (t8 = t1);
+        (t8 = Math.fround(t7 * t8));
+        (t8 = Math.fround(t8 + a1));
+        (t1 = t8);
+        (t0 = t6);
+        (t3 = ((t2) &gt;&gt;&gt; 0));
+        (t3 = (((t3 + 1)) &gt;&gt;&gt; 0));
+        (t2 = ((t3) &gt;&gt;&gt; 0));
+        __s = 1; break;
+      }
+      case 4: {
+        __s = 6; break;
+      }
+      case 5: {
+        __s = 1; break;
+      }
+      case 6: {
+        (t3 = ((t2) &gt;&gt;&gt; 0));
+        return ((t3) &gt;&gt;&gt; 0);
+      }
+      default: break __loop;
+    }
+  }
+}</code></pre>
+            </details>
+
+            <p>
+                This page's own script is made that way. The function below started the demos you scrolled past: Zig,
+                holding the browser's objects by number, run as JavaScript.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-comment">/// Starts `demo`'s app: a new frame running the box's `data-demo` page takes the place of its empty one.</span>
+<span class="tok-kw">fn</span> <span class="tok-fn">startDemo</span>(demo: *Demo) void {
+    <span class="tok-kw">const</span> old_frame: Handle = <span class="tok-fn">frameOf</span>(demo.*);
+    <span class="tok-kw">const</span> new_frame: Handle = <span class="tok-fn">frameLike</span>(old_frame);
+    <span class="tok-fn">setProperty</span>(new_frame, <span class="tok-str">"allow"</span>, <span class="tok-fn">string</span>(<span class="tok-str">"autoplay; fullscreen"</span>));
+    <span class="tok-fn">setProperty</span>(new_frame, <span class="tok-str">"src"</span>, <span class="tok-fn">call1</span>(demo.box, <span class="tok-str">"getAttribute"</span>, <span class="tok-fn">string</span>(<span class="tok-str">"data-demo"</span>)));
+    <span class="tok-fn">callVoid1</span>(old_frame, <span class="tok-str">"replaceWith"</span>, new_frame);
+    demo.is_running = true;
+}</code></pre>
+
+            <h3 id="math">One math library</h3>
+
+            <p>
+                <code>zimrmath</code> compiles for the CPU, for the GPU and for the compiler itself, which is why one
+                shader can run on all three. Vectors, matrices, quaternions, complex numbers, colours, springs, FFTs - and
+                one name for each thing. GLSL says <code>mix</code> where HLSL says <code>lerp</code>; here it is
+                <code>lerp</code>, and <code>mix</code> exists only to say so to whoever looks for it. An angle's unit is
+                in the name as well: there is no plain <code>sin</code>, only <code>sinRad</code> and <code>sinTurns</code>.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">rotate</span>(q: Quat, v: Vec) Vec {
+    <span class="tok-kw">const</span> w: Vec = <span class="tok-fn">splat</span>(q[<span class="tok-num">3</span>]);
+    <span class="tok-kw">const</span> axis: Vec = <span class="tok-fn">dirFromArr3</span>(q);
+    <span class="tok-kw">const</span> uv: Vec = <span class="tok-fn">cross</span>(axis, v);
+    <span class="tok-kw">return</span> v + ((uv * w) + <span class="tok-fn">cross</span>(axis, uv)) * <span class="tok-fn">splat</span>(<span class="tok-num">2.0</span>);
+}
+...
+<span class="tok-comment">/// GLSL/WGSL's `mix` - the spelling zimr does NOT use. USE `zm.lerp`.</span>
+<span class="tok-comment">/// zimr already had `lerp` (vector-generic, scalar factor), which IS this</span>
+<span class="tok-comment">/// operation; a second spelling would be pure noise.</span>
+...
+<span class="tok-kw">fn</span> <span class="tok-fn">mix</span>() void {} <span class="tok-comment">// lint:off unused-global: reference-pinned discoverability stub</span></code></pre>
+
+            <h3 id="linter">A linter with reasons</h3>
+
+            <p>
+                <code>zimrlint</code> holds every file to 64 rules the compiler has no opinion on: a type written on every
+                local, braces on every branch, no mutable globals, no two files that import each other, nothing in a
+                shader that a GPU lacks. A finding fails the build as a compile error would, <code>zig build
+                lint-fix</code> repairs what a machine can and prints the diff, and every rule carries its reason:
+            </p>
+
+            <pre><code class="language-zig">.tag = <span class="tok-str">"turn-in-radian-call"</span>,
+.title = <span class="tok-str">"turn-in-radian-call - a pi or tau inside a trig argument means you wanted turns"</span>,
+.body =
+<span class="tok-str">\\`sinRad(x * tau)` multiplies a turn count by tau so that a radian</span>
+<span class="tok-str">\\function will take it - and every fast trig implementation divides</span>
+<span class="tok-str">\\it straight back out. The multiply and the divide cancel, and both</span>
+<span class="tok-str">\\lose bits: measured at f32, `sin(tau*x)` at x = 100_000.25 turns is</span>
+<span class="tok-str">\\off by 2.76e-4 where `sinTurns(x)` is EXACT, and over 2000 whole</span>
+<span class="tok-str">\\turns at f64 the radian route drifts to 1.38e-12 where turns return</span>
+<span class="tok-str">\\exactly zero.</span>
+...</code></pre>
+
+            <h3 id="entities">Entities</h3>
+
+            <p>
+                An entity is a number, its components are plain structs, and entities with the same components lie side by
+                side in memory. A system is a function, and its parameters are its query: <code>forEach</code> reads
+                their types and calls it for every entity that has them all. The 2D physics engine is built on the same
+                module.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">fn</span> <span class="tok-fn">advanceOrbit</span>(ctx: <span class="tok-kw">struct</span> { dt: f32 }, o: *Orbit) void {
+    o.theta += o.omega * ctx.dt;
+}
+...
+<span class="tok-kw">fn</span> <span class="tok-fn">destroyExpired</span>(
+    cb: *ecs.CmdBuf,
+    e: ecs.Entity,
+    l: *<span class="tok-kw">const</span> Lifetime,
+) void {
+    <span class="tok-kw">if</span> (l.remaining &lt;= <span class="tok-num">0</span>) {
+        e.<span class="tok-fn">destroy</span>(cb);
+    }
+}
+...
+s.es.<span class="tok-fn">forEach</span>(advanceOrbit, .{ .dt = dt });
+...
+s.es.<span class="tok-fn">forEach</span>(integrateShip, .{ .dt = dt });
+...
+s.es.<span class="tok-fn">forEach</span>(destroyExpired, &amp;s.cb);</code></pre>
+
+            <p>
+                A ship can be destroyed inside the loop that visits it: the command buffer keeps the order for the end of
+                the frame.
+            </p>
+
+            <figure class="demo-embed" data-demo="ecs_solar_system/">
+                <iframe title="ecs_solar_system - planets, moons and ships in an entity store"></iframe>
+                <figcaption>Live: planets around a sun, moons around planets, and ships that last five seconds. <a href="ecs_solar_system/">open &#8599;</a> &middot; <a href="index.html#ecs_solar_system">code</a></figcaption>
+            </figure>
+
+            <h3 id="workers">Web Workers, in Zig too</h3>
+
+            <p>
+                A browser runs a page on one thread, and work that takes a quarter of a second there is a page frozen for
+                a quarter of a second. zimr's jobs move it to a Web Worker, or to a thread in a native program: a job is
+                a plain function of bytes. The work is not done sooner, it is done elsewhere, and no frame waits for it.
+                Below, one function runs four ways: by the compiler, into a table baked into the program; on the main
+                thread; on a worker; and on the GPU, as a compute kernel. The last three are one call.
+            </p>
+
+            <pre><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">escape</span>(cx: f32, cy: f32, max: u32) u32 {
+    <span class="tok-kw">var</span> x: f32 = <span class="tok-num">0.0</span>;
+    <span class="tok-kw">var</span> y: f32 = <span class="tok-num">0.0</span>;
+    <span class="tok-kw">var</span> i: u32 = <span class="tok-num">0</span>;
+    <span class="tok-kw">while</span> (i &lt; max <span class="tok-kw">and</span> x * x + y * y &lt; <span class="tok-num">4.0</span>) : (i += <span class="tok-num">1</span>) {
+        <span class="tok-kw">const</span> t: f32 = x * x - y * y + cx;
+        y = <span class="tok-num">2.0</span> * x * y + cy;
+        x = t;
+    }
+    <span class="tok-kw">return</span> i;
+}
+...
+<span class="tok-kw">const</span> it: u32 = <span class="tok-fn">escape</span>(u, v, <span class="tok-num">40</span>); <span class="tok-comment">// &lt;-- THE SAME FUNCTION, at compile time</span>
+...
+p.<span class="tok-fn">run</span>(<span class="tok-str">"mandel"</span>, fk.pixels); <span class="tok-comment">// &lt;-- cpu | worker | gpu</span></code></pre>
+
+            <figure class="demo-embed" data-demo="four_ways/">
+                <iframe title="four_ways - one escape function at compile time, on the CPU, on a worker and on the GPU"></iframe>
+                <figcaption>Live: run each machine and watch the frame gaps. <a href="four_ways/">open &#8599;</a> &middot; <a href="index.html#four_ways">code</a></figcaption>
+            </figure>
+
+            <h3 id="toolbox">The rest of the box</h3>
+
+            <ul class="tut-index">
+                <li><code>z.profiler</code> &mdash; two lines at the top of a function time it. The panel draws the longest frame of the last two seconds as a flame graph: the hitch, not the average (<a href="index.html#profiler_flamegraph">demo</a>)</li>
+                <li><code>z.codecs</code> &mdash; files, by zimr's own code. PNG, JPEG, WAV and BVH, read and written; GIF, Ogg Vorbis, TrueType, glTF, OBJ, STL, FBX and XML, read; and the robots' URDF and MJCF (<a href="index.html#mocap_viewer">demo</a>: drop a BVH or an FBX on it)</li>
+                <li><code>z.net</code> &mdash; a few friends in one room, browser to browser over WebRTC. A small server, Zig too, introduces them, and carries the game only for those who cannot reach each other (<a href="index.html#net_cursors">demo</a>, with that server running)</li>
+                <li><code>z.serialize</code> &mdash; a plain struct to bytes and back, an old save still read after a field is added (<a href="index.html#state_persistence">demo</a>)</li>
+                <li><code>zig build &lt;app&gt;-headless</code> &mdash; any app with no window, its input read from a script and its frames saved as pictures. The gallery's thumbnails are taken this way</li>
+            </ul>
+
+            <h3 id="checks">How it is checked</h3>
+
+            <p>
+                Most of this code was written by an AI, as the top of the page says, so nothing is taken on trust. The
+                <a href="#ports">table of ports</a> says what each is held to. The rest:
+            </p>
+            <ul>
+                <li>A GPU kernel is compared with its CPU twin, on the same data. The <a href="#embree">ray tracer</a> prints the verdict on its panel as it runs.</li>
+                <li>Every graphics shader's WGSL is kept, so a change to the translator shows which shaders it changes.</li>
+                <li>Every example but one, which needs a browser, is run with no window under Vulkan's validation layer. One message from the layer, or one leaked allocation, fails it.</li>
+                <li>Every line of the code blocks on this page is looked up in its source, and one that is no longer there fails the build.</li>
+            </ul>
+
+            <h3 id="map">The map</h3>
+
+            <p>
+                zimr's source, drawn by zimr: some 150 modules of <code>src/</code>, each as large as its code and set
+                above what it imports. There is always an above, since no two files may import each other. The colours go
+                from the foundations, in blue, to what is built on everything else, in red. Point at a module: what it
+                imports turns blue, what imports it orange. Try <code>zimrmath</code>, near the bottom, which two modules
+                in three import, or <code>zimr</code>, near the top, the one an app imports.
+            </p>
+
+            <figure class="demo-embed" data-demo="import_map/">
+                <iframe title="import_map - zimr's source as a map to explore"></iframe>
+                <figcaption>Live: point at a module, or tap it; drag to pan, scroll or pinch to zoom, and the large boxes list what they hold. On a phone, go fullscreen. <a href="import_map/">open &#8599;</a> &middot; <a href="index.html#import_map">code</a></figcaption>
+            </figure>
+
+            <p>
+                The build also draws it <a href="dag.png">in layers, as one large picture</a>, with no GPU, through one
+                more of the <a href="#sink">sinks</a> above. The <a href="files.html">file atlas</a> describes every
+                file.
+            </p>
+
+            <h2 id="launcher">Every flagship, one page</h2>
+
+            <p>
+                The launcher is the big one: thirty-nine flagship examples compiled into one wasm module, each
+                booting the first time you reach it. Switch with the pill at the bottom of its frame
+                (&#9666;&nbsp;&#9656;), or with Page Up and Page Down. The <a href="index.html">example gallery</a>
+                has every example, each with its source beside it.
+            </p>
+
+            <figure class="demo-embed" data-demo="launcher/">
+                <iframe title="zimr launcher - the flagship examples in one page"></iframe>
+                <figcaption>Live: the launcher. <a href="launcher/">open &#8599;</a> &middot; <a href="index.html#launcher">code</a></figcaption>
+            </figure>
+
+            <h2 id="docs">Tutorials</h2>
+            <p>
+                Standalone pages, each teaching one part of zimr from its first
+                principles to its code, which every page shows as it ships. Within
+                each group, the pages are in reading order.
+            </p>
+            <h3>Graphics</h3>
+            <ul class="tut-index">
+                <li><a href="tutorial.html">Graphics from scratch</a> &mdash; from a first triangle to reading a raymarched shader, for a reader new to GPUs</li>
+                <li><a href="shader-authoring-tutorial.html">Writing shaders</a> &mdash; a shader's bindings, wired by hand or derived from a typed schema</li>
+                <li><a href="rtt-tutorial.html">Render to texture</a> &mdash; drawing into an offscreen image, then using it as a texture</li>
+                <li><a href="wgpu-ports-tutorial.html">The WebGPU ports</a> &mdash; the example programs, and what the host layer had to provide for them</li>
+                <li><a href="backends-tutorial.html">Graphics backends</a> &mdash; how zimr reaches the GPU: WebGPU in the browser, Vulkan on Windows and Linux</li>
+                <li><a href="native-bootstrap-tutorial.html">Native bootstrap</a> &mdash; a Windows program from its first instruction to the app's <code>update</code>, line by line</li>
+                <li><a href="raytracer-v2-tutorial.html">Modern GPU ray tracing, from scratch</a> &mdash; Embree ported in pure Zig: its BVH2 and QBVH8, watertight ray-triangle tests, and the tracer on GPU compute</li>
+            </ul>
+            <h3>Sound</h3>
+            <ul class="tut-index">
+                <li><a href="sound_tutorial.html">Sound</a> &mdash; samples, the mixer and its two sides, each platform's output, latency from a key to its sound, and instruments</li>
+            </ul>
+            <h3>Games</h3>
+            <ul class="tut-index">
+                <li><a href="goban_tutorial.html">goban</a> &mdash; a Go board: naming the points, the disjoint-set forest that keeps the groups, and the rules on top of it</li>
+                <li><a href="cubyz-voxel-tutorial.html">Multiplayer voxel worlds &amp; Outfirst Trails (Cubyz)</a> &mdash; porting Cubyz to pure Zig on zimr with zero C dependencies and zero globals, then building <b>Outfirst Trails</b> on top: 5-LOD natural horizons, physics-first freeform campfires &amp; exact-point match ignition, 8-light GPU firelight + 64&times;64&times;32 dancing fire shadows &amp; sun/moon shadow map, no-map trailcraft &amp; passive trapping, procedural wilderness audio, zero-COOP/COEP WebGPU Workers, OPFS saves, X25519 + MLDSA44 WebSocket cross-play, and 16-player <code>.star</code> P2P co-op by join code</li>
+            </ul>
+            <h3>Compute and learning</h3>
+            <ul class="tut-index">
+                <li><a href="gpu-compute-tutorial.html">GPU compute</a> &mdash; kernels written once in Zig for GPU and CPU, portable workgroup collectives, 2D/3D Clavet double-density relaxation fluids, translucent depth-sorted shading, and a moving-box voxel river rapids raft</li>
+                <li><a href="particle-life-tutorial.html">Particle life on the GPU, from scratch</a> &mdash; thirty-six numbers go in, and ships come out: how that works, what to make of it, and how to build it, from simple drawings to the neighbour grid, the clock and the light, with all the code</li>
+                <li><a href="zimrnum-tutorial.html">zimrnum</a> &mdash; numerics, statistics and neural networks, on the CPU and the GPU</li>
+                <li><a href="zimrrl-tutorial.html">zimrrl</a> &mdash; reinforcement learning, built on zimrnum</li>
+            </ul>
+            <h3>Robotics</h3>
+            <ul class="tut-index">
+                <li><a href="robots.html">Robot dynamics</a> &mdash; articulated-body simulation, built up through <code>src/robot.zig</code></li>
+                <li><a href="mujoco-tutorial.html">MuJoCo and robot.zig</a> &mdash; what MuJoCo's model and data contain, and how each part maps onto the Zig port</li>
+                <li><a href="robot-mocap-tutorial.html">Robot motion capture</a> &mdash; from a capture file to a simulated body that performs it</li>
+                <li><a href="steered-character-tutorial.html">A character you steer</a> &mdash; from the stick to the feet: a simulated body that walks, runs, dances and gets up as a player asks</li>
+            </ul>
+            <p>
+                Reference: the <a href="cheatsheet.html">cheatsheet</a> lists the API as
+                it is, generated from the source on every build; the
+                <a href="files.html">file atlas</a> lists every file, its size, and what
+                imports it.
+            </p>
+
+            <h2 id="limits">Status</h2>
+            <p>
+                zimr is exploratory. It exists to find out how far one language can carry a whole stack - engine,
+                shaders, compute kernels, the SPIR-V&rarr;WGSL and C&rarr;JavaScript transpilers, the browser host and
+                the UI - and to record what breaks along the way.
+            </p>
+            <p>
+                Zig moves fast, so one monorepo moves to each new Zig at once. The toolchain is pinned to one build,
+                <code>0.18.0-dev.1829+2d368e17e</code> (the <code>minimum_zig_version</code> in
+                <code>build.zig.zon</code>); other versions are not expected to work. For calibration, on Dec 21 2026:
+                about 614,000 lines of Zig in <code>src/</code>, 190,000 in 347 examples and 145,000 in
+                <code>tools/</code>, with some 4,600 <code>test</code> blocks. To a reader, hello world is a download of
+                0.2 MB of WebAssembly and 0.15 MB of JavaScript, the JavaScript once for all the demos. As one file to
+                send, it is 3.4 MB.
+            </p>
+
+            <h3 id="notyet">What does not work yet</h3>
+            <ul>
+                <li>There is no iPhone or Mac app, and nothing for consoles. A browser runs the demos there: Chrome 113, Safari 26 or Firefox 141, or later.</li>
+                <li>Safari on iPhone gives a page no fullscreen. There, "open" under a demo gives it a page of its own.</li>
+                <li>Multiplayer needs its small server started by hand; no public one runs.</li>
+                <li><code>robot_3d</code>, the KUKA arm, is broken in optimized builds.</li>
+                <li>The learned characters still fall.</li>
+                <li>The API changes without notice, with the code and with Zig.</li>
+            </ul>
+
+            <h2 id="build">Building zimr, and a project of your own</h2>
+
+            <p>
+                Everything on this page comes out of one tool, the Zig compiler, and one file, <code>build.zig</code>.
+                What follows is what to install, the commands worth knowing, and how to start a project of your own
+                from the template zimr ships.
+            </p>
+
+            <h3 id="setup">One compiler, nothing else</h3>
+            <p>
+                zimr builds with exactly one Zig, the build named under Status. Nothing else is needed: no Node, no
+                emscripten, no Python, no CMake. The dev server, the browser's runtime, the two transpilers and every
+                other tool the build runs are Zig too, compiled by the build the first time it needs them. On Windows,
+                unpack that Zig and put it on PATH. On Linux, the repository fetches it: in each new shell, from the
+                repository's root,
+            </p>
+            <pre><code>. ./.zenv.sh</code></pre>
+            <p>
+                puts the pinned Zig on PATH - downloaded the first time, and kept only if its checksum is the one the
+                repository records - and names anything the GPU checks lack (lavapipe, Mesa's Vulkan on the CPU, and
+                Vulkan's validation layer) with the command that installs it. Then, once per machine,
+                <code>zig build zbuild</code>: two or three minutes, cold, printing nothing while Zig compiles
+                <code>build.zig</code> itself. After that, one line says whether the machine works:
+            </p>
+            <pre><code>tools/zig-out/bin/zbuild --complete lint-check test-zimrmath hello-world-headless --summary line</code></pre>
+            <p>
+                It lints the whole tree, runs the math library's tests, and builds an app and runs it on the GPU with
+                no window. It ends <code>Build Summary: N/N steps succeeded</code>.
+            </p>
+
+            <h3 id="commands">The commands</h3>
+            <p>
+                Each command is <code>zig build</code> and a step; <code>zig build --help</code> lists them all. An
+                app's step is its folder's name with dashes - <code>examples/hello_world</code> is
+                <code>hello-world</code> - and two options shape it. <code>-Dplatform</code> picks the machine:
+                <code>web</code>, <code>windows</code>, <code>linux</code> or <code>android</code>, this one's by
+                default. <code>-Dmode</code> picks the build: <code>debug</code> by default, <code>release</code> for
+                anything someone will open (optimized, zimr's asserts kept), <code>ship</code> without the asserts and
+                the profiler.
+            </p>
+            <ul class="tut-index">
+                <li><code>zig build</code> &mdash; the browser's runtime, the gallery and the doc pages, into <code>zig-out/web/</code>; no app</li>
+                <li><code>zig build hello-world</code> &mdash; one app. On the web, a page in <code>zig-out/web/hello_world/</code>, served, and one file that opens from disk, <code>zig-out/standalone/hello_world.html</code>: the one to send. Natively, a program in <code>zig-out/windows/</code> or <code>zig-out/linux/</code>; on Android, an APK (with the Android SDK and a JDK)</li>
+                <li><code>zig build run-hello-world</code> &mdash; the same, then runs it: the program (from Windows, a Linux one in WSL), the page in your browser through the dev server, or the app on the phone plugged in</li>
+                <li><code>zig build hello-world-headless</code> &mdash; runs it with no window, on the GPU</li>
+                <li><code>zig build serve</code> &mdash; every example for the web, then the whole gallery at <code>http://127.0.0.1:8080/</code></li>
+                <li><code>zig build serve-only</code> &mdash; the server alone; beside it, <code>zig build --watch run-hello-world -Dplatform=web</code> rebuilds the page and reloads its tab at every save</li>
+                <li><code>zig build all-examples</code> &mdash; every example, for <code>-Dplatform</code></li>
+                <li><code>zig build test-zimrnum</code> &mdash; one test root alone, the fast loop; <code>-Dtest-filter=&lt;name&gt;</code> runs one test</li>
+                <li><code>zig build test</code> &mdash; the unit tests, and every example type-checked</li>
+                <li><code>zig build lint-check</code> &mdash; the style, checked: the linter's rules and <code>zig fmt</code>'s layout</li>
+                <li><code>zig build lint-fix</code> &mdash; the style, applied: the one step that rewrites sources, printing each file's diff</li>
+                <li><code>zig build gate</code> &mdash; the check before a change lands: the style, the invariants (the shader corpus, the doc gates), the tests, and the template's build</li>
+                <li><code>zig build doc-pages</code> &mdash; every doc page: this one, the tutorials, and the cheatsheet, which lists the API from the source</li>
+                <li><code>zig build zbuild</code> &mdash; installs <code>tools/zig-out/bin/zbuild</code></li>
+            </ul>
+            <p>
+                <code>zbuild &lt;step&gt;</code> is <code>zig build &lt;step&gt;</code> with the same arguments and
+                output, until something fails: where Zig prints every step that failed because another did, zbuild
+                ends with the roots alone - compile errors, lint findings, the steps that failed on their own. It stops
+                at the first; <code>--complete</code>, given first, runs the build to its end.
+            </p>
+
+            <h3 id="template">A project of your own</h3>
+            <p>
+                The repository holds a starter project, <code>template/</code>: three apps - bouncing balls under a
+                Dear ImGui panel, a 3D cube, and hello world as a program that owns its <code>main</code> - called
+                <code>myproject1</code> to <code>myproject3</code> so that you rename them. It builds where it ships,
+                straight after a clone:
+            </p>
+            <pre><code>git clone https://github.com/simonclavet/zimr
+cd zimr/template
+zig build serve -Dplatform=web     # then open http://127.0.0.1:8081/</code></pre>
+            <p>
+                For real work, copy the folder to where your project should live. zimr is its one dependency, and the
+                one line to change is in <code>build.zig.zon</code>: the dependency's <code>.path</code>, the way from
+                the project to zimr.
+            </p>
+            <pre><code class="language-zig">.dependencies = .{
+    .zimr = .{
+        <span class="tok-comment">// Where zimr is, RELATIVE to this file (Zig rejects an absolute path):</span>
+        <span class="tok-comment">//   ".."               as shipped: this folder inside zimr (zimr/template/)</span>
+        <span class="tok-comment">//   "../zimr"          copied next to a checkout (code/zimr/ + code/mygame/)</span>
+        <span class="tok-comment">//   "thirdparty/zimr"  zimr inside this project (mygame/thirdparty/zimr/)</span>
+        .path = <span class="tok-str">".."</span>,
+    },
+},</code></pre>
+            <p>
+                Or pin a published zimr: delete <code>.path</code> and run the first line below, which writes the
+                commit's address and hash in its place. The second builds a pinned project against a local checkout,
+                without editing anything.
+            </p>
+            <pre><code>zig fetch --save=zimr https://github.com/simonclavet/zimr/archive/&lt;commit&gt;.tar.gz
+zig build --fork=../zimr serve</code></pre>
+            <p>
+                <code>build.zig</code> lists the apps. <code>zimr.Project</code> gives the project zimr's steps and
+                options - its own gallery, <code>run-&lt;app&gt;</code>, <code>-Dplatform</code>, <code>-Dmode</code>,
+                the linter - and an app is one row:
+            </p>
+            <pre><code class="language-zig"><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">build</span>(b: *std.Build) void {
+    <span class="tok-kw">const</span> project: *zimr.Project = .<span class="tok-fn">init</span>(b, .{
+        <span class="tok-comment">// zimr's own gallery serves on 8080, so this one can run beside it.</span>
+        .port = <span class="tok-str">"8081"</span>,
+        ...
+    });
+
+    _ = project.<span class="tok-fn">addApp</span>(.{ .name = <span class="tok-str">"myproject1"</span>, .title = <span class="tok-str">"myproject1 - bouncing balls"</span> });
+    _ = project.<span class="tok-fn">addApp</span>(.{ .name = <span class="tok-str">"myproject2"</span>, .title = <span class="tok-str">"myproject2 - 3D cube"</span> });
+    <span class="tok-comment">// Owns its `main` (and each frame), instead of being a descriptor zimr's runner drives: see src/myproject3.zig.</span>
+    _ = project.<span class="tok-fn">addApp</span>(.{ .name = <span class="tok-str">"myproject3"</span>, .title = <span class="tok-str">"myproject3 - owns its main"</span>, .own_frame = true });
+
+    <span class="tok-comment">// project.addTest(b.path("src/util.zig"));</span>
+}</code></pre>
+            <p>
+                A new app is a file in <code>src/</code> - a descriptor with its <code>init</code>,
+                <code>deinit</code> and <code>update</code>, as in <a href="#app">An app is a struct and three
+                functions</a>, or a program with its own <code>main</code> like <code>myproject3</code> - and a row
+                here. A row takes more when its app needs it: Zig shaders (<code>.shaders</code>), GPU compute
+                (<code>.compute_kernels</code>), Web Workers (<code>.job_kernels</code>), rows of the asset table the
+                build bakes (<code>.assets</code>), and the Android app's ID, name and icon. Then a card in
+                <code>public/index.html</code>, the project's gallery, and <code>zig build editor-configs</code>,
+                which gives VS Code and Zed the app's debug configurations: in Chrome, with breakpoints in the Zig
+                source, and as a Windows program under CodeLLDB.
+            </p>
+            <p>
+                The project's steps are zimr's, but for one: a plain <code>zig build</code> builds every app. From the
+                template's README:
+            </p>
+            <pre><code>zig build                          # debug build of every app for this machine's platform (Windows: .exe files)
+zig build run-myproject1           # build it, then run it: the program, or with -Dplatform=web its page in a browser
+zig build check                    # lint + host tests + every app, and the editor configs current
+zig build serve -Dplatform=web                     # terminal 1: the server, left running
+zig build --watch run-myproject1 -Dplatform=web    # terminal 2: rebuild and reload on every save</code></pre>
+            <p>
+                The last two are the loop to work in: each save rebuilds the app and reloads its tab. Tests live in
+                files that do not import zimr - pure-CPU code, which may import zimr's math, <code>zm</code>, and its
+                numerics, <code>zn</code> - each named in <code>build.zig</code> by <code>project.addTest</code>. The
+                linter holds the project to zimr's own rules, all of them switched on in <code>build.zig</code>'s list,
+                and <code>zig build lint-fix</code> applies its fixes. Back in zimr, <code>zig build
+                template-check</code>, part of <code>gate</code>, builds the template against the checkout, so a
+                change to zimr that breaks the template fails the gate.
+            </p>
+
+            <h2 id="credits">Credits</h2>
+            <p>
+                The dances, walks and runs are the LAFAN1 captures (Ubisoft La Forge, CC BY-NC-ND 4.0) and
+                <a href="https://github.com/orangeduck/lafan1-resolved">their re-solved version</a>. I am one of the
+                initiators of the LAFAN projects, done when I was in the animation research lab at Ubisoft. And I am
+                the guy in the suit for most of the dances that real robots do in real life now, which is pretty wild.
+            </p>
+            <p>
+                The Damaged Helmet is by ctxwing (CC BY 4.0), rebuilt from a model by theblueturtle_
+                (CC BY-NC 4.0). The barn lamp is by Eric Chadwick, for Wayfair (CC BY 4.0). The bunny
+                and the dragon are scans by the Stanford Computer Graphics Laboratory; Morgan McGuire cleaned up the
+                dragon. The cats on the Go page are photographs from Wikimedia Commons, each with
+                <a href="https://github.com/simonclavet/zimr/blob/main/assets/textures/cats/README.md">its own author
+                and license</a>. Several of these may not be used commercially. The repository's
+                <a href="https://github.com/simonclavet/zimr/blob/main/LICENSE">LICENSE</a> says more.
+            </p>
+        </div>
+        <script src="demo_loader.js" defer></script>
+    </body>
+</html>
