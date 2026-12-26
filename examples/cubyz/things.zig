@@ -801,7 +801,8 @@ pub const ThingStore = struct {
                 return;
             }
             const visible: bool = switch (thing.where) {
-                .loose, .fast => true,
+                .loose => true,
+                .fast => thing.kind != .rabbit_snare,
                 .on_hiker => |h| h.at == .left_hand or h.at == .right_hand or h.at == .both_hands,
                 .tied => false,
             };

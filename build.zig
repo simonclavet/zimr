@@ -8098,6 +8098,8 @@ pub fn build(b: *std.Build) void {
         // The project landing page: live demos between the sections, started and stopped as the reader scrolls by
         // `demo_loader.js` (`demoLoaderJs`). Its plan: src/notes/readmev2_plan.md.
         .{ .source = b.path("src/web/readme.html"), .name = "readme.html" },
+        // Slide deck introducing zimr (pure Zig, zero C/C++, Zig shaders & WebGPU) with live embedded demos.
+        .{ .source = b.path("src/web/presentation.html"), .name = "presentation.html" },
         .{ .source = cheatsheet_html, .name = "cheatsheet.html" },
         // The from-scratch graphics tutorial readme.html links to.
         .{ .source = b.path("src/web/tutorial.html"), .name = "tutorial.html" },

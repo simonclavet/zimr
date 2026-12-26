@@ -46,6 +46,7 @@ const camera = @import("camera.zig");
 const hiker = @import("hiker.zig");
 const hiker_outline = @import("hiker_outline.zig");
 const weather_fx = @import("weather_fx.zig");
+const rabbits = @import("rabbits.zig");
 const stream_chute = @import("stream_chute.zig");
 const stream_fluid = @import("stream_fluid.zig");
 const things = @import("things.zig");
@@ -3891,6 +3892,8 @@ pub const WorldRenderer = struct {
         bc: *const backcountry.BackcountryState,
         falls: *const felling.Falls,
         things_store: *const things.ThingStore,
+        rabbit_world: *const rabbits.RabbitWorld,
+        aimed_snare_pile: ?rabbits.MakeSnarePile,
         held_stack: items.ItemStack,
         target_box: ?TargetBox,
         day_phase: f32,
@@ -4060,6 +4063,14 @@ pub const WorldRenderer = struct {
         things_store.emitWorldBoxes(
             world.block_registry,
             phys_world,
+            self.staging_world_boxes,
+            &world_box_count_usize,
+        );
+        rabbit_world.emitWorldBoxes(
+            world,
+            phys_world,
+            backcountry.worldTimeSec(world.world_time_ticks),
+            aimed_snare_pile,
             self.staging_world_boxes,
             &world_box_count_usize,
         );

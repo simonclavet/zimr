@@ -952,7 +952,7 @@ pub fn populateStarterInventory(
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.river_stone, 6));
 
     // Backpack (slots 9..35): passive traps, spare food, cordage, plus classic Cubyz sandbox blocks & metals.
-    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.rabbit_snare, 2));
+    // Rabbit snares are built in place from piled twigs and bark cord (`rabbits.zig`), never carried pre-made.
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.fish_trap, 1));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.raw_rabbit, 2));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.raw_trout, 2));

@@ -49,10 +49,12 @@ const marker: []const u8 = "<!--docfmt:style-->";
 /// here so the exception is visible rather than implied.  readme.html's is
 /// its demo loader, Zig made JavaScript by c2js (src/web/demo_loader.zig),
 /// loaded from beside the page. The particle life and GPU compute tutorials
-/// open with a live demo, by the same loader.
+/// open with a live demo, by the same loader. presentation.html is the live
+/// slide deck, whose script steps slides and mounts one demo iframe at a time.
 const script_ok = [_][]const u8{
     "index.html",
     "readme.html",
+    "presentation.html",
     "particle-life-tutorial.html",
     "gpu-compute-tutorial.html",
 };
