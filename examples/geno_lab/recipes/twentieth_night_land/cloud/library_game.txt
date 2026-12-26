@@ -1,0 +1,8 @@
+# piece, take, first frame, frames (60 a second)
+000_walk1_subject1_180 walk1_subject1 180 1800
+001_walk1_subject1_2700 walk1_subject1 2700 5400
+002_run1_subject2_900 run1_subject2 900 1800
+003_run1_subject2_7200 run1_subject2 7200 1800
+004_walk1_subject2_8880 walk1_subject2 8880 2340
+005_walk1_subject1_13080 walk1_subject1 13080 1020
+006_run1_subject5_4620 run1_subject5 4620 2340

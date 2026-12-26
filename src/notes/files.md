@@ -2,7 +2,7 @@
 
 *Generated 2026-12-26 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1217 .zig files, 1,139,442 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1217 .zig files, 1,139,487 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -1863,7 +1863,7 @@ robot_course - THE MINUTES A POLICY IS JUDGED BY (robotgpu_plan.md v10, section 
 
 robot_lab - the training lab's shared ground: what the trainer, the lab and the pages agree on about a training run of Geno on the dance. In order, each part followed by its tests: PPO's recipe (`PpoRecipe`, and `PpoRun`, the parameters the trainer's PPO path takes); a run's parameters (`GenoRun` - the task every learner shares, the learner with its recipe - SuperTrack's defaults the foundation,…
 
-*L18 · 21,359 lines · 451 fns · 124 tests*  
+*L18 · 21,404 lines · 451 fns · 125 tests*  
 **Deps:** `src/character_flow.zig`, `src/character_flow_kit.zig`, `src/character_input.zig`, `src/codecs.zig`, `src/compute_host.zig`, `src/kit_mlp.zig`, `src/mjcf.zig`, `src/robot_bmpc.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_geno.zig`, `src/robot_ground.zig`, `src/robot_latent.zig`, `src/robot_latent_kit.zig`, `src/robot_mjcf.zig`, `src/robot_policy.zig`, `src/robot_ppo_track.zig`, `src/robot_stream.zig`, `src/robot_track.zig`, `src/robot_track_resident.zig`, `src/test_report.zig`, `assets` (module), `robot` (module), `zm` (module), `zn` (module), `zrl` (module)  
 **Dependents:** `build.zig (wired)`, `src/gpu_learn_tests.zig`, `src/robot_bmpc_dance.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_ppo_track_tests.zig`, `src/robot_track_resident_tests.zig`, `src/zimr.zig`
 
@@ -2631,7 +2631,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,748 lines*  
+*37,894 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2639,7 +2639,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*60,205 lines*  
+*60,440 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3103,7 +3103,7 @@ Note: ragdoll_compare — one humanoid, two engines
 
 Note: The walking body in the game, and a friend's body beside it - work plan
 
-*253 lines*  
+*257 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -10459,7 +10459,55 @@ Note: The twentieth night, on the flat floor
 
 Note: The twentieth night, on the forest's floor
 
-*75 lines*  
+*98 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twentieth_night_land/cloud/README.md`
+
+Note: The walking body, from a cloud session
+
+*56 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twentieth_night_land/cloud/library_game.txt`
+
+(no description yet — add a //! header or a dict entry)
+
+*9 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twentieth_night_land/cloud/library_training.txt`
+
+(no description yet — add a //! header or a dict entry)
+
+*100 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twentieth_night_land/cloud/motions_game.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*11 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twentieth_night_land/cloud/motions_training.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*102 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twentieth_night_land/cloud/remake_library.py`
+
+(no description yet — add a //! header or a dict entry)
+
+*54 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -59659,7 +59707,7 @@ Phase 5b dogfood: the headless smoke-test LOGIC in Zig, compiled to wasm32 and t
 
 (no description yet — add a //! header or a dict entry)
 
-*255 lines*  
+*259 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -60167,6 +60215,14 @@ Note: Greenman
 **Deps:** —  
 **Dependents:** —
 
+### `assets/policies/geno_policy_ground.znet`
+
+(no description yet — add a //! header or a dict entry)
+
+*80,899 lines*  
+**Deps:** —  
+**Dependents:** —
+
 ### `assets/policies/geno_policy_input.znet`
 
 (no description yet — add a //! header or a dict entry)
@@ -60284,6 +60340,17 @@ Note: The reward pictures
 (no description yet — add a //! header or a dict entry)
 
 *181 lines*  
+**Deps:** —  
+**Dependents:** —
+
+
+## runs
+
+### `runs/02b_live_unserved/run.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*166 lines*  
 **Deps:** —  
 **Dependents:** —
 
