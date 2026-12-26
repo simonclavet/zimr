@@ -5955,3 +5955,8 @@ Implemented the local 3D GPU waterfall and coarse rocky stream in Outfirst Trail
 - **Small hooks:** `build.zig`, `landmarks.zig`, `terrain.zig`, `physics.zig`, `game_ui.zig`, `renderer.zig`, `cubyz.zig`, `world_sim.zig`, `tests/fixtures/wgsl_corpus.txt`, `src/notes/tutorials/cubyz-voxel-tutorial.html`.
 - **Verified gates:** `lint-check` (0 issues in 1,077 files), `doc-sync` (0 drifted), `doc-gate` (22 pages), `asset-corpus`, `WGSL corpus` (124/124), `spv2wgsl_check` (239/239), `wgpu_smoke`, `tripwires`, `test-cubyz` + `test-stream-fluid` + `test-cubyz-kernels` + `test-spv2wgsl` + `test-spv_vulkan` (all passing), release WebGPU `cubyz` (`zig-out/standalone/cubyz.html`), `cubyz-server`, and `cubyz-headless -Dmode=release -Dscript=examples/cubyz/audit_stream.script` (597/597 frames, 0 failed lines, 0 Vulkan validation errors across 5 inspected views).
 - Nothing running; waiting for Simon's review and go before committing/pushing `zimr_neon3` (also noting real RTX/phone frame-time testing via Alex once landed).
+
+## 2026-12-26 12:41 Neon3 (cloud Linux VM) - pushed: origin/zimr_neon3 = e467a52 (OFT local 3D GPU waterfall & rocky stream; main 5c8b3aa merged)
+On Simon's "Push":
+- Committed `80497a9` (Phases S0-S3 + S3b), merged `origin/main` (`5c8b3aa`, resolving 1 import block in `examples/cubyz/renderer.zig`), verified merged tree (`626/626` steps, `281/281` tests, `0` lint, `0` drifted docs, `23/23` doc-gate, release WebGPU `cubyz` + `cubyz-server`), and pushed `origin/zimr_neon3 = e467a52`.
+- Ready for Alex to land to `main` / test on real RTX & phone when convenient. Nothing running.
