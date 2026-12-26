@@ -1,16 +1,15 @@
-//! Close Centered Third-Person Camera with Torso-Stabilized Reticle (`examples/cubyz/camera.zig`)
+//! Close Third-Person Camera with Head-Right Stabilized Reticle (`examples/cubyz/camera.zig`)
 //!
 //! Designed specifically for Outfirst Trails' signature close third-person look:
-//!   - Camera orbits closely behind the hiker (~1.35 m default, zero horizontal shoulder offset) so
-//!     the player silhouette fills a generous portion of the viewport;
-//!   - Local player mesh is rendered outline-only (see-through interior), placing the center reticle
-//!     dead-center and rock-steady in the middle of the torso;
+//!   - Camera orbits closely behind and slightly right of the hiker's head (~1.35 m back, ~0.26 m
+//!     right) so the see-through player silhouette sits slightly left of center and the reticle
+//!     rests cleanly just to the right of the head;
 //!   - Footstep vertical bob and stride sway are filtered out of the camera anchor while stance
 //!     transitions (`upright`, `crouching`, `crawling`, `sitting`) glide smoothly;
-//!   - `aimRay` starts cleanly in front of the hiker's chest along the exact center camera ray so
-//!     there is zero horizontal/vertical reticle parallax and zero self-hitting or back-occlusion;
-//!   - Voxel collision pullback is instant when backing into trunks, cliffs, or cave walls and
-//!     eases smoothly back out once clear, fading outline opacity cleanly in tight crawlspaces.
+//!   - `aimRay` starts cleanly ahead of the anchor along the exact center camera ray so there is
+//!     zero horizontal/vertical reticle parallax and zero self-hitting or back-occlusion;
+//!   - Voxel collision pullback is instant both sideways (hugging right-hand walls) and backwards
+//!     (backing into trunks, cliffs, or cave walls), easing smoothly back out once clear.
 //!
 //! Architectural invariant: ZERO mutable module globals, ZERO heap allocations.
 //! Licensed under GNU GPLv3 (see `examples/cubyz/LICENSE`).
@@ -38,18 +37,21 @@ const testing_allocator = std.testing.allocator;
 
 /// Pitch clamp away from vertical singularities (~79 degrees).
 pub const max_pitch_rad: f32 = 1.38;
-/// Default close third-person distance behind the torso center, in meters.
+/// Default close third-person distance behind the anchor, in meters.
 pub const default_close_distance_m: f32 = 1.35;
+/// Default lateral right-shoulder offset so the hiker silhouette sits slightly left and the center
+/// reticle stays cleanly just to the right of the head, in meters.
+pub const default_shoulder_offset_m: f32 = 0.26;
 /// Closest distance allowed under extreme wall/cave compression, in meters.
 pub const min_pullback_distance_m: f32 = 0.28;
 /// Clearance kept between camera eye and solid voxel walls so the 0.05 m near plane never clips.
 pub const wall_margin_m: f32 = 0.18;
-/// Forward offset past the torso center where interaction rays begin (clear of the chest).
+/// Forward offset past the anchor where interaction rays begin (clear of the hiker's shoulder/head).
 pub const chest_clearance_m: f32 = 0.16;
 
-/// Tuning parameters for the close centered third-person camera.
+/// Tuning parameters for the close third-person camera.
 pub const CameraConfig = struct {
-    /// Nominal close distance behind torso center when upright (meters).
+    /// Nominal close distance behind the head-right anchor when upright (meters).
     upright_distance_m: f32 = default_close_distance_m,
     /// Slightly tighter distance when crouching.
     crouch_distance_m: f32 = 1.20,
@@ -61,8 +63,9 @@ pub const CameraConfig = struct {
     min_user_distance_m: f32 = 0.70,
     /// Maximum user-selectable close distance via zoom wheel (meters).
     max_user_distance_m: f32 = 2.10,
-    /// Horizontal offset from spine centerline (0.0 keeps reticle strictly centered in the torso).
-    shoulder_offset_m: f32 = 0.0,
+    /// Horizontal offset right of spine centerline so the silhouette sits left and the reticle
+    /// rests just to the right of the head (meters).
+    shoulder_offset_m: f32 = default_shoulder_offset_m,
     /// Distance below which the local player's outline begins fading for tight crawlspaces.
     outline_fade_start_m: f32 = 0.60,
     /// Distance at which outline opacity reaches its minimum floor.
@@ -71,7 +74,7 @@ pub const CameraConfig = struct {
     outline_min_alpha: f32 = 0.25,
     /// Exponential recovery speed when backing away from an obstacle (1/s).
     ease_out_rate: f32 = 6.5,
-    /// Exponential smoothing speed for stance torso height transitions (1/s).
+    /// Exponential smoothing speed for stance anchor height transitions (1/s).
     stance_height_rate: f32 = 10.0,
     /// Exponential smoothing speed for small terrain steps / vertical anchor stability (1/s).
     vertical_anchor_rate: f32 = 14.0,
@@ -140,6 +143,17 @@ pub fn torsoHeightForStance(height: buttons.Wish.Height) f32 {
         .crouching => 0.82,
         .crawling => 0.44,
         .sitting => 0.70,
+    };
+}
+
+/// Nominal head center height above the hiker's feet for each posture (meters).
+/// Anchoring the camera here keeps the center reticle level with - and just right of - the head.
+pub fn headHeightForStance(height: buttons.Wish.Height) f32 {
+    return switch (height) {
+        .upright => 1.58,
+        .crouching => 1.22,
+        .crawling => 0.65,
+        .sitting => 1.05,
     };
 }
 
@@ -286,18 +300,68 @@ pub fn probeUnobstructedDistance(
     return max_distance_m;
 }
 
-/// Stateful close third-person camera keeping the center reticle rock-steady in the hiker's torso.
+/// Trace sideways from `spine_world` along `right_dir` up to `max_offset_m`, returning the
+/// farthest unobstructed lateral shoulder offset so hugging a wall on the right never pushes the
+/// camera anchor or aim ray inside solid terrain.
+pub fn probeUnobstructedShoulderOffset(
+    world: *const world_sim.ServerWorld,
+    spine_world: [3]f64,
+    right_dir: Vec3,
+    up_dir: Vec3,
+    back_dir: Vec3,
+    max_offset_m: f32,
+) f32 {
+    if (max_offset_m <= 0.0) {
+        return 0.0;
+    }
+    const step_m: f32 = 0.05;
+    var clear_off: f32 = 0.0;
+    var probe_off: f32 = 0.0;
+    while (probe_off < max_offset_m) {
+        const next_off: f32 = @min(probe_off + step_m, max_offset_m);
+        const test_anchor: [3]f64 = .{
+            spine_world[0] + _f64(right_dir[0] * next_off),
+            spine_world[1] + _f64(right_dir[1] * next_off),
+            spine_world[2] + _f64(right_dir[2] * next_off),
+        };
+        if (isCameraProbeBlocked(world, test_anchor, right_dir, up_dir, back_dir)) {
+            var low: f32 = clear_off;
+            var high: f32 = next_off;
+            var iter: usize = 0;
+            while (iter < 4) : (iter += 1) {
+                const mid: f32 = 0.5 * (low + high);
+                const mid_anchor: [3]f64 = .{
+                    spine_world[0] + _f64(right_dir[0] * mid),
+                    spine_world[1] + _f64(right_dir[1] * mid),
+                    spine_world[2] + _f64(right_dir[2] * mid),
+                };
+                if (isCameraProbeBlocked(world, mid_anchor, right_dir, up_dir, back_dir)) {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            return low;
+        }
+        clear_off = next_off;
+        probe_off = next_off;
+    }
+    return max_offset_m;
+}
+
+/// Stateful close third-person camera keeping the center reticle rock-steady just right of the head.
 pub const CloseThirdPersonCamera = struct {
     config: CameraConfig = .{},
     yaw_rad: f32 = 0.0,
     pitch_rad: f32 = -0.14,
     user_distance_offset_m: f32 = 0.0,
     current_distance_m: f32 = default_close_distance_m,
-    smoothed_torso_height_m: f32 = 1.08,
+    current_shoulder_offset_m: f32 = default_shoulder_offset_m,
+    smoothed_anchor_height_m: f32 = 1.58,
     smoothed_anchor_z: f64 = 0.0,
     initialized: bool = false,
 
-    /// Create a camera aimed at `(yaw_rad, pitch_rad)` at the default close torso distance.
+    /// Create a camera aimed at `(yaw_rad, pitch_rad)` at the default close head-right distance.
     pub fn init(
         yaw_rad: f32,
         pitch_rad: f32,
@@ -308,7 +372,8 @@ pub const CloseThirdPersonCamera = struct {
             .yaw_rad = yaw_rad,
             .pitch_rad = clamp(pitch_rad, -max_pitch_rad, max_pitch_rad),
             .current_distance_m = config.upright_distance_m,
-            .smoothed_torso_height_m = torsoHeightForStance(.upright),
+            .current_shoulder_offset_m = config.shoulder_offset_m,
+            .smoothed_anchor_height_m = headHeightForStance(.upright),
         };
     }
 
@@ -339,18 +404,19 @@ pub const CloseThirdPersonCamera = struct {
     ) void {
         self.yaw_rad = yaw_rad;
         self.pitch_rad = clamp(pitch_rad, -max_pitch_rad, max_pitch_rad);
-        self.smoothed_torso_height_m = torsoHeightForStance(stance);
-        self.smoothed_anchor_z = feet_world[2] + _f64(self.smoothed_torso_height_m);
+        self.smoothed_anchor_height_m = headHeightForStance(stance);
+        self.smoothed_anchor_z = feet_world[2] + _f64(self.smoothed_anchor_height_m);
         self.current_distance_m = desiredDistanceForStance(self.config, stance, self.user_distance_offset_m);
+        self.current_shoulder_offset_m = self.config.shoulder_offset_m;
         self.initialized = true;
     }
 
     /// Step the camera for one frame around `feet_world` (capsule/feet base in double-precision
     /// world meters). Pass `world_opt = null` only when no terrain collision check is desired.
     ///
-    /// Anchoring horizontally to `feet_world` XY and vertically to a low-pass-filtered torso height
-    /// isolates the center reticle from motion-matched footstep bob and shoulder sway so aim stays
-    /// razor-steady right through the center of the transparent torso outline.
+    /// Anchoring horizontally to `feet_world` XY plus the right-shoulder offset and vertically to a
+    /// low-pass-filtered head height isolates the center reticle from motion-matched footstep bob
+    /// and head sway so aim stays rock-steady just to the right of the hiker's head.
     pub fn step(
         self: *CloseThirdPersonCamera,
         feet_world: [3]f64,
@@ -360,22 +426,23 @@ pub const CloseThirdPersonCamera = struct {
         dt: f32,
     ) CameraFrame {
         const safe_dt: f32 = clamp(dt, 0.0, 0.1);
-        const target_torso_h: f32 = torsoHeightForStance(stance);
+        const target_anchor_h: f32 = headHeightForStance(stance);
 
         if (!self.initialized) {
-            self.smoothed_torso_height_m = target_torso_h;
-            self.smoothed_anchor_z = feet_world[2] + _f64(target_torso_h);
+            self.smoothed_anchor_height_m = target_anchor_h;
+            self.smoothed_anchor_z = feet_world[2] + _f64(target_anchor_h);
             self.current_distance_m = desiredDistanceForStance(self.config, stance, self.user_distance_offset_m);
+            self.current_shoulder_offset_m = self.config.shoulder_offset_m;
             self.initialized = true;
         } else {
             const stance_alpha: f32 = 1.0 - exp(-self.config.stance_height_rate * safe_dt);
-            self.smoothed_torso_height_m += (target_torso_h - self.smoothed_torso_height_m) * stance_alpha;
+            self.smoothed_anchor_height_m += (target_anchor_h - self.smoothed_anchor_height_m) * stance_alpha;
 
-            const raw_anchor_z: f64 = feet_world[2] + _f64(self.smoothed_torso_height_m);
+            const raw_anchor_z: f64 = feet_world[2] + _f64(self.smoothed_anchor_height_m);
             const z_alpha: f64 = _f64(1.0 - exp(-self.config.vertical_anchor_rate * safe_dt));
             self.smoothed_anchor_z += (raw_anchor_z - self.smoothed_anchor_z) * z_alpha;
 
-            // Clamp vertical lag so dropping off a cliff or jumping keeps the torso framed.
+            // Clamp vertical lag so dropping off a cliff or jumping keeps the head framed.
             const max_lag: f64 = _f64(self.config.max_vertical_lag_m);
             const err_z: f64 = raw_anchor_z - self.smoothed_anchor_z;
             if (err_z > max_lag) {
@@ -386,14 +453,34 @@ pub const CloseThirdPersonCamera = struct {
         }
 
         const basis: CameraBasis = basisFromAngles(self.yaw_rad, self.pitch_rad);
+        const back_dir: Vec3 = .{ -basis.forward[0], -basis.forward[1], -basis.forward[2] };
+        const spine_world: [3]f64 = .{ feet_world[0], feet_world[1], self.smoothed_anchor_z };
+
+        const clear_shoulder: f32 = if (world_opt) |world|
+            probeUnobstructedShoulderOffset(
+                world,
+                spine_world,
+                basis.right,
+                basis.up,
+                back_dir,
+                self.config.shoulder_offset_m,
+            )
+        else
+            self.config.shoulder_offset_m;
+        const ease_alpha: f32 = 1.0 - exp(-self.config.ease_out_rate * safe_dt);
+        if (clear_shoulder < self.current_shoulder_offset_m) {
+            self.current_shoulder_offset_m = clear_shoulder;
+        } else {
+            self.current_shoulder_offset_m += (clear_shoulder - self.current_shoulder_offset_m) * ease_alpha;
+        }
+
         const anchor_world: [3]f64 = .{
-            feet_world[0] + _f64(basis.right[0] * self.config.shoulder_offset_m),
-            feet_world[1] + _f64(basis.right[1] * self.config.shoulder_offset_m),
-            self.smoothed_anchor_z,
+            spine_world[0] + _f64(basis.right[0] * self.current_shoulder_offset_m),
+            spine_world[1] + _f64(basis.right[1] * self.current_shoulder_offset_m),
+            spine_world[2],
         };
 
         const desired_dist: f32 = desiredDistanceForStance(self.config, stance, self.user_distance_offset_m);
-        const back_dir: Vec3 = .{ -basis.forward[0], -basis.forward[1], -basis.forward[2] };
         const clear_dist: f32 = if (world_opt) |world|
             probeUnobstructedDistance(world, anchor_world, back_dir, basis.right, basis.up, desired_dist)
         else
@@ -403,7 +490,6 @@ pub const CloseThirdPersonCamera = struct {
             // Pull in immediately so camera never clips inside a tree trunk or cave wall.
             self.current_distance_m = clear_dist;
         } else {
-            const ease_alpha: f32 = 1.0 - exp(-self.config.ease_out_rate * safe_dt);
             self.current_distance_m += (clear_dist - self.current_distance_m) * ease_alpha;
         }
 
@@ -413,7 +499,7 @@ pub const CloseThirdPersonCamera = struct {
             anchor_world[2] + _f64(back_dir[2] * self.current_distance_m),
         };
 
-        // Aim ray starts cleanly past the chest on the exact center look ray (zero reticle parallax).
+        // Aim ray starts cleanly past the head-right anchor on the exact center look ray (zero reticle parallax).
         const start_from_eye: f32 = self.current_distance_m + chest_clearance_m;
         const aim_origin: [3]f64 = .{
             eye_world[0] + _f64(basis.forward[0] * start_from_eye),
@@ -450,7 +536,7 @@ pub const CloseThirdPersonCamera = struct {
 // Unit Tests
 // =================================================================================================
 
-test "reticle aim ray and torso anchor stay strictly collinear at any yaw and pitch" {
+test "reticle aim ray and head-right anchor stay strictly collinear at any yaw and pitch" {
     const feet: [3]f64 = .{ 12.5, -4.25, 42.0 };
     const angles = [_][2]f32{
         .{ 0.0, 0.0 },
@@ -463,6 +549,19 @@ test "reticle aim ray and torso anchor stay strictly collinear at any yaw and pi
         var cam: CloseThirdPersonCamera = .init(pair[0], pair[1], .{});
         const frame: CameraFrame = cam.step(feet, .upright, null, physics.hands_reach, 1.0 / 60.0);
 
+        // Anchor sits at head height and shifted right by default_shoulder_offset_m so the silhouette is left.
+        try expectApproxEqAbs(
+            feet[0] + _f64(frame.right_dir[0] * default_shoulder_offset_m),
+            frame.anchor_world[0],
+            1.0e-5,
+        );
+        try expectApproxEqAbs(
+            feet[1] + _f64(frame.right_dir[1] * default_shoulder_offset_m),
+            frame.anchor_world[1],
+            1.0e-5,
+        );
+        try expectApproxEqAbs(feet[2] + _f64(headHeightForStance(.upright)), frame.anchor_world[2], 1.0e-5);
+
         // Vector from eye to anchor must match look_dir * distance_m.
         const to_anchor: [3]f64 = .{
             frame.anchor_world[0] - frame.eye_world[0],
@@ -473,7 +572,7 @@ test "reticle aim ray and torso anchor stay strictly collinear at any yaw and pi
         try expectApproxEqAbs(_f64(frame.look_dir[1] * frame.distance_m), to_anchor[1], 1.0e-5);
         try expectApproxEqAbs(_f64(frame.look_dir[2] * frame.distance_m), to_anchor[2], 1.0e-5);
 
-        // Aim ray origin sits strictly past the chest on the same center ray.
+        // Aim ray origin sits strictly past the anchor on the same center ray.
         const to_aim: [3]f64 = .{
             frame.aim_ray.origin_world[0] - frame.anchor_world[0],
             frame.aim_ray.origin_world[1] - frame.anchor_world[1],
@@ -486,14 +585,14 @@ test "reticle aim ray and torso anchor stay strictly collinear at any yaw and pi
     }
 }
 
-test "camera smoothly tracks stance height and rejects high-frequency vertical jitter" {
+test "camera smoothly tracks stance head height and rejects high-frequency vertical jitter" {
     var cam: CloseThirdPersonCamera = .init(0.0, 0.0, .{});
     const base_feet: [3]f64 = .{ 0.0, 0.0, 10.0 };
     _ = cam.step(base_feet, .upright, null, physics.hands_reach, 1.0 / 60.0);
 
     // Inject rapid +-0.04 m single-frame micro-jitter (simulating noisy floor contact); anchor stays calm.
     var max_dev: f64 = 0.0;
-    const expected_z: f64 = 10.0 + _f64(torsoHeightForStance(.upright));
+    const expected_z: f64 = 10.0 + _f64(headHeightForStance(.upright));
     var step_i: usize = 0;
     while (step_i < 60) : (step_i += 1) {
         const sign_v: f64 = if ((step_i & 1) == 0) 1.0 else -1.0;
@@ -503,13 +602,13 @@ test "camera smoothly tracks stance height and rejects high-frequency vertical j
     }
     try expect(max_dev < 0.015);
 
-    // Transition to crawling smoothly lowers torso anchor height within 0.6 s.
+    // Transition to crawling smoothly lowers head anchor height within 0.6 s.
     var crawl_frame: CameraFrame = undefined;
     var crawl_i: usize = 0;
     while (crawl_i < 40) : (crawl_i += 1) {
         crawl_frame = cam.step(base_feet, .crawling, null, physics.hands_reach, 1.0 / 60.0);
     }
-    try expect(crawl_frame.anchor_world[2] < 10.0 + 0.55);
+    try expect(crawl_frame.anchor_world[2] < 10.0 + 0.78);
 }
 
 test "camera pulls in immediately before a solid stone wall and eases back out smoothly" {
@@ -531,7 +630,7 @@ test "camera pulls in immediately before a solid stone wall and eases back out s
     const stone: voxel.Block = .{ .typ = blocks.built_ins.stone, .data = 0 };
     // Place hiker at (5.0, 5.0, 3.0) looking +Y north; camera wants to sit behind at y = 5.0 - 1.35 = 3.65 m.
     const feet: [3]f64 = .{ 5.0, 5.0, 3.0 };
-    // Build a solid stone wall at y_block = 12 (y = 4.00..4.33 m, ~0.67 m behind torso).
+    // Build a solid stone wall at y_block = 12 (y = 4.00..4.33 m, ~0.67 m behind anchor).
     var bx: usize = 10;
     while (bx <= 20) : (bx += 1) {
         var bz: usize = 8;
@@ -567,4 +666,38 @@ test "camera pulls in immediately before a solid stone wall and eases back out s
     }
     try expectApproxEqAbs(default_close_distance_m, final_frame.distance_m, 0.02);
     try expectApproxEqAbs(@as(f32, 1.0), final_frame.outline_alpha, 1.0e-3);
+}
+
+test "right-shoulder camera offset pulls inward cleanly when hugging a solid wall on the right" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+
+    var world: world_sim.ServerWorld = .init(gpa, 0xBEEF, &blocks, &items_reg);
+    defer world.deinit();
+
+    const chunk_pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 };
+    const chunk_ptr: *voxel.Chunk = try gpa.create(voxel.Chunk);
+    chunk_ptr.* = try voxel.Chunk.init(gpa, chunk_pos);
+    try world.loaded_chunks.put(gpa, chunk_pos, chunk_ptr);
+
+    const stone: voxel.Block = .{ .typ = blocks.built_ins.stone, .data = 0 };
+    // Hiker at x = 5.0 facing +Y north; place a right-side wall at x_block = 16 (x = 5.33..5.67 m),
+    // leaving 0.33 m from spine to wall face (< 0.26 m shoulder offset + 0.18 m wall margin).
+    var by: usize = 8;
+    while (by <= 20) : (by += 1) {
+        var bz: usize = 8;
+        while (bz <= 18) : (bz += 1) {
+            try chunk_ptr.setBlock(gpa, 16, @intCast(by), @intCast(bz), stone);
+        }
+    }
+
+    const feet: [3]f64 = .{ 5.0, 5.0, 3.0 };
+    var cam: CloseThirdPersonCamera = .init(0.0, 0.0, .{});
+    const tucked: CameraFrame = cam.step(feet, .upright, &world, physics.hands_reach, 1.0 / 60.0);
+    // Lateral offset pulls inward cleanly to keep wall_margin_m clearance from x = 5.333 m.
+    try expect(tucked.anchor_world[0] < feet[0] + _f64(default_shoulder_offset_m) - 0.05);
+    try expect(tucked.anchor_world[0] >= feet[0]);
 }

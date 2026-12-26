@@ -12923,19 +12923,22 @@ pub fn packDepth(depth: f32) Vec {
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>max_pitch_rad</code></td><td>Pitch clamp away from vertical singularities (~79 degrees).</td></tr>
-<tr><td><code>default_close_distance_m</code></td><td>Default close third-person distance behind the torso center, in meters.</td></tr>
+<tr><td><code>default_close_distance_m</code></td><td>Default close third-person distance behind the anchor, in meters.</td></tr>
+<tr><td><code>default_shoulder_offset_m</code></td><td>Default lateral right-shoulder offset so the hiker silhouette sits slightly left and the center reticle stays cleanly just to the right of the head, in meters.</td></tr>
 <tr><td><code>min_pullback_distance_m</code></td><td>Closest distance allowed under extreme wall/cave compression, in meters.</td></tr>
 <tr><td><code>wall_margin_m</code></td><td>Clearance kept between camera eye and solid voxel walls so the 0.05 m near plane never clips.</td></tr>
-<tr><td><code>chest_clearance_m</code></td><td>Forward offset past the torso center where interaction rays begin (clear of the chest).</td></tr>
-<tr><td><code>CameraConfig</code></td><td>Tuning parameters for the close centered third-person camera.</td></tr>
+<tr><td><code>chest_clearance_m</code></td><td>Forward offset past the anchor where interaction rays begin (clear of the hiker's shoulder/head).</td></tr>
+<tr><td><code>CameraConfig</code></td><td>Tuning parameters for the close third-person camera.</td></tr>
 <tr><td><code>AimRay</code></td><td>Center-screen interaction ray starting cleanly past the hiker's chest.</td></tr>
 <tr><td><code>CameraFrame</code></td><td>Complete solved camera pose for one frame, consumed by <code>renderer.zig</code>, <code>cubyz.zig</code>, and <code>hands.zig</code>.</td></tr>
 <tr><td><code>torsoHeightForStance</code></td><td>Nominal torso center height above the hiker's feet for each posture (meters).</td></tr>
+<tr><td><code>headHeightForStance</code></td><td>Nominal head center height above the hiker's feet for each posture (meters).</td></tr>
 <tr><td><code>desiredDistanceForStance</code></td><td>Desired close camera distance behind the torso for each posture (meters), scaled by user offset.</td></tr>
 <tr><td><code>CameraBasis</code></td><td>Orthonormal Z-up camera basis vectors matching <code>physics.zig</code> (<code>yaw = 0</code> looks <code>+Y</code> north).</td></tr>
 <tr><td><code>basisFromAngles</code></td><td>Unit Z-up look basis matching <code>physics.zig</code> (<code>yaw = 0, pitch = 0</code> looks along <code>+Y</code> north).</td></tr>
 <tr><td><code>probeUnobstructedDistance</code></td><td>Trace backwards from <code>anchor_world</code> along <code>back_dir</code> up to <code>max_distance_m</code>, returning the farthest unobstructed distance with binary refinement at the first solid contact.</td></tr>
-<tr><td><code>CloseThirdPersonCamera</code></td><td>Stateful close third-person camera keeping the center reticle rock-steady in the hiker's torso.</td></tr>
+<tr><td><code>probeUnobstructedShoulderOffset</code></td><td>Trace sideways from <code>spine_world</code> along <code>right_dir</code> up to <code>max_offset_m</code>, returning the farthest unobstructed lateral shoulder offset so hugging a wall on the right never pushes the camera anchor or aim ray inside solid terrain.</td></tr>
+<tr><td><code>CloseThirdPersonCamera</code></td><td>Stateful close third-person camera keeping the center reticle rock-steady just right of the head.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/hiker.zig</code></strong></p>

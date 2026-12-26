@@ -1187,6 +1187,73 @@ pub const BackcountryState = struct {
         return wood_id;
     }
 
+    /// Squared Euclidean distance in meters between two world points.
+    fn distSqF64(a: [3]f64, b: [3]f64) f64 {
+        const dx: f64 = a[0] - b[0];
+        const dy: f64 = a[1] - b[1];
+        const dz: f64 = a[2] - b[2];
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    /// Dehydrate the farthest live unlit firewood piece from `focus_pos`, preferring natural forest
+    /// deadfall (`scatter_bit < 64`) over player-dropped camp wood. When `min_dist_sq_opt` is given,
+    /// only displaces a victim strictly farther than that threshold (unless `prefer_over_scatter` is
+    /// true and the victim is natural scatter). Returns whether one live physics slot was freed.
+    fn dehydrateFarthestLiveWood(
+        self: *BackcountryState,
+        phys_world: *physics.VoxelPhysicsWorld,
+        focus_pos: [3]f64,
+        prefer_over_scatter: bool,
+        min_dist_sq_opt: ?f64,
+    ) bool {
+        var best_scatter_idx: ?usize = null;
+        var best_scatter_d2: f64 = -1.0;
+        var best_camp_idx: ?usize = null;
+        var best_camp_d2: f64 = -1.0;
+        for (self.firewoods.items, 0..) |w, idx| {
+            if (w.dormant or w.phys_entity_id == 0 or self.isWoodTooHotToPickup(w.wood_id)) {
+                continue;
+            }
+            const d2: f64 = distSqF64(w.world_pos, focus_pos);
+            if (w.scatter_bit < 64) {
+                if (d2 > best_scatter_d2) {
+                    best_scatter_d2 = d2;
+                    best_scatter_idx = idx;
+                }
+            } else if (d2 > best_camp_d2) {
+                best_camp_d2 = d2;
+                best_camp_idx = idx;
+            }
+        }
+        const victim_idx: usize = if (best_scatter_idx) |idx| blk: {
+            if (!prefer_over_scatter) {
+                if (min_dist_sq_opt) |min_d2| {
+                    if (best_scatter_d2 <= min_d2) {
+                        return false;
+                    }
+                }
+            }
+            break :blk idx;
+        } else if (best_camp_idx) |idx| blk: {
+            if (min_dist_sq_opt) |min_d2| {
+                if (best_camp_d2 <= min_d2) {
+                    return false;
+                }
+            }
+            break :blk idx;
+        } else return false;
+
+        const victim: *FirewoodRecord = &self.firewoods.items[victim_idx];
+        if (phys_world.findDynamicBodyPose(victim.phys_entity_id)) |pose| {
+            victim.world_pos = pose.world_pos;
+            victim.rot = pose.rot;
+        }
+        _ = phys_world.removeDynamicBodyById(victim.phys_entity_id);
+        victim.phys_entity_id = 0;
+        victim.dormant = true;
+        return true;
+    }
+
     /// The same for wood that has its number already, from another player's game. Returns whether there is room.
     pub fn spawnFirewoodAs(
         self: *BackcountryState,
@@ -1204,23 +1271,46 @@ pub const BackcountryState = struct {
         if (self.findWoodByIdConst(wood_id) != null) {
             return true;
         }
+        const player_pos: [3]f64 = phys_world.worldPositionF64();
         if (self.firewoods.items.len >= max_dormant_firewood) {
-            // Recycle the oldest dormant unlit stick if the global cap is full.
-            var evict_idx: ?usize = null;
+            // Recycle the farthest dormant unlit stick (preferring forest scatter over camp wood).
+            var best_scatter_idx: ?usize = null;
+            var best_scatter_d2: f64 = -1.0;
+            var best_any_idx: ?usize = null;
+            var best_any_d2: f64 = -1.0;
             for (self.firewoods.items, 0..) |w, idx| {
-                if (w.dormant and !self.isWoodTooHotToPickup(w.wood_id)) {
-                    evict_idx = idx;
-                    break;
+                if (!w.dormant or self.isWoodTooHotToPickup(w.wood_id)) {
+                    continue;
+                }
+                const d2: f64 = distSqF64(w.world_pos, player_pos);
+                if (w.scatter_bit < 64) {
+                    if (d2 > best_scatter_d2) {
+                        best_scatter_d2 = d2;
+                        best_scatter_idx = idx;
+                    }
+                } else if (d2 > best_any_d2) {
+                    best_any_d2 = d2;
+                    best_any_idx = idx;
                 }
             }
-            if (evict_idx) |idx| {
+            if (best_scatter_idx orelse best_any_idx) |idx| {
                 _ = self.firewoods.swapRemove(idx);
             } else {
                 return false;
             }
         }
 
-        const can_spawn_live: bool = self.liveFirewoodCount() < max_live_firewood;
+        const is_player_dropped: bool = scatter_bit >= 64;
+        const new_d2: f64 = distSqF64(world_pos, player_pos);
+        var can_spawn_live: bool = self.liveFirewoodCount() < max_live_firewood;
+        if (!can_spawn_live) {
+            // Player-dropped branches right in front of the hiker always displace distant forest
+            // deadfall instead of spawning invisible/dormant; new scatter only displaces farther wood.
+            const min_d2: ?f64 = if (is_player_dropped and new_d2 < 32.0 * 32.0) null else new_d2;
+            if (self.dehydrateFarthestLiveWood(phys_world, player_pos, is_player_dropped, min_d2)) {
+                can_spawn_live = true;
+            }
+        }
         var phys_entity_id: u32 = 0;
         var dormant: bool = true;
         if (can_spawn_live) {
@@ -1964,24 +2054,56 @@ pub const BackcountryState = struct {
             }
         }
 
-        // Rehydrate dormant camp branches when the hiker returns to an old camp.
-        if (looks_at_land and live_count < max_live_firewood) {
-            for (self.firewoods.items) |*wood| {
-                if (!wood.dormant or live_count >= max_live_firewood) {
-                    continue;
+        // Rehydrate closest dormant branches whose land is loaded, prioritizing player-dropped camp
+        // wood and swapping out distant forest scatter if nearby sticks would otherwise stay hidden.
+        if (looks_at_land) {
+            const player_pos: [3]f64 = phys_world.worldPositionF64();
+            var attempts: usize = 0;
+            while (attempts < max_live_firewood) : (attempts += 1) {
+                var best_idx: ?usize = null;
+                var best_score: f64 = 1.0e30;
+                var best_d2: f64 = 1.0e30;
+                for (self.firewoods.items, 0..) |wood, idx| {
+                    if (!wood.dormant or !phys_world.isLandThere(wood.world_pos)) {
+                        continue;
+                    }
+                    const d2: f64 = distSqF64(wood.world_pos, player_pos);
+                    const score: f64 = if (wood.scatter_bit >= 64) d2 * 0.25 else d2;
+                    if (score < best_score) {
+                        best_score = score;
+                        best_d2 = d2;
+                        best_idx = idx;
+                    }
                 }
-                if (phys_world.isLandThere(wood.world_pos)) {
-                    if (phys_world.spawnFirewoodBody(
-                        wood.world_pos,
-                        wood.rot,
-                        .{ 0.0, 0.0, 0.0 },
-                        wood.size.physKind(),
-                        wood.size.itemId(item_registry.built_ins),
-                    )) |new_phys_id| {
-                        wood.phys_entity_id = new_phys_id;
-                        wood.dormant = false;
-                        live_count += 1;
-                    } else |_| {}
+                const idx: usize = best_idx orelse break;
+                const wood: *FirewoodRecord = &self.firewoods.items[idx];
+                if (live_count >= max_live_firewood) {
+                    if (best_d2 > 24.0 * 24.0) {
+                        break;
+                    }
+                    const freed: bool = self.dehydrateFarthestLiveWood(
+                        phys_world,
+                        player_pos,
+                        wood.scatter_bit >= 64,
+                        best_d2 + 16.0,
+                    );
+                    if (!freed) {
+                        break;
+                    }
+                    live_count -= 1;
+                }
+                if (phys_world.spawnFirewoodBody(
+                    wood.world_pos,
+                    wood.rot,
+                    .{ 0.0, 0.0, 0.0 },
+                    wood.size.physKind(),
+                    wood.size.itemId(item_registry.built_ins),
+                )) |new_phys_id| {
+                    wood.phys_entity_id = new_phys_id;
+                    wood.dormant = false;
+                    live_count += 1;
+                } else |_| {
+                    break;
                 }
             }
         }
@@ -6275,4 +6397,78 @@ test "a trap near any of the players waits, and a guest leaves all traps to the 
     }
     try expectEqual(now + 45.0, games.host.traps.items[0].next_eval_time_sec);
     try expectEqual(now, games.guest.traps.items[0].next_eval_time_sec);
+}
+
+test "dropping a branch at max_live_firewood displaces distant deadfall and stays immediately visible" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+    var phys_world: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, .{ 4.0, 4.0, 13.0 });
+    defer phys_world.deinit();
+    var bc: BackcountryState = .init(testing_allocator, 4242);
+    defer bc.deinit();
+
+    const flat: Quat = physics.quat_identity;
+    const still: [3]f32 = @splat(0.0);
+    // Fill all max_live_firewood slots with scattered deadfall far from the player (20..115 m away).
+    var farthest_id: u32 = 0;
+    for (0..max_live_firewood) |idx| {
+        const dist_m: f64 = 20.0 + _f64(idx);
+        const wid: u32 = try bc.spawnFirewood(
+            &phys_world,
+            &item_reg,
+            .branch,
+            .{ 4.0 + dist_m, 4.0, 11.2 },
+            flat,
+            still,
+            0.05,
+            .{ @intCast(idx), 0 },
+            @intCast(idx % 64),
+        );
+        farthest_id = wid;
+    }
+    try expectEqual(max_live_firewood, bc.liveFirewoodCount());
+
+    // Now the player drops a branch right in front of them: it must spawn live and visible right away!
+    const dropped_pos: [3]f64 = .{ 5.0, 4.0, 11.4 };
+    const dropped_id: u32 = try bc.spawnFirewood(
+        &phys_world,
+        &item_reg,
+        .branch,
+        dropped_pos,
+        flat,
+        still,
+        0.04,
+        .{ 0, 0 },
+        255,
+    );
+    const dropped: FirewoodRecord = bc.findWoodByIdConst(dropped_id).?.*;
+    try expect(!dropped.dormant);
+    try expect(dropped.phys_entity_id != 0);
+    try expectEqual(max_live_firewood, bc.liveFirewoodCount());
+    // The farthest scattered deadfall stick was dehydrated to make room.
+    try expect(bc.findWoodByIdConst(farthest_id).?.dormant);
+
+    // Confirm the dropped branch is emitted into the live render box buffer immediately.
+    var boxes: [max_live_firewood + 8]entities_fx.OrientedBoxInstance = undefined;
+    var box_count: usize = 0;
+    bc.emitTier1Boxes(&phys_world, &boxes, &box_count);
+    const dropped_local: Vec = phys_world.worldToLocal(dropped_pos);
+    var found_dropped_box: bool = false;
+    for (boxes[0..box_count]) |box| {
+        const dx: f32 = box.center_pad[0] - dropped_local[0];
+        const dy: f32 = box.center_pad[1] - dropped_local[1];
+        const dz: f32 = box.center_pad[2] - dropped_local[2];
+        if (dx * dx + dy * dy + dz * dz < 0.01) {
+            found_dropped_box = true;
+            break;
+        }
+    }
+    try expect(found_dropped_box);
 }
