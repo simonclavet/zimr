@@ -28,9 +28,13 @@ const Mat = zm.Mat;
 const Vec = zm.Vec;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const ceili = zm.ceili;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
+const floori = zm.floori;
+const mulMatPoint = zm.mulMatPoint;
 const sqrt = zm.sqrt;
+const vec3 = zm.vec3;
 const vec4 = zm.vec4;
 const _u32 = zm._u32;
 
@@ -251,6 +255,8 @@ pub const HikerOutline = if (has_client) struct {
     staging_capsules: [max_capsules * 2]Vec = @splat(vec4(0.0, 0.0, 0.0, 0.0)),
     active_capsule_count: u32 = 0,
     active_alpha: f32 = 0.0,
+    scissor_uv: [4]f32 = .{ 0.0, 0.0, 1.0, 1.0 },
+    scissor_pad_px: f32 = 8.0,
 
     fn createMaskTarget(
         device: z.wgpu.DeviceHandle,
@@ -429,7 +435,8 @@ pub const HikerOutline = if (has_client) struct {
         self.height = h;
     }
 
-    /// Upload the frame's local hiker capsules and UBOs BEFORE opening the offscreen render passes.
+    /// Upload the frame's local hiker capsules and UBOs BEFORE opening the offscreen render passes,
+    /// and compute a tight projected UV bounding box so `drawContour` scissors out empty screen area.
     pub fn prepare(
         self: *HikerOutline,
         queue: z.wgpu.QueueHandle,
@@ -441,6 +448,7 @@ pub const HikerOutline = if (has_client) struct {
     ) void {
         self.active_capsule_count = 0;
         self.active_alpha = 0.0;
+        self.scissor_uv = .{ 0.0, 0.0, 1.0, 1.0 };
         const clamped_alpha: f32 = clamp01(outline_alpha);
         if (segments.len == 0 or clamped_alpha <= min_visible_alpha) {
             return;
@@ -462,8 +470,56 @@ pub const HikerOutline = if (has_client) struct {
             .ink_color = default_ink_color,
             .rim_color = default_rim_color,
         });
+        self.scissor_pad_px = stroke_px * 2.5 + 8.0;
+        self.scissor_uv = projectCapsuleBoundsUv(self.staging_capsules[0 .. @as(usize, count) * 2], view_proj);
         self.active_capsule_count = count;
         self.active_alpha = clamped_alpha;
+    }
+
+    fn projectCapsuleBoundsUv(capsules: []const Vec, view_proj: Mat) [4]f32 {
+        var min_x: f32 = 1.0e9;
+        var min_y: f32 = 1.0e9;
+        var min_z: f32 = 1.0e9;
+        var max_x: f32 = -1.0e9;
+        var max_y: f32 = -1.0e9;
+        var max_z: f32 = -1.0e9;
+        var idx: usize = 0;
+        while (idx + 1 < capsules.len) : (idx += 2) {
+            const from: Vec = capsules[idx + 0];
+            const to: Vec = capsules[idx + 1];
+            const r: f32 = from[3];
+            min_x = @min(min_x, @min(from[0], to[0]) - r);
+            min_y = @min(min_y, @min(from[1], to[1]) - r);
+            min_z = @min(min_z, @min(from[2], to[2]) - r);
+            max_x = @max(max_x, @max(from[0], to[0]) + r);
+            max_y = @max(max_y, @max(from[1], to[1]) + r);
+            max_z = @max(max_z, @max(from[2], to[2]) + r);
+        }
+        var u_min: f32 = 1.0;
+        var v_min: f32 = 1.0;
+        var u_max: f32 = 0.0;
+        var v_max: f32 = 0.0;
+        const xs = [2]f32{ min_x, max_x };
+        const ys = [2]f32{ min_y, max_y };
+        const zs = [2]f32{ min_z, max_z };
+        for (xs) |cx| {
+            for (ys) |cy| {
+                for (zs) |cz| {
+                    const clip: Vec = mulMatPoint(view_proj, vec3(cx, cy, cz));
+                    if (clip[3] <= 0.05) {
+                        return .{ 0.0, 0.0, 1.0, 1.0 };
+                    }
+                    const inv_w: f32 = 1.0 / clip[3];
+                    const u: f32 = 0.5 + 0.5 * clip[0] * inv_w;
+                    const v: f32 = 0.5 - 0.5 * clip[1] * inv_w;
+                    u_min = @min(u_min, u);
+                    v_min = @min(v_min, v);
+                    u_max = @max(u_max, u);
+                    v_max = @max(v_max, v);
+                }
+            }
+        }
+        return .{ clamp01(u_min), clamp01(v_min), clamp01(u_max), clamp01(v_max) };
     }
 
     /// Render the two-channel union mask (`G` = whole body, `R` = terrain-visible body) immediately after
@@ -506,15 +562,37 @@ pub const HikerOutline = if (has_client) struct {
     }
 
     /// Composite the dark-ink + thin-light-rim silhouette contour directly onto the already-open swapchain
-    /// render pass right after HDR tone-mapping and before the 2D reticle/HUD.
-    pub fn drawContour(self: *HikerOutline, swapchain_pass: *z.PassState) void {
-        if (self.active_capsule_count == 0) {
+    /// render pass right after HDR tone-mapping and before the 2D reticle/HUD, scissored tightly around the hiker.
+    pub fn drawContour(
+        self: *HikerOutline,
+        swapchain_pass: *z.PassState,
+        fb_width: u32,
+        fb_height: u32,
+    ) void {
+        if (self.active_capsule_count == 0 or fb_width == 0 or fb_height == 0) {
             return;
         }
+        const fw: f32 = _f32(fb_width);
+        const fh: f32 = _f32(fb_height);
+        const pad: f32 = self.scissor_pad_px;
+        const x0_f: f32 = clamp(self.scissor_uv[0] * fw - pad, 0.0, fw);
+        const y0_f: f32 = clamp(self.scissor_uv[1] * fh - pad, 0.0, fh);
+        const x1_f: f32 = clamp(self.scissor_uv[2] * fw + pad, 0.0, fw);
+        const y1_f: f32 = clamp(self.scissor_uv[3] * fh + pad, 0.0, fh);
+        const x0: u32 = @min(floori(u32, x0_f), fb_width);
+        const y0: u32 = @min(floori(u32, y0_f), fb_height);
+        const x1: u32 = @min(ceili(u32, x1_f), fb_width);
+        const y1: u32 = @min(ceili(u32, y1_f), fb_height);
+        if (x1 <= x0 or y1 <= y0) {
+            return;
+        }
+
+        z.wgpu.render_pass.setScissorRect(swapchain_pass.pass, x0, y0, x1 - x0, y1 - y0);
         z.WgpuBackend.setPipelineHandle(swapchain_pass, self.contour_pipe.handle);
         z.WgpuBackend.invalidateBindGroups(swapchain_pass);
         self.contour_fs_res.bind(swapchain_pass);
         z.wgpu.render_pass.draw(swapchain_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
+        z.wgpu.render_pass.setScissorRect(swapchain_pass.pass, 0, 0, fb_width, fb_height);
     }
 } else struct {};
 

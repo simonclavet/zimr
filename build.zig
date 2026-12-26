@@ -46,6 +46,7 @@
 // that snapshot, and its behaviour is checked against it.
 
 const std = @import("std");
+const trim = std.mem.trim;
 const robotgpu_program = @import("src/robotgpu_program.zig");
 const zn_mlp_kernel_names = @import("src/gpu/zn_mlp_kernels.zig");
 /// The ABI checks' compiler flags (`addAbiCheckCompiles`), beside the code that writes the files they compile.
@@ -1382,7 +1383,11 @@ fn buildTools(
             .optimize = .ReleaseSafe,
         }),
     });
+    const demo_loader_mod: *Module = b.createModule(.{
+        .root_source_file = b.path("src/web/demo_loader.zig"),
+    });
     doc_gate_exe.root_module.addImport("cli", cli_mod);
+    doc_gate_exe.root_module.addImport("demo_loader", demo_loader_mod);
     // files_html: render src/notes/files.md as src/notes/files.html, the styled
     // per-file atlas.  Handles only the markdown the atlas uses; the mermaid
     // fence stays a <pre> because rendering it would mean shipping mermaid.js.
@@ -4702,12 +4707,15 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "hdr_fullscreen_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "hdr_bloom_bright_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "hdr_bloom_blur_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "god_rays_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "hdr_composite_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "sun_shadow_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "sun_shadow_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "hiker_capsule_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "hiker_mask_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "hiker_outline_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "weather_particle_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "weather_particle_fs", shader_dir);
     mod.addImport("cubyz_menu_bg_io", ctx.shader_cache.get("menu_background_fs").?.io_mod);
     mod.addImport("cubyz_trivial_vs_io", ctx.shader_cache.get("trivial_vs").?.io_mod);
     mod.addImport("cubyz_chunk_opaque_vs_io", ctx.shader_cache.get("chunk_opaque_vs").?.io_mod);
@@ -4726,12 +4734,14 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     mod.addImport("cubyz_hdr_fullscreen_vs_io", ctx.shader_cache.get("hdr_fullscreen_vs").?.io_mod);
     mod.addImport("cubyz_hdr_bloom_bright_fs_io", ctx.shader_cache.get("hdr_bloom_bright_fs").?.io_mod);
     mod.addImport("cubyz_hdr_bloom_blur_fs_io", ctx.shader_cache.get("hdr_bloom_blur_fs").?.io_mod);
+    mod.addImport("cubyz_god_rays_fs_io", ctx.shader_cache.get("god_rays_fs").?.io_mod);
     mod.addImport("cubyz_hdr_composite_fs_io", ctx.shader_cache.get("hdr_composite_fs").?.io_mod);
     mod.addImport("cubyz_sun_shadow_vs_io", ctx.shader_cache.get("sun_shadow_vs").?.io_mod);
     mod.addImport("cubyz_sun_shadow_fs_io", ctx.shader_cache.get("sun_shadow_fs").?.io_mod);
     mod.addImport("cubyz_hiker_capsule_vs_io", ctx.shader_cache.get("hiker_capsule_vs").?.io_mod);
     mod.addImport("cubyz_hiker_mask_fs_io", ctx.shader_cache.get("hiker_mask_fs").?.io_mod);
     mod.addImport("cubyz_hiker_outline_fs_io", ctx.shader_cache.get("hiker_outline_fs").?.io_mod);
+    mod.addImport("cubyz_weather_particle_vs_io", ctx.shader_cache.get("weather_particle_vs").?.io_mod);
     const opts: *Options = b.addOptions();
     opts.addOption(bool, "enable_client", true);
     mod.addOptions("cubyz_opts", opts);
@@ -12176,16 +12186,11 @@ pub fn build(b: *std.Build) void {
         });
         tools_test_step.dependOn(&b.addRunArtifact(tool_test).step);
     }
-    // The doc gate imports the command-line module, so its test is wired on its own.
-    const doc_gate_test: *Compile = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/doc_gate.zig"),
-            .target = host_target,
-            .optimize = .ReleaseSafe,
-        }),
-    });
-    doc_gate_test.root_module.addImport("cli", cli_mod);
+    // The doc gate and buildaux share their executable modules (so their imports stay in sync).
+    const doc_gate_test: *Compile = b.addTest(.{ .root_module = tools.doc_gate.root_module });
     tools_test_step.dependOn(&b.addRunArtifact(doc_gate_test).step);
+    const buildaux_test: *Compile = b.addTest(.{ .root_module = tools.buildaux.root_module });
+    tools_test_step.dependOn(&b.addRunArtifact(buildaux_test).step);
     // spv2wgsl_check's own tests - its scans of the WGSL spv2wgsl writes (unreachable code, bindings) - on the very
     // module its executable is built from: one source, one set of imports, one mode for the tool and its test.
     const spv2wgsl_check_test: *Compile = b.addTest(.{ .root_module = spv2wgsl_check_exe.root_module });
@@ -13146,6 +13151,56 @@ pub fn build(b: *std.Build) void {
         publish_run.has_side_effects = true;
         publish_run.step.dependOn(dist_step);
         publish_step.dependOn(&publish_run.step);
+    }
+
+    // ---- `zig build publish-only -Dmode=release -Dpublish-paths=demo_loader.js[,...]` ----
+    // Partial publish: overlays ONLY the comma-separated paths under `zig-out/web/` onto the live
+    // `pages` branch on `origin` using `buildaux publish-patch` (`--force-with-lease`), without
+    // rebuilding all 347 examples or duplicating `prebuilt/` on disk. Depends on `b.getInstallStep()`
+    // (static + doc pages + `demo_loader.js` + runtime) and `doc_gate_step`; to patch an example app
+    // (e.g. `cubyz`), build that app first with `-Dplatform=web -Dmode=release`, then run `publish-only`.
+    const publish_paths_opt: ?[]const u8 = b.option(
+        []const u8,
+        "publish-paths",
+        "Comma-separated paths under zig-out/web/ to patch onto the live `pages` branch (for `publish-only`).",
+    );
+    const publish_only_step: *Step = steps.writes(
+        "publish-only",
+        "Patch only -Dpublish-paths=... from zig-out/web/ onto the live `pages` branch (needs -Dmode=release)",
+    );
+    if (mode == .debug) {
+        publish_only_step.dependOn(&b.addFail(
+            "publish-only ships release outputs: pass -Dmode=release (or -Dmode=ship)",
+        ).step);
+    } else if (publish_paths_opt) |raw_paths| {
+        const patch_run: *Run = b.addRunArtifact(buildaux_exe);
+        patch_run.addArgs(&.{ "publish-patch", "--from", "zig-out/web", "origin" });
+        var added_any: bool = false;
+        var path_it = splitScalar(u8, raw_paths, ',');
+        while (path_it.next()) |piece| {
+            const trimmed: []const u8 = trim(u8, piece, " \t\r\n");
+            if (trimmed.len == 0) {
+                continue;
+            }
+            patch_run.addArg(trimmed);
+            added_any = true;
+        }
+        if (!added_any) {
+            publish_only_step.dependOn(&b.addFail(
+                "publish-only: -Dpublish-paths was empty (example: -Dpublish-paths=demo_loader.js)",
+            ).step);
+        } else {
+            patch_run.setCwd(b.path("."));
+            patch_run.has_side_effects = true;
+            patch_run.step.dependOn(b.getInstallStep());
+            patch_run.step.dependOn(doc_gate_step);
+            publish_only_step.dependOn(&patch_run.step);
+        }
+    } else {
+        publish_only_step.dependOn(&b.addFail(
+            "publish-only needs -Dpublish-paths=<path1,path2> relative to zig-out/web/ " ++
+                "(e.g. -Dpublish-paths=demo_loader.js)",
+        ).step);
     }
 
     // ============================================================================

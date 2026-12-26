@@ -104,6 +104,31 @@ const player_step_look: f32 = 0.2;
 /// So long after the feet left the ground a jump is still taken, in seconds. On the way down small steps they leave it
 /// for a moment at each.
 const player_late_jump_s: f32 = 0.1;
+/// Flat-ground player locomotion speeds in meters per second (walk and run reduced 30% from 5.4 / 8.8 m/s).
+pub const player_walk_speed_mps: f32 = 3.78;
+pub const player_run_speed_mps: f32 = 6.16;
+pub const player_crouch_speed_mps: f32 = 2.8;
+/// Initial upward speed of a jump, in meters per second (~1.92 m apex under `gravity_z`).
+pub const player_jump_vel_z: f32 = 9.6;
+/// Spatial averaging length (meters) for tracking uphill grade across discrete 33 cm voxel steps.
+const uphill_grade_window_m: f32 = 1.4;
+/// How strongly uphill grade (`rise / run`) slows grounded horizontal speed: `1 / (1 + drag * grade)`.
+const uphill_grade_drag: f32 = 0.75;
+/// Floor for the uphill speed multiplier so steep 45-degree slopes stay steady without stalling.
+const uphill_min_speed_scale: f32 = 0.45;
+/// Time constant (seconds) for uphill grade decay while standing still.
+const uphill_idle_decay_s: f32 = 0.5;
+/// Maximum horizontal speed fraction while jumping or airborne (relative to flat walk/run speed),
+/// below steep-slope walking speed so bunny-hopping uphill is slower than walking or running.
+pub const jump_horiz_speed_scale: f32 = 0.52;
+/// Horizontal velocity fraction kept on touchdown after a jump or real fall.
+const landing_horiz_keep: f32 = 0.50;
+/// Starting grounded speed multiplier right on touchdown, ramping back to 1.0 over `landing_slow_duration_s`.
+const landing_min_speed_scale: f32 = 0.50;
+/// Seconds of horizontal speed recovery after landing from a jump or real fall.
+const landing_slow_duration_s: f32 = 0.35;
+/// Minimum airtime (seconds) for an un-jumped drop to count as a landing rather than a 1-block step-down.
+const landing_fall_min_air_s: f32 = 0.16;
 pub const gravity_z: f32 = -24.0;
 pub const floating_origin_threshold: f32 = 256.0;
 /// The floating origin lies on the corner of a chunk and moves by whole chunks: as many meters as a chunk has blocks to
@@ -890,6 +915,14 @@ pub const VoxelPhysicsWorld = struct {
     crouch_blend: f32 = 0.0,
     /// How long ago the feet last stood on the ground, in seconds.
     off_ground_s: f32 = 0.0,
+    /// Smoothed uphill climb grade (`rise / run`, >= 0) integrated across grounded voxel steps.
+    uphill_grade: f32 = 0.0,
+    /// Remaining seconds of post-landing horizontal recovery slowdown.
+    landing_slow_s: f32 = 0.0,
+    /// Elapsed airborne seconds outside water and bank climbs (drives fall-landing detection).
+    fall_air_s: f32 = 0.0,
+    /// True from jump takeoff until the feet land back on solid ground (or enter water/fly).
+    jumped_this_air: bool = false,
 
     /// Boot a fresh `zimrphysics.World`, register all reusable shapes plus the zero-RAM
     /// `voxel_grid_shape` terrain collider, and place the player capsule at `spawn_world_pos`.
@@ -2456,6 +2489,8 @@ pub const VoxelPhysicsWorld = struct {
         self.submersion_fraction = self.sampleSubmersion(world);
         self.in_water = self.submersion_fraction > 0.0;
 
+        const prev_x: f32 = self.player.position[0];
+        const prev_y: f32 = self.player.position[1];
         const prev_z: f32 = self.player.position[2];
         const was_grounded: bool = self.player.ground_state == .on_ground;
         const was_supported: bool = self.player.isSupported();
@@ -2468,6 +2503,10 @@ pub const VoxelPhysicsWorld = struct {
         const climbs_out: bool = bank_rise_m > 0.0;
 
         if (self.flying) {
+            self.uphill_grade = 0.0;
+            self.landing_slow_s = 0.0;
+            self.fall_air_s = 0.0;
+            self.jumped_this_air = false;
             const fly_speed: f32 = if (input.sprint_held) 28.0 else 13.0;
             var vel_z: f32 = 0.0;
             if (input.fly_up_held or input.jump_held) {
@@ -2489,12 +2528,26 @@ pub const VoxelPhysicsWorld = struct {
             );
         } else {
             const raw_speed: f32 = if (input.crouch_held)
-                2.8
+                player_crouch_speed_mps
             else if (input.sprint_held)
-                8.8
+                player_run_speed_mps
             else
-                5.4;
+                player_walk_speed_mps;
             const base_speed: f32 = raw_speed * clamp(input.speed_scale, 0.1, 1.0);
+            const uphill_scale: f32 = @max(
+                1.0 / (1.0 + uphill_grade_drag * self.uphill_grade),
+                uphill_min_speed_scale,
+            );
+            const landing_frac: f32 = clamp(self.landing_slow_s / landing_slow_duration_s, 0.0, 1.0);
+            const landing_scale: f32 = 1.0 - (1.0 - landing_min_speed_scale) * landing_frac;
+            const is_air_limited: bool = !self.in_water and !climbs_out and
+                (jumps or self.jumped_this_air or (!was_grounded and self.fall_air_s >= player_late_jump_s));
+            const target_speed: f32 = if (self.in_water)
+                base_speed
+            else if (is_air_limited)
+                @min(base_speed * jump_horiz_speed_scale, base_speed * landing_scale)
+            else
+                base_speed * uphill_scale * landing_scale;
 
             var vel_x: f32 = self.player.linear_velocity[0];
             var vel_y: f32 = self.player.linear_velocity[1];
@@ -2506,8 +2559,8 @@ pub const VoxelPhysicsWorld = struct {
             else
                 3.5;
             const accel_blend: f32 = clamp(delta_seconds * surface_grip, 0.0, 1.0);
-            vel_x += (wish_x * base_speed - vel_x) * accel_blend;
-            vel_y += (wish_y * base_speed - vel_y) * accel_blend;
+            vel_x += (wish_x * target_speed - vel_x) * accel_blend;
+            vel_y += (wish_y * target_speed - vel_y) * accel_blend;
 
             if (self.in_water) {
                 // Volume-weighted fluid buoyancy + drag + swim thrust.
@@ -2528,8 +2581,16 @@ pub const VoxelPhysicsWorld = struct {
                     vel_z = 0.0;
                 }
                 if (jumps) {
-                    vel_z = 9.6; // ~1.92 m jump apex under -24 m/s^2 gravity
+                    // Trim horizontal launch speed so jumping cannot preserve full flat sprint momentum uphill.
+                    const horiz_speed: f32 = sqrt(vel_x * vel_x + vel_y * vel_y);
+                    if (horiz_speed > target_speed and horiz_speed > 1.0e-5) {
+                        const trim: f32 = target_speed / horiz_speed;
+                        vel_x *= trim;
+                        vel_y *= trim;
+                    }
+                    vel_z = player_jump_vel_z; // ~1.92 m jump apex under -24 m/s^2 gravity
                     self.off_ground_s = player_late_jump_s;
+                    self.jumped_this_air = true;
                 } else {
                     vel_z += gravity_z * delta_seconds;
                 }
@@ -2578,17 +2639,59 @@ pub const VoxelPhysicsWorld = struct {
                 self.scratch.allocator(),
             );
 
-            // Bounce on high-restitution blocks when landing at speed.
+            // Decay existing post-landing recovery before checking for a fresh touchdown.
+            if (was_grounded and !self.in_water) {
+                self.landing_slow_s = @max(self.landing_slow_s - delta_seconds, 0.0);
+            }
+
+            // Plant feet on touchdown after a jump or real fall, and bounce on high-restitution blocks.
+            const was_jumping_air: bool = self.jumped_this_air;
             const just_landed: bool = !was_grounded and self.player.ground_state == .on_ground;
-            if (just_landed and !self.in_water and self.player.ground_restitution > 0.15 and pre_step_vel_z < -4.0) {
-                self.player.linear_velocity[2] = -pre_step_vel_z * self.player.ground_restitution;
+            if (just_landed and !self.in_water) {
+                const hard_landing: bool = was_jumping_air or
+                    (self.fall_air_s >= landing_fall_min_air_s and pre_step_vel_z < -4.0);
+                if (hard_landing) {
+                    self.player.linear_velocity[0] *= landing_horiz_keep;
+                    self.player.linear_velocity[1] *= landing_horiz_keep;
+                    self.landing_slow_s = landing_slow_duration_s;
+                }
+                if (self.player.ground_restitution > 0.15 and pre_step_vel_z < -4.0) {
+                    self.player.linear_velocity[2] = -pre_step_vel_z * self.player.ground_restitution;
+                }
+            }
+            if (self.player.ground_state == .on_ground or self.in_water) {
+                self.jumped_this_air = false;
+            }
+            if (self.player.ground_state == .on_ground or self.in_water or climbs_out) {
+                self.fall_air_s = 0.0;
+            } else {
+                self.fall_air_s += delta_seconds;
             }
 
             // The feet take the blocks one by one, up and down; the eye glides after them. In a jump and in a fall it
             // goes with the body, but for what an edge lifts the feet over it.
+            const dx: f32 = self.player.position[0] - prev_x;
+            const dy: f32 = self.player.position[1] - prev_y;
             const rise: f32 = self.player.position[2] - prev_z;
             const is_on_foot: bool = !jumps and !climbs_out and (was_supported or self.player.isSupported());
             self.eye_spring.absorb(if (is_on_foot) rise else @max(rise - vel_z * delta_seconds, 0.0));
+
+            // Track uphill grade across discrete 33 cm voxel steps via a distance-domain leaky integrator so its
+            // spatial average matches the true geometric slope (`rise / run`) without per-step pulsing.
+            if (self.in_water) {
+                self.uphill_grade = 0.0;
+                self.landing_slow_s = 0.0;
+            } else if (is_on_foot and !was_jumping_air and !just_landed) {
+                const horiz_dist: f32 = sqrt(dx * dx + dy * dy);
+                const clamped_rise: f32 = clamp(rise, -player_step_height, player_step_height);
+                const dist_decay: f32 = exp(-horiz_dist / uphill_grade_window_m);
+                const idle_decay: f32 = if (horiz_dist < 1.0e-3) exp(-delta_seconds / uphill_idle_decay_s) else 1.0;
+                const next_grade: f32 = self.uphill_grade * dist_decay * idle_decay +
+                    clamped_rise / uphill_grade_window_m;
+                self.uphill_grade = clamp(next_grade, 0.0, 2.0);
+            } else if (!self.player.isSupported()) {
+                self.uphill_grade *= exp(-delta_seconds / 1.2);
+            }
         }
         if (self.player.ground_state == .on_ground) {
             self.off_ground_s = 0.0;
@@ -3397,14 +3500,50 @@ test "slopes of one-block steps are walked up and down like slopes, and a ledge 
         .high = .{ 3 * lane_width - 1, 40 * blocks_per_m, floor_top + 1 },
     }, stone);
 
-    const Slope = struct { lane: f64, end_y: f64, is_running: bool, hardest_jerk: f64 };
+    const Slope = struct {
+        lane: f64,
+        end_y: f64,
+        is_running: bool,
+        hardest_jerk: f64,
+        min_up_share: f64,
+        max_up_share: f64,
+    };
+    var gentle_up_speed: [2]f64 = .{ 0.0, 0.0 };
     for ([_]Slope{
-        .{ .lane = 0, .end_y = 20.0, .is_running = false, .hardest_jerk = 0.7 },
-        .{ .lane = 0, .end_y = 20.0, .is_running = true, .hardest_jerk = 1.2 },
-        .{ .lane = 1, .end_y = 12.0, .is_running = false, .hardest_jerk = 2.0 },
-        .{ .lane = 1, .end_y = 12.0, .is_running = true, .hardest_jerk = 4.5 },
+        .{
+            .lane = 0,
+            .end_y = 20.0,
+            .is_running = false,
+            .hardest_jerk = 0.7,
+            .min_up_share = 0.65,
+            .max_up_share = 0.90,
+        },
+        .{
+            .lane = 0,
+            .end_y = 20.0,
+            .is_running = true,
+            .hardest_jerk = 1.2,
+            .min_up_share = 0.65,
+            .max_up_share = 0.90,
+        },
+        .{
+            .lane = 1,
+            .end_y = 12.0,
+            .is_running = false,
+            .hardest_jerk = 2.0,
+            .min_up_share = 0.48,
+            .max_up_share = 0.72,
+        },
+        .{
+            .lane = 1,
+            .end_y = 12.0,
+            .is_running = true,
+            .hardest_jerk = 4.5,
+            .min_up_share = 0.48,
+            .max_up_share = 0.72,
+        },
     }) |slope| {
-        const flat_speed: f64 = if (slope.is_running) 8.8 else 5.4;
+        const flat_speed: f64 = if (slope.is_running) _f64(player_run_speed_mps) else _f64(player_walk_speed_mps);
         const middle_x: f64 = (slope.lane + 0.5) * 3.0;
         var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, .{ middle_x, 3.0, _f64(test_floor_top_m) + 1.0 });
         defer phys_world.deinit();
@@ -3412,12 +3551,21 @@ test "slopes of one-block steps are walked up and down like slopes, and a ledge 
 
         const up: Walk = try walkAndWatch(&phys_world, &world, slope.is_running, 7.0, slope.end_y);
         try expectApproxEqAbs(standing_z_m + 4.0, phys_world.worldPositionF64()[2], 0.03);
-        try expect(up.average_speed > 0.88 * flat_speed);
-        try expect(up.slowest > 0.6 * flat_speed);
+        try expect(up.average_speed > slope.min_up_share * flat_speed);
+        try expect(up.average_speed < slope.max_up_share * flat_speed);
+        try expect(up.slowest > 0.40 * up.average_speed);
+        const run_idx: usize = @intFromBool(slope.is_running);
+        if (slope.lane == 0.0) {
+            gentle_up_speed[run_idx] = up.average_speed;
+        } else {
+            // A steeper 1:1 climb must stay slower than a gentler 1:3 climb.
+            try expect(up.average_speed < gentle_up_speed[run_idx]);
+        }
+
         _ = try walkAndWatch(&phys_world, &world, slope.is_running, slope.end_y, slope.end_y + 3.0);
         const down: Walk = try walkAndWatch(&phys_world, &world, slope.is_running, slope.end_y, 7.0);
         try expectApproxEqAbs(standing_z_m, phys_world.worldPositionF64()[2], 0.03);
-        try expect(down.average_speed > 0.99 * flat_speed);
+        try expect(down.average_speed > 0.97 * flat_speed);
 
         // The feet go up or down by a block in one or two ticks, at up to 20 m/s.
         for ([_]Walk{ up, down }) |walk| {
@@ -3433,6 +3581,125 @@ test "slopes of one-block steps are walked up and down like slopes, and a ledge 
         phys_world.bindQueryPointers(&world);
         try expectError(error.NeverArrived, walkAndWatch(&phys_world, &world, is_running, 7.0, 8.5));
         try expectApproxEqAbs(standing_z_m, phys_world.worldPositionF64()[2], 0.03);
+    }
+}
+
+test "jumping and landing slow horizontal speed so walking and running beat spam-jumping uphill" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    var world: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+    defer world.deinit();
+
+    // Verify 30% speed reduction relative to previous 5.4 / 8.8 m/s constants.
+    try expectApproxEqAbs(@as(f32, 3.78), player_walk_speed_mps, 1.0e-5);
+    try expectApproxEqAbs(@as(f32, 6.16), player_run_speed_mps, 1.0e-5);
+
+    // 1. Single jump on flat ground: horizontal speed drops mid-air and on touchdown, then recovers smoothly.
+    for ([_]bool{ false, true }) |is_running| {
+        const flat_speed: f32 = if (is_running) player_run_speed_mps else player_walk_speed_mps;
+        var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, .{ 0.0, 0.0, _f64(test_floor_top_m) + 1.0 });
+        defer phys_world.deinit();
+        phys_world.bindQueryPointers(&world);
+
+        // Build up to full flat speed.
+        for (0..90) |_| {
+            try phys_world.stepSimulation(&world, .{ .move_forward = 1.0, .sprint_held = is_running }, 1.0 / 60.0);
+        }
+        try expectApproxEqAbs(flat_speed, phys_world.player.linear_velocity[1], 0.08 * flat_speed);
+
+        // Press jump once while moving forward.
+        try phys_world.stepSimulation(
+            &world,
+            .{ .move_forward = 1.0, .sprint_held = is_running, .jump_pressed = true, .jump_held = true },
+            1.0 / 60.0,
+        );
+        var max_air_horiz: f32 = 0.0;
+        var landed: bool = false;
+        var landing_horiz: f32 = 0.0;
+        for (0..90) |_| {
+            const was_grounded: bool = phys_world.player.ground_state == .on_ground;
+            try phys_world.stepSimulation(&world, .{ .move_forward = 1.0, .sprint_held = is_running }, 1.0 / 60.0);
+            const vy: f32 = phys_world.player.linear_velocity[1];
+            if (phys_world.player.ground_state != .on_ground) {
+                max_air_horiz = @max(max_air_horiz, vy);
+            } else if (!was_grounded and !landed) {
+                landed = true;
+                landing_horiz = vy;
+                break;
+            }
+        }
+        try expect(landed);
+        try expect(max_air_horiz <= flat_speed * (jump_horiz_speed_scale + 0.03));
+        try expect(landing_horiz < max_air_horiz * 0.70);
+        try expect(phys_world.landing_slow_s > 0.25);
+
+        // After 0.6 s of grounded movement, speed recovers back to full flat speed.
+        for (0..36) |_| {
+            try phys_world.stepSimulation(&world, .{ .move_forward = 1.0, .sprint_held = is_running }, 1.0 / 60.0);
+        }
+        try expect(phys_world.player.linear_velocity[1] > flat_speed * 0.94);
+    }
+
+    // 2. Uphill race: walking/running smoothly up 1:3 and 1:1 slopes must beat spam-jumping up them.
+    const steps: i32 = 12;
+    const floor_top: i32 = test_floor_top_m * blocks_per_m;
+    const first_y: i32 = 8 * blocks_per_m;
+    const lane_width: i32 = 3 * blocks_per_m;
+    const stone: voxel.Block = .fromType(blocks.built_ins.stone);
+    for ([_]i32{ 3, 1 }, 0..) |deep, lane| {
+        for (0..steps) |which| {
+            const step: i32 = _i32(which);
+            try world.setBlocks(&vfs, .{
+                .low = .{ _i32(lane) * lane_width, first_y + step * deep, floor_top + step },
+                .high = .{ (_i32(lane) + 1) * lane_width - 1, 40 * blocks_per_m, floor_top + step },
+            }, stone);
+        }
+    }
+
+    const Race = struct { lane: f64, end_y: f64 };
+    for ([_]Race{ .{ .lane = 0, .end_y = 20.0 }, .{ .lane = 1, .end_y = 12.0 } }) |race| {
+        const middle_x: f64 = (race.lane + 0.5) * 3.0;
+        const start_pos: [3]f64 = .{ middle_x, 3.0, _f64(test_floor_top_m) + 1.0 };
+        for ([_]bool{ false, true }) |is_running| {
+            var smooth_phys: VoxelPhysicsWorld = try .init(gpa, &world, start_pos);
+            defer smooth_phys.deinit();
+            smooth_phys.bindQueryPointers(&world);
+            const smooth_up: Walk = try walkAndWatch(&smooth_phys, &world, is_running, 7.0, race.end_y);
+
+            var hop_phys: VoxelPhysicsWorld = try .init(gpa, &world, start_pos);
+            defer hop_phys.deinit();
+            hop_phys.bindQueryPointers(&world);
+            var hop_ticks: usize = 0;
+            var hop_started: bool = false;
+            var hop_start_y: f64 = 0.0;
+            for (0..1800) |_| {
+                const pos: [3]f64 = hop_phys.worldPositionF64();
+                if (!hop_started and pos[1] >= 7.0) {
+                    hop_started = true;
+                    hop_start_y = pos[1];
+                }
+                if (hop_started and pos[1] >= race.end_y) {
+                    break;
+                }
+                try hop_phys.stepSimulation(&world, .{
+                    .move_forward = 1.0,
+                    .sprint_held = is_running,
+                    .jump_held = hop_started,
+                    .jump_pressed = hop_started and hop_phys.canJump(),
+                }, 1.0 / 60.0);
+                if (hop_started) {
+                    hop_ticks += 1;
+                }
+            }
+            try expect(hop_started and hop_ticks > 0);
+            const hop_avg_speed: f64 = (hop_phys.worldPositionF64()[1] - hop_start_y) / (_f64(hop_ticks) / 60.0);
+            try expect(smooth_up.average_speed > hop_avg_speed * 1.15);
+        }
     }
 }
 
@@ -3523,7 +3790,7 @@ test "on the way down a low stair the eye stays out of the ceiling" {
     }
     try expect(phys_world.worldPositionF64()[1] > ceiling_from + 5.0);
     // Before the ceiling it is still far above its place, and under it as high as there is room.
-    try expect(offset_before > 0.3);
+    try expect(offset_before > 0.25);
     try expect(offset_there > 0.02 and offset_there < 0.03);
 }
 
@@ -3576,7 +3843,8 @@ test "over the seams of a floor, and along those of a wall, the body goes evenly
             defer phys_world.deinit();
             phys_world.bindQueryPointers(&world);
             phys_world.yaw_rad = way.yaw;
-            const speed: f64 = (if (is_running) @as(f64, 8.8) else 5.4) * _f64(cosRad(way.yaw));
+            const speed: f64 = (if (is_running) _f64(player_run_speed_mps) else _f64(player_walk_speed_mps)) *
+                _f64(cosRad(way.yaw));
             var last_y: f64 = 0.0;
             for (0..180) |tick| {
                 const input: PlayerInput = .{ .move_forward = 1.0, .sprint_held = is_running };
@@ -3768,7 +4036,7 @@ test "who is in the water gets out over a bank of up to two blocks, from any dep
                 try phys_world.stepSimulation(&sw, .{}, 1.0 / 60.0);
             }
             var highest_m: f64 = 0.0;
-            for (0..150) |_| {
+            for (0..220) |_| {
                 try phys_world.stepSimulation(&sw, .{ .move_forward = 1.0 }, 1.0 / 60.0);
                 highest_m = @max(highest_m, phys_world.worldPositionF64()[2]);
             }

@@ -2,6 +2,7 @@
 
 const zm = @import("zm");
 const Vec = zm.Vec;
+const vec2 = zm.vec2;
 const vec4 = zm.vec4;
 const shader_io = @import("sky_dome_vs_io.zig");
 const shader_externs = @import("sky_dome_vs_externs");
@@ -39,6 +40,7 @@ pub fn shaderMain(io_in: Io) Out {
     // opaque pixel that passed `.less` has depth < 1.0, so hardware Early-Z skips occluded sky pixels.
     out.position = vec4(ndc_x, ndc_y, 1.0, 1.0);
     out.ray_dir = vec4(rx, ry, rz, 0.0);
+    out.v_uv = vec2((ndc_x + 1.0) * 0.5, 1.0 - (ndc_y + 1.0) * 0.5);
     return out;
 }
 

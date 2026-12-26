@@ -95,7 +95,7 @@ pub const Daylight = struct {
 ///
 /// The game paints leaves and grass far brighter and greener than real ones, and in the woods light goes from leaf to
 /// leaf several times. With the colors as they are the shade became a deep green, and brown trunks olive.
-const colorfulness: f32 = 0.4;
+const colorfulness: f32 = 0.58;
 
 /// What a block that is lit shines back with, for the mean color of its picture as light. The three channels together
 /// keep their sum.

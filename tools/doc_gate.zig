@@ -13,6 +13,8 @@
 //!      is not published - so a new page cannot go unlisted, and a moved one cannot leave a dead link behind.
 //!   7. Every `<pre>` closes before the next one opens: a block left open makes the rest of the page one
 //!      preformatted block - its prose unwrapped, its headings and figures inside it.
+//!   8. No page holds more `<figure ... data-demo=...>` boxes than `demo_loader.most_demos`: past that ceiling
+//!      `demo_loader.js` refuses to start any demo on the page.
 //!
 //! One more property - every code block carries a language class - is not checked, because it cannot be decided
 //! mechanically: shell transcripts, MJCF and ASCII diagrams also live in bare `<pre><code>` blocks, and a diagram
@@ -26,6 +28,7 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const testing_allocator = std.testing.allocator;
 const indexOfScalarPos = std.mem.indexOfScalarPos;
 const cli = @import("cli");
+const demo_loader = @import("demo_loader");
 const Allocator = std.mem.Allocator;
 const Writer = Io.Writer;
 const File = Io.File;
@@ -232,6 +235,26 @@ fn firstUnclosedPre(src: []const u8) ?usize {
     return lineOf(src, left_open);
 }
 
+/// How many `<figure ... data-demo=...>` boxes `src` holds. Only `<figure` tags carrying a `data-demo=`
+/// attribute count, so plain `<figure>` diagrams and code samples mentioning `data-demo` do not trip it.
+fn countDemoBoxes(src: []const u8) usize {
+    var total: usize = 0;
+    var at: usize = 0;
+    while (indexOfPos(u8, src, at, "<figure")) |tag_start| {
+        at = tag_start + "<figure".len;
+        if (at >= src.len or (src[at] != ' ' and src[at] != '\t' and src[at] != '\n' and src[at] != '>')) {
+            continue;
+        }
+        const tag_end: usize = indexOfScalarPos(u8, src, at, '>') orelse break;
+        const attrs: []const u8 = src[at..tag_end];
+        if (indexOf(u8, attrs, "data-demo=") != null) {
+            total += 1;
+        }
+        at = tag_end + 1;
+    }
+    return total;
+}
+
 pub fn main(init: std.process.Init) !void {
     var arena: ArenaAllocator = .init(init.gpa);
     defer arena.deinit();
@@ -302,6 +325,15 @@ pub fn main(init: std.process.Init) !void {
             );
             failures += 1;
         }
+        const demo_boxes: usize = countDemoBoxes(src);
+        if (demo_boxes > demo_loader.most_demos) {
+            try w.print(
+                "doc-gate: {s}: {d} `figure[data-demo]` boxes, demo_loader.most_demos is {d} - " ++
+                    "raise `most_demos` in src/web/demo_loader.zig\n",
+                .{ path, demo_boxes, demo_loader.most_demos },
+            );
+            failures += 1;
+        }
         if (indexOf(u8, src, "fonts.googleapis") != null or
             indexOf(u8, src, "fonts.gstatic") != null)
         {
@@ -331,7 +363,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (failures == 0) {
         const summary: []const u8 = "one stylesheet, no script, no network, no id twice, every page reached, " ++
-            "every <pre> closed";
+            "every <pre> closed, demo counts within demo_loader.most_demos";
         try w.print("doc-gate: {d} pages, {s}.\n", .{ checked, summary });
         try File.stdout().writeStreamingAll(io, aw.written());
         return;
@@ -395,4 +427,15 @@ test "doc_gate: a <pre> left open is found at its line; closed ones, and one wri
     try expect(firstUnclosedPre("<pre>a\n<pre>b</pre>").? == 1);
     try expect(firstUnclosedPre("x\n<pre><code>left open").? == 2);
     try expect(firstUnclosedPre("<prefix>not a block</prefix>") == null);
+}
+
+test "doc_gate: only <figure ... data-demo=> boxes count toward demo_loader.most_demos" {
+    const sample: []const u8 =
+        \\<figure class="demo-embed" data-demo="a/"><iframe></iframe></figure>
+        \\<figure class="demo-embed"><svg></svg></figure>
+        \\<pre><code>call1(box, "getAttribute", string("data-demo"));</code></pre>
+        \\<figure data-demo="b/"><iframe></iframe></figure>
+    ;
+    try expect(countDemoBoxes(sample) == 2);
+    try expect(demo_loader.most_demos >= 128);
 }

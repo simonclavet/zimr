@@ -130,7 +130,7 @@ pub fn EntityShader(
                 }
             }
 
-            // Sun, moon and sky as strong as on the land (`land_shader.zig`).
+            // Sun, moon, sky hemisphere, and sunlit ground bounce matching `land_shader.zig`.
             const sky_light: f32 = io_in.u.daylight[0];
             const sky: f32 = (daylight.without_sky + daylight.whole_sky * sky_light) * day_bright;
             const sun: f32 =
@@ -138,12 +138,18 @@ pub fn EntityShader(
             const moon: f32 =
                 if (is_moon_up) facing_light * sky_light * (1.0 - day_bright) * daylight.moon * light_through else 0.0;
             const moon_color: Vec3 = daylight.moon_color;
+            const hemi_up: f32 = clamp01(normal[2] * 0.5 + 0.5);
+            const bounce_scale: f32 = (0.28 + 0.42 * day_bright) * (0.35 + 0.65 * sky_light);
+            const amb_r: f32 = lerp(io_in.u.sun_color[0] * 0.62 * bounce_scale, io_in.u.sky_ambient[0], hemi_up) * sky;
+            const amb_g: f32 = lerp(io_in.u.sun_color[1] * 0.66 * bounce_scale, io_in.u.sky_ambient[1], hemi_up) * sky;
+            const amb_b: f32 = lerp(io_in.u.sun_color[2] * 0.48 * bounce_scale, io_in.u.sky_ambient[2], hemi_up) * sky;
+            const back_sun: f32 = if (is_moon_up) 0.0 else clamp01(-toward_sun) * sky_light * day_bright * 0.14;
             var lit_r: f32 =
-                (io_in.u.sky_ambient[0] * sky + io_in.u.sun_color[0] * sun + moon_color[0] * moon) * hemi;
+                (amb_r + io_in.u.sun_color[0] * (sun + back_sun) + moon_color[0] * moon) * hemi;
             var lit_g: f32 =
-                (io_in.u.sky_ambient[1] * sky + io_in.u.sun_color[1] * sun + moon_color[1] * moon) * hemi;
+                (amb_g + io_in.u.sun_color[1] * (sun + back_sun) + moon_color[1] * moon) * hemi;
             var lit_b: f32 =
-                (io_in.u.sky_ambient[2] * sky + io_in.u.sun_color[2] * sun + moon_color[2] * moon) * hemi;
+                (amb_b + io_in.u.sun_color[2] * (sun + back_sun) + moon_color[2] * moon) * hemi;
 
             // 8-light dynamic flickering campfire lighting on all 3D firewood, food, cairns, flags, and hikers.
             // Each by a number known when the shader is built, as on the land (`land_shader.zig`).
@@ -186,14 +192,28 @@ pub fn EntityShader(
             var col_g: f32 = albedo[1] * (lit_g + emissive);
             var col_b: f32 = albedo[2] * (lit_b + emissive);
 
+            var entity_dist_m: f32 = 0.25;
             if (io_in.u.params[3] > 0.5) {
                 const dx: f32 = wp[0] - io_in.u.camera_pos[0];
                 const dy: f32 = wp[1] - io_in.u.camera_pos[1];
                 const dz: f32 = wp[2] - io_in.u.camera_pos[2];
                 const dist: f32 = sqrt(dx * dx + dy * dy + dz * dz);
+                entity_dist_m = clamp(dist, 0.05, 1024.0);
                 const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
                 const from_eye: Vec3 = vec3(dx * inv_dist, dy * inv_dist, dz * inv_dist);
-                const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
+                const mist_base_z: f32 = io_in.u.sky_ambient[3];
+                const fog_factor: f32 = distance_fog.combinedFog(
+                    dist,
+                    io_in.u.params[0],
+                    io_in.u.params[1],
+                    io_in.u.camera_pos[2] - mist_base_z,
+                    wp[2] - mist_base_z,
+                    io_in.u.sun_color[3],
+                    io_in.u.camera_pos[3],
+                    (io_in.u.camera_pos[0] + wp[0]) * 0.5,
+                    (io_in.u.camera_pos[1] + wp[1]) * 0.5,
+                    io_in.u.daylight[2],
+                );
                 const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
                 // Keep bright HDR flames cutting gently through light mist while still receding at long range.
                 const emissive_fog: f32 = fog_factor * (1.0 / (1.0 + emissive * 0.25));
@@ -202,11 +222,14 @@ pub fn EntityShader(
                 col_b = lerp(col_b, io_in.u.fog_color[2] + glow[2], emissive_fog);
             }
 
+            // Solid entities (`BlendMode.none`) encode positive linear distance in `hdr_scene_rt.a` for 3D god rays;
+            // translucent smoke/steam (`wp[3] > 0`, `BlendMode.alpha`) keeps its true opacity.
+            const out_alpha: f32 = if (wp[3] <= 1.0e-4) entity_dist_m else 1.0 - clamp01(wp[3]);
             out.out_color = vec4(
                 clamp(col_r, 0.0, 12.0),
                 clamp(col_g, 0.0, 12.0),
                 clamp(col_b, 0.0, 12.0),
-                1.0 - clamp01(wp[3]),
+                out_alpha,
             );
             return out;
         }

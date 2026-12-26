@@ -7,6 +7,7 @@ const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
+const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const lerp = zm.lerp;
 const pow = zm.pow;
@@ -96,24 +97,34 @@ pub fn shaderMain(io_in: Io) Out {
     const ndotv: f32 = clamp01(@abs(normal[0] * view_dir[0] + normal[1] * view_dir[1] + normal[2] * view_dir[2]));
     const fresnel: f32 = 0.06 + 0.78 * pow(1.0 - ndotv, 4.0);
 
-    // Half-vector specular sun glint on rippling water and glass.
-    const hx_raw: f32 = sun_dir[0] + view_dir[0];
-    const hy_raw: f32 = sun_dir[1] + view_dir[1];
-    const hz_raw: f32 = sun_dir[2] + view_dir[2];
-    const h_inv: f32 = 1.0 / @max(sqrt(hx_raw * hx_raw + hy_raw * hy_raw + hz_raw * hz_raw), 1.0e-5);
-    const ndoth: f32 = clamp01(@abs(normal[0] * hx_raw + normal[1] * hy_raw + normal[2] * hz_raw) * h_inv);
-    const spec_pow: f32 = if (is_water) 96.0 else 64.0;
-    const spec: f32 = pow(ndoth, spec_pow) * io_in.u.params[2] * 0.85;
-
-    // Dynamic shimmering campfire reflections dancing across mountain creek ripples at night!
-    var fire_refl_r: f32 = 0.0;
-    var fire_refl_g: f32 = 0.0;
-    var fire_refl_b: f32 = 0.0;
+    // Half-vector specular sun + silver moonlight glitter road on rippling alpine water and glass.
     const rip_nx: f32 = normal[0] + wave_u * 2.4;
     const rip_ny: f32 = normal[1] + wave_v * 2.4;
     const rip_nz: f32 = normal[2];
     const rip_inv: f32 = 1.0 / @max(sqrt(rip_nx * rip_nx + rip_ny * rip_ny + rip_nz * rip_nz), 1.0e-5);
     const rn: Vec3 = vec3(rip_nx * rip_inv, rip_ny * rip_inv, rip_nz * rip_inv);
+
+    const hx_raw: f32 = sun_dir[0] + view_dir[0];
+    const hy_raw: f32 = sun_dir[1] + view_dir[1];
+    const hz_raw: f32 = sun_dir[2] + view_dir[2];
+    const h_inv: f32 = 1.0 / @max(sqrt(hx_raw * hx_raw + hy_raw * hy_raw + hz_raw * hz_raw), 1.0e-5);
+    const ndoth: f32 = clamp01(@abs(rn[0] * hx_raw + rn[1] * hy_raw + rn[2] * hz_raw) * h_inv);
+    const spec_pow: f32 = if (is_water) 96.0 else 64.0;
+    const sun_up_water: f32 = clamp01((sun_dir[2] + 0.06) * 5.0);
+    const spec: f32 = (pow(ndoth, spec_pow) * 1.15 + pow(ndoth, 18.0) * 0.16) * sun_up_water;
+
+    const mhx_raw: f32 = -sun_dir[0] + view_dir[0];
+    const mhy_raw: f32 = -sun_dir[1] + view_dir[1];
+    const mhz_raw: f32 = -sun_dir[2] + view_dir[2];
+    const mh_inv: f32 = 1.0 / @max(sqrt(mhx_raw * mhx_raw + mhy_raw * mhy_raw + mhz_raw * mhz_raw), 1.0e-5);
+    const m_ndoth: f32 = clamp01(@abs(rn[0] * mhx_raw + rn[1] * mhy_raw + rn[2] * mhz_raw) * mh_inv);
+    const moon_up_water: f32 = clamp01((-sun_dir[2] + 0.04) * 5.0) * clamp01(io_in.u.sun_dir[3] * 3.2);
+    const moon_spec: f32 = (pow(m_ndoth, 72.0) * 1.25 + pow(m_ndoth, 14.0) * 0.14) * moon_up_water;
+
+    // Dynamic shimmering campfire reflections dancing across mountain creek ripples at night!
+    var fire_refl_r: f32 = 0.0;
+    var fire_refl_g: f32 = 0.0;
+    var fire_refl_b: f32 = 0.0;
     // Each by a number known when the shader is built, as on the land (`chunk_opaque_fs.zig`).
     inline for (0..8) |fire_index| {
         const glint: Vec3 = glintOfFire(
@@ -131,7 +142,19 @@ pub fn shaderMain(io_in: Io) Out {
     const sky_light: f32 = clamp01(n_sky[3]);
     const day_bright: f32 = io_in.u.params[2];
     const from_eye: Vec3 = vec3(-view_dir[0], -view_dir[1], -view_dir[2]);
-    const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
+    const mist_base_z: f32 = io_in.u.sky_ambient[3];
+    const fog_factor: f32 = distance_fog.combinedFog(
+        dist,
+        io_in.u.params[0],
+        io_in.u.params[1],
+        io_in.u.camera_pos[2] - mist_base_z,
+        wp_ao[2] - mist_base_z,
+        io_in.u.sun_color[3],
+        io_in.u.camera_pos[3],
+        (io_in.u.camera_pos[0] + wp_ao[0]) * 0.5,
+        (io_in.u.camera_pos[1] + wp_ao[1]) * 0.5,
+        time_sec,
+    );
     const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
 
     // Additive scattered light (`src0`) and Beer-Lambert background transmittance (`src1`).
@@ -144,9 +167,12 @@ pub fn shaderMain(io_in: Io) Out {
 
     if (is_water) {
         const ripple_hi: f32 = 0.85 + 0.15 * tex_col[0];
-        const refl_r: f32 = io_in.u.fog_color[0] * fresnel * 0.92 + io_in.u.sun_color[0] * spec + fire_refl_r;
-        const refl_g: f32 = io_in.u.fog_color[1] * fresnel * 0.95 + io_in.u.sun_color[1] * spec + fire_refl_g;
-        const refl_b: f32 = io_in.u.fog_color[2] * fresnel * 1.00 + io_in.u.sun_color[2] * spec + fire_refl_b;
+        const refl_r: f32 = io_in.u.fog_color[0] * fresnel * 0.92 + io_in.u.sun_color[0] * spec +
+            moon_spec * 0.72 + fire_refl_r;
+        const refl_g: f32 = io_in.u.fog_color[1] * fresnel * 0.95 + io_in.u.sun_color[1] * spec +
+            moon_spec * 0.84 + fire_refl_g;
+        const refl_b: f32 = io_in.u.fog_color[2] * fresnel * 1.00 + io_in.u.sun_color[2] * spec +
+            moon_spec * 1.12 + fire_refl_b;
 
         const scatter: f32 = (0.18 + 0.42 * sky_light) * day_bright * ripple_hi;
         add_r = 0.04 * scatter + refl_r;
@@ -164,10 +190,12 @@ pub fn shaderMain(io_in: Io) Out {
         const glass_lit: f32 = (0.45 + 0.55 * sky_light) * day_bright;
         const edge_w: f32 = 0.28 + 0.65 * is_edge;
         const edge_b: f32 = 0.34 + 0.62 * is_edge;
-        add_r = tex_col[0] * glass_lit * edge_w + io_in.u.sun_color[0] * spec * 0.5 + fire_refl_r * 0.4;
+        add_r = tex_col[0] * glass_lit * edge_w + io_in.u.sun_color[0] * spec * 0.5 +
+            moon_spec * 0.3 + fire_refl_r * 0.4;
         add_g = tex_col[1] * glass_lit * (0.30 + 0.65 * is_edge) + io_in.u.sun_color[1] * spec * 0.5 +
-            fire_refl_g * 0.4;
-        add_b = tex_col[2] * glass_lit * edge_b + io_in.u.sun_color[2] * spec * 0.5 + fire_refl_b * 0.4;
+            moon_spec * 0.35 + fire_refl_g * 0.4;
+        add_b = tex_col[2] * glass_lit * edge_b + io_in.u.sun_color[2] * spec * 0.5 +
+            moon_spec * 0.45 + fire_refl_b * 0.4;
 
         const pane_pass: f32 = 1.0 - is_edge * 0.88;
         trans_r = 0.68 * pane_pass;
@@ -175,7 +203,7 @@ pub fn shaderMain(io_in: Io) Out {
         trans_b = 0.90 * pane_pass;
     }
 
-    // Distance fog pushes `src0` toward fog_color and `src1` toward 0 (opaque horizon haze).
+    // Distance fog and valley mist push `src0` toward fog_color and `src1` toward 0 (opaque horizon haze).
     add_r = lerp(add_r, io_in.u.fog_color[0] + glow[0], fog_factor);
     add_g = lerp(add_g, io_in.u.fog_color[1] + glow[1], fog_factor);
     add_b = lerp(add_b, io_in.u.fog_color[2] + glow[2], fog_factor);
@@ -183,8 +211,10 @@ pub fn shaderMain(io_in: Io) Out {
     trans_g = lerp(trans_g, 0.0, fog_factor);
     trans_b = lerp(trans_b, 0.0, fog_factor);
 
-    out.out_color = vec4(@max(add_r, 0.0), @max(add_g, 0.0), @max(add_b, 0.0), 1.0);
-    out.blend_src_1 = vec4(clamp01(trans_r), clamp01(trans_g), clamp01(trans_b), 1.0);
+    // Write positive linear surface distance into `hdr_scene_rt.a` (`src0.a + 0 * dst.a`) so 3D god rays stop cleanly
+    // at the lake surface and never trigger the negative-alpha sky transmittance mask.
+    out.out_color = vec4(@max(add_r, 0.0), @max(add_g, 0.0), @max(add_b, 0.0), clamp(dist, 0.05, 1024.0));
+    out.blend_src_1 = vec4(clamp01(trans_r), clamp01(trans_g), clamp01(trans_b), 0.0);
     return out;
 }
 

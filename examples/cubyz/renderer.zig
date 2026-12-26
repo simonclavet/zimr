@@ -38,12 +38,14 @@ const felling = @import("felling.zig");
 const fire_occupancy = @import("fire_occupancy.zig");
 const frame_costs = @import("frame_costs.zig");
 const land_draws = @import("land_draws.zig");
+const landmarks = @import("landmarks.zig");
 const shadow_casters = @import("shadow_casters.zig");
 const texture_levels = @import("texture_levels.zig");
 const growth_tone = @import("shaders/growth_tone.zig");
 const camera = @import("camera.zig");
 const hiker = @import("hiker.zig");
 const hiker_outline = @import("hiker_outline.zig");
+const weather_fx = @import("weather_fx.zig");
 const things = @import("things.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 
@@ -62,6 +64,7 @@ const sel_vs_io = @import("cubyz_block_selection_vs_io");
 const sel_fs_io = @import("cubyz_block_selection_fs_io");
 const hdr_bright_fs_io = @import("cubyz_hdr_bloom_bright_fs_io");
 const hdr_blur_fs_io = @import("cubyz_hdr_bloom_blur_fs_io");
+const god_rays_fs_io = @import("cubyz_god_rays_fs_io");
 const hdr_comp_fs_io = @import("cubyz_hdr_composite_fs_io");
 const sun_shadow_vs_io = @import("cubyz_sun_shadow_vs_io");
 
@@ -81,6 +84,7 @@ const sel_fs_wgsl = @embedFile("block_selection_fs.wgsl");
 const hdr_vs_wgsl = @embedFile("hdr_fullscreen_vs.wgsl");
 const hdr_bright_fs_wgsl = @embedFile("hdr_bloom_bright_fs.wgsl");
 const hdr_blur_fs_wgsl = @embedFile("hdr_bloom_blur_fs.wgsl");
+const god_rays_fs_wgsl = @embedFile("god_rays_fs.wgsl");
 const hdr_comp_fs_wgsl = @embedFile("hdr_composite_fs.wgsl");
 const sun_shadow_vs_wgsl = @embedFile("sun_shadow_vs.wgsl");
 const sun_shadow_fs_wgsl = @embedFile("sun_shadow_fs.wgsl");
@@ -98,9 +102,11 @@ const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _i32 = zm._i32;
+const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const cross = zm.cross;
 const dot3 = zm.dot3;
+const exp = zm.exp;
 const length3 = zm.length3;
 const lerp = zm.lerp;
 const lookAtRh = zm.lookAtRh;
@@ -119,6 +125,7 @@ const vec = zm.vec;
 const vec4 = zm.vec4;
 const _u32 = zm._u32;
 const _usize = zm._usize;
+const Vec2 = zm.Vec2;
 
 /// Default GPU face arena capacity: 2,000,000 faces * 8 bytes = 16,000,000 bytes (~15.26 MiB).
 pub const default_face_arena_capacity: u32 = 2_000_000;
@@ -1694,8 +1701,8 @@ pub const BlockIconBaker = struct {
     }
 };
 
-/// Smooth day/sunset/night lighting and sky gradient shared by the sky dome, terrain fog, water,
-/// and entity shaders so distant hills melt seamlessly into the horizon at every time of day.
+/// Smooth day/sunset/twilight/night lighting, sky gradient, and dynamic valley mist schedule shared by
+/// the sky dome, terrain fog, water, entities, volumetric god rays, and lens flares.
 pub const AtmospherePalette = struct {
     /// xyz = unit vector toward the sun (the moon stands opposite), w = strength of the light that the moon spreads
     /// in the haze around it (`hazeGlow` in `shaders/distance_fog.zig`).
@@ -1709,58 +1716,157 @@ pub const AtmospherePalette = struct {
     sunset_amount: f32,
     /// Strength of the light that the sun spreads in the haze around it (`hazeGlow`).
     sun_glow: f32,
+    /// Clear-sky night intensity (`0` during golden hour/dawn, `1` at full night) gating moon/stars/aurora.
+    night_amount: f32,
+    /// Base exponential height-fog density (`1 / m`) at the local valley/lake floor (thick dawn/dusk/night, thin noon).
+    mist_density: f32,
+    /// Exponential altitude falloff (`1 / m`) keeping valley mist hugging lake basins below high snowy peaks.
+    mist_falloff_inv_m: f32,
 };
 
 fn mixF32(a: f32, b: f32, t: f32) f32 {
     return lerp(a, b, t);
 }
 
-/// Evaluate sun direction, directional/ambient light colors, and sky gradient for `day_phase` in
-/// `[0, 1]` (`0.25 = sunrise, 0.50 = noon, 0.75 = sunset, 0.0 = midnight`).
+fn smoothstepF32(edge0: f32, edge1: f32, x: f32) f32 {
+    const span: f32 = edge1 - edge0;
+    const denom: f32 = if (@abs(span) < 1.0e-5) (if (span < 0.0) -1.0e-5 else 1.0e-5) else span;
+    const t: f32 = clamp01((x - edge0) / denom);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+/// Evaluate sun direction, directional/ambient light colors, multi-mood alpine sky gradient, and dynamic
+/// valley mist density for `day_phase` in `[0, 1]` (`0.25 = sunrise, 0.50 = noon, 0.75 = sunset, 0.0 = midnight`).
 /// Called every frame by `WorldRenderer.renderWorld`.
 pub fn evaluateAtmosphere(day_phase: f32) AtmospherePalette {
     const toward_sun: Vec3 = backcountry.towardSun(day_phase);
     const sun_z: f32 = toward_sun[2];
     const sun_dir: Vec = normalize3(vec(toward_sun[0], toward_sun[1], sun_z));
 
-    const day_factor: f32 = clamp01((sun_z + 0.14) / 0.52);
-    const sunset_factor: f32 = clamp01(1.0 - @abs(sun_z - 0.06) / 0.28);
+    // Smooth solar regimes so dawn & golden hour stay luminous (never muddy brown) and stars appear only after sunset.
+    const day_factor: f32 = smoothstepF32(-0.12, 0.34, sun_z);
+    const golden_dx: f32 = (sun_z - 0.07) / 0.19;
+    const sunset_factor: f32 = exp(-golden_dx * golden_dx);
+    const twilight_dx: f32 = (sun_z + 0.06) / 0.15;
+    const twilight_factor: f32 = exp(-twilight_dx * twilight_dx);
+    const night_amount: f32 = smoothstepF32(0.03, -0.20, sun_z);
 
-    const zenith_red: f32 = mixF32(0.03, 0.22, day_factor) + sunset_factor * 0.16;
-    const zenith_green: f32 = mixF32(0.05, 0.48, day_factor) + sunset_factor * 0.04;
-    const zenith_blue: f32 = mixF32(0.12, 0.88, day_factor) - sunset_factor * 0.18;
+    // Morning dawn (0.22..0.34) pools thicker valley mist over lakes than crisp midday (0.50).
+    const dawn_dx: f32 = (day_phase - 0.27) / 0.08;
+    const dawn_mist: f32 = exp(-dawn_dx * dawn_dx);
 
-    const horizon_red: f32 = mixF32(0.06, 0.64, day_factor) + sunset_factor * 0.34;
-    const horizon_green: f32 = mixF32(0.08, 0.80, day_factor) + sunset_factor * 0.08;
-    const horizon_blue: f32 = mixF32(0.16, 0.94, day_factor) - sunset_factor * 0.36;
+    // Deep royal cobalt zenith (velvety midnight indigo at night; contrasts richly against golden sunset clouds).
+    const zenith_red: f32 = mixF32(0.010, 0.11, day_factor) + twilight_factor * 0.022;
+    const zenith_green: f32 = mixF32(0.020, 0.38, day_factor) - sunset_factor * 0.05;
+    const zenith_blue: f32 = mixF32(0.062, 0.88, day_factor) + twilight_factor * 0.06;
 
-    const ground_red: f32 = mixF32(0.04, 0.28, day_factor);
-    const ground_green: f32 = mixF32(0.05, 0.34, day_factor);
-    const ground_blue: f32 = mixF32(0.09, 0.40, day_factor);
+    // Horizon base haze (away from the sun): warm rose-gold at golden hour, deep alpine indigo at night.
+    const horizon_red: f32 = mixF32(0.036, 0.58, day_factor) + sunset_factor * 0.18 + twilight_factor * 0.04;
+    const horizon_green: f32 = mixF32(0.058, 0.78, day_factor) - sunset_factor * 0.09;
+    const horizon_blue: f32 = mixF32(0.128, 0.96, day_factor) - sunset_factor * 0.22 + twilight_factor * 0.08;
 
-    const sun_red: f32 = mixF32(0.28, 1.00, day_factor) + sunset_factor * 0.14;
-    const sun_green: f32 = mixF32(0.32, 0.96, day_factor) - sunset_factor * 0.24;
-    const sun_blue: f32 = mixF32(0.45, 0.86, day_factor) - sunset_factor * 0.44;
+    const ground_red: f32 = mixF32(0.028, 0.26, day_factor) + sunset_factor * 0.03;
+    const ground_green: f32 = mixF32(0.042, 0.32, day_factor);
+    const ground_blue: f32 = mixF32(0.082, 0.40, day_factor);
 
-    const ambient_red: f32 = mixF32(0.14, 0.42, day_factor) + sunset_factor * 0.08;
-    const ambient_green: f32 = mixF32(0.17, 0.50, day_factor);
-    const ambient_blue: f32 = mixF32(0.28, 0.64, day_factor) - sunset_factor * 0.12;
+    // Direct sunlight: crisp warm ivory at noon -> blazing HDR amber-gold at golden hour!
+    const sun_red: f32 = mixF32(0.30, 1.04, day_factor) + sunset_factor * 0.38;
+    const sun_green: f32 = mixF32(0.36, 0.98, day_factor) - sunset_factor * 0.14;
+    const sun_blue: f32 = mixF32(0.52, 0.90, day_factor) - sunset_factor * 0.44;
 
-    const day_brightness: f32 = mixF32(0.22, 1.00, day_factor);
-    const night_amount: f32 = clamp01(1.0 - day_brightness * 1.55); // as in `sky_dome_fs.zig`
-    const moon_glow: f32 = 0.26 * night_amount;
+    // Sky hemisphere ambient: cool alpine cobalt/lavender shadows + readable silver-blue moonlight at night!
+    const ambient_red: f32 = mixF32(0.20, 0.40, day_factor) + sunset_factor * 0.04;
+    const ambient_green: f32 = mixF32(0.26, 0.52, day_factor) - sunset_factor * 0.02;
+    const ambient_blue: f32 = mixF32(0.44, 0.72, day_factor) + twilight_factor * 0.08;
+
+    // Keep golden hour vivid on terrain and moonlit alpine nights clearly readable (`0.31..1.00`).
+    const day_brightness: f32 = mixF32(0.31, 1.00, smoothstepF32(-0.14, 0.24, sun_z));
+    const moon_glow: f32 = 0.24 * night_amount;
+
+    // Dynamic valley mist: hugs lakes & low pine hollows (`1 / 7.5 m` falloff) while snowy mountain peaks rise crisply!
+    const mist_density: f32 = 0.0014 + dawn_mist * 0.0068 + sunset_factor * 0.0052 + night_amount * 0.0046;
+    const mist_falloff_inv_m: f32 = mixF32(
+        1.0 / 24.0,
+        1.0 / 7.5,
+        clamp01(dawn_mist + sunset_factor * 0.85 + night_amount * 0.85),
+    );
 
     return .{
         .sun_dir = vec4(sun_dir[0], sun_dir[1], sun_dir[2], moon_glow),
-        .sun_color = vec4(clamp01(sun_red), clamp01(sun_green), clamp01(sun_blue), 1.0),
+        .sun_color = vec4(@max(sun_red, 0.0), @max(sun_green, 0.0), @max(sun_blue, 0.0), 1.0),
         .sky_ambient = vec4(clamp01(ambient_red), clamp01(ambient_green), clamp01(ambient_blue), 1.0),
         .zenith_color = vec4(clamp01(zenith_red), clamp01(zenith_green), clamp01(zenith_blue), 1.0),
-        .horizon_color = vec4(clamp01(horizon_red), clamp01(horizon_green), clamp01(horizon_blue), 1.0),
+        .horizon_color = vec4(
+            clamp(horizon_red, 0.0, 1.4),
+            clamp(horizon_green, 0.0, 1.4),
+            clamp(horizon_blue, 0.0, 1.4),
+            1.0,
+        ),
         .ground_color = vec4(clamp01(ground_red), clamp01(ground_green), clamp01(ground_blue), 1.0),
         .day_brightness = day_brightness,
         .sunset_amount = sunset_factor,
-        .sun_glow = 0.28 + 0.45 * sunset_factor,
+        .sun_glow = 0.22 + 0.44 * sunset_factor,
+        .night_amount = night_amount,
+        .mist_density = mist_density,
+        .mist_falloff_inv_m = mist_falloff_inv_m,
     };
+}
+
+/// Modulate the clear-sky `AtmospherePalette` with live alpine weather (`overcast_amount`, `rain_amount`,
+/// `snow_amount`, `mist_multiplier`) so rainstorms turn slate-brooding, snowstorms turn cool silver-indigo,
+/// and misty dawns swell valley fog without touching clear-weather aesthetics.
+fn applyWeatherToAtmosphere(base: AtmospherePalette, weather: weather_fx.WeatherSnapshot) AtmospherePalette {
+    var out: AtmospherePalette = base;
+    out.mist_density = base.mist_density * weather.mist_multiplier;
+    const ov: f32 = weather.overcast_amount;
+    if (ov <= 0.004) {
+        return out;
+    }
+
+    const db: f32 = base.day_brightness;
+    const snow_tint: f32 = weather.snow_amount;
+    // Rain brings moody blue-slate storm air; snow brings crisp luminous silver-blue alpine air.
+    const storm_zen_r: f32 = mixF32(0.068, 0.165, snow_tint) * db + 0.012;
+    const storm_zen_g: f32 = mixF32(0.092, 0.205, snow_tint) * db + 0.018;
+    const storm_zen_b: f32 = mixF32(0.132, 0.275, snow_tint) * db + 0.036;
+
+    const storm_hor_r: f32 = mixF32(0.19, 0.44, snow_tint) * db + 0.024 + base.sunset_amount * 0.10;
+    const storm_hor_g: f32 = mixF32(0.24, 0.49, snow_tint) * db + 0.032 + base.sunset_amount * 0.02;
+    const storm_hor_b: f32 = mixF32(0.31, 0.58, snow_tint) * db + 0.056;
+
+    const storm_amb_r: f32 = mixF32(0.22, 0.40, snow_tint) * db + 0.035;
+    const storm_amb_g: f32 = mixF32(0.26, 0.45, snow_tint) * db + 0.045;
+    const storm_amb_b: f32 = mixF32(0.32, 0.54, snow_tint) * db + 0.075;
+
+    out.zenith_color = vec4(
+        mixF32(base.zenith_color[0], storm_zen_r, ov * 0.78),
+        mixF32(base.zenith_color[1], storm_zen_g, ov * 0.78),
+        mixF32(base.zenith_color[2], storm_zen_b, ov * 0.78),
+        base.zenith_color[3],
+    );
+    out.horizon_color = vec4(
+        mixF32(base.horizon_color[0], storm_hor_r, ov * 0.72),
+        mixF32(base.horizon_color[1], storm_hor_g, ov * 0.72),
+        mixF32(base.horizon_color[2], storm_hor_b, ov * 0.72),
+        base.horizon_color[3],
+    );
+    out.sky_ambient = vec4(
+        mixF32(base.sky_ambient[0], storm_amb_r, ov * 0.52),
+        mixF32(base.sky_ambient[1], storm_amb_g, ov * 0.52),
+        mixF32(base.sky_ambient[2], storm_amb_b, ov * 0.52),
+        base.sky_ambient[3],
+    );
+    const sun_keep: f32 = 1.0 - 0.54 * ov;
+    out.sun_color = vec4(
+        base.sun_color[0] * sun_keep,
+        base.sun_color[1] * sun_keep,
+        base.sun_color[2] * sun_keep,
+        base.sun_color[3],
+    );
+    out.sun_glow = base.sun_glow * (1.0 - 0.45 * ov);
+    // Keep mountain ridges dissolving into storm haze by lifting the mist altitude ceiling slightly in storms.
+    out.mist_falloff_inv_m = base.mist_falloff_inv_m * (1.0 - 0.34 * ov);
+    return out;
 }
 
 /// Extract the 6 normalized inward-facing frustum planes from a column-major WebGPU/Vulkan `[0, 1]`
@@ -2413,9 +2519,13 @@ pub const WorldRenderer = struct {
     hdr_scene_rt: z.RenderTexture,
     bloom_a_rt: z.RenderTexture,
     bloom_b_rt: z.RenderTexture,
+    god_rays_rt: z.RenderTexture,
     hdr_width: u32,
     hdr_height: u32,
     bloom_primed: bool = false,
+    god_rays_primed: bool = false,
+    /// Smoothly damped local valley/lake floor altitude (world meters) anchoring dynamic height-layered mist.
+    valley_mist_z_m: ?f32 = null,
 
     chunk_desc_buf: z.wgpu.BufferHandle,
     indirect_cmds_buf: z.wgpu.BufferHandle,
@@ -2464,11 +2574,14 @@ pub const WorldRenderer = struct {
     bloom_bright_fs_res: z.shader.Resources(hdr_bright_fs_io),
     bloom_blur_h_fs_res: z.shader.Resources(hdr_blur_fs_io),
     bloom_blur_v_fs_res: z.shader.Resources(hdr_blur_fs_io),
+    god_rays_fs_res: z.shader.Resources(god_rays_fs_io),
     hdr_comp_fs_res: z.shader.Resources(hdr_comp_fs_io),
     bloom_bright_pipe: CustomPipeline,
     bloom_blur_pipe: CustomPipeline,
+    god_rays_pipe: CustomPipeline,
     hdr_comp_pipe: CustomPipeline,
     hiker_outline: hiker_outline.HikerOutline,
+    weather: weather_fx.WeatherRenderer,
 
     slots: []GpuChunkSlot,
     pos_to_slot: std.hash_map.Custom(voxel.ChunkPosition, u32, voxel.ChunkPosition.HashContext, 80) = .empty,
@@ -2496,10 +2609,18 @@ pub const WorldRenderer = struct {
         scene: z.RenderTexture,
         bloom_a: z.RenderTexture,
         bloom_b: z.RenderTexture,
+        god_rays: z.RenderTexture,
+
+        fn deinit(self: *HdrTargetSet) void {
+            self.god_rays.deinit();
+            self.bloom_b.deinit();
+            self.bloom_a.deinit();
+            self.scene.deinit();
+        }
     };
 
-    /// Allocate the full-res `.rgba16_float` HDR scene target (with `.depth24_plus`) plus the two
-    /// half-res ping-pong bloom textures (`bloom_a`, `bloom_b`). Shared by `init` and `ensureHdrTargets`.
+    /// Allocate the full-res `.rgba16_float` HDR scene target (with `.depth24_plus`), the two half-res
+    /// ping-pong bloom textures (`bloom_a`, `bloom_b`), and the quarter-res volumetric `god_rays` target.
     fn createHdrRenderTextures(
         device: z.wgpu.DeviceHandle,
         hdr_width: u32,
@@ -2507,6 +2628,8 @@ pub const WorldRenderer = struct {
     ) HdrTargetSet {
         const half_width: u32 = @max(hdr_width / 2, 1);
         const half_height: u32 = @max(hdr_height / 2, 1);
+        const quarter_width: u32 = @max(hdr_width / 4, 1);
+        const quarter_height: u32 = @max(hdr_height / 4, 1);
         return .{
             .scene = z.RenderTexture.create(device, .{
                 .width = hdr_width,
@@ -2529,6 +2652,13 @@ pub const WorldRenderer = struct {
                 .format = .rgba16_float,
                 .with_depth = false,
                 .label = "cubyz_bloom_b",
+            }),
+            .god_rays = z.RenderTexture.create(device, .{
+                .width = quarter_width,
+                .height = quarter_height,
+                .format = .rgba16_float,
+                .with_depth = false,
+                .label = "cubyz_god_rays",
             }),
         };
     }
@@ -2585,6 +2715,8 @@ pub const WorldRenderer = struct {
         errdefer bloom_a_rt.deinit();
         var bloom_b_rt: z.RenderTexture = hdr_targets.bloom_b;
         errdefer bloom_b_rt.deinit();
+        var god_rays_rt: z.RenderTexture = hdr_targets.god_rays;
+        errdefer god_rays_rt.deinit();
 
         const chunk_desc_bytes: u64 = @as(u64, max_slots) * @sizeOf(Vec);
         const chunk_desc_buf: z.wgpu.BufferHandle = z.wgpu.createBuffer(frame.gpu.device, .{
@@ -2887,31 +3019,49 @@ pub const WorldRenderer = struct {
 
         const half_width_f: f32 = _f32(@max(hdr_width / 2, 1));
         const half_height_f: f32 = _f32(@max(hdr_height / 2, 1));
+        const quarter_width_f: f32 = _f32(@max(hdr_width / 4, 1));
+        const quarter_height_f: f32 = _f32(@max(hdr_height / 4, 1));
         var bloom_bright_fs_res: z.shader.Resources(hdr_bright_fs_io) = try .init(allocator, frame.gpu, .{
-            .initial_ubo = .{ .params = vec4(1.04, 0.28, 0.0, 0.0) },
+            .initial_ubo = .{ .params = vec4(0.94, 0.34, 0.0, 0.0) },
             .src = hdr_scene_rt.asTexture(),
         });
         errdefer bloom_bright_fs_res.deinit();
 
         var bloom_blur_h_fs_res: z.shader.Resources(hdr_blur_fs_io) = try .init(allocator, frame.gpu, .{
-            .initial_ubo = .{ .dir = vec4(1.35 / half_width_f, 0.0, 0.0, 0.0) },
+            .initial_ubo = .{ .dir = vec4(1.65 / half_width_f, 0.0, 0.0, 0.0) },
             .src = bloom_a_rt.asTexture(),
         });
         errdefer bloom_blur_h_fs_res.deinit();
 
         var bloom_blur_v_fs_res: z.shader.Resources(hdr_blur_fs_io) = try .init(allocator, frame.gpu, .{
-            .initial_ubo = .{ .dir = vec4(0.0, 1.35 / half_height_f, 0.0, 0.0) },
+            .initial_ubo = .{ .dir = vec4(0.0, 1.65 / half_height_f, 0.0, 0.0) },
             .src = bloom_b_rt.asTexture(),
         });
         errdefer bloom_blur_v_fs_res.deinit();
 
+        var god_rays_fs_res: z.shader.Resources(god_rays_fs_io) = try .init(allocator, frame.gpu, .{
+            .initial_ubo = null,
+            .scene = hdr_scene_rt.asTexture(),
+            .sun_shadow = sun_shadow_rt.asTexture(),
+        });
+        errdefer god_rays_fs_res.deinit();
+
         var hdr_comp_fs_res: z.shader.Resources(hdr_comp_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = .{
-                .params = vec4(0.42, 0.0, 0.0, 1.0),
+                .params = vec4(0.46, 0.0, 0.0, 1.0),
                 .fire_glow = vec4(0.0, 0.0, 0.0, 0.0),
+                .flare_params = vec4(0.5, 0.5, 0.0, _f32(hdr_width) / _f32(@max(hdr_height, 1))),
+                .flare_color = vec4(1.0, 0.85, 0.55, 0.0),
+                .texel_sizes = vec4(
+                    1.0 / quarter_width_f,
+                    1.0 / quarter_height_f,
+                    1.0 / _f32(@max(hdr_width, 1)),
+                    1.0 / _f32(@max(hdr_height, 1)),
+                ),
             },
             .scene = hdr_scene_rt.asTexture(),
             .bloom = bloom_a_rt.asTexture(),
+            .god_rays = god_rays_rt.asTexture(),
         });
         errdefer hdr_comp_fs_res.deinit();
 
@@ -2947,6 +3097,22 @@ pub const WorldRenderer = struct {
         );
         errdefer bloom_blur_pipe.deinit();
 
+        var god_rays_pipe: CustomPipeline = try .init(
+            allocator,
+            frame.gpu,
+            hdr_vs_wgsl,
+            god_rays_fs_wgsl,
+            .{ .invalid, god_rays_fs_res.bg_layouts[1], god_rays_fs_res.bg_layouts[2], .invalid },
+            3,
+            .none,
+            .always,
+            .none,
+            .rgba16_float,
+            .undefined_,
+            "cubyz_god_rays",
+        );
+        errdefer god_rays_pipe.deinit();
+
         var hdr_comp_pipe: CustomPipeline = try .init(
             allocator,
             frame.gpu,
@@ -2966,6 +3132,9 @@ pub const WorldRenderer = struct {
         var local_outline: hiker_outline.HikerOutline = try .init(allocator, frame, hdr_width, hdr_height);
         errdefer local_outline.deinit();
 
+        var weather_renderer: weather_fx.WeatherRenderer = try .init(allocator, frame.gpu);
+        errdefer weather_renderer.deinit();
+
         var self: WorldRenderer = .{
             .allocator = allocator,
             .caps = caps,
@@ -2979,9 +3148,11 @@ pub const WorldRenderer = struct {
             .hdr_scene_rt = hdr_scene_rt,
             .bloom_a_rt = bloom_a_rt,
             .bloom_b_rt = bloom_b_rt,
+            .god_rays_rt = god_rays_rt,
             .hdr_width = hdr_width,
             .hdr_height = hdr_height,
             .bloom_primed = false,
+            .god_rays_primed = false,
             .chunk_desc_buf = chunk_desc_buf,
             .indirect_cmds_buf = indirect_cmds_buf,
             .indirect_loan_count = 0,
@@ -3013,11 +3184,14 @@ pub const WorldRenderer = struct {
             .bloom_bright_fs_res = bloom_bright_fs_res,
             .bloom_blur_h_fs_res = bloom_blur_h_fs_res,
             .bloom_blur_v_fs_res = bloom_blur_v_fs_res,
+            .god_rays_fs_res = god_rays_fs_res,
             .hdr_comp_fs_res = hdr_comp_fs_res,
             .bloom_bright_pipe = bloom_bright_pipe,
             .bloom_blur_pipe = bloom_blur_pipe,
+            .god_rays_pipe = god_rays_pipe,
             .hdr_comp_pipe = hdr_comp_pipe,
             .hiker_outline = local_outline,
+            .weather = weather_renderer,
             .slots = slots,
             .staging_origins = staging_origins,
             .staging_aabb_min = staging_aabb_min,
@@ -3034,7 +3208,7 @@ pub const WorldRenderer = struct {
         return self;
     }
 
-    /// Recreate the offscreen `.rgba16_float` HDR scene + bloom render textures and rebind their
+    /// Recreate the offscreen `.rgba16_float` HDR scene + bloom + god-rays render textures and rebind their
     /// shader resources whenever the window or canvas backing resolution changes. Called at the top
     /// of `renderWorld`; builds all replacements before tearing down the old targets so an OOM mid-resize
     /// leaves the previous frame's targets intact.
@@ -3047,24 +3221,22 @@ pub const WorldRenderer = struct {
         if (target_width == self.hdr_width and target_height == self.hdr_height) {
             return;
         }
-        const hdr_targets: HdrTargetSet = createHdrRenderTextures(frame.gpu.device, target_width, target_height);
+        var hdr_targets: HdrTargetSet = createHdrRenderTextures(frame.gpu.device, target_width, target_height);
         const half_width_f: f32 = _f32(@max(target_width / 2, 1));
         const half_height_f: f32 = _f32(@max(target_height / 2, 1));
+        const quarter_width_f: f32 = _f32(@max(target_width / 4, 1));
+        const quarter_height_f: f32 = _f32(@max(target_height / 4, 1));
+        const aspect: f32 = _f32(target_width) / _f32(@max(target_height, 1));
 
-        const new_bright: z.shader.Resources(hdr_bright_fs_io) = z.shader.Resources(hdr_bright_fs_io).init(
+        var new_bright: z.shader.Resources(hdr_bright_fs_io) = z.shader.Resources(hdr_bright_fs_io).init(
             self.allocator,
             frame.gpu,
             .{
-                .initial_ubo = .{ .params = vec4(1.04, 0.28, 0.0, 0.0) },
+                .initial_ubo = .{ .params = vec4(0.94, 0.34, 0.0, 0.0) },
                 .src = hdr_targets.scene.asTexture(),
             },
         ) catch |err| {
-            var scene_rt: z.RenderTexture = hdr_targets.scene;
-            var bloom_a_rt: z.RenderTexture = hdr_targets.bloom_a;
-            var bloom_b_rt: z.RenderTexture = hdr_targets.bloom_b;
-            scene_rt.deinit();
-            bloom_a_rt.deinit();
-            bloom_b_rt.deinit();
+            hdr_targets.deinit();
             std.log.warn("cubyz HDR resize bright res failed: {s}", .{@errorName(err)});
             return;
         };
@@ -3072,18 +3244,12 @@ pub const WorldRenderer = struct {
             self.allocator,
             frame.gpu,
             .{
-                .initial_ubo = .{ .dir = vec4(1.35 / half_width_f, 0.0, 0.0, 0.0) },
+                .initial_ubo = .{ .dir = vec4(1.65 / half_width_f, 0.0, 0.0, 0.0) },
                 .src = hdr_targets.bloom_a.asTexture(),
             },
         ) catch |err| {
-            var bright_tmp: z.shader.Resources(hdr_bright_fs_io) = new_bright;
-            bright_tmp.deinit();
-            var scene_rt: z.RenderTexture = hdr_targets.scene;
-            var bloom_a_rt: z.RenderTexture = hdr_targets.bloom_a;
-            var bloom_b_rt: z.RenderTexture = hdr_targets.bloom_b;
-            scene_rt.deinit();
-            bloom_a_rt.deinit();
-            bloom_b_rt.deinit();
+            new_bright.deinit();
+            hdr_targets.deinit();
             std.log.warn("cubyz HDR resize blur_h res failed: {s}", .{@errorName(err)});
             return;
         };
@@ -3091,20 +3257,30 @@ pub const WorldRenderer = struct {
             self.allocator,
             frame.gpu,
             .{
-                .initial_ubo = .{ .dir = vec4(0.0, 1.35 / half_height_f, 0.0, 0.0) },
+                .initial_ubo = .{ .dir = vec4(0.0, 1.65 / half_height_f, 0.0, 0.0) },
                 .src = hdr_targets.bloom_b.asTexture(),
             },
         ) catch |err| {
             new_blur_h.deinit();
-            var bright_tmp: z.shader.Resources(hdr_bright_fs_io) = new_bright;
-            bright_tmp.deinit();
-            var scene_rt: z.RenderTexture = hdr_targets.scene;
-            var bloom_a_rt: z.RenderTexture = hdr_targets.bloom_a;
-            var bloom_b_rt: z.RenderTexture = hdr_targets.bloom_b;
-            scene_rt.deinit();
-            bloom_a_rt.deinit();
-            bloom_b_rt.deinit();
+            new_bright.deinit();
+            hdr_targets.deinit();
             std.log.warn("cubyz HDR resize blur_v res failed: {s}", .{@errorName(err)});
+            return;
+        };
+        var new_god_rays: z.shader.Resources(god_rays_fs_io) = z.shader.Resources(god_rays_fs_io).init(
+            self.allocator,
+            frame.gpu,
+            .{
+                .initial_ubo = null,
+                .scene = hdr_targets.scene.asTexture(),
+                .sun_shadow = self.sun_shadow_rt.asTexture(),
+            },
+        ) catch |err| {
+            new_blur_v.deinit();
+            new_blur_h.deinit();
+            new_bright.deinit();
+            hdr_targets.deinit();
+            std.log.warn("cubyz HDR resize god_rays res failed: {s}", .{@errorName(err)});
             return;
         };
         const new_comp: z.shader.Resources(hdr_comp_fs_io) = z.shader.Resources(hdr_comp_fs_io).init(
@@ -3112,31 +3288,37 @@ pub const WorldRenderer = struct {
             frame.gpu,
             .{
                 .initial_ubo = .{
-                    .params = vec4(0.42, 0.0, 0.0, 1.0),
+                    .params = vec4(0.46, 0.0, 0.0, 1.0),
                     .fire_glow = vec4(0.0, 0.0, 0.0, 0.0),
+                    .flare_params = vec4(0.5, 0.5, 0.0, aspect),
+                    .flare_color = vec4(1.0, 0.85, 0.55, 0.0),
+                    .texel_sizes = vec4(
+                        1.0 / quarter_width_f,
+                        1.0 / quarter_height_f,
+                        1.0 / _f32(@max(target_width, 1)),
+                        1.0 / _f32(@max(target_height, 1)),
+                    ),
                 },
                 .scene = hdr_targets.scene.asTexture(),
                 .bloom = hdr_targets.bloom_a.asTexture(),
+                .god_rays = hdr_targets.god_rays.asTexture(),
             },
         ) catch |err| {
+            new_god_rays.deinit();
             new_blur_v.deinit();
             new_blur_h.deinit();
-            var bright_tmp: z.shader.Resources(hdr_bright_fs_io) = new_bright;
-            bright_tmp.deinit();
-            var scene_rt: z.RenderTexture = hdr_targets.scene;
-            var bloom_a_rt: z.RenderTexture = hdr_targets.bloom_a;
-            var bloom_b_rt: z.RenderTexture = hdr_targets.bloom_b;
-            scene_rt.deinit();
-            bloom_a_rt.deinit();
-            bloom_b_rt.deinit();
+            new_bright.deinit();
+            hdr_targets.deinit();
             std.log.warn("cubyz HDR resize comp res failed: {s}", .{@errorName(err)});
             return;
         };
 
         self.hdr_comp_fs_res.deinit();
+        self.god_rays_fs_res.deinit();
         self.bloom_blur_v_fs_res.deinit();
         self.bloom_blur_h_fs_res.deinit();
         self.bloom_bright_fs_res.deinit();
+        self.god_rays_rt.deinit();
         self.bloom_b_rt.deinit();
         self.bloom_a_rt.deinit();
         self.hdr_scene_rt.deinit();
@@ -3144,13 +3326,16 @@ pub const WorldRenderer = struct {
         self.hdr_scene_rt = hdr_targets.scene;
         self.bloom_a_rt = hdr_targets.bloom_a;
         self.bloom_b_rt = hdr_targets.bloom_b;
+        self.god_rays_rt = hdr_targets.god_rays;
         self.bloom_bright_fs_res = new_bright;
         self.bloom_blur_h_fs_res = new_blur_h;
         self.bloom_blur_v_fs_res = new_blur_v;
+        self.god_rays_fs_res = new_god_rays;
         self.hdr_comp_fs_res = new_comp;
         self.hdr_width = target_width;
         self.hdr_height = target_height;
         self.bloom_primed = false;
+        self.god_rays_primed = false;
         self.hiker_outline.ensureTarget(frame, target_width, target_height);
     }
 
@@ -3196,11 +3381,14 @@ pub const WorldRenderer = struct {
     pub fn deinit(self: *WorldRenderer) void {
         self.dropBouncedPicture();
         self.cull_pipe.deinit();
+        self.weather.deinit();
         self.hiker_outline.deinit();
         self.hdr_comp_pipe.deinit();
+        self.god_rays_pipe.deinit();
         self.bloom_blur_pipe.deinit();
         self.bloom_bright_pipe.deinit();
         self.hdr_comp_fs_res.deinit();
+        self.god_rays_fs_res.deinit();
         self.bloom_blur_v_fs_res.deinit();
         self.bloom_blur_h_fs_res.deinit();
         self.bloom_bright_fs_res.deinit();
@@ -3258,6 +3446,7 @@ pub const WorldRenderer = struct {
         }
         self.sun_shadow_rt.deinit();
         self.fire_occ_atlas.deinit();
+        self.god_rays_rt.deinit();
         self.bloom_b_rt.deinit();
         self.bloom_a_rt.deinit();
         self.hdr_scene_rt.deinit();
@@ -3735,7 +3924,22 @@ pub const WorldRenderer = struct {
         const proj_mat: Mat = perspectiveFovRh(fov_y_rad, aspect, physics.camera_near_m, view_distance_m);
         const view_proj: Mat = mulMat(proj_mat, view_mat);
         const frustum_planes: [6]Vec = extractFrustumPlanes(view_proj);
-        const atmosphere: AtmospherePalette = evaluateAtmosphere(day_phase);
+        const weather_snap: weather_fx.WeatherSnapshot = self.weather.stepAndSyncShelter(
+            frame.gpu,
+            world,
+            floating_origin,
+            eye_pos3,
+            frame.time.time,
+            frame.time.delta_time,
+        );
+        const atmosphere: AtmospherePalette = applyWeatherToAtmosphere(evaluateAtmosphere(day_phase), weather_snap);
+        const wind_params: Vec = vec4(
+            weather_snap.wind_dir[0],
+            weather_snap.wind_dir[1],
+            weather_snap.wind_phase,
+            weather_snap.foliage_sway_amp_m,
+        );
+        const wind_origin: Vec = weather_fx.packWindOrigin(floating_origin);
         const pixel_at_one_metre: f32 = 2.0 * tanRad(fov_y_rad * 0.5) / _f32(target_height);
         const view_axis: Vec = vec4(look_forward3[0], look_forward3[1], look_forward3[2], pixel_at_one_metre);
 
@@ -3947,20 +4151,66 @@ pub const WorldRenderer = struct {
         else
             atmosphere.ground_color;
         const sea_z_m: f64 = voxel.heightOf(world.terrain_generator.sea_level_z);
-        const eye_above_sea_m: f32 = @floatCast(_f64(floating_origin[2]) + _f64(eye_pos3[2]) - sea_z_m);
+        const eye_world_xy: Vec2 = .{
+            @floatCast(_f64(floating_origin[0]) + _f64(eye_pos3[0])),
+            @floatCast(_f64(floating_origin[1]) + _f64(eye_pos3[1])),
+        };
+        const lm_cell: [2]i32 = landmarks.cellOf(eye_world_xy);
+        const target_mist_z_m: f32 = if (world.terrain_generator.landmarkIn(lm_cell[0], lm_cell[1])) |lm|
+            (if (lm.hasLake()) @floatCast(voxel.heightOf(lm.water_z)) else @floatCast(sea_z_m))
+        else
+            @floatCast(sea_z_m);
+        const mist_floor_z_m: f32 = if (self.valley_mist_z_m) |prev_z| blk: {
+            const blend: f32 = 1.0 - exp(-@max(frame.time.delta_time, 0.0) * 1.5);
+            const next_z: f32 = lerp(prev_z, target_mist_z_m, clamp01(blend));
+            self.valley_mist_z_m = next_z;
+            break :blk next_z;
+        } else blk: {
+            self.valley_mist_z_m = target_mist_z_m;
+            break :blk target_mist_z_m;
+        };
+        const mist_base_local_z: f32 = @floatCast(_f64(mist_floor_z_m) - _f64(floating_origin[2]));
+        const eye_above_mist_m: f32 = eye_pos3[2] - mist_base_local_z;
+        // Slow atmospheric breathing wave so lake mist softly thickens and thins over time.
+        const mist_breath: f32 = 0.80 + 0.25 * (0.5 + 0.5 * sinRad(frame.time.time * 0.045));
+        const live_mist_density: f32 = if (eye_in_water) 0.0 else atmosphere.mist_density * mist_breath;
+        const live_mist_falloff: f32 = atmosphere.mist_falloff_inv_m;
+
+        // Pack valley mist parameters into unused `.w` slots shared across terrain, water, and world entities.
+        const world_sun_color: Vec = vec4(
+            active_sun_color[0],
+            active_sun_color[1],
+            active_sun_color[2],
+            live_mist_density,
+        );
+        const world_sky_ambient: Vec = vec4(
+            atmosphere.sky_ambient[0],
+            atmosphere.sky_ambient[1],
+            atmosphere.sky_ambient[2],
+            mist_base_local_z,
+        );
+        const world_camera_pos: Vec = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], live_mist_falloff);
+        const tan_half_fov: f32 = tanRad(fov_y_rad * 0.5);
 
         self.sky_vs_res.writeUbo(.{
-            .cam_forward_tan = vec4(look_forward[0], look_forward[1], look_forward[2], tanRad(fov_y_rad * 0.5)),
+            .cam_forward_tan = vec4(look_forward[0], look_forward[1], look_forward[2], tan_half_fov),
             .cam_right_aspect = vec4(cam_right[0], cam_right[1], cam_right[2], aspect),
             .cam_up = vec4(cam_up[0], cam_up[1], cam_up[2], 0.0),
         });
+        const cloud_steps_dial: f32 = if (resolution_scale < 0.70) 5.0 else 8.0;
         self.sky_fs_res.writeUbo(.{
             .sun_dir = atmosphere.sun_dir,
-            .zenith_color = active_zenith,
+            .zenith_color = vec4(active_zenith[0], active_zenith[1], active_zenith[2], live_mist_density),
             .horizon_color = active_fog_color,
-            .ground_color = active_ground,
+            .ground_color = vec4(active_ground[0], active_ground[1], active_ground[2], live_mist_falloff),
             .params = vec4(frame.time.time, atmosphere.day_brightness, atmosphere.sunset_amount, atmosphere.sun_glow),
-            .fog_range = vec4(fog_start, fog_end, eye_above_sea_m, if (eye_in_water) 1.0 else 0.0),
+            .fog_range = vec4(fog_start, fog_end, eye_above_mist_m, if (eye_in_water) 1.0 else 0.0),
+            .cloud_params = vec4(
+                _f32(self.hdr_width),
+                _f32(self.hdr_height),
+                cloud_steps_dial,
+                weather_snap.cloud_coverage,
+            ),
         });
 
         // 4b. Cluster top 8 dynamic firelights (campfires + active match flare + held torch).
@@ -4045,7 +4295,11 @@ pub const WorldRenderer = struct {
             self.shadow_view = shadow_view;
             self.shadow_light_vp = sun_light_vp;
             self.frames_since_shadow = 0;
-            self.sun_shadow_vs_res.writeUbo(.{ .light_vp = sun_light_vp });
+            self.sun_shadow_vs_res.writeUbo(.{
+                .light_vp = sun_light_vp,
+                .wind_params = wind_params,
+                .wind_origin = wind_origin,
+            });
             z.beginTextureModeRaw(frame.gl, self.sun_shadow_rt, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
             const shadow_pass: *z.PassState = frame.gl.pass;
             z.WgpuBackend.setPipelineHandle(shadow_pass, self.sun_shadow_pipeline.handle);
@@ -4133,14 +4387,16 @@ pub const WorldRenderer = struct {
             .view_proj = view_proj,
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
             .view_axis = view_axis,
+            .wind_params = wind_params,
+            .wind_origin = wind_origin,
         });
         const tone_turn_m: i32 = @trunc(growth_tone.turn_m);
         const land_settings: chunk_fs_io.Ubo = .{
             .sun_dir = active_sun_dir,
-            .sun_color = active_sun_color,
-            .sky_ambient = atmosphere.sky_ambient,
+            .sun_color = world_sun_color,
+            .sky_ambient = world_sky_ambient,
             .fog_color = active_fog_color,
-            .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
+            .camera_pos = world_camera_pos,
             .view_axis = view_axis,
             .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
             .fire_pos_rad = fire_pos_rad,
@@ -4151,8 +4407,8 @@ pub const WorldRenderer = struct {
             .origin_in_turn = vec4(
                 _f32(@mod(floating_origin[0], tone_turn_m)),
                 _f32(@mod(floating_origin[1], tone_turn_m)),
-                0.0,
-                0.0,
+                weather_snap.wetness,
+                weather_snap.snow_frost,
             ),
         };
         if (bounced_settings) |light_settings| {
@@ -4174,15 +4430,17 @@ pub const WorldRenderer = struct {
                 .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
                 // No overlap: where two faces of water covered a pixel, it would be blended twice.
                 .view_axis = vec4(look_forward3[0], look_forward3[1], look_forward3[2], 0.0),
+                .wind_params = vec4(0.0, 0.0, 0.0, 0.0),
+                .wind_origin = vec4(0.0, 0.0, 0.0, 0.0),
             });
             const water_flag: f32 = if (eye_in_water) 1.0 else 0.0;
             if (use_dual_source) {
                 self.chunk_trans_dual_fs_res.writeUbo(.{
                     .sun_dir = active_sun_dir,
-                    .sun_color = active_sun_color,
-                    .sky_ambient = atmosphere.sky_ambient,
+                    .sun_color = world_sun_color,
+                    .sky_ambient = world_sky_ambient,
                     .fog_color = active_fog_color,
-                    .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
+                    .camera_pos = world_camera_pos,
                     .view_axis = view_axis,
                     .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
                     .water_state = vec4(water_flag, 0.0, 0.0, 0.0),
@@ -4192,10 +4450,10 @@ pub const WorldRenderer = struct {
             } else {
                 self.chunk_trans_alpha_fs_res.writeUbo(.{
                     .sun_dir = active_sun_dir,
-                    .sun_color = active_sun_color,
-                    .sky_ambient = atmosphere.sky_ambient,
+                    .sun_color = world_sun_color,
+                    .sky_ambient = world_sky_ambient,
                     .fog_color = active_fog_color,
-                    .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
+                    .camera_pos = world_camera_pos,
                     .view_axis = view_axis,
                     .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
                     .water_state = vec4(water_flag, 0.0, 0.0, 0.0),
@@ -4212,14 +4470,14 @@ pub const WorldRenderer = struct {
             });
             const box_settings: entity_fs_io.Ubo = .{
                 .sun_dir = active_sun_dir,
-                .sun_color = active_sun_color,
-                .sky_ambient = atmosphere.sky_ambient,
+                .sun_color = world_sun_color,
+                .sky_ambient = world_sky_ambient,
                 .fog_color = active_fog_color,
-                .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
+                .camera_pos = world_camera_pos,
                 .params = vec4(fog_start, fog_end, atmosphere.day_brightness, 1.0),
                 .fire_pos_rad = fire_pos_rad,
                 .fire_col_int = fire_col_int,
-                .daylight = vec4(eye.skyLight(), 1.0, 0.0, 0.0),
+                .daylight = vec4(eye.skyLight(), 1.0, frame.time.time, 0.0),
                 .sun_shadow_params = sun_shadow_params,
                 .sun_light_vp = self.shadow_light_vp,
             };
@@ -4253,14 +4511,14 @@ pub const WorldRenderer = struct {
             });
             self.entity_held_fs_res.writeUbo(.{
                 .sun_dir = vec4(held_sun[0], held_sun[1], held_sun[2], 0.0),
-                .sun_color = active_sun_color,
+                .sun_color = vec4(active_sun_color[0], active_sun_color[1], active_sun_color[2], 0.0),
                 .sky_ambient = atmosphere.sky_ambient,
                 .fog_color = active_fog_color,
                 .camera_pos = vec4(0.0, 0.0, 0.0, 0.0),
                 .params = vec4(10.0, 20.0, @max(atmosphere.day_brightness, 0.55), 0.0),
                 .fire_pos_rad = held_fire_pos,
                 .fire_col_int = held_fire_col,
-                .daylight = vec4(eye.skyLight(), eye.sun_share, 0.0, 0.0),
+                .daylight = vec4(eye.skyLight(), eye.sun_share, frame.time.time, 0.0),
                 .sun_shadow_params = vec4(0.0, 0.0, 0.0, 0.0),
                 .sun_light_vp = self.shadow_light_vp,
             });
@@ -4296,7 +4554,8 @@ pub const WorldRenderer = struct {
         }
 
         // 5. Render the entire 3D scene into the full-res `.rgba16_float` + `.depth24_plus` HDR target.
-        z.beginTextureModeRaw(frame.gl, self.hdr_scene_rt, .{ .r = 10, .g = 14, .b = 22, .a = 255 });
+        // Alpha starts at 0 so only Early-Z-passing sky pixels write sky transmittance (`10..12`) for god rays.
+        z.beginTextureModeRaw(frame.gl, self.hdr_scene_rt, .{ .r = 10, .g = 14, .b = 22, .a = 0 });
         const hdr_pass: *z.PassState = frame.gl.pass;
 
         // The land and the boxes are drawn by the shaders that read the light that bounces, as soon as there is any.
@@ -4416,6 +4675,33 @@ pub const WorldRenderer = struct {
             });
         }
 
+        // 5e2. Single-draw GPU-instanced alpine rain streaks, snowflakes, drifting leaves & forest motes.
+        const weather_light_dir: Vec = if (moon_active)
+            vec4(-atmosphere.sun_dir[0], -atmosphere.sun_dir[1], -atmosphere.sun_dir[2], 0.0)
+        else
+            atmosphere.sun_dir;
+        const weather_light_color: Vec = if (moon_active)
+            vec4(0.62, 0.78, 1.08, 1.0)
+        else
+            active_sun_color;
+        self.weather.draw(hdr_pass, .{
+            .view_proj = view_proj,
+            .eye_pos_local = eye_pos3,
+            .cam_right = cam_right,
+            .cam_up = cam_up,
+            .floating_origin = floating_origin,
+            .active_light_dir = weather_light_dir,
+            .active_light_color = weather_light_color,
+            .sky_ambient = atmosphere.sky_ambient,
+            .day_brightness = atmosphere.day_brightness,
+            .sunset_amount = atmosphere.sunset_amount,
+            .moon_active = moon_active,
+            .time_sec = frame.time.time,
+            .resolution_scale = resolution_scale,
+            .eye_in_water = eye_in_water,
+            .snap = weather_snap,
+        });
+
         // 5f. Highlight outline of what the hand would take (`less_equal_no_write`, alpha blended).
         if (target_box != null) {
             z.WgpuBackend.setPipelineHandle(hdr_pass, self.sel_pipeline.handle);
@@ -4480,17 +4766,143 @@ pub const WorldRenderer = struct {
             self.bloom_primed = true;
         }
 
-        // 7. Composite HDR scene + bloom + underwater caustic shimmer + the glow of a fire close by at the rim.
+        // 6b. Quarter-res `.rgba16_float` hybrid 3D shadow-map + screen-space volumetric god rays (sun & moon).
+        const is_moon_shaft: bool = atmosphere.sun_dir[2] <= -0.06;
+        const active_light_dir: Vec = if (is_moon_shaft)
+            vec4(-atmosphere.sun_dir[0], -atmosphere.sun_dir[1], -atmosphere.sun_dir[2], 0.0)
+        else
+            atmosphere.sun_dir;
+        const z_cam: f32 = dot3(active_light_dir, look_forward);
+        const x_cam: f32 = dot3(active_light_dir, cam_right);
+        const y_cam: f32 = dot3(active_light_dir, cam_up);
+        const light_u: f32 = if (z_cam > 0.08)
+            0.5 + 0.5 * (x_cam / (z_cam * aspect * tan_half_fov))
+        else
+            -4.0;
+        const light_v: f32 = if (z_cam > 0.08)
+            0.5 - 0.5 * (y_cam / (z_cam * tan_half_fov))
+        else
+            -4.0;
+
+        const facing_fade: f32 = smoothstepF32(0.14, 0.54, z_cam);
+        const elev_fade: f32 = smoothstepF32(-0.04, 0.06, active_light_dir[2]);
+        // True 3D shadow-map shafts run at ALL 360-deg camera angles; radial shafts add cloud-break fans sunward.
+        const vol_3d_base: f32 = if (is_moon_shaft)
+            0.54 * atmosphere.night_amount
+        else
+            0.70 + 1.42 * atmosphere.sunset_amount;
+        const vol_3d_intensity: f32 = if (eye_in_water or !sun_shadow_active)
+            0.0
+        else
+            elev_fade * vol_3d_base * weather_snap.god_ray_scale;
+
+        const radial_base: f32 = if (is_moon_shaft)
+            0.36 * atmosphere.night_amount
+        else
+            0.30 + 0.64 * atmosphere.sunset_amount;
+        const radial_intensity: f32 = if (eye_in_water)
+            0.0
+        else
+            facing_fade * elev_fade * radial_base * weather_snap.god_ray_scale;
+
+        const quarter_w: f32 = _f32(@max(self.hdr_width / 4, 1));
+        const quarter_h: f32 = _f32(@max(self.hdr_height / 4, 1));
+        const vol_steps_dial: f32 = if (resolution_scale < 0.70) 12.0 else 18.0;
+        const run_god_rays: bool = !eye_in_water and (vol_3d_intensity > 0.004 or radial_intensity > 0.004);
+        if (run_god_rays) {
+            const shaft_color: Vec = if (is_moon_shaft)
+                vec4(0.58, 0.76, 1.12, aspect)
+            else
+                vec4(
+                    lerp(@as(f32, 1.06), @as(f32, 1.48), atmosphere.sunset_amount),
+                    lerp(@as(f32, 0.97), @as(f32, 0.76), atmosphere.sunset_amount),
+                    lerp(@as(f32, 0.82), @as(f32, 0.34), atmosphere.sunset_amount),
+                    aspect,
+                );
+            const source_spread: f32 = if (is_moon_shaft)
+                3.8
+            else
+                lerp(@as(f32, 4.2), @as(f32, 2.1), atmosphere.sunset_amount);
+            self.god_rays_fs_res.writeUbo(.{
+                .light_uv_params = vec4(light_u, light_v, radial_intensity, 0.88),
+                .shaft_color_aspect = shaft_color,
+                .res_time = vec4(quarter_w, quarter_h, frame.time.time, source_spread),
+                .cam_forward_tan = vec4(look_forward[0], look_forward[1], look_forward[2], tan_half_fov),
+                .cam_right_aspect = vec4(cam_right[0], cam_right[1], cam_right[2], aspect),
+                .cam_up_steps = vec4(cam_up[0], cam_up[1], cam_up[2], vol_steps_dial),
+                .camera_pos_mist_z = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], mist_base_local_z),
+                .active_light_mist = vec4(
+                    active_light_dir[0],
+                    active_light_dir[1],
+                    active_light_dir[2],
+                    live_mist_density,
+                ),
+                .vol_params = vec4(
+                    if (sun_shadow_active) 1.0 else 0.0,
+                    vol_3d_intensity,
+                    live_mist_falloff,
+                    atmosphere.sunset_amount,
+                ),
+                .sun_light_vp = self.shadow_light_vp,
+            });
+            z.beginTextureModeRaw(frame.gl, self.god_rays_rt, .{ .r = 0, .g = 0, .b = 0, .a = 255 });
+            const rays_pass: *z.PassState = frame.gl.pass;
+            z.WgpuBackend.setPipelineHandle(rays_pass, self.god_rays_pipe.handle);
+            z.WgpuBackend.invalidateBindGroups(rays_pass);
+            self.god_rays_fs_res.bind(rays_pass);
+            z.wgpu.render_pass.draw(rays_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
+            z.endTextureModeRaw(frame.gl);
+            self.god_rays_primed = true;
+        } else if (!self.god_rays_primed) {
+            // Prime god_rays_rt layout once on Vulkan so sampling it with strength=0 stays validation-clean.
+            z.beginTextureModeRaw(frame.gl, self.god_rays_rt, .{ .r = 0, .g = 0, .b = 0, .a = 255 });
+            z.endTextureModeRaw(frame.gl);
+            self.god_rays_primed = true;
+        }
+
+        // 7. Composite HDR scene + bloom + god rays + tree-occluded lens flares + underwater caustics + campfire rim.
+        const on_screen_margin: f32 = @max(@abs(light_u - 0.5) * 2.0, @abs(light_v - 0.5) * 2.0);
+        const edge_fade: f32 = 1.0 - smoothstepF32(0.88, 1.06, on_screen_margin);
+        const flare_base: f32 = if (is_moon_shaft)
+            0.24 * atmosphere.night_amount
+        else
+            0.42 + 0.48 * atmosphere.sunset_amount;
+        const flare_intensity: f32 = if (eye_in_water or z_cam <= 0.15)
+            0.0
+        else
+            facing_fade * elev_fade * edge_fade * flare_base;
+        const flare_color: Vec = if (is_moon_shaft)
+            vec4(0.72, 0.84, 1.12, 0.0)
+        else
+            vec4(
+                lerp(@as(f32, 1.10), @as(f32, 1.38), atmosphere.sunset_amount),
+                lerp(@as(f32, 0.98), @as(f32, 0.80), atmosphere.sunset_amount),
+                lerp(@as(f32, 0.84), @as(f32, 0.42), atmosphere.sunset_amount),
+                0.0,
+            );
         const glow_scale: f32 = if (atmosphere.sun_dir[2] < 0.0) 1.0 else 0.35;
         const fire_glow: f32 = clamp01(bc.vitals.fire_warmth * glow_scale);
         self.hdr_comp_fs_res.writeUbo(.{
             .params = vec4(
-                if (bloom_enabled) 0.42 else 0.0,
+                if (bloom_enabled) 0.48 else 0.0,
                 if (eye_in_water) 1.0 else 0.0,
                 frame.time.time,
                 eye.exposure(atmosphere.day_brightness, bc.vitals.fire_warmth),
             ),
-            .fire_glow = vec4(fire_glow, 0.0, 0.0, 0.0),
+            .fire_glow = vec4(
+                fire_glow,
+                atmosphere.sunset_amount,
+                if (run_god_rays) 1.0 else 0.0,
+                if (is_moon_shaft) 1.0 else 0.0,
+            ),
+            .flare_params = vec4(light_u, light_v, flare_intensity, aspect),
+            .flare_color = flare_color,
+            .texel_sizes = vec4(
+                1.0 / quarter_w,
+                1.0 / quarter_h,
+                1.0 / _f32(@max(self.hdr_width, 1)),
+                1.0 / _f32(@max(self.hdr_height, 1)),
+            ),
         });
         const swapchain_pass: *z.PassState = frame.gl.pass;
         frame.gl.flushBeforeMaterialSwap();
@@ -4500,7 +4912,9 @@ pub const WorldRenderer = struct {
         z.wgpu.render_pass.draw(swapchain_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
 
         // 7b. Local hiker see-through dark-ink + light-rim silhouette contour (post-tonemap, pre-HUD/reticle).
-        self.hiker_outline.drawContour(swapchain_pass);
+        const fb_width: u32 = if (frame.gpu.depth_width > 0) frame.gpu.depth_width else trunci(u32, screen_width);
+        const fb_height: u32 = if (frame.gpu.depth_height > 0) frame.gpu.depth_height else trunci(u32, screen_height);
+        self.hiker_outline.drawContour(swapchain_pass, fb_width, fb_height);
 
         // 8. Restore 2D batch pipeline & bind groups for crisp HUD/UI rendering on top.
         z.WgpuBackend.invalidateBindGroups(swapchain_pass);

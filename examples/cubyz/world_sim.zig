@@ -459,6 +459,26 @@ pub const ServerWorld = struct {
     pub const GroundMap =
         std.hash_map.Custom(voxel.ChunkPosition, voxel.GroundSpan, voxel.ChunkPosition.HashContext, 80);
 
+    /// Client-side alpine weather override set by `/weather clear|mist|rain|snow|auto`.
+    /// Purely visual (physics, blocks, and saves stay 100% pure cubes and deterministic).
+    pub const WeatherPreset = enum(u8) {
+        auto,
+        clear,
+        mist,
+        rain,
+        snow,
+
+        pub fn label(self: WeatherPreset) []const u8 {
+            return switch (self) {
+                .auto => "auto",
+                .clear => "clear",
+                .mist => "mist",
+                .rain => "rain",
+                .snow => "snow",
+            };
+        }
+    };
+
     allocator: Allocator,
     world_seed: u64,
     block_registry: *const voxel.BlockRegistry,
@@ -478,6 +498,8 @@ pub const ServerWorld = struct {
     pending_updates: ArrayList(BlockUpdateEvent) = .empty,
     tick_count: u64 = 0,
     world_time_ticks: u64 = 6000,
+    weather_preset: WeatherPreset = .auto,
+    weather_command_seq: u32 = 0,
     next_player_id: u32 = 1,
     total_chunks_generated: u64 = 0,
     total_chunks_loaded_from_disk: u64 = 0,
@@ -1379,6 +1401,27 @@ pub const ServerWorld = struct {
                 return bufPrint(out_reply, "Set world time to {d}", .{self.world_time_ticks}) catch out_reply[0..0];
             }
             return bufPrint(out_reply, "World time: {d}", .{self.world_time_ticks}) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/weather")) {
+            if (tokens.next()) |mode_text| {
+                const next_preset: WeatherPreset = if (eql(u8, mode_text, "auto"))
+                    .auto
+                else if (eql(u8, mode_text, "clear"))
+                    .clear
+                else if (eql(u8, mode_text, "mist") or eql(u8, mode_text, "fog"))
+                    .mist
+                else if (eql(u8, mode_text, "rain") or eql(u8, mode_text, "storm"))
+                    .rain
+                else if (eql(u8, mode_text, "snow"))
+                    .snow
+                else {
+                    return "Usage: /weather <auto|clear|mist|rain|snow>";
+                };
+                self.weather_preset = next_preset;
+                self.weather_command_seq +%= 1;
+                return bufPrint(out_reply, "Weather set to {s}", .{next_preset.label()}) catch out_reply[0..0];
+            }
+            return bufPrint(out_reply, "Weather: {s}", .{self.weather_preset.label()}) catch out_reply[0..0];
         }
         if (eql(u8, verb, "/tp") and player_index < self.players.items.len) {
             const x_text: []const u8 = tokens.next() orelse return "Usage: /tp <x> <y> <z>";
