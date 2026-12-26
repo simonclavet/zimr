@@ -1,6 +1,6 @@
 //! examples/cubyz/shaders/chunk_transparent_alpha_fs_io.zig - single-source alpha fallback FS schema.
 //!
-//! Identical uniform/sampler layout to `chunk_transparent_dual_fs_io.zig`, used automatically on
+//! Identical uniform/sampler/storage layout to `chunk_transparent_dual_fs_io.zig`, used automatically on
 //! WebGPU/Vulkan devices that do not advertise `dual-source-blending`.
 
 const zm = @import("zm");
@@ -22,6 +22,11 @@ pub const Samplers = struct {
     block_atlas: shader.Sampler2DArray(.albedo, .{}),
 };
 
+/// Zero-copy read of the local 128x128 toroidal 2D shallow-water ripple + foam grid (`Group 2, Binding 1`).
+pub const Storage = struct {
+    water_surface: shader.StorageBuf(Vec, .read),
+};
+
 pub const Ubo = struct {
     sun_dir: Vec,
     sun_color: Vec,
@@ -32,6 +37,9 @@ pub const Ubo = struct {
     view_axis: Vec,
     params: Vec,
     water_state: Vec,
+    water_grid: Vec,
+    water_env: Vec,
+    water_weather: Vec,
     fire_pos_rad: [8]Vec,
     fire_col_int: [8]Vec,
 };

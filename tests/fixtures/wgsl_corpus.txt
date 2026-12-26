@@ -137,10 +137,11 @@ shader examples/cubyz/shaders/chunk_transparent_alpha_fs
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(1) @binding(0) var block_atlas: texture_2d_array<f32>
   interface @group(1) @binding(1) var block_atlas_sampler: sampler
-  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
+  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
+  interface @group(2) @binding(1) var<storage, read> water_surface: {array<vec4<f32>>}
+  output 96838a6456ff437d51afe899e53d09a1 2662e851a3908796ffefb272784e8e5a
+  output 99b2e5137da57264a7de47dacea9cf91 e7f07ca344ba5ac3621884dbb87571bc
   output edaf0f6214d0e50ca93b9a9240967262 aee273d2879e58230393556b5bb30fe9
-  output 86a68c94e65f8c61aa7df12b980edfc6 aee273d2879e58230393556b5bb30fe9
-  output ddc6941972e39e98da643861ee1b5392 74157e0bbcf06c7c55a02d97fffe7ed1
 
 shader examples/cubyz/shaders/chunk_transparent_dual_fs
   interface @fragment entry
@@ -152,10 +153,11 @@ shader examples/cubyz/shaders/chunk_transparent_dual_fs
   interface entry out @location(0) @blend_src(1) blend_src_1: vec4<f32>
   interface @group(1) @binding(0) var block_atlas: texture_2d_array<f32>
   interface @group(1) @binding(1) var block_atlas_sampler: sampler
-  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
+  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
+  interface @group(2) @binding(1) var<storage, read> water_surface: {array<vec4<f32>>}
+  output 5a5e520d4d736d8a2c4147f6d288f8a9 f6a9c0af9cd517203e039cbc473d75a5
+  output 6b6783e32cdc6747b276a4ca0aa5e002 283ef1c78d9a1292ed622f0efbc70739
   output e65d2bf24fb7b89345cd004758e544f6 f8a29970e548735baadd9b6eeab55142
-  output ee75fe046baa655e1bd2f531e5f6a4e1 04c67aee54a131224d04d7705962855e
-  output 4159a952fbdfc030d5648d2d4946e2bf 65ad6c62801cae5cffb59a11257b1920
 
 shader examples/cubyz/shaders/entity_bounced_fs
   interface @fragment entry

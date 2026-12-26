@@ -35,6 +35,7 @@ const meshing = @import("meshing.zig");
 const entities_fx = @import("entities_fx.zig");
 const landmarks = @import("landmarks.zig");
 const stream_chute = @import("stream_chute.zig");
+const water_surface = @import("water_surface.zig");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -2936,6 +2937,67 @@ pub const VoxelPhysicsWorld = struct {
                 .velocity = .{ motion.lin_vel[0], motion.lin_vel[1], motion.lin_vel[2] },
                 .active = true,
             };
+        }
+        return count;
+    }
+
+    /// Pack up to `water_surface.max_splash_bodies` nearby dynamic bodies (boats, firewood logs, boulders,
+    /// crates, branches, thrown stones/things) within the 32x32 m lake ripple bubble. Zero allocations.
+    pub fn collectWaterSplashBodies(
+        self: *const VoxelPhysicsWorld,
+        out: *[water_surface.max_splash_bodies]water_surface.DynamicSplashBody,
+    ) usize {
+        const player_world: [3]f64 = self.worldPositionF64();
+        const px: f32 = @floatCast(player_world[0]);
+        const py: f32 = @floatCast(player_world[1]);
+        var count: usize = 0;
+
+        for (self.dynamic_bodies.items) |entry| {
+            if (count >= water_surface.max_splash_bodies) {
+                break;
+            }
+            const is_boat: bool = entry.kind == .boat;
+            const eligible: bool = switch (entry.kind) {
+                .boat, .firewood_log, .firewood_branch, .crate, .boulder, .thing => true,
+                else => false,
+            };
+            if (!eligible) {
+                continue;
+            }
+            const body_index: phys.BodyIndex = entry.handle.index();
+            const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
+            if (!body.in_broadphase) {
+                continue;
+            }
+            const cx: f32 = @floatCast(_f64(self.floating_origin[0]) + _f64(body.com_pos[0]));
+            const cy: f32 = @floatCast(_f64(self.floating_origin[1]) + _f64(body.com_pos[1]));
+            const cz: f32 = @floatCast(_f64(self.floating_origin[2]) + _f64(body.com_pos[2]));
+            const dx: f32 = cx - px;
+            const dy: f32 = cy - py;
+            if (dx * dx + dy * dy > 16.0 * 16.0) {
+                continue;
+            }
+            const motion: *const phys.Motion = &self.phys_world.motion[body_index];
+            var fwd_xy: [2]f32 = .{ 1.0, 0.0 };
+            if (is_boat) {
+                const local_fwd: Vec = if (entry.half_extent[1] >= entry.half_extent[0])
+                    vec(0.0, 1.0, 0.0)
+                else
+                    vec(1.0, 0.0, 0.0);
+                const wf: Vec = rotate(body.rot, local_fwd);
+                const len_xy: f32 = sqrt(wf[0] * wf[0] + wf[1] * wf[1]);
+                if (len_xy > 1.0e-4) {
+                    fwd_xy = .{ wf[0] / len_xy, wf[1] / len_xy };
+                }
+            }
+            out[count] = .{
+                .world_pos = .{ cx, cy, cz },
+                .velocity = .{ motion.lin_vel[0], motion.lin_vel[1], motion.lin_vel[2] },
+                .forward_xy = fwd_xy,
+                .half_extent = .{ entry.half_extent[0], entry.half_extent[1], entry.half_extent[2] },
+                .is_boat = is_boat,
+            };
+            count += 1;
         }
         return count;
     }

@@ -70,6 +70,7 @@ pub const hands = @import("hands.zig");
 pub const needs = @import("needs.zig");
 pub const stream_chute = @import("stream_chute.zig");
 pub const stream_fluid = @import("stream_fluid.zig");
+pub const water_surface = @import("water_surface.zig");
 pub const texture_levels = @import("texture_levels.zig");
 const block_size = @import("shaders/block_size.zig");
 const closed_seams = @import("shaders/closed_seams.zig");
@@ -2878,6 +2879,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         if (changed > 0) {
             app_state.world_renderer.stream_fluid.notifyBlockEdit(edit.box.low);
             app_state.world_renderer.stream_fluid.notifyBlockEdit(edit.box.high);
+            app_state.world_renderer.water_surface.notifyBlockEdit(edit.box.low);
+            app_state.world_renderer.water_surface.notifyBlockEdit(edit.box.high);
         }
         if (app_state.phys_world) |*phys_world| {
             phys_world.wakeBodiesAt(edit.box) catch |err| {
@@ -5826,12 +5829,20 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 null;
             var stream_obs_buf: [stream_chute.max_water_obstacles]stream_chute.WaterObstacle = undefined;
             const stream_obs_count: usize = phys_world.collectStreamObstacles(&stream_obs_buf);
+            var splash_buf: [water_surface.max_splash_bodies]water_surface.DynamicSplashBody = undefined;
+            const splash_count: usize = phys_world.collectWaterSplashBodies(&splash_buf);
             const stream_opts: renderer.WorldRenderer.StreamViewOptions = .{
                 .detail = app_state.ui_state.settings.stream_detail,
                 .is_phone = app_state.touch.is_in_use,
                 .allow_auto_adapt = (z.host.kind != .headless) and app_state.costs.running == null,
                 .whole_frame_ms = app_state.last_frame.whole_ms,
                 .obstacles = stream_obs_buf[0..stream_obs_count],
+                .player_vel = .{
+                    phys_world.player.linear_velocity[0],
+                    phys_world.player.linear_velocity[1],
+                    phys_world.player.linear_velocity[2],
+                },
+                .splash_bodies = splash_buf[0..splash_count],
             };
             const drawing_began_ms: f64 = z.monotonicMilliseconds();
             app_state.world_renderer.renderWorld(

@@ -598,6 +598,16 @@ pub const StreamFluidRenderer = if (has_client) struct {
         };
     }
 
+    /// Active waterfall/creek source shared with `water_surface` so plunge pools drive 2D lake cove surges & foam.
+    pub fn activeSource(self: *const StreamFluidRenderer) stream_chute.StreamSource {
+        return if (self.state == .active) self.last_source else .{};
+    }
+
+    /// Current `AutoGovernor` or manual `QualityNotch` shared with `water_surface` to scale 2D SWE substeps.
+    pub fn currentNotch(self: *const StreamFluidRenderer) QualityNotch {
+        return self.current_notch;
+    }
+
     fn ensureRibbonPipeline(self: *StreamFluidRenderer, gpu_frame: *z.GpuFrame) !void {
         if (self.ribbon_ready) {
             return;
@@ -1321,6 +1331,12 @@ pub const StreamFluidRenderer = if (has_client) struct {
     }
     pub fn hudStatus(_: *const @This()) HudStatus {
         return .{};
+    }
+    pub fn activeSource(_: *const @This()) stream_chute.StreamSource {
+        return .{};
+    }
+    pub fn currentNotch(_: *const @This()) QualityNotch {
+        return .off;
     }
 };
 

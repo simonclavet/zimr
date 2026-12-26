@@ -9093,6 +9093,11 @@ pub fn build(b: *std.Build) void {
                         "countSlices", "sumSlices",  "placeInSlices",
                     },
                 },
+                // Local toroidal 128x128 2D shallow-water lake ripple & advected foam solver (zero replication).
+                .{
+                    .basename = "water_surface_kernels",
+                    .entries = &.{ "clearShifted", "stepWave", "advectFoam" },
+                },
             },
             .configure = configureCubyzApp,
         },
@@ -11382,6 +11387,11 @@ pub fn build(b: *std.Build) void {
             .step = "test-stream-fluid",
             .root = "examples/cubyz/stream_fluid_kernels_tests.zig",
             .says = "Outfirst Trails Z-up waterfall & stream kernels, voxel SDF damming, and obstacle wakes",
+        },
+        .{
+            .step = "test-water-surface",
+            .root = "examples/cubyz/water_surface_kernels_tests.zig",
+            .says = "Outfirst Trails toroidal 2D shallow-water ripple PDE, Neumann shores, and foam advection",
         },
         .{
             .step = "test-particle-life",
