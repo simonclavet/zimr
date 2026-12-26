@@ -3960,7 +3960,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             aim.hit_block[1],
             aim.hit_block[2],
         ) orelse return false;
-        return backcountry.isFlagHostBlock(&active.assets.blocks, block.typ);
+        return active.assets.blocks.built_ins.isTrunk(block.typ);
     }
 
     /// The loose physical `Thing` (`things.zig`) currently aimed at within hand reach and not
@@ -4038,13 +4038,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 });
             }
         }
-        if (targetedLooseThing(app_state) != null) {
+        if (app_state.targeted_snare_pile != null or targetedLooseThing(app_state) != null) {
+            const has_direct_loose: bool = targetedLooseThing(app_state) != null;
             const use_act: ?hands.Act = if (app_state.targeted_snare_pile != null)
                 .make_snare
             else
                 actOfUse(app_state, active, held);
             return hands.Asks.init(.{
-                .hit = .{ .act = .take, .goes_on = false },
+                .hit = .{ .act = if (has_direct_loose) .take else null, .goes_on = false },
                 .use = .{ .act = use_act, .goes_on = false },
                 .take = .{ .act = .take, .goes_on = false },
             });
@@ -4072,7 +4073,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         else
             false;
         const raw_use_act: ?hands.Act = actOfUse(app_state, active, held);
-        const use_act: ?hands.Act = if (raw_use_act == null and app_state.can_strip_bark_trunk)
+        const use_act: ?hands.Act = if (app_state.can_strip_bark_trunk)
             .strip_bark
         else
             raw_use_act;
@@ -4807,7 +4808,36 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 );
             }
             if (!app_state.hold.isHolding() and app_state.targeted_snare_id == null) {
-                if (targetedLooseThing(app_state)) |tid| {
+                var pile_anchor_id: ?things.ThingId = targetedLooseThing(app_state);
+                if (pile_anchor_id == null) {
+                    if (app_state.target_block) |tb| {
+                        if (tb.distance <= physics.hands_reach) {
+                            const hit_pt: [3]f64 = .{
+                                aim_origin_world[0] + _f64(aim_dir[0]) * _f64(tb.distance),
+                                aim_origin_world[1] + _f64(aim_dir[1]) * _f64(tb.distance),
+                                aim_origin_world[2] + _f64(aim_dir[2]) * _f64(tb.distance),
+                            };
+                            var best_d2: f64 = 0.55 * 0.55;
+                            for (app_state.things_store.items.items) |*item| {
+                                if (item.where != .loose) {
+                                    continue;
+                                }
+                                if (item.kind != .twig and item.kind != .bark_cord) {
+                                    continue;
+                                }
+                                const dx: f64 = item.place[0] - hit_pt[0];
+                                const dy: f64 = item.place[1] - hit_pt[1];
+                                const dz: f64 = item.place[2] - hit_pt[2];
+                                const d2: f64 = dx * dx + dy * dy + dz * dz;
+                                if (d2 < best_d2) {
+                                    best_d2 = d2;
+                                    pile_anchor_id = item.id;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (pile_anchor_id) |tid| {
                     app_state.targeted_snare_pile = app_state.rabbit_world.findMakeSnarePile(
                         &active.world.terrain_generator,
                         &app_state.things_store,
@@ -5194,8 +5224,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     if (app_state.can_strip_bark_trunk) {
                         if (app_state.target_block) |target| {
                             const spawn_pos: [3]f64 = .{
-                                (_f64(target.place_block[0]) + 0.5) * _f64(voxel.block_m),
-                                (_f64(target.place_block[1]) + 0.5) * _f64(voxel.block_m),
+                                (_f64(target.place_block[0]) + 0.5) * _f64(voxel.block_m) +
+                                    _f64(target.normal[0]) * 0.28,
+                                (_f64(target.place_block[1]) + 0.5) * _f64(voxel.block_m) +
+                                    _f64(target.normal[1]) * 0.28,
                                 (_f64(target.place_block[2]) + 0.5) * _f64(voxel.block_m),
                             };
                             const cord_id_opt: ?things.ThingId = app_state.things_store.spawn(
@@ -5273,7 +5305,27 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     }
                                 }
                             }
-                            break :blk null;
+                            var best_d2: f64 = 1.55 * 1.55;
+                            var near_pos: ?[3]f64 = null;
+                            for (app_state.things_store.items.items) |*item| {
+                                if (item.where != .loose) {
+                                    continue;
+                                }
+                                if (item.kind != .bark_cord and item.kind != .twig) {
+                                    continue;
+                                }
+                                if (@abs(item.place[2] - drop_pose.world_pos[2]) > 1.85) {
+                                    continue;
+                                }
+                                const dx: f64 = item.place[0] - drop_pose.world_pos[0];
+                                const dy: f64 = item.place[1] - drop_pose.world_pos[1];
+                                const d2: f64 = dx * dx + dy * dy;
+                                if (d2 < best_d2) {
+                                    best_d2 = d2;
+                                    near_pos = .{ item.place[0], item.place[1], item.place[2] + 0.14 };
+                                }
+                            }
+                            break :blk near_pos;
                         } else null;
                         if (id == bi.firewood_twig and
                             (aimed_pile_pos != null or app_state.targeted_trace != null))
@@ -5706,7 +5758,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         // The mouse steers only while one plays. Every menu lets go of it, also one that stops the world.
         const is_steering: bool = app_state.ui_state.screen == .in_game and !app_state.ui_state.chat_open;
-        if (!is_steering and z.isPointerLocked(frame.input)) {
+        if (!is_steering and (z.isPointerLocked(frame.input) or z.isCursorHidden(frame.input))) {
             z.enableCursor(frame.input);
         }
         if (!is_steering) {
@@ -5994,6 +6046,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             view.has_e_interact = true;
                             app_state.has_take_prompt = true;
                         }
+                    } else {
+                        view.interact_prompt = "[RMB] Make Snare";
+                        view.has_e_interact = false;
+                        app_state.has_take_prompt = false;
                     }
                 } else if (targetedLooseThing(app_state)) |tid| {
                     if (app_state.things_store.get(tid)) |loose_thing| {
@@ -6148,6 +6204,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     z.requestQuit();
                 }
             },
+        }
+        // If UI input (Esc/I/Tab/T) left steering on this frame, release lock and restore the cursor before
+        // `showWantedCursor` runs at frame end rather than waiting an extra frame.
+        const still_steering: bool = app_state.ui_state.screen == .in_game and !app_state.ui_state.chat_open;
+        if (!still_steering and (z.isPointerLocked(frame.input) or z.isCursorHidden(frame.input))) {
+            z.enableCursor(frame.input);
         }
     }
 

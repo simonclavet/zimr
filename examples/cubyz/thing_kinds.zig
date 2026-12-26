@@ -182,7 +182,8 @@ const dry_grass_boxes = [_]BoxPart{
     .{ .half_extent = .{ 0.120, 0.095, 0.055 }, .tint = .{ 0.72, 0.62, 0.32, 1.0 } },
 };
 const bark_cord_boxes = [_]BoxPart{
-    .{ .half_extent = .{ 0.095, 0.095, 0.046 }, .tint = .{ 0.58, 0.46, 0.28, 1.0 } },
+    .{ .half_extent = .{ 0.105, 0.055, 0.036 }, .tint = .{ 0.74, 0.60, 0.36, 1.0 } },
+    .{ .half_extent = .{ 0.055, 0.105, 0.032 }, .offset = .{ 0.0, 0.0, 0.014 }, .tint = .{ 0.62, 0.49, 0.28, 1.0 } },
 };
 const pitch_resin_boxes = [_]BoxPart{
     .{ .half_extent = .{ 0.065, 0.065, 0.050 }, .tint = .{ 0.78, 0.50, 0.14, 1.0 } },

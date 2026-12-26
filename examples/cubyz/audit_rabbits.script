@@ -1,0 +1,209 @@
+// Outfirst Trails Step 4 rabbit & in-place snare visual audit (Emerald Valley, seed 0x5A17_C0B12):
+//   1. shot_rabbit_1_grass_traces_and_rabbit.png - Sunny meadow mossy-olive D4 traces + live tawny rabbit (~4.5 m)
+//   2. shot_rabbit_2_snow_tracks_and_hare.png    - Snow foothill Y-shaped tracks + live white snowshoe hare (~4 m)
+//   3. shot_rabbit_3_pile_make_snare.png         - Strip Bark Cord + drop 2 twigs -> complete pile & prompt
+//   4. shot_rabbit_4_snare_armed.png             - Hold RMB 3.5 s -> arched bent pole & hollow open noose
+//   5. shot_rabbit_5_snare_caught.png            - Leave & advance 3 days -> tall 1.18 m sprung pole + hanging catch
+//   6. shot_rabbit_6_harvested.png               - LMB harvest -> physical Raw Rabbit held in hands
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 45 }
+// Bright clear morning sun (/time 4500, /weather clear).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 4500" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather clear" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 4 }
+// 1. Grass valley cell=(1,-1): preload chunks at south side for 90 frames while tawny rabbit loops to (412,-147).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/tp 372 -166 15" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 90 }
+// Teleport to (408, -144, 19) ~4.5 m from rabbit, turn dx=-781 px, dy=+65 px, capture in 3 frames before it bolts far.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/tp 408 -144 19" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 1 }
+.{ .move = .{ .x = 900, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 510, .y = 393 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .move = .{ .x = 900, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 509, .y = 392 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .advance = 3 }
+.{ .capture_to = "shot_rabbit_1_grass_traces_and_rabbit.png" }
+// 2. Snow foothill cell=(2,1): preload chunks at west side for 90 frames while snowshoe hare loops to (560,301).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/tp 530 309 29" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 90 }
+// Teleport to (558, 304, 28) ~4 m from snowshoe hare, turn dx=+160 px, capture in 3 frames.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/tp 558 304 28" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 1 }
+.{ .move = .{ .x = 400, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 560, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .advance = 3 }
+.{ .capture_to = "shot_rabbit_2_snow_tracks_and_hare.png" }
+// 3. Grass/forest edge cell=(-2,2): pinch wp[11] (-343.1, 538.8) beside live pine trunk (-344.5, 538.5).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/tp -343 539 18" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 95 }
+// Turn dx=+706 px to trunk yaw=-1.8925 and lift pitch dy=-55 px to aim straight at the pine trunk bark.
+.{ .move = .{ .x = 220, .y = 415 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 926, .y = 360 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .advance = 6 }
+// Lock pointer and hold RMB 2.55 s (154 frames > 2.4 s) to strip physical Bark Cord from the pine trunk.
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .left }
+.{ .advance = 2 }
+.{ .release = .left }
+.{ .advance = 4 }
+.{ .press = .right }
+.{ .advance = 154 }
+.{ .release = .right }
+.{ .advance = 22 }
+// Select hotbar slot 3 (firewood_twig), pitch down onto the loose Bark Cord on the grass, and drop 2 twigs.
+.{ .key_down = .three }
+.{ .advance = 1 }
+.{ .key_up = .three }
+.{ .advance = 2 }
+.{ .move = .{ .x = 640, .y = 620 } }
+.{ .advance = 8 }
+.{ .press = .right }
+.{ .advance = 3 }
+.{ .release = .right }
+.{ .advance = 25 }
+.{ .press = .right }
+.{ .advance = 3 }
+.{ .release = .right }
+.{ .advance = 32 }
+.{ .capture_to = "shot_rabbit_3_pile_make_snare.png" }
+// 4. Hold RMB 3.65 s (220 frames > 3.5 s) to tie the 2 twigs + 1 bark cord pile into an anchored snare.
+.{ .press = .right }
+.{ .advance = 220 }
+.{ .release = .right }
+.{ .advance = 16 }
+// Step back slightly and lift view slightly to frame the bent armed spring-pole & hollow open noose.
+.{ .key_down = .s }
+.{ .advance = 22 }
+.{ .key_up = .s }
+.{ .move = .{ .x = 640, .y = 515 } }
+.{ .advance = 14 }
+.{ .capture_to = "shot_rabbit_4_snare_armed.png" }
+// 5. Leave the area (81 m north, outside 28 m spook range) and advance 3.0 days to bright morning (/time 76500).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/tp -343 620 22" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 10 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 76500" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 12 }
+// Return to the snare, step back slightly, lock pointer and aim up/left onto the hanging caught rabbit.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/tp -343 539 18" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 55 }
+.{ .key_down = .s }
+.{ .advance = 22 }
+.{ .key_up = .s }
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .left }
+.{ .advance = 2 }
+.{ .release = .left }
+.{ .advance = 4 }
+.{ .move = .{ .x = 605, .y = 285 } }
+.{ .advance = 10 }
+.{ .capture_to = "shot_rabbit_5_snare_caught.png" }
+// 6. LMB-harvest the caught Raw Rabbit straight into hands.
+.{ .press = .left }
+.{ .advance = 2 }
+.{ .release = .left }
+.{ .advance = 20 }
+.{ .capture_to = "shot_rabbit_6_harvested.png" }
+.quit
