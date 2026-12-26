@@ -9,8 +9,8 @@
 <body>
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
-<p><em>Generated 2026-12-25 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1182 .zig files, 1,120,262 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><em>Generated 2026-12-26 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
+<p><strong>1184 .zig files, 1,122,371 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>182 modules, 947 edges, 0 cycles</strong> (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -373,7 +373,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>build.zig</code></h3>
 <p>The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.</p>
-<p><em>13,681 lines · 150 fns</em></p>
+<p><em>13,683 lines · 150 fns</em></p>
 <p><strong>Deps:</strong> <code>../X.zig</code>, <code>../shader_interface.zig</code>, <code>../spv2wgsl.zig</code>, <code>../x.zig</code>, <code>default_shapes_vs.zig</code>, <code>math.zig</code>, <code>src/asset_pipeline.zig</code>, <code>src/gpu/zn_mlp_kernels.zig</code>, <code>src/robotgpu_program.zig</code>, <code>src/shader_codegen.zig</code>, <code>tools/abi_check_c.zig</code>, <code>tools/fs_space.zig</code>, <code>ui.zig</code>, <code>x.zig</code>, <code>zimr.zig</code>, <code>zn_matmul.zig</code>, <code>zn_mlp_kernel_lists.zig</code>, <code>&lt;basename&gt;</code> (module), <code>&lt;name&gt;_externs</code> (module), <code>assets</code> (module), <code>build.zig.zon</code> (module), <code>build_options</code> (module), <code>ex_&lt;name&gt;</code> (module), <code>io</code> (module), <code>kernels</code> (module), <code>math</code> (module), <code>shader_interface</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>build.zig.zon</code></h3>
@@ -429,7 +429,7 @@
 <p><strong>Dependents:</strong> <code>build.zig</code>, <code>build.zig (wired)</code></p>
 <h3><code>src/cli.zig</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>L0 · 1,258 lines · 20 fns · 4 tests</em></p>
+<p><em>L0 · 1,261 lines · 20 fns · 4 tests</em></p>
 <p><strong>Deps:</strong> <code>src/cli/test.zig</code></p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/cli/init_args.zig</code>, <code>src/cli/test.zig</code>, <code>src/command_line.zig</code></p>
 <h3><code>src/frame_pacer.zig</code></h3>
@@ -594,7 +594,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/matched_character.zig</code>, <code>src/robot_course.zig</code>, <code>src/robot_dynaflow.zig</code>, <code>src/robot_dynaflow_learner.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_imaginer.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_stream.zig</code>, <code>src/steered_character_tutorial.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/command_line.zig</code></h3>
 <p>command_line - every zimr tool's command line, through std's own parser (module <code>cli</code>).</p>
-<p><em>L1 · 395 lines · 14 fns · 2 tests</em></p>
+<p><em>L1 · 396 lines · 14 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>src/cli.zig</code>, <code>src/cli/init_args.zig</code></p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/easings.zig</code></h3>
@@ -699,7 +699,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_dynaflow_learner.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_tests.zig</code>, <code>src/robot_track_resident.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/robot_ground.zig</code></h3>
 <p>THE GROUND UNDER A TRAINING CHARACTER: a forest floor of square columns, a third of a metre wide and flat on top - what the land of Outfirst Trails is made of - and the contacts a robot makes with it (<code>src/notes/robot_oft_plan.md</code>, N1).</p>
-<p><em>L1 · 1,364 lines · 41 fns · 12 tests</em></p>
+<p><em>L1 · 1,417 lines · 41 fns · 13 tests</em></p>
 <p><strong>Deps:</strong> <code>robot</code> (module), <code>zm</code> (module), <code>zn</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_climb.zig</code>, <code>src/robot_course.zig</code>, <code>src/robot_dynaflow.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_stream.zig</code>, <code>src/robot_tests.zig</code>, <code>src/robot_track.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/robot_scene.zig</code></h3>
@@ -1129,7 +1129,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/gpu_learn_tests.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_mocap_tutorial.zig</code>, <code>src/robot_ppo_track.zig</code>, <code>src/robot_sac_track.zig</code>, <code>src/robot_supertrack.zig</code>, <code>src/robot_tests.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/robot_track.zig</code></h3>
 <p>robot_track.zig - TRACKING ON THE CPU: what a tracker sees and how a predicted state moves forward, the servo, how well a character tracks, the replay, the fleet of characters that fills it, the judge, and the probes that push a controller off its reference and watch it come back.</p>
-<p><em>L12 · 14,659 lines · 463 fns · 47 tests</em></p>
+<p><em>L12 · 14,868 lines · 466 fns · 48 tests</em></p>
 <p><strong>Deps:</strong> <code>src/codecs.zig</code>, <code>src/mjcf.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_ground.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_mjcf.zig</code>, <code>src/robot_physics.zig</code>, <code>src/test_report.zig</code>, <code>src/zimrphysics.zig</code>, <code>assets</code> (module), <code>build_options</code> (module), <code>robot</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_bake_clip.zig</code>, <code>src/robot_bmpc_dance.zig</code>, <code>src/robot_climb.zig</code>, <code>src/robot_course.zig</code>, <code>src/robot_dynaflow.zig</code>, <code>src/robot_dynaflow_learner.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_imaginer.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_latent_kit.zig</code>, <code>src/robot_latent_kit_tests.zig</code>, <code>src/robot_policy.zig</code>, <code>src/robot_ppo_track.zig</code>, <code>src/robot_ppo_track_tests.zig</code>, <code>src/robot_st_bench.zig</code>, <code>src/robot_stream.zig</code>, <code>src/robot_tests.zig</code>, <code>src/robot_track_env.zig</code>, <code>src/robot_track_gradient.zig</code>, <code>src/robot_track_resident.zig</code>, <code>src/robot_track_resident_tests.zig</code>, <code>src/robot_world.zig</code>, <code>src/stream_measures.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/ui.zig</code></h3>
@@ -1199,7 +1199,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_course.zig</code>, <code>src/robot_dynaflow_learner.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_tests.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/robot_geno.zig</code></h3>
 <p>robot_geno - Geno's own measurements, as the robot's.</p>
-<p><em>L14 · 13,669 lines · 183 fns · 75 tests</em></p>
+<p><em>L14 · 13,873 lines · 183 fns · 77 tests</em></p>
 <p><strong>Deps:</strong> <code>src/character_flow.zig</code>, <code>src/codecs.zig</code>, <code>src/mjcf.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_geno_shapes.zig</code>, <code>src/robot_ground.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_mjcf.zig</code>, <code>src/robot_physics.zig</code>, <code>src/robot_policy.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_track_gradient.zig</code>, <code>src/test_report.zig</code>, <code>src/zimrphysics.zig</code>, <code>assets</code> (module), <code>build_options</code> (module), <code>robot</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_bake_clip.zig</code>, <code>src/robot_bmpc_dance.zig</code>, <code>src/robot_climb.zig</code>, <code>src/robot_course.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_imaginer.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_ppo_track_tests.zig</code>, <code>src/robot_st_bench.zig</code>, <code>src/robot_stream.zig</code>, <code>src/robot_tests.zig</code>, <code>src/robot_track_resident_tests.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/robot_latent_kit.zig</code></h3>
@@ -1284,12 +1284,12 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/robot_course.zig</code></h3>
 <p>robot_course - THE MINUTES A POLICY IS JUDGED BY (robotgpu_plan.md v10, section 7)</p>
-<p><em>L18 · 3,728 lines · 109 fns · 19 tests</em></p>
+<p><em>L18 · 3,735 lines · 109 fns · 19 tests</em></p>
 <p><strong>Deps:</strong> <code>src/character_input.zig</code>, <code>src/matched_character.zig</code>, <code>src/robot_climb.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_dynaflow.zig</code>, <code>src/robot_dynaflow_learner.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_ground.zig</code>, <code>src/robot_imaginer.zig</code>, <code>src/robot_stream.zig</code>, <code>src/robot_track.zig</code>, <code>robot</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_tests.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/robot_lab.zig</code></h3>
 <p>robot_lab - the training lab's shared ground: what the trainer, the lab and the pages agree on about a training run of Geno on the dance. In order, each part followed by its tests: PPO's recipe (<code>PpoRecipe</code>, and <code>PpoRun</code>, the parameters the trainer's PPO path takes); a run's parameters (<code>GenoRun</code> - the task every learner shares, the learner with its recipe - SuperTrack's defaults the foundation,…</p>
-<p><em>L18 · 21,144 lines · 447 fns · 122 tests</em></p>
+<p><em>L18 · 21,266 lines · 450 fns · 123 tests</em></p>
 <p><strong>Deps:</strong> <code>src/character_flow.zig</code>, <code>src/character_flow_kit.zig</code>, <code>src/character_input.zig</code>, <code>src/codecs.zig</code>, <code>src/compute_host.zig</code>, <code>src/kit_mlp.zig</code>, <code>src/mjcf.zig</code>, <code>src/robot_bmpc.zig</code>, <code>src/robot_critic.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_dynaflow.zig</code>, <code>src/robot_dynaflow_learner.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_latent_kit.zig</code>, <code>src/robot_mjcf.zig</code>, <code>src/robot_policy.zig</code>, <code>src/robot_ppo_track.zig</code>, <code>src/robot_stream.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_track_resident.zig</code>, <code>src/test_report.zig</code>, <code>assets</code> (module), <code>robot</code> (module), <code>zm</code> (module), <code>zn</code> (module), <code>zrl</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/gpu_learn_tests.zig</code>, <code>src/robot_bmpc_dance.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_ppo_track_tests.zig</code>, <code>src/robot_track_resident_tests.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/gpu_learn_tests.zig</code></h3>
@@ -1522,6 +1522,11 @@
 <p><em>1,226 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
+<h3><code>src/notes/atmosphere_and_wilderness_plan.md</code></h3>
+<p>Note: Outfirst Trails — Almost-Realistic Sky, God Rays, Weather &amp; Organic Flora Plan (Dec 25, 2026)</p>
+<p><em>163 lines</em></p>
+<p><strong>Deps:</strong> —</p>
+<p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/bench/b1_10min_seed1.csv</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
 <p><em>24 lines</em></p>
@@ -2044,7 +2049,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/ragdoll_work_plan.md</code></h3>
 <p>Note: The walking body in the game, and a friend's body beside it - work plan</p>
-<p><em>217 lines</em></p>
+<p><em>244 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/raylib_port.md</code></h3>
@@ -2424,7 +2429,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/cubyz-voxel-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>12,746 lines</em></p>
+<p><em>12,929 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/debug-reload-tutorial.md</code></h3>
@@ -2499,7 +2504,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/tutorials/robot-mocap-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>43,406 lines</em></p>
+<p><em>43,446 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/robots.html</code></h3>
@@ -3981,6 +3986,11 @@
 <p><em>675 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
+<h3><code>examples/cubyz/audit_atmosphere.script</code></h3>
+<p>(no description yet — add a //! header or a dict entry)</p>
+<p><em>125 lines</em></p>
+<p><strong>Deps:</strong> —</p>
+<p><strong>Dependents:</strong> —</p>
 <h3><code>examples/cubyz/audit_cubes.script</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
 <p><em>51 lines</em></p>
@@ -4068,7 +4078,7 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/land.zig</code></p>
 <h3><code>examples/cubyz/cubyz.zig</code></h3>
 <p>Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server &amp; Benchmarks (examples/cubyz/cubyz.zig)</p>
-<p><em>6,193 lines · 136 fns · 10 tests</em></p>
+<p><em>6,231 lines · 136 fns · 11 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bag.zig</code>, <code>examples/cubyz/bounced_light_land.zig</code>, <code>examples/cubyz/bounced_light_sources.zig</code>, <code>examples/cubyz/building.zig</code>, <code>examples/cubyz/buttons.zig</code>, <code>examples/cubyz/camera.zig</code>, <code>examples/cubyz/chat_log.zig</code>, <code>examples/cubyz/column_kernel.zig</code>, <code>examples/cubyz/cubyz_compute.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/flora.zig</code>, <code>examples/cubyz/frame_costs.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/hands.zig</code>, <code>examples/cubyz/hiker.zig</code>, <code>examples/cubyz/hiker_outline.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/land.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/needs.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/player_names.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/save_queue.zig</code>, <code>examples/cubyz/saved_player.zig</code>, <code>examples/cubyz/shaders/block_size.zig</code>, <code>examples/cubyz/shaders/closed_seams.zig</code>, <code>examples/cubyz/shaders/crisp_texels.zig</code>, <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>examples/cubyz/shaders/shadow_map.zig</code>, <code>examples/cubyz/shaders/thing_shadow.zig</code>, <code>examples/cubyz/shadow_casters.zig</code>, <code>examples/cubyz/streaming.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/texture_levels.zig</code>, <code>examples/cubyz/thing_kinds.zig</code>, <code>examples/cubyz/things.zig</code>, <code>examples/cubyz/touch_controls.zig</code>, <code>examples/cubyz/trailhead.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/wilderness_audio.zig</code>, <code>examples/cubyz/world_list.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>assets</code> (module), <code>cubyz_menu_bg_io</code> (module), <code>cubyz_opts</code> (module), <code>cubyz_trivial_vs_io</code> (module), <code>kompute</code> (module), <code>net_core</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>examples/cubyz/cubyz_compute.zig</code></h3>
@@ -4123,7 +4133,7 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/hiker_outline.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
 <h3><code>examples/cubyz/hiker_outline.zig</code></h3>
 <p>examples/cubyz/hiker_outline.zig - Step 7(a) see-through silhouette outline for the local hiker.</p>
-<p><em>577 lines · 10 fns · 2 tests</em></p>
+<p><em>655 lines · 11 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/hiker.zig</code>, <code>cubyz_hiker_capsule_vs_io</code> (module), <code>cubyz_hiker_mask_fs_io</code> (module), <code>cubyz_hiker_outline_fs_io</code> (module), <code>cubyz_opts</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
 <h3><code>examples/cubyz/items.zig</code></h3>
@@ -4150,7 +4160,7 @@
 <p>Places worth a walk (<code>examples/cubyz/landmarks.zig</code>): lakes in the woods, the mountains beside them, and the clearings on their shores.</p>
 <p><em>260 lines · 7 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/noise.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/trailhead.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/trailhead.zig</code></p>
 <h3><code>examples/cubyz/meshing.zig</code></h3>
 <p>Voxel face meshing, sky + torch RGB lighting solver, and CPU mesh cache (<code>examples/cubyz/meshing.zig</code>).</p>
 <p><em>2,834 lines · 73 fns · 16 tests</em></p>
@@ -4183,8 +4193,8 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/net_protocol.zig</code></p>
 <h3><code>examples/cubyz/renderer.zig</code></h3>
 <p>Cubyz 3D Voxel World Renderer (examples/cubyz/renderer.zig)</p>
-<p><em>4,530 lines · 80 fns</em></p>
-<p><strong>Deps:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light.zig</code>, <code>examples/cubyz/camera.zig</code>, <code>examples/cubyz/cubyz_compute.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/frame_costs.zig</code>, <code>examples/cubyz/hiker.zig</code>, <code>examples/cubyz/hiker_outline.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/shaders/growth_tone.zig</code>, <code>examples/cubyz/shaders/thing_shadow.zig</code>, <code>examples/cubyz/shadow_casters.zig</code>, <code>examples/cubyz/texture_levels.zig</code>, <code>examples/cubyz/things.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_block_selection_fs_io</code> (module), <code>cubyz_block_selection_vs_io</code> (module), <code>cubyz_chunk_bounced_fs_io</code> (module), <code>cubyz_chunk_opaque_fs_io</code> (module), <code>cubyz_chunk_opaque_vs_io</code> (module), <code>cubyz_chunk_trans_alpha_fs_io</code> (module), <code>cubyz_chunk_trans_dual_fs_io</code> (module), <code>cubyz_entity_bounced_fs_io</code> (module), <code>cubyz_entity_box_fs_io</code> (module), <code>cubyz_entity_box_vs_io</code> (module), <code>cubyz_hdr_bloom_blur_fs_io</code> (module), <code>cubyz_hdr_bloom_bright_fs_io</code> (module), <code>cubyz_hdr_composite_fs_io</code> (module), <code>cubyz_sky_dome_fs_io</code> (module), <code>cubyz_sky_dome_vs_io</code> (module), <code>cubyz_sun_shadow_vs_io</code> (module), <code>cubyz_thing_shadow_fs_io</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
+<p><em>4,809 lines · 82 fns</em></p>
+<p><strong>Deps:</strong> <code>examples/cubyz/backcountry.zig</code>, <code>examples/cubyz/bounced_light.zig</code>, <code>examples/cubyz/camera.zig</code>, <code>examples/cubyz/cubyz_compute.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/eye_adaptation.zig</code>, <code>examples/cubyz/felling.zig</code>, <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/frame_costs.zig</code>, <code>examples/cubyz/hiker.zig</code>, <code>examples/cubyz/hiker_outline.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/land_draws.zig</code>, <code>examples/cubyz/landmarks.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/shaders/growth_tone.zig</code>, <code>examples/cubyz/shaders/thing_shadow.zig</code>, <code>examples/cubyz/shadow_casters.zig</code>, <code>examples/cubyz/texture_levels.zig</code>, <code>examples/cubyz/things.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_block_selection_fs_io</code> (module), <code>cubyz_block_selection_vs_io</code> (module), <code>cubyz_chunk_bounced_fs_io</code> (module), <code>cubyz_chunk_opaque_fs_io</code> (module), <code>cubyz_chunk_opaque_vs_io</code> (module), <code>cubyz_chunk_trans_alpha_fs_io</code> (module), <code>cubyz_chunk_trans_dual_fs_io</code> (module), <code>cubyz_entity_bounced_fs_io</code> (module), <code>cubyz_entity_box_fs_io</code> (module), <code>cubyz_entity_box_vs_io</code> (module), <code>cubyz_god_rays_fs_io</code> (module), <code>cubyz_hdr_bloom_blur_fs_io</code> (module), <code>cubyz_hdr_bloom_bright_fs_io</code> (module), <code>cubyz_hdr_composite_fs_io</code> (module), <code>cubyz_sky_dome_fs_io</code> (module), <code>cubyz_sky_dome_vs_io</code> (module), <code>cubyz_sun_shadow_vs_io</code> (module), <code>cubyz_thing_shadow_fs_io</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code></p>
 <h3><code>examples/cubyz/save_queue.zig</code></h3>
 <p>examples/cubyz/save_queue.zig - the way of the worlds into the browser's storage: one change after the other, and no save over another that this page knows nothing of.</p>
@@ -4223,7 +4233,7 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/shaders/bounced_light.zig</code>, <code>examples/cubyz/shaders/chunk_opaque_vs.zig</code>, <code>examples/cubyz/shaders/crisp_texels.zig</code>, <code>examples/cubyz/shaders/fire_shadow.zig</code>, <code>examples/cubyz/shaders/sun_shadow_vs.zig</code></p>
 <h3><code>examples/cubyz/shaders/bounced_light.zig</code></h3>
 <p>examples/cubyz/shaders/bounced_light.zig - the light that bounces, as the shaders of the picture read it.</p>
-<p><em>170 lines · 13 fns</em></p>
+<p><em>171 lines · 13 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/shaders/block_size.zig</code>, <code>examples/cubyz/shaders/shadow_map.zig</code>, <code>examples/cubyz/shaders/thing_shadow.zig</code>, <code>light_points</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/entity_shader.zig</code>, <code>examples/cubyz/shaders/land_shader.zig</code></p>
 <h3><code>examples/cubyz/shaders/chunk_bounced_fs.zig</code></h3>
@@ -4258,7 +4268,7 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/chunk_opaque_vs.zig</code></p>
 <h3><code>examples/cubyz/shaders/chunk_transparent_alpha_fs.zig</code></h3>
 <p>examples/cubyz/shaders/chunk_transparent_alpha_fs.zig - single-source alpha water &amp; glass fallback.</p>
-<p><em>152 lines · 2 fns</em></p>
+<p><em>179 lines · 2 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/shaders/chunk_transparent_alpha_fs_io.zig</code>, <code>examples/cubyz/shaders/crisp_texels.zig</code>, <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>chunk_transparent_alpha_fs_externs</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/cubyz/shaders/chunk_transparent_alpha_fs_io.zig</code></h3>
@@ -4268,7 +4278,7 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/chunk_transparent_alpha_fs.zig</code></p>
 <h3><code>examples/cubyz/shaders/chunk_transparent_dual_fs.zig</code></h3>
 <p>examples/cubyz/shaders/chunk_transparent_dual_fs.zig - dual-source Beer-Lambert water &amp; glass FS.</p>
-<p><em>194 lines · 2 fns</em></p>
+<p><em>221 lines · 2 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/shaders/chunk_transparent_dual_fs_io.zig</code>, <code>examples/cubyz/shaders/crisp_texels.zig</code>, <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>chunk_transparent_dual_fs_externs</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/cubyz/shaders/chunk_transparent_dual_fs_io.zig</code></h3>
@@ -4292,8 +4302,8 @@
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/bounced_light_sources.zig</code>, <code>examples/cubyz/shaders/entity_shader.zig</code>, <code>examples/cubyz/shaders/land_shader.zig</code></p>
 <h3><code>examples/cubyz/shaders/distance_fog.zig</code></h3>
-<p>examples/cubyz/shaders/distance_fog.zig - the one distance fog of the outdoors.</p>
-<p><em>33 lines · 2 fns</em></p>
+<p>examples/cubyz/shaders/distance_fog.zig - shared distance fog, dynamic valley mist, and sun/moon Mie haze glow.</p>
+<p><em>137 lines · 4 fns</em></p>
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/shaders/chunk_transparent_alpha_fs.zig</code>, <code>examples/cubyz/shaders/chunk_transparent_dual_fs.zig</code>, <code>examples/cubyz/shaders/entity_shader.zig</code>, <code>examples/cubyz/shaders/land_shader.zig</code>, <code>examples/cubyz/shaders/sky_dome_fs.zig</code></p>
 <h3><code>examples/cubyz/shaders/entity_bounced_fs.zig</code></h3>
@@ -4328,7 +4338,7 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/entity_box_vs.zig</code></p>
 <h3><code>examples/cubyz/shaders/entity_shader.zig</code></h3>
 <p>examples/cubyz/shaders/entity_shader.zig - how the things are colored and lit that are no part of the land, one pixel at a time (pure Zig): animals and hikers, firewood, falling trees, flames, and what the hand holds. All of them are boxes.</p>
-<p><em>215 lines · 3 fns</em></p>
+<p><em>238 lines · 3 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/shaders/bounced_light.zig</code>, <code>examples/cubyz/shaders/daylight.zig</code>, <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>examples/cubyz/shaders/shadow_map.zig</code>, <code>examples/cubyz/shaders/thing_shadow.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/entity_bounced_fs.zig</code>, <code>examples/cubyz/shaders/entity_box_fs.zig</code></p>
 <h3><code>examples/cubyz/shaders/fire_shadow.zig</code></h3>
@@ -4336,6 +4346,16 @@
 <p><em>147 lines · 6 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/shaders/block_size.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/fire_occupancy.zig</code>, <code>examples/cubyz/shaders/land_shader.zig</code></p>
+<h3><code>examples/cubyz/shaders/god_rays_fs.zig</code></h3>
+<p>examples/cubyz/shaders/god_rays_fs.zig - quarter-res hybrid 3D shadow-map + screen-space volumetric god rays.</p>
+<p><em>223 lines · 3 fns</em></p>
+<p><strong>Deps:</strong> <code>examples/cubyz/shaders/god_rays_fs_io.zig</code>, <code>examples/cubyz/shaders/shadow_map.zig</code>, <code>god_rays_fs_externs</code> (module), <code>zm</code> (module)</p>
+<p><strong>Dependents:</strong> —</p>
+<h3><code>examples/cubyz/shaders/god_rays_fs_io.zig</code></h3>
+<p>examples/cubyz/shaders/god_rays_fs_io.zig - quarter-res hybrid 3D shadow-map + screen-space volumetric crepuscular light shafts FS schema.</p>
+<p><em>[shader-safe] · 55 lines · 0 fns</em></p>
+<p><strong>Deps:</strong> <code>shader_interface</code> (module), <code>zm</code> (module)</p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/shaders/god_rays_fs.zig</code></p>
 <h3><code>examples/cubyz/shaders/growth_tone.zig</code></h3>
 <p>examples/cubyz/shaders/growth_tone.zig - grass and leaves are not equally green everywhere.</p>
 <p><em>29 lines · 1 fns</em></p>
@@ -4362,13 +4382,13 @@
 <p><strong>Deps:</strong> <code>shader_interface</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/hdr_bloom_bright_fs.zig</code></p>
 <h3><code>examples/cubyz/shaders/hdr_composite_fs.zig</code></h3>
-<p>examples/cubyz/shaders/hdr_composite_fs.zig - HDR bloom composite, underwater caustic veil, the glow of a campfire at the picture's rim, and soft-shoulder filmic tone-mapping.</p>
-<p><em>81 lines · 2 fns</em></p>
+<p>examples/cubyz/shaders/hdr_composite_fs.zig - HDR bloom + quarter-res tent-filtered god rays + tree-occluded procedural sun/moon lens flares + underwater caustics + campfire rim + hue-preserving filmic tone-map.</p>
+<p><em>238 lines · 3 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/shaders/hdr_composite_fs_io.zig</code>, <code>hdr_composite_fs_externs</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/cubyz/shaders/hdr_composite_fs_io.zig</code></h3>
-<p>examples/cubyz/shaders/hdr_composite_fs_io.zig - HDR bloom combine, underwater caustics, the glow of a campfire at the picture's rim, and tone-map FS schema.</p>
-<p><em>[shader-safe] · 28 lines · 0 fns</em></p>
+<p>examples/cubyz/shaders/hdr_composite_fs_io.zig - HDR bloom, volumetric god rays, tree-occluded sun/moon lens flares, underwater caustics, campfire rim warmth, and filmic tone-map FS schema.</p>
+<p><em>[shader-safe] · 35 lines · 0 fns</em></p>
 <p><strong>Deps:</strong> <code>shader_interface</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/hdr_composite_fs.zig</code></p>
 <h3><code>examples/cubyz/shaders/hdr_fullscreen_vs.zig</code></h3>
@@ -4413,7 +4433,7 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/hiker_outline_fs.zig</code></p>
 <h3><code>examples/cubyz/shaders/land_shader.zig</code></h3>
 <p>examples/cubyz/shaders/land_shader.zig - how the land is colored and lit, one pixel at a time (pure Zig).</p>
-<p><em>316 lines · 3 fns</em></p>
+<p><em>356 lines · 3 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/shaders/bounced_light.zig</code>, <code>examples/cubyz/shaders/crisp_texels.zig</code>, <code>examples/cubyz/shaders/daylight.zig</code>, <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>examples/cubyz/shaders/fire_shadow.zig</code>, <code>examples/cubyz/shaders/growth_tone.zig</code>, <code>examples/cubyz/shaders/shadow_map.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/chunk_bounced_fs.zig</code>, <code>examples/cubyz/shaders/chunk_opaque_fs.zig</code></p>
 <h3><code>examples/cubyz/shaders/menu_background_fs.zig</code></h3>
@@ -4430,25 +4450,25 @@
 <p>examples/cubyz/shaders/shadow_map.zig - how much of the sun or the moon comes through to a place.</p>
 <p><em>84 lines · 2 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/shaders/bounced_light.zig</code>, <code>examples/cubyz/shaders/entity_shader.zig</code>, <code>examples/cubyz/shaders/land_shader.zig</code>, <code>examples/cubyz/shaders/thing_shadow.zig</code></p>
+<p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/shaders/bounced_light.zig</code>, <code>examples/cubyz/shaders/entity_shader.zig</code>, <code>examples/cubyz/shaders/god_rays_fs.zig</code>, <code>examples/cubyz/shaders/land_shader.zig</code>, <code>examples/cubyz/shaders/thing_shadow.zig</code></p>
 <h3><code>examples/cubyz/shaders/sky_dome_fs.zig</code></h3>
-<p>examples/cubyz/shaders/sky_dome_fs.zig - atmospheric 3D sky, sun, silver moon, Milky Way, stars, and clouds.</p>
-<p><em>171 lines · 3 fns</em></p>
+<p>examples/cubyz/shaders/sky_dome_fs.zig - almost-realistic Rayleigh/Mie alpine sky, 3D volumetric cumulus clouds (6-8 blue-noise-jittered raymarch steps + Beer-Powder sunset lighting), feathery high cirrus alpenglow, detailed alpine Moon with lunar maria &amp; 22-deg ice halo, pinpoint cubemap starfield, oblique Milky Way, and subtle northern Aurora Borealis.</p>
+<p><em>567 lines · 13 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>examples/cubyz/shaders/sky_dome_fs_io.zig</code>, <code>sky_dome_fs_externs</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/cubyz/shaders/sky_dome_fs_io.zig</code></h3>
 <p>examples/cubyz/shaders/sky_dome_fs_io.zig - atmospheric 3D sky dome fragment schema.</p>
-<p><em>[shader-safe] · 28 lines · 0 fns</em></p>
+<p><em>[shader-safe] · 32 lines · 0 fns</em></p>
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/sky_dome_fs.zig</code></p>
 <h3><code>examples/cubyz/shaders/sky_dome_vs.zig</code></h3>
 <p>examples/cubyz/shaders/sky_dome_vs.zig - zero-VBO fullscreen triangle generating 3D sky rays.</p>
-<p><em>48 lines · 1 fns</em></p>
+<p><em>50 lines · 1 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/shaders/sky_dome_vs_io.zig</code>, <code>sky_dome_vs_externs</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/cubyz/shaders/sky_dome_vs_io.zig</code></h3>
 <p>examples/cubyz/shaders/sky_dome_vs_io.zig - zero-VBO fullscreen 3D sky ray vertex schema.</p>
-<p><em>[shader-safe] · 26 lines · 0 fns</em></p>
+<p><em>[shader-safe] · 29 lines · 0 fns</em></p>
 <p><strong>Deps:</strong> <code>shader_interface</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/sky_dome_vs.zig</code></p>
 <h3><code>examples/cubyz/shaders/sun_shadow_fs.zig</code></h3>
@@ -36715,7 +36735,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/doc_sync.zig</code></h3>
 <p>doc_sync - check that the code shown in a tutorial is the code that actually ships.</p>
-<p><em>532 lines · 5 fns · 1 tests</em></p>
+<p><em>533 lines · 5 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/docfmt.zig</code></h3>
@@ -36786,7 +36806,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>tools/geno_trainer.zig</code></h3>
 <p>geno_trainer.zig - Geno trained to track motion, headless, in a run folder: the training that runs for hours, and the queue that runs a night of them.</p>
-<p><em>19,354 lines · 480 fns · 2 tests</em></p>
+<p><em>19,397 lines · 480 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>assets</code> (module), <code>cli</code> (module), <code>robotgpu</code> (module), <code>robotgpu_host</code> (module), <code>zimr</code> (module), <code>zm</code> (module), <code>zn_mlp</code> (module), <code>zn_mlp_twin</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/get_zig.sh</code></h3>

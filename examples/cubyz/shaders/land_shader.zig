@@ -17,6 +17,7 @@ const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
+const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const lerp = zm.lerp;
 const mulMatPoint = zm.mulMatPoint;
@@ -185,19 +186,32 @@ pub fn LandShader(
             const moon_term: f32 = ndotl_shadow * sky_light * (1.0 - day_bright) * daylight.moon * moon_vis;
             const amb_term: f32 = (daylight.without_sky + daylight.whole_sky * sky_light) * day_bright;
 
+            // Always-on zero-pass analytic outdoor GI: cool upper sky hemisphere vs. warm sunlit ground bounce
+            // plus indirect opposite-sun fill so cliff overhangs, pine boughs, and shadowed faces stay alive.
+            const hemi_up: f32 = clamp01(normal[2] * 0.5 + 0.5);
+            const ground_bounce_scale: f32 = (0.28 + 0.42 * day_bright) * (0.35 + 0.65 * sky_light);
+            const bounce_r: f32 = io_in.u.sun_color[0] * 0.62 * ground_bounce_scale;
+            const bounce_g: f32 = io_in.u.sun_color[1] * 0.66 * ground_bounce_scale;
+            const bounce_b: f32 = io_in.u.sun_color[2] * 0.48 * ground_bounce_scale;
+            const amb_r: f32 = lerp(bounce_r, io_in.u.sky_ambient[0], hemi_up) * amb_term;
+            const amb_g: f32 = lerp(bounce_g, io_in.u.sky_ambient[1], hemi_up) * amb_term;
+            const amb_b: f32 = lerp(bounce_b, io_in.u.sky_ambient[2], hemi_up) * amb_term;
+            const sun_on: f32 = if (moon_active) 0.0 else 1.0;
+            const back_sun: f32 = clamp01(-ndotl_sun) * sky_light * day_bright * 0.14 * sun_on;
+
             // Warm torch/block RGB light from chunk lightmap.
             const bl_r: f32 = bl_anim[0] * 1.15;
             const bl_g: f32 = bl_anim[1] * 1.05;
             const bl_b: f32 = bl_anim[2] * 0.95;
 
-            var lit_r: f32 = (io_in.u.sky_ambient[0] * amb_term +
-                io_in.u.sun_color[0] * sun_term +
+            var lit_r: f32 = (amb_r +
+                io_in.u.sun_color[0] * (sun_term + back_sun) +
                 daylight.moon_color[0] * moon_term) * face_shade;
-            var lit_g: f32 = (io_in.u.sky_ambient[1] * amb_term +
-                io_in.u.sun_color[1] * sun_term +
+            var lit_g: f32 = (amb_g +
+                io_in.u.sun_color[1] * (sun_term + back_sun) +
                 daylight.moon_color[1] * moon_term) * face_shade;
-            var lit_b: f32 = (io_in.u.sky_ambient[2] * amb_term +
-                io_in.u.sun_color[2] * sun_term +
+            var lit_b: f32 = (amb_b +
+                io_in.u.sun_color[2] * (sun_term + back_sun) +
                 daylight.moon_color[2] * moon_term) * face_shade;
 
             lit_r = @max(lit_r, bl_r) * ao;
@@ -292,23 +306,50 @@ pub fn LandShader(
                 lit_b = @max(lit_b, 0.72);
             }
 
+            const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
+            const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
+            const from_eye: Vec3 = vec3(eye_ray[0] * inv_dist, eye_ray[1] * inv_dist, eye_ray[2] * inv_dist);
+
+            // View-dependent sunlit translucency on leaves, grass, ferns, and reeds (`grows` blocks).
+            if (grows and !moon_active) {
+                const view_sun: f32 = clamp01(
+                    from_eye[0] * sun_dir[0] + from_eye[1] * sun_dir[1] + from_eye[2] * sun_dir[2],
+                );
+                const vs2: f32 = view_sun * view_sun;
+                const vs4: f32 = vs2 * vs2;
+                const sss: f32 = vs4 * (0.34 + 0.66 * sun_vis) * sky_light * day_bright * 0.62;
+                lit_r += io_in.u.sun_color[0] * sss * 1.08;
+                lit_g += io_in.u.sun_color[1] * sss * 1.12;
+                lit_b += io_in.u.sun_color[2] * sss * 0.68;
+            }
+
             var color_r: f32 = albedo[0] * lit_r;
             var color_g: f32 = albedo[1] * lit_g;
             var color_b: f32 = albedo[2] * lit_b;
 
-            // Distance fog toward the sky dome's horizon color. At `fog_end` it hides everything, as nothing is drawn
-            // beyond.
-            const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
-            const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
-            const from_eye: Vec3 = vec3(eye_ray[0] * inv_dist, eye_ray[1] * inv_dist, eye_ray[2] * inv_dist);
-            const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
+            // Combined far view-distance fog + closed-form dynamic height-layered valley mist.
+            const mist_base_z: f32 = io_in.u.sky_ambient[3];
+            const fog_factor: f32 = distance_fog.combinedFog(
+                dist,
+                io_in.u.params[0],
+                io_in.u.params[1],
+                io_in.u.camera_pos[2] - mist_base_z,
+                world_pos[2] - mist_base_z,
+                io_in.u.sun_color[3],
+                io_in.u.camera_pos[3],
+                (io_in.u.camera_pos[0] + world_pos[0]) * 0.5 + io_in.u.origin_in_turn[0],
+                (io_in.u.camera_pos[1] + world_pos[1]) * 0.5 + io_in.u.origin_in_turn[1],
+                io_in.u.params[3],
+            );
             const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
 
             color_r = lerp(color_r, io_in.u.fog_color[0] + glow[0], fog_factor);
             color_g = lerp(color_g, io_in.u.fog_color[1] + glow[1], fog_factor);
             color_b = lerp(color_b, io_in.u.fog_color[2] + glow[2], fog_factor);
 
-            out.out_color = vec4(@max(color_r, 0.0), @max(color_g, 0.0), @max(color_b, 0.0), 1.0);
+            // Write positive linear distance (`0.05..1024 m`) so 3D volumetric god rays stop cleanly at terrain
+            // and never trigger the negative-alpha sky transmittance channel.
+            out.out_color = vec4(@max(color_r, 0.0), @max(color_g, 0.0), @max(color_b, 0.0), clamp(dist, 0.05, 1024.0));
             return out;
         }
     };

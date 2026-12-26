@@ -4702,6 +4702,7 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "hdr_fullscreen_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "hdr_bloom_bright_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "hdr_bloom_blur_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "god_rays_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "hdr_composite_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "sun_shadow_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "sun_shadow_fs", shader_dir);
@@ -4726,6 +4727,7 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     mod.addImport("cubyz_hdr_fullscreen_vs_io", ctx.shader_cache.get("hdr_fullscreen_vs").?.io_mod);
     mod.addImport("cubyz_hdr_bloom_bright_fs_io", ctx.shader_cache.get("hdr_bloom_bright_fs").?.io_mod);
     mod.addImport("cubyz_hdr_bloom_blur_fs_io", ctx.shader_cache.get("hdr_bloom_blur_fs").?.io_mod);
+    mod.addImport("cubyz_god_rays_fs_io", ctx.shader_cache.get("god_rays_fs").?.io_mod);
     mod.addImport("cubyz_hdr_composite_fs_io", ctx.shader_cache.get("hdr_composite_fs").?.io_mod);
     mod.addImport("cubyz_sun_shadow_vs_io", ctx.shader_cache.get("sun_shadow_vs").?.io_mod);
     mod.addImport("cubyz_sun_shadow_fs_io", ctx.shader_cache.get("sun_shadow_fs").?.io_mod);

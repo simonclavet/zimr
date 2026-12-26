@@ -312,6 +312,7 @@ const pairs = [_]Pair{
             "examples/cubyz/shaders/entity_shader.zig",
             "examples/cubyz/shaders/hdr_bloom_bright_fs.zig",
             "examples/cubyz/shaders/hdr_bloom_blur_fs.zig",
+            "examples/cubyz/shaders/god_rays_fs.zig",
             "examples/cubyz/shaders/hdr_composite_fs.zig",
             "examples/cubyz/shaders/hiker_capsule_vs.zig",
             "examples/cubyz/shaders/hiker_mask_fs.zig",

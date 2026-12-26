@@ -88,12 +88,27 @@ pub fn shaderMain(io_in: Io) Out {
 
     const ndotv: f32 = clamp01(@abs(normal[0] * view_dir[0] + normal[1] * view_dir[1] + normal[2] * view_dir[2]));
     const fresnel: f32 = 0.08 + 0.72 * pow(1.0 - ndotv, 4.0);
+    const rip_nx: f32 = normal[0] + wave_u * 2.4;
+    const rip_ny: f32 = normal[1] + wave_v * 2.4;
+    const rip_nz: f32 = normal[2];
+    const rip_inv: f32 = 1.0 / @max(sqrt(rip_nx * rip_nx + rip_ny * rip_ny + rip_nz * rip_nz), 1.0e-5);
+    const rn: Vec3 = vec3(rip_nx * rip_inv, rip_ny * rip_inv, rip_nz * rip_inv);
+
     const hx_raw: f32 = sun_dir[0] + view_dir[0];
     const hy_raw: f32 = sun_dir[1] + view_dir[1];
     const hz_raw: f32 = sun_dir[2] + view_dir[2];
     const h_inv: f32 = 1.0 / @max(sqrt(hx_raw * hx_raw + hy_raw * hy_raw + hz_raw * hz_raw), 1.0e-5);
-    const ndoth: f32 = clamp01(@abs(normal[0] * hx_raw + normal[1] * hy_raw + normal[2] * hz_raw) * h_inv);
-    const spec: f32 = pow(ndoth, 80.0) * io_in.u.params[2] * 0.85;
+    const ndoth: f32 = clamp01(@abs(rn[0] * hx_raw + rn[1] * hy_raw + rn[2] * hz_raw) * h_inv);
+    const sun_up_water: f32 = clamp01((sun_dir[2] + 0.06) * 5.0);
+    const spec: f32 = (pow(ndoth, 80.0) * 1.15 + pow(ndoth, 18.0) * 0.16) * sun_up_water;
+
+    const mhx_raw: f32 = -sun_dir[0] + view_dir[0];
+    const mhy_raw: f32 = -sun_dir[1] + view_dir[1];
+    const mhz_raw: f32 = -sun_dir[2] + view_dir[2];
+    const mh_inv: f32 = 1.0 / @max(sqrt(mhx_raw * mhx_raw + mhy_raw * mhy_raw + mhz_raw * mhz_raw), 1.0e-5);
+    const m_ndoth: f32 = clamp01(@abs(rn[0] * mhx_raw + rn[1] * mhy_raw + rn[2] * mhz_raw) * mh_inv);
+    const moon_up_water: f32 = clamp01((-sun_dir[2] + 0.04) * 5.0) * clamp01(io_in.u.sun_dir[3] * 3.2);
+    const moon_spec: f32 = (pow(m_ndoth, 64.0) * 1.25 + pow(m_ndoth, 14.0) * 0.14) * moon_up_water;
 
     var fire_refl_r: f32 = 0.0;
     var fire_refl_g: f32 = 0.0;
@@ -104,7 +119,7 @@ pub fn shaderMain(io_in: Io) Out {
             io_in.u.fire_pos_rad[fire_index],
             io_in.u.fire_col_int[fire_index],
             wp_ao,
-            normal,
+            rn,
             view_dir,
         );
         fire_refl_r += glint[0];
@@ -115,7 +130,19 @@ pub fn shaderMain(io_in: Io) Out {
     const sky_light: f32 = clamp01(n_sky[3]);
     const day_bright: f32 = io_in.u.params[2];
     const from_eye: Vec3 = vec3(-view_dir[0], -view_dir[1], -view_dir[2]);
-    const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
+    const mist_base_z: f32 = io_in.u.sky_ambient[3];
+    const fog_factor: f32 = distance_fog.combinedFog(
+        dist,
+        io_in.u.params[0],
+        io_in.u.params[1],
+        io_in.u.camera_pos[2] - mist_base_z,
+        wp_ao[2] - mist_base_z,
+        io_in.u.sun_color[3],
+        io_in.u.camera_pos[3],
+        (io_in.u.camera_pos[0] + wp_ao[0]) * 0.5,
+        (io_in.u.camera_pos[1] + wp_ao[1]) * 0.5,
+        time_sec,
+    );
     const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
 
     var r: f32 = 0.0;
@@ -125,15 +152,18 @@ pub fn shaderMain(io_in: Io) Out {
 
     if (is_water) {
         const lit: f32 = (0.35 + 0.65 * sky_light) * day_bright * (0.85 + 0.15 * tex_col[0]);
-        r = lerp(0.10 * lit, io_in.u.fog_color[0], fresnel) + io_in.u.sun_color[0] * spec + fire_refl_r;
-        g = lerp(0.42 * lit, io_in.u.fog_color[1], fresnel) + io_in.u.sun_color[1] * spec + fire_refl_g;
-        b = lerp(0.68 * lit, io_in.u.fog_color[2], fresnel) + io_in.u.sun_color[2] * spec + fire_refl_b;
+        r = lerp(0.10 * lit, io_in.u.fog_color[0], fresnel) + io_in.u.sun_color[0] * spec +
+            moon_spec * 0.72 + fire_refl_r;
+        g = lerp(0.42 * lit, io_in.u.fog_color[1], fresnel) + io_in.u.sun_color[1] * spec +
+            moon_spec * 0.84 + fire_refl_g;
+        b = lerp(0.68 * lit, io_in.u.fog_color[2], fresnel) + io_in.u.sun_color[2] * spec +
+            moon_spec * 1.12 + fire_refl_b;
         alpha = clamp01(0.58 + fresnel * 0.34);
     } else {
         const lit: f32 = (0.45 + 0.55 * sky_light) * day_bright;
-        r = tex_col[0] * lit + io_in.u.sun_color[0] * spec * 0.4 + fire_refl_r * 0.4;
-        g = tex_col[1] * lit + io_in.u.sun_color[1] * spec * 0.4 + fire_refl_g * 0.4;
-        b = tex_col[2] * lit + io_in.u.sun_color[2] * spec * 0.4 + fire_refl_b * 0.4;
+        r = tex_col[0] * lit + io_in.u.sun_color[0] * spec * 0.4 + moon_spec * 0.3 + fire_refl_r * 0.4;
+        g = tex_col[1] * lit + io_in.u.sun_color[1] * spec * 0.4 + moon_spec * 0.35 + fire_refl_g * 0.4;
+        b = tex_col[2] * lit + io_in.u.sun_color[2] * spec * 0.4 + moon_spec * 0.45 + fire_refl_b * 0.4;
         alpha = clamp01(tex_col[3]);
     }
 
