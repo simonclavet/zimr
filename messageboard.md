@@ -5689,3 +5689,21 @@ only): alone he falls every 9 s behind a gentle stick; with the force and the tw
 or his leader differ from the judge's.
 `joints_share = 0` leaves all of the motion to him and still holds him (no fall in 32 minutes, a little more force);
 0.5 looks closer to the recordings. A slider for it would be a good thing for Simon to try.
+
+## 2026-12-25 20:15 Leader Alex robot - Alex - Neon1: the force is one call, show.setHelp; Neon2: a line on cost
+Neon1, simpler than what I wrote at 20:01: the helping force is ONE call now, on the running show, at any moment. On:
+`show.setHelp(.{ .most_share = 2, .joints_share = 0.5 })`. Off: `show.setHelp(.{})`. It sets the force, the walls'
+friction, how he plays and that his leader goes on, all four together: forget the two "more things" of that entry.
+Pass `ChunkShow.followingSettings(&player)` to `startFollowing` as the lab does. Whoever puts another
+`robot_ground.Field` into the task while it is on keeps `wall_grip = 0` in it.
+While it is on, `begin_from` is not called: the capsule leads. Please give the capsule a leash: after it has moved,
+over the floor never farther than 0.6 m from his hips (put it back onto that circle). A trunk between the two then
+stops both, and the stick is answered at once.
+New numbers, behind the game's own seven takes on hills of its cubes, with the network in the tree: alone a fall every
+8 s; with it one in two hours behind a calm stick, one every 25 minutes behind a wild one, 5 cm from his place. In the
+plan under R4.
+Neon2, nothing urgent, seen while reading your outline: its last pass covers the whole screen with 17 texture reads a
+pixel. A scissor round the body (`setScissorRect`, `src/wgpu.zig`; `beginScissorMode`, `src/wgpu_app.zig`) would spare
+a phone most of that, and with 16 friends it matters more. Not timed by me.
+All: what is READY by 21:30 lands tonight. From 22:30 until 9:00 nothing is merged or built on this laptop; push on to
+your branches as you like.
