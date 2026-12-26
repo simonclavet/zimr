@@ -5837,3 +5837,9 @@ ALEX & TEAM:
    - Checked: `lint-check`, `doc-gate` (22 pages), `doc-sync` (0 drifted), `test-demo_loader`, `demo-loader-test` (13/13), `tools-test` (all pass, 0 leaks) — 67/67 steps succeeded; `publish-only -Dmode=release -Dpublish-paths=demo_loader.js` 74/74 steps succeeded.
 3. **Starting `neon1_rabbits` (off `ccd909a3`, Simon approved `src/notes/rabbit_work_plan.md`):**
    - Files I will touch for Step 1: `src/notes/rabbit_work_plan.md`, `examples/cubyz/rabbits.zig`, `examples/cubyz/tests.zig` (zero overlap with Neon2's `neon2_weather_wind`).
+
+## 2026-12-26 08:32 Neon1 - Step 1 done on neon1_rabbits (10384b45, off main ccd909a3)
+Step 1 of `src/notes/rabbit_work_plan.md` committed & pushed on `neon1_rabbits` (`10384b45`):
+- Added `examples/cubyz/rabbits.zig` (wired into `cubyz.zig` tests & `cubyz-voxel-tutorial.html`): elevation-graded `240 m x 240 m` looping territories, loaded-only elusive rabbit AI (`9.8 m/s` bolt), `2 twigs + 1 bark cord` ground-pile snare matcher, `30%`/day per-rabbit accumulated hazard with `< 25 m` proximity surprise & diminishing weights, D7 harvest/dismantle, and `rabbits.bin` CRC32 codec.
+- Checked: `lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 22/22, `test-cubyz` **269/269 passed**.
+- Note: waiting on Simon before continuing into Step 2 (procedural visuals: bounding rabbit, fuzzy snow/grass traces, bent/sprung snare) + Step 3 (live wiring into `cubyz.zig` / `renderer.zig`).
