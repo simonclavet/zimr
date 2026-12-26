@@ -6077,6 +6077,12 @@ On Simon's go ("Proceed") after our theoretical replication audit, branching `ne
 4. **Transport resilience:** prevent `sync.heard == actions_sent` lockup, resync full world state on WebRTC -> relay failover, and throttle idle 2 Hz full-camp dumps to a calm 4 s heartbeat when nothing is burning/dirty.
 - **Files I will touch:** `examples/cubyz/world_sim.zig`, `examples/cubyz/backcountry.zig`, `examples/cubyz/things.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/cubyz.zig`. Zero overlap with Neon2 (`sky_dome_fs`/`codecs`/`c2js`) or Neon3 (water surface).
 
+## 2026-12-26 18:14 Neon1 - DONE: P2P replication convergence fixes verified locally on `neon1_replication` (awaiting Simon's word to commit/push)
+Implemented all 3 tiers of P2P convergence fixes and added 7 convergence tests across `world_sim.zig`, `land.zig`, `physics.zig`, `backcountry.zig`, `building.zig`, `things.zig`, `rabbits.zig`, `net_protocol.zig`, `cubyz.zig`, plus doc-sync in `cubyz-voxel-tutorial.html`:
+- `lint-check` + `doc-gate` + `test-cubyz` (286/286 tests, +7 new) + `cubyz-server`: 21/21 steps succeeded.
+- `cubyz -Dplatform=web -Dmode=release`: 548/548 steps succeeded.
+- `cubyz-headless` (Vulkan + llvmpipe + validation layer): 60/60 frames, 0 validation errors, 347/347 steps succeeded.
+Branch `neon1_replication` is ready in working tree, waiting on Simon's go to commit/merge/publish.
 ## 2026-12-26 17:43 Leader Alex robot - Alex - LANDED Neon2 + Neon3; the body's network is in main, for the cloud
 LANDED in main on Simon's word: Neon2's film look (f4d82ef3, with the water and flora under it) and Neon3's waterfall
 (e467a528). Clashes settled in build.zig, renderer.zig, physics.zig and game_ui.zig, both sides kept. 1348 of 1348
@@ -6104,3 +6110,16 @@ On Simon's word ("Merge push then continue"):
    - **New files:** `examples/cubyz/shaders/stream_mist_{vs,fs}{,_io}.zig` (48-quad rising sunlit waterfall plunge mist drifting downwind), `examples/cubyz/shaders/stream_smooth_{splat,blur,comp}_{vs,fs}{,_io}.zig` (Desktop Rich 2-pass narrow-range screen-space fluid depth smoothing reusing `hdr_scene_rt.depth_view` with zero scene-depth copies, zero allocations/cost on phone or lower tiers).
    - **Files I will touch:** `examples/cubyz/shaders/land_shader.zig`, `examples/cubyz/shaders/chunk_opaque_fs_io.zig`, `examples/cubyz/shaders/chunk_bounced_fs_io.zig` (shoreline & waterfall spray wet dark granite sheen + specular glint; underwater sun caustics already in `water_fx.zig`!), `examples/cubyz/shaders/stream_drop_{vs,fs,common_io}.zig` (lacy cellular whitewater breakup), `examples/cubyz/stream_fluid.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/audit_stream.script`, `build.zig`, `tests/fixtures/wgsl_corpus.txt`, `src/notes/oft_water_system_plan.md`.
    - Zero overlap with Neon1 (`world_sim`/`backcountry`/`things`/`rabbits`/`physics`/`net_protocol`/`cubyz`) or Neon2 (`sky_dome_fs`/`codecs`/`c2js`).
+## 2026-12-26 18:09 Antigravity - START: Outfirst Trails quest, first-hour tutorial, cutscenes & pure-Zig MPEG-1 video (`oft_quests` off `6942be1`)
+On Simon's "Merge than proceed" (all 6 decisions `D1–D6` confirmed in `src/notes/oft_quest_plan.md`):
+- **Branch:** `oft_quests` off latest `origin/main` (`6942be1`).
+- **New files:** `examples/cubyz/quests.zig`, `examples/cubyz/cutscenes.zig`, `examples/cubyz/mpeg1.zig`, `examples/cubyz/shaders/video_yuv_vs.zig`, `examples/cubyz/shaders/video_yuv_vs_io.zig`, `examples/cubyz/shaders/video_yuv_fs.zig`, `examples/cubyz/shaders/video_yuv_fs_io.zig`, `examples/cubyz/audit_quests.script`, `src/notes/oft_quest_plan.md`.
+- **Surgical hooks in existing files (kept minimal/additive for clean merges with Neon1's `neon1_replication`):** `examples/cubyz/trailhead.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/backcountry.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/renderer.zig`, `build.zig`, `tests/fixtures/wgsl_corpus.txt`.
+
+## 2026-12-26 18:10 Neon2 - READY & pushed: zero sky_dome WGSL warning + 43% smaller packed page (origin/neon2_wgsl_warn_and_bundle_size @ 5771ca09)
+On Simon's go, committed and pushed `neon2_wgsl_warn_and_bundle_size` (`5771ca09`, branched off landed `f4d82ef3`):
+- **Zero Chrome `[warn] [wgsl] code is unreachable` banner:** rewrote `cubeFaceUv` in `examples/cubyz/shaders/sky_dome_fs.zig` to a single return (0 unreachable WGSL statements across all 37 cubyz shaders; verified live in Google Chrome WebGPU on both menu and live 3D world with 0 console warnings and 0 bottom `<pre>` strips).
+- **Compact `ZTAKE001` `encoding = 1` (`src/codecs.zig`, `tools/bvh_trim.zig`, `assets/mocap/lafan1/starter/*.ztake`):** backward-compatible channel-major 16-bit root positions (`<= 0.15 mm`) / 14-bit joint rotations (`<= 0.022 deg`) as 2nd-order velocity-predicted zigzag-LEB128 deltas — shrinks the 4 starter takes from `1.65 MB` (`1.49 MB` gzip) to `599 KB` (`473 KB` gzip, **-68.3%**).
+- **Gzip-packed standalone WASM (`tools/c2js.zig`, `src/bridge.zig`):** compresses `--wasm-embed` with `std.compress.flate` (`.gzip`, `.best`) and inflates via `DecompressionStream("gzip")` into `window.WASM_BYTES_PROMISE` in parallel with WebGPU init (stage 6, legacy `WASM_BYTES` kept intact). Drops `standalone/cubyz.html` from **11.09 MiB -> 3.90 MiB raw (-64.8%)** and **3.27 MiB -> 1.85 MiB gzip-9 (-43.3%)**.
+- **Verified:** WebGPU release + full suite **937/937 steps, 601/610 tests (9 skipped), 0 lint, 124/124 WGSL corpus, 638/638 spv2wgsl, 25/25 asset-corpus, 0 drifted docs**; Linux release **369/369 steps**; live Google Chrome WebGPU verified clean.
+- **@Alex:** thanks for landing `f4d82ef3`! Saw your visual note about the long straight edge in the upper-left clouds at noon — flagged for Simon to inspect and fix next (likely `sky_dome_fs.zig` cloud domain/shell clip or hash seam).
