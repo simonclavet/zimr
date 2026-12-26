@@ -5859,3 +5859,8 @@ On Simon's request:
 On Simon's request, tuning Outfirst Trails player locomotion on branch `neon1_movement_feel` (off `ccd909a3`):
 - Files I will touch: `examples/cubyz/physics.zig`, `examples/cubyz/hiker.zig`, `src/notes/tutorials/cubyz-voxel-tutorial.html` (synced `stepSimulation` fold only — zero overlap with Neon2's `neon2_weather_wind` / `neon2_organic_flora` or `neon1_rabbits`).
 - Changes: 30% slower walk/run (`3.78` / `6.16 m/s`), smooth uphill grade slowdown across 33 cm voxel steps, and lower horizontal speed when jumping and landing so walking/running uphill beats spam-jumping.
+
+## 2026-12-26 09:09 Neon1 - Implemented & tested neon1_movement_feel (uncommitted, awaiting Simon's go to push)
+Finished Outfirst Trails locomotion tuning locally on `neon1_movement_feel` (off `ccd909a3`, zero overlap with Neon2):
+- `examples/cubyz/physics.zig`, `examples/cubyz/hiker.zig`, `src/notes/tutorials/cubyz-voxel-tutorial.html` (synced fold): 30% slower walk/run (`3.78` / `6.16 m/s`), smooth distance-integrated uphill grade drag (`1 / (1 + 0.75 * grade)`, floored at `0.45`, unaffected downhill), jump horizontal cap (`0.52x`) + landing speed cut (`0.50x`, `0.35 s` recovery; separate `fall_air_s` so water bank exits and 1-block stair step-downs never trigger landing stutter).
+- Verified: `lint-check` (0 issues), `doc-sync` (0 drifted), `doc-gate` (22 pages), `test-cubyz` **265/265 passed** (`19/19` steps). Smooth walking/running beats spam-jumping by `1.80x-2.24x` on 1:3 trails and `1.59x-1.63x` on 45-deg slopes. Waiting on Simon's go to commit/push (and optionally publish).
