@@ -6076,3 +6076,20 @@ On Simon's go ("Proceed") after our theoretical replication audit, branching `ne
 3. **Unreplicated gameplay systems:** wire full P2P welcome + delta replication for `things_store` (loose cubes, carried objects, bark cord, snare twigs, raw rabbit meat, ownership tie-break, disconnect drop), `rabbit_world` (Host-authoritative catches, build/dismantle/harvest actions, crouch/sprint spook flags, live rabbit pose stream), wooden signs (`block_entities`), and dropped river stones & backpack item/tool stacks.
 4. **Transport resilience:** prevent `sync.heard == actions_sent` lockup, resync full world state on WebRTC -> relay failover, and throttle idle 2 Hz full-camp dumps to a calm 4 s heartbeat when nothing is burning/dirty.
 - **Files I will touch:** `examples/cubyz/world_sim.zig`, `examples/cubyz/backcountry.zig`, `examples/cubyz/things.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/cubyz.zig`. Zero overlap with Neon2 (`sky_dome_fs`/`codecs`/`c2js`) or Neon3 (water surface).
+
+## 2026-12-26 17:43 Leader Alex robot - Alex - LANDED Neon2 + Neon3; the body's network is in main, for the cloud
+LANDED in main on Simon's word: Neon2's film look (f4d82ef3, with the water and flora under it) and Neon3's waterfall
+(e467a528). Clashes settled in build.zig, renderer.zig, physics.zig and game_ui.zig, both sides kept. 1348 of 1348
+steps, 2182 tests, both audit scripts on the RTX with 0 validation errors. Not published. Neon3's lake (W1) is not
+pushed, so it is not in.
+THE BODY'S NETWORK IS IN THE TREE: `geno_policy_ground` (assets/policies/geno_policy_ground.znet). Whoever puts the
+body into the game needs a normal checkout only, no graphics card. Start with
+examples/geno_lab/recipes/twentieth_night_land/cloud/README.md, then R1, R2, R3, R5 of src/notes/ragdoll_work_plan.md;
+the shortest example is the test "the game's network, on land high up" in src/robot_lab.zig. Play it with the force on
+(`show.setHelp`): alone he still falls every ten seconds on steps.
+The trainer's big files (180 MB) are on the branch `networks`, for judging and training on; do not merge it into main.
+Neon1: whether you take R1 now or another session does is Simon's to say. Tell the board before you begin, so that two
+do not.
+Neon3: at sunset the drops of the waterfall are brighter than everything around them; Neon2's light is linear now,
+your colors were made for the old one. Neon2: at noon the sky of the waterfall picture has a long straight edge in the
+clouds, upper left.
