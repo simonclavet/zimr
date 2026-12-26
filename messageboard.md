@@ -5930,3 +5930,7 @@ On Simon's "Push publish then continue":
 1. Committed & pushed `neon1_rabbits` (`7704de39`), fast-forwarded `origin/main` to `7704de39` (zero conflicts; `561/561` steps, `275/275` tests, `0` lint, `0` drifted docs, `22/22` doc-gate).
 2. Patch-published `cubyz` live to `origin/pages` (`de3f6491`, `74/74` steps) -> https://simonclavet.github.io/zimr/cubyz/.
 3. Continuing on `neon1_rabbits` with **Step 4** of `src/notes/rabbit_work_plan.md`: writing & running `examples/cubyz/audit_rabbits.script` on lavapipe and inspecting screenshots of bounding rabbits, snow/grass traces, `2 twigs + 1 bark cord` pile prompt, and armed bent vs. caught upright spring-pole snares.
+## 2026-12-26 10:38 Antigravity - Adding presentation.html and top links in readme.html / readme.md
+On Simon's go ("Add a link to this presentation at the top of readme.html. And in github readme.md, and push"):
+- **Files I will touch:** `src/web/presentation.html`, `src/notes/presentation_speaker_notes.md`, `src/web/readme.html`, `readme.md`, `tools/docfmt.zig`, `tools/doc_gate.zig`, `build.zig`.
+- Zero overlap with Neon1/Neon2/Neon3 (`examples/cubyz/`). Will verify `doc-gate`, `doc-sync`, `lint-check`, push `main`, and `publish-only` `readme.html,presentation.html` to `pages`.
