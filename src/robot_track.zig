@@ -745,9 +745,10 @@ pub const Gains = struct {
 /// of his leader's whose body still meets the ground, the walls and whoever shoves him. On those steps, with 5 m, he
 /// falls every 158 s at 0.5, and no less often at 1.
 ///
-/// AT PLAY it does its best behind a leader who goes on without waiting for him, on steps whose walls hold no toe back
-/// (`robot_ground.Field.wall_grip` 0): pulled by at most twice his weight and held by half he fell twice in 32 minutes
-/// and made 98 % of the speed asked; not held, he never fell, for a little more force.
+/// AT PLAY (`robot_lab.ChunkShow.setHelp`) it does its best behind a leader who goes on without waiting for him, on
+/// steps whose walls hold no toe back (`robot_ground.Field.wall_grip` 0). Pulled by at most twice his weight, behind
+/// the game's own takes, he fell once in two hours held by half and seven times not held, 5 cm from his place and at
+/// the speed asked.
 pub const Help = struct {
     /// The most it pulls, as a share of his weight; 0: nobody helps him.
     most_share: f32 = 0,

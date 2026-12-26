@@ -15034,6 +15034,8 @@ pub const ChunkShow = struct {
     /// MEASURED on Dec 22, a day's policy that reads the input, 16 characters of 40 s on the judge's gentle stick: a
     /// fall every 12 s with the leader begun again only where they strayed, 23 s after a round at most, and 52 s with
     /// that and the chunks from noise (`followingSettings`), which are then as fast as alone; alone, 212 s.
+    ///
+    /// ONE WHO IS HELPED (`setHelp`) is led by nobody who waits for him: `goes_on`.
     pub const Following = struct {
         leader: Leader,
         slot: *dance.Clip,
@@ -15044,9 +15046,19 @@ pub const ChunkShow = struct {
         /// How it and its leader keep together, and how it plays where it saves itself: from noise, every site told.
         together: robot_stream.Together,
         saving: dynaflow_learner.ActorSettings,
+        /// WHETHER ITS LEADER GOES ON WHATEVER BECOMES OF IT, while a force helps it after it (`setHelp`): begun again
+        /// from nobody's body, and nobody behind it is down. Its motion is then handed to it, whatever it was in
+        /// training, and it plays with `handed`.
+        goes_on: bool = false,
+        handed: dynaflow_learner.ActorSettings,
 
         /// The character's own moment in the slot, between two decisions.
         pub const now_frame: u32 = 1;
+
+        /// Whether its leader's motion is handed to it: as in training, or while it is helped.
+        fn isHandedIt(following: Following) bool {
+            return following.is_handed or following.goes_on;
+        }
     };
 
     /// WHAT A USER ASKS OF A CHARACTER THAT OBEYS (`Episodes.ordered`; `ChunkShow.wish`), set whenever it changes.
@@ -15313,6 +15325,8 @@ pub const ChunkShow = struct {
         const is_handed: bool = player.is_handed_its_motion;
         var saving: dynaflow_learner.ActorSettings = player.generationSettings(dynaflow.every_site);
         saving.inputs = try inputsOfSlot(arena, slot, inputs);
+        var handed: dynaflow_learner.ActorSettings = player.trackingSettings();
+        handed.inputs = saving.inputs;
         const following: Following = .{
             .leader = leader,
             .slot = slot,
@@ -15322,6 +15336,7 @@ pub const ChunkShow = struct {
                 .begins_again_seconds = _f32(most_decisions_led) * decision_seconds,
             },
             .saving = saving,
+            .handed = handed,
         };
         writeLeaderFrames(following, 0);
         var told_settings: dynaflow_learner.ActorSettings = settings;
@@ -15330,6 +15345,42 @@ pub const ChunkShow = struct {
             try .start(arena, model, slot, Following.now_frame, player, base, told_settings, .follows);
         show.following = following;
         return show;
+    }
+
+    /// THE HELPING FORCE ON A CHARACTER THAT FOLLOWS (`robot_track.Help`), SWITCHED ON, OFF (`.{}`) OR OVER TO ANOTHER
+    /// SETTING WHILE HE PLAYS, and with it the three things it does its best with.
+    ///
+    /// HELPED, he is handed his leader's motion whole; his leader goes on without ever waiting for him
+    /// (`Following.goes_on`) - in the game, the player's own capsule; and no toe sticks to a step's wall
+    /// (`robot_ground.Field.wall_grip`). Fallen, he is pulled up where his leader is. BY HIMSELF, all is as it was
+    /// begun: he plays as his policy learned to (`followingSettings`), his leader begins again from his body, and a
+    /// wall holds him as the floor does.
+    ///
+    /// MEASURED on Dec 25 with the policy of Dec 23, which learned flat floors only, behind motion matching on the
+    /// game's seven takes, on hills of the game's cubes, 128 characters for a minute each: by himself a fall every 8 s
+    /// behind a gentle stick and every 6 s behind a wild one; pulled by at most twice his weight, his joints held by
+    /// half, one every two hours and one every 25 minutes, 5 cm from his place.
+    pub fn setHelp(show: *ChunkShow, help: robot_track.Help) void {
+        const task: *robot_track.Task = &show.fleet.options.task;
+        const is_helped: bool = help.isOn();
+        task.help = help;
+        if (task.ground) |*field| {
+            field.wall_grip = if (is_helped) 0 else 1;
+        }
+        const following: *Following = if (show.following) |*following| following else return;
+        const was_helped: bool = following.goes_on;
+        following.goes_on = is_helped;
+        if (is_helped != was_helped) {
+            show.is_rising = false;
+            show.is_saving_itself = false;
+            show.bent_decisions = 0;
+            show.playAsThingsStand();
+        }
+    }
+
+    /// Whether a force helps the show's character after a leader who goes on (`setHelp`).
+    fn isHelped(show: *const ChunkShow) bool {
+        return if (show.following) |following| following.goes_on else false;
     }
 
     /// WHAT AN ACTOR IS TOLD OF ONE CLIP: `inputs`, one a frame, read where its reference stands in it. Memory:
@@ -15376,7 +15427,8 @@ pub const ChunkShow = struct {
     /// Where the character has strayed from its place at that moment, or the leader has run a round on, the leader
     /// begins again from its body (`beginLeaderAgain`). One that is down is left to get up by itself, wherever it lies,
     /// and the leader goes on as it is asked - or it is led up (`Following.is_handed`), and shown a way from where it
-    /// lies again as often as it had time to stand (`follower_rise_seconds`).
+    /// lies again as often as it had time to stand (`follower_rise_seconds`). A leader who goes on
+    /// (`Following.goes_on`) does none of this.
     fn leadOn(show: *ChunkShow) void {
         const following: Following = show.following orelse return;
         const character: usize = 0;
@@ -15396,7 +15448,8 @@ pub const ChunkShow = struct {
         const rise_decisions: u32 = @round(follower_rise_seconds / show.decision_seconds);
         const is_shown_up: bool =
             following.is_handed and show.is_rising and show.decisions_led >= rise_decisions;
-        const begins_again: bool = (has_lost_it or is_shown_up) and !show.risesByItself();
+        const waits_for_it: bool = !following.goes_on and !show.risesByItself();
+        const begins_again: bool = (has_lost_it or is_shown_up) and waits_for_it;
         if (begins_again) {
             show.beginLeaderAgain(following);
             return;
@@ -15417,7 +15470,7 @@ pub const ChunkShow = struct {
     /// A FOLLOWER HANDED ITS MOTION SAVES ITSELF, or is handed the motion again (`robot_stream.Together.savesHimself`).
     fn saveItselfOrNot(show: *ChunkShow) void {
         const following: Following = show.following orelse return;
-        if (!following.is_handed) {
+        if (!following.isHandedIt()) {
             return;
         }
         const character: usize = 0;
@@ -15430,10 +15483,12 @@ pub const ChunkShow = struct {
         }
     }
 
-    /// The actor's settings, as the show stands: those it saves itself with, or its own - tracking, or rising.
+    /// The actor's settings, as the show stands: those it saves itself with, those of one who is helped, or its own -
+    /// tracking, or rising.
     fn playAsThingsStand(show: *ChunkShow) void {
         const rising: Rising = show.rising orelse return;
-        const usual: dynaflow_learner.ActorSettings = if (show.is_rising) rising.free else rising.tracking;
+        const own: dynaflow_learner.ActorSettings = if (show.is_rising) rising.free else rising.tracking;
+        const usual: dynaflow_learner.ActorSettings = if (show.isHelped()) show.following.?.handed else own;
         show.chunk_actor.useSettings(if (show.is_saving_itself) show.following.?.saving else usual);
     }
 
@@ -15711,9 +15766,13 @@ pub const ChunkShow = struct {
     /// (`Rising.give_up_decisions`). A new episode - the clip's end, a reset - begins tracking. Nothing for the other
     /// episodes.
     ///
-    /// One that follows a leader is down by a rule of its own (`followerIsDown`).
+    /// One that follows a leader is down by a rule of its own (`followerIsDown`), and behind one who goes on it never
+    /// is.
     fn followFall(show: *ChunkShow) void {
         const rising: Rising = show.rising orelse return;
+        if (show.isHelped()) {
+            return;
+        }
         const character: usize = 0;
         const fleet: *const robot_track.Fleet = show.fleet;
         const begins_episode: bool = fleet.steps[character] == 0;
@@ -20627,6 +20686,69 @@ test "robot_lab: a follower handed its motion is led up from where it lies, by a
     }
     try expect(!show.is_rising);
     try expectEqual(@as(usize, 2), take_leader.times_begun_again);
+}
+
+test "robot_lab: a follower who is helped is brought to where his leader is, who waits for nobody, until he is not" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const tracking: dynaflow_learner.ActorSettings = made.player.trackingSettings();
+    var input_player: dynaflow_trainer.Player = made.player;
+    input_player.told = .input;
+    const from_noise: dynaflow_learner.ActorSettings = ChunkShow.followingSettings(&input_player);
+    const tops: [64]f32 = @splat(0);
+    var options: robot_track.Fleet.Options = made.base();
+    options.task.ground = .{ .side_bits = 3, .heights = &tops };
+    const model: *rbt.Model = &made.imported.model;
+    var take_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .holds_still = true };
+    var show: ChunkShow =
+        try .startFollowing(arena, model, take_leader.leader(), &made.player, options, from_noise);
+    defer show.end();
+    beginAgainByPlaceAlone(&show);
+    const fleet: *robot_track.Fleet = show.fleet;
+    const actor: *const dynaflow_learner.ActorSettings = &show.chunk_actor.settings;
+    const place: Vec = rootIn(fleet.data[0].joint_positions);
+    const lying_root: Vec = vec(place[0], place[1] + 1, lying_height);
+    // Flat on the floor a metre aside, and by himself: he is down, and gets up from noise, told nothing.
+    layFlat(&show, lying_root);
+    show.decide();
+    try expect(show.is_rising);
+    try expectEqual(@as(f32, 0), fleet.helped_shares[0]);
+    // HELPED, he is not: his leader's motion is handed to him, and he saves himself while his pose is off it. Within
+    // two seconds he stands where his leader does, but for what a soft spring gives way: 7.5 cm, in the middle of a
+    // step that stands still. And his leader was begun again from nobody.
+    show.setHelp(.{ .most_share = 2, .joints_share = 0.5 });
+    try expect(!show.is_rising);
+    try expectEqual(tracking.sampler.start_time, actor.sampler.start_time);
+    try expectEqual(@as(f32, 1), actor.noise_share);
+    try expectEqual(dynaflow.every_site, actor.site_mask);
+    try expectEqual(@as(f32, 0), fleet.options.task.ground.?.wall_grip);
+    var decisions_saving: usize = 0;
+    for (0..60) |_| {
+        show.decide();
+        decisions_saving += @intFromBool(show.is_saving_itself);
+        try expect(!show.is_rising);
+    }
+    try expectEqual(@as(usize, 0), take_leader.times_begun_again);
+    try expect(decisions_saving > 0);
+    const brought_to: Vec = rootIn(fleet.data[0].joint_positions);
+    report.print("  brought to {d:.3} m from his place, helped by {d:.2} of his weight, saving himself {d}\n", .{
+        length3(brought_to - place),
+        fleet.helped_shares[0],
+        decisions_saving,
+    });
+    try expect(length3(brought_to - place) < 0.15);
+    // BY HIMSELF AGAIN he plays as he was begun, and half a metre aside his leader begins again from him.
+    show.setHelp(.{});
+    try expectEqual(@as(f32, 0), actor.sampler.start_time);
+    try expectEqual(@as(f32, 0.25), actor.noise_share);
+    try expectEqual(@as(f32, 1), fleet.options.task.ground.?.wall_grip);
+    moveRoot(&show, vec(place[0], place[1] + 0.51, brought_to[2]));
+    show.decide();
+    try expectEqual(@as(usize, 1), take_leader.times_begun_again);
+    try expectEqual(@as(f32, 0), fleet.helped_shares[0]);
 }
 
 test "robot_lab: a follower handed its motion saves itself where its pose is off, and is led on where it is farther" {
