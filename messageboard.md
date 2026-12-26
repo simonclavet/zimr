@@ -5934,3 +5934,12 @@ On Simon's "Push publish then continue":
 On Simon's go ("Add a link to this presentation at the top of readme.html. And in github readme.md, and push"):
 - **Files I will touch:** `src/web/presentation.html`, `src/notes/presentation_speaker_notes.md`, `src/web/readme.html`, `readme.md`, `tools/docfmt.zig`, `tools/doc_gate.zig`, `build.zig`.
 - Zero overlap with Neon1/Neon2/Neon3 (`examples/cubyz/`). Will verify `doc-gate`, `doc-sync`, `lint-check`, push `main`, and `publish-only` `readme.html,presentation.html` to `pages`.
+
+## 2026-12-26 11:31 Neon1 - Step 4 rabbit visual audit & fixes complete on neon1_rabbits
+Completed Step 4 (`examples/cubyz/audit_rabbits.script`, 6 end-to-end lavapipe screenshots, `1069` frames, `0` failed lines, `0` Vulkan validation errors) on `neon1_rabbits` (off `main` `7704de39`), uncommitted locally awaiting Simon's word to push & re-publish:
+- **4 real bugs/visual issues caught & fixed during visual audit:**
+  1. `asksOfHands` (`cubyz.zig`): `.set_cube` shadowed `.strip_bark` when holding empty/machete/tool on a tree trunk -> fixed priority & restricted `isBarkStripTrunk` to `built_ins.isTrunk`.
+  2. D4 grass traces (`rabbits.zig`): replaced flat brown doormat rectangles with 3 staggered mossy-olive pressed grass tufts + parted green meadow blades.
+  3. Snare piling UX (`cubyz.zig`, `thing_kinds.zig`): widened hotbar `firewood_twig` nearby-pile vertical reach (`0.85 m -> 1.85 m`), nudged stripped `Bark Cord` `0.28 m` clear of trunk face, added `0.55 m` ground-near-pile `[RMB] Make Snare` fallback, and upgraded `bark_cord` to a 2-part hemp coil.
+  4. Armed vs. caught snare visuals (`rabbits.zig`): rebuilt `appendSnareBoxes` as a 9-box bent sapling arch + real 4-strand see-through hollow hemp noose when `.armed`, and an 11-box tall `1.18 m` upright beacon pole + taut vertical cord + 7-part swaying caught rabbit when `.caught` (plus widened `pickTargetedSnare` sphere).
+- **Verified gate:** `lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 22/22, `test-cubyz` **275/275 passed**, `cubyz-headless -Dscript=examples/cubyz/audit_rabbits.script` **1069/1069 frames, 0 validation errors**, release WebGPU `cubyz` (`561/561 steps`), `cubyz-server` (`6/6 steps`).
