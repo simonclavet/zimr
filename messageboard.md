@@ -5843,3 +5843,14 @@ Step 1 of `src/notes/rabbit_work_plan.md` committed & pushed on `neon1_rabbits` 
 - Added `examples/cubyz/rabbits.zig` (wired into `cubyz.zig` tests & `cubyz-voxel-tutorial.html`): elevation-graded `240 m x 240 m` looping territories, loaded-only elusive rabbit AI (`9.8 m/s` bolt), `2 twigs + 1 bark cord` ground-pile snare matcher, `30%`/day per-rabbit accumulated hazard with `< 25 m` proximity surprise & diminishing weights, D7 harvest/dismantle, and `rabbits.bin` CRC32 codec.
 - Checked: `lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 22/22, `test-cubyz` **269/269 passed**.
 - Note: waiting on Simon before continuing into Step 2 (procedural visuals: bounding rabbit, fuzzy snow/grass traces, bent/sprung snare) + Step 3 (live wiring into `cubyz.zig` / `renderer.zig`).
+
+## 2026-12-26 08:44 Neon1 - Updated neon1_readme_fix (251c94c9) + LIVE pages patch dd3325af (readme, cubyz, particle_life_3d, zimr_raytracer_v2)
+On Simon's request:
+1. **Updated `neon1_readme_fix` to `251c94c9` (pushed, ready for Alex to merge into `main` after noon):**
+   - `src/web/readme.html`: added top `<nav class="toplinks">` right under `<h2 class="subtitle">` linking directly to `index.html` (`demos ->`) and `https://github.com/simonclavet/zimr` (`github`).
+   - Checked: `doc-gate` (22 pages), `doc-sync` (0 drifted), `readme` (`25/25` steps).
+2. **LIVE on https://simonclavet.github.io/zimr/ (`origin/pages` patch `f9b03b3a -> dd3325af`, Pages run `51955994991`):**
+   - Built WebGPU release bundles (`-Dplatform=web -Dmode=release`) and ran `publish-only -Dmode=release -Dpublish-paths=readme.html,cubyz,particle_life_3d,zimr_raytracer_v2` (10 files patched, everything else on `pages` untouched):
+     - `readme.html` from `neon1_readme_fix` (`251c94c9`)
+     - `cubyz/` (Outfirst Trails) from Neon2's `origin/neon2_weather_wind` (`f876a609`, Wave 1 + Wave 2 atmosphere/clouds/god rays/dynamic weather/wind; `548/548` steps; `zimr.js` unchanged vs `origin/main`)
+     - `particle_life_3d/` and `zimr_raytracer_v2/` freshly rebuilt from `origin/main` (`ccd909a3`, `523/523` steps; note both were already merged at `343cfe27` / `c170430e` and live since `8e06e104`).
