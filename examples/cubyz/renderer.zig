@@ -49,6 +49,8 @@ const weather_fx = @import("weather_fx.zig");
 const rabbits = @import("rabbits.zig");
 const flora_overlay = @import("flora_overlay.zig");
 const quality_scaler = @import("quality_scaler.zig");
+const stream_chute = @import("stream_chute.zig");
+const stream_fluid = @import("stream_fluid.zig");
 const things = @import("things.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 const film_look = @import("shaders/film_look.zig");
@@ -2625,6 +2627,7 @@ pub const WorldRenderer = struct {
     hiker_outline: hiker_outline.HikerOutline,
     weather: weather_fx.WeatherRenderer,
     flora: flora_overlay.FloraOverlayRenderer,
+    stream_fluid: stream_fluid.StreamFluidRenderer,
 
     slots: []GpuChunkSlot,
     pos_to_slot: std.hash_map.Custom(voxel.ChunkPosition, u32, voxel.ChunkPosition.HashContext, 80) = .empty,
@@ -3246,6 +3249,7 @@ pub const WorldRenderer = struct {
             .hiker_outline = local_outline,
             .weather = weather_renderer,
             .flora = flora_renderer,
+            .stream_fluid = stream_fluid.StreamFluidRenderer.init(allocator),
             .slots = slots,
             .staging_origins = staging_origins,
             .staging_aabb_min = staging_aabb_min,
@@ -3438,6 +3442,7 @@ pub const WorldRenderer = struct {
         self.dropBouncedPicture();
         self.cull_pipe.deinit();
         self.flora.deinit();
+        self.stream_fluid.deinit();
         self.weather.deinit();
         self.hiker_outline.deinit();
         self.hdr_comp_pipe.deinit();
@@ -3530,6 +3535,7 @@ pub const WorldRenderer = struct {
         self.is_bounced_old = true;
         self.descriptors_dirty = true;
         self.last_stats = .{};
+        self.stream_fluid.resetWorld();
     }
 
     fn dropBouncedPicture(self: *WorldRenderer) void {
@@ -3924,6 +3930,15 @@ pub const WorldRenderer = struct {
         is_placement: bool = false,
     };
 
+    /// Per-frame local active waterfall/stream settings and dynamic splash obstacles passed into `renderWorld`.
+    pub const StreamViewOptions = struct {
+        detail: stream_fluid.StreamDetail = .auto,
+        is_phone: bool = false,
+        allow_auto_adapt: bool = true,
+        whole_frame_ms: f32 = 16.67,
+        obstacles: []const stream_chute.WaterObstacle = &.{},
+    };
+
     /// Called once per frame by `ClientApp.updateFrame` (`cubyz.zig`) whenever a 3D world is active.
     pub fn renderWorld(
         self: *WorldRenderer,
@@ -3949,6 +3964,7 @@ pub const WorldRenderer = struct {
         changes: frame_costs.Changes,
         quality_budgets: quality_scaler.QualityBudgets,
         local_view: ?LocalViewOverride,
+        stream_opts: StreamViewOptions,
     ) void {
         if (self.is_bounced_old) {
             self.dropBouncedPicture();
@@ -4676,6 +4692,25 @@ pub const WorldRenderer = struct {
             });
         }
 
+        // 4e. Local active 3D GPU waterfall & rocky stream (compute substeps + depth sort run outside HDR pass).
+        const player_world_f64: [3]f64 = phys_world.worldPositionF64();
+        self.stream_fluid.step(frame.gpu, .{
+            .world = world,
+            .player_world_pos = .{
+                @floatCast(player_world_f64[0]),
+                @floatCast(player_world_f64[1]),
+                @floatCast(player_world_f64[2]),
+            },
+            .cam_forward = look_forward3,
+            .detail = stream_opts.detail,
+            .is_phone = stream_opts.is_phone,
+            .allow_auto_adapt = stream_opts.allow_auto_adapt,
+            .whole_frame_ms = stream_opts.whole_frame_ms,
+            .time_sec = frame.time.time,
+            .dt = frame.time.delta_time,
+            .obstacles = stream_opts.obstacles,
+        });
+
         // 5. Render the entire 3D scene into the full-res `.rgba16_float` + `.depth24_plus` HDR target.
         // Alpha starts at 0 so only Early-Z-passing sky pixels write sky transmittance (`10..12`) for god rays.
         z.beginTextureModeRaw(frame.gl, self.hdr_scene_rt, .{ .r = 10, .g = 14, .b = 22, .a = 0 });
@@ -4805,6 +4840,41 @@ pub const WorldRenderer = struct {
                 }
             }
         }
+
+        // 5d2. Local active 3D GPU waterfall & rocky stream (distant ribbon > 45 m + depth-sorted HDR droplets).
+        const stream_light_dir: Vec = if (moon_active)
+            vec4(-atmosphere.sun_dir[0], -atmosphere.sun_dir[1], -atmosphere.sun_dir[2], active_sun_dir[3])
+        else
+            active_sun_dir;
+        const stream_light_color: Vec = if (moon_active)
+            vec4(0.62, 0.78, 1.08, 1.0)
+        else
+            active_sun_color;
+        self.stream_fluid.draw(frame.gpu, hdr_pass, .{
+            .view_proj = view_proj,
+            .eye_pos_local = eye_pos3,
+            .cam_right = cam_right,
+            .cam_up = cam_up,
+            .cam_forward = look_forward3,
+            .pixel_scale = pixel_at_one_metre,
+            .floating_origin = floating_origin,
+            .active_light_dir = stream_light_dir,
+            .active_light_color = stream_light_color,
+            .sky_ambient = atmosphere.sky_ambient,
+            .fog_color_glow = active_fog_color,
+            .fog_params = vec4(fog_start, fog_end, live_mist_density, live_mist_falloff),
+            .mist_info = vec4(
+                eye_above_mist_m,
+                mist_base_local_z,
+                _f32(floating_origin[0]),
+                _f32(floating_origin[1]),
+            ),
+            .day_brightness = atmosphere.day_brightness,
+            .time_sec = frame.time.time,
+            .fire_pos_rad = fire_pos_rad[0],
+            .fire_col_int = fire_col_int[0],
+            .detail = stream_opts.detail,
+        });
 
         // 5e. Smoke, steam and breath over all that, back to front.
         if (world_box_count > solid_box_count) {
