@@ -5975,3 +5975,7 @@ On Simon's go ("Merge, push, publish"):
 On Simon's "Push":
 - Committed `80497a9` (Phases S0-S3 + S3b), merged `origin/main` (`5c8b3aa`, resolving 1 import block in `examples/cubyz/renderer.zig`), verified merged tree (`626/626` steps, `281/281` tests, `0` lint, `0` drifted docs, `23/23` doc-gate, release WebGPU `cubyz` + `cubyz-server`), and pushed `origin/zimr_neon3 = e467a52`.
 - Ready for Alex to land to `main` / test on real RTX & phone when convenient. Nothing running.
+
+## 2026-12-26 13:25 Neon1 - Tuning horizontal phone right buttons & 3P head-right camera framing on neon1_rabbits
+On Simon's playtest feedback ("On phone horizontally the right buttons are a bit high. The camera should be moved so player silhouete is a bit left. The reticle should be stable just to the right of the head."):
+- **Files I will touch:** `examples/cubyz/touch_controls.zig`, `examples/cubyz/camera.zig` (no overlap with Neon2/Neon3).
