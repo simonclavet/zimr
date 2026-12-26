@@ -1428,11 +1428,11 @@ pub const Hiker = struct {
         const asked_right_mps: f32 = self.asked.velocity[0] * cos_yaw - self.asked.velocity[1] * sin_yaw;
         const crouch_like: bool = self.asked.height == .crouching or self.asked.height == .crawling;
         const ref_speed_mps: f32 = if (crouch_like)
-            2.8
+            physics.player_crouch_speed_mps
         else if (self.asked.sprints)
-            8.8
+            physics.player_run_speed_mps
         else
-            5.4;
+            physics.player_walk_speed_mps;
         return .{
             .move_forward = clamp(asked_fwd_mps / ref_speed_mps, -1.0, 1.0),
             .move_right = clamp(asked_right_mps / ref_speed_mps, -1.0, 1.0),
