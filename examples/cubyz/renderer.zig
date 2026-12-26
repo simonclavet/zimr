@@ -50,6 +50,7 @@ const flora_overlay = @import("flora_overlay.zig");
 const quality_scaler = @import("quality_scaler.zig");
 const things = @import("things.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
+const film_look = @import("shaders/film_look.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
 const chunk_fs_io = @import("cubyz_chunk_opaque_fs_io");
@@ -917,7 +918,7 @@ pub const BlockTextureArray = struct {
         return layers;
     }
 
-    /// The mean color of each layer's picture, as light: a color as the screen shows it is about the root of its light.
+    /// The mean linear Rec.709 albedo of each layer's picture for ray-traced bounced GI.
     fn lightColors() bounced_light.LayerColors {
         const layers: AllLayerPixels = synthesizeAllLayers();
         var colors: bounced_light.LayerColors = undefined;
@@ -926,9 +927,13 @@ pub const BlockTextureArray = struct {
             var covered: f32 = 0.0;
             for (0..tile_size * tile_size) |pixel| {
                 const texel: [4]u8 = pixels[pixel * 4 ..][0..4].*;
-                const shown: Vec = vec(_f32(texel[0]), _f32(texel[1]), _f32(texel[2])) / splat(255.0);
+                const lin: Vec = vec(
+                    film_look.srgbToLinearChannel(_f32(texel[0]) / 255.0),
+                    film_look.srgbToLinearChannel(_f32(texel[1]) / 255.0),
+                    film_look.srgbToLinearChannel(_f32(texel[2]) / 255.0),
+                );
                 const cover: f32 = _f32(texel[3]) / 255.0;
-                sum += shown * shown * splat(cover);
+                sum += lin * splat(cover);
                 covered += cover;
             }
             out_color.* = sum / splat(@max(covered, 1.0));
@@ -946,7 +951,7 @@ pub const BlockTextureArray = struct {
         const texture_handle: z.wgpu.TextureHandle = z.wgpu.createTexture(device, .{
             .width = tile_size,
             .height = tile_size,
-            .format = .rgba8_unorm,
+            .format = .rgba8_unorm_srgb,
             .usage = .{ .texture_binding = true, .copy_dst = true },
             .array_layers = layer_count,
             .mip_level_count = texture_levels.level_count,
@@ -1757,36 +1762,36 @@ pub fn evaluateAtmosphere(day_phase: f32) AtmospherePalette {
     const dawn_dx: f32 = (day_phase - 0.27) / 0.08;
     const dawn_mist: f32 = exp(-dawn_dx * dawn_dx);
 
-    // Deep royal cobalt zenith (velvety midnight indigo at night; contrasts richly against golden sunset clouds).
-    const zenith_red: f32 = mixF32(0.010, 0.11, day_factor) + twilight_factor * 0.022;
-    const zenith_green: f32 = mixF32(0.020, 0.38, day_factor) - sunset_factor * 0.05;
-    const zenith_blue: f32 = mixF32(0.062, 0.88, day_factor) + twilight_factor * 0.06;
+    // Deep linear royal cobalt zenith (velvety midnight sapphire at night; rich contrast against sunset clouds).
+    const zenith_red: f32 = mixF32(0.0028, 0.026, day_factor) + twilight_factor * 0.010;
+    const zenith_green: f32 = mixF32(0.0055, 0.165, day_factor) - sunset_factor * 0.025;
+    const zenith_blue: f32 = mixF32(0.0200, 0.780, day_factor) + twilight_factor * 0.032;
 
-    // Horizon base haze (away from the sun): warm rose-gold at golden hour, deep alpine indigo at night.
-    const horizon_red: f32 = mixF32(0.036, 0.58, day_factor) + sunset_factor * 0.18 + twilight_factor * 0.04;
-    const horizon_green: f32 = mixF32(0.058, 0.78, day_factor) - sunset_factor * 0.09;
-    const horizon_blue: f32 = mixF32(0.128, 0.96, day_factor) - sunset_factor * 0.22 + twilight_factor * 0.08;
+    // Linear horizon base haze (away from the sun): deep burnt coral-gold at golden hour, alpine indigo at night.
+    const horizon_red: f32 = mixF32(0.010, 0.280, day_factor) + sunset_factor * 0.22 + twilight_factor * 0.03;
+    const horizon_green: f32 = mixF32(0.018, 0.540, day_factor) - sunset_factor * 0.22;
+    const horizon_blue: f32 = mixF32(0.048, 0.920, day_factor) - sunset_factor * 0.44 + twilight_factor * 0.04;
 
-    const ground_red: f32 = mixF32(0.028, 0.26, day_factor) + sunset_factor * 0.03;
-    const ground_green: f32 = mixF32(0.042, 0.32, day_factor);
-    const ground_blue: f32 = mixF32(0.082, 0.40, day_factor);
+    const ground_red: f32 = mixF32(0.006, 0.075, day_factor) + sunset_factor * 0.02;
+    const ground_green: f32 = mixF32(0.010, 0.115, day_factor);
+    const ground_blue: f32 = mixF32(0.024, 0.175, day_factor);
 
-    // Direct sunlight: crisp warm ivory at noon -> blazing HDR amber-gold at golden hour!
-    const sun_red: f32 = mixF32(0.30, 1.04, day_factor) + sunset_factor * 0.38;
-    const sun_green: f32 = mixF32(0.36, 0.98, day_factor) - sunset_factor * 0.14;
-    const sun_blue: f32 = mixF32(0.52, 0.90, day_factor) - sunset_factor * 0.44;
+    // Direct linear HDR sunlight: crisp warm ivory at noon -> blazing molten amber-gold at golden hour!
+    const sun_red: f32 = mixF32(0.08, 1.18, day_factor) + sunset_factor * 1.15;
+    const sun_green: f32 = mixF32(0.12, 1.08, day_factor) - sunset_factor * 0.28;
+    const sun_blue: f32 = mixF32(0.24, 0.94, day_factor) - sunset_factor * 0.74;
 
-    // Sky hemisphere ambient: cool alpine cobalt/lavender shadows + readable silver-blue moonlight at night!
-    const ambient_red: f32 = mixF32(0.20, 0.40, day_factor) + sunset_factor * 0.04;
-    const ambient_green: f32 = mixF32(0.26, 0.52, day_factor) - sunset_factor * 0.02;
-    const ambient_blue: f32 = mixF32(0.44, 0.72, day_factor) + twilight_factor * 0.08;
+    // Linear sky hemisphere ambient: cool alpine cobalt/lavender shadows + readable silver-blue moonlight at night!
+    const ambient_red: f32 = mixF32(0.052, 0.34, day_factor) + sunset_factor * 0.03;
+    const ambient_green: f32 = mixF32(0.082, 0.48, day_factor) - sunset_factor * 0.03;
+    const ambient_blue: f32 = mixF32(0.195, 0.78, day_factor) + twilight_factor * 0.06;
 
-    // Keep golden hour vivid on terrain and moonlit alpine nights clearly readable (`0.31..1.00`).
-    const day_brightness: f32 = mixF32(0.31, 1.00, smoothstepF32(-0.14, 0.24, sun_z));
-    const moon_glow: f32 = 0.24 * night_amount;
+    // Semantic solar-regime elevation blend `[0.24..1.00]` shared with eye adaptation, moon light, and fireflies.
+    const day_brightness: f32 = mixF32(0.24, 1.00, smoothstepF32(-0.14, 0.24, sun_z));
+    const moon_glow: f32 = 0.085 * night_amount;
 
-    // Dynamic valley mist: hugs lakes & low pine hollows (`1 / 7.5 m` falloff) while snowy mountain peaks rise crisply!
-    const mist_density: f32 = 0.0014 + dawn_mist * 0.0068 + sunset_factor * 0.0052 + night_amount * 0.0046;
+    // Dynamic valley mist: delicate luminous ribbons over lakes while distant alpine ridges stay richly sculpted!
+    const mist_density: f32 = 0.0012 + dawn_mist * 0.0054 + sunset_factor * 0.0028 + night_amount * 0.0036;
     const mist_falloff_inv_m: f32 = mixF32(
         1.0 / 24.0,
         1.0 / 7.5,
@@ -1796,25 +1801,35 @@ pub fn evaluateAtmosphere(day_phase: f32) AtmospherePalette {
     return .{
         .sun_dir = vec4(sun_dir[0], sun_dir[1], sun_dir[2], moon_glow),
         .sun_color = vec4(@max(sun_red, 0.0), @max(sun_green, 0.0), @max(sun_blue, 0.0), 1.0),
-        .sky_ambient = vec4(clamp01(ambient_red), clamp01(ambient_green), clamp01(ambient_blue), 1.0),
-        .zenith_color = vec4(clamp01(zenith_red), clamp01(zenith_green), clamp01(zenith_blue), 1.0),
+        .sky_ambient = vec4(
+            clamp(ambient_red, 0.0, 2.0),
+            clamp(ambient_green, 0.0, 2.0),
+            clamp(ambient_blue, 0.0, 2.0),
+            1.0,
+        ),
+        .zenith_color = vec4(
+            clamp(zenith_red, 0.0, 2.0),
+            clamp(zenith_green, 0.0, 2.0),
+            clamp(zenith_blue, 0.0, 2.0),
+            1.0,
+        ),
         .horizon_color = vec4(
-            clamp(horizon_red, 0.0, 1.4),
-            clamp(horizon_green, 0.0, 1.4),
-            clamp(horizon_blue, 0.0, 1.4),
+            clamp(horizon_red, 0.0, 2.4),
+            clamp(horizon_green, 0.0, 2.4),
+            clamp(horizon_blue, 0.0, 2.4),
             1.0,
         ),
         .ground_color = vec4(clamp01(ground_red), clamp01(ground_green), clamp01(ground_blue), 1.0),
         .day_brightness = day_brightness,
         .sunset_amount = sunset_factor,
-        .sun_glow = 0.22 + 0.44 * sunset_factor,
+        .sun_glow = 0.12 + 0.30 * sunset_factor,
         .night_amount = night_amount,
         .mist_density = mist_density,
         .mist_falloff_inv_m = mist_falloff_inv_m,
     };
 }
 
-/// Modulate the clear-sky `AtmospherePalette` with live alpine weather (`overcast_amount`, `rain_amount`,
+/// Modulate the clear-sky linear `AtmospherePalette` with live alpine weather (`overcast_amount`, `rain_amount`,
 /// `snow_amount`, `mist_multiplier`) so rainstorms turn slate-brooding, snowstorms turn cool silver-indigo,
 /// and misty dawns swell valley fog without touching clear-weather aesthetics.
 fn applyWeatherToAtmosphere(base: AtmospherePalette, weather: weather_fx.WeatherSnapshot) AtmospherePalette {
@@ -1827,68 +1842,68 @@ fn applyWeatherToAtmosphere(base: AtmospherePalette, weather: weather_fx.Weather
 
     const db: f32 = base.day_brightness;
     const snow_tint: f32 = weather.snow_amount;
-    // Heavy thunderheads (`overcast > 0.90`) brood darker so lightning flashes cleave cleanly across the sky.
-    const thunder_dark: f32 = 1.0 - clamp01((ov - 0.88) * 5.0) * 0.42 * (1.0 - snow_tint);
-    const storm_zen_r: f32 = (mixF32(0.068, 0.165, snow_tint) * db + 0.012) * thunder_dark;
-    const storm_zen_g: f32 = (mixF32(0.092, 0.205, snow_tint) * db + 0.018) * thunder_dark;
-    const storm_zen_b: f32 = (mixF32(0.132, 0.275, snow_tint) * db + 0.036) * thunder_dark;
+    // Heavy thunderheads (`overcast > 0.88`) brood darker so HDR lightning flashes cleave cleanly across the sky.
+    const thunder_dark: f32 = 1.0 - clamp01((ov - 0.88) * 5.0) * 0.52 * (1.0 - snow_tint);
+    const storm_zen_r: f32 = (mixF32(0.020, 0.068, snow_tint) * db + 0.004) * thunder_dark;
+    const storm_zen_g: f32 = (mixF32(0.030, 0.092, snow_tint) * db + 0.006) * thunder_dark;
+    const storm_zen_b: f32 = (mixF32(0.052, 0.145, snow_tint) * db + 0.012) * thunder_dark;
 
-    const storm_hor_r: f32 = (mixF32(0.19, 0.44, snow_tint) * db + 0.024 + base.sunset_amount * 0.10) * thunder_dark;
-    const storm_hor_g: f32 = (mixF32(0.24, 0.49, snow_tint) * db + 0.032 + base.sunset_amount * 0.02) * thunder_dark;
-    const storm_hor_b: f32 = (mixF32(0.31, 0.58, snow_tint) * db + 0.056) * thunder_dark;
+    const storm_hor_r: f32 = (mixF32(0.070, 0.220, snow_tint) * db + 0.008 + base.sunset_amount * 0.08) * thunder_dark;
+    const storm_hor_g: f32 = (mixF32(0.095, 0.260, snow_tint) * db + 0.011 + base.sunset_amount * 0.02) * thunder_dark;
+    const storm_hor_b: f32 = (mixF32(0.135, 0.350, snow_tint) * db + 0.020) * thunder_dark;
 
-    const storm_amb_r: f32 = (mixF32(0.22, 0.40, snow_tint) * db + 0.035) * (0.72 + 0.28 * thunder_dark);
-    const storm_amb_g: f32 = (mixF32(0.26, 0.45, snow_tint) * db + 0.045) * (0.72 + 0.28 * thunder_dark);
-    const storm_amb_b: f32 = (mixF32(0.32, 0.54, snow_tint) * db + 0.075) * (0.72 + 0.28 * thunder_dark);
+    const storm_amb_r: f32 = (mixF32(0.110, 0.240, snow_tint) * db + 0.012) * (0.65 + 0.35 * thunder_dark);
+    const storm_amb_g: f32 = (mixF32(0.140, 0.290, snow_tint) * db + 0.016) * (0.65 + 0.35 * thunder_dark);
+    const storm_amb_b: f32 = (mixF32(0.190, 0.380, snow_tint) * db + 0.026) * (0.65 + 0.35 * thunder_dark);
 
     out.zenith_color = vec4(
-        mixF32(base.zenith_color[0], storm_zen_r, ov * 0.84),
-        mixF32(base.zenith_color[1], storm_zen_g, ov * 0.84),
-        mixF32(base.zenith_color[2], storm_zen_b, ov * 0.84),
+        mixF32(base.zenith_color[0], storm_zen_r, ov * 0.86),
+        mixF32(base.zenith_color[1], storm_zen_g, ov * 0.86),
+        mixF32(base.zenith_color[2], storm_zen_b, ov * 0.86),
         base.zenith_color[3],
     );
     out.horizon_color = vec4(
-        mixF32(base.horizon_color[0], storm_hor_r, ov * 0.78),
-        mixF32(base.horizon_color[1], storm_hor_g, ov * 0.78),
-        mixF32(base.horizon_color[2], storm_hor_b, ov * 0.78),
+        mixF32(base.horizon_color[0], storm_hor_r, ov * 0.80),
+        mixF32(base.horizon_color[1], storm_hor_g, ov * 0.80),
+        mixF32(base.horizon_color[2], storm_hor_b, ov * 0.80),
         base.horizon_color[3],
     );
     out.sky_ambient = vec4(
-        mixF32(base.sky_ambient[0], storm_amb_r, ov * 0.58),
-        mixF32(base.sky_ambient[1], storm_amb_g, ov * 0.58),
-        mixF32(base.sky_ambient[2], storm_amb_b, ov * 0.58),
+        mixF32(base.sky_ambient[0], storm_amb_r, ov * 0.62),
+        mixF32(base.sky_ambient[1], storm_amb_g, ov * 0.62),
+        mixF32(base.sky_ambient[2], storm_amb_b, ov * 0.62),
         base.sky_ambient[3],
     );
-    const sun_keep: f32 = 1.0 - 0.58 * ov;
+    const sun_keep: f32 = 1.0 - 0.62 * ov;
     out.sun_color = vec4(
         base.sun_color[0] * sun_keep,
         base.sun_color[1] * sun_keep,
         base.sun_color[2] * sun_keep,
         base.sun_color[3],
     );
-    out.sun_glow = base.sun_glow * (1.0 - 0.48 * ov);
+    out.sun_glow = base.sun_glow * (1.0 - 0.52 * ov);
     // Keep mountain ridges dissolving into storm haze by lifting the mist altitude ceiling slightly in storms.
     out.mist_falloff_inv_m = base.mist_falloff_inv_m * (1.0 - 0.34 * ov);
 
-    // Transient electric blue-white illumination across wet trunks, rain, and lake ripples during storm lightning.
+    // Transient electric blue-white linear illumination across wet trunks, rain, and lake ripples during lightning.
     const flash: f32 = weather.lightning_flash;
     if (flash > 0.004) {
         out.sky_ambient = vec4(
-            out.sky_ambient[0] + flash * 0.16,
-            out.sky_ambient[1] + flash * 0.22,
-            out.sky_ambient[2] + flash * 0.38,
+            out.sky_ambient[0] + flash * 0.28,
+            out.sky_ambient[1] + flash * 0.40,
+            out.sky_ambient[2] + flash * 0.78,
             out.sky_ambient[3],
         );
         out.horizon_color = vec4(
-            out.horizon_color[0] + flash * 0.10,
-            out.horizon_color[1] + flash * 0.14,
-            out.horizon_color[2] + flash * 0.24,
+            out.horizon_color[0] + flash * 0.14,
+            out.horizon_color[1] + flash * 0.20,
+            out.horizon_color[2] + flash * 0.40,
             out.horizon_color[3],
         );
         out.sun_color = vec4(
-            out.sun_color[0] + flash * 0.34,
-            out.sun_color[1] + flash * 0.42,
-            out.sun_color[2] + flash * 0.66,
+            out.sun_color[0] + flash * 0.65,
+            out.sun_color[1] + flash * 0.85,
+            out.sun_color[2] + flash * 1.45,
             out.sun_color[3],
         );
     }
@@ -3049,7 +3064,7 @@ pub const WorldRenderer = struct {
         const quarter_width_f: f32 = _f32(@max(hdr_width / 4, 1));
         const quarter_height_f: f32 = _f32(@max(hdr_height / 4, 1));
         var bloom_bright_fs_res: z.shader.Resources(hdr_bright_fs_io) = try .init(allocator, frame.gpu, .{
-            .initial_ubo = .{ .params = vec4(0.94, 0.34, 0.0, 0.0) },
+            .initial_ubo = .{ .params = vec4(1.08, 0.44, 0.0, 0.0) },
             .src = hdr_scene_rt.asTexture(),
         });
         errdefer bloom_bright_fs_res.deinit();
@@ -3075,16 +3090,18 @@ pub const WorldRenderer = struct {
 
         var hdr_comp_fs_res: z.shader.Resources(hdr_comp_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = .{
-                .params = vec4(0.46, 0.0, 0.0, 1.0),
+                .params = vec4(1.0, 0.0, 0.0, 1.0),
                 .fire_glow = vec4(0.0, 0.0, 0.0, 0.0),
                 .flare_params = vec4(0.5, 0.5, 0.0, _f32(hdr_width) / _f32(@max(hdr_height, 1))),
-                .flare_color = vec4(1.0, 0.85, 0.55, 0.0),
+                .flare_color = vec4(1.15, 0.95, 0.72, 0.0),
                 .texel_sizes = vec4(
                     1.0 / quarter_width_f,
                     1.0 / quarter_height_f,
                     1.0 / _f32(@max(hdr_width, 1)),
                     1.0 / _f32(@max(hdr_height, 1)),
                 ),
+                .film_params = vec4(0.0, 1.0, 1.0, 1.0),
+                .screen_dims = vec4(_f32(@max(hdr_width, 1)), _f32(@max(hdr_height, 1)), 0.0, 0.0),
             },
             .scene = hdr_scene_rt.asTexture(),
             .bloom = bloom_a_rt.asTexture(),
@@ -3268,7 +3285,7 @@ pub const WorldRenderer = struct {
             self.allocator,
             frame.gpu,
             .{
-                .initial_ubo = .{ .params = vec4(0.94, 0.34, 0.0, 0.0) },
+                .initial_ubo = .{ .params = vec4(1.08, 0.44, 0.0, 0.0) },
                 .src = hdr_targets.scene.asTexture(),
             },
         ) catch |err| {
@@ -3324,16 +3341,18 @@ pub const WorldRenderer = struct {
             frame.gpu,
             .{
                 .initial_ubo = .{
-                    .params = vec4(0.46, 0.0, 0.0, 1.0),
+                    .params = vec4(1.0, 0.0, 0.0, 1.0),
                     .fire_glow = vec4(0.0, 0.0, 0.0, 0.0),
                     .flare_params = vec4(0.5, 0.5, 0.0, aspect),
-                    .flare_color = vec4(1.0, 0.85, 0.55, 0.0),
+                    .flare_color = vec4(1.15, 0.95, 0.72, 0.0),
                     .texel_sizes = vec4(
                         1.0 / quarter_width_f,
                         1.0 / quarter_height_f,
                         1.0 / _f32(@max(target_width, 1)),
                         1.0 / _f32(@max(target_height, 1)),
                     ),
+                    .film_params = vec4(0.0, 1.0, 1.0, 1.0),
+                    .screen_dims = vec4(_f32(@max(target_width, 1)), _f32(@max(target_height, 1)), 0.0, 0.0),
                 },
                 .scene = hdr_targets.scene.asTexture(),
                 .bloom = hdr_targets.bloom_a.asTexture(),
@@ -4169,9 +4188,9 @@ pub const WorldRenderer = struct {
             atmosphere.sun_dir;
         const active_fog_color: Vec = if (eye_in_water)
             vec4(
-                0.04 * atmosphere.day_brightness,
-                0.24 * atmosphere.day_brightness,
-                0.36 * atmosphere.day_brightness,
+                0.008 * atmosphere.day_brightness,
+                0.095 * atmosphere.day_brightness,
+                0.185 * atmosphere.day_brightness,
                 0.0,
             )
         else
@@ -4182,23 +4201,23 @@ pub const WorldRenderer = struct {
                 atmosphere.sun_glow,
             );
         const active_sun_color: Vec = if (eye_in_water)
-            vec4(atmosphere.sun_color[0] * 0.55, atmosphere.sun_color[1] * 0.88, atmosphere.sun_color[2], 1.0)
+            vec4(atmosphere.sun_color[0] * 0.42, atmosphere.sun_color[1] * 0.84, atmosphere.sun_color[2], 1.0)
         else
             atmosphere.sun_color;
         const active_zenith: Vec = if (eye_in_water)
             vec4(
-                0.03 * atmosphere.day_brightness,
-                0.18 * atmosphere.day_brightness,
-                0.30 * atmosphere.day_brightness,
+                0.005 * atmosphere.day_brightness,
+                0.055 * atmosphere.day_brightness,
+                0.130 * atmosphere.day_brightness,
                 1.0,
             )
         else
             atmosphere.zenith_color;
         const active_ground: Vec = if (eye_in_water)
             vec4(
-                0.02 * atmosphere.day_brightness,
-                0.10 * atmosphere.day_brightness,
-                0.18 * atmosphere.day_brightness,
+                0.003 * atmosphere.day_brightness,
+                0.025 * atmosphere.day_brightness,
+                0.065 * atmosphere.day_brightness,
                 1.0,
             )
         else
@@ -4311,17 +4330,26 @@ pub const WorldRenderer = struct {
             fire_light_count += 1;
         }
 
+        // Convert sRGB fire colors into scene-referred linear Rec.709 radiance (shared identically by shaders & GI!).
         var fire_pos_rad: [8]Vec = @splat(vec4(0.0, 0.0, 0.0, 0.0));
         var fire_col_int: [8]Vec = @splat(vec4(0.0, 0.0, 0.0, 0.0));
         var fl_i: usize = 0;
         while (fl_i < fire_light_count) : (fl_i += 1) {
-            const cl: backcountry.ClusteredFireLight = clustered_lights[fl_i];
+            const cl_raw: backcountry.ClusteredFireLight = clustered_lights[fl_i];
+            const lin_rgb: Vec3 = film_look.srgbToLinear3(.{
+                cl_raw.color_rgb[0],
+                cl_raw.color_rgb[1],
+                cl_raw.color_rgb[2],
+            });
+            const lin_int: f32 = cl_raw.intensity * 2.10;
+            clustered_lights[fl_i].color_rgb = .{ lin_rgb[0], lin_rgb[1], lin_rgb[2] };
+            clustered_lights[fl_i].intensity = lin_int;
             // Dual-harmonic organic wood-crackle flicker so campfires breathe warmly across trunks & ripples.
             const fl_f: f32 = _f32(fl_i);
             const crackle: f32 = 1.0 + 0.065 * sinRad(frame.time.time * 11.4 + fl_f * 2.3) +
                 0.035 * sinRad(frame.time.time * 24.7 + fl_f * 5.1);
-            fire_pos_rad[fl_i] = vec4(cl.local_pos[0], cl.local_pos[1], cl.local_pos[2], cl.radius_m);
-            fire_col_int[fl_i] = vec4(cl.color_rgb[0], cl.color_rgb[1], cl.color_rgb[2], cl.intensity * crackle);
+            fire_pos_rad[fl_i] = vec4(cl_raw.local_pos[0], cl_raw.local_pos[1], cl_raw.local_pos[2], cl_raw.radius_m);
+            fire_col_int[fl_i] = vec4(lin_rgb[0], lin_rgb[1], lin_rgb[2], lin_int * crackle);
         }
         // Nearest standing ground campfire feeds buoyant rising HDR embers/sparks in `weather_particle_vs`.
         const nearest_campfire_source: Vec = if (world_campfire_count > 0)
@@ -4792,7 +4820,7 @@ pub const WorldRenderer = struct {
         else
             atmosphere.sun_dir;
         const weather_light_color: Vec = if (moon_active)
-            vec4(0.62, 0.78, 1.08, 1.0)
+            vec4(0.32, 0.50, 0.98, 1.0)
         else
             active_sun_color;
         self.weather.draw(hdr_pass, .{
@@ -4901,18 +4929,18 @@ pub const WorldRenderer = struct {
         const elev_fade: f32 = smoothstepF32(-0.04, 0.06, active_light_dir[2]);
         // True 3D shadow-map shafts run at ALL 360-deg camera angles; radial shafts add cloud-break fans sunward.
         const vol_3d_base: f32 = if (is_moon_shaft)
-            0.54 * atmosphere.night_amount
+            0.36 * atmosphere.night_amount
         else
-            0.70 + 1.42 * atmosphere.sunset_amount;
+            0.36 + 0.62 * atmosphere.sunset_amount;
         const vol_3d_intensity: f32 = if (eye_in_water or !sun_shadow_active)
             0.0
         else
             elev_fade * vol_3d_base * weather_snap.god_ray_scale;
 
         const radial_base: f32 = if (is_moon_shaft)
-            0.36 * atmosphere.night_amount
+            0.24 * atmosphere.night_amount
         else
-            0.30 + 0.64 * atmosphere.sunset_amount;
+            0.18 + 0.36 * atmosphere.sunset_amount;
         const radial_intensity: f32 = if (eye_in_water)
             0.0
         else
@@ -4927,12 +4955,12 @@ pub const WorldRenderer = struct {
         const run_god_rays: bool = !eye_in_water and (vol_3d_intensity > 0.004 or radial_intensity > 0.004);
         if (run_god_rays) {
             const shaft_color: Vec = if (is_moon_shaft)
-                vec4(0.58, 0.76, 1.12, aspect)
+                vec4(0.24, 0.44, 0.96, aspect)
             else
                 vec4(
-                    lerp(@as(f32, 1.06), @as(f32, 1.48), atmosphere.sunset_amount),
-                    lerp(@as(f32, 0.97), @as(f32, 0.76), atmosphere.sunset_amount),
-                    lerp(@as(f32, 0.82), @as(f32, 0.34), atmosphere.sunset_amount),
+                    lerp(@as(f32, 1.05), @as(f32, 1.55), atmosphere.sunset_amount),
+                    lerp(@as(f32, 0.90), @as(f32, 0.58), atmosphere.sunset_amount),
+                    lerp(@as(f32, 0.65), @as(f32, 0.12), atmosphere.sunset_amount),
                     aspect,
                 );
             const source_spread: f32 = if (is_moon_shaft)
@@ -4976,31 +5004,34 @@ pub const WorldRenderer = struct {
             self.god_rays_primed = true;
         }
 
-        // 7. Composite HDR scene + bloom + god rays + tree-occluded lens flares + underwater caustics + campfire rim.
+        // 7. Composite linear HDR scene + Black Pro-Mist + halation + god rays + flares + 70mm film emulsion.
+        const fb_width: u32 = if (frame.gpu.depth_width > 0) frame.gpu.depth_width else trunci(u32, screen_width);
+        const fb_height: u32 = if (frame.gpu.depth_height > 0) frame.gpu.depth_height else trunci(u32, screen_height);
         const on_screen_margin: f32 = @max(@abs(light_u - 0.5) * 2.0, @abs(light_v - 0.5) * 2.0);
         const edge_fade: f32 = 1.0 - smoothstepF32(0.88, 1.06, on_screen_margin);
         const flare_base: f32 = if (is_moon_shaft)
-            0.24 * atmosphere.night_amount
+            0.22 * atmosphere.night_amount
         else
-            0.42 + 0.48 * atmosphere.sunset_amount;
+            0.36 + 0.44 * atmosphere.sunset_amount;
         const flare_intensity: f32 = if (eye_in_water or z_cam <= 0.15)
             0.0
         else
             facing_fade * elev_fade * edge_fade * flare_base;
         const flare_color: Vec = if (is_moon_shaft)
-            vec4(0.72, 0.84, 1.12, 0.0)
+            vec4(0.38, 0.56, 1.05, 0.0)
         else
             vec4(
-                lerp(@as(f32, 1.10), @as(f32, 1.38), atmosphere.sunset_amount),
-                lerp(@as(f32, 0.98), @as(f32, 0.80), atmosphere.sunset_amount),
-                lerp(@as(f32, 0.84), @as(f32, 0.42), atmosphere.sunset_amount),
+                lerp(@as(f32, 1.15), @as(f32, 2.10), atmosphere.sunset_amount),
+                lerp(@as(f32, 0.95), @as(f32, 0.70), atmosphere.sunset_amount),
+                lerp(@as(f32, 0.72), @as(f32, 0.20), atmosphere.sunset_amount),
                 0.0,
             );
         const glow_scale: f32 = if (atmosphere.sun_dir[2] < 0.0) 1.0 else 0.35;
         const fire_glow: f32 = clamp01(bc.vitals.fire_warmth * glow_scale);
+        const optics_ok_f: f32 = if (quality_budgets.tier == .minimal) 0.0 else 1.0;
         self.hdr_comp_fs_res.writeUbo(.{
             .params = vec4(
-                if (bloom_enabled) 0.48 else 0.0,
+                if (bloom_enabled) 1.0 else 0.0,
                 if (eye_in_water) 1.0 else 0.0,
                 frame.time.time,
                 eye.exposure(atmosphere.day_brightness, bc.vitals.fire_warmth),
@@ -5019,6 +5050,13 @@ pub const WorldRenderer = struct {
                 1.0 / _f32(@max(self.hdr_width, 1)),
                 1.0 / _f32(@max(self.hdr_height, 1)),
             ),
+            .film_params = vec4(
+                _f32(@backingInt(world.film_stock)),
+                world.film_strength,
+                atmosphere.day_brightness,
+                optics_ok_f,
+            ),
+            .screen_dims = vec4(_f32(@max(fb_width, 1)), _f32(@max(fb_height, 1)), 0.0, 0.0),
         });
         const swapchain_pass: *z.PassState = frame.gl.pass;
         frame.gl.flushBeforeMaterialSwap();
@@ -5028,8 +5066,6 @@ pub const WorldRenderer = struct {
         z.wgpu.render_pass.draw(swapchain_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
 
         // 7b. Local hiker see-through dark-ink + light-rim silhouette contour (post-tonemap, pre-HUD/reticle).
-        const fb_width: u32 = if (frame.gpu.depth_width > 0) frame.gpu.depth_width else trunci(u32, screen_width);
-        const fb_height: u32 = if (frame.gpu.depth_height > 0) frame.gpu.depth_height else trunci(u32, screen_height);
         self.hiker_outline.drawContour(swapchain_pass, fb_width, fb_height);
 
         // 8. Restore 2D batch pipeline & bind groups for crisp HUD/UI rendering on top.

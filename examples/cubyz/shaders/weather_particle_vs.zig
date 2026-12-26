@@ -18,8 +18,10 @@ const sinRad = zm.sinRad;
 const sqrt = zm.sqrt;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
+const Vec3 = zm.Vec3;
 const shader_io = @import("weather_particle_vs_io.zig");
 const shader_externs = @import("weather_particle_vs_externs");
+const film_look = @import("film_look.zig");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
@@ -437,65 +439,60 @@ pub fn shaderMain(io_in: Io) Out {
     var base_a: f32 = 0.4;
 
     if (kind == 0) {
-        // Silvery translucent rain catching bright forward sun/moon glint.
-        const glint: f32 = (0.34 + 1.05 * fwd4) * (0.34 + 0.66 * day_b + 0.34 * moon_a);
-        col_r = amb_r * 0.74 + sun_r * glint * 0.62 + 0.16;
-        col_g = amb_g * 0.80 + sun_g * glint * 0.64 + 0.19;
-        col_b = amb_b * 0.90 + sun_b * glint * 0.68 + 0.23;
+        // Silvery translucent rain catching crisp linear forward sun/moon glint.
+        const glint: f32 = (0.28 + 1.25 * fwd4) * (0.20 + 0.80 * day_b + 0.30 * moon_a);
+        col_r = amb_r * 0.72 + sun_r * glint * 0.65 + 0.024;
+        col_g = amb_g * 0.78 + sun_g * glint * 0.68 + 0.028;
+        col_b = amb_b * 0.88 + sun_b * glint * 0.72 + 0.036;
         base_a = (0.46 + 0.24 * fwd2) * total_fade;
     } else if (kind == 1) {
         // Fluffy alpine snow glowing softly in daylight, sunset alpenglow, or silver moonlight.
-        const catch_l: f32 = (0.38 + 0.72 * fwd2) * (0.28 + 0.72 * day_b + 0.42 * moon_a);
-        col_r = (amb_r * 0.88 + sun_r * catch_l * 0.56 + 0.18) * (1.0 + sunset_a * 0.14);
-        col_g = amb_g * 0.92 + sun_g * catch_l * 0.56 + 0.20;
-        col_b = amb_b * 1.00 + sun_b * catch_l * 0.58 + 0.24;
+        const catch_l: f32 = (0.32 + 0.76 * fwd2) * (0.18 + 0.82 * day_b + 0.36 * moon_a);
+        col_r = (amb_r * 0.90 + sun_r * catch_l * 0.65 + 0.028) * (1.0 + sunset_a * 0.14);
+        col_g = amb_g * 0.94 + sun_g * catch_l * 0.65 + 0.032;
+        col_b = amb_b * 1.02 + sun_b * catch_l * 0.68 + 0.042;
         base_a = (0.64 + 0.22 * h3) * total_fade;
     } else if (kind == 2) {
-        // Alpine leaf palette: golden birch, warm autumn maple, and fresh sunlit forest green.
-        var leaf_r: f32 = 0.34;
-        var leaf_g: f32 = 0.58;
-        var leaf_b: f32 = 0.22;
+        // Alpine leaf palette decoded into linear Rec.709: golden birch, autumn maple, and fresh pine green.
+        var srgb_leaf: Vec3 = vec3(0.34, 0.58, 0.22);
         if (h4 < 0.38) {
-            leaf_r = 0.92;
-            leaf_g = 0.70;
-            leaf_b = 0.18;
+            srgb_leaf = vec3(0.92, 0.70, 0.18);
         } else if (h4 < 0.72) {
-            leaf_r = 0.86;
-            leaf_g = 0.36;
-            leaf_b = 0.12;
+            srgb_leaf = vec3(0.86, 0.36, 0.12);
         }
-        const backlit: f32 = (0.58 + 1.15 * fwd2) * (0.28 + 0.78 * day_b);
-        col_r = leaf_r * (amb_r * 1.00 + sun_r * backlit * 1.05 + 0.10);
-        col_g = leaf_g * (amb_g * 1.00 + sun_g * backlit * 1.02 + 0.10);
-        col_b = leaf_b * (amb_b * 1.00 + sun_b * backlit * 0.90 + 0.08);
+        const leaf_lin: Vec3 = film_look.srgbToLinear3(srgb_leaf);
+        const backlit: f32 = (0.58 + 1.35 * fwd2) * (0.24 + 0.86 * day_b);
+        col_r = leaf_lin[0] * (amb_r * 0.95 + sun_r * backlit * 1.35 + 0.03);
+        col_g = leaf_lin[1] * (amb_g * 0.95 + sun_g * backlit * 1.30 + 0.03);
+        col_b = leaf_lin[2] * (amb_b * 0.95 + sun_b * backlit * 1.10 + 0.02);
         base_a = 0.96 * total_fade;
     } else if (kind == 4) {
-        // Asynchronous pulsing HDR chartreuse-gold meadow firefly catching soft HDR bloom!
+        // Asynchronous pulsing linear HDR chartreuse-gold meadow firefly catching soft Black Pro-Mist bloom!
         const pulse_raw: f32 = 0.5 + 0.5 * sinRad(t * (1.6 + 1.4 * h3) + h0 * 18.8495);
         const pulse_sq: f32 = pulse_raw * pulse_raw;
-        const blink: f32 = 0.18 + 0.82 * pulse_sq * pulse_sq;
-        const glow_e: f32 = 1.95 * blink;
-        col_r = (0.88 + 0.18 * h4) * glow_e;
-        col_g = (1.18 + 0.12 * h3) * glow_e;
-        col_b = 0.18 * glow_e;
+        const blink: f32 = 0.14 + 0.86 * pulse_sq * pulse_sq;
+        const glow_e: f32 = 3.60 * blink;
+        col_r = (0.85 + 0.20 * h4) * glow_e;
+        col_g = (1.35 + 0.15 * h3) * glow_e;
+        col_b = 0.06 * glow_e;
         base_a = (0.35 + 0.65 * blink) * total_fade;
     } else if (kind == 5) {
-        // Hot HDR orange-gold campfire spark cooling smoothly toward glowing ember crimson as it rises!
+        // White-hot linear HDR orange-gold campfire spark cooling smoothly to crimson ember as it spirals up!
         const heat: f32 = clamp01(1.0 - ember_age * 0.85);
         const flick: f32 = 0.75 + 0.25 * sinRad(t * 14.0 + h4 * 25.13);
-        const e_lum: f32 = (1.6 + 2.4 * heat) * flick;
+        const e_lum: f32 = (2.6 + 6.8 * heat) * flick;
         col_r = 1.05 * e_lum;
-        col_g = lerp(@as(f32, 0.16), @as(f32, 0.58), heat) * e_lum;
-        col_b = lerp(@as(f32, 0.02), @as(f32, 0.12), heat) * e_lum;
+        col_g = lerp(@as(f32, 0.06), @as(f32, 0.42), heat) * e_lum;
+        col_b = lerp(@as(f32, 0.005), @as(f32, 0.045), heat) * e_lum;
         base_a = 0.96 * total_fade;
     } else {
         // Warm golden sunbeam / silver moonbeam dust motes softly twinkling in the breeze.
         const twinkle: f32 = 0.55 + 0.45 * sinRad(t * (2.1 + h3 * 1.8) + h4 * 12.566);
-        const warm: f32 = lerp(@as(f32, 1.05), @as(f32, 1.65), sunset_a);
-        const mote_l: f32 = (0.55 + 1.10 * fwd2) * (0.28 + 0.92 * day_b + 0.42 * moon_a) * warm;
-        col_r = (sun_r * 0.96 + amb_r * 0.35) * mote_l;
-        col_g = (sun_g * 0.88 + amb_g * 0.35) * mote_l;
-        col_b = (sun_b * 0.70 + amb_b * 0.45) * mote_l;
+        const warm: f32 = lerp(@as(f32, 1.05), @as(f32, 1.75), sunset_a);
+        const mote_l: f32 = (0.45 + 1.15 * fwd2) * (0.20 + 0.95 * day_b + 0.36 * moon_a) * warm;
+        col_r = (sun_r * 0.96 + amb_r * 0.32) * mote_l;
+        col_g = (sun_g * 0.86 + amb_g * 0.32) * mote_l;
+        col_b = (sun_b * 0.66 + amb_b * 0.42) * mote_l;
         base_a = 0.62 * twinkle * total_fade;
     }
 

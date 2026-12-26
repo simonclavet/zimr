@@ -80,6 +80,7 @@ const shadow_map = @import("shaders/shadow_map.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 const crisp_texels = @import("shaders/crisp_texels.zig");
 const distance_fog = @import("shaders/distance_fog.zig");
+pub const film_look = @import("shaders/film_look.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -5821,6 +5822,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(needs);
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
+    refAllDecls(film_look);
 }
 
 test "cubyz_compute buildChunkIndirectDraws passes visible, culls behind/outside, and protects near-camera AABB" {
@@ -6270,4 +6272,18 @@ test "cubyz: weather_fx module and /weather command" {
     try expect(eql(u8, r3, "Weather set to mist"));
     const r4: []const u8 = sw.executeCommand(0, "/weather clear", &reply_buf);
     try expect(eql(u8, r4, "Weather set to clear"));
+    try expectEqual(world_sim.ServerWorld.WeatherPreset.clear, sw.weather_preset);
+
+    try expectEqual(world_sim.ServerWorld.FilmStock.alpine70mm, sw.film_stock);
+    try expectApproxEqAbs(@as(f32, 1.0), sw.film_strength, 1.0e-5);
+    try expect(eql(u8, sw.executeCommand(0, "/film cinestill", &reply_buf), "Film stock set to cinestill"));
+    try expectEqual(world_sim.ServerWorld.FilmStock.cinestill, sw.film_stock);
+    try expect(eql(u8, sw.executeCommand(0, "/film off", &reply_buf), "Film stock set to digital"));
+    try expectEqual(world_sim.ServerWorld.FilmStock.digital, sw.film_stock);
+    try expect(eql(u8, sw.executeCommand(0, "/film 70mm", &reply_buf), "Film stock set to alpine70mm"));
+    try expectEqual(world_sim.ServerWorld.FilmStock.alpine70mm, sw.film_stock);
+    try expect(eql(u8, sw.executeCommand(0, "/film strength 1.5", &reply_buf), "Film strength set to 1.50"));
+    try expectApproxEqAbs(@as(f32, 1.5), sw.film_strength, 1.0e-5);
+    try expect(eql(u8, sw.executeCommand(0, "/film strength 5.0", &reply_buf), "Film strength set to 2.00"));
+    try expectApproxEqAbs(@as(f32, 2.0), sw.film_strength, 1.0e-5);
 }

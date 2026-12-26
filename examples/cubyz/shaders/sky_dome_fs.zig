@@ -264,16 +264,16 @@ pub fn shaderMain(io_in: Io) Out {
             const mid_gold: f32 = exp(-elev * 2.8) * sunset_amt * above_seam;
             const ozone_band: f32 = exp(-((elev - 0.22) / 0.14) * ((elev - 0.22) / 0.14)) * sunset_amt;
 
-            col_r += low_fire * toward_band * 0.68 + mid_gold * toward_band * 0.14;
-            col_g += low_fire * toward_band * 0.24 + mid_gold * toward_band * 0.06 + ozone_band * 0.07;
-            col_b += low_fire * toward_band * 0.02 + ozone_band * 0.18 + mid_gold * (1.0 - toward_band) * 0.10;
+            col_r += low_fire * toward_band * 0.86 + mid_gold * toward_band * 0.18;
+            col_g += low_fire * toward_band * 0.19 + mid_gold * toward_band * 0.05 + ozone_band * 0.04;
+            col_b += low_fire * toward_band * 0.010 + ozone_band * 0.16 + mid_gold * (1.0 - toward_band) * 0.08;
 
             // Opposite horizon: painterly rose-violet Belt of Venus twilight arch above cool indigo Earth shadow.
             const belt: f32 = exp(-((elev - 0.12) / 0.09) * ((elev - 0.12) / 0.09)) * away_band * sunset_amt;
             const earth_shadow: f32 = exp(-elev * 14.0) * away_band * sunset_amt * above_seam;
-            col_r = col_r * (1.0 - earth_shadow * 0.26) + belt * 0.14;
-            col_g = col_g * (1.0 - earth_shadow * 0.28) + belt * 0.05;
-            col_b = col_b * (1.0 - earth_shadow * 0.12) + belt * 0.19;
+            col_r = col_r * (1.0 - earth_shadow * 0.36) + belt * 0.12;
+            col_g = col_g * (1.0 - earth_shadow * 0.38) + belt * 0.032;
+            col_b = col_b * (1.0 - earth_shadow * 0.18) + belt * 0.17;
         }
     } else {
         // Below the horizon, match the exact shared distance + valley mist of the distant unloaded landscape.
@@ -305,19 +305,19 @@ pub fn shaderMain(io_in: Io) Out {
     col_g += halo[1] * glow_share;
     col_b += halo[2] * glow_share;
 
-    // Blazing HDR Solar Disc with realistic warm limb darkening + luminous forward-scattered aureole.
+    // Blazing linear HDR Solar Disc with warm limb darkening + luminous forward-scattered aureole.
     const sun_above: f32 = smoothstep(-0.08, 0.04, sun_dir[2]);
     if (sun_above > 0.005 and !is_underwater and elev > -0.04) {
         const horizon_clip: f32 = smoothstep(-0.02, 0.015, elev);
         const disc_edge: f32 = smoothstep(sun_disc_cos - 0.00024, sun_disc_cos + 0.00018, sun_cos);
         const disc_core: f32 = smoothstep(sun_disc_cos, 0.99993, sun_cos);
-        const corona: f32 = pow(sun_cos, 130.0) * (1.15 + 1.55 * sunset_amt) +
-            pow(sun_cos, 22.0) * (0.14 + 0.36 * sunset_amt);
-        const disc_warm: f32 = mix(1.0, 0.56, sunset_amt * 0.78);
-        const disc_cool: f32 = mix(0.88, 0.20, sunset_amt * 0.88);
-        const sun_r: f32 = (disc_edge * (4.2 + 2.8 * disc_core) + corona * 1.25) * sun_above * horizon_clip;
-        const sun_g: f32 = (disc_edge * (3.6 + 2.5 * disc_core) * disc_warm + corona * 0.72) * sun_above * horizon_clip;
-        const sun_b: f32 = (disc_edge * (2.9 + 2.1 * disc_core) * disc_cool + corona * 0.30) * sun_above * horizon_clip;
+        const corona: f32 = pow(sun_cos, 130.0) * (1.55 + 2.40 * sunset_amt) +
+            pow(sun_cos, 22.0) * (0.14 + 0.42 * sunset_amt);
+        const disc_warm: f32 = mix(0.95, 0.40, sunset_amt * 0.80);
+        const disc_cool: f32 = mix(0.84, 0.09, sunset_amt * 0.90);
+        const sun_r: f32 = (disc_edge * (8.5 + 7.5 * disc_core) + corona * 1.65) * sun_above * horizon_clip;
+        const sun_g: f32 = (disc_edge * (7.5 + 6.5 * disc_core) * disc_warm + corona * 0.70) * sun_above * horizon_clip;
+        const sun_b: f32 = (disc_edge * (6.2 + 5.2 * disc_core) * disc_cool + corona * 0.22) * sun_above * horizon_clip;
         col_r += sun_r;
         col_g += sun_g;
         col_b += sun_b;
@@ -335,9 +335,9 @@ pub fn shaderMain(io_in: Io) Out {
         const stars_hero: Vec3 = starLayer(face_uv, star_grid_hero, 0.986, 62.0, time_sec);
         const stars_dense: Vec3 = starLayer(face_uv, star_grid_dense, 0.974, 88.0, time_sec + 11.3);
         const star_vis: f32 = sky_fade * moon_wash;
-        col_r += (stars_hero[0] * 1.25 + stars_dense[0] * 0.42) * star_vis;
-        col_g += (stars_hero[1] * 1.25 + stars_dense[1] * 0.42) * star_vis;
-        col_b += (stars_hero[2] * 1.25 + stars_dense[2] * 0.42) * star_vis;
+        col_r += (stars_hero[0] * 1.45 + stars_dense[0] * 0.34) * star_vis;
+        col_g += (stars_hero[1] * 1.45 + stars_dense[1] * 0.34) * star_vis;
+        col_b += (stars_hero[2] * 1.45 + stars_dense[2] * 0.34) * star_vis;
 
         // Oblique Milky Way river across the high alpine zenith.
         const mw_coord: f32 = dir[0] * 0.56 - dir[1] * 0.42 + dir[2] * 0.71;
@@ -345,10 +345,10 @@ pub fn shaderMain(io_in: Io) Out {
         if (mw_band > 0.01) {
             const mw_dust: f32 = fbm3(vec2(dir[0] * 6.5 + dir[2] * 4.0, dir[1] * 6.5 - dir[0] * 3.0));
             const mw_rift: f32 = smoothstep(0.30, 0.76, mw_dust);
-            const mw_glow: f32 = mw_band * mw_rift * sky_fade * moon_wash * 0.11;
-            col_r += mw_glow * 0.72;
-            col_g += mw_glow * 0.84;
-            col_b += mw_glow * 1.28;
+            const mw_glow: f32 = mw_band * mw_rift * sky_fade * moon_wash * 0.042;
+            col_r += mw_glow * 0.68;
+            col_g += mw_glow * 0.82;
+            col_b += mw_glow * 1.38;
         }
 
         // Subtle shimmering northern Aurora Borealis curtains above the mountain ridge (`dir.y > 0`).
@@ -362,12 +362,12 @@ pub fn shaderMain(io_in: Io) Out {
             const streaks: f32 = 0.60 + 0.40 * valueNoise2D(vec2(aur_u * 15.0 + wave * 1.4, time_sec * 0.16));
             const curtain: f32 = smoothstep(0.45, 0.80, ribbon_n) * streaks * north_band * night_amt;
             const alt_t: f32 = smoothstep(0.14, 0.50, elev);
-            const aur_r: f32 = mix(0.08, 0.34, alt_t);
-            const aur_g: f32 = mix(0.95, 0.24, alt_t);
-            const aur_b: f32 = mix(0.56, 0.78, alt_t);
-            col_r += curtain * aur_r * 0.54;
-            col_g += curtain * aur_g * 0.54;
-            col_b += curtain * aur_b * 0.54;
+            const aur_r: f32 = mix(0.025, 0.26, alt_t);
+            const aur_g: f32 = mix(0.88, 0.10, alt_t);
+            const aur_b: f32 = mix(0.32, 0.72, alt_t);
+            col_r += curtain * aur_r * 0.38;
+            col_g += curtain * aur_g * 0.38;
+            col_b += curtain * aur_b * 0.38;
         }
     }
 
@@ -396,26 +396,26 @@ pub fn shaderMain(io_in: Io) Out {
             const maria_f: f32 = fbm3(vec2(mx * 2.4 + 1.8, my * 2.4 - 0.9));
             const maria_dark: f32 = smoothstep(0.46, 0.68, maria_f);
             const craters: f32 = valueNoise2D(vec2(mx * 11.5 - 3.2, my * 11.5 + 4.1));
-            const albedo_m: f32 = mix(1.04, 0.50, maria_dark) * (0.90 + 0.14 * craters);
+            const albedo_m: f32 = mix(1.04, 0.34, maria_dark) * (0.88 + 0.16 * craters);
             const gibbous: f32 = smoothstep(-0.74, 0.18, mx * 0.85 + mz * 0.52);
-            const limb: f32 = 0.62 + 0.38 * sqrt(mz);
-            const disc_lum: f32 = albedo_m * (0.16 + 0.84 * gibbous) * limb * 2.85;
+            const limb: f32 = 0.54 + 0.46 * sqrt(mz);
+            const disc_lum: f32 = albedo_m * (0.08 + 0.92 * gibbous) * limb * 3.85;
             const occ: f32 = moon_edge * moon_up_amt * horizon_clip;
-            col_r = mix(col_r, disc_lum * 0.96, occ);
-            col_g = mix(col_g, disc_lum * 1.00, occ);
-            col_b = mix(col_b, disc_lum * 1.12, occ);
+            col_r = mix(col_r, disc_lum * 0.92, occ);
+            col_g = mix(col_g, disc_lum * 0.98, occ);
+            col_b = mix(col_b, disc_lum * 1.16, occ);
             if (elev >= 0.0) {
                 sky_mask += occ * sky_mask_disc_boost;
             }
         }
 
-        const moon_corona: f32 = pow(moon_cos, 72.0) * 0.44 + pow(moon_cos, 14.0) * 0.07;
+        const moon_corona: f32 = pow(moon_cos, 72.0) * 0.24 + pow(moon_cos, 14.0) * 0.026;
         const ring_diff: f32 = (moon_cos - lunar_halo_22_cos) / lunar_halo_22_width;
-        const ice_ring: f32 = exp(-ring_diff * ring_diff) * 0.095 * smoothstep(0.05, 0.25, elev);
+        const ice_ring: f32 = exp(-ring_diff * ring_diff) * 0.042 * smoothstep(0.05, 0.25, elev);
         const aura: f32 = (moon_corona + ice_ring) * moon_up_amt * horizon_clip;
-        col_r += aura * 0.68;
-        col_g += aura * 0.80;
-        col_b += aura * 1.08;
+        col_r += aura * 0.48;
+        col_g += aura * 0.68;
+        col_b += aura * 1.15;
     }
 
     // Almost-Realistic High Cirrus + 3D Volumetric Cumulus Cloud Raymarch (6-8 blue-noise-jittered steps!).
@@ -436,9 +436,9 @@ pub fn shaderMain(io_in: Io) Out {
         const cir_fade: f32 = smoothstep(0.015, 0.16, elev) * exp(-t_cirrus * 0.045);
         const cir_alpha: f32 = smoothstep(0.55, 0.86, cir_n) * 0.34 * cir_fade;
         if (cir_alpha > 0.004) {
-            const cir_r: f32 = mix(0.16, 1.02, day_bright) + sunset_amt * 0.85 + moon_up_amt * 0.10;
-            const cir_g: f32 = mix(0.22, 0.99, day_bright) + sunset_amt * 0.24 + moon_up_amt * 0.14;
-            const cir_b: f32 = mix(0.36, 0.98, day_bright) + sunset_amt * 0.10 + moon_up_amt * 0.22;
+            const cir_r: f32 = mix(0.025, 0.96, day_bright) + sunset_amt * 1.15 + moon_up_amt * 0.035;
+            const cir_g: f32 = mix(0.040, 0.94, day_bright) + sunset_amt * 0.24 + moon_up_amt * 0.055;
+            const cir_b: f32 = mix(0.085, 0.96, day_bright) + sunset_amt * 0.06 + moon_up_amt * 0.110;
             col_r = mix(col_r, cir_r, cir_alpha);
             col_g = mix(col_g, cir_g, cir_alpha);
             col_b = mix(col_b, cir_b, cir_alpha);
@@ -463,28 +463,28 @@ pub fn shaderMain(io_in: Io) Out {
 
         // Overcast storm decks (`cloud_coverage > 0.62`) develop moody slate bases while keeping sunset edges lit.
         const storm_darken: f32 = smoothstep(0.62, 0.88, cloud_coverage);
-        const direct_storm_scale: f32 = 1.0 - 0.42 * storm_darken;
-        const top_storm_scale: f32 = 1.0 - 0.30 * storm_darken;
-        const bot_storm_scale: f32 = 1.0 - 0.54 * storm_darken;
+        const direct_storm_scale: f32 = 1.0 - 0.50 * storm_darken;
+        const top_storm_scale: f32 = 1.0 - 0.36 * storm_darken;
+        const bot_storm_scale: f32 = 1.0 - 0.62 * storm_darken;
 
-        // Direct solar/lunar cloud illumination + sculpted sky/sunset-bounce ambient palette.
-        var direct_r: f32 = (mix(0.06, 1.50, sun_vis_day) + sunset_amt * 1.18) * direct_storm_scale;
-        var direct_g: f32 = (mix(0.08, 1.40, sun_vis_day) - sunset_amt * 0.20) * direct_storm_scale;
-        var direct_b: f32 = (mix(0.14, 1.26, sun_vis_day) - sunset_amt * 0.84) * direct_storm_scale;
+        // Direct linear solar/lunar cloud illumination + sculpted sky/sunset-bounce ambient palette.
+        var direct_r: f32 = (mix(0.02, 1.55, sun_vis_day) + sunset_amt * 1.65) * direct_storm_scale;
+        var direct_g: f32 = (mix(0.03, 1.42, sun_vis_day) + sunset_amt * 0.08) * direct_storm_scale;
+        var direct_b: f32 = @max((mix(0.06, 1.24, sun_vis_day) - sunset_amt * 0.92), 0.02) * direct_storm_scale;
         if (!use_sun) {
-            direct_r = 0.26 * moon_up_amt * direct_storm_scale;
-            direct_g = 0.34 * moon_up_amt * direct_storm_scale;
-            direct_b = 0.56 * moon_up_amt * direct_storm_scale;
+            direct_r = 0.085 * moon_up_amt * direct_storm_scale;
+            direct_g = 0.135 * moon_up_amt * direct_storm_scale;
+            direct_b = 0.280 * moon_up_amt * direct_storm_scale;
         }
 
-        const amb_top_r: f32 = (mix(0.05, 0.62, day_bright) + sunset_amt * 0.14) * top_storm_scale;
-        const amb_top_g: f32 = (mix(0.08, 0.74, day_bright) + sunset_amt * 0.01) * top_storm_scale;
-        const amb_top_b: f32 = (mix(0.16, 0.96, day_bright) - sunset_amt * 0.04) * top_storm_scale;
+        const amb_top_r: f32 = (mix(0.012, 0.42, day_bright) + sunset_amt * 0.16) * top_storm_scale;
+        const amb_top_g: f32 = (mix(0.020, 0.56, day_bright) + sunset_amt * 0.01) * top_storm_scale;
+        const amb_top_b: f32 = (mix(0.055, 0.88, day_bright) - sunset_amt * 0.03) * top_storm_scale;
 
         // Cloud undersides catch fiery coral-rose horizon bounce at sunset and cool alpine slate in storms/noon/night.
-        const amb_bot_r: f32 = (mix(0.025, 0.30, day_bright) + sunset_amt * 0.30) * bot_storm_scale;
-        const amb_bot_g: f32 = (mix(0.04, 0.36, day_bright) + sunset_amt * 0.01) * bot_storm_scale;
-        const amb_bot_b: f32 = (mix(0.08, 0.52, day_bright) + sunset_amt * 0.07) * bot_storm_scale;
+        const amb_bot_r: f32 = (mix(0.005, 0.14, day_bright) + sunset_amt * 0.34) * bot_storm_scale;
+        const amb_bot_g: f32 = (mix(0.009, 0.19, day_bright) + sunset_amt * 0.02) * bot_storm_scale;
+        const amb_bot_b: f32 = (mix(0.024, 0.32, day_bright) + sunset_amt * 0.05) * bot_storm_scale;
 
         // Storm cloud sheet lightning illuminating the 3D cumulus anvil from within + subtle sky flash.
         const flash_x: f32 = io_in.u.storm_flash[0];
@@ -546,9 +546,9 @@ pub fn shaderMain(io_in: Io) Out {
                 const seg_t: f32 = exp(-seg_od);
                 const seg_w: f32 = transmittance * (1.0 - seg_t);
 
-                cloud_r += (direct_r * direct_energy + amb_r + sheet_e * 1.45) * seg_w;
-                cloud_g += (direct_g * direct_energy + amb_g + sheet_e * 1.68) * seg_w;
-                cloud_b += (direct_b * direct_energy + amb_b + sheet_e * 2.45) * seg_w;
+                cloud_r += (direct_r * direct_energy + amb_r + sheet_e * 2.15) * seg_w;
+                cloud_g += (direct_g * direct_energy + amb_g + sheet_e * 2.75) * seg_w;
+                cloud_b += (direct_b * direct_energy + amb_b + sheet_e * 4.85) * seg_w;
                 transmittance *= seg_t;
             }
             step_f += 1.0;
@@ -577,8 +577,8 @@ pub fn shaderMain(io_in: Io) Out {
             const bolt_dist: f32 = @abs(cross_az - jag);
             const bolt_vert: f32 = smoothstep(0.010, 0.038, elev) * smoothstep(0.50, 0.34, elev);
             const bolt_fwd: f32 = smoothstep(0.70, 0.94, flash_align);
-            const main_bolt: f32 = exp(-bolt_dist * bolt_dist * 460_000.0) * 8.5 +
-                exp(-bolt_dist * bolt_dist * 14_000.0) * 1.10;
+            const main_bolt: f32 = exp(-bolt_dist * bolt_dist * 460_000.0) * 18.0 +
+                exp(-bolt_dist * bolt_dist * 14_000.0) * 2.10;
 
             // Secondary side fork splitting off around mid-sky (`elev < 0.31`).
             const fork_split: f32 = @max(0.31 - elev, 0.0);
@@ -586,13 +586,13 @@ pub fn shaderMain(io_in: Io) Out {
                 (valueNoise2D(vec2(elev * 56.0 + 9.2, flash_y * 7.0)) - 0.5) * 0.016;
             const fork_dist: f32 = @abs(cross_az - fork_offset);
             const fork_vert: f32 = smoothstep(0.08, 0.15, elev) * smoothstep(0.33, 0.28, elev);
-            const fork_bolt: f32 = (exp(-fork_dist * fork_dist * 720_000.0) * 5.2 +
-                exp(-fork_dist * fork_dist * 24_000.0) * 0.55) * fork_vert;
+            const fork_bolt: f32 = (exp(-fork_dist * fork_dist * 720_000.0) * 11.0 +
+                exp(-fork_dist * fork_dist * 24_000.0) * 1.10) * fork_vert;
 
             const bolt_e: f32 = (main_bolt * bolt_vert + fork_bolt) * bolt_fwd * smoothstep(0.25, 0.80, flash_i);
-            col_r += bolt_e * 0.88;
-            col_g += bolt_e * 0.95;
-            col_b += bolt_e * 1.48;
+            col_r += bolt_e * 0.82;
+            col_g += bolt_e * 0.92;
+            col_b += bolt_e * 1.62;
         }
     }
 

@@ -167,20 +167,21 @@ pub fn LandShader(
                 sun_vis *= past_things;
             }
 
-            // Classic readable voxel face contrast so edges pop even in shadow.
-            var face_shade: f32 = 0.84;
+            // Crisp linear voxel face contrast so edges pop cleanly in sun and shadow.
+            var face_shade: f32 = 0.72;
             if (normal[2] > 0.5) {
                 face_shade = 1.00;
             } else if (normal[2] < -0.5) {
-                face_shade = 0.54;
+                face_shade = 0.36;
             } else if (@abs(normal[0]) > 0.5) {
-                face_shade = 0.88;
+                face_shade = 0.80;
             } else {
-                face_shade = 0.76;
+                face_shade = 0.64;
             }
 
             const sky_light: f32 = clamp01(n_sky[3]);
-            const ao: f32 = clamp01(wp_ao[3]);
+            const ao_raw: f32 = clamp01(wp_ao[3]);
+            const ao: f32 = ao_raw * ao_raw;
             const day_bright: f32 = io_in.u.params[2];
 
             const sun_term: f32 =
@@ -189,23 +190,23 @@ pub fn LandShader(
             const moon_term: f32 = ndotl_shadow * sky_light * (1.0 - day_bright) * daylight.moon * moon_vis;
             const amb_term: f32 = (daylight.without_sky + daylight.whole_sky * sky_light) * day_bright;
 
-            // Always-on zero-pass analytic outdoor GI: cool upper sky hemisphere vs. warm sunlit ground bounce
-            // plus indirect opposite-sun fill so cliff overhangs, pine boughs, and shadowed faces stay alive.
+            // Always-on zero-pass linear outdoor GI: cool upper sky hemisphere vs. warm sunlit ground bounce
+            // plus subtle opposite-sun rim fill so cliff overhangs, pine boughs, and shadowed faces stay alive.
             const hemi_up: f32 = clamp01(normal[2] * 0.5 + 0.5);
-            const ground_bounce_scale: f32 = (0.28 + 0.42 * day_bright) * (0.35 + 0.65 * sky_light);
-            const bounce_r: f32 = io_in.u.sun_color[0] * 0.62 * ground_bounce_scale;
-            const bounce_g: f32 = io_in.u.sun_color[1] * 0.66 * ground_bounce_scale;
-            const bounce_b: f32 = io_in.u.sun_color[2] * 0.48 * ground_bounce_scale;
+            const ground_bounce_scale: f32 = (0.18 + 0.32 * day_bright) * (0.35 + 0.65 * sky_light);
+            const bounce_r: f32 = io_in.u.sun_color[0] * 0.54 * ground_bounce_scale;
+            const bounce_g: f32 = io_in.u.sun_color[1] * 0.58 * ground_bounce_scale;
+            const bounce_b: f32 = io_in.u.sun_color[2] * 0.38 * ground_bounce_scale;
             const amb_r: f32 = lerp(bounce_r, io_in.u.sky_ambient[0], hemi_up) * amb_term;
             const amb_g: f32 = lerp(bounce_g, io_in.u.sky_ambient[1], hemi_up) * amb_term;
             const amb_b: f32 = lerp(bounce_b, io_in.u.sky_ambient[2], hemi_up) * amb_term;
             const sun_on: f32 = if (moon_active) 0.0 else 1.0;
-            const back_sun: f32 = clamp01(-ndotl_sun) * sky_light * day_bright * 0.14 * sun_on;
+            const back_sun: f32 = clamp01(-ndotl_sun) * sky_light * day_bright * 0.08 * sun_on;
 
-            // Warm torch/block RGB light from chunk lightmap.
-            const bl_r: f32 = bl_anim[0] * 1.15;
-            const bl_g: f32 = bl_anim[1] * 1.05;
-            const bl_b: f32 = bl_anim[2] * 0.95;
+            // Warm linear torch/block RGB light from chunk lightmap (squared falloff in linear radiance).
+            const bl_r: f32 = bl_anim[0] * bl_anim[0] * 2.20;
+            const bl_g: f32 = bl_anim[1] * bl_anim[1] * 1.65;
+            const bl_b: f32 = bl_anim[2] * bl_anim[2] * 0.95;
 
             var lit_r: f32 = (amb_r +
                 io_in.u.sun_color[0] * (sun_term + back_sun) +
@@ -269,7 +270,7 @@ pub fn LandShader(
                 fire_g += light[1];
                 fire_b += light[2];
             }
-            const fire_ao: f32 = 0.45 + 0.55 * ao;
+            const fire_ao: f32 = 0.30 + 0.70 * ao;
             lit_r += fire_r * fire_ao;
             lit_g += fire_g * fire_ao;
             lit_b += fire_b * fire_ao;
@@ -316,16 +317,16 @@ pub fn LandShader(
                     day_bright,
                     io_in.u.params[3],
                 ) * (0.25 + 0.75 * sun_vis) * sky_light;
-                lit_r += io_in.u.sun_color[0] * caustic * 0.72;
-                lit_g += io_in.u.sun_color[1] * caustic * 0.96;
-                lit_b += io_in.u.sun_color[2] * caustic * 0.92;
+                lit_r += io_in.u.sun_color[0] * caustic * 0.65;
+                lit_g += io_in.u.sun_color[1] * caustic * 0.92;
+                lit_b += io_in.u.sun_color[2] * caustic * 0.88;
             }
 
-            // Emissive torches emit true HDR radiance into rgba16_float so they bloom warmly.
+            // Emissive torches emit true linear HDR radiance into rgba16_float so they bloom & halate warmly.
             if (is_torch) {
-                lit_r = @max(lit_r, 2.35);
-                lit_g = @max(lit_g, 1.72);
-                lit_b = @max(lit_b, 0.72);
+                lit_r = @max(lit_r, 5.50);
+                lit_g = @max(lit_g, 2.65);
+                lit_b = @max(lit_b, 0.55);
             }
 
             const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
@@ -339,10 +340,10 @@ pub fn LandShader(
                 );
                 const vs2: f32 = view_sun * view_sun;
                 const vs4: f32 = vs2 * vs2;
-                const sss: f32 = vs4 * (0.34 + 0.66 * sun_vis) * sky_light * day_bright * 0.62;
-                lit_r += io_in.u.sun_color[0] * sss * 1.08;
+                const sss: f32 = vs4 * (0.34 + 0.66 * sun_vis) * sky_light * day_bright * 0.68;
+                lit_r += io_in.u.sun_color[0] * sss * 1.14;
                 lit_g += io_in.u.sun_color[1] * sss * 1.12;
-                lit_b += io_in.u.sun_color[2] * sss * 0.68;
+                lit_b += io_in.u.sun_color[2] * sss * 0.36;
             }
 
             // Weather surface coupling (packed in free `origin_in_turn.zw`): gated by `sky_light` so cabin
@@ -356,10 +357,10 @@ pub fn LandShader(
             var surf_g: f32 = albedo[1];
             var surf_b: f32 = albedo[2];
 
-            // Rain wetness: porous rock/bark/grass darkens & deepens in saturation when wet.
+            // Rain wetness: porous rock/bark/grass darkens physically in linear light when wet.
             const wet_mask: f32 = wetness * outdoor_mask * (0.45 + 0.55 * up_mask);
             if (wet_mask > 0.005) {
-                const darken: f32 = 1.0 - 0.28 * wet_mask;
+                const darken: f32 = 1.0 - 0.44 * wet_mask;
                 surf_r *= darken;
                 surf_g *= darken;
                 surf_b *= darken;
@@ -373,9 +374,9 @@ pub fn LandShader(
                 const drift: f32 = 0.72 + 0.28 * sinRad(wx * 0.48 + wy * 0.31) * cosRad(wx * 0.29 - wy * 0.53);
                 const grain: f32 = 0.90 + 0.10 * sinRad(wx * 5.3 + wy * 3.7) * cosRad(wx * 4.1 - wy * 6.2);
                 const frost_mix: f32 = clamp01(frost_base * drift * grain * 0.84);
-                surf_r = lerp(surf_r, 0.88, frost_mix);
-                surf_g = lerp(surf_g, 0.92, frost_mix);
-                surf_b = lerp(surf_b, 0.98, frost_mix);
+                surf_r = lerp(surf_r, 0.74, frost_mix);
+                surf_g = lerp(surf_g, 0.82, frost_mix);
+                surf_b = lerp(surf_b, 0.94, frost_mix);
             }
 
             var color_r: f32 = surf_r * lit_r;
@@ -388,7 +389,7 @@ pub fn LandShader(
                 const ndotv: f32 = clamp01(-eye_dot_n);
                 const fres1: f32 = 1.0 - ndotv;
                 const fres3: f32 = fres1 * fres1 * fres1;
-                const sky_sheen: f32 = fres3 * wet_mask * up_mask * (0.14 + 0.16 * day_bright) * ao;
+                const sky_sheen: f32 = fres3 * wet_mask * up_mask * (0.14 + 0.22 * day_bright) * ao;
                 color_r += io_in.u.fog_color[0] * sky_sheen;
                 color_g += io_in.u.fog_color[1] * sky_sheen;
                 color_b += io_in.u.fog_color[2] * sky_sheen;
@@ -404,7 +405,7 @@ pub fn LandShader(
                 const sp8: f32 = sp4 * sp4;
                 const sp16: f32 = sp8 * sp8;
                 const sp32: f32 = sp16 * sp16;
-                const wet_spec: f32 = sp32 * wet_mask * up_mask * sun_vis * (0.28 + 0.32 * day_bright) * ao;
+                const wet_spec: f32 = sp32 * wet_mask * up_mask * sun_vis * (0.45 + 0.55 * day_bright) * ao;
                 const l_r: f32 = if (moon_active) daylight.moon_color[0] else io_in.u.sun_color[0];
                 const l_g: f32 = if (moon_active) daylight.moon_color[1] else io_in.u.sun_color[1];
                 const l_b: f32 = if (moon_active) daylight.moon_color[2] else io_in.u.sun_color[2];

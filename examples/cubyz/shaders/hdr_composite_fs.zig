@@ -1,10 +1,20 @@
-//! examples/cubyz/shaders/hdr_composite_fs.zig - HDR bloom + quarter-res tent-filtered god rays +
-//! tree-occluded procedural sun/moon lens flares + underwater caustics + campfire rim + hue-preserving filmic tone-map.
+//! examples/cubyz/shaders/hdr_composite_fs.zig - scene-referred linear HDR composite + 70mm film emulsion & optics.
+//!
+//! Combines the `.rgba16_float` linear HDR scene (`hdr_scene_rt`), half-res linear bloom (`bloom_a_rt`), and
+//! quarter-res bilateral depth-aware volumetric god rays (`god_rays_rt`), then applies:
+//!   1. Extreme-edge-only 70mm lateral chromatic aberration (`0 px` inside inner 70% radius, skipped on `minimal`).
+//!   2. Dual-radius 35mm crimson-amber emulsion halation (tight `+-2.4 px` rotated diamond on bright linear edges
+//!      + broad scatter from `bloom_a_rt`) + wide linear Black Pro-Mist highlight wrap.
+//!   3. Tree-occluded sun/moon lens flares (starburst + anamorphic streak + 3 subtle chromatic ghosts).
+//!   4. Full photochemical `film_look.applyFilmLook` (subtractive CMY dye density, night Purkinje shift,
+//!      Troy Sobotka AgX 16.5-stop sigmoid, print-stock split-tone & lifted velvety toe, `cos^4` optical vignette,
+//!      and whisper-subtle 24 fps luminance-bell-curve dye-cloud grain).
 
 const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const Vec3 = zm.Vec3;
+const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const exp = zm.exp;
 const lerp = zm.lerp;
@@ -13,6 +23,7 @@ const sqrt = zm.sqrt;
 const vec2 = zm.vec2;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
+const film_look = @import("film_look.zig");
 const shader_io = @import("hdr_composite_fs_io.zig");
 const shader_externs = @import("hdr_composite_fs_externs");
 
@@ -24,40 +35,8 @@ const sky_mask_bias: f32 = 1.5;
 const sky_mask_inv_span: f32 = 1.0 / 8.5;
 /// Radius (in scene pixels) of the 5-tap cross around the sun/moon center used to smoothly wink flares behind trunks.
 const flare_occ_radius_px: f32 = 10.0;
-/// Luminance knee below which display colors stay crisp and untouched (preserving fresh voxel saturation).
-const filmic_linear_knee: f32 = 0.72;
-/// Highlight desaturation share as HDR luminance rises past 1.0 (AgX-style warm sunset roll-off, no flat yellow clip).
-const filmic_highlight_desat: f32 = 0.38;
-
-/// Hue-preserving AgX-inspired filmic tone-mapper: keeps crisp midtones untouched below `filmic_linear_knee`,
-/// compresses bright HDR peaks smoothly via luminance, and gently desaturates blazing cores toward white so
-/// coral/amber sunsets, campfires, god rays, and sun/moon discs look rich instead of clipping per channel.
-fn filmicToneMap(r_in: f32, g_in: f32, b_in: f32) Vec3 {
-    const r: f32 = @max(r_in, 0.0);
-    const g: f32 = @max(g_in, 0.0);
-    const b: f32 = @max(b_in, 0.0);
-    const peak: f32 = @max(@max(r, g), b);
-    if (peak <= filmic_linear_knee) {
-        return vec3(r, g, b);
-    }
-    const over: f32 = peak - filmic_linear_knee;
-    const mapped_peak: f32 = filmic_linear_knee +
-        (1.0 - filmic_linear_knee) * (over / (0.28 + over));
-    const scale: f32 = mapped_peak / @max(peak, 1.0e-5);
-    const sr: f32 = r * scale;
-    const sg: f32 = g * scale;
-    const sb: f32 = b * scale;
-
-    // Gentle highlight desaturation toward luminous ivory/white only on very hot cores (`peak > 1.2`).
-    const hot: f32 = clamp01((peak - 1.05) / (1.85 + peak));
-    const lum: f32 = sr * 0.2126 + sg * 0.7152 + sb * 0.0722;
-    const desat: f32 = hot * filmic_highlight_desat;
-    return vec3(
-        clamp01(lerp(sr, lum, desat)),
-        clamp01(lerp(sg, lum, desat)),
-        clamp01(lerp(sb, lum, desat)),
-    );
-}
+/// Linear HDR threshold above which bright edges scatter red-orange light off the film base (35mm halation).
+const halation_linear_thresh: f32 = 1.15;
 
 /// Evaluate one restrained chromatic lens ghost disc centered at `ghost_uv` with slight radial RGB dispersion.
 fn chromaticGhost(
@@ -103,11 +82,18 @@ fn chromaticGhost(
     );
 }
 
+/// Extract softly compressed linear HDR excess above `halation_linear_thresh` for tight emulsion halation.
+fn halationExcess(tap: Vec) f32 {
+    const lum: f32 = tap[0] * 0.28 + tap[1] * 0.62 + tap[2] * 0.10;
+    const over: f32 = @max(lum - halation_linear_thresh, 0.0);
+    return over / (1.0 + 0.16 * over);
+}
+
 pub fn shaderMain(io_in: Io) Out {
     var out: Out = undefined;
 
     const uv: Vec2 = io_in.v_uv;
-    const bloom_strength: f32 = io_in.u.params[0];
+    const bloom_enabled_f: f32 = io_in.u.params[0];
     const eye_in_water: f32 = io_in.u.params[1];
     const time_sec: f32 = io_in.u.params[2];
     const exposure: f32 = io_in.u.params[3];
@@ -124,12 +110,38 @@ pub fn shaderMain(io_in: Io) Out {
 
     const gr_dx: f32 = io_in.u.texel_sizes[0] * 0.75;
     const gr_dy: f32 = io_in.u.texel_sizes[1] * 0.75;
-    const occ_dx: f32 = io_in.u.texel_sizes[2] * flare_occ_radius_px;
-    const occ_dy: f32 = io_in.u.texel_sizes[3] * flare_occ_radius_px;
+    const scene_tx: f32 = io_in.u.texel_sizes[2];
+    const scene_ty: f32 = io_in.u.texel_sizes[3];
+    const occ_dx: f32 = scene_tx * flare_occ_radius_px;
+    const occ_dy: f32 = scene_ty * flare_occ_radius_px;
+
+    const stock_id: u32 = @trunc(clamp(io_in.u.film_params[0] + 0.5, 0.0, 6.0));
+    const film_strength: f32 = clamp(io_in.u.film_params[1], 0.0, 2.0);
+    const day_bright: f32 = io_in.u.film_params[2];
+    const optics_ok: bool = io_in.u.film_params[3] > 0.5;
+    const prof: film_look.FilmProfile = film_look.profileFor(stock_id);
+
+    const dx: f32 = uv[0] - 0.5;
+    const dy: f32 = uv[1] - 0.5;
+    const edge_r: f32 = sqrt(dx * dx + dy * dy) * 2.0; // 0 at center, ~1.41 at corners
 
     // All render targets are single-mip (`mipmaps = 1`), so explicit LOD 0 keeps every tap WebGPU-uniform.
     const s: Vec = io_in.sceneLevel(uv, 0.0);
     const b: Vec = io_in.bloomLevel(uv, 0.0);
+
+    var sr: f32 = s[0];
+    const sg: f32 = s[1];
+    var sb: f32 = s[2];
+
+    // Whisper-subtle extreme-edge-only 70mm lateral chromatic aberration (`0.0 px` across inner 70% of viewport!).
+    const edge_ca_t: f32 = clamp01((edge_r - 0.70) / 0.71);
+    const ca_px: f32 = prof.edge_ca_px * film_strength * (edge_ca_t * edge_ca_t);
+    if (optics_ok and ca_px > 0.02 and eye_in_water < 0.5) {
+        const ca_du: f32 = dx * 2.0 * scene_tx * ca_px;
+        const ca_dv: f32 = dy * 2.0 * scene_ty * ca_px;
+        sr = io_in.sceneLevel(vec2(clamp01(uv[0] + ca_du), clamp01(uv[1] + ca_dv)), 0.0)[0];
+        sb = io_in.sceneLevel(vec2(clamp01(uv[0] - ca_du), clamp01(uv[1] - ca_dv)), 0.0)[2];
+    }
 
     // Decode full-res linear distance (`a > 0` solid/water, `<= 0` sky -> 96 m) for bilateral god-ray upscaling.
     const full_dist: f32 = if (s[3] > 0.02) @min(s[3], 96.0) else 96.0;
@@ -171,9 +183,32 @@ pub fn shaderMain(io_in: Io) Out {
     );
     const disc_vis: f32 = (oa0 * 0.36 + (oa1 + oa2 + oa3 + oa4) * 0.16) * occ_in;
 
-    var r: f32 = (s[0] + b[0] * bloom_strength + gr_r) * exposure;
-    var g: f32 = (s[1] + b[1] * bloom_strength + gr_g) * exposure;
-    var bl: f32 = (s[2] + b[2] * bloom_strength + gr_b) * exposure;
+    // Wide linear Black Pro-Mist diffusion from half-res Gaussian bloom (`bloom_a_rt`).
+    const pro_mist_w: f32 = bloom_enabled_f * lerp(@as(f32, 0.32), prof.pro_mist, clamp01(film_strength));
+    var r: f32 = (sr + b[0] * pro_mist_w + gr_r) * exposure;
+    var g: f32 = (sg + b[1] * pro_mist_w + gr_g) * exposure;
+    var bl: f32 = (sb + b[2] * pro_mist_w + gr_b) * exposure;
+
+    // Dual-radius 35mm crimson-amber film halation (added in linear radiance BEFORE AgX highlight roll-off!).
+    const eff_hal: f32 = prof.halation * film_strength;
+    if (eff_hal > 0.004 and eye_in_water < 0.5) {
+        var tight_hal: f32 = 0.0;
+        if (optics_ok) {
+            const hx: f32 = scene_tx * 2.4;
+            const hy: f32 = scene_ty * 2.4;
+            const h0: f32 = halationExcess(io_in.sceneLevel(vec2(clamp01(uv[0] + hx), clamp01(uv[1] + hy * 0.5)), 0.0));
+            const h1: f32 = halationExcess(io_in.sceneLevel(vec2(clamp01(uv[0] - hx), clamp01(uv[1] - hy * 0.5)), 0.0));
+            const h2: f32 = halationExcess(io_in.sceneLevel(vec2(clamp01(uv[0] - hx * 0.5), clamp01(uv[1] + hy)), 0.0));
+            const h3: f32 = halationExcess(io_in.sceneLevel(vec2(clamp01(uv[0] + hx * 0.5), clamp01(uv[1] - hy)), 0.0));
+            tight_hal = (h0 + h1 + h2 + h3) * 0.25;
+        }
+        const b_lum: f32 = b[0] * 0.2126 + b[1] * 0.7152 + b[2] * 0.0722;
+        const wide_hal: f32 = @max(b_lum - 0.16, 0.0) * bloom_enabled_f;
+        const hal_energy: f32 = (tight_hal * 0.36 + wide_hal * 0.44) * eff_hal * exposure;
+        r += hal_energy * 1.00;
+        g += hal_energy * 0.20;
+        bl += hal_energy * 0.032;
+    }
 
     // Tree-occluded Sun & Moon lens flares (starburst + anamorphic golden streak + 3 subtle chromatic ghosts).
     const active_flare: f32 = flare_intensity * disc_vis * (1.0 - eye_in_water);
@@ -191,7 +226,7 @@ pub fn shaderMain(io_in: Io) Out {
         const uy: f32 = vy * inv_d;
 
         // Soft luminous corona around the unoccluded sun/moon disc.
-        const corona: f32 = exp(-dist * 7.5) * 0.42 + exp(-dist * 2.6) * 0.12;
+        const corona: f32 = exp(-dist * 7.5) * 0.36 + exp(-dist * 2.6) * 0.09;
 
         // 6-ray trigonometric-free diffraction starburst along 0 deg, +60 deg, and -60 deg axes.
         const a0: f32 = @abs(uy);
@@ -201,7 +236,7 @@ pub fn shaderMain(io_in: Io) Out {
         const star_ray: f32 = exp(-min_ray * 38.0) * exp(-dist * 4.4) * (0.28 * (1.0 - is_moon * 0.55));
 
         // Subtle warm horizontal anamorphic streak strongest at golden hour / sunset.
-        const anam_gain: f32 = (0.12 + 0.24 * sunset_amt) * (1.0 - is_moon * 0.70);
+        const anam_gain: f32 = (0.10 + 0.24 * sunset_amt) * (1.0 - is_moon * 0.70);
         const anam: f32 = exp(-@abs(vy) * 52.0) * exp(-@abs(vx) * 2.4) * anam_gain;
 
         // 3 restrained chromatic optical ghosts along the axis through screen center (solar only / faint lunar).
@@ -212,38 +247,43 @@ pub fn shaderMain(io_in: Io) Out {
         const ghost_scale: f32 = (1.0 - is_moon * 0.78) * active_flare;
 
         const core_flare: f32 = (corona + star_ray + anam) * active_flare;
-        r += core_flare * fc_r + (g1[0] * 0.09 + g2[0] * 0.07 + g3[0] * 0.08) * ghost_scale * fc_r;
-        g += core_flare * fc_g + (g1[1] * 0.08 + g2[1] * 0.06 + g3[1] * 0.09) * ghost_scale * fc_g;
-        bl += core_flare * fc_b + (g1[2] * 0.10 + g2[2] * 0.09 + g3[2] * 0.07) * ghost_scale * fc_b;
+        r += core_flare * fc_r + (g1[0] * 0.08 + g2[0] * 0.06 + g3[0] * 0.07) * ghost_scale * fc_r;
+        g += core_flare * fc_g + (g1[1] * 0.07 + g2[1] * 0.05 + g3[1] * 0.08) * ghost_scale * fc_g;
+        bl += core_flare * fc_b + (g1[2] * 0.09 + g2[2] * 0.08 + g3[2] * 0.06) * ghost_scale * fc_b;
     }
-
-    const dx: f32 = uv[0] - 0.5;
-    const dy: f32 = uv[1] - 0.5;
-    const edge_r: f32 = sqrt(dx * dx + dy * dy) * 2.0; // 0 at center, ~1.41 at corners
 
     // Subtle animated caustic shimmer + marine depth vignette when camera is submerged in water.
     if (eye_in_water > 0.5) {
         const vig: f32 = clamp01(1.0 - (dx * dx + dy * dy) * 1.15);
         const caust_a: f32 = sinRad(uv[0] * 18.0 + time_sec * 2.2) * sinRad(uv[1] * 14.0 - time_sec * 1.7);
         const caust_b: f32 = sinRad((uv[0] + uv[1]) * 12.0 + time_sec * 1.4);
-        const shimmer: f32 = (0.5 + 0.5 * (caust_a * 0.6 + caust_b * 0.4)) * 0.06;
-        r = r * 0.72 * vig + shimmer * 0.25;
-        g = g * 0.94 * vig + shimmer * 0.80;
-        bl = bl * 1.06 * vig + shimmer * 1.00;
+        const shimmer: f32 = (0.5 + 0.5 * (caust_a * 0.6 + caust_b * 0.4)) * 0.018;
+        r = r * 0.64 * vig + shimmer * 0.22;
+        g = g * 0.92 * vig + shimmer * 0.80;
+        bl = bl * 1.08 * vig + shimmer * 1.00;
     }
 
-    // Hue-preserving filmic tone-map into display [0, 1] before the campfire rim glow.
-    const mapped: Vec3 = filmicToneMap(r, g, bl);
+    // Scene-referred linear Rec.709 -> 70mm photochemical film emulsion & display sRGB output.
+    const screen_px: Vec2 = vec2(uv[0] * io_in.u.screen_dims[0], uv[1] * io_in.u.screen_dims[1]);
+    const mapped: Vec3 = film_look.applyFilmLook(
+        vec3(r, g, bl),
+        uv,
+        screen_px,
+        day_bright,
+        time_sec,
+        stock_id,
+        film_strength,
+    );
     var tr: f32 = mapped[0];
     var tg: f32 = mapped[1];
     var tb: f32 = mapped[2];
 
     // Subtle warm amber hearth glow around viewport rim beside an active campfire.
     if (fire_glow > 0.02) {
-        const rim: f32 = clamp01((edge_r - 0.72) * 1.45) * fire_glow * 0.14;
+        const rim: f32 = clamp01((edge_r - 0.74) * 1.45) * fire_glow * 0.11;
         tr = clamp01(tr + rim * 1.00);
-        tg = clamp01(tg + rim * 0.48);
-        tb = clamp01(tb + rim * 0.12);
+        tg = clamp01(tg + rim * 0.44);
+        tb = clamp01(tb + rim * 0.09);
     }
 
     out.out_color = vec4(clamp01(tr), clamp01(tg), clamp01(tb), 1.0);

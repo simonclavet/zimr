@@ -110,26 +110,27 @@ pub fn shaderMain(io_in: Io) Out {
     const moon_term: f32 = ndotl_shadow * sky_light * (1.0 - day_bright) * daylight.moon * moon_vis;
     const amb_term: f32 = (daylight.without_sky + daylight.whole_sky * sky_light) * day_bright;
 
-    // Smooth cylindrical outdoor GI: cool sky hemisphere vs. warm forest-floor bounce + opposite-sun rim fill.
+    // Smooth cylindrical outdoor GI: cool sky hemisphere vs. warm forest-floor bounce + subtle opposite-sun rim.
     const hemi_up: f32 = clamp01(normal[2] * 0.5 + 0.55);
-    const ground_bounce_scale: f32 = (0.30 + 0.42 * day_bright) * (0.35 + 0.65 * sky_light);
-    const bounce_r: f32 = io_in.u.sun_color[0] * 0.60 * ground_bounce_scale;
-    const bounce_g: f32 = io_in.u.sun_color[1] * 0.64 * ground_bounce_scale;
-    const bounce_b: f32 = io_in.u.sun_color[2] * 0.46 * ground_bounce_scale;
+    const ground_bounce_scale: f32 = (0.18 + 0.32 * day_bright) * (0.35 + 0.65 * sky_light);
+    const bounce_r: f32 = io_in.u.sun_color[0] * 0.52 * ground_bounce_scale;
+    const bounce_g: f32 = io_in.u.sun_color[1] * 0.56 * ground_bounce_scale;
+    const bounce_b: f32 = io_in.u.sun_color[2] * 0.36 * ground_bounce_scale;
     const amb_r: f32 = lerp(bounce_r, io_in.u.sky_ambient[0], hemi_up) * amb_term;
     const amb_g: f32 = lerp(bounce_g, io_in.u.sky_ambient[1], hemi_up) * amb_term;
     const amb_b: f32 = lerp(bounce_b, io_in.u.sky_ambient[2], hemi_up) * amb_term;
-    const back_sun: f32 = clamp01(-ndotl_sun) * sky_light * day_bright * 0.14 * sun_on;
+    const back_sun: f32 = clamp01(-ndotl_sun) * sky_light * day_bright * 0.08 * sun_on;
 
+    const root_ao_lin: f32 = root_ao * root_ao;
     var lit_r: f32 = (amb_r +
         io_in.u.sun_color[0] * (sun_term + back_sun) +
-        daylight.moon_color[0] * moon_term) * root_ao;
+        daylight.moon_color[0] * moon_term) * root_ao_lin;
     var lit_g: f32 = (amb_g +
         io_in.u.sun_color[1] * (sun_term + back_sun) +
-        daylight.moon_color[1] * moon_term) * root_ao;
+        daylight.moon_color[1] * moon_term) * root_ao_lin;
     var lit_b: f32 = (amb_b +
         io_in.u.sun_color[2] * (sun_term + back_sun) +
-        daylight.moon_color[2] * moon_term) * root_ao;
+        daylight.moon_color[2] * moon_term) * root_ao_lin;
 
     // 8 clustered dynamic campfires & torches (unrolled via inline for to stay Adreno-fast).
     inline for (0..8) |fire_index| {
@@ -155,7 +156,7 @@ pub fn shaderMain(io_in: Io) Out {
 
     const wet_mask: f32 = wetness * outdoor_mask;
     if (wet_mask > 0.005) {
-        const darken: f32 = 1.0 - 0.26 * wet_mask;
+        const darken: f32 = 1.0 - 0.44 * wet_mask;
         surf_r *= darken;
         surf_g *= darken;
         surf_b *= darken;
@@ -168,9 +169,9 @@ pub fn shaderMain(io_in: Io) Out {
         const wy: f32 = world_pos[1] + io_in.u.origin_weather[1];
         const grain: f32 = 0.72 + 0.28 * sinRad(wx * 3.1 + wy * 2.7 + world_pos[2] * 4.0) * cosRad(wx * 2.3 - wy * 3.9);
         const f_mix: f32 = clamp01(frost_mask * grain * 0.72);
-        surf_r = lerp(surf_r, 0.88, f_mix);
-        surf_g = lerp(surf_g, 0.92, f_mix);
-        surf_b = lerp(surf_b, 0.98, f_mix);
+        surf_r = lerp(surf_r, 0.74, f_mix);
+        surf_g = lerp(surf_g, 0.82, f_mix);
+        surf_b = lerp(surf_b, 0.94, f_mix);
     }
 
     const eye_ray: Vec3 = vec3(
@@ -190,7 +191,7 @@ pub fn shaderMain(io_in: Io) Out {
     if (wet_mask > 0.005) {
         const eye_dot_n: f32 = from_eye[0] * normal[0] + from_eye[1] * normal[1] + from_eye[2] * normal[2];
         const fres1: f32 = 1.0 - clamp01(-eye_dot_n);
-        const sheen: f32 = fres1 * fres1 * fres1 * wet_mask * (0.10 + 0.12 * day_bright) * root_ao;
+        const sheen: f32 = fres1 * fres1 * fres1 * wet_mask * (0.14 + 0.18 * day_bright) * root_ao_lin;
         color_r += io_in.u.fog_color[0] * sheen;
         color_g += io_in.u.fog_color[1] * sheen;
         color_b += io_in.u.fog_color[2] * sheen;

@@ -138,11 +138,11 @@ pub fn skyMirrorReflection(
     const rdir: Vec3 = vec3(rx * r_inv, ry * r_inv, rz * r_inv);
     const elev: f32 = clamp01(rdir[2]);
 
-    // Deep alpine zenith sky derived smoothly from live sky ambient + storm overcast damping.
-    const storm_dim: f32 = 1.0 - 0.44 * overcast;
-    const zen_r: f32 = (lerp(@as(f32, 0.025), @as(f32, 0.10), day_bright) + sky_amb[0] * 0.22) * storm_dim;
-    const zen_g: f32 = (lerp(@as(f32, 0.050), @as(f32, 0.34), day_bright) + sky_amb[1] * 0.26) * storm_dim;
-    const zen_b: f32 = (lerp(@as(f32, 0.125), @as(f32, 0.86), day_bright) + sky_amb[2] * 0.32) * storm_dim;
+    // Deep linear alpine zenith sky derived smoothly from live sky ambient + storm overcast damping.
+    const storm_dim: f32 = 1.0 - 0.52 * overcast;
+    const zen_r: f32 = (lerp(@as(f32, 0.004), @as(f32, 0.028), day_bright) + sky_amb[0] * 0.14) * storm_dim;
+    const zen_g: f32 = (lerp(@as(f32, 0.009), @as(f32, 0.165), day_bright) + sky_amb[1] * 0.18) * storm_dim;
+    const zen_b: f32 = (lerp(@as(f32, 0.028), @as(f32, 0.720), day_bright) + sky_amb[2] * 0.24) * storm_dim;
 
     const up_t: f32 = pow(elev, 0.48);
     var col_r: f32 = lerp(horizon_col[0], zen_r, up_t);
@@ -156,9 +156,9 @@ pub fn skyMirrorReflection(
         const az_cos: f32 = (rdir[0] * sun_dir[0] + rdir[1] * sun_dir[1]) / (sh_len * rh_len);
         const toward: f32 = smoothstep(-0.20, 0.95, az_cos);
         const glow_band: f32 = exp(-elev * 5.0) * sunset_amt * toward;
-        col_r += glow_band * 0.78;
-        col_g += glow_band * 0.28;
-        col_b += glow_band * 0.05;
+        col_r += glow_band * 1.25;
+        col_g += glow_band * 0.30;
+        col_b += glow_band * 0.025;
     }
 
     // Drifting sunlit/alpenglow/storm cumulus reflection projected onto the reflected cloud plane.
@@ -169,36 +169,38 @@ pub fn skyMirrorReflection(
     const cloud_thresh: f32 = lerp(@as(f32, 0.52), @as(f32, 0.34), overcast);
     const cloud_w: f32 = smoothstep(cloud_thresh, cloud_thresh + 0.24, cn) * smoothstep(0.02, 0.18, elev) * 0.78;
     if (cloud_w > 0.004) {
-        const cl_r: f32 = (lerp(@as(f32, 0.10), @as(f32, 1.06), day_bright) + sunset_amt * 0.74) *
+        const cl_r: f32 = (lerp(@as(f32, 0.020), @as(f32, 1.05), day_bright) + sunset_amt * 1.15) *
+            (1.0 - 0.54 * overcast);
+        const cl_g: f32 = (lerp(@as(f32, 0.032), @as(f32, 1.00), day_bright) + sunset_amt * 0.20) *
             (1.0 - 0.50 * overcast);
-        const cl_g: f32 = (lerp(@as(f32, 0.13), @as(f32, 1.02), day_bright) + sunset_amt * 0.22) *
-            (1.0 - 0.46 * overcast);
-        const cl_b: f32 = (lerp(@as(f32, 0.22), @as(f32, 1.04), day_bright) - sunset_amt * 0.18) *
-            (1.0 - 0.38 * overcast);
+        const cl_b: f32 = @max(
+            (lerp(@as(f32, 0.068), @as(f32, 1.02), day_bright) - sunset_amt * 0.24) * (1.0 - 0.42 * overcast),
+            0.01,
+        );
         col_r = lerp(col_r, cl_r, cloud_w);
         col_g = lerp(col_g, cl_g, cloud_w);
         col_b = lerp(col_b, cl_b, cloud_w);
     }
 
     // Shimmering emerald northern Aurora reflection mirrored on calm night lakes!
-    const night_amt: f32 = smoothstep(0.32, 0.06, day_bright);
+    const night_amt: f32 = smoothstep(0.45, 0.26, day_bright);
     if (night_amt > 0.01 and rdir[1] > 0.04) {
         const aur_u: f32 = rdir[0] / @max(rdir[1] + 0.35, 0.25);
         const aur_n: f32 = valueNoise2D(vec2(aur_u * 2.5 + sinRad(time_sec * 0.22) * 0.4, elev * 3.5));
         const aur_m: f32 = smoothstep(0.38, 0.76, aur_n) * smoothstep(0.04, 0.42, rdir[1]) *
             smoothstep(0.03, 0.22, elev) * night_amt * (1.0 - overcast * 0.85);
-        col_r += aur_m * 0.12;
-        col_g += aur_m * 0.78;
-        col_b += aur_m * 0.48;
+        col_r += aur_m * 0.04;
+        col_g += aur_m * 0.48;
+        col_b += aur_m * 0.24;
     }
 
     // Soft grazing alpine mountain & pine-ridge silhouette reflection band along the low horizon.
     const az_wave: f32 = 0.082 + 0.036 * sinRad(rdir[0] * 4.5 + rdir[1] * 3.1) +
         0.020 * cosRad(rdir[0] * 9.2 - rdir[1] * 7.4);
     const ridge_mask: f32 = (1.0 - smoothstep(az_wave * 0.65, az_wave * 1.25, elev)) * 0.56;
-    const pine_r: f32 = lerp(@as(f32, 0.018), @as(f32, 0.075), day_bright) + sunset_amt * 0.06;
-    const pine_g: f32 = lerp(@as(f32, 0.035), @as(f32, 0.165), day_bright) + sunset_amt * 0.03;
-    const pine_b: f32 = lerp(@as(f32, 0.055), @as(f32, 0.130), day_bright);
+    const pine_r: f32 = lerp(@as(f32, 0.003), @as(f32, 0.018), day_bright) + sunset_amt * 0.04;
+    const pine_g: f32 = lerp(@as(f32, 0.007), @as(f32, 0.055), day_bright) + sunset_amt * 0.015;
+    const pine_b: f32 = lerp(@as(f32, 0.014), @as(f32, 0.028), day_bright);
     col_r = lerp(col_r, pine_r, ridge_mask);
     col_g = lerp(col_g, pine_g, ridge_mask);
     col_b = lerp(col_b, pine_b, ridge_mask);

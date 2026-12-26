@@ -113,17 +113,17 @@ pub fn shaderMain(io_in: Io) Out {
     const hz_raw: f32 = sun_dir[2] + view_dir[2];
     const h_inv: f32 = 1.0 / @max(sqrt(hx_raw * hx_raw + hy_raw * hy_raw + hz_raw * hz_raw), 1.0e-5);
     const ndoth: f32 = clamp01(@abs(rn[0] * hx_raw + rn[1] * hy_raw + rn[2] * hz_raw) * h_inv);
-    const spec_pow: f32 = if (is_water) 110.0 else 64.0;
+    const spec_pow: f32 = if (is_water) 120.0 else 64.0;
     const sun_up_water: f32 = clamp01((sun_dir[2] + 0.06) * 5.0) * (1.0 - 0.55 * overcast);
-    const spec: f32 = (pow(ndoth, spec_pow) * 1.40 + pow(ndoth, 20.0) * 0.20) * sun_up_water;
+    const spec: f32 = (pow(ndoth, spec_pow) * 3.60 + pow(ndoth, 20.0) * 0.26) * sun_up_water;
 
     const mhx_raw: f32 = -sun_dir[0] + view_dir[0];
     const mhy_raw: f32 = -sun_dir[1] + view_dir[1];
     const mhz_raw: f32 = -sun_dir[2] + view_dir[2];
     const mh_inv: f32 = 1.0 / @max(sqrt(mhx_raw * mhx_raw + mhy_raw * mhy_raw + mhz_raw * mhz_raw), 1.0e-5);
     const m_ndoth: f32 = clamp01(@abs(rn[0] * mhx_raw + rn[1] * mhy_raw + rn[2] * mhz_raw) * mh_inv);
-    const moon_up_water: f32 = clamp01((-sun_dir[2] + 0.04) * 5.0) * clamp01(io_in.u.sun_dir[3] * 3.2);
-    const moon_spec: f32 = (pow(m_ndoth, 76.0) * 1.35 + pow(m_ndoth, 16.0) * 0.16) * moon_up_water;
+    const moon_up_water: f32 = clamp01((-sun_dir[2] + 0.04) * 5.0) * clamp01(io_in.u.sun_dir[3] * 10.0);
+    const moon_spec: f32 = (pow(m_ndoth, 80.0) * 2.20 + pow(m_ndoth, 16.0) * 0.12) * moon_up_water;
 
     // Dynamic shimmering campfire reflections dancing across mountain creek ripples at night!
     var fire_refl_r: f32 = 0.0;
@@ -185,15 +185,15 @@ pub fn shaderMain(io_in: Io) Out {
         );
 
         const ripple_hi: f32 = 0.86 + 0.14 * tex_col[0];
-        const refl_r: f32 = mirror[0] * fresnel + io_in.u.sun_color[0] * spec + moon_spec * 0.72 + fire_refl_r;
-        const refl_g: f32 = mirror[1] * fresnel + io_in.u.sun_color[1] * spec + moon_spec * 0.84 + fire_refl_g;
-        const refl_b: f32 = mirror[2] * fresnel + io_in.u.sun_color[2] * spec + moon_spec * 1.12 + fire_refl_b;
+        const refl_r: f32 = mirror[0] * fresnel + io_in.u.sun_color[0] * spec + moon_spec * 0.36 + fire_refl_r;
+        const refl_g: f32 = mirror[1] * fresnel + io_in.u.sun_color[1] * spec + moon_spec * 0.56 + fire_refl_g;
+        const refl_b: f32 = mirror[2] * fresnel + io_in.u.sun_color[2] * spec + moon_spec * 1.05 + fire_refl_b;
 
-        // Shallow turquoise glacier shallows transitioning smoothly into deep alpine sapphire-indigo.
-        const scatter: f32 = (0.14 + 0.42 * sky_light) * day_bright * ripple_hi;
-        const body_r: f32 = lerp(@as(f32, 0.020), @as(f32, 0.068), shore_prox);
-        const body_g: f32 = lerp(@as(f32, 0.155), @as(f32, 0.420), shore_prox);
-        const body_b: f32 = lerp(@as(f32, 0.345), @as(f32, 0.470), shore_prox);
+        // Shallow turquoise glacier shallows transitioning smoothly into deep alpine sapphire-indigo (linear Rec.709).
+        const scatter: f32 = (0.14 + 0.62 * sky_light) * day_bright * ripple_hi;
+        const body_r: f32 = lerp(@as(f32, 0.004), @as(f32, 0.022), shore_prox);
+        const body_g: f32 = lerp(@as(f32, 0.052), @as(f32, 0.220), shore_prox);
+        const body_b: f32 = lerp(@as(f32, 0.155), @as(f32, 0.265), shore_prox);
 
         add_r = body_r * scatter + refl_r;
         add_g = body_g * scatter + refl_g;
@@ -201,17 +201,17 @@ pub fn shaderMain(io_in: Io) Out {
 
         // Clearer Beer-Lambert transmittance in shallow banks so pebbles & caustics gleam through!
         const one_minus_f: f32 = clamp01(1.0 - fresnel * 0.80);
-        trans_r = lerp(@as(f32, 0.22), @as(f32, 0.68), shore_prox) * one_minus_f;
+        trans_r = lerp(@as(f32, 0.20), @as(f32, 0.68), shore_prox) * one_minus_f;
         trans_g = lerp(@as(f32, 0.54), @as(f32, 0.86), shore_prox) * one_minus_f;
-        trans_b = lerp(@as(f32, 0.70), @as(f32, 0.90), shore_prox) * one_minus_f;
+        trans_b = lerp(@as(f32, 0.72), @as(f32, 0.90), shore_prox) * one_minus_f;
 
         // Animated white shoreline foam & gentle lapping ripples along sand, stones, and shoreline reeds.
         const foam: f32 = water_fx.shoreFoam(world_pos, shore_prox, time_sec);
         if (foam > 0.005) {
-            const foam_lit: f32 = (0.32 + 0.68 * sky_light) * (0.16 + 0.84 * day_bright);
-            const fm_r: f32 = (io_in.u.sky_ambient[0] * 0.45 + io_in.u.sun_color[0] * 0.52 + 0.18) * foam_lit;
-            const fm_g: f32 = (io_in.u.sky_ambient[1] * 0.48 + io_in.u.sun_color[1] * 0.52 + 0.19) * foam_lit;
-            const fm_b: f32 = (io_in.u.sky_ambient[2] * 0.52 + io_in.u.sun_color[2] * 0.50 + 0.21) * foam_lit;
+            const foam_lit: f32 = (0.30 + 0.70 * sky_light) * (0.14 + 0.86 * day_bright);
+            const fm_r: f32 = (io_in.u.sky_ambient[0] * 0.52 + io_in.u.sun_color[0] * 0.56 + 0.015) * foam_lit;
+            const fm_g: f32 = (io_in.u.sky_ambient[1] * 0.54 + io_in.u.sun_color[1] * 0.56 + 0.018) * foam_lit;
+            const fm_b: f32 = (io_in.u.sky_ambient[2] * 0.58 + io_in.u.sun_color[2] * 0.54 + 0.025) * foam_lit;
             add_r = lerp(add_r, fm_r, foam);
             add_g = lerp(add_g, fm_g, foam);
             add_b = lerp(add_b, fm_b, foam);

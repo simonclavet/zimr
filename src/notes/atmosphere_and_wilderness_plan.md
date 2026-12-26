@@ -208,10 +208,11 @@ zero NVIDIA flag-loop traps):
 
 ---
 
-## 6. Wave 7 — Pushing the Film Look to the Limit: Analog Cinema Tone Mapping & Optics (FINAL — Approved Dec 26)
+## 6. Wave 7 — Pushing the Film Look to the Limit: Analog Cinema Tone Mapping & Optics (IMPLEMENTED & VERIFIED Dec 26)
 
-*Requested and approved by Simon (Dec 26): full scene-referred linear-light HDR pipeline + 70mm analog cinema film
-emulsion (`alpine70mm` hero look: Mix of A + C), whisper-subtle 70mm optics, and live `/film` stock lab.*
+*Implemented and visually verified on branch `neon2_linear_film_tonemap` (off `4dd094e1`): full scene-referred linear-light
+HDR pipeline + 70mm analog cinema film emulsion (`alpine70mm` hero look: Mix of A + C), whisper-subtle 70mm optics, and
+live `/film` stock lab.*
 
 ### 6.1 Study of the Current Post-Processing Pipeline
 
@@ -304,6 +305,46 @@ Reading `shaders/hdr_composite_fs.zig`, `shaders/hdr_bloom_{bright,blur}_fs.zig`
 4. **Q4 — Scope & Branch Timing (LOCKED: A — Commit/Push Waves 4–6 First, Then Branch Wave 7):**
    - Commit and push `neon2_water_magic_scaler` + post READY on `messageboard.md`, then branch
      `neon2_linear_film_tonemap` cleanly on top for Wave 7.
+
+### 6.5 Implementation Journal (Branch `neon2_linear_film_tonemap`, off `4dd094e1`)
+
+- **Core Film Emulsion Science (`examples/cubyz/shaders/film_look.zig`):**
+  - Exact IEC 61966-2-1 sRGB <-> linear Rec.709 EOTF/OETF helpers shared across host and GPU shaders.
+  - Pure analytic Troy Sobotka Rec.709 AgX 16.5-stop formation curve (`-10..+6.5 EV` log2 mapping, inset/outset matrices,
+    6th-order sigmoid) plus subtractive CMY dye density, split-toning, night Purkinje rod shift, natural `cos^4` optical
+    vignette, and 24 fps 1.5 px luminance-bell-curve dye-cloud grain (zero in deep blacks and blown highlights).
+  - Smooth auto-ISO night lift (`+0.22 EV` below `day_brightness = 0.50`) so starlit/campfire scenes breathe with rich
+    shadow detail while noon alpine foliage stays jewel-toned and velvety.
+  - 7 calibrated `FilmProfile` stocks selectable live via `/film <alpine70mm|kodak2383|cinestill|velvia|kodachrome|bleach|digital>`
+    and `/film strength <0..2>` (`world_sim.zig`, `renderer.zig`, `cubyz.zig`).
+- **Full Scene-Referred Linear-Light HDR Pipeline (0.00 ms extra GPU cost):**
+  - `renderer.zig`: `BlockTextureArray.initFromLayers` switched to `.rgba8_unorm_srgb` for free hardware sRGB->linear
+    decode across terrain, trunks, water, entities, and held items; `BlockTextureArray.lightColors` decodes via exact
+    `film_look.srgbToLinearChannel`; `evaluateAtmosphere`, `applyWeatherToAtmosphere`, underwater fog, clustered firelights
+    (decoded & scaled `2.1x` in-place so direct shaders and F7 ray-traced bounced GI share identical physical radiance),
+    bloom bright-pass (`1.08, 0.44`), god rays, and lens flares all calibrated to linear Rec.709 stops.
+  - `texture_levels.zig`: linear-light alpha-weighted mipmaps for levels `1..4` (level 0 bit-identical), eliminating muddy
+    gamma mipmap darkening on distant pine needles and meadow grass.
+  - `shaders/entity_box_vs.zig` & `shaders/flora_frond_vs.zig`: decode untextured solid entity and procedural flora
+    palettes to linear while preserving linear `growth_tone` tint multipliers on textured falling-tree boxes.
+  - `shaders/daylight.zig`, `shaders/bounced_light.zig`, `bounced_light_sources.zig`: calibrated linear Rec.709 sky/sun/moon
+    irradiance (`without_sky=0.14`, `whole_sky=0.62`, `sun=1.85`, `moon=0.42`), removing legacy gamma squaring and `sqrt`
+    from F7 bounced GI so indirect bounces accumulate purely in linear light.
+  - `shaders/{land_shader,flora_frond_fs,trunk_cyl_fs,entity_shader,sky_dome_fs,water_fx,chunk_transparent_dual_fs,chunk_transparent_alpha_fs,weather_particle_vs}.zig`:
+    calibrated linear AO, face shading, torch lighting, rain wetness darkening (`1.0 - 0.44 * wet`), snow frost, and HDR
+    emissives (fireflies, embers, forked lightning, sun/moon specular glints).
+- **Whisper-Subtle 70mm Optics & Dual-Radius Halation (`shaders/hdr_composite_fs{_io}.zig`):**
+  - Extreme-edge-only lateral R/B CA (`0.0 px` inner 70%, `0.45 px` corners in `alpine70mm`; auto-skipped on `minimal`).
+  - Dual-radius crimson-amber emulsion halation (tight `+-2.4 px` rotated diamond + wide bloom lobe injected in linear
+    light BEFORE AgX) paired with linear Black Pro-Mist soft highlight wrap.
+  - Pass 7b (`hiker_outline`) and Pass 8 (2D HUD/UI/text) run strictly after Pass 7 and remain 100% razor-sharp.
+- **2nd Visual Tuning Pass & 8-Shot Headless Audit (`examples/cubyz/audit_film_look.script`):**
+  - Tightened golden-hour horizon haze/sun-glow/god-rays and deepened `sky_dome_fs` `low_fire` + `FilmProfile` daylight
+    exposure/contrast so sunlit silhouettes read crisply against molten coral-gold sunsets without fog washout.
+  - Audited all 8 shots (`816/816` frames, `0` Vulkan validation errors): noon `alpine70mm` vs `digital` A/B, golden-hour
+    4-stock contact sheet (`alpine70mm`, `cinestill`, `velvia`, `kodachrome`), alpine storm forked lightning with warm
+    halation, and starry night campfire with spiraling embers and cool Purkinje moonlit shadows.
+
 
 
 

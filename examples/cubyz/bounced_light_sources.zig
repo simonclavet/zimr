@@ -1,9 +1,8 @@
-//! examples/cubyz/bounced_light_sources.zig - what shines in the game, in the numbers of the light that bounces.
+//! examples/cubyz/bounced_light_sources.zig - linear Rec.709 sun, sky, and fire sources for ray-traced bounced GI.
 //!
-//! The game multiplies the colors of its pictures, as the screen shows them, with a brightness. Rays add up light, and
-//! light is the square of such a brightness (`shaders/bounced_light.zig` says why). Here the one becomes the other, so
-//! that open ground is as bright with the light that bounces as without it: in the sun, in the shade and by the moon;
-//! and a fire is as bright two meters away.
+//! All shaders and bounced-light rays operate in the same scene-referred linear Rec.709 light space
+//! (`shaders/bounced_light.zig`), so open ground has the exact same linear irradiance with bounced light as without:
+//! in the sun, in the shade, and by the moon; and a fire matches its direct shader falloff two meters away.
 //!
 //! Nothing here asks the GPU, so the tests run without one.
 //!
@@ -56,33 +55,27 @@ pub const Daylight = struct {
     zenith: Vec,
     horizon: Vec,
 
-    /// Lower than this the sun is as strong as here: what it gives to level ground no longer says how strong it is.
-    const lowest_light: f32 = 0.2;
     /// The horizon is so many times brighter than the zenith at most, and at least, whatever the colors of the dome.
     const most_contrast: f32 = 4.0;
     /// How much of the light on open ground comes from the zenith's color, and how much from the horizon's.
     const zenith_share: f32 = 0.8;
 
     pub fn of(hour: Hour) Daylight {
-        // How bright open ground is in the shade, and in the sun.
-        const shade: Vec =
+        // Linear irradiance on open level ground in the shade and facing the sun or moon.
+        const sky: Vec =
             hour.sky_ambient * splat((brightness.without_sky + brightness.whole_sky) * hour.day_brightness);
-        const facing: Vec = if (hour.is_moon) moon: {
+        const straight: Vec = if (hour.is_moon) moon: {
             const color: Vec =
                 vec(brightness.moon_color[0], brightness.moon_color[1], brightness.moon_color[2]);
             break :moon color * splat(brightness.moon * (1.0 - hour.day_brightness));
         } else hour.sun_color * splat(brightness.sun * hour.day_brightness);
-        const height: f32 = max(hour.toward_light[2], lowest_light);
-        const lit: Vec = shade + facing * splat(height);
-        const sky: Vec = shade * shade;
 
-        // The dome is brighter at the horizon; what all of it gives to open ground stays the same.
-        const root_of_contrast: Vec = hour.horizon_color / max(hour.zenith_color, splat(0.01));
-        const contrast: Vec =
-            clamp(root_of_contrast * root_of_contrast, splat(1.0 / most_contrast), splat(most_contrast));
+        // The dome is brighter at the horizon; total linear sky irradiance on open ground stays invariant.
+        const raw_contrast: Vec = hour.horizon_color / max(hour.zenith_color, splat(0.002));
+        const contrast: Vec = clamp(raw_contrast, splat(1.0 / most_contrast), splat(most_contrast));
         const zenith: Vec = sky / (splat(zenith_share) + contrast * splat(1.0 - zenith_share));
         return .{
-            .straight = (lit * lit - sky) / splat(height),
+            .straight = straight,
             .zenith = zenith,
             .horizon = zenith * contrast,
         };
@@ -117,14 +110,13 @@ pub const FireLight = struct {
     flicker: f32,
 };
 
-/// The light, a block away, of a white fire whose strength in the game is 1. There its brightness falls off with the
-/// distance in meters as `lightOfFire` in `shaders/land_shader.zig` has it, light with the square of the distance. Two
-/// meters away both are alike.
+/// The linear radiance, a block away, of a white fire whose strength is 1. Two meters away its inverse-square
+/// bounced light matches `lightOfFire` in `shaders/land_shader.zig`.
 const light_of_strength_one: f32 = blk: {
     const away_m: f32 = 2.0;
     const away: f32 = away_m * _f32(voxel.blocks_per_m);
     const bright: f32 = 1.0 / (1.0 + 0.26 * away_m * away_m);
-    break :blk away * away * bright * bright;
+    break :blk away * away * bright;
 };
 
 /// THE FIRES FROM FRAME TO FRAME. In the game the flicker is part of a fire's strength. The light that bounces is
@@ -166,8 +158,8 @@ pub const Fires = struct {
                 .place = place,
                 // The flames of a match are small.
                 .size = 0.35 * strength,
-                .light = color * color * splat(light_of_strength_one * strength * strength),
-                .flicker = flicker * flicker,
+                .light = color * splat(light_of_strength_one * strength),
+                .flicker = flicker,
             };
         }
         self.known = burning;
@@ -194,47 +186,49 @@ pub const Fires = struct {
 // Tests
 // ============================================================================
 
-/// Noon, evening and night, with colors as the game has them.
+/// Noon, evening and night, with linear Rec.709 colors as the game has them.
 const test_hours = [_]Hour{
     .{
         .toward_light = vec(0.48, 0.36, 0.8),
         .is_moon = false,
-        .sun_color = vec(1.0, 0.96, 0.86),
-        .sky_ambient = vec(0.42, 0.50, 0.64),
-        .zenith_color = vec(0.22, 0.48, 0.88),
-        .horizon_color = vec(0.64, 0.80, 0.94),
+        .sun_color = vec(1.18, 1.08, 0.94),
+        .sky_ambient = vec(0.34, 0.48, 0.78),
+        .zenith_color = vec(0.035, 0.17, 0.72),
+        .horizon_color = vec(0.32, 0.58, 0.92),
         .day_brightness = 1.0,
     },
     .{
         .toward_light = vec(0.96, 0.0, 0.28),
         .is_moon = false,
-        .sun_color = vec(0.93, 0.7, 0.54),
-        .sky_ambient = vec(0.38, 0.39, 0.48),
-        .zenith_color = vec(0.25, 0.42, 0.62),
-        .horizon_color = vec(0.72, 0.64, 0.6),
-        .day_brightness = 0.85,
+        .sun_color = vec(2.40, 0.78, 0.16),
+        .sky_ambient = vec(0.28, 0.24, 0.46),
+        .zenith_color = vec(0.06, 0.14, 0.38),
+        .horizon_color = vec(0.68, 0.34, 0.18),
+        .day_brightness = 0.72,
     },
     .{
         .toward_light = vec(-0.6, 0.0, 0.8),
         .is_moon = true,
-        .sun_color = vec(0.28, 0.32, 0.45),
-        .sky_ambient = vec(0.14, 0.17, 0.28),
-        .zenith_color = vec(0.03, 0.05, 0.12),
-        .horizon_color = vec(0.06, 0.08, 0.16),
-        .day_brightness = 0.22,
+        .sun_color = vec(0.08, 0.12, 0.24),
+        .sky_ambient = vec(0.045, 0.075, 0.18),
+        .zenith_color = vec(0.003, 0.006, 0.020),
+        .horizon_color = vec(0.010, 0.018, 0.044),
+        .day_brightness = 0.24,
     },
 };
 
 test "open ground is as bright with the light that bounces as without it" {
     for (test_hours) |hour| {
         const daylight: Daylight = .of(hour);
-        // What the game's shader makes of it, on level ground (`shaders/land_shader.zig`).
-        const shade: Vec = hour.sky_ambient * splat(0.74 * hour.day_brightness);
-        const moon: Vec = vec(0.52, 0.66, 0.92) * splat(0.26 * (1.0 - hour.day_brightness));
-        const sun: Vec = hour.sun_color * splat(0.76 * hour.day_brightness);
+        // What the game's linear shader makes of it, on level ground (`shaders/land_shader.zig`).
+        const shade: Vec =
+            hour.sky_ambient * splat((brightness.without_sky + brightness.whole_sky) * hour.day_brightness);
+        const moon: Vec = vec(brightness.moon_color[0], brightness.moon_color[1], brightness.moon_color[2]) *
+            splat(brightness.moon * (1.0 - hour.day_brightness));
+        const sun: Vec = hour.sun_color * splat(brightness.sun * hour.day_brightness);
         const facing: Vec = if (hour.is_moon) moon else sun;
 
-        // The sky's light added up over all directions, each by how it falls on the ground.
+        // The sky's linear radiance integrated over the hemisphere.
         var sky: Vec = splat(0.0);
         const steps: usize = 4000;
         for (0..steps) |step| {
@@ -243,8 +237,8 @@ test "open ground is as bright with the light that bounces as without it" {
             sky += from_there * splat(2.0 * up / _f32(steps));
         }
         inline for (0..3) |channel| {
-            try expectApproxEqRel(shade[channel], sqrt(sky[channel]), 0.001);
-            const in_sun: f32 = sqrt(sky[channel] + daylight.straight[channel] * hour.toward_light[2]);
+            try expectApproxEqRel(shade[channel], sky[channel], 0.001);
+            const in_sun: f32 = sky[channel] + daylight.straight[channel] * hour.toward_light[2];
             try expectApproxEqRel(shade[channel] + facing[channel] * hour.toward_light[2], in_sun, 0.001);
             try expect(daylight.horizon[channel] <= 4.001 * daylight.zenith[channel]);
         }
@@ -301,13 +295,13 @@ test "a fire is as bright two meters away as the game has it, and its flicker st
             seen_flicker = .{ min(seen_flicker[0], fire.flicker), max(seen_flicker[1], fire.flicker) };
             // The mean stands almost still, or the light would be told of a change again and again.
             try expectApproxEqRel(fires.known[all.len - 1].strength, 2.0, 0.03);
-            // Together they are what the game says of this moment.
+            // Together they are what the linear shader sees at this moment.
             const strength: f32 = lamps[1].intensity;
             const bright: f32 = strength / (1.0 + 0.26 * 4.0);
-            try expectApproxEqRel(bright * bright, fire.light[0] * fire.flicker / 36.0, 0.001);
+            try expectApproxEqRel(bright, fire.light[0] * fire.flicker / 36.0, 0.001);
         }
     }
-    try expectApproxEqRel(4.0 * light_of_strength_one, mean_light, 0.03);
-    try expectApproxEqRel(0.85 * 0.85, seen_flicker[0], 0.05);
-    try expectApproxEqRel(1.15 * 1.15, seen_flicker[1], 0.05);
+    try expectApproxEqRel(2.0 * light_of_strength_one, mean_light, 0.03);
+    try expectApproxEqRel(0.85, seen_flicker[0], 0.05);
+    try expectApproxEqRel(1.15, seen_flicker[1], 0.05);
 }

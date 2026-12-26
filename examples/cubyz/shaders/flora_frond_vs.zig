@@ -20,6 +20,7 @@ const sqrt = zm.sqrt;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
 const wind_sway = @import("wind_sway.zig");
+const film_look = @import("film_look.zig");
 const shader_io = @import("flora_frond_vs_io.zig");
 const shader_externs = @import("flora_frond_vs_externs");
 
@@ -385,7 +386,7 @@ pub fn shaderMain(io_in: Io) Out {
         }
     }
 
-    const col: Vec3 = speciesAlbedo(species, seed, tip_t, is_blossom);
+    const col: Vec3 = film_look.srgbToLinear3(speciesAlbedo(species, seed, tip_t, is_blossom));
     // Negative AO sign tells `flora_frond_fs.zig` to keep vivid wildflower/berry hues un-shifted by `growth_tone`.
     const signed_ao: f32 = if (is_blossom) -ao else ao;
 
