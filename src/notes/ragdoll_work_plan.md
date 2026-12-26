@@ -58,6 +58,12 @@ crawls, for a hut one crawls into is one meter high (Neon1). The first solid cub
 inside a cube, look for air under it, down to his feet: with air it is a doorway and the ground is below, without air
 it is a wall, up to its top. Trunks count; leaves and water do not. His own zero lies within 16 m of him and moves by
 whole columns, since his numbers are short ones.
+- *The door is there* (Alex, Dec 25): a `Field` in `base.task.ground`, and the show lays it under him as it is
+  (`robot_ground.Place.as_it_is`). He is down when his head is low over the land under him, not over a floor at 0.
+- *His zero is two numbers*, `show.fleet.ground_places[0]`: `.shift`, the game's column under his world's column 0, 0,
+  and `.zero`, the height in the game that is 0 to him. The field is read round and round, so the game's column x, y
+  is always `heights[(y & 63) * 64 + (x & 63)]`: a column that comes in is written over the one 64 behind it, and
+  nothing else moves. His numbers and the game's lie the same way: x and y level, z up, three columns to a meter.
 - *Checks:* the field against the land at 10,000 places, the land asked in another way; the step after his zero has
   moved is the step without it, to a hundredth of a millimeter; ten seconds against a trunk, and no part of him is in
   it.
@@ -102,8 +108,9 @@ ground: its top goes into the columns under it.
 
 **R6. The new network.** Tonight he learns steps of a third of a meter, and to step aside and back while he looks
 ahead. Tomorrow before noon it lies in the tree as `assets/policies/geno_policy_ground.znet`, with the judge's
-numbers. It is told 35 numbers more: how the ground lies around him (`robot_ground.lookInto`). `robot_hiker.zig` gives
-them to any network that asks for them, so that a morning's network is one file changed.
+numbers. It is told 35 numbers more: how the ground lies around him (`robot_ground.lookInto`). The show gives them to
+any network that asks for them, so that a morning's network is one file changed (tested in `src/robot_lab.zig` with an
+empty network: seven meters up, before a step, it is told all it is told on a floor, and the step).
 
 **Good when** one can walk as a body, with the force on, from the lake up to the first rocks, 60 times a second on the
 laptop and 30 on the phone; and when we know how often he falls with the force off.
@@ -241,3 +248,5 @@ a second, each time a little nearer to the trail. He is never sent after the mas
   side that lets a toe slide and a leader who does not wait. For R3 that means: with the force on, the capsule leads.
 - **Dec 25, 20:20, Alex.** All of it is one call now, `ChunkShow.setHelp`, tested in `src/robot_lab.zig`. The table in
   R4 is measured again behind the game's own takes, with four times as many characters.
+- **Dec 25, 21:40, Alex.** The show plays on land now, and a network that sees the ground plays in it: R2 and R6 say
+  what that leaves to the game. Until today a character high up on a hill would never have been taken for fallen.
