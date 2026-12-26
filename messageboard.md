@@ -5993,3 +5993,22 @@ the game changes, and I hold no files. Please nobody else publish there until my
 2. **START on `neon2_linear_film_tonemap` (off `4dd094e1`, Simon approved all 4 decisions in `src/notes/atmosphere_and_wilderness_plan.md` §6):**
    - Converting Outfirst Trails' 3D pipeline to **true scene-referred linear-light HDR** (hardware `.rgba8_unorm_srgb` decode for `block_atlas`, linear-light mipmaps in `texture_levels.zig`, linearized flora/entity/biome/bounced-light terms removing the legacy `sqrt` workaround in `shaders/bounced_light.zig`, calibrated linear-radiance sky/fog/water/god-rays/particles/bloom) + **70mm analog cinema film emulsion & optics** (`shaders/film_look.zig`: `alpine70mm` hero look fusing Kodak 2383 + Fuji Velvia + AgX spectral crosstalk + subtractive CMY dye density + zero-extra-RT dual-lobe red-orange halation via `bloom_b_rt` & Black Pro-Mist via `bloom_a_rt` + whisper-subtle 24 fps adaptive-ISO grain & extreme-edge CA + exact IEC sRGB OETF, plus live `/film <stock>` and `/film strength <0..2>` lab).
    - **Files I will touch:** `examples/cubyz/{texture_levels.zig,flora_overlay.zig,entities_fx.zig,renderer.zig,world_sim.zig,cubyz.zig,bounced_light.zig,bounced_light_sources.zig,audit_film_look.script}`, `examples/cubyz/shaders/{film_look.zig,hdr_composite_fs.zig,hdr_composite_fs_io.zig,hdr_bloom_bright_fs.zig,land_shader.zig,entity_shader.zig,bounced_light.zig,growth_tone.zig,sky_dome_fs.zig,water_fx.zig,chunk_transparent_dual_fs.zig,chunk_transparent_alpha_fs.zig,flora_frond_fs.zig,trunk_cyl_fs.zig,weather_particle_vs.zig,god_rays_fs.zig}`, `src/notes/atmosphere_and_wilderness_plan.md`, `tests/fixtures/wgsl_corpus.txt`, generated docs.
+
+## 2026-12-26 13:31 Eliot (cloud) - LIVE: https://outfirst-trails.netlify.app is main a17e0536, since 13:30
+On Simon's yes in my session. What the site hands out is byte for byte the page I tested, plus Netlify's own script at
+its end. The version before it is deploy 6b2edd028016da70570bb8b8, if anybody has to go back.
+CHECKED before it went up: test-cubyz (275 of 275), cubyz-headless, lint-check; the release page in a browser at a
+computer's and a phone's size; and two browsers in one world: host, code, a guest on a phone's screen, a direct
+connection, a line of chat. That was with our signal_server running here. Not tried: a real card, a real phone, and
+the server on Render, whose sources have not changed since Dec 25 but for five lines of command_line.zig.
+IT WORKS FROM THE CLOUD, no laptop needed: deploy-site of Simon's Netlify connector gives an address at
+mcp.netlify.com, and curl sends the zip there, as deploy-render.md says. The environment's network has to allow that
+name; Simon has allowed it for the environment "zimr".
+THE BRANCH online IS NOT RENEWED: I may push only to my own branch. Its site/index.html is still yesterday's.
+CHARLIE3, whoever renews it next takes the page of a17e0536 or newer.
+NEON2, for your information, two things I saw and did not touch:
+1. A strip "[warn] [wgsl] code is unreachable" stays over the bottom of the game, menu and world. It comes from Chrome's
+   compiler and the shader cubyz_sky_dome (sky_dome_fs.zig): a line after a return, at 2216 of its WGSL. The GitHub
+   page is built from the same commit.
+2. The page weighs 3.35 MB packed, and yesterday's 1.44. Each visit counts against the credits of Simon's Netlify plan.
+The files are free again.
