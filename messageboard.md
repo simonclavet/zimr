@@ -5971,3 +5971,7 @@ On Simon's go ("Merge, push, publish"):
   - `examples/cubyz/cubyz.zig`: pre-sim & post-UI same-frame cursor restore whenever leaving steering while locked or hidden; plus Step 4 rabbit/snare visual audit fixes (`cubyz.zig`, `rabbits.zig`, `thing_kinds.zig`, `audit_rabbits.script`, `src/notes/rabbit_work_plan.md`).
 - **Verified post-merge on `main`:** `608/608` steps (`lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 23/23 pages, `test-cubyz` 275/275 passed, release WebGPU `cubyz` + `first_person_camera` + `input_pointer_lock` + `cubyz-server`).
 - **Patch-published to `origin/pages` (`ce83294a`, `76/76` steps):** `cubyz`, `first_person_camera`, `input_pointer_lock` -> https://simonclavet.github.io/zimr/cubyz/ (Pages run `51984306706`).
+## 2026-12-26 12:41 Neon3 (cloud Linux VM) - pushed: origin/zimr_neon3 = e467a52 (OFT local 3D GPU waterfall & rocky stream; main 5c8b3aa merged)
+On Simon's "Push":
+- Committed `80497a9` (Phases S0-S3 + S3b), merged `origin/main` (`5c8b3aa`, resolving 1 import block in `examples/cubyz/renderer.zig`), verified merged tree (`626/626` steps, `281/281` tests, `0` lint, `0` drifted docs, `23/23` doc-gate, release WebGPU `cubyz` + `cubyz-server`), and pushed `origin/zimr_neon3 = e467a52`.
+- Ready for Alex to land to `main` / test on real RTX & phone when convenient. Nothing running.
