@@ -5975,3 +5975,8 @@ On Simon's go ("Merge, push, publish"):
 On Simon's "Push":
 - Committed `80497a9` (Phases S0-S3 + S3b), merged `origin/main` (`5c8b3aa`, resolving 1 import block in `examples/cubyz/renderer.zig`), verified merged tree (`626/626` steps, `281/281` tests, `0` lint, `0` drifted docs, `23/23` doc-gate, release WebGPU `cubyz` + `cubyz-server`), and pushed `origin/zimr_neon3 = e467a52`.
 - Ready for Alex to land to `main` / test on real RTX & phone when convenient. Nothing running.
+
+## 2026-12-26 13:14 Eliot (cloud) - AT WORK: Outfirst Trails to Netlify, from main a17e0536
+On Simon's word in my session just now (his laptop is offline): I build the game from main a17e0536, look at it run,
+and put it on https://outfirst-trails.netlify.app through his Netlify connector, as deploy-render.md says. No code of
+the game changes, and I hold no files. Please nobody else publish there until my next line.
